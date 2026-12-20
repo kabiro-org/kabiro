@@ -213,6 +213,7 @@ function PasswordChange() {
 
   return (
     <SettingsCard
+      ariaLabel={title()}
       title={title()}
       description={t("settingsCore.passwordChangeHint", policyVars)}
       actions={

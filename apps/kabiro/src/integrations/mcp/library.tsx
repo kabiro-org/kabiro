@@ -387,6 +387,9 @@ export function MCPLibrary(props: {
 }) {
   const [scope, setScope] = createSignal<LibraryScope>("personal");
   const [query, setQuery] = createSignal("");
+  const [filtersOpen, setFiltersOpen] = createSignal(false);
+  const [owner, setOwner] = createSignal<"all" | "system" | "project" | "personal">("all");
+  const [workType, setWorkType] = createSignal<"all" | MCPRole>("all");
   const [selected, setSelected] = createSignal<string | undefined>();
   const [editorOpen, setEditorOpen] = createSignal(false);
   const [draft, setDraft] = createSignal<MCPDraft | null>(null);
@@ -416,11 +419,15 @@ export function MCPLibrary(props: {
   const entry = createMemo(() => view()?.entries.find((i) => i.id === selected()));
   const entries = createMemo(() => {
     const q = query().toLowerCase();
+    const o = owner();
+    const w = workType();
     return (view()?.entries ?? []).filter((item) => {
       const { content } = item.current;
       return (
         `${content.name} ${content.description} ${content.endpoint}`.toLowerCase().includes(q) &&
-        (scope() === "personal" || item.scope !== "personal")
+        (scope() === "personal" || item.scope !== "personal") &&
+        (o === "all" || item.scope === o) &&
+        (w === "all" || content.roles.includes(w))
       );
     });
   });
@@ -539,14 +546,14 @@ export function MCPLibrary(props: {
         searchPlaceholder={t("settingsOps.mcpSearchPlaceholder")}
         query={query()}
         onQuery={setQuery}
-        filtersOpen={false}
-        onFiltersOpen={() => {}}
-        filterCount={0}
-        owner="all"
-        onOwner={() => {}}
+        filtersOpen={filtersOpen()}
+        onFiltersOpen={setFiltersOpen}
+        filterCount={(owner() !== "all" ? 1 : 0) + (workType() !== "all" ? 1 : 0)}
+        owner={owner()}
+        onOwner={setOwner}
         includePersonalOwner
-        workType="all"
-        onWorkType={() => {}}
+        workType={workType()}
+        onWorkType={setWorkType}
       />
       <LibraryStatusFooter
         statusText={libraryQuery.loading() ? t("common.loadingConnections") : action.notice()}

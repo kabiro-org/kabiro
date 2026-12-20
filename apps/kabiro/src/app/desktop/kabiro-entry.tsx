@@ -17,7 +17,7 @@ import { parseProjectIDFromPath } from "../navigation/params";
 import { Button } from "../ui/button";
 import { signOutSession } from "../ui/client";
 import { definePanel, tryChunkReload } from "../ui/feedback";
-import { attachSystemThemeListener } from "../ui/theme";
+import { attachGlassMotionListener, attachSystemThemeListener } from "../ui/theme";
 import { readCachedDesktopBackground } from "./kabiro-window-state";
 
 const MAX_BOOT_AUTO_RETRIES = 5;
@@ -138,7 +138,11 @@ export function Kabiro() {
   });
 
   onSettled(() => {
-    const stops = [attachSystemThemeListener(), attachSystemLocaleListener()];
+    const stops = [
+      attachSystemThemeListener(),
+      attachSystemLocaleListener(),
+      attachGlassMotionListener(),
+    ];
     if (authenticated() && !preloadedDesktop) {
       preloadedDesktop = true;
       void loadAuthenticatedKabiro();

@@ -11,11 +11,8 @@ import { type TranslationKey, t } from "../../app/i18n/client";
 import type { TechnicalDesignRevision } from "../../coding/change/contracts";
 import { plainFailureMessage } from "../../shared/command-error";
 import { forgejoSsoURL } from "../../shared/source-review";
-import { markdownHTML } from "../editor/client";
 import type { TicketWorkspaceProps } from "./ticket-workspace-types";
 
-const PROTECTED_OR_FOOTNOTE =
-  /(<pre\b[^>]*>[\s\S]*?<\/pre>|<code\b[^>]*>[\s\S]*?<\/code>|<[^>]+>)|\[\^(\d{1,2})\]/gi;
 const PENDING_VER = new Set(["pending", "runner-starting"]);
 const ACTIVE_VER = new Set(["pending", "runner-starting", "running"]);
 const TERMINAL_CHANGE = new Set(["delivered", "delivering", "cancelled", "cancelling"]);
@@ -31,26 +28,6 @@ export const technicalDesignStale = (
   tech: Pick<TechnicalDesignRevision, "requirementRevisionId"> | undefined,
   latestId?: string,
 ) => Boolean(tech && tech.requirementRevisionId !== latestId);
-
-export function formatTechnicalDesignHTML(
-  markdown: string,
-  citations: readonly TechnicalDesignRevision["citations"][number][] = [],
-): string {
-  const refs = citations.map((c, i) => ({
-    reference: c.reference ?? i + 1,
-    label:
-      c.source === "code" && c.path
-        ? `${c.path}${c.commitSha ? ` · ${c.commitSha.slice(0, 8)}` : ""}`
-        : c.label,
-  }));
-  return markdownHTML(markdown, true, refs).replace(
-    PROTECTED_OR_FOOTNOTE,
-    (match, prot: string | undefined, ref: string | undefined) =>
-      prot || !ref
-        ? match
-        : `&#8288;<sup class="ticket-citation-ref" aria-label="Reference ${ref}">${ref}</sup>`,
-  );
-}
 
 export function validateTechnicalDesignForSave(
   state: { kind: "editing"; baseID: string; draft: TechnicalDesignContent; error?: string },

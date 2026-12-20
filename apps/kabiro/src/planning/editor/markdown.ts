@@ -12,6 +12,20 @@ import yaml from "highlight.js/lib/languages/yaml";
 import { createLowlight } from "lowlight";
 import { Marked } from "marked";
 
+export const codeLanguages = [
+  "plaintext",
+  "typescript",
+  "javascript",
+  "json",
+  "bash",
+  "css",
+  "html",
+  "python",
+  "go",
+  "sql",
+  "yaml",
+] as const;
+
 const hl = createLowlight({
   typescript,
   javascript,

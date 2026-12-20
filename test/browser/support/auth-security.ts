@@ -57,7 +57,7 @@ export async function assertSignedOutContrastFloor(page: Page, width: number) {
     };
   }, background);
   expect(contrast.opacity).toBeGreaterThanOrEqual(0.78);
-  expect(contrast.art).toContain(`${background}.jpg`);
+  expect(contrast.art).toContain(`${background}.webp`);
   if (width > 760) expect(contrast.brandRight).toBeLessThanOrEqual(width * 0.65);
   const darkestBg = rgb(contrast.paper).channels.map((ch) => ch * contrast.opacity);
   for (const color of contrast.brandColors) {

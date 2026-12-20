@@ -53,7 +53,13 @@ type browserAppProxy struct {
 
 func newBrowserAppProxy(authority context.Context, channels []protocol.Channel, transport http.RoundTripper) (*browserAppProxy, error) {
 	if transport == nil {
-		transport = http.DefaultTransport
+		transport = &http.Transport{
+			Proxy:                 nil,
+			DialContext:           (&net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+			ResponseHeaderTimeout: 20 * time.Second,
+			MaxIdleConns:          16,
+			IdleConnTimeout:       30 * time.Second,
+		}
 	}
 	proxy := &browserAppProxy{authority: authority, routes: map[string]browserAppRoute{}, transport: transport}
 	apps := 0

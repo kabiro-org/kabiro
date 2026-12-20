@@ -263,8 +263,11 @@ func PersonalGit(ctx context.Context, assignment protocol.Assignment, message pr
 	if !protocol.UUIDPattern.MatchString(message.OperationID) {
 		return "", errors.New("Git requires an assigned retained Workspace and operation identity")
 	}
+	if len(message.Data) > 131072 {
+		return "", errors.New("Invalid Workspace Git request")
+	}
 	input, err := protocol.DecodeStrictJSON[personalGitRequest](strings.NewReader(message.Data))
-	if len(message.Data) > 131072 || err != nil {
+	if err != nil {
 		return "", errors.New("Invalid Workspace Git request")
 	}
 	if !ValidGitBranchName(input.Branch) {

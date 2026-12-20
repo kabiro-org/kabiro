@@ -444,17 +444,44 @@ export function AssistantThread(props: { session: ChatSessionAdapter }) {
               </div>
             }
           >
-            <ChatEmptyState
-              icon={assistantTicketID() || props.session.isBuild() ? "ticket" : "agent"}
-              title={
-                !assistantTicketID() && !props.session.isBuild()
-                  ? t("desktop.projectWelcomeHeading", {
-                      project: board.selectedProject()?.name || t("desktop.projectAssistant"),
-                    })
-                  : undefined
-              }
-              body={emptyMessage()}
-            />
+            <div class="flex flex-1 flex-col items-center justify-center gap-3">
+              <ChatEmptyState
+                icon={assistantTicketID() || props.session.isBuild() ? "ticket" : "agent"}
+                title={
+                  !assistantTicketID() && !props.session.isBuild()
+                    ? t("desktop.projectWelcomeHeading", {
+                        project: board.selectedProject()?.name || t("desktop.projectAssistant"),
+                      })
+                    : undefined
+                }
+                body={emptyMessage()}
+              />
+              <Show when={!assistantTicketID() && !props.session.isBuild()}>
+                <div class="flex flex-wrap items-center justify-center gap-1.5 px-4">
+                  {(
+                    [
+                      ["desktop.starterIdeaLabel", "desktop.starterIdeaPrompt"],
+                      ["desktop.starterStatusLabel", "desktop.starterStatusPrompt"],
+                      ["desktop.starterArchitectureLabel", "desktop.starterArchitecturePrompt"],
+                    ] as const
+                  ).map(([labelKey, promptKey]) => (
+                    <button
+                      type="button"
+                      class="quiet-button text-xs"
+                      onClick={() =>
+                        commands.composerRequests.requestComposer({
+                          text: t(promptKey),
+                          replace: true,
+                          focus: true,
+                        })
+                      }
+                    >
+                      {t(labelKey)}
+                    </button>
+                  ))}
+                </div>
+              </Show>
+            </div>
           </Show>
         </Show>
       </Show>

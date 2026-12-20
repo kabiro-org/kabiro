@@ -204,6 +204,14 @@ function createDesktopCore(
     selectedProjectID();
     return undefined;
   });
+  let wakeRetries = 0;
+  let wakeTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearWakeTimer = () => {
+    if (wakeTimer === undefined) return;
+    clearTimeout(wakeTimer);
+    wakeTimer = undefined;
+  };
+  onCleanup(clearWakeTimer);
   const studioWsQuery = createAsyncRead<string | undefined, string>({
     scope: () => {
       const pid = selectedProjectID();
@@ -214,9 +222,26 @@ function createDesktopCore(
         : undefined;
     },
     fallbackError: "",
-    fetch: async (pid, signal) =>
-      (await startPersonalWorkspace({ data: pid, ...(signal ? { signal } : {}) })).workspaceId ??
-      undefined,
+    fetch: async (pid, signal) => {
+      clearWakeTimer();
+      return (
+        (await startPersonalWorkspace({ data: pid, ...(signal ? { signal } : {}) })).workspaceId ??
+        undefined
+      );
+    },
+    onSuccess: () => {
+      wakeRetries = 0;
+      clearWakeTimer();
+    },
+    onError: () => {
+      if (wakeRetries >= 2) return;
+      wakeRetries += 1;
+      clearWakeTimer();
+      wakeTimer = setTimeout(() => {
+        wakeTimer = undefined;
+        void studioWsQuery.reload();
+      }, 2_600);
+    },
   });
   const studio = {
     activeStudioFocus,

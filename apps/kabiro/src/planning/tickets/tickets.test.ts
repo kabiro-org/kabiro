@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { createRoot } from "solid-js";
 import type { TicketDocumentRevision } from "../../coding/change/contracts";
+import { formatTechnicalDesignHTML } from "./technical-design-html";
 import * as state from "./ticket-section-state";
 import {
   canShowReviewFeedback,
@@ -169,7 +170,7 @@ test("ticket actions, status, recovery, markdown, stages, and drafts", () => {
       expect([a.chromePrimaryAction(), a.waitingForDeveloperPublish()]).toEqual([undefined, true]),
   );
 
-  const html = state.formatTechnicalDesignHTML("Handler[^1] `[^2]` <script>x</script>", [
+  const html = formatTechnicalDesignHTML("Handler[^1] `[^2]` <script>x</script>", [
     {
       source: "code",
       id: "10000000-0000-4000-8000-000000000001",

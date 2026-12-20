@@ -150,7 +150,11 @@ export function DocumentEditor(props: DocumentEditorProps) {
     const extras = props.extraSlashItems ?? [];
     const ids = new Set(extras.map((i) => i.id));
     return filterDocumentBlocks(
-      [...extras, ...localizedDocumentBlocks().filter((b) => !ids.has(b.id)), voiceSlashCommand],
+      [
+        ...extras,
+        ...localizedDocumentBlocks().filter((b) => !ids.has(b.id)),
+        ...(props.onTriggerVoice ? [voiceSlashCommand] : []),
+      ],
       menu()?.query ?? "",
     );
   };

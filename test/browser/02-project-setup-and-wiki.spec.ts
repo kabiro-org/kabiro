@@ -140,7 +140,7 @@ test.describe("document lazy loading and live Wiki editing", () => {
     const ideAccessRequests: string[] = [];
     page.on("request", (request) => {
       const path = new URL(request.url()).pathname;
-      if (path.startsWith("/art/") && path.endsWith(".jpg")) artRequests.add(path);
+      if (path.startsWith("/art/") && path.endsWith(".webp")) artRequests.add(path);
       if (path === "/api/developer-ide/access") ideAccessRequests.push(path);
     });
     page.on("response", (response) => {
@@ -168,13 +168,13 @@ test.describe("document lazy loading and live Wiki editing", () => {
     ).toBeVisible();
     await expect(page.getByRole("region", { name: "Ticket board", exact: true })).toBeVisible();
     expect(assets.some((asset) => asset.path.includes("/document-engine-"))).toBe(false);
-    expect([...artRequests]).toEqual(["/art/gulf-of-marseille.jpg"]);
+    expect([...artRequests]).toEqual(["/art/gulf-of-marseille.webp"]);
     expect(ideAccessRequests).toEqual([]);
 
     artRequests.clear();
     await page.reload();
     await expect(page.getByRole("region", { name: "Ticket board", exact: true })).toBeVisible();
-    expect([...artRequests].every((path) => path === "/art/gulf-of-marseille.jpg")).toBe(true);
+    expect([...artRequests].every((path) => path === "/art/gulf-of-marseille.webp")).toBe(true);
     expect(ideAccessRequests).toEqual([]);
 
     await page.getByRole("button", { name: "New ticket", exact: true }).click();

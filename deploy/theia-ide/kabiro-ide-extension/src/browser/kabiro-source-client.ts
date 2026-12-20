@@ -261,8 +261,12 @@ export class KabiroSourceClient implements SourceTransport {
         ...(signal && { signal }),
         headers,
       });
-      if (res.status === 304 && cached)
+      if (res.status === 304 && cached) {
+        const key = `${workspaceID}:${path}`;
+        this.#rawFiles.delete(key);
+        this.#rawFiles.set(key, cached);
         return { content: cached.content.slice(), version: cached.version };
+      }
       if (!res.ok) throw new SourceResponseError(res.status, await readErrorMessage(res));
       const version = res.headers.get("x-kabiro-source-version") ?? "";
       if (!version) throw new SourceResponseError(502, "Source version header is missing");

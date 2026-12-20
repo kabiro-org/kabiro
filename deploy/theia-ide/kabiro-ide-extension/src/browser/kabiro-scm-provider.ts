@@ -384,18 +384,40 @@ export class KabiroScmContribution
         (s: git.KabiroGitStatus) => `Pulled ${s.branch} (${s.head.slice(0, 7)}).`,
         true,
       ],
-      [
-        "push",
-        "Push",
-        "cloud-upload",
-        "push",
-        (s: git.KabiroGitStatus) => `Pushed ${s.branch} to remote.`,
-      ],
     ] as const)
       reg(id, label, icon, async () => {
         const next = await this.#mutate(action, {}, save);
         if (next && info) void this.msg.info(info(next));
       });
+    reg("push", "Push", "cloud-upload", async () => {
+      const st = this.#provider?.status;
+      if (!st) return;
+      const push = async (extra: Record<string, unknown> = {}) => {
+        const n = await this.#mutate("push", extra);
+        if (n) void this.msg.info(`Pushed ${n.branch} to remote.`);
+      };
+      if (st.defaultBranch && st.branch === st.defaultBranch) {
+        const pick = await this.qi.showQuickPick(
+          [
+            { label: "$(git-branch-create) Create a new branch & push (Recommended)", id: "new" },
+            { label: `$(warning) Push directly to ${st.branch}`, id: "direct" },
+          ],
+          { placeholder: `On default branch (${st.branch}). How would you like to push?` },
+        );
+        if (!pick) return;
+        if (pick.id === "new") {
+          const name = await this.qi.input({
+            prompt: "New branch name",
+            placeHolder: "feat/my-change",
+          });
+          if (!name?.trim()) return;
+          if (!(await this.#mutate("branch-create", { name: name.trim() }))) return;
+          return push();
+        }
+        return push({ allowDefaultBranch: true });
+      }
+      await push();
+    });
     for (const [id, label, icon, act] of [
       ["stage", "Stage Changes", "add", "stage"],
       ["unstage", "Unstage Changes", "remove", "unstage"],

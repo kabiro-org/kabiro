@@ -36,16 +36,16 @@ export type AuthenticatedHookPreview = {
 const ZERO_DIGEST = "0".repeat(64);
 const matchesDigest = (expectedHex: string, presented: string) =>
   timingSafeEqual(Buffer.from(expectedHex, "hex"), Buffer.from(monitoringDigest(presented), "hex"));
-const scopes = (projectId: string, list: readonly ("inbox" | "system" | "inputs")[]) =>
-  list.map((scope) => ({ projectId, scope }));
+const monitoringScopes = (projectId: string, scopes: readonly ("inbox" | "system" | "inputs")[]) =>
+  scopes.map((scope) => ({ projectId, scope }));
 
-async function admitFreshSignals(
+async function admitCandidates(
   db: DbExecutor,
   hookId: string,
-  fresh: readonly { signal: MonitoringSignal; occurrences: number }[],
+  candidates: ReadonlyArray<{ signal: MonitoringSignal; occurrences: number }>,
   throwOnQueueFull: boolean,
 ) {
-  if (!fresh.length) return { admitted: [], extraDuplicates: 0 };
+  if (!candidates.length) return { admitted: [], extraDuplicates: 0 };
   const [q] = await db
     .select({ count: count() })
     .from(monitoringIncident)
@@ -55,11 +55,11 @@ async function admitFreshSignals(
         inArray(monitoringIncident.state, [...ACTIVE_INCIDENT_STATES]),
       ),
     );
-  let queued = Number(q?.count ?? 0);
+  let queuedCount = Number(q?.count ?? 0);
   let extraDuplicates = 0;
-  const admitted: { signal: MonitoringSignal; occurrences: number }[] = [];
-  for (const c of fresh) {
-    if (queued >= 50) {
+  const admitted: Array<{ signal: MonitoringSignal; occurrences: number }> = [];
+  for (const candidate of candidates) {
+    if (queuedCount >= 50) {
       if (throwOnQueueFull)
         throw new CommandError(
           "conflict",
@@ -67,9 +67,9 @@ async function admitFreshSignals(
         );
       break;
     }
-    admitted.push(c);
-    extraDuplicates += c.occurrences - 1;
-    queued++;
+    admitted.push(candidate);
+    extraDuplicates += candidate.occurrences - 1;
+    queuedCount++;
   }
   return { admitted, extraDuplicates };
 }
@@ -81,15 +81,15 @@ async function ingestIncidentSignals(
   signals: readonly MonitoringSignal[],
   throwOnQueueFull: boolean,
 ) {
-  const active = signals.filter((s) => !s.ignored);
-  const ignored = signals.length - active.length;
-  if (!active.length) return { accepted: 0, duplicates: 0, ignored };
+  const activeSignals = signals.filter((s) => !s.ignored);
+  const ignored = signals.length - activeSignals.length;
+  if (!activeSignals.length) return { accepted: 0, duplicates: 0, ignored };
 
   const grouped = new Map<string, { signal: MonitoringSignal; occurrences: number }>();
-  for (const s of active) {
-    const cur = grouped.get(s.fingerprint);
-    if (cur) cur.occurrences++;
-    else grouped.set(s.fingerprint, { signal: s, occurrences: 1 });
+  for (const signal of activeSignals) {
+    const cur = grouped.get(signal.fingerprint);
+    if (cur) cur.occurrences += 1;
+    else grouped.set(signal.fingerprint, { signal, occurrences: 1 });
   }
   const existingSet = new Set(
     (
@@ -106,17 +106,17 @@ async function ingestIncidentSignals(
   );
   let duplicates = 0;
   const toUpsert: Array<{ signal: MonitoringSignal; occurrences: number }> = [];
-  const fresh: Array<{ signal: MonitoringSignal; occurrences: number }> = [];
+  const newCandidates: Array<{ signal: MonitoringSignal; occurrences: number }> = [];
   for (const [fp, entry] of grouped) {
     if (existingSet.has(fp)) {
       duplicates += entry.occurrences;
       toUpsert.push(entry);
-    } else fresh.push(entry);
+    } else newCandidates.push(entry);
   }
-  const { admitted, extraDuplicates } = await admitFreshSignals(
+  const { admitted, extraDuplicates } = await admitCandidates(
     db,
     hookId,
-    fresh,
+    newCandidates,
     throwOnQueueFull,
   );
   toUpsert.push(...admitted);
@@ -155,8 +155,73 @@ async function ingestIncidentSignals(
     }
   }
   if (accepted > 0 || duplicates > 0)
-    await notifyInvalidation(db, scopes(hook.projectId, ["inbox", "system", "inputs"]));
+    await notifyInvalidation(db, monitoringScopes(hook.projectId, ["inbox", "system", "inputs"]));
   return { accepted, duplicates, ignored };
+}
+
+async function upsertHookIn(
+  db: DbExecutor,
+  params: {
+    id: string;
+    projectId: string;
+    expectedVersion: number;
+    existing: boolean;
+    secretDigest: string;
+    fields: {
+      name: string;
+      enabled: boolean;
+      delegatedBy: string;
+      instructions: string | null;
+      sourceAssignments: Awaited<ReturnType<typeof inputAssignmentsIn>>;
+    };
+  },
+) {
+  if (params.existing) {
+    const [updated] = await db
+      .update(monitoringHook)
+      .set({ ...params.fields, version: query<number>`${monitoringHook.version}+1` })
+      .where(
+        and(
+          eq(monitoringHook.id, params.id),
+          eq(monitoringHook.projectId, params.projectId),
+          eq(monitoringHook.version, params.expectedVersion),
+        ),
+      )
+      .returning({ id: monitoringHook.id });
+    if (!updated) throw new CommandError("conflict", "Webhook changed. Reload before saving");
+    return;
+  }
+  try {
+    await db.insert(monitoringHook).values({
+      ...params.fields,
+      id: params.id,
+      projectId: params.projectId,
+      version: 1,
+      secretDigest: params.secretDigest,
+    });
+  } catch (cause) {
+    if (isUniqueViolation(cause))
+      throw new CommandError("conflict", "Webhook changed. Reload before saving");
+    throw cause;
+  }
+}
+
+const OTEL_STEADY_FLUSH_MS = 30_000;
+
+function otelStructureKey(topology: OtelServiceTopologyDelta | undefined): string {
+  if (!topology) return "";
+  const svcs = topology.services
+    .map((s) => `${s.name}|${s.version ?? ""}|${s.environment ?? ""}|${s.errors > 0 ? 1 : 0}`)
+    .sort()
+    .join(",");
+  const edges = topology.edges
+    .map(
+      (e) =>
+        `${e.fromService}>${e.toTarget}|${e.targetKind}|${e.kind}|${e.label ?? ""}|${e.errors > 0 ? 1 : 0}`,
+    )
+    .sort()
+    .join(",");
+  return `${svcs}#${edges}`;
 }
 
 export function createMonitoringController(
@@ -166,7 +231,7 @@ export function createMonitoringController(
   wake: (projectId: string) => void,
   options?: MonitoringControllerOptions,
 ) {
-  const hookLocks = createKeyedQueue();
+  const monitoringHookLocks = createKeyedQueue();
   const rateLimiter = options?.rateLimiter ?? createMonitoringRateLimiter();
   const authorityIn = (db: DbExecutor, incidentId: string) =>
     monitoringAuthorityIn(database, db, incidentId);
@@ -198,53 +263,30 @@ export function createMonitoringController(
     return preview;
   }
 
-  async function requireAuth(id: string, presented: string, pre?: AuthenticatedHookPreview) {
-    const auth = pre ?? (await authenticate(id, presented));
+  async function requireHookAuth(
+    id: string,
+    presented: string,
+    preauthenticated?: AuthenticatedHookPreview,
+  ) {
+    const auth = preauthenticated ?? (await authenticate(id, presented));
     if (!auth) throw new CommandError("not-found", "Webhook not found");
     return auth;
   }
 
-  const writeHook = async (
-    db: DbExecutor,
+  const otelState = new Map<
+    string,
+    { structureKey: string; lastFlushAt: number; pending?: OtelServiceTopologyDelta }
+  >();
+  const setOtelState = (
     projectId: string,
-    input: z.output<typeof monitoringSave>,
-    existing: boolean,
-    fields: {
-      name: string;
-      enabled: boolean;
-      delegatedBy: string;
-      instructions: string | null;
-      sourceAssignments: Awaited<ReturnType<typeof inputAssignmentsIn>>;
-    },
+    value: { structureKey: string; lastFlushAt: number; pending?: OtelServiceTopologyDelta },
   ) => {
-    if (existing) {
-      const [updated] = await db
-        .update(monitoringHook)
-        .set({ ...fields, version: query<number>`${monitoringHook.version}+1` })
-        .where(
-          and(
-            eq(monitoringHook.id, input.id),
-            eq(monitoringHook.projectId, projectId),
-            eq(monitoringHook.version, input.expectedVersion),
-          ),
-        )
-        .returning({ id: monitoringHook.id });
-      if (!updated) throw new CommandError("conflict", "Webhook changed. Reload before saving");
-      return;
+    otelState.delete(projectId);
+    if (otelState.size >= 256) {
+      const oldest = otelState.keys().next().value;
+      if (oldest !== undefined) otelState.delete(oldest);
     }
-    try {
-      await db.insert(monitoringHook).values({
-        ...fields,
-        id: input.id,
-        projectId,
-        version: 1,
-        secretDigest: monitoringDigest(hookKey(input.id, input.commandId)),
-      });
-    } catch (cause) {
-      if (isUniqueViolation(cause))
-        throw new CommandError("conflict", "Webhook changed. Reload before saving");
-      throw cause;
-    }
+    otelState.set(projectId, value);
   };
 
   return {
@@ -309,20 +351,27 @@ export function createMonitoringController(
           throw new CommandError("not-found", "Webhook not found");
         if ((old?.version ?? 0) !== input.expectedVersion)
           throw new CommandError("conflict", "Webhook changed. Reload before saving");
-        await writeHook(db, projectId, input, Boolean(old), {
-          name: input.name,
-          enabled: input.enabled,
-          delegatedBy: userId,
-          instructions: input.instructions,
-          sourceAssignments: await inputAssignmentsIn(
-            database,
-            db,
-            input.connectionIds,
-            projectId,
-            userId,
-          ),
+        await upsertHookIn(db, {
+          id: input.id,
+          projectId,
+          expectedVersion: input.expectedVersion,
+          existing: Boolean(old),
+          secretDigest: monitoringDigest(hookKey(input.id, input.commandId)),
+          fields: {
+            name: input.name,
+            enabled: input.enabled,
+            delegatedBy: userId,
+            instructions: input.instructions,
+            sourceAssignments: await inputAssignmentsIn(
+              database,
+              db,
+              input.connectionIds,
+              projectId,
+              userId,
+            ),
+          },
         });
-        await notifyInvalidation(db, scopes(projectId, ["inbox", "system", "inputs"]));
+        await notifyInvalidation(db, monitoringScopes(projectId, ["inbox", "system", "inputs"]));
         return { url: old ? null : hookUrl(input.id, input.commandId) };
       });
     },
@@ -355,14 +404,14 @@ export function createMonitoringController(
           )
           .returning({ id: monitoringHook.id });
         if (!updated) {
-          const [exists] = await db
+          const [existing] = await db
             .select({ id: monitoringHook.id })
             .from(monitoringHook)
             .where(and(eq(monitoringHook.id, id), eq(monitoringHook.projectId, projectId)));
-          if (!exists) throw new CommandError("not-found", "Webhook not found");
+          if (!existing) throw new CommandError("not-found", "Webhook not found");
           throw new CommandError("conflict", "Webhook changed. Reload before changing it");
         }
-        await notifyInvalidation(db, scopes(projectId, ["inbox", "system", "inputs"]));
+        await notifyInvalidation(db, monitoringScopes(projectId, ["inbox", "system", "inputs"]));
         return { url: action === "rotate" ? hookUrl(id, input.commandId) : null };
       });
     },
@@ -371,29 +420,29 @@ export function createMonitoringController(
       id: string,
       presented: string,
       signals: MonitoringSignal[],
-      pre?: AuthenticatedHookPreview,
+      preauthenticated?: AuthenticatedHookPreview,
     ) {
-      const auth = await requireAuth(id, presented, pre);
+      const auth = await requireHookAuth(id, presented, preauthenticated);
       if (!rateLimiter.consume(id))
         return { projectId: auth.projectId, limited: true, accepted: 0, duplicates: 0, ignored: 0 };
-      const res = await hookLocks.run(id, () =>
+      const result = await monitoringHookLocks.run(id, () =>
         database.db.transaction(async (db) => ({
           projectId: auth.projectId,
           limited: false,
           ...(await ingestIncidentSignals(db, auth, id, signals, true)),
         })),
       );
-      if (res.accepted) wake(res.projectId);
-      return res;
+      if (result.accepted) wake(result.projectId);
+      return result;
     },
 
     async receiveOtel(
       id: string,
       presented: string,
       rawPayload: unknown,
-      pre?: AuthenticatedHookPreview,
+      preauthenticated?: AuthenticatedHookPreview,
     ) {
-      const preview = await requireAuth(id, presented, pre);
+      const preview = await requireHookAuth(id, presented, preauthenticated);
       if (!rateLimiter.consume(id))
         return {
           projectId: preview.projectId,
@@ -402,31 +451,58 @@ export function createMonitoringController(
           servicesObserved: 0,
         };
       const parsed = parseOtlpTraces(rawPayload);
-      const outcome = await hookLocks.run(preview.projectId, () =>
+      const outcome = await monitoringHookLocks.run(preview.projectId, () =>
         database.db.transaction(async (db) => {
-          const counts = await ingestIncidentSignals(db, preview, id, parsed.signals, false);
+          const incidentCounts = await ingestIncidentSignals(
+            db,
+            preview,
+            id,
+            parsed.signals,
+            false,
+          );
           if (parsed.serviceTelemetry.services.length || parsed.serviceTelemetry.edges.length) {
-            const [existing] = await db
-              .select({ otelTopology: project.otelTopology })
-              .from(project)
-              .where(eq(project.id, preview.projectId))
-              .limit(1);
-            const merged = mergeObservedOtelTopology(
-              (existing?.otelTopology ?? undefined) as OtelServiceTopologyDelta | undefined,
-              parsed.serviceTelemetry,
-            );
-            if (!Bun.deepEquals(merged, existing?.otelTopology ?? null)) {
-              await db
-                .update(project)
-                .set({ otelTopology: merged, updatedAt: new Date() })
-                .where(eq(project.id, preview.projectId));
-              await notifyInvalidation(db, scopes(preview.projectId, ["system", "inputs"]));
+            const now = Date.now();
+            const tracked = otelState.get(preview.projectId);
+            const combinedDelta = tracked?.pending
+              ? mergeObservedOtelTopology(tracked.pending, parsed.serviceTelemetry)
+              : parsed.serviceTelemetry;
+            const deltaStructure = otelStructureKey(combinedDelta);
+            const steadyOnly =
+              tracked !== undefined &&
+              now - tracked.lastFlushAt < OTEL_STEADY_FLUSH_MS &&
+              deltaStructure === tracked.structureKey;
+            if (steadyOnly) {
+              tracked.pending = combinedDelta;
+            } else {
+              const [existing] = await db
+                .select({ otelTopology: project.otelTopology })
+                .from(project)
+                .where(eq(project.id, preview.projectId))
+                .limit(1);
+              const prevTopology = (existing?.otelTopology ?? undefined) as
+                | OtelServiceTopologyDelta
+                | undefined;
+              const merged = mergeObservedOtelTopology(prevTopology, combinedDelta);
+              if (!Bun.deepEquals(merged, existing?.otelTopology ?? null)) {
+                await db
+                  .update(project)
+                  .set({ otelTopology: merged, updatedAt: new Date() })
+                  .where(eq(project.id, preview.projectId));
+                await notifyInvalidation(
+                  db,
+                  monitoringScopes(preview.projectId, ["system", "inputs"]),
+                );
+              }
+              setOtelState(preview.projectId, {
+                structureKey: otelStructureKey(merged),
+                lastFlushAt: now,
+              });
             }
           }
           return {
             projectId: preview.projectId,
             limited: false,
-            incidentsAccepted: counts.accepted,
+            incidentsAccepted: incidentCounts.accepted,
             servicesObserved: parsed.serviceTelemetry.services.length,
           };
         }),

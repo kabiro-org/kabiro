@@ -135,12 +135,13 @@ describe("Substrate resources, configuration, and lifecycle", () => {
     expect([
       await control.deleteActorTemplate({ atespace, name: "tpl-1" }),
       await control.deleteActorTemplate({ atespace, name: "tpl-1" }),
-    ]).toEqual([true, true]);
+    ]).toEqual([true, false]);
     expect(calls).toEqual([
       "CreateActorEgressPolicy",
       "CreateActorEgressPolicy",
+      "GetActorTemplate",
       "DeleteActorTemplate",
-      "DeleteActorTemplate",
+      "GetActorTemplate",
     ]);
 
     const projSpace = `proj-${crypto.randomUUID().replaceAll("-", "")}`;

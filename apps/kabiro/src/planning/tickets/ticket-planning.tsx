@@ -8,8 +8,8 @@ import type { TechnicalDesignRevision } from "../../coding/change/contracts";
 import { plainErrorMessage } from "../../shared/command-error";
 import { MarkdownReader } from "../editor/markdown-reader";
 import { readLocalDraft, removeLocalDraft, scopedSignal, writeLocalDraft } from "../local-draft";
+import { formatTechnicalDesignHTML } from "./technical-design-html";
 import {
-  formatTechnicalDesignHTML,
   technicalDesignStale,
   technicalDraftInput,
   validateTechnicalDesignForSave,

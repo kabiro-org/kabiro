@@ -9,6 +9,7 @@ import {
   buildBrowserCallInput,
   buildBrowserResultInput,
 } from "#domain/agent-execution";
+import { type ReviewCue, reviewCueSchema } from "#domain/review";
 import {
   RuntimeParentOperationError,
   runtimeBuildBrowserToken,
@@ -17,10 +18,11 @@ import {
 import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { createReviewMedia, maximumRecordingBytes } from "../../coding/review/api";
 import type { createSubstrateBrowsers } from "../../coding/runtime/api";
+import { createWorkWatch } from "../../shared/run-bounded";
 import { reportFailure } from "../../platform/server/failure-log";
 import { ComputeCapacityError } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
-import { createWorkWatch, runBounded } from "../../shared/run-bounded";
+import { runBounded } from "../../shared/run-bounded";
 import {
   createAgentTurnStore,
   DISPATCHED_TURN_STATES,
@@ -50,17 +52,44 @@ type BrowserSession = {
   state: "active" | "closed";
 };
 type BrowserAction = "browser-call" | "browser-recording-start" | "browser-recording-finish";
+type SessionRuntimeState = {
+  app: string;
+  pagePath: string;
+  snapshotLabels: Map<string, string>;
+  cues: ReviewCue[];
+};
 
 const LIVE_RECORDING_STATES: Array<"intended" | "recording"> = ["intended", "recording"];
 const REOPENABLE_PARENT =
   /^browser (?:session|execution authority ended|control connection ended|tool exceeded)/;
-const sessionIdForTurn = (turnID: string) => deterministicUuidV5(`kabiro-browser-v1:${turnID}`);
-const manifestSchema = z.object({
+const CUE_LABEL_ROLES = new Set([
+  "button",
+  "link",
+  "textbox",
+  "searchbox",
+  "combobox",
+  "checkbox",
+  "radio",
+  "switch",
+  "tab",
+  "menuitem",
+  "menuitemcheckbox",
+  "menuitemradio",
+  "option",
+  "slider",
+  "spinbutton",
+  "treeitem",
+  "heading",
+]);
+const SNAPSHOT_LINE = /^\s*-?\s*([A-Za-z]+)\s+"((?:[^"\\]|\\.)*)"[^\n]*\[ref=(@?e[0-9]{1,8})\]/;
+const browserSessionIdForTurn = (turnID: string) =>
+  deterministicUuidV5(`kabiro-browser-v1:${turnID}`);
+const recordingManifestInput = z.object({
   bytes: z.number().int().positive().max(maximumRecordingBytes),
   durationMs: z.number().int().nonnegative(),
   note: z.literal("Unchanged frames shortened.").optional(),
 });
-const workerResultSchema = z.strictObject({
+const workerResultInput = z.strictObject({
   isError: z.boolean().optional(),
   content: buildBrowserResultInput.shape.content,
   page: z.string().min(1).max(2_048).optional(),
@@ -68,16 +97,20 @@ const workerResultSchema = z.strictObject({
   structuredContent: buildBrowserResultInput.shape.structuredContent,
 });
 
-const opPayload = (s: BrowserSession, action: BrowserAction, call?: BuildBrowserCall) => ({
+const buildOperationPayload = (
+  session: BrowserSession,
+  action: BrowserAction,
+  call?: BuildBrowserCall,
+) => ({
   operationId: crypto.randomUUID(),
   action,
-  runtimeAttemptId: s.attemptID,
-  generation: s.generation,
+  runtimeAttemptId: session.attemptID,
+  generation: session.generation,
   data: JSON.stringify({
-    sessionId: s.id,
-    turnId: s.turnID,
-    agentSessionId: s.agentSessionID,
-    ownerId: s.ownerID,
+    sessionId: session.id,
+    turnId: session.turnID,
+    agentSessionId: session.agentSessionID,
+    ownerId: session.ownerID,
     call: call ?? { name: "", arguments: {} },
   }),
 });
@@ -90,39 +123,120 @@ export function classifyBrowserFailure(cause: unknown): string | null {
     return REOPENABLE_PARENT.test(cause.message)
       ? "Browser session ended; open a fresh browser session."
       : null;
-  return cause instanceof Error && cause.message.startsWith("Native Browser")
-    ? cause.message
-    : null;
+  if (cause instanceof Error && cause.message.startsWith("Native Browser")) return cause.message;
+  return null;
 }
 
-function verifyWebMStream(body: ReadableStream<Uint8Array>, expectedBytes: number) {
-  const hdr = new Uint8Array(4);
-  let [filled, seen] = [0, 0];
+const round4 = (v: number) => Math.round(v * 10_000) / 10_000;
+const sanitizeCueLabel = (raw: string) =>
+  raw.trim().replace(/\s+/g, " ").slice(0, 60).trim() || undefined;
+const normalizeRef = (uid: string) => (uid.startsWith("@") ? uid : `@${uid}`);
+
+function extractSnapshotLabels(content: BuildBrowserResult["content"]): Map<string, string> {
+  const labels = new Map<string, string>();
+  for (const item of content) {
+    if (item.type !== "text" || !item.text) continue;
+    for (const line of item.text.split("\n")) {
+      if (labels.size >= 512) return labels;
+      const [, role, text, ref] = SNAPSHOT_LINE.exec(line) ?? [];
+      if (!role || text === undefined || !ref || !CUE_LABEL_ROLES.has(role.toLowerCase())) continue;
+      const label = sanitizeCueLabel(text.replace(/\\"/g, '"').replace(/\\\\/g, "\\"));
+      if (label) labels.set(normalizeRef(ref), label);
+    }
+  }
+  return labels;
+}
+
+function recordObservationCue(
+  state: SessionRuntimeState,
+  call: BuildBrowserCall,
+  content: BuildBrowserResult["content"],
+  tMs: number | undefined,
+) {
+  if (call.name === "browser_snapshot") {
+    const parsed = extractSnapshotLabels(content);
+    if (parsed.size > 0) state.snapshotLabels = parsed;
+    return;
+  }
+  if (call.name === "browser_open") state.snapshotLabels.clear();
+  if (tMs === undefined || state.cues.length >= 256) return;
+  const push = (cue: ReviewCue) => {
+    const parsed = reviewCueSchema.safeParse(cue);
+    if (parsed.success) state.cues.push(parsed.data);
+  };
+  if (call.name === "browser_open") {
+    const label = sanitizeCueLabel(state.pagePath);
+    push({ tMs, kind: "navigate", ...(label ? { label } : {}) });
+  } else if (call.name === "browser_click" || call.name === "browser_fill") {
+    const label = state.snapshotLabels.get(normalizeRef(call.arguments.uid));
+    push({
+      tMs,
+      kind: call.name === "browser_fill" ? "fill" : "click",
+      ...(label ? { label } : {}),
+    });
+  } else if (call.name === "browser_press_key") {
+    const label = sanitizeCueLabel(call.arguments.key);
+    if (label) push({ tMs, kind: "key", label });
+  } else if (call.name === "browser_resize") {
+    push({
+      tMs,
+      kind: "viewport",
+      region: {
+        x: 0,
+        y: 0,
+        width: round4(Math.min(1, call.arguments.width / 1280)),
+        height: round4(Math.min(1, call.arguments.height / 720)),
+      },
+    });
+  }
+}
+
+function verifyWebMStream(
+  body: ReadableStream<Uint8Array>,
+  expectedBytes: number,
+): ReadableStream<Uint8Array> {
+  const header = new Uint8Array(4);
+  let headerFilled = 0;
+  let seenBytes = 0;
   return body.pipeThrough(
     new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, ctrl) {
-        seen += chunk.byteLength;
-        if (seen > expectedBytes)
-          return ctrl.error(new CommandError("conflict", "Recording exceeds declared size"));
-        if (filled < 4) {
-          const take = Math.min(4 - filled, chunk.byteLength);
-          hdr.set(chunk.subarray(0, take), filled);
-          filled += take;
-          if (filled < 4) return;
-          if (new DataView(hdr.buffer).getUint32(0) !== 0x1a45dfa3)
-            return ctrl.error(new CommandError("conflict", "Recording is not WebM"));
-          ctrl.enqueue(hdr.slice());
-          if (take < chunk.byteLength) ctrl.enqueue(chunk.subarray(take));
+      transform(chunk, controller) {
+        seenBytes += chunk.byteLength;
+        if (seenBytes > expectedBytes)
+          return controller.error(new CommandError("conflict", "Recording exceeds declared size"));
+        if (headerFilled < 4) {
+          const take = Math.min(4 - headerFilled, chunk.byteLength);
+          header.set(chunk.subarray(0, take), headerFilled);
+          headerFilled += take;
+          if (headerFilled < 4) return;
+          const magic =
+            (((header[0] ?? 0) << 24) |
+              ((header[1] ?? 0) << 16) |
+              ((header[2] ?? 0) << 8) |
+              (header[3] ?? 0)) >>>
+            0;
+          if (magic !== 0x1a45dfa3)
+            return controller.error(new CommandError("conflict", "Recording is not WebM"));
+          controller.enqueue(header.slice());
+          if (take < chunk.byteLength) controller.enqueue(chunk.subarray(take));
           return;
         }
-        ctrl.enqueue(chunk);
+        controller.enqueue(chunk);
       },
-      flush(ctrl) {
-        if (filled < 4 || seen !== expectedBytes)
-          ctrl.error(new CommandError("conflict", "Recording is not WebM"));
+      flush(controller) {
+        if (headerFilled < 4 || seenBytes !== expectedBytes)
+          controller.error(new CommandError("conflict", "Recording is not WebM"));
       },
     }),
   );
+}
+
+function parseWorkerResult(data: string | undefined) {
+  if (!data) throw new CommandError("conflict", "Browser result unavailable");
+  const parsed = workerResultInput.safeParse(JSON.parse(data));
+  if (!parsed.success)
+    throw new CommandError("conflict", "Browser returned an invalid observation schema");
+  return parsed.data;
 }
 
 export function createBuildBrowserController(
@@ -132,19 +246,10 @@ export function createBuildBrowserController(
   media = createReviewMedia(database),
 ) {
   const turns = createAgentTurnStore(database);
-  const states = new Map<string, { app: string; pagePath: string }>();
+  const sessionStates = new Map<string, SessionRuntimeState>();
   const sessions = new Map<string, BrowserSession>();
   const pendingCleanup = new Map<string, BrowserSession>();
-  const closedIDs = new Set<string>();
-
-  const makeSession = (
-    p: Omit<BrowserSession, "ordinal" | "ownerID" | "state">,
-  ): BrowserSession => ({
-    ...p,
-    ordinal: 1,
-    ownerID: p.turnID,
-    state: closedIDs.has(p.id) ? "closed" : "active",
-  });
+  const closedSessionIDs = new Set<string>();
 
   async function interruptRecordings(
     target:
@@ -153,21 +258,32 @@ export function createBuildBrowserController(
       | { kind: "turn"; turnID: string },
     reason: string,
   ) {
-    const filter =
+    const scopeFilter =
       target.kind === "recording"
         ? eq(reviewMedia.id, target.id)
-        : eq(
-            reviewMedia.browserSessionId,
-            target.kind === "session" ? target.sessionID : sessionIdForTurn(target.turnID),
-          );
-    const rows = await database.db
+        : target.kind === "session"
+          ? eq(reviewMedia.browserSessionId, target.sessionID)
+          : eq(reviewMedia.browserSessionId, browserSessionIdForTurn(target.turnID));
+    const interrupted = await database.db
       .update(reviewMedia)
       .set({ state: "unavailable", reason })
-      .where(and(filter, inArray(reviewMedia.state, LIVE_RECORDING_STATES)))
+      .where(and(scopeFilter, inArray(reviewMedia.state, LIVE_RECORDING_STATES)))
       .returning({ changeId: reviewMedia.changeId })
       .catch(() => []);
-    for (const cid of new Set(rows.map((r) => r.changeId)))
-      await notifyChangeById(database.db, cid).catch(() => {});
+    for (const changeId of new Set(interrupted.map((r) => r.changeId)))
+      await notifyChangeById(database.db, changeId).catch(() => {});
+  }
+
+  async function dispatch(
+    session: BrowserSession,
+    action: BrowserAction,
+    call?: BuildBrowserCall,
+    signal?: AbortSignal,
+  ) {
+    signal?.throwIfAborted();
+    if (action === "browser-call" && call?.name === "browser_open")
+      await native.prepare(session, signal);
+    return native.operation(session, buildOperationPayload(session, action, call), signal);
   }
 
   async function beginRecording(session: BrowserSession) {
@@ -204,14 +320,16 @@ export function createBuildBrowserController(
       if (intent?.state !== "intended") return;
       id = intent.id;
       await notifyChangeById(database.db, intent.changeId);
-      const out = await native.operation(session, opPayload(session, "browser-recording-start"));
-      const started = z.object({ startedAt: z.iso.datetime() }).parse(JSON.parse(out.data ?? ""));
-      const [rec] = await database.db
+      const output = await dispatch(session, "browser-recording-start");
+      const started = z
+        .object({ startedAt: z.iso.datetime() })
+        .parse(JSON.parse(output.data ?? ""));
+      const [recording] = await database.db
         .update(reviewMedia)
         .set({ state: "recording", createdAt: query`${started.startedAt}::timestamptz` })
         .where(and(eq(reviewMedia.id, id), eq(reviewMedia.state, "intended")))
         .returning({ changeId: reviewMedia.changeId });
-      if (rec) await notifyChangeById(database.db, rec.changeId);
+      if (recording) await notifyChangeById(database.db, recording.changeId);
     } catch (cause) {
       reportFailure("browser.recording-start")(cause);
       if (id)
@@ -223,7 +341,7 @@ export function createBuildBrowserController(
   }
 
   async function finishRecording(session: BrowserSession, signal?: AbortSignal) {
-    const [rec] = await database.db
+    const [recording] = await database.db
       .select({ id: reviewMedia.id })
       .from(reviewMedia)
       .where(
@@ -233,46 +351,50 @@ export function createBuildBrowserController(
           eq(reviewMedia.state, "recording"),
         ),
       );
-    if (!rec) return;
+    if (!recording) return;
     try {
-      const sig = signal
+      const finishSignal = signal
         ? AbortSignal.any([signal, AbortSignal.timeout(45_000)])
         : AbortSignal.timeout(45_000);
-      const out = await native.operation(
-        session,
-        opPayload(session, "browser-recording-finish"),
-        sig,
-      );
-      const manifest = manifestSchema.parse(JSON.parse(out.data ?? ""));
+      const output = await dispatch(session, "browser-recording-finish", undefined, finishSignal);
+      const manifest = recordingManifestInput.parse(JSON.parse(output.data ?? ""));
       let proof: { id: string; bytes: number };
       if (native.openRecordingStream && media.stageStream) {
-        const opened = await native.openRecordingStream(session, manifest.bytes, sig);
+        const opened = await native.openRecordingStream(session, manifest.bytes, finishSignal);
         if (opened.contentLength !== undefined && opened.contentLength !== manifest.bytes) {
           await opened.body.cancel().catch(() => {});
           throw new Error("Recording size does not match manifest");
         }
-        proof = await media.stageStream(
-          rec.id,
-          verifyWebMStream(opened.body, manifest.bytes),
-          manifest.bytes,
-          sig,
-        );
+        const verified = verifyWebMStream(opened.body, manifest.bytes);
+        proof = await media.stageStream(recording.id, verified, manifest.bytes, finishSignal);
       } else {
         if (!native.downloadRecording)
           throw new Error("Native Browser recording download is unavailable");
-        const bytes = await native.downloadRecording(session, manifest.bytes, sig);
+        const bytes = await native.downloadRecording(session, manifest.bytes, finishSignal);
         if (bytes.byteLength !== manifest.bytes || bytes.readUInt32BE(0) !== 0x1a45dfa3)
           throw new Error("Recording is not WebM");
-        proof = await media.stage(rec.id, bytes);
+        proof = await media.stage(recording.id, bytes);
       }
       signal?.throwIfAborted();
+      const rawCues = sessionStates.get(session.id)?.cues ?? [];
+      const cues = rawCues.length
+        ? rawCues
+            .map((cue) => ({
+              ...cue,
+              tMs: Math.max(
+                0,
+                manifest.durationMs > 0 ? Math.min(cue.tMs, manifest.durationMs) : cue.tMs,
+              ),
+            }))
+            .sort((a, b) => a.tMs - b.tMs)
+        : undefined;
       await database.db.transaction((tx) =>
-        media.complete(proof, manifest.durationMs, tx, manifest.note),
+        media.complete(proof, manifest.durationMs, tx, manifest.note, cues),
       );
     } catch (cause) {
       reportFailure("browser.recording-finish")(cause);
       await interruptRecordings(
-        { kind: "recording", id: rec.id },
+        { kind: "recording", id: recording.id },
         "QA recording unavailable. App observations and review results are separate.",
       );
     }
@@ -281,8 +403,8 @@ export function createBuildBrowserController(
   const cleanupWatch = createWorkWatch<string>((id) => void closeSession(id).catch(() => {}));
 
   async function closeSession(id: string) {
-    states.delete(id);
-    closedIDs.add(id);
+    sessionStates.delete(id);
+    closedSessionIDs.add(id);
     const active = sessions.get(id) ?? pendingCleanup.get(id);
     if (!active) return;
     const closed: BrowserSession = { ...active, state: "closed" };
@@ -301,37 +423,35 @@ export function createBuildBrowserController(
     );
   }
 
-  async function closeMatching(pred: (s: BrowserSession) => boolean) {
+  async function closeMatching(predicate: (session: BrowserSession) => boolean) {
     const ids = new Set<string>();
-    for (const [id, s] of sessions) if (pred(s)) ids.add(id);
-    for (const [id, s] of pendingCleanup) if (pred(s)) ids.add(id);
-    await runBounded([...ids], 4, closeSession);
+    for (const [id, session] of sessions) if (predicate(session)) ids.add(id);
+    for (const [id, session] of pendingCleanup) if (predicate(session)) ids.add(id);
+    await runBounded([...ids], 4, (id) => closeSession(id));
     return ids.size > 0;
   }
 
-  const parseWorker = (data: string | undefined) => {
-    if (!data) throw new CommandError("conflict", "Browser result unavailable");
-    const parsed = workerResultSchema.safeParse(JSON.parse(data));
-    if (!parsed.success)
-      throw new CommandError("conflict", "Browser returned an invalid observation schema");
-    return parsed.data;
-  };
-
-  const recordState = (
-    id: string,
+  function updateSessionState(
+    sessionId: string,
     call: BuildBrowserCall,
-    page: string | undefined,
+    result: z.infer<typeof workerResultInput>,
     fallbackApp: string,
-  ) => {
-    const prev = states.get(id) ?? { app: fallbackApp, pagePath: "/" };
-    const next = {
-      app: call.name === "browser_open" ? call.arguments.app : prev.app,
-      pagePath:
-        page ?? (call.name === "browser_open" ? (call.arguments.path ?? "/") : prev.pagePath),
+  ) {
+    const state = sessionStates.get(sessionId) ?? {
+      app: fallbackApp,
+      pagePath: "/",
+      snapshotLabels: new Map<string, string>(),
+      cues: [],
     };
-    states.set(id, next);
-    return next;
-  };
+    if (call.name === "browser_open") {
+      state.app = call.arguments.app;
+      state.pagePath = call.arguments.path ?? "/";
+    }
+    if (result.page) state.pagePath = result.page;
+    sessionStates.set(sessionId, state);
+    recordObservationCue(state, call, result.content, result.recordingTimeMs);
+    return state;
+  }
 
   async function runToolCall(
     session: BrowserSession,
@@ -340,22 +460,26 @@ export function createBuildBrowserController(
   ): Promise<BuildBrowserResult> {
     if (call.name === "browser_open") await native.prepare(session, signal);
     const targetApp =
-      call.name === "browser_open" ? call.arguments.app : states.get(session.id)?.app;
+      call.name === "browser_open" ? call.arguments.app : sessionStates.get(session.id)?.app;
     const obsAbort = new AbortController();
-    const obsSig = signal ? AbortSignal.any([signal, obsAbort.signal]) : obsAbort.signal;
-    const inspectP =
-      native.inspect && targetApp ? native.inspect(session, targetApp, obsSig) : undefined;
-    void inspectP?.catch(() => {});
+    const obsSignal = signal ? AbortSignal.any([signal, obsAbort.signal]) : obsAbort.signal;
+    const inspectPromise =
+      native.inspect && targetApp ? native.inspect(session, targetApp, obsSignal) : undefined;
+    void inspectPromise?.catch(() => {});
 
-    const out = await native.operation(session, opPayload(session, "browser-call", call), signal);
+    const output = await native.operation(
+      session,
+      buildOperationPayload(session, "browser-call", call),
+      signal,
+    );
     signal?.throwIfAborted();
-    const result = parseWorker(out.data);
+    const result = parseWorkerResult(output.data);
     if (result.isError) {
       obsAbort.abort();
       return {
         isError: true,
         content: [
-          ...result.content.filter((i) => i.type === "text").slice(0, 15),
+          ...result.content.filter((item) => item.type === "text").slice(0, 15),
           {
             type: "text",
             text: "Inspect a fresh browser_snapshot before issuing another UI action. The existing browser remains available for observation, but no successful inspection is claimed by this error. Do not repeat navigation or replay an unconfirmed mutation.",
@@ -364,16 +488,16 @@ export function createBuildBrowserController(
       };
     }
 
-    const next = recordState(session.id, call, result.page, targetApp ?? "");
-    const baseCtx = inspectP ? await inspectP : result.structuredContent;
-    if (!baseCtx)
+    const state = updateSessionState(session.id, call, result, targetApp ?? "");
+    const baseContext = inspectPromise ? await inspectPromise : result.structuredContent;
+    if (!baseContext)
       throw new CommandError("conflict", "Browser returned an invalid observation schema");
     const finalResult = buildBrowserResultInput.parse({
       content: result.content,
       structuredContent: {
-        ...baseCtx,
+        ...baseContext,
         changeId: session.changeID,
-        ...(next.pagePath ? { page: next.pagePath } : {}),
+        ...(state.pagePath ? { page: state.pagePath } : {}),
         ...(result.recordingTimeMs !== undefined
           ? { recordingTimeMs: result.recordingTimeMs }
           : {}),
@@ -383,9 +507,60 @@ export function createBuildBrowserController(
     return finalResult;
   }
 
+  async function executeCall(
+    session: BrowserSession,
+    input: unknown,
+    signal?: AbortSignal,
+  ): Promise<BuildBrowserResult> {
+    const call = buildBrowserCallInput.parse(input);
+    const [reported] = await database.db
+      .select({ id: verification.reviewId })
+      .from(verification)
+      .where(
+        and(eq(verification.reviewTurnId, session.turnID), isNotNull(verification.reviewResult)),
+      );
+    if (reported)
+      throw new CommandError(
+        "conflict",
+        "Review report is already recorded. Finish this review without further App actions.",
+      );
+    if (session.state === "closed")
+      throw new CommandError(
+        "conflict",
+        "The browser session ended. Start a new authorized turn to continue inspection.",
+      );
+    try {
+      if (call.name === "browser_http_observations" && native.httpObservations && native.inspect) {
+        const existing = sessionStates.get(session.id);
+        if (!existing?.app)
+          throw new CommandError("conflict", "Open a declared App before inspecting it");
+        const page = native.httpObservations(session, existing.app, call.arguments.after ?? 0);
+        const ctx = await native.inspect(session, existing.app, signal);
+        signal?.throwIfAborted();
+        return buildBrowserResultInput.parse({
+          content: [{ type: "text", text: JSON.stringify(page) }],
+          structuredContent: {
+            ...ctx,
+            changeId: session.changeID,
+            ...(existing.pagePath ? { page: existing.pagePath } : {}),
+          },
+        });
+      }
+      return await runToolCall(session, call, signal);
+    } catch (cause) {
+      reportFailure("browser.execute-call")(cause);
+      await closeSession(session.id);
+      const failure = classifyBrowserFailure(cause);
+      throw new CommandError(
+        "conflict",
+        `Browser inspection was not confirmed${failure ? `: ${failure}` : ""}. Do not replay a UI mutation without checking the App; start a new authorized turn if its browser has ended.`,
+      );
+    }
+  }
+
   return {
     async prepare(turnID: string) {
-      const id = sessionIdForTurn(turnID);
+      const id = browserSessionIdForTurn(turnID);
       let session: BrowserSession | undefined;
       let runtimeConfig: unknown;
       const allowed = await turns.validateExecution(turnID, async (db) => {
@@ -400,25 +575,29 @@ export function createBuildBrowserController(
           .where(eq(agentTurn.id, turnID));
         if (!turn) throw new CommandError("conflict", "Build admission was not found");
         if (!turn.promptID || !turn.attemptID || !turn.changeID || !turn.agentSessionID) return;
-        const [att] = await db
+        const [attempt] = await db
           .select({
             id: runtimeAttempt.id,
             generation: runtimeAttempt.generation,
-            spec: runtimeAttempt.spec,
+            runtimeConfig: runtimeAttempt.spec,
           })
           .from(runtimeAttempt)
           .where(eq(runtimeAttempt.id, turn.attemptID));
-        if (!att) return;
-        session = makeSession({
+        if (!attempt) return;
+        const next: BrowserSession = {
           id,
+          ordinal: 1,
           turnID,
           changeID: turn.changeID,
-          attemptID: att.id,
-          generation: Number(att.generation),
+          attemptID: attempt.id,
+          generation: Number(attempt.generation),
           agentSessionID: turn.agentSessionID,
-        });
-        if (session.state === "active") sessions.set(id, session);
-        runtimeConfig = att.spec;
+          ownerID: turnID,
+          state: closedSessionIDs.has(id) ? "closed" : "active",
+        };
+        if (next.state === "active") sessions.set(id, next);
+        session = next;
+        runtimeConfig = attempt.runtimeConfig;
       });
       if (!allowed || session?.state !== "active")
         throw new CommandError("conflict", "Browser requires the current admitted Build execution");
@@ -432,15 +611,14 @@ export function createBuildBrowserController(
         runtimeBearer: runtimeBuildBrowserToken(secret, session.attemptID, session.generation),
       };
     },
-
     async authorizeRuntime(
       attemptID: string,
       turnID: string,
       authorization: string | null,
       purpose: "browser" | "facade" = "browser",
-    ) {
-      const id = sessionIdForTurn(turnID);
-      if (purpose !== "facade" && closedIDs.has(id)) return null;
+    ): Promise<{ session: BrowserSession } | null> {
+      const id = browserSessionIdForTurn(turnID);
+      if (purpose !== "facade" && closedSessionIDs.has(id)) return null;
       const [row] = await database.db
         .select({
           turnId: agentTurn.id,
@@ -471,92 +649,47 @@ export function createBuildBrowserController(
         )
       )
         return null;
-      const session = makeSession({
+      const state: "active" | "closed" = closedSessionIDs.has(id) ? "closed" : "active";
+      const session: BrowserSession = {
         id,
+        ordinal: 1,
         turnID: row.turnId,
         changeID: row.changeId,
         attemptID,
         generation: Number(row.generation),
         agentSessionID: row.agentSessionId,
-      });
-      if (session.state === "active" && !sessions.has(id)) sessions.set(id, session);
+        ownerID: row.turnId,
+        state,
+      };
+      if (state === "active" && !sessions.has(id)) sessions.set(id, session);
       return { session };
     },
-
-    async call(
-      session: BrowserSession,
-      input: unknown,
-      signal?: AbortSignal,
-    ): Promise<BuildBrowserResult> {
-      const call = buildBrowserCallInput.parse(input);
-      const [reported] = await database.db
-        .select({ id: verification.reviewId })
-        .from(verification)
-        .where(
-          and(eq(verification.reviewTurnId, session.turnID), isNotNull(verification.reviewResult)),
-        );
-      if (reported)
-        throw new CommandError(
-          "conflict",
-          "Review report is already recorded. Finish this review without further App actions.",
-        );
-      if (session.state === "closed")
-        throw new CommandError(
-          "conflict",
-          "The browser session ended. Start a new authorized turn to continue inspection.",
-        );
+    call: executeCall,
+    async finishTurnRecording(turnID: string, signal?: AbortSignal) {
       try {
-        if (
-          call.name === "browser_http_observations" &&
-          native.httpObservations &&
-          native.inspect
-        ) {
-          const cur = states.get(session.id);
-          if (!cur?.app)
-            throw new CommandError("conflict", "Open a declared App before inspecting it");
-          const page = native.httpObservations(session, cur.app, call.arguments.after ?? 0);
-          const ctx = await native.inspect(session, cur.app, signal);
-          signal?.throwIfAborted();
-          return buildBrowserResultInput.parse({
-            content: [{ type: "text", text: JSON.stringify(page) }],
-            structuredContent: {
-              ...ctx,
-              changeId: session.changeID,
-              ...(cur.pagePath ? { page: cur.pagePath } : {}),
-            },
-          });
-        }
-        return await runToolCall(session, call, signal);
-      } catch (cause) {
-        reportFailure("browser.execute-call")(cause);
-        await closeSession(session.id);
-        const failure = classifyBrowserFailure(cause);
-        throw new CommandError(
-          "conflict",
-          `Browser inspection was not confirmed${failure ? `: ${failure}` : ""}. Do not replay a UI mutation without checking the App; start a new authorized turn if its browser has ended.`,
-        );
+        const active = sessions.get(browserSessionIdForTurn(turnID));
+        if (active && active.state === "active") await finishRecording(active, signal);
+      } catch {
+        // Media failure must not change the QA verdict or block exact cleanup.
       }
     },
-
-    async finishTurnRecording(turnID: string, signal?: AbortSignal) {
-      const active = sessions.get(sessionIdForTurn(turnID));
-      if (active?.state === "active") await finishRecording(active, signal).catch(() => {});
-    },
     async closeTurn(turnID: string) {
-      closedIDs.add(sessionIdForTurn(turnID));
+      closedSessionIDs.add(browserSessionIdForTurn(turnID));
       await interruptRecordings(
         { kind: "turn", turnID },
         "Recording interrupted. No App actions were repeated.",
       );
       await closeMatching((s) => s.turnID === turnID);
     },
-    closeChange: async (changeID: string) =>
-      void (await closeMatching((s) => s.changeID === changeID)),
+    closeChange: async (changeID: string) => {
+      await closeMatching((s) => s.changeID === changeID);
+    },
     reconcileCleanup: () => closeMatching((s) => pendingCleanup.has(s.id)),
-    recover: async (attemptID?: string) =>
-      void (await closeMatching(
-        (s) => attemptID === undefined || (s.attemptID === attemptID && pendingCleanup.has(s.id)),
-      )),
+    recover: async (attemptID?: string) => {
+      await closeMatching((s) =>
+        attemptID === undefined ? true : s.attemptID === attemptID && pendingCleanup.has(s.id),
+      );
+    },
     close: cleanupWatch.close,
   };
 }
