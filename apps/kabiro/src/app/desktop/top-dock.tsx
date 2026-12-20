@@ -342,7 +342,7 @@ function DockWallpaperSection() {
                   onClick={() => void windowState.chooseDesktopBackground(bg.key)}
                 >
                   <img
-                    src={`/art/${bg.key}-thumb.jpg`}
+                    src={`/art/${bg.key}-thumb.webp`}
                     alt=""
                     loading="lazy"
                     class="pointer-events-none block size-full object-cover"

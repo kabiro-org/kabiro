@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { createRoot } from "solid-js";
 import type { TicketDocumentRevision } from "../../coding/change/contracts";
 import * as state from "./ticket-section-state";
-import { formatTechnicalDesignHTML, validateTechnicalDesignForSave } from "./ticket-section-state";
+import { formatTechnicalDesignHTML } from "./technical-design-html";
+import { validateTechnicalDesignForSave } from "./ticket-section-state";
 import {
   canShowReviewFeedback,
   createTicketWorkspaceActions,

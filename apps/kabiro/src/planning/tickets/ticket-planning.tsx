@@ -10,8 +10,8 @@ import { plainErrorMessage } from "../../shared/command-error";
 import { createVersionedDraft, removeLocalDraft } from "../document-draft";
 import { MarkdownReader } from "../editor/markdown-reader";
 import { readLocalDraft, scopedSignal, writeLocalDraft } from "../local-draft";
+import { formatTechnicalDesignHTML } from "./technical-design-html";
 import {
-  formatTechnicalDesignHTML,
   technicalDesignStale,
   technicalDraftInput,
   validateTechnicalDesignForSave,

@@ -239,13 +239,13 @@
 }
 
 [data-background="seaport-at-sunrise"] {
-  --desktop-art: url("/art/seaport-at-sunrise.jpg");
+  --desktop-art: url("/art/seaport-at-sunrise.webp");
 }
 [data-background="the-harvesters"] {
   --color-river: light-dark(#927849, #c2a068);
   --color-river-deep: #70552e;
   --surface-rgb: 252 249 243;
-  --desktop-art: url("/art/the-harvesters.jpg");
+  --desktop-art: url("/art/the-harvesters.webp");
   --desktop-art-position: center 45%;
   --desktop-art-filter: saturate(0.86) brightness(1.04) contrast(0.93);
   --desktop-art-scrim: linear-gradient(
@@ -257,7 +257,7 @@
   --color-river: light-dark(#7b7a8d, #9c9ab8);
   --color-river-deep: #59596e;
   --surface-rgb: 248 249 252;
-  --desktop-art: url("/art/vesuvius-from-portici.jpg");
+  --desktop-art: url("/art/vesuvius-from-portici.webp");
   --desktop-art-filter: saturate(0.86) brightness(1.08) contrast(0.92);
   --desktop-art-scrim: linear-gradient(
     light-dark(rgb(239 239 232 / 26%), rgb(14 15 22 / 40%)),
@@ -268,7 +268,7 @@
   --color-river: light-dark(#597994, #70a0c4);
   --color-river-deep: #355978;
   --surface-rgb: 244 249 252;
-  --desktop-art: url("/art/gulf-of-marseille.jpg");
+  --desktop-art: url("/art/gulf-of-marseille.webp");
   --desktop-art-filter: saturate(0.92) brightness(1.04) contrast(0.95);
   --desktop-art-scrim: linear-gradient(
     light-dark(rgb(237 244 248 / 28%), rgb(10 17 24 / 42%)),
@@ -279,7 +279,7 @@
   --color-river: light-dark(#6c8286, #79aeb3);
   --color-river-deep: #405e65;
   --surface-rgb: 248 251 250;
-  --desktop-art: url("/art/grand-canal-venice.jpg");
+  --desktop-art: url("/art/grand-canal-venice.webp");
   --desktop-art-position: center 50%;
   --desktop-art-filter: saturate(0.88) brightness(1.02) contrast(0.95);
   --desktop-art-scrim: linear-gradient(
@@ -291,7 +291,7 @@
   --color-river: light-dark(#85718a, #ad93b8);
   --color-river-deep: #624b69;
   --surface-rgb: 251 247 252;
-  --desktop-art: url("/art/keelmen-by-moonlight.jpg");
+  --desktop-art: url("/art/keelmen-by-moonlight.webp");
   --desktop-art-position: center 46%;
   --desktop-art-filter: saturate(0.9) brightness(1.08) contrast(0.94);
   --desktop-art-scrim: linear-gradient(
