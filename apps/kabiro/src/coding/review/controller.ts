@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, sql as query } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import type { createDatabase, DbExecutor } from "#db/client";
@@ -42,8 +42,8 @@ async function feedbackIn(db: DbExecutor, changeID: string) {
       SELECT DISTINCT ON (entry->>'id')
         entry->>'id' AS feedback_id, (entry->>'version')::int AS version, turn.state
       FROM kabiro.agent_turn turn
-      CROSS JOIN LATERAL jsonb_array_elements(COALESCE(turn.meta->'reviewFeedbackBatch','[]'::jsonb)) entry
-      WHERE turn.change_id=${changeID} AND turn.meta ? 'reviewFeedbackBatch'
+      CROSS JOIN LATERAL jsonb_array_elements(COALESCE(turn.review_feedback_batch,'[]'::jsonb)) entry
+      WHERE turn.change_id=${changeID} AND turn.review_feedback_batch IS NOT NULL
       ORDER BY entry->>'id', turn.created_at DESC, turn.id DESC
     )
     SELECT feedback.id,feedback.kind,feedback.state,feedback.version,
@@ -117,12 +117,10 @@ async function executeFeedbackToolInTx(
     .select({
       changeID: agentTurn.changeId,
       userID: agentTurn.createdBy,
-      selection: query<
-        { id: string; version: number }[] | null
-      >`${agentTurn.meta}->'reviewFeedbackBatch'`,
+      selection: agentTurn.reviewFeedbackBatch,
     })
     .from(agentTurn)
-    .where(and(eq(agentTurn.id, turnID), query`${agentTurn.meta} ? 'reviewFeedbackBatch'`));
+    .where(and(eq(agentTurn.id, turnID), isNotNull(agentTurn.reviewFeedbackBatch)));
   if (!bundle?.changeID || !Array.isArray(bundle.selection))
     throw new CommandError("forbidden", "This turn has no human revision batch");
   await reviewChangeIn(tx, bundle.changeID, bundle.userID, true);
@@ -351,7 +349,7 @@ export function createVisualReviewController(
       const [bundle] = await database.db
         .select({ id: agentTurn.id })
         .from(agentTurn)
-        .where(and(eq(agentTurn.id, turnID), query`${agentTurn.meta} ? 'reviewFeedbackBatch'`));
+        .where(and(eq(agentTurn.id, turnID), isNotNull(agentTurn.reviewFeedbackBatch)));
       return bundle ? feedbackToolCatalogue : [];
     },
     async call(turnID: string, raw: unknown): Promise<BuildBrowserResult> {
@@ -561,10 +559,7 @@ export function createVisualReviewController(
         await tx
           .update(agentTurn)
           .set({
-            meta: query`${agentTurn.meta} || jsonb_build_object(
-              'reviewFeedbackBatch',
-              COALESCE(${agentTurn.meta}->'reviewFeedbackBatch', ${JSON.stringify(batch)}::text::jsonb)
-            )`,
+            reviewFeedbackBatch: query`COALESCE(${agentTurn.reviewFeedbackBatch}, ${JSON.stringify(batch)}::text::jsonb)`,
           })
           .where(eq(agentTurn.id, turnId));
         return { turnId };

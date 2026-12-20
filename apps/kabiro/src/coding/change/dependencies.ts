@@ -42,7 +42,7 @@ export const latestChangeLaterals = (db: DbExecutor) => ({
       completedAt: verification.completedAt,
       runtimeAttemptId: verification.runtimeAttemptId,
       createdBy: verification.createdBy,
-      meta: verification.meta,
+      diagnosis: verification.diagnosis,
     })
     .from(verification)
     .where(and(eq(verification.changeId, change.id), eq(verification.commitSha, change.headSha)))
@@ -56,9 +56,9 @@ export const deliveryApprovedAtSql = (
   verifiedCommitSha: SQL.Aliased | PgColumn | SQL,
 ) => query<Date | string | null>`CASE
   WHEN ${change.deliveryApproval}->>'verificationId' = ${verifiedId}::text
-    AND (CASE WHEN ${change.meta}->'merge'->>'commitSha' = ${verifiedCommitSha}
-      THEN ${change.meta}->'merge'->>'approvalId' END IS NULL
-      OR ${change.deliveryApproval}->>'id' = ${change.meta}->'merge'->>'approvalId')
+    AND (CASE WHEN ${change.mergeCommitSha} = ${verifiedCommitSha}
+      THEN ${change.mergeApprovalId}::text END IS NULL
+      OR ${change.deliveryApproval}->>'id' = ${change.mergeApprovalId}::text)
   THEN (${change.deliveryApproval}->>'approvedAt')::timestamptz ELSE NULL END`;
 
 export const failedVerificationRuntimeCondition = (

@@ -86,8 +86,13 @@ type MCPConnectionContext = {
 const MCP_SECRET_CACHE_TTL_MS = 60_000;
 
 function invalidateCachedSecret(ctx: MCPConnectionContext, secretKey: string) {
-  if (ctx.secretCacheEpoch)
+  if (ctx.secretCacheEpoch) {
+    if (ctx.secretCacheEpoch.size >= 512 && !ctx.secretCacheEpoch.has(secretKey)) {
+      const oldest = ctx.secretCacheEpoch.keys().next().value;
+      if (oldest !== undefined) ctx.secretCacheEpoch.delete(oldest);
+    }
     ctx.secretCacheEpoch.set(secretKey, (ctx.secretCacheEpoch.get(secretKey) ?? 0) + 1);
+  }
   if (ctx.secretCache) {
     for (const k of ctx.secretCache.keys())
       if (k.startsWith(`${secretKey}:`)) ctx.secretCache.delete(k);
@@ -620,12 +625,11 @@ export function createMCPConnections(
 
   return {
     library,
-    resolveAssignment: (assignment: MCPAssignment, projectId: string, userId: string) =>
-      database.db.transaction(async (tx) => {
-        const connection = await library.connectionIn(tx, assignment.connectionId);
-        await library.usableIn(tx, connection, projectId, userId);
-        return { name: (await library.revisionIn(tx, connection.revisionId)).content.name };
-      }),
+    resolveAssignment: async (assignment: MCPAssignment, projectId: string, userId: string) => {
+      const connection = await library.connectionIn(database.db, assignment.connectionId);
+      await library.usableIn(database.db, connection, projectId, userId);
+      return { name: (await library.revisionIn(database.db, connection.revisionId)).content.name };
+    },
     connect: (id: string, userId: string, value: unknown) => connectMCP(ctx, id, userId, value),
     callback: (userId: string, params: URLSearchParams) =>
       completeOAuthCallback(ctx, userId, params),

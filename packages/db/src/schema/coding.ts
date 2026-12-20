@@ -23,18 +23,10 @@ type AgentTurnMeta = {
   inputDigest?: string | null;
   loadedSkillRevisionIds?: string[];
   admittedMcp?: Record<string, Record<string, unknown>>;
-  attachmentContexts?:
-    | Record<string, unknown>
-    | { $blob: "s3"; key: string; sha256: string; bytes: number; encoding: "gzip" };
   codingPromptText?: string | null;
   codingBootstrap?: boolean | null;
   codingSessionTitle?: string | null;
   codingSkillAttachments?: unknown[];
-  codingIntentCreatedAt?: string | null;
-  committedSha?: string | null;
-  committedAt?: string | null;
-  emptyCommitSummary?: string | null;
-  reviewFeedbackBatch?: Array<{ id: string; version: number }>;
 };
 
 export const agentTurn = kabiroSchema.table(
@@ -60,6 +52,14 @@ export const agentTurn = kabiroSchema.table(
     codingSessionId: text("coding_session_id"),
     codingPromptId: text("coding_prompt_id"),
     codingRuntimeAttemptId: uuid("coding_runtime_attempt_id"),
+    codingIntentCreatedAt: timestamp("coding_intent_created_at", { withTimezone: true }),
+    committedSha: text("committed_sha"),
+    committedAt: timestamp("committed_at", { withTimezone: true }),
+    emptyCommitSummary: text("empty_commit_summary"),
+    reviewFeedbackBatch: jsonb("review_feedback_batch").$type<Array<{
+      id: string;
+      version: number;
+    }> | null>(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
     meta: jsonb("meta").$type<AgentTurnMeta>().default({}).notNull(),
@@ -73,6 +73,12 @@ export const agentTurn = kabiroSchema.table(
     index("agent_turn_coding_runtime_attempt_idx")
       .on(t.codingRuntimeAttemptId)
       .where(sql`${t.codingRuntimeAttemptId} IS NOT NULL`),
+    index("agent_turn_coding_intent_idx")
+      .on(t.changeId, t.codingIntentCreatedAt, t.id)
+      .where(sql`${t.codingIntentCreatedAt} IS NOT NULL`),
+    index("agent_turn_review_batch_idx")
+      .on(t.changeId, t.createdAt, t.id)
+      .where(sql`${t.reviewFeedbackBatch} IS NOT NULL`),
     uniqueIndex("agent_turn_active_boundary_uidx")
       .on(
         t.projectId,

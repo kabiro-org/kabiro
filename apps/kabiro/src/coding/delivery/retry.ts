@@ -40,7 +40,7 @@ async function retryBootstrapIn(tx: DbExecutor, changeID: string, verificationID
   const [reset] = await tx.execute<{ id: string }>(expression`
     UPDATE kabiro.verification
     SET state='pending', runtime_attempt_id=NULL, summary=NULL, completed_at=NULL, updated_at=now(),
-        meta=meta || jsonb_build_object('runnerUuid', NULL::text, 'runnerToken', NULL::text, 'diagnosis', NULL::jsonb)
+        runner_uuid=NULL, runner_token=NULL, diagnosis=NULL
     WHERE id=${verificationID} AND change_id=${changeID} AND state='failed' RETURNING id`);
   if (!reset) throw new CommandError("conflict", "Verification is not in a retryable failed state");
   await notifyChangeById(tx, changeID);
@@ -50,7 +50,7 @@ async function retryBootstrapIn(tx: DbExecutor, changeID: string, verificationID
 async function retryResumeChecksIn(tx: DbExecutor, changeID: string, available: boolean) {
   const [resumed] = await tx.execute<{ id: string }>(expression`
     UPDATE kabiro.change
-    SET session_state='committed', session_updated_at=now(), meta=meta || jsonb_build_object('sessionLastError', NULL::text)
+    SET session_state='committed', session_updated_at=now(), session_last_error=NULL
     WHERE id=${changeID} AND session_state='stopped' RETURNING id`);
   if (!available || !resumed)
     throw new CommandError("conflict", "Resume checks only after Stop is confirmed");

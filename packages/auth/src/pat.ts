@@ -77,7 +77,15 @@ export function createPersonalAccessTokenHelpers(database: AuthDatabase, policy:
 
     async listPersonalAccessTokens(userId: string): Promise<PersonalAccessTokenSummary[]> {
       const rows = await db
-        .select()
+        .select({
+          id: personalAccessToken.id,
+          name: personalAccessToken.name,
+          prefix: personalAccessToken.prefix,
+          scopes: personalAccessToken.scopes,
+          createdAt: personalAccessToken.createdAt,
+          lastUsedAt: personalAccessToken.lastUsedAt,
+          expiresAt: personalAccessToken.expiresAt,
+        })
         .from(personalAccessToken)
         .where(and(eq(personalAccessToken.userId, userId), isNull(personalAccessToken.revokedAt)))
         .orderBy(desc(personalAccessToken.createdAt));

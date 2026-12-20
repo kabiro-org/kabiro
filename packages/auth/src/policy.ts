@@ -232,7 +232,7 @@ export async function resolveIdentity(
     throw new APIError("FORBIDDEN", { code: "IDENTITY_REVALIDATION_REQUIRED" });
 
   const [previous] = await db
-    .select()
+    .select({ userId: authExternalIdentity.userId })
     .from(authExternalIdentity)
     .where(
       and(

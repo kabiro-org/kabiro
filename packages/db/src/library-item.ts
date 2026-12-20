@@ -16,6 +16,43 @@ export type LibraryItemFailure = (
   message: string,
 ) => never;
 
+export const libraryItemColumns = {
+  id: libraryItem.id,
+  kind: libraryItem.kind,
+  scope: libraryItem.scope,
+  ownerId: libraryItem.ownerId,
+  projectId: libraryItem.projectId,
+  coverKey: libraryItem.coverKey,
+  latestRevision: libraryItem.latestRevision,
+  currentRevisionId: libraryItem.currentRevisionId,
+  currentContent: libraryItem.currentContent,
+  currentContentDigest: libraryItem.currentContentDigest,
+  currentCreatedBy: libraryItem.currentCreatedBy,
+  connectionRevisionId: libraryItem.connectionRevisionId,
+  connectionState: libraryItem.connectionState,
+  connectionVersion: libraryItem.connectionVersion,
+  secretKey: libraryItem.secretKey,
+  tools: libraryItem.tools,
+  allowedTools: libraryItem.allowedTools,
+  projectGrants: libraryItem.projectGrants,
+  authorizedBy: libraryItem.authorizedBy,
+} as const;
+
+const libraryChoiceColumns = {
+  itemKind: libraryChoice.itemKind,
+  itemId: libraryChoice.itemId,
+  scope: libraryChoice.scope,
+  contextId: libraryChoice.contextId,
+  userId: libraryChoice.userId,
+  role: libraryChoice.role,
+  state: libraryChoice.state,
+  revisionId: libraryChoice.revisionId,
+  version: libraryChoice.version,
+  createdBy: libraryChoice.createdBy,
+  createdAt: libraryChoice.createdAt,
+  updatedAt: libraryChoice.updatedAt,
+} as const;
+
 export const mcpInvalidationReturning = {
   scope: libraryItem.scope,
   projectId: libraryItem.projectId,
@@ -75,32 +112,56 @@ export async function isAdministratorIn(db: DbExecutor, userId: string) {
   return Boolean(admin);
 }
 
-const listVisibleLibraryItemsIn = (
+const visibleLibraryItemsWhere = (kind: LibraryKind, userId: string, projectId?: string) =>
+  and(
+    eq(libraryItem.kind, kind),
+    or(
+      eq(libraryItem.scope, "system"),
+      eq(libraryItem.ownerId, userId),
+      projectId ? eq(libraryItem.projectId, projectId) : undefined,
+    ),
+  );
+
+export const listVisibleSkillsIn = (
   db: DbExecutor,
-  kind: LibraryKind,
   userId: string,
   projectId?: string,
-) =>
-  db
-    .select()
+  summaryOnly = false,
+) => {
+  const where = visibleLibraryItemsWhere("skill", userId, projectId);
+  if (summaryOnly) {
+    return db
+      .select({
+        id: libraryItem.id,
+        kind: libraryItem.kind,
+        scope: libraryItem.scope,
+        ownerId: libraryItem.ownerId,
+        projectId: libraryItem.projectId,
+        coverKey: libraryItem.coverKey,
+        currentRevisionId: libraryItem.currentRevisionId,
+        latestRevision: libraryItem.latestRevision,
+        currentContent: expression<
+          typeof libraryItem.$inferSelect.currentContent
+        >`${libraryItem.currentContent} - 'instructions' - 'references'`,
+        currentContentDigest: libraryItem.currentContentDigest,
+      })
+      .from(libraryItem)
+      .where(where)
+      .orderBy(asc(libraryItem.scope), asc(libraryItem.id));
+  }
+  return db
+    .select(libraryItemColumns)
     .from(libraryItem)
-    .where(
-      and(
-        eq(libraryItem.kind, kind),
-        or(
-          eq(libraryItem.scope, "system"),
-          eq(libraryItem.ownerId, userId),
-          projectId ? eq(libraryItem.projectId, projectId) : undefined,
-        ),
-      ),
-    )
+    .where(where)
     .orderBy(asc(libraryItem.scope), asc(libraryItem.id));
-
-export const listVisibleSkillsIn = (db: DbExecutor, userId: string, projectId?: string) =>
-  listVisibleLibraryItemsIn(db, "skill", userId, projectId);
+};
 
 export const listVisibleMCPServersIn = (db: DbExecutor, userId: string, projectId?: string) =>
-  listVisibleLibraryItemsIn(db, "mcp", userId, projectId);
+  db
+    .select(libraryItemColumns)
+    .from(libraryItem)
+    .where(visibleLibraryItemsWhere("mcp", userId, projectId))
+    .orderBy(asc(libraryItem.scope), asc(libraryItem.id));
 
 export async function listVisibleLibraryChoicesIn(
   db: DbExecutor,
@@ -110,10 +171,25 @@ export async function listVisibleLibraryChoicesIn(
   projectId?: string,
 ) {
   if (!itemIds.length) return [];
+  const ctxId = projectId ?? NIL_UUID;
   const rows = await db
-    .select()
+    .select(libraryChoiceColumns)
     .from(libraryChoice)
-    .where(and(eq(libraryChoice.itemKind, kind), inArray(libraryChoice.itemId, [...itemIds])));
+    .where(
+      and(
+        eq(libraryChoice.itemKind, kind),
+        inArray(libraryChoice.itemId, [...itemIds]),
+        or(
+          eq(libraryChoice.scope, "system"),
+          and(eq(libraryChoice.contextId, ctxId), eq(libraryChoice.scope, "project")),
+          and(
+            eq(libraryChoice.contextId, ctxId),
+            eq(libraryChoice.scope, "personal"),
+            eq(libraryChoice.userId, userId),
+          ),
+        ),
+      ),
+    );
   return rows
     .filter((row) => isLibraryChoiceVisible(row, userId, projectId))
     .map((row) => ({ libraryId: row.itemId, choice: row }));
@@ -149,7 +225,7 @@ async function ensureLibraryRowIn(
   const load = async () =>
     (
       await db
-        .select()
+        .select(libraryItemColumns)
         .from(libraryItem)
         .where(and(eq(libraryItem.id, p.libraryId), eq(libraryItem.kind, kind)))
     )[0];
@@ -206,7 +282,10 @@ async function upsertRevisionIn(db: DbExecutor, kind: LibraryKind, p: UpsertRevi
     throw cause;
   }
   if (!updated) {
-    const [latest] = await db.select().from(libraryItem).where(eq(libraryItem.id, p.libraryId));
+    const [latest] = await db
+      .select(libraryItemColumns)
+      .from(libraryItem)
+      .where(eq(libraryItem.id, p.libraryId));
     if (latest?.currentRevisionId === p.revisionId)
       return { libraryId: latest.id, revisionId: p.revisionId, item: latest };
     p.fail("conflict", changedMsg);
@@ -291,7 +370,7 @@ export async function saveLibraryChoiceIn(
   },
 ) {
   const [item] = await db
-    .select()
+    .select(libraryItemColumns)
     .from(libraryItem)
     .where(and(eq(libraryItem.id, p.libraryId), eq(libraryItem.kind, p.kind)));
   await p.beforeWrite?.(item);
@@ -307,7 +386,7 @@ export async function saveLibraryChoiceIn(
     eq(libraryChoice.userId, ownerId),
     eq(libraryChoice.role, p.role),
   );
-  const [current] = await db.select().from(libraryChoice).where(pkWhere);
+  const [current] = await db.select(libraryChoiceColumns).from(libraryChoice).where(pkWhere);
 
   if (p.expectedVersion !== undefined) {
     if ((current?.version ?? 0) !== p.expectedVersion)

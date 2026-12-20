@@ -50,40 +50,6 @@ export type StagingPromotionRecord = {
   completedAt: string | null;
 };
 
-type ChangeMeta = {
-  deliveryWaitingSha?: string | null;
-  committedAt?: string | null;
-  commitSource?: "agent" | "workspace" | "integration" | null;
-  integrationConflictBaseSha?: string | null;
-  pullRequest?: { number: number; url: string; state: "succeeded" } | null;
-  merge?: {
-    id: string;
-    approvalId: string;
-    commitSha: string;
-    baseSha: string;
-    pullRequestNumber: number;
-    mergeSha: string | null;
-    state: "pending" | "succeeded" | "failed";
-  } | null;
-  submission?: {
-    id: string;
-    workspaceId: string;
-    actorId: string;
-    attemptId: string;
-    expectedHead: string;
-    remoteHead: string;
-    message: string;
-    repositoryUrl: string;
-    state: "succeeded" | "failed";
-    commitSha: string | null;
-    error: string | null;
-    createdAt: string;
-    updatedAt: string;
-    completedAt: string | null;
-  } | null;
-  sessionLastError?: string | null;
-};
-
 export const change = kabiroSchema.table(
   "change",
   {
@@ -102,6 +68,9 @@ export const change = kabiroSchema.table(
     headSha: text("head_sha"),
     submittedCommitSha: text("submitted_commit_sha"),
     integrationBaseSha: text("integration_base_sha"),
+    integrationConflictBaseSha: text("integration_conflict_base_sha"),
+    commitSource: text("commit_source").$type<"agent" | "workspace" | "integration">(),
+    committedAt: timestamp("committed_at", { withTimezone: true }),
     state: text("state").$type<ChangeState>().notNull(),
     version: bigint("version", { mode: "number" }).default(1).notNull(),
     createdBy: uuid("created_by")
@@ -117,7 +86,24 @@ export const change = kabiroSchema.table(
     sessionState: text("session_state").$type<ChangeAgentState>(),
     sessionUpdatedAt: timestamp("session_updated_at", { withTimezone: true }),
     sessionActiveTurnId: uuid("session_active_turn_id"),
-    meta: jsonb("meta").$type<ChangeMeta>().default({}).notNull(),
+    sessionLastError: text("session_last_error"),
+    pullRequestNumber: bigint("pull_request_number", { mode: "number" }),
+    pullRequestUrl: text("pull_request_url"),
+    pullRequestState: text("pull_request_state").$type<"succeeded">(),
+    mergeId: uuid("merge_id"),
+    mergeApprovalId: uuid("merge_approval_id"),
+    mergeCommitSha: text("merge_commit_sha"),
+    mergeBaseSha: text("merge_base_sha"),
+    mergePullRequestNumber: bigint("merge_pull_request_number", { mode: "number" }),
+    mergeSha: text("merge_sha"),
+    mergeState: text("merge_state").$type<"pending" | "succeeded" | "failed">(),
+    submissionId: uuid("submission_id"),
+    submissionWorkspaceId: uuid("submission_workspace_id"),
+    submissionActorId: uuid("submission_actor_id"),
+    submissionAttemptId: uuid("submission_attempt_id"),
+    submissionState: text("submission_state").$type<"succeeded" | "failed">(),
+    submissionCommitSha: text("submission_commit_sha"),
+    submissionCreatedAt: timestamp("submission_created_at", { withTimezone: true }),
     deliveryApproval: jsonb("delivery_approval").$type<DeliveryApprovalRecord | null>(),
     stagingPromotion: jsonb("staging_promotion").$type<StagingPromotionRecord | null>(),
   },
@@ -125,10 +111,21 @@ export const change = kabiroSchema.table(
     index("change_project_created_idx").on(t.projectId, t.createdAt),
     index("change_project_state_idx").on(t.projectId, t.state),
     index("change_ticket_id_idx").on(t.ticketId),
+    index("change_project_pr_idx")
+      .on(t.projectId, t.pullRequestNumber)
+      .where(sql`${t.pullRequestNumber} IS NOT NULL`),
+    uniqueIndex("change_submission_id_uidx")
+      .on(t.submissionId)
+      .where(sql`${t.submissionId} IS NOT NULL`),
     index("change_reconcilable_idx")
       .on(t.createdAt, t.id)
       .where(
         sql`${t.headSha} IS NOT NULL AND ${t.state} NOT IN ('delivered'::text, 'cancelled'::text)`,
+      ),
+    index("change_staging_promotion_active_idx")
+      .on(t.state)
+      .where(
+        sql`${t.stagingPromotion} IS NOT NULL AND (${t.stagingPromotion}->>'completedAt') IS NULL`,
       ),
     uniqueIndex("change_one_active_per_ticket")
       .on(t.ticketId)
@@ -158,16 +155,6 @@ export const change = kabiroSchema.table(
   ],
 );
 
-type VerificationMeta = {
-  runnerId?: number | null;
-  runnerUuid?: string | null;
-  runnerToken?: string | null;
-  runnerJobHandle?: string | null;
-  diagnosis?: Record<string, unknown> | null;
-  repairPromptedAt?: string | null;
-  retryablePredecessorAttemptId?: string | null;
-};
-
 export const verification = kabiroSchema.table(
   "verification",
   {
@@ -188,9 +175,15 @@ export const verification = kabiroSchema.table(
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
     completedAt: timestamp("completed_at", { withTimezone: true }),
-    meta: jsonb("meta").$type<VerificationMeta>().default({}).notNull(),
+    runnerId: bigint("runner_id", { mode: "number" }),
+    runnerUuid: text("runner_uuid"),
+    runnerToken: text("runner_token"),
+    runnerJobHandle: text("runner_job_handle"),
+    repairPromptedAt: timestamp("repair_prompted_at", { withTimezone: true }),
+    diagnosis: jsonb("diagnosis").$type<Record<string, unknown> | null>(),
   },
   (t): PgTableExtraConfigValue[] => [
+    index("verification_active_runner_idx").on(t.changeId).where(sql`${t.runnerId} IS NOT NULL`),
     uniqueIndex("verification_one_active_per_change")
       .on(t.changeId)
       .where(

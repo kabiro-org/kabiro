@@ -82,10 +82,10 @@ export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
               WHEN ${changeTable.sessionState} = 'waiting'
                 AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn wt
                   WHERE wt.id = ${changeTable.sessionActiveTurnId}
-                    AND wt.meta->>'emptyCommitSummary' IS NOT NULL) THEN NULL
+                    AND wt.empty_commit_summary IS NOT NULL) THEN NULL
               ELSE ${changeTable.submittedCommitSha}
             END`,
-            meta: query`${changeTable.meta} || jsonb_build_object('sessionLastError', NULL::text)`,
+            sessionLastError: null,
           })
           .where(and(eq(changeTable.id, changeID), isNotNull(changeTable.sessionState)))
           .returning({ id: changeTable.id });

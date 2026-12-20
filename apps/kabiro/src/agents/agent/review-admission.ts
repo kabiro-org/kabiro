@@ -53,8 +53,8 @@ async function resolveReviewAuthorityIn(
         and(
           eq(change.id, changeID),
           eq(change.headSha, row.commitSHA),
-          query`${change.meta}->'submission'->>'state' = 'succeeded'`,
-          query`${change.meta}->'submission'->>'commitSha' = ${row.commitSHA}`,
+          eq(change.submissionState, "succeeded"),
+          eq(change.submissionCommitSha, row.commitSHA),
         ),
       ),
   ]);
@@ -177,7 +177,7 @@ export function createReviewAdmission(
                 isNull(change.cancelRequestedAt),
                 isNull(ticket.trashedAt),
                 eq(verification.state, "succeeded"),
-                query`(${verification.meta}->>'runnerId') IS NULL`,
+                isNull(verification.runnerId),
                 or(isNull(candidateReview.focusReviewId), isNotNull(focus.id)),
                 eq(
                   candidateReview.baseSha,

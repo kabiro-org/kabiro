@@ -136,7 +136,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
           sessionState: reviewAuthority ? "committed" : "waiting",
           ...(reviewAuthority
             ? {
-                meta: expression`${change.meta} || jsonb_build_object('sessionLastError', NULL::text)`,
+                sessionLastError: null,
               }
             : {}),
           sessionUpdatedAt: expression`now()`,

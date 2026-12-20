@@ -18,19 +18,19 @@ export async function publishWorkspaceCandidate(
     // A delayed acknowledgement cannot reopen a newer Stop or Session.
     const updated = await tx.execute<{ id: string }>(expression`UPDATE kabiro.change session
       SET session_state='committed',
-        meta=session.meta || jsonb_build_object('sessionLastError', NULL::text),
+        session_last_error=NULL,
         session_updated_at=now()
       WHERE session.id=${changeID}
         AND session.session_state IN ('stopped','failed','waiting')
         AND session.head_sha IS NOT NULL
         AND session.failure IS NULL
-        AND session.meta->>'commitSource' = 'workspace'
-        AND session.meta->'submission'->>'state' = 'succeeded'
-        AND session.meta->'submission'->>'commitSha' = session.head_sha
-        AND session.session_updated_at <= (session.meta->'submission'->>'createdAt')::timestamptz
+        AND session.commit_source = 'workspace'
+        AND session.submission_state = 'succeeded'
+        AND session.submission_commit_sha = session.head_sha
+        AND session.session_updated_at <= session.submission_created_at
         AND EXISTS (
           SELECT 1 FROM kabiro.development_workspace workspace
-          WHERE workspace.id = (session.meta->'submission'->>'workspaceId')::uuid
+          WHERE workspace.id = session.submission_workspace_id
             AND workspace.change_id = session.id
         )
         AND NOT EXISTS (SELECT 1 FROM kabiro.agent_turn WHERE change_id=session.id
@@ -54,7 +54,7 @@ export function submittedCandidate<T>(tag?: (strings: TemplateStringsArray) => T
       change.session_state IS DISTINCT FROM 'waiting'
       OR EXISTS(SELECT 1 FROM kabiro.agent_turn wt
         WHERE wt.id=change.session_active_turn_id
-          AND wt.meta->>'emptyCommitSummary' IS NOT NULL)
+          AND wt.empty_commit_summary IS NOT NULL)
     )
     AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn WHERE change_id=change.id
       AND state IN ('pending','dispatching','running'))

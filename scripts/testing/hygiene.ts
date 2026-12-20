@@ -16,7 +16,11 @@ const isBrowserApp = (f: string) =>
   );
 
 const allowedPlaywright = new Set(["test/integration/starter-preview-auth.test.ts"]);
-const allowedIntervals = new Set(["apps/kabiro/src/app/ui/wait-elapsed.ts"]);
+const allowedIntervals = new Set([
+  "apps/kabiro/src/app/ui/wait-elapsed.ts",
+  "apps/kabiro/src/coding/runtime/hub-frames.ts",
+  "apps/kabiro/src/platform/server/invalidation-hub.ts",
+]);
 
 const MAX_TS_FILE_LINES = 900;
 const MAX_GO_FILE_LINES = 600;
@@ -50,6 +54,8 @@ const isMtls = (f: string) =>
 
 const PROD_RULES: readonly Rule[] = [
   [/\bsql\.unsafe\s*\(/, "sql.unsafe() forbidden"],
+  [/\.select(?:Distinct)?\s*\(\s*\)\s*\.from\s*\(/, "unprojected .select().from() forbidden"],
+  [/\bSELECT\s+\*\s+FROM\b/i, "raw SELECT * FROM forbidden"],
   [/\b(?:ownerToken|ownerExpiresAt|owner_token|owner_expires_at)\b/, "ownerToken lease forbidden"],
   [
     /\bpg_(?:try_)?advisory_(?:xact_)?(?:lock|unlock)(?:_shared)?\s*\(\s*hashtext\s*\(/,
@@ -127,6 +133,7 @@ function checkProductTS(prod: readonly Entry[], v: string[]) {
     const lines = source.split("\n").length;
     if (!file.includes("i18n/locales/") && lines > MAX_TS_FILE_LINES)
       v.push(`TS/TSX LOC > ${MAX_TS_FILE_LINES} (${lines}): ${file}`);
+    if (/\bsetInterval\s*\(/.test(clean)) intervals.add(file);
     if (!file.startsWith("apps/kabiro/src/")) continue;
 
     const browser = isBrowserApp(file);
@@ -150,7 +157,6 @@ function checkProductTS(prod: readonly Entry[], v: string[]) {
       if (/<textarea\b/.test(clean)) v.push(`raw <textarea> forbidden: ${file}`);
       if (badOnIn) v.push(`<Input>/<Textarea> must use onValueChange: ${file}`);
     }
-    if (browser && /\bsetInterval\s*\(/.test(clean)) intervals.add(file);
   }
 
   for (const { file, name } of transitions)
@@ -161,7 +167,7 @@ function checkProductTS(prod: readonly Entry[], v: string[]) {
       ) <= 1
     )
       v.push(`write-only transitions in ${file}: ${name}`);
-  for (const f of intervals) if (!allowedIntervals.has(f)) v.push(`browser setInterval: ${f}`);
+  for (const f of intervals) if (!allowedIntervals.has(f)) v.push(`unapproved setInterval: ${f}`);
   for (const f of allowedIntervals)
     if (!existsSync(resolve(root, f)) || !intervals.has(f)) v.push(`stale allowedIntervals: ${f}`);
 }

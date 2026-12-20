@@ -56,7 +56,7 @@ export function createVerificationTools(
           id: verification.id,
           commit: verification.commitSha,
           runID: verification.actionRunId,
-          diagnosis: query<unknown>`NULLIF(${verification.meta}->'diagnosis', 'null'::jsonb)`,
+          diagnosis: verification.diagnosis,
           repository: project.repositoryUrl,
         })
         .from(verification)

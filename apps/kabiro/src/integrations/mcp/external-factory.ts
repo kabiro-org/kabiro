@@ -1,4 +1,4 @@
-import { and, desc, eq, isNotNull, isNull, ne, or, sql as query } from "drizzle-orm";
+import { and, desc, eq, isNotNull, isNull, ne, or } from "drizzle-orm";
 import { z } from "zod";
 import {
   change,
@@ -778,13 +778,11 @@ export function registerExternalTools(
           headSha: change.headSha,
           integrationBaseSha: change.integrationBaseSha,
           commitError: change.failure,
-          commitSource: query<string | null>`${change.meta}->>'commitSource'`,
+          commitSource: change.commitSource,
           createdAt: change.createdAt,
           deliveryApproval: change.deliveryApproval,
-          pullRequest: query<{
-            number?: number | null;
-            url?: string | null;
-          } | null>`${change.meta}->'pullRequest'`,
+          pullRequestNumber: change.pullRequestNumber,
+          pullRequestUrl: change.pullRequestUrl,
         })
         .from(change)
         .where(eq(change.id, requireArg(input.changeID, "changeID is required for status")))
@@ -805,7 +803,8 @@ export function registerExternalTools(
           .orderBy(desc(reviewFeedback.createdAt))
           .limit(20),
       ]);
-      const { deliveryApproval, pullRequest, commitSource, ...changeRow } = row;
+      const { deliveryApproval, pullRequestNumber, pullRequestUrl, commitSource, ...changeRow } =
+        row;
       return {
         change: { ...changeRow, createdAt: iso(changeRow.createdAt) },
         latestCommit: row.headSha
@@ -831,8 +830,8 @@ export function registerExternalTools(
             }
           : null,
         pullRequest:
-          pullRequest && (pullRequest.number != null || pullRequest.url != null)
-            ? { number: pullRequest.number ?? null, url: pullRequest.url ?? null }
+          pullRequestNumber != null || pullRequestUrl != null
+            ? { number: pullRequestNumber ?? null, url: pullRequestUrl ?? null }
             : null,
       };
     },

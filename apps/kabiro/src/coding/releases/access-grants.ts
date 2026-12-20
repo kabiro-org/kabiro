@@ -36,7 +36,17 @@ export const notifyReleaseInvalidation = (db: DbExecutor, projectID: string) =>
 export const readProjectReleaseGrants = async (db: DbExecutor, projectID: string) =>
   (
     await db
-      .select()
+      .select({
+        id: projectReleaseGrant.id,
+        projectId: projectReleaseGrant.projectId,
+        name: projectReleaseGrant.name,
+        scope: projectReleaseGrant.scope,
+        username: projectReleaseGrant.username,
+        secretKey: projectReleaseGrant.secretKey,
+        releaseId: projectReleaseGrant.releaseId,
+        createdAt: projectReleaseGrant.createdAt,
+        updatedAt: projectReleaseGrant.updatedAt,
+      })
       .from(projectReleaseGrant)
       .where(eq(projectReleaseGrant.projectId, projectID))
       .orderBy(asc(projectReleaseGrant.createdAt), asc(projectReleaseGrant.id))

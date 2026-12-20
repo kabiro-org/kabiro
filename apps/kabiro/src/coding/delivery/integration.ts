@@ -80,7 +80,7 @@ export function createChangeIntegration(
       >`
         SELECT c.id, c.created_by AS "userID", c.branch_name AS branch,
           c.head_sha AS "headSHA", c.integration_base_sha AS "integrationBaseSHA", c.failure,
-          c.meta->>'integrationConflictBaseSha' AS "conflictBaseSHA", p.repository_url AS repository
+          c.integration_conflict_base_sha AS "conflictBaseSHA", p.repository_url AS repository
         FROM kabiro.change c JOIN kabiro.project p ON p.id=c.project_id
         WHERE c.id=${changeID} AND c.state='active' AND c.cancel_requested_at IS NULL
           AND c.session_state='committed' AND c.head_sha IS NOT NULL
@@ -120,7 +120,7 @@ export function createChangeIntegration(
             SET head_sha=${integratedSHA},
                 submitted_commit_sha=CASE WHEN submitted_commit_sha = ${headSHA} THEN ${integratedSHA} ELSE submitted_commit_sha END,
                 integration_base_sha=${base}, failure=NULL,
-                meta=meta || jsonb_build_object('committedAt', now()::text, 'commitSource', 'integration', 'integrationConflictBaseSha', NULL::text)
+                committed_at=now(), commit_source='integration', integration_conflict_base_sha=NULL
             WHERE id=${changeID} AND state='active' AND head_sha=${headSHA} RETURNING id`),
         );
       } catch (cause) {
@@ -133,7 +133,7 @@ export function createChangeIntegration(
         const recorded = await updateActiveChange(changeID, (tx) =>
           tx.execute<{ id: string }>(expression`
             UPDATE kabiro.change
-            SET failure=${message} ${conflict ? expression`, meta = meta || jsonb_build_object('integrationConflictBaseSha', ${base}::text)` : expression``}
+            SET failure=${message} ${conflict ? expression`, integration_conflict_base_sha = ${base}::text` : expression``}
             WHERE id=${changeID} AND state='active' AND head_sha=${headSHA} RETURNING id`),
         );
         if (recorded && conflict)

@@ -186,11 +186,11 @@ export async function admitBuildTurn(
         .set({
           codingSessionId: intent.sessionID,
           codingPromptId: `msg_kabiro_${record.id.replaceAll("-", "")}`,
+          codingIntentCreatedAt: query`COALESCE(${agentTurn.codingIntentCreatedAt}, now())`,
           meta: query`${agentTurn.meta} || jsonb_build_object(
           'codingPromptText', ${intent.promptText}::text,
           'codingBootstrap', ${intent.bootstrap}::boolean,
-          'codingSessionTitle', ${intent.title}::text,
-          'codingIntentCreatedAt', COALESCE(${agentTurn.meta}->>'codingIntentCreatedAt', now()::text)
+          'codingSessionTitle', ${intent.title}::text
         )${skillsPatch}`,
         })
         .where(and(eq(agentTurn.id, record.id), eq(agentTurn.changeId, options.changeID)));
@@ -567,7 +567,8 @@ export function createChangeAdmission(
             conversationVersion: conversation?.version ?? null,
           },
           buildIntent: async (innerTx, record) => {
-            const isBootstrap = input.kind === "change-start" || !nativeConfirmed;
+            const isBootstrap =
+              input.kind === "change-start" || !nativeConfirmed || !firstAuthority;
             const includeFullContext = isBootstrap || input.kind === "change-repair";
             const userPrompt =
               input.kind === "change-start"

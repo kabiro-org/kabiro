@@ -138,7 +138,7 @@ export function createCodingContexts(database: ReturnType<typeof createDatabase>
           opencodeSessionId: nativeID,
           sessionActiveTurnId: null,
           sessionUpdatedAt: query`now()`,
-          meta: query`${change.meta} || jsonb_build_object('sessionLastError', NULL::text)`,
+          sessionLastError: null,
         })
         .where(eq(change.id, changeID));
       await notifyChangeById(tx, changeID);

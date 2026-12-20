@@ -30,6 +30,11 @@ CREATE TABLE "kabiro"."agent_turn" (
 	"coding_session_id" text,
 	"coding_prompt_id" text CONSTRAINT "agent_turn_coding_prompt_id_key" UNIQUE,
 	"coding_runtime_attempt_id" uuid,
+	"coding_intent_created_at" timestamp with time zone,
+	"committed_sha" text,
+	"committed_at" timestamp with time zone,
+	"empty_commit_summary" text,
+	"review_feedback_batch" jsonb,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"meta" jsonb DEFAULT '{}' NOT NULL
@@ -170,6 +175,9 @@ CREATE TABLE "kabiro"."change" (
 	"head_sha" text,
 	"submitted_commit_sha" text,
 	"integration_base_sha" text,
+	"integration_conflict_base_sha" text,
+	"commit_source" text,
+	"committed_at" timestamp with time zone,
 	"state" text NOT NULL,
 	"version" bigint DEFAULT 1 NOT NULL,
 	"created_by" uuid NOT NULL,
@@ -183,7 +191,24 @@ CREATE TABLE "kabiro"."change" (
 	"session_state" text,
 	"session_updated_at" timestamp with time zone,
 	"session_active_turn_id" uuid,
-	"meta" jsonb DEFAULT '{}' NOT NULL,
+	"session_last_error" text,
+	"pull_request_number" bigint,
+	"pull_request_url" text,
+	"pull_request_state" text,
+	"merge_id" uuid,
+	"merge_approval_id" uuid,
+	"merge_commit_sha" text,
+	"merge_base_sha" text,
+	"merge_pull_request_number" bigint,
+	"merge_sha" text,
+	"merge_state" text,
+	"submission_id" uuid,
+	"submission_workspace_id" uuid,
+	"submission_actor_id" uuid,
+	"submission_attempt_id" uuid,
+	"submission_state" text,
+	"submission_commit_sha" text,
+	"submission_created_at" timestamp with time zone,
 	"delivery_approval" jsonb,
 	"staging_promotion" jsonb,
 	CONSTRAINT "change_project_id_branch_name_key" UNIQUE("project_id","branch_name"),
@@ -683,7 +708,12 @@ CREATE TABLE "kabiro"."verification" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"completed_at" timestamp with time zone,
-	"meta" jsonb DEFAULT '{}' NOT NULL,
+	"runner_id" bigint,
+	"runner_uuid" text,
+	"runner_token" text,
+	"runner_job_handle" text,
+	"repair_prompted_at" timestamp with time zone,
+	"diagnosis" jsonb,
 	CONSTRAINT "verification_change_id_commit_sha_key" UNIQUE("change_id","commit_sha")
 );
 
@@ -710,6 +740,8 @@ CREATE INDEX "agent_turn_ticket_id_idx" ON "kabiro"."agent_turn" ("ticket_id");
 CREATE INDEX "agent_turn_project_state_idx" ON "kabiro"."agent_turn" ("project_id","state");
 CREATE INDEX "agent_turn_project_created_by_idx" ON "kabiro"."agent_turn" ("project_id","created_by");
 CREATE INDEX "agent_turn_coding_runtime_attempt_idx" ON "kabiro"."agent_turn" ("coding_runtime_attempt_id") WHERE "coding_runtime_attempt_id" IS NOT NULL;
+CREATE INDEX "agent_turn_coding_intent_idx" ON "kabiro"."agent_turn" ("change_id","coding_intent_created_at","id") WHERE "coding_intent_created_at" IS NOT NULL;
+CREATE INDEX "agent_turn_review_batch_idx" ON "kabiro"."agent_turn" ("change_id","created_at","id") WHERE "review_feedback_batch" IS NOT NULL;
 CREATE UNIQUE INDEX "agent_turn_active_boundary_uidx" ON "kabiro"."agent_turn" ("project_id",(CASE WHEN "change_id" IS NULL AND ("input" ->> 'contextId'::text) IS NOT NULL THEN 'context:'::text || ("input" ->> 'contextId'::text) ELSE COALESCE("ticket_id"::text, 'draft:'::text || "created_by"::text) END)) WHERE "state" = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text]);
 CREATE UNIQUE INDEX "agent_turn_unresolved_change_boundary_uidx" ON "kabiro"."agent_turn" ("project_id","ticket_id") WHERE "change_id" IS NOT NULL AND "state" = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text]);
 CREATE INDEX "attachment_project_storage" ON "kabiro"."attachment" ("project_id","state");
@@ -729,7 +761,10 @@ CREATE INDEX "candidate_review_change_idx" ON "kabiro"."candidate_review" ("chan
 CREATE INDEX "change_project_created_idx" ON "kabiro"."change" ("project_id","created_at");
 CREATE INDEX "change_project_state_idx" ON "kabiro"."change" ("project_id","state");
 CREATE INDEX "change_ticket_id_idx" ON "kabiro"."change" ("ticket_id");
+CREATE INDEX "change_project_pr_idx" ON "kabiro"."change" ("project_id","pull_request_number") WHERE "pull_request_number" IS NOT NULL;
+CREATE UNIQUE INDEX "change_submission_id_uidx" ON "kabiro"."change" ("submission_id") WHERE "submission_id" IS NOT NULL;
 CREATE INDEX "change_reconcilable_idx" ON "kabiro"."change" ("created_at","id") WHERE "head_sha" IS NOT NULL AND "state" NOT IN ('delivered'::text, 'cancelled'::text);
+CREATE INDEX "change_staging_promotion_active_idx" ON "kabiro"."change" ("state") WHERE "staging_promotion" IS NOT NULL AND ("staging_promotion"->>'completedAt') IS NULL;
 CREATE UNIQUE INDEX "change_one_active_per_ticket" ON "kabiro"."change" ("ticket_id") WHERE "state" = ANY (ARRAY['starting'::text, 'active'::text, 'cancelling'::text]);
 CREATE UNIQUE INDEX "change_opencode_session_uidx" ON "kabiro"."change" ("opencode_session_id") WHERE "opencode_session_id" IS NOT NULL;
 CREATE INDEX "conversation_entry_conversation_kind_ordinal_idx" ON "kabiro"."conversation_entry" ("conversation_id","kind","ordinal");
@@ -795,6 +830,7 @@ CREATE INDEX "usage_operation_scope_time_idx" ON "kabiro"."usage_operation" ("pr
 CREATE INDEX "usage_operation_user_time_idx" ON "kabiro"."usage_operation" ("user_id","created_at");
 CREATE INDEX "usage_operation_created_at_idx" ON "kabiro"."usage_operation" ("created_at");
 CREATE INDEX "user_ssh_key_user_created_idx" ON "kabiro"."user_ssh_key" ("user_id","created_at");
+CREATE INDEX "verification_active_runner_idx" ON "kabiro"."verification" ("change_id") WHERE "runner_id" IS NOT NULL;
 CREATE UNIQUE INDEX "verification_one_active_per_change" ON "kabiro"."verification" ("change_id") WHERE "state" = ANY (ARRAY['pending'::text, 'runner-starting'::text, 'running'::text]);
 CREATE INDEX "workspace_coding_session_workspace_idx" ON "kabiro"."workspace_coding_session" ("workspace_id","updated_at");
 ALTER TABLE "kabiro"."agent_turn" ADD CONSTRAINT "agent_turn_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;

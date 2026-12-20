@@ -1,4 +1,4 @@
-import { and, asc, eq, sql as expression, inArray, isNotNull } from "drizzle-orm";
+import { and, asc, eq, sql as expression, inArray, isNotNull, isNull } from "drizzle-orm";
 import { notifyChangeById } from "#db/invalidation";
 import { agentTurn, candidateReview, change as changeTable, runtimeAttempt } from "#db/schema";
 import type { AgentTurnRecord } from "#domain/agent-execution";
@@ -231,7 +231,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
           sessionState: "starting",
           sessionActiveTurnId: ctx.turnID,
           sessionUpdatedAt: expression`now()`,
-          meta: expression`${changeTable.meta} || jsonb_build_object('sessionLastError', NULL::text)`,
+          sessionLastError: null,
         })
         .where(eq(changeTable.id, ctx.changeID));
       await notifyChangeById(tx, ctx.changeID);
@@ -422,8 +422,8 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
                 eq(agentTurn.changeId, changeTable.id),
                 eq(agentTurn.state, "completed"),
                 expression`(${agentTurn.authority}->'review') IS NULL`,
-                expression`(${agentTurn.meta}->>'committedSha') IS NULL`,
-                expression`(${agentTurn.meta}->>'emptyCommitSummary') IS NULL`,
+                isNull(agentTurn.committedSha),
+                isNull(agentTurn.emptyCommitSummary),
               ),
             )
             .orderBy(asc(agentTurn.createdAt)),

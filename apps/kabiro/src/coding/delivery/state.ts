@@ -75,7 +75,7 @@ export const hasActiveAgentTurn = (db: DbExecutor, changeID: string) =>
 
 export async function countFailedCorrections(db: DbExecutor, changeID: string) {
   const [row] = await db.execute<{ count: number }>(query`
-    SELECT ((SELECT count(*) FROM kabiro.verification WHERE change_id=${changeID} AND state='failed' AND (meta->>'repairPromptedAt') IS NOT NULL)
+    SELECT ((SELECT count(*) FROM kabiro.verification WHERE change_id=${changeID} AND state='failed' AND repair_prompted_at IS NOT NULL)
       + (SELECT count(*) FROM kabiro.candidate_review WHERE change_id=${changeID} AND state='changes-requested' AND repair_prompted_at IS NOT NULL))::int AS count`);
   return Number(row?.count ?? 0);
 }
@@ -110,11 +110,17 @@ type RawStateRow = Record<
     | "revId"
     | "revState"
     | "revBaseSHA"
-    | "revTurnState",
+    | "revTurnState"
+    | "commitSource"
+    | "submissionState"
+    | "submissionCommitSha"
+    | "pullRequestUrl"
+    | "mergeState"
+    | "mergeApprovalID",
     string | null
   > &
-  Record<"trashed" | "hasActiveTurn" | "hasReviewAuthority" | "revHasBlockingFindings", boolean> &
-  Record<"meta", Record<string, unknown> | null> & {
+  Record<"trashed" | "hasActiveTurn" | "hasReviewAuthority" | "revHasBlockingFindings", boolean> & {
+    pullRequestNumber: number | string | null;
     openReviewThreads: number;
     deliveryApproval: DeliveryApprovalRecord | null;
     promotion: StagingPromotionRecord | null;
@@ -133,20 +139,23 @@ export async function loadDeliveryState(db: DbExecutor, changeID: string) {
       c.session_state AS "sessionState",
       c.approved_requirement_revision_id AS "approvedRequirementRevisionID",
       t.approved_requirement_revision_id AS "ticketApprovedRequirementRevisionID",
-      c.meta, c.delivery_approval AS "deliveryApproval", c.staging_promotion AS promotion,
-      COALESCE((st.authority->>'review')::boolean, false) AS "hasReviewAuthority",
+      c.commit_source AS "commitSource", c.submission_state AS "submissionState", c.submission_commit_sha AS "submissionCommitSha",
+      c.pull_request_number AS "pullRequestNumber", c.pull_request_url AS "pullRequestUrl",
+      c.merge_state AS "mergeState", c.merge_approval_id AS "mergeApprovalID",
+      c.delivery_approval AS "deliveryApproval", c.staging_promotion AS promotion,
+      (st.authority->'review' IS NOT NULL) AS "hasReviewAuthority",
       EXISTS(SELECT 1 FROM kabiro.agent_turn at WHERE at.change_id=c.id AND at.state IN ('pending','dispatching','running')) AS "hasActiveTurn",
       (SELECT count(*)::int FROM kabiro.review_feedback rf WHERE rf.change_id=c.id AND rf.kind='thread' AND rf.state<>'resolved') AS "openReviewThreads",
       (SELECT tr.id FROM kabiro.ticket_revision tr WHERE tr.ticket_id=c.ticket_id AND tr.kind='requirement' ORDER BY tr.ordinal DESC LIMIT 1) AS "latestRequirementRevisionID",
       v.id AS "verId", v.commit_sha AS "verCommitSHA", v.state AS "verState",
-      v.meta->>'runnerId' AS "verRunnerID", v.meta->>'repairPromptedAt' AS "verRepairPromptedAt",
+      v.runner_id::text AS "verRunnerID", v.repair_prompted_at::text AS "verRepairPromptedAt",
       va.state AS "verRuntimeState",
       rev.id AS "revId", rev.state AS "revState", rev.base_sha AS "revBaseSHA",
       rt.state AS "revTurnState", rev.repair_prompted_at AS "revRepairPromptedAt",
       EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(rev.result->'findings', '[]'::jsonb)) f WHERE f->>'severity'='blocking') AS "revHasBlockingFindings"
     FROM kabiro.change c JOIN kabiro.ticket t ON t.id=c.ticket_id JOIN kabiro.project p ON p.id=c.project_id
     LEFT JOIN kabiro.agent_turn st ON st.id=c.session_active_turn_id
-    LEFT JOIN LATERAL (SELECT id, commit_sha, state, meta, runtime_attempt_id FROM kabiro.verification
+    LEFT JOIN LATERAL (SELECT id, commit_sha, state, runner_id, repair_prompted_at, runtime_attempt_id FROM kabiro.verification
       WHERE change_id=c.id AND commit_sha=c.head_sha ORDER BY created_at DESC LIMIT 1) v ON c.head_sha IS NOT NULL
     LEFT JOIN kabiro.runtime_attempt va ON va.id=v.runtime_attempt_id
     LEFT JOIN LATERAL (SELECT id, state, base_sha, repair_prompted_at, result, turn_id FROM kabiro.candidate_review
@@ -154,18 +163,15 @@ export async function loadDeliveryState(db: DbExecutor, changeID: string) {
     LEFT JOIN kabiro.agent_turn rt ON rt.id=rev.turn_id
     WHERE c.id=${changeID} LIMIT 1`);
   if (!r) return null;
-  const meta = r.meta ?? {};
-  const sub = meta["submission"] as { state?: string; commitSha?: string } | null | undefined;
-  const merge = meta["merge"] as { state?: string; approvalId?: string } | null | undefined;
   return {
     ...r,
     hasReviewAuthority: Boolean(r.hasReviewAuthority),
     workspaceSubmitted:
-      meta["commitSource"] === "workspace" &&
-      sub?.state === "succeeded" &&
-      sub.commitSha === r.commitSHA,
-    mergeState: merge?.state ?? null,
-    mergeApprovalID: merge?.approvalId ?? null,
+      r.commitSource === "workspace" &&
+      r.submissionState === "succeeded" &&
+      r.submissionCommitSha === r.commitSHA,
+    mergeState: r.mergeState ?? null,
+    mergeApprovalID: r.mergeApprovalID ?? null,
     verification:
       r.verId && r.verCommitSHA && r.verState
         ? {
@@ -257,7 +263,7 @@ export const listReconcilableChanges = (db: DbExecutor) =>
     SELECT DISTINCT c.id, c.project_id AS "projectID", c.created_at AS "createdAt"
     FROM kabiro.change c JOIN kabiro.ticket t ON t.id=c.ticket_id
     WHERE EXISTS(SELECT 1 FROM kabiro.verification v LEFT JOIN kabiro.runtime_attempt a ON a.id=v.runtime_attempt_id
-        WHERE v.change_id=c.id AND ((v.meta->>'runnerId') IS NOT NULL OR a.state NOT IN ('stopped','failed')))
+        WHERE v.change_id=c.id AND (v.runner_id IS NOT NULL OR a.state NOT IN ('stopped','failed')))
       OR (c.head_sha IS NOT NULL AND c.state NOT IN ('failed','cancelled') AND t.trashed_at IS NULL
         AND (c.state<>'delivered' OR (c.staging_promotion IS NOT NULL AND (c.staging_promotion->>'state')<>'failed'
           AND ((c.staging_promotion->>'completedAt') IS NULL OR (c.staging_promotion->>'lastError') IS NOT NULL))))
@@ -378,7 +384,12 @@ function loadDeliveryRow(db: Database["db"], changeID: string) {
       changeState: change.state,
       cancelRequestedAt: change.cancelRequestedAt,
       sessionState: change.sessionState,
-      changeMeta: change.meta,
+      pullRequestNumber: change.pullRequestNumber,
+      pullRequestUrl: change.pullRequestUrl,
+      pullRequestState: change.pullRequestState,
+      mergeCommitSha: change.mergeCommitSha,
+      mergeState: change.mergeState,
+      mergeSha: change.mergeSha,
       submitted: query<boolean>`${submittedCandidate()}`,
       ticketId: ticket.id,
       ticketState: ticket.state,
@@ -392,7 +403,7 @@ function loadDeliveryRow(db: Database["db"], changeID: string) {
       verificationSummary: v.summary,
       actionRunUrl: v.actionRunUrl,
       verificationCreatedBy: v.createdBy,
-      verificationMeta: v.meta,
+      verificationDiagnosis: v.diagnosis,
       vrId: vr.id,
       vrState: vr.state,
       vrFailure: vr.failure,
@@ -468,18 +479,9 @@ const formatDeliveryView = (
   f: ReturnType<typeof deriveCheckFlags>,
   verificationComputeWait: boolean,
 ): DeliveryView => {
-  const meta = (r.changeMeta ?? {}) as {
-    pullRequest?: {
-      number?: number | string | null;
-      url?: string | null;
-      state?: string | null;
-    } | null;
-    merge?: { commitSha?: string | null; state?: string | null; mergeSha?: string | null } | null;
-    sessionStopId?: string | null;
-  };
-  const [pr, merge, promo] = [meta.pullRequest, meta.merge, r.promotion];
+  const promo = r.promotion;
   const mergeMatches = Boolean(
-    r.verificationCommitSha && merge?.commitSha === r.verificationCommitSha,
+    r.verificationCommitSha && r.mergeCommitSha === r.verificationCommitSha,
   );
   const cleanupPending =
     promo?.state === "succeeded" && !promo.completedAt && promo.lastError === null;
@@ -492,7 +494,7 @@ const formatDeliveryView = (
   return {
     openReviewThreads: r.openReviewThreads,
     verificationId: opt(r.verificationId),
-    checksStopId: f.checksStop ? opt(meta.sessionStopId) : undefined,
+    checksStopId: f.checksStop ? (r.verificationId ?? "stopped") : undefined,
     checksRetryAttemptId: f.checksRetry ? opt(r.vrId) : undefined,
     reviewId: opt(r.reviewId),
     reviewState: opt(f.interrupted ? r.reviewTurnState : r.reviewState),
@@ -502,9 +504,9 @@ const formatDeliveryView = (
     reviewCriteria: opt(reviewResult?.criteria),
     reviewFindings: opt(reviewResult?.findings),
     cleanupError: cleanupPending ? "Delivery cleanup pending" : opt(promo?.lastError),
-    pullRequestNumber: prNum(pr?.number),
-    pullRequestUrl: opt(pr?.url),
-    pullRequestState: opt(pr?.state),
+    pullRequestNumber: prNum(r.pullRequestNumber),
+    pullRequestUrl: opt(r.pullRequestUrl),
+    pullRequestState: opt(r.pullRequestState),
     verificationCommitSha: opt(r.verificationCommitSha),
     verificationState: f.failedRt ? "failed" : opt(r.verificationState),
     verificationSummary: f.failedRt
@@ -521,8 +523,8 @@ const formatDeliveryView = (
     correctionState: r.latestTurnKind === "change-repair" ? opt(r.latestTurnState) : undefined,
     actionRunUrl: opt(r.actionRunUrl),
     approvedAt: isoOpt(r.approvedAt),
-    mergeState: mergeMatches ? opt(merge?.state) : undefined,
-    mergedCommitSha: mergeMatches ? opt(merge?.mergeSha) : undefined,
+    mergeState: mergeMatches ? opt(r.mergeState) : undefined,
+    mergedCommitSha: mergeMatches ? opt(r.mergeSha) : undefined,
     promotionId: opt(promo?.id),
     promotionState: opt(promo?.state),
     promotionFailure: r.replacementFailure ? r.replacementFailure.slice(0, 2_000) : undefined,
@@ -537,8 +539,8 @@ export async function getDeliveryView(
 ): Promise<DeliveryView | null> {
   const [r] = await loadDeliveryRow(database.db, changeID);
   if (!r) return null;
-  const verMeta = (r.verificationMeta ?? null) as Record<string, unknown> | null;
-  const diag = (verMeta?.["diagnosis"] ?? null) as DiagnosisMeta;
+  const diag = (r.verificationDiagnosis ?? null) as DiagnosisMeta;
+  const verMeta = diag ? { diagnosis: diag } : null;
   const f = deriveCheckFlags(r, diag);
   const verificationComputeWait =
     f.computeWait && r.verificationCreatedBy

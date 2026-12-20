@@ -4,6 +4,7 @@ import type { createDatabase, DbExecutor } from "#db/client";
 import {
   isAdministratorIn,
   type LibraryItemRow,
+  libraryItemColumns,
   listVisibleLibraryChoicesIn,
   listVisibleMCPServersIn,
   mcpInvalidationReturning,
@@ -79,7 +80,7 @@ const revisionDigest = (value: unknown) =>
 
 async function entryIn(db: DbExecutor, id: string): Promise<LibraryItemRow> {
   const [entry] = await db
-    .select()
+    .select(libraryItemColumns)
     .from(libraryItem)
     .where(and(eq(libraryItem.id, id), eq(libraryItem.kind, "mcp")));
   if (!entry) throw new CommandError("not-found", "MCP library entry not found");

@@ -292,10 +292,7 @@ export function createAgentViews(deps: {
             .where(eq(changeTable.id, changeID))})`,
         ),
       )
-      .orderBy(
-        desc(expression<string | null>`(${agentTurn.meta}->>'codingIntentCreatedAt')::timestamptz`),
-        desc(agentTurn.id),
-      )
+      .orderBy(desc(agentTurn.codingIntentCreatedAt), desc(agentTurn.id))
       .limit(100);
 
   async function resolveDisplayRuntime(changeID: string, session: SessionRow) {
@@ -396,14 +393,14 @@ export function createAgentViews(deps: {
       ? ((
           await database.db
             .select({
-              summary: expression<string | null>`${agentTurn.meta}->>'emptyCommitSummary'`,
+              summary: agentTurn.emptyCommitSummary,
             })
             .from(agentTurn)
             .where(
               and(
                 eq(agentTurn.id, turn.id),
                 eq(agentTurn.changeId, changeID),
-                expression`(${agentTurn.meta}->>'emptyCommitSummary') IS NOT NULL`,
+                isNotNull(agentTurn.emptyCommitSummary),
               ),
             )
         )[0]?.summary ?? null)
@@ -427,10 +424,8 @@ export function createAgentViews(deps: {
     const computeWait =
       turn?.state === "pending" || turn?.state === "dispatching" ? (waiting?.reason ?? null) : null;
     const admittedMessages = formatAdmitted(intents);
-    const [session, emptySummary] = await Promise.all([
-      readAgentRow(database, changeID),
-      readEmptyCommit(changeID, turn),
-    ]);
+    const session = await readAgentRow(database, changeID);
+    const emptySummary = await readEmptyCommit(changeID, turn);
     if (turn && emptySummary) turn.summary = emptySummary;
     if (!session) {
       activity.bindActivity(changeID);

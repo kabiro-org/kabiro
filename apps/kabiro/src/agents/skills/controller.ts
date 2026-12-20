@@ -131,7 +131,7 @@ async function viewSkillLibraryIn(
   summaryOnly = false,
 ): Promise<SkillLibraryView> {
   const access = existingAccess ?? (await libraryCapabilitiesIn(db, userId, projectId));
-  const visible = await listVisibleSkillsIn(db, userId, projectId);
+  const visible = await listVisibleSkillsIn(db, userId, projectId, summaryOnly);
   const choices = (
     await listVisibleLibraryChoicesIn(
       db,
@@ -144,10 +144,17 @@ async function viewSkillLibraryIn(
   const entries = visible.flatMap((library) => {
     if (!library.currentRevisionId || !library.currentContent || !library.currentContentDigest)
       return [];
+    const contentInput = summaryOnly
+      ? {
+          ...(library.currentContent as Record<string, unknown>),
+          instructions: "summary",
+          references: [],
+        }
+      : library.currentContent;
     const parsed = parseSkillRevisionRow({
       id: library.currentRevisionId,
       revision: library.latestRevision,
-      content: library.currentContent,
+      content: contentInput,
       digest: library.currentContentDigest,
     });
     const current = summaryOnly
@@ -172,6 +179,25 @@ async function viewSkillLibraryIn(
 }
 
 export function createSkillController(database: ReturnType<typeof createDatabase>) {
+  let startersSeeded = false;
+  let seedingPromise: Promise<void> | undefined;
+  const ensureStartersCommitted = (userId: string): Promise<void> => {
+    if (startersSeeded) return Promise.resolve();
+    if (!seedingPromise) {
+      seedingPromise = database.db
+        .transaction((tx) => seedStarterSkillsIn(tx, userId))
+        .then(
+          () => {
+            startersSeeded = true;
+          },
+          (cause) => {
+            seedingPromise = undefined;
+            throw cause;
+          },
+        );
+    }
+    return seedingPromise;
+  };
   const viewIn = async (
     db: DbExecutor,
     userId: string,
@@ -179,13 +205,16 @@ export function createSkillController(database: ReturnType<typeof createDatabase
     summaryOnly = false,
   ) => {
     const access = await libraryCapabilitiesIn(db, userId, projectId);
-    await seedStarterSkillsIn(db, userId);
+    if (!startersSeeded) await seedStarterSkillsIn(db, userId);
     return viewSkillLibraryIn(db, userId, projectId, access, summaryOnly);
   };
   const library = {
     viewIn,
-    view: (userId: string, projectId?: string, summaryOnly = false) =>
-      database.db.transaction((tx) => viewIn(tx, userId, projectId, summaryOnly)),
+    view: async (userId: string, projectId?: string, summaryOnly = false) => {
+      await ensureStartersCommitted(userId);
+      const access = await libraryCapabilitiesIn(database.db, userId, projectId);
+      return viewSkillLibraryIn(database.db, userId, projectId, access, summaryOnly);
+    },
     save: (value: unknown, userId: string) =>
       database.db.transaction(async (db) => {
         const input = skillLibrarySaveInput.parse(value);

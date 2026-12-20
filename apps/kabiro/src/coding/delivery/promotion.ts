@@ -43,7 +43,7 @@ export async function ensurePullRequest(
   const repository = forgeRepositoryFromURL(change.repositoryURL);
   if (repository.owner !== allowedOwner) throw new Error("Project Forge owner is not allowed");
   const [existing] = await db.execute<{ state: string | null }>(
-    query`SELECT meta->'pullRequest'->>'state' AS state FROM kabiro.change WHERE id=${change.id} LIMIT 1`,
+    query`SELECT pull_request_state AS state FROM kabiro.change WHERE id=${change.id} LIMIT 1`,
   );
   if (existing?.state === "succeeded") {
     const pullRequest = await forge.getPullRequest(
@@ -69,15 +69,12 @@ export async function ensurePullRequest(
     title: change.title,
     body: bounded(change.description, 10_000),
   });
-  const prJson = JSON.stringify({
-    number: pullRequest.number,
-    url: pullRequest.url,
-    state: "succeeded",
-  });
   await notifyIf(
     db,
     await db.execute<{ id: string }>(
-      query`UPDATE kabiro.change SET meta = meta || jsonb_build_object('pullRequest', ${prJson}::text::jsonb) WHERE id=${change.id} RETURNING id`,
+      query`UPDATE kabiro.change
+        SET pull_request_number=${pullRequest.number}::bigint, pull_request_url=${pullRequest.url}::text, pull_request_state='succeeded'
+        WHERE id=${change.id} RETURNING id`,
     ),
     change.id,
   );
@@ -100,7 +97,7 @@ async function ensurePromotionIn(tx: DbExecutor, change: DeliveryState, merge: M
     tx,
     await tx.execute<{ id: string }>(query`
       UPDATE kabiro.change SET staging_promotion=${JSON.stringify(record)}::text::jsonb
-      WHERE id=${change.id} AND staging_promotion IS NULL AND meta->'merge'->>'id'=${merge.id}::text AND meta->'merge'->>'state'='succeeded' RETURNING id`),
+      WHERE id=${change.id} AND staging_promotion IS NULL AND merge_id=${merge.id}::uuid AND merge_state='succeeded' RETURNING id`),
     change.id,
     { releases: true },
   );
@@ -112,9 +109,39 @@ export async function reconcileMerge(
   change: DeliveryState,
   repository: ForgeRepository,
 ) {
-  const [row] = await database.client<{ merge: MergeMetaRow | null; approvalId: string | null }[]>`
-    SELECT meta->'merge' AS merge, delivery_approval->>'id' AS "approvalId" FROM kabiro.change WHERE id=${change.id} LIMIT 1`;
-  const merge = row?.merge && row.approvalId === row.merge.approvalId ? row.merge : null;
+  const [row] = await database.client<
+    {
+      mergeId: string | null;
+      mergeApprovalId: string | null;
+      mergeCommitSha: string | null;
+      mergeBaseSha: string | null;
+      mergePullRequestNumber: number | string | null;
+      mergeState: string | null;
+      approvalId: string | null;
+    }[]
+  >`
+    SELECT merge_id AS "mergeId", merge_approval_id AS "mergeApprovalId",
+      merge_commit_sha AS "mergeCommitSha", merge_base_sha AS "mergeBaseSha",
+      merge_pull_request_number AS "mergePullRequestNumber", merge_state AS "mergeState",
+      delivery_approval->>'id' AS "approvalId"
+    FROM kabiro.change WHERE id=${change.id} LIMIT 1`;
+  const merge: MergeMetaRow | null =
+    row?.mergeId &&
+    row.mergeApprovalId &&
+    row.mergeCommitSha &&
+    row.mergeBaseSha &&
+    row.mergePullRequestNumber !== null &&
+    row.mergeState &&
+    row.approvalId === row.mergeApprovalId
+      ? {
+          id: row.mergeId,
+          approvalId: row.mergeApprovalId,
+          commitSha: row.mergeCommitSha,
+          baseSha: row.mergeBaseSha,
+          pullRequestNumber: row.mergePullRequestNumber,
+          state: row.mergeState,
+        }
+      : null;
   if (!merge || merge.state === "failed") return;
   if (merge.state === "succeeded")
     return database.db.transaction((tx) => ensurePromotionIn(tx, change, merge));
@@ -123,9 +150,8 @@ export async function reconcileMerge(
     notifyIf(
       database.db,
       await database.client<{ id: string }[]>`
-        UPDATE kabiro.change SET state='active', failure=${failure}, version=version+1,
-            meta = jsonb_set(meta, '{merge}', (meta->'merge') || '{"state":"failed"}'::jsonb)
-        WHERE id=${change.id} AND state='delivering' AND meta->'merge'->>'id'=${merge.id}::text AND meta->'merge'->>'state'='pending' RETURNING id`,
+        UPDATE kabiro.change SET state='active', failure=${failure}, version=version+1, merge_state='failed'
+        WHERE id=${change.id} AND state='delivering' AND merge_id=${merge.id}::uuid AND merge_state='pending' RETURNING id`,
       change.id,
     );
 
@@ -153,11 +179,10 @@ export async function reconcileMerge(
           change.defaultBranch,
         );
     await database.db.transaction(async (tx) => {
-      const patch = JSON.stringify({ state: "succeeded", mergeSha: merged.headSha });
       await tx.execute(query`
         UPDATE kabiro.change SET state='delivering', failure=NULL, version=version+1,
-            meta = CASE WHEN meta->'merge'->>'id'=${merge.id}::text AND meta->'merge'->>'state'='pending'
-              THEN jsonb_set(meta, '{merge}', (meta->'merge') || ${patch}::text::jsonb) ELSE meta END
+            merge_state = CASE WHEN merge_id=${merge.id}::uuid AND merge_state='pending' THEN 'succeeded' ELSE merge_state END,
+            merge_sha = CASE WHEN merge_id=${merge.id}::uuid AND merge_state='pending' THEN ${merged.headSha}::text ELSE merge_sha END
         WHERE id=${change.id}`);
       await notifyInvalidation(
         tx,
@@ -227,7 +252,7 @@ export function createDeliveryPromotion(
             runnerID: string | null;
           }[]
         >`
-          SELECT v.id, v.runtime_attempt_id AS "runtimeAttemptID", a.state AS "runtimeState", v.meta->>'runnerId' AS "runnerID"
+          SELECT v.id, v.runtime_attempt_id AS "runtimeAttemptID", a.state AS "runtimeState", v.runner_id::text AS "runnerID"
           FROM kabiro.verification v LEFT JOIN kabiro.runtime_attempt a ON a.id=v.runtime_attempt_id
           WHERE v.change_id=${change.id}`,
       ]);

@@ -135,8 +135,8 @@ export async function stopVerificationResources(
           await notifyIf(
             deps.db,
             await deps.db.execute<{ changeId: string }>(query`
-              UPDATE kabiro.verification SET meta=meta || jsonb_build_object('runnerId', NULL::bigint), updated_at=now()
-              WHERE id=${target.id} AND (meta->>'runnerId')::bigint=${target.runnerID}::bigint RETURNING change_id AS "changeId"`),
+              UPDATE kabiro.verification SET runner_id=NULL, updated_at=now()
+              WHERE id=${target.id} AND runner_id=${target.runnerID}::bigint RETURNING change_id AS "changeId"`),
           );
         }
       : undefined,
@@ -172,7 +172,7 @@ export function createDeliveryVerification(
     Boolean(
       (
         await database.client`
-          SELECT id FROM kabiro.verification v WHERE v.id=${id} AND (v.meta->>'runnerId') IS NULL
+          SELECT id FROM kabiro.verification v WHERE v.id=${id} AND v.runner_id IS NULL
             AND (v.runtime_attempt_id IS NULL OR EXISTS(SELECT 1 FROM kabiro.runtime_attempt a WHERE a.id=v.runtime_attempt_id AND a.state='stopped'))`
       )[0],
     );
@@ -181,8 +181,8 @@ export function createDeliveryVerification(
     database.client<VerificationRow[]>`
       SELECT v.id, v.state, v.action_run_id::text AS "actionRunID", v.runtime_attempt_id AS "runtimeAttemptID",
         a.state AS "runtimeState", a.updated_at::text AS "runtimeUpdatedAt", a.failure AS "runtimeFailure",
-        v.meta->>'runnerId' AS "runnerID", v.meta->>'runnerUuid' AS "runnerUUID", v.meta->>'runnerToken' AS "runnerToken",
-        v.meta->>'repairPromptedAt' AS "repairPromptedAt", NULLIF(v.meta->'diagnosis','null'::jsonb) AS diagnosis
+        v.runner_id::text AS "runnerID", v.runner_uuid AS "runnerUUID", v.runner_token AS "runnerToken",
+        v.repair_prompted_at::text AS "repairPromptedAt", v.diagnosis
       FROM kabiro.verification v LEFT JOIN kabiro.runtime_attempt a ON a.id=v.runtime_attempt_id
       WHERE v.change_id=${changeID} AND v.commit_sha=${commitSHA}`;
 
@@ -269,8 +269,8 @@ export function createDeliveryVerification(
     await notifyIf(
       db,
       await database.client<{ id: string }[]>`
-        UPDATE kabiro.verification SET meta=meta || jsonb_build_object('repairPromptedAt', now()::text), updated_at=now()
-        WHERE id=${v.id} AND (meta->>'repairPromptedAt') IS NULL RETURNING id`,
+        UPDATE kabiro.verification SET repair_prompted_at=now(), updated_at=now()
+        WHERE id=${v.id} AND repair_prompted_at IS NULL RETURNING id`,
       change.id,
     );
   }
@@ -324,12 +324,12 @@ export function createDeliveryVerification(
     return database.client<{ changeId: string; diagnosis: unknown }[]>`
       UPDATE kabiro.verification
       SET state=${ok ? "succeeded" : "failed"}, summary=${summary}, completed_at=now(), updated_at=now(),
-          meta=meta || jsonb_build_object('diagnosis', CASE WHEN ${ok} THEN
-            CASE WHEN octet_length((COALESCE(NULLIF(meta->'diagnosis','null'::jsonb),'{}'::jsonb) || ${recJson}::text::jsonb)::text)<=24000
-              THEN COALESCE(NULLIF(meta->'diagnosis','null'::jsonb),'{}'::jsonb) || ${recJson}::text::jsonb ELSE NULLIF(meta->'diagnosis','null'::jsonb) END
-            ELSE ${diagJson}::text::jsonb END)
-      WHERE id=${id} AND state NOT IN ('succeeded','cancelled') AND (NULLIF(meta->'diagnosis','null'::jsonb) IS NULL OR ${ok})
-      RETURNING change_id AS "changeId", NULLIF(meta->'diagnosis','null'::jsonb) AS diagnosis`;
+          diagnosis=CASE WHEN ${ok} THEN
+            CASE WHEN octet_length((COALESCE(diagnosis,'{}'::jsonb) || ${recJson}::text::jsonb)::text)<=24000
+              THEN COALESCE(diagnosis,'{}'::jsonb) || ${recJson}::text::jsonb ELSE diagnosis END
+            ELSE ${diagJson}::text::jsonb END
+      WHERE id=${id} AND state NOT IN ('succeeded','cancelled') AND (diagnosis IS NULL OR ${ok})
+      RETURNING change_id AS "changeId", diagnosis`;
   };
 
   async function settleCompletedRun(
@@ -403,7 +403,7 @@ export function createDeliveryVerification(
           db,
           await database.client<{ changeId: string }[]>`
             UPDATE kabiro.verification SET state='failed', summary=${diag.summary}, completed_at=now(), updated_at=now(),
-                meta=meta || jsonb_build_object('diagnosis', ${JSON.stringify(diag)}::text::jsonb)
+                diagnosis=${JSON.stringify(diag)}::text::jsonb
             WHERE id=${v.id} AND runtime_attempt_id=${v.runtimeAttemptID} AND state IN ('pending','runner-starting','running')
             RETURNING change_id AS "changeId"`,
         );
@@ -417,7 +417,7 @@ export function createDeliveryVerification(
         previousRunnerID: v.runnerID ? Number(v.runnerID) : null,
         persist: async (r) =>
           (
-            await database.client`UPDATE kabiro.verification SET meta=meta || jsonb_build_object('runnerId', ${r.id}::bigint, 'runnerUuid', ${r.uuid}::text, 'runnerToken', ${r.token}::text), updated_at=now() WHERE id=${v.id} AND state IN ('pending','runner-starting','running')`
+            await database.client`UPDATE kabiro.verification SET runner_id=${r.id}::bigint, runner_uuid=${r.uuid}::text, runner_token=${r.token}::text, updated_at=now() WHERE id=${v.id} AND state IN ('pending','runner-starting','running')`
           ).count === 1,
         onRegistered: async () => void (await notifyIf(db, [{ id: change.id }], change.id)),
       },
@@ -472,9 +472,9 @@ export function createDeliveryVerification(
         UPDATE kabiro.verification v SET state='cancelled', completed_at=COALESCE(completed_at, now()), updated_at=now()
         WHERE v.change_id=${changeID}
           AND (${keepCommitSHA}::text IS NULL OR (v.commit_sha<>${keepCommitSHA} AND ${keepCommitSHA}=(SELECT head_sha FROM kabiro.change WHERE id=v.change_id)))
-          AND (v.state IN ('pending','runner-starting','running') OR (v.state='cancelled' AND ((v.meta->>'runnerId') IS NOT NULL
+          AND (v.state IN ('pending','runner-starting','running') OR (v.state='cancelled' AND (v.runner_id IS NOT NULL
             OR EXISTS(SELECT 1 FROM kabiro.runtime_attempt a WHERE a.id=v.runtime_attempt_id AND a.state NOT IN ('stopped','failed')))))
-        RETURNING v.id, v.runtime_attempt_id AS "runtimeAttemptID", v.meta->>'runnerId' AS "runnerID"`;
+        RETURNING v.id, v.runtime_attempt_id AS "runtimeAttemptID", v.runner_id::text AS "runnerID"`;
       await notifyIf(db, rows, changeID);
       await runBounded(rows, 6, (v) => stopOne(repo, v));
     },
@@ -482,11 +482,11 @@ export function createDeliveryVerification(
       const retained = await database.client<
         { id: string; runtimeAttemptID: string | null; runnerID: string | null }[]
       >`
-        SELECT id, runtime_attempt_id AS "runtimeAttemptID", meta->>'runnerId' AS "runnerID"
-        FROM kabiro.verification WHERE change_id=${changeID} AND (meta->>'runnerId') IS NOT NULL`;
+        SELECT id, runtime_attempt_id AS "runtimeAttemptID", runner_id::text AS "runnerID"
+        FROM kabiro.verification WHERE change_id=${changeID} AND runner_id IS NOT NULL`;
       await runBounded(retained, 6, (v) => stopOne(repo, v));
       const [rem] = await database.client<{ id: string }[]>`
-        SELECT id FROM kabiro.verification WHERE change_id=${changeID} AND (meta->>'runnerId') IS NOT NULL LIMIT 1`;
+        SELECT id FROM kabiro.verification WHERE change_id=${changeID} AND runner_id IS NOT NULL LIMIT 1`;
       if (rem) throw new Error("Verification runner revocation is not confirmed");
     },
   };

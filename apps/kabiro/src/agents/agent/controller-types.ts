@@ -67,7 +67,10 @@ export type CurrentChange = Awaited<ReturnType<typeof readCurrentChange>>;
 export type AgentTurnStore = ReturnType<typeof createAgentTurnStore>;
 export type AgentUsageJournal = ReturnType<typeof createRecordedOpenCodeUsage>;
 export type AgentSessionArchives = ReturnType<typeof createSessionArchives>;
-export type AgentCandidates = { commitTurn(turnID: string): Promise<void> };
+export type AgentCandidates = {
+  commitTurn(turnID: string): Promise<void>;
+  onCommitted(listener: (changeID: string) => void): () => void;
+};
 export type AgentStop = ReturnType<typeof createChangeAgentStop>;
 export type AgentActivity = {
   isClosed(): boolean;
@@ -88,7 +91,7 @@ export type DispatchFlags = { dispatched: boolean; promptSubmitted: boolean };
 
 export const workingChangeSet = () => ({
   sessionState: "working" as const,
-  meta: expression`${changeTable.meta} || jsonb_build_object('sessionLastError', NULL::text)`,
+  sessionLastError: null,
   sessionUpdatedAt: expression`now()`,
 });
 
@@ -136,7 +139,7 @@ export async function readAgentRow(
       sessionConfirmed: confirmedSessionExpr(expression`${changeTable.opencodeSessionId}`),
       implementationSessionID: implementationSessionExpr,
       implementationSessionConfirmed: confirmedSessionExpr(implementationSessionExpr),
-      lastError: expression<string | null>`${changeTable.meta}->>'sessionLastError'`,
+      lastError: changeTable.sessionLastError,
       activeTurnID: changeTable.sessionActiveTurnId,
     })
     .from(changeTable)
@@ -213,7 +216,7 @@ export async function markSessionFailedIn(
         SELECT 1 FROM kabiro.agent_turn t
         WHERE t.id = ${changeTable.sessionActiveTurnId} AND t.authority->'review' IS NOT NULL
       ) THEN ${changeTable.submittedCommitSha} ELSE NULL END`,
-      meta: expression`${changeTable.meta} || jsonb_build_object('sessionLastError', ${lastError}::text)`,
+      sessionLastError: lastError,
       sessionUpdatedAt: expression`now()`,
     })
     .where(where)
