@@ -112,9 +112,7 @@ test(
         });
         const respId = `responsibility:${owned.ticketID}`;
         await inbox.setState(colleague, { itemId: respId, action: "archive" });
-        expect((await inbox.list(colleague)).items.find((i) => i.id === respId)?.archived).toBe(
-          true,
-        );
+        expect((await inbox.list(colleague)).items.find((i) => i.id === respId)).toBeUndefined();
         const convID = uid();
         await db.client`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,mode,created_by) VALUES(${convID},${owned.projectID},${owned.ticketID},'plan',${owned.userID})`;
         await db.db.transaction((tx) =>
@@ -236,7 +234,7 @@ test(
         const { branchName: b1 } = changeIdentity(t1, rev1);
         await db.client`UPDATE kabiro.ticket
           SET branch_name=${b1}, base_sha=${sha("a")}, head_sha=${sha("b")}, pr_number=1,
-              merge_sha=${sha("b")}, delivery_state='delivered', delivered_by=${owned.userID},
+              merge_sha=${sha("b")}, delivery_state='delivered',
               delivered_at=now(), state='done'
           WHERE id=${t1}`;
         await db.client`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,pr_number,action_run_id,state,created_by,completed_at)

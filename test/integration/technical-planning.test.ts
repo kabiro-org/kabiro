@@ -230,6 +230,7 @@ test("technical revisions, full Planning confirmation, Implement freeze, and Int
               KABIRO_FORGEJO_OWNER: "owned",
               KABIRO_PLANNING_MODEL_BASE_URL: "",
               KABIRO_PLANNING_MODEL_API_KEY: "",
+              KABIRO_MODEL_PROVIDER: "deepseek",
               KABIRO_MODEL_BASE_URL: `${url}/v1`,
               KABIRO_MODEL_API_KEY: "owned-key",
               KABIRO_PROJECT_AGENT_MODEL: "owned-planning",

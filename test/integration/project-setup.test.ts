@@ -223,7 +223,7 @@ test(
         expect(race.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
 
         const planning = createPlanningService(db);
-        const setBg = (u: string, key: (typeof desktopBackgroundKeys)[number]) =>
+        const setBg = async (u: string, key: (typeof desktopBackgroundKeys)[number]) =>
           planning.setProjectBackground(u, { projectId: projectID, desktopBackgroundKey: key });
         await setBg(adminID, "gulf-of-marseille");
         expect((await planning.listProjects(developer)).projects[0]?.desktopBackgroundKey).toBe(

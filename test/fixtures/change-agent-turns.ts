@@ -99,7 +99,7 @@ export async function fixture(
     })
     .catch(async (cause: unknown) => {
       try {
-        await (ownedDb ? ownedDb.dispose() : database.client.end());
+        if (ownedDb) await ownedDb.dispose();
       } finally {
         restoreEnvironment();
       }
@@ -356,7 +356,7 @@ export async function fixture(
       } finally {
         activeRuns.clearProject(projectID);
         try {
-          await (ownedDb ? ownedDb.dispose() : database.client.end());
+          if (ownedDb) await ownedDb.dispose();
         } finally {
           restoreEnvironment();
         }

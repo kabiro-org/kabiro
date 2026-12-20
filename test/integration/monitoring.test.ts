@@ -271,6 +271,8 @@ describe("monitoring", () => {
             >`
             SELECT otel_topology FROM kabiro.project WHERE id = ${f.projectId}`;
             expect((topo?.otel_topology?.services ?? []).length).toBeGreaterThanOrEqual(1);
+            await f.database
+              .client`DELETE FROM kabiro.monitoring_incident WHERE project_id=${f.projectId} AND state='queued'`;
 
             // 5. Revocation mid-diagnosis blocks publication & rotation disables old URL.
             const revInc = await f.receive("revoked");

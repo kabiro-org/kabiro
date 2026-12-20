@@ -70,8 +70,5 @@ export async function resolveInboxItemsIn(
           eq(inboxItem.ticketId, target.ticketId),
           ...(target.kind ? [eq(inboxItem.kind, target.kind)] : []),
         );
-  await db
-    .update(inboxItem)
-    .set({ needsAction: false, updatedAt: sql`now()` })
-    .where(and(where, eq(inboxItem.needsAction, true)));
+  await db.delete(inboxItem).where(where);
 }

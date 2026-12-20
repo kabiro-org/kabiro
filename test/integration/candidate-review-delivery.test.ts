@@ -368,12 +368,12 @@ describe("Candidate review, visual review, integration, delivery & verification 
             label: "Save",
           },
         ];
-        await sql`INSERT INTO kabiro.review_media(id,ticket_id,review_id,browser_session_id,kind,commit_sha,state,duration_ms) VALUES(${uid()},${f.changeID},${f.reviewID},${browserSessionID},'recording',${f.commit},'complete',8000)`;
+        await sql`INSERT INTO kabiro.review_media(id,ticket_id,review_id,kind,commit_sha,state,duration_ms,created_at) VALUES(${uid()},${f.changeID},${f.reviewID},'recording',${f.commit},'complete',1000,now() - interval '1 hour')`;
         for (const mid of [recID, orphanID])
-          await sql`INSERT INTO kabiro.review_media(id,ticket_id,review_id,kind,commit_sha,state) VALUES(${mid},${f.changeID},${f.reviewID},'recording',${f.commit},'intended')`;
+          await sql`INSERT INTO kabiro.review_media(id,ticket_id,review_id,browser_session_id,kind,commit_sha,state) VALUES(${mid},${f.changeID},${f.reviewID},${mid === recID ? browserSessionID : null},'recording',${f.commit},'intended')`;
         const proof = await media.stage(recID, webmHeader);
         await f.database.db.transaction((tx) =>
-          media.complete(proof, 1500, tx, "Unchanged frames shortened.", cues),
+          media.complete(proof, 8000, tx, "Unchanged frames shortened.", cues),
         );
         expect([
           (await media.read(f.changeID, f.userID, recID, null)).status,

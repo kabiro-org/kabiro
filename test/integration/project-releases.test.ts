@@ -241,7 +241,7 @@ test(
               }),
             });
             await expect(adm.publish(userID, projectID, cmd)).rejects.toThrow("Staging");
-            await sql`UPDATE kabiro.ticket SET merge_sha=${sha2}, delivery_state='delivered', delivered_by=${userID}, delivered_at=now(), state='done' WHERE id=${tkID}`;
+            await sql`UPDATE kabiro.ticket SET merge_sha=${sha2}, delivery_state='delivered', delivered_at=now(), state='done' WHERE id=${tkID}`;
             const accepted = await adm.publish(userID, projectID, cmd);
             expect(await adm.publish(userID, projectID, cmd)).toEqual(accepted);
             await expect(adm.publish(userID, otherProjectID, cmd)).rejects.toThrow("identity");
