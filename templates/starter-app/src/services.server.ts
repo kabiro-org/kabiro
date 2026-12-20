@@ -4,17 +4,14 @@ import { appProxyContext } from "./proxy.ts";
 
 export const database = createDatabase();
 const auths = new Map<string, ReturnType<typeof createAuth>>();
-const close = () => {
-  void database.sql.end({ timeout: 5 });
-};
+const close = () => void database.sql.end({ timeout: 5 });
 process.once("SIGINT", close);
 process.once("SIGTERM", close);
-if (import.meta.hot)
-  import.meta.hot.dispose(() => {
-    process.off("SIGINT", close);
-    process.off("SIGTERM", close);
-    close();
-  });
+import.meta.hot?.dispose(() => {
+  process.off("SIGINT", close);
+  process.off("SIGTERM", close);
+  close();
+});
 
 export function requestAuth(request: Request) {
   const origin = new URL(request.url).origin;

@@ -1,32 +1,20 @@
-import { createFileRoute, type ErrorComponentProps, useRouter } from "@tanstack/solid-router";
+import { createFileRoute } from "@tanstack/solid-router";
 import { getSession } from "../server-functions/session.ts";
-import { App, SessionErrorView, SessionLoading } from "../web.tsx";
+import { App } from "../web.tsx";
+import { RouteError } from "./__root.tsx";
 
 export const Route = createFileRoute("/")({
   loader: () => getSession(),
   pendingMs: 0,
   pendingMinMs: 0,
-  pendingComponent: SessionLoading,
-  errorComponent: IndexError,
-  component: IndexPage,
-});
-
-function IndexError(props: ErrorComponentProps) {
-  const router = useRouter();
-  return (
+  pendingComponent: () => (
     <main>
-      <SessionErrorView
-        error={props.error}
-        onRetry={() => {
-          props.reset();
-          void router.invalidate();
-        }}
-      />
+      <p role="status">Loading…</p>
     </main>
-  );
-}
-
-function IndexPage() {
-  const session = Route.useLoaderData();
-  return <App initialSession={session()} />;
-}
+  ),
+  errorComponent: RouteError,
+  component: () => {
+    const session = Route.useLoaderData();
+    return <App initialSession={session()} />;
+  },
+});

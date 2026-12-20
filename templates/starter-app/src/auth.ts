@@ -6,8 +6,6 @@ import * as schema from "./db/schema.ts";
 export function trustedAppOrigins(baseURL: string) {
   const base = new URL(baseURL);
   const origins = [base.origin];
-  // Kabiro's isolated browser dials the assigned loopback App port. Accept
-  // only its exact local alias, never arbitrary hosts, ports or forwarded input.
   if (base.protocol === "http:" && ["localhost", "127.0.0.1"].includes(base.hostname)) {
     const alias = new URL(base.origin);
     alias.hostname = base.hostname === "localhost" ? "127.0.0.1" : "localhost";
@@ -30,8 +28,6 @@ export function createAuth(
     database: drizzleAdapter(database.db, { provider: "pg", schema, transaction: true }),
     emailAndPassword: { enabled: true, minPasswordLength: 12, maxPasswordLength: 128 },
     advanced: {
-      // Keep the same origin policy in tests; Better Auth otherwise skips it
-      // when the caller happens to inherit NODE_ENV=test.
       disableOriginCheck: false,
       database: { generateId: () => crypto.randomUUID() },
       cookiePrefix: "starter",

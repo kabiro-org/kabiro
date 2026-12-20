@@ -35,7 +35,7 @@ metadata:
     {{- include "kabiro.labels" . | nindent 4 }}
     app.kubernetes.io/component: kabiro-internal
 spec:
-  # OIDC bootstrap may connect before public installation readiness.
+  # Internal webhooks and metrics probes may reach Kabiro before public installation readiness.
   # This Service is never exposed by the chart's public Ingress.
   publishNotReadyAddresses: true
   selector:

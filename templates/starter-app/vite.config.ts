@@ -18,9 +18,7 @@ export default defineConfig(({ command }) => ({
             preset: "node-server",
             buildDir: ".tanstack/nitro",
             routeRules: {
-              "/assets/**": {
-                headers: { "cache-control": "public, max-age=31536000, immutable" },
-              },
+              "/assets/**": { headers: { "cache-control": "public, max-age=31536000, immutable" } },
             },
           }),
         ]
@@ -46,6 +44,5 @@ export default defineConfig(({ command }) => ({
     },
   },
   oxc: {},
-  // Preserve each Start package's declared dependencies when Nitro rebundles SSR.
   ssr: { noExternal: [/^@tanstack\//] },
 }));

@@ -14,14 +14,14 @@ adminEmail: admin@kabiro.local
 # Set platform (linux/arm64 or linux/amd64), development and postgres (@sha256 references).
 # Installation selects existing images; it never builds or invents them.
 starterImages: {}
-# Optional runtime artifact map (runtime-host, browser-tools, developer-ide, starter-work, starter-postgres)
+# Optional runtime artifact map (runtime-host, browser-tools, starter-work, starter-postgres)
 # for local/custom installs when the chart is not packaged with runtime-artifacts.json.
 runtimeArtifacts: {}
 
 # Empty uses the cluster's default dynamically provisioned RWO StorageClass.
 storageClass: ""
 # Set true intentionally during a domain or storageClass migration so Kabiro adopts retained state
-# and re-registers Forgejo OIDC instead of failing closed.
+# cleanly instead of failing closed.
 allowDomainMigration: false
 databaseSize: 8Gi
 forgejoSize: 8Gi
@@ -172,39 +172,34 @@ substrate:
 
 # Built-in cluster-local Speech-to-Text service (OpenAI-compatible /v1/audio/transcriptions)
 # for zero-setup voice dictation in the Genie Bar, Chat, and Review composers.
-# Uses the digest-pinned multi-arch (arm64 + amd64) speaches CPU image from image-pins.json
-# running faster-whisper (CTranslate2 INT8 — ~350 MiB RAM, ~1-2s on CPU, ~100 languages).
+# Uses digest-pinned C++ whisper.cpp (whisper-server + ffmpeg) from image-pins.json with a
+# quantized ggml-base-q5_1.bin model (~57 MiB on disk, ~155 MiB peak RAM, ~100 languages).
 voice:
   enabled: true
-  # Optional digest-pinned image override; empty uses the chart's pinned image-pins.json entry.
+  # Optional digest-pinned image override (e.g. a multi-arch image built from deploy/voice/Dockerfile).
+  # Empty uses the upstream ghcr.io/ggml-org/whisper.cpp pin in image-pins.json.
   image: ""
+  # Target architecture for the upstream whisper.cpp pin ("amd64" or "arm64"; empty follows
+  # starterImages.platform and defaults to amd64). Ignored when voice.image is set.
+  arch: ""
   replicas: 1
   port: 8000
-  model: "Systran/faster-whisper-base"
+  model: "ggml-base-q5_1.bin"
+  # Base URL for one-time GGML model download into the retained PVC (used only when allowModelDownloadEgress is true).
+  modelBaseURL: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main"
+  # CPU threads used by whisper-server for inference.
+  threads: 2
   # Optional external OpenAI-compatible transcription URL (used only when voice.enabled is false).
   externalURL: ""
   # Optional Secret name (key: api-key) for an authenticated external transcription endpoint.
   apiKeySecret: ""
-  # PVC storing downloaded STT model weights across Pod restarts.
-  cacheSize: 4Gi
+  # PVC storing downloaded GGML model weights across Pod restarts.
+  cacheSize: 512Mi
   # Allows one-time initial weight pull into the retained PVC; set false for pre-seeded air-gapped installs.
   allowModelDownloadEgress: true
   resources:
     requests: {cpu: 50m, memory: 128Mi}
-    limits: {cpu: "2", memory: 2Gi}
-
-# Shared stateless browser-only Theia IDE frontend served via Kabiro's authenticated edge proxy
-# (KABIRO_DEVELOPER_IDE_URL). All file, git, terminal, LSP, and runtime operations proxy directly
-# to each user's Substrate Actor.
-developerIDE:
-  enabled: true
-  # Optional digest-pinned developer-ide image override. Packaged release charts resolve
-  # the pinned developer-ide image automatically from runtime-artifacts.json.
-  image: ""
-  replicas: 1
-  resources:
-    requests: {cpu: 50m, memory: 128Mi}
-    limits: {cpu: "1", memory: 768Mi}
+    limits: {cpu: "1", memory: 512Mi}
 
 # Native TCP SSH gateway for direct OpenSSH / Remote-SSH IDE access into Substrate Workspaces
 # using SSH public keys stored in user settings (no CLI). Fronted automatically on port 2222 by

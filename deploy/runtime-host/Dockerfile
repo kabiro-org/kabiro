@@ -77,35 +77,6 @@ RUN runner_arch="$(node -e "process.stdout.write(process.argv[1] === 'arm64' ? '
   && chmod 0555 /usr/local/bin/forgejo-runner \
   && test "$(forgejo-runner --version | awk '{print $3}')" = "v$runner_version"
 
-FROM docker.io/library/node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS theia
-
-ENV PUPPETEER_SKIP_DOWNLOAD=true
-
-WORKDIR /src/deploy/theia-ide
-RUN apt-get update \
-  && apt-get install --yes --no-install-recommends git python3 make g++ \
-  && rm -rf /var/lib/apt/lists/*
-COPY deploy/theia-ide/package.json deploy/theia-ide/package-lock.json ./
-COPY deploy/theia-ide/browser-app/package.json ./browser-app/package.json
-COPY deploy/theia-ide/browser-app/esbuild.mjs ./browser-app/esbuild.mjs
-COPY deploy/theia-ide/kabiro-ide-extension/package.json ./kabiro-ide-extension/package.json
-RUN npm ci --no-audit --no-fund
-COPY deploy/theia-ide/kabiro-ide-extension ./kabiro-ide-extension
-COPY deploy/theia-ide/static-server.mjs ./static-server.mjs
-# Source checkouts can have a restrictive umask. Normalize modes before copying
-# into developer-ide so UID 1000 can read the bundle without a copy-up layer.
-RUN npm run build \
-  && chmod -R u=rwX,go=rX /src/deploy/theia-ide/browser-app/lib/frontend /src/deploy/theia-ide/browser-app/package.json /src/deploy/theia-ide/static-server.mjs
-
-# Static browser-only Theia bundle served by a zero-dependency Node static HTTP server
-# (no Theia Node backend, no native addons, no Socket.IO state).
-FROM docker.io/library/node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS developer-ide
-COPY --from=theia /src/deploy/theia-ide/browser-app/lib/frontend /opt/kabiro/theia/lib/frontend
-COPY --from=theia /src/deploy/theia-ide/browser-app/package.json /opt/kabiro/theia/package.json
-COPY --from=theia /src/deploy/theia-ide/static-server.mjs /opt/kabiro/theia/static-server.mjs
-USER 1000:1000
-ENTRYPOINT ["node", "/opt/kabiro/theia/static-server.mjs", "--hostname", "0.0.0.0", "--port", "4400"]
-
 FROM docker.io/library/alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS runtime-host-base
 
 COPY --from=connector /kabiro-runtime-connector /usr/local/bin/kabiro-runtime-connector

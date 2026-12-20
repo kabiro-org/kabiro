@@ -2,8 +2,8 @@
 Least-privilege RBAC derived from scripts/kubernetes/start.ts.
 Kabiro requires ZERO cluster-wide RBAC: only a namespace-scoped Role inside the release Namespace
 for Forgejo bootstrap, installation Secret projections, and ServiceAccount identity lookup. Native
-execution uses the Substrate API, and the shared stateless developer-ide Deployment is served over
-cluster-local HTTP. No watch, update, list, wildcard, escalate, bind or impersonate verbs.
+execution uses the Substrate API, and Static Theia IDE assets are served directly by Kabiro.
+No watch, update, list, wildcard, escalate, bind or impersonate verbs.
 */ -}}
 {{- $name := include "kabiro.name" . }}
 apiVersion: v1

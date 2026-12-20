@@ -37,8 +37,6 @@ data:
   {{- end }}
   KABIRO_INTERNAL_URL: "http://{{ include "kabiro.name" . }}-internal.{{ .Release.Namespace }}.svc:3000"
   KABIRO_WIKI_WEBHOOK_URL: "http://{{ include "kabiro.name" . }}-internal.{{ .Release.Namespace }}.svc:3000"
-  KABIRO_AUTH_BACKCHANNEL_URL: "http://{{ include "kabiro.name" . }}-internal.{{ .Release.Namespace }}.svc:3000"
-  KABIRO_FORGE_DISCOVERY_URL: "http://{{ include "kabiro.name" . }}-internal.{{ .Release.Namespace }}.svc:3000/api/auth/.well-known/openid-configuration"
   KABIRO_FORGEJO_API_URL: "http://{{ include "kabiro.name" . }}-forgejo.{{ .Release.Namespace }}.svc:3000/api/v1/"
   KABIRO_GIT_IMPORT_ORIGINS: {{ join "," (uniq (concat (list "https://github.com" "https://gitlab.com" "https://codeberg.org" "https://bitbucket.org" "https://dev.azure.com") .Values.gitAllowedOrigins)) | quote }}
   KABIRO_OPENBAO_URL: "https://{{ include "kabiro.name" . }}-openbao.{{ .Release.Namespace }}.svc:8200"
@@ -73,9 +71,6 @@ data:
   {{- end }}
   KABIRO_FORGEJO_POD: "{{ include "kabiro.name" . }}-forgejo-0"
   KABIRO_HELM_RELEASE: {{ .Release.Name | quote }}
-  {{- if include "kabiro.developerIDEEnabled" . }}
-  KABIRO_DEVELOPER_IDE_URL: "http://{{ include "kabiro.name" . }}-developer-ide.{{ .Release.Namespace }}.svc:3000"
-  {{- end }}
   {{- if .Values.runtimeArtifacts }}
   KABIRO_RUNTIME_ARTIFACTS: {{ toJson .Values.runtimeArtifacts | quote }}
   {{- else if .Files.Get "runtime-artifacts.json" }}

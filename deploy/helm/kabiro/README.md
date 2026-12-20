@@ -92,13 +92,12 @@ mise exec -- bun run status   # Live Helm revision, pods, /health/ready, DB & me
 mise exec -- bun run deploy   # BuildKit cached build + fast Recreate deploy (~10–15s)
 mise exec -- bun run upgrade  # Build + helm upgrade --reset-then-reuse-values + helm test
 mise exec -- bun run reset    # Fresh Greenfield PVC reset (keeps voice cache & TLS/Substrate Secrets)
-mise exec -- bun run connect  # Loopback port-forwards for development=true local Helm installs
 ```
 
 ## Upgrades & Observability
 
 - **Stateless upgrades**: `deploy/kabiro` runs statelessly with `Recreate` (so one active instance owns background sweeps without split-brain) and a `preStop` readiness drain (`rm -f /tmp/kabiro-ready.json && sleep 1`) without persistent-volume attach delays.
-- **Forward database migrations**: Fresh databases initialize from `packages/db/migrations/0001_baseline.sql`. Existing installations automatically apply sequential forward migrations (`0002_*.sql` ff.) transactionally under a PostgreSQL advisory lock with SHA-256 verification. Chart rollback is not a database rollback.
+- **Database schema**: Fresh installations initialize from the Drizzle baseline `packages/db/migrations/0001_baseline.sql` via `drizzle-orm/postgres-js/migrator`. Chart rollback is not a database rollback.
 - **Prometheus metrics**: Served on `GET /metrics` only on internal/cluster/loopback hosts (`404` on public Edge).
 
 ## Backups & Restore

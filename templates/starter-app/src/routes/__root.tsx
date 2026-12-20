@@ -7,10 +7,29 @@ import {
   Scripts,
   useRouter,
 } from "@tanstack/solid-router";
-import { Loading, Show } from "solid-js";
+import { Loading } from "solid-js";
 import { applicationBase } from "../base.ts";
-import { isStaleDeploymentError } from "../web.tsx";
+import { SessionErrorView } from "../web.tsx";
 import "../web.css";
+
+export function RouteError(
+  props: ErrorComponentProps & { title?: string; message?: string | null },
+) {
+  const router = useRouter();
+  return (
+    <main>
+      <SessionErrorView
+        error={props.error}
+        title={props.title}
+        message={props.message}
+        onRetry={() => {
+          props.reset();
+          void router.invalidate();
+        }}
+      />
+    </main>
+  );
+}
 
 export const Route = createRootRoute({
   head: () => ({
@@ -20,53 +39,7 @@ export const Route = createRootRoute({
       { title: "Kabiro Starter" },
     ],
   }),
-  shellComponent: Document,
-  notFoundComponent: () => (
-    <main>
-      <section>
-        <h1>Page not found</h1>
-        <Link to="/">Go home</Link>
-      </section>
-    </main>
-  ),
-  errorComponent: RootError,
-});
-
-function RootError(props: ErrorComponentProps) {
-  const router = useRouter();
-  return (
-    <main>
-      <section>
-        <Show
-          when={isStaleDeploymentError(props.error)}
-          fallback={
-            <>
-              <h1>Could not load this page</h1>
-              <button
-                type="button"
-                onClick={() => {
-                  props.reset();
-                  void router.invalidate();
-                }}
-              >
-                Try again
-              </button>
-            </>
-          }
-        >
-          <h1>This app was updated</h1>
-          <p role="alert">Reload the page to load the latest version.</p>
-          <button type="button" onClick={() => window.location.reload()}>
-            Reload page
-          </button>
-        </Show>
-      </section>
-    </main>
-  );
-}
-
-function Document(props: { children: JSX.Element }) {
-  return (
+  shellComponent: (props: { children: JSX.Element }) => (
     <html lang="en">
       <head>
         <base href={`${applicationBase()}/`} />
@@ -77,5 +50,16 @@ function Document(props: { children: JSX.Element }) {
         <Scripts />
       </body>
     </html>
-  );
-}
+  ),
+  notFoundComponent: () => (
+    <main>
+      <section>
+        <h1>Page not found</h1>
+        <Link to="/">Go home</Link>
+      </section>
+    </main>
+  ),
+  errorComponent: (props: ErrorComponentProps) => (
+    <RouteError {...props} title="Could not load this page" message={null} />
+  ),
+});

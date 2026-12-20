@@ -1,38 +1,33 @@
 import type { IncomingHttpHeaders } from "node:http";
 
-// Kabiro strips caller-provided forwarding headers before proxying an App.
-// Bind its browser host and path to the same Runtime Attempt, including when
-// the public Kabiro runs behind ordinary wildcard DNS and TLS.
+const PREFIX_RE =
+  /^\/runtime\/([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})\/(app|preview\/app(?:-[a-z][a-z0-9-]{0,26})?)$/;
+const LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
 export function appProxyContext(headers: IncomingHttpHeaders | Headers) {
-  const header = (name: string) => (headers instanceof Headers ? headers.get(name) : headers[name]);
-  const host = header("x-forwarded-host");
-  const protocol = header("x-forwarded-proto");
-  const prefix = header("x-forwarded-prefix");
+  const get = (k: string) => (headers instanceof Headers ? headers.get(k) : headers[k]);
+  const host = get("x-forwarded-host");
+  const proto = get("x-forwarded-proto");
+  const prefix = get("x-forwarded-prefix");
   if (
     typeof host !== "string" ||
-    !["http", "https"].includes(String(protocol)) ||
+    (proto !== "http" && proto !== "https") ||
     typeof prefix !== "string"
   )
     return;
-  const path = prefix.match(
-    /^\/runtime\/([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})\/(app|preview\/app(?:-[a-z][a-z0-9-]{0,26})?)$/,
-  );
-  const identity =
-    path?.[1]?.replaceAll("-", "") ??
+  const id =
+    prefix.match(PREFIX_RE)?.[1]?.replaceAll("-", "") ??
     (prefix === "" ? host.match(/^([a-f0-9]{32})-app\.runtime\./)?.[1] : undefined);
-  if (!identity) return;
+  if (!id) return;
   try {
-    const origin = new URL(`${protocol}://${host}`);
-    if (origin.host !== host || origin.pathname !== "/" || origin.search || origin.hash) return;
-    const label = `${identity}-app.runtime.`;
-    if (!origin.hostname.startsWith(label) || origin.hostname.length > 253) return;
-    const domain = origin.hostname.slice(label.length);
-    if (
-      !domain.split(".").every((value) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(value)) ||
-      (domain !== "localhost" && protocol !== "https")
-    )
-      return;
-    return { origin: origin.origin, basePath: prefix };
+    const u = new URL(`${proto}://${host}`);
+    const label = `${id}-app.runtime.`;
+    if (u.host !== host || u.pathname !== "/" || u.search || u.hash) return;
+    if (!u.hostname.startsWith(label) || u.hostname.length > 253) return;
+    const domain = u.hostname.slice(label.length);
+    if (!domain.split(".").every((v) => LABEL_RE.test(v))) return;
+    if (domain !== "localhost" && proto !== "https") return;
+    return { origin: u.origin, basePath: prefix };
   } catch {
     return;
   }

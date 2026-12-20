@@ -13,7 +13,7 @@ Kabiro runs all Project Workspaces, Coding turns, Verification, Previews, and is
 - **Substrate Control Bridge** (`services/substrate-control`) multiplexes gRPC calls to the Substrate API over a persistent stdio daemon.
 
 After first Source admission, the native Actor remains the canonical Source owner:
-- **Pause** calls `SuspendActor` (`DURABILITY_MODE_ASYNCHRONOUS` for fast idle-preempt and ordinary pauses, `DURABILITY_MODE_SYNCHRONOUS` when publishing a shared project base tag via `CreateTag`) and verifies `durableSnapshot` with fidelity `MEMORY` or `ROOTFS` (never `VOLUMES`).
+- **Pause** calls `SuspendActor` (`DURABILITY_MODE_ASYNCHRONOUS` for fast pauses) and verifies `durableSnapshot` with fidelity `MEMORY` or `ROOTFS` (never `VOLUMES`).
 - **Resume** restores the original Actor without copying Source or starting AI inference (accepting `SNAPSHOT_STORAGE_STATE_PENDING` directly from the local node cache). `ROOTFS` fallback restarts processes/PTYs cleanly while preserving all files.
 
 ## Qualification scope

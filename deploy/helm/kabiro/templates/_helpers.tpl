@@ -88,6 +88,26 @@ resources:
 {{- $image -}}
 {{- end -}}
 
+{{- define "kabiro.voiceImage" -}}
+{{- $voice := default (dict) .Values.voice -}}
+{{- $override := default "" (get $voice "image") -}}
+{{- if $override -}}
+{{- if and (not .Values.development) (not (regexMatch "^[a-zA-Z0-9.:/_-]+@sha256:[a-f0-9]{64}$" $override)) -}}
+{{- fail "Non-development Kabiro requires voice.image pinned by @sha256 digest" -}}
+{{- end -}}
+{{- $override -}}
+{{- else -}}
+{{- $arch := default "" (get $voice "arch") -}}
+{{- if and $arch (not (has $arch (list "amd64" "arm64"))) -}}
+{{- fail "voice.arch must be empty, amd64, or arm64" -}}
+{{- end -}}
+{{- if and (not $arch) (eq (default "" (get (default (dict) .Values.starterImages) "platform")) "linux/arm64") -}}
+{{- $arch = "arm64" -}}
+{{- end -}}
+{{- include "kabiro.serviceImage" (dict "root" . "name" (ternary "voiceArm64" "voice" (eq $arch "arm64"))) -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "kabiro.credentialsSecret" -}}
 {{- default (printf "%s-credentials" (include "kabiro.name" .)) .Values.existingSecrets.credentials -}}
 {{- end -}}
@@ -137,30 +157,6 @@ tolerations:
 {{- define "kabiro.sshEnabled" -}}
 {{- $ssh := default (dict) .Values.ssh -}}
 {{- if or (not (hasKey $ssh "enabled")) (ne (toString (get $ssh "enabled")) "false") -}}true{{- end -}}
-{{- end -}}
-
-{{- define "kabiro.developerIDEEnabled" -}}
-{{- $ide := default (dict) .Values.developerIDE -}}
-{{- if or (not (hasKey $ide "enabled")) (ne (toString (get $ide "enabled")) "false") -}}true{{- end -}}
-{{- end -}}
-
-{{- define "kabiro.developerIDEImage" -}}
-{{- $ide := default (dict) .Values.developerIDE -}}
-{{- $value := default "" (get $ide "image") -}}
-{{- if and (not $value) .Values.runtimeArtifacts -}}
-{{- $value = default "" (get .Values.runtimeArtifacts "developer-ide") -}}
-{{- end -}}
-{{- if and (not $value) (.Files.Get "runtime-artifacts.json") -}}
-{{- $artifacts := mustFromJson (.Files.Get "runtime-artifacts.json") -}}
-{{- $value = default "" (get $artifacts "developer-ide") -}}
-{{- end -}}
-{{- if not $value -}}
-{{- fail "developerIDE.image is required when developerIDE.enabled is true (or bundle runtime-artifacts.json with a developer-ide digest)" -}}
-{{- end -}}
-{{- if and (not .Values.development) (not (regexMatch "^[a-zA-Z0-9.:/_-]+@sha256:[a-f0-9]{64}$" $value)) -}}
-{{- fail "Non-development Kabiro requires developerIDE.image pinned by @sha256 digest" -}}
-{{- end -}}
-{{- $value -}}
 {{- end -}}
 
 {{- define "kabiro.tlsMode" -}}
@@ -292,6 +288,55 @@ them. Missing or foreign identities refuse an upgrade instead of invalidating fr
 {{- $_ := set . "_kabiroIngressIdentity" $identity -}}
 {{- end -}}
 {{- toJson (get . "_kabiroIngressIdentity") -}}
+{{- end -}}
+
+{{- /*
+Retained single-Secret self-signed CA + leaf certificate. Online upgrades keep the live Secret;
+missing or foreign identities refuse upgrade instead of replacing trust.
+*/ -}}
+{{- define "kabiro.retainedTLSSecret" -}}
+{{- $root := .root -}}
+{{- $prev := lookup "v1" "Secret" $root.Release.Namespace .name -}}
+{{- if and $root.Release.IsUpgrade (not $prev) -}}
+{{- fail (printf "The retained %s TLS identity is missing. Restore its original Secret; refusing certificate replacement during upgrade." .label) -}}
+{{- end -}}
+{{- $hostsJSON := "" -}}
+{{- if .trackHosts -}}{{- $hostsJSON = toJson .dnsNames -}}{{- end -}}
+{{- if and $prev .component -}}
+{{- if or (ne (dig "metadata" "labels" "app.kubernetes.io/instance" "" $prev) $root.Release.Name) (ne (dig "metadata" "labels" "app.kubernetes.io/component" "" $prev) .component) (and $hostsJSON (ne (dig "metadata" "annotations" "kabiro.dev/tls-hosts" "" $prev) $hostsJSON)) -}}
+{{- fail (printf "The retained %s TLS owner or hostnames changed; existing trust was not adopted." .label) -}}
+{{- end -}}
+{{- end -}}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ .name }}
+  labels:
+    {{- include "kabiro.labels" $root | nindent 4 }}
+    {{- with .component }}
+    app.kubernetes.io/component: {{ . }}
+    {{- end }}
+  annotations:
+    helm.sh/resource-policy: keep
+    {{- if $hostsJSON }}
+    kabiro.dev/tls-hosts: {{ $hostsJSON | quote }}
+    {{- end }}
+type: Opaque
+{{- if .immutable }}
+immutable: true
+{{- end }}
+data:
+  {{- if $prev }}
+  ca.crt: {{ required (printf "Retained %s CA is missing" .label) (index $prev.data "ca.crt") | quote }}
+  tls.crt: {{ required (printf "Retained %s certificate is missing" .label) (index $prev.data "tls.crt") | quote }}
+  tls.key: {{ required (printf "Retained %s key is missing" .label) (index $prev.data "tls.key") | quote }}
+  {{- else }}
+  {{- $ca := genCA .caCN 3650 }}
+  {{- $cert := genSignedCert .cn (default (list) .ips) .dnsNames 3650 $ca }}
+  ca.crt: {{ $ca.Cert | b64enc | quote }}
+  tls.crt: {{ $cert.Cert | b64enc | quote }}
+  tls.key: {{ $cert.Key | b64enc | quote }}
+  {{- end }}
 {{- end -}}
 
 {{- /*

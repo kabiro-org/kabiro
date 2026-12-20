@@ -13,18 +13,18 @@ declare module "@tanstack/solid-router" {
 }
 
 const requestContextMiddleware = createMiddleware().server(async ({ request, context, next }) => {
-  const initial = context as Partial<AppRequestContext> | undefined;
-  const basePath = initial?.basePath ?? appProxyContext(request.headers)?.basePath ?? "";
-  const requestId =
-    initial?.requestId ?? request.headers.get("x-request-id") ?? crypto.randomUUID();
-  return next({ context: { basePath, requestId } });
+  const init = context as Partial<AppRequestContext> | undefined;
+  return next({
+    context: {
+      basePath: init?.basePath ?? appProxyContext(request.headers)?.basePath ?? "",
+      requestId: init?.requestId ?? request.headers.get("x-request-id") ?? crypto.randomUUID(),
+    },
+  });
 });
-
-const serverFnContextMiddleware = createMiddleware({ type: "function" }).server(
-  async ({ context, next }) => next({ context }),
-);
 
 export const startInstance = createStart(() => ({
   requestMiddleware: [requestContextMiddleware],
-  functionMiddleware: [serverFnContextMiddleware],
+  functionMiddleware: [
+    createMiddleware({ type: "function" }).server(({ context, next }) => next({ context })),
+  ],
 }));

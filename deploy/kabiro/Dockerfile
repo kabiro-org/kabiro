@@ -70,6 +70,21 @@ RUN --mount=type=cache,target=/root/.bun/install/cache bun install --production 
        -o -name '*.md' -o -name 'README*' -o -name 'CHANGELOG*' -o -name 'LICENSE*' \
      \) -delete
 
+FROM docker.io/library/node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS theia
+ENV PUPPETEER_SKIP_DOWNLOAD=true
+WORKDIR /src/deploy/theia-ide
+RUN apt-get update \
+  && apt-get install --yes --no-install-recommends git python3 make g++ \
+  && rm -rf /var/lib/apt/lists/*
+COPY deploy/theia-ide/package.json deploy/theia-ide/package-lock.json ./
+COPY deploy/theia-ide/browser-app/package.json ./browser-app/package.json
+COPY deploy/theia-ide/browser-app/esbuild.mjs ./browser-app/esbuild.mjs
+COPY deploy/theia-ide/kabiro-ide-extension/package.json ./kabiro-ide-extension/package.json
+RUN npm ci --no-audit --no-fund
+COPY deploy/theia-ide/kabiro-ide-extension ./kabiro-ide-extension
+RUN npm run build \
+  && chmod -R u=rwX,go=rX /src/deploy/theia-ide/browser-app/lib/frontend
+
 FROM runtime-base AS kabiro
 COPY --from=kubectl /bin/kubectl /usr/local/bin/kubectl
 COPY --from=substrate-control /kabiro-substrate-control /usr/local/bin/kabiro-substrate-control
@@ -80,17 +95,18 @@ COPY package.json upstream.json LICENSE ./
 COPY apps/kabiro/src ./apps/kabiro/src
 COPY apps/kabiro/public ./apps/kabiro/public
 COPY --from=build /opt/kabiro/apps/kabiro/dist ./apps/kabiro/dist
+COPY --from=theia /src/deploy/theia-ide/browser-app/lib/frontend ./deploy/theia-ide/browser-app/lib/frontend
 COPY packages ./packages
 COPY deploy/helm/kabiro/image-pins.json ./deploy/helm/kabiro/image-pins.json
-COPY scripts/kabiro/artifacts.ts scripts/kabiro/forge-identity.ts scripts/kabiro/forge-logout.ts scripts/kabiro/openbao-bootstrap.ts scripts/kabiro/native-installation.ts ./scripts/kabiro/
-COPY scripts/kubernetes/start.ts scripts/kubernetes/preflight.ts scripts/kubernetes/command.ts scripts/kubernetes/config.ts scripts/kubernetes/kubernetes-api.ts ./scripts/kubernetes/
+COPY scripts/kabiro/artifacts.ts scripts/kabiro/openbao-bootstrap.ts scripts/kabiro/native-installation.ts ./scripts/kabiro/
+COPY scripts/kubernetes/start.ts scripts/kubernetes/command.ts scripts/kubernetes/config.ts scripts/kubernetes/kubernetes-api.ts ./scripts/kubernetes/
 COPY templates ./templates
-# Runtime keeps the sealed baseline and models, not Kabiro's tests or build-time generators.
+# Runtime keeps the Drizzle baseline and models, not Kabiro's tests or build-time generators.
 # Starter tests remain part of the admitted project template.
 # COPY retains checkout modes. Keep public code readable to the non-root
 # runtime even with umask 077, without making code writable or touching state.
 RUN find apps/kabiro/src packages scripts/kubernetes -type f \( -name '*.test.ts' -o -name '*.spec.ts' \) -delete \
-  && rm packages/db/src/generate.ts packages/db/src/new-migration.ts \
+  && rm packages/db/src/generate.ts \
   && rm -r packages/db/native \
   && chmod -R u=rwX,go=rX apps packages scripts templates deploy package.json upstream.json LICENSE
 ENV NODE_ENV=production

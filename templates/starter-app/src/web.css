@@ -32,7 +32,9 @@ label {
 form {
   gap: 1rem;
 }
-label {
+label,
+.text-button,
+[role="alert"] {
   font-size: 0.9rem;
 }
 input,
@@ -65,7 +67,6 @@ button:disabled {
   padding: 0.5rem 0;
   color: #465783;
   background: none;
-  font-size: 0.9rem;
 }
 header {
   display: flex;
@@ -74,5 +75,4 @@ header {
 }
 [role="alert"] {
   color: #a92b32;
-  font-size: 0.9rem;
 }

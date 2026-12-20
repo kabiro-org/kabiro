@@ -1,6 +1,13 @@
 {{- if .Values.voice.enabled }}
-{{- $image := default (include "kabiro.serviceImage" (dict "root" . "name" "voice")) .Values.voice.image }}
+{{- if not (regexMatch "^[a-zA-Z0-9][a-zA-Z0-9._-]*\\.bin$" (toString .Values.voice.model)) }}
+{{- fail "voice.model must be a GGML .bin filename without path separators (for example ggml-base-q5_1.bin)" }}
+{{- end }}
+{{- $image := include "kabiro.voiceImage" . }}
 {{- $name := printf "%s-voice" (include "kabiro.name" .) }}
+{{- $modelBaseURL := default "https://huggingface.co/ggerganov/whisper.cpp/resolve/main" .Values.voice.modelBaseURL }}
+{{- if and .Values.voice.allowModelDownloadEgress (not (hasPrefix "https://" $modelBaseURL)) }}
+{{- fail "voice.modelBaseURL must use HTTPS" }}
+{{- end }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -48,6 +55,7 @@ spec:
         app.kubernetes.io/component: voice
     spec:
       automountServiceAccountToken: false
+      enableServiceLinks: false
       nodeSelector:
         {{- include "kabiro.nodeSelector" . | nindent 8 }}
       {{- include "kabiro.tolerations" . | nindent 6 }}
@@ -68,18 +76,25 @@ spec:
             runAsNonRoot: true
             {{- include "kabiro.containerSecurity" . | nindent 12 }}
           command:
-            - python3
+            - sh
+            - -eu
             - -c
-            - "import os; from speaches.executors.whisper.utils import model_registry; model_registry.download_model_files_if_not_exist(os.environ['KABIRO_VOICE_MODEL'])"
+          args:
+            - |
+              model="/var/lib/voice-cache/$KABIRO_VOICE_MODEL"
+              if [ -s "$model" ]; then
+                exit 0
+              fi
+              tmp="/var/lib/voice-cache/.${KABIRO_VOICE_MODEL}.part"
+              curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+                -o "$tmp" \
+                "${KABIRO_VOICE_MODEL_BASE_URL%/}/${KABIRO_VOICE_MODEL}"
+              mv -f "$tmp" "$model"
           env:
             - name: KABIRO_VOICE_MODEL
               value: {{ .Values.voice.model | quote }}
-            - name: HOME
-              value: "/var/lib/voice-cache"
-            - name: HF_HOME
-              value: "/var/lib/voice-cache/hf"
-            - name: XDG_CACHE_HOME
-              value: "/var/lib/voice-cache/xdg"
+            - name: KABIRO_VOICE_MODEL_BASE_URL
+              value: {{ $modelBaseURL | quote }}
           resources:
             {{- toYaml .Values.voice.resources | nindent 12 }}
           volumeMounts:
@@ -90,52 +105,41 @@ spec:
         - name: voice
           image: {{ $image | quote }}
           imagePullPolicy: {{ .Values.imagePullPolicy }}
+          workingDir: /tmp
           securityContext:
             runAsUser: 1000
             runAsGroup: 1000
             runAsNonRoot: true
             {{- include "kabiro.containerSecurity" . | nindent 12 }}
+          command:
+            - whisper-server
+          args:
+            - --host
+            - "0.0.0.0"
+            - --port
+            - {{ .Values.voice.port | quote }}
+            - --inference-path
+            - /v1/audio/transcriptions
+            - --convert
+            - --tmp-dir
+            - /tmp
+            - --language
+            - auto
+            - --threads
+            - {{ .Values.voice.threads | default 2 | quote }}
+            - --model
+            - "/var/lib/voice-cache/{{ .Values.voice.model }}"
           ports:
             - name: http
               containerPort: {{ .Values.voice.port }}
-          env:
-            - name: UVICORN_HOST
-              value: "0.0.0.0"
-            - name: UVICORN_PORT
-              value: {{ .Values.voice.port | quote }}
-            - name: LOOPBACK_HOST_URL
-              value: "http://127.0.0.1:{{ .Values.voice.port }}"
-            - name: ENABLE_UI
-              value: "false"
-            - name: WHISPER__INFERENCE_DEVICE
-              value: "cpu"
-            - name: WHISPER__COMPUTE_TYPE
-              value: "int8"
-            - name: WHISPER__CPU_THREADS
-              value: "2"
-            - name: WHISPER__TTL
-              value: "300"
-            - name: OMP_NUM_THREADS
-              value: "2"
-            - name: ORT_NUM_THREADS
-              value: "2"
-            - name: HOME
-              value: "/var/lib/voice-cache"
-            - name: HF_HOME
-              value: "/var/lib/voice-cache/hf"
-            - name: XDG_CACHE_HOME
-              value: "/var/lib/voice-cache/xdg"
-            {{- if not .Values.voice.allowModelDownloadEgress }}
-            - name: HF_HUB_OFFLINE
-              value: "1"
-            {{- end }}
+              protocol: TCP
           startupProbe:
             httpGet:
               path: /health
               port: http
             periodSeconds: 1
-            timeoutSeconds: 5
-            failureThreshold: 300
+            timeoutSeconds: 3
+            failureThreshold: 60
           readinessProbe:
             httpGet:
               path: /health
@@ -152,11 +156,11 @@ spec:
           resources:
             {{- toYaml .Values.voice.resources | nindent 12 }}
           volumeMounts:
-            - {name: cache, mountPath: /var/lib/voice-cache}
+            - {name: cache, mountPath: /var/lib/voice-cache, readOnly: true}
             - {name: temporary, mountPath: /tmp}
       volumes:
         - name: cache
           persistentVolumeClaim: {claimName: "{{ $name }}-cache"}
         - name: temporary
-          emptyDir: {sizeLimit: 256Mi}
+          emptyDir: {sizeLimit: 128Mi}
 {{- end }}

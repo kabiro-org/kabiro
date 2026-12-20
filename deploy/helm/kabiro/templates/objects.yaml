@@ -1,6 +1,3 @@
-{{- if or .Values.attachments.endpoint .Values.attachments.bucket .Values.attachments.existingSecret }}
-{{- fail "Kabiro now manages one object store. Transfer retained external attachments and state-volume review media explicitly before upgrading; do not silently replace their storage." }}
-{{- end }}
 {{- if include "kabiro.objectStorageEnabled" . }}
 {{- $name := printf "%s-objects" (include "kabiro.name" .) -}}
 {{- $secretName := include "kabiro.objectsSecret" . -}}

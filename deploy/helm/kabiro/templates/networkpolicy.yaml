@@ -2,36 +2,32 @@
 {{- /*
 Ingress is denied for every Pod of this release, then each flow Kabiro uses is allowed:
   Edge          <- external & in-cluster clients on 8080/8443 (and 2222 when SSH is enabled)
-  Kabiro        <- Kabiro (MCP public keys), Forgejo (callbacks, OIDC discovery), Edge
-  Developer IDE <- Kabiro
+  Kabiro        <- Forgejo (webhooks), Edge
   Forgejo       <- Kabiro, Edge
   PostgreSQL    <- Kabiro, Forgejo
-  OpenBao       <- Kabiro
+  OpenBao       <- Kabiro, OpenBao
   Garage        <- Kabiro
-`kubectl port-forward` (bun run connect) enters through the Pod's own
-loopback and is not subject to these policies. Probes come from the kubelet on the node.
-Native Actors use their admitted public HTTPS/WSS origins through the TLS edge,
-not an internal HTTP Forgejo route. Neither path may reach PostgreSQL, OpenBao or Garage.
+  Voice         <- Kabiro
+`kubectl port-forward` enters through the Pod's own loopback and is not subject to these
+policies. Probes come from the kubelet on the node. Native Actors use their admitted public
+HTTPS/WSS origins through the TLS edge, not an internal HTTP Forgejo route. Neither path may
+reach PostgreSQL, OpenBao or Garage.
 */ -}}
 {{- $name := include "kabiro.name" . }}
 {{- $instance := .Release.Name }}
 {{- $edgeEnabled := include "kabiro.edgeEnabled" . }}
 {{- $sshEnabled := include "kabiro.sshEnabled" . }}
-{{- $developerIDEEnabled := include "kabiro.developerIDEEnabled" . }}
 {{- $peers := dict }}
-{{- range $component := list "kabiro" "developer-ide" "forgejo" "postgres" "openbao" "objects" "voice" "edge" }}
+{{- range $component := list "kabiro" "forgejo" "postgres" "openbao" "objects" "voice" "edge" }}
 {{- $_ := set $peers $component (dict "podSelector" (dict "matchLabels" (dict "app.kubernetes.io/instance" $instance "app.kubernetes.io/component" $component))) }}
 {{- end }}
 {{- $edgePeer := ternary (list (get $peers "edge")) (list) (ne $edgeEnabled "") }}
 {{- $rules := list
-  (dict "component" "kabiro" "port" 3000 "from" (concat (list (get $peers "kabiro") (get $peers "forgejo")) $edgePeer))
+  (dict "component" "kabiro" "port" 3000 "from" (concat (list (get $peers "forgejo")) $edgePeer))
   (dict "component" "forgejo" "port" 3000 "from" (concat (list (get $peers "kabiro")) $edgePeer))
   (dict "component" "postgres" "port" 5432 "from" (list (get $peers "kabiro") (get $peers "forgejo")))
   (dict "component" "openbao" "port" 8200 "from" (list (get $peers "kabiro") (get $peers "openbao")))
   (dict "component" "objects" "port" 3900 "from" (list (get $peers "kabiro"))) }}
-{{- if $developerIDEEnabled }}
-{{- $rules = append $rules (dict "component" "developer-ide" "port" 3000 "from" (list (get $peers "kabiro"))) }}
-{{- end }}
 {{- if .Values.voice.enabled }}
 {{- $rules = append $rules (dict "component" "voice" "port" .Values.voice.port "from" (list (get $peers "kabiro"))) }}
 {{- end }}
@@ -233,24 +229,5 @@ spec:
     - ports:
         - {protocol: TCP, port: 443}
     {{- end }}
-{{- end }}
-{{- if $developerIDEEnabled }}
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: {{ $name }}-restrict-developer-ide-egress
-  labels:
-    {{- include "kabiro.labels" . | nindent 4 }}
-spec:
-  podSelector:
-    matchLabels:
-      app.kubernetes.io/instance: {{ $instance | quote }}
-      app.kubernetes.io/component: developer-ide
-  policyTypes: [Egress]
-  egress:
-    - ports:
-        - {protocol: UDP, port: 53}
-        - {protocol: TCP, port: 53}
 {{- end }}
 {{- end }}

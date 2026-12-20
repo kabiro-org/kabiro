@@ -9,18 +9,18 @@ import { appProxyContext } from "./proxy.ts";
 
 configureServerFunctionsServer({ bodySizeLimit: 1_048_576 });
 configureServerErrors({
-  onError(error, context) {
-    if (context.kind !== "server-function") return;
+  onError(error, ctx) {
+    if (ctx.kind !== "server-function") return;
     const now = Date.now();
     exportOtelSpan({
-      name: `server-function ${context.functionId ?? "unknown"}`,
+      name: `server-function ${ctx.functionId ?? "unknown"}`,
       startMs: now,
       endMs: now,
       errorMessage: error instanceof Error ? error.message : String(error),
       attributes: {
-        "solid.error.kind": context.kind,
-        "solid.error.handling": context.handling,
-        "solid.function.id": context.functionId,
+        "solid.error.kind": ctx.kind,
+        "solid.error.handling": ctx.handling,
+        "solid.function.id": ctx.functionId,
       },
     });
   },
@@ -28,26 +28,21 @@ configureServerErrors({
 
 const handler = createStartHandler({
   handler: defaultStreamHandler,
-  transformAssets: {
-    cache: false,
-    transform: ({ url }) => scopedAsset(url, applicationBase()),
-  },
+  transformAssets: { cache: false, transform: ({ url }) => scopedAsset(url, applicationBase()) },
 });
 
-function withNoStoreHeaders(response: Response): Response {
+function withNoStore(res: Response): Response {
+  const apply = (h: Headers) => {
+    h.set("cache-control", "no-store, no-transform");
+    h.set("x-accel-buffering", "no");
+  };
   try {
-    response.headers.set("cache-control", "no-store, no-transform");
-    response.headers.set("x-accel-buffering", "no");
-    return response;
+    apply(res.headers);
+    return res;
   } catch {
-    const headers = new Headers(response.headers);
-    headers.set("cache-control", "no-store, no-transform");
-    headers.set("x-accel-buffering", "no");
-    return new Response(response.body, {
-      status: response.status,
-      statusText: response.statusText,
-      headers,
-    });
+    const headers = new Headers(res.headers);
+    apply(headers);
+    return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
   }
 }
 
@@ -57,44 +52,34 @@ export default createServerEntry({
     const baseURL = process.env.BETTER_AUTH_URL ?? `http://localhost:${process.env.PORT ?? 4300}`;
     const incoming = new URL(request.url);
     const origin = request.headers.get("origin");
-    const url = new URL(
-      proxy?.origin ?? (origin && trustedAppOrigins(baseURL).includes(origin) ? origin : baseURL),
-    );
+    const target =
+      proxy?.origin ?? (origin && trustedAppOrigins(baseURL).includes(origin) ? origin : baseURL);
+    const url = new URL(target);
     const prefix = proxy?.basePath ?? "";
     const path =
       prefix && incoming.pathname.startsWith(`${prefix}/`)
         ? incoming.pathname.slice(prefix.length)
         : incoming.pathname;
-    // Native function dispatch uses Start's fixed endpoint. Page URLs retain
-    // their public mount for the router's per-request input/output rewrite.
     url.pathname = path.startsWith("/_server/") ? path : prefix + path;
     url.search = incoming.search;
     const startedAt = Date.now();
     const requestId = request.headers.get("x-request-id") ?? crypto.randomUUID();
-    try {
-      const response = withNoStoreHeaders(
-        await handler(new Request(url, request), {
-          context: { basePath: prefix, requestId },
-        }),
-      );
-      if (response.status >= 500) {
-        exportOtelSpan({
-          name: `${request.method} ${path}`,
-          startMs: startedAt,
-          endMs: Date.now(),
-          errorMessage: `HTTP ${response.status}`,
-          attributes: { "http.route": path, "http.response.status_code": response.status },
-        });
-      }
-      return response;
-    } catch (cause) {
+    const recordErr = (errorMessage: string, status: number) =>
       exportOtelSpan({
         name: `${request.method} ${path}`,
         startMs: startedAt,
         endMs: Date.now(),
-        errorMessage: cause instanceof Error ? cause.message : String(cause),
-        attributes: { "http.route": path, "http.response.status_code": 500 },
+        errorMessage,
+        attributes: { "http.route": path, "http.response.status_code": status },
       });
+    try {
+      const res = withNoStore(
+        await handler(new Request(url, request), { context: { basePath: prefix, requestId } }),
+      );
+      if (res.status >= 500) recordErr(`HTTP ${res.status}`, res.status);
+      return res;
+    } catch (cause) {
+      recordErr(cause instanceof Error ? cause.message : String(cause), 500);
       throw cause;
     }
   },
