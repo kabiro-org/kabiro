@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { canonicalRequirementContent } from "#domain/requirement";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
-import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { prepareBuildRun } from "../../apps/kabiro/src/agents/agent/prepare-run";
 import { createOpenCodeClient } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
 import { createSessionArchives } from "../../apps/kabiro/src/agents/agent/session-archive";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
@@ -67,24 +67,21 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
       () => fixture(canonical),
       async (owned) => {
         const sql = owned.database.client;
-        const admission = createChangeAdmission(owned.database, buildModelID);
+        const prepare = (input: Parameters<typeof prepareBuildRun>[3]) =>
+          prepareBuildRun(owned.database, owned.changeID, owned.userID, input, {
+            model: buildModelID,
+          });
         const until = (check: () => Promise<boolean>) =>
           eventually(check, Boolean, "Assertion did not become true", 5_000);
 
         // 1. Bootstrap admission & live-run concurrency fence.
         const cmd = uid();
-        const first = await admission.prepare(owned.changeID, owned.userID, {
-          kind: "change-start",
-          commandId: cmd,
-        });
+        const first = await prepare({ kind: "change-start", commandId: cmd });
         expect(first.intent.text).toContain("Preserve complete approved");
         activeRuns.start(first.run);
-        await expect(
-          admission.prepare(owned.changeID, owned.userID, {
-            kind: "change-start",
-            commandId: uid(),
-          }),
-        ).rejects.toMatchObject({ code: "conflict" });
+        await expect(prepare({ kind: "change-start", commandId: uid() })).rejects.toMatchObject({
+          code: "conflict",
+        });
         activeRuns.finish(first.run.id);
 
         // 2. Prompt dispatches, commits, archives transcript, and Stop confirms interruption.
@@ -153,7 +150,7 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
         const origConnected = owned.hub.connected;
         owned.hub.connected = () => false;
         try {
-          const offline = await admission.prepare(owned.changeID, owned.userID, {
+          const offline = await prepare({
             kind: "change-repair",
             commandId: uid(),
             text: "Offline repair",
@@ -220,11 +217,7 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
           SELECT ${uid()}, ticket_id, 'requirement', ordinal + 1, ${newer}, ${sha256(newer)}, created_by
           FROM kabiro.ticket_revision WHERE id = ${owned.revisionID} AND kind = 'requirement'`;
         await expect(
-          admission.prepare(owned.changeID, owned.userID, {
-            kind: "change-prompt",
-            commandId: uid(),
-            text: "Blocked",
-          }),
+          prepare({ kind: "change-prompt", commandId: uid(), text: "Blocked" }),
         ).rejects.toMatchObject({ code: "conflict" });
       },
     );

@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/solid-router";
 import { useDesktopShell } from "../app/desktop/desktop-space-state";
 import { t } from "../app/i18n/client";
+import { routeHead } from "../app/navigation/route-helpers";
 import { Button } from "../app/ui/button";
 
 export function UnavailableRouteView() {
@@ -20,6 +21,6 @@ export function UnavailableRouteView() {
 
 export const Route = createFileRoute("/$")({
   staticData: { view: "unavailable" },
-  head: () => ({ meta: [{ title: "Kabiro" }] }),
+  head: () => routeHead(),
   component: UnavailableRouteView,
 });

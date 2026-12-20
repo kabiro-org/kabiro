@@ -4,8 +4,11 @@ import { z } from "zod";
 import { candidateReviewResultInput, type VisualReview } from "#domain/review";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import { createCandidateReviewController } from "../../apps/kabiro/src/agents/agent/candidate-review";
-import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
-import { createReviewAdmission } from "../../apps/kabiro/src/agents/agent/review-admission";
+import {
+  prepareBuildRun,
+  prepareBuildRunIn,
+  prepareReviewRun,
+} from "../../apps/kabiro/src/agents/agent/prepare-run";
 import { createVerificationTools } from "../../apps/kabiro/src/agents/agent/verification-tools";
 import { deliveryViewSchema } from "../../apps/kabiro/src/coding/delivery/contracts";
 import { createDeliveryController } from "../../apps/kabiro/src/coding/delivery/controller";
@@ -169,11 +172,9 @@ describe("Candidate review, visual review, integration, delivery & verification 
           expect(await integration.reconcile(f.changeID, main)).toBe(true);
           expect(actions).toEqual(["git-prepare-integration", "git-push"]);
           await expect(
-            createReviewAdmission(f.database, async () => ({ modelId: buildModelID }))(
-              f.changeID,
-              retryCmd,
-              f.userID,
-            ),
+            prepareReviewRun(f.database, f.changeID, retryCmd, f.userID, async () => ({
+              modelId: buildModelID,
+            })),
           ).rejects.toThrow("current verified candidate");
 
           const conflictPrompts: string[] = [];
@@ -268,14 +269,14 @@ describe("Candidate review, visual review, integration, delivery & verification 
                 update: visual.update,
                 send: (userID, changeID, input) =>
                   visual.dispatch(changeID, userID, input, async (tx, text, commandId) => {
-                    const prepared = await createChangeAdmission(
+                    const prepared = await prepareBuildRunIn(
                       f.database,
-                      buildModelID,
-                    ).prepareIn(tx, changeID, userID, {
-                      kind: "change-prompt",
-                      commandId,
-                      text,
-                    });
+                      tx,
+                      changeID,
+                      userID,
+                      { kind: "change-prompt", commandId, text },
+                      { model: buildModelID },
+                    );
                     prepared.run.attemptId = f.attemptID;
                     activeRuns.start(prepared.run);
                     return prepared.run.id;
@@ -494,10 +495,12 @@ describe("Candidate review, visual review, integration, delivery & verification 
         };
         await sql`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,pr_number,action_run_id,created_by,state,summary,completed_at,diagnosis)
         VALUES(${failedVerID},${f.changeID},${sha("e")},1,7,${f.userID},'failed',${diag.summary},now(),${JSON.stringify(diag)}::text::jsonb)`;
-        const repair = await createChangeAdmission(f.database, buildModelID).prepare(
+        const repair = await prepareBuildRun(
+          f.database,
           f.changeID,
           f.userID,
           { kind: "change-repair", commandId: failedVerID, text: "Fix." },
+          { model: buildModelID },
         );
         activeRuns.start(repair.run);
         try {

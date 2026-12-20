@@ -2,9 +2,8 @@ import type { createDatabase } from "#db/client";
 import { candidateReviewPermissions } from "#domain/review";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import { createBuildBrowserController } from "../../apps/kabiro/src/agents/agent/browser-controller";
-import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createOpenCodeClient } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
-import { createReviewAdmission } from "../../apps/kabiro/src/agents/agent/review-admission";
+import { prepareBuildRun, prepareReviewRun } from "../../apps/kabiro/src/agents/agent/prepare-run";
 import type { createSubstrateBrowsers, RuntimeHub } from "../../apps/kabiro/src/coding/runtime/api";
 import { buildModelID, fixture } from "./change-agent-turns";
 import { applyEnv, uid } from "./integration-helpers";
@@ -16,13 +15,12 @@ export async function candidateReviewFixture(
   const owned = await fixture(canonical, undefined, database);
   const sql = owned.database.client;
   await sql`UPDATE kabiro.project SET repository_url='https://owned-build.kabiro.invalid/owned/review.git' WHERE id=${owned.projectID}`;
-  const initial = await createChangeAdmission(owned.database, buildModelID).prepare(
+  const initial = await prepareBuildRun(
+    owned.database,
     owned.changeID,
     owned.userID,
-    {
-      kind: "change-start",
-      commandId: uid(),
-    },
+    { kind: "change-start", commandId: uid() },
+    { model: buildModelID },
   );
   const [commit, verificationID, reviewID] = ["d".repeat(40), uid(), uid()];
   await sql`UPDATE kabiro.ticket SET head_sha=${commit}, delivery_state='verifying', updated_at=now() WHERE id=${owned.changeID}`;
@@ -32,9 +30,13 @@ export async function candidateReviewFixture(
     if (!activeRuns.hasActiveChange(owned.changeID)) {
       await sql`UPDATE kabiro.ticket SET delivery_state='verifying', updated_at=now() WHERE id=${owned.changeID} AND delivery_state='reviewing'`;
     }
-    const prepared = await createReviewAdmission(owned.database, async () => ({
-      modelId: buildModelID,
-    }))(owned.changeID, targetID, owned.userID);
+    const prepared = await prepareReviewRun(
+      owned.database,
+      owned.changeID,
+      targetID,
+      owned.userID,
+      async () => ({ modelId: buildModelID }),
+    );
     prepared.run.attemptId = owned.attemptID;
     if (!activeRuns.start(prepared.run)) throw new Error("Active review conflict");
     await createOpenCodeClient((req, path) =>

@@ -1,15 +1,20 @@
-import { eq, sql } from "drizzle-orm";
+import { and, desc, eq, exists, gt, inArray, isNotNull, type SQLWrapper, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import type { DbExecutor } from "#db/client";
-import { conversationEntry, project } from "#db/schema";
-import type {
-  InterviewAnswer,
-  NonTicketConversationSpace,
-  PlanningIntent,
-  ProjectAgentProgress,
-  ResponseLocale,
-  StudioFocus,
-  TurnObservation,
+import { conversationEntry, project, ticket, ticketConversation, ticketRevision } from "#db/schema";
+import {
+  type InterviewAnswer,
+  interviewQuestionInput,
+  type NonTicketConversationSpace,
+  normalizeInterviewAnswer,
+  type PlanningIntent,
+  type ProjectAgentProgress,
+  type ResponseLocale,
+  type StudioFocus,
+  type TurnObservation,
 } from "#domain/conversation";
+import type { ModelConnectionReference } from "#domain/models";
+import { technicalPlanningBaseInput } from "#domain/requirement";
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import type { createMCPConnections } from "../../integrations/mcp/api";
@@ -21,8 +26,11 @@ import {
 import { CommandError } from "../../shared/command-error";
 import { type ActiveRun, activeRuns } from "../active-runs";
 import {
+  appendConversationEntry,
   type ConversationRow,
+  ensureConversationIn,
   findConversation,
+  lockConversation,
   readConversation,
   readConversationEntries,
 } from "../conversations/api";
@@ -35,21 +43,22 @@ import { createSkillController } from "../skills/api";
 import type { ConversationView } from "./contracts";
 import { createEpicConfirmation } from "./epic-confirmation";
 import { createProjectStreamRuntime } from "./response-stream";
+import { admittedProjectContext, admittedTicketContext } from "./ticket-context";
+import { executeProjectTurn } from "./turn-execution";
 import {
-  admitProjectTurn,
   filterVisibleEntries,
-  hasCurrentTechnicalDesign,
   type ProjectAgentDatabase,
+  type ProjectAnswerCommand,
   type ProjectKnowledgeTools,
   type ProjectResponseObserver,
   type ProjectTurn,
+  type ProjectTurnCommand,
   type ProjectTurnRequest,
+  ProjectTurnStoppedError,
   type WorkerCoordinator,
-} from "./turn-admission";
-import { executeProjectTurn } from "./turn-execution";
-import { ProjectTurnStoppedError } from "./turn-publication";
+} from "./turn-publication";
 
-export type { ProjectResponseObserver } from "./turn-admission";
+export type { ProjectResponseObserver } from "./turn-publication";
 
 export type ProjectMessageInput = {
   projectId: string;
@@ -93,6 +102,267 @@ type LivePlanMeta = {
   skills: TurnObservation["skills"];
   outcome?: { state: "completed" | "failed" | "stopped"; summary: string };
 };
+type ModelResolverDeps = {
+  modelSettings: ReturnType<typeof createModelSettingsController>;
+  modelConnections: ReturnType<typeof createModelConnections>;
+};
+
+const sameContext = (col: SQLWrapper, contextId?: string) =>
+  sql<boolean>`${col}->>'contextId' IS NOT DISTINCT FROM ${contextId ?? null}`;
+
+export async function resolveTechnicalDesignModel(
+  deps: ModelResolverDeps,
+  tx: DbExecutor,
+  scope: { projectID: string; userID: string },
+): Promise<{ modelId: string; modelConnection?: ModelConnectionReference }> {
+  const [buildConnection, planningConnection] = await Promise.all([
+    deps.modelConnections.reference("build", tx),
+    deps.modelConnections.reference("planning", tx),
+  ]);
+  const envBuild =
+    !planningConnection &&
+    Boolean(process.env["KABIRO_AGENT_MODEL_ID"]?.trim()) &&
+    Boolean(process.env["KABIRO_MODEL_API_KEY"]?.trim());
+  if (buildConnection || envBuild) {
+    try {
+      const modelId = await deps.modelSettings.resolve("build", tx, scope);
+      return { modelId, ...(buildConnection ? { modelConnection: buildConnection } : {}) };
+    } catch (cause) {
+      if (!(cause instanceof CommandError && cause.code === "unavailable")) throw cause;
+    }
+  }
+  const modelId = await deps.modelSettings.resolve("planning", tx, scope);
+  return { modelId, ...(planningConnection ? { modelConnection: planningConnection } : {}) };
+}
+
+async function hasCurrentTechnicalDesign(database: ProjectAgentDatabase, ticketID: string) {
+  const [[row], latest] = await Promise.all([
+    database.db
+      .select({ approvedId: ticket.approvedRequirementRevisionId, mode: ticketConversation.mode })
+      .from(ticket)
+      .leftJoin(ticketConversation, eq(ticketConversation.ticketId, ticket.id))
+      .where(eq(ticket.id, ticketID))
+      .limit(1),
+    database.db
+      .selectDistinctOn([ticketRevision.kind], {
+        kind: ticketRevision.kind,
+        id: ticketRevision.id,
+        reqId: ticketRevision.requirementRevisionId,
+      })
+      .from(ticketRevision)
+      .where(
+        and(
+          eq(ticketRevision.ticketId, ticketID),
+          inArray(ticketRevision.kind, ["requirement", "technical_design"]),
+        ),
+      )
+      .orderBy(ticketRevision.kind, desc(ticketRevision.ordinal)),
+  ]);
+  const req = latest.find((r) => r.kind === "requirement");
+  const design = latest.find((r) => r.kind === "technical_design");
+  return (
+    Boolean(req) &&
+    !row?.approvedId &&
+    (!row?.mode || row.mode === "plan") &&
+    design?.reqId === req?.id
+  );
+}
+
+async function resolveTechnicalPlanningBase(
+  db: DbExecutor,
+  ticketID: string | null,
+  turnID: string,
+  sourceCommit: string | undefined,
+  ticketContext: Awaited<ReturnType<typeof admittedTicketContext>>,
+  requireExistingDesign: boolean,
+) {
+  if (!ticketID) {
+    if (requireExistingDesign) return undefined;
+    throw new Error("Technical Planning Ticket required");
+  }
+  const [[latest], [scope]] = await Promise.all([
+    db
+      .select({ id: ticketRevision.id, reqId: ticketRevision.requirementRevisionId })
+      .from(ticketRevision)
+      .where(
+        and(eq(ticketRevision.ticketId, ticketID), eq(ticketRevision.kind, "technical_design")),
+      )
+      .orderBy(desc(ticketRevision.ordinal))
+      .limit(1),
+    db
+      .select({ id: ticket.approvedRequirementRevisionId })
+      .from(ticket)
+      .where(and(eq(ticket.id, ticketID), isNotNull(ticket.approvedRequirementRevisionId))),
+  ]);
+  if (!ticketContext?.revisionId || ticketContext.implementationAdmitted || scope) {
+    if (requireExistingDesign) return undefined;
+    throw new CommandError(
+      "conflict",
+      "Save complete product requirements before Technical Planning.",
+    );
+  }
+  if (requireExistingDesign && latest?.reqId !== ticketContext.revisionId) return undefined;
+  return technicalPlanningBaseInput.parse({
+    requestId: turnID,
+    requirementRevisionId: ticketContext.revisionId,
+    documentId: ticketContext.documentId,
+    previousDesignId: latest?.id ?? null,
+    sourceCommit,
+  });
+}
+
+async function validateAnswerIn(
+  db: DbExecutor,
+  conversationID: string,
+  command: ProjectAnswerCommand,
+) {
+  const [q, a, newer] = [
+    alias(conversationEntry, "question"),
+    alias(conversationEntry, "answer"),
+    alias(conversationEntry, "newer"),
+  ];
+  const [found] = await db
+    .select({
+      payload: q.payload,
+      answered: exists(
+        db
+          .select({ id: a.id })
+          .from(a)
+          .where(and(eq(a.inReplyToEntryId, q.id), eq(a.kind, "answer"))),
+      ),
+      superseded: exists(
+        db
+          .select({ id: newer.id })
+          .from(newer)
+          .where(
+            and(
+              eq(newer.conversationId, q.conversationId),
+              gt(newer.ordinal, q.ordinal),
+              sql<boolean>`${newer.payload}->>'contextId' IS NOT DISTINCT FROM ${q.payload}->>'contextId'`,
+              inArray(newer.kind, ["question", "requirement", "user-message"]),
+            ),
+          ),
+      ),
+    })
+    .from(q)
+    .where(
+      and(
+        eq(q.id, command.questionEntryId),
+        eq(q.conversationId, conversationID),
+        eq(q.kind, "question"),
+        sameContext(q.payload, command.contextId),
+      ),
+    );
+  if (!found) throw new CommandError("conflict", "Interview question not found");
+  const devOnly = found.payload["visibility"] === "developer";
+  if (devOnly) await projectDevelopmentAuthorityIn(db, command.createdBy, command.projectId);
+  if (found.answered) throw new CommandError("conflict", "Interview question was already answered");
+  if (found.superseded)
+    throw new CommandError(
+      "conflict",
+      "The Interview direction changed. Answer the current question instead.",
+    );
+  return {
+    devOnly,
+    isTechnical: found.payload["planningKind"] === "technical",
+    normalized: normalizeInterviewAnswer(
+      interviewQuestionInput.parse(found.payload["question"]),
+      command.answer,
+    ),
+  };
+}
+
+async function findReplayedCommandIn(tx: DbExecutor, request: ProjectTurnRequest) {
+  const [existing] = await tx
+    .select({
+      conversationId: conversationEntry.conversationId,
+      projectId: ticketConversation.projectId,
+      createdBy: conversationEntry.createdBy,
+      turnId: sql<string | null>`${conversationEntry.payload}->>'turnId'`,
+    })
+    .from(conversationEntry)
+    .innerJoin(ticketConversation, eq(ticketConversation.id, conversationEntry.conversationId))
+    .where(eq(sql<string>`${conversationEntry.payload}->>'commandId'`, request.commandId))
+    .limit(1);
+  if (!existing) return undefined;
+  await projectAuthorityIn(tx, request.createdBy, request.projectId);
+  if (existing.projectId !== request.projectId || existing.createdBy !== request.createdBy)
+    throw new CommandError("conflict", "This command belongs to another conversation");
+  return {
+    replayed: true as const,
+    conversationId: existing.conversationId,
+    turnId: existing.turnId ?? crypto.randomUUID(),
+  };
+}
+
+async function appendTurnEntryIn(
+  tx: DbExecutor,
+  current: { id: string; mode: "plan" | "build" },
+  turnId: string,
+  command: ProjectTurnCommand,
+  ticketContext: Awaited<ReturnType<typeof admittedTicketContext>>,
+  projectContext: Awaited<ReturnType<typeof admittedProjectContext>>,
+  answer: Awaited<ReturnType<typeof validateAnswerIn>> | undefined,
+) {
+  const base = {
+    actor: "user" as const,
+    citations: [],
+    requirementRevisionId: null,
+    createdBy: command.createdBy,
+    ...(command.contextId ? { contextId: command.contextId } : {}),
+  };
+  const commonPayload = {
+    commandId: command.commandId,
+    turnId,
+    projectContext,
+    ...(command.locale ? { locale: command.locale } : {}),
+    ...(ticketContext ? { ticketContext } : {}),
+  };
+  if (command.kind === "project-message") {
+    const isTechIntent = command.intent === "technical-planning";
+    const technicalBase =
+      isTechIntent || (command.intent === undefined && command.sourceCommit && command.ticketId)
+        ? await resolveTechnicalPlanningBase(
+            tx,
+            command.ticketId,
+            turnId,
+            command.sourceCommit,
+            ticketContext,
+            !isTechIntent,
+          )
+        : undefined;
+    await appendConversationEntry(tx, current.id, {
+      ...base,
+      kind: "user-message",
+      mode: current.mode,
+      body: command.text,
+      inReplyToEntryId: null,
+      payload: {
+        ...commonPayload,
+        ...(command.intent ? { intent: command.intent } : {}),
+        ...(command.studioFocus ? { studioFocus: command.studioFocus } : {}),
+        ...(command.sourceCommit
+          ? { sourceCommit: command.sourceCommit, visibility: "developer" }
+          : {}),
+        ...(technicalBase ? { technicalBase } : {}),
+      },
+    });
+    return;
+  }
+  if (!answer) return;
+  await appendConversationEntry(tx, current.id, {
+    ...base,
+    kind: "answer",
+    mode: "plan",
+    body: answer.normalized.labels.join(", "),
+    inReplyToEntryId: command.questionEntryId,
+    payload: {
+      ...answer.normalized,
+      ...commonPayload,
+      ...(answer.devOnly ? { visibility: "developer" } : {}),
+    },
+  });
+}
 
 async function waitForTurn(done: Promise<void>, signal: AbortSignal) {
   if (signal.aborted) return;
@@ -151,7 +421,6 @@ export function createProjectAgentController(
     return work;
   };
 
-  const admissionDeps = { database, modelSettings, modelConnections, skills };
   const executionDeps = {
     database,
     modelConnections,
@@ -176,6 +445,90 @@ export function createProjectAgentController(
     ...(mcp ? { mcp } : {}),
     ...(deps?.coordinator ? { coordinator: deps.coordinator } : {}),
   };
+
+  async function recordTurnIn(
+    tx: DbExecutor,
+    request: ProjectTurnRequest,
+  ): Promise<
+    | { replayed: true; turnId: string; conversationId: string }
+    | { replayed: false; turn: ProjectTurn }
+  > {
+    const replayed = await findReplayedCommandIn(tx, request);
+    if (replayed) return replayed;
+
+    const root = await ensureConversationIn(
+      tx,
+      request.projectId,
+      request.ticketId ?? undefined,
+      request.createdBy,
+      request.space,
+    );
+    const current = await lockConversation(tx, root.id);
+    if (!current) throw new CommandError("conflict", "This conversation is read-only.");
+    if (current.mode === "build")
+      throw new CommandError("conflict", "Build messages belong to the Change Agent");
+
+    const command: ProjectTurnCommand = { ...request, conversationId: current.id };
+    if (
+      command.kind === "project-message" &&
+      (command.intent === "full-planning" ||
+        command.intent === "technical-planning" ||
+        Boolean(command.sourceCommit))
+    ) {
+      await projectDevelopmentAuthorityIn(tx, command.createdBy, command.projectId);
+      if (!command.ticketId || !command.sourceCommit || current.mode !== "plan")
+        throw new CommandError(
+          "conflict",
+          "Technical Planning needs a selected Ticket and pinned source.",
+        );
+    }
+
+    const answer =
+      command.kind === "project-answer"
+        ? await validateAnswerIn(tx, current.id, command)
+        : undefined;
+    const isTechnical =
+      command.kind === "project-message"
+        ? command.intent === "technical-planning" ||
+          (!command.intent && Boolean(command.ticketId && command.sourceCommit))
+        : Boolean(answer?.isTechnical);
+    const scope = { projectID: request.projectId, userID: request.createdBy };
+    const resolveModel = () =>
+      isTechnical
+        ? resolveTechnicalDesignModel({ modelSettings, modelConnections }, tx, scope)
+        : Promise.all([
+            modelSettings.resolve("planning", tx, scope),
+            modelConnections.reference("planning", tx),
+          ]).then(([modelId, modelConnection]) => ({
+            modelId,
+            ...(modelConnection ? { modelConnection } : {}),
+          }));
+    const [{ modelId, modelConnection }, assignedSkills, ticketContext, projectContext] =
+      await Promise.all([
+        resolveModel(),
+        skills.resolveAssignment("planning", tx, scope),
+        admittedTicketContext(tx, command.projectId, command.ticketId),
+        admittedProjectContext(tx, command.projectId, command.ticketId),
+      ]);
+
+    const turnId = crypto.randomUUID();
+    await appendTurnEntryIn(tx, current, turnId, command, ticketContext, projectContext, answer);
+    return {
+      replayed: false,
+      turn: {
+        id: turnId,
+        command,
+        authority: {
+          mode: "plan",
+          conversationVersion: current.version,
+          ...(modelConnection ? { modelConnection } : {}),
+          modelId,
+          skillRevisionIds: assignedSkills.revisionIds,
+          requiredSkillRevisionIds: assignedSkills.requiredRevisionIds,
+        },
+      },
+    };
+  }
 
   function readLiveOrRecentTurn(conversationID: string): TurnObservation | undefined {
     const live = activeRuns.byConversation(conversationID);
@@ -301,7 +654,7 @@ export function createProjectAgentController(
     if (scopeBusy)
       throw new CommandError("conflict", "Another turn is already active for this conversation");
 
-    const admitted = await admitProjectTurn(admissionDeps, request);
+    const admitted = await database.db.transaction((tx) => recordTurnIn(tx, request));
     if (admitted.replayed) {
       observer?.admitted(admitted.turnId);
       return view(await readConversation(database, admitted.conversationId), userID);
@@ -407,21 +760,17 @@ export function createProjectAgentController(
         contextID?: string;
       },
     ) =>
-      admitProjectTurn(
-        admissionDeps,
-        {
-          kind: "project-message",
-          commandId: input.commandID,
-          projectId: input.projectID,
-          ticketId: input.ticketID,
-          createdBy: input.userID,
-          intent: "technical-planning",
-          sourceCommit: input.sourceCommit,
-          text: "Prepare the technical design for the confirmed product specification.",
-          ...(input.contextID ? { contextId: input.contextID } : {}),
-        },
-        tx,
-      ),
+      recordTurnIn(tx, {
+        kind: "project-message",
+        commandId: input.commandID,
+        projectId: input.projectID,
+        ticketId: input.ticketID,
+        createdBy: input.userID,
+        intent: "technical-planning",
+        sourceCommit: input.sourceCommit,
+        text: "Prepare the technical design for the confirmed product specification.",
+        ...(input.contextID ? { contextId: input.contextID } : {}),
+      }),
     confirmEpic: createEpicConfirmation(database),
     async recover() {},
     async get(

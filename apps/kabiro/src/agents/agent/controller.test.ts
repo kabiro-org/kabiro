@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { createDatabase } from "#db/client";
 import type { RuntimeHub } from "../../coding/runtime/hub";
 import { listOpenCodeSessionTree } from "../../platform/usage/api";
-import { buildGoalInstructions } from "./change-admission";
+import { buildGoalInstructions } from "./prepare-run";
 import { agentTodoItemSchema } from "./contracts";
 import { classifyAgentTurn, projectFailureNotice, readableError } from "./controller-types";
 import { createAgentFollower, firstChangedLine } from "./follow-agent";

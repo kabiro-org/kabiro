@@ -1,26 +1,120 @@
 import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
-import type { DbExecutor } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import { conversationEntry, ticket } from "#db/schema";
-import { type ProjectAgentOutput, sourceCitationInput } from "#domain/conversation";
+import {
+  type InterviewAnswer,
+  type NonTicketConversationSpace,
+  type PlanningIntent,
+  type ProjectAgentOutput,
+  type ProjectAgentProgress,
+  type ResponseLocale,
+  type StudioFocus,
+  sourceCitationInput,
+  type TurnObservation,
+} from "#domain/conversation";
+import type { ModelConnectionReference } from "#domain/models";
 import type { TechnicalPlanningBase, technicalPlanningBaseInput } from "#domain/requirement";
 import type { JsonObject } from "#domain/schema-primitives";
+import type { createMCPConnections } from "../../integrations/mcp/api";
+import type { createKnowledgeController } from "../../planning/knowledge/api";
 import { saveTechnicalDesignIn } from "../../planning/technical-design/api";
 import { CommandError } from "../../shared/command-error";
 import {
   appendConversationEntry,
   broadcastWorkerGateIn,
   type Citation,
+  type ConversationEntry,
   lockConversation,
 } from "../conversations/api";
+import type { createModelConnections } from "../models/api";
 import {
   knownModelRejection,
   ModelExecutionBoundError,
   modelExecutionBound,
 } from "../models/execution-policy";
+import type { createSkillController } from "../skills/api";
 import { ProjectAgentOutputError } from "./adapter";
 import { ProjectContextLimitError } from "./context";
-import type { ProjectTurn, ProjectTurnExecutionDeps } from "./turn-admission";
+import type { ProjectStreamRuntime } from "./response-stream";
+
+export type ProjectAgentDatabase = ReturnType<typeof createDatabase>;
+export type ProjectResponseObserver = {
+  admitted(turnId: string): void;
+  progress?(turnId: string, progress: ProjectAgentProgress): void;
+  answerText(turnId: string, text: string): void;
+};
+export type WorkerCoordinator = {
+  promptWorker(changeID: string, text: string, userID: string, commandID: string): Promise<unknown>;
+  stopWorker(changeID: string): Promise<unknown>;
+};
+export type ProjectKnowledgeTools = Pick<
+  ReturnType<typeof createKnowledgeController>,
+  "codePaths" | "code"
+> & { headCommit?: (projectID: string, userID: string) => Promise<string> };
+
+type ProjectCommandBase = {
+  commandId: string;
+  projectId: string;
+  ticketId: string | null;
+  conversationId: string;
+  createdBy: string;
+  space?: NonTicketConversationSpace | undefined;
+  contextId?: string | undefined;
+  locale?: ResponseLocale | undefined;
+};
+type ProjectMessageCommand = ProjectCommandBase & {
+  kind: "project-message";
+  text: string;
+  studioFocus?: StudioFocus | undefined;
+  intent?: PlanningIntent | undefined;
+  sourceCommit?: string | undefined;
+};
+export type ProjectAnswerCommand = ProjectCommandBase & {
+  kind: "project-answer";
+  questionEntryId: string;
+  answer: InterviewAnswer;
+};
+export type ProjectTurnCommand = ProjectMessageCommand | ProjectAnswerCommand;
+export type ProjectTurnRequest =
+  Omit<ProjectMessageCommand, "conversationId"> | Omit<ProjectAnswerCommand, "conversationId">;
+
+export type ProjectTurn = {
+  id: string;
+  command: ProjectTurnCommand;
+  authority: {
+    mode: "plan";
+    conversationVersion: number;
+    modelId: string;
+    modelConnection?: ModelConnectionReference | undefined;
+    skillRevisionIds: string[];
+    requiredSkillRevisionIds: string[];
+  };
+};
+export type ProjectTurnExecutionDeps = {
+  database: ProjectAgentDatabase;
+  modelConnections: ReturnType<typeof createModelConnections>;
+  skills: ReturnType<typeof createSkillController>;
+  progress: Map<string, ProjectAgentProgress>;
+  responses: Set<AbortController>;
+  streamRuntime: ProjectStreamRuntime;
+  setDeveloperRestricted?: (turnID: string, check: () => boolean) => void;
+  onSkillsLoaded?: (turnID: string, skills: TurnObservation["skills"]) => void;
+  onOutcome?: (turnID: string, state: "completed" | "failed" | "stopped", summary: string) => void;
+  isClosed: () => boolean;
+  knowledge?: ProjectKnowledgeTools;
+  mcp?: ReturnType<typeof createMCPConnections>;
+  coordinator?: WorkerCoordinator;
+};
+
+export const filterVisibleEntries = (history: ConversationEntry[], developer: boolean) =>
+  developer
+    ? history
+    : history.filter(
+        (entry) =>
+          entry.payload["visibility"] !== "developer" &&
+          !entry.citations.some((c) => c.source === "code"),
+      );
 
 export type PlanningKind = "interview" | "technical" | "general";
 export type TurnObservationState = { codeRead: boolean; observedSources: Set<string> };

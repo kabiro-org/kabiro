@@ -296,6 +296,50 @@ test("native model loop: reasoning, tool execution, malformed tool JSON recovery
     true,
   ]);
 
+  let repairHits = 0;
+  const multi = serve(async (req, step) => {
+    const body = (await req.json()) as {
+      tool_choice?: string;
+      messages: Array<{ role: string; content: unknown }>;
+    };
+    repairHits = step;
+    if (step === 1)
+      return chatOk("m", {
+        tool_calls: [{ id: "img1", type: "function", function: { name: "snap", arguments: "{}" } }],
+      });
+    if (step === 2) {
+      expect(body.tool_choice).toBe("none");
+      expect(JSON.stringify(body.messages)).toContain("data:image/png;base64,AAAA");
+      return chatOk("m", { content: "not-json" });
+    }
+    return chatOk("m", { content: JSON.stringify({ ok: true }) });
+  });
+  const repaired = await runAgent(
+    nm.createNativeModel({ baseURL: multi.url, apiKey: "k" }, "m"),
+    {
+      maxSteps: 4,
+      outputSchema: z.object({ ok: z.boolean() }),
+      repairStructuredOutput: true,
+      prepareStep: async ({ stepNumber }) => (stepNumber >= 1 ? { toolChoice: "none" } : undefined),
+    },
+    {
+      snap: {
+        description: "snap",
+        inputSchema: z.object({}),
+        execute: async () => ({ img: "AAAA" }),
+        toModelOutput: (raw) => [
+          { type: "text", text: "captured" },
+          {
+            type: "file",
+            uri: `data:image/png;base64,${(raw as { img: string }).img}`,
+            mime: "image/png",
+          },
+        ],
+      },
+    },
+  );
+  expect([repaired.object, repairHits, repaired.steps.length]).toEqual([{ ok: true }, 3, 3]);
+
   const png = [
     {
       role: "user",

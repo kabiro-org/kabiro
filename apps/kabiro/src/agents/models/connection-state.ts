@@ -1,13 +1,99 @@
-import type {
-  ModelConnectionView,
-  ModelProbeResult,
-  ModelProvider,
-  ModelSettingsView,
-  PlanningReasoning,
+import {
+  codingReasoningInput,
+  type ModelConnectionView,
+  type ModelProbeResult,
+  type ModelProvider,
+  type ModelSettingsView,
+  type PlanningReasoning,
+  planningReasoningInput,
 } from "#domain/models";
 import { type TranslationKey, t } from "../../app/i18n/client";
+import type { SettingsScopeOption } from "../../app/ui/settings-controls";
 import type { getModelConnections } from "../../platform/server-functions/agents";
 import { plainErrorMessage } from "../../shared/command-error";
+
+export type ModelScope = "system" | "project" | "personal";
+export type SelectOption = { value: string; label: string };
+
+const REASONING_KEYS: Record<PlanningReasoning, TranslationKey> = {
+  low: "common.low",
+  medium: "common.medium",
+  high: "common.high",
+  xhigh: "settingsCore.modelsReasoningXhigh",
+  max: "settingsCore.modelsReasoningMax",
+};
+
+export const AUTHORITY_KEYS: Record<ModelScope, TranslationKey> = {
+  system: "settingsCore.authorityKabiroAdmin",
+  project: "settingsCore.modelsAuthorityProjectLabel",
+  personal: "settingsCore.modelsAuthorityPersonalLabel",
+};
+
+export const roleLabel = (r: ModelRole) => t(r === "planning" ? "common.planning" : "common.build");
+export const reasoningSchemaFor = (r: ModelRole) =>
+  r === "planning" ? planningReasoningInput : codingReasoningInput;
+
+export const connectionOptionsFor = (data: Catalogue): SelectOption[] => [
+  { value: "", label: t("settingsCore.modelsChooseConnection") },
+  ...data.connections
+    .filter((e) => e.configured)
+    .map((e) => ({ value: e.connectionID, label: connectionLabel(e) })),
+];
+
+export const roleModelOptionsFor = (
+  data: Catalogue,
+  role: ModelRole,
+  draft: RoleDraftState,
+  provider: ModelProvider | undefined,
+): SelectOption[] => [
+  { value: "", label: t("settingsCore.modelsChooseModel") },
+  ...availableModelsForRole({
+    data,
+    role,
+    model: draft.model,
+    provider,
+    connectionID: draft.connectionID,
+  }).map((id) => ({ value: id, label: id })),
+  { value: "__custom", label: t("settingsCore.modelsOtherModelOption") },
+];
+
+export const reasoningOptionsFor = (role: ModelRole): SelectOption[] =>
+  reasoningSchemaFor(role).options.map((value) => ({ value, label: t(REASONING_KEYS[value]) }));
+
+export const modelScopeOptions = (input: {
+  systemManager: boolean;
+  projectManager: boolean;
+  developer?: boolean | undefined;
+  project: { id: string; name: string } | undefined;
+}): SettingsScopeOption<ModelScope>[] => [
+  ...(input.systemManager
+    ? [
+        {
+          id: "system" as const,
+          label: t("settingsCore.modelsScopeKabiroDefaults"),
+          hint: t("settingsCore.modelsScopeKabiroDefaultsHint"),
+        },
+      ]
+    : []),
+  ...(input.project && input.projectManager
+    ? [
+        {
+          id: "project" as const,
+          label: t("common.projectNamed", { name: input.project.name }),
+          hint: t("common.projectScopeHint"),
+        },
+      ]
+    : []),
+  ...(input.project && input.developer !== false
+    ? [
+        {
+          id: "personal" as const,
+          label: t("settingsCore.modelsScopePersonal"),
+          hint: t("settingsCore.modelsScopePersonalHint", { name: input.project.name }),
+        },
+      ]
+    : []),
+];
 
 export const formatConnectionSaveError = (cause: unknown): string =>
   cause instanceof Error

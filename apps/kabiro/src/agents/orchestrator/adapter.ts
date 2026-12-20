@@ -342,14 +342,16 @@ function buildProjectTools(
         bounded(`attachment:${JSON.stringify(args)}`, () =>
           att({ name: "attachment_read", arguments: args as z.infer<typeof attachmentReadInput> }),
         ),
-      toModelOutput: (raw: unknown) => ({
-        type: "content" as const,
-        value: (raw as BuildBrowserResult).content.map((p) =>
+      toModelOutput: (raw: unknown) =>
+        (raw as BuildBrowserResult).content.map((p) =>
           p.type === "image"
-            ? { type: "image-data" as const, data: p.data, mediaType: p.mimeType }
+            ? {
+                type: "file" as const,
+                uri: `data:${p.mimeType};base64,${p.data}`,
+                mime: p.mimeType,
+              }
             : { type: "text" as const, text: p.text },
         ),
-      }),
     };
   }
   if (eligible.length) {

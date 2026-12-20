@@ -1,12 +1,17 @@
 import {
   type Accessor,
+  action,
+  affects,
   createContext,
+  createDeferred,
   createMemo,
   createOptimistic,
   createProjection,
   createSignal,
+  isPending,
   onCleanup,
   onSettled,
+  refresh,
   untrack,
   useContext,
 } from "solid-js";
@@ -458,127 +463,110 @@ export type AsyncRead<T> = {
   optimistic: (next: T | undefined) => void;
 };
 
+type ReadSnap<T, Scope> = {
+  readonly scope: Scope | undefined;
+  readonly value: T | undefined;
+  readonly error: string;
+  readonly seq?: number;
+  readonly cause?: unknown;
+};
+
+const isUnauth = (cause: unknown): boolean => {
+  const r = cause as { status?: unknown; code?: unknown } | null | undefined;
+  return r?.status === 401 || r?.code === "unauthenticated";
+};
+
 export function createAsyncRead<T, Scope = string>(
   options: AsyncReadOptions<T, Scope>,
 ): AsyncRead<T> {
   const owner = useKabiroReadStatus();
   const stableScope = createMemo(options.scope, { equals: shallowEqual });
   const isNeedsAuth = createMemo(() => owner?.connection().name === "needs-auth");
-  const isActive = () => stableScope() !== undefined && !isNeedsAuth();
-
-  const initialScope = untrack(stableScope);
-  const initialSeed =
-    initialScope !== undefined && !untrack(isNeedsAuth) && options.preloadKey
-      ? owner?.preloads.takeSync<T>(options.preloadKey(initialScope))
-      : undefined;
-
-  const [state, setState] = createSignal<{
-    readonly scope: Scope | undefined;
-    readonly value: T | undefined;
-  }>(
-    initialSeed !== undefined
-      ? { scope: initialScope, value: initialSeed }
-      : { scope: undefined, value: undefined },
-  );
-  const [view, setView] = createOptimistic(() => state());
-  const [lastError, setLastError] = createSignal<{ scope: Scope; message: string } | undefined>(
-    undefined,
-  );
-  const [inFlight, setInFlight] = createSignal(false);
-
-  let [disposed, flightGen, skipInitial] = [false, 0, initialSeed !== undefined];
-  let activeController: AbortController | undefined;
-
-  const setFlightLater = (active: boolean, gen: number, check?: () => boolean) =>
-    void Promise.resolve().then(
-      () => !disposed && gen === flightGen && (!check || check()) && setInFlight(active),
-    );
-  const cancelFlight = () => {
-    const gen = ++flightGen;
-    activeController?.abort();
-    activeController = undefined;
-    setFlightLater(false, gen);
-  };
+  let [disposed, targetEpoch, fetchSeq, handledSeq, bypassPreload] = [false, 0, 0, 0, false];
   onCleanup(() => {
     disposed = true;
-    cancelFlight();
   });
 
-  const formatError = (cause: unknown) =>
-    options.formatError
+  const targetState = createMemo<{ scope: Scope | undefined; epoch: number }>(
+    () => ({ scope: isNeedsAuth() ? undefined : stableScope(), epoch: ++targetEpoch }),
+    { equals: (a, b) => shallowEqual(a.scope, b.scope) },
+  );
+  const empty: ReadSnap<T, Scope> = { scope: undefined, value: undefined, error: "" };
+  const initTarget = untrack(targetState);
+  const initSeed =
+    initTarget.scope !== undefined && options.preloadKey
+      ? owner?.preloads.takeSync<T>(options.preloadKey(initTarget.scope))
+      : undefined;
+  let skipInit = initSeed !== undefined;
+  const initSnap: ReadSnap<T, Scope> =
+    initSeed !== undefined
+      ? { scope: initTarget.scope, value: initSeed, error: "", seq: ++fetchSeq }
+      : empty;
+  const [override, setOverride] = createSignal<{ epoch: number; value: T | undefined }>();
+
+  const errSnap = (target: Scope, prev: ReadSnap<T, Scope>, cause: unknown): ReadSnap<T, Scope> => {
+    const keep = !isUnauth(cause) && prev.scope !== undefined && shallowEqual(prev.scope, target);
+    const error = options.formatError
       ? options.formatError(cause)
       : cause instanceof Error
         ? plainErrorMessage(cause.message)
         : options.fallbackError;
-
-  const startWork = (target: Scope, usePreload: boolean) => {
-    const key = usePreload ? untrack(() => options.preloadKey?.(target)) : undefined;
-    const handoff = key ? owner?.preloads.take<T>(key) : undefined;
-    if (handoff && "promise" in handoff) return handoff;
-    const controller = new AbortController();
-    const promise =
-      handoff && "value" in handoff
-        ? Promise.resolve(handoff.value)
-        : untrack(() => options.fetch(target, controller.signal));
-    return { controller, promise };
+    return { scope: target, value: keep ? prev.value : undefined, error, seq: ++fetchSeq, cause };
   };
 
-  async function runFetch(target: Scope, usePreload: boolean): Promise<void> {
-    if (disposed || untrack(isNeedsAuth)) return;
-    cancelFlight();
-    const gen = flightGen;
-    const { controller, promise: work } = startWork(target, usePreload);
+  const resource = createDeferred<ReadSnap<T, Scope>>(
+    (prev = initSnap) => {
+      const { scope: target, epoch } = targetState();
+      const [ov, usePreload] = [override(), !bypassPreload];
+      bypassPreload = false;
+      if (target === undefined) return empty;
+      if (ov && ov.epoch === epoch) return { scope: target, value: ov.value, error: "" };
+      if (skipInit && shallowEqual(target, initTarget.scope)) {
+        skipInit = false;
+        return initSnap;
+      }
+      skipInit = false;
 
-    activeController = controller;
-    let settled = false;
-    setFlightLater(true, gen, () => !settled);
+      const key = usePreload ? untrack(() => options.preloadKey?.(target)) : undefined;
+      const handoff = key ? owner?.preloads.take<T>(key) : undefined;
+      if (handoff && "value" in handoff)
+        return { scope: target, value: handoff.value, error: "", seq: ++fetchSeq };
 
-    try {
-      const value = await work;
-      if (disposed || controller.signal.aborted || gen !== flightGen) return;
-      settled = true;
-      setInFlight(false);
-      setLastError(undefined);
-      setState({ scope: target, value });
-      untrack(() => options.onSuccess?.(value, target));
-    } catch (cause) {
-      if (disposed || controller.signal.aborted || gen !== flightGen) return;
-      settled = true;
-      setInFlight(false);
-      untrack(() => {
-        const r = cause as { status?: unknown; code?: unknown } | null | undefined;
-        if (r?.status === 401 || r?.code === "unauthenticated") owner?.markNeedsAuth();
-        setLastError({ scope: target, message: formatError(cause) });
-        options.onError?.(cause, target);
-      });
-    } finally {
-      if (activeController === controller) activeController = undefined;
-    }
-  }
+      const controller = handoff ? handoff.controller : new AbortController();
+      onCleanup(() => controller.abort());
+      let work: Promise<T>;
+      try {
+        work = handoff ? handoff.promise : untrack(() => options.fetch(target, controller.signal));
+      } catch (cause) {
+        return errSnap(target, prev, cause);
+      }
+      return work.then(
+        (value): ReadSnap<T, Scope> =>
+          controller.signal.aborted ? prev : { scope: target, value, error: "", seq: ++fetchSeq },
+        (cause): ReadSnap<T, Scope> =>
+          controller.signal.aborted ? prev : errSnap(target, prev, cause),
+      );
+    },
+    { loadingValue: initSnap },
+  );
 
   createChangeEffect(
-    () => (isNeedsAuth() ? undefined : stableScope()),
-    (target) => {
-      if (target === undefined) return cancelFlight();
-      if (skipInitial && shallowEqual(target, initialScope)) {
-        skipInitial = false;
-        if (options.onSuccess) {
-          const gen = flightGen;
-          void Promise.resolve().then(
-            () =>
-              !disposed &&
-              gen === flightGen &&
-              shallowEqual(untrack(stableScope), target) &&
-              untrack(() => options.onSuccess?.(initialSeed as T, target)),
-          );
-        }
-        return;
-      }
-      skipInitial = false;
-      void runFetch(target, true);
-      return cancelFlight;
+    () => resource(),
+    (snap) => {
+      if (!snap.seq || snap.seq === handledSeq || snap.scope === undefined) return;
+      handledSeq = snap.seq;
+      if (!snap.error) return void options.onSuccess?.(snap.value as T, snap.scope);
+      if (isUnauth(snap.cause)) owner?.markNeedsAuth();
+      options.onError?.(snap.cause, snap.scope);
     },
   );
+
+  const runReload = action(function* () {
+    bypassPreload = true;
+    setOverride(undefined);
+    affects(resource);
+    yield refresh(resource);
+  });
 
   if (options.readSource) {
     owner?.subscribe(
@@ -587,47 +575,39 @@ export function createAsyncRead<T, Scope = string>(
         return target !== undefined ? (options.readSource?.(target) ?? null) : null;
       },
       () => {
-        const target = untrack(stableScope);
-        if (!disposed && target !== undefined && !untrack(isNeedsAuth))
-          void runFetch(target, false);
+        if (disposed || untrack(targetState).scope === undefined) return;
+        bypassPreload = true;
+        setOverride(undefined);
+        void refresh(resource);
       },
       options.shouldRefresh ? { shouldRefresh: options.shouldRefresh } : undefined,
     );
   }
 
+  const [view, setView] = createOptimistic(() => resource());
   const matches = (candidate: Scope | undefined) => {
-    const target = stableScope();
+    const target = targetState().scope;
     return target !== undefined && candidate !== undefined && shallowEqual(candidate, target);
   };
-  const data: Accessor<T | undefined> = () =>
-    isActive() && matches(view().scope) ? view().value : undefined;
-  const error: Accessor<string> = () => {
-    const err = lastError();
-    return isActive() && err && matches(err.scope) ? err.message : "";
-  };
-  const loading: Accessor<boolean> = () => isActive() && !matches(state().scope) && !error();
-  const pending: Accessor<boolean> = () => isActive() && (loading() || inFlight());
+  const isActive = () => targetState().scope !== undefined;
+  const loading: Accessor<boolean> = () => isActive() && !matches(resource().scope);
 
   return {
-    data,
-    pending,
+    data: () => (isActive() && matches(view().scope) ? view().value : undefined),
+    error: () => (isActive() && matches(resource().scope) ? resource().error : ""),
     loading,
-    error,
+    pending: () => isActive() && (loading() || isPending(() => resource())),
     async reload() {
-      const target = untrack(stableScope);
-      if (!disposed && target !== undefined && !untrack(isNeedsAuth)) await runFetch(target, false);
+      if (!disposed && untrack(targetState).scope !== undefined) await runReload();
     },
     mutate(next) {
-      const target = untrack(stableScope);
-      if (disposed || target === undefined) return;
-      cancelFlight();
-      setInFlight(false);
-      setLastError(undefined);
-      setState({ scope: target, value: next });
+      const cur = untrack(targetState);
+      if (!disposed && cur.scope !== undefined) setOverride({ epoch: cur.epoch, value: next });
     },
     optimistic(next) {
-      const target = untrack(stableScope);
-      if (!disposed && target !== undefined) setView({ scope: target, value: next });
+      const cur = untrack(targetState);
+      if (!disposed && cur.scope !== undefined)
+        setView({ scope: cur.scope, value: next, error: "" });
     },
   };
 }

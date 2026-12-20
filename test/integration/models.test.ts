@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { ModelProbeResult } from "#domain/models";
 import { runtimeModelToken } from "#domain/runtime";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
-import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { prepareBuildRun } from "../../apps/kabiro/src/agents/agent/prepare-run";
 import {
   createModelConnections,
   type StoredModelConnection,
@@ -128,13 +128,19 @@ test(
         planningModelId: "personal-model",
         buildModelId: "personal-model",
       });
-      const admission = createChangeAdmission(db, (sql, ctx) =>
-        settings.resolve("build", sql, ctx),
+      const buildOpts = {
+        model: (
+          sql: Parameters<typeof settings.resolve>[1],
+          ctx: Parameters<typeof settings.resolve>[2],
+        ) => settings.resolve("build", sql, ctx),
+      };
+      const prepared = await prepareBuildRun(
+        db,
+        owned.changeID,
+        owned.userID,
+        { kind: "change-start", commandId: uid() },
+        buildOpts,
       );
-      const prepared = await admission.prepare(owned.changeID, owned.userID, {
-        kind: "change-start",
-        commandId: uid(),
-      });
       expect(prepared.run.modelId).toBe("personal-model");
 
       // 3. Model relay enforces auth/size/stop bounds and streams >4MB media payloads.
@@ -150,10 +156,13 @@ test(
           expect(activeRuns.start(prepared.run)).toBe(true);
           try {
             await expect(
-              admission.prepare(owned.changeID, owned.userID, {
-                kind: "change-start",
-                commandId: uid(),
-              }),
+              prepareBuildRun(
+                db,
+                owned.changeID,
+                owned.userID,
+                { kind: "change-start", commandId: uid() },
+                buildOpts,
+              ),
             ).rejects.toThrow("already owns active Build work");
             const secret = "relay-secret";
             const relay = createModelRelay(db, secret, { baseURL: `${url}/v1`, apiKey: "key" });

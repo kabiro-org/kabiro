@@ -2,8 +2,10 @@ import type { ProjectAgentOutput } from "#domain/conversation";
 import type { TechnicalDesignContent } from "#domain/requirement";
 import { appendConversationEntry } from "../../apps/kabiro/src/agents/conversations/store";
 import { admittedTicketContext } from "../../apps/kabiro/src/agents/orchestrator/ticket-context";
-import type { ProjectTurn } from "../../apps/kabiro/src/agents/orchestrator/turn-admission";
-import { persistProjectOutput } from "../../apps/kabiro/src/agents/orchestrator/turn-publication";
+import {
+  persistProjectOutput,
+  type ProjectTurn,
+} from "../../apps/kabiro/src/agents/orchestrator/turn-publication";
 import { type TestDb, uid } from "./integration-helpers";
 
 export async function seedStagedRequirementProposal(

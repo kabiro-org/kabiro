@@ -1,10 +1,9 @@
 import { createFileRoute } from "@tanstack/solid-router";
 import { useDesktopShell, useStudioWindowChrome } from "../app/desktop/desktop-space-state";
 import { t } from "../app/i18n/client";
-import { isUuid, systemSearchSchema } from "../app/navigation/params";
-import { queryKeys } from "../app/realtime/query-keys";
+import { systemSearchSchema } from "../app/navigation/params";
+import { preloadSystemStudioRoute, routeHead } from "../app/navigation/route-helpers";
 import { definePanel } from "../app/ui/feedback";
-import { getProjectSystemTopology } from "../platform/server-functions/coding";
 
 const SystemStudioWorkspace = definePanel(
   async () =>
@@ -70,12 +69,7 @@ function SystemRouteView() {
 export const Route = createFileRoute("/projects/$projectId/system")({
   staticData: { view: "system" },
   validateSearch: (search) => systemSearchSchema.parse(search),
-  head: () => ({ meta: [{ title: "System · Kabiro" }] }),
-  loader: ({ context, params }) => {
-    if (!context.sessionUserId || !isUuid(params.projectId)) return;
-    void context.preloads.preload(queryKeys.systemStudio(params.projectId), (signal) =>
-      getProjectSystemTopology({ signal, data: { projectId: params.projectId } }),
-    );
-  },
+  head: () => routeHead("System"),
+  loader: ({ context, params }) => preloadSystemStudioRoute(context, params.projectId),
   component: SystemRouteView,
 });

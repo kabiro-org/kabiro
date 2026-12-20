@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { z } from "zod";
 import { type SkillContent, skillRevisionInput } from "#domain/skills-and-mcp";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
-import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { prepareBuildRun } from "../../apps/kabiro/src/agents/agent/prepare-run";
 import { createOpenCodeClient } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
 import { createProjectAgentController } from "../../apps/kabiro/src/agents/orchestrator/controller";
 import { createSkillController } from "../../apps/kabiro/src/agents/skills/controller";
@@ -184,14 +184,12 @@ test(
             () => ctrl.get(cur.changeID),
             (v) => v.state === "committed" && v.turn?.state === "completed",
           );
-          const next = await createChangeAdmission(cur.database, buildModelID).prepare(
+          const next = await prepareBuildRun(
+            cur.database,
             cur.changeID,
             admin,
-            {
-              kind: "change-prompt",
-              commandId: uid(),
-              text: "Continue",
-            },
+            { kind: "change-prompt", commandId: uid(), text: "Continue" },
+            { model: buildModelID },
           );
           expect(next.run.skillRevisionIds).toEqual([revID]);
           const manifestBody = Buffer.from(

@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/solid-router";
-import { isUuid, settingsSearchSchema } from "../app/navigation/params";
-import { SettingsRouteView } from "./settings";
+import { isUuid } from "../app/navigation/params";
+import { SettingsRouteView, settingsRouteConfig } from "./settings";
 
 function ProjectSettingsRoute() {
   const params = Route.useParams();
@@ -16,8 +16,6 @@ function ProjectSettingsRoute() {
 }
 
 export const Route = createFileRoute("/projects/$projectId/settings")({
-  staticData: { view: "settings" },
-  validateSearch: (search) => settingsSearchSchema.parse(search),
-  head: () => ({ meta: [{ title: "Settings · Kabiro" }] }),
+  ...settingsRouteConfig,
   component: ProjectSettingsRoute,
 });

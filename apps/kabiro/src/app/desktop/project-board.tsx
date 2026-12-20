@@ -2,10 +2,8 @@ import { useShortcut } from "@ui-sdk/solid/shortcuts";
 import { createSignal, onCleanup, Show } from "solid-js";
 import { ticketReference } from "../../planning/projects/contracts";
 import { TicketBoardContents } from "../../planning/tickets/ticket-board";
-import { getDelivery } from "../../platform/server-functions/coding";
-import { getTicketDetail } from "../../platform/server-functions/planning";
 import { t } from "../i18n/client";
-import { queryKeys } from "../realtime/query-keys";
+import { preloadTicket } from "../navigation/route-helpers";
 import { usePreloadStore } from "../realtime/reads";
 import { hasOpenDialog } from "../ui/client";
 import { Icon } from "../ui/icon";
@@ -30,32 +28,17 @@ export function ProjectBoard(props: { visible?: boolean }) {
     commands: { projectCommands },
   } = shell;
   const preloads = usePreloadStore();
-  let [ticketChunkWarmed, prefetchTimer] = [
-    false,
-    undefined as ReturnType<typeof setTimeout> | undefined,
-  ];
+  let prefetchTimer: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(prefetchTimer));
 
   function prefetchTicket(ticketID: string) {
     const projectID = store.selectedProjectID;
     if (!projectID || !preloads) return;
-    if (!ticketChunkWarmed) {
-      ticketChunkWarmed = true;
-      void import("../../planning/tickets/ticket-workspace").catch(() => {
-        ticketChunkWarmed = false;
-      });
-    }
     clearTimeout(prefetchTimer);
     prefetchTimer = setTimeout(() => {
       prefetchTimer = undefined;
-      void preloads.preload(queryKeys.ticketDetail(projectID, ticketID), (signal) =>
-        getTicketDetail({ signal, data: ticketID }),
-      );
       const changeID = changes().findLast((c) => c.ticketId === ticketID)?.id;
-      if (changeID)
-        void preloads.preload(queryKeys.delivery(projectID, changeID), (signal) =>
-          getDelivery({ signal, data: changeID }),
-        );
+      preloadTicket(preloads, projectID, ticketID, changeID);
     }, 60);
   }
 

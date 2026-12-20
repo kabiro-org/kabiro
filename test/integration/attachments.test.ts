@@ -6,7 +6,7 @@ import { ticket } from "#db/schema";
 import { appendTicketAuthoringIn } from "#db/ticket-authoring";
 import { attachmentIDs, attachmentMarkdown } from "#domain/conversation";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
-import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { prepareBuildRunIn } from "../../apps/kabiro/src/agents/agent/prepare-run";
 import { createVisualReviewController } from "../../apps/kabiro/src/coding/review/controller";
 import { createReviewMedia } from "../../apps/kabiro/src/coding/review/media";
 import { createAttachmentRoutes } from "../../apps/kabiro/src/planning/attachments/routes";
@@ -208,7 +208,6 @@ test(
     withOwnedResource(candidateReviewFixture, async (f) => {
       const sql = f.database.client;
       const review = createVisualReviewController(f.database);
-      const adm = createChangeAdmission(f.database, buildModelID);
       const jpeg = new Uint8Array(Buffer.from(ownedBrowserJPEG, "base64"));
       const orig = memoryPrivateObjects();
       const store = createAttachmentStore(f.database, orig, async (d) =>
@@ -268,11 +267,14 @@ test(
         f.userID,
         { commandId: uid(), feedback: fb },
         async (tx, text, commandId) => {
-          const prepared = await adm.prepareIn(tx, f.changeID, f.userID, {
-            kind: "change-prompt",
-            commandId,
-            text,
-          });
+          const prepared = await prepareBuildRunIn(
+            f.database,
+            tx,
+            f.changeID,
+            f.userID,
+            { kind: "change-prompt", commandId, text },
+            { model: buildModelID },
+          );
           activeRuns.start(prepared.run);
           return prepared.run.id;
         },

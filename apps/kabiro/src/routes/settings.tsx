@@ -5,11 +5,23 @@ import {
   type SettingsRouteScope,
   settingsSearchSchema,
 } from "../app/navigation/params";
+import {
+  preloadSettingsRoute,
+  type RoutePreloadContext,
+  routeHead,
+} from "../app/navigation/route-helpers";
 import { definePanel } from "../app/ui/feedback";
 
 const SettingsWorkspace = definePanel(
   async () => (await import("../app/desktop/settings-workspace")).SettingsWorkspace,
 );
+
+export const settingsRouteConfig = {
+  staticData: { view: "settings" as const },
+  validateSearch: (search: Record<string, unknown>) => settingsSearchSchema.parse(search),
+  head: () => routeHead("Settings"),
+  loader: ({ context }: { context: RoutePreloadContext }) => preloadSettingsRoute(context),
+};
 
 export function SettingsRouteView(props: {
   projectId?: string | undefined;
@@ -61,9 +73,7 @@ export function SettingsRouteView(props: {
 }
 
 export const Route = createFileRoute("/settings")({
-  staticData: { view: "settings" },
-  validateSearch: (search) => settingsSearchSchema.parse(search),
-  head: () => ({ meta: [{ title: "Settings · Kabiro" }] }),
+  ...settingsRouteConfig,
   component: () => {
     const search = Route.useSearch();
     return <SettingsRouteView scope={search().scope} category={search().category} />;

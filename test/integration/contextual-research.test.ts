@@ -2,8 +2,8 @@ import { expect, test } from "bun:test";
 import type { EpicProposal } from "#domain/conversation";
 import {
   buildKnowledgeContext,
-  createChangeAdmission,
-} from "../../apps/kabiro/src/agents/agent/change-admission";
+  prepareBuildRun,
+} from "../../apps/kabiro/src/agents/agent/prepare-run";
 import { createEpicConfirmation } from "../../apps/kabiro/src/agents/orchestrator/epic-confirmation";
 import {
   projectResearchTools,
@@ -100,12 +100,17 @@ test(
         "ARCHIVED_SECRET",
         { state: "archived" },
       );
-      const admission = createChangeAdmission(db, buildModelID);
-      const { intent } = await admission.prepare(o.changeID, o.userID, {
-        kind: "change-prompt",
-        commandId: uid(),
-        text: "Explain the starter preview",
-      });
+      const { intent } = await prepareBuildRun(
+        db,
+        o.changeID,
+        o.userID,
+        {
+          kind: "change-prompt",
+          commandId: uid(),
+          text: "Explain the starter preview",
+        },
+        { model: buildModelID },
+      );
       expect(intent.text).toContain("Declared web App details.");
       expect(intent.text).not.toContain("ARCHIVED_SECRET");
       expect(

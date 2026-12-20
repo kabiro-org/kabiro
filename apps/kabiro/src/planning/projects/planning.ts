@@ -1,4 +1,5 @@
 import type { Accessor } from "solid-js";
+import { queryKeys } from "../../app/realtime/query-keys";
 import {
   createAsyncRead,
   SYSTEM_SCOPE_PROJECT_ID,
@@ -23,7 +24,7 @@ export function createProjectPlanning(
       resourceId: SYSTEM_SCOPE_PROJECT_ID,
     }),
     fetch: (_id, signal) => getPlanningProjects(sig(signal)),
-    preloadKey: () => `planning:projects:${userId()}`,
+    preloadKey: () => queryKeys.planningProjects(userId()),
     fallbackError: "Unable to load planning data.",
     formatError: plainErrorFor,
   });
@@ -46,7 +47,7 @@ export function createProjectPlanning(
     scope: boardParams,
     readSource: (t) => ({ projectId: t.projectId, scope: "planning", resourceId: t.projectId }),
     fetch: (t, signal) => getPlanningBoard({ ...sig(signal), data: t }),
-    preloadKey: (t) => `planning:board:${userId()}:${t.projectId}`,
+    preloadKey: (t) => queryKeys.planningBoard(userId(), t.projectId),
     fallbackError: "Unable to load planning data.",
     formatError: plainErrorFor,
   });

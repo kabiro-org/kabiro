@@ -30,7 +30,7 @@ import type { ConversationView } from "./contracts";
 import { prepareResearchPrompt } from "./research-service";
 import { createProjectStreamRuntime, projectResponseStream } from "./response-stream";
 import { createConversationService } from "./service";
-import { type ProjectTurnAdmissionDeps, resolveTechnicalDesignModel } from "./turn-admission";
+import { resolveTechnicalDesignModel } from "./controller";
 import {
   canAdvanceInterviewRound,
   resolveEnvTechnicalConnection,
@@ -309,7 +309,7 @@ describe("orchestrator citations, context, structured output, adapter & streamin
         modelConnections: {
           reference: async (role: "planning" | "build") => (role === "build" ? buildC : planC),
         },
-      }) as unknown as Pick<ProjectTurnAdmissionDeps, "modelSettings" | "modelConnections">;
+      }) as unknown as Parameters<typeof resolveTechnicalDesignModel>[0];
     expect(
       await resolveTechnicalDesignModel(mkDeps(false), {} as DbExecutor, {
         projectID: uid(),

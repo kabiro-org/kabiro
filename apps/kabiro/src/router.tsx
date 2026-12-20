@@ -3,6 +3,8 @@ import type { KabiroRouteView } from "./app/navigation/params";
 import { createPreloadStore } from "./app/realtime/reads";
 import { routeTree } from "./routeTree.gen";
 
+const ROUTE_STALE_TIME_MS = 10_000;
+
 export function getRouter() {
   return createRouter({
     routeTree,
@@ -10,8 +12,9 @@ export function getRouter() {
       preloads: createPreloadStore(),
       sessionUserId: undefined as string | undefined,
     },
+    defaultStaleTime: ROUTE_STALE_TIME_MS,
     defaultPreload: "intent",
-    defaultPreloadStaleTime: 10_000,
+    defaultPreloadStaleTime: ROUTE_STALE_TIME_MS,
     defaultNotFoundComponent: () => null,
   });
 }

@@ -5,7 +5,7 @@ import { emergencyAdministratorID } from "#auth/policy";
 import { personalWorkspaceIdentity } from "#domain/digests";
 import type { MCPAssignment } from "#domain/skills-and-mcp";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
-import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { prepareBuildRun } from "../../apps/kabiro/src/agents/agent/prepare-run";
 import {
   projectResearchTools,
   readResearch,
@@ -548,14 +548,27 @@ test(
           );
         await lib.grant(id, f.projectID, mgr.id, true);
         await choice("required", 0);
-        const admission = createChangeAdmission(f.database, buildModelID, undefined, {
-          admitMcpIn: (db, tx, tid, pid, u, r, p) =>
-            createMCPLibrary(db).admitIn(tx, tid, pid, u, r, p),
-        });
-        const first = await admission.prepare(f.changeID, f.userID, {
-          kind: "change-start",
-          commandId: uid(),
-        });
+        const buildOpts = {
+          model: buildModelID,
+          mcpBinding: {
+            admitMcpIn: (
+              db: typeof f.database,
+              tx: Parameters<ReturnType<typeof createMCPLibrary>["admitIn"]>[0],
+              tid: string,
+              pid: string,
+              u: string,
+              r: "planning" | "build",
+              p: boolean,
+            ) => createMCPLibrary(db).admitIn(tx, tid, pid, u, r, p),
+          },
+        };
+        const first = await prepareBuildRun(
+          f.database,
+          f.changeID,
+          f.userID,
+          { kind: "change-start", commandId: uid() },
+          buildOpts,
+        );
         first.run.attemptId = f.attemptID;
         activeRuns.start(first.run);
         const original = await lib.assignments(first.run.id);
@@ -610,11 +623,13 @@ test(
         expect(await lib.assignments(first.run.id)).toEqual(original);
         activeRuns.finish(first.run.id);
         // Subsequent turns resolve the updated choices.
-        const correction = await admission.prepare(f.changeID, f.userID, {
-          kind: "change-prompt",
-          commandId: uid(),
-          text: "Fix",
-        });
+        const correction = await prepareBuildRun(
+          f.database,
+          f.changeID,
+          f.userID,
+          { kind: "change-prompt", commandId: uid(), text: "Fix" },
+          buildOpts,
+        );
         expect(Object.keys(correction.run.admittedMcp)).toEqual([]);
       } finally {
         await handler.close();

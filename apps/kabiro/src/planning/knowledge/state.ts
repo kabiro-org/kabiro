@@ -1,4 +1,5 @@
 import { type Accessor, createMemo, createSignal, onCleanup } from "solid-js";
+import { queryKeys } from "../../app/realtime/query-keys";
 import {
   createAsyncRead,
   createKeyedListProjection,
@@ -56,7 +57,7 @@ export function createKnowledgeState(options: {
     scope: outlineProjectId,
     readSource: (id) => ({ projectId: id, scope: "knowledge", resourceId: id }),
     fetch: (id, signal) => getPlanningKnowledgeOutline({ ...sig(signal), data: id }),
-    preloadKey: (id) => `planning:outline:${options.userId()}:${id}`,
+    preloadKey: (id) => queryKeys.planningOutline(options.userId(), id),
     fallbackError: "Unable to load planning data.",
     formatError: plainErrorFor,
   });
@@ -89,7 +90,7 @@ export function createKnowledgeState(options: {
     readSource: (t) => ({ projectId: t.projectId, scope: "knowledge", resourceId: t.projectId }),
     fetch: (t, signal) =>
       getPlanningKnowledgePage({ ...sig(signal), data: { projectId: t.projectId, id: t.pageId } }),
-    preloadKey: (t) => `planning:page:${options.userId()}:${t.projectId}:${t.pageId}`,
+    preloadKey: (t) => queryKeys.planningPage(options.userId(), t.projectId, t.pageId),
     fallbackError: "Unable to load planning data.",
     formatError: plainErrorFor,
   });

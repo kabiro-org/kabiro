@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
-import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { prepareBuildRun } from "../../apps/kabiro/src/agents/agent/prepare-run";
 import {
   createIdleCompute,
   executionIdleMS,
@@ -50,14 +50,12 @@ test(
           0,
         );
         try {
-          const prepared = await createChangeAdmission(database, buildModelID).prepare(
+          const prepared = await prepareBuildRun(
+            database,
             owned.changeID,
             owned.userID,
-            {
-              kind: "change-prompt",
-              commandId: uid(),
-              text: "Work",
-            },
+            { kind: "change-prompt", commandId: uid(), text: "Work" },
+            { model: buildModelID },
           );
           activeRuns.start(prepared.run);
           await guard.sweep();

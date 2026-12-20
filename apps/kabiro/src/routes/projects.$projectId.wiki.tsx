@@ -2,19 +2,18 @@ import { createFileRoute, Outlet } from "@tanstack/solid-router";
 import { onCleanup } from "solid-js";
 import { useDesktopShell, useStudioWindowChrome } from "../app/desktop/desktop-space-state";
 import { t } from "../app/i18n/client";
-import { isUuid } from "../app/navigation/params";
+import {
+  preloadWikiOutlineRoute,
+  preloadWikiPage,
+  routeHead,
+} from "../app/navigation/route-helpers";
 import {
   optimisticMoveKnowledgePage,
   updateKnowledgePageIcon as updateKnowledgePageIconOptimistic,
 } from "../app/realtime/planning-queries";
-import { queryKeys } from "../app/realtime/query-keys";
 import { usePreloadStore } from "../app/realtime/reads";
 import { definePanel } from "../app/ui/feedback";
-import {
-  getKnowledgeSources,
-  getPlanningKnowledgeOutline,
-  getPlanningKnowledgePage,
-} from "../platform/server-functions/planning";
+import { getKnowledgeSources } from "../platform/server-functions/planning";
 
 const KnowledgeWorkspace = definePanel(
   async () => (await import("../planning/knowledge/knowledge-workspace")).KnowledgeWorkspace,
@@ -60,12 +59,10 @@ function WikiRouteView() {
         onPrefetchPage={(pageId) => {
           clearTimeout(prefetchTimer);
           const [projectId, userId] = [params().projectId, bootstrap.session.user.id];
-          if (!preloads || !isUuid(projectId) || !isUuid(pageId)) return;
+          if (!preloads) return;
           prefetchTimer = setTimeout(() => {
             prefetchTimer = undefined;
-            void preloads.preload(queryKeys.planningPage(userId, projectId, pageId), (signal) =>
-              getPlanningKnowledgePage({ signal, data: { projectId, id: pageId } }),
-            );
+            preloadWikiPage(preloads, userId, projectId, pageId);
           }, 80);
         }}
         onOpenDocument={(path) => void urlSync.openDocument(path)}
@@ -124,14 +121,7 @@ function WikiRouteView() {
 
 export const Route = createFileRoute("/projects/$projectId/wiki")({
   staticData: { view: "knowledge" },
-  staleTime: 10_000,
-  head: () => ({ meta: [{ title: "Wiki · Kabiro" }] }),
-  loader: ({ context, params }) => {
-    const userId = context.sessionUserId;
-    if (!userId || !isUuid(params.projectId)) return;
-    void context.preloads.preload(queryKeys.planningOutline(userId, params.projectId), (signal) =>
-      getPlanningKnowledgeOutline({ signal, data: params.projectId }),
-    );
-  },
+  head: () => routeHead("Wiki"),
+  loader: ({ context, params }) => preloadWikiOutlineRoute(context, params.projectId),
   component: WikiRouteView,
 });

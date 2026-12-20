@@ -19,7 +19,6 @@ import {
   createModelSettingsController,
 } from "../models/api";
 import { earlierSubmissionUnchanged, noChangesToSubmit } from "./candidate";
-import { createChangeAdmission } from "./change-admission";
 import { createAgentDispatcher } from "./controller-dispatch";
 import { createAgentMonitor } from "./controller-monitor";
 import {
@@ -36,7 +35,7 @@ import {
 } from "./controller-types";
 import { createAgentViews } from "./controller-views";
 import { createAttemptOpenCodeClient, createOpenCodeEvents } from "./opencode-adapter";
-import { createReviewAdmission } from "./review-admission";
+import { prepareBuildRun, prepareBuildRunIn, prepareReviewRun } from "./prepare-run";
 import { createSessionArchives } from "./session-archive";
 import { createChangeAgentStop } from "./stop";
 
@@ -245,18 +244,21 @@ export function createAgentController(
     createDefaultModelConnections(database, {
       ...(models?.allowedOrigins ? { allowedOrigins: models.allowedOrigins } : {}),
     });
-  const admission = createChangeAdmission(
-    database,
-    (sql, context) => modelSettings.resolve("build", sql, context),
-    (sql) => modelConnections.reference("build", sql),
-    mcpBinding,
-  );
+  const buildRunOptions = {
+    model: (sql: DbExecutor, context: { projectID: string; userID: string; personal?: boolean }) =>
+      modelSettings.resolve("build", sql, context),
+    resolveConnection: (sql: DbExecutor) => modelConnections.reference("build", sql),
+    ...(mcpBinding ? { mcpBinding } : {}),
+  };
   const stop = createChangeAgentStop(database, hub);
-  const admitReview = createReviewAdmission(database, async (sql, context) => {
+  const resolveReviewModel = async (
+    sql: DbExecutor,
+    context: { projectID: string; userID: string },
+  ) => {
     const modelId = await modelSettings.resolve("build", sql, { ...context, personal: false });
     const modelConnection = await modelConnections.reference("build", sql);
     return { modelId, ...(modelConnection ? { modelConnection } : {}) };
-  });
+  };
   const candidates = createAgentCandidates(database, hub, activity.isClosed);
 
   const promptHistory = new Map<string, PromptRecord[]>();
@@ -366,12 +368,18 @@ export function createAgentController(
       contextID?: string,
     ) =>
       runDirect(changeID, () =>
-        admission.prepare(changeID, userID, {
-          kind: "change-start",
-          commandId,
-          ...(codingReasoning ? { codingReasoning } : {}),
-          ...(contextID ? { contextId: contextID } : {}),
-        }),
+        prepareBuildRun(
+          database,
+          changeID,
+          userID,
+          {
+            kind: "change-start",
+            commandId,
+            ...(codingReasoning ? { codingReasoning } : {}),
+            ...(contextID ? { contextId: contextID } : {}),
+          },
+          buildRunOptions,
+        ),
       ),
     admitStartIn: async (
       tx: DbExecutor,
@@ -383,11 +391,14 @@ export function createAgentController(
       turn: {
         id: (
           await stageIn(tx, changeID, () =>
-            admission.prepareIn(tx, changeID, userID, {
-              kind: "change-start",
-              commandId,
-              ...(codingReasoning ? { codingReasoning } : {}),
-            }),
+            prepareBuildRunIn(
+              database,
+              tx,
+              changeID,
+              userID,
+              { kind: "change-start", commandId, ...(codingReasoning ? { codingReasoning } : {}) },
+              buildRunOptions,
+            ),
           )
         ).run.id,
       },
@@ -402,12 +413,18 @@ export function createAgentController(
       contextID?: string,
     ) =>
       runDirect(changeID, () =>
-        admission.prepare(changeID, userID, {
-          kind: repair ? "change-repair" : "change-prompt",
-          commandId,
-          text,
-          ...(contextID ? { contextId: contextID } : {}),
-        }),
+        prepareBuildRun(
+          database,
+          changeID,
+          userID,
+          {
+            kind: repair ? "change-repair" : "change-prompt",
+            commandId,
+            text,
+            ...(contextID ? { contextId: contextID } : {}),
+          },
+          buildRunOptions,
+        ),
       ),
     admitPromptIn: async (
       tx: DbExecutor,
@@ -418,13 +435,22 @@ export function createAgentController(
     ) =>
       (
         await stageIn(tx, changeID, () =>
-          admission.prepareIn(tx, changeID, userID, { kind: "change-prompt", commandId, text }),
+          prepareBuildRunIn(
+            database,
+            tx,
+            changeID,
+            userID,
+            { kind: "change-prompt", commandId, text },
+            buildRunOptions,
+          ),
         )
       ).run.id,
     onCandidateCommitted: candidates.onCommitted,
     onCommitted: candidates.onCommitted,
     review: (changeID: string, reviewID: string, userID: string) =>
-      runDirect(changeID, () => admitReview(changeID, reviewID, userID)),
+      runDirect(changeID, () =>
+        prepareReviewRun(database, changeID, reviewID, userID, resolveReviewModel),
+      ),
     async stop(changeID: string) {
       staged.delete(changeID);
       const stoppedRun = await stop.persist(changeID);

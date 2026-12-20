@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { technicalPlanningBaseInput } from "#domain/requirement";
-import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { prepareBuildRunIn } from "../../apps/kabiro/src/agents/agent/prepare-run";
 import { createProjectAgentController } from "../../apps/kabiro/src/agents/orchestrator/controller";
 import { createChangeController } from "../../apps/kabiro/src/coding/change/controller";
 import { createTicketDocumentController } from "../../apps/kabiro/src/coding/change/document";
@@ -246,18 +246,24 @@ test("technical revisions, full Planning confirmation, Implement freeze, and Int
                   ensureBranch: async (_r: unknown, name: string) => ({ name, headSha: head }),
                 }),
               );
-              const adm = createChangeAdmission(db, "owned-coding-model");
               const startCmd = uid();
-              let prepared: Awaited<ReturnType<typeof adm.prepareIn>> | undefined;
+              let prepared: Awaited<ReturnType<typeof prepareBuildRunIn>> | undefined;
               const startIn = {
                 commandID: startCmd,
                 revisionID: must(confirmed.requirementRevisionId),
                 technicalDesignRevisionID: design2ID,
-                admitBuild: async (sql: Parameters<typeof adm.prepareIn>[0], changeID: string) => {
-                  prepared = await adm.prepareIn(sql, changeID, o.userID, {
-                    kind: "change-start",
-                    commandId: startCmd,
-                  });
+                admitBuild: async (
+                  sql: Parameters<typeof prepareBuildRunIn>[1],
+                  changeID: string,
+                ) => {
+                  prepared = await prepareBuildRunIn(
+                    db,
+                    sql,
+                    changeID,
+                    o.userID,
+                    { kind: "change-start", commandId: startCmd },
+                    { model: "owned-coding-model" },
+                  );
                 },
               };
               const { technicalDesignRevisionID: _d, ...withoutDesign } = startIn;

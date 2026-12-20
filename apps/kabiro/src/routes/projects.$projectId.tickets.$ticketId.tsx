@@ -10,12 +10,11 @@ import {
 import { latestAgentToolActivity } from "../app/desktop/kabiro-agent-state";
 import { t } from "../app/i18n/client";
 import { isUuid } from "../app/navigation/params";
-import { queryKeys } from "../app/realtime/query-keys";
+import { preloadTicket, routeHead } from "../app/navigation/route-helpers";
 import { definePanel } from "../app/ui/feedback";
 import { openLocalConnect } from "../coding/workspace/client";
 import { TicketAttentionControls } from "../planning/inbox/ticket-people";
 import { ticketReference } from "../planning/projects/contracts";
-import { getTicketDetail } from "../platform/server-functions/planning";
 import { UnavailableRouteView } from "./$";
 
 const TicketWorkspace = definePanel(
@@ -272,19 +271,10 @@ function TicketRouteView() {
 
 export const Route = createFileRoute("/projects/$projectId/tickets/$ticketId")({
   staticData: { view: "ticket" },
-  head: ({ params }) => ({
-    meta: [
-      {
-        title: `${isUuid(params.ticketId) ? ticketReference(params.ticketId) : "Ticket"} · Kabiro`,
-      },
-    ],
-  }),
+  head: ({ params }) =>
+    routeHead(isUuid(params.ticketId) ? ticketReference(params.ticketId) : "Ticket"),
   loader: ({ context, params }) => {
-    if (!context.sessionUserId || !isUuid(params.projectId) || !isUuid(params.ticketId)) return;
-    void context.preloads.preload(
-      queryKeys.ticketDetail(params.projectId, params.ticketId),
-      (signal) => getTicketDetail({ signal, data: params.ticketId }),
-    );
+    if (context.sessionUserId) preloadTicket(context.preloads, params.projectId, params.ticketId);
   },
   component: TicketRouteView,
 });
