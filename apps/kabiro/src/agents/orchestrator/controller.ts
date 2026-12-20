@@ -408,6 +408,7 @@ export function createProjectAgentController(
   const skills = createSkillController(database);
   const progress = new Map<string, ProjectAgentProgress>();
   const liveMeta = new Map<string, LivePlanMeta>();
+  const stagedTechnical = new Map<string, ProjectTurn>();
   const pending = new Set<Promise<void>>();
   const responses = new Set<AbortController>();
   const streamRuntime = createProjectStreamRuntime();
@@ -749,7 +750,7 @@ export function createProjectAgentController(
       })();
       return closing;
     },
-    admitTechnicalIn: (
+    admitTechnicalIn: async (
       tx: DbExecutor,
       input: {
         commandID: string;
@@ -759,8 +760,8 @@ export function createProjectAgentController(
         sourceCommit: string;
         contextID?: string;
       },
-    ) =>
-      recordTurnIn(tx, {
+    ) => {
+      const admitted = await recordTurnIn(tx, {
         kind: "project-message",
         commandId: input.commandID,
         projectId: input.projectID,
@@ -770,9 +771,25 @@ export function createProjectAgentController(
         sourceCommit: input.sourceCommit,
         text: "Prepare the technical design for the confirmed product specification.",
         ...(input.contextID ? { contextId: input.contextID } : {}),
-      }),
+      });
+      if (!admitted.replayed) stagedTechnical.set(admitted.turn.id, admitted.turn);
+      return admitted;
+    },
     confirmEpic: createEpicConfirmation(database),
-    async recover() {},
+    async recover() {
+      if (closed || !stagedTechnical.size) return;
+      const pending = [...stagedTechnical.values()];
+      stagedTechnical.clear();
+      for (const turn of pending) {
+        if (!activeRuns.byCommand(turn.command.commandId)) {
+          try {
+            void startTurnRun(turn);
+          } catch {
+            /* another turn owns this conversation */
+          }
+        }
+      }
+    },
     async get(
       projectID: string,
       ticketID: string | undefined,

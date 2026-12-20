@@ -73,6 +73,10 @@ export const activeRuns = {
   setOutcome(scope: string, observation: TurnObservation) {
     recentOutcomes.delete(scope);
     recentOutcomes.set(scope, observation);
+    if (recentOutcomes.size > MAX_OUTCOMES) {
+      const oldest = recentOutcomes.keys().next().value;
+      if (oldest !== undefined) recentOutcomes.delete(oldest);
+    }
   },
   clearProject(projectId: string) {
     for (const [id, r] of live) if (r.projectId === projectId) live.delete(id);

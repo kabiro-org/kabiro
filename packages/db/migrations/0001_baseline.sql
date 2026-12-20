@@ -711,5 +711,4 @@ ALTER TABLE "kabiro"."workspace" ADD CONSTRAINT "workspace_owner_user_id_user_id
 ALTER TABLE "kabiro"."workspace" ADD CONSTRAINT "workspace_ticket_id_ticket_id_fkey" FOREIGN KEY ("ticket_id") REFERENCES "kabiro"."ticket"("id");
 ALTER TABLE "kabiro"."workspace" ADD CONSTRAINT "workspace_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_workspace_id_workspace_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "kabiro"."workspace"("id") ON DELETE CASCADE;
-ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_workspace_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "kabiro"."workspace"("id") ON DELETE CASCADE;
 COMMIT;

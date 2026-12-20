@@ -1,6 +1,5 @@
 import { sql } from "drizzle-orm";
 import {
-  foreignKey,
   index,
   jsonb,
   type PgTableExtraConfigValue,
@@ -91,10 +90,5 @@ export const workspaceCodingSession = kabiroSchema.table(
   },
   (t): PgTableExtraConfigValue[] => [
     index("workspace_coding_session_workspace_idx").on(t.workspaceId, t.updatedAt),
-    foreignKey({
-      columns: [t.workspaceId],
-      foreignColumns: [workspace.id],
-      name: "workspace_coding_session_workspace_id_fkey",
-    }).onDelete("cascade"),
   ],
 );
