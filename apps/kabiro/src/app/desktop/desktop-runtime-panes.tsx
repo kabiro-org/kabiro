@@ -10,9 +10,7 @@ import {
   ensureStaging,
   ensureWorkspaceSource,
 } from "../../platform/server-functions/coding";
-import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
-import { developerIDEOrigin } from "../../shared/runtime-origins";
 import { type WorkspaceTab, workspaceTabRuntimeURL } from "../../shared/workspace-tabs";
 import { type TranslationKey, t } from "../i18n/client";
 import { definePanel, PaneBoundary } from "../ui/feedback";
@@ -606,51 +604,6 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
         props.paneVisible("ide") ||
         workspaces.tabs().some((c) => c.view === "ide"),
     ),
-  );
-
-  // Idle-prewarm the stateless Static Theia IDE shell + TLS connection once the Board has settled.
-  createChangeEffect(
-    () =>
-      typeof window !== "undefined" &&
-      !ideMounted() &&
-      permissions.canDevelopProject() &&
-      store.selectedProjectID
-        ? store.selectedProjectID
-        : undefined,
-    (projectID) => {
-      if (!projectID) return;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      let idleHandle: number | undefined;
-      const trigger = () => {
-        const origin = developerIDEOrigin(window.location.origin, bootstrap.session.user.id);
-        if (!document.head.querySelector(`link[rel="preconnect"][href="${origin}"]`))
-          document.head.append(
-            Object.assign(document.createElement("link"), { rel: "preconnect", href: origin }),
-          );
-        setIDEForced(true);
-      };
-      const scheduleIdle = () => {
-        timer = setTimeout(() => {
-          timer = undefined;
-          if (typeof window.requestIdleCallback === "function") {
-            idleHandle = window.requestIdleCallback(trigger, { timeout: 4_000 });
-          } else {
-            trigger();
-          }
-        }, 2_500);
-      };
-      if (document.readyState === "complete") {
-        scheduleIdle();
-      } else {
-        window.addEventListener("load", scheduleIdle, { once: true });
-      }
-      return () => {
-        window.removeEventListener("load", scheduleIdle);
-        if (timer !== undefined) clearTimeout(timer);
-        if (idleHandle !== undefined && typeof window.cancelIdleCallback === "function")
-          window.cancelIdleCallback(idleHandle);
-      };
-    },
   );
   const previewMounted = createMemo<boolean>((prev) =>
     Boolean(prev || props.paneVisible("preview") || hasMountedPreview()),

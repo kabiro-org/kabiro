@@ -294,7 +294,7 @@ export function createAttachmentStore(
       const headers: Record<string, string> = {
         "content-type": part.mediaType,
         "content-disposition": `${part.mediaType.startsWith("image/") ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(asset.name)}`,
-        "cache-control": "private, no-cache",
+        "cache-control": "private, max-age=31536000, immutable",
         etag,
         "x-content-type-options": "nosniff",
         "content-security-policy": "default-src 'none'; sandbox",

@@ -200,7 +200,8 @@ export async function compressResponse(
     response.status === 304 ||
     response.headers.has("content-encoding") ||
     request.headers.has("range") ||
-    !isCompressibleContentType(response.headers.get("content-type"))
+    (!isCompressibleContentType(response.headers.get("content-type")) &&
+      !response.headers.has("x-kabiro-source-version"))
   )
     return response;
 

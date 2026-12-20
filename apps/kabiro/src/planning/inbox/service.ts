@@ -123,6 +123,7 @@ export function createInboxService(database: ReturnType<typeof createDatabase>) 
               isNull(ticket.state),
               notInArray(ticket.state, ["done", "cancelled"]),
             ),
+            or(eq(inboxItem.needsAction, true), eq(inboxItem.archived, false)),
           ),
         )
         .orderBy(desc(inboxItem.updatedAt), asc(inboxItem.itemKey))

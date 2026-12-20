@@ -39,10 +39,6 @@ export const planningTrashQueryInput = z.strictObject({
   projectId: z.uuid(),
   limit: limitField(51),
 });
-export const planningFindTicketsQueryInput = z.strictObject({
-  projectId: z.uuid(),
-  text: z.string().max(200),
-});
 export const planningKnowledgePageQueryInput = z.strictObject({
   projectId: z.uuid(),
   pageId: z.uuid(),
@@ -150,19 +146,4 @@ export interface PlanningTrashSnapshot {
 
 export interface PlanningKnowledgeOutlineSnapshot {
   pages: PlanningKnowledgePageOutline[];
-}
-
-export type TicketSearchToken = { readonly pattern: string; readonly idPrefix?: string };
-
-export function parseTicketSearchTokens(text: string): TicketSearchToken[] {
-  const tokens: TicketSearchToken[] = [];
-  for (const term of text.trim().split(/\s+/).filter(Boolean).slice(0, 12)) {
-    if (/^tck-?$/i.test(term)) continue;
-    const idPrefix =
-      /^tck-([0-9a-f]{1,6})$/i.exec(term)?.[1]?.toLowerCase() ??
-      (/^[0-9a-f]{6}$/i.test(term) ? term.toLowerCase() : undefined);
-    const pattern = `%${term.replace(/[\\%_]/g, "\\$&")}%`;
-    tokens.push(idPrefix ? { pattern, idPrefix } : { pattern });
-  }
-  return tokens;
 }

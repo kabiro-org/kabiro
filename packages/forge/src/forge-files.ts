@@ -81,7 +81,7 @@ export function createForgeFiles(transport: ForgeTransport) {
     maxItemWeight: 100_000,
     maxTotalWeight: 100_000,
     weight: (r) => r.length,
-    clone: (r) => r.map((entry) => ({ ...entry })),
+    clone: (r) => r,
   });
 
   const cachedByCommit = <T>(

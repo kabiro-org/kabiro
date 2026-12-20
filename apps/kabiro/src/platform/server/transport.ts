@@ -308,7 +308,7 @@ export function startKabiroTransport(app: KabiroApplication) {
       const response = await (route ? route[1](request) : app.staticAssets(request));
       if (response.status >= 500) counters.httpErrorsTotal++;
       return compressResponse(request, response, {
-        streaming: route?.[0] === "/runtime" || route?.[0] === "/internal",
+        streaming: !route || route[0] === "/runtime" || route[0] === "/internal",
       });
     },
     websocket: {

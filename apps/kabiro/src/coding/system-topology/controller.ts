@@ -181,14 +181,14 @@ export function createSystemTopologyController(dependencies: {
               id: monitoringIncident.id,
               title: monitoringIncident.title,
               status: monitoringIncident.state,
-              context: sql<string>`coalesce(${monitoringIncident.context}, '')`,
+              context: sql<string>`left(coalesce(${monitoringIncident.context}, ''), 240)`,
               ticketId: monitoringIncident.ticketId,
               createdAt: monitoringIncident.lastSeenAt,
             })
             .from(monitoringIncident)
             .where(eq(monitoringIncident.projectId, projectID))
             .orderBy(desc(monitoringIncident.lastSeenAt))
-            .limit(60)
+            .limit(20)
             .then((rows) => rows.map((r) => ({ ...r, createdAt: r.createdAt.toISOString() }))),
           database.db
             .select({
@@ -196,7 +196,7 @@ export function createSystemTopologyController(dependencies: {
               version: projectRelease.version,
               commitSha: projectRelease.commitSha,
               publishedAt: projectRelease.publishedAt,
-              artifacts: projectRelease.artifacts,
+              artifactCount: sql<number>`coalesce(jsonb_array_length(${projectRelease.artifacts}), 0)`,
             })
             .from(projectRelease)
             .where(
@@ -242,7 +242,7 @@ export function createSystemTopologyController(dependencies: {
                 version: r.version,
                 commitSha: r.commitSha,
                 publishedAt: r.publishedAt.toISOString(),
-                artifactCount: Array.isArray(r.artifacts) ? r.artifacts.length : 0,
+                artifactCount: Number(r.artifactCount) || 0,
               },
             ]
           : [],

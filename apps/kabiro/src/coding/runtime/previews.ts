@@ -38,16 +38,25 @@ export function createProjectAppPreviews(
           "Project source must belong to the configured Kabiro Forgejo.",
         ),
     );
-  const contractApps = async (url: string, rev: string) => {
-    const c = parseSystemContract(
-      await forge.getFile(repositoryFor(url), ".kabiro/system.json", rev),
-    );
-    return c.apps.map((app) => ({
+  const appsFromContract = (c: ReturnType<typeof parseSystemContract>) =>
+    c.apps.map((app) => ({
       channel: app.id === c.primaryApp ? "app" : `app-${app.id}`,
       label: app.label,
       port: app.port,
     }));
+  const appsFromSpec = (spec: typeof runtimeAttempt.$inferSelect.spec) => {
+    const raw = spec?.systemContract;
+    if (!raw || typeof raw !== "object") return undefined;
+    try {
+      return appsFromContract(parseSystemContract(JSON.stringify(raw)));
+    } catch {
+      return undefined;
+    }
   };
+  const contractApps = async (url: string, rev: string) =>
+    appsFromContract(
+      parseSystemContract(await forge.getFile(repositoryFor(url), ".kabiro/system.json", rev)),
+    );
 
   return async (projectID: string, userID: string) => {
     const { develop: canDevelop } = await projectAccessIn(database.db, userID, projectID);
@@ -65,6 +74,7 @@ export function createProjectAppPreviews(
           revision: runtimeAttempt.revision,
           attemptID: runtimeAttempt.id,
           state: runtimeAttempt.state,
+          spec: runtimeAttempt.spec,
         })
         .from(project)
         .leftJoin(runtimeAttempt, eq(runtimeAttempt.id, project.stagingAttemptId))
@@ -85,6 +95,7 @@ export function createProjectAppPreviews(
           apps: runtimeAttempt.declaredApps,
           state: runtimeAttempt.state,
           revision: runtimeAttempt.revision,
+          spec: runtimeAttempt.spec,
           repositoryURL: project.repositoryUrl,
         })
         .from(runtimeAttempt)
@@ -114,6 +125,8 @@ export function createProjectAppPreviews(
 
     const stagingRead = staging
       ? (async () => {
+          const fromSpec = appsFromSpec(staging.spec);
+          if (fromSpec) return fromSpec;
           let rev = staging.revision;
           if (!rev) {
             const repo = repositoryFor(staging.repositoryURL);
@@ -146,11 +159,16 @@ export function createProjectAppPreviews(
       const retained = declaredApps.parse(attempt.apps);
       const visible = retained.length ? retained : channels(attempt.id);
       if (!visible.length) return;
-      const key = `${attempt.repositoryURL}:${attempt.revision}`;
-      const names =
-        nameReads.get(key) ?? contractApps(attempt.repositoryURL, attempt.revision).catch(() => []);
-      nameReads.set(key, names);
-      const labels = await names;
+      const fromSpec = appsFromSpec(attempt.spec);
+      let labels = fromSpec;
+      if (!labels) {
+        const key = `${attempt.repositoryURL}:${attempt.revision}`;
+        const names =
+          nameReads.get(key) ??
+          contractApps(attempt.repositoryURL, attempt.revision).catch(() => []);
+        nameReads.set(key, names);
+        labels = await names;
+      }
       grouped[index] = visible.map((channel) => {
         const declared = labels.find((app) => app.channel === channel);
         const proc = processes(attempt.id, channel);

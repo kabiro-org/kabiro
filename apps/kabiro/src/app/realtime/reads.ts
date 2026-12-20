@@ -364,11 +364,11 @@ function attachInvalidationStream(options: {
   };
   const reconnectOrResync = () => (open() ? options.resyncAll() : reconnectFresh());
   const wake = () => {
-    if (!active() || document.hidden || isOffline()) return;
+    if (!active() || document.hidden || isOffline() || open()) return;
     const now = Date.now();
     if (now - lastWakeAt < 500) return;
     lastWakeAt = now;
-    reconnectOrResync();
+    reconnectFresh();
   };
   const ac = new AbortController();
   const { signal } = ac;

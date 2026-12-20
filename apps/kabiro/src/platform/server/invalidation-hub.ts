@@ -12,6 +12,7 @@ import { json } from "./http";
 const KEEPALIVE_MS = 25_000;
 const MAX_SSE_PER_USER = 16;
 const MAX_SSE_TOTAL = 1024;
+const REPLAY_BUFFER_SIZE = 256;
 export const SYSTEM_SCOPE_PROJECT_ID = SYSTEM_PROJECT_ID;
 
 type RawPayload =
@@ -107,6 +108,7 @@ export function createReadInvalidationHub(
   options: ReadInvalidationHubOptions = {},
 ) {
   const subscribers = new Map<string, Set<Subscriber>>();
+  const replayBuffer: Array<{ seq: number; event: ReadNotification }> = [];
   let listenMeta: Pick<postgres.ListenMeta, "unlisten"> | undefined;
   let starting: Promise<void> | undefined;
   let [listening, closed, eventSeq, totalSubscribers] = [false, false, 0, 0];
@@ -132,6 +134,8 @@ export function createReadInvalidationHub(
       return;
     }
     const seq = ++eventSeq;
+    replayBuffer.push({ seq, event: parsed });
+    if (replayBuffer.length > REPLAY_BUFFER_SIZE) replayBuffer.shift();
     const payload: ReadInvalidationEvent = {
       projectId: parsed.projectId,
       scope: parsed.scope,
@@ -156,6 +160,7 @@ export function createReadInvalidationHub(
         listening = true;
         if (connectedOnce) {
           ++eventSeq;
+          replayBuffer.length = 0;
           closeAll();
         }
         connectedOnce = true;
@@ -180,6 +185,7 @@ export function createReadInvalidationHub(
     userID: string,
     authority: UserAuthority,
     resync: boolean,
+    replay: ReadonlyArray<{ seq: number; payload: ReadInvalidationEvent }> = [],
   ) {
     const encoder = new TextEncoder();
     let cleanup: (() => void) | undefined;
@@ -233,12 +239,47 @@ export function createReadInvalidationHub(
           enqueue(`id: ${eventSeq}\nevent: ready\ndata: {}\n\n`);
           if (resync) {
             enqueue(`id: ${eventSeq}\nevent: resync\ndata: {"reason":"connect"}\n\n`);
+          } else {
+            for (const item of replay) {
+              enqueue(
+                `id: ${item.seq}\nevent: invalidate\ndata: ${JSON.stringify(item.payload)}\n\n`,
+              );
+            }
           }
         },
         cancel: () => cleanup?.(),
       },
       { highWaterMark: 64 },
     );
+  }
+
+  function resolveReplay(
+    lastEventId: string | null,
+    userID: string,
+    authority: UserAuthority,
+  ): { resync: boolean; replay: Array<{ seq: number; payload: ReadInvalidationEvent }> } {
+    const trimmed = lastEventId?.trim();
+    if (!trimmed) return { resync: false, replay: [] };
+    const parsedId = Number(trimmed);
+    if (!Number.isSafeInteger(parsedId) || parsedId <= 0 || parsedId > eventSeq)
+      return { resync: true, replay: [] };
+    if (parsedId === eventSeq) return { resync: false, replay: [] };
+    const oldest = replayBuffer[0];
+    if (!oldest || parsedId < oldest.seq - 1) return { resync: true, replay: [] };
+    const replay: Array<{ seq: number; payload: ReadInvalidationEvent }> = [];
+    for (const entry of replayBuffer) {
+      if (entry.seq > parsedId && isAuthorized(userID, authority, entry.event)) {
+        replay.push({
+          seq: entry.seq,
+          payload: {
+            projectId: entry.event.projectId,
+            scope: entry.event.scope,
+            resourceId: entry.event.resourceId,
+          },
+        });
+      }
+    }
+    return { resync: false, replay };
   }
 
   async function handleRoute(request: Request, userID: string): Promise<Response | undefined> {
@@ -256,12 +297,12 @@ export function createReadInvalidationHub(
     if (post) return post;
     if (!authority.active) return json({ error: "Account access is disabled" }, 403);
 
-    const trimmedId = request.headers.get("last-event-id")?.trim();
-    const parsedId = trimmedId ? Number(trimmedId) : NaN;
-    const resync = Boolean(
-      trimmedId && (!Number.isSafeInteger(parsedId) || parsedId <= 0 || parsedId !== eventSeq),
+    const { resync, replay } = resolveReplay(
+      request.headers.get("last-event-id"),
+      userID,
+      authority,
     );
-    return new Response(createEventStream(request, userID, authority, resync), {
+    return new Response(createEventStream(request, userID, authority, resync, replay), {
       status: 200,
       headers: {
         "content-type": "text/event-stream; charset=utf-8",

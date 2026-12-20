@@ -1,15 +1,13 @@
-import { z } from "zod";
-
 export type KabiroRouteView =
   "home" | "project" | "ticket" | "system" | "knowledge" | "settings" | "unavailable";
 
 export const unavailableLink =
   "This link is unavailable. You may not have access, or the item was removed.";
 
-const uuidSchema = z.uuid();
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function isUuid(value: unknown): value is string {
-  return typeof value === "string" && uuidSchema.safeParse(value).success;
+  return typeof value === "string" && UUID_PATTERN.test(value);
 }
 
 const PROJECT_PATH_PATTERN = /^\/projects\/([^/?#]+)/;
@@ -26,17 +24,52 @@ export function parseProjectIDFromPath(pathname: string, requireUuid = false): s
   return requireUuid ? (isUuid(decoded) ? decoded : undefined) : decoded;
 }
 
-export const systemSearchSchema = z.object({
-  tab: z.enum(["topology", "releases", "signals"]).optional().catch(undefined),
-});
+const SYSTEM_TABS = new Set(["topology", "releases", "signals"] as const);
+type SystemTabParam = "topology" | "releases" | "signals";
+
+export const systemSearchSchema = {
+  parse(input: unknown): { tab?: SystemTabParam | undefined } {
+    const raw =
+      input && typeof input === "object" ? (input as Record<string, unknown>)["tab"] : undefined;
+    return {
+      tab:
+        typeof raw === "string" && SYSTEM_TABS.has(raw as SystemTabParam)
+          ? (raw as SystemTabParam)
+          : undefined,
+    };
+  },
+};
 
 export type SettingsRouteScope = "personal" | "project" | "system";
 export type SettingsRouteCategory = "people" | "security" | "monitoring" | "environment" | "limits";
 
-export const settingsSearchSchema = z.object({
-  scope: z.enum(["personal", "project", "system"]).optional().catch(undefined),
-  category: z
-    .enum(["people", "security", "monitoring", "environment", "limits"])
-    .optional()
-    .catch(undefined),
-});
+const SETTINGS_SCOPES = new Set<SettingsRouteScope>(["personal", "project", "system"]);
+const SETTINGS_CATEGORIES = new Set<SettingsRouteCategory>([
+  "people",
+  "security",
+  "monitoring",
+  "environment",
+  "limits",
+]);
+
+export const settingsSearchSchema = {
+  parse(input: unknown): {
+    scope?: SettingsRouteScope | undefined;
+    category?: SettingsRouteCategory | undefined;
+  } {
+    const obj = input && typeof input === "object" ? (input as Record<string, unknown>) : undefined;
+    const rawScope = obj?.["scope"];
+    const rawCategory = obj?.["category"];
+    return {
+      scope:
+        typeof rawScope === "string" && SETTINGS_SCOPES.has(rawScope as SettingsRouteScope)
+          ? (rawScope as SettingsRouteScope)
+          : undefined,
+      category:
+        typeof rawCategory === "string" &&
+        SETTINGS_CATEGORIES.has(rawCategory as SettingsRouteCategory)
+          ? (rawCategory as SettingsRouteCategory)
+          : undefined,
+    };
+  },
+};

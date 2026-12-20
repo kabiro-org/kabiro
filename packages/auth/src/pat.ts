@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { and, desc, eq, gt, isNull, or } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, lt, or } from "drizzle-orm";
 import { authUser, personalAccessToken } from "#db/schema";
 import { type AuthDatabase, emergencyAdministratorID, type IdentityPolicy } from "./policy";
 import { hasActivePolicySession } from "./session-access";
@@ -143,10 +143,19 @@ export function createPersonalAccessTokenHelpers(database: AuthDatabase, policy:
         !(await hasActivePolicySession(db, { userId: row.userId, policy }))
       )
         throw new Error("Active company sign-in session required for MCP access");
+      const staleBefore = new Date(now.getTime() - 5 * 60_000);
       void db
         .update(personalAccessToken)
         .set({ lastUsedAt: now })
-        .where(eq(personalAccessToken.id, row.id))
+        .where(
+          and(
+            eq(personalAccessToken.id, row.id),
+            or(
+              isNull(personalAccessToken.lastUsedAt),
+              lt(personalAccessToken.lastUsedAt, staleBefore),
+            ),
+          ),
+        )
         .catch(() => {});
       return { userID: row.userId, scopes: row.scopes };
     },

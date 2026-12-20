@@ -7,6 +7,10 @@
 @import "./materials.css";
 
 @source "../..";
+@source not "../../**/*.test.ts";
+@source not "../../**/*.test.tsx";
+@source not "../i18n/locales";
+@source not "../../platform/server";
 
 @theme inline {
   --font-display: var(--font-display);

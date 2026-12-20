@@ -256,19 +256,15 @@ test(
           expect(userEvents).toEqual([]);
           for (const unsub of unsubs) unsub();
 
-          // Bounded planning reads: history search, trash, and Wiki outline without bodies.
+          // Bounded planning reads: history, trash, and Wiki outline without bodies.
           const [active, removed, page, revision] = [uid(), uid(), uid(), uid()];
-          const [reference, leadingZero] = [
-            "ffffff00-0000-4000-8000-000000000000",
-            "00000100-0000-4000-8000-000000000000",
-          ];
           const { userId: bUser, projectId: bProj } = await seedProjectGraph(db.client, {
             userName: "Bounded",
             projectName: "Bounded",
             membership: { role: "developer", manageProject: false },
           });
-          for (let i = 0; i < 53; i++)
-            await db.client`INSERT INTO kabiro.ticket(id,project_id,title,state,created_by,updated_at) VALUES(${i === 0 ? reference : i === 1 ? leadingZero : uid()},${bProj},${i === 0 ? "Old invoice history" : `Completed ${i}`},'done',${bUser},${new Date(i * 1000).toISOString()}::timestamptz)`;
+          for (let i = 0; i < 5; i++)
+            await db.client`INSERT INTO kabiro.ticket(id,project_id,title,state,created_by,updated_at) VALUES(${uid()},${bProj},${`Completed ${i}`},'done',${bUser},${new Date(i * 1000).toISOString()}::timestamptz)`;
           await db.client`INSERT INTO kabiro.ticket(id,project_id,title,created_by) VALUES(${active},${bProj},'Current invoice',${bUser}),(${removed},${bProj},'Removed invoice',${bUser})`;
           await db.client`UPDATE kabiro.ticket SET trashed_at=now() WHERE id=${removed}`;
           const board = await planning.getProjectBoard(bUser, bProj, {
@@ -279,13 +275,7 @@ test(
             board.activeTickets.map((r) => r.id),
             board.historyTickets.length,
             (await planning.listTrashTickets(bUser, bProj, 3)).tickets.map((r) => r.id),
-            (await planning.findTickets(bUser, bProj, "TCK-000001")).tickets.map((r) => r.id),
-            (await planning.findTickets(bUser, bProj, "")).tickets.length,
-          ]).toEqual([[active], 3, [removed], [leadingZero], 51]);
-          for (const text of ["TCK-FFFFFF", "TCK-FFFF", "old invoice"])
-            expect(
-              (await planning.findTickets(bUser, bProj, text)).tickets.map((r) => r.id),
-            ).toContain(reference);
+          ]).toEqual([[active], 3, [removed]]);
 
           await db.client`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_revision_id,current_body,generated_body,source_commit_sha,created_by) VALUES(${page},${bProj},'invoice','Invoice',${revision},'Selected page body','Selected page body',${sha("a")},${bUser})`;
           const { pages: outline } = await planning.listKnowledgeOutline(bUser, bProj);

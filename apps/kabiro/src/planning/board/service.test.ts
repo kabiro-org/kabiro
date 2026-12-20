@@ -8,9 +8,7 @@ import {
   moveKnowledgePageInput,
   moveTicketInput,
   type PlanningTrashSnapshot,
-  parseTicketSearchTokens,
   planningBoardQueryInput,
-  planningFindTicketsQueryInput,
   planningKnowledgePageQueryInput,
   planningTrashQueryInput,
   projectBackgroundInput,
@@ -22,32 +20,7 @@ const PROJECT_ID = "11111111-1111-4111-8111-111111111111";
 const TICKET_ID = "22222222-2222-4222-8222-222222222222";
 const OTHER_ID = "33333333-3333-4333-8333-333333333333";
 
-test.each([
-  ["empty string", "", []],
-  ["whitespace only", "   \t  ", []],
-  ["bare TCK prefix ignored", "TCK tck- invoice", [{ pattern: "%invoice%" }]],
-  ["6-hex TCK prefix", "TCK-FFFFFF", [{ pattern: "%TCK-FFFFFF%", idPrefix: "ffffff" }]],
-  ["4-hex TCK prefix", "TCK-FFFF", [{ pattern: "%TCK-FFFF%", idPrefix: "ffff" }]],
-  [
-    "leading-zero 6-hex TCK prefix",
-    "TCK-000001",
-    [{ pattern: "%TCK-000001%", idPrefix: "000001" }],
-  ],
-  ["short hex TCK prefix", "tck-ab", [{ pattern: "%tck-ab%", idPrefix: "ab" }]],
-  ["bare 6-hex token matches UUID prefix", "00a1b2", [{ pattern: "%00a1b2%", idPrefix: "00a1b2" }]],
-  ["bare 5-hex token stays title-only", "00a1b", [{ pattern: "%00a1b%" }]],
-  [
-    "escapes ILIKE wildcards and backslash",
-    "100%_done\\now",
-    [{ pattern: "%100\\%\\_done\\\\now%" }],
-  ],
-])("parseTicketSearchTokens handles %s", (_label, input, expected) => {
-  expect(parseTicketSearchTokens(input)).toEqual(expected);
-});
-
-test("parseTicketSearchTokens caps token count at 12", () => {
-  const words = Array.from({ length: 16 }, (_, i) => `word${i}`).join(" ");
-  expect(parseTicketSearchTokens(words)).toHaveLength(12);
+test("empty trash snapshot shape", () => {
   const emptyTrash: PlanningTrashSnapshot = { tickets: [] };
   expect(emptyTrash.tickets).toEqual([]);
 });
@@ -130,12 +103,6 @@ test.each<readonly [string, z.ZodType, unknown, Record<string, unknown>]>([
     planningTrashQueryInput,
     { projectId: PROJECT_ID },
     { projectId: PROJECT_ID, limit: 51 },
-  ],
-  [
-    "planningFindTicketsQueryInput",
-    planningFindTicketsQueryInput,
-    { projectId: PROJECT_ID, text: "abc" },
-    { projectId: PROJECT_ID, text: "abc" },
   ],
   [
     "planningKnowledgePageQueryInput",

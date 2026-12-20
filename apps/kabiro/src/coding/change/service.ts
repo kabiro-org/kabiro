@@ -183,7 +183,7 @@ export function createTicketService(options: {
                 ),
               )
               .orderBy(desc(ticketRevision.ordinal))
-              .limit(5)
+              .limit(1)
               .then((rows) => ({
                 present: rows.length > 0,
                 designs: rows.map(

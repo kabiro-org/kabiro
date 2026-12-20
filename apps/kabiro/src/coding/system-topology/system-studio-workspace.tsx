@@ -674,7 +674,8 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
     const incoming = props.initialTab;
     return !incoming ? prev : typeof incoming === "string" ? incoming : incoming.tab;
   });
-  const isActive = () => Boolean(props.projectID && props.active !== false);
+  const isActive = () =>
+    Boolean(props.projectID && props.active !== false && activeTab() === "topology");
 
   const studioQuery: AsyncRead<SystemTopologySnapshot | null> =
     createAsyncRead<SystemTopologySnapshot | null>({

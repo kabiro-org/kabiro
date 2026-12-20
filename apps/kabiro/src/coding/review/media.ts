@@ -183,7 +183,7 @@ export function createReviewMedia(
       const etag = `"${mediaID}"`;
       const headers = new Headers({
         "content-type": mediaContentType(media.kind),
-        "cache-control": "private, no-cache",
+        "cache-control": "private, max-age=31536000, immutable",
         etag,
         "x-content-type-options": "nosniff",
         "accept-ranges": "bytes",

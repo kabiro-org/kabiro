@@ -4,13 +4,10 @@ import {
   desc,
   eq,
   exists,
-  ilike,
   inArray,
   isNotNull,
   isNull,
   notInArray,
-  or,
-  type SQL,
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
@@ -40,9 +37,7 @@ import {
   type PlanningKnowledgePage,
   type PlanningProject,
   type PlanningTicket,
-  parseTicketSearchTokens,
   planningBoardQueryInput,
-  planningFindTicketsQueryInput,
   planningKnowledgePageQueryInput,
   planningTrashQueryInput,
   projectBackgroundInput,
@@ -254,15 +249,6 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
     await projectAuthorityIn(database.db, userID, projectID);
     return run(database.db);
   };
-  const selectTickets = (
-    db: DbExecutor,
-    where: SQL | undefined,
-    orderCol: typeof ticket.updatedAt | typeof ticket.trashedAt = ticket.updatedAt,
-    limit?: number,
-  ) => {
-    const q = db.select(ticketFields).from(ticket).where(where).orderBy(desc(orderCol));
-    return (limit !== undefined ? q.limit(limit) : q).then((rows) => rows.map(mapTicket));
-  };
 
   return {
     async listProjects(userID: string) {
@@ -365,31 +351,14 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
     listTrashTickets(userID: string, projectID: string, limit = 51) {
       const parsed = planningTrashQueryInput.parse({ projectId: projectID, limit });
       return withProjectRead(userID, parsed.projectId, async (db) => ({
-        tickets: await selectTickets(
-          db,
-          and(eq(ticket.projectId, parsed.projectId), isNotNull(ticket.trashedAt)),
-          ticket.trashedAt,
-          parsed.limit,
-        ),
+        tickets: await db
+          .select(boardTicketFields)
+          .from(ticket)
+          .where(and(eq(ticket.projectId, parsed.projectId), isNotNull(ticket.trashedAt)))
+          .orderBy(desc(ticket.trashedAt))
+          .limit(parsed.limit)
+          .then((rows) => rows.map(mapTicket)),
       }));
-    },
-
-    findTickets(userID: string, projectID: string, text: string) {
-      const parsed = planningFindTicketsQueryInput.parse({ projectId: projectID, text });
-      return withProjectRead(userID, parsed.projectId, async (db) => {
-        const conditions: Array<SQL | undefined> = [
-          liveTicketIn(parsed.projectId),
-          ...parseTicketSearchTokens(parsed.text).map((token) =>
-            token.idPrefix
-              ? or(
-                  ilike(ticket.title, token.pattern),
-                  sql`${ticket.id}::text LIKE ${`${token.idPrefix}%`}`,
-                )
-              : ilike(ticket.title, token.pattern),
-          ),
-        ];
-        return { tickets: await selectTickets(db, and(...conditions), ticket.updatedAt, 51) };
-      });
     },
 
     listKnowledgeOutline: (userID: string, projectID: string) =>

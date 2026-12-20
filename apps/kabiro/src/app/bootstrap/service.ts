@@ -18,7 +18,7 @@ export interface InitialPlanningBootstrap {
   readonly initialBoard?: BootstrapInitialBoard | undefined;
 }
 
-const SKIP_BOARD_PATH_PATTERN = /^\/settings(?:\/|$)/;
+const SKIP_BOARD_PATH_PATTERN = /^\/(?:settings|projects\/[^/]+\/(?:wiki|system|settings))(?:\/|$)/;
 
 function parseBootstrapRoute(pathname?: string): BootstrapRouteContext {
   if (!pathname) return {};

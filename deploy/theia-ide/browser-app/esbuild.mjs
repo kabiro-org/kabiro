@@ -10,7 +10,7 @@ const gzip = promisify(zlib.gzip);
 const brotli = promisify(zlib.brotliCompress);
 const COMPRESSIBLE = new Set(['.js', '.css', '.wasm', '.svg', '.map', '.ttf', '.eot', '.woff', '.woff2', '.json']);
 const TEXT = new Set(['.js', '.css', '.svg', '.map', '.json']);
-const KEEP = new Set(['index.html', 'secondary-window.html', 'extensions.json']);
+const KEEP = new Set(['index.html', 'extensions.json']);
 
 const eagerStartupImportsPlugin = () => {
     const target = path.resolve('src-gen/frontend/index.js');
@@ -75,7 +75,7 @@ async function compressAssets(outdir) {
 const outdir = browserOptions.outdir ?? 'lib/frontend';
 const basePlugins = (browserOptions.plugins ?? []).filter((p) => p?.name !== 'theia-compress-assets');
 const loader = { ...browserOptions.loader, '.ttf': 'file', '.eot': 'file', '.svg': 'file', '.woff': 'file', '.woff2': 'file', '.wasm': 'file' };
-const { bundle: mainEntry, ...auxEntries } = browserOptions.entryPoints;
+const { bundle: mainEntry, 'secondary-window': _unusedSecondary, ...auxEntries } = browserOptions.entryPoints;
 
 const stale = await fs.readdir(outdir, { withFileTypes: true }).catch(() => []);
 await Promise.all(

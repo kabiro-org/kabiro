@@ -213,7 +213,14 @@ async function viewMCPLibraryIn(
                 revisionId: entry.connectionRevisionId,
                 state: entry.connectionState,
                 version: entry.connectionVersion,
-                tools: normalizeMCPTools(entry.tools),
+                tools: normalizeMCPTools(entry.tools).map(
+                  ({ name, description, readOnlyHint }) => ({
+                    name,
+                    description,
+                    readOnlyHint,
+                    inputSchema: { type: "object" as const },
+                  }),
+                ),
                 allowedTools: normalizeAllowedTools(entry.allowedTools),
                 projectGrants: grants,
                 editable,
