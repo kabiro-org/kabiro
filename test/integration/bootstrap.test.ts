@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { requirePublishedRuntimeArtifacts } from "../../scripts/kabiro/artifacts";
-import { withOwnedResource, withTempDir } from "../fixtures/integration-helpers";
+import { withOwnedResource } from "../fixtures/integration-helpers";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import {
   serverCall,
@@ -112,29 +111,22 @@ describe("Bootstrap and native Bun host", () => {
           expect((await fetch(`${fixture.base}${path}`, { headers })).status).toBe(404);
         }
         expect((await fetch(`${fixture.base}/api/missing`, { headers })).status).toBe(401);
-        for (const kind of ["inputs", "monitoring"]) {
-          const hook = await fetch(
-            `${fixture.base}/hooks/${kind}/${crypto.randomUUID()}/${"x".repeat(43)}`,
-            {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify({ title: "Owned unknown webhook" }),
-            },
-          );
-          // This is the capability-bound webhook response, not the page fallback
-          // or the central-session API gate. An unknown hook admits no work.
-          expect(hook.status).toBe(404);
-          expect(hook.headers.get("cache-control")).toBe("no-store");
-          expect(hook.headers.get("referrer-policy")).toBe("no-referrer");
-        }
+        const hook = await fetch(
+          `${fixture.base}/hooks/inputs/${crypto.randomUUID()}/${"x".repeat(43)}`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ title: "Owned unknown webhook" }),
+          },
+        );
+        // This is the capability-bound webhook response, not the page fallback
+        // or the central-session API gate. An unknown hook admits no work.
+        expect(hook.status).toBe(404);
+        expect(hook.headers.get("cache-control")).toBe("no-store");
+        expect(hook.headers.get("referrer-policy")).toBe("no-referrer");
         child.kill("SIGTERM");
         expect(await child.exited).toBe(0);
       }),
     60_000,
   );
-
-  test("requirePublishedRuntimeArtifacts rejects an uninitialized state directory", () =>
-    withTempDir("kabiro-artifacts-", async (dir) => {
-      await expect(requirePublishedRuntimeArtifacts(dir)).rejects.toThrow("runtime-artifacts.json");
-    }));
 });

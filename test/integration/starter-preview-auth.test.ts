@@ -1,24 +1,20 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdir } from "node:fs/promises";
-import { resolve } from "node:path";
 import { chromium, expect as visible } from "@playwright/test";
 import { appRuntimeHeaders, scopeAppCookies } from "../../apps/kabiro/src/coding/runtime/hub";
-import { withMockHttpServer, withOwnedResource } from "../fixtures/integration-helpers";
+import { uid, withMockHttpServer, withOwnedResource } from "../fixtures/integration-helpers";
 import { eventually } from "../fixtures/kabiro-process";
 import { starterApplication } from "../fixtures/starter";
 
-const uid = () => crypto.randomUUID();
 const ClientSocket = WebSocket as typeof WebSocket & {
   new (url: string, protocols: string[], options: Bun.WebSocketOptions): WebSocket;
 };
 
-async function reserveLoopbackPort() {
-  return withMockHttpServer(
+const reserveLoopbackPort = () =>
+  withMockHttpServer(
     () => new Response(),
     ({ server }) => server.port,
   );
-}
 
 test.each(["development", "production"] as const)(
   "Starter %s uses native Server Functions behind the scoped App proxy and retains only its own session",
@@ -27,13 +23,10 @@ test.each(["development", "production"] as const)(
       const number = await reserveLoopbackPort();
       const id = uid();
       const host = `${id.replaceAll("-", "")}-app.runtime.localhost:3000`;
-      const prefix = `/runtime/${id}/preview/app`;
-      const otherPrefix = `/runtime/${id}/app`;
-      const screenshots = resolve(starter.directory, "screenshots");
+      const [prefix, otherPrefix] = [`/runtime/${id}/preview/app`, `/runtime/${id}/app`];
       const releaseRequests: (() => void)[] = [];
       let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
       try {
-        await mkdir(screenshots, { recursive: true });
         await starter.command(["npm", "run", "db:migrate"]);
         let sessionPath = "";
         if (mode === "production") {
@@ -45,22 +38,21 @@ test.each(["development", "production"] as const)(
           PORT: String(number),
           NODE_ENV: mode,
         });
-        const sessionRead = (headers: Record<string, string>) =>
+        const nativeOrigin = `http://127.0.0.1:${number}`;
+        const sessionRead = (hdrs: Record<string, string>) =>
           fetch(
-            `http://127.0.0.1:${number}${sessionPath}?args=${encodeURIComponent(
-              JSON.stringify([{ method: "POST", context: {} }]),
-            )}`,
-            { method: "POST", headers, redirect: "manual" },
+            `${nativeOrigin}${sessionPath}?args=${encodeURIComponent(JSON.stringify([{ method: "POST", context: {} }]))}`,
+            { method: "POST", headers: hdrs, redirect: "manual" },
           );
         await eventually(
-          () => fetch(`http://127.0.0.1:${number}/health`).catch(() => null),
-          (value) => value?.ok === true,
-          "Starter server unavailable",
+          () => fetch(`${nativeOrigin}/health`).catch(() => null),
+          (v) => v?.ok === true,
+          "Starter unavailable",
         );
         if (mode === "development") {
-          const source = await fetch(
-            `http://127.0.0.1:${number}/src/server-functions/session.ts`,
-          ).then((r) => r.text());
+          const source = await fetch(`${nativeOrigin}/src/server-functions/session.ts`).then((r) =>
+            r.text(),
+          );
           const fnId = source.match(/createClientRpc\("([^"]+)"\)/)?.[1];
           expect(fnId, source).toBeDefined();
           sessionPath = `/_server/data/${fnId}`;
@@ -71,8 +63,7 @@ test.each(["development", "production"] as const)(
           "x-forwarded-prefix": prefix,
           origin: `http://${host}`,
         };
-        expect((await fetch(`http://127.0.0.1:${number}/`)).status).toBe(200);
-        const nativeOrigin = `http://127.0.0.1:${number}`;
+        expect((await fetch(`${nativeOrigin}/`)).status).toBe(200);
         const postSignup = (hdrs: Record<string, string>, name: string, email: string) =>
           fetch(`${nativeOrigin}/api/auth/sign-up/email`, {
             method: "POST",
@@ -81,13 +72,13 @@ test.each(["development", "production"] as const)(
           });
         const nativeSignup = await postSignup(
           { origin: nativeOrigin, "x-forwarded-for": "192.0.2.10" },
-          "Native browser member",
+          "Native member",
           `native-${id}@starter.test`,
         );
         expect(nativeSignup.status).toBe(200);
         const nativeCookie = nativeSignup.headers
           .getSetCookie()
-          .map((value) => value.split(";")[0])
+          .map((v) => v.split(";")[0])
           .join("; ");
         expect((await sessionRead({ origin: nativeOrigin, cookie: nativeCookie })).status).toBe(
           200,
@@ -101,42 +92,43 @@ test.each(["development", "production"] as const)(
             (
               await postSignup(
                 { origin, "x-forwarded-for": "192.0.2.12" },
-                "Rejected origin",
+                "Rejected",
                 `${uid()}@starter.test`,
               )
             ).status,
           ).toBe(403);
           expect((await sessionRead({ origin, cookie: nativeCookie })).status).toBe(403);
         }
+
         const html = await fetch(`${nativeOrigin}/`, { headers }).then((r) => r.text());
         expect(html).toContain(`<base href="${prefix}/">`);
         if (mode === "development") {
           expect(html).toContain(`${prefix}/@id/virtual:tanstack-start-dev-client-entry`);
-          const client = await fetch(`${nativeOrigin}/@vite/client`, { headers }).then((r) =>
-            r.text(),
-          );
-          const wsToken = client.match(/const wsToken = "([A-Za-z0-9_-]+)"/)?.[1];
+          const wsToken = (
+            await fetch(`${nativeOrigin}/@vite/client`, { headers }).then((r) => r.text())
+          ).match(/const wsToken = "([A-Za-z0-9_-]+)"/)?.[1];
           expect(wsToken).toBeDefined();
-          const scopedSocket = new ClientSocket(
+          const sock = new ClientSocket(
             `ws://127.0.0.1:${number}/?token=${wsToken}`,
             ["vite-hmr"],
             { headers },
           );
           try {
-            const connected = new Promise<string>((resolve, reject) => {
-              scopedSocket.onmessage = (event) => resolve(String(event.data));
-              scopedSocket.onerror = () => reject(new Error("Scoped Starter HMR handshake failed"));
+            const connected = new Promise<string>((ok, err) => {
+              sock.onmessage = (e) => ok(String(e.data));
+              sock.onerror = () => err(new Error("Scoped HMR failed"));
             });
             expect(await Promise.race([connected, Bun.sleep(3000).then(() => "timed out")])).toBe(
               '{"type":"connected"}',
             );
           } finally {
-            scopedSocket.close();
+            sock.close();
           }
         } else {
           expect(html).not.toContain("@vite/client");
           expect(html).toContain(`src="${prefix}/assets/`);
         }
+
         const signup = await postSignup(
           { ...headers, "x-forwarded-for": "192.0.2.11" },
           "App user",
@@ -144,12 +136,16 @@ test.each(["development", "production"] as const)(
         );
         expect(signup.status).toBe(200);
         const cookies = signup.headers.getSetCookie();
-        expect(cookies.some((cookie) => cookie.includes(`Path=${prefix}/`))).toBe(true);
-        const cookie = cookies.map((value) => value.split(";")[0]).join("; ");
-        const session = await sessionRead({ ...headers, cookie });
-        expect(session.status).toBe(200);
-        expect(session.headers.get("cache-control")).toBe("no-store, no-transform");
-        expect(session.headers.get("x-accel-buffering")).toBe("no");
+        expect(cookies.some((c) => c.includes(`Path=${prefix}/`))).toBe(true);
+        const session = await sessionRead({
+          ...headers,
+          cookie: cookies.map((v) => v.split(";")[0]).join("; "),
+        });
+        expect([
+          session.status,
+          session.headers.get("cache-control"),
+          session.headers.get("x-accel-buffering"),
+        ]).toEqual([200, "no-store, no-transform", "no"]);
         expect(await session.json()).toMatchObject({ result: { name: "App user" } });
         expect(await (await sessionRead(headers)).json()).toMatchObject({ result: null });
 
@@ -166,32 +162,41 @@ test.each(["development", "production"] as const)(
                 { headers: { "content-type": "text/html" } },
               );
             assetPaths.push(url.pathname);
-            const mount = [prefix, otherPrefix].find((path) => url.pathname.startsWith(`${path}/`));
-            if (!mount) return new Response("Unscoped request", { status: 404 });
+            const mount = [prefix, otherPrefix].find((p) => url.pathname.startsWith(`${p}/`));
+            if (!mount) return new Response("Unscoped", { status: 404 });
             const path = url.pathname.slice(mount.length) + url.search;
-            const response = await fetch(`${nativeOrigin}${path}`, {
+            const res = await fetch(`${nativeOrigin}${path}`, {
               method: request.method,
               headers: appRuntimeHeaders(request, path),
-              ...(request.body ? { body: request.body } : {}),
+              ...(request.body && { body: request.body }),
               redirect: "manual",
             });
-            return scopeAppCookies(response, mount);
+            return scopeAppCookies(res, mount);
           },
           async ({ server: proxy }) => {
             browser = await chromium.launch({
               headless: true,
-              ...(globalThis.process.env["PLAYWRIGHT_CHROMIUM_EXECUTABLE"]
-                ? { executablePath: globalThis.process.env["PLAYWRIGHT_CHROMIUM_EXECUTABLE"] }
-                : {}),
+              ...(globalThis.process.env["PLAYWRIGHT_CHROMIUM_EXECUTABLE"] && {
+                executablePath: globalThis.process.env["PLAYWRIGHT_CHROMIUM_EXECUTABLE"],
+              }),
             });
             const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-            const pageRequests: string[] = [];
-            page.on("request", (request) => pageRequests.push(new URL(request.url()).pathname));
+            const [pageRequests, errors] = [[] as string[], [] as string[]];
+            page.on("request", (req) => pageRequests.push(new URL(req.url()).pathname));
+            page.on("pageerror", (err) => errors.push(err.message));
+            page.on("response", (res) => {
+              if (
+                res.status() >= 400 &&
+                !(res.status() === 404 && new URL(res.url()).pathname === `${prefix}/missing`)
+              )
+                errors.push(`HTTP ${res.status()} ${res.url()}`);
+            });
+
             if (mode === "development") {
               const directPage = await browser.newPage();
               let directHMR = false;
-              directPage.on("websocket", (socket) =>
-                socket.on("framereceived", ({ payload }) => {
+              directPage.on("websocket", (s) =>
+                s.on("framereceived", ({ payload }) => {
                   if (String(payload) === '{"type":"connected"}') directHMR = true;
                 }),
               );
@@ -199,17 +204,10 @@ test.each(["development", "production"] as const)(
               await visible.poll(() => directHMR, { timeout: 5000 }).toBe(true);
               await directPage.close();
             }
-            const errors: string[] = [];
-            page.on("pageerror", (error) => errors.push(error.message));
-            page.on("response", (response) => {
-              const expectedMissingRoute =
-                response.status() === 404 &&
-                new URL(response.url()).pathname === `${prefix}/missing`;
-              if (response.status() >= 400 && !expectedMissingRoute)
-                errors.push(`HTTP ${response.status()} ${response.url()}`);
-            });
+
+            type Scope = typeof page | ReturnType<typeof page.frameLocator>;
             const fillSignup = async (
-              scope: typeof page | ReturnType<typeof page.frameLocator>,
+              scope: Scope,
               name: string,
               email = `${uid()}@starter.test`,
               password = uid(),
@@ -231,16 +229,27 @@ test.each(["development", "production"] as const)(
               await visible(other.getByRole("heading", { name: "You're home." })).toBeVisible();
               expect(
                 assetPaths.some(
-                  (path) =>
-                    path.startsWith(`${otherPrefix}/`) &&
-                    path.includes(
+                  (p) =>
+                    p.startsWith(`${otherPrefix}/`) &&
+                    p.includes(
                       `/kabiro-vite-cache/${createHash("sha256").update(otherPrefix).digest("hex")}/`,
                     ),
                 ),
               ).toBe(true);
               await other.close();
               await starter.command(["npm", "run", "build"]);
+              const source = await (await fetch(`${nativeOrigin}/src/web.tsx`, { headers })).text();
+              const check = Bun.spawn(["node", "--input-type=module", "--check"], {
+                stdin: "pipe",
+                stdout: "ignore",
+                stderr: "pipe",
+              });
+              check.stdin.write(source);
+              check.stdin.end();
+              await new Response(check.stderr).text();
+              expect(await check.exited).toBe(0);
             }
+
             const navigateHome = async () => {
               expect((await page.goto(`${appURL}missing`))?.status()).toBe(404);
               await visible(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
@@ -256,18 +265,7 @@ test.each(["development", "production"] as const)(
                 await page.evaluate(() => document.documentElement.dataset["navigationProof"]),
               ).toBe("same-document");
             };
-            if (mode === "development") {
-              const source = await (await fetch(`${nativeOrigin}/src/web.tsx`, { headers })).text();
-              const check = Bun.spawn(["node", "--input-type=module", "--check"], {
-                stdin: "pipe",
-                stdout: "ignore",
-                stderr: "pipe",
-              });
-              check.stdin.write(source);
-              check.stdin.end();
-              await new Response(check.stderr).text();
-              expect(await check.exited).toBe(0);
-            }
+
             const [directEmail, directPassword] = [`${uid()}@starter.test`, uid()];
             await fillSignup(page, "Browser app user", directEmail, directPassword, false);
             const signupGate = Promise.withResolvers<void>();
@@ -278,23 +276,21 @@ test.each(["development", "production"] as const)(
               await signupGate.promise;
               await route.continue();
             });
-            await page.locator("form").evaluate((element) => {
-              const form = element as HTMLFormElement;
-              form.requestSubmit();
-              form.requestSubmit();
+            await page.locator("form").evaluate((el) => {
+              (el as HTMLFormElement).requestSubmit();
+              (el as HTMLFormElement).requestSubmit();
             });
             await visible(page.getByRole("button", { name: "Please wait…" })).toBeDisabled();
             await visible(page.getByLabel("Email", { exact: true })).toBeDisabled();
             await visible.poll(() => signups).toBe(1);
-            await page.screenshot({ path: resolve(screenshots, "signup-pending.png") });
             signupGate.resolve();
             await visible(page.getByRole("heading", { name: "You're home." })).toBeVisible();
             if (mode === "development")
               expect(
                 pageRequests.some(
-                  (path) =>
-                    path.startsWith(`${prefix}/`) &&
-                    path.includes(
+                  (p) =>
+                    p.startsWith(`${prefix}/`) &&
+                    p.includes(
                       `/kabiro-vite-cache/${createHash("sha256").update(prefix).digest("hex")}/`,
                     ),
                 ),
@@ -311,9 +307,8 @@ test.each(["development", "production"] as const)(
               await route.continue();
             });
             await page.getByRole("button", { name: "Sign out", exact: true }).evaluate((el) => {
-              const button = el as HTMLButtonElement;
-              button.click();
-              button.click();
+              (el as HTMLButtonElement).click();
+              (el as HTMLButtonElement).click();
             });
             await visible(page.getByRole("button", { name: "Signing out…" })).toBeDisabled();
             await visible.poll(() => signouts).toBe(1);
@@ -323,46 +318,35 @@ test.each(["development", "production"] as const)(
             ).toBeVisible();
             expect(signouts).toBe(1);
             await page.unroute("**/api/auth/sign-out");
-            await page.screenshot({
-              path: resolve(screenshots, "immediate-signout-signin.png"),
-              animations: "disabled",
-            });
+
             await page.getByLabel("Email", { exact: true }).fill(directEmail);
             await page.getByLabel("Password", { exact: true }).fill(directPassword);
             await page.getByRole("button", { name: "Sign in", exact: true }).click();
             await visible(page.getByRole("heading", { name: "You're home." })).toBeVisible();
             await page.reload();
             await visible(page.getByRole("heading", { name: "You're home." })).toBeVisible();
-            await page.screenshot({
-              path: resolve(screenshots, "home.png"),
-              animations: "disabled",
-            });
             await page.getByRole("button", { name: "Sign out", exact: true }).click();
             await visible(page.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
-            expect(pageRequests.some((path) => path.startsWith(`${prefix}/_server/`))).toBe(true);
-            expect(pageRequests.some((path) => path.endsWith("/api/session"))).toBe(false);
+            expect(pageRequests.some((p) => p.startsWith(`${prefix}/_server/`))).toBe(true);
+            expect(pageRequests.some((p) => p.endsWith("/api/session"))).toBe(false);
 
-            const { promise: paused, resolve: resume } = Promise.withResolvers<void>();
-            releaseRequests.push(resume);
+            const paused = Promise.withResolvers<void>();
+            releaseRequests.push(paused.resolve);
             await page.route("**/_server/**", async (route) => {
-              await paused;
+              await paused.promise;
               await route.continue();
             });
             await navigateHome();
             await visible(page.getByRole("status")).toHaveText("Loading…");
-            await page.screenshot({ path: resolve(screenshots, "session-loading.png") });
-            resume();
+            paused.resolve();
             await visible(
               page.getByRole("heading", { name: "Welcome back", exact: true }),
             ).toBeVisible();
             await page.unroute("**/_server/**");
 
             let authWrites = 0;
-            page.on("request", (request) => {
-              if (
-                new URL(request.url()).pathname.includes("/api/auth/") &&
-                request.method() === "POST"
-              )
+            page.on("request", (req) => {
+              if (new URL(req.url()).pathname.includes("/api/auth/") && req.method() === "POST")
                 authWrites++;
             });
             await page.route("**/_server/**", (route) => route.abort("failed"));
@@ -370,7 +354,6 @@ test.each(["development", "production"] as const)(
             await visible(
               page.getByRole("heading", { name: "Could not load your session" }),
             ).toBeVisible();
-            await page.screenshot({ path: resolve(screenshots, "session-error.png") });
             await page.unroute("**/_server/**");
             await page.getByRole("button", { name: "Try again", exact: true }).click();
             await visible(
@@ -391,18 +374,16 @@ test.each(["development", "production"] as const)(
             await page.getByRole("button", { name: "Try again", exact: true }).click();
             await visible(page.getByRole("heading", { name: "You're home." })).toBeVisible();
             expect(authWrites - beforeSignIn).toBe(1);
+
             await page.route("**/api/auth/sign-out", (route) => route.abort("failed"));
             await page.getByRole("button", { name: "Sign out", exact: true }).click();
             await visible(page.getByRole("alert")).toContainText("Could not sign out");
             await visible(page.getByRole("heading", { name: "You're home." })).toBeVisible();
-            await page.screenshot({ path: resolve(screenshots, "signout-error.png") });
             await page.unroute("**/api/auth/sign-out");
             await page.getByRole("button", { name: "Sign out", exact: true }).click();
             await visible(
               page.getByRole("heading", { name: "Welcome back", exact: true }),
             ).toBeVisible();
-            await page.setViewportSize({ width: 390, height: 844 });
-            await page.screenshot({ path: resolve(screenshots, "signin-narrow.png") });
 
             const embeddedContext = await browser.newContext({
               viewport: { width: 1280, height: 800 },
@@ -416,10 +397,6 @@ test.each(["development", "production"] as const)(
             });
             await embedded.reload();
             await visible(app.getByRole("heading", { name: "You're home." })).toBeVisible();
-            await embedded.screenshot({
-              path: resolve(screenshots, "embedded-home.png"),
-              animations: "disabled",
-            });
 
             const otherShell = await embeddedContext.newPage();
             await otherShell.goto(`http://localhost:${proxy.port}/kabiro-shell`);
@@ -429,15 +406,12 @@ test.each(["development", "production"] as const)(
                 .getByRole("heading", { name: "Welcome back", exact: true }),
             ).toBeVisible();
             await otherShell.close();
-
             await app.getByRole("button", { name: "Sign out", exact: true }).click();
             await visible(app.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
             await embeddedContext.close();
             expect(errors).toEqual([]);
             expect(
-              assetPaths.filter(
-                (path) => ![prefix, otherPrefix].some((mount) => path.startsWith(`${mount}/`)),
-              ),
+              assetPaths.filter((p) => ![prefix, otherPrefix].some((m) => p.startsWith(`${m}/`))),
             ).toEqual([]);
           },
         );

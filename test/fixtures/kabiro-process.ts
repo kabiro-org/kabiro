@@ -1,8 +1,11 @@
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createDatabase } from "#db/client";
 import { verificationEnvironment } from "../../scripts/testing/test-prerequisites";
-import { signInCookie, withEnvSync, writeFixtureCa } from "./integration-helpers";
+import { startLocalForgeGitServer } from "./file-git";
+import { initGitRepo, signInCookie, withEnvSync, writeFixtureCa } from "./integration-helpers";
+import { LOCAL_RUNTIME_BRIDGE_PATH } from "./local-runtime-bridge";
+import { nativeProjectTemplate } from "./native-project";
 import { ownedTestDatabase, resolveTestPostgres } from "./postgres-server";
 import { fixtureRuntime } from "./substrate";
 
@@ -46,12 +49,12 @@ type KabiroProcessOverrides = {
   KABIRO_FORGEJO_PUBLIC_URL?: string;
   KABIRO_FORGEJO_OWNER?: string;
   KABIRO_FORGEJO_ADMIN_TOKEN?: string;
-  KABIRO_FORGE_ISSUER_URL?: string;
-  KABIRO_FORGE_DISCOVERY_URL?: string;
   KABIRO_HOST?: string;
   KABIRO_GIT_IMPORT_ORIGINS?: string;
   KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION?: string;
   KABIRO_STARTER_IMAGES?: string;
+  KABIRO_DEVELOPER_IDE_DIR?: string;
+  enableLocalRuntime?: boolean;
 };
 
 // Separate database and listener. Never restart the user's Kabiro or recover its runtimes.
@@ -61,6 +64,7 @@ export async function kabiroProcess(modelOverrides?: KabiroProcessOverrides) {
   const processes: ReturnType<typeof Bun.spawn>[] = [];
   let pg: Awaited<ReturnType<typeof resolveTestPostgres>> | undefined;
   let shared: Awaited<ReturnType<typeof ownedTestDatabase>> | undefined;
+  let localForge: ReturnType<typeof startLocalForgeGitServer> | undefined;
   async function shutdown() {
     for (const child of processes) {
       if (child.exitCode === null) child.kill("SIGTERM");
@@ -69,6 +73,8 @@ export async function kabiroProcess(modelOverrides?: KabiroProcessOverrides) {
   }
   async function dispose() {
     await shutdown();
+    await localForge?.close().catch(() => {});
+    localForge = undefined;
     try {
       await shared?.dispose();
     } finally {
@@ -87,15 +93,55 @@ export async function kabiroProcess(modelOverrides?: KabiroProcessOverrides) {
     await reservation.stop(true);
     if (!port) throw new Error("Owned Kabiro listener port missing");
     const base = `http://127.0.0.1:${port}`;
-    let nativeConfiguration = modelOverrides?.KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION;
+    const { enableLocalRuntime, ...envOverrides } = modelOverrides ?? {};
+    let forgeRepositoryURL: string | undefined;
+    const runtimeForgeOverrides: Record<string, string> = {};
+    let nativeConfiguration = envOverrides.KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION;
     if (!nativeConfiguration) {
       const directory = stateDirectory;
       await mkdir(directory, { recursive: true });
       const caFile = await writeFixtureCa(directory, "fixture-native-ca.pem");
       nativeConfiguration = resolve(directory, "substrate.json");
+      let bridgePath = resolve(directory, "unavailable-native-control");
+      if (enableLocalRuntime) {
+        const repoDir = resolve(directory, "seed-repo");
+        const workRoot = resolve(directory, "workspaces");
+        await mkdir(workRoot, { recursive: true });
+        await initGitRepo(repoDir, {
+          "README.md": "# Kabiro E2E Workspace\n\nLive Static Theia workspace repository.\n",
+          "src/app.ts": 'export const greeting = "Hello from Static Theia";\n',
+          "package.json": JSON.stringify({ name: "kabiro-e2e-workspace", private: true }, null, 2),
+          [nativeProjectTemplate.path]: nativeProjectTemplate.content,
+          ".kabiro/system.json": JSON.stringify({
+            version: 1,
+            primaryApp: "web",
+            apps: [
+              {
+                id: "web",
+                label: "Web App",
+                command: ["node", "server.mjs"],
+                port: 4321,
+                healthPath: "/",
+              },
+            ],
+          }),
+        });
+        localForge = startLocalForgeGitServer(repoDir);
+        forgeRepositoryURL = localForge.repositoryURL;
+        runtimeForgeOverrides["KABIRO_FORGEJO_API_URL"] = localForge.apiURL;
+        runtimeForgeOverrides["KABIRO_FORGEJO_PUBLIC_URL"] = localForge.origin;
+        runtimeForgeOverrides["KABIRO_FORGEJO_OWNER"] = "owned";
+        bridgePath = resolve(directory, "local-substrate-bridge.sh");
+        await writeFile(
+          bridgePath,
+          `#!/bin/sh\nexec "${process.execPath}" --no-env-file "${LOCAL_RUNTIME_BRIDGE_PATH}" "${base}" "${workRoot}" "${ownedKabiroSigningSecret}" "${repoDir}"\n`,
+          { mode: 0o755 },
+        );
+        await chmod(bridgePath, 0o755);
+      }
       const connection = {
-        bridge: resolve(directory, "unavailable-native-control"),
-        endpoint: "127.0.0.1:1",
+        bridge: bridgePath,
+        endpoint: enableLocalRuntime ? `127.0.0.1:${port}` : "127.0.0.1:1",
         caFile,
         tokenFile: resolve(directory, "unavailable-native-token"),
       };
@@ -138,19 +184,22 @@ export async function kabiroProcess(modelOverrides?: KabiroProcessOverrides) {
       KABIRO_MODEL_API_KEY: "owned-unused-model-token",
       KABIRO_PLANNING_MODEL_BASE_URL: "",
       KABIRO_PLANNING_MODEL_API_KEY: "",
-      ...modelOverrides,
+      ...(process.env["KABIRO_DEVELOPER_IDE_DIR"]
+        ? { KABIRO_DEVELOPER_IDE_DIR: process.env["KABIRO_DEVELOPER_IDE_DIR"] }
+        : {}),
+      ...runtimeForgeOverrides,
+      ...envOverrides,
       // An operator template must not overwrite this fixture's fresh database attribution.
       KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION: nativeConfiguration,
     };
-    if (modelOverrides?.KABIRO_FORGEJO_ADMIN_TOKEN) {
+    if (envOverrides.KABIRO_FORGEJO_ADMIN_TOKEN) {
       environment.KABIRO_HOST = "0.0.0.0";
-      environment.KABIRO_FORGE_ISSUER_URL = `http://host.docker.internal:${port}/api/auth`;
-      environment.KABIRO_FORGE_DISCOVERY_URL = `${environment.KABIRO_FORGE_ISSUER_URL}/.well-known/openid-configuration`;
     }
     return {
       base,
       id,
       databaseURL,
+      forgeRepositoryURL,
       nativeConfiguration,
       processes,
       shutdown,

@@ -1,4 +1,74 @@
+import type { AgentTurnRecord } from "#domain/agent-execution";
+import type { ProjectAgentOutput } from "#domain/conversation";
 import type { TechnicalDesignContent } from "#domain/requirement";
+import { appendConversationEntry } from "../../apps/kabiro/src/agents/conversations/store";
+import { admittedTicketContext } from "../../apps/kabiro/src/agents/orchestrator/ticket-context";
+import { persistProjectOutput } from "../../apps/kabiro/src/agents/orchestrator/turn-publication";
+import { type TestDb, uid } from "./integration-helpers";
+
+export async function seedStagedRequirementProposal(
+  db: TestDb,
+  opts: {
+    projectId: string;
+    ticketId: string;
+    userId: string;
+    intent: "full-planning" | "requirements-interview";
+    text: string;
+    sourceCommit?: string;
+    output: Extract<ProjectAgentOutput, { kind: "requirement" }>;
+  },
+) {
+  const [convID, cmdID] = [uid(), uid()];
+  await db.client`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,mode,created_by) VALUES(${convID},${opts.projectId},${opts.ticketId},'plan',${opts.userId})`;
+  const turn: AgentTurnRecord = {
+    id: uid(),
+    commandId: cmdID,
+    state: opts.intent === "full-planning" ? "completed" : "running",
+    outcomeSummary: null,
+    command: {
+      kind: "project-message",
+      commandId: cmdID,
+      conversationId: convID,
+      projectId: opts.projectId,
+      ticketId: opts.ticketId,
+      createdBy: opts.userId,
+      text: opts.text,
+      intent: opts.intent,
+      ...(opts.sourceCommit && { sourceCommit: opts.sourceCommit }),
+    },
+    authority: {
+      mode: "plan",
+      modelId: "owned-planner",
+      conversationVersion: 1,
+      skillRevisionIds: [],
+      requiredSkillRevisionIds: [],
+    },
+  };
+  await db.db.transaction(async (tx) => {
+    const ticketContext = await admittedTicketContext(tx, opts.projectId, opts.ticketId);
+    await appendConversationEntry(tx, convID, {
+      kind: "user-message",
+      actor: "user",
+      mode: "plan",
+      body: opts.text,
+      payload: {
+        commandId: cmdID,
+        ticketContext,
+        ...(opts.intent === "full-planning" && { intent: opts.intent }),
+        ...(opts.sourceCommit && { sourceCommit: opts.sourceCommit }),
+      },
+      citations: [],
+      inReplyToEntryId: null,
+      requirementRevisionId: null,
+    });
+    await persistProjectOutput(tx, turn, opts.output, false, undefined, opts.sourceCommit);
+  });
+  const [proposal] = await db.client<
+    { id: string; payload: { ticket: { description: string } } }[]
+  >`SELECT id,payload FROM kabiro.conversation_entry WHERE conversation_id=${convID} AND kind='requirement'`;
+  if (!proposal) throw new Error("Staged proposal missing");
+  return { convID, cmdID, proposal };
+}
 
 export const planningProduct = {
   summary:

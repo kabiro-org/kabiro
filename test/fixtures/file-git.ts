@@ -88,6 +88,7 @@ export function startLocalForgeGitServer(
   const gitPrefix = `/${owner}/${name}.git`;
   const branchPrefix = `/api/v1/repos/${owner}/${name}/branches/`;
   const contentPrefix = `/api/v1/repos/${owner}/${name}/contents/`;
+  const treePrefix = `/api/v1/repos/${owner}/${name}/git/trees/`;
 
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -107,6 +108,20 @@ export function startLocalForgeGitServer(
         if (exitCode !== 0 || !/^[0-9a-f]{40,64}$/.test(sha))
           return new Response(null, { status: 404 });
         return Response.json({ name: branch, commit: { id: sha } });
+      }
+      if (url.pathname.startsWith(treePrefix)) {
+        const ref = decodeURIComponent(url.pathname.slice(treePrefix.length));
+        const { stdout, exitCode } = await runGit(["-C", repoPath, "ls-tree", "-r", "-l", ref]);
+        if (exitCode !== 0) return new Response(null, { status: 404 });
+        const tree = stdout
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => {
+            const [meta = "", path = ""] = line.split("\t");
+            const [, type = "blob", sha = "", size = "0"] = meta.trim().split(/\s+/);
+            return { path, type, sha, size: Number(size) || 0 };
+          });
+        return Response.json({ tree, truncated: false });
       }
       if (url.pathname.startsWith(contentPrefix)) {
         const path = decodeURIComponent(url.pathname.slice(contentPrefix.length));

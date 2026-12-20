@@ -19,8 +19,6 @@ export async function signIn(page: Page) {
 
 const CHANGE_CHILD_TABLES = ["review_feedback", "review_media", "candidate_review"] as const;
 const PROJECT_CHILD_TABLES = [
-  "development_workspace",
-  "change",
   "monitoring_incident",
   "monitoring_hook",
   "ticket_conversation",
@@ -42,7 +40,9 @@ export async function deleteKabiroProject(
         );
       const [external] = await tx`
         SELECT id FROM kabiro.runtime_attempt
-        WHERE project_id = ${projectID} AND (actor_uid IS NOT NULL OR spec IS NOT NULL)
+        WHERE project_id = ${projectID}
+          AND (actor_uid IS NOT NULL OR spec IS NOT NULL)
+          AND COALESCE(spec->>'connectorURL', '') <> 'wss://owned-kabiro.test/internal/runtime-connect'
         LIMIT 1`;
       if (external)
         throw Error(

@@ -9,6 +9,33 @@ import {
 type Environment = Record<string, string | undefined>;
 type Build = (environment: Environment, signal?: AbortSignal) => Promise<void>;
 const root = resolve(import.meta.dirname, "../..");
+const theiaFrontendDir = resolve(root, "deploy/theia-ide/browser-app/lib/frontend");
+
+async function ensureStaticTheia(environment: Environment, signal?: AbortSignal) {
+  const theiaDir = resolve(root, "deploy/theia-ide");
+  try {
+    await access(resolve(theiaFrontendDir, "index.html"));
+  } catch {
+    try {
+      await access(resolve(theiaDir, "node_modules"));
+    } catch {
+      await runProcess(["mise", "exec", "--", "npm", "ci"], {
+        cwd: theiaDir,
+        env: environment,
+        output: "inherit",
+        signal,
+      });
+    }
+    await runProcess(["mise", "exec", "--", "npm", "run", "build"], {
+      cwd: theiaDir,
+      env: environment,
+      output: "inherit",
+      signal,
+    });
+    await access(resolve(theiaFrontendDir, "index.html"));
+  }
+  environment["KABIRO_DEVELOPER_IDE_DIR"] = theiaFrontendDir;
+}
 
 async function buildKabiro(environment: Environment, signal?: AbortSignal) {
   await runProcess(["mise", "exec", "--", "bun", "--no-env-file", "run", "build"], {
@@ -30,6 +57,7 @@ export async function prepareBrowserBuild(
   signal?: AbortSignal,
 ) {
   signal?.throwIfAborted();
+  await ensureStaticTheia(environment, signal);
   const inherited = environment["KABIRO_BUILD_DIRECTORY"];
   if (inherited) {
     await requireBuild(inherited);

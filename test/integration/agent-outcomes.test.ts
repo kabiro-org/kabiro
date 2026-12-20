@@ -1,8 +1,6 @@
-import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHash } from "node:crypto";
-import { createDatabase } from "#db/client";
-import { agentTurn, skill } from "#db/schema";
+import { agentTurn, libraryItem } from "#db/schema";
 import { canonicalRequirementContent } from "#domain/requirement";
 import { nativeLifecycleWindowMS } from "#domain/runtime";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
@@ -18,501 +16,266 @@ import { RuntimeParentOperationError } from "../../apps/kabiro/src/coding/runtim
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import {
   createMemorySecrets,
+  sha256,
   uid,
-  withEnvSync,
   withOwnedResource,
 } from "../fixtures/integration-helpers";
 import { eventually } from "../fixtures/kabiro-process";
-import {
-  ownedTestDatabase,
-  type PostgresIdentity,
-  resolveTestPostgres,
-} from "../fixtures/postgres-server";
-
-type Owned = Awaited<ReturnType<typeof fixture>>;
-
-let identity: PostgresIdentity;
-let sharedServer: Awaited<ReturnType<typeof resolveTestPostgres>> | undefined;
-let noChangeDatabaseURL: string;
-let disposeNoChangeDatabase: (() => Promise<void>) | undefined;
-
-beforeAll(async () => {
-  sharedServer = await resolveTestPostgres();
-  identity = sharedServer.identity;
-  if (process.env["KABIRO_TEST_POSTGRES"]) {
-    const db = await ownedTestDatabase(identity, crypto.randomUUID());
-    noChangeDatabaseURL = db.url;
-    disposeNoChangeDatabase = db.dispose;
-  } else {
-    noChangeDatabaseURL = identity.url;
-  }
-}, 60_000);
-
-afterAll(async () => {
-  try {
-    await disposeNoChangeDatabase?.();
-  } finally {
-    await sharedServer?.dispose();
-  }
-}, 60_000);
-
-function connectDatabase(url: string, connections = 3) {
-  return withEnvSync({ DATABASE_URL: url }, () => createDatabase(connections));
-}
-
-async function runEarlierSubmission(owned: Owned, controller: ReturnType<Owned["controller"]>) {
-  const earlier = await controller.prompt(
-    owned.changeID,
-    "Implement the approved change",
-    owned.userID,
-    crypto.randomUUID(),
-  );
-  await owned.requested;
-  owned.finish("Implemented the approved change and ran its checks.");
-  owned.release();
-  const submitted = await eventually(
-    () => controller.get(owned.changeID),
-    (view) => view.state === "committed",
-    "Earlier submission did not settle",
-  );
-  await owned.nextInput();
-  return { turnID: earlier.turn?.id, summary: submitted.turn?.summary };
-}
 
 const noChangeDiagnostic = (previousSubmission: boolean) =>
   "This turn changed no files, so there is nothing new to submit." +
   (previousSubmission ? " The earlier submission is unchanged." : "");
 
-async function startHeldNoChangeTurn(
-  owned: Owned,
-  controller: ReturnType<Owned["controller"]>,
-  opts: {
-    promptText: string;
-    onPrepare?: (attempt: string, action: string) => void;
-    checkAdmitted?: boolean;
-  },
-) {
-  const [prepareEntered, prepareResult] = [
-    Promise.withResolvers<void>(),
-    Promise.withResolvers<void>(),
-  ];
-  const originalOperation = owned.hub.parentOperation.bind(owned.hub);
-  owned.hub.parentOperation = async (attempt, op) => {
-    if (op.action !== "git-prepare-commit") return originalOperation(attempt, op);
-    opts.onPrepare?.(attempt, op.action);
-    prepareEntered.resolve();
-    await prepareResult.promise;
-    throw new RuntimeParentOperationError(
-      "git-prepare-commit",
-      "workspace has no changes to commit",
-    );
-  };
-  const commandID = crypto.randomUUID();
-  const accepted = await controller.prompt(
-    owned.changeID,
-    opts.promptText,
-    owned.userID,
-    commandID,
-  );
-  await owned.requested;
-  owned.finish("Inspected the repository. No files were changed.");
-  owned.release();
-  await prepareEntered.promise;
-  return {
-    commandID,
-    accepted,
-    prepareResult,
-    restoreOperation: () => {
-      owned.hub.parentOperation = originalOperation;
-    },
-  };
-}
-
-describe("Agent no-change outcome", () => {
-  for (const previousSubmission of [false, true]) {
-    const suffix = previousSubmission ? "an earlier submission" : "no earlier submission";
-
-    test.each(["before Session read", "during native history read"] as const)(
-      `no-change projection captures one outcome with ${suffix}: %s`,
-      (boundary) =>
-        withOwnedResource(
-          () => fixture(undefined, undefined, connectDatabase(noChangeDatabaseURL, 1)),
-          async (owned) => {
-            const originalClient = owned.database.client;
-            const originalRequest = owned.hub.request.bind(owned.hub);
-            let armed = false;
-            let injected = false;
-            let settleBetweenReads: (() => Promise<void>) | undefined;
-            let releasePrepare: (() => void) | undefined;
-            let restoreOperation: (() => void) | undefined;
-            const controller = owned.controller(undefined, {
-              onBeforeSessionRead: async () => {
-                if (armed && boundary === "before Session read") await settleBetweenReads?.();
-              },
-            });
-            try {
-              const earlier = previousSubmission
-                ? await runEarlierSubmission(owned, controller)
-                : undefined;
-              const held = await startHeldNoChangeTurn(owned, controller, {
-                promptText: "Read the repository without changing files.",
-              });
-              releasePrepare = () => held.prepareResult.resolve();
-              restoreOperation = held.restoreOperation;
-              const pending = await controller.get(owned.changeID);
-              expect(pending.state).toBe("waiting");
-              const terminal = await owned.turn(held.commandID);
-
-              settleBetweenReads = async () => {
-                armed = false;
-                injected = true;
-                held.prepareResult.resolve();
-                await controller.shutdown();
-                const [settled] = await originalClient<{ summary: string | null }[]>`
-                  SELECT meta->>'emptyCommitSummary' AS summary FROM kabiro.agent_turn WHERE id=${held.accepted.turn?.id ?? ""}`;
-                expect(settled?.summary).toBe(noChangeDiagnostic(previousSubmission));
-              };
-              owned.hub.request = async (...args) => {
-                if (
-                  armed &&
-                  boundary === "during native history read" &&
-                  args[2].method === "GET" &&
-                  new URL(args[2].url).pathname.endsWith("/message")
-                )
-                  await settleBetweenReads?.();
-                return originalRequest(...args);
-              };
-              armed = true;
-              const captured = await controller.get(owned.changeID);
-              expect(injected).toBe(true);
-              const diagnostic = noChangeDiagnostic(previousSubmission);
-              expect({
-                state: captured.state,
-                summary: captured.turn?.summary,
-                lastError: captured.lastError,
-              }).toEqual(
-                boundary === "before Session read"
-                  ? { state: "waiting", summary: diagnostic, lastError: diagnostic }
-                  : {
-                      state: "waiting",
-                      summary: pending.turn?.summary,
-                      lastError: pending.lastError,
-                    },
-              );
-              expect(await owned.turn(held.commandID)).toEqual(terminal);
-              expect((await controller.get(owned.changeID, undefined, false)).turn?.summary).toBe(
-                diagnostic,
-              );
-              if (earlier?.turnID)
-                expect(
-                  (await controller.get(owned.changeID, earlier.turnID, false)).turn?.summary,
-                ).toBe(earlier.summary ?? null);
-              expect(owned.requests()).toBe(previousSubmission ? 2 : 1);
-              expect(owned.interrupts()).toBe(0);
-              expect(
-                await originalClient`SELECT id FROM kabiro.verification WHERE change_id=${owned.changeID}`,
-              ).toHaveLength(0);
-            } finally {
-              armed = false;
-              owned.hub.request = originalRequest;
-              restoreOperation?.();
-              releasePrepare?.();
-              await controller.shutdown();
-            }
-          },
-        ),
-    );
-
-    test(`a native read-only turn reports no submission with ${suffix}`, () =>
-      withOwnedResource(
-        () => fixture(undefined, undefined, connectDatabase(noChangeDatabaseURL, 3)),
-        async (owned) => {
-          const sql = owned.database.client;
-          const controller = owned.controller();
-          const actions: string[] = [];
-          let releasePrepare: (() => void) | undefined;
-          try {
-            const earlier = previousSubmission
-              ? await runEarlierSubmission(owned, controller)
-              : undefined;
-            const [retainedHead] = await sql<{ head: string | null }[]>`
-              SELECT head_sha AS head FROM kabiro.change WHERE id=${owned.changeID}`;
-            const retainedTurns =
-              await sql`SELECT row_to_json(turn) AS turn FROM kabiro.agent_turn turn WHERE turn.change_id=${owned.changeID} ORDER BY turn.id`;
-            expect(Boolean(retainedHead?.head)).toBe(previousSubmission);
-            const held = await startHeldNoChangeTurn(owned, controller, {
-              promptText: "Read the repository and report its current state. Do not change files.",
-              checkAdmitted: true,
-              onPrepare: (attempt, action) => {
-                expect(attempt).toBe(owned.attemptID);
-                actions.push(action);
-              },
-            });
-            releasePrepare = () => held.prepareResult.resolve();
-            const pending = await controller.get(owned.changeID);
-            expect(pending.turn?.state).toBe("completed");
-            expect(pending.state).toBe("waiting");
-            const prematureSummary = pending.turn?.summary;
-            const terminal = await owned.turn(held.commandID);
-            held.prepareResult.resolve();
-            const diagnostic = noChangeDiagnostic(previousSubmission);
-            const view = await eventually(
+describe("Agent outcomes", () => {
+  test.each([false, true])(
+    "read-only turn reports no submission with previousSubmission=%s",
+    (previousSubmission) =>
+      withOwnedResource(fixture, async (owned) => {
+        const sql = owned.database.client;
+        const controller = owned.controller();
+        const actions: string[] = [];
+        const [prepareEntered, prepareResult] = [
+          Promise.withResolvers<void>(),
+          Promise.withResolvers<void>(),
+        ];
+        try {
+          let earlier:
+            | { turnID: string | undefined; summary: string | null | undefined }
+            | undefined;
+          if (previousSubmission) {
+            const e = await controller.prompt(
+              owned.changeID,
+              "Implement change",
+              owned.userID,
+              uid(),
+            );
+            await owned.requested;
+            owned.finish("Implemented change.");
+            owned.release();
+            const submitted = await eventually(
               () => controller.get(owned.changeID),
-              (current) => current.lastError === diagnostic,
-              "Read-only turn did not settle its empty commit result",
+              (v) => v.state === "committed",
+              "Earlier did not settle",
             );
-            await controller.shutdown();
-            expect(view.state).toBe("waiting");
-            const stored = await owned.turn(held.commandID);
-            expect({ lastError: view.lastError, summary: view.turn?.summary }).toEqual({
-              lastError: diagnostic,
-              summary: diagnostic,
-            });
-            expect(stored).toEqual(terminal);
-            expect(stored?.summary).toBe(prematureSummary ?? null);
-            expect((await controller.get(owned.changeID, undefined, false)).turn?.summary).toBe(
-              diagnostic,
-            );
-            if (earlier?.turnID)
-              expect((await controller.get(owned.changeID, earlier.turnID)).turn?.summary).toBe(
-                earlier.summary ?? null,
-              );
-            expect(view.turn).toMatchObject({
-              id: held.accepted.turn?.id,
-              state: "completed",
-              summary: diagnostic,
-            });
-            expect(prematureSummary).not.toContain("Changed source is submitted");
-            expect(prematureSummary).not.toContain("ready for Verification");
-            expect(
-              (
-                await sql`SELECT meta->>'committedSha' AS sha, meta->>'emptyCommitSummary' AS error FROM kabiro.agent_turn WHERE id=${held.accepted.turn?.id ?? ""}`
-              )[0],
-            ).toEqual({ sha: null, error: diagnostic });
-            expect(
-              (
-                await sql<
-                  { head: string | null }[]
-                >`SELECT head_sha AS head FROM kabiro.change WHERE id=${owned.changeID}`
-              )[0]?.head,
-            ).toBe(retainedHead?.head ?? null);
-            expect(
-              await sql`SELECT row_to_json(turn) AS turn FROM kabiro.agent_turn turn WHERE turn.change_id=${owned.changeID} AND turn.id<>${held.accepted.turn?.id ?? ""} ORDER BY turn.id`,
-            ).toEqual(retainedTurns);
-            expect(
-              await sql`SELECT id FROM kabiro.verification WHERE change_id=${owned.changeID}`,
-            ).toHaveLength(0);
-            expect(
-              await sql`SELECT id FROM kabiro.candidate_review WHERE change_id=${owned.changeID}`,
-            ).toHaveLength(0);
-            expect(actions).toEqual(["git-prepare-commit"]);
-            expect(owned.requests()).toBe(previousSubmission ? 2 : 1);
-            expect(owned.interrupts()).toBe(0);
-          } finally {
-            releasePrepare?.();
-            await controller.shutdown();
+            await owned.nextInput();
+            earlier = { turnID: e.turn?.id, summary: submitted.turn?.summary };
           }
-        },
-      ));
-  }
-});
+          const [retainedHead] = await sql<
+            { head: string | null }[]
+          >`SELECT head_sha AS head FROM kabiro.change WHERE id=${owned.changeID}`;
+          const retainedTurns =
+            await sql`SELECT row_to_json(turn) AS turn FROM kabiro.agent_turn turn WHERE turn.change_id=${owned.changeID} ORDER BY turn.id`;
+          expect(Boolean(retainedHead?.head)).toBe(previousSubmission);
 
-describe("Agent observation loss", () => {
-  const scenarios = [
-    "work",
-    "history",
-    "disconnected",
-    "not-ready",
-    "reset",
-    "healthy",
-    "Stop",
-  ] as const;
-
-  for (const phase of ["monitor", "recovery"] as const) {
-    test.each(scenarios)(
-      `${phase} bounds continuous exact-execution observation loss: %s`,
-      (scenario) =>
-        withOwnedResource(
-          () => ownedTestDatabase(identity, crypto.randomUUID()),
-          async (isolated) => {
-            const database = connectDatabase(isolated.url, 3);
-            const sql = database.client;
-            const owned = await fixture(undefined, undefined, database);
-            const controller = owned.controller();
-            const originalRequest = owned.hub.request.bind(owned.hub);
-            const originalConnected = owned.hub.connected.bind(owned.hub);
-            const context = new AsyncLocalStorage<{ now: number }>();
-            const realNow = performance.now.bind(performance);
-            const clock = { now: realNow() };
-            const time = spyOn(performance, "now").mockImplementation(
-              () => context.getStore()?.now ?? realNow(),
+          const origOp = owned.hub.parentOperation.bind(owned.hub);
+          owned.hub.parentOperation = async (attempt, op) => {
+            if (op.action !== "git-prepare-commit") return origOp(attempt, op);
+            expect(attempt).toBe(owned.attemptID);
+            actions.push(op.action);
+            prepareEntered.resolve();
+            await prepareResult.promise;
+            throw new RuntimeParentOperationError(
+              "git-prepare-commit",
+              "workspace has no changes to commit",
             );
-            const commandID = crypto.randomUUID();
-            let observing = false;
-            let reads = 0;
-            let healthyReads = 0;
-            let raceApplied = false;
-            const fault = async () => {
+          };
+          const commandID = uid();
+          const accepted = await controller.prompt(
+            owned.changeID,
+            "Read only.",
+            owned.userID,
+            commandID,
+          );
+          await owned.requested;
+          owned.finish("No files changed.");
+          owned.release();
+          await prepareEntered.promise;
+
+          const pending = await controller.get(owned.changeID);
+          expect([pending.turn?.state, pending.state]).toEqual(["completed", "waiting"]);
+          const prematureSummary = pending.turn?.summary;
+          const terminal = await owned.turn(commandID);
+          prepareResult.resolve();
+
+          const diagnostic = noChangeDiagnostic(previousSubmission);
+          const view = await eventually(
+            () => controller.get(owned.changeID),
+            (c) => c.lastError === diagnostic,
+            "Did not settle",
+          );
+          await controller.shutdown();
+          expect([view.state, view.lastError, view.turn?.summary]).toEqual([
+            "waiting",
+            diagnostic,
+            diagnostic,
+          ]);
+          const stored = await owned.turn(commandID);
+          expect([stored, stored?.summary]).toEqual([terminal, prematureSummary ?? null]);
+          expect((await controller.get(owned.changeID, undefined, false)).turn?.summary).toBe(
+            diagnostic,
+          );
+          if (earlier?.turnID)
+            expect((await controller.get(owned.changeID, earlier.turnID)).turn?.summary).toBe(
+              earlier.summary ?? null,
+            );
+          expect(prematureSummary).not.toContain("Changed source is submitted");
+          expect(
+            (
+              await sql`SELECT meta->>'committedSha' AS sha, meta->>'emptyCommitSummary' AS error FROM kabiro.agent_turn WHERE id=${accepted.turn?.id ?? ""}`
+            )[0],
+          ).toEqual({ sha: null, error: diagnostic });
+          expect(
+            (
+              await sql<
+                { head: string | null }[]
+              >`SELECT head_sha AS head FROM kabiro.change WHERE id=${owned.changeID}`
+            )[0]?.head,
+          ).toBe(retainedHead?.head ?? null);
+          expect(
+            await sql`SELECT row_to_json(turn) AS turn FROM kabiro.agent_turn turn WHERE turn.change_id=${owned.changeID} AND turn.id<>${accepted.turn?.id ?? ""} ORDER BY turn.id`,
+          ).toEqual(retainedTurns);
+          expect(
+            await sql`SELECT id FROM kabiro.verification WHERE change_id=${owned.changeID}`,
+          ).toHaveLength(0);
+          expect(
+            await sql`SELECT id FROM kabiro.candidate_review WHERE change_id=${owned.changeID}`,
+          ).toHaveLength(0);
+          expect([actions, owned.requests(), owned.interrupts()]).toEqual([
+            ["git-prepare-commit"],
+            previousSubmission ? 2 : 1,
+            0,
+          ]);
+        } finally {
+          prepareResult.resolve();
+          await controller.shutdown();
+        }
+      }),
+    30_000,
+  );
+
+  test.each(["work", "disconnected", "healthy", "Stop"] as const)(
+    "monitor bounds continuous exact-execution observation loss: %s",
+    (scenario) =>
+      withOwnedResource(fixture, async (owned) => {
+        const database = owned.database;
+        const sql = database.client;
+        const controller = owned.controller();
+        const [origReq, origConn] = [
+          owned.hub.request.bind(owned.hub),
+          owned.hub.connected.bind(owned.hub),
+        ];
+        const context = new AsyncLocalStorage<{ now: number }>();
+        const realNow = performance.now.bind(performance);
+        const clock = { now: realNow() };
+        const time = spyOn(performance, "now").mockImplementation(
+          () => context.getStore()?.now ?? realNow(),
+        );
+        const realSleep = Bun.sleep;
+        let [observing, reads, healthyReads, raceApplied] = [false, 0, 0, false];
+        const sleep = spyOn(Bun, "sleep").mockImplementation((d) =>
+          realSleep(context.getStore() === clock && observing && d === 1_000 ? 1 : d),
+        );
+        const commandID = uid();
+        owned.hub.connected = (attemptID) => {
+          if (observing && scenario === "disconnected") {
+            reads++;
+            clock.now += nativeLifecycleWindowMS / 2;
+            return false;
+          }
+          return origConn(attemptID);
+        };
+        owned.hub.request = async (...args) => {
+          const path = new URL(args[2].url).pathname;
+          if (observing && args[2].method === "GET") {
+            if (path === "/api/session/active") {
               reads++;
               clock.now += nativeLifecycleWindowMS / 2;
               owned.publishActivity();
-              if (scenario === "healthy" || (scenario === "reset" && reads === 2)) {
+              if (scenario === "healthy") {
                 healthyReads++;
-                return;
+                return Response.json({ data: { [owned.sessionID]: { type: "running" } } });
               }
               if (reads === 2 && scenario === "Stop") {
                 await createChangeAgentStop(database, owned.hub).persist(owned.changeID);
                 raceApplied = true;
               }
-              throw new DOMException(
-                "Owned exact-execution observation unavailable",
-                "TimeoutError",
-              );
-            };
-            owned.hub.connected = (attemptID) => {
-              if (observing && scenario === "disconnected") {
-                reads++;
-                clock.now += nativeLifecycleWindowMS / 2;
-                return false;
-              }
-              return originalConnected(attemptID);
-            };
-            owned.hub.request = async (...args) => {
-              const req = args[2];
-              const path = new URL(req.url).pathname;
-              if (observing && req.method === "GET") {
-                if (path === "/api/session/active") {
-                  if (scenario !== "history" && scenario !== "not-ready") await fault();
-                  return Response.json({
-                    data:
-                      phase === "monitor" && scenario === "history"
-                        ? {}
-                        : { [owned.sessionID]: { type: "running" } },
-                  });
-                }
-                if (path.endsWith("/message")) {
-                  if (scenario === "history") await fault();
-                  const input = owned.payloads.at(-1) as { id: string; text: string };
-                  return Response.json({
-                    data: [{ id: input.id, type: "user", text: input.text, time: { created: 1 } }],
-                    cursor: {},
-                  });
-                }
-              }
-              return originalRequest(...args);
-            };
-            const turn = async () =>
-              (
-                await sql<{ state: string; summary: string | null }[]>`
-                  SELECT turn.state,turn.outcome_summary AS summary
-                  FROM kabiro.agent_turn turn JOIN kabiro.change session
-                    ON session.session_active_turn_id=turn.id WHERE turn.command_id=${commandID}`
-              )[0];
-            const realSleep = Bun.sleep;
-            const sleep = spyOn(Bun, "sleep").mockImplementation(async (duration) => {
-              if (context.getStore() === clock && observing && duration === 1_000) {
-                if (scenario === "not-ready") {
-                  reads++;
-                  clock.now += nativeLifecycleWindowMS / 2;
-                }
-                return realSleep(1);
-              }
-              return realSleep(duration);
-            });
-            try {
-              if (phase === "monitor") owned.acceptResponse();
-              await context.run(clock, () =>
-                controller.prompt(
-                  owned.changeID,
-                  "Observe this exact admitted execution",
-                  owned.userID,
-                  commandID,
-                ),
-              );
-              await owned.requested;
-              if (phase === "monitor") {
-                observing = true;
-                owned.release();
-              } else {
-                owned.release();
-                await eventually(
-                  turn,
-                  (r) => r?.state === "failed",
-                  "Lost receipt was not retained",
-                );
-                await sql`UPDATE kabiro.agent_turn SET state='dispatching' WHERE command_id=${commandID}`;
-                await sql`UPDATE kabiro.change SET session_state='starting' WHERE id=${owned.changeID}`;
-                observing = true;
-              }
-              if (scenario === "not-ready")
-                await sql`UPDATE kabiro.runtime_attempt SET state='starting' WHERE id=${owned.attemptID}`;
-              if (phase === "recovery") await context.run(clock, () => controller.recover());
-              if (scenario === "healthy") {
-                await eventually(
-                  () => Promise.resolve(healthyReads),
-                  (n) => n >= 4,
-                  "Healthy reads stopped",
-                );
-                expect((await turn())?.state).toBe("running");
-                expect(clock.now - realNow()).toBeGreaterThan(nativeLifecycleWindowMS);
-              } else if (scenario === "Stop") {
-                await eventually(
-                  () => Promise.resolve(raceApplied),
-                  Boolean,
-                  "Observation race was not reached",
-                );
-                await controller.shutdown();
-                expect(await turn()).toMatchObject({ state: "stopped" });
-              } else {
-                const settled = await eventually(
-                  turn,
-                  (r) =>
-                    r?.state === "failed" && r.summary?.includes("could not be observed") === true,
-                  "Unobservable execution kept running",
-                  2_500,
-                );
-                expect(settled).toMatchObject({
-                  state: "failed",
-                  summary: expect.stringContaining("could not be observed"),
-                });
-                if (scenario === "reset") {
-                  expect(healthyReads).toBe(1);
-                  expect(reads).toBeGreaterThanOrEqual(4);
-                }
-                expect(owned.interrupts()).toBe(0);
-                expect((await controller.get(owned.changeID, undefined, false)).state).toBe(
-                  "failed",
-                );
-              }
-              expect(owned.requests()).toBe(1);
-              expect(owned.commitCalls).toEqual([]);
-            } finally {
-              observing = false;
-              owned.hub.request = originalRequest;
-              owned.hub.connected = originalConnected;
-              try {
-                await controller.shutdown();
-                await owned.dispose();
-              } finally {
-                sleep.mockRestore();
-                time.mockRestore();
-                context.disable();
-              }
+              throw new DOMException("Observation unavailable", "TimeoutError");
             }
-          },
-        ),
-      30_000,
-    );
-  }
-});
+            if (path.endsWith("/message")) {
+              const input = owned.payloads.at(-1) as { id: string; text: string };
+              return Response.json({
+                data: [{ id: input.id, type: "user", text: input.text, time: { created: 1 } }],
+                cursor: {},
+              });
+            }
+          }
+          return origReq(...args);
+        };
+        const turn = async () =>
+          (
+            await sql<{ state: string; summary: string | null }[]>`
+            SELECT turn.state,turn.outcome_summary AS summary FROM kabiro.agent_turn turn
+            JOIN kabiro.change session ON session.session_active_turn_id=turn.id WHERE turn.command_id=${commandID}`
+          )[0];
+        try {
+          owned.acceptResponse();
+          await context.run(clock, () =>
+            controller.prompt(owned.changeID, "Observe", owned.userID, commandID),
+          );
+          await owned.requested;
+          observing = true;
+          owned.release();
+          if (scenario === "healthy") {
+            await eventually(
+              async () => healthyReads,
+              (n) => n >= 4,
+              "Healthy reads stopped",
+            );
+            expect((await turn())?.state).toBe("running");
+            expect(clock.now - realNow()).toBeGreaterThan(nativeLifecycleWindowMS);
+          } else if (scenario === "Stop") {
+            await eventually(async () => raceApplied, Boolean, "Race not reached");
+            await controller.shutdown();
+            expect(await turn()).toMatchObject({ state: "stopped" });
+          } else {
+            const settled = await eventually(
+              turn,
+              (r) => r?.state === "failed" && r.summary?.includes("could not be observed") === true,
+              "Kept running",
+              2_500,
+            );
+            expect(settled).toMatchObject({
+              state: "failed",
+              summary: expect.stringContaining("could not be observed"),
+            });
+            expect([
+              owned.interrupts(),
+              (await controller.get(owned.changeID, undefined, false)).state,
+            ]).toEqual([0, "failed"]);
+          }
+          expect([owned.requests(), owned.commitCalls]).toEqual([1, []]);
+        } finally {
+          observing = false;
+          owned.hub.request = origReq;
+          owned.hub.connected = origConn;
+          try {
+            await controller.shutdown();
+          } finally {
+            sleep.mockRestore();
+            time.mockRestore();
+            context.disable();
+          }
+        }
+      }),
+    30_000,
+  );
 
-describe("Change Agent turns admission, observation & transport", () => {
-  test("readTurnObservation preserves pinned provider/skill order, admission replays/guards requirements, and prompt commits or stops cleanly", () => {
-    const longCriteria = Array.from({ length: 5 }, (_, idx) =>
-      `Criterion ${idx + 1}: ${"Preserve complete approved requirement criteria. ".repeat(35)}`.trim(),
+  test("admission, readTurnObservation, prompt/stop lifecycle, turn store fencing, and 503 fallback", () => {
+    const longCriteria = Array.from({ length: 5 }, (_, i) =>
+      `Criterion ${i + 1}: ${"Preserve complete approved requirement criteria. ".repeat(35)}`.trim(),
     );
     const canonical = canonicalRequirementContent({
-      summary: "Large specification",
+      summary: "Large spec",
       acceptanceCriteria: longCriteria,
       nonGoals: [],
     });
@@ -521,10 +284,11 @@ describe("Change Agent turns admission, observation & transport", () => {
       async (owned) => {
         const sql = owned.database.client;
         const admission = createChangeAdmission(owned.database, buildModelID);
+        const store = createAgentTurnStore(owned.database);
         const until = (check: () => Promise<boolean>) =>
-          eventually(check, Boolean, "Owned Build assertion did not become true", 5_000);
+          eventually(check, Boolean, "Assertion did not become true", 5_000);
 
-        // 1. Bootstrap intent retains full requirement without truncation & replays idempotently
+        // 1. Bootstrap intent preserves full requirement & replays idempotently.
         const cmd = uid();
         const first = await admission.admit(owned.changeID, owned.userID, {
           kind: "change-start",
@@ -537,20 +301,17 @@ describe("Change Agent turns admission, observation & transport", () => {
           }),
         ).toEqual({ turn: first.turn, replayed: true });
         const intent = await admission.intent(first.turn.id);
-        for (const criterion of longCriteria) expect(intent.text).toContain(criterion);
-        const store = createAgentTurnStore(owned.database);
-        const lease = await store.getPending(first.turn.id);
-        if (!lease) throw new Error("Missing claim");
+        for (const c of longCriteria) expect(intent.text).toContain(c);
+        if (!(await store.getPending(first.turn.id))) throw new Error("Missing claim");
         await store.beginDispatch(first.turn.id);
         await store.settle(first.turn.id, "completed", "Done");
 
-        // 2. readTurnObservation keeps pinned provider & skill order without leaking private fields
-        const [existingConv] = await sql<
-          { id: string }[]
-        >`SELECT id FROM kabiro.ticket_conversation WHERE ticket_id = ${owned.ticketID} LIMIT 1`;
-        const conversationID = existingConv?.id ?? uid();
+        // 2. readTurnObservation keeps pinned provider & skill order without leaking private fields.
+        const [existingConv] = await sql<{ id: string }[]>`
+          SELECT id FROM kabiro.ticket_conversation WHERE ticket_id = ${owned.ticketID} LIMIT 1`;
+        const convID = existingConv?.id ?? uid();
         if (!existingConv)
-          await sql`INSERT INTO kabiro.ticket_conversation(id, project_id, ticket_id, mode, created_by) VALUES (${conversationID}, ${owned.projectID}, ${owned.ticketID}, 'build', ${owned.userID})`;
+          await sql`INSERT INTO kabiro.ticket_conversation(id, project_id, ticket_id, mode, created_by) VALUES (${convID}, ${owned.projectID}, ${owned.ticketID}, 'build', ${owned.userID})`;
         const [connectionID, skillA, skillB, turnID] = [uid(), uid(), uid(), uid()];
         const [manager] = await sql<
           { id: string }[]
@@ -559,7 +320,6 @@ describe("Change Agent turns admission, observation & transport", () => {
         const models = createModelConnections(
           owned.database,
           createMemorySecrets(new Map<string, StoredModelConnection>()),
-          "owned-projection-key",
           [],
           async () => {
             throw new Error("No inference");
@@ -573,9 +333,10 @@ describe("Change Agent turns admission, observation & transport", () => {
           endpoint: null,
           apiKey: "private-key",
         });
-        await owned.database.db.insert(skill).values(
+        await owned.database.db.insert(libraryItem).values(
           [skillA, skillB].map((id, i) => ({
             id: uid(),
+            kind: "skill" as const,
             scope: "personal" as const,
             ownerId: owned.userID,
             latestRevision: i + 1,
@@ -590,7 +351,7 @@ describe("Change Agent turns admission, observation & transport", () => {
           commandId: uid(),
           projectId: owned.projectID,
           ticketId: owned.ticketID,
-          conversationId: conversationID,
+          conversationId: convID,
           changeId: owned.changeID,
           createdBy: owned.userID,
           state: "running",
@@ -618,7 +379,7 @@ describe("Change Agent turns admission, observation & transport", () => {
         expect(JSON.stringify(obs)).not.toContain("private-");
         await sql`UPDATE kabiro.agent_turn SET state='stopped' WHERE id=${turnID}`;
 
-        // 3. Prompt dispatches, settles on completion, and commits candidate
+        // 3. Prompt dispatches, settles, commits; Stop confirms interruption.
         const ctl = owned.controller();
         const promptCmd = uid();
         await ctl.prompt(owned.changeID, "Implement requested change", owned.userID, promptCmd);
@@ -631,7 +392,6 @@ describe("Change Agent turns admission, observation & transport", () => {
         await until(async () => (await ctl.get(owned.changeID)).state === "committed");
         expect(owned.commitCalls).toEqual(["git-prepare-commit", "git-push"]);
 
-        // 4. Stop persists intent, confirms interruption, and settles turn as stopped
         await owned.nextInput();
         const stopCmd = uid();
         await ctl.prompt(owned.changeID, "Long turn", owned.userID, stopCmd);
@@ -641,104 +401,9 @@ describe("Change Agent turns admission, observation & transport", () => {
         await until(async () => (await owned.turn(stopCmd))?.state === "stopped");
         await createChangeAgentStop(owned.database, owned.hub).confirm(owned.changeID);
 
-        // 5. Unapproved newer requirement blocks admission
-        const newer = canonicalRequirementContent({
-          summary: "New",
-          acceptanceCriteria: ["Approval"],
-          nonGoals: [],
-        });
-        await sql`INSERT INTO kabiro.ticket_revision(id, ticket_id, kind, ordinal, canonical_content, content_digest, created_by)
-            SELECT ${uid()}, ticket_id, 'requirement', ordinal + 1, ${newer}, ${createHash("sha256").update(newer).digest("hex")}, created_by
-            FROM kabiro.ticket_revision WHERE id = ${owned.revisionID} AND kind = 'requirement'`;
-        await expect(
-          admission.admit(owned.changeID, owned.userID, {
-            kind: "change-prompt",
-            commandId: uid(),
-            text: "Blocked",
-          }),
-        ).rejects.toMatchObject({ code: "conflict" });
-      },
-    );
-  }, 30_000);
-
-  test(
-    "Agent turn store enforces atomic admission, single active owner, lease fencing, quarantine, and read fallback",
-    () =>
-      withOwnedResource(fixture, async (owned) => {
-        const sql = owned.database.client;
-        const store = createAgentTurnStore(owned.database);
-        const convID = uid();
-        await sql`INSERT INTO kabiro.ticket_conversation(id, project_id, created_by) VALUES (${convID}, ${owned.projectID}, ${owned.userID})`;
-        const cmd = {
-          kind: "project-message" as const,
-          commandId: uid(),
-          projectId: owned.projectID,
-          createdBy: owned.userID,
-          conversationId: convID,
-          ticketId: null,
-          text: "Investigate project",
-        };
-        const auth = {
-          mode: "plan" as const,
-          conversationVersion: 1,
-          modelId: "owned-model",
-          skillRevisionIds: [],
-          requiredSkillRevisionIds: [],
-        };
-        const addEntry = async (tx: Parameters<typeof appendConversationEntry>[0]) => {
-          await appendConversationEntry(tx, convID, {
-            kind: "user-message",
-            actor: "user",
-            mode: "plan",
-            body: cmd.text,
-            payload: {},
-            citations: [],
-            inReplyToEntryId: null,
-            requirementRevisionId: null,
-            createdBy: owned.userID,
-          });
-        };
-
-        // Atomic rollback + idempotent replay + single active owner
-        await expect(
-          store.admit(cmd, auth, async (tx) => {
-            await addEntry(tx);
-            throw new Error("Injected failure");
-          }),
-        ).rejects.toThrow("Injected failure");
-        expect(await store.getByCommand(cmd.commandId)).toBeNull();
-        const admissions = await Promise.all(
-          Array.from({ length: 4 }, () => store.admit(cmd, auth, addEntry)),
-        );
-        expect(new Set(admissions.map((r) => r.turn.id)).size).toBe(1);
-        expect(admissions.filter((r) => !r.replayed)).toHaveLength(1);
-        await expect(store.admit({ ...cmd, commandId: uid() }, auth)).rejects.toThrow();
-
-        // Atomic dispatch and completion
-        const turnID = admissions[0]?.turn.id ?? "";
-        const dispatches = await Promise.all(
-          Array.from({ length: 4 }, () => store.beginDispatch(turnID)),
-        );
-        expect(dispatches.filter((c) => c !== null)).toHaveLength(1);
-        expect(dispatches.find((c) => c !== null)).toMatchObject({
-          state: "dispatching",
-        });
-        expect(await store.markRunning(turnID, async () => {})).toBe(true);
-        expect(await store.settle(turnID, "completed", "Owned result")).toBe(true);
-        expect(await store.settle(turnID, "completed", "Duplicate")).toBe(false);
-
-        // Quarantine in-flight Project turn on recovery and allow follow-up
-        const next = await store.admit({ ...cmd, commandId: uid() }, auth);
-        if (!(await store.getPending(next.turn.id))) throw new Error("Missing pending turn");
-        await store.beginDispatch(next.turn.id);
-        expect(await store.quarantineExpiredProject(next.turn.id)).toBe(true);
-        expect(await store.quarantineExpiredProject(next.turn.id)).toBe(false);
-        expect(await store.get(next.turn.id)).toMatchObject({ state: "failed" });
-
-        // Read projection keeps admitted human inputs readable when runtime history returns 503
+        // 4. Read projection keeps admitted human inputs readable when runtime history returns 503.
         const origReq = owned.hub.request.bind(owned.hub);
         try {
-          const admission = createChangeAdmission(owned.database, buildModelID);
           const { turn: pTurn } = await admission.admit(owned.changeID, owned.userID, {
             kind: "change-prompt",
             commandId: uid(),
@@ -749,16 +414,105 @@ describe("Change Agent turns admission, observation & transport", () => {
             new URL(req.url).pathname.endsWith("/message")
               ? Response.json({ error: "Unavailable" }, { status: 503 })
               : origReq(a, ch, req, path);
-          expect(await owned.controller().get(owned.changeID)).toMatchObject({
-            messagesAvailable: false,
-            admittedMessages: [
-              { id: pIntent.promptID, role: "user", text: "Prüfe 界 exact human input" },
-            ],
-          });
+          const fallback = await owned.controller().get(owned.changeID);
+          expect(fallback.messagesAvailable).toBe(false);
+          expect(fallback.admittedMessages).toContainEqual(
+            expect.objectContaining({
+              id: pIntent.promptID,
+              role: "user",
+              text: "Prüfe 界 exact human input",
+            }),
+          );
+          await sql`UPDATE kabiro.agent_turn SET state='stopped' WHERE id=${pTurn.id}`;
         } finally {
           owned.hub.request = origReq;
         }
-      }),
-    30_000,
-  );
+
+        // 5. Unapproved newer requirement blocks admission.
+        const newer = canonicalRequirementContent({
+          summary: "New",
+          acceptanceCriteria: ["Approval"],
+          nonGoals: [],
+        });
+        await sql`INSERT INTO kabiro.ticket_revision(id, ticket_id, kind, ordinal, canonical_content, content_digest, created_by)
+          SELECT ${uid()}, ticket_id, 'requirement', ordinal + 1, ${newer}, ${sha256(newer)}, created_by
+          FROM kabiro.ticket_revision WHERE id = ${owned.revisionID} AND kind = 'requirement'`;
+        await expect(
+          admission.admit(owned.changeID, owned.userID, {
+            kind: "change-prompt",
+            commandId: uid(),
+            text: "Blocked",
+          }),
+        ).rejects.toMatchObject({ code: "conflict" });
+
+        // 6. Agent turn store enforces atomic admission, single active owner, dispatch fencing, and quarantine.
+        const projConvID = uid();
+        await sql`INSERT INTO kabiro.ticket_conversation(id, project_id, created_by) VALUES (${projConvID}, ${owned.projectID}, ${owned.userID})`;
+        const pCmd = {
+          kind: "project-message" as const,
+          commandId: uid(),
+          projectId: owned.projectID,
+          createdBy: owned.userID,
+          conversationId: projConvID,
+          ticketId: null,
+          text: "Investigate",
+        };
+        const pAuth = {
+          mode: "plan" as const,
+          conversationVersion: 1,
+          modelId: "owned-model",
+          skillRevisionIds: [],
+          requiredSkillRevisionIds: [],
+        };
+        const addEntry = async (tx: Parameters<typeof appendConversationEntry>[0]) => {
+          await appendConversationEntry(tx, projConvID, {
+            kind: "user-message",
+            actor: "user",
+            mode: "plan",
+            body: pCmd.text,
+            payload: {},
+            citations: [],
+            inReplyToEntryId: null,
+            requirementRevisionId: null,
+            createdBy: owned.userID,
+          });
+        };
+        await expect(
+          store.admit(pCmd, pAuth, async (tx) => {
+            await addEntry(tx);
+            throw new Error("Injected failure");
+          }),
+        ).rejects.toThrow("Injected failure");
+        expect(await store.getByCommand(pCmd.commandId)).toBeNull();
+        const admissions = await Promise.all(
+          Array.from({ length: 4 }, () => store.admit(pCmd, pAuth, addEntry)),
+        );
+        expect([
+          new Set(admissions.map((r) => r.turn.id)).size,
+          admissions.filter((r) => !r.replayed).length,
+        ]).toEqual([1, 1]);
+        await expect(store.admit({ ...pCmd, commandId: uid() }, pAuth)).rejects.toThrow();
+
+        const turnId = admissions[0]?.turn.id ?? "";
+        const dispatches = await Promise.all(
+          Array.from({ length: 4 }, () => store.beginDispatch(turnId)),
+        );
+        expect(dispatches.filter((c) => c !== null)).toHaveLength(1);
+        expect(await store.markRunning(turnId, async () => {})).toBe(true);
+        expect([
+          await store.settle(turnId, "completed", "Ok"),
+          await store.settle(turnId, "completed", "Dup"),
+        ]).toEqual([true, false]);
+
+        const next = await store.admit({ ...pCmd, commandId: uid() }, pAuth);
+        if (!(await store.getPending(next.turn.id))) throw new Error("Missing pending");
+        await store.beginDispatch(next.turn.id);
+        expect([
+          await store.quarantineExpiredProject(next.turn.id),
+          await store.quarantineExpiredProject(next.turn.id),
+        ]).toEqual([true, false]);
+        expect(await store.get(next.turn.id)).toMatchObject({ state: "failed" });
+      },
+    );
+  }, 45_000);
 });

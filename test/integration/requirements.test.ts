@@ -1,10 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
-import type { AgentTurnRecord } from "#domain/agent-execution";
-import { appendConversationEntry } from "../../apps/kabiro/src/agents/conversations/store";
 import { createProjectAgentController } from "../../apps/kabiro/src/agents/orchestrator/controller";
-import { admittedTicketContext } from "../../apps/kabiro/src/agents/orchestrator/ticket-context";
-import { persistProjectOutput } from "../../apps/kabiro/src/agents/orchestrator/turn-publication";
 import { createChangeController } from "../../apps/kabiro/src/coding/change/controller";
 import { createTicketDocumentController } from "../../apps/kabiro/src/coding/change/document";
 import { createPlanningService } from "../../apps/kabiro/src/planning/board/service";
@@ -13,29 +9,24 @@ import { envForgejoClient } from "../fixtures/forge";
 import {
   chatCompletionResponse,
   seedUser,
-  type TestDb,
+  sha,
   uid,
   withEnv,
   withMockHttpServer,
   withTestDb,
 } from "../fixtures/integration-helpers";
 import { eventually } from "../fixtures/kabiro-process";
+import { seedStagedRequirementProposal } from "../fixtures/technical-planning";
 
-const withDb = <T>(run: (db: TestDb) => Promise<T>, endOptions?: { timeout?: number }) =>
-  withTestDb(
-    (db) => run(db),
-    endOptions?.timeout !== undefined ? { endTimeout: endOptions.timeout } : undefined,
-  );
-
-describe("requirements direct", () => {
+describe("requirements", () => {
   test.each([false, true])(
     "contributor commissions manual Requirements (fromIdeas=%s) without planning AI and starts Build",
     (fromIdeas) => {
       const branches = new Set(["main"]);
-      const head = "a".repeat(40);
+      const head = sha("a");
       let creates = 0;
       const ready: string[] = [];
-      return withDb(
+      return withTestDb(
         (database) =>
           withMockHttpServer(
             async (request) => {
@@ -62,15 +53,13 @@ describe("requirements direct", () => {
               try {
                 await database.client`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${owned.projectID} AND user_id=${owned.userID}`;
                 await database.client`UPDATE kabiro.project SET repository_url=${`${url}/owned/manual.git`} WHERE id=${owned.projectID}`;
-
-                const planning = createProjectAgentController(database);
                 const board = createPlanningService(database);
                 const ticketID = uid();
                 await board.createTicket(owned.userID, {
                   id: ticketID,
                   projectId: owned.projectID,
                   title: "Manual change",
-                  description: "Settled requirements.",
+                  description: "Settled.",
                   state: fromIdeas ? "inbox" : "ready",
                 });
                 if (fromIdeas)
@@ -80,20 +69,22 @@ describe("requirements direct", () => {
                     state: "ready",
                     expectedVersion: 1,
                   });
-
-                expect(await planning.get(owned.projectID, ticketID, owned.userID)).toBeNull();
+                expect(
+                  await createProjectAgentController(database).get(
+                    owned.projectID,
+                    ticketID,
+                    owned.userID,
+                  ),
+                ).toBeNull();
                 expect(
                   await database.client`SELECT id FROM kabiro.agent_turn WHERE ticket_id=${ticketID}`,
                 ).toHaveLength(0);
 
                 const documentID = uid();
                 const requirement = {
-                  summary: "A manual change with observable behavior.",
-                  acceptanceCriteria: [
-                    "Intended result is visible.",
-                    "Invalid value returns a clear error.",
-                  ],
-                  nonGoals: ["No unrelated changes."],
+                  summary: "Manual change.",
+                  acceptanceCriteria: ["Result visible.", "Invalid value errors."],
+                  nonGoals: [],
                 };
                 const saved = await createTicketDocumentController(database).save(
                   ticketID,
@@ -104,13 +95,13 @@ describe("requirements direct", () => {
                     expectedDocumentId: null,
                     requirementRevisionId: null,
                     title: "Manual change",
-                    description: "Settled requirements.",
+                    description: "Settled.",
                     requirement,
                   },
                 );
                 const revisionID = saved.requirementRevisionId;
-                if (!revisionID) throw new Error("Saved requirement revision ID missing");
-                expect(revisionID).not.toBe(documentID);
+                if (!revisionID) throw new Error("Saved revision missing");
+                expect(revisionID).toBe(documentID);
                 expect(
                   await database.client`SELECT id FROM kabiro.agent_turn WHERE ticket_id=${ticketID}`,
                 ).toHaveLength(0);
@@ -118,7 +109,7 @@ describe("requirements direct", () => {
                 await withEnv(
                   {
                     KABIRO_FORGEJO_API_URL: `${url}/api/v1/`,
-                    KABIRO_FORGEJO_TOKEN: "owned-unused-token",
+                    KABIRO_FORGEJO_TOKEN: "tok",
                     KABIRO_FORGEJO_OWNER: "owned",
                   },
                   async () => {
@@ -141,27 +132,25 @@ describe("requirements direct", () => {
                         }),
                     };
                     const change = await changes.start(ticketID, owned.userID, commission);
-                    if (!change) throw new Error("Manual implementation was not admitted");
+                    if (!change) throw new Error("Not admitted");
                     await changes.start(ticketID, owned.userID, commission);
                     await eventually(
                       () => changes.get(change.id),
                       (v) => v?.state === "active" && ready.includes(change.id),
-                      "Owned branch did not settle",
+                      "Branch did not settle",
                     );
                     const turns = await database.client<
                       { mode: string; kind: string; revision: string; prompt: string }[]
                     >`
-                    SELECT authority->>'mode' AS mode,input->>'kind' AS kind,
-                      authority->>'requirementRevisionId' AS revision,meta->>'codingPromptText' AS prompt
+                    SELECT authority->>'mode' AS mode,input->>'kind' AS kind,authority->>'requirementRevisionId' AS revision,meta->>'codingPromptText' AS prompt
                     FROM kabiro.agent_turn WHERE ticket_id=${ticketID} AND coding_prompt_id IS NOT NULL`;
-                    expect(turns).toHaveLength(1);
+                    expect([turns.length, creates]).toEqual([1, 1]);
                     expect(turns[0]).toMatchObject({
                       mode: "build",
                       kind: "change-start",
                       revision: revisionID,
                     });
                     expect(turns[0]?.prompt).toContain(requirement.acceptanceCriteria[1]);
-                    expect(creates).toBe(1);
                     expect(
                       await database.client`SELECT approved_requirement_revision_id FROM kabiro.ticket WHERE id=${ticketID} AND approved_requirement_revision_id=${revisionID} AND requirement_approved_by=${owned.userID}`,
                     ).toHaveLength(1);
@@ -172,155 +161,15 @@ describe("requirements direct", () => {
               }
             },
           ),
-        { timeout: 0 },
+        { endTimeout: 0 },
       );
     },
     60_000,
   );
-});
 
-describe("requirements proposal", () => {
-  test(
-    "AI requirements stage a proposal; confirmation is atomic, version-checked, concurrent-safe, and rejects outsiders",
-    () =>
-      withDb(async (db) => {
-        const owned = await fixture(undefined, undefined, db);
-        try {
-          const documents = createTicketDocumentController(db);
-          const [ticketID, conversationID, commandID] = [uid(), uid(), uid()];
-          await db.client`INSERT INTO kabiro.ticket(id,project_id,title,description,state,created_by) VALUES (${ticketID},${owned.projectID},'Original title','Human intent','ready',${owned.userID})`;
-          await db.client`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,mode,created_by) VALUES (${conversationID},${owned.projectID},${ticketID},'plan',${owned.userID})`;
-
-          const turn: AgentTurnRecord = {
-            id: uid(),
-            commandId: commandID,
-            state: "running",
-            outcomeSummary: null,
-            command: {
-              kind: "project-message",
-              commandId: commandID,
-              conversationId: conversationID,
-              projectId: owned.projectID,
-              ticketId: ticketID,
-              createdBy: owned.userID,
-              text: "Elaborate this Ticket",
-              intent: "requirements-interview",
-            },
-            authority: {
-              mode: "plan",
-              modelId: "owned-model",
-              conversationVersion: 1,
-              skillRevisionIds: [],
-              requiredSkillRevisionIds: [],
-            },
-          };
-          const output = {
-            kind: "requirement" as const,
-            message: "Requirements are ready for confirmation.",
-            ticket: { title: "Proposed title", description: "Proposed description" },
-            requirement: {
-              summary: "A specific outcome",
-              acceptanceCriteria: ["A user can observe the outcome"],
-              nonGoals: [],
-            },
-            citations: [],
-          };
-          await db.db.transaction(async (tx) => {
-            const ticketContext = await admittedTicketContext(tx, owned.projectID, ticketID);
-            await appendConversationEntry(tx, conversationID, {
-              kind: "user-message",
-              actor: "user",
-              mode: "plan",
-              body: "Elaborate this Ticket",
-              payload: { commandId: commandID, ticketContext },
-              citations: [],
-              inReplyToEntryId: null,
-              requirementRevisionId: null,
-            });
-            await persistProjectOutput(tx, turn, output);
-          });
-
-          const [before] = await db.client`
-        SELECT title,(SELECT count(*)::int FROM kabiro.ticket_revision WHERE ticket_id=${ticketID} AND kind='requirement') AS revisions
-        FROM kabiro.ticket WHERE id=${ticketID}`;
-          expect(before).toEqual({ title: "Original title", revisions: 0 });
-
-          const [proposal] = await db.client<
-            Array<{ id: string }>
-          >`SELECT id FROM kabiro.conversation_entry WHERE conversation_id=${conversationID} AND kind='requirement'`;
-          if (!proposal) throw new Error("Missing staged proposal");
-
-          const confirmInput = {
-            commandId: uid(),
-            expectedVersion: 1,
-            expectedDocumentId: null,
-            requirementRevisionId: null,
-            proposalEntryId: proposal.id,
-            title: "Human-edited outcome",
-            description: "Human-reviewed proposal",
-            requirement: output.requirement,
-          };
-          const confirmed = await documents.save(ticketID, owned.userID, confirmInput);
-          await expect(documents.save(ticketID, owned.userID, confirmInput)).rejects.toMatchObject({
-            code: "conflict",
-          });
-          const [accepted] = await db.client`
-        SELECT ticket.title,
-          (SELECT count(*)::int FROM kabiro.ticket_revision WHERE ticket_id=${ticketID} AND kind='requirement') AS revisions,
-          document.author_kind AS "authorKind"
-        FROM kabiro.ticket ticket
-        JOIN kabiro.ticket_revision document ON document.ticket_id=ticket.id AND document.kind='document' WHERE ticket.id=${ticketID}`;
-          expect(accepted).toEqual({ title: confirmInput.title, revisions: 1, authorKind: "ai" });
-
-          await expect(
-            documents.save(ticketID, owned.userID, {
-              ...confirmInput,
-              proposalEntryId: undefined,
-              commandId: uid(),
-              expectedVersion: 1,
-              expectedDocumentId: confirmInput.commandId,
-              requirementRevisionId: confirmed.requirementRevisionId,
-            }),
-          ).rejects.toThrow("changed elsewhere");
-
-          const writes = await Promise.allSettled(
-            ["Human A", "Human B"].map((title) =>
-              documents.save(ticketID, owned.userID, {
-                commandId: uid(),
-                expectedVersion: 2,
-                expectedDocumentId: confirmInput.commandId,
-                requirementRevisionId: confirmed.requirementRevisionId,
-                title,
-                description: "Concurrent edit",
-                requirement: output.requirement,
-              }),
-            ),
-          );
-          expect(writes.map((w) => w.status).sort()).toEqual(["fulfilled", "rejected"]);
-
-          const stranger = await seedUser(db.client, { name: "Stranger" });
-          await expect(
-            documents.save(ticketID, stranger, {
-              ...confirmInput,
-              commandId: uid(),
-              expectedVersion: 3,
-            }),
-          ).rejects.toThrow("not found");
-          expect(
-            await db.client`SELECT id FROM kabiro.ticket WHERE id=${ticketID} AND approved_requirement_revision_id IS NOT NULL`,
-          ).toHaveLength(0);
-        } finally {
-          owned.restoreEnvironment();
-        }
-      }),
-    60_000,
-  );
-});
-
-describe("requirements rounds", () => {
-  test("Requirements entry triggers no unsolicited AI; Interview advances rounds locally and rejects superseded answers", () => {
+  test("AI proposals confirm atomically with CAS/concurrency checks, and Interview rounds advance locally without unsolicited AI", () => {
     let requests = 0;
-    const output = {
+    const roundOutput = {
       kind: "round",
       message: "Two open decisions",
       questions: [
@@ -329,27 +178,23 @@ describe("requirements rounds", () => {
           prompt: "Who uses this?",
           allowCustom: true,
           options: [
-            {
-              id: "contributors",
-              label: "Product contributors",
-              description: "Define requirements.",
-            },
-            { id: "developers", label: "Developers", description: "Implement requirements." },
+            { id: "contributors", label: "Contributors", description: "Define." },
+            { id: "developers", label: "Developers", description: "Implement." },
           ],
         },
         {
           type: "single-select" as const,
-          prompt: "What outcome matters?",
+          prompt: "What matters?",
           allowCustom: true,
           options: [
-            { id: "clarity", label: "Clear requirements", description: "Explicit intent." },
-            { id: "speed", label: "Faster implementation", description: "Less time spent." },
+            { id: "clarity", label: "Clarity", description: "Explicit." },
+            { id: "speed", label: "Speed", description: "Fast." },
           ],
         },
       ],
       citations: [],
     };
-    return withDb((db) =>
+    return withTestDb((db) =>
       withMockHttpServer(
         async (request) => {
           const input = (await request.json()) as { stream?: boolean };
@@ -357,19 +202,103 @@ describe("requirements rounds", () => {
           return chatCompletionResponse(
             input.stream,
             { id: "owned-round", created: 1, model: "owned-round-model" },
-            { content: JSON.stringify({ output }) },
+            { content: JSON.stringify({ output: roundOutput }) },
           );
         },
         ({ url }) =>
           withEnv(
             {
               KABIRO_PLANNING_MODEL_BASE_URL: `${url}/v1`,
-              KABIRO_PLANNING_MODEL_API_KEY: "owned-test-token",
+              KABIRO_PLANNING_MODEL_API_KEY: "tok",
               KABIRO_PROJECT_AGENT_MODEL: "owned-round-model",
             },
             async () => {
               const owned = await fixture(undefined, undefined, db);
               try {
+                // 1. Staged AI requirement proposal confirmation: atomic, CAS-checked, concurrent-safe, outsider-rejected.
+                const documents = createTicketDocumentController(db);
+                const propTicketID = uid();
+                await db.client`INSERT INTO kabiro.ticket(id,project_id,title,description,state,created_by) VALUES (${propTicketID},${owned.projectID},'Original title','Human intent','ready',${owned.userID})`;
+                const propOut = {
+                  kind: "requirement" as const,
+                  message: "Ready.",
+                  ticket: { title: "Proposed", description: "Proposed desc" },
+                  requirement: {
+                    summary: "Outcome",
+                    acceptanceCriteria: ["Observable"],
+                    nonGoals: [],
+                  },
+                  citations: [],
+                };
+                const { proposal } = await seedStagedRequirementProposal(db, {
+                  projectId: owned.projectID,
+                  ticketId: propTicketID,
+                  userId: owned.userID,
+                  intent: "requirements-interview",
+                  text: "Elaborate",
+                  output: propOut,
+                });
+                expect(
+                  (
+                    await db.client`SELECT title,(SELECT count(*)::int FROM kabiro.ticket_revision WHERE ticket_id=${propTicketID} AND kind='requirement') AS revisions FROM kabiro.ticket WHERE id=${propTicketID}`
+                  )[0],
+                ).toEqual({ title: "Original title", revisions: 0 });
+                const confirmIn = {
+                  commandId: uid(),
+                  expectedVersion: 1,
+                  expectedDocumentId: null,
+                  requirementRevisionId: null,
+                  proposalEntryId: proposal.id,
+                  title: "Human-edited",
+                  description: "Reviewed",
+                  requirement: propOut.requirement,
+                };
+                const confirmed = await documents.save(propTicketID, owned.userID, confirmIn);
+                await expect(
+                  documents.save(propTicketID, owned.userID, confirmIn),
+                ).rejects.toMatchObject({ code: "conflict" });
+                expect(
+                  (
+                    await db.client`SELECT t.title,(SELECT count(*)::int FROM kabiro.ticket_revision WHERE ticket_id=${propTicketID} AND kind='requirement') AS revisions,d.author_kind AS "authorKind" FROM kabiro.ticket t JOIN kabiro.ticket_revision d ON d.ticket_id=t.id AND d.kind IN ('requirement','document') WHERE t.id=${propTicketID}`
+                  )[0],
+                ).toEqual({ title: "Human-edited", revisions: 1, authorKind: "ai" });
+                await expect(
+                  documents.save(propTicketID, owned.userID, {
+                    ...confirmIn,
+                    proposalEntryId: undefined,
+                    commandId: uid(),
+                    expectedVersion: 1,
+                    expectedDocumentId: confirmIn.commandId,
+                    requirementRevisionId: confirmed.requirementRevisionId,
+                  }),
+                ).rejects.toThrow("changed elsewhere");
+                const writes = await Promise.allSettled(
+                  ["Human A", "Human B"].map((title) =>
+                    documents.save(propTicketID, owned.userID, {
+                      commandId: uid(),
+                      expectedVersion: 2,
+                      expectedDocumentId: confirmIn.commandId,
+                      requirementRevisionId: confirmed.requirementRevisionId,
+                      title,
+                      description: "Concurrent",
+                      requirement: propOut.requirement,
+                    }),
+                  ),
+                );
+                expect(writes.map((w) => w.status).sort()).toEqual(["fulfilled", "rejected"]);
+                const stranger = await seedUser(db.client, { name: "Stranger" });
+                await expect(
+                  documents.save(propTicketID, stranger, {
+                    ...confirmIn,
+                    commandId: uid(),
+                    expectedVersion: 3,
+                  }),
+                ).rejects.toThrow("not found");
+                expect(
+                  await db.client`SELECT id FROM kabiro.ticket WHERE id=${propTicketID} AND approved_requirement_revision_id IS NOT NULL`,
+                ).toHaveLength(0);
+
+                // 2. Requirements entry triggers no unsolicited AI; Interview rounds advance locally and reject superseded answers.
                 const planning = createPlanningService(db);
                 const ticketID = uid();
                 const args = {
@@ -399,14 +328,14 @@ describe("requirements rounds", () => {
 
                 const interviewID = uid();
                 for (let i = 0; i < 2; i++)
-                  await controller.message(
-                    owned.projectID,
-                    ticketID,
-                    "Start interview.",
-                    owned.userID,
-                    interviewID,
-                    "requirements-interview",
-                  );
+                  await controller.message({
+                    projectId: owned.projectID,
+                    ticketId: ticketID,
+                    text: "Start interview.",
+                    userId: owned.userID,
+                    commandId: interviewID,
+                    intent: "requirements-interview",
+                  });
                 const first = await eventually(
                   () => controller.get(owned.projectID, ticketID, owned.userID),
                   (v) =>
@@ -419,22 +348,22 @@ describe("requirements rounds", () => {
 
                 const answerID = uid();
                 const answer = { selectedOptionIds: ["contributors"], customText: "" };
-                const second = await controller.answer(
-                  owned.projectID,
-                  ticketID,
-                  q1.id,
+                const second = await controller.answer({
+                  projectId: owned.projectID,
+                  ticketId: ticketID,
+                  questionEntryId: q1.id,
                   answer,
-                  owned.userID,
-                  answerID,
-                );
-                await controller.answer(
-                  owned.projectID,
-                  ticketID,
-                  q1.id,
+                  userId: owned.userID,
+                  commandId: answerID,
+                });
+                await controller.answer({
+                  projectId: owned.projectID,
+                  ticketId: ticketID,
+                  questionEntryId: q1.id,
                   answer,
-                  owned.userID,
-                  answerID,
-                );
+                  userId: owned.userID,
+                  commandId: answerID,
+                });
                 expect([
                   second?.entries.filter((e) => e.kind === "question").length,
                   requests,
@@ -442,22 +371,22 @@ describe("requirements rounds", () => {
 
                 const q2 = second?.entries.filter((e) => e.kind === "question").at(-1);
                 if (!q2) throw new Error("Missing next question");
-                await controller.message(
-                  owned.projectID,
-                  ticketID,
-                  "Change direction: internal-only",
-                  owned.userID,
-                  uid(),
-                );
+                await controller.message({
+                  projectId: owned.projectID,
+                  ticketId: ticketID,
+                  text: "Change direction",
+                  userId: owned.userID,
+                  commandId: uid(),
+                });
                 await expect(
-                  controller.answer(
-                    owned.projectID,
-                    ticketID,
-                    q2.id,
-                    { selectedOptionIds: [], customText: "Any" },
-                    owned.userID,
-                    uid(),
-                  ),
+                  controller.answer({
+                    projectId: owned.projectID,
+                    ticketId: ticketID,
+                    questionEntryId: q2.id,
+                    answer: { selectedOptionIds: [], customText: "Any" },
+                    userId: owned.userID,
+                    commandId: uid(),
+                  }),
                 ).rejects.toThrow("direction changed");
                 expect(requests).toBe(2);
               } finally {

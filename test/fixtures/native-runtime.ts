@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runtimeConnectorTokens } from "#domain/runtime";
+import { createSubstrateControl } from "#runtime-kubernetes/substrate-control";
 import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
 import { startLocalForgeGitServer } from "./file-git";
 import { applyEnv, initGitRepo, writeFixtureCa } from "./integration-helpers";
@@ -12,8 +13,22 @@ import {
   substrateInstallConfig,
 } from "./substrate";
 
-// Actual Kabiro owners/PostgreSQL with controlled official RPC responses.
-// This creates no Substrate resource and is not native runtime acceptance.
+const SYSTEM_CONTRACT = JSON.stringify({
+  version: 1,
+  primaryApp: "web",
+  apps: [
+    ["web", "Website", "web.js", 4321],
+    ["editor", "Editor", "editor.js", 3002],
+    ["api", "API", "api.js", 3001],
+  ].map(([id, label, script, port]) => ({
+    id,
+    label,
+    command: ["node", script],
+    port,
+    healthPath: "/",
+  })),
+});
+
 export async function nativeRuntimeFixture(
   kind: "personal" | "ticket" = "personal",
   contract = true,
@@ -25,14 +40,10 @@ export async function nativeRuntimeFixture(
 
   const cleanup = async () => {
     if (f) {
-      try {
-        for (const row of await f.database.client<
-          { id: string }[]
-        >`SELECT id FROM kabiro.runtime_attempt WHERE project_id=${f.projectID}`)
-          f.hub.revoke(row.id);
-      } catch {
-        /* Best-effort cleanup if setup failed before project creation. */
-      }
+      for (const row of await f.database.client<
+        { id: string }[]
+      >`SELECT id FROM kabiro.runtime_attempt WHERE project_id=${f.projectID}`.catch(() => []))
+        f.hub.revoke(row.id);
     }
     await localForge?.close().catch(() => {});
     await f?.dispose().catch(() => {});
@@ -46,37 +57,7 @@ export async function nativeRuntimeFixture(
     const revision = await initGitRepo(repository, {
       README: "Owned native Runtime fixture\n",
       [nativeProjectTemplate.path]: nativeProjectTemplate.content,
-      ...(contract
-        ? {
-            ".kabiro/system.json": JSON.stringify({
-              version: 1,
-              primaryApp: "web",
-              apps: [
-                {
-                  id: "web",
-                  label: "Website",
-                  command: ["node", "web.js"],
-                  port: 4321,
-                  healthPath: "/",
-                },
-                {
-                  id: "editor",
-                  label: "Editor",
-                  command: ["node", "editor.js"],
-                  port: 3002,
-                  healthPath: "/",
-                },
-                {
-                  id: "api",
-                  label: "API",
-                  command: ["node", "api.js"],
-                  port: 3001,
-                  healthPath: "/",
-                },
-              ],
-            }),
-          }
-        : {}),
+      ...(contract && { ".kabiro/system.json": SYSTEM_CONTRACT }),
     });
     f = await substrateFixture(revision, kind);
     const signingSecret = "owned-native-runtime-private-signing-secret-0123456789";
@@ -93,17 +74,14 @@ export async function nativeRuntimeFixture(
     let before: ((method: string) => Promise<void>) | undefined;
     const { resources, calls, call } = createControlledSubstrateRpc(f.database, f.config.runtime, {
       allowOverwrite: true,
-      beforeCall: async (method) => {
-        await before?.(method);
-      },
+      beforeCall: async (method) => void (await before?.(method)),
       shouldLose: (method) => {
         if (lose !== method) return undefined;
         lose = undefined;
         return "Owned lost native reply";
       },
     });
-    const owned = f;
-    const forge = localForge;
+    const [owned, forge] = [f, localForge];
     return {
       ...owned,
       configuration,
@@ -116,16 +94,16 @@ export async function nativeRuntimeFixture(
       controller: (selected = configuration) =>
         createRuntimeController(owned.database, owned.hub, signingSecret, {
           configuration: selected,
-          call,
-          provisionerCall: call,
+          call: createSubstrateControl(call),
+          provisionerCall: createSubstrateControl(call),
           forge: forge.forge,
           forgeConfig: forge.forgeConfig,
         }),
-      loseNext(method: string) {
+      loseNext: (method: string) => {
         lose = method;
       },
-      beforeCall(callback: (method: string) => Promise<void>) {
-        before = callback;
+      beforeCall: (cb: (method: string) => Promise<void>) => {
+        before = cb;
       },
       dispose: cleanup,
     };

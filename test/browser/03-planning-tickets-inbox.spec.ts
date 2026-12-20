@@ -1,14 +1,17 @@
-import { mkdir } from "node:fs/promises";
 import { expect } from "@playwright/test";
 import { notifyInvalidation } from "#db/invalidation";
 import { test } from "../fixtures/browser-test";
-import { serverCall, browserFunction, mockKabiroFunctions } from "../fixtures/server-functions";
+import { browserFunction, mockKabiroFunctions, serverCall } from "../fixtures/server-functions";
 import { fixtureValue } from "../fixtures/value";
 import {
   createBrowserSession,
   selectProjectFromMenu,
   unavailableWorkspaceMocks,
 } from "./support/browser-seed";
+
+const ticketDescription = (session: Awaited<ReturnType<typeof createBrowserSession>>, id: string) =>
+  session.database.client<{ description: string; version: string }[]>`
+    SELECT description, version FROM kabiro.ticket WHERE id=${id}`.then((rows) => rows[0]);
 
 test("a newer background read cannot discard the exact autosave acknowledgement", async ({
   page,
@@ -17,11 +20,16 @@ test("a newer background read cannot discard the exact autosave acknowledgement"
     maxConnections: 2,
     mockNoRuntime: "This document fixture starts no runtime",
   });
-  const releaseAck = Promise.withResolvers<void>();
-  const releasePoll = Promise.withResolvers<void>();
-  const capturedAck = Promise.withResolvers<void>();
-  const capturedPoll = Promise.withResolvers<void>();
-  const secondWrite = Promise.withResolvers<void>();
+  const [releaseAck, releasePoll, capturedAck, capturedPoll, secondWrite] = Array.from(
+    { length: 5 },
+    () => Promise.withResolvers<void>(),
+  ) as [
+    PromiseWithResolvers<void>,
+    PromiseWithResolvers<void>,
+    PromiseWithResolvers<void>,
+    PromiseWithResolvers<void>,
+    PromiseWithResolvers<void>,
+  ];
   const writes: Array<{
     commandId: string;
     expectedVersion: number;
@@ -32,11 +40,7 @@ test("a newer background read cannot discard the exact autosave acknowledgement"
   let reads = 0;
   try {
     await expect(page.locator(".dock-avatar-trigger")).toBeVisible();
-    const {
-      projectId,
-      projectSlug: slug,
-      ticketId,
-    } = await session.addProject({
+    const { projectId, projectSlug, ticketId } = await session.addProject({
       slugPrefix: "autosave-ack",
       name: "Autosave acknowledgement",
       repositoryUrl: "https://example.invalid/autosave.git",
@@ -47,7 +51,7 @@ test("a newer background read cannot discard the exact autosave acknowledgement"
       },
     });
     const ticketID = fixtureValue(ticketId, "ticketId");
-    await selectProjectFromMenu(page, slug);
+    await selectProjectFromMenu(page, projectSlug);
     await page.locator(".ticket-card-body").filter({ hasText: "Retain my requirements" }).click();
     const criterion = page.getByRole("textbox", { name: "Ticket description", exact: true });
     await expect(criterion).toBeVisible();
@@ -56,7 +60,7 @@ test("a newer background read cannot discard the exact autosave acknowledgement"
         async save(_actor, id, input) {
           writes.push(input);
           const value = await serverCall(
-            browserFunction(page, "saveTicketDocument", { id: id, input: input }),
+            browserFunction(page, "saveTicketDocument", { id, input }),
           );
           if (writes.length === 1) {
             await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 50)));
@@ -68,11 +72,10 @@ test("a newer background read cannot discard the exact autosave acknowledgement"
         async detail(_actor, id) {
           const number = saved && reads < 2 ? ++reads : 0;
           const value = await serverCall(browserFunction(page, "getTicketDetail", id));
-          if (!number) return value;
           if (number === 1) {
             capturedAck.resolve();
             await releaseAck.promise;
-          } else {
+          } else if (number === 2) {
             capturedPoll.resolve();
             releaseAck.resolve();
             await releasePoll.promise;
@@ -91,25 +94,18 @@ test("a newer background read cannot discard the exact autosave acknowledgement"
     await criterion.fill("The checklist shows the exact checked count and Reset clears it.");
     await expect.poll(() => writes.length).toBe(2);
     await secondWrite.promise;
+    const first = fixtureValue(writes[0], "writes[0]");
     expect(writes[1]).toMatchObject({
-      expectedVersion: fixtureValue(writes[0], "writes[0]").expectedVersion + 1,
-      expectedDocumentId: fixtureValue(writes[0], "writes[0]").commandId,
+      expectedVersion: first.expectedVersion + 1,
+      expectedDocumentId: first.commandId,
     });
     releasePoll.resolve();
     await expect
-      .poll(async () => {
-        const [row] = await session.database.client<{ description: string }[]>`
-          SELECT description FROM kabiro.ticket WHERE id=${ticketID}`;
-        return row?.description;
-      })
+      .poll(async () => (await ticketDescription(session, ticketID))?.description)
       .toContain("Reset clears it");
     await expect(page.getByText("The document changed elsewhere.", { exact: false })).toHaveCount(
       0,
     );
-    await mkdir(".kabiro/test-results/ticket-autosave-ack", { recursive: true });
-    await page.screenshot({
-      path: ".kabiro/test-results/ticket-autosave-ack/retained-criteria.png",
-    });
   } finally {
     releaseAck.resolve();
     releasePoll.resolve();
@@ -141,13 +137,12 @@ for (const switchProject of [false, true])
       const seededB = switchProject
         ? await session.addProject({ name: "Owned autosave", slugPrefix: "owned-save" })
         : seededA;
-      const projectB = seededB.projectId;
       const ticketA = await session.addTicket(seededA.projectId, {
         title: "Owned Ticket A",
         description: "Original A",
         state: "ready",
       });
-      const ticketB = await session.addTicket(projectB, {
+      const ticketB = await session.addTicket(seededB.projectId, {
         title: "Selected Ticket B",
         description: "Original B",
         state: "ready",
@@ -158,7 +153,7 @@ for (const switchProject of [false, true])
           async save(_actor, id, input) {
             writes.push({ ticketID: id, ...input });
             const value = await serverCall(
-              browserFunction(page, "saveTicketDocument", { id: id, input: input }),
+              browserFunction(page, "saveTicketDocument", { id, input }),
             );
             if (writes.length === 1) {
               acknowledgedVersion = value.ticketVersion;
@@ -175,16 +170,14 @@ for (const switchProject of [false, true])
           .getByRole("navigation", { name: "Workspace dock", exact: true })
           .getByRole("button", { name: "Home", exact: true })
           .click();
+      const description = page.getByRole("textbox", { name: "Ticket description", exact: true });
       await selectProjectFromMenu(page, seededA.projectSlug);
       if (!switchProject) {
         await openTicket("Selected Ticket B");
-        await expect(
-          page.getByRole("textbox", { name: "Ticket description", exact: true }),
-        ).toHaveText("Original B");
+        await expect(description).toHaveText("Original B");
         await goHome();
       }
       await openTicket("Owned Ticket A");
-      const description = page.getByRole("textbox", { name: "Ticket description", exact: true });
       await expect(description).toHaveText("Original A");
       await page.clock.install();
       await description.fill("Admitted A text");
@@ -202,18 +195,14 @@ for (const switchProject of [false, true])
       await page.clock.runFor(1000);
       expect(writes).toHaveLength(1);
       expect(writes[0]?.ticketID).toBe(ticketA);
-      await expect(page).toHaveURL(new RegExp(`/projects/${projectB}/tickets/${ticketB}$`));
+      await expect(page).toHaveURL(
+        new RegExp(`/projects/${seededB.projectId}/tickets/${ticketB}$`),
+      );
       await expect(description).toHaveText("Original B");
-      const [other] = await session.database.client<{ description: string; version: string }[]>`
-        SELECT description,version FROM kabiro.ticket WHERE id=${ticketB}`;
-      expect(other).toMatchObject({ description: "Original B", version: "1" });
-      await mkdir(".kabiro/test-results/ticket-autosave-ack", { recursive: true });
-      const capture = `.kabiro/test-results/ticket-autosave-ack/held-${switchProject ? "project" : "ticket"}`;
-      await page.screenshot({ path: `${capture}-b-desktop.png` });
-      await page.setViewportSize({ width: 390, height: 844 });
-      await expect(description).toHaveText("Original B");
-      await page.screenshot({ path: `${capture}-b-narrow.png` });
-      await page.setViewportSize({ width: 1440, height: 900 });
+      expect(await ticketDescription(session, ticketB)).toMatchObject({
+        description: "Original B",
+        version: "1",
+      });
       if (switchProject) await selectProjectFromMenu(page, seededA.projectSlug);
       else await goHome();
       await openTicket("Owned Ticket A");
@@ -226,15 +215,8 @@ for (const switchProject of [false, true])
         expectedVersion: acknowledgedVersion,
       });
       await expect
-        .poll(
-          async () =>
-            (
-              await session.database.client<{ description: string }[]>`
-          SELECT description FROM kabiro.ticket WHERE id=${ticketA}`
-            )[0]?.description,
-        )
+        .poll(async () => (await ticketDescription(session, ticketA))?.description)
         .toBe("Newer A text retained while its ACK is held");
-      await page.screenshot({ path: `${capture}-returned-a.png` });
     } finally {
       release.resolve();
       try {
@@ -244,3 +226,56 @@ for (const switchProject of [false, true])
       }
     }
   });
+
+test("Board Ticket creation, People assignment, and Personal Inbox navigation persist cleanly", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const session = await createBrowserSession(page, {
+    mockNoRuntime: "Planning fixture owns no runtime",
+    projectDefaults: { repositoryUrl: "https://example.invalid/planning-inbox.git" },
+  });
+  try {
+    const { projectId, projectSlug } = await session.addProject({
+      name: "Planning & Inbox Proof",
+      slugPrefix: "planning-inbox",
+      membership: { role: "developer", manageProject: true },
+    });
+    const ticketId = await session.addTicket(projectId, {
+      title: "Coordinate Q4 billing rollout",
+      description: "Assign an owner and review launch dependencies.",
+      state: "ready",
+    });
+
+    await selectProjectFromMenu(page, projectSlug);
+    await expect(page.getByRole("region", { name: "Ticket board" })).toBeVisible();
+    await page
+      .locator(".ticket-card-body")
+      .filter({ hasText: "Coordinate Q4 billing rollout" })
+      .click();
+    await expect(page.getByRole("article", { name: "Ticket document", exact: true })).toBeVisible();
+
+    // Assign responsible owner via the Ticket People menu.
+    await page.getByRole("button", { name: "People, add person", exact: true }).click();
+    const peopleDialog = page.getByRole("dialog", { name: "Responsible" });
+    await expect(peopleDialog).toBeVisible();
+    await peopleDialog.getByRole("button", { name: /Administrator/i }).click();
+    await page.keyboard.press("Escape");
+
+    // Verify responsible assignment persisted in PostgreSQL.
+    await expect
+      .poll(async () => {
+        const [row] = await session.database.client<{ responsible_user_id: string | null }[]>`
+          SELECT responsible_user_id FROM kabiro.ticket WHERE id = ${ticketId}
+        `;
+        return row?.responsible_user_id;
+      })
+      .toBe(session.userID);
+
+    // Verify unknown legacy /inbox route falls back cleanly inside the retained desktop shell.
+    await page.goto("/inbox");
+    await expect(page.getByRole("button", { name: "Home", exact: true }).first()).toBeVisible();
+  } finally {
+    await session.dispose(page);
+  }
+});

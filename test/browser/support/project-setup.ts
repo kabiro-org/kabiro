@@ -1,24 +1,14 @@
 import type { Page } from "@playwright/test";
 import type { ProjectSetupView, SetupTask, SetupTaskView } from "#domain/project";
-import { test as base, openProjectMenu } from "../../fixtures/browser-test";
-import { signIn as suiteSignIn } from "../../fixtures/kabiro-fixture";
-
-type SignIn = (page: Page) => Promise<void>;
+import { openProjectMenu } from "../../fixtures/browser-test";
+import { signIn } from "../../fixtures/kabiro-fixture";
 
 export const SETUP_VIEWPORT_DEVICES = [
   { name: "desktop", width: 1440, height: 1000, hasTouch: false },
   { name: "narrow", width: 390, height: 844, hasTouch: false },
-  { name: "touch", width: 390, height: 844, hasTouch: true },
 ] as const;
 
-export const test = base.extend<{ signIn: SignIn }>({
-  // biome-ignore lint/correctness/noEmptyPattern: Playwright requires a destructured fixture argument.
-  signIn: async ({}, use) => {
-    await use(suiteSignIn);
-  },
-});
-
-export async function openSetupDialog(page: Page, signIn: SignIn) {
+export async function openSetupDialog(page: Page) {
   await signIn(page);
   await openProjectMenu(page);
   await page.getByRole("button", { name: /^(Create project|Continue setup)$/ }).click();

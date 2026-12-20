@@ -1,0 +1,249 @@
+import { expect, type Page } from "@playwright/test";
+import { z } from "zod";
+import { chooseSettingsPage, test } from "../fixtures/browser-test";
+import { browserFunction, serverCall } from "../fixtures/server-functions";
+import {
+  buildOtlpTracesPayload,
+  createBrowserSession,
+  openSettingsFromDock,
+  selectProjectFromMenu,
+  signInAs,
+} from "./support/browser-seed";
+import { installDevExSettingsMocks } from "./support/studios";
+
+test.use({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+test.setTimeout(120_000);
+
+let session: Awaited<ReturnType<typeof createBrowserSession>>;
+
+async function postOtlpTraces(page: Page, otlpBaseUrl: string) {
+  const response = await page.request.post(`${otlpBaseUrl}/v1/traces`, {
+    headers: { "content-type": "application/json" },
+    data: buildOtlpTracesPayload(),
+  });
+  expect(response.status()).toBe(200);
+}
+
+test.beforeEach(async ({ page }) => {
+  session = await createBrowserSession(page, {
+    projectDefaults: {
+      repositoryUrl: "https://example.invalid/system.git",
+      desktopBackgroundKey: "the-harvesters",
+    },
+  });
+});
+
+test.afterEach(async ({ page }) => {
+  await session?.dispose(page);
+});
+
+test("Signals endpoint ingests OTLP traces and Monitoring webhooks into 3-tab System Studio with Releases versions", async ({
+  page,
+}) => {
+  const { projectId: projectID } = await session.addProject({
+    name: "OTel Topology Project",
+    slugPrefix: "otel-topo",
+    membership: { role: "developer", manageProject: true },
+  });
+
+  // 1. Open System Studio (3 tabs: Topology, Releases, Signals) -> Signals -> create endpoint
+  await page.goto(`/projects/${projectID}/system`, { waitUntil: "domcontentloaded" });
+  await expect(
+    page.getByRole("button", { name: /OTel Topology Project, open project menu/i }),
+  ).toBeVisible();
+  const systemNav = page.getByRole("navigation", { name: "System studio navigation" });
+  await expect(systemNav.getByRole("button", { name: "Targets", exact: true })).toHaveCount(0);
+  await systemNav.getByRole("button", { name: "Signals", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Inputs & publishing" })).toBeVisible();
+  await page.getByRole("button", { name: "Add endpoint" }).click();
+  await page.locator("form.input-editor input[required]").fill("Prod OTel");
+  await page.locator('form.input-editor button[type="submit"]').click();
+
+  const urlInput = page.locator("section.input-setup-result input[readonly]");
+  await expect(urlInput).toBeVisible();
+  await expect(
+    page.locator("section.input-setup-result").getByRole("button", { name: "Copy export" }),
+  ).toBeVisible();
+  const endpointUrl = await urlInput.inputValue();
+
+  // Ingest OTLP traces AND a Monitoring webhook alert against the live endpoint.
+  await postOtlpTraces(page, endpointUrl);
+  const webhookResponse = await page.request.post(endpointUrl, {
+    headers: { "content-type": "application/json" },
+    data: {
+      title: "High checkout 5xx spike",
+      severity: "critical",
+      service: "support-api",
+      summary: "Checkout error rate exceeded 5% over 5 minutes.",
+    },
+  });
+  expect(webhookResponse.status()).toBe(202);
+
+  await page
+    .locator("section.input-setup-result")
+    .getByRole("button", { name: "Done", exact: true })
+    .click();
+  await expect(page.getByText(/Last received/i)).toBeVisible();
+
+  // 2. Topology renders observed service & datastore nodes + node inspector + real handoffs
+  await page.goto(`/projects/${projectID}/system`, { waitUntil: "domcontentloaded" });
+  await expect(page.getByRole("heading", { name: "System topology" })).toBeVisible();
+  const serviceNode = page.locator('[data-system-node="service:support-api"]');
+  await expect(serviceNode).toBeVisible();
+  await expect(page.locator('[data-system-node="datastore:postgres"]')).toBeVisible();
+  await serviceNode.click();
+  await expect(page.getByRole("button", { name: "Edit with Coding Agent" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Draft Ticket" })).toBeVisible();
+
+  // 3. Releases tab shows OTLP observed live versions without cloud credentials
+  const navAfterReload = page.getByRole("navigation", { name: "System studio navigation" });
+  await navAfterReload.getByRole("button", { name: "Releases", exact: true }).click();
+  await expect(page.getByText("Observed versions via OTLP")).toBeVisible();
+  await expect(page.getByText("support-api").locator("visible=true")).toBeVisible();
+
+  // 4. Draft Ticket handoff opens a properly titled ticket draft
+  await navAfterReload.getByRole("button", { name: "Topology", exact: true }).click();
+  await expect(serviceNode).toBeVisible();
+  await serviceNode.click();
+  await page.getByRole("button", { name: "Draft Ticket" }).click();
+  await expect(page.locator(".ticket-draft-title")).toHaveValue("System update: support-api");
+});
+
+test("Contributor role is fenced from System dock access", async ({ page, browser }) => {
+  const { projectId: projectID } = await session.addProject({
+    name: "Role Fence Project",
+    slugPrefix: "role-fence",
+    membership: { role: "developer", manageProject: true },
+  });
+
+  const contributorEmail = `contributor-${crypto.randomUUID().slice(0, 8)}@system-fence.test`;
+  const contributorPassword = "contributor-fence-password-123";
+  const created = z.object({ id: z.uuid() }).parse(
+    await serverCall(
+      browserFunction(page, "createAccount", {
+        name: "Product Contributor",
+        email: contributorEmail,
+        password: contributorPassword,
+      }),
+    ),
+  );
+  session.trackUser(created.id);
+  await session.addMember(projectID, created.id, "product-contributor", false);
+
+  const contributorContext = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    reducedMotion: "reduce",
+  });
+  try {
+    const contributorPage = await contributorContext.newPage();
+    await signInAs(contributorPage, {
+      email: contributorEmail,
+      password: contributorPassword,
+      waitFor: "desktop",
+    });
+
+    await contributorPage.goto(`/projects/${projectID}`, { waitUntil: "domcontentloaded" });
+    await expect(
+      contributorPage.getByRole("button", { name: "System", exact: true }),
+    ).toBeDisabled();
+  } finally {
+    await contributorContext.close();
+  }
+});
+
+test("Environments, Usage compute tiers, and Releases settings use inline controls without blocking modal popups", async ({
+  page,
+}) => {
+  const projectName = "Inline DevEx Proof";
+  const { projectId: projectID, projectSlug } = await session.addProject({
+    name: projectName,
+    slugPrefix: "inline-devex",
+  });
+  const { candidateSHA, envWrites, usageWrites, releaseWrites } = await installDevExSettingsMocks(
+    page,
+    projectID,
+  );
+
+  await selectProjectFromMenu(page, projectSlug);
+  await expect(page.getByRole("region", { name: "Ticket board" })).toBeVisible();
+  await openSettingsFromDock(page);
+
+  // 1. Environments settings: inline quick-add & inline row editing
+  await chooseSettingsPage(page, "Environments", `Project · ${projectName}`);
+  const envSection = page.getByRole("region", { name: "Project environment" });
+  await expect(envSection).toBeVisible();
+
+  await envSection.getByPlaceholder("API_KEY (or paste .env)").fill("STRIPE_KEY");
+  await envSection.getByPlaceholder("Value").fill("sk_test_inline_123");
+  await envSection.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(envSection.getByRole("article", { name: "STRIPE_KEY" })).toBeVisible();
+  await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+
+  await envSection.getByRole("button", { name: "STRIPE_KEY", exact: true }).click();
+  const inlineEditor = envSection.getByRole("group", { name: "Edit variable" });
+  await expect(inlineEditor).toBeVisible();
+  await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+  await inlineEditor.getByLabel("Verification").click();
+  await inlineEditor.getByRole("button", { name: "Done editing", exact: true }).click();
+  await expect(envSection.getByRole("article", { name: "STRIPE_KEY" })).toContainText(
+    "Runtime · Verification",
+  );
+
+  await envSection.getByRole("button", { name: "Save environment", exact: true }).click();
+  await expect(
+    envSection.getByText("Saved. Restart running workspaces to apply runtime variable changes."),
+  ).toBeVisible();
+  expect(envWrites).toHaveLength(1);
+  expect(envWrites[0]?.variables.map((item) => item.name).sort()).toEqual(["STRIPE_KEY"]);
+
+  // 2. Usage settings: Project Compute Tier selector & sandbox limits
+  await chooseSettingsPage(page, "Usage & limits", "AI & Agents");
+  const usageSection = page.getByRole("region", { name: "Usage & limits" });
+  await expect(usageSection).toBeVisible();
+
+  const tierGroup = usageSection.getByRole("group", { name: "Workspace size" });
+  await expect(tierGroup.getByRole("button", { name: /Lean/ })).toBeVisible();
+  await expect(tierGroup.getByRole("button", { name: /Standard/ })).toBeVisible();
+  await expect(tierGroup.getByRole("button", { name: /Performance/ })).toBeVisible();
+  await tierGroup.getByRole("button", { name: /Performance/ }).click();
+  await expect(tierGroup.getByRole("button", { name: /Performance/ })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await usageSection.getByRole("button", { name: "5", exact: true }).click();
+  await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+
+  await usageSection.getByRole("button", { name: "Save changes", exact: true }).first().click();
+  await expect(usageSection.getByText("Saved. Existing work is retained.")).toBeVisible();
+  expect(usageWrites).toHaveLength(1);
+  expect(usageWrites[0]?.policy).toMatchObject({ computeTier: "large", sandboxes: 5 });
+
+  // 3. Releases settings inside System Studio: inline publish form & inline confirmation
+  await page.goto(`/projects/${projectID}/system`, { waitUntil: "domcontentloaded" });
+  await page
+    .getByRole("navigation", { name: "System studio navigation" })
+    .getByRole("button", { name: /Releases/ })
+    .click();
+
+  const releaseSection = page.getByRole("region", { name: "Project releases" });
+  await expect(releaseSection).toBeVisible();
+  await releaseSection.getByRole("button", { name: "Publish release", exact: true }).click();
+  await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+
+  await releaseSection.getByRole("button", { name: "Minor 1.1.0", exact: true }).click();
+  await expect(releaseSection.getByLabel("Version", { exact: true })).toHaveValue("1.1.0");
+  await releaseSection.getByLabel(/Release notes/).fill("Inline release controls proof.");
+  await releaseSection.getByRole("button", { name: "Review publication", exact: true }).click();
+
+  await expect(page.getByText("Publish 1.1.0?")).toBeVisible();
+  await page.getByRole("button", { name: "Publish version 1.1.0", exact: true }).click();
+
+  await expect(releaseSection.getByText(/Publication requested\./)).toBeVisible();
+  expect(releaseWrites).toEqual([
+    {
+      version: "1.1.0",
+      commitSHA: candidateSHA,
+      notes: "Inline release controls proof.",
+    },
+  ]);
+});

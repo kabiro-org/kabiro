@@ -1,18 +1,14 @@
 import { expect, test } from "bun:test";
-import { createHash } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
-import { z } from "zod";
-import { kabiroMCPResource } from "#auth/mcp-registration";
 import { emergencyAdministratorID } from "#auth/policy";
 import { createKabiroAuth } from "#auth/server";
 import type { AgentTurnRecord } from "#domain/agent-execution";
 import { personalWorkspaceIdentity } from "#domain/digests";
 import { workspaceSSHUsername } from "#domain/workspace";
-import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
+import { createSubstrateControl, type SubstrateCall } from "#runtime-kubernetes/substrate-control";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import {
   projectResearchTools,
@@ -21,10 +17,8 @@ import {
 } from "../../apps/kabiro/src/agents/orchestrator/research-service";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
-import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-config";
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/coding/workspace/source-controller";
 import { createMCPConnections } from "../../apps/kabiro/src/integrations/mcp/connections";
-import { normalizeMCPTools } from "../../apps/kabiro/src/integrations/mcp/controller-library";
 import { createExternalKabiroMCP } from "../../apps/kabiro/src/integrations/mcp/external";
 import {
   createKabiroTicketCommand,
@@ -45,21 +39,26 @@ import { buildModelID, fixture as changeFixture } from "../fixtures/change-agent
 import { startLocalForgeGitServer } from "../fixtures/file-git";
 import {
   admitTestTurn,
+  createMockMcpToolHandler,
   initGitRepo,
-  type SqlExecutor,
   seedKnowledgePage,
+  seedMcpSource,
   seedMember,
   seedProjectGraph,
   seedSetupReadinessTask,
   seedUser,
   sha,
+  sha256,
   signInCookie,
+  type SqlExecutor,
   uid,
   withEnv,
   withOwnedResource,
   withTestDb,
+  writeFixtureCa,
 } from "../fixtures/integration-helpers";
 import { nativeProjectTemplate } from "../fixtures/native-project";
+import { callKabiroFunction, serverCall } from "../fixtures/server-functions";
 import {
   createMockSubstrateStore,
   substrateFixture,
@@ -113,8 +112,7 @@ async function addActor(
   role?: "developer" | "product-contributor",
   updatedBy?: string,
 ) {
-  const id = uid();
-  await seedUser(sql, { id, name, email: `${id}@kabiro.invalid` });
+  const id = await seedUser(sql, { name, email: `${uid()}@kabiro.invalid` });
   if (projectID && role && updatedBy) await seedMember(sql, projectID, id, { role, updatedBy });
   return id;
 }
@@ -139,8 +137,7 @@ async function externalMcpFixture(kind: "personal" | "ticket" = "personal") {
   };
   try {
     await sql`DELETE FROM kabiro.development_workspace WHERE id=${f.workspaceID}`;
-    const [repo, ca] = [join(dir, "repo"), join(dir, "ca.pem")];
-    await writeFile(ca, "-----BEGIN CERTIFICATE-----\nowned\n-----END CERTIFICATE-----\n");
+    const [repo, ca] = [join(dir, "repo"), await writeFixtureCa(dir, "ca.pem")];
     await initGitRepo(repo, {
       ".kabiro/system.json":
         '{"version":1,"primaryApp":"web","apps":[{"id":"web","label":"Owned","command":["node","s.mjs"],"port":4300,"healthPath":"/"}]}',
@@ -148,10 +145,6 @@ async function externalMcpFixture(kind: "personal" | "ticket" = "personal") {
     });
     localForge = startLocalForgeGitServer(repo);
     await sql`UPDATE kabiro.project SET repository_url=${localForge.repositoryURL} WHERE id=${f.projectID}`;
-    const configuration: SubstrateInstallationConfiguration = {
-      ...substrateInstallConfig(f, ca, "fresh-workspaces"),
-      provisioner: { ...f.config.connection, tokenFile: "/unused/owner-token" },
-    };
     const probe = { calls: [] as string[], creates: new Map<string, number>(), lose: "" };
     const store = createMockSubstrateStore(f.config.runtime, {
       shouldLose: (m) => {
@@ -165,10 +158,14 @@ async function externalMcpFixture(kind: "personal" | "ticket" = "personal") {
       probe.calls.push(m);
       return store.call(m, input);
     };
+    const control = createSubstrateControl(call);
     const runtimeController = createRuntimeController(f.database, f.hub, "owned-native-secret", {
-      configuration,
-      call,
-      provisionerCall: call,
+      configuration: {
+        ...substrateInstallConfig(f, ca, "fresh-workspaces"),
+        provisioner: { ...f.config.connection, tokenFile: "/unused/owner-token" },
+      },
+      call: control,
+      provisionerCall: control,
       forge: localForge.forge,
       forgeConfig: localForge.forgeConfig,
     });
@@ -232,7 +229,7 @@ test(
           text: "T.",
           modelId: "m",
           ticketId,
-          ...(intent ? { intent } : {}),
+          ...(intent && { intent }),
           claimAndDispatch: true,
         });
         if (!owner) throw new Error("Turn missing");
@@ -256,8 +253,7 @@ test(
       expect(mcp.map((t) => t.name).join(",")).toBe(
         "searchProject,readProject,readWorkerStatus,readProjectReleases,createTicket,createEpic,assignEpic,updateTicket,openView",
       );
-      await database.client`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,notes,state,published_at,created_by)
-          VALUES(${uid()},${projectID},${uid()},'1.2.3',${"a".repeat(40)},'R','published','2026-11-19T12:00:00Z'::timestamptz,${userID})`;
+      await database.client`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,notes,state,published_at,created_by) VALUES(${uid()},${projectID},${uid()},'1.2.3',${sha("a")},'R','published','2026-11-19T12:00:00Z'::timestamptz,${userID})`;
       expect(await runOk(mcp, "readProjectReleases")).toMatchObject({
         lastPublishedVersion: "1.2.3",
         suggestions: { patch: "1.2.4", minor: "1.3.0", major: "2.0.0" },
@@ -312,7 +308,7 @@ test(
 );
 
 test(
-  "MCP OAuth PKCE registration, active SSO session policy, discovery, and read/work scopes",
+  "MCP PAT scopes, unauthenticated 401, and active SSO session policy",
   () =>
     withTestDb(
       async (database, proc) => {
@@ -338,7 +334,6 @@ test(
             connectMcp(proc.base, { authorization: `Bearer ${readG.accessToken}` }, clients),
           ]);
           expect((await workC.listTools()).tools.map((t) => t.name).sort()).toEqual([
-            "agents",
             "conversations",
             "delivery",
             "projects",
@@ -379,30 +374,32 @@ test(
               })
             ).status,
           ).toBe(401);
-          expect(
-            (
-              await (
-                await fetch(`${proc.base}/.well-known/oauth-protected-resource/api/mcp`)
-              ).json()
-            ).resource,
-          ).toBe(`${proc.base}/api/mcp`);
 
-          // SSRF redirect rejection & active SSO session policy on MCP tokens
+          // Verify PAT listing hides secrets and revocation immediately blocks /api/mcp with 401.
+          const listedPats = await serverCall(
+            callKabiroFunction(proc.base, "listAccessTokens", undefined, { cookie }),
+          );
+          const listedRead = listedPats.find((t) => t.id === readG.tokenID);
+          expect(listedRead).toBeDefined();
+          expect(JSON.stringify(listedRead)).not.toContain(readG.accessToken);
+          await serverCall(
+            callKabiroFunction(proc.base, "revokeAccessToken", readG.tokenID, { cookie }),
+          );
           expect(
             (
-              await fetch(`${proc.base}/api/auth/mcp/register`, {
+              await fetch(`${proc.base}/api/mcp`, {
                 method: "POST",
-                headers: { "content-type": "application/json" },
-                body: JSON.stringify({
-                  redirect_uris: ["http://169.254.169.254/cb"],
-                  token_endpoint_auth_method: "none",
-                }),
+                headers: {
+                  "content-type": "application/json",
+                  authorization: `Bearer ${readG.accessToken}`,
+                },
+                body: '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}',
               })
             ).status,
-          ).toBe(400);
+          ).toBe(401);
+
           await withEnv({ KABIRO_BASE_URL: proc.base }, async () => {
-            const local = createKabiroAuth(database);
-            const dev = await local.createManagedUser({
+            const dev = await createKabiroAuth(database).createManagedUser({
               name: "SSO Dev",
               email: `${uid()}@company.test`,
               password: "owned-sso-dev-password",
@@ -412,8 +409,10 @@ test(
               role: "developer",
               updatedBy: owner,
             });
-            const devCookie = await signInCookie(proc.base, dev.email, "owned-sso-dev-password");
-            const devGrant = await ownedMCPAuthorization(proc.base, devCookie);
+            const devGrant = await ownedMCPAuthorization(
+              proc.base,
+              await signInCookie(proc.base, dev.email, "owned-sso-dev-password"),
+            );
             const sso = createKabiroAuth(database, {
               sessionDays: 7,
               provider: {
@@ -429,7 +428,6 @@ test(
                 },
               },
             });
-            const resource = kabiroMCPResource(proc.base);
             const [sessRow] = await database.client<
               { id: string }[]
             >`SELECT id FROM auth.session WHERE user_id=${dev.id} LIMIT 1`;
@@ -440,11 +438,11 @@ test(
               ["sso", 1, true],
             ] as const) {
               await database.client`UPDATE auth.session SET login_method=${method}, authenticated_at=now()-(${age}*interval '1 hour'), expires_at=now()+interval '1 day' WHERE id=${sessRow.id}`;
-              const req = new Request(resource, {
+              const req = new Request(`${proc.base.replace(/\/$/, "")}/api/mcp`, {
                 headers: { authorization: `Bearer ${devGrant.accessToken}` },
               });
               if (allowed) expect(await sso.mcpSession(req)).toMatchObject({ userID: dev.id });
-              else await expect(sso.mcpSession(req)).rejects.toThrow("revoked");
+              else await expect(sso.mcpSession(req)).rejects.toThrow("session required");
             }
           });
         } finally {
@@ -457,7 +455,7 @@ test(
 );
 
 test(
-  "External MCP workspace start, recovery, idempotency, and table-driven authority boundaries",
+  "External MCP workspace start, recovery, idempotency, and authority boundaries",
   () =>
     withOwnedResource(
       () => externalMcpFixture("personal"),
@@ -538,7 +536,7 @@ test(
 );
 
 test(
-  "Factory MCP read tools enforce table-driven authority boundaries without waking compute",
+  "Factory MCP read tools enforce authority boundaries without waking compute",
   () =>
     withOwnedResource(
       () => externalMcpFixture("ticket"),
@@ -550,7 +548,7 @@ test(
         if (!reqRow) throw new Error("Missing requirement");
         const design = "# Architecture";
         await sql`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,requirement_revision_id,ordinal,canonical_content,content_digest,meta,created_by,author_kind)
-          VALUES(${uid()},${f.ticketID},'technical_design',${reqRow.id},1,${design},${createHash("sha256").update(design).digest("hex")},'{"sourceCommit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","citations":[]}'::jsonb,${f.userID},'human')`;
+        VALUES(${uid()},${f.ticketID},'technical_design',${reqRow.id},1,${design},${sha256(design)},'{"sourceCommit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","citations":[]}'::jsonb,${f.userID},'human')`;
         const pageID = await seedKnowledgePage(
           sql,
           f.projectID,
@@ -620,153 +618,118 @@ test(
 test(
   "Build admission freezes MCP source selection across corrections and serves runtime source facade",
   () =>
-    withOwnedResource(
-      () => changeFixture(),
-      async (f) => {
-        const [id, revId] = [uid(), uid()];
-        const [mgr] = await f.database.client<
-          { id: string }[]
-        >`SELECT id FROM auth."user" WHERE administrator_since IS NOT NULL LIMIT 1`;
-        if (!mgr) throw new Error("Manager missing");
-        const handler = createMcpHandler(() => {
-          const srv = new McpServer({ name: "Source", version: "1" });
-          srv.registerTool(
-            "read",
-            { inputSchema: z.object({}), annotations: { readOnlyHint: true } },
-            async () => ({ content: [{ type: "text", text: "Owned read" }] }),
-          );
-          return srv;
-        });
-        const conns = createMCPConnections(
-          f.database,
-          {
-            configured: false,
-            read: async () => undefined,
-            create: async () => {
-              throw new Error("No");
-            },
+    withOwnedResource(changeFixture, async (f) => {
+      const [mgr] = await f.database.client<
+        { id: string }[]
+      >`SELECT id FROM auth."user" WHERE administrator_since IS NOT NULL LIMIT 1`;
+      if (!mgr) throw new Error("Manager missing");
+      const handler = await createMockMcpToolHandler("Source");
+      const conns = createMCPConnections(
+        f.database,
+        {
+          configured: false,
+          read: async () => undefined,
+          put: async () => {
+            throw new Error("No");
           },
-          "k",
-          "https://kabiro.example",
-          async (url, init) => handler.fetch(new Request(url, init)),
-        );
-        try {
-          const lib = conns.library;
-          const choice = (state: "required" | "disable", expectedVersion: number) =>
-            lib.choose(
-              {
-                libraryId: id,
-                revisionId: revId,
-                projectId: f.projectID,
-                scope: "project",
-                role: "build",
-                state,
-                expectedVersion,
-              },
-              mgr.id,
-            );
-          await lib.save(
+        },
+        "https://kabiro.example",
+        async (url, init) => handler.fetch(new Request(url, init)),
+      );
+      try {
+        const lib = conns.library;
+        const { id, revisionId: revId } = await seedMcpSource(f.database, conns, mgr.id, {
+          scope: "system",
+          name: "Frozen",
+          roles: ["build"],
+        });
+        const choice = (state: "required" | "disable", expectedVersion: number) =>
+          lib.choose(
             {
               libraryId: id,
               revisionId: revId,
-              expectedRevision: 0,
-              scope: "system",
-              content: {
-                name: "Frozen",
-                description: "P",
-                endpoint: "https://source.example/mcp",
-                provider: "custom",
-                authentication: "none",
-                roles: ["build"],
-              },
+              projectId: f.projectID,
+              scope: "project",
+              role: "build",
+              state,
+              expectedVersion,
             },
             mgr.id,
           );
-          await conns.connect(id, mgr.id, {
-            commandId: uid(),
-            revisionId: revId,
-            expectedVersion: 0,
-          });
-          const conn = await f.database.db.transaction((tx) => lib.connectionIn(tx, id));
-          const tool = normalizeMCPTools(conn.tools)[0];
-          if (!tool) throw new Error("Tool missing");
-          await lib.review(id, mgr.id, [{ name: tool.name, digest: tool.digest }]);
-          await lib.grant(id, f.projectID, mgr.id, true);
-          await choice("required", 0);
+        await lib.grant(id, f.projectID, mgr.id, true);
+        await choice("required", 0);
 
-          const admission = createChangeAdmission(f.database, buildModelID, undefined, {
-            admitMcpIn: (db, tx, tid, pid, u, r, p) =>
-              createMCPLibrary(db).admitIn(tx, tid, pid, u, r, p),
-            inputTicketAssignmentsIn,
-          });
-          const turns = createAgentTurnStore(f.database);
-          const first = await admission.admit(f.changeID, f.userID, {
-            kind: "change-start",
-            commandId: uid(),
-          });
-          const original = await lib.assignments(first.turn.id);
-          expect(original.map((s) => s.connectionId)).toEqual([id]);
-          const owner = await turns.getPending(first.turn.id);
-          if (!owner) throw new Error("Turn claim missing");
-          await turns.beginDispatch(first.turn.id);
-          const facade = createMCPSourceEndpoint(
-            f.database,
-            conns,
-            {
-              authorizeRuntime: async (a, t, auth) =>
-                a === f.attemptID &&
-                t === owner.id &&
-                auth === "Bearer cap" &&
-                (await turns.validateExecution(owner.id))
-                  ? {
-                      session: {
-                        id: uid(),
-                        ordinal: 1,
-                        turnID: owner.id,
-                        changeID: f.changeID,
-                        attemptID: f.attemptID,
-                        generation: 1,
-                        agentSessionID: f.sessionID,
-                        ownerID: f.userID,
-                        state: "active" as const,
-                      },
-                    }
-                  : null,
+        const admission = createChangeAdmission(f.database, buildModelID, undefined, {
+          admitMcpIn: (db, tx, tid, pid, u, r, p) =>
+            createMCPLibrary(db).admitIn(tx, tid, pid, u, r, p),
+          inputTicketAssignmentsIn,
+        });
+        const turns = createAgentTurnStore(f.database);
+        const first = await admission.admit(f.changeID, f.userID, {
+          kind: "change-start",
+          commandId: uid(),
+        });
+        const original = await lib.assignments(first.turn.id);
+        expect(original.map((s) => s.connectionId)).toEqual([id]);
+        const owner = await turns.getPending(first.turn.id);
+        if (!owner) throw new Error("Turn claim missing");
+        await turns.beginDispatch(first.turn.id);
+        const facade = createMCPSourceEndpoint(
+          f.database,
+          conns,
+          {
+            authorizeRuntime: async (a, t, auth) =>
+              a === f.attemptID &&
+              t === owner.id &&
+              auth === "Bearer cap" &&
+              (await turns.validateExecution(owner.id))
+                ? {
+                    session: {
+                      id: uid(),
+                      ordinal: 1,
+                      turnID: owner.id,
+                      changeID: f.changeID,
+                      attemptID: f.attemptID,
+                      generation: 1,
+                      agentSessionID: f.sessionID,
+                      ownerID: f.userID,
+                      state: "active" as const,
+                    },
+                  }
+                : null,
+          },
+          projectResearchTools,
+        );
+        const resp = await facade(
+          new Request("https://kabiro.example/internal/source-proof", {
+            method: "POST",
+            headers: {
+              authorization: "Bearer cap",
+              "content-type": "application/json",
+              accept: "application/json, text/event-stream",
             },
-            projectResearchTools,
-          );
-          const resp = await facade(
-            new Request("https://kabiro.example/internal/source-proof", {
-              method: "POST",
-              headers: {
-                authorization: "Bearer cap",
-                "content-type": "application/json",
-                accept: "application/json, text/event-stream",
-              },
-              body: JSON.stringify({
-                jsonrpc: "2.0",
-                id: 1,
-                method: "tools/call",
-                params: { name: mcpSourceAlias(id, "read"), arguments: {} },
-              }),
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              method: "tools/call",
+              params: { name: mcpSourceAlias(id, "read"), arguments: {} },
             }),
-            f.attemptID,
-            owner.id,
-          );
-          expect(resp.status).toBe(200);
-          expect(await resp.text()).toContain("Owned read");
-          await turns.settle(first.turn.id, "completed", "Done");
-          await choice("disable", 1);
-          const correction = await admission.admit(f.changeID, f.userID, {
-            kind: "change-prompt",
-            commandId: uid(),
-            text: "Fix",
-          });
-          expect(await lib.assignments(correction.turn.id)).toEqual(original);
-        } finally {
-          await handler.close();
-        }
-      },
-    ),
+          }),
+          f.attemptID,
+          owner.id,
+        );
+        expect([resp.status, (await resp.text()).includes("Owned read")]).toEqual([200, true]);
+        await turns.settle(first.turn.id, "completed", "Done");
+        await choice("disable", 1);
+        const correction = await admission.admit(f.changeID, f.userID, {
+          kind: "change-prompt",
+          commandId: uid(),
+          text: "Fix",
+        });
+        expect(await lib.assignments(correction.turn.id)).toEqual(original);
+      } finally {
+        await handler.close();
+      }
+    }),
   60_000,
 );

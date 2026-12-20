@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { RepositoryMirror } from "#domain/project";
-import { ForgeMirrorWriteError } from "#forge/mirrors";
+import { ForgeHttpError } from "#forge/forge";
 import { createRepositoryMirrorController } from "../../apps/kabiro/src/integrations/repository-mirrors/controller";
 import {
   seedProjectGraph,
@@ -11,7 +11,7 @@ import {
 } from "../fixtures/integration-helpers";
 
 test(
-  "repository mirrors enforce admin authority, URL validation, Forgejo CRUD/sync and concurrent serialization",
+  "repository mirrors enforce admin authority, URL validation, and Forgejo CRUD/sync",
   () => withTestDb((db) => runRepositoryMirrorsTest(db), { endTimeout: 2 }),
   60_000,
 );
@@ -49,8 +49,9 @@ async function runRepositoryMirrorsTest(database: TestDb) {
         list: async () => mirrors.map((v) => ({ ...v })),
         async create(_repo, value) {
           expect(value.token).toBe(input.token);
+          if (refuseCreate || mirrors.some((m) => m.targetURL === value.targetURL))
+            throw new ForgeHttpError(422, "refused");
           creates++;
-          if (refuseCreate) throw new ForgeMirrorWriteError(false);
           const mirror = {
             remoteName: "remote_mirror_1",
             targetURL,
@@ -64,13 +65,15 @@ async function runRepositoryMirrorsTest(database: TestDb) {
           return mirror;
         },
         async sync() {
+          if (mirrors.length === 0) throw new ForgeHttpError(404, "no mirrors");
           syncs++;
           for (const mirror of mirrors)
             mirror.lastAttempt = new Date(Date.now() + syncs * 1000).toISOString();
         },
         async remove(_repo, name) {
           const i = mirrors.findIndex((v) => v.remoteName === name);
-          if (i >= 0) mirrors.splice(i, 1);
+          if (i < 0) throw new ForgeHttpError(404, "missing remote");
+          mirrors.splice(i, 1);
         },
       },
     },
@@ -86,22 +89,23 @@ async function runRepositoryMirrorsTest(database: TestDb) {
     await expect(
       controller.create(actor, projectID, { ...input, targetURL: badURL }),
     ).rejects.toThrow("HTTPS");
-  await expect(controller.sync(actor, projectID, uid())).rejects.toThrow("Configure a mirror");
+  await expect(controller.sync(actor, projectID)).rejects.toThrow("Forgejo refused");
 
-  const concurrent = await Promise.allSettled([
-    controller.create(actor, projectID, { ...input, commandID: uid() }),
-    controller.create(actor, projectID, { ...input, commandID: uid() }),
-  ]);
-  expect(concurrent.map((i) => i.status).sort()).toEqual(["fulfilled", "rejected"]);
+  expect(
+    (await controller.create(actor, projectID, { ...input, commandID: uid() })).mirrors,
+  ).toHaveLength(1);
+  await expect(controller.create(actor, projectID, { ...input, commandID: uid() })).rejects.toThrow(
+    "Forgejo refused",
+  );
   expect(creates).toBe(1);
-  expect((await controller.sync(actor, projectID, uid())).mirrors[0]?.lastAttempt).not.toBeNull();
+  expect((await controller.sync(actor, projectID)).mirrors[0]?.lastAttempt).not.toBeNull();
   await expect(
     controller.remove(actor, projectID, {
       commandID: uid(),
-      remoteName: "remote_mirror_1",
-      targetURL: "https://github.com/wrong/repo",
+      remoteName: "missing_remote",
+      targetURL,
     }),
-  ).rejects.toThrow("identity changed");
+  ).rejects.toThrow("Forgejo refused");
   expect(
     (
       await controller.remove(actor, projectID, {

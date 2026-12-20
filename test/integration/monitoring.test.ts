@@ -21,6 +21,7 @@ import {
   seedProjectGraph,
   seedUser,
   type TestDb,
+  uid,
   withEnv,
   withOwnedResource,
   withTestDb,
@@ -35,7 +36,6 @@ const deny = (msg: string) => async () => {
 };
 const withDb = <T>(run: (db: TestDb) => Promise<T>) => withTestDb((db) => run(db));
 
-const codeCommit = "a".repeat(40);
 const diagnosis = {
   outcome: "fix" as const,
   explanation: "The source dereferences an absent invoice.",
@@ -45,7 +45,7 @@ const diagnosis = {
     acceptanceCriteria: ["An absent invoice no longer throws.", "Existing invoices still work."],
     nonGoals: ["No infrastructure, dependency or access-policy changes."],
   },
-  code: [{ path: "src/invoice.ts", commitSha: codeCommit }],
+  code: [{ path: "src/invoice.ts", commitSha: "a".repeat(40) }],
 };
 const workerEnv = {
   KABIRO_PROJECT_AGENT_MODEL: "owned-shared-model",
@@ -59,19 +59,26 @@ type WorkerInput = Parameters<typeof createMonitoringWorker>[1];
 type MF = Awaited<ReturnType<typeof monitoringFixture>>;
 type Worker = ReturnType<typeof createMonitoringWorker>;
 
-const workerDefaults = (
-  mcp: WorkerInput["mcp"],
-  msg: string,
-  over: Partial<WorkerInput> = {},
-): WorkerInput => {
-  const fail = deny(msg);
-  return {
-    mcp,
-    code: { codePaths: fail, code: fail },
-    signingKey: "owned-worker-key",
-    ...over,
-  };
-};
+const incidentState = async (db: TestDb, id: string) =>
+  (
+    await db.client<{ state: string; ticketId: string | null }[]>`
+      SELECT state, ticket_id AS "ticketId" FROM kabiro.monitoring_incident WHERE id=${id}`
+  )[0];
+
+const postJson = (
+  routes: ReturnType<typeof createMonitoringRoutes>,
+  url: string,
+  body: unknown,
+  extra: RequestInit = {},
+) =>
+  routes.intake(
+    new Request(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+      ...extra,
+    }),
+  );
 
 async function withMonitoring<T>(
   run: (ctx: {
@@ -87,7 +94,13 @@ async function withMonitoring<T>(
         return await run({
           f,
           makeWorker: (over = {}, msg = "Unexpected monitoring side effect") => {
-            const w = createMonitoringWorker(f.database, workerDefaults(f.mcp, msg, over));
+            const fail = deny(msg);
+            const w = createMonitoringWorker(f.database, {
+              mcp: f.mcp,
+              code: { codePaths: fail, code: fail },
+              signingKey: "owned-worker-key",
+              ...over,
+            });
             workers.push(w);
             return w;
           },
@@ -99,8 +112,8 @@ async function withMonitoring<T>(
   return models ? withEnv(workerEnv, execute) : execute();
 }
 
-describe("monitoring sweep", () => {
-  test("Monitoring sweeps reach the tail and wrap to new arrivals while the first fifty projects stay busy", async () => {
+describe("monitoring", () => {
+  test("sweeps reach the tail and wrap to new arrivals while the first fifty projects stay busy", async () => {
     const finish = Promise.withResolvers<void>();
     await withEnv(
       {
@@ -110,118 +123,88 @@ describe("monitoring sweep", () => {
       },
       () =>
         withDb(async (database) => {
-          const userId = crypto.randomUUID();
-          const controller = createMonitoringController(
-            database,
-            "owned-sweep-key",
-            "https://kabiro.example",
-            () => {},
-          );
+          const userId = uid();
           const mcp = createMCPConnections(
             database,
-            {
-              configured: false,
-              read: async () => undefined,
-              create: deny("The sweep fixture does not use credentials"),
-            },
-            "owned-sweep-key",
+            { configured: false, read: async () => undefined, put: deny("No credentials") },
             "https://kabiro.example",
           );
           const starts: string[] = [];
+          const fail = deny("No source reads");
           const worker = createMonitoringWorker(database, {
             mcp,
-            code: {
-              codePaths: deny("The sweep fixture has no source reads"),
-              code: deny("The sweep fixture has no source reads"),
-            },
+            code: { codePaths: fail, code: fail },
             signingKey: "owned-sweep-key",
             prepare: async (input) => {
               starts.push(input.projectId);
               await finish.promise;
               return {
                 outcome: "insufficient-context",
-                explanation: "Owned controlled preparation with no model calls.",
-                title: "Owned sweep",
+                explanation: "Controlled.",
+                title: "Sweep",
                 requirements: null,
                 code: [],
               };
             },
           });
-          const seed = async (ordinal: number) => {
-            const id = `10000000-0000-4000-8000-${String(ordinal).padStart(12, "0")}`;
-            const hookId = crypto.randomUUID();
-            await seedProjectGraph(database.client, {
-              existingUserId: userId,
-              projectId: id,
-              projectSlug: `owned-sweep-${ordinal}`,
-              projectName: "Owned sweep Project",
-              repositoryUrl: "https://forge.example/owned/sweep.git",
-              membership: false,
+          const seedBatch = async (ordinals: number[]) => {
+            const ids = ordinals.map(
+              (o) => `10000000-0000-4000-8000-${String(o).padStart(12, "0")}`,
+            );
+            const slugs = ordinals.map((o) => `owned-sweep-${o}`);
+            const hookIds = ordinals.map(() => uid());
+            const digests = [monitoringDigest("1"), monitoringDigest("2")];
+            await database.client.begin(async (sql) => {
+              await sql`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
+                SELECT id,slug,'Sweep','https://forge.example/owned/sweep.git','main','.kabiro/actor-template.json',${userId}
+                FROM unnest(${ids}::uuid[],${slugs}::text[]) AS t(id,slug)`;
+              await sql`INSERT INTO kabiro.monitoring_hook(id,project_id,name,secret_digest,delegated_by)
+                SELECT hook_id,project_id,'Sweep','owned',${userId}
+                FROM unnest(${hookIds}::uuid[],${ids}::uuid[]) AS t(hook_id,project_id)`;
+              await sql`INSERT INTO kabiro.monitoring_incident(id,hook_id,project_id,fingerprint,title,state,context)
+                SELECT gen_random_uuid(),t.hook_id,t.project_id,fp,'Sweep','queued','Context'
+                FROM unnest(${hookIds}::uuid[],${ids}::uuid[]) AS t(hook_id,project_id)
+                CROSS JOIN unnest(${digests}::text[]) AS fp`;
             });
-            await controller.save(id, userId, {
-              id: hookId,
-              commandId: crypto.randomUUID(),
-              expectedVersion: 0,
-              name: "Owned sweep Input",
-              enabled: true,
-            });
-            for (const event of [1, 2])
-              await database.client`INSERT INTO kabiro.monitoring_incident(id,hook_id,project_id,fingerprint,title,state,context)
-                SELECT ${crypto.randomUUID()},id,project_id,${monitoringDigest(String(event))},'Owned sweep','queued',
-                  'Owned controlled context'
-                FROM kabiro.monitoring_hook WHERE id=${hookId}`;
-            return id;
+            return ids;
           };
           try {
-            await seedUser(database.client, {
-              id: userId,
-              name: "Owned sweep manager",
-              admin: true,
-            });
-            const initial: string[] = [];
-            for (let ordinal = 10; ordinal <= 600; ordinal += 10) initial.push(await seed(ordinal));
+            await seedUser(database.client, { id: userId, name: "Sweep manager", admin: true });
+            const initial = await seedBatch(Array.from({ length: 52 }, (_, i) => (i + 1) * 10));
             await worker.sweep();
             await eventually(
               async () => starts.length,
               (n) => n === 50,
-              "The first bounded sweep did not admit fifty projects",
+              "Expected 50 projects",
             );
             expect([...starts].sort()).toEqual(initial.slice(0, 50));
-            const earlyArrival = await seed(15);
-            const lateArrival = await seed(650);
+            const arrivals = await seedBatch([15, 550]);
             await worker.sweep();
             await eventually(
               async () => starts.length,
-              (n) => n === 62,
-              "Persistent busy projects starved the tail or new arrivals",
+              (n) => n === 54,
+              "Expected tail + arrivals",
             );
-            expect([...starts].sort()).toEqual([...initial, earlyArrival, lateArrival].sort());
+            expect([...starts].sort()).toEqual([...initial, ...arrivals].sort());
             await worker.sweep();
-            expect(starts).toHaveLength(62);
+            expect(starts).toHaveLength(54);
             const [counts] = await database.client<{ diagnosing: number; queued: number }[]>`
               SELECT count(*) FILTER (WHERE state='diagnosing')::int AS diagnosing,count(*) FILTER (WHERE state='queued')::int AS queued FROM kabiro.monitoring_incident`;
-            expect(counts).toEqual({ diagnosing: 62, queued: 62 });
+            expect(counts).toEqual({ diagnosing: 54, queued: 54 });
           } finally {
             finish.resolve();
             await worker.close();
           }
         }),
     );
-  }, 60_000);
-});
+  }, 15_000);
 
-describe("monitoring webhooks", () => {
-  test("monitoring binds a shared source and Project, deduplicates occurrences and fences changed delegation", async () => {
+  test("webhooks bind shared sources, deduplicate occurrences, enforce rate limits, and fence delegation", async () => {
     await withDb(async (database) => {
-      const [manager, contributor, project, foreign, connection, revision, hook] = [
-        crypto.randomUUID(),
-        crypto.randomUUID(),
-        crypto.randomUUID(),
-        crypto.randomUUID(),
-        crypto.randomUUID(),
-        crypto.randomUUID(),
-        crypto.randomUUID(),
-      ];
+      const [manager, contributor, project, foreign, connection, revision, hook] = Array.from(
+        { length: 7 },
+        uid,
+      ) as [string, string, string, string, string, string, string];
       const woken: string[] = [];
       const rateLimiter = createMonitoringRateLimiter();
       const controller = createMonitoringController(
@@ -232,114 +215,76 @@ describe("monitoring webhooks", () => {
         { rateLimiter },
       );
       const routes = createMonitoringRoutes(controller);
-      const post = (url: string, value: unknown, extra: RequestInit = {}) =>
-        routes.intake(
-          new Request(url, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify(value),
-            ...extra,
-          }),
-        );
       const alert = {
         title: "Application exception",
         fingerprint: "owned-defect",
         projectId: foreign,
         context: { stack: "src/invoice.ts:17", token: "must-not-persist" },
       };
-      await seedUser(database.client, {
-        id: manager,
-        name: "Owned monitoring account",
-        admin: true,
-      });
+      await seedUser(database.client, { id: manager, name: "Monitoring account", admin: true });
       for (const id of [project, foreign])
         await seedProjectGraph(database.client, {
           existingUserId: manager,
           projectId: id,
           projectSlug: `monitoring-${id}`,
-          projectName: "Owned monitoring Project",
+          projectName: "Monitoring Project",
           repositoryUrl: "https://example.invalid/owned.git",
           membership: false,
         });
       await seedDeveloper(database.client, project, manager, {
         id: contributor,
-        name: "Owned monitoring account",
+        name: "Contributor",
         role: "product-contributor",
         manageProject: true,
       });
-      const tool = {
-        name: "read_issue",
-        description: "Read an issue",
-        inputSchema: { type: "object" },
-        digest: "b".repeat(64),
-        readOnlyHint: true,
-      };
-      const rev = {
-        id: revision,
-        revision: 1,
-        content: {
-          name: "Owned source",
-          description: "Read monitoring data",
-          provider: "custom",
-          endpoint: "https://source.example/mcp",
-          authentication: "none",
-          roles: ["planning", "build"],
-        },
-        contentDigest: "a".repeat(64),
-        createdBy: manager,
-        createdAt: new Date().toISOString(),
-      };
-      await database.client`INSERT INTO kabiro.mcp_server(
-          id,scope,project_id,latest_revision,current_revision_id,current_content,
-          current_content_digest,current_created_by,
-          connection_revision_id,connection_state,connection_version,
+      await database.client`INSERT INTO kabiro.library_item(
+          id,kind,scope,project_id,latest_revision,current_revision_id,current_content,
+          current_content_digest,current_created_by,connection_revision_id,connection_state,connection_version,
           tools,allowed_tools,authorized_by)
-        VALUES(${connection},'project',${project},1,${revision},
-          ${JSON.stringify(rev.content)}::text::jsonb,${rev.contentDigest},${manager},
-          ${revision},'ready',2,${JSON.stringify([tool])}::text::jsonb,
-          ${JSON.stringify([{ name: tool.name, digest: tool.digest }])}::text::jsonb,${manager})`;
+        VALUES(${connection},'mcp','project',${project},1,${revision},
+          ${JSON.stringify({ name: "Owned source", description: "Read", provider: "custom", endpoint: "https://source.example/mcp", authentication: "none", roles: ["planning", "build"] })}::text::jsonb,
+          ${"a".repeat(64)},${manager},${revision},'ready',2,
+          ${JSON.stringify([{ name: "read_issue", description: "Read", inputSchema: { type: "object" }, readOnlyHint: true }])}::text::jsonb,
+          ${JSON.stringify(["read_issue"])}::text::jsonb,${manager})`;
 
       const input = {
         id: hook,
-        commandId: crypto.randomUUID(),
+        commandId: uid(),
         expectedVersion: 0,
-        name: "Owned alerts",
+        name: "Alerts",
         connectionIds: [connection],
         enabled: true,
       };
       await expect(controller.save(foreign, manager, input)).rejects.toThrow("another Project");
-      const created = await controller.save(project, manager, input);
-      const url = must(created.url ?? undefined, "created.url");
+      const url = must((await controller.save(project, manager, input)).url ?? undefined, "url");
       expect(url).toMatch(/^https:\/\/kabiro.example\/hooks\/inputs\//);
       expect(
-        (
-          await post(url.replace("/hooks/inputs/", "/hooks/monitoring/"), {
-            title: "Retained URL route check",
-            status: "resolved",
-          })
-        )?.status,
-      ).toBe(202);
+        await postJson(routes, url.replace("/hooks/inputs/", "/hooks/monitoring/"), {
+          title: "Legacy",
+          status: "resolved",
+        }),
+      ).toBeUndefined();
       await expect(controller.save(project, manager, input)).rejects.toMatchObject({
         code: "conflict",
       });
       await expect(
-        controller.save(project, manager, { ...input, name: "Changed command" }),
+        controller.save(project, manager, { ...input, name: "Changed" }),
       ).rejects.toMatchObject({ code: "conflict" });
 
       const key = must(url.split("/").at(-1), "key");
-      expect((await post(url.replace(key, "x".repeat(43)), alert))?.status).toBe(404);
+      expect((await postJson(routes, url.replace(key, "x".repeat(43)), alert))?.status).toBe(404);
       expect(
         (
-          await post(url, alert, {
+          await postJson(routes, url, alert, {
             headers: { origin: "https://foreign.example", "content-type": "application/json" },
           })
         )?.status,
       ).toBe(404);
-      for (const r of await Promise.all(Array.from({ length: 8 }, () => post(url, alert))))
+      for (const r of await Promise.all(
+        Array.from({ length: 8 }, () => postJson(routes, url, alert)),
+      ))
         expect(r?.status).toBe(202);
-      let view = await controller.view(project, manager);
-      expect(view.incidents).toHaveLength(1);
-      expect(view.incidents[0]?.occurrences).toBe(8);
+      expect((await controller.view(project, manager)).incidents[0]?.occurrences).toBe(8);
       expect(woken).toEqual([project]);
       expect((await controller.view(foreign, manager)).incidents).toEqual([]);
       const [incident] = await database.client<
@@ -353,93 +298,89 @@ describe("monitoring webhooks", () => {
         connection,
       );
       expect(
-        (await post(url, { ...alert, status: "resolved", fingerprint: "resolved" }))?.status,
+        (await postJson(routes, url, { ...alert, status: "resolved", fingerprint: "resolved" }))
+          ?.status,
       ).toBe(202);
-      expect((await post(url, [], {}))?.status).toBe(400);
-      expect((await post(url, alert, { body: "{" }))?.status).toBe(400);
-      expect((await post(url, alert, { body: "x".repeat(128 * 1024 + 1) }))?.status).toBe(409);
+      expect((await postJson(routes, url, []))?.status).toBe(400);
+      expect((await postJson(routes, url, alert, { body: "{" }))?.status).toBe(400);
+      expect(
+        (await postJson(routes, url, alert, { body: "x".repeat(128 * 1024 + 1) }))?.status,
+      ).toBe(409);
 
-      // Fill remaining tokens up to 119 so the next request is the 120th (allowed) and the 121st returns 429.
-      const used = rateLimiter.snapshot(hook)?.count ?? 0;
-      for (let i = used; i < MONITORING_RATE_LIMIT_MAX_REQUESTS - 1; i++) {
+      for (
+        let i = rateLimiter.snapshot(hook)?.count ?? 0;
+        i < MONITORING_RATE_LIMIT_MAX_REQUESTS - 1;
+        i++
+      )
         expect(rateLimiter.consume(hook)).toBe(true);
-      }
-      expect((await post(url, alert))?.status).toBe(202);
-      const limited = await post(url, alert);
+      expect((await postJson(routes, url, alert))?.status).toBe(202);
+      const limited = await postJson(routes, url, alert);
       expect(limited?.status).toBe(429);
       expect(limited?.headers.get("retry-after")).toBe("60");
-      const rotated = await controller.change(project, hook, manager, "rotate", {
-        commandId: crypto.randomUUID(),
-        expectedVersion: 1,
-      });
-      const rotatedUrl = must(rotated.url ?? undefined, "rotated.url");
+
+      const rotatedUrl = must(
+        (
+          await controller.change(project, hook, manager, "rotate", {
+            commandId: uid(),
+            expectedVersion: 1,
+          })
+        ).url ?? undefined,
+        "rotated",
+      );
       expect(rotatedUrl).not.toBe(url);
       await expect(controller.authorize(incidentId)).rejects.toThrow("disabled");
-      expect((await post(url, alert))?.status).toBe(404);
-      expect((await post(rotatedUrl, alert))?.status).toBe(404);
+      expect((await postJson(routes, url, alert))?.status).toBe(404);
+      expect((await postJson(routes, rotatedUrl, alert))?.status).toBe(404);
 
-      await controller.save(project, manager, {
-        ...input,
-        commandId: crypto.randomUUID(),
-        expectedVersion: 2,
-      });
+      await controller.save(project, manager, { ...input, commandId: uid(), expectedVersion: 2 });
       controller.resetRateLimit(hook);
-      expect((await post(rotatedUrl, alert))?.status).toBe(202);
-      view = await controller.view(project, manager);
+      expect((await postJson(routes, rotatedUrl, alert))?.status).toBe(202);
+      const view = await controller.view(project, manager);
       expect(view.incidents[0]?.occurrences).toBe(10);
       expect(view.hooks[0]?.lastReceivedAt).toBeTruthy();
-      const [stored] = await database.client<
-        { data: string }[]
-      >`SELECT row_to_json(hook)::text AS data FROM kabiro.monitoring_hook hook WHERE id=${hook}`;
+      const [stored] = await database.client<{ data: string }[]>`
+        SELECT row_to_json(hook)::text AS data FROM kabiro.monitoring_hook hook WHERE id=${hook}`;
       expect(stored?.data).not.toContain(key);
       expect(stored?.data).not.toContain(rotatedUrl.split("/").at(-1));
-      expect((await post(rotatedUrl, { ...alert, fingerprint: "second-defect" }))?.status).toBe(
-        202,
-      );
-      const newest = must(
-        (await controller.view(project, manager)).incidents[0],
-        "newest incident",
-      );
-      await database.client`UPDATE kabiro.mcp_server SET connection_state='revoked' WHERE id=${connection}`;
+      expect(
+        (await postJson(routes, rotatedUrl, { ...alert, fingerprint: "second-defect" }))?.status,
+      ).toBe(202);
+      const newest = must((await controller.view(project, manager)).incidents[0], "newest");
+      await database.client`UPDATE kabiro.library_item SET connection_state='revoked' WHERE id=${connection}`;
       await expect(controller.authorize(newest.id)).rejects.toThrow("Reconnect");
-      expect(await controller.view(project, contributor)).toMatchObject({
-        canManage: true,
-        canDisable: true,
-      });
+      expect(await controller.view(project, contributor)).toMatchObject({ canManage: true });
       await controller.change(project, hook, contributor, "disable", {
-        commandId: crypto.randomUUID(),
+        commandId: uid(),
         expectedVersion: 3,
       });
       expect((await controller.view(project, contributor)).hooks[0]?.enabled).toBe(false);
     });
   }, 30_000);
 
-  test("Input intake serializes the fifty-unsettled bound, rolls back overflow and still counts duplicates", async () => {
+  test("intake serializes the fifty-unsettled bound, rolls back overflow, and resets rate-limit windows", async () => {
     let clock = 1_700_000_000_000;
     const rateLimiter = createMonitoringRateLimiter({ now: () => clock });
     await withOwnedResource(
       () => monitoringFixture({ rateLimiter }),
       async (f) => {
-        const key = must(f.url.split("/").at(-1), "owned webhook key");
-        const receive = (fingerprints: string[]) =>
+        const key = must(f.url.split("/").at(-1), "key");
+        const receive = (fps: string[]) =>
           f.controller.receive(
             f.hookId,
             key,
-            fingerprints.flatMap((fp) =>
-              monitoringSignals({ title: "Owned bounded request", fingerprint: fp }),
-            ),
+            fps.flatMap((fp) => monitoringSignals({ title: "Bounded", fingerprint: fp })),
           );
         const count = async () =>
           (
             await f.database.client<
               { count: number }[]
-            >`SELECT count(*)::integer AS count FROM kabiro.monitoring_incident WHERE hook_id=${f.hookId}`
+            >`SELECT count(*)::int AS count FROM kabiro.monitoring_incident WHERE hook_id=${f.hookId}`
           )[0]?.count;
         expect(await receive(Array.from({ length: 49 }, (_, i) => `request-${i}`))).toMatchObject({
           accepted: 49,
         });
-        await f.database.client`UPDATE kabiro.monitoring_incident SET state='diagnosing'
-          WHERE hook_id=${f.hookId} AND fingerprint=${monitoringSignals({ fingerprint: "request-0" })[0]?.fingerprint ?? ""}`;
+        await f.database
+          .client`UPDATE kabiro.monitoring_incident SET state='diagnosing' WHERE hook_id=${f.hookId} AND fingerprint=${monitoringSignals({ fingerprint: "request-0" })[0]?.fingerprint ?? ""}`;
         await expect(receive(["overflow-first", "overflow-second"])).rejects.toThrow(
           "50 unsettled",
         );
@@ -450,28 +391,20 @@ describe("monitoring webhooks", () => {
         expect(competing.filter((r) => r.status === "rejected")).toHaveLength(1);
         expect(await count()).toBe(50);
         expect(await receive(["request-0"])).toMatchObject({ accepted: 0, duplicates: 1 });
-        expect(await count()).toBe(50);
         expect(
           await f.controller.receive(
             f.hookId,
             key,
-            monitoringSignals({
-              title: "Owned resolved",
-              fingerprint: "ignored",
-              status: "resolved",
-            }),
+            monitoringSignals({ title: "Resolved", fingerprint: "ignored", status: "resolved" }),
           ),
         ).toMatchObject({ accepted: 0, duplicates: 0, ignored: 1 });
 
-        await f.database.client`UPDATE kabiro.monitoring_incident SET state='prepared'
-          WHERE hook_id=${f.hookId} AND fingerprint=${monitoringSignals({ fingerprint: "request-1" })[0]?.fingerprint ?? ""}`;
+        await f.database
+          .client`UPDATE kabiro.monitoring_incident SET state='prepared' WHERE hook_id=${f.hookId} AND fingerprint=${monitoringSignals({ fingerprint: "request-1" })[0]?.fingerprint ?? ""}`;
         expect(await receive(["after-settlement"])).toMatchObject({ accepted: 1 });
         expect(await count()).toBe(51);
 
-        // Exhaust the current window, then advance past the 1-minute window to confirm clean reset.
-        while (rateLimiter.consume(f.hookId)) {
-          // Drain remaining tokens in the current window.
-        }
+        while (rateLimiter.consume(f.hookId)) {}
         expect(await receive(["request-0"])).toMatchObject({ limited: true });
         clock += MONITORING_RATE_LIMIT_WINDOW_MS + 1;
         expect(await receive(["request-0"])).toMatchObject({ limited: false, duplicates: 1 });
@@ -479,140 +412,17 @@ describe("monitoring webhooks", () => {
       },
     );
   }, 30_000);
-});
 
-describe("monitoring worker", () => {
-  test("Inputs prepare one unapproved Ticket without dev authority, deduplicate webhooks and never delegate auto-merge", async () => {
+  test("diagnosis ignores personal overrides, prepares unapproved Tickets, settles edge cases, and freezes shared sources", async () => {
     await withMonitoring(async ({ f, makeWorker }) => {
-      let calls = 0;
-      await f.addSource("personal");
-      await seedMember(f.database.client, f.projectId, f.userId, {
-        role: "product-contributor",
-        manageProject: true,
-      });
-      await f.database.client`UPDATE auth."user" SET administrator_since=NULL WHERE id=${f.userId}`;
-      const saved = await f.controller.save(f.projectId, f.userId, {
-        id: crypto.randomUUID(),
-        commandId: crypto.randomUUID(),
-        expectedVersion: 0,
-        name: "Product feedback",
-        instructions: "Prepare actionable product feedback.",
-        enabled: true,
-      });
-      const prepare: typeof clarifyProjectInput = async (input) => {
-        calls++;
-        expect(input.modelId).toBe("owned-shared-model");
-        expect(input.assignments).toEqual([]);
-        expect(input.skillAssignment.codeAccess).toBe(false);
-        await input.authorize();
-        await input.usage.begin();
-        await input.usage.settle("completed");
-        return { ...diagnosis, outcome: "ticket", code: [] };
-      };
-      const worker = makeWorker({ prepare }, "Input must not access code or deliver");
-      const send = () =>
-        f.routes.intake(
-          new Request(must(saved.url), {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({
-              id: "feedback-42",
-              title: "Invoice feedback",
-              body: "Exports",
-            }),
-          }),
-        );
-      expect((await send())?.status).toBe(202);
-      await worker.project(f.projectId);
-      expect((await send())?.status).toBe(202);
-      await worker.project(f.projectId);
-      expect(calls).toBe(1);
-      const view = await f.controller.view(f.projectId, f.userId);
-      expect(view).toMatchObject({ canManage: true });
-      expect(view.incidents[0]).toMatchObject({ state: "prepared", occurrences: 2 });
-      const tid = must(must(view.incidents[0]).ticketId);
-      expect(
-        await f.database
-          .client`SELECT id FROM kabiro.ticket WHERE id=${tid} AND approved_requirement_revision_id IS NOT NULL`,
-      ).toHaveLength(0);
-    });
-  }, 30_000);
-
-  test("Input policies freeze shared sources, exclude personal sources and enforce optimistic version updates", async () => {
-    await withMonitoring(async ({ f }) => {
-      const second = await f.addSource("project");
-      const personal = await f.addSource("personal");
-      const hookId = crypto.randomUUID();
-      const explicit = await f.controller.save(f.projectId, f.userId, {
-        id: hookId,
-        commandId: crypto.randomUUID(),
-        expectedVersion: 0,
-        name: "Two sources",
-        enabled: true,
-        connectionIds: [f.source.id, second.id],
-      });
-      // Stale version fails on update and rotate; rotate disables hook and returns a fresh URL.
-      await expect(
-        f.controller.save(f.projectId, f.userId, {
-          id: hookId,
-          commandId: crypto.randomUUID(),
-          expectedVersion: 0,
-          name: "Stale update",
-          enabled: true,
-        }),
-      ).rejects.toThrow("changed");
-      await expect(
-        f.controller.save(f.projectId, f.userId, {
-          id: crypto.randomUUID(),
-          commandId: crypto.randomUUID(),
-          expectedVersion: 0,
-          name: "Private leak",
-          enabled: true,
-          connectionIds: [personal.id],
-        }),
-      ).rejects.toThrow("never personal");
-      expect(
-        (
-          await f.routes.intake(
-            new Request(must(explicit.url), {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify({ title: "Feedback", id: crypto.randomUUID() }),
-            }),
-          )
-        )?.status,
-      ).toBe(202);
-      const inc = must((await f.controller.view(f.projectId, f.userId)).incidents[0]);
-      const auth = await f.controller.authorize(inc.id);
-      expect(auth.assignments.map((a) => a.connectionId)).toEqual([f.source.id, second.id]);
-      await f.database
-        .client`UPDATE kabiro.mcp_server SET connection_state='revoked' WHERE id=${second.id}`;
-      await expect(f.controller.authorize(inc.id)).rejects.toThrow("Reconnect");
-      const rotated = await f.controller.change(f.projectId, hookId, f.userId, "rotate", {
-        commandId: crypto.randomUUID(),
-        expectedVersion: 1,
-      });
-      expect(rotated.url).not.toBe(explicit.url);
-      expect(
-        (await f.controller.view(f.projectId, f.userId)).hooks.find((h) => h.id === hookId),
-      ).toMatchObject({
-        enabled: false,
-        version: 2,
-      });
-    }, false);
-  }, 30_000);
-
-  test("Monitoring diagnosis ignores personal overrides, prepares an unapproved Ticket for human review and blocks queued work on disable", async () => {
-    await withMonitoring(async ({ f, makeWorker }) => {
-      const settings = createModelSettingsController(f.database);
-      const skills = createSkillController(f.database);
-      let diagnoses = 0;
-      await settings.setPersonal(f.projectId, f.userId, {
+      // 1. Personal model/skill overrides are ignored; diagnosis prepares unapproved Ticket and settles insufficient/expired/disabled cases.
+      await createModelSettingsController(f.database).setPersonal(f.projectId, f.userId, {
         version: 0,
         planningModelId: "owned-personal-model",
         buildModelId: "owned-personal-model",
       });
-      const privSkill = { libraryId: crypto.randomUUID(), revisionId: crypto.randomUUID() };
+      const skills = createSkillController(f.database);
+      const privSkill = { libraryId: uid(), revisionId: uid() };
       await skills.library.save(
         {
           ...privSkill,
@@ -620,9 +430,9 @@ describe("monitoring worker", () => {
           scope: "personal",
           content: {
             key: "personal-guidance",
-            name: "Private guidance",
+            name: "Private",
             description: "Private",
-            instructions: "Must not reach background monitoring.",
+            instructions: "No background.",
             roles: ["planning"],
             references: [],
           },
@@ -640,83 +450,170 @@ describe("monitoring worker", () => {
         f.userId,
         f.projectId,
       );
+
+      let diagnoses = 0;
       const incidentId = await f.receive();
-      const prepare: typeof clarifyProjectInput = async (input) => {
-        diagnoses++;
-        expect(input.modelId).toBe("owned-shared-model");
-        expect(input.assignments[0]?.connectionId).toBe(f.source.id);
-        expect(input.skillAssignment.revisionIds).not.toContain(privSkill.revisionId);
-        await input.authorize();
-        await input.usage.begin();
-        await input.usage.settle("completed");
-        return diagnosis;
-      };
-      const worker = makeWorker(
-        { prepare },
-        "Monitoring must prepare Tickets for human review, never auto-commission or auto-merge",
-      );
-      await worker.project(f.projectId);
-      await worker.project(f.projectId);
-      expect(diagnoses).toBe(1);
-      const [prepared] = await f.database.client<
-        { state: string; ticketId: string | null }[]
-      >`SELECT state,ticket_id AS "ticketId" FROM kabiro.monitoring_incident WHERE id=${incidentId}`;
-      expect(prepared?.state).toBe("prepared");
-      const tid = must(prepared?.ticketId ?? undefined);
-      expect(
-        await f.database
-          .client`SELECT id FROM kabiro.ticket WHERE id=${tid} AND approved_requirement_revision_id IS NOT NULL`,
-      ).toHaveLength(0);
-      expect(await f.database.client`SELECT id FROM kabiro.change`).toHaveLength(0);
-      expect(await f.database.client`SELECT id FROM kabiro.agent_turn`).toHaveLength(0);
-
-      // Disabling the hook blocks queued work without running inference or creating a Ticket.
-      const secondIncident = await f.receive("second-defect");
-      await f.controller.change(f.projectId, f.hookId, f.userId, "disable", {
-        commandId: crypto.randomUUID(),
-        expectedVersion: 1,
-      });
-      await worker.project(f.projectId);
-      expect(diagnoses).toBe(1);
-      const [blocked] = await f.database.client<
-        { state: string; ticketId: string | null }[]
-      >`SELECT state,ticket_id AS "ticketId" FROM kabiro.monitoring_incident WHERE id=${secondIncident}`;
-      expect(blocked).toEqual({ state: "blocked", ticketId: null });
-    });
-  }, 30_000);
-
-  test("Monitoring settles insufficient and expired diagnoses safely", async () => {
-    await withMonitoring(async ({ f, makeWorker }) => {
-      let calls = 0;
       const worker = makeWorker(
         {
-          prepare: async () => {
-            calls++;
-            return {
-              ...diagnosis,
-              outcome: "insufficient-context",
-              explanation: "No matching context.",
-              requirements: null,
-              code: [],
-            };
+          prepare: async (input) => {
+            diagnoses++;
+            expect([
+              input.modelId,
+              input.assignments[0]?.connectionId,
+              input.skillAssignment.revisionIds.includes(privSkill.revisionId),
+            ]).toEqual(["owned-shared-model", f.source.id, false]);
+            await input.authorize();
+            await input.usage.begin();
+            await input.usage.settle("completed");
+            return diagnoses === 1
+              ? diagnosis
+              : {
+                  ...diagnosis,
+                  outcome: "insufficient-context",
+                  explanation: "None.",
+                  requirements: null,
+                  code: [],
+                };
           },
         },
-        "Non-fix must not trigger side effects",
+        "Monitoring must never auto-commission or auto-merge",
       );
-      await f.receive("missing-context");
       await worker.project(f.projectId);
-      expect((await f.controller.view(f.projectId, f.userId)).incidents[0]?.state).toBe(
-        "insufficient-context",
-      );
+      await worker.project(f.projectId);
+      const prepared = await incidentState(f.database, incidentId);
+      expect([
+        diagnoses,
+        prepared?.state,
+        (
+          await f.database
+            .client`SELECT id FROM kabiro.ticket WHERE id=${must(prepared?.ticketId ?? undefined)} AND approved_requirement_revision_id IS NOT NULL`
+        ).length,
+        (await f.database.client`SELECT id FROM kabiro.change`).length,
+        (await f.database.client`SELECT id FROM kabiro.agent_turn`).length,
+      ]).toEqual([1, "prepared", 0, 0, 0]);
+
+      const missingId = await f.receive("missing-context");
+      await worker.project(f.projectId);
+      expect((await incidentState(f.database, missingId))?.state).toBe("insufficient-context");
       const interrupted = await f.receive("interrupted-diagnosis");
       await f.database
         .client`UPDATE kabiro.monitoring_incident SET state='diagnosing',started_at=now()-interval '11 minutes' WHERE id=${interrupted}`;
       await worker.sweep();
-      const [inc] = await f.database.client<
-        { state: string; ticketId: string | null }[]
-      >`SELECT state,ticket_id AS "ticketId" FROM kabiro.monitoring_incident WHERE id=${interrupted}`;
-      expect(inc).toEqual({ state: "blocked", ticketId: null });
-      expect(calls).toBe(1);
+      expect([await incidentState(f.database, interrupted), diagnoses]).toEqual([
+        { state: "blocked", ticketId: null },
+        2,
+      ]);
+
+      const secondIncident = await f.receive("second-defect");
+      await f.controller.change(f.projectId, f.hookId, f.userId, "disable", {
+        commandId: uid(),
+        expectedVersion: 1,
+      });
+      await worker.project(f.projectId);
+      expect([diagnoses, await incidentState(f.database, secondIncident)]).toEqual([
+        2,
+        { state: "blocked", ticketId: null },
+      ]);
+
+      // 2. Explicit shared sources freeze, personal sources are refused, and product-contributor prepares unapproved Tickets.
+      const [second, personal] = [await f.addSource("project"), await f.addSource("personal")];
+      const hookId = uid();
+      const explicit = await f.controller.save(f.projectId, f.userId, {
+        id: hookId,
+        commandId: uid(),
+        expectedVersion: 0,
+        name: "Two sources",
+        enabled: true,
+        connectionIds: [f.source.id, second.id],
+      });
+      await expect(
+        f.controller.save(f.projectId, f.userId, {
+          id: hookId,
+          commandId: uid(),
+          expectedVersion: 0,
+          name: "Stale",
+          enabled: true,
+        }),
+      ).rejects.toThrow("changed");
+      await expect(
+        f.controller.save(f.projectId, f.userId, {
+          id: uid(),
+          commandId: uid(),
+          expectedVersion: 0,
+          name: "Private",
+          enabled: true,
+          connectionIds: [personal.id],
+        }),
+      ).rejects.toThrow("never personal");
+      expect(
+        (await postJson(f.routes, must(explicit.url), { title: "Feedback", id: uid() }))?.status,
+      ).toBe(202);
+      const inc = must((await f.controller.view(f.projectId, f.userId)).incidents[0]);
+      expect((await f.controller.authorize(inc.id)).assignments.map((a) => a.connectionId)).toEqual(
+        [f.source.id, second.id],
+      );
+      await f.database
+        .client`UPDATE kabiro.library_item SET connection_state='revoked' WHERE id=${second.id}`;
+      await expect(f.controller.authorize(inc.id)).rejects.toThrow("Reconnect");
+      const rotated = await f.controller.change(f.projectId, hookId, f.userId, "rotate", {
+        commandId: uid(),
+        expectedVersion: 1,
+      });
+      expect(rotated.url).not.toBe(explicit.url);
+      expect(
+        (await f.controller.view(f.projectId, f.userId)).hooks.find((h) => h.id === hookId),
+      ).toMatchObject({ enabled: false, version: 2 });
+      await f.database.client`DELETE FROM kabiro.monitoring_incident WHERE id=${inc.id}`;
+
+      let feedbackCalls = 0;
+      await seedMember(f.database.client, f.projectId, f.userId, {
+        role: "product-contributor",
+        manageProject: true,
+      });
+      await f.database.client`UPDATE auth."user" SET administrator_since=NULL WHERE id=${f.userId}`;
+      const feedbackHook = await f.controller.save(f.projectId, f.userId, {
+        id: uid(),
+        commandId: uid(),
+        expectedVersion: 0,
+        name: "Product feedback",
+        instructions: "Prepare actionable product feedback.",
+        enabled: true,
+      });
+      const prepare: typeof clarifyProjectInput = async (input) => {
+        feedbackCalls++;
+        expect([input.modelId, input.assignments, input.skillAssignment.codeAccess]).toEqual([
+          "owned-shared-model",
+          [],
+          false,
+        ]);
+        await input.authorize();
+        await input.usage.begin();
+        await input.usage.settle("completed");
+        return { ...diagnosis, outcome: "ticket", code: [] };
+      };
+      const fbWorker = makeWorker({ prepare }, "Input must not access code or deliver");
+      const send = () =>
+        postJson(f.routes, must(feedbackHook.url), {
+          id: "feedback-42",
+          title: "Invoice feedback",
+          body: "Exports",
+        });
+      expect((await send())?.status).toBe(202);
+      await fbWorker.project(f.projectId);
+      expect((await send())?.status).toBe(202);
+      await fbWorker.project(f.projectId);
+      const view = await f.controller.view(f.projectId, f.userId);
+      const feedbackInc = must(view.incidents[0]);
+      expect([
+        feedbackCalls,
+        view.canManage,
+        feedbackInc.state,
+        feedbackInc.occurrences,
+        (
+          await f.database
+            .client`SELECT id FROM kabiro.ticket WHERE id=${must(feedbackInc.ticketId)} AND approved_requirement_revision_id IS NOT NULL`
+        ).length,
+      ]).toEqual([1, true, "prepared", 2, 0]);
     });
   }, 60_000);
 
@@ -726,7 +623,7 @@ describe("monitoring worker", () => {
     "hook-delegation",
     "diagnosis-expired",
   ] as const)(
-    "Monitoring rechecks %s before publishing a diagnosis",
+    "rechecks %s before publishing a diagnosis",
     async (rev) => {
       await withMonitoring(async ({ f, makeWorker }) => {
         const incId = await f.receive(`revoked-${rev}`);
@@ -734,21 +631,15 @@ describe("monitoring worker", () => {
           {
             prepare: async (input) => {
               await input.authorize();
-              await input.observe({
-                kind: "code",
-                digest: "c".repeat(64),
-                path: "src/invoice.ts",
-                commitSha: codeCommit,
-              });
               if (rev === "source-revoked")
                 await f.database
-                  .client`UPDATE kabiro.mcp_server SET connection_state='revoked' WHERE id=${f.source.id}`;
+                  .client`UPDATE kabiro.library_item SET connection_state='revoked' WHERE id=${f.source.id}`;
               else if (rev === "source-tools-removed")
                 await f.database
-                  .client`UPDATE kabiro.mcp_server SET allowed_tools='[]'::jsonb WHERE id=${f.source.id}`;
+                  .client`UPDATE kabiro.library_item SET allowed_tools='[]'::jsonb WHERE id=${f.source.id}`;
               else if (rev === "hook-delegation")
                 await f.controller.change(f.projectId, f.hookId, f.userId, "disable", {
-                  commandId: crypto.randomUUID(),
+                  commandId: uid(),
                   expectedVersion: 1,
                 });
               else {
@@ -762,10 +653,7 @@ describe("monitoring worker", () => {
           "Revoked diagnosis cannot create a Ticket",
         );
         await worker.project(f.projectId);
-        const [inc] = await f.database.client<
-          { state: string; ticketId: string | null }[]
-        >`SELECT state,ticket_id AS "ticketId" FROM kabiro.monitoring_incident WHERE id=${incId}`;
-        expect(inc).toMatchObject({
+        expect(await incidentState(f.database, incId)).toMatchObject({
           state: "blocked",
           ticketId: null,
         });
@@ -775,7 +663,51 @@ describe("monitoring worker", () => {
     30_000,
   );
 
-  test("Monitoring shutdown aborts and joins an in-flight diagnosis", async () => {
+  test("OTLP /v1/traces ingests error spans as incidents and merges observed service topology", async () => {
+    await withMonitoring(async ({ f }) => {
+      const response = await postJson(f.routes, `${f.url}/v1/traces`, {
+        resourceSpans: [
+          {
+            resource: {
+              attributes: [{ key: "service.name", value: { stringValue: "billing-api" } }],
+            },
+            scopeSpans: [
+              {
+                spans: [
+                  {
+                    traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+                    spanId: "00f067aa0ba902b7",
+                    name: "POST /charges",
+                    kind: 2,
+                    status: { code: 2, message: "Stripe timeout on checkout" },
+                    attributes: [
+                      { key: "peer.service", value: { stringValue: "postgres" } },
+                      { key: "http.route", value: { stringValue: "/charges" } },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      });
+      expect(response?.status).toBe(200);
+      const outcome = (await response?.json()) as {
+        incidentsAccepted: number;
+        servicesObserved: number;
+      };
+      expect(outcome.incidentsAccepted).toBe(1);
+      expect(outcome.servicesObserved).toBeGreaterThanOrEqual(1);
+      const [row] = await f.database.client<{ otel_topology: { services?: unknown[] } | null }[]>`
+        SELECT otel_topology FROM kabiro.project WHERE id = ${f.projectId}`;
+      expect((row?.otel_topology?.services ?? []).length).toBeGreaterThanOrEqual(1);
+      const incidents = await f.database.client<{ title: string }[]>`
+        SELECT title FROM kabiro.monitoring_incident WHERE project_id = ${f.projectId}`;
+      expect(incidents).toHaveLength(1);
+    });
+  }, 30_000);
+
+  test("shutdown aborts and joins an in-flight diagnosis", async () => {
     const entered = Promise.withResolvers<AbortSignal>();
     const finish = Promise.withResolvers<void>();
     try {

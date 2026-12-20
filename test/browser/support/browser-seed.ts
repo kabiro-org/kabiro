@@ -10,7 +10,6 @@ import {
   seedMember,
   seedProjectGraph,
   seedTicket,
-  withEnvSync,
 } from "../../fixtures/integration-helpers";
 import { deleteKabiroProject, signIn } from "../../fixtures/kabiro-fixture";
 import { browserBootstrap, mockKabiroFunctions } from "../../fixtures/server-functions";
@@ -47,10 +46,6 @@ export async function signInAs(
     await expect(page.locator(".dock-avatar-trigger")).toBeVisible();
   }
 }
-
-/** Open a database pool bound to an owned host's DATABASE_URL without mutating global env. */
-export const databaseForURL = (databaseURL: string, maxConnections = 1) =>
-  withEnvSync({ DATABASE_URL: databaseURL }, () => createDatabase(maxConnections));
 
 /** Service double rejecting `ensurePersonalSource` for planning/UI-only specs. */
 export function unavailableWorkspaceMocks(message = "Owned browser fixture starts no runtime") {

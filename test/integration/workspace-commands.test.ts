@@ -7,7 +7,7 @@ import {
 } from "../../apps/kabiro/src/coding/workspace/developer-ide-runtime";
 import { createExternalKabiroMCP } from "../../apps/kabiro/src/integrations/mcp/external";
 import { createRuntimeAccess } from "../../apps/kabiro/src/platform/access/runtime";
-import { seedDeveloper, uid, withOwnedResource } from "../fixtures/integration-helpers";
+import { seedDeveloper, sha, uid, withOwnedResource } from "../fixtures/integration-helpers";
 import {
   makeRuntimeSocket,
   recordUncreatedWorkspaceAttempt,
@@ -17,77 +17,22 @@ import {
 
 type Runtimes = Parameters<typeof createWorkspaceLifecycle>[1];
 
-async function openConnectorWorkspace(
-  guestName: string,
-  handleAction: (action: string, input: Record<string, unknown>) => unknown,
-) {
+async function setupCommands() {
   const fixture = await substrateFixture();
   const { database, userID: owner, projectID, workspaceID, attemptID, hub } = fixture;
   const sql = database.client;
-  const guest = await seedDeveloper(sql, projectID, owner, { name: guestName });
+  const guest = await seedDeveloper(sql, projectID, owner, { name: "Command guest" });
   const runtime = await startSubstrateFixtureWorkspace(fixture);
-
+  const native = new Map<string, Record<string, unknown>>();
   const ws = (role: "parent" | "child", send: (v: string) => number) =>
     makeRuntimeSocket({ kind: "connector", role, attemptID, generation: 1 }, (v) =>
       send(String(v)),
     );
   const child = ws("child", (value) => {
     const req = JSON.parse(value) as { operationId: string; action: string; data: string };
-    const result = handleAction(req.action, JSON.parse(req.data) as Record<string, unknown>);
-    queueMicrotask(() =>
-      hub.message(
-        child,
-        JSON.stringify({
-          type: "operation-response",
-          operationId: req.operationId,
-          action: req.action,
-          data: JSON.stringify(result),
-        }),
-      ),
-    );
-    return 1;
-  });
-
-  hub.open(ws("parent", () => 1));
-  hub.open(child);
-  hub.message(
-    child,
-    JSON.stringify({
-      type: "hello",
-      role: "child",
-      channels: [],
-      commandCount: 0,
-      terminalCount: 0,
-      terminalBusy: 0,
-      terminalRevision: 1,
-    }),
-  );
-
-  return {
-    fixture,
-    database,
-    sql,
-    owner,
-    guest,
-    workspaceID,
-    attemptID,
-    hub,
-    runtime,
-    child,
-    async dispose() {
-      hub.revoke(attemptID);
-      await fixture.dispose();
-    },
-  };
-}
-
-async function setupCommands() {
-  const native = new Map<string, Record<string, unknown>>();
-  const actions: string[] = [];
-  const base = await openConnectorWorkspace("Command guest", (action, input) => {
-    actions.push(action);
+    const input = JSON.parse(req.data) as Record<string, unknown>;
     const id = String(input["id"]);
-    if (action === "command-start")
+    if (req.action === "command-start")
       native.set(id, {
         id,
         digest: input["digest"] ?? "0".repeat(64),
@@ -102,15 +47,44 @@ async function setupCommands() {
       });
     const result = native.get(id);
     if (!result) throw new Error("unknown command");
-    if (action === "command-cancel") result["state"] = "cancelled";
-    return result;
+    if (req.action === "command-cancel") result["state"] = "cancelled";
+    queueMicrotask(() =>
+      hub.message(
+        child,
+        JSON.stringify({
+          type: "operation-response",
+          operationId: req.operationId,
+          action: req.action,
+          data: JSON.stringify(result),
+        }),
+      ),
+    );
+    return 1;
   });
-  const commands = createWorkspaceCommands(base.database, base.hub, base.runtime);
+  hub.open(ws("parent", () => 1));
+  hub.open(child);
+  hub.message(
+    child,
+    JSON.stringify({
+      type: "hello",
+      role: "child",
+      channels: [],
+      commandCount: 0,
+      terminalCount: 0,
+      terminalBusy: 0,
+      terminalRevision: 1,
+    }),
+  );
+  const commands = createWorkspaceCommands(database, hub, runtime);
   return {
-    ...base,
+    sql,
+    owner,
+    guest,
+    attemptID,
+    hub,
+    child,
     commands,
     native,
-    actions,
     startCmd: (
       actor: string,
       command: string,
@@ -118,19 +92,20 @@ async function setupCommands() {
     ) =>
       commands.start(actor, {
         requestID: opts.requestID ?? uid(),
-        workspaceID: base.workspaceID,
+        workspaceID,
         command,
         env: opts.env ?? {},
       }),
     async dispose() {
       await commands.close();
-      await base.dispose();
+      hub.revoke(attemptID);
+      await fixture.dispose();
     },
   };
 }
 
 async function setupPause(kind: "personal" | "ticket" = "personal") {
-  const f = await substrateFixture("a".repeat(40), kind);
+  const f = await substrateFixture(sha("a"), kind);
   const sql = f.database.client;
   const pauses: string[] = [];
   const clients: Client[] = [];
@@ -159,7 +134,7 @@ async function setupPause(kind: "personal" | "ticket" = "personal") {
           runtimeKind: kind,
           currentStaging: false,
           generation: "1",
-          revision: "a".repeat(40),
+          revision: sha("a"),
           state: row.state,
           failure: null,
           createdAt: "2026-11-24T00:00:00Z",
@@ -197,16 +172,16 @@ async function setupPause(kind: "personal" | "ticket" = "personal") {
       path,
       new Request(`http://editor.invalid${path}`, {
         method,
-        ...(body !== undefined
-          ? { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }
-          : {}),
+        ...(body !== undefined && {
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        }),
       }),
       {
         token: "editor-tok",
         grant: { userID, sessionID: uid(), expires: Date.now() + 60_000, embedded: true },
       },
     );
-
   return {
     ...f,
     sql,
@@ -230,23 +205,22 @@ async function setupPause(kind: "personal" | "ticket" = "personal") {
       return client;
     },
     async dispose() {
-      for (const client of clients) await client.close();
+      for (const c of clients) await c.close();
       await server?.stop(true);
       await f.dispose();
     },
   };
 }
 
-describe("Workspace commands & terminals", () => {
+describe("Workspace commands & pause", () => {
   test(
-    "shell commands start, observe live state/output, list safely, and cancel",
+    "shell commands start, observe output, enforce ownership, and reject stopped compute",
     () =>
       withOwnedResource(setupCommands, async (f) => {
         const id = uid();
         expect(
           await f.startCmd(f.owner, "printf hello", { requestID: id, env: { SECRET: "hidden" } }),
         ).toMatchObject({ commandID: id, state: "running", kind: "shell", pid: 123 });
-
         const snap = Object.assign(f.native.get(id) ?? {}, {
           state: "exited",
           exitCode: 0,
@@ -265,17 +239,8 @@ describe("Workspace commands & terminals", () => {
           stdout: "hello world",
           outputAvailable: true,
         });
-      }),
-    30_000,
-  );
 
-  test(
-    "personal workspace refuses non-owner commands and stopped compute",
-    () =>
-      withOwnedResource(setupCommands, async (f) => {
-        const id = uid();
         await expect(f.startCmd(f.guest, "whoami")).rejects.toThrow("Workspace not found");
-        await f.startCmd(f.owner, "sleep 5", { requestID: id });
         await expect(
           f.commands.read(f.guest, { commandID: id, stdout: 0, stderr: 0 }),
         ).rejects.toThrow("Workspace not found");
@@ -286,9 +251,7 @@ describe("Workspace commands & terminals", () => {
       }),
     30_000,
   );
-});
 
-describe("Workspace pause command", () => {
   test(
     "IDE route and MCP workspace tool pause personal workspace and enforce ownership",
     () =>
@@ -300,22 +263,24 @@ describe("Workspace pause command", () => {
           await expect(
             f.callRoute(pausePath, "POST", { requestID: "not-a-uuid" }),
           ).rejects.toThrow();
-
           const guest = await seedDeveloper(f.sql, f.projectID, f.userID, { name: "Pause guest" });
           await expect(f.callRoute(pausePath, "POST", { requestID: uid() }, guest)).rejects.toThrow(
             "Workspace not found",
           );
-
-          const response = await f.callRoute(pausePath, "POST", { requestID: uid() });
-          expect(response?.status).toBe(202);
-          expect(await response?.json()).toMatchObject({ id: f.attemptID, state: "paused" });
-
+          const res = await f.callRoute(pausePath, "POST", { requestID: uid() });
+          expect([res?.status, await res?.json()]).toEqual([
+            202,
+            expect.objectContaining({ id: f.attemptID, state: "paused" }),
+          ]);
           const client = await f.mcp();
-          const mcpRes = await client.callTool({
-            name: "workspace",
-            arguments: { action: "pause", workspaceID: f.workspaceID, requestID: uid() },
-          });
-          expect(mcpRes.isError).not.toBe(true);
+          expect(
+            (
+              await client.callTool({
+                name: "workspace",
+                arguments: { action: "pause", workspaceID: f.workspaceID, requestID: uid() },
+              })
+            ).isError,
+          ).not.toBe(true);
           expect(f.pauses).toEqual([f.attemptID, f.attemptID]);
         },
       ),
@@ -328,17 +293,18 @@ describe("Workspace pause command", () => {
       withOwnedResource(
         () => setupPause("ticket"),
         async (f) => {
-          const pausePath = `/__kabiro/workspaces/${f.workspaceID}/runtime/pause`;
-          const runtimePath = `/__kabiro/workspaces/${f.workspaceID}/runtime`;
+          const [pausePath, runtimePath] = [
+            `/__kabiro/workspaces/${f.workspaceID}/runtime/pause`,
+            `/__kabiro/workspaces/${f.workspaceID}/runtime`,
+          ];
           expect(await (await f.callRoute(runtimePath, "GET"))?.json()).toMatchObject({
             writerState: "human",
             canWrite: true,
           });
           expect((await f.callRoute(runtimePath, "POST"))?.status).toBe(405);
           const pendingTurnID = uid();
-          await f.sql`
-          INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,authority,state)
-          VALUES(${pendingTurnID},${uid()},${f.projectID},(SELECT ticket_id FROM kabiro.change WHERE id=${f.changeID}),${f.changeID},${f.userID},'{"kind":"change-prompt"}'::jsonb,'{"mode":"build"}'::jsonb,'pending')`;
+          await f.sql`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,authority,state)
+        VALUES(${pendingTurnID},${uid()},${f.projectID},(SELECT ticket_id FROM kabiro.change WHERE id=${f.changeID}),${f.changeID},${f.userID},'{"kind":"change-prompt"}'::jsonb,'{"mode":"build"}'::jsonb,'pending')`;
           expect(await (await f.callRoute(runtimePath, "GET"))?.json()).toMatchObject({
             writerState: "agent",
             canWrite: false,
@@ -364,7 +330,6 @@ describe("Workspace pause command", () => {
             canWrite: false,
           });
           await f.sql`UPDATE kabiro.change SET state='active',cancelled_at=NULL WHERE id=${f.changeID}`;
-
           await f.sql`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
           await expect(f.callRoute(pausePath, "POST", { requestID: uid() })).rejects.toThrow(
             "Developer access required",

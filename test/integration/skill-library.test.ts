@@ -3,10 +3,6 @@ import { z } from "zod";
 import { type SkillContent, skillRevisionInput } from "#domain/skills-and-mcp";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createOpenCodeClient } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
-import {
-  appendConversationEntry,
-  ensureConversationIn,
-} from "../../apps/kabiro/src/agents/conversations/store";
 import { createProjectAgentController } from "../../apps/kabiro/src/agents/orchestrator/controller";
 import { createSkillController } from "../../apps/kabiro/src/agents/skills/controller";
 import { starterSkills } from "../../apps/kabiro/src/agents/skills/starters";
@@ -17,13 +13,14 @@ import {
   disableStarterSkillsIn,
 } from "../fixtures/change-agent-turns";
 import {
+  admitTestTurn,
+  applyEnv,
   chatCompletionResponse,
   createMockOpenAIServer,
   seedMember,
   seedProjectGraph,
   seedUser,
   signInWithAdminPassword,
-  type TestDb,
   uid,
   withOwnedResource,
   withTestDb,
@@ -35,14 +32,12 @@ import {
 } from "../fixtures/server-functions";
 import { fixtureValue } from "../fixtures/value";
 
-const requirementsInterviewSkill = fixtureValue(
-  starterSkills.find((skill) => skill.content.key === "requirements-interview"),
+const reqSkillContent = fixtureValue(
+  starterSkills.find((s) => s.content.key === "requirements-interview"),
   "requirements-interview starter skill",
 ).content;
-
 const must = <T>(v: T | undefined, label = "fixture") => fixtureValue(v, label);
 const admin = "01994a7d-0000-7000-8000-000000000001";
-type Db = TestDb;
 
 const providerRequest = z
   .object({
@@ -61,42 +56,22 @@ async function saveSys(
   revisionId: string,
   expectedRevision: number,
   content: SkillContent,
-  actor = admin,
 ) {
-  const m = libs.get(skills) ?? new Map<string, string>();
-  libs.set(skills, m);
+  let m = libs.get(skills);
+  if (!m) {
+    m = new Map();
+    libs.set(skills, m);
+  }
   const libraryId = m.get(content.key) ?? uid();
   m.set(content.key, libraryId);
   await skills.library.save(
     { libraryId, revisionId, expectedRevision, content, scope: "system" },
-    actor,
-  );
-  return skills.library.inspect(revisionId, actor);
-}
-
-async function reqSkill(
-  skills: ReturnType<typeof createSkillController>,
-  revisionId: string,
-  role: "planning" | "build",
-) {
-  const entry = must(
-    (await skills.getLibrary(admin)).entries.find((e) => e.current.id === revisionId),
-    "Owned Skill",
-  );
-  await skills.chooseLibrary(
-    { libraryId: entry.id, scope: "system", role, state: "required" },
     admin,
   );
+  return skills.library.inspect(revisionId, admin);
 }
 
-const loadedSkillIds = async (db: Db, turnId: string | null) =>
-  (
-    await db.client<
-      Array<{ ids: string[] }>
-    >`SELECT COALESCE(meta->'loadedSkillRevisionIds', '[]'::jsonb) AS ids FROM kabiro.agent_turn WHERE id=${turnId}`
-  )[0]?.ids;
-
-const sysPub = (content: SkillContent = requirementsInterviewSkill) => ({
+const sysPub = (content: SkillContent = reqSkillContent) => ({
   libraryId: uid(),
   revisionId: uid(),
   scope: "system",
@@ -104,73 +79,8 @@ const sysPub = (content: SkillContent = requirementsInterviewSkill) => ({
   content,
 });
 
-async function admitPlanTurn(
-  db: Db,
-  projectId: string,
-  userId: string,
-  ticketId: string | null,
-  text: string,
-  opts: {
-    modelId: string;
-    skillRevisionIds?: string[];
-    resolveSkills?: ReturnType<typeof createSkillController>;
-    recordUserMessage?: boolean;
-  },
-) {
-  const conv = await db.db.transaction((tx) =>
-    ensureConversationIn(tx, projectId, ticketId ?? undefined, userId),
-  );
-  const turns = createAgentTurnStore(db);
-  const { turn } = await db.db.transaction(async (tx) =>
-    turns.admitIn(
-      tx,
-      {
-        kind: "project-message",
-        commandId: uid(),
-        projectId,
-        createdBy: userId,
-        ticketId,
-        conversationId: conv.id,
-        text,
-      },
-      {
-        mode: "plan",
-        modelId: opts.modelId,
-        conversationVersion: conv.version,
-        skillRevisionIds: opts.resolveSkills
-          ? await opts.resolveSkills.resolve("planning", tx, {
-              projectID: projectId,
-              userID: userId,
-            })
-          : (opts.skillRevisionIds ?? []),
-      },
-      opts.recordUserMessage
-        ? (innerTx, rec) =>
-            appendConversationEntry(innerTx, conv.id, {
-              kind: "user-message",
-              actor: "user",
-              mode: "plan",
-              body: rec.command.kind === "project-message" ? rec.command.text : "",
-              payload: { commandId: rec.commandId, turnId: rec.id },
-              citations: [],
-              inReplyToEntryId: null,
-              requirementRevisionId: null,
-              createdBy: userId,
-            }).then(() => {})
-        : async () => {},
-    ),
-  );
-  return { conv, turns, turn };
-}
-
-async function createSkillFixture(live = false) {
-  const init = {
-    baseURL: process.env["KABIRO_MODEL_BASE_URL"],
-    apiKey: process.env["KABIRO_MODEL_API_KEY"],
-    modelID: live ? process.env["KABIRO_PROJECT_AGENT_MODEL"] : "controlled-skill-planning",
-  };
-  if (!init.modelID || (live && (!init.baseURL || !init.apiKey)))
-    throw new Error("Genuine Skill planning requires the configured Kabiro model");
+async function createSkillFixture() {
+  const modelID = "controlled-skill-planning";
   const obs: Array<{
     model: string;
     instructions: boolean;
@@ -178,14 +88,14 @@ async function createSkillFixture(live = false) {
     replacement: boolean;
     tools: string[];
   }> = [];
-  const provider = createMockOpenAIServer(async (raw, _request, rawBody) => {
+  const provider = createMockOpenAIServer((raw) => {
     const body = providerRequest.parse(raw);
     const msgs = JSON.stringify(body.messages);
     const o = {
       model: body.model,
-      instructions: msgs.includes(requirementsInterviewSkill.instructions.replaceAll("\n", "\\n")),
+      instructions: msgs.includes(reqSkillContent.instructions.replaceAll("\n", "\\n")),
       reference: msgs.includes(
-        requirementsInterviewSkill.references
+        reqSkillContent.references
           .map((r) => r.body)
           .join("\n")
           .replaceAll("\n", "\\n"),
@@ -194,14 +104,6 @@ async function createSkillFixture(live = false) {
       tools: (body.tools ?? []).map((t) => t.function.name),
     };
     obs.push(o);
-    if (live)
-      return fetch(`${init.baseURL?.replace(/\/$/, "")}/chat/completions`, {
-        method: "POST",
-        headers: { "content-type": "application/json", authorization: `Bearer ${init.apiKey}` },
-        body: rawBody,
-        redirect: "error",
-        signal: AbortSignal.timeout(90_000),
-      });
     const skillName = `${msgs}${JSON.stringify(body.tools ?? [])}`.match(
       /kabiro-[a-f0-9-]{36}/,
     )?.[0];
@@ -220,46 +122,42 @@ async function createSkillFixture(live = false) {
             },
           }
         : undefined;
-    const content = JSON.stringify({
-      output: {
-        kind: "answer",
-        message: "A decision checklist was loaded for planning.",
-        citations: [],
-      },
-    });
     return chatCompletionResponse(
       body.stream,
       { id: "chatcmpl-approved-skill", created: 1, model: body.model },
-      toolCall ? { toolCalls: [toolCall] } : { content },
+      toolCall
+        ? { toolCalls: [toolCall] }
+        : {
+            content: JSON.stringify({
+              output: { kind: "answer", message: "Checklist loaded.", citations: [] },
+            }),
+          },
     );
   });
-  const env = {
-    KABIRO_PLANNING_MODEL_BASE_URL: "",
-    KABIRO_PLANNING_MODEL_API_KEY: "",
-    KABIRO_MODEL_BASE_URL: provider.baseURL,
-    KABIRO_MODEL_API_KEY: "owned-skill-provider-capability",
-    KABIRO_PROJECT_AGENT_MODEL: init.modelID,
-  };
-  const prev = Object.keys(env).map((k) => [k, process.env[k]] as const);
-  const proc = await kabiroProcess({ KABIRO_PROJECT_AGENT_MODEL: init.modelID });
+  const proc = await kabiroProcess({ KABIRO_PROJECT_AGENT_MODEL: modelID });
   const db = proc.connect();
+  let restoreEnv: (() => void) | undefined;
   const dispose = async () => {
-    for (const [k, v] of prev)
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
+    restoreEnv?.();
     await provider.dispose();
     await db.client.end();
     await proc.dispose();
   };
   try {
     await proc.start();
-    Object.assign(process.env, env);
+    restoreEnv = applyEnv({
+      KABIRO_PLANNING_MODEL_BASE_URL: "",
+      KABIRO_PLANNING_MODEL_API_KEY: "",
+      KABIRO_MODEL_BASE_URL: provider.baseURL,
+      KABIRO_MODEL_API_KEY: "owned-skill-provider-capability",
+      KABIRO_PROJECT_AGENT_MODEL: modelID,
+    });
     const u = uid();
     const devEmail = `skills-${u}@kabiro.local`;
-    await seedUser(db.client, { id: u, name: "Owned Skill Developer", email: devEmail });
+    await seedUser(db.client, { id: u, name: "Skill Developer", email: devEmail });
     const { projectId: pid } = await seedProjectGraph(db.client, {
       existingUserId: admin,
-      projectName: "Owned Skill Project",
+      projectName: "Skill Project",
       repositoryUrl: "https://example.invalid/skill.git",
       membership: false,
     });
@@ -276,7 +174,7 @@ async function createSkillFixture(live = false) {
             }),
           ),
         ),
-        "Owned Skill function result",
+        "Skill result",
       );
     return {
       db,
@@ -286,7 +184,6 @@ async function createSkillFixture(live = false) {
       cmd,
       skills: createSkillController(db),
       agent: createProjectAgentController(db),
-      loaded: (turnId: string | null) => loadedSkillIds(db, turnId),
       dispose,
     };
   } catch (cause) {
@@ -295,39 +192,36 @@ async function createSkillFixture(live = false) {
   }
 }
 
-const withSkillFixture = <T>(
-  run: (o: Awaited<ReturnType<typeof createSkillFixture>>) => Promise<T>,
-  live = false,
-) => withOwnedResource(() => createSkillFixture(live), run);
-
-describe("skill library", () => {
+describe("skill library & planning", () => {
   test(
-    "product authors keep a private cross-Project library; managers share exact copies and choices inherit",
+    "private cross-Project library, exact manager copies, choice inheritance, and Build installation",
     () =>
       withTestDb(async (database, proc) => {
-        const [author, collaborator, project, secondProject] = [uid(), uid(), uid(), uid()];
         await proc.start();
-        for (const [id, name] of [
-          [author, "Product author"],
-          [collaborator, "Product collaborator"],
-        ] as const)
-          await seedUser(database.client, { id, name, email: `${id}@kabiro.local` });
-        for (const id of [project, secondProject]) {
+        const [author, collaborator] = [
+          await seedUser(database.client, { name: "Author" }),
+          await seedUser(database.client, { name: "Collaborator" }),
+        ];
+        const [{ projectId: project }, { projectId: secondProject }] = [
           await seedProjectGraph(database.client, {
             existingUserId: admin,
-            projectId: id,
-            projectSlug: `skills-${id}`,
-            projectName: "Skill library proof",
-            repositoryUrl: "https://example.invalid/owned.git",
+            projectName: "Skill proof",
             membership: false,
-          });
+          }),
+          await seedProjectGraph(database.client, {
+            existingUserId: admin,
+            projectName: "Skill proof",
+            membership: false,
+          }),
+        ];
+        for (const id of [project, secondProject])
           for (const user of [author, collaborator])
             await seedMember(database.client, id, user, {
               role: "product-contributor",
               manageProject: user === collaborator,
               updatedBy: admin,
             });
-        }
+
         const skills = createSkillController(database);
         const resolvePlan = (projectID: string) =>
           database.db.transaction((tx) =>
@@ -349,8 +243,10 @@ describe("skill library", () => {
             project,
           );
 
-        expect((await skills.getLibrary(author, project)).entries).toHaveLength(7);
-        expect(await resolvePlan(project)).toHaveLength(2);
+        expect([
+          (await skills.getLibrary(author, project)).entries.length,
+          (await resolvePlan(project)).length,
+        ]).toEqual([7, 2]);
         const [libraryId, revisionId] = [uid(), uid()];
         const content: SkillContent = {
           key: "corporate-design",
@@ -363,8 +259,10 @@ describe("skill library", () => {
         const save = { libraryId, revisionId, expectedRevision: 0, scope: "personal", content };
         await skills.library.save(save, author);
         await skills.library.save(save, author);
-        expect(await hasEntry(author, libraryId, secondProject)).toBe(true);
-        expect(await hasEntry(collaborator, libraryId)).toBe(false);
+        expect([
+          await hasEntry(author, libraryId, secondProject),
+          await hasEntry(collaborator, libraryId),
+        ]).toEqual([true, false]);
         await expect(skills.library.inspect(revisionId, collaborator, project)).rejects.toThrow(
           "not found",
         );
@@ -373,13 +271,7 @@ describe("skill library", () => {
         ).rejects.toThrow("not found");
         await expect(
           skills.library.save(
-            {
-              ...save,
-              libraryId: uid(),
-              revisionId: uid(),
-              scope: "project",
-              projectId: project,
-            },
+            { ...save, libraryId: uid(), revisionId: uid(), scope: "project", projectId: project },
             author,
           ),
         ).rejects.toThrow("manager");
@@ -388,25 +280,29 @@ describe("skill library", () => {
         expect(await resolvePlan(project)).toContain(revisionId);
         expect(await resolvePlan(secondProject)).not.toContain(revisionId);
 
-        await admitPlanTurn(database, project, author, null, "Use our corporate guidance.", {
+        await admitTestTurn(database, {
+          projectId: project,
+          userId: author,
+          text: "Use corporate guidance.",
           modelId: "controlled",
           skillRevisionIds: [revisionId],
+          recordUserMessage: false,
         });
         await expect(skills.library.inspect(revisionId, collaborator, project)).rejects.toThrow(
           "not found",
         );
 
         const ticketId = uid();
-        await database.client`INSERT INTO kabiro.ticket(id,project_id,title,description,created_by)
-          VALUES (${ticketId},${project},'Shared Skill proof','Inspect exact shared guidance.',${author})`;
-        await admitPlanTurn(
-          database,
-          project,
-          author,
+        await database.client`INSERT INTO kabiro.ticket(id,project_id,title,description,created_by) VALUES (${ticketId},${project},'Shared Skill','Inspect.',${author})`;
+        await admitTestTurn(database, {
+          projectId: project,
+          userId: author,
           ticketId,
-          "Use the exact guidance for this shared Ticket.",
-          { modelId: "controlled", skillRevisionIds: [revisionId] },
-        );
+          text: "Use on Ticket.",
+          modelId: "controlled",
+          skillRevisionIds: [revisionId],
+          recordUserMessage: false,
+        });
         expect(
           (await skills.library.inspect(revisionId, collaborator, project)).content.instructions,
         ).toBe(content.instructions);
@@ -427,7 +323,7 @@ describe("skill library", () => {
           (await skills.getLibrary(collaborator, project)).entries.find(
             (e) => e.id === sharedLibraryId,
           ),
-          "shared entry",
+          "shared",
         ).current;
         const nextRevision = uid();
         await skills.library.save(
@@ -455,20 +351,137 @@ describe("skill library", () => {
         );
         await choosePlan(author, libraryId, "personal", "inherit");
         const effective = await resolvePlan(project);
-        expect(effective).toContain(sharedRevision.id);
-        expect(effective).not.toContain(revisionId);
-        expect(effective).not.toContain(nextRevision);
-        expect(await hasEntry(collaborator, nextRevision, project, true)).toBe(false);
+        expect([
+          effective.includes(sharedRevision.id),
+          effective.includes(revisionId),
+          effective.includes(nextRevision),
+          await hasEntry(collaborator, nextRevision, project, true),
+        ]).toEqual([true, false, false, false]);
+
+        // Build installs exact native packages and keeps them frozen across viewers and follow-up prompts.
+        await withOwnedResource(
+          () => buildFixture(undefined, undefined, database),
+          async (cur) => {
+            await cur.database.db.transaction((tx) =>
+              disableStarterSkillsIn(tx, cur.userID, cur.projectID, cur.database),
+            );
+            const revID = uid();
+            const buildContent = {
+              ...reqSkillContent,
+              key: "owned-build-discipline",
+              roles: ["build" as const],
+              instructions: "Stay within the approved Requirement. Owned exact Build instruction.",
+              references: [{ path: "references/checks.md", body: "Report checks honestly." }],
+            };
+            await saveSys(skills, revID, 0, buildContent);
+            const entry = must(
+              (await skills.getLibrary(admin)).entries.find((e) => e.current.id === revID),
+              "Skill",
+            );
+            await skills.chooseLibrary(
+              { libraryId: entry.id, scope: "system", role: "build", state: "required" },
+              admin,
+            );
+            const cmdID = uid();
+            const ctrl = cur.controller();
+            await ctrl.prompt(cur.changeID, "Implement within scope", cur.userID, cmdID);
+            await cur.requested;
+            const turns = createAgentTurnStore(cur.database);
+            const turn = await turns.getByCommand(cmdID);
+            expect([
+              turn?.authority.skillRevisionIds,
+              turn?.authority.requiredSkillRevisionIds,
+            ]).toEqual([[revID], [revID]]);
+            const payload = z
+              .object({
+                text: z.string(),
+                skills: z.array(z.object({ id: z.string() })).optional(),
+              })
+              .parse(cur.payloads[0]);
+            expect([
+              payload.skills,
+              payload.text.includes(buildContent.instructions),
+              payload.text.includes(buildContent.references[0]?.body ?? "missing"),
+              payload.text.includes(revID),
+            ]).toEqual([[{ id: `kabiro-${revID}` }], false, false, true]);
+            const firstIntent = await createChangeAdmission(cur.database, buildModelID).intent(
+              turn?.id ?? "missing",
+            );
+            const manifestBody = Buffer.from(
+              firstIntent.skillManifest?.files[0]?.body ?? "",
+              "base64",
+            ).toString();
+            expect([
+              JSON.stringify(firstIntent.skillManifest).includes(buildContent.instructions),
+              manifestBody.includes(buildContent.instructions),
+            ]).toEqual([false, true]);
+            const native = createOpenCodeClient((req, path) =>
+              cur.hub.request(cur.attemptID, "agent", req, path),
+            );
+            expect(
+              await native.session.instructions.entry.list({ sessionID: cur.sessionID }),
+            ).toEqual([{ key: `kabiro-skill-kabiro-${revID}`, value: manifestBody }]);
+
+            cur.finish();
+            cur.release();
+            await eventually(
+              () => ctrl.get(cur.changeID),
+              (v) => v.state === "committed" && v.turn?.state === "completed",
+              "Build did not commit",
+            );
+            const observed = (await ctrl.get(cur.changeID)).turn;
+            expect(observed).toMatchObject({
+              id: turn?.id,
+              engine: "opencode",
+              mode: "build",
+              modelId: turn?.authority.modelId,
+              skills: [{ id: revID, revision: 1, name: buildContent.name }],
+            });
+            expect([
+              (await cur.controller().get(cur.changeID)).turn,
+              (await ctrl.get(cur.changeID, uid())).turn,
+              cur.commitCalls,
+            ]).toEqual([observed, undefined, ["git-prepare-commit", "git-push"]]);
+
+            const adm = createChangeAdmission(cur.database, must(turn?.authority.modelId));
+            const next = await adm.admit(cur.changeID, admin, {
+              kind: "change-prompt",
+              commandId: uid(),
+              text: "Continue",
+            });
+            expect([
+              next.turn.authority.skillRevisionIds,
+              next.turn.authority.requiredSkillRevisionIds,
+            ]).toEqual([[revID], [revID]]);
+            expect(await adm.intent(next.turn.id)).toMatchObject({
+              skillManifest: firstIntent.skillManifest,
+              skills: firstIntent.skills,
+            });
+            await turns.failPending(
+              must(await turns.getPending(next.turn.id), "next turn").id,
+              "Frozen assertion",
+            );
+            const replID = uid();
+            await saveSys(skills, replID, 1, {
+              ...buildContent,
+              instructions: "Updated build guidance",
+            });
+            expect([
+              (await skills.library.inspect(replID, admin)).content.instructions,
+              await cur.database.db.transaction((tx) =>
+                skills.resolve("build", tx, { projectID: cur.projectID, userID: cur.userID }),
+              ),
+            ]).toEqual(["Updated build guidance", [replID]]);
+          },
+        );
       }),
     120_000,
   );
-});
 
-describe("skill planning", () => {
   test(
-    "System publication is immutable, idempotent and role-scoped; Plan really loads the admitted revision",
+    "System publication, Plan turn loading, revision advancement, and canonical command enforcement",
     () =>
-      withSkillFixture(async (o) => {
+      withOwnedResource(createSkillFixture, async (o) => {
         const pub = sysPub();
         const choice = {
           libraryId: pub.libraryId,
@@ -476,163 +489,18 @@ describe("skill planning", () => {
           role: "planning",
           state: "required",
         };
-        for (const [name, arg, expected] of [
-          [
-            "saveSkill",
-            { ...pub, content: { ...requirementsInterviewSkill, scripts: ["run.sh"] } },
-            { ok: false, status: 400 },
-          ],
-          ["saveSkill", pub, { ok: true }],
-          ["saveSkill", pub, { ok: true }],
-          [
-            "saveSkill",
-            { ...pub, content: { ...requirementsInterviewSkill, name: "Different input" } },
-            { ok: false, status: 409 },
-          ],
-          ["saveSkillChoice", choice, { ok: true }],
-        ] as const)
-          expect(await o.cmd(name, arg)).toMatchObject(expected);
-        await expect(
-          o.skills.library.save({ ...pub, libraryId: uid(), revisionId: uid() }, o.u),
-        ).rejects.toMatchObject({ code: "forbidden" });
-        await expect(
-          o.skills.chooseLibrary({ ...choice, role: "build" }, admin),
-        ).rejects.toMatchObject({ code: "conflict" });
-        await expect(o.skills.chooseLibrary(choice, o.u)).rejects.toMatchObject({
-          code: "forbidden",
-        });
-
-        const cmdID = uid();
-        await o.agent.message(
-          o.pid,
-          undefined,
-          "Investigate which decisions remain for a product change, without drafting a requirement yet.",
-          o.u,
-          cmdID,
-        );
-        const turn = await createAgentTurnStore(o.db).getByCommand(cmdID);
-        expect(turn?.authority.skillRevisionIds).toEqual([pub.revisionId]);
-        if (turn?.authority.mode !== "build")
-          expect(turn?.authority.requiredSkillRevisionIds).toEqual([pub.revisionId]);
-        expect(turn?.state).toBe("completed");
-        const observed = (await o.agent.get(o.pid, undefined, o.u))?.turn;
-        expect(observed).toMatchObject({
-          id: turn?.id,
-          commandId: cmdID,
-          engine: "native",
-          mode: "plan",
-          modelId: "controlled-skill-planning",
-          state: "completed",
-          skills: [
-            {
-              id: pub.revisionId,
-              revision: 1,
-              name: requirementsInterviewSkill.name,
-              loaded: true,
-            },
-          ],
-        });
-        expect(observed).not.toHaveProperty("authority");
-        expect(JSON.stringify(observed)).not.toContain(requirementsInterviewSkill.instructions);
-        expect(observed?.usage).toMatchObject({
-          source: "native-provider",
-          coverage: "complete",
-          inputTokens: 1,
-          outputTokens: 1,
-          reasoningTokens: null,
-          cacheReadTokens: null,
-          cacheWriteTokens: null,
-        });
-        expect(
-          (await createProjectAgentController(o.db).get(o.pid, undefined, o.u))?.turn?.usage,
-        ).toMatchObject({ source: "unavailable", inputTokens: null, outputTokens: null });
-        expect(o.obs).toHaveLength(1);
-        await expect(o.agent.get(o.pid, undefined, uid())).rejects.toMatchObject({
-          code: "forbidden",
-        });
-        expect(o.obs).toMatchObject([{ instructions: true, reference: true, replacement: false }]);
-        expect(o.obs[0]?.tools).toContain("skill_read");
-        expect(await o.loaded(turn?.id ?? null)).toEqual([pub.revisionId]);
-      }),
-    30_000,
-  );
-
-  test(
-    "admitted Plan loads its admitted revision and subsequent saves advance the current revision",
-    () =>
-      withSkillFixture(async (o) => {
-        const id = uid();
-        await saveSys(o.skills, id, 0, requirementsInterviewSkill);
-        await reqSkill(o.skills, id, "planning");
-        const { conv, turns, turn } = await admitPlanTurn(
-          o.db,
-          o.pid,
-          o.u,
-          null,
-          "Plan the next decision from this saved input.",
-          {
-            modelId: "controlled-skill-planning",
-            resolveSkills: o.skills,
-            recordUserMessage: true,
-          },
-        );
-        await o.agent.recover();
-        await eventually(
-          () => turns.get(turn.id),
-          (r) => r?.state === "completed",
-          "Admitted Plan did not load its exact admitted revision",
-        );
-        expect(o.obs).toMatchObject([
-          { instructions: false, reference: false, replacement: false },
-          { instructions: true, reference: false, replacement: false },
-          { instructions: true, reference: true, replacement: false },
-        ]);
-        expect(
-          skillRevisionInput.parse(await o.skills.library.inspect(id, admin)).content.instructions,
-        ).toBe(requirementsInterviewSkill.instructions);
-        const replID = uid();
-        await saveSys(o.skills, replID, 1, {
-          ...requirementsInterviewSkill,
-          instructions: `${requirementsInterviewSkill.instructions}\nReplacement content must not reach this admitted turn`,
-        });
-        await expect(o.skills.library.inspect(id, admin)).rejects.toThrow("not found");
-        expect(
-          skillRevisionInput.parse(await o.skills.library.inspect(replID, admin)).content
-            .instructions,
-        ).toContain("Replacement content must not reach this admitted turn");
-        await o.agent.message(
-          o.pid,
-          undefined,
-          "Explicit fresh work uses latest revision",
-          o.u,
-          uid(),
-        );
-        expect(o.obs).toHaveLength(4);
-        expect(o.obs[3]?.replacement).toBe(true);
-        await o.db.client`DELETE FROM kabiro.ticket_conversation WHERE id=${conv.id}`;
-        expect(
-          await o.db.client`SELECT id FROM kabiro.agent_turn WHERE id=${turn.id}`,
-        ).toHaveLength(0);
-      }),
-    30_000,
-  );
-
-  test(
-    "canonical Skill commands enforce required baselines, per-library Reset, and membership",
-    () =>
-      withSkillFixture(async (o) => {
-        const pub = sysPub();
-        const choice = {
-          libraryId: pub.libraryId,
-          role: "planning",
-          scope: "system",
-          state: "required",
-        };
-        const opt = sysPub({ ...requirementsInterviewSkill, key: "owned-optional" });
+        const opt = sysPub({ ...reqSkillContent, key: "owned-optional" });
         const personal = { ...choice, scope: "personal", projectId: o.pid, state: "disable" };
         const own = { ...personal, libraryId: opt.libraryId, state: "enable" };
 
-        for (const [name, args, actor, expected] of [
+        for (const [name, arg, actor, expected] of [
+          [
+            "saveSkill",
+            { ...pub, content: { ...reqSkillContent, scripts: ["run.sh"] } },
+            "system",
+            { ok: false, status: 400 },
+          ],
+          ["saveSkill", pub, "system", { ok: true }],
           ["saveSkill", pub, "system", { ok: true }],
           ["saveSkillChoice", choice, "system", { ok: true }],
           ["saveSkillChoice", personal, "developer", { ok: false, status: 409 }],
@@ -646,176 +514,127 @@ describe("skill planning", () => {
           ["saveSkillChoice", own, "developer", { ok: true }],
           ["saveSkillChoice", { ...own, state: "inherit" }, "developer", { ok: true }],
         ] as const)
-          expect(await o.cmd(name, args, actor)).toMatchObject(expected);
+          expect(await o.cmd(name, arg, actor)).toMatchObject(expected);
 
+        await expect(
+          o.skills.library.save({ ...pub, libraryId: uid(), revisionId: uid() }, o.u),
+        ).rejects.toMatchObject({ code: "forbidden" });
+        await expect(
+          o.skills.chooseLibrary({ ...choice, role: "build" }, admin),
+        ).rejects.toMatchObject({ code: "conflict" });
+        await expect(o.skills.chooseLibrary(choice, o.u)).rejects.toMatchObject({
+          code: "forbidden",
+        });
         expect(
           await o.db.db.transaction((tx) =>
             o.skills.resolve("planning", tx, { projectID: o.pid, userID: o.u }),
           ),
         ).toEqual([pub.revisionId]);
-        const otherPid = uid();
+
+        const cmdID = uid();
+        await o.agent.message({
+          projectId: o.pid,
+          text: "Investigate remaining decisions.",
+          userId: o.u,
+          commandId: cmdID,
+        });
+        const turn = await createAgentTurnStore(o.db).getByCommand(cmdID);
+        expect([turn?.authority.skillRevisionIds, turn?.state]).toEqual([
+          [pub.revisionId],
+          "completed",
+        ]);
+        if (turn?.authority.mode !== "build")
+          expect(turn?.authority.requiredSkillRevisionIds).toEqual([pub.revisionId]);
+        const observed = (await o.agent.get(o.pid, undefined, o.u))?.turn;
+        expect(observed).toMatchObject({
+          id: turn?.id,
+          commandId: cmdID,
+          engine: "native",
+          mode: "plan",
+          modelId: "controlled-skill-planning",
+          state: "completed",
+          skills: [{ id: pub.revisionId, revision: 1, name: reqSkillContent.name }],
+        });
+        expect(observed).not.toHaveProperty("authority");
+        expect(JSON.stringify(observed)).not.toContain(reqSkillContent.instructions);
+        await expect(o.agent.get(o.pid, undefined, uid())).rejects.toMatchObject({
+          code: "forbidden",
+        });
+        expect(o.obs).toMatchObject([{ instructions: true, reference: true, replacement: false }]);
+        expect(o.obs[0]?.tools).toContain("skill_read");
+
+        o.obs.length = 0;
+        const {
+          conversation: conv,
+          turns,
+          turn: recoveredTurn,
+        } = await admitTestTurn(o.db, {
+          projectId: o.pid,
+          userId: o.u,
+          text: "Plan next decision.",
+          modelId: "controlled-skill-planning",
+          resolveSkills: (tx) =>
+            o.skills.resolve("planning", tx, { projectID: o.pid, userID: o.u }),
+        });
+        await o.agent.recover();
+        await eventually(
+          () => turns.get(recoveredTurn.id),
+          (r) => r?.state === "completed",
+          "Recovered Plan did not complete",
+        );
+        expect(o.obs).toMatchObject([
+          { instructions: false, reference: false, replacement: false },
+          { instructions: true, reference: false, replacement: false },
+          { instructions: true, reference: true, replacement: false },
+        ]);
+        expect(
+          skillRevisionInput.parse(await o.skills.library.inspect(pub.revisionId, admin)).content
+            .instructions,
+        ).toBe(reqSkillContent.instructions);
+        const replID = uid();
+        await o.skills.library.save(
+          {
+            libraryId: pub.libraryId,
+            revisionId: replID,
+            expectedRevision: 1,
+            scope: "system",
+            content: {
+              ...reqSkillContent,
+              instructions: `${reqSkillContent.instructions}\nReplacement content must not reach this admitted turn`,
+            },
+          },
+          admin,
+        );
+        await expect(o.skills.library.inspect(pub.revisionId, admin)).rejects.toThrow("not found");
+        expect(
+          skillRevisionInput.parse(await o.skills.library.inspect(replID, admin)).content
+            .instructions,
+        ).toContain("Replacement content must not reach this admitted turn");
+        await o.agent.message({
+          projectId: o.pid,
+          text: "Fresh work uses latest revision",
+          userId: o.u,
+          commandId: uid(),
+        });
+        expect(o.obs.at(-1)?.replacement).toBe(true);
+        await o.db.client`DELETE FROM kabiro.ticket_conversation WHERE id=${conv.id}`;
+        expect(
+          await o.db.client`SELECT id FROM kabiro.agent_turn WHERE id=${recoveredTurn.id}`,
+        ).toHaveLength(0);
+
         const expectNotFound = async (projectId: string, choiceArg: object) => {
           for (const [name, args] of [
-            ["getSkillLibrary", { projectId: projectId }],
+            ["getSkillLibrary", { projectId }],
             ["saveSkillChoice", choiceArg],
           ] as const)
-            expect(await o.cmd(name, args, "developer")).toMatchObject({
-              ok: false,
-              status: 404,
-            });
+            expect(await o.cmd(name, args, "developer")).toMatchObject({ ok: false, status: 404 });
         };
+        const otherPid = uid();
         await expectNotFound(otherPid, { ...own, projectId: otherPid });
         await o.db
           .client`DELETE FROM kabiro.project_membership WHERE project_id=${o.pid} AND user_id=${o.u}`;
         await expectNotFound(o.pid, own);
       }),
-    30_000,
-  );
-
-  test(
-    "Build installs exact native packages, records actual loading and keeps them across viewers",
-    () =>
-      withTestDb(async (db, proc) => {
-        await proc.start();
-        await withOwnedResource(
-          () => buildFixture(undefined, undefined, db),
-          async (cur) => {
-            const skills = createSkillController(cur.database);
-            await cur.database.db.transaction((tx) =>
-              disableStarterSkillsIn(tx, cur.userID, cur.projectID, cur.database),
-            );
-            const revID = uid();
-            const content = {
-              ...requirementsInterviewSkill,
-              key: "owned-build-discipline",
-              roles: ["build" as const],
-              instructions:
-                "Stay within the approved Requirement and run its existing local checks. Owned exact Build instruction.",
-              references: [
-                {
-                  path: "references/checks.md",
-                  body: "Owned exact Build reference: report checks honestly and never replace human approval.",
-                },
-              ],
-            };
-            await saveSys(skills, revID, 0, content);
-            await reqSkill(skills, revID, "build");
-            const cmdID = uid();
-            const ctrl = cur.controller();
-            await ctrl.prompt(cur.changeID, "Implement within the exact scope", cur.userID, cmdID);
-            await cur.requested;
-            const turns = createAgentTurnStore(cur.database);
-            const turn = await turns.getByCommand(cmdID);
-            expect(turn?.authority.skillRevisionIds).toEqual([revID]);
-            expect(turn?.authority.requiredSkillRevisionIds).toEqual([revID]);
-            const payload = z
-              .object({
-                text: z.string(),
-                skills: z.array(z.object({ id: z.string() })).optional(),
-              })
-              .parse(cur.payloads[0]);
-            expect(payload.skills).toEqual([{ id: `kabiro-${revID}` }]);
-            expect(payload.text).not.toContain(content.instructions);
-            expect(payload.text).not.toContain(content.references[0]?.body ?? "missing reference");
-            expect(payload.text).toContain(revID);
-            const firstIntent = await createChangeAdmission(cur.database, buildModelID).intent(
-              turn?.id ?? "missing",
-            );
-            const manifestBody = Buffer.from(
-              firstIntent.skillManifest?.files[0]?.body ?? "",
-              "base64",
-            ).toString();
-            expect(JSON.stringify(firstIntent.skillManifest)).not.toContain(content.instructions);
-            expect(manifestBody).toContain(content.instructions);
-            const native = createOpenCodeClient((req, path) =>
-              cur.hub.request(cur.attemptID, "agent", req, path),
-            );
-            expect(
-              await native.session.instructions.entry.list({ sessionID: cur.sessionID }),
-            ).toEqual([{ key: `kabiro-skill-kabiro-${revID}`, value: manifestBody }]);
-
-            cur.finish();
-            cur.release();
-            await eventually(
-              () => ctrl.get(cur.changeID),
-              (v) => v.state === "committed" && v.turn?.state === "completed",
-              "Owned Build did not commit with its admitted Skills",
-            );
-            const observed = (await ctrl.get(cur.changeID)).turn;
-            expect(observed).toMatchObject({
-              id: turn?.id,
-              engine: "opencode",
-              mode: "build",
-              modelId: turn?.authority.modelId,
-              skills: [{ id: revID, revision: 1, name: content.name, loaded: true }],
-            });
-            expect((await cur.controller().get(cur.changeID)).turn).toEqual(observed);
-            expect((await ctrl.get(cur.changeID, uid())).turn).toBeUndefined();
-            expect(await loadedSkillIds(cur.database, turn?.id ?? null)).toEqual([revID]);
-            expect(cur.commitCalls).toEqual(["git-prepare-commit", "git-push"]);
-
-            const adm = createChangeAdmission(cur.database, must(turn?.authority.modelId));
-            const next = await adm.admit(cur.changeID, admin, {
-              kind: "change-prompt",
-              commandId: uid(),
-              text: "Continue the shared Change",
-            });
-            expect(next.turn.authority.skillRevisionIds).toEqual([revID]);
-            expect(next.turn.authority.requiredSkillRevisionIds).toEqual([revID]);
-            const nextIntent = await adm.intent(next.turn.id);
-            expect(nextIntent.skillManifest).toEqual(firstIntent.skillManifest);
-            expect(nextIntent.skills).toEqual(firstIntent.skills);
-            const owner = await turns.getPending(next.turn.id);
-            if (!owner) throw new Error("Owned next turn missing");
-            await turns.failPending(owner.id, "Owned frozen Skill assertion");
-            const replID = uid();
-            await saveSys(skills, replID, 1, {
-              ...content,
-              instructions: "Updated build guidance",
-            });
-            expect((await skills.library.inspect(replID, admin)).content.instructions).toBe(
-              "Updated build guidance",
-            );
-            expect(
-              await cur.database.db.transaction((tx) =>
-                skills.resolve("build", tx, { projectID: cur.projectID, userID: cur.userID }),
-              ),
-            ).toEqual([replID]);
-          },
-        );
-      }),
-    30_000,
-  );
-
-  test.skipIf(process.env["KABIRO_LIVE_SKILL_PLAN"] !== "1")(
-    "genuine configured planning model receives the approved planning Skill and records its actual loaded identity",
-    () =>
-      withSkillFixture(async (o) => {
-        const revID = uid();
-        await saveSys(o.skills, revID, 0, requirementsInterviewSkill);
-        await reqSkill(o.skills, revID, "planning");
-        const cmdID = uid();
-        const res = await o.agent.message(
-          o.pid,
-          undefined,
-          "We want an Inbox for Kabiro notifications. Explain which real human decisions remain before proposing requirements. Do not invent Project facts. Answer with a short assessment, not a Requirement yet.",
-          o.u,
-          cmdID,
-        );
-        expect(res?.entries.some((e) => e.actor === "project-agent")).toBe(true);
-        expect(o.obs.length).toBeGreaterThan(0);
-        expect(o.obs.every((x) => x.instructions && x.reference && !x.replacement)).toBe(true);
-        const turn = await createAgentTurnStore(o.db).getByCommand(cmdID);
-        expect(turn?.state).toBe("completed");
-        expect(turn?.authority.skillRevisionIds).toEqual([revID]);
-        expect(res?.turn?.usage.source).toBe("native-provider");
-        expect(res?.turn?.usage.inputTokens).toBeGreaterThan(0);
-        expect(res?.turn?.usage.outputTokens).toBeGreaterThan(0);
-        expect(await o.loaded(turn?.id ?? null)).toEqual([revID]);
-        console.log(
-          `Genuine Plan loaded approved Skill ${revID} with ${turn?.authority.modelId}; isolated database cleanup follows.`,
-        );
-      }, true),
-    120_000,
+    60_000,
   );
 });

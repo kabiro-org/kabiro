@@ -5,6 +5,7 @@ import { kabiroSigningSecret } from "#auth/signing-secret";
 import type { createDatabase } from "#db/client";
 import { runtimeConnectorTokens } from "#domain/runtime";
 import { type SystemContract, systemContract } from "#domain/system-contract";
+import { createSubstrateControl } from "#runtime-kubernetes/substrate-control";
 import { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
 import { createSubstrateLifecycle } from "../../apps/kabiro/src/coding/runtime/substrate";
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-config";
@@ -91,13 +92,14 @@ export async function nativeJobsFixture(
     attempts.add(attemptID);
     return attemptID;
   };
+  const control = createSubstrateControl(call);
   const lifecycle = createSubstrateLifecycle({
     database,
     hub,
     secret,
     installation: configuration,
-    editor: call,
-    owner: call,
+    editor: control,
+    owner: control,
   });
   const provisioner = createSubstrateProvisioner({
     database,

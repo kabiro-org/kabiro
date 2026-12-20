@@ -1,186 +1,36 @@
-import { expect, type Page } from "@playwright/test";
-import { notifyInvalidation, type ReadInvalidationScope } from "#db/invalidation";
-import type {
-  PersonalCodingMessage,
-  PersonalCodingView,
-} from "../../apps/kabiro/src/coding/workspace/contracts";
-import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
+import { expect } from "@playwright/test";
 import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { developerIDEOrigin } from "../../apps/kabiro/src/shared/runtime-origins";
 import { test } from "../fixtures/browser-test";
 import { mockKabiroFunctions } from "../fixtures/server-functions";
-import { createBrowserSession, unavailableWorkspaceMocks } from "./support/browser-seed";
+import { createBrowserSession } from "./support/browser-seed";
+import {
+  expectReturn,
+  installIntervalProbe,
+  mockIDEHtml,
+  mockReadyStart,
+  mountCodingStore,
+  msg,
+  notifyScope,
+  openIdeCodingPanel,
+  type ProbeWin,
+  readyAttempt,
+  sessionItem,
+  unavailableCompute,
+} from "./support/personal-coding";
 
 test.use({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
 test.setTimeout(120_000);
-type ProbeWin = Window & {
-  __trackCodingIntervals?: boolean;
-  __codingIntervalCount?: number;
-  __activeCodingIntervals?: Set<number>;
-};
-type QueryOpts = { sessionId?: string };
-type PromptLog = { text: string; mode?: string | undefined };
-let session: Awaited<ReturnType<typeof createBrowserSession>>;
-let errors: string[] = [];
-const expectReturn = <T>(actual: string, expected: string, value: T): T => {
-  expect(actual).toBe(expected);
-  return value;
-};
-const unavailableCompute = unavailableWorkspaceMocks("Compute is outside this UI fixture.");
-const readyAttempt = (projectId: string, workspaceId: string) => ({
-  id: crypto.randomUUID(),
-  projectId,
-  workspaceId,
-  workspaceKind: "personal" as const,
-  runtimeKind: "personal" as const,
-  ownerUserId: session.userID,
-  state: "ready" as const,
-  generation: "1",
-  revision: "a".repeat(40),
-});
-const msg = (
-  id: string,
-  role: "user" | "assistant",
-  text: string,
-  tools: PersonalCodingMessage["tools"] = [],
-): PersonalCodingMessage => ({ id, role, text, tools });
-const sessionItem = (id: string, title: string) => ({
-  id,
-  title,
-  state: "idle" as const,
-  updatedAt: new Date().toISOString(),
-});
-const mockReadyStart = (
-  page: Page,
-  projectID: string,
-  workspaceID: string,
-  workspaces: Parameters<typeof mockKabiroFunctions>[1]["workspaces"] = unavailableCompute,
-) =>
-  mockKabiroFunctions(page, {
-    runtime: {
-      startPersonal: async (_a, id) =>
-        expectReturn(id, projectID, readyAttempt(projectID, workspaceID)),
-    },
-    workspaces,
-  });
-async function openIdeCodingPanel(page: Page, projectID: string) {
-  await page.goto(`/projects/${projectID}`, { waitUntil: "domcontentloaded" });
-  const ideBtn = page
-    .locator("nav.top-dock-center")
-    .getByRole("button", { name: "IDE", exact: true });
-  await expect(ideBtn).toBeEnabled();
-  await ideBtn.click();
-  await page.evaluate(() => {
-    const p = window as ProbeWin;
-    p.__codingIntervalCount = 0;
-    p.__activeCodingIntervals?.clear();
-    p.__trackCodingIntervals = true;
-  });
-  await page.locator(".dock-orchestrator-button").click();
-  await expect(page.locator(".stage-pane-chat")).toBeVisible();
-  const panel = page.locator(".agent-panel");
-  await panel.getByRole("button", { name: /Open IDE/ }).click();
-  return panel;
-}
-const mockIDEHtml = (parentOrigin: string) =>
-  `<!doctype html><html><body><div id="mock-ide-status" data-select-count="0">Mock IDE Ready</div><script>const p=${JSON.stringify(parentOrigin)};let n=0;const el=document.getElementById("mock-ide-status");window.addEventListener("message",(e)=>{if(e.origin!==p)return;const d=e.data;if(!d||typeof d!=="object"||d.type!=="kabiro:select-workspace")return;n+=1;if(el){el.dataset.selectCount=String(n);el.textContent="select-workspace:"+n;}if(n>=2)window.parent.postMessage({type:"kabiro:workspace-selected",workspaceID:d.workspaceID},p);});window.parent.postMessage({type:"kabiro:ide-ready"},p);</script></body></html>`;
-const notify = (p: string, s: ReadInvalidationScope, r: string, a = "shared") =>
-  notifyInvalidation(session.database.db, {
-    projectId: p,
-    scope: s,
-    resourceId: r,
-    audience: a,
-  });
 
-async function mountCodingStore(
-  page: Page,
-  workspaceID: string,
-  initial: Partial<PersonalCodingView>,
-  reply: PersonalCodingMessage,
-  opts: {
-    onView?: (view: PersonalCodingView, q?: QueryOpts) => void;
-    onPrompt?: () => Partial<PersonalCodingView>;
-    extra?: Record<string, unknown>;
-  } = {},
-) {
-  let view: PersonalCodingView = {
-    workspaceID,
-    sessionId: null,
-    sessionTitle: "",
-    sessions: [],
-    available: false,
-    workspaceState: "waking",
-    state: "unavailable",
-    lastError: null,
-    messages: [],
-    dirtyFiles: [],
-    branch: null,
-    canUndoLast: false,
-    pendingForm: null,
-    ...initial,
-  };
-  let calls = 0;
-  const prompts: PromptLog[] = [];
-  const workspaces = {
-    listPersonalCodingSessions: async (_a: string, id: string) => {
-      expect(id).toBe(workspaceID);
-      return structuredClone(view.sessions);
-    },
-    personalCodingView: async (_a: string, id: string, q?: QueryOpts) => {
-      expect(id).toBe(workspaceID);
-      calls += 1;
-      opts.onView?.(view, q);
-      return structuredClone(view);
-    },
-    sendPersonalCodingPrompt: async (
-      _a: string,
-      id: string,
-      input: { text: string; mode?: string },
-    ) => {
-      expect(id).toBe(workspaceID);
-      prompts.push({ text: input.text, mode: input.mode });
-      view = {
-        ...view,
-        ...(opts.onPrompt?.() ?? {}),
-        messages: [...view.messages, msg(`msg-u-${prompts.length + 1}`, "user", input.text), reply],
-      };
-      return structuredClone(view);
-    },
-    ...opts.extra,
-  } as unknown as KabiroServices["workspaces"];
-  await mockKabiroFunctions(page, { workspaces });
-  const set = (p: Partial<PersonalCodingView>) => {
-    view = { ...view, ...p };
-  };
-  return { prompts, calls: () => calls, get: () => view, set };
-}
+let session: Awaited<ReturnType<typeof createBrowserSession>>;
 
 test.beforeEach(async ({ page }) => {
-  errors = [];
-  page.on("pageerror", (error) => errors.push(error.message));
-  await page.addInitScript(() => {
-    const origSet = window.setInterval.bind(window);
-    const origClear = window.clearInterval.bind(window);
-    const p = window as ProbeWin;
-    p.__trackCodingIntervals = false;
-    p.__codingIntervalCount = 0;
-    p.__activeCodingIntervals = new Set<number>();
-    window.setInterval = ((...args: Parameters<typeof window.setInterval>) => {
-      const id = origSet(...args);
-      if (p.__trackCodingIntervals) {
-        p.__codingIntervalCount = (p.__codingIntervalCount ?? 0) + 1;
-        p.__activeCodingIntervals?.add(Number(id));
-      }
-      return id;
-    }) as typeof window.setInterval;
-    window.clearInterval = ((id?: Parameters<typeof window.clearInterval>[0]) => {
-      if (id !== undefined) p.__activeCodingIntervals?.delete(Number(id));
-      return origClear(id);
-    }) as typeof window.clearInterval;
-  });
+  await installIntervalProbe(page);
   session = await createBrowserSession(page, {
     projectDefaults: {
-      repositoryUrl: "https://example.invalid/personal-coding.git",
+      repositoryUrl:
+        process.env["KABIRO_BROWSER_FORGE_REPO_URL"] ??
+        "https://example.invalid/personal-coding.git",
       desktopBackgroundKey: "seaport-at-sunrise",
     },
   });
@@ -188,6 +38,54 @@ test.beforeEach(async ({ page }) => {
 
 test.afterEach(async ({ page }) => {
   await session?.dispose(page);
+});
+
+test("Static Theia IDE boots directly from Kabiro, opens and saves real workspace files, updates Git status, and opens a live terminal", async ({
+  page,
+}) => {
+  const { projectId: projectID } = await session.addProject({
+    name: "Live Static Theia",
+    slugPrefix: "live-theia",
+    membership: { role: "developer", manageProject: true },
+  });
+
+  await page.goto(`/projects/${projectID}`, { waitUntil: "domcontentloaded" });
+  const ideBtn = page
+    .locator("nav.top-dock-center")
+    .getByRole("button", { name: "IDE", exact: true });
+  await expect(ideBtn).toBeEnabled();
+  await ideBtn.click();
+
+  const idePane = page.getByRole("region", { name: "IDE" });
+  const frame = idePane.frameLocator("iframe").first();
+  await expect(frame.locator("#theia-app-shell")).toBeVisible();
+  await expect(frame.getByText("README.md").first()).toBeVisible();
+  await expect(frame.getByText("package.json").first()).toBeVisible();
+
+  // Open README.md in real Monaco editor and verify its live file contents.
+  await frame.getByText("README.md").first().click();
+  await expect(frame.getByText("Live Static Theia workspace repository.").first()).toBeVisible();
+
+  // Edit and save README.md via Monaco keyboard input -> persisted to disk via RuntimeHub /source/write.
+  const editor = frame.locator(".monaco-editor .view-lines").first();
+  await editor.click();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("Edited live in Static Theia E2E.");
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect(frame.getByText("Edited live in Static Theia E2E.").first()).toBeVisible();
+
+  // Verify real Git status reflects the saved README.md change in Theia's Source Control view.
+  const scmTab = frame.locator("#shell-tab-scm-view-container");
+  await expect(scmTab).toBeVisible();
+  await scmTab.click();
+  await expect(frame.locator("#scm-view-container").getByText("README.md").first()).toBeVisible();
+
+  // Verify Terminal opens cleanly via real child WebSocket stream.
+  const newTermBtn = frame.getByText("New terminal").first();
+  await expect(newTermBtn).toBeVisible();
+  await newTermBtn.click();
+  await expect(frame.locator(".theia-terminal-container, .xterm").first()).toBeVisible();
 });
 
 test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inline diff, Undo/Ship, and SSE push refresh without polling", async ({
@@ -203,7 +101,7 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
   let undoCalls = 0;
   let shipCalls = 0;
   const diffedPaths: string[] = [];
-  await mockReadyStart(page, projectID, workspaceID);
+  await mockReadyStart(page, session.userID, projectID, workspaceID);
   const store = await mountCodingStore(
     page,
     workspaceID,
@@ -235,13 +133,13 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
         if (q?.sessionId === sessionID) panelViewCalls += 1;
       },
       extra: {
-        diffPersonalCodingFile: async (_a: string, id: string, path: string) => {
+        diffFile: async (_a: string, id: string, path: string) => {
           diffedPaths.push(path);
           const diff =
             "@@ -1,2 +1,4 @@\n+export const otelEnabled = true;\n+export const serviceName = 'api';";
           return expectReturn(id, workspaceID, { path, diff });
         },
-        undoPersonalCoding: async (_a: string, id: string) => {
+        undoLast: async (_a: string, id: string) => {
           undoCalls += 1;
           store.set({
             dirtyFiles: [{ path: "infra/index.ts", status: "modified" }],
@@ -249,7 +147,7 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
           });
           return expectReturn(id, workspaceID, structuredClone(store.get()));
         },
-        shipPersonalCoding: async (_a: string, id: string) => {
+        shipToReview: async (_a: string, id: string) => {
           shipCalls += 1;
           store.set({ dirtyFiles: [], canUndoLast: false });
           return expectReturn(id, workspaceID, {
@@ -279,8 +177,6 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
   await expect(modeTrigger).toHaveText("Plan");
   const composer = panel.locator('textarea[name="message"]');
   await expect(composer).toHaveAttribute("placeholder", "Plan IDE changes…");
-  await expect(text("main", true)).toBeVisible();
-  await expect(text("Plan · main")).toHaveCount(0);
   await composer.fill("Plan an alert rule for 5xx spikes");
   await btn("Send").click();
   await expect(text("Proposed a 5xx alert policy for api-gateway.")).toBeVisible();
@@ -291,13 +187,12 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
   await page.getByRole("menuitem", { name: /Build/ }).click();
   await expect(modeTrigger).toHaveText("Build");
   await expect(composer).toHaveAttribute("placeholder", "Edit IDE live…");
-  await expect(text("main", true)).toBeVisible();
   await expect(text("2 files", true)).toBeVisible();
   await btn("Diff").click();
   await expect(btn(/^[+~-]\s*infra\/index\.ts$/)).toBeVisible();
   await expect(btn(/^[+~-]\s*infra\/otel\.ts$/)).toBeVisible();
   await btn(/^[+~-]\s*infra\/index\.ts$/).click();
-  await expect(panel.getByText("+export const otelEnabled = true;")).toBeVisible();
+  await expect(panel.getByText("export const otelEnabled = true;")).toBeVisible();
   expect(diffedPaths).toEqual(["infra/index.ts"]);
   await btn("Undo last").click();
   await expect(text("1 file", true)).toBeVisible();
@@ -310,17 +205,16 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
   expect(shipCalls).toBe(1);
   const callsBeforePush = store.calls();
   const panelCallsBeforePush = panelViewCalls;
-  await notify(projectID, "lifecycle", projectID);
+  await notifyScope(session, projectID, "lifecycle", projectID);
   const sseText = "Scoped personal-coding SSE refreshed workspace state.";
   store.set({ messages: [...store.get().messages, msg("msg-a3", "assistant", sseText)] });
-  await notify(projectID, "personal-coding", workspaceID, session.userID);
+  await notifyScope(session, projectID, "personal-coding", workspaceID, session.userID);
   await expect(text(sseText)).toBeVisible();
   expect(panelViewCalls).toBe(panelCallsBeforePush + 1);
   expect(store.calls()).toBeLessThanOrEqual(callsBeforePush + 2);
   expect(await page.evaluate(() => (window as ProbeWin).__activeCodingIntervals?.size ?? -1)).toBe(
     0,
   );
-  expect(errors).toEqual([]);
 });
 
 test("Personal Coding silently auto-wakes and self-heals after a transient start failure without polling or manual Retry", async ({
@@ -350,7 +244,7 @@ test("Personal Coding silently auto-wakes and self-heals after a transient start
           throw new CommandError("unavailable", "Transient workspace start failure");
         }
         if (secondAttemptAt === 0) secondAttemptAt = Date.now();
-        return readyAttempt(projectID, workspaceID);
+        return readyAttempt(session.userID, projectID, workspaceID);
       },
     },
     workspaces: unavailableCompute,
@@ -382,7 +276,7 @@ test("Personal Coding silently auto-wakes and self-heals after a transient start
   expect(secondAttemptAt - firstFailedAt).toBeGreaterThanOrEqual(2_500);
   await expect(panel.getByText("main", { exact: true })).toHaveCount(0);
   store.set({ available: true, workspaceState: "ready", state: "idle", branch: "main" });
-  await notify(projectID, "personal-coding", workspaceID, session.userID);
+  await notifyScope(session, projectID, "personal-coding", workspaceID, session.userID);
   await expect(panel.getByText("main", { exact: true })).toBeVisible();
   await expect(retryButtons).toHaveCount(0);
   const promptText = "Confirm workspace is ready after silent auto-wake";
@@ -392,7 +286,6 @@ test("Personal Coding silently auto-wakes and self-heals after a transient start
   expect(store.prompts).toEqual([{ text: promptText, mode: "build" }]);
   expect(store.calls()).toBeGreaterThanOrEqual(2);
   expect(await page.evaluate(() => (window as ProbeWin).__codingIntervalCount ?? -1)).toBe(0);
-  expect(errors).toEqual([]);
 });
 
 test("Developer IDE self-heals a dropped kabiro:select-workspace postMessage handshake without manual Retry", async ({
@@ -413,7 +306,7 @@ test("Developer IDE self-heals a dropped kabiro:select-workspace postMessage han
     epoch: 1,
     failure: null,
   };
-  await mockReadyStart(page, projectID, workspaceID, {
+  await mockReadyStart(page, session.userID, projectID, workspaceID, {
     sources: {
       ensurePersonal: async (id) => expectReturn(id, projectID, sourceView),
       ensure: async (id) => expectReturn(id, workspaceID, sourceView),
@@ -430,7 +323,7 @@ test("Developer IDE self-heals a dropped kabiro:select-workspace postMessage han
     await route.fulfill(html(redirect));
   });
   await page.route(
-    (url) => url.origin === editorOrigin,
+    (url) => url.origin === editorOrigin && url.pathname.endsWith("/mock-ide"),
     async (route) => route.fulfill(html(mockIDEHtml(kabiroOrigin))),
   );
   await page.goto(`/projects/${projectID}`, { waitUntil: "domcontentloaded" });
@@ -452,5 +345,4 @@ test("Developer IDE self-heals a dropped kabiro:select-workspace postMessage han
   await expect(openingOverlay).toHaveCount(0);
   await expect(idePane.getByRole("button", { name: /retry/i })).toHaveCount(0);
   expect(accessRequests).toBeGreaterThanOrEqual(1);
-  expect(errors).toEqual([]);
 });

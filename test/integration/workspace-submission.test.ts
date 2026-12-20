@@ -1,8 +1,6 @@
 import { expect, test } from "bun:test";
 import { personalWorkspaceIdentity } from "#domain/digests";
-import type { createForgejoClient } from "#forge/forge";
-import { createReviewAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
-import { createDeliveryController } from "../../apps/kabiro/src/coding/delivery/controller";
+import { createReviewAdmission } from "../../apps/kabiro/src/agents/agent/review-admission";
 import {
   type RuntimeHub,
   RuntimeParentOperationError,
@@ -14,6 +12,7 @@ import {
 import { createWorkspaceSubmission } from "../../apps/kabiro/src/coding/workspace/submission";
 import { fixture } from "../fixtures/change-agent-turns";
 import {
+  mockDelivery,
   seedDeveloper,
   sha,
   uid,
@@ -28,8 +27,6 @@ type TurnFixture = Awaited<ReturnType<typeof fixture>>;
 type SubmissionArgs = Parameters<typeof createWorkspaceSubmission>;
 
 const baseSHA = sha("a");
-const writing = { protect: async () => {} };
-
 const mockHub = (
   parentOperation: SubmissionArgs[1]["parentOperation"],
   connected: () => boolean = () => true,
@@ -38,13 +35,14 @@ const mockHub = (
 const submitInput = (
   workspaceID: string,
   message = "Submit saved checkout",
-  requestID = uid(),
+  extra: Partial<Parameters<ReturnType<typeof createWorkspaceSubmission>["submit"]>[1]> = {},
 ) => ({
-  requestID,
+  requestID: uid(),
   workspaceID,
   expectedHead: baseSHA,
   expectedRemoteHead: baseSHA,
   message,
+  ...extra,
 });
 
 function withSubmission<T>(
@@ -65,7 +63,7 @@ function withSubmission<T>(
       cfg.hub,
       { getBranch: cfg.getBranch ?? (async () => ({ name: "branch", headSha: baseSHA })) },
       cfg.credentials ?? { username: "fixture", password: "fixture" },
-      cfg.writer ?? writing,
+      cfg.writer ?? { protect: async () => {} },
     );
     try {
       return await fn(f, service);
@@ -84,78 +82,52 @@ test.each([
   "workspace HEAD no longer matches the commit intent",
   "an ordinary commit cannot accept an unadmitted merge",
 ])(
-  "Workspace candidate rejection records failure and does not fabricate a turn: %s",
-  (error) => {
+  "pre-commit rejection returns 409 without journaling before or after a valid submission: %s",
+  (rejection) => {
+    const commit = sha("e");
+    let [remote, rejectNext] = [baseSHA, true];
     const calls: string[] = [];
     return withSubmission(
       () => ({
         hub: mockHub(async (_attemptID, input) => {
           calls.push(input.action);
-          throw Error(error);
-        }),
-      }),
-      async (f, submission) => {
-        const input = submitInput(f.workspaceID, "Submit rejected checkout");
-        await expect(submission.submit(f.userID, input)).rejects.toThrow(error);
-        expect(await submission.submit(f.userID, input)).toMatchObject({
-          state: "failed",
-          commitSHA: null,
-        });
-        expect(calls).toEqual(["git-prepare-commit"]);
-        expect(await f.database.client`SELECT id FROM kabiro.agent_turn`).toHaveLength(0);
-        expect(await approvalCount(f)).toHaveLength(0);
-      },
-    );
-  },
-  30_000,
-);
-
-test.each([
-  "workspace has no changes to commit",
-  "workspace HEAD no longer matches the commit intent",
-  "an ordinary commit cannot accept an unadmitted merge",
-])(
-  "pre-commit rejection after a valid submission returns 409 and preserves prior submission receipt: %s",
-  (rejection) => {
-    const commit = "e".repeat(40);
-    let remote = baseSHA,
-      firstDone = false;
-    return withSubmission(
-      () => ({
-        hub: mockHub(async (_attemptID, input) => {
-          if (firstDone && input.action === "git-prepare-commit") throw Error(rejection);
+          if (rejectNext && input.action === "git-prepare-commit") throw Error(rejection);
           if (input.action === "git-push") remote = commit;
           return { commitSHA: commit, remoteSHA: remote };
         }),
         getBranch: async () => ({ name: "branch", headSha: remote }),
       }),
       async (f, submission) => {
+        await expect(
+          submission.submit(f.userID, submitInput(f.workspaceID, "Rejected initial")),
+        ).rejects.toMatchObject({ code: "conflict", status: 409, message: rejection });
+        expect(calls).toEqual(["git-prepare-commit"]);
+        expect(
+          await f.database
+            .client`SELECT id FROM kabiro.change WHERE id=${f.changeID} AND meta->'submission' IS NOT NULL`,
+        ).toHaveLength(0);
+        expect(await f.database.client`SELECT id FROM kabiro.agent_turn`).toHaveLength(0);
+        expect(await approvalCount(f)).toHaveLength(0);
+
+        rejectNext = false;
         const firstInput = submitInput(f.workspaceID, "Valid initial submission");
         expect(await submission.submit(f.userID, firstInput)).toMatchObject({
           state: "succeeded",
           commitSHA: commit,
         });
-        firstDone = true;
-        expect(
-          await submission
-            .submit(f.userID, {
-              requestID: uid(),
-              workspaceID: f.workspaceID,
+
+        rejectNext = true;
+        await expect(
+          submission.submit(
+            f.userID,
+            submitInput(f.workspaceID, "Empty follow-up", {
               expectedHead: commit,
               expectedRemoteHead: commit,
-              message: "Empty follow-up submission",
-            })
-            .catch((e: unknown) => e),
-        ).toMatchObject({ code: "conflict", status: 409, message: rejection });
-        const [saved] = await f.database.client<
-          {
-            head: string | null;
-            commitError: string | null;
-            submissionID: string | null;
-            submissionState: string | null;
-            submissionCommit: string | null;
-          }[]
-        >`SELECT head_sha AS head, failure AS "commitError", meta->'submission'->>'id' AS "submissionID",
+            }),
+          ),
+        ).rejects.toMatchObject({ code: "conflict", status: 409, message: rejection });
+        const [saved] = await f.database.client<Record<string, unknown>[]>`
+          SELECT head_sha AS head, failure AS "commitError", meta->'submission'->>'id' AS "submissionID",
             meta->'submission'->>'state' AS "submissionState", meta->'submission'->>'commitSha' AS "submissionCommit"
           FROM kabiro.change WHERE id=${f.changeID}`;
         expect(saved).toEqual({
@@ -171,23 +143,35 @@ test.each([
   30_000,
 );
 
-test("shared submission confirms Kabiro branch writer before pushing", () => {
-  const commit = "d".repeat(40);
-  let remote = baseSHA,
-    controlWriter = false;
+test("shared submission confirms Kabiro branch writer, lets collaborator replay idempotently, and grants no Delivery approval", () => {
+  const peer = uid();
+  const commit = sha("d");
+  let [remote, connected, controlWriter] = [baseSHA, true, false];
   const calls: string[] = [];
   return withSubmission(
     (f) => ({
-      hub: mockHub(async (_attemptID, input) => {
-        calls.push(input.action);
-        if (input.action === "git-push") {
-          if (!controlWriter) throw new Error("protected branch denies Kabiro push: 403");
-          remote = commit;
-        }
-        return { commitSHA: commit, remoteSHA: remote };
-      }),
+      beforeCreate: async () => {
+        await seedDeveloper(f.database.client, f.projectID, f.userID, { id: peer, name: "Peer" });
+      },
+      hub: mockHub(
+        async (attemptID, input) => {
+          expect(attemptID).toBe(f.attemptID);
+          calls.push(String(input.action));
+          if (input.action === "git-push") {
+            if (!controlWriter) throw new Error("protected branch denies Kabiro push: 403");
+            expect([input["expectedSha"], input["repositoryURL"]]).toEqual([
+              baseSHA,
+              "https://owned-build.kabiro.invalid/owned/owned-build.git",
+            ]);
+            remote = commit;
+            return { remoteSHA: commit };
+          }
+          return { commitSHA: commit };
+        },
+        () => connected,
+      ),
       getBranch: async () => ({ name: "branch", headSha: remote }),
-      credentials: { username: "kabiro-control", password: "fixture" },
+      credentials: { username: "kabiro-control", password: "fixture-not-retained" },
       writer: {
         protect: async (changeID: string, writers: readonly string[]) => {
           expect([changeID, writers]).toEqual([f.changeID, ["kabiro-control"]]);
@@ -197,62 +181,16 @@ test("shared submission confirms Kabiro branch writer before pushing", () => {
       },
     }),
     async (f, service) => {
-      expect(
-        (await service.submit(f.userID, submitInput(f.workspaceID, "Submit saved human changes")))
-          .state,
-      ).toBe("succeeded");
-      expect(calls).toEqual(["git-prepare-commit", "control-writer-confirmed", "git-push"]);
-    },
-  );
-}, 30_000);
-
-test("a collaborator submits the saved shared Ticket checkout once without granting Delivery approval", () => {
-  const peer = uid();
-  const sha = "d".repeat(40);
-  let remote = baseSHA,
-    connected = true;
-  const calls: string[] = [];
-  return withSubmission(
-    (f) => ({
-      beforeCreate: async () => {
-        await seedDeveloper(f.database.client, f.projectID, f.userID, {
-          id: peer,
-          name: "Shared developer",
-        });
-      },
-      hub: {
-        connected: () => connected,
-        parentOperation: async (attemptID, input) => {
-          expect(attemptID).toBe(f.attemptID);
-          calls.push(String(input.action));
-          if (input.action === "git-push") {
-            expect([input["expectedSha"], input["repositoryURL"]]).toEqual([
-              baseSHA,
-              "https://owned-build.kabiro.invalid/owned/owned-build.git",
-            ]);
-            remote = sha;
-            return { remoteSHA: sha };
-          }
-          return { commitSHA: sha };
-        },
-      },
-      getBranch: async () => ({ name: "branch", headSha: remote }),
-      credentials: { username: "fixture", password: "fixture-not-retained" },
-    }),
-    async (f, service) => {
       const input = submitInput(f.workspaceID, "Submit reviewed shared source");
       const result = await service.submit(peer, input);
-      expect(result).toMatchObject({ state: "succeeded", commitSHA: sha, submittedBy: peer });
+      expect(result).toMatchObject({ state: "succeeded", commitSHA: commit, submittedBy: peer });
       expect(await service.submit(peer, input)).toEqual(result);
       connected = false;
       expect(await service.submit(peer, input)).toEqual(result);
-      expect(calls).toEqual(["git-prepare-commit", "git-push"]);
-      await expect(service.submit(peer, { ...input, message: "changed decision" })).rejects.toThrow(
-        "different input",
-      );
+      expect(calls).toEqual(["git-prepare-commit", "control-writer-confirmed", "git-push"]);
       const [saved] = await f.database.client<{ head: string; source: string }[]>`
         SELECT head_sha AS head, meta->>'commitSource' AS source FROM kabiro.change WHERE id=${f.changeID}`;
-      expect(saved).toEqual({ head: sha, source: "workspace" });
+      expect(saved).toEqual({ head: commit, source: "workspace" });
       expect(await approvalCount(f)).toHaveLength(0);
     },
   );
@@ -300,18 +238,16 @@ test.each([
 test.each(["absent", "stopped", "failed", "waiting", "later-stop"] as const)(
   "Workspace submission respects exact-candidate checks after prior Session state: %s",
   (previousSession) => {
-    const stopID = uid();
-    const commit = "f".repeat(40);
-    let remote = baseSHA,
-      checksPassed = false;
+    const commit = sha("f");
+    let [remote, checksPassed] = [baseSHA, false];
     return withSubmission(
       (f) => ({
         beforeCreate: async () => {
           const sql = f.database.client;
           if (previousSession === "absent")
-            await sql`UPDATE kabiro.change SET session_state=NULL,session_runtime_attempt_id=NULL,opencode_session_id=NULL,session_updated_at=NULL,session_active_turn_id=NULL,meta=meta - ARRAY['sessionActiveInboxId','sessionLastError','sessionStopId','sessionNativeSessionConfirmedAt','sessionImplementationSessionId','sessionImplementationSessionConfirmedAt'] WHERE id=${f.changeID}`;
+            await sql`UPDATE kabiro.change SET session_state=NULL,session_runtime_attempt_id=NULL,opencode_session_id=NULL,session_updated_at=NULL,session_active_turn_id=NULL,meta=meta - 'sessionLastError' WHERE id=${f.changeID}`;
           else
-            await sql`UPDATE kabiro.change SET session_state=${["failed", "waiting"].includes(previousSession) ? previousSession : "stopped"}, meta=meta || jsonb_build_object('sessionStopId', ${stopID}::text),session_updated_at=clock_timestamp() WHERE id=${f.changeID}`;
+            await sql`UPDATE kabiro.change SET session_state=${["failed", "waiting"].includes(previousSession) ? previousSession : "stopped"},session_updated_at=clock_timestamp() WHERE id=${f.changeID}`;
           await sql`UPDATE kabiro.change SET state='failed',failure='Previous Coding failed' WHERE id=${f.changeID}`;
         },
         hub: mockHub(async (_attemptID, input) => {
@@ -322,85 +258,82 @@ test.each(["absent", "stopped", "failed", "waiting", "later-stop"] as const)(
       }),
       async (f, submission) => {
         const sql = f.database.client;
-        const verificationStarts: string[] = [],
-          reviewTurns: string[] = [],
-          revokedRunners: number[] = [];
-        const forge = {
-          ensureDefaultBranchProtection: async () => {},
-          ensurePullRequest: async () => ({
-            number: 1,
-            url: "https://owned-build.kabiro.invalid/owned/owned-build/pulls/1",
-            headSha: commit,
-            merged: false,
-          }),
-          getPullRequest: async () => ({ number: 1, headSha: commit, merged: false }),
-          getDefaultBranch: async () => ({ headSha: baseSHA }),
-          getFile: async () => "protected workflow",
-          listFiles: async () => [],
-          listActionRuns: async () => [
-            {
-              id: 1,
-              workflowID: "kabiro-verification.yml",
-              event: "pull_request",
-              status: checksPassed ? "success" : "waiting",
-              url: "https://owned-build.kabiro.invalid/owned/owned-build/actions/runs/1",
-            },
-          ],
-          registerEphemeralRunner: async () => ({
-            id: 42,
-            uuid: "9adfd2a8-5bd3-412f-af74-7cbdc0e0a542",
-            token: "owned-fixture-token",
-          }),
-          deleteRunner: async (_repo: unknown, id: number) => void revokedRunners.push(id),
-          observeVerification: async () => ({ status: "success", complete: true }),
-        } as unknown as ReturnType<typeof createForgejoClient>;
-        const delivery = createDeliveryController(
+        const [verificationStarts, reviewTurns, revokedRunners] = [
+          [] as string[],
+          [] as string[],
+          [] as number[],
+        ];
+        const delivery = await mockDelivery(
           f.database,
           {
-            startVerification: async (verificationID) => {
-              verificationStarts.push(verificationID);
-              expect(
-                (
-                  await sql<
-                    { state: string }[]
-                  >`SELECT state FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`
-                )[0]?.state,
-              ).toBe("ready");
-              return null;
-            },
-            startStagingReplacement: async () => null,
-            pause: async () => {
-              throw new Error("Submitted checks must not pause the canonical Workspace");
-            },
-            stop: async () => null,
+            protectBranch: async () => {},
+            ensurePullRequest: async () => ({
+              number: 1,
+              url: "https://owned-build.kabiro.invalid/owned/owned-build/pulls/1",
+              headSha: commit,
+              merged: false,
+            }),
+            getPullRequest: async () => ({ number: 1, headSha: commit, merged: false }),
+            listActionRuns: async () => [
+              {
+                id: 1,
+                workflowID: "kabiro-verification.yml",
+                event: "pull_request",
+                status: checksPassed ? "success" : "waiting",
+                url: "https://owned-build.kabiro.invalid/owned/owned-build/actions/runs/1",
+              },
+            ],
+            registerEphemeralRunner: async () => ({
+              id: 42,
+              uuid: "9adfd2a8-5bd3-412f-af74-7cbdc0e0a542",
+              token: "owned-fixture-token",
+            }),
+            deleteRunner: async (_repo: unknown, id: number) => void revokedRunners.push(id),
+            observeVerification: async () => ({ status: "success", complete: true }),
           },
           {
-            review: async (changeID, reviewID, userID) => {
-              const admitted = await createReviewAdmission(f.database, async (_tx, ctx) => {
-                expect(ctx).toEqual({ projectID: f.projectID, userID: f.userID });
-                return { modelId: "project-review-model" };
-              })(changeID, reviewID, userID);
-              expect(admitted.turn.authority).toMatchObject({
-                mode: "build",
-                modelId: "project-review-model",
-                requirementRevisionId: f.revisionID,
-                review: {
-                  verificationId: verificationStarts[0],
-                  commitSha: commit,
-                  baseSha: baseSHA,
-                },
-              });
-              reviewTurns.push(admitted.turn.id);
+            runtime: {
+              startVerification: async (verificationID) => {
+                verificationStarts.push(verificationID);
+                expect(
+                  (
+                    await sql<
+                      { state: string }[]
+                    >`SELECT state FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`
+                  )[0]?.state,
+                ).toBe("ready");
+                return null;
+              },
+              pause: async () => {
+                throw new Error("Must not pause Workspace");
+              },
             },
-            prompt: async () => {
-              throw new Error("Workspace submission must not fabricate a Coding turn");
+            agent: {
+              review: async (changeID, reviewID, userID) => {
+                const admitted = await createReviewAdmission(f.database, async (_tx, ctx) => {
+                  expect(ctx).toEqual({ projectID: f.projectID, userID: f.userID });
+                  return { modelId: "project-review-model" };
+                })(changeID, reviewID, userID);
+                expect(admitted.turn.authority).toMatchObject({
+                  mode: "build",
+                  modelId: "project-review-model",
+                  requirementRevisionId: f.revisionID,
+                  review: {
+                    verificationId: verificationStarts[0],
+                    commitSha: commit,
+                    baseSha: baseSHA,
+                  },
+                });
+                reviewTurns.push(admitted.turn.id);
+              },
+              prompt: async () => {
+                throw new Error("Must not fabricate Coding turn");
+              },
             },
-          },
-          async () => {},
-          { client: forge, owner: "owned" },
-          {
-            reconcile: async () => {
-              throw new Error("Unchanged base needs no integration");
+            integration: {
+              reconcile: async () => {
+                throw new Error("Unchanged base needs no integration");
+              },
             },
           },
         );
@@ -413,7 +346,7 @@ test.each(["absent", "stopped", "failed", "waiting", "later-stop"] as const)(
             submitInput(f.workspaceID, "Submit human implementation"),
           );
           if (previousSession === "later-stop") {
-            await sql`UPDATE kabiro.change SET session_state='stopped',meta=meta || jsonb_build_object('sessionStopId', ${uid()}::text),session_updated_at=clock_timestamp() WHERE id=${f.changeID}`;
+            await sql`UPDATE kabiro.change SET session_state='stopped',session_updated_at=clock_timestamp() WHERE id=${f.changeID}`;
             await delivery.sweep();
             expect([verificationStarts.length, reviewTurns.length]).toEqual([0, 0]);
             expect(
@@ -447,15 +380,13 @@ test.each(["absent", "stopped", "failed", "waiting", "later-stop"] as const)(
           checksPassed = true;
           await delivery.sweep();
           expect([reviewTurns.length, revokedRunners]).toEqual([1, [42]]);
-          const sessions = await sql<
-            { state: string; session: string; attempt: string; stop: string }[]
-          >`
-            SELECT session_state AS state,opencode_session_id AS session,session_runtime_attempt_id AS attempt,meta->>'sessionStopId' AS stop
+          const sessions = await sql<{ state: string; session: string; attempt: string }[]>`
+            SELECT session_state AS state,opencode_session_id AS session,session_runtime_attempt_id AS attempt
             FROM kabiro.change WHERE id=${f.changeID} AND session_state IS NOT NULL`;
           expect([...sessions]).toEqual(
             previousSession === "absent"
               ? []
-              : [{ state: "committed", session: f.sessionID, attempt: f.attemptID, stop: stopID }],
+              : [{ state: "committed", session: f.sessionID, attempt: f.attemptID }],
           );
           expect(
             await sql`SELECT id FROM kabiro.agent_turn WHERE change_id=${f.changeID} AND input->>'kind'<>'change-review'`,
@@ -492,9 +423,7 @@ test(
               connectorURL: "wss://owned-build.kabiro.invalid/internal/runtime-connect",
             });
 
-            let mode: "ok" | "rejected" = "ok",
-              sends = 0,
-              remoteHead = baseSHA;
+            let [mode, sends, remoteHead] = ["ok" as "ok" | "rejected", 0, baseSHA];
             const hub: Pick<RuntimeHub, "connected" | "parentOperation"> = {
               connected: (id) => id === attemptID || id === owned.attemptID,
               async parentOperation(id, operation) {

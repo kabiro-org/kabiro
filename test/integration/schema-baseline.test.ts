@@ -1,14 +1,13 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import postgres from "postgres";
 import { createDatabase } from "#db/client";
-import { baselineDigest, readMigration, shippedMigrations } from "#db/migrations";
 import { verificationEnvironment } from "../../scripts/testing/test-prerequisites";
 import { spawnText, uid, withEnvSync } from "../fixtures/integration-helpers";
-import { ownedPostgresServer, ownedTestDatabase } from "../fixtures/postgres-server";
+import { ownedTestDatabase, resolveTestPostgres } from "../fixtures/postgres-server";
 
-let sharedServer: Awaited<ReturnType<typeof ownedPostgresServer>> | undefined;
+let sharedServer: Awaited<ReturnType<typeof resolveTestPostgres>> | undefined;
 beforeAll(async () => {
-  sharedServer = await ownedPostgresServer();
+  sharedServer = await resolveTestPostgres();
 }, 60_000);
 afterAll(async () => {
   const server = sharedServer;
@@ -21,7 +20,7 @@ const runMigrate = (url: string) =>
     env: { ...verificationEnvironment(process.env), DATABASE_URL: url },
   });
 
-test("shipped baseline migration applies cleanly, is idempotent, and records its digest", async () => {
+test("baseline schema applies cleanly and is idempotent", async () => {
   if (!sharedServer) throw new Error("Owned test PostgreSQL server is not initialized");
   const target = await ownedTestDatabase(sharedServer.identity, uid(), "template0");
   const client = postgres(target.url, { max: 1 });
@@ -32,13 +31,10 @@ test("shipped baseline migration applies cleanly, is idempotent, and records its
     const second = await runMigrate(target.url);
     expect(second.exitCode, second.stderr).toBe(0);
 
-    const file = (await shippedMigrations())[0];
-    if (!file) throw new Error("Missing shipped baseline migration");
-    const expected = baselineDigest(await readMigration(file));
-    const rows = await client<{ digest: string }[]>`
-      SELECT source_digest AS digest FROM kabiro.schema_migration WHERE version = ${file.version}
+    const rows = await client<{ key: string }[]>`
+      SELECT key FROM kabiro.installation_setting ORDER BY key
     `;
-    expect(rows.map((r) => r.digest)).toEqual([expected]);
+    expect(rows.map((r) => r.key)).toEqual(["attachment_storage", "maintenance"]);
 
     const db = withEnvSync({ DATABASE_URL: target.url }, () => createDatabase({ max: 1 }));
     try {

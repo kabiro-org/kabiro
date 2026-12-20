@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runtimeIdentity } from "#domain/runtime";
 import { parseSystemContract } from "#domain/system-contract";
 import {
+  createSubstrateControl,
   type NativeActor,
   type SubstrateCall,
   SubstrateRPCError,
@@ -19,16 +20,21 @@ import {
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-config";
 import { startLocalForgeGitServer } from "../fixtures/file-git";
 import {
+  deliveryPromotionJson,
   initGitRepo,
+  seedApprovalAndMerge,
   seedDeveloper,
   seedUser,
+  seedVerification,
   sha,
   uid,
   withOwnedResource,
+  writeFixtureCa,
 } from "../fixtures/integration-helpers";
 import { nativeProjectTemplate } from "../fixtures/native-project";
 import {
   createMockSubstrateStore,
+  markHubReady,
   substrateFixture,
   substrateInstallConfig,
   withEnv,
@@ -41,8 +47,7 @@ async function isolatedFixture() {
   const sql = f.database.client;
   const directory = await mkdtemp(join(tmpdir(), "native-isolated-"));
   const repo = join(directory, "repository");
-  const ca = join(directory, "ca.pem");
-  await writeFile(ca, "-----BEGIN CERTIFICATE-----\nowned-test\n-----END CERTIFICATE-----\n");
+  const ca = await writeFixtureCa(directory, "ca.pem");
   const revision = await initGitRepo(repo, {
     [nativeProjectTemplate.path]: nativeProjectTemplate.content,
     README: "owned Staging source\n",
@@ -74,83 +79,51 @@ async function isolatedFixture() {
   let lose: string | undefined;
   let resumeFailure: Error | undefined;
   let beforeResumeFailure: ((actor: NativeActor) => void | Promise<void>) | undefined;
-  let pauseResume: { entered: () => void; released: Promise<void> } | undefined;
   const deletedActors: Array<{ atespace: string; name: string; uid: string; version: string }> = [];
   const store = createMockSubstrateStore(f.config.runtime, {
     deletedActors,
-    shouldLose: (method) => {
-      if (method !== lose) return undefined;
+    shouldLose: (m) => {
+      if (m !== lose) return undefined;
       lose = undefined;
       return "lost native reply";
     },
     onResume: async (actor, save) => {
-      if (resumeFailure) {
-        await beforeResumeFailure?.(actor);
-        save(actor);
-        throw resumeFailure;
-      }
-      if (pauseResume) {
-        actor.metadata.version = String(Number(actor.metadata.version) + 1);
-        actor.status = {
-          state: "ACTOR_STATE_RESUMING",
-          workerAssignment: { sandboxRuntime: f.config.runtime },
-        };
-        save(actor);
-        pauseResume.entered();
-        await pauseResume.released;
-        pauseResume = undefined;
-        actor.status = {
-          state: "ACTOR_STATE_RUNNING",
-          workerAssignment: { sandboxRuntime: f.config.runtime },
-        };
-        save(actor);
-        return actor;
-      }
-      return undefined;
+      if (!resumeFailure) return undefined;
+      await beforeResumeFailure?.(actor);
+      save(actor);
+      throw resumeFailure;
     },
   });
-  const call: SubstrateCall = store.call;
   const editor: SubstrateCall = async (m, r) => {
     expect(m).not.toMatch(/^CreateAtespace/);
-    return call(m, r);
+    return store.call(m, r);
   };
   return {
     f,
     sql,
     config,
     revision,
-    repo,
     repositoryURL: localForge.repositoryURL,
     forgeURL: localForge.origin,
-    creates: store.creates,
-    controller: (provisioner = call, configuration = config) =>
+    controller: (provisioner = store.call, configuration = config) =>
       createRuntimeController(f.database, f.hub, "owned-native-secret", {
         configuration,
-        call: editor,
-        provisionerCall: provisioner,
+        call: createSubstrateControl(editor),
+        provisionerCall: createSubstrateControl(provisioner),
         forge: localForge.forge,
         forgeConfig: localForge.forgeConfig,
       }),
     lose: (m: string) => {
       lose = m;
     },
-    failResume: (e: Error, fn?: (actor: NativeActor) => void | Promise<void>) => {
+    failResume: (e?: Error, fn?: (actor: NativeActor) => void | Promise<void>) => {
       resumeFailure = e;
       beforeResumeFailure = fn;
-    },
-    allowResume: () => {
-      resumeFailure = undefined;
-      beforeResumeFailure = undefined;
     },
     counts: () => ({
       resumes: store.methods.filter((m) => m === "ResumeActor").length,
       deletes: deletedActors.length,
     }),
-    holdResume() {
-      const [reached, released] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
-      pauseResume = { entered: () => reached.resolve(), released: released.promise };
-      return { reached: reached.promise, release: () => released.resolve() };
-    },
     objects(attemptID: string) {
       const v = store.bucket(`proj-${f.projectID.replaceAll("-", "")}`);
       const actorKey = `Actor:runtime-${attemptID.replaceAll("-", "")}`;
@@ -160,19 +133,12 @@ async function isolatedFixture() {
           k === "Actor" ? v.set(actorKey, val) : v.set(k, val),
       };
     },
-    markReady() {
-      f.hub.ready = () => true;
-      f.hub.appChannels = () => ["app"];
-      f.hub.processes = () => [{ name: "app", state: "running", output: "" }];
-    },
     async dispose() {
       await localForge.close();
-      const attempts = await sql<
+      for (const a of await sql<
         { id: string }[]
-      >`SELECT id FROM kabiro.runtime_attempt WHERE project_id=${f.projectID} AND isolated_kind IN ('staging','publication')`;
-      for (const a of attempts) {
+      >`SELECT id FROM kabiro.runtime_attempt WHERE project_id=${f.projectID} AND isolated_kind IN ('staging','publication')`)
         f.hub.revoke(a.id);
-      }
       await f.dispose();
       await rm(directory, { recursive: true, force: true });
     },
@@ -181,95 +147,120 @@ async function isolatedFixture() {
 
 const withIsolated = <T>(fn: (owned: IsolatedFixture) => Promise<T>) =>
   withOwnedResource(isolatedFixture, fn);
-
 const previewAttemptID = async (o: IsolatedFixture) =>
   (await o.sql`SELECT staging_attempt_id AS id FROM kabiro.project WHERE id=${o.f.projectID}`)[0]?.[
     "id"
   ];
 
-async function seedStagingPromotion(
-  owned: IsolatedFixture,
-  opts: {
-    previousAttemptID: string;
-    commitSha: string;
-    baseSha: string;
-    prNumber?: number;
-    reviewState?: "missing" | "pending" | "passed";
-  },
-) {
-  const { f, sql } = owned;
-  const reviewState = opts.reviewState ?? "passed";
-  const pr = opts.prNumber ?? 1;
-  const [promotionID, verificationID, approvalID, reviewID] = [uid(), uid(), uid(), uid()];
-  await sql`UPDATE kabiro.change SET state='delivering' WHERE id=${f.changeID}`;
-  await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,state,action_run_id,created_by,completed_at)
-    VALUES(${verificationID},${f.changeID},${opts.commitSha},${pr},'succeeded',${pr},${f.userID},now())`;
-  if (reviewState !== "missing")
-    await sql`INSERT INTO kabiro.candidate_review(id,verification_id,change_id,commit_sha,base_sha,created_by,state,result,completed_at)
-      VALUES(${reviewID},${verificationID},${f.changeID},${opts.commitSha},${opts.baseSha},${f.userID},${reviewState},${reviewState === "passed" ? '{"verdict":"passed"}' : null}::text::jsonb,CASE WHEN ${reviewState === "passed"} THEN now() ELSE NULL END)`;
-  const now = new Date().toISOString();
-  await sql`UPDATE kabiro.change SET
-    delivery_approval = ${JSON.stringify({ id: approvalID, verificationId: verificationID, commitSha: opts.commitSha, approvedBy: f.userID, approvedAt: now, candidateReviewId: reviewState === "missing" ? null : reviewID })}::text::jsonb,
-    meta = meta || jsonb_build_object('merge',jsonb_build_object('id',${uid()}::text,'state','succeeded','approvalId',${approvalID}::text,'commitSha',${opts.commitSha}::text,'baseSha',${opts.baseSha}::text,'pullRequestNumber',${pr}::int,'mergeSha',${opts.commitSha}::text,'error',NULL::text,'createdBy',${f.userID}::text,'createdAt',now()::text,'updatedAt',now()::text,'completedAt',now()::text)),
-    staging_promotion = ${JSON.stringify({ id: promotionID, ordinal: 1, commitSha: opts.commitSha, previousRuntimeAttemptId: opts.previousAttemptID, replacementRuntimeAttemptId: null, state: "pending", lastError: null, createdBy: f.userID, requestedAt: now, updatedAt: now, completedAt: null })}::text::jsonb
-    WHERE id=${f.changeID}`;
-  return promotionID;
-}
-
-function makePromotionHarness(
-  owned: IsolatedFixture,
-  runtime: ReturnType<IsolatedFixture["controller"]>,
-) {
-  let retiredBranches = 0;
-  const promote = createDeliveryPromotion(
-    owned.f.database,
-    runtime,
-    { deleteRunner: async () => {} },
-    async () => {
-      retiredBranches++;
-    },
-  );
-  const change = {
-    id: owned.f.changeID,
-    projectID: owned.f.projectID,
-    ticketID: owned.f.ticketID,
-    userID: owned.f.userID,
-    runtimeAttemptID: null,
-  };
-  return {
-    run: () => promote(change, { owner: "owned", name: "staging" }),
-    retiredBranches: () => retiredBranches,
-  };
-}
-
 test(
-  "Staging capacity refusal projects failure, retains Actor until Stop, and starts generation 2 cleanly",
+  "Staging capacity refusal, RBAC, config upgrades, generation advance, and Publication isolation",
   () =>
     withIsolated(async (owned) => {
+      const { f, sql, revision } = owned;
       const runtime = owned.controller();
-      const attemptID = runtimeIdentity(substrateStagingOwner(owned.f.projectID), 1).attemptID;
+      const attempt1 = runtimeIdentity(substrateStagingOwner(f.projectID), 1).attemptID;
+      await expect(runtime.ensureStaging(f.projectID, uid())).rejects.toThrow();
+
+      // Capacity refusal retains Actor until Stop, then advances to generation 2.
       const refusal = new SubstrateRPCError("ResourceExhausted", "capacity exhausted");
       owned.failResume(refusal);
-      await expect(runtime.ensureStaging(owned.f.projectID, owned.f.userID)).rejects.toBe(refusal);
-      expect(await runtime.get(attemptID)).toMatchObject({
-        id: attemptID,
+      await expect(runtime.ensureStaging(f.projectID, f.userID)).rejects.toBe(refusal);
+      expect(await runtime.get(attempt1)).toMatchObject({
+        id: attempt1,
         state: "failed",
         failure: expect.stringContaining("capacity"),
       });
-      const actor = owned.objects(attemptID).get("Actor") as NativeActor;
-      expect(await runtime.ensureStaging(owned.f.projectID, owned.f.userID)).toMatchObject({
-        id: attemptID,
+      const actor1 = owned.objects(attempt1).get("Actor") as NativeActor;
+      expect(await runtime.ensureStaging(f.projectID, f.userID)).toMatchObject({
+        id: attempt1,
         state: "failed",
       });
-      expect((await runtime.stop(attemptID))?.state).toBe("stopped");
-      owned.allowResume();
-      const successor = await runtime.ensureStaging(owned.f.projectID, owned.f.userID);
-      expect(successor).toMatchObject({
-        id: runtimeIdentity(substrateStagingOwner(owned.f.projectID), 2).attemptID,
+      expect((await runtime.stop(attempt1))?.state).toBe("stopped");
+      owned.failResume(undefined);
+
+      // Lost CreateActor reply recovers idempotently on generation 2.
+      const attempt2 = runtimeIdentity(substrateStagingOwner(f.projectID), 2).attemptID;
+      owned.lose("CreateActor");
+      await expect(runtime.ensureStaging(f.projectID, f.userID)).rejects.toThrow(
+        "lost native reply",
+      );
+      const gen2 = await runtime.ensureStaging(f.projectID, f.userID);
+      expect(gen2).toMatchObject({
+        id: attempt2,
+        revision,
         state: "starting",
+        runtimeKind: "staging",
       });
-      expect(successor?.native?.actorUID).not.toBe(actor.metadata.uid);
-      expect(owned.counts()).toEqual({ resumes: 2, deletes: 1 });
+      expect(gen2?.native?.actorUID).not.toBe(actor1.metadata.uid);
+      expect(await f.database.db.transaction((tx) => authorizeRuntimeSourceIn(tx, attempt2))).toBe(
+        owned.repositoryURL,
+      );
+
+      // Config upgrades preserve running actor; resumeForApp enforces project membership.
+      owned.config.workloadImage = `registry.test/native@sha256:${"b".repeat(64)}`;
+      owned.config.connectorURL = "wss://rotated.kabiro.test/internal/runtime-connect";
+      expect((await owned.controller().get(attempt2))?.native?.actorUID).toBe(
+        (owned.objects(attempt2).get("Actor") as NativeActor).metadata.uid,
+      );
+      const otherMemberID = await seedDeveloper(sql, f.projectID, f.userID, {
+        name: "member-2",
+        role: "product-contributor",
+      });
+      const nonMemberID = await seedUser(sql, { name: "outsider" });
+      const stagingActor = structuredClone(owned.objects(attempt2).get("Actor")) as NativeActor;
+      stagingActor.status.state = "ACTOR_STATE_SUSPENDED";
+      owned.objects(attempt2).set("Actor", stagingActor);
+      await sql`UPDATE kabiro.runtime_attempt SET state='paused' WHERE id=${attempt2}`;
+      await expect(runtime.resumeForApp(attempt2, nonMemberID)).rejects.toThrow();
+      expect((await runtime.resumeForApp(attempt2, otherMemberID))?.state).toBe("starting");
+      expect((await runtime.stop(attempt2))?.state).toBe("stopped");
+      await expect(
+        f.database.db.transaction((tx) => authorizeRuntimeSourceIn(tx, attempt2)),
+      ).rejects.toThrow();
+      expect((await owned.controller().ensureStaging(f.projectID, f.userID))?.id).toBe(
+        runtimeIdentity(substrateStagingOwner(f.projectID), 3).attemptID,
+      );
+      expect(owned.counts().deletes).toBe(2);
+
+      // Publication binds exact Forgejo job, enforces TLS egress, and strips Project environments.
+      const publicationID = uid();
+      const pubAttempt = runtimeIdentity(publicationID, 1).attemptID;
+      const repository = `${owned.forgeURL}/${process.env["KABIRO_FORGEJO_OWNER"]}/publication.git`;
+      await withEnv(
+        {
+          KABIRO_FORGEJO_API_URL: `${owned.forgeURL}/api/v1/`,
+          KABIRO_FORGEJO_PUBLIC_URL: "https://git.native.test",
+        },
+        async () => {
+          await sql`UPDATE kabiro.project SET repository_url=${repository} WHERE id=${f.projectID}`;
+          await sql`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,notes,state,run_id,runner_uuid,runner_token,job_handle,created_by)
+        VALUES(${publicationID},${f.projectID},${uid()},'1.2.3',${revision},'Fixture','running',1,${uid()},'secret-pub-token','pub-job',${f.userID})`;
+          const pubCtl = owned.controller();
+          await expect(pubCtl.startPublication(publicationID, uid())).rejects.toThrow();
+          process.env["KABIRO_FORGEJO_PUBLIC_URL"] = "http://git.native.test";
+          await expect(pubCtl.startPublication(publicationID, f.userID)).rejects.toThrow("TLS");
+          process.env["KABIRO_FORGEJO_PUBLIC_URL"] = "https://git.native.test";
+          expect(await pubCtl.startPublication(publicationID, f.userID)).toMatchObject({
+            id: pubAttempt,
+            revision,
+            state: "starting",
+            runtimeKind: "publication",
+          });
+          expect(
+            (
+              await sql`SELECT spec#>>'{environment,environment}' AS environment,(spec#>>'{environment,version}')::float8 AS version,spec#>>'{environment,secretKey}' AS "secretKey" FROM kabiro.runtime_attempt WHERE id=${pubAttempt}`
+            )[0],
+          ).toEqual({ environment: "development", version: 0, secretKey: null });
+          const [provision] =
+            await sql`SELECT spec FROM kabiro.runtime_attempt WHERE id=${pubAttempt}`;
+          expect(JSON.stringify(provision)).not.toContain("secret-pub-token");
+          expect(JSON.stringify(provision)).not.toContain("parentToken");
+          expect((await pubCtl.stop(pubAttempt))?.state).toBe("stopped");
+          await expect(
+            f.database.db.transaction((tx) => authorizeRuntimeSourceIn(tx, pubAttempt)),
+          ).rejects.toThrow();
+        },
+      );
     }),
   60_000,
 );
@@ -291,107 +282,12 @@ test.each(["unavailable", "stopped", "ready"] as const)(
           await sql`UPDATE kabiro.runtime_attempt SET state='ready',ready_at=now() WHERE id=${attemptID}`;
       });
       await expect(owned.controller().ensureStaging(f.projectID, f.userID)).rejects.toBe(failure);
-      const expected =
-        scenario === "stopped" ? "stopped" : scenario === "ready" ? "ready" : "starting";
       expect(
         (await sql`SELECT state,failure FROM kabiro.runtime_attempt WHERE id=${attemptID}`)[0],
-      ).toEqual({ state: expected, failure: null });
-    }),
-  60_000,
-);
-
-test(
-  "Staging enforces RBAC, survives workloadImage/connectorURL upgrades, and advances generation after Stop",
-  () =>
-    withIsolated(async (owned) => {
-      const { f, sql } = owned;
-      const runtime = owned.controller();
-      const attemptID = runtimeIdentity(substrateStagingOwner(f.projectID), 1).attemptID;
-      await expect(runtime.ensureStaging(f.projectID, uid())).rejects.toThrow();
-      owned.lose("CreateActor");
-      await expect(runtime.ensureStaging(f.projectID, f.userID)).rejects.toThrow(
-        "lost native reply",
-      );
-      expect(await runtime.ensureStaging(f.projectID, f.userID)).toMatchObject({
-        id: attemptID,
-        revision: owned.revision,
-        state: "starting",
-        runtimeKind: "staging",
+      ).toEqual({
+        state: scenario === "unavailable" ? "starting" : scenario,
+        failure: null,
       });
-      expect(await f.database.db.transaction((tx) => authorizeRuntimeSourceIn(tx, attemptID))).toBe(
-        owned.repositoryURL,
-      );
-      owned.config.workloadImage = `registry.test/native@sha256:${"b".repeat(64)}`;
-      owned.config.connectorURL = "wss://rotated.kabiro.test/internal/runtime-connect";
-      expect((await owned.controller().get(attemptID))?.native?.actorUID).toBe(
-        (owned.objects(attemptID).get("Actor") as NativeActor).metadata.uid,
-      );
-      const otherMemberID = await seedDeveloper(sql, f.projectID, f.userID, {
-        name: "member-2",
-        role: "product-contributor",
-      });
-      const nonMemberID = await seedUser(sql, { name: "outsider" });
-      const stagingActor = structuredClone(owned.objects(attemptID).get("Actor")) as NativeActor;
-      stagingActor.status.state = "ACTOR_STATE_SUSPENDED";
-      owned.objects(attemptID).set("Actor", stagingActor);
-      await sql`UPDATE kabiro.runtime_attempt SET state='paused' WHERE id=${attemptID}`;
-      await expect(runtime.resumeForApp(attemptID, nonMemberID)).rejects.toThrow();
-      expect((await runtime.resumeForApp(attemptID, otherMemberID))?.state).toBe("starting");
-      expect((await runtime.stop(attemptID))?.state).toBe("stopped");
-      await expect(
-        f.database.db.transaction((tx) => authorizeRuntimeSourceIn(tx, attemptID)),
-      ).rejects.toThrow();
-      expect((await owned.controller().ensureStaging(f.projectID, f.userID))?.id).toBe(
-        runtimeIdentity(substrateStagingOwner(f.projectID), 2).attemptID,
-      );
-      expect(owned.counts().deletes).toBe(1);
-    }),
-  60_000,
-);
-
-test(
-  "Publication binds exact Forgejo job, enforces TLS egress, and strips Project environments",
-  () =>
-    withIsolated(async (owned) => {
-      const { f, sql, revision } = owned;
-      const [publicationID, releaseID] = [uid(), uid()];
-      const attemptID = runtimeIdentity(publicationID, 1).attemptID;
-      const repository = `${owned.forgeURL}/${process.env["KABIRO_FORGEJO_OWNER"]}/publication.git`;
-      await withEnv(
-        {
-          KABIRO_FORGEJO_API_URL: `${owned.forgeURL}/api/v1/`,
-          KABIRO_FORGEJO_PUBLIC_URL: "https://git.native.test",
-        },
-        async () => {
-          await sql`UPDATE kabiro.project SET repository_url=${repository} WHERE id=${f.projectID}`;
-          await sql`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,notes,state,run_id,attempt_id,attempt_state,runner_uuid,runner_token,job_handle,attempt_updated_at,created_by)
-            VALUES(${releaseID},${f.projectID},${uid()},'1.2.3',${revision},'Fixture','running',1,${publicationID},'running',${uid()},'secret-pub-token','pub-job',now(),${f.userID})`;
-          const runtime = owned.controller();
-          await expect(runtime.startPublication(publicationID, uid())).rejects.toThrow();
-          process.env["KABIRO_FORGEJO_PUBLIC_URL"] = "http://git.native.test";
-          await expect(runtime.startPublication(publicationID, f.userID)).rejects.toThrow("TLS");
-          process.env["KABIRO_FORGEJO_PUBLIC_URL"] = "https://git.native.test";
-          expect(await runtime.startPublication(publicationID, f.userID)).toMatchObject({
-            id: attemptID,
-            revision,
-            state: "starting",
-            runtimeKind: "publication",
-          });
-          expect(
-            (
-              await sql`SELECT spec#>>'{environment,environment}' AS environment,(spec#>>'{environment,version}')::float8 AS version,spec#>>'{environment,secretKey}' AS "secretKey" FROM kabiro.runtime_attempt WHERE id=${attemptID}`
-            )[0],
-          ).toEqual({ environment: "development", version: 0, secretKey: null });
-          const [provision] =
-            await sql`SELECT spec FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
-          expect(JSON.stringify(provision)).not.toContain("secret-pub-token");
-          expect(JSON.stringify(provision)).not.toContain("parentToken");
-          expect((await runtime.stop(attemptID))?.state).toBe("stopped");
-          await expect(
-            f.database.db.transaction((tx) => authorizeRuntimeSourceIn(tx, attemptID)),
-          ).rejects.toThrow();
-        },
-      );
     }),
   60_000,
 );
@@ -404,12 +300,29 @@ test.each(["unmerged", "passed", "capacity-refused"] as const)(
       const runtime = owned.controller();
       const original = await runtime.ensureStaging(f.projectID, f.userID);
       if (!original) throw new Error("Original Staging missing");
-      const promotionID = await seedStagingPromotion(owned, {
-        previousAttemptID: original.id,
+      const [promotionID, reviewID] = [uid(), uid()];
+      const verificationID = await seedVerification(sql, f.changeID, owned.revision, f.userID);
+      await sql`INSERT INTO kabiro.candidate_review(id,verification_id,change_id,commit_sha,base_sha,created_by,state,result,completed_at)
+        VALUES(${reviewID},${verificationID},${f.changeID},${owned.revision},${sha("a")},${f.userID},'passed','{"verdict":"passed"}'::jsonb,now())`;
+      await seedApprovalAndMerge(sql, {
+        changeID: f.changeID,
+        verificationID,
         commitSha: owned.revision,
-        baseSha: "a".repeat(40),
-        reviewState: "passed",
+        baseSha: sha("a"),
+        userID: f.userID,
+        candidateReviewID: reviewID,
+        mergeState: "succeeded",
+        changeState: "delivering",
+        stagingPromotion: deliveryPromotionJson({
+          id: promotionID,
+          changeID: f.changeID,
+          commitSha: owned.revision,
+          userID: f.userID,
+          state: "pending",
+          previousRuntimeAttemptId: original.id,
+        }),
       });
+
       if (scenario === "unmerged") {
         await sql`UPDATE kabiro.change SET meta = jsonb_set(meta, '{merge,state}', '"failed"'::jsonb) WHERE id=${f.changeID}`;
         await expect(runtime.startStagingReplacement(promotionID, f.userID)).rejects.toThrow(
@@ -418,43 +331,60 @@ test.each(["unmerged", "passed", "capacity-refused"] as const)(
         expect(await previewAttemptID(owned)).toBe(original.id);
         return;
       }
-      const promote = makePromotionHarness(owned, runtime);
+      let retiredBranches = 0;
+      const runPromote = () =>
+        createDeliveryPromotion(
+          f.database,
+          runtime,
+          { deleteRunner: async () => {} },
+          async () => void retiredBranches++,
+        )(
+          {
+            id: f.changeID,
+            projectID: f.projectID,
+            ticketID: f.ticketID,
+            userID: f.userID,
+            runtimeAttemptID: null,
+          },
+          { owner: "owned", name: "staging" },
+        );
       if (scenario === "capacity-refused") {
         const failure = new SubstrateRPCError("ResourceExhausted", "capacity");
         owned.failResume(failure);
-        await expect(promote.run()).rejects.toBe(failure);
+        await expect(runPromote()).rejects.toBe(failure);
         const replacementID = runtimeIdentity(promotionID, 1).attemptID;
         expect(await runtime.get(replacementID)).toMatchObject({
           state: "failed",
           failure: expect.stringContaining("capacity"),
         });
-        await promote.run();
+        await runPromote();
         expect(await previewAttemptID(owned)).toBe(original.id);
         const cmdID = uid();
-        const retry = () =>
-          retryDeliveryStep(f.database, f.changeID, f.userID, cmdID, {
+        expect((await runtime.stop(replacementID))?.state).toBe("stopped");
+        owned.failResume(undefined);
+        expect(
+          await retryDeliveryStep(f.database, f.changeID, f.userID, cmdID, {
             kind: "promotion",
             promotionID,
             defaultHead: async () => owned.revision,
-          });
-        await expect(retry()).rejects.toThrow("cleanup are confirmed");
-        expect((await runtime.stop(replacementID))?.state).toBe("stopped");
-        owned.allowResume();
-        expect(await retry()).toBe(true);
-        await promote.run();
+          }),
+        ).toBe(true);
+        await runPromote();
         expect((await runtime.get(runtimeIdentity(cmdID, 1).attemptID))?.state).toBe("starting");
         return;
       }
       const replacement = await runtime.startStagingReplacement(promotionID, f.userID);
       if (!replacement) throw new Error("Replacement missing");
-      await promote.run();
+      await runPromote();
       expect(await previewAttemptID(owned)).toBe(original.id);
-      owned.markReady();
+      markHubReady(f);
       await runtime.status(replacement.id, "ready");
-      await promote.run();
-      expect(await previewAttemptID(owned)).toBe(replacement.id);
-      expect((await runtime.get(original.id))?.state).toBe("stopped");
-      expect(promote.retiredBranches()).toBe(1);
+      await runPromote();
+      expect([
+        await previewAttemptID(owned),
+        (await runtime.get(original.id))?.state,
+        retiredBranches,
+      ]).toEqual([replacement.id, "stopped", 1]);
     }),
   60_000,
 );

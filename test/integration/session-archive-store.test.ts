@@ -4,33 +4,32 @@ import { createCodingContexts } from "../../apps/kabiro/src/agents/agent/convers
 import { createOpenCodeClient } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
 import { createSessionArchives } from "../../apps/kabiro/src/agents/agent/session-archive";
 import { ensureConversationIn } from "../../apps/kabiro/src/agents/conversations/store";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import { fixture } from "../fixtures/change-agent-turns";
-import { withOwnedResource } from "../fixtures/integration-helpers";
+import { sha, uid, withOwnedResource } from "../fixtures/integration-helpers";
 import { eventually } from "../fixtures/kabiro-process";
-import { substrateFixture } from "../fixtures/substrate";
-
-const uid = () => crypto.randomUUID();
 
 test(
-  "offline transcript projection failure never blocks turn settlement and retains compact history when reachable",
+  "offline transcript projection never blocks settlement, retains assistant/tool history, and isolates archived contexts",
   () =>
     withOwnedResource(fixture, async (owned) => {
-      let fail = true;
-      const client = createOpenCodeClient(async () => {
+      const sql = owned.database.client;
+      let [fail, listCalls] = [true, 0];
+      const client = createOpenCodeClient(async (request, path) => {
         if (fail) throw new Error("Workspace actor temporarily offline");
-        const intents = await owned.database.client<
-          { sessionID: string; promptID: string; text: string }[]
-        >`SELECT coding_session_id AS "sessionID",coding_prompt_id AS "promptID",input->>'text' AS text
-        FROM kabiro.agent_turn WHERE change_id=${owned.changeID} AND coding_prompt_id IS NOT NULL ORDER BY (meta->>'codingIntentCreatedAt')::timestamptz,id`;
+        expect([request.method, path.includes("/message")]).toEqual(["GET", true]);
+        listCalls++;
+        const intents = await sql<{ promptID: string; text: string }[]>`
+        SELECT coding_prompt_id AS "promptID", input->>'text' AS text
+        FROM kabiro.agent_turn WHERE change_id=${owned.changeID} AND coding_prompt_id IS NOT NULL
+        ORDER BY (meta->>'codingIntentCreatedAt')::timestamptz,id`;
         return Response.json({
           data: intents
-            .flatMap((intent, index) => [
+            .flatMap((intent, i) => [
               {
                 id: intent.promptID,
                 type: "user",
                 text: intent.text,
-                time: { created: index * 3 + 1 },
+                time: { created: i * 3 + 1 },
               },
               {
                 id: `${intent.promptID}_result`,
@@ -38,13 +37,26 @@ test(
                 finish: "stop",
                 agent: "build",
                 model: { id: "owned", providerID: "kabiro" },
-                content: [{ type: "text", text: `Completed reply for ${intent.text}` }],
-                time: { created: index * 3 + 2, completed: index * 3 + 3 },
+                content: [
+                  { type: "text", text: `Completed reply for ${intent.text}` },
+                  {
+                    type: "tool",
+                    name: "shell",
+                    state: {
+                      status: "completed",
+                      input: { command: "owned-check" },
+                      content: [{ type: "text", text: "Owned completed tool result" }],
+                    },
+                    time: { created: i * 3 + 2, completed: i * 3 + 3 },
+                  },
+                ],
+                time: { created: i * 3 + 2, completed: i * 3 + 3 },
               },
             ])
             .toReversed(),
         });
       });
+
       const archives = createSessionArchives(owned.database, () => client);
       const commandID = uid();
       owned.finish();
@@ -53,21 +65,23 @@ test(
       owned.release();
       await eventually(
         () => owned.turn(commandID),
-        (turn) => turn?.state === "completed",
+        (t) => t?.state === "completed",
       );
       await eventually(
         () => controller.get(owned.changeID),
-        (view) => view.state === "committed",
+        (v) => v.state === "committed",
       );
       const firstID = (await owned.turn(commandID))?.id;
-      if (!firstID) throw new Error("Completed owned turn missing");
+      if (!firstID) throw new Error("Completed turn missing");
+      expect(
+        (
+          await sql<
+            { sha: string | null }[]
+          >`SELECT meta->>'committedSha' AS sha FROM kabiro.agent_turn WHERE id=${firstID}`
+        )[0]?.sha,
+      ).toBe(sha("d"));
 
-      const [committed] = await owned.database.client<{ sha: string | null }[]>`
-      SELECT meta->>'committedSha' AS sha FROM kabiro.agent_turn WHERE id=${firstID}`;
-      expect(committed?.sha).toBe("d".repeat(40));
-
-      await owned.database
-        .client`UPDATE kabiro.agent_turn SET meta = meta - 'retainedTranscript' WHERE id=${firstID}`;
+      await sql`UPDATE kabiro.conversation_context SET transcript=NULL WHERE change_id=${owned.changeID}`;
       const ref = {
         changeID: owned.changeID,
         turnID: firstID,
@@ -79,154 +93,65 @@ test(
 
       fail = false;
       await archives.snapshotTurn(ref);
+      expect([owned.requests(), listCalls]).toEqual([1, 1]);
+      const expectedMessages = [
+        expect.objectContaining({ role: "user", text: "First compact transcript" }),
+        expect.objectContaining({
+          role: "assistant",
+          text: "Completed reply for First compact transcript",
+        }),
+        expect.objectContaining({
+          role: "tool",
+          activity: expect.objectContaining({ detail: "Owned completed tool result" }),
+        }),
+      ];
       expect(await archives.retainedMessages(ref)).toMatchObject({
         messagesAvailable: true,
-        messages: [
-          expect.objectContaining({ role: "user", text: "First compact transcript" }),
-          expect.objectContaining({
-            role: "assistant",
-            text: "Completed reply for First compact transcript",
-          }),
-        ],
+        messages: expectedMessages,
       });
-      expect(owned.requests()).toBe(1);
-    }),
-  60_000,
-);
+      for (const mismatch of [
+        { changeID: uid() },
+        { turnID: uid() },
+        { runtimeAttemptID: uid() },
+        { sessionID: "different-session" },
+      ])
+        expect(await archives.retainedMessages({ ...ref, ...mismatch })).toBeUndefined();
 
-test(
-  "retained transcript projection preserves assistant replies and tool summaries for offline active and archived coding contexts",
-  () =>
-    withOwnedResource(
-      () => substrateFixture("a".repeat(40), "ticket"),
-      async (f) => {
-        const [approval] = await f.database.client<{ revision: string }[]>`
-        SELECT approved_requirement_revision_id AS revision FROM kabiro.ticket WHERE id=${f.ticketID} AND approved_requirement_revision_id IS NOT NULL`;
-        if (!approval) throw new Error("Owned approval fixture missing");
-        const turns = createAgentTurnStore(f.database);
-        const { turn } = await turns.admit(
-          {
-            kind: "change-start",
-            commandId: uid(),
-            projectId: f.projectID,
-            ticketId: f.ticketID,
-            changeId: f.changeID,
-            createdBy: f.userID,
-            conversationId: null,
-          },
-          {
-            mode: "build",
-            modelId: "kabiro-coding-model",
-            skillRevisionIds: [],
-            requiredSkillRevisionIds: [],
-            conversationVersion: null,
-            requirementRevisionId: approval.revision,
-          },
+      const conversationID = await owned.database.db.transaction(async (tx) => {
+        const conv = await ensureConversationIn(tx, owned.projectID, owned.ticketID, owned.userID);
+        await tx.execute(
+          expression`UPDATE kabiro.ticket_conversation SET mode='build' WHERE id=${conv.id}`,
         );
-        if (!(await turns.getPending(turn.id))) throw new Error("Owned turn claim missing");
-        const sessionID = `ses_owned_${turn.id.replaceAll("-", "")}`;
-        const promptID = `msg_owned_${turn.id.replaceAll("-", "")}`;
-        await f.database.client.begin(async (sql) => {
-          await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,created_by,atespace,actor_name,actor_uid,spec) VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${f.changeID},1,${"a".repeat(40)},'starting',${f.userID},${f.atespace},${`runtime-${f.attemptID.replaceAll("-", "")}`},${uid()},${JSON.stringify({ connectorURL: f.config.connectorURL, egressHosts: [], workerSelector: {} })}::text::jsonb)`;
-          await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${f.attemptID}`;
-          await sql`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID} WHERE id=${f.changeID}`;
-          await sql`UPDATE kabiro.agent_turn SET coding_session_id=${sessionID},coding_prompt_id=${promptID},coding_runtime_attempt_id=${f.attemptID},meta=meta || jsonb_build_object('codingPromptText','Owned checkpoint','codingBootstrap',true,'codingSessionTitle','Owned retained transcript','codingIntentCreatedAt',COALESCE(meta->>'codingIntentCreatedAt',now()::text)) WHERE id=${turn.id} AND change_id=${f.changeID}`;
-          await sql`UPDATE kabiro.agent_turn SET state='dispatching' WHERE id=${turn.id}`;
-          await sql`UPDATE kabiro.agent_turn SET state='completed' WHERE id=${turn.id}`;
-        });
-        let listCalls = 0;
-        const client = createOpenCodeClient(async (request, path) => {
-          expect(request.method).toBe("GET");
-          expect(path).toContain("/message");
-          listCalls++;
-          return Response.json({
-            data: [
-              {
-                id: `${promptID}_result`,
-                type: "assistant",
-                finish: "stop",
-                agent: "build",
-                model: { id: "owned", providerID: "kabiro" },
-                content: [
-                  { type: "text", text: "Owned completed checkpoint reply" },
-                  {
-                    type: "tool",
-                    name: "shell",
-                    state: {
-                      status: "completed",
-                      input: { command: "owned-check" },
-                      content: [{ type: "text", text: "Owned completed tool result" }],
-                    },
-                    time: { created: 2, completed: 3 },
-                  },
-                ],
-                time: { created: 2, completed: 3 },
-              },
-              { id: promptID, type: "user", text: "Owned checkpoint", time: { created: 1 } },
-            ],
-          });
-        });
-        const archives = createSessionArchives(f.database, () => client);
-        await archives.snapshotTurn({
-          changeID: f.changeID,
-          turnID: turn.id,
-          runtimeAttemptID: f.attemptID,
-          sessionID,
-        });
-        expect(listCalls).toBe(1);
-
-        const conversationID = await f.database.db.transaction(async (tx) => {
-          const conversation = await ensureConversationIn(tx, f.projectID, f.ticketID, f.userID);
-          await tx.execute(
-            expression`UPDATE kabiro.ticket_conversation SET mode='build' WHERE id=${conversation.id}`,
-          );
-          await tx.execute(
-            expression`UPDATE kabiro.change SET session_runtime_attempt_id=${f.attemptID},opencode_session_id=${sessionID},session_state='committed',session_updated_at=now(),session_active_turn_id=${turn.id},meta=meta || jsonb_build_object('sessionNativeSessionConfirmedAt', now()::text) WHERE id=${f.changeID}`,
-          );
-          return conversation.id;
-        });
-        const current = {
-          changeID: f.changeID,
-          turnID: turn.id,
-          runtimeAttemptID: f.attemptID,
-          sessionID,
-        };
-        const expectedMessages = [
-          expect.objectContaining({ role: "assistant", text: "Owned completed checkpoint reply" }),
-          expect.objectContaining({
-            role: "tool",
-            activity: expect.objectContaining({ detail: "Owned completed tool result" }),
-          }),
-        ];
-        expect(await archives.retainedMessages(current)).toMatchObject({
-          messagesAvailable: true,
-          messages: expectedMessages,
-        });
-        for (const mismatch of [
-          { changeID: uid() },
-          { turnID: uid() },
-          { runtimeAttemptID: uid() },
-          { sessionID: "different-native-session" },
-        ])
-          expect(await archives.retainedMessages({ ...current, ...mismatch })).toBeUndefined();
-
-        const next = await createCodingContexts(f.database)(f.changeID, f.userID, uid(), null, {
-          turn: { id: turn.id },
+        await tx.execute(
+          expression`UPDATE kabiro.change SET session_runtime_attempt_id=${owned.attemptID},opencode_session_id=${owned.sessionID},session_state='committed',session_updated_at=now(),session_active_turn_id=${firstID} WHERE id=${owned.changeID}`,
+        );
+        return conv.id;
+      });
+      const next = await createCodingContexts(owned.database)(
+        owned.changeID,
+        owned.userID,
+        uid(),
+        null,
+        {
+          turn: { id: firstID },
           messages: [],
           messagesAvailable: false,
-        });
-        const [context] = await f.database.client<{ id: string }[]>`
-        SELECT id FROM kabiro.conversation_context
-        WHERE conversation_id=${conversationID} AND original`;
-        if (!context) throw new Error("Owned archived context missing");
-        const history = await archives.retainedMessages(context.id);
-        expect(history?.messagesAvailable).toBe(true);
-        expect(history?.messages).toEqual(expectedMessages);
-        expect(await archives.retainedMessages(next)).toBeUndefined();
-        expect(await archives.retainedMessages(current)).toBeUndefined();
-        expect(await archives.retainedMessages(uid())).toBeUndefined();
-        expect(listCalls).toBe(1);
-      },
-    ),
+        },
+      );
+      const [ctx] = await sql<
+        { id: string }[]
+      >`SELECT id FROM kabiro.conversation_context WHERE conversation_id=${conversationID} AND original`;
+      if (!ctx) throw new Error("Archived context missing");
+      expect(await archives.retainedMessages(ctx.id)).toMatchObject({
+        messagesAvailable: true,
+        messages: expectedMessages,
+      });
+      expect([
+        await archives.retainedMessages(next),
+        await archives.retainedMessages(ref),
+        await archives.retainedMessages(uid()),
+        listCalls,
+      ]).toEqual([undefined, undefined, undefined, 1]);
+    }),
   60_000,
 );

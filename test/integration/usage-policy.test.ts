@@ -57,31 +57,18 @@ describe("2-scope usage policy and journal integration", () => {
       });
       expect(projView.effective.sandboxes).toBe(2);
 
-      const opID = `turn:${uid()}`;
-      await journal.begin({
-        id: opID,
+      const op = {
+        id: `turn:${uid()}`,
         projectID,
         userID: devID,
-        purpose: "coding",
-        engine: "opencode",
+        purpose: "coding" as const,
         provider: "openai",
         model: "gpt-test",
-      });
-      await journal.record(opID, {
-        eventID: "step:1",
-        source: "step",
-        outcome: "completed",
-        counters: { input: 2_000_000, output: 100, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
-        occurredAt: new Date().toISOString(),
-      });
-      await journal.record(opID, {
-        eventID: "step:1",
-        source: "step",
-        outcome: "completed",
-        counters: { input: 2_000_000, output: 100, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
-        occurredAt: new Date().toISOString(),
-      });
-      await journal.settle(opID, "completed");
+      };
+      await journal.upsert(op);
+      await journal.upsert(op, { steps: 1, input: 2_000_000, output: 100 });
+      await journal.upsert(op, { steps: 1, input: 2_000_000, output: 100 });
+      await journal.settle(op.id);
 
       const summaryView = await policy.get(adminID, projectID);
       expect(summaryView.summary).toHaveLength(1);
@@ -122,9 +109,9 @@ describe("2-scope usage policy and journal integration", () => {
       });
 
       await database.client`
-        INSERT INTO kabiro.usage_operation(id,project_id,user_id,purpose,engine,provider,model,steps,input_tokens,output_tokens,created_at,settled_at,outcome)
-        VALUES('owned:expired',${projectID},${adminID},'coding','opencode','openai','gpt-test',1,5000,500,
-          date_trunc('month',now() AT TIME ZONE 'Europe/Berlin') AT TIME ZONE 'Europe/Berlin' - interval '1 second',now(),'completed')`;
+        INSERT INTO kabiro.usage_operation(id,project_id,user_id,purpose,provider,model,steps,input_tokens,output_tokens,created_at,settled_at)
+        VALUES('owned:expired',${projectID},${adminID},'coding','openai','gpt-test',1,5000,500,
+          date_trunc('month',now() AT TIME ZONE 'Europe/Berlin') AT TIME ZONE 'Europe/Berlin' - interval '1 second',now())`;
 
       const view = await policy.get(adminID, projectID);
       expect(view.summary).toEqual([]);
