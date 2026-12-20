@@ -70,12 +70,12 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
       7, 'https://forge.invalid/owned/repo/pulls/7'
     )`;
   await sql`
-    INSERT INTO kabiro.verification (id, change_id, commit_sha, pull_request_number, state, summary, created_by, completed_at)
-    VALUES (${verificationID}, ${changeID}, ${headSha}, 7, 'succeeded', 'All 18 checks passed.', ${session.userID}, now())`;
-  await sql`
-    INSERT INTO kabiro.candidate_review (id, verification_id, ordinal, change_id, commit_sha, base_sha, state, result, created_by, completed_at)
-    VALUES (
-      ${reviewID}, ${verificationID}, 1, ${changeID}, ${headSha}, ${baseSha}, 'passed',
+    INSERT INTO kabiro.verification (
+      id, change_id, commit_sha, pull_request_number, state, summary, created_by, completed_at,
+      review_id, review_base_sha, review_state, review_result, review_created_by, review_completed_at
+    ) VALUES (
+      ${verificationID}, ${changeID}, ${headSha}, 7, 'succeeded', 'All 18 checks passed.', ${session.userID}, now(),
+      ${reviewID}, ${baseSha}, 'passed',
       ${JSON.stringify({
         verdict: "passed",
         summary: "Idempotency check verified across unit and UI checkout flows.",

@@ -1,9 +1,8 @@
-import { and, eq, exists, inArray, isNotNull, isNull, or, sql as query } from "drizzle-orm";
+import { and, eq, exists, gt, inArray, isNotNull, isNull, or, sql as query } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { DbExecutor } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
 import {
-  candidateReview,
   change,
   runtimeAttempt,
   ticket,
@@ -93,7 +92,7 @@ export function createReviewAdmission(
         replayExpectation: { projectId: scope.projectID, createdBy: userID },
         prepare: async (db) => {
           const [focus, techDesign] = [
-            alias(candidateReview, "focus"),
+            alias(verification, "focus"),
             alias(ticketRevision, "tech_design"),
           ];
           const [row] = await db
@@ -108,12 +107,12 @@ export function createReviewAdmission(
               techDesignMeta: techDesign.meta,
               conversationID: ticketConversation.id,
               conversationVersion: ticketConversation.version,
-              baseSHA: candidateReview.baseSha,
-              commitSHA: candidateReview.commitSha,
-              verificationID: candidateReview.verificationId,
-              focusId: focus.id,
+              baseSHA: verification.reviewBaseSha,
+              commitSHA: verification.commitSha,
+              verificationID: verification.id,
+              focusId: focus.reviewId,
               focusCommit: focus.commitSha,
-              focusReport: focus.result,
+              focusReport: focus.reviewResult,
             })
             .from(change)
             .innerJoin(
@@ -131,10 +130,9 @@ export function createReviewAdmission(
               ),
             )
             .innerJoin(
-              candidateReview,
-              and(eq(candidateReview.changeId, change.id), eq(candidateReview.id, reviewID)),
+              verification,
+              and(eq(verification.changeId, change.id), eq(verification.reviewId, reviewID)),
             )
-            .innerJoin(verification, eq(verification.id, candidateReview.verificationId))
             .leftJoin(
               techDesign,
               and(
@@ -145,21 +143,21 @@ export function createReviewAdmission(
             .leftJoin(
               focus,
               and(
-                eq(focus.id, candidateReview.focusReviewId),
+                eq(focus.id, verification.reviewFocusId),
                 eq(focus.changeId, change.id),
-                inArray(focus.state, ["passed", "changes-requested"]),
+                inArray(focus.reviewState, ["passed", "changes-requested"]),
               ),
             )
             .leftJoin(ticketConversation, eq(ticketConversation.ticketId, ticket.id))
             .where(
               and(
                 eq(change.id, changeID),
-                eq(candidateReview.createdBy, userID),
+                query`COALESCE(${verification.reviewCreatedBy}, ${verification.createdBy}) = ${userID}::uuid`,
                 or(
                   eq(change.state, "active"),
                   and(
                     inArray(change.state, ["starting", "failed"]),
-                    isNotNull(candidateReview.supersedesId),
+                    gt(verification.reviewRetryCount, 0),
                     exists(
                       db
                         .select({ id: runtimeAttempt.id })
@@ -177,20 +175,21 @@ export function createReviewAdmission(
                 isNull(ticket.trashedAt),
                 eq(verification.state, "succeeded"),
                 isNull(verification.runnerId),
-                or(isNull(candidateReview.focusReviewId), isNotNull(focus.id)),
+                or(isNull(verification.reviewFocusId), isNotNull(focus.id)),
                 eq(
-                  candidateReview.baseSha,
+                  verification.reviewBaseSha,
                   query`COALESCE(${change.integrationBaseSha}, ${change.baseSha})`,
                 ),
-                eq(candidateReview.commitSha, change.headSha),
+                eq(verification.commitSha, change.headSha),
                 or(isNull(ticketConversation.id), eq(ticketConversation.mode, "build")),
               ),
             );
-          if (!row)
+          if (!row?.baseSHA)
             throw new CommandError(
               "conflict",
               "Review needs the current verified candidate and confirmed Verification cleanup",
             );
+          const resolvedRow = { ...row, baseSHA: row.baseSHA };
           if (row.sessionState && !["committed", "failed", "stopped"].includes(row.sessionState))
             throw new CommandError(
               "conflict",
@@ -235,7 +234,7 @@ export function createReviewAdmission(
             buildIntent: async (_innerTx, record) => ({
               sessionID: `ses_kabiro_review_${reviewID.replaceAll("-", "")}`,
               promptText: [
-                candidateReviewInstructions(row),
+                candidateReviewInstructions(resolvedRow),
                 ...(row.focusId && row.focusCommit
                   ? [
                       correctionReviewInstructions({
@@ -257,13 +256,13 @@ export function createReviewAdmission(
             }),
             afterIntent: async (innerTx, turnID) => {
               await innerTx
-                .update(candidateReview)
-                .set({ turnId: turnID })
+                .update(verification)
+                .set({ reviewTurnId: turnID })
                 .where(
                   and(
-                    eq(candidateReview.id, reviewID),
-                    isNull(candidateReview.turnId),
-                    eq(candidateReview.state, "pending"),
+                    eq(verification.reviewId, reviewID),
+                    isNull(verification.reviewTurnId),
+                    eq(verification.reviewState, "pending"),
                   ),
                 );
               await notifyChangeById(innerTx, changeID);

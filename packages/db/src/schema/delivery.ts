@@ -4,6 +4,7 @@ import {
   check,
   foreignKey,
   index,
+  integer,
   jsonb,
   type PgTableExtraConfigValue,
   text,
@@ -176,6 +177,23 @@ export const verification = kabiroSchema.table(
     runnerJobHandle: text("runner_job_handle"),
     repairPromptedAt: timestamp("repair_prompted_at", { withTimezone: true }),
     diagnosis: jsonb("diagnosis").$type<Record<string, unknown> | null>(),
+    reviewId: uuid("review_id"),
+    reviewBaseSha: text("review_base_sha"),
+    reviewCreatedBy: uuid("review_created_by").references(() => authUser.id),
+    reviewTurnId: uuid("review_turn_id").references(() => agentTurn.id),
+    reviewState: text("review_state").$type<
+      "pending" | "running" | "passed" | "changes-requested" | "incomplete"
+    >(),
+    reviewResult: jsonb("review_result"),
+    reviewScenarios: jsonb("review_scenarios")
+      .$type<Array<Record<string, unknown>>>()
+      .default([])
+      .notNull(),
+    reviewRepairCommandId: uuid("review_repair_command_id"),
+    reviewRepairPromptedAt: timestamp("review_repair_prompted_at", { withTimezone: true }),
+    reviewCompletedAt: timestamp("review_completed_at", { withTimezone: true }),
+    reviewFocusId: uuid("review_focus_id"),
+    reviewRetryCount: integer("review_retry_count").default(0).notNull(),
   },
   (t): PgTableExtraConfigValue[] => [
     index("verification_active_runner_idx").on(t.changeId).where(sql`${t.runnerId} IS NOT NULL`),
@@ -191,5 +209,7 @@ export const verification = kabiroSchema.table(
     }),
     unique("verification_change_id_commit_sha_key").on(t.changeId, t.commitSha),
     unique("verification_runtime_attempt_id_key").on(t.runtimeAttemptId),
+    unique("verification_review_id_key").on(t.reviewId),
+    unique("verification_review_turn_id_key").on(t.reviewTurnId),
   ],
 );

@@ -1,6 +1,5 @@
 import { sql } from "drizzle-orm";
 import {
-  foreignKey,
   index,
   integer,
   jsonb,
@@ -11,60 +10,9 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { authUser } from "./auth";
-import { agentTurn } from "./coding";
-import { change, verification } from "./delivery";
+import { change } from "./delivery";
 import { kabiroSchema } from "./namespaces";
 import { runtimeAttempt } from "./runtime";
-
-export const candidateReview = kabiroSchema.table(
-  "candidate_review",
-  {
-    id: uuid("id").primaryKey().notNull(),
-    verificationId: uuid("verification_id")
-      .notNull()
-      .references(() => verification.id),
-    ordinal: integer("ordinal").default(1).notNull(),
-    supersedesId: uuid("supersedes_id"),
-    focusReviewId: uuid("focus_review_id"),
-    changeId: uuid("change_id")
-      .notNull()
-      .references(() => change.id),
-    commitSha: text("commit_sha").notNull(),
-    baseSha: text("base_sha").notNull(),
-    createdBy: uuid("created_by")
-      .notNull()
-      .references(() => authUser.id),
-    turnId: uuid("turn_id").references(() => agentTurn.id),
-    state: text("state")
-      .$type<"pending" | "running" | "passed" | "changes-requested" | "incomplete">()
-      .default("pending")
-      .notNull(),
-    result: jsonb("result"),
-    evidence: jsonb("evidence").default([]).notNull(),
-    scenarios: jsonb("scenarios").$type<Array<Record<string, unknown>>>().default([]).notNull(),
-    repairCommandId: uuid("repair_command_id").defaultRandom().notNull(),
-    repairPromptedAt: timestamp("repair_prompted_at", { withTimezone: true }),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-    completedAt: timestamp("completed_at", { withTimezone: true }),
-  },
-  (t): PgTableExtraConfigValue[] => [
-    index("candidate_review_change_idx").on(t.changeId),
-    foreignKey({
-      columns: [t.focusReviewId],
-      foreignColumns: [candidateReview.id],
-      name: "candidate_review_focus_fkey",
-    }),
-    foreignKey({
-      columns: [t.supersedesId],
-      foreignColumns: [candidateReview.id],
-      name: "candidate_review_supersedes_id_fkey",
-    }),
-    unique("candidate_review_verification_id_ordinal_key").on(t.verificationId, t.ordinal),
-    unique("candidate_review_supersedes_id_key").on(t.supersedesId),
-    unique("candidate_review_turn_id_key").on(t.turnId),
-    unique("candidate_review_repair_command_id_key").on(t.repairCommandId),
-  ],
-);
 
 export const reviewMedia = kabiroSchema.table(
   "review_media",
@@ -73,7 +21,7 @@ export const reviewMedia = kabiroSchema.table(
     changeId: uuid("change_id")
       .notNull()
       .references(() => change.id),
-    reviewId: uuid("review_id").references(() => candidateReview.id),
+    reviewId: uuid("review_id"),
     browserSessionId: uuid("browser_session_id"),
     createdBy: uuid("created_by").references(() => authUser.id),
     kind: text("kind").$type<"recording" | "still">().notNull(),

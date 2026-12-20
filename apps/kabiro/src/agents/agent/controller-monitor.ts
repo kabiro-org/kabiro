@@ -1,6 +1,6 @@
 import { and, eq, exists, sql as expression, inArray, ne } from "drizzle-orm";
 import { notifyChangeById } from "#db/invalidation";
-import { agentTurn, candidateReview, change } from "#db/schema";
+import { agentTurn, change, verification } from "#db/schema";
 import type { AgentTurnRecord } from "#domain/agent-execution";
 import { candidateReviewResultInput } from "#domain/review";
 import { nativeLifecycleWindowMS } from "#domain/runtime";
@@ -105,10 +105,13 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     if (reviewAuthority) {
       await browser?.finishTurnRecording(turnID, signal);
       const [review] = await database.db
-        .select({ result: candidateReview.result })
-        .from(candidateReview)
+        .select({ result: verification.reviewResult })
+        .from(verification)
         .where(
-          and(eq(candidateReview.id, reviewAuthority.reviewId), eq(candidateReview.turnId, turnID)),
+          and(
+            eq(verification.reviewId, reviewAuthority.reviewId),
+            eq(verification.reviewTurnId, turnID),
+          ),
         );
       const parsed = candidateReviewResultInput.safeParse(review?.result);
       reviewResult = parsed.success ? parsed.data : null;
@@ -121,13 +124,16 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     const settled = await turns.settle(turnID, "completed", summary, async (tx) => {
       if (reviewAuthority)
         await tx
-          .update(candidateReview)
-          .set({ state: reviewResult?.verdict ?? "incomplete", completedAt: expression`now()` })
+          .update(verification)
+          .set({
+            reviewState: reviewResult?.verdict ?? "incomplete",
+            reviewCompletedAt: expression`now()`,
+          })
           .where(
             and(
-              eq(candidateReview.id, reviewAuthority.reviewId),
-              eq(candidateReview.turnId, turnID),
-              inArray(candidateReview.state, ["pending", "running"]),
+              eq(verification.reviewId, reviewAuthority.reviewId),
+              eq(verification.reviewTurnId, turnID),
+              inArray(verification.reviewState, ["pending", "running"]),
             ),
           );
       const [accepted] = await tx

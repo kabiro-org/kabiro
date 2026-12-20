@@ -302,8 +302,7 @@ test.each(["unmerged", "passed", "capacity-refused"] as const)(
       if (!original) throw new Error("Original Staging missing");
       const [promotionID, reviewID] = [uid(), uid()];
       const verificationID = await seedVerification(sql, f.changeID, owned.revision, f.userID);
-      await sql`INSERT INTO kabiro.candidate_review(id,verification_id,change_id,commit_sha,base_sha,created_by,state,result,completed_at)
-        VALUES(${reviewID},${verificationID},${f.changeID},${owned.revision},${sha("a")},${f.userID},'passed','{"verdict":"passed"}'::jsonb,now())`;
+      await sql`UPDATE kabiro.verification SET review_id=${reviewID},review_base_sha=${sha("a")},review_created_by=${f.userID},review_state='passed',review_result='{"verdict":"passed"}'::jsonb,review_completed_at=now() WHERE id=${verificationID}`;
       await seedApprovalAndMerge(sql, {
         changeID: f.changeID,
         verificationID,

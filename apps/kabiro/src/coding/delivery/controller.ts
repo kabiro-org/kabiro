@@ -148,13 +148,20 @@ export function createDeliveryController(
     await notifyIf(
       db,
       await db.execute<{ id: string }>(query`
-        INSERT INTO kabiro.candidate_review (id, verification_id, change_id, commit_sha, base_sha, created_by, focus_review_id)
-        VALUES (${crypto.randomUUID()}::uuid, ${ver.id}::uuid, ${change.id}::uuid, ${change.commitSHA}, ${change.baseSHA}, ${change.userID}::uuid,
-          (SELECT r.id FROM kabiro.candidate_review r JOIN kabiro.agent_turn t ON t.id=r.turn_id
-           WHERE r.change_id=${change.id} AND r.commit_sha<>${change.commitSHA} AND r.state IN ('passed','changes-requested')
-             AND t.state='completed' AND (r.state='passed' OR r.repair_prompted_at IS NOT NULL)
-           ORDER BY r.created_at DESC, r.ordinal DESC LIMIT 1))
-        ON CONFLICT (verification_id, ordinal) DO NOTHING RETURNING id`),
+        UPDATE kabiro.verification
+        SET review_id=${crypto.randomUUID()}::uuid,
+            review_state='pending',
+            review_base_sha=${change.baseSHA},
+            review_created_by=${change.userID}::uuid,
+            review_repair_command_id=${crypto.randomUUID()}::uuid,
+            review_focus_id=(
+              SELECT r.id FROM kabiro.verification r JOIN kabiro.agent_turn t ON t.id=r.review_turn_id
+              WHERE r.change_id=${change.id} AND r.commit_sha<>${change.commitSHA}
+                AND r.review_state IN ('passed','changes-requested')
+                AND t.state='completed' AND (r.review_state='passed' OR r.review_repair_prompted_at IS NOT NULL)
+              ORDER BY r.created_at DESC LIMIT 1
+            )
+        WHERE id=${ver.id}::uuid AND review_id IS NULL RETURNING id`),
       change.id,
     );
     const [review] = await db.execute<{
@@ -167,10 +174,13 @@ export function createDeliveryController(
       userID: string;
       sessionState: string | null;
     }>(query`
-      SELECT r.id, r.turn_id AS "turnID", r.state, r.result, r.repair_command_id AS "repairCommandID",
-        r.repair_prompted_at IS NOT NULL AS repaired, r.created_by AS "userID", c.session_state AS "sessionState"
-      FROM kabiro.candidate_review r JOIN kabiro.change c ON c.id=r.change_id
-      WHERE r.verification_id=${ver.id} AND r.commit_sha=${change.commitSHA} ORDER BY r.ordinal DESC LIMIT 1`);
+      SELECT v.review_id AS id, v.review_turn_id AS "turnID", v.review_state AS state,
+        v.review_result AS result, v.review_repair_command_id AS "repairCommandID",
+        v.review_repair_prompted_at IS NOT NULL AS repaired,
+        COALESCE(v.review_created_by, v.created_by) AS "userID",
+        c.session_state AS "sessionState"
+      FROM kabiro.verification v JOIN kabiro.change c ON c.id=v.change_id
+      WHERE v.id=${ver.id} AND v.commit_sha=${change.commitSHA} AND v.review_id IS NOT NULL LIMIT 1`);
     if (
       !review ||
       (review.sessionState && review.sessionState !== "committed") ||
@@ -207,7 +217,7 @@ export function createDeliveryController(
     await notifyIf(
       db,
       await db.execute<{ id: string }>(
-        query`UPDATE kabiro.candidate_review SET repair_prompted_at=now() WHERE id=${review.id} AND repair_prompted_at IS NULL RETURNING id`,
+        query`UPDATE kabiro.verification SET review_repair_prompted_at=now() WHERE review_id=${review.id} AND review_repair_prompted_at IS NULL RETURNING id`,
       ),
       change.id,
     );

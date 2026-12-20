@@ -43,6 +43,10 @@ export const latestChangeLaterals = (db: DbExecutor) => ({
       runtimeAttemptId: verification.runtimeAttemptId,
       createdBy: verification.createdBy,
       diagnosis: verification.diagnosis,
+      reviewId: verification.reviewId,
+      reviewState: verification.reviewState,
+      reviewTurnId: verification.reviewTurnId,
+      reviewResult: verification.reviewResult,
     })
     .from(verification)
     .where(and(eq(verification.changeId, change.id), eq(verification.commitSha, change.headSha)))

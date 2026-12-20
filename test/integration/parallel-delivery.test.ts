@@ -59,11 +59,11 @@ describe("Parallel delivery coordination, integration & recovery", () => {
           id: v2,
           state: "succeeded",
         });
-        await sql`INSERT INTO kabiro.candidate_review(id,verification_id,change_id,commit_sha,base_sha,created_by) VALUES(${r2},${v2},${f.changeID},${integrated},${main},${f.userID})`;
+        await sql`UPDATE kabiro.verification SET review_id=${r2},review_state='pending',review_base_sha=${main},review_created_by=${f.userID},review_repair_command_id=${uid()} WHERE id=${v2}`;
         const reviewTurn = await f.activeReview(r2);
         await f.turns.settle(reviewTurn.id, "completed", "Passed", async (tx) => {
           await tx.execute(
-            expression`UPDATE kabiro.candidate_review SET state='passed',result=${JSON.stringify({ verdict: "passed", delivery: "ordinary", summary: "Checked", criteria: [{ criterion: 1, status: "passed", evidence: "Ok" }], findings: [], ui: "not-applicable" })}::text::jsonb,completed_at=now() WHERE id=${r2}`,
+            expression`UPDATE kabiro.verification SET review_state='passed',review_result=${JSON.stringify({ verdict: "passed", delivery: "ordinary", summary: "Checked", criteria: [{ criterion: 1, status: "passed", evidence: "Ok" }], findings: [], ui: "not-applicable" })}::text::jsonb,review_completed_at=now() WHERE review_id=${r2}`,
           );
           await tx.execute(
             expression`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`,
@@ -149,7 +149,7 @@ describe("Parallel delivery coordination, integration & recovery", () => {
         try {
           const sql = f.database.client;
           const commitSha = f.commit;
-          await sql`DELETE FROM kabiro.candidate_review WHERE id=${f.reviewID}`;
+          await sql`UPDATE kabiro.verification SET review_id=NULL,review_state=NULL,review_result=NULL,review_turn_id=NULL WHERE review_id=${f.reviewID}`;
           await sql`DELETE FROM kabiro.verification WHERE id=${f.verificationID}`;
           await sql`UPDATE kabiro.change SET head_sha=${commitSha},state='active',session_state='committed' WHERE id=${f.changeID}`;
           const verificationID = await seedVerification(sql, f.changeID, commitSha, f.userID, {

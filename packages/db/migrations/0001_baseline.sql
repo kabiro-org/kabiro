@@ -121,28 +121,6 @@ CREATE TABLE "auth"."verification" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 
-CREATE TABLE "kabiro"."candidate_review" (
-	"id" uuid PRIMARY KEY,
-	"verification_id" uuid NOT NULL,
-	"ordinal" integer DEFAULT 1 NOT NULL,
-	"supersedes_id" uuid CONSTRAINT "candidate_review_supersedes_id_key" UNIQUE,
-	"focus_review_id" uuid,
-	"change_id" uuid NOT NULL,
-	"commit_sha" text NOT NULL,
-	"base_sha" text NOT NULL,
-	"created_by" uuid NOT NULL,
-	"turn_id" uuid CONSTRAINT "candidate_review_turn_id_key" UNIQUE,
-	"state" text DEFAULT 'pending' NOT NULL,
-	"result" jsonb,
-	"evidence" jsonb DEFAULT '[]' NOT NULL,
-	"scenarios" jsonb DEFAULT '[]' NOT NULL,
-	"repair_command_id" uuid DEFAULT gen_random_uuid() NOT NULL CONSTRAINT "candidate_review_repair_command_id_key" UNIQUE,
-	"repair_prompted_at" timestamp with time zone,
-	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	"completed_at" timestamp with time zone,
-	CONSTRAINT "candidate_review_verification_id_ordinal_key" UNIQUE("verification_id","ordinal")
-);
-
 CREATE TABLE "kabiro"."change" (
 	"id" uuid PRIMARY KEY,
 	"project_id" uuid NOT NULL,
@@ -661,6 +639,18 @@ CREATE TABLE "kabiro"."verification" (
 	"runner_job_handle" text,
 	"repair_prompted_at" timestamp with time zone,
 	"diagnosis" jsonb,
+	"review_id" uuid CONSTRAINT "verification_review_id_key" UNIQUE,
+	"review_base_sha" text,
+	"review_created_by" uuid,
+	"review_turn_id" uuid CONSTRAINT "verification_review_turn_id_key" UNIQUE,
+	"review_state" text,
+	"review_result" jsonb,
+	"review_scenarios" jsonb DEFAULT '[]' NOT NULL,
+	"review_repair_command_id" uuid,
+	"review_repair_prompted_at" timestamp with time zone,
+	"review_completed_at" timestamp with time zone,
+	"review_focus_id" uuid,
+	"review_retry_count" integer DEFAULT 0 NOT NULL,
 	CONSTRAINT "verification_change_id_commit_sha_key" UNIQUE("change_id","commit_sha")
 );
 
@@ -697,7 +687,6 @@ CREATE INDEX "auth_session_user_idx" ON "auth"."session" ("user_id");
 CREATE INDEX "session_expires_at_idx" ON "auth"."session" ("expires_at");
 CREATE INDEX "auth_verification_identifier_idx" ON "auth"."verification" ("identifier");
 CREATE INDEX "auth_verification_expires_at_idx" ON "auth"."verification" ("expires_at");
-CREATE INDEX "candidate_review_change_idx" ON "kabiro"."candidate_review" ("change_id");
 CREATE INDEX "change_project_created_idx" ON "kabiro"."change" ("project_id","created_at");
 CREATE INDEX "change_project_state_idx" ON "kabiro"."change" ("project_id","state");
 CREATE INDEX "change_ticket_id_idx" ON "kabiro"."change" ("ticket_id");
@@ -782,12 +771,6 @@ ALTER TABLE "auth"."account" ADD CONSTRAINT "account_user_id_fkey" FOREIGN KEY (
 ALTER TABLE "auth"."external_identity" ADD CONSTRAINT "external_identity_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE CASCADE;
 ALTER TABLE "auth"."session" ADD CONSTRAINT "session_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE CASCADE;
 ALTER TABLE "auth"."user" ADD CONSTRAINT "user_disabled_by_fkey" FOREIGN KEY ("disabled_by") REFERENCES "auth"."user"("id");
-ALTER TABLE "kabiro"."candidate_review" ADD CONSTRAINT "candidate_review_verification_id_verification_id_fkey" FOREIGN KEY ("verification_id") REFERENCES "kabiro"."verification"("id");
-ALTER TABLE "kabiro"."candidate_review" ADD CONSTRAINT "candidate_review_change_id_change_id_fkey" FOREIGN KEY ("change_id") REFERENCES "kabiro"."change"("id");
-ALTER TABLE "kabiro"."candidate_review" ADD CONSTRAINT "candidate_review_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");
-ALTER TABLE "kabiro"."candidate_review" ADD CONSTRAINT "candidate_review_turn_id_agent_turn_id_fkey" FOREIGN KEY ("turn_id") REFERENCES "kabiro"."agent_turn"("id");
-ALTER TABLE "kabiro"."candidate_review" ADD CONSTRAINT "candidate_review_focus_fkey" FOREIGN KEY ("focus_review_id") REFERENCES "kabiro"."candidate_review"("id");
-ALTER TABLE "kabiro"."candidate_review" ADD CONSTRAINT "candidate_review_supersedes_id_fkey" FOREIGN KEY ("supersedes_id") REFERENCES "kabiro"."candidate_review"("id");
 ALTER TABLE "kabiro"."change" ADD CONSTRAINT "change_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id");
 ALTER TABLE "kabiro"."change" ADD CONSTRAINT "change_ticket_id_ticket_id_fkey" FOREIGN KEY ("ticket_id") REFERENCES "kabiro"."ticket"("id");
 ALTER TABLE "kabiro"."change" ADD CONSTRAINT "change_approved_requirement_revision_id_ticket_revision_id_fkey" FOREIGN KEY ("approved_requirement_revision_id") REFERENCES "kabiro"."ticket_revision"("id");
@@ -844,7 +827,6 @@ ALTER TABLE "kabiro"."review_feedback" ADD CONSTRAINT "review_feedback_change_id
 ALTER TABLE "kabiro"."review_feedback" ADD CONSTRAINT "review_feedback_author_id_user_id_fkey" FOREIGN KEY ("author_id") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."review_feedback" ADD CONSTRAINT "review_feedback_media_id_review_media_id_fkey" FOREIGN KEY ("media_id") REFERENCES "kabiro"."review_media"("id");
 ALTER TABLE "kabiro"."review_media" ADD CONSTRAINT "review_media_change_id_change_id_fkey" FOREIGN KEY ("change_id") REFERENCES "kabiro"."change"("id");
-ALTER TABLE "kabiro"."review_media" ADD CONSTRAINT "review_media_review_id_candidate_review_id_fkey" FOREIGN KEY ("review_id") REFERENCES "kabiro"."candidate_review"("id");
 ALTER TABLE "kabiro"."review_media" ADD CONSTRAINT "review_media_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."review_media" ADD CONSTRAINT "review_media_runtime_attempt_id_runtime_attempt_id_fkey" FOREIGN KEY ("runtime_attempt_id") REFERENCES "kabiro"."runtime_attempt"("id");
 ALTER TABLE "kabiro"."runtime_attempt" ADD CONSTRAINT "runtime_attempt_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id");
@@ -881,6 +863,8 @@ ALTER TABLE "kabiro"."usage_operation" ADD CONSTRAINT "usage_operation_user_id_u
 ALTER TABLE "kabiro"."user_ssh_key" ADD CONSTRAINT "user_ssh_key_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."verification" ADD CONSTRAINT "verification_change_id_change_id_fkey" FOREIGN KEY ("change_id") REFERENCES "kabiro"."change"("id");
 ALTER TABLE "kabiro"."verification" ADD CONSTRAINT "verification_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");
+ALTER TABLE "kabiro"."verification" ADD CONSTRAINT "verification_review_created_by_user_id_fkey" FOREIGN KEY ("review_created_by") REFERENCES "auth"."user"("id");
+ALTER TABLE "kabiro"."verification" ADD CONSTRAINT "verification_review_turn_id_agent_turn_id_fkey" FOREIGN KEY ("review_turn_id") REFERENCES "kabiro"."agent_turn"("id");
 ALTER TABLE "kabiro"."verification" ADD CONSTRAINT "verification_runtime_attempt_id_fkey" FOREIGN KEY ("runtime_attempt_id") REFERENCES "kabiro"."runtime_attempt"("id");
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_Fv99Dk5FV1Jv_fkey" FOREIGN KEY ("workspace_id") REFERENCES "kabiro"."development_workspace"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_runtime_attempt_id_fkey" FOREIGN KEY ("runtime_attempt_id") REFERENCES "kabiro"."runtime_attempt"("id") ON DELETE SET NULL;

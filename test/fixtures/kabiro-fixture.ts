@@ -17,7 +17,7 @@ export async function signIn(page: Page) {
   ).toBeVisible();
 }
 
-const CHANGE_CHILD_TABLES = ["review_feedback", "review_media", "candidate_review"] as const;
+const CHANGE_CHILD_TABLES = ["review_feedback", "review_media"] as const;
 const PROJECT_CHILD_TABLES = [
   "monitoring_incident",
   "monitoring_hook",

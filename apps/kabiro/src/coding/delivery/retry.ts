@@ -66,7 +66,7 @@ async function retryReviewIn(
   previousReviewID: string,
 ) {
   const [existing] = await tx.execute<{ changeID: string }>(expression`
-    SELECT change_id AS "changeID" FROM kabiro.candidate_review WHERE id=${commandID}::uuid LIMIT 1`);
+    SELECT change_id AS "changeID" FROM kabiro.verification WHERE review_id=${commandID}::uuid LIMIT 1`);
   if (existing) {
     if (existing.changeID !== changeID)
       throw new CommandError("conflict", "Retry command ID belongs to another change");
@@ -76,27 +76,32 @@ async function retryReviewIn(
     throw new CommandError("conflict", "Wait for active work to finish before retrying review");
   const [prev] = await tx.execute<{
     verificationID: string;
-    ordinal: number;
     sha: string | null;
     base: string | null;
-    focusReviewID: string | null;
   }>(expression`
-    SELECT r.verification_id AS "verificationID", r.ordinal, c.head_sha AS sha,
-      COALESCE(c.integration_base_sha, c.base_sha) AS base, r.focus_review_id AS "focusReviewID"
-    FROM kabiro.candidate_review r JOIN kabiro.change c ON c.id=r.change_id
-    WHERE r.id=${previousReviewID} AND r.change_id=${changeID} LIMIT 1`);
+    SELECT v.id AS "verificationID", c.head_sha AS sha,
+      COALESCE(c.integration_base_sha, c.base_sha) AS base
+    FROM kabiro.verification v JOIN kabiro.change c ON c.id=v.change_id
+    WHERE v.review_id=${previousReviewID} AND v.change_id=${changeID} LIMIT 1`);
   if (!prev?.sha || !prev.base)
     throw new CommandError("conflict", "Previous review is not in a retryable state");
-  try {
-    const [inserted] = await tx.execute<{ id: string }>(expression`
-      INSERT INTO kabiro.candidate_review (id, verification_id, ordinal, change_id, commit_sha, base_sha, created_by, focus_review_id)
-      VALUES (${commandID}::uuid, ${prev.verificationID}::uuid, ${prev.ordinal + 1}, ${changeID}::uuid, ${prev.sha}, ${prev.base}, ${userID}::uuid, ${prev.focusReviewID}::uuid)
-      ON CONFLICT (id) DO NOTHING RETURNING id`);
-    if (inserted) await notifyChangeById(tx, changeID);
-    return Boolean(inserted);
-  } catch {
-    throw new CommandError("conflict", "A newer candidate review already exists");
-  }
+  const [updated] = await tx.execute<{ id: string }>(expression`
+    UPDATE kabiro.verification
+    SET review_id=${commandID}::uuid,
+        review_state='pending',
+        review_base_sha=${prev.base},
+        review_created_by=${userID}::uuid,
+        review_turn_id=NULL,
+        review_result=NULL,
+        review_scenarios='[]'::jsonb,
+        review_repair_command_id=${crypto.randomUUID()}::uuid,
+        review_repair_prompted_at=NULL,
+        review_completed_at=NULL,
+        review_retry_count=review_retry_count + 1
+    WHERE id=${prev.verificationID}::uuid AND review_id=${previousReviewID}::uuid RETURNING id`);
+  if (!updated) throw new CommandError("conflict", "A newer candidate review already exists");
+  await notifyChangeById(tx, changeID);
+  return true;
 }
 
 async function retryPromotionIn(

@@ -64,7 +64,7 @@ async function setupDelivery(f: Awaited<ReturnType<typeof candidateReviewFixture
     const turn = await f.activeReview(reviewID);
     await f.turns.settle(turn.id, "completed", result.summary, async (tx) => {
       await tx.execute(
-        expression`UPDATE kabiro.candidate_review SET state=${result.verdict}, result=${JSON.stringify(result)}::text::jsonb, completed_at=now() WHERE id=${reviewID}`,
+        expression`UPDATE kabiro.verification SET review_state=${result.verdict}, review_result=${JSON.stringify(result)}::text::jsonb, review_completed_at=now() WHERE review_id=${reviewID}`,
       );
       await tx.execute(
         expression`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`,
@@ -103,10 +103,10 @@ describe("Candidate review delivery, source tools, and verification diagnostics"
           expect(
             (
               await f.sql<
-                { ordinal: number }[]
-              >`SELECT ordinal FROM kabiro.candidate_review WHERE id=${retryCmd}`
-            )[0]?.ordinal,
-          ).toBe(2);
+                { count: number }[]
+              >`SELECT review_retry_count AS count FROM kabiro.verification WHERE review_id=${retryCmd}`
+            )[0]?.count,
+          ).toBe(1);
 
           // 2. Changes-requested blocks delivery and prompts repair once.
           await f.complete(
@@ -132,8 +132,7 @@ describe("Candidate review delivery, source tools, and verification diagnostics"
 
           // 3. Passing review allows comments; open or implemented threads block until resolved.
           const passID = uid();
-          await f.sql`INSERT INTO kabiro.candidate_review(id,verification_id,change_id,commit_sha,base_sha,ordinal,supersedes_id,created_by)
-          VALUES(${passID},${f.verificationID},${f.changeID},${f.commit},${sha("a")},3,${retryCmd},${f.userID})`;
+          await f.sql`UPDATE kabiro.verification SET review_id=${passID},review_state='pending',review_result=NULL,review_turn_id=NULL,review_completed_at=NULL WHERE id=${f.verificationID}`;
           await f.complete(reviewResult("passed"), passID);
           const human = createVisualReviewController(f.database);
           await human.create(f.changeID, f.userID, {
@@ -299,13 +298,6 @@ describe("Candidate review delivery, source tools, and verification diagnostics"
           });
         }
         expect(
-          (
-            await sql<
-              { evidence: unknown[] }[]
-            >`SELECT evidence FROM kabiro.candidate_review WHERE id=${f.reviewID}`
-          )[0]?.evidence,
-        ).toEqual([]);
-        expect(
           (await createVisualReviewController(f.database).get(f.changeID, f.userID)).scenarios,
         ).toEqual([
           expect.objectContaining({
@@ -335,7 +327,7 @@ describe("Candidate review delivery, source tools, and verification diagnostics"
         // Repair turn binds verification_read strictly to the exact failed job.
         await f.turns.settle(turn.id, "completed", "Done", async (tx) => {
           await tx.execute(
-            expression`UPDATE kabiro.candidate_review SET state='incomplete', completed_at=now() WHERE id=${f.reviewID}`,
+            expression`UPDATE kabiro.verification SET review_state='incomplete', review_completed_at=now() WHERE review_id=${f.reviewID}`,
           );
           await tx.execute(
             expression`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`,

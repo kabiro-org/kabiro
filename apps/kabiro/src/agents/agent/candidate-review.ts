@@ -2,7 +2,7 @@ import { createTwoFilesPatch } from "diff";
 import { and, eq, isNull, sql as query } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
-import { candidateReview } from "#db/schema";
+import { verification } from "#db/schema";
 import type { BuildBrowserCall, BuildBrowserResult } from "#domain/agent-execution";
 import {
   type CandidateReviewResult,
@@ -376,18 +376,18 @@ export function createCandidateReviewController(
   const authorized = <T>(turnID: string, use: (tx: DbExecutor, scope: ReviewScope) => Promise<T>) =>
     database.db.transaction(async (tx) => {
       const [row] = await tx.execute<ReviewScope>(query`
-        SELECT review.id,review.change_id AS "changeID",review.commit_sha AS "commitSHA",
-          review.base_sha AS "baseSHA",project.repository_url AS "repositoryURL",review.result,
+        SELECT review.review_id AS id,review.change_id AS "changeID",review.commit_sha AS "commitSHA",
+          review.review_base_sha AS "baseSHA",project.repository_url AS "repositoryURL",review.review_result AS result,
           turn.coding_runtime_attempt_id AS "attemptID", focus.commit_sha AS "previousSHA",
           jsonb_array_length(revision.canonical_content::jsonb->'acceptanceCriteria') AS criteria
-        FROM kabiro.candidate_review review
+        FROM kabiro.verification review
         JOIN kabiro.change change ON change.id=review.change_id
-        LEFT JOIN kabiro.candidate_review focus ON focus.id=review.focus_review_id AND focus.change_id=change.id
+        LEFT JOIN kabiro.verification focus ON focus.id=review.review_focus_id AND focus.change_id=change.id
         JOIN kabiro.project project ON project.id=change.project_id
         JOIN kabiro.ticket ticket ON ticket.id=change.ticket_id
         JOIN kabiro.ticket_revision revision ON revision.id=ticket.approved_requirement_revision_id AND revision.kind='requirement'
-        JOIN kabiro.agent_turn turn ON turn.id=review.turn_id
-        WHERE review.turn_id=${turnID} AND review.state IN ('pending','running')
+        JOIN kabiro.agent_turn turn ON turn.id=review.review_turn_id
+        WHERE review.review_turn_id=${turnID} AND review.review_state IN ('pending','running')
           AND turn.state IN ('dispatching','running')
           AND change.session_active_turn_id=turn.id`);
       if (!row) throw new CommandError("conflict", "Independent review authority changed");
@@ -407,12 +407,12 @@ export function createCandidateReviewController(
       if (current.result) {
         if (JSON.stringify(current.result) !== JSON.stringify(result)) {
           const [same] = await db
-            .select({ id: candidateReview.id })
-            .from(candidateReview)
+            .select({ id: verification.reviewId })
+            .from(verification)
             .where(
               and(
-                eq(candidateReview.id, current.id),
-                query`${candidateReview.result}=${JSON.stringify(result)}::text::jsonb`,
+                eq(verification.reviewId, current.id),
+                query`${verification.reviewResult}=${JSON.stringify(result)}::text::jsonb`,
               ),
             );
           if (!same) throw new CommandError("conflict", "The immutable review report changed");
@@ -420,10 +420,10 @@ export function createCandidateReviewController(
         return;
       }
       const [saved] = await db
-        .update(candidateReview)
-        .set({ result })
-        .where(and(eq(candidateReview.id, current.id), isNull(candidateReview.result)))
-        .returning({ changeId: candidateReview.changeId });
+        .update(verification)
+        .set({ reviewResult: result })
+        .where(and(eq(verification.reviewId, current.id), isNull(verification.reviewResult)))
+        .returning({ changeId: verification.changeId });
       if (saved) await notifyChangeById(db, saved.changeId);
     });
   }
@@ -451,18 +451,18 @@ export function createCandidateReviewController(
       if (typeof offsetMs !== "number" || !Number.isFinite(offsetMs) || !context.sessionId) return;
       await authorized(turnID, async (tx, current) => {
         const [review] = await tx
-          .select({ scenarios: candidateReview.scenarios })
-          .from(candidateReview)
-          .where(eq(candidateReview.id, current.id));
+          .select({ scenarios: verification.reviewScenarios })
+          .from(verification)
+          .where(eq(verification.reviewId, current.id));
         const rows = asScenarioRows(review?.scenarios);
         const activeIdx = rows.findIndex(
           (item) => item["state"] === "active" && item["mediaStartedMs"] == null,
         );
         if (activeIdx === -1) return;
         await tx
-          .update(candidateReview)
+          .update(verification)
           .set({
-            scenarios: rows.map((item, pos) =>
+            reviewScenarios: rows.map((item, pos) =>
               pos === activeIdx
                 ? {
                     ...item,
@@ -472,7 +472,7 @@ export function createCandidateReviewController(
                 : item,
             ),
           })
-          .where(eq(candidateReview.id, current.id));
+          .where(eq(verification.reviewId, current.id));
       });
     },
 
@@ -484,28 +484,32 @@ export function createCandidateReviewController(
             throw new CommandError("conflict", "Review report is already recorded");
           const [review] = await tx
             .select({
-              state: candidateReview.state,
-              result: candidateReview.result,
-              scenarios: candidateReview.scenarios,
+              state: verification.reviewState,
+              result: verification.reviewResult,
+              scenarios: verification.reviewScenarios,
             })
-            .from(candidateReview)
-            .where(eq(candidateReview.id, current.id));
-          if (!review || review.result !== null || !["pending", "running"].includes(review.state))
+            .from(verification)
+            .where(eq(verification.reviewId, current.id));
+          if (
+            !review ||
+            review.result !== null ||
+            !["pending", "running"].includes(review.state ?? "")
+          )
             throw new CommandError(
               "conflict",
               "Review scenario intent and completed outcome are immutable",
             );
           await tx
-            .update(candidateReview)
+            .update(verification)
             .set({
-              scenarios: applyScenarioCall(
+              reviewScenarios: applyScenarioCall(
                 asScenarioRows(review.scenarios),
                 call,
                 current.criteria,
                 new Date().toISOString(),
               ),
             })
-            .where(eq(candidateReview.id, current.id));
+            .where(eq(verification.reviewId, current.id));
           await notifyChangeById(tx, current.changeID);
         });
         return formatReviewTextResult(

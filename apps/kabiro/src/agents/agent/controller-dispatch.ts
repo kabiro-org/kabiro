@@ -1,6 +1,6 @@
 import { and, asc, eq, sql as expression, inArray, isNotNull, isNull } from "drizzle-orm";
 import { notifyChangeById } from "#db/invalidation";
-import { agentTurn, candidateReview, change as changeTable, runtimeAttempt } from "#db/schema";
+import { agentTurn, change as changeTable, runtimeAttempt, verification } from "#db/schema";
 import type { AgentTurnRecord } from "#domain/agent-execution";
 import { candidateReviewPermissions } from "#domain/review";
 import { nativeLifecycleWindowMS } from "#domain/runtime";
@@ -340,13 +340,13 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
         throw new CommandError("conflict", "Build ownership changed before recording dispatch");
       if (reviewAuthority?.reviewId)
         await tx
-          .update(candidateReview)
-          .set({ state: "running" })
+          .update(verification)
+          .set({ reviewState: "running" })
           .where(
             and(
-              eq(candidateReview.id, reviewAuthority.reviewId),
-              eq(candidateReview.turnId, turnID),
-              eq(candidateReview.state, "pending"),
+              eq(verification.reviewId, reviewAuthority.reviewId),
+              eq(verification.reviewTurnId, turnID),
+              eq(verification.reviewState, "pending"),
             ),
           );
       await notifyChangeById(tx, changeID);

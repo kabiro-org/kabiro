@@ -31,8 +31,7 @@ export async function candidateReviewFixture(
   const [commit, verificationID, reviewID] = ["d".repeat(40), uid(), uid()];
   await sql`UPDATE kabiro.change SET head_sha=${commit}, submitted_commit_sha=${commit}, committed_at=now(), commit_source='agent', session_active_turn_id=${initial.turn.id} WHERE id=${owned.changeID}`;
   await sql`UPDATE kabiro.agent_turn SET committed_sha=${commit}, committed_at=now() WHERE id=${initial.turn.id}`;
-  await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,state,summary,completed_at) VALUES(${verificationID},${owned.changeID},${commit},1,1,${owned.userID},'succeeded','Owned exact CI',now())`;
-  await sql`INSERT INTO kabiro.candidate_review(id,verification_id,change_id,commit_sha,base_sha,created_by) VALUES(${reviewID},${verificationID},${owned.changeID},${commit},${"a".repeat(40)},${owned.userID})`;
+  await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,state,summary,completed_at,review_id,review_state,review_base_sha,review_created_by,review_repair_command_id) VALUES(${verificationID},${owned.changeID},${commit},1,1,${owned.userID},'succeeded','Owned exact CI',now(),${reviewID},'pending',${"a".repeat(40)},${owned.userID},${uid()})`;
 
   async function activeReview(targetID: string = reviewID) {
     const accepted = await createReviewAdmission(owned.database)(
@@ -61,7 +60,7 @@ export async function candidateReviewFixture(
         expression`UPDATE kabiro.change SET session_state='working' WHERE id=${owned.changeID}`,
       );
       await tx.execute(
-        expression`UPDATE kabiro.candidate_review SET state='running' WHERE id=${targetID}`,
+        expression`UPDATE kabiro.verification SET review_state='running' WHERE review_id=${targetID}`,
       );
     });
     return { ...turn, sessionID: intent.session };
@@ -91,8 +90,8 @@ export async function candidateReviewFixture(
     async review(targetID: string = reviewID) {
       return (
         await sql<
-          { state: string; result: unknown; evidence: unknown[]; turnID: string | null }[]
-        >`SELECT state,result,evidence,turn_id AS "turnID" FROM kabiro.candidate_review WHERE id=${targetID}`
+          { state: string; result: unknown; turnID: string | null }[]
+        >`SELECT review_state AS state,review_result AS result,review_turn_id AS "turnID" FROM kabiro.verification WHERE review_id=${targetID}`
       )[0];
     },
   };

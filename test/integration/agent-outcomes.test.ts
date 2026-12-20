@@ -137,9 +137,6 @@ describe("Agent outcomes", () => {
           expect(
             await sql`SELECT id FROM kabiro.verification WHERE change_id=${owned.changeID}`,
           ).toHaveLength(0);
-          expect(
-            await sql`SELECT id FROM kabiro.candidate_review WHERE change_id=${owned.changeID}`,
-          ).toHaveLength(0);
           expect([actions, owned.requests(), owned.interrupts()]).toEqual([
             ["git-prepare-commit"],
             previousSubmission ? 2 : 1,

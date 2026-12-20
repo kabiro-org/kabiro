@@ -2,7 +2,7 @@ import { and, eq, inArray, isNotNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
-import { agentTurn, candidateReview, change, reviewMedia, runtimeAttempt } from "#db/schema";
+import { agentTurn, change, reviewMedia, runtimeAttempt, verification } from "#db/schema";
 import {
   type BuildBrowserCall,
   type BuildBrowserResult,
@@ -291,14 +291,14 @@ export function createBuildBrowserController(
     try {
       const [review] = await database.db
         .select({
-          id: candidateReview.id,
-          changeId: candidateReview.changeId,
-          commitSha: candidateReview.commitSha,
+          id: verification.reviewId,
+          changeId: verification.changeId,
+          commitSha: verification.commitSha,
         })
-        .from(candidateReview)
-        .where(eq(candidateReview.turnId, session.turnID))
+        .from(verification)
+        .where(eq(verification.reviewTurnId, session.turnID))
         .limit(1);
-      if (!review) return;
+      if (!review?.id) return;
       const [intent] = await database.db
         .insert(reviewMedia)
         .values({
@@ -514,9 +514,11 @@ export function createBuildBrowserController(
   ): Promise<BuildBrowserResult> {
     const call = buildBrowserCallInput.parse(input);
     const [reported] = await database.db
-      .select({ id: candidateReview.id })
-      .from(candidateReview)
-      .where(and(eq(candidateReview.turnId, session.turnID), isNotNull(candidateReview.result)));
+      .select({ id: verification.reviewId })
+      .from(verification)
+      .where(
+        and(eq(verification.reviewTurnId, session.turnID), isNotNull(verification.reviewResult)),
+      );
     if (reported)
       throw new CommandError(
         "conflict",

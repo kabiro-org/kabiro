@@ -3,12 +3,12 @@ import { z } from "zod";
 import type { DbExecutor } from "#db/client";
 import {
   agentTurn,
-  candidateReview,
   change,
   knowledgePage,
   project as projectModel,
   ticket,
   ticketRevision,
+  verification,
 } from "#db/schema";
 import { shortTicketRef } from "../conversations/api";
 import { ticketRelationshipsIn } from "./research-service";
@@ -108,10 +108,10 @@ export async function admittedProjectContext(
     .limit(1)
     .as("latest_turn");
   const latestReview = db
-    .select({ state: candidateReview.state })
-    .from(candidateReview)
-    .where(eq(candidateReview.changeId, change.id))
-    .orderBy(desc(candidateReview.createdAt), desc(candidateReview.id))
+    .select({ state: verification.reviewState })
+    .from(verification)
+    .where(eq(verification.changeId, change.id))
+    .orderBy(desc(verification.createdAt), desc(verification.id))
     .limit(1)
     .as("latest_review");
   const [activeChanges, openTickets] = await Promise.all([

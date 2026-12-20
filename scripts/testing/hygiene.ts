@@ -75,7 +75,7 @@ const PROD_RULES: readonly Rule[] = [
     (f) => f === "packages/runtime-kubernetes/src/substrate-control.ts",
   ],
   [
-    /\b(?:conversation_context|browser_session|review_feedback_message)\b/,
+    /\b(?:conversation_context|browser_session|review_feedback_message|candidate_review)\b/,
     "dropped legacy table reference forbidden",
   ],
   [

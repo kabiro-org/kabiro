@@ -3,7 +3,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
-import { candidateReview, projectRelease, verification } from "#db/schema";
+import { projectRelease, verification } from "#db/schema";
 import { attachmentURL } from "#domain/conversation";
 import type { createBuildBrowserController } from "../../agents/agent/api";
 import type { projectResearchTools } from "../../agents/orchestrator/research-service";
@@ -77,33 +77,43 @@ export function defineZodMcpTool<T extends z.ZodType>(
 }
 
 export async function readLatestChangeChecks(db: MCPDb, changeID: string) {
-  const [[latestVerification], [latestReview]] = await Promise.all([
-    db
-      .select({
-        verificationID: verification.id,
-        commitSha: verification.commitSha,
-        state: verification.state,
-        summary: verification.summary,
-        completedAt: verification.completedAt,
-      })
-      .from(verification)
-      .where(eq(verification.changeId, changeID))
-      .orderBy(desc(verification.createdAt))
-      .limit(1),
-    db
-      .select({
-        reviewID: candidateReview.id,
-        commitSha: candidateReview.commitSha,
-        state: candidateReview.state,
-        result: candidateReview.result,
-        completedAt: candidateReview.completedAt,
-      })
-      .from(candidateReview)
-      .where(eq(candidateReview.changeId, changeID))
-      .orderBy(desc(candidateReview.createdAt), desc(candidateReview.id))
-      .limit(1),
-  ]);
-  return { latestVerification: latestVerification ?? null, latestReview: latestReview ?? null };
+  const [latest] = await db
+    .select({
+      verificationID: verification.id,
+      commitSha: verification.commitSha,
+      state: verification.state,
+      summary: verification.summary,
+      completedAt: verification.completedAt,
+      reviewID: verification.reviewId,
+      reviewState: verification.reviewState,
+      reviewResult: verification.reviewResult,
+      reviewCompletedAt: verification.reviewCompletedAt,
+    })
+    .from(verification)
+    .where(eq(verification.changeId, changeID))
+    .orderBy(desc(verification.createdAt))
+    .limit(1);
+  return {
+    latestVerification: latest
+      ? {
+          verificationID: latest.verificationID,
+          commitSha: latest.commitSha,
+          state: latest.state,
+          summary: latest.summary,
+          completedAt: latest.completedAt,
+        }
+      : null,
+    latestReview:
+      latest?.reviewID && latest.reviewState
+        ? {
+            reviewID: latest.reviewID,
+            commitSha: latest.commitSha,
+            state: latest.reviewState,
+            result: latest.reviewResult,
+            completedAt: latest.reviewCompletedAt,
+          }
+        : null,
+  };
 }
 
 export async function readProjectReleasesSummary(

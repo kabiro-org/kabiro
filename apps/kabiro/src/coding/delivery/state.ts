@@ -1,10 +1,9 @@
-import { DrizzleQueryError, desc, eq, sql as query } from "drizzle-orm";
+import { DrizzleQueryError, eq, sql as query } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
 import {
   agentTurn,
-  candidateReview,
   change,
   type DeliveryApprovalRecord,
   runtimeAttempt,
@@ -76,7 +75,7 @@ export const hasActiveAgentTurn = (db: DbExecutor, changeID: string) =>
 export async function countFailedCorrections(db: DbExecutor, changeID: string) {
   const [row] = await db.execute<{ count: number }>(query`
     SELECT ((SELECT count(*) FROM kabiro.verification WHERE change_id=${changeID} AND state='failed' AND repair_prompted_at IS NOT NULL)
-      + (SELECT count(*) FROM kabiro.candidate_review WHERE change_id=${changeID} AND state='changes-requested' AND repair_prompted_at IS NOT NULL))::int AS count`);
+      + (SELECT count(*) FROM kabiro.verification WHERE change_id=${changeID} AND review_state='changes-requested' AND review_repair_prompted_at IS NOT NULL))::int AS count`);
   return Number(row?.count ?? 0);
 }
 
@@ -149,17 +148,17 @@ export async function loadDeliveryState(db: DbExecutor, changeID: string) {
       v.id AS "verId", v.commit_sha AS "verCommitSHA", v.state AS "verState",
       v.runner_id::text AS "verRunnerID", v.repair_prompted_at::text AS "verRepairPromptedAt",
       va.state AS "verRuntimeState",
-      rev.id AS "revId", rev.state AS "revState", rev.base_sha AS "revBaseSHA",
-      rt.state AS "revTurnState", rev.repair_prompted_at AS "revRepairPromptedAt",
-      EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(rev.result->'findings', '[]'::jsonb)) f WHERE f->>'severity'='blocking') AS "revHasBlockingFindings"
+      v.review_id AS "revId", v.review_state AS "revState", v.review_base_sha AS "revBaseSHA",
+      rt.state AS "revTurnState", v.review_repair_prompted_at AS "revRepairPromptedAt",
+      EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(v.review_result->'findings', '[]'::jsonb)) f WHERE f->>'severity'='blocking') AS "revHasBlockingFindings"
     FROM kabiro.change c JOIN kabiro.ticket t ON t.id=c.ticket_id JOIN kabiro.project p ON p.id=c.project_id
     LEFT JOIN kabiro.agent_turn st ON st.id=c.session_active_turn_id
-    LEFT JOIN LATERAL (SELECT id, commit_sha, state, runner_id, repair_prompted_at, runtime_attempt_id FROM kabiro.verification
+    LEFT JOIN LATERAL (SELECT id, commit_sha, state, runner_id, repair_prompted_at, runtime_attempt_id,
+      review_id, review_state, review_base_sha, review_repair_prompted_at, review_result, review_turn_id
+      FROM kabiro.verification
       WHERE change_id=c.id AND commit_sha=c.head_sha ORDER BY created_at DESC LIMIT 1) v ON c.head_sha IS NOT NULL
     LEFT JOIN kabiro.runtime_attempt va ON va.id=v.runtime_attempt_id
-    LEFT JOIN LATERAL (SELECT id, state, base_sha, repair_prompted_at, result, turn_id FROM kabiro.candidate_review
-      WHERE verification_id=v.id ORDER BY ordinal DESC LIMIT 1) rev ON v.id IS NOT NULL
-    LEFT JOIN kabiro.agent_turn rt ON rt.id=rev.turn_id
+    LEFT JOIN kabiro.agent_turn rt ON rt.id=v.review_turn_id
     WHERE c.id=${changeID} LIMIT 1`);
   if (!r) return null;
   return {
@@ -309,18 +308,6 @@ function loadDeliveryRow(db: Database["db"], changeID: string) {
     alias(runtimeAttempt, "rep"),
     alias(agentTurn, "rt"),
   ];
-  const rev = db
-    .select({
-      id: candidateReview.id,
-      state: candidateReview.state,
-      turnId: candidateReview.turnId,
-      result: candidateReview.result,
-    })
-    .from(candidateReview)
-    .where(eq(candidateReview.verificationId, v.id))
-    .orderBy(desc(candidateReview.ordinal))
-    .limit(1)
-    .as("rev");
   return db
     .select({
       projectId: change.projectId,
@@ -351,10 +338,10 @@ function loadDeliveryRow(db: Database["db"], changeID: string) {
       vrFailure: vr.failure,
       vrReadyAt: vr.readyAt,
       vrComputeWaitReason: vr.computeWaitReason,
-      reviewId: rev.id,
-      reviewState: rev.state,
-      reviewTurnId: rev.turnId,
-      reviewResult: rev.result,
+      reviewId: v.reviewId,
+      reviewState: v.reviewState,
+      reviewTurnId: v.reviewTurnId,
+      reviewResult: v.reviewResult,
       reviewTurnState: rt.state,
       reviewTurnOutcomeSummary: rt.outcomeSummary,
       openReviewThreads: query<number>`(SELECT count(*)::int FROM kabiro.review_feedback WHERE change_id=${change.id} AND kind='thread' AND state<>'resolved')`,
@@ -368,8 +355,7 @@ function loadDeliveryRow(db: Database["db"], changeID: string) {
     .leftJoinLateral(lt, query`true`)
     .leftJoinLateral(v, query`true`)
     .leftJoin(vr, eq(vr.id, v.runtimeAttemptId))
-    .leftJoinLateral(rev, query`true`)
-    .leftJoin(rt, eq(rt.id, rev.turnId))
+    .leftJoin(rt, eq(rt.id, v.reviewTurnId))
     .leftJoin(
       rep,
       query`${rep.id} = (${change.stagingPromotion}->>'replacementRuntimeAttemptId')::uuid`,

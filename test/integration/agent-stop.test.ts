@@ -144,10 +144,10 @@ describe("Agent Stop", () => {
           await entered.promise;
           if (boundary === "completed")
             await f.database
-              .client`UPDATE kabiro.candidate_review SET state='passed',result='{"verdict":"passed","summary":"Retained"}'::jsonb,completed_at=now() WHERE id=${f.reviewID}`;
+              .client`UPDATE kabiro.verification SET review_state='passed',review_result='{"verdict":"passed","summary":"Retained"}'::jsonb,review_completed_at=now() WHERE review_id=${f.reviewID}`;
           if (boundary === "superseded")
             await f.database
-              .client`INSERT INTO kabiro.candidate_review(id,verification_id,ordinal,supersedes_id,change_id,commit_sha,base_sha,created_by) SELECT ${uid()},verification_id,ordinal+1,id,change_id,commit_sha,base_sha,created_by FROM kabiro.candidate_review WHERE id=${f.reviewID}`;
+              .client`UPDATE kabiro.verification SET review_id=${uid()},review_retry_count=review_retry_count+1 WHERE review_id=${f.reviewID}`;
           if (boundary === "cancelled")
             await f.database
               .client`UPDATE kabiro.change SET cancel_requested_at=now() WHERE id=${f.changeID}`;

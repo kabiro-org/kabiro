@@ -6,11 +6,11 @@ import { notifyChangeById } from "#db/invalidation";
 import {
   agentTurn,
   authUser,
-  candidateReview,
   change,
   reviewFeedback,
   reviewMedia,
   runtimeAttempt,
+  verification,
 } from "#db/schema";
 import type { BuildBrowserResult } from "#domain/agent-execution";
 import {
@@ -392,10 +392,10 @@ export function createVisualReviewController(
           )
           .limit(1),
         db
-          .select({ id: candidateReview.id, scenarios: candidateReview.scenarios })
-          .from(candidateReview)
-          .where(eq(candidateReview.changeId, changeID))
-          .orderBy(desc(candidateReview.createdAt), desc(candidateReview.ordinal))
+          .select({ id: verification.reviewId, scenarios: verification.reviewScenarios })
+          .from(verification)
+          .where(and(eq(verification.changeId, changeID), isNotNull(verification.reviewId)))
+          .orderBy(desc(verification.createdAt))
           .limit(1),
         db
           .select({ id: agentTurn.id })
@@ -415,9 +415,9 @@ export function createVisualReviewController(
           : scenarioReviewId
             ? (
                 await db
-                  .select({ scenarios: candidateReview.scenarios })
-                  .from(candidateReview)
-                  .where(eq(candidateReview.id, scenarioReviewId))
+                  .select({ scenarios: verification.reviewScenarios })
+                  .from(verification)
+                  .where(eq(verification.reviewId, scenarioReviewId))
               )[0]
             : undefined;
       const parsedCues =

@@ -1,18 +1,7 @@
-import {
-  and,
-  eq,
-  sql as expression,
-  inArray,
-  isNotNull,
-  isNull,
-  ne,
-  notExists,
-  type SQL,
-} from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
+import { and, eq, sql as expression, inArray, isNotNull, isNull, ne, type SQL } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
-import { candidateReview, change as changeTable, runtimeAttempt, ticket } from "#db/schema";
+import { change as changeTable, runtimeAttempt, ticket, verification } from "#db/schema";
 import type { AgentTurnRecord } from "#domain/agent-execution";
 import type { TurnObservation } from "#domain/conversation";
 import type { createRuntimeController, RuntimeHub } from "../../coding/runtime/api";
@@ -269,28 +258,21 @@ export async function failTurnSession(
     !owned.authority.review
   )
     return;
-  const superseding = alias(candidateReview, "superseding_review");
   await deps.database.db
-    .update(candidateReview)
-    .set({ state: "incomplete", completedAt: expression`now()` })
+    .update(verification)
+    .set({ reviewState: "incomplete", reviewCompletedAt: expression`now()` })
     .from(changeTable)
     .where(
       and(
-        eq(candidateReview.id, owned.authority.review.reviewId),
-        eq(candidateReview.turnId, turnID),
-        eq(candidateReview.changeId, changeTable.id),
+        eq(verification.reviewId, owned.authority.review.reviewId),
+        eq(verification.reviewTurnId, turnID),
+        eq(verification.changeId, changeTable.id),
         eq(changeTable.id, changeID),
-        inArray(candidateReview.state, ["pending", "running"]),
-        isNull(candidateReview.result),
-        isNull(candidateReview.completedAt),
+        inArray(verification.reviewState, ["pending", "running"]),
+        isNull(verification.reviewResult),
+        isNull(verification.reviewCompletedAt),
         isNull(changeTable.cancelRequestedAt),
         inArray(changeTable.state, ["starting", "active", "failed"]),
-        notExists(
-          deps.database.db
-            .select({ id: superseding.id })
-            .from(superseding)
-            .where(eq(superseding.supersedesId, candidateReview.id)),
-        ),
       ),
     );
 }
