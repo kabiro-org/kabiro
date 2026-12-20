@@ -12,5 +12,7 @@ __pycache__/
 .DS_Store
 /.kabiro/
 .impeccable/
+.agents/
+.opencode/
 .tanstack/
 deploy/theia-ide/browser-app/gen-esbuild.browser.mjs
