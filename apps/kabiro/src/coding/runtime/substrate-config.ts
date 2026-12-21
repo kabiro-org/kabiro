@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
-import { sql as expression } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { z } from "zod";
 import type { DbExecutor } from "#db/client";
+import { project } from "#db/schema";
 import { runtimeIdentity } from "#domain/runtime";
 import { type ComputeSize, computeTierResources, type ExecutionPolicy } from "#domain/usage";
 import {
@@ -287,9 +288,12 @@ export async function readProjectEnvironmentIn(
   projectID: string,
   environmentName: "development" | "main-preview",
 ) {
-  const [row] = await db.execute<{
-    environments: Record<string, { version: number; secretKey?: string | null }> | null;
-  }>(expression`SELECT environments FROM kabiro.project WHERE id=${projectID}`);
-  const env = row?.environments?.[environmentName];
+  const [row] = await db
+    .select({ environments: project.environments })
+    .from(project)
+    .where(eq(project.id, projectID));
+  const env = (
+    row?.environments as Record<string, { version: number; secretKey?: string | null }> | null
+  )?.[environmentName];
   return env ? { version: Number(env.version), secretKey: env.secretKey ?? null } : undefined;
 }

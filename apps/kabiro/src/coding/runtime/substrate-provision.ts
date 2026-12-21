@@ -1,7 +1,15 @@
-import { sql as expression } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, sql as expression } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyChangeById, notifyInvalidation, notifyRuntimeAttemptById } from "#db/invalidation";
-import type { WorkspaceKind, WorkspaceSpec } from "#db/schema";
+import {
+  project,
+  projectRelease,
+  ticket as ticketTable,
+  verification,
+  type WorkspaceKind,
+  type WorkspaceSpec,
+  workspace,
+} from "#db/schema";
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
 import { runtimeProjectEntryToken, substrateRepositoryCloneURL } from "#domain/runtime";
 import type { SystemContract } from "#domain/system-contract";
@@ -38,13 +46,14 @@ type Lifecycle = ReturnType<typeof createSubstrateLifecycle>;
 type RecordStart = (tx: DbExecutor, workspaceID: string) => Promise<void>;
 
 async function loadProject(db: DbExecutor, projectID: string) {
-  const [proj] = await db.execute<{
-    repository: string;
-    branch: string;
-    actorTemplatePath: string;
-  }>(
-    expression`SELECT repository_url AS repository, default_branch AS branch, actor_template_path AS "actorTemplatePath" FROM kabiro.project WHERE id = ${projectID}`,
-  );
+  const [proj] = await db
+    .select({
+      repository: project.repositoryUrl,
+      branch: project.defaultBranch,
+      actorTemplatePath: project.actorTemplatePath,
+    })
+    .from(project)
+    .where(eq(project.id, projectID));
   if (!proj) throw new CommandError("not-found", "Project not found");
   return proj;
 }
@@ -62,20 +71,28 @@ export async function ensureWorkspaceRecord(
       ? selection.ticketID
       : selection.changeID;
   await withRuntimeSingleflight(`runtime:${workspaceID}`, async () => {
-    const [existing] = await database.db.execute<{ id: string }>(
-      expression`SELECT id FROM kabiro.workspace WHERE id = ${workspaceID}`,
-    );
+    const [existing] = await database.db
+      .select({ id: workspace.id })
+      .from(workspace)
+      .where(eq(workspace.id, workspaceID));
     if (existing) return;
     const [approved] = ticketID
-      ? await database.db.execute<{
-          projectID: string;
-          ticketID: string;
-          revision: string;
-          branch: string;
-        }>(expression`
-          SELECT project_id AS "projectID", id AS "ticketID", COALESCE(head_sha, base_sha) AS revision, branch_name AS branch
-          FROM kabiro.ticket
-          WHERE id = ${ticketID} AND trashed_at IS NULL AND branch_name IS NOT NULL AND COALESCE(head_sha, base_sha) IS NOT NULL`)
+      ? await database.db
+          .select({
+            projectID: ticketTable.projectId,
+            ticketID: ticketTable.id,
+            revision: expression<string>`COALESCE(${ticketTable.headSha}, ${ticketTable.baseSha})`,
+            branch: ticketTable.branchName,
+          })
+          .from(ticketTable)
+          .where(
+            and(
+              eq(ticketTable.id, ticketID),
+              isNull(ticketTable.trashedAt),
+              isNotNull(ticketTable.branchName),
+              expression`COALESCE(${ticketTable.headSha}, ${ticketTable.baseSha}) IS NOT NULL`,
+            ),
+          )
       : [];
     if (!personal && !approved)
       throw new CommandError("unavailable", "Approved Ticket source is not ready");
@@ -87,11 +104,22 @@ export async function ensureWorkspaceRecord(
     });
     const rev =
       approved?.revision ?? (await resolveRepositoryRevision(proj.repository, proj.branch));
-    await database.db.execute(expression`
-      INSERT INTO kabiro.workspace(id, project_id, kind, owner_user_id, ticket_id, branch, revision, state, atespace, actor_name, created_by)
-      VALUES(${workspaceID}, ${projectID}, ${personal ? "personal" : "ticket"}, ${personal ? userID : null}, ${approved?.ticketID ?? null},
-        ${approved?.branch ?? proj.branch}, ${rev}, 'stopped', ${projectAtespaceName(projectID)}, ${freshActorName(workspaceID)}, ${userID})
-      ON CONFLICT DO NOTHING`);
+    await database.db
+      .insert(workspace)
+      .values({
+        id: workspaceID,
+        projectId: projectID,
+        kind: personal ? "personal" : "ticket",
+        ownerUserId: personal ? userID : null,
+        ticketId: approved?.ticketID ?? null,
+        branch: approved?.branch ?? proj.branch,
+        revision: rev,
+        state: "stopped",
+        atespace: projectAtespaceName(projectID),
+        actorName: freshActorName(workspaceID),
+        createdBy: userID,
+      })
+      .onConflictDoNothing();
   });
 }
 
@@ -106,9 +134,16 @@ async function authorizeWorkspaceStartIn(
     throw new CommandError("forbidden", "Current native Workspace grant required");
   if (ws.kind === "personal") return void (await workspaceWriteAuthorityIn(tx, ws.id, userID));
   if (!ws.ticketID) throw new CommandError("forbidden", "Ticket Workspace identity missing");
-  const [row] = await tx.execute<{ id: string }>(
-    expression`SELECT id FROM kabiro.ticket WHERE id = ${ws.ticketID} AND trashed_at IS NULL AND delivery_state IS DISTINCT FROM 'delivered'`,
-  );
+  const [row] = await tx
+    .select({ id: ticketTable.id })
+    .from(ticketTable)
+    .where(
+      and(
+        eq(ticketTable.id, ws.ticketID),
+        isNull(ticketTable.trashedAt),
+        expression`${ticketTable.deliveryState} IS DISTINCT FROM 'delivered'`,
+      ),
+    );
   if (!row) throw new CommandError("conflict", "Ticket execution is no longer active");
   if (sourceOnly) return void (await workspaceAuthorityIn(tx, ws.id, userID));
   const activeRun = activeRuns.byTicket(ws.ticketID);
@@ -303,19 +338,42 @@ export function createSubstrateProvisioner(deps: {
     await database.db.transaction(async (tx) => {
       await admitComputeIn(tx, ws.projectID);
       if (beforeUpsert) await beforeUpsert(tx);
-      await tx.execute(expression`
-        INSERT INTO kabiro.workspace(
-          id, project_id, kind, owner_user_id, ticket_id, branch, revision, state, failure,
-          declared_apps, atespace, actor_name, actor_uid, spec, ready_at, created_by, updated_at)
-        VALUES(
-          ${ws.id}, ${ws.projectID}, ${ws.kind}, ${ws.ownerUserID}, ${ws.ticketID},
-          ${ws.branch}, ${ws.revision}, 'starting', NULL,
-          ${JSON.stringify(ws.declaredApps)}::text::jsonb, ${projectAtespaceName(ws.projectID)},
-          ${actorName}, NULL, ${JSON.stringify(ws.spec)}::text::jsonb, NULL, ${ws.userID}, now())
-        ON CONFLICT (id) DO UPDATE SET
-          branch = EXCLUDED.branch, revision = EXCLUDED.revision, state = 'starting', failure = NULL,
-          declared_apps = EXCLUDED.declared_apps, actor_name = EXCLUDED.actor_name, actor_uid = NULL,
-          spec = EXCLUDED.spec, ready_at = NULL, updated_at = now()`);
+      await tx
+        .insert(workspace)
+        .values({
+          id: ws.id,
+          projectId: ws.projectID,
+          kind: ws.kind,
+          ownerUserId: ws.ownerUserID,
+          ticketId: ws.ticketID,
+          branch: ws.branch,
+          revision: ws.revision,
+          state: "starting",
+          failure: null,
+          declaredApps: [...ws.declaredApps],
+          atespace: projectAtespaceName(ws.projectID),
+          actorName,
+          actorUid: null,
+          spec: ws.spec,
+          readyAt: null,
+          createdBy: ws.userID,
+          updatedAt: expression`now()`,
+        })
+        .onConflictDoUpdate({
+          target: workspace.id,
+          set: {
+            branch: ws.branch,
+            revision: ws.revision,
+            state: "starting",
+            failure: null,
+            declaredApps: [...ws.declaredApps],
+            actorName,
+            actorUid: null,
+            spec: ws.spec,
+            readyAt: null,
+            updatedAt: expression`now()`,
+          },
+        });
       await notifyRuntimeAttemptById(tx, ws.id);
       if (afterUpsert) await afterUpsert(tx);
     });
@@ -330,10 +388,22 @@ export function createSubstrateProvisioner(deps: {
   ) {
     const [[ticketRow], proj] = await Promise.all([
       ticketID
-        ? db.execute<{ id: string; revision: string; branch: string }>(expression`
-            SELECT id, COALESCE(head_sha, base_sha) AS revision, branch_name AS branch FROM kabiro.ticket
-            WHERE id = ${ticketID} AND project_id = ${projectID}
-              AND trashed_at IS NULL AND branch_name IS NOT NULL AND COALESCE(head_sha, base_sha) IS NOT NULL`)
+        ? db
+            .select({
+              id: ticketTable.id,
+              revision: expression<string>`COALESCE(${ticketTable.headSha}, ${ticketTable.baseSha})`,
+              branch: ticketTable.branchName,
+            })
+            .from(ticketTable)
+            .where(
+              and(
+                eq(ticketTable.id, ticketID),
+                eq(ticketTable.projectId, projectID),
+                isNull(ticketTable.trashedAt),
+                isNotNull(ticketTable.branchName),
+                expression`COALESCE(${ticketTable.headSha}, ${ticketTable.baseSha}) IS NOT NULL`,
+              ),
+            )
         : Promise.resolve([]),
       loadProject(db, projectID),
     ]);
@@ -461,9 +531,10 @@ export function createSubstrateProvisioner(deps: {
     userID: string,
     options?: { revision?: string | undefined; replacement?: boolean | undefined },
   ): Promise<string> {
-    const [projRow] = await database.db.execute<{ stagingWorkspaceId: string | null }>(
-      expression`SELECT staging_workspace_id AS "stagingWorkspaceId" FROM kabiro.project WHERE id = ${projectID}`,
-    );
+    const [projRow] = await database.db
+      .select({ stagingWorkspaceId: project.stagingWorkspaceId })
+      .from(project)
+      .where(eq(project.id, projectID));
     if (!options?.replacement && projRow?.stagingWorkspaceId) {
       const cur = await lifecycle.findWorkspace(database.db, projRow.stagingWorkspaceId);
       if (cur && cur.state !== "stopped" && !(cur.state === "starting" && cur.actorUID === null))
@@ -509,9 +580,10 @@ export function createSubstrateProvisioner(deps: {
         options?.replacement
           ? undefined
           : async (tx) => {
-              await tx.execute(
-                expression`UPDATE kabiro.project SET staging_workspace_id = ${workspaceID}, updated_at = now() WHERE id = ${projectID}`,
-              );
+              await tx
+                .update(project)
+                .set({ stagingWorkspaceId: workspaceID, updatedAt: expression`now()` })
+                .where(eq(project.id, projectID));
               await notifyInvalidation(tx, { projectId: projectID, scope: "lifecycle" });
             },
       );
@@ -531,25 +603,43 @@ export function createSubstrateProvisioner(deps: {
           userID,
           projectID,
         );
-        const [row] = await tx.execute<{
-          repository: string;
-          actorTemplatePath: string;
-          revision: string;
-          ticketID: string | null;
-        }>(
+        const [row] =
           kind === "verification"
-            ? expression`
-                SELECT p.repository_url AS repository, p.actor_template_path AS "actorTemplatePath",
-                  v.commit_sha AS revision, v.ticket_id AS "ticketID"
-                FROM kabiro.verification v JOIN kabiro.ticket t ON t.id = v.ticket_id JOIN kabiro.project p ON p.id = t.project_id
-                WHERE v.id = ${ownerID} AND t.project_id = ${projectID}
-                  AND t.trashed_at IS NULL AND v.state IN ('pending', 'runner-starting', 'running')`
-            : expression`
-                SELECT p.repository_url AS repository, p.actor_template_path AS "actorTemplatePath",
-                  r.commit_sha AS revision, NULL AS "ticketID"
-                FROM kabiro.project_release r JOIN kabiro.project p ON p.id = r.project_id
-                WHERE r.id = ${ownerID} AND r.project_id = ${projectID} AND r.state = 'running' AND r.ended_at IS NULL`,
-        );
+            ? await tx
+                .select({
+                  repository: project.repositoryUrl,
+                  actorTemplatePath: project.actorTemplatePath,
+                  revision: verification.commitSha,
+                  ticketID: verification.ticketId,
+                })
+                .from(verification)
+                .innerJoin(ticketTable, eq(ticketTable.id, verification.ticketId))
+                .innerJoin(project, eq(project.id, ticketTable.projectId))
+                .where(
+                  and(
+                    eq(verification.id, ownerID),
+                    eq(ticketTable.projectId, projectID),
+                    isNull(ticketTable.trashedAt),
+                    inArray(verification.state, ["pending", "runner-starting", "running"]),
+                  ),
+                )
+            : await tx
+                .select({
+                  repository: project.repositoryUrl,
+                  actorTemplatePath: project.actorTemplatePath,
+                  revision: projectRelease.commitSha,
+                  ticketID: expression<null>`NULL`,
+                })
+                .from(projectRelease)
+                .innerJoin(project, eq(project.id, projectRelease.projectId))
+                .where(
+                  and(
+                    eq(projectRelease.id, ownerID),
+                    eq(projectRelease.projectId, projectID),
+                    eq(projectRelease.state, "running"),
+                    isNull(projectRelease.endedAt),
+                  ),
+                );
         if (!row)
           throw new CommandError(
             "conflict",

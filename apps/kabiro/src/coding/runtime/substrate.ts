@@ -1,7 +1,25 @@
-import { sql as expression, type SQL } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  or,
+  sql as expression,
+  type SQL,
+} from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
-import type { WorkspaceKind, WorkspaceSpec, WorkspaceState } from "#db/schema";
+import {
+  project,
+  ticket as ticketTable,
+  type WorkspaceKind,
+  type WorkspaceSpec,
+  type WorkspaceState,
+  workspace,
+} from "#db/schema";
 import {
   hashConnectorToken,
   resolveActorEgressRules,
@@ -58,19 +76,42 @@ export type WorkspaceActorRow = {
 
 const STAGING_CAPACITY_FAILURE =
   "Staging could not start because native execution capacity was exhausted. Its original resources are retained; stop them before explicitly retrying.";
-const WORKSPACE_SELECT = expression`
-  SELECT w.id, w.project_id AS "projectID", w.kind, w.owner_user_id AS "ownerUserID",
-    w.ticket_id AS "ticketID", w.branch, w.revision, w.state, w.failure, w.atespace,
-    w.actor_name AS "actorName", w.actor_uid AS "actorUID", w.spec, w.ready_at AS "readyAt"
-  FROM kabiro.workspace w`;
+const WORKSPACE_COLUMNS = {
+  id: workspace.id,
+  projectID: workspace.projectId,
+  kind: workspace.kind,
+  ownerUserID: workspace.ownerUserId,
+  ticketID: workspace.ticketId,
+  branch: workspace.branch,
+  revision: workspace.revision,
+  state: workspace.state,
+  failure: workspace.failure,
+  atespace: workspace.atespace,
+  actorName: workspace.actorName,
+  actorUID: workspace.actorUid,
+  spec: workspace.spec,
+  readyAt: workspace.readyAt,
+};
 
 export async function authorizeRuntimeSourceIn(tx: DbExecutor, attemptID: string): Promise<string> {
-  const [ws] = await tx.execute<{ repository: string }>(expression`
-    SELECT p.repository_url AS repository
-    FROM kabiro.workspace w JOIN kabiro.project p ON p.id = w.project_id LEFT JOIN kabiro.ticket t ON t.id = w.ticket_id
-    WHERE w.id = ${attemptID} AND w.spec IS NOT NULL AND w.actor_uid IS NOT NULL
-      AND w.state IN ('starting', 'ready') AND w.ready_at IS NULL
-      AND (w.ticket_id IS NULL OR (t.id IS NOT NULL AND t.trashed_at IS NULL))`);
+  const [ws] = await tx
+    .select({ repository: project.repositoryUrl })
+    .from(workspace)
+    .innerJoin(project, eq(project.id, workspace.projectId))
+    .leftJoin(ticketTable, eq(ticketTable.id, workspace.ticketId))
+    .where(
+      and(
+        eq(workspace.id, attemptID),
+        isNotNull(workspace.spec),
+        isNotNull(workspace.actorUid),
+        inArray(workspace.state, ["starting", "ready"]),
+        isNull(workspace.readyAt),
+        or(
+          isNull(workspace.ticketId),
+          and(isNotNull(ticketTable.id), isNull(ticketTable.trashedAt)),
+        ),
+      ),
+    );
   if (!ws) throw new CommandError("forbidden", "Current native Source grant required");
   return ws.repository;
 }
@@ -98,8 +139,7 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
   const lockOwner = <T>(id: string, fn: (db: DbExecutor) => Promise<T>) =>
     trackNativeOperation(withRuntimeSingleflight(`runtime:${id}`, () => fn(database.db)));
   const findWorkspace = async (db: DbExecutor, id: string): Promise<WorkspaceActorRow | null> =>
-    (await db.execute<WorkspaceActorRow>(expression`${WORKSPACE_SELECT} WHERE w.id = ${id}`))[0] ??
-    null;
+    (await db.select(WORKSPACE_COLUMNS).from(workspace).where(eq(workspace.id, id)))[0] ?? null;
   const loadWorkspace = async (db: DbExecutor, id: string) => {
     const row = await findWorkspace(db, id);
     if (!row) throw new CommandError("not-found", "Workspace not found");
@@ -109,8 +149,18 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
     id: string,
     fn: (db: DbExecutor, r: WorkspaceActorRow) => Promise<T>,
   ) => lockOwner(id, async (db) => fn(db, await loadWorkspace(db, id)));
-  const updateWorkspace = async (db: DbExecutor, id: string, query: SQL) => {
-    if ((await db.execute<{ id: string }>(query)).length) await notifyRuntimeAttemptById(db, id);
+  const updateWorkspace = async (
+    db: DbExecutor,
+    id: string,
+    values: Parameters<ReturnType<DbExecutor["update"]>["set"]>[0],
+    where: SQL | undefined,
+  ) => {
+    const updated = await db
+      .update(workspace)
+      .set(values)
+      .where(and(eq(workspace.id, id), where))
+      .returning({ id: workspace.id });
+    if (updated.length) await notifyRuntimeAttemptById(db, id);
   };
   if (installation.router && (installation.router.caFile ?? installation.connection.caFile)) {
     hub.configureRouter({
@@ -189,10 +239,17 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
     if (row.actorUID && row.actorUID !== value.metadata.uid)
       throw new Error("Native current Actor UID binding changed");
     if (!row.actorUID) {
-      const [res] = await db.execute<{ id: string }>(expression`
-        UPDATE kabiro.workspace SET actor_uid = COALESCE(actor_uid, ${value.metadata.uid}::uuid)
-        WHERE id = ${row.id} AND state <> 'stopped' AND (actor_uid IS NULL OR actor_uid = ${value.metadata.uid}::uuid)
-        RETURNING id`);
+      const [res] = await db
+        .update(workspace)
+        .set({ actorUid: expression`COALESCE(${workspace.actorUid}, ${value.metadata.uid}::uuid)` })
+        .where(
+          and(
+            eq(workspace.id, row.id),
+            ne(workspace.state, "stopped"),
+            or(isNull(workspace.actorUid), eq(workspace.actorUid, value.metadata.uid)),
+          ),
+        )
+        .returning({ id: workspace.id });
       if (!res) throw new Error("Native current Actor UID binding changed");
     }
     return value;
@@ -213,10 +270,14 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
     await updateWorkspace(
       db,
       row.id,
-      expression`
-        UPDATE kabiro.workspace SET state = 'failed', failure = ${failure}, updated_at = now()
-        WHERE id = ${row.id} AND state IN ('starting', 'ready', 'paused', 'failed')
-          AND (state <> 'failed' OR failure IS DISTINCT FROM ${failure}) RETURNING id`,
+      { state: "failed", failure, updatedAt: expression`now()` },
+      and(
+        inArray(workspace.state, ["starting", "ready", "paused", "failed"]),
+        or(
+          ne(workspace.state, "failed"),
+          expression`${workspace.failure} IS DISTINCT FROM ${failure}`,
+        ),
+      ),
     );
   }
 
@@ -253,10 +314,12 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
     await updateWorkspace(
       db,
       row.id,
-      expression`
-        UPDATE kabiro.workspace
-        SET state = 'paused', failure = CASE WHEN ready_at IS NULL THEN failure ELSE NULL END, updated_at = now()
-        WHERE id = ${row.id} AND state <> 'stopped' RETURNING id`,
+      {
+        state: "paused",
+        failure: expression`CASE WHEN ${workspace.readyAt} IS NULL THEN ${workspace.failure} ELSE NULL END`,
+        updatedAt: expression`now()`,
+      },
+      ne(workspace.state, "stopped"),
     );
     return substrateActorView(returned);
   }
@@ -271,7 +334,8 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
     await updateWorkspace(
       db,
       row.id,
-      expression`UPDATE kabiro.workspace SET state = 'stopped', updated_at = now() WHERE id = ${row.id} RETURNING id`,
+      { state: "stopped", updatedAt: expression`now()` },
+      undefined,
     );
   }
 
@@ -291,7 +355,8 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
         await updateWorkspace(
           db,
           row.id,
-          expression`UPDATE kabiro.workspace SET state = 'failed', failure = ${STAGING_CAPACITY_FAILURE}, updated_at = now() WHERE id = ${row.id} AND state = 'starting' AND ready_at IS NULL RETURNING id`,
+          { state: "failed", failure: STAGING_CAPACITY_FAILURE, updatedAt: expression`now()` },
+          and(eq(workspace.state, "starting"), isNull(workspace.readyAt)),
         ).catch(() => {});
     }
     try {
@@ -334,7 +399,8 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
     await updateWorkspace(
       db,
       row.id,
-      expression`UPDATE kabiro.workspace SET state = 'starting', failure = NULL, updated_at = now() WHERE id = ${row.id} AND state <> 'stopped' RETURNING id`,
+      { state: "starting", failure: null, updatedAt: expression`now()` },
+      ne(workspace.state, "stopped"),
     );
     allow(row, before.metadata.uid);
     let res: NativeActor | null = null;
@@ -446,11 +512,21 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
         if (row) await recoverIn(db, row);
       }),
     async recoverAll() {
-      const rows = await database.db.execute<WorkspaceActorRow>(expression`
-        ${WORKSPACE_SELECT}
-        WHERE w.state IN ('starting', 'ready', 'paused')
-          OR (w.kind <> 'staging' AND w.state = 'failed' AND w.ready_at IS NULL AND w.failure IS NOT NULL)
-        ORDER BY w.created_at, w.id`);
+      const rows = await database.db
+        .select(WORKSPACE_COLUMNS)
+        .from(workspace)
+        .where(
+          or(
+            inArray(workspace.state, ["starting", "ready", "paused"]),
+            and(
+              ne(workspace.kind, "staging"),
+              eq(workspace.state, "failed"),
+              isNull(workspace.readyAt),
+              isNotNull(workspace.failure),
+            ),
+          ),
+        )
+        .orderBy(asc(workspace.createdAt), asc(workspace.id));
       await runBounded(rows, 8, async (row) => {
         try {
           await lockOwner(row.id, async (db) => {

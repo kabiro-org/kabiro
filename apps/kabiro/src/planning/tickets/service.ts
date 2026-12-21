@@ -1,9 +1,17 @@
-import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, not, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/client";
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
-import { authUser, ticketRevision, ticket as ticketTable } from "#db/schema";
+import {
+  authUser,
+  conversationEntry,
+  ticketConversation,
+  ticketDependency,
+  ticketRevision,
+  ticket as ticketTable,
+} from "#db/schema";
 import { appendTicketAuthoringIn, insertInitialTicketIn } from "#db/ticket-authoring";
 import type { implementationInput } from "#domain/ticket";
 import { attachmentIDs, type SourceCitation, sourceCitationInput } from "#domain/conversation";
@@ -65,12 +73,24 @@ export async function requireDeliveredPrerequisites(
   projectID: string,
   ticketID: string,
 ) {
-  const blockers = await db.execute<{ title: string }>(sql`
-    SELECT t.title FROM kabiro.ticket_dependency td
-    JOIN kabiro.ticket t ON t.id = td.prerequisite_id AND t.project_id = td.project_id
-    WHERE td.project_id = ${projectID} AND td.ticket_id = ${ticketID}
-      AND NOT (t.state = 'done' AND t.delivery_state = 'delivered')
-    ORDER BY t.title ASC, t.id ASC`);
+  const blockers = await db
+    .select({ title: ticketTable.title })
+    .from(ticketDependency)
+    .innerJoin(
+      ticketTable,
+      and(
+        eq(ticketTable.id, ticketDependency.prerequisiteId),
+        eq(ticketTable.projectId, ticketDependency.projectId),
+      ),
+    )
+    .where(
+      and(
+        eq(ticketDependency.projectId, projectID),
+        eq(ticketDependency.ticketId, ticketID),
+        not(and(eq(ticketTable.state, "done"), eq(ticketTable.deliveryState, "delivered"))),
+      ),
+    )
+    .orderBy(asc(ticketTable.title), asc(ticketTable.id));
   if (blockers.length)
     throw new CommandError(
       "conflict",
@@ -104,10 +124,33 @@ async function verifyProposalEntryIn(
 ): Promise<{ fullPlanningSource?: string }> {
   if (ticket.approvedRevisionID)
     throw new CommandError("conflict", "These requirements already have implementation scope");
-  const [entry] = await tx.execute<{ payload: Record<string, unknown> }>(sql`
-    SELECT e.payload FROM kabiro.conversation_entry e JOIN kabiro.ticket_conversation tc ON tc.id=e.conversation_id
-    WHERE e.id=${proposalEntryId} AND tc.ticket_id=${ticketID} AND e.kind='requirement' AND e.actor='project-agent'
-      AND NOT EXISTS (SELECT 1 FROM kabiro.conversation_entry n WHERE n.conversation_id=e.conversation_id AND n.kind='requirement' AND n.ordinal>e.ordinal)`);
+  const newerEntry = alias(conversationEntry, "newer_entry");
+  const [entry] = await tx
+    .select({ payload: conversationEntry.payload })
+    .from(conversationEntry)
+    .innerJoin(ticketConversation, eq(ticketConversation.id, conversationEntry.conversationId))
+    .where(
+      and(
+        eq(conversationEntry.id, proposalEntryId),
+        eq(ticketConversation.ticketId, ticketID),
+        eq(conversationEntry.kind, "requirement"),
+        eq(conversationEntry.actor, "project-agent"),
+        not(
+          exists(
+            tx
+              .select({ one: sql`1` })
+              .from(newerEntry)
+              .where(
+                and(
+                  eq(newerEntry.conversationId, conversationEntry.conversationId),
+                  eq(newerEntry.kind, "requirement"),
+                  gt(newerEntry.ordinal, conversationEntry.ordinal),
+                ),
+              ),
+          ),
+        ),
+      ),
+    );
   const payload = entry?.payload;
   if (payload?.["visibility"] === "developer")
     await projectDevelopmentAuthorityIn(tx, userID, ticket.projectID);
@@ -362,12 +405,51 @@ export function createTicketService(options: {
           .select({ id: ticketTable.id, title: ticketTable.title })
           .from(ticketTable)
           .where(eq(ticketTable.sourceTicketId, ticketID)),
-        db.execute<{ id: string; payload: Record<string, unknown> }>(sql`
-          SELECT e.id, e.payload FROM kabiro.conversation_entry e JOIN kabiro.ticket_conversation tc ON tc.id=e.conversation_id
-          WHERE tc.ticket_id=${ticketID} AND e.kind='requirement'
-            AND NOT EXISTS (SELECT 1 FROM kabiro.ticket_revision tr WHERE tr.kind='requirement' AND tr.proposal_entry_id=e.id)
-            AND NOT EXISTS (SELECT 1 FROM kabiro.conversation_entry n WHERE n.conversation_id=e.conversation_id AND n.kind='requirement' AND n.ordinal>e.ordinal)
-          ORDER BY e.ordinal DESC LIMIT 1`),
+        (() => {
+          const newerEntry = alias(conversationEntry, "newer_entry");
+          return db
+            .select({ id: conversationEntry.id, payload: conversationEntry.payload })
+            .from(conversationEntry)
+            .innerJoin(
+              ticketConversation,
+              eq(ticketConversation.id, conversationEntry.conversationId),
+            )
+            .where(
+              and(
+                eq(ticketConversation.ticketId, ticketID),
+                eq(conversationEntry.kind, "requirement"),
+                not(
+                  exists(
+                    db
+                      .select({ one: sql`1` })
+                      .from(ticketRevision)
+                      .where(
+                        and(
+                          eq(ticketRevision.kind, "requirement"),
+                          eq(ticketRevision.proposalEntryId, conversationEntry.id),
+                        ),
+                      ),
+                  ),
+                ),
+                not(
+                  exists(
+                    db
+                      .select({ one: sql`1` })
+                      .from(newerEntry)
+                      .where(
+                        and(
+                          eq(newerEntry.conversationId, conversationEntry.conversationId),
+                          eq(newerEntry.kind, "requirement"),
+                          gt(newerEntry.ordinal, conversationEntry.ordinal),
+                        ),
+                      ),
+                  ),
+                ),
+              ),
+            )
+            .orderBy(desc(conversationEntry.ordinal))
+            .limit(1);
+        })(),
         developer
           ? db
               .select({

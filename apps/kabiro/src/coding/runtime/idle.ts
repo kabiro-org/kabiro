@@ -1,5 +1,17 @@
-import { sql as expression } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  exists,
+  inArray,
+  isNotNull,
+  isNull,
+  not,
+  or,
+  sql as expression,
+} from "drizzle-orm";
 import type { createDatabase } from "#db/client";
+import { ticket, verification, workspace, workspaceCodingSession } from "#db/schema";
 import { activeRuns } from "../../agents/active-runs";
 import { reportFailure } from "../../platform/server/failure-log";
 import { runBounded } from "../../shared/run-bounded";
@@ -40,20 +52,77 @@ export function createIdleCompute(
   const activeChecks = new Set<Promise<void>>();
   const pause = (id: string) => (runtimes.pauseUnlocked ?? runtimes.pause)(id);
   const reviewSec = reviewMS / 1000;
-  const reviewGuard =
-    reviewSec > 0
-      ? expression`AND NOT (EXISTS(SELECT 1 FROM kabiro.verification v WHERE v.ticket_id = w.ticket_id AND (v.state IN ('pending', 'runner-starting', 'running') OR v.updated_at > now() - make_interval(secs => ${reviewSec})))
-        OR EXISTS(SELECT 1 FROM kabiro.ticket t WHERE t.id = w.ticket_id AND t.head_sha IS NOT NULL AND t.delivery_error IS NULL AND t.updated_at > now() - make_interval(secs => ${reviewSec})))`
-      : expression``;
-  const idlePredicate = expression`((w.kind = 'personal' AND NOT EXISTS(SELECT 1 FROM kabiro.workspace_coding_session s WHERE s.workspace_id = w.id AND (s.state = 'working' OR s.active_prompt_id IS NOT NULL)))
-    OR (w.kind = 'ticket' ${reviewGuard}))`;
+  const recentWindow = expression`now() - make_interval(secs => ${reviewSec})`;
+  const idleWhere = () =>
+    and(
+      inArray(workspace.kind, ["personal", "ticket"]),
+      eq(workspace.state, "ready"),
+      or(
+        and(
+          eq(workspace.kind, "personal"),
+          not(
+            exists(
+              database.db
+                .select({ one: expression`1` })
+                .from(workspaceCodingSession)
+                .where(
+                  and(
+                    eq(workspaceCodingSession.workspaceId, workspace.id),
+                    or(
+                      eq(workspaceCodingSession.state, "working"),
+                      isNotNull(workspaceCodingSession.activePromptId),
+                    ),
+                  ),
+                ),
+            ),
+          ),
+        ),
+        and(
+          eq(workspace.kind, "ticket"),
+          reviewSec > 0
+            ? not(
+                or(
+                  exists(
+                    database.db
+                      .select({ one: expression`1` })
+                      .from(verification)
+                      .where(
+                        and(
+                          eq(verification.ticketId, workspace.ticketId),
+                          or(
+                            inArray(verification.state, ["pending", "runner-starting", "running"]),
+                            expression`${verification.updatedAt} > ${recentWindow}`,
+                          ),
+                        ),
+                      ),
+                  ),
+                  exists(
+                    database.db
+                      .select({ one: expression`1` })
+                      .from(ticket)
+                      .where(
+                        and(
+                          eq(ticket.id, workspace.ticketId),
+                          isNotNull(ticket.headSha),
+                          isNull(ticket.deliveryError),
+                          expression`${ticket.updatedAt} > ${recentWindow}`,
+                        ),
+                      ),
+                  ),
+                ),
+              )
+            : undefined,
+        ),
+      ),
+    );
 
   async function pauseIfIdle(workspaceID: string): Promise<boolean> {
     if (!idleMS || closed || !hub.isIdle(workspaceID, idleMS, quietMS)) return false;
     return withRuntimeSingleflight(`runtime:${workspaceID}`, async () => {
-      const [row] = await database.db.execute<{ id: string; ticketID: string | null }>(expression`
-        SELECT w.id, w.ticket_id AS "ticketID" FROM kabiro.workspace w
-        WHERE w.id = ${workspaceID} AND w.kind IN ('personal', 'ticket') AND w.state = 'ready' AND ${idlePredicate}`);
+      const [row] = await database.db
+        .select({ id: workspace.id, ticketID: workspace.ticketId })
+        .from(workspace)
+        .where(and(eq(workspace.id, workspaceID), idleWhere()));
       if (
         !row ||
         (row.ticketID && activeRuns.byTicket(row.ticketID)) ||
@@ -68,13 +137,12 @@ export function createIdleCompute(
   async function reconcile(): Promise<boolean> {
     if (!idleMS || closed || (hub.hasConnectedAttempts && !hub.hasConnectedAttempts()))
       return false;
-    const candidates = await database.db.execute<{
-      id: string;
-      ticketID: string | null;
-    }>(expression`
-      SELECT w.id, w.ticket_id AS "ticketID" FROM kabiro.workspace w
-      WHERE w.kind IN ('personal', 'ticket') AND w.state = 'ready' AND ${idlePredicate}
-      ORDER BY w.id ASC LIMIT 64`);
+    const candidates = await database.db
+      .select({ id: workspace.id, ticketID: workspace.ticketId })
+      .from(workspace)
+      .where(idleWhere())
+      .orderBy(asc(workspace.id))
+      .limit(64);
     let firstError: unknown;
     let [hasError, pausedAny] = [false, false];
     await runBounded(

@@ -1,7 +1,14 @@
-import { sql as expression } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, sql as expression } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
-import type { WorkspaceSpec } from "#db/schema";
+import {
+  modelConnection,
+  project,
+  projectRelease,
+  verification,
+  type WorkspaceSpec,
+  workspace,
+} from "#db/schema";
 import type { ModelProvider } from "#domain/models";
 import type { EnvironmentBundle, ProjectEnvironment } from "#domain/project";
 import {
@@ -114,11 +121,12 @@ async function workspaceAgentConfigIn(tx: DbExecutor, row: ActorAssignmentRecord
   const activeRun = row.ticketID ? activeRuns.byTicket(row.ticketID) : undefined;
   let admittedProvider: ModelProvider | null = null;
   if (activeRun?.modelConnection) {
-    const [conn] = await tx.execute<{ provider: ModelProvider }>(expression`
-      SELECT provider FROM kabiro.model_connection
-      WHERE id = ${activeRun.modelConnection.connectionID}::uuid
-      LIMIT 1`);
-    admittedProvider = conn?.provider ?? null;
+    const [conn] = await tx
+      .select({ provider: modelConnection.provider })
+      .from(modelConnection)
+      .where(eq(modelConnection.id, activeRun.modelConnection.connectionID))
+      .limit(1);
+    admittedProvider = (conn?.provider as ModelProvider | undefined) ?? null;
   }
   const fallback =
     activeRun?.modelId && admittedProvider
@@ -186,22 +194,34 @@ async function buildWorkloadIn(
   const forgeURL = new URL(substrateRepositoryCloneURL(row.repository, spec)).origin;
   const isVerification = row.kind === "verification";
   const [creds] = isVerification
-    ? await tx.execute<{
-        runnerUUID: string;
-        runnerToken: string;
-        jobHandle: string;
-        version?: string;
-      }>(expression`
-        SELECT runner_uuid AS "runnerUUID", runner_token AS "runnerToken", runner_job_handle AS "jobHandle"
-        FROM kabiro.verification WHERE id = ${row.id} AND state IN ('pending', 'runner-starting', 'running')`)
-    : await tx.execute<{
-        runnerUUID: string;
-        runnerToken: string;
-        jobHandle: string;
-        version: string;
-      }>(expression`
-        SELECT runner_uuid AS "runnerUUID", runner_token AS "runnerToken", job_handle AS "jobHandle", version
-        FROM kabiro.project_release WHERE id = ${row.id} AND state = 'running' AND ended_at IS NULL`);
+    ? await tx
+        .select({
+          runnerUUID: verification.runnerUuid,
+          runnerToken: verification.runnerToken,
+          jobHandle: verification.runnerJobHandle,
+        })
+        .from(verification)
+        .where(
+          and(
+            eq(verification.id, row.id),
+            inArray(verification.state, ["pending", "runner-starting", "running"]),
+          ),
+        )
+    : await tx
+        .select({
+          runnerUUID: projectRelease.runnerUuid,
+          runnerToken: projectRelease.runnerToken,
+          jobHandle: projectRelease.jobHandle,
+          version: projectRelease.version,
+        })
+        .from(projectRelease)
+        .where(
+          and(
+            eq(projectRelease.id, row.id),
+            eq(projectRelease.state, "running"),
+            isNull(projectRelease.endedAt),
+          ),
+        );
   if (!creds?.runnerUUID || !creds.runnerToken || !creds.jobHandle)
     throw new CommandError(
       "forbidden",
@@ -209,6 +229,8 @@ async function buildWorkloadIn(
         ? "Verification runner credentials are unavailable"
         : "Native publication runner credentials are unavailable",
     );
+  const releaseVersion =
+    "version" in creds && typeof creds.version === "string" ? creds.version : undefined;
   return {
     channels: VERIFICATION_CHANNEL,
     processes: [
@@ -218,11 +240,11 @@ async function buildWorkloadIn(
         runnerToken: creds.runnerToken,
         runnerLabel: isVerification ? "kabiro-verification" : "kabiro-publication",
         handle: creds.jobHandle,
-        ...(!isVerification && creds.version
+        ...(!isVerification && releaseVersion
           ? {
               publication: {
                 id: row.id,
-                version: creds.version,
+                version: releaseVersion,
                 credentialURL: substrateKabiroURL(`/internal/releases/${row.id}/credentials`, spec),
                 credentialToken: runtimePublicationToken(secret, row.id),
                 registryURL: forgeURL,
@@ -241,17 +263,30 @@ async function resolveActorRecordIn(
   projectID: string,
   actorUID: string,
 ): Promise<ActorAssignmentRecord | null> {
-  const [ws] = await tx.execute<ActorAssignmentRecord>(expression`
-    SELECT w.id, w.project_id AS "projectID", w.kind, w.ticket_id AS "ticketID",
-      w.branch, w.revision, p.repository_url AS repository, w.spec
-    FROM kabiro.workspace w JOIN kabiro.project p ON p.id = w.project_id
-    WHERE w.project_id = ${projectID}
-      AND w.actor_uid = ${actorUID}
-      AND w.state IN ('starting', 'ready')
-      AND w.spec IS NOT NULL
-      AND NULLIF(w.spec->'environment', 'null'::jsonb) IS NOT NULL
-    LIMIT 1`);
-  return ws ?? null;
+  const [ws] = await tx
+    .select({
+      id: workspace.id,
+      projectID: workspace.projectId,
+      kind: workspace.kind,
+      ticketID: workspace.ticketId,
+      branch: workspace.branch,
+      revision: workspace.revision,
+      repository: project.repositoryUrl,
+      spec: workspace.spec,
+    })
+    .from(workspace)
+    .innerJoin(project, eq(project.id, workspace.projectId))
+    .where(
+      and(
+        eq(workspace.projectId, projectID),
+        eq(workspace.actorUid, actorUID),
+        inArray(workspace.state, ["starting", "ready"]),
+        isNotNull(workspace.spec),
+        expression`NULLIF(${workspace.spec}->'environment', 'null'::jsonb) IS NOT NULL`,
+      ),
+    )
+    .limit(1);
+  return ws?.spec ? { ...ws, spec: ws.spec } : null;
 }
 
 async function resolveActorBootstrapIn(

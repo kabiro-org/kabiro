@@ -1,8 +1,8 @@
 import { createHmac } from "node:crypto";
-import { sql as expression } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
-import type { WorkspaceSpec } from "#db/schema";
+import { workspace } from "#db/schema";
 import { buildBrowserResultInput } from "#domain/agent-execution";
 import { resolveActorEgressRules, RuntimeParentOperationError } from "#domain/runtime";
 import { systemContract } from "#domain/system-contract";
@@ -126,16 +126,17 @@ export function createSubstrateBrowsers(
   async function prepareSessionBinding(tx: DbExecutor, scope: BrowserExecutionScope) {
     if (closedSessionIDs.has(scope.id) || provisionedActors.get(scope.id)?.connected)
       throw new Error("Native Browser session cannot be reconnected after disconnect");
-    const [a] = await tx.execute<{
-      id: string;
-      kind: string;
-      atespace: string;
-      projectID: string;
-      uid: string | null;
-      spec: WorkspaceSpec | null;
-    }>(expression`
-      SELECT id, kind, atespace, project_id AS "projectID", actor_uid AS uid, spec
-      FROM kabiro.workspace WHERE id = ${scope.attemptID} AND state = 'ready'`);
+    const [a] = await tx
+      .select({
+        id: workspace.id,
+        kind: workspace.kind,
+        atespace: workspace.atespace,
+        projectID: workspace.projectId,
+        uid: workspace.actorUid,
+        spec: workspace.spec,
+      })
+      .from(workspace)
+      .where(and(eq(workspace.id, scope.attemptID), eq(workspace.state, "ready")));
     const parsed = a?.uid ? systemContract.safeParse(a.spec?.systemContract) : undefined;
     const apps = parsed?.success ? buildAppChannels(parsed.data) : undefined;
     if (!a?.uid || !apps || a.kind === "staging")
