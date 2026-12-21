@@ -10,7 +10,7 @@ import {
   type SettingsRouteCategory,
   type SettingsRouteScope,
 } from "../navigation/params";
-import { createScopedCommand } from "../ui/client";
+import { createSettingsAction } from "../../shared/settings-action";
 import { readCachedDesktopBackground } from "../ui/theme";
 import {
   type ChatTarget,
@@ -191,7 +191,7 @@ export function createKabiroWindowState(deps: {
   );
   const [activeMenu, setActiveMenu] = createSignal<DesktopMenuOverlay>("none");
   const [narrowViewport, setNarrowViewport] = createSignal(false);
-  const bgCmd = createScopedCommand();
+  const bgCmd = createSettingsAction();
 
   const workspaceVisible = () => layoutState().workspaceVisible;
   const agentOpen = () => layoutState().primary === "chat";

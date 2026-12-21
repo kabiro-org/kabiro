@@ -1,6 +1,5 @@
-import { createContext, createSignal, onCleanup, type Setter, untrack } from "solid-js";
+import { createContext, createSignal, onCleanup, untrack } from "solid-js";
 import { emptyResponseSchema, protocolRequest } from "../../shared/api-client";
-import { plainErrorMessage } from "../../shared/command-error";
 import { type TranslationKey, t } from "../i18n/client";
 
 export type MentionBinder = (
@@ -30,64 +29,6 @@ export const mergePartClass = <State>(
   typeof extra === "function"
     ? (state) => joinClass(base, (extra as (s: State) => unknown)(state))
     : joinClass(base, extra);
-
-type ScopedMutation = <T>(
-  operation: () => Promise<T>,
-  contextIsCurrent?: () => boolean,
-  key?: string,
-) => Promise<{ ok: true; value: Awaited<T> } | { ok: false; value?: never }>;
-
-export function createScopedCommand(options?: {
-  contextKey?: () => string;
-  fallbackError?: string | (() => string);
-  onErrorChange?: (cleanedError: string, dismiss: () => void) => void;
-}) {
-  const [error, setErrorSignal] = createSignal("");
-  const [pendingContexts, setPendingContexts] = createSignal<Record<string, number>>({});
-  const keyOf = () => options?.contextKey?.() ?? "default";
-  const clear = () => setErrorSignal("");
-  const setError: Setter<string> = ((value: string | ((prev: string) => string)) => {
-    const resolved = setErrorSignal(value as never);
-    options?.onErrorChange?.(resolved ? plainErrorMessage(resolved) : "", clear);
-    return resolved;
-  }) as Setter<string>;
-  onCleanup(() => options?.onErrorChange?.("", clear));
-
-  const mutate: ScopedMutation = async (operation, contextIsCurrent, key = keyOf()) => {
-    const isCurrent = contextIsCurrent ?? (() => keyOf() === key);
-    setPendingContexts((c) => ({ ...c, [key]: (c[key] ?? 0) + 1 }));
-    setError("");
-    try {
-      return { ok: true, value: await operation() };
-    } catch (cause) {
-      if (isCurrent()) {
-        const fb = options?.fallbackError;
-        setError(
-          cause instanceof Error
-            ? plainErrorMessage(cause.message)
-            : typeof fb === "function"
-              ? fb()
-              : (fb ?? t("desktop.errKabiroCommandFailed")),
-        );
-      }
-      return { ok: false };
-    } finally {
-      setPendingContexts((c) => {
-        const remaining = (c[key] ?? 1) - 1;
-        if (remaining > 0) return { ...c, [key]: remaining };
-        const { [key]: _, ...rest } = c;
-        return rest;
-      });
-    }
-  };
-  return {
-    error,
-    setError,
-    pendingContexts,
-    pending: (key = keyOf()) => (pendingContexts()[key] ?? 0) > 0,
-    mutate,
-  };
-}
 
 export function createClipboardFeedback(
   scope: () => unknown,

@@ -212,7 +212,6 @@
 
   --window-control-size: 28px;
   --window-control-icon-size: 14px;
-  --agent-composer-max-height: 160px;
   --document-width: 46rem;
   --document-padding-inline: clamp(var(--space-4), 3vw, var(--space-8));
   --document-padding-block: var(--space-6);

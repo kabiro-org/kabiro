@@ -36,8 +36,11 @@ export function resolveActorEgressRules(options: {
 
 export function substrateKabiroURL(path: string, binding: unknown) {
   const url = new URL(z.object({ connectorURL: z.url() }).parse(binding).connectorURL);
-  if (!isPlainUrl(url, "wss:", "/internal/runtime-connect"))
-    throw new Error("Native callback requires the exact admitted WSS Connector binding");
+  if (
+    !isPlainUrl(url, "wss:", "/internal/runtime-connect") &&
+    !isPlainUrl(url, "https:", "/internal/runtime-ready")
+  )
+    throw new Error("Native callback requires the exact admitted Connector binding");
   url.protocol = "https:";
   const callback = new URL(path, url.origin);
   if (

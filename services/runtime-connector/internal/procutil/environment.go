@@ -23,20 +23,10 @@ import (
 )
 
 const (
-	ChannelReadinessTimeout         = 420 * time.Second
-	OnDemandChannelReadinessTimeout = 120 * time.Second
-	ChannelReadinessPollInterval    = 100 * time.Millisecond
-	GitOperationTimeout             = 45 * time.Second
-	GitRemoteTimeout                = 3 * time.Minute
-	BrowserOpenTimeout              = 25 * time.Second
-	BrowserCallTimeout              = 15 * time.Second
-	ControlHandshakeTimeout         = 15 * time.Second
-	ControlWriteTimeout             = 15 * time.Second
-	ControlPingInterval             = 10 * time.Second
-	ControlReadTimeout              = 90 * time.Second
-	ControlReadQueueLimit           = 8
-	ControlReconnectMin             = 50 * time.Millisecond
-	ControlReconnectMax             = 1 * time.Second
+	GitOperationTimeout = 45 * time.Second
+	GitRemoteTimeout    = 3 * time.Minute
+	BrowserOpenTimeout  = 25 * time.Second
+	BrowserCallTimeout  = 15 * time.Second
 
 	RuntimeTrustDir          = "/tmp/kabiro-trust"
 	RuntimeTrustFile         = "/tmp/kabiro-trust/trust.pem"

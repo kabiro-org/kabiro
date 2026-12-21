@@ -312,7 +312,6 @@
   "desktop.errConversationUpdatesUnavailable": "Conversation updates are unavailable",
   "desktop.errEpicSaveFailed": "Epic could not be saved. Check Project access and refresh before retrying.",
   "desktop.errInboxSourceCouldNotOpen": "The Inbox source could not be opened.",
-  "desktop.errKabiroCommandFailed": "Kabiro command failed",
   "desktop.errKabiroUpdatesUnavailable": "Kabiro updates are unavailable",
   "desktop.errMainPreviewNotSettled": "Only a settled current Main Preview can be started again.",
   "desktop.errSavedAgentFailed": "Your message was saved, but the assistant could not finish its response.",

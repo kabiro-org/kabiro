@@ -312,7 +312,6 @@
   "desktop.errConversationUpdatesUnavailable": "Unterhaltungs-Updates sind nicht verfügbar",
   "desktop.errEpicSaveFailed": "Epic konnte nicht gespeichert werden. Prüfe den Projektzugriff und lade neu, bevor du es erneut versuchst.",
   "desktop.errInboxSourceCouldNotOpen": "Der Eintrag aus der Inbox konnte nicht geöffnet werden.",
-  "desktop.errKabiroCommandFailed": "Aktion fehlgeschlagen",
   "desktop.errKabiroUpdatesUnavailable": "Kabiro-Updates sind nicht verfügbar",
   "desktop.errMainPreviewNotSettled": "Nur eine abgeschlossene aktuelle Main-Vorschau kann erneut gestartet werden.",
   "desktop.errSavedAgentFailed": "Deine Nachricht wurde gespeichert, aber der Assistent konnte die Antwort nicht abschließen.",

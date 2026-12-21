@@ -1,4 +1,4 @@
-import { createSignal, onCleanup, untrack } from "solid-js";
+import { createSignal, onCleanup, type Setter, untrack } from "solid-js";
 import { plainErrorMessage } from "./command-error";
 
 export const readableSettingsError = (cause: unknown, fallback: string) =>
@@ -12,8 +12,13 @@ type RunOptions<R> = {
   onFinally?: () => void;
 };
 
-export function createSettingsAction(defaults?: { fallbackError?: string; scope?: () => unknown }) {
+export function createSettingsAction(defaults?: {
+  fallbackError?: string | (() => string);
+  scope?: () => unknown;
+  onErrorChange?: (cleanedError: string, dismiss: () => void) => void;
+}) {
   const [busy, setBusy] = createSignal(false);
+  const [pendingCounts, setPendingCounts] = createSignal<Record<string, number>>({});
   const readScope = defaults?.scope;
   const scoped = () =>
     readScope
@@ -22,29 +27,81 @@ export function createSettingsAction(defaults?: { fallbackError?: string; scope?
           return untrack(busy) ? (prev ?? "") : "";
         })
       : createSignal("");
-  const [error, setError] = scoped();
+  const [error, setErrorRaw] = scoped();
   const [notice, setNotice] = scoped();
   let disposed = false;
   onCleanup(() => {
     disposed = true;
+    defaults?.onErrorChange?.("", () => {});
   });
 
+  const fallbackText = (override?: string) =>
+    override ??
+    (typeof defaults?.fallbackError === "function"
+      ? defaults.fallbackError()
+      : (defaults?.fallbackError ?? "The action could not be completed."));
+  const setError: Setter<string> = ((value: string | ((prev: string) => string)) => {
+    if (disposed) return "";
+    const raw = typeof value === "function" ? value(untrack(error)) : value;
+    const cleaned = raw ? plainErrorMessage(raw) : "";
+    setErrorRaw(cleaned);
+    defaults?.onErrorChange?.(cleaned, () => {
+      if (!disposed) setErrorRaw("");
+    });
+    return cleaned;
+  }) as Setter<string>;
   const set = (err: string, msg: string) => {
     if (disposed) return;
     setError(err);
     setNotice(msg);
   };
   const alive = (isCurrent?: () => boolean) => !disposed && (!isCurrent || isCurrent());
+  const keyOf = () => (readScope ? String(untrack(readScope) ?? "default") : "default");
+  const bump = (key: string, delta: number) =>
+    setPendingCounts((prev) => {
+      const next = (prev[key] ?? 0) + delta;
+      if (next <= 0) {
+        const { [key]: _, ...rest } = prev;
+        return rest;
+      }
+      return { ...prev, [key]: next };
+    });
 
   return {
     busy,
+    pending(key?: string) {
+      const counts = pendingCounts();
+      if (key !== undefined) return (counts[key] ?? 0) > 0;
+      return (
+        busy() ||
+        (readScope ? (counts[keyOf()] ?? 0) > 0 : Object.values(counts).some((c) => c > 0))
+      );
+    },
+    pendingContexts: pendingCounts,
     error,
     notice,
     disposed: () => disposed,
     reset: () => set("", ""),
-    clearError: () => !disposed && setError(""),
-    setError: (msg: string) => set(msg, ""),
+    clearError: () => setError(""),
+    setError,
     setNotice: (msg: string) => set("", msg),
+    async mutate<R>(
+      op: () => Promise<R>,
+      contextIsCurrent?: () => boolean,
+      key = keyOf(),
+    ): Promise<{ ok: true; value: Awaited<R> } | { ok: false }> {
+      const checkCurrent = contextIsCurrent ?? (() => keyOf() === key);
+      bump(key, 1);
+      setError("");
+      try {
+        return { ok: true, value: await op() };
+      } catch (cause) {
+        if (alive(checkCurrent)) setError(readableSettingsError(cause, fallbackText()));
+        return { ok: false };
+      } finally {
+        bump(key, -1);
+      }
+    },
     async run<R = void>(
       op: () => Promise<R>,
       opts: RunOptions<R> = {},
@@ -61,10 +118,7 @@ export function createSettingsAction(defaults?: { fallbackError?: string; scope?
         return { ok: true, value };
       } catch (cause) {
         if (alive(opts.isCurrent)) {
-          const msg = readableSettingsError(
-            cause,
-            opts.fallbackError ?? defaults?.fallbackError ?? "The action could not be completed.",
-          );
+          const msg = readableSettingsError(cause, fallbackText(opts.fallbackError));
           setError(msg);
           opts.onError?.(cause, msg);
         }

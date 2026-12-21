@@ -3,7 +3,7 @@ import { createRoot, createSignal, flush } from "solid-js";
 import type { TurnObservation } from "#domain/conversation";
 import type { AgentView } from "../../agents/agent/contracts";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
-import { createScopedCommand } from "../ui/client";
+import { createSettingsAction } from "../../shared/settings-action";
 import { buildPersonalThreadItems, resolveChatHeaderIdentity } from "./assistant-presentation";
 import { conversationScopeKey, createConversationState } from "./conversation-state";
 import {
@@ -139,7 +139,7 @@ describe("desktop state", () => {
 
     await withRoot(async () => {
       let context = "a";
-      const cmds = createScopedCommand({ contextKey: () => context });
+      const cmds = createSettingsAction({ scope: () => context });
       const d = Promise.withResolvers<string>();
       const p = cmds.mutate(() => d.promise);
       context = "b";

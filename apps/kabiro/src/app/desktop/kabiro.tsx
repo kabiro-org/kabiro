@@ -19,7 +19,6 @@ import { isUuid, type KabiroRouteView } from "../navigation/params";
 import { optimisticSetProjectBackground } from "../realtime/planning-queries";
 import { KabiroReadProvider } from "../realtime/read-provider";
 import { createAsyncRead } from "../realtime/reads";
-import { createScopedCommand } from "../ui/client";
 import { notify } from "../ui/toast";
 import { createAssistantPresentation } from "./assistant-presentation";
 import { createBoardProjection } from "./board-projection";
@@ -264,8 +263,8 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     recordRecentTicket,
   });
   const contextKey = () => `${selectedProjectID() ?? "none"}:${selectedTicketID() ?? "none"}`;
-  const { error, setError, pendingContexts, mutate } = createScopedCommand({
-    contextKey,
+  const { error, setError, pendingContexts, mutate } = createSettingsAction({
+    scope: contextKey,
     onErrorChange: (cleaned, onDismiss) =>
       !cleaned
         ? notify.dismiss("kabiro:desktop-error")

@@ -3,7 +3,7 @@ import type { PersonalCodingView } from "../../coding/workspace/contracts";
 import { rpc } from "../../platform/rpc/client";
 import { plainErrorMessage } from "../../shared/command-error";
 import { createAsyncRead } from "../realtime/reads";
-import { createScopedCommand } from "../ui/client";
+import { createSettingsAction } from "../../shared/settings-action";
 import { useDraftText } from "./chat-primitives";
 import type { DesktopShellContextValue } from "./desktop-space-state";
 
@@ -57,7 +57,7 @@ export function createPersonalCodingController(
     });
   const [mode, setMode] = createSignal<CodingComposerMode>("build");
   const [draft, setDraft] = useDraftText(() => `${userID}:coding:project:${projectID() ?? "none"}`);
-  const cmd = createScopedCommand({ contextKey: scopeKey, fallbackError: "" });
+  const cmd = createSettingsAction({ scope: scopeKey, fallbackError: "" });
   const busyAction = (): BusyAction => BUSY_ACTIONS.find((k) => cmd.pending(k)) ?? "idle";
 
   let [wakeCount, lastWakeProj, lastWokenWs] = [
