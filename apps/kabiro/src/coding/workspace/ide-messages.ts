@@ -95,6 +95,7 @@ export function handleEditorFrameMessage<Preview extends { workspaceID: string }
     onSubmitTicket?: ((workspaceID: string) => void) | undefined;
     onReady: () => void;
     onWorkspaceSelected: (workspaceID: string | undefined) => void;
+    onWorkspaceFailed?: ((workspaceID: string, error: string) => void) | undefined;
   },
 ) {
   if (!message || typeof message !== "object" || !("type" in message)) return;
@@ -106,35 +107,32 @@ export function handleEditorFrameMessage<Preview extends { workspaceID: string }
   )
     return options.onPreview(preview);
   const m = message as Record<string, unknown>;
+  if (m["type"] === "kabiro:ide-ready") return options.onReady();
+  const wsID =
+    typeof m["workspaceID"] === "string" && m["workspaceID"] === options.workspaceID
+      ? m["workspaceID"]
+      : undefined;
+  if (!wsID) return;
+  const err = typeof m["error"] === "string" ? m["error"].slice(0, 500) : undefined;
   switch (m["type"]) {
-    case "kabiro:ide-ready":
-      options.onReady();
-      return;
     case "kabiro:workspace-selected":
-      if (m["workspaceID"] === options.workspaceID)
-        options.onWorkspaceSelected(options.workspaceID);
+      options.onWorkspaceSelected(wsID);
+      return;
+    case "kabiro:workspace-failed":
+      if (err) options.onWorkspaceFailed?.(wsID, err);
       return;
     case "kabiro:activity-opened":
-      if (
-        options.navigation &&
-        m["id"] === options.navigation.id &&
-        m["workspaceID"] === options.navigation.workspaceID
-      )
-        options.onNavigationOutcome?.(
-          options.navigation.id,
-          typeof m["error"] === "string" ? m["error"].slice(0, 500) : undefined,
-        );
+      if (options.navigation && m["id"] === options.navigation.id)
+        options.onNavigationOutcome?.(options.navigation.id, err);
       return;
     case "kabiro:active-file":
-      if (typeof m["workspaceID"] === "string" && m["workspaceID"] === options.workspaceID)
-        options.onActiveFile?.(
-          m["workspaceID"],
-          typeof m["path"] === "string" && m["path"].length <= 4096 ? m["path"] : undefined,
-        );
+      options.onActiveFile?.(
+        wsID,
+        typeof m["path"] === "string" && m["path"].length <= 4096 ? m["path"] : undefined,
+      );
       return;
     case "kabiro:submit-ticket":
-      if (typeof m["workspaceID"] === "string" && m["workspaceID"] === options.workspaceID)
-        options.onSubmitTicket?.(m["workspaceID"]);
+      options.onSubmitTicket?.(wsID);
       return;
   }
 }

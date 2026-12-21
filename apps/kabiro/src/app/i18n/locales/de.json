@@ -1637,6 +1637,8 @@
   "workspace.guidePullRequestNumber": "PR #{{ number }}",
   "workspace.guideSeverityAdvisory": "Hinweis",
   "workspace.guideSeverityBlocking": "Blockierend",
+  "workspace.ideConfigureRuntimePrompt": "Hilf mir, .kabiro/actor-template.json für dieses Repository einzurichten, damit Workspaces und die Developer IDE starten können.",
+  "workspace.ideConfigureWithAssistant": "Mit Assistant einrichten",
   "workspace.ideEditorStillOpening": "Der Editor öffnet noch. Du kannst kurz warten oder neu verbinden.",
   "workspace.ideOpeningEditor": "Editor wird geöffnet…",
   "workspace.ideOpeningWorkspace": "Workspace wird geöffnet…",

@@ -179,6 +179,15 @@ const isLastTreePage = (
   !/rel="next"/.test(res.headers.get("link") ?? "") &&
   (totalCount !== undefined ? size >= totalCount : pageLen < 1000);
 
+const exceedsTreeBound = (totalCount: number | undefined, size: number) =>
+  size > MAX_TREE || (totalCount !== undefined && totalCount > MAX_TREE);
+
+const isTruncatedFinalTree = (
+  truncated: boolean | undefined,
+  totalCount: number | undefined,
+  size: number,
+) => Boolean(truncated && (totalCount === undefined || size < totalCount));
+
 export function createForgejoClient(options: ForgeClientOptions) {
   const transport = createForgeTransport(options);
   const fileCache = createCommitCache<{ content: string; sha: string }>(256);
@@ -226,16 +235,20 @@ export function createForgejoClient(options: ForgeClientOptions) {
       const value = (await res.json()) as {
         truncated?: boolean;
         total_count?: number;
-        tree: TreeEntry[];
+        tree?: TreeEntry[] | null;
       };
-      if (value.truncated) throw new Error("Forge repository inventory exceeds its bound");
+      const pageEntries = Array.isArray(value.tree) ? value.tree : [];
       const before = entries.size;
-      for (const e of value.tree) entries.set(e.path, e);
-      if (entries.size > MAX_TREE) throw new Error("Forge repository inventory exceeds its bound");
-      if (isLastTreePage(res, value.total_count, value.tree.length, entries.size))
+      for (const e of pageEntries) entries.set(e.path, e);
+      if (exceedsTreeBound(value.total_count, entries.size))
+        throw new Error("Forge repository inventory exceeds its bound");
+      if (isLastTreePage(res, value.total_count, pageEntries.length, entries.size)) {
+        if (isTruncatedFinalTree(value.truncated, value.total_count, entries.size))
+          throw new Error("Forge repository inventory exceeds its bound");
         return [...entries.values()]
           .filter((e) => e.type === "blob")
           .map((e) => ({ path: e.path, sha: e.sha, size: e.size ?? 0 }));
+      }
       if (before === entries.size)
         throw new Error("Forge repository inventory is incomplete: empty page");
     }

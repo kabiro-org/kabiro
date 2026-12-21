@@ -36,9 +36,7 @@ export class KabiroWorkspaceSelection extends WorkspaceService {
   private readonly selected = (value: unknown): void => {
     const wsID = (value as { workspaceID?: unknown } | null)?.workspaceID;
     if (typeof wsID === "string")
-      void this.select(wsID).catch(() =>
-        this.messageService.error("Workspace source is unavailable. Retry opening the Workspace."),
-      );
+      void this.select(wsID).catch((cause) => this.failSelection(wsID, cause));
   };
 
   protected override getDefaultWorkspaceUri(): MaybePromise<string | undefined> {
@@ -65,9 +63,19 @@ export class KabiroWorkspaceSelection extends WorkspaceService {
     this.unbindParent = onParentMessage("kabiro:select-workspace", this.selected);
     if (!wsID && window.parent === window) this.sourceReady.resolve();
     if (this.kabiroOrigin) void postParentMessage({ type: "kabiro:ide-ready" }, this.kabiroOrigin);
-    if (wsID)
-      void this.select(wsID).catch(() =>
-        this.messageService.error("Workspace source is unavailable. Retry opening the Workspace."),
+    if (wsID) void this.select(wsID).catch((cause) => this.failSelection(wsID, cause));
+  }
+
+  private failSelection(workspaceID: string, cause: unknown): void {
+    const message =
+      cause instanceof Error && cause.message.trim()
+        ? cause.message.trim()
+        : "Workspace source is unavailable. Retry opening the Workspace.";
+    this.messageService.error(message);
+    if (this.kabiroOrigin)
+      void postParentMessage(
+        { type: "kabiro:workspace-failed", workspaceID, error: message },
+        this.kabiroOrigin,
       );
   }
 

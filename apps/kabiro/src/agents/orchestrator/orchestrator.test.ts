@@ -5,6 +5,7 @@ import { uid, withEnv } from "../../../../../test/fixtures/integration-helpers";
 import type { ConversationEntry } from "../conversations/store";
 import { installationPlanningConnection } from "../models/api";
 import {
+  extractStreamingOutputMessage,
   ProjectAgentOutputError,
   parseProjectAgentOutput,
   projectAgentProviderOutputFor,
@@ -38,6 +39,17 @@ const mkEntry = (ordinal: number, over: Partial<ConversationEntry> = {}): Conver
 });
 
 describe("orchestrator citations, context bounds, schemas, and resolution", () => {
+  test.each([
+    ['{"output":{"kind":"answer"', undefined],
+    ['{"output":{"kind":"answer","message":"Hello', "Hello"],
+    ['{"output":{"kind":"answer","message":"Line 1\\n\\"quoted\\"\\t', 'Line 1\n"quoted"\t'],
+    ['{"output":{"kind":"answer","message":"Half escape \\', "Half escape "],
+    ['{"output":{"kind":"answer","message":"Unicode \\u20', "Unicode "],
+    ['{"output":{"kind":"answer","message":"Arrow \\u2192 done","citations":[]}}', "Arrow → done"],
+  ] as const)("extractStreamingOutputMessage %#", (raw, expected) => {
+    expect(extractStreamingOutputMessage(raw)).toBe(expected);
+  });
+
   test.each([
     ["First.[^2] Second.[^5]", [2, 5], "First.[^2] Second.[^5]"],
     ["Unsupported.[^1]", [], "Unsupported."],

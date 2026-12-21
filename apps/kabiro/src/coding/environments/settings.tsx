@@ -230,11 +230,17 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
                     form.update((d) => {
                       d.variables = mergeImportedVariables(d.variables, entries);
                     });
+                    saveAction.setError("");
                     saveAction.setNotice(
                       t("settingsCore.envQuickPastedNotice", { count: entries.length }),
                     );
                     return true;
-                  } catch {
+                  } catch (cause) {
+                    saveAction.setError(
+                      cause instanceof Error
+                        ? plainErrorMessage(cause.message)
+                        : t("settingsCore.envSaveError"),
+                    );
                     return false;
                   }
                 }}

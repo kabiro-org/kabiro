@@ -386,7 +386,8 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
     selectedProjectID,
     nav,
     agentState,
-    commands: { runtime },
+    requestComposer,
+    commands: { runtime, space },
   } = useDesktopShell();
 
   const [ideFocusLogs, setIDEFocusLogs] = createSignal<{
@@ -521,6 +522,15 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
               nav.selectTicket(change.id);
               windowState.dockChat();
             }
+          }}
+          onConfigureRuntime={() => {
+            void space.selectChatTarget({ kind: "orchestrator" }, { openDock: true }).then(() => {
+              requestComposer({
+                text: t("workspace.ideConfigureRuntimePrompt"),
+                replace: true,
+                focus: true,
+              });
+            });
           }}
         />
       </RuntimePaneShell>

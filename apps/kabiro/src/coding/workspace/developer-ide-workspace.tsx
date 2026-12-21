@@ -40,6 +40,7 @@ export function DeveloperIDEWorkspace(props: {
   onFocusServiceLogsHandled?: ((id: string) => void) | undefined;
   onActiveFile?: ((workspaceID: string, path: string | undefined) => void) | undefined;
   onSubmitTicket?: ((workspaceID: string) => void) | undefined;
+  onConfigureRuntime?: (() => void) | undefined;
 }) {
   const [editorPhase, setEditorPhase] = createSignal(
     (): EditorPhase =>
@@ -142,15 +143,12 @@ export function DeveloperIDEWorkspace(props: {
   const availableSource = () => (sourceStatus().available ? props.workspaceID : undefined);
   const sourceState = () => sourceStatus().state;
   const fileError = () =>
-    availableSource() === props.workspaceID && props.workspaceID
-      ? ""
-      : plainErrorMessage(
-          sourceActionError() ||
-            sourceStatus().error ||
-            sourceQuery.error() ||
-            props.preparationFailure ||
-            "",
-        );
+    plainErrorMessage(
+      sourceActionError() ||
+        (availableSource() === props.workspaceID && props.workspaceID
+          ? ""
+          : sourceStatus().error || sourceQuery.error() || props.preparationFailure || ""),
+    );
   const preparingFiles = () =>
     !fileError() && ready() && (!props.workspaceID || selected() !== props.workspaceID);
   const filesWaited = createWaitElapsed(() =>
@@ -267,6 +265,7 @@ export function DeveloperIDEWorkspace(props: {
         props.workspaceID &&
         availableSource() === props.workspaceID &&
         selected() !== props.workspaceID &&
+        !sourceActionError() &&
         editorOrigin()
           ? `${props.workspaceID}|${editorOrigin()}`
           : "",
@@ -353,12 +352,16 @@ export function DeveloperIDEWorkspace(props: {
             pushTheme();
           },
           onWorkspaceSelected: (id) => {
+            setSourceActionError("");
             setEditorPhase((p) => (p.kind === "ready" ? { ...p, selectedWorkspaceID: id } : p));
             if (id) {
               const s = sourceStatus();
               lastSourceRefreshKey = `${id}:${s.state ?? ""}:${s.available}`;
               postToFrame({ type: "kabiro:refresh-runtime" });
             }
+          },
+          onWorkspaceFailed: (_id, err) => {
+            setSourceActionError(plainErrorMessage(err));
           },
         }),
     );
@@ -429,13 +432,13 @@ export function DeveloperIDEWorkspace(props: {
               />
               <Show when={!ready() || !props.workspaceID || selected() !== props.workspaceID}>
                 <div
-                  class="runtime-frame-state empty-workspace absolute inset-0 bg-subpane text-ink-muted [backdrop-filter:var(--backdrop-window)] p-6"
+                  class="runtime-frame-state empty-workspace absolute inset-0 flex flex-col items-center justify-center gap-3 bg-subpane text-center text-ink-muted [backdrop-filter:var(--backdrop-window)] p-6"
                   role="status"
                 >
-                  <p>
+                  <p class="m-0 max-w-md [overflow-wrap:anywhere]">
                     {!ready()
                       ? editorFrameOverlayMessage(effectivePhase())
-                      : t("workspace.ideOpeningYourWorkspace")}
+                      : fileError() || t("workspace.ideOpeningYourWorkspace")}
                   </p>
                   <Show
                     when={
@@ -460,6 +463,29 @@ export function DeveloperIDEWorkspace(props: {
                       {t("common.retry")}
                     </Button>
                   </Show>
+                  <Show
+                    when={ready() && fileError() && !startingSelection() && !sourceRecovering()}
+                  >
+                    <div class="flex flex-wrap items-center justify-center gap-2">
+                      <Show
+                        when={
+                          props.onConfigureRuntime &&
+                          /actor-template\.json|workspace start/i.test(fileError())
+                        }
+                      >
+                        <Button
+                          variant="primary"
+                          size="md"
+                          onClick={() => props.onConfigureRuntime?.()}
+                        >
+                          {t("workspace.ideConfigureWithAssistant")}
+                        </Button>
+                      </Show>
+                      <Button variant="quiet" size="md" onClick={() => void retrySource()}>
+                        {t("common.retry")}
+                      </Button>
+                    </div>
+                  </Show>
                 </div>
               </Show>
             </div>
@@ -482,7 +508,11 @@ export function DeveloperIDEWorkspace(props: {
             </Show>
           </div>
         </Show>
-        <Show when={sourceState() === "paused" && availableSource() === props.workspaceID}>
+        <Show
+          when={
+            sourceState() === "paused" && availableSource() === props.workspaceID && !fileError()
+          }
+        >
           <div
             class="editor-paused-status static flex-none border-t border-line-subtle bg-subpane px-3 py-2 text-sm text-ink-muted"
             role="status"
@@ -490,7 +520,9 @@ export function DeveloperIDEWorkspace(props: {
             {t("workspace.idePausedNotice")}
           </div>
         </Show>
-        <Show when={fileError()}>
+        <Show
+          when={fileError() && ready() && props.workspaceID && selected() === props.workspaceID}
+        >
           <div
             class="editor-recovery absolute start-3 bottom-3 max-w-[calc(100%-var(--space-6))] p-3 rounded-xs bg-document-popover text-ink-muted text-sm [&_p]:m-0 [&_p]:mb-2 [&_p]:[overflow-wrap:anywhere]"
             role="status"

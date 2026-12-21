@@ -220,7 +220,7 @@ export function UsageSettings(props: {
                 timezone: current().timezone,
               })}
             >
-              <div class="grid gap-4">
+              <div class="flex flex-wrap items-end justify-between gap-4">
                 <div class="flex flex-wrap items-baseline gap-2">
                   <strong class="text-xl font-semibold tabular-nums text-ink">
                     {formatNumber(
@@ -234,7 +234,7 @@ export function UsageSettings(props: {
                   </span>
                 </div>
                 <Show when={!activeProjectID() && current().canEdit}>
-                  <label class="grid gap-1 text-xs text-ink-muted max-w-64">
+                  <label class="grid gap-1 text-xs text-ink-muted w-full max-w-52">
                     {t("settingsCore.usageInstallationTimezone")}
                     <Input
                       disabled={disabled()}

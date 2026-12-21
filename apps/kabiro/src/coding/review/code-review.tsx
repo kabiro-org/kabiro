@@ -234,11 +234,12 @@ export function CodeReviewPanel(props: {
                       {(file) => {
                         const badge = () => CODE_STATUS_BADGE[file().status];
                         const count = () => findingsByPath().get(file().filename)?.length ?? 0;
+                        const parts = () => splitCodePath(file().filename);
                         return (
                           <li>
                             <button
                               type="button"
-                              class="flex w-full cursor-pointer items-center gap-1.5 rounded-sm border-0 bg-transparent px-1.5 py-1 text-left font-sans text-xs text-ink-muted hover:bg-[color-mix(in_srgb,var(--color-ink)_4.5%,transparent)] hover:text-ink"
+                              class="flex w-full cursor-pointer items-start gap-1.5 rounded-sm border-0 bg-transparent px-1.5 py-1 text-left font-sans text-xs text-ink-muted hover:bg-[color-mix(in_srgb,var(--color-ink)_4.5%,transparent)] hover:text-ink"
                               title={file().filename}
                               onClick={() => {
                                 toggleFile(file().filename, true);
@@ -250,20 +251,27 @@ export function CodeReviewPanel(props: {
                               }}
                             >
                               <span
-                                class={`w-3 flex-none text-center font-mono text-[10.5px] font-semibold ${badge().cls}`}
+                                class={`mt-0.5 w-3 flex-none text-center font-mono text-[10.5px] font-semibold ${badge().cls}`}
                                 aria-hidden="true"
                               >
                                 {badge().short}
                               </span>
-                              <span class="min-w-0 flex-1 truncate font-mono text-[11.5px]">
-                                {splitCodePath(file().filename).name}
+                              <span class="grid min-w-0 flex-1">
+                                <span class="truncate font-mono text-[11.5px] leading-tight">
+                                  {parts().name}
+                                </span>
+                                {parts().dir && (
+                                  <span class="truncate font-mono text-[10px] leading-tight text-ink-faint">
+                                    {parts().dir}
+                                  </span>
+                                )}
                               </span>
                               {count() > 0 && (
-                                <span class="flex-none rounded-pill bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] px-1.5 font-mono text-[10px] font-medium tabular-nums text-ink">
+                                <span class="mt-0.5 flex-none rounded-pill bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] px-1.5 font-mono text-[10px] font-medium tabular-nums text-ink">
                                   {count()}
                                 </span>
                               )}
-                              <span class="flex-none font-mono text-[10px] tabular-nums text-ink-faint">
+                              <span class="mt-0.5 flex-none font-mono text-[10px] tabular-nums text-ink-faint">
                                 {file().additions > 0 && `+${file().additions}`}
                                 {file().deletions > 0 && ` -${file().deletions}`}
                               </span>

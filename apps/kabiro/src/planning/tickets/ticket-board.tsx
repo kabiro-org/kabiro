@@ -385,7 +385,7 @@ export function TicketBoardContents(props: TicketBoardProps) {
                       other: "tickets.boardTicketCountOther",
                     })}
                   </span>
-                  <div class="lane-tickets -mx-4 my-0 min-h-0 flex-1 overflow-y-auto px-4 pt-1.5 pb-6">
+                  <div class="lane-tickets -mx-4 my-0 min-h-0 flex-1 overflow-y-auto px-4 pt-1.5 pb-12 [mask-image:linear-gradient(to_bottom,black_calc(100%-28px),transparent)]">
                     <For
                       each={groups()}
                       keyed={(g) =>

@@ -419,6 +419,43 @@ async function collectSkillGuidance(
   return guidance;
 }
 
+const STREAM_MESSAGE_KEY = /"message"\s*:\s*"/;
+const JSON_ESCAPES: Readonly<Record<string, string>> = {
+  n: "\n",
+  r: "\r",
+  t: "\t",
+  b: "\b",
+  f: "\f",
+};
+
+function decodeJsonEscape(raw: string, slashIndex: number): [string, number] | undefined {
+  const esc = raw[slashIndex + 1];
+  if (!esc) return undefined;
+  if (esc !== "u") return [JSON_ESCAPES[esc] ?? esc, slashIndex + 1];
+  if (slashIndex + 5 >= raw.length) return undefined;
+  const code = Number.parseInt(raw.slice(slashIndex + 2, slashIndex + 6), 16);
+  return Number.isNaN(code) ? undefined : [String.fromCharCode(code), slashIndex + 5];
+}
+
+export function extractStreamingOutputMessage(raw: string): string | undefined {
+  const match = STREAM_MESSAGE_KEY.exec(raw);
+  if (!match) return undefined;
+  let out = "";
+  for (let i = match.index + match[0].length; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === '"') return out;
+    if (ch !== "\\") {
+      out += ch;
+      continue;
+    }
+    const decoded = decodeJsonEscape(raw, i);
+    if (!decoded) break;
+    out += decoded[0];
+    i = decoded[1];
+  }
+  return out;
+}
+
 export async function generateProjectResponse(input: ProjectResponseInput) {
   input.signal.throwIfAborted();
   await Promise.resolve();
@@ -461,6 +498,8 @@ export async function generateProjectResponse(input: ProjectResponseInput) {
     progress("guidance");
     const guidance = await collectSkillGuidance(input, eligible, explicit);
     progress("thinking");
+    let streamedJson = "";
+    let lastStreamed = "";
     const response = await runModelLoop({
       model: createNativeModel(
         input.connection,
@@ -481,7 +520,23 @@ export async function generateProjectResponse(input: ProjectResponseInput) {
       maxSteps: input.technicalPlanning ? 30 : 20,
       ...(input.cacheAffinity && { affinity: input.cacheAffinity }),
       abortSignal: input.signal,
+      ...(input.answerText && !input.technicalPlanning
+        ? {
+            onDelta: (chunk: string) => {
+              streamedJson += chunk;
+              const partial = extractStreamingOutputMessage(streamedJson);
+              if (partial && partial.length > lastStreamed.length) {
+                lastStreamed = partial;
+                input.answerText?.(partial);
+              }
+            },
+          }
+        : {}),
       onStepFinish: async (step) => {
+        if (step.toolCalls.length > 0) {
+          streamedJson = "";
+          lastStreamed = "";
+        }
         await usage.onStepFinish({
           usage: step.usage as never,
           finishReason: step.finishReason as never,
@@ -496,7 +551,7 @@ export async function generateProjectResponse(input: ProjectResponseInput) {
       input.requirementsInterview,
       Boolean(input.inputTask),
     );
-    if (result.kind === "answer" && !input.requirementsInterview)
+    if (result.kind === "answer" && !input.requirementsInterview && result.message !== lastStreamed)
       input.answerText?.(result.message);
     failed = false;
     return result;

@@ -102,95 +102,128 @@ export function SystemArchitectureStack(props: {
             </button>
           )}
         </div>
-        <div class="grid gap-5">
+        <div
+          class={[
+            "grid gap-5",
+            {
+              "lg:grid-cols-2 lg:gap-x-6":
+                props.tiers.length > 1 && props.tiers.every((tier) => tier.nodes.length === 1),
+            },
+          ]}
+        >
           <For each={props.tiers} keyed={(tier) => tier.id}>
-            {(tier, idx) => (
-              <div class={["grid gap-2.5", { "border-t border-line-subtle pt-4": idx() > 0 }]}>
-                <div class="flex items-center justify-between gap-2">
-                  <span class="font-mono text-[10.5px] font-semibold uppercase tracking-[0.05em] text-ink-faint">
-                    {tier().label}
-                  </span>
-                  <span class="font-mono text-[10.5px] tabular-nums text-ink-faint">
-                    {tier().nodes.length}
-                  </span>
-                </div>
-                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                  <For each={tier().nodes} keyed={(node) => node.id}>
-                    {(node) => {
-                      const health = () => HEALTH_META[node().health];
-                      const conns = () => props.connectionsByNodeId.get(node().id) ?? [];
-                      return (
-                        <button
-                          type="button"
-                          data-system-node={node().id}
-                          data-selected={String(props.selectedNodeId === node().id)}
-                          class="flex w-full min-w-0 cursor-pointer flex-col overflow-hidden rounded-sm border border-line-subtle bg-subpane p-0 text-left shadow-none transition-colors hover:border-line-strong hover:bg-row-hover data-[selected=true]:border-river-deep data-[selected=true]:bg-accent/35 data-[selected=true]:ring-1 data-[selected=true]:ring-river-deep/25"
-                          onClick={() => props.onSelectNode(node())}
-                        >
-                          <div class="flex min-w-0 items-start justify-between gap-2.5 px-3.5 pt-3 pb-2.5">
-                            <div class="flex min-w-0 items-start gap-2.5">
-                              <span class="mt-0.5 inline-grid size-7 flex-none place-items-center rounded-[7px] bg-code text-ink-soft [&_svg]:size-3.5">
-                                <Icon name={KIND_META[node().kind][0]} />
-                              </span>
-                              <div class="grid min-w-0 gap-0.5">
-                                <div class="flex min-w-0 items-center gap-1.5">
-                                  <strong class="truncate text-[13px] font-medium text-ink">
-                                    {node().label}
-                                  </strong>
-                                  {node().tech && (
-                                    <span class="flex-none rounded-[4px] bg-code px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
-                                      {node().tech}
-                                    </span>
-                                  )}
-                                </div>
-                                <span class="line-clamp-2 text-[11.5px] leading-snug text-ink-muted">
-                                  {node().subtitle ||
-                                    node().version ||
-                                    t(KIND_META[node().kind][1])}
+            {(tier, idx) => {
+              const compactGrid = () =>
+                props.tiers.length > 1 && props.tiers.every((entry) => entry.nodes.length === 1);
+              return (
+                <div
+                  class={[
+                    "grid content-start gap-2.5",
+                    {
+                      "border-t border-line-subtle pt-4": idx() > 0 && !compactGrid(),
+                      "border-t border-line-subtle pt-4 lg:border-t-0 lg:pt-0":
+                        idx() > 0 && compactGrid(),
+                    },
+                  ]}
+                >
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-mono text-[10.5px] font-semibold uppercase tracking-[0.05em] text-ink-faint">
+                      {tier().label}
+                    </span>
+                    <span class="font-mono text-[10.5px] tabular-nums text-ink-faint">
+                      {tier().nodes.length}
+                    </span>
+                  </div>
+                  <div
+                    class={[
+                      "grid grid-cols-1 gap-3",
+                      { "sm:grid-cols-2 xl:grid-cols-3": !compactGrid() },
+                    ]}
+                  >
+                    <For each={tier().nodes} keyed={(node) => node.id}>
+                      {(node) => {
+                        const health = () => HEALTH_META[node().health];
+                        const conns = () => props.connectionsByNodeId.get(node().id) ?? [];
+                        return (
+                          <button
+                            type="button"
+                            data-system-node={node().id}
+                            data-selected={String(props.selectedNodeId === node().id)}
+                            class="flex w-full min-w-0 cursor-pointer flex-col overflow-hidden rounded-sm border border-line-subtle bg-subpane p-0 text-left shadow-none transition-colors hover:border-line-strong hover:bg-row-hover data-[selected=true]:border-river-deep data-[selected=true]:bg-accent/35 data-[selected=true]:ring-1 data-[selected=true]:ring-river-deep/25"
+                            onClick={() => props.onSelectNode(node())}
+                          >
+                            <div class="flex min-w-0 items-start justify-between gap-2.5 px-3.5 pt-3 pb-2.5">
+                              <div class="flex min-w-0 items-start gap-2.5">
+                                <span class="mt-0.5 inline-grid size-7 flex-none place-items-center rounded-[7px] bg-code text-ink-soft [&_svg]:size-3.5">
+                                  <Icon name={KIND_META[node().kind][0]} />
                                 </span>
+                                <div class="grid min-w-0 gap-0.5">
+                                  <div class="flex min-w-0 items-center gap-1.5">
+                                    <strong class="truncate text-[13px] font-medium text-ink">
+                                      {node().label}
+                                    </strong>
+                                    {node().tech && (
+                                      <span class="flex-none rounded-[4px] bg-code px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
+                                        {node().tech}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <span class="line-clamp-2 text-[11.5px] leading-snug text-ink-muted">
+                                    {node().subtitle ||
+                                      node().version ||
+                                      t(KIND_META[node().kind][1])}
+                                  </span>
+                                </div>
+                              </div>
+                              <div class="mt-1 flex flex-none items-center gap-1.5 font-mono text-[11px] tabular-nums text-ink-muted">
+                                {node().metrics.openIncidents > 0 ? (
+                                  <span class="font-semibold text-danger">
+                                    {node().metrics.openIncidents} err
+                                  </span>
+                                ) : (
+                                  node().metrics.avgDurationMs !== null && (
+                                    <span>{formatMs(node().metrics.avgDurationMs as number)}</span>
+                                  )
+                                )}
+                                <span
+                                  class={["size-2 flex-none rounded-full", health()[0]]}
+                                  title={t(health()[1])}
+                                />
                               </div>
                             </div>
-                            <div class="mt-1 flex flex-none items-center gap-1.5 font-mono text-[11px] tabular-nums text-ink-muted">
-                              {node().metrics.openIncidents > 0 ? (
-                                <span class="font-semibold text-danger">
-                                  {node().metrics.openIncidents} err
-                                </span>
-                              ) : (
-                                node().metrics.avgDurationMs !== null && (
-                                  <span>{formatMs(node().metrics.avgDurationMs as number)}</span>
-                                )
-                              )}
-                              <span
-                                class={["size-2 flex-none rounded-full", health()[0]]}
-                                title={t(health()[1])}
-                              />
-                            </div>
-                          </div>
-                          <Show when={conns().length > 0}>
-                            <div class="flex flex-wrap items-center gap-1.5 border-t border-line-subtle px-3.5 py-1.5">
-                              <For
-                                each={conns().slice(0, 3)}
-                                keyed={(c) => `${c.targetId}:${c.detail ?? ""}`}
-                              >
-                                {(c) => (
-                                  <span class="inline-flex max-w-full items-center gap-1 rounded-[5px] bg-code px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
-                                    <span class="opacity-65">→</span>
-                                    <span class="truncate">{c().targetLabel}</span>
-                                    {c().detail && (
-                                      <span class="text-ink-faint">· {c().detail}</span>
-                                    )}
-                                  </span>
-                                )}
-                              </For>
-                            </div>
-                          </Show>
-                        </button>
-                      );
-                    }}
-                  </For>
+                            <Show when={conns().length > 0}>
+                              <div class="flex flex-wrap items-center gap-1.5 border-t border-line-subtle px-3.5 py-1.5">
+                                <For
+                                  each={conns().slice(0, 3)}
+                                  keyed={(c) => `${c.targetId}:${c.detail ?? ""}`}
+                                >
+                                  {(c) => (
+                                    <span
+                                      title={`${c().targetLabel}${c().detail ? ` · ${c().detail}` : ""}`}
+                                      class="inline-flex max-w-full min-w-0 items-center gap-1 whitespace-nowrap rounded-[5px] bg-code px-1.5 py-0.5 font-mono text-[10px] text-ink-muted"
+                                    >
+                                      <span class="flex-none opacity-65">→</span>
+                                      <span class="flex-none font-medium text-ink-soft">
+                                        {c().targetLabel}
+                                      </span>
+                                      {c().detail && (
+                                        <span class="min-w-0 truncate text-ink-faint">
+                                          · {c().detail}
+                                        </span>
+                                      )}
+                                    </span>
+                                  )}
+                                </For>
+                              </div>
+                            </Show>
+                          </button>
+                        );
+                      }}
+                    </For>
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            }}
           </For>
         </div>
       </section>

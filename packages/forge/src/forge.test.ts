@@ -33,6 +33,17 @@ test("files, action runs, job handles, branches, errors, protection, and mirrors
     return J({ tree: [f(p === 1 ? "README.md" : "docs/g.md")], total_count: 2, truncated: false });
   });
   expect((await paged.listFiles(repo, sha)).map((e) => e.path)).toEqual(["README.md", "docs/g.md"]);
+  // Forgejo 17 sets truncated: true on every paginated page when total_count > per_page.
+  const forgejoPaged = mk(async (u) => {
+    const p = Number(new URL(String(u)).searchParams.get("page"));
+    const paths = ["README.md", "apps/web/index.ts", "packages/ui/button.ts"];
+    return J({ tree: [f(paths[p - 1] ?? "")], total_count: 3, truncated: true });
+  });
+  expect((await forgejoPaged.listFiles(repo, sha)).map((e) => e.path)).toEqual([
+    "README.md",
+    "apps/web/index.ts",
+    "packages/ui/button.ts",
+  ]);
   await expect(
     mk(async () => J({ tree: [f("a")], truncated: true })).listFiles(repo, sha),
   ).rejects.toThrow("exceeds its bound");

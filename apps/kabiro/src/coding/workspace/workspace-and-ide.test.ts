@@ -25,7 +25,7 @@ import {
   previewStatus,
 } from "../runtime/runtime-workspace-state";
 import { isEditorApplicationFile } from "./developer-ide-edge";
-import { developmentPreviewMessage } from "./ide-messages";
+import { developmentPreviewMessage, handleEditorFrameMessage } from "./ide-messages";
 
 const [ATTEMPT_ID, WORKSPACE_ID] = [
   "01994a7d-0000-7000-8000-000000000001",
@@ -232,5 +232,28 @@ describe("editor file guard, themes, touch gestures, and preview messages", () =
     ]).toEqual([true, false, "dark", "dark", "dark"]);
     writeStoredThemePreference("system", storage);
     expect(store.has(THEME_STORAGE_KEY)).toBe(false);
+
+    const failed: Array<[string, string]> = [];
+    handleEditorFrameMessage(
+      {
+        type: "kabiro:workspace-failed",
+        workspaceID: WORKSPACE_ID,
+        error: "Saved .kabiro/actor-template.json is required for Workspace Start",
+      },
+      {
+        workspaceID: WORKSPACE_ID,
+        selectedWorkspaceID: undefined,
+        navigation: undefined,
+        parsePreview: developmentPreviewMessage,
+        onPreview: () => {},
+        onNavigationOutcome: undefined,
+        onReady: () => {},
+        onWorkspaceSelected: () => {},
+        onWorkspaceFailed: (id, err) => failed.push([id, err]),
+      },
+    );
+    expect(failed).toEqual([
+      [WORKSPACE_ID, "Saved .kabiro/actor-template.json is required for Workspace Start"],
+    ]);
   });
 });
