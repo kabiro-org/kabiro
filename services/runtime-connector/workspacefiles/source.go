@@ -45,13 +45,12 @@ type File struct {
 }
 
 type Source struct {
-	root             *os.Root
-	rootUID, rootGID uint32
-	life             sync.RWMutex
-	writes           sync.Mutex
-	ctx              context.Context
-	cancel           context.CancelFunc
-	watchers         sync.WaitGroup
+	root     *os.Root
+	life     sync.RWMutex
+	writes   sync.Mutex
+	ctx      context.Context
+	cancel   context.CancelFunc
+	watchers sync.WaitGroup
 }
 
 func Open(checkout string) (*Source, error) {
@@ -59,7 +58,7 @@ func Open(checkout string) (*Source, error) {
 	if err := unix.Lstat(checkout, &st); err != nil {
 		return nil, err
 	}
-	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
+	if uint32(st.Mode)&unix.S_IFMT != unix.S_IFDIR {
 		return nil, ErrPath
 	}
 	root, err := os.OpenRoot(checkout)
@@ -67,7 +66,7 @@ func Open(checkout string) (*Source, error) {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Source{root: root, rootUID: st.Uid, rootGID: st.Gid, ctx: ctx, cancel: cancel}, nil
+	return &Source{root: root, ctx: ctx, cancel: cancel}, nil
 }
 
 func (s *Source) Close() error {
@@ -329,11 +328,6 @@ func (s *Source) WriteStream(name string, body io.Reader, observed string) (File
 	if err := out.Chmod(mode); err != nil {
 		return File{}, err
 	}
-	if os.Geteuid() == 0 && (s.rootUID != 0 || s.rootGID != 0) {
-		if err := out.Chown(int(s.rootUID), int(s.rootGID)); err != nil {
-			return File{}, err
-		}
-	}
 	if observed != "" {
 		if err := s.root.Rename(tmp, name); err != nil {
 			return File{}, mapRootErr(err)
@@ -374,8 +368,6 @@ func (s *Source) Mkdir(name string) error {
 			} else if st.Mode&unix.S_IFMT != unix.S_IFDIR {
 				return ErrConflict
 			}
-		} else if os.Geteuid() == 0 && (s.rootUID != 0 || s.rootGID != 0) {
-			return mapRootErr(s.root.Lchown(name, int(s.rootUID), int(s.rootGID)))
 		}
 		return nil
 	})

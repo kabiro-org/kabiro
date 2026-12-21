@@ -144,7 +144,6 @@ export const listVisibleMCPServersIn = (db: DbExecutor, userId: string, projectI
 
 export async function listVisibleLibraryChoicesIn(
   db: DbExecutor,
-  _kind: LibraryKind,
   itemIds: readonly string[],
   userId: string,
   projectId?: string,
@@ -248,7 +247,6 @@ export async function upsertLibraryRevisionIn(
 export async function saveLibraryChoiceIn(
   db: DbExecutor,
   p: {
-    kind: LibraryKind;
     libraryId: string;
     scope: SkillScope;
     projectId?: string | undefined;

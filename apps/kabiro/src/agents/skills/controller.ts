@@ -133,7 +133,6 @@ async function viewSkillLibraryIn(
   const choices = (
     await listVisibleLibraryChoicesIn(
       db,
-      "skill",
       visible.map((s) => s.id),
       userId,
       projectId,
@@ -261,7 +260,7 @@ export function createSkillController(database: ReturnType<typeof createDatabase
           throw new CommandError("conflict", "This skill is required by an inherited rule");
         if (!entry.current.content.roles.includes(input.role))
           throw new CommandError("conflict", "Select an available role for this skill");
-        await saveLibraryChoiceIn(db, { kind: "skill", ...input, userId, deleteOnInherit: true });
+        await saveLibraryChoiceIn(db, { ...input, userId, deleteOnInherit: true });
         return { saved: true };
       }),
     inspect: (revisionId: string, userId: string, projectId?: string) =>

@@ -14,6 +14,7 @@ type Actor = {
   templateKey: string;
   state: string;
   dir: string;
+  epoch: number;
   proc?: ReturnType<typeof Bun.spawn> | undefined;
 };
 
@@ -55,6 +56,7 @@ async function initWorktree(dir: string) {
 }
 
 function stopActor(actor: Actor) {
+  actor.epoch += 1;
   if (!actor.proc) return;
   try {
     actor.proc.kill("SIGTERM");
@@ -65,8 +67,9 @@ function stopActor(actor: Actor) {
 async function startActor(actor: Actor) {
   const tpl = templates.get(actor.templateKey);
   if (!tpl) return;
+  const epoch = ++actor.epoch;
   await initWorktree(actor.dir);
-  if (actor.state !== "ACTOR_STATE_RUNNING") return;
+  if (actor.epoch !== epoch || actor.state !== "ACTOR_STATE_RUNNING") return;
   const cfg = JSON.stringify({
     controlUrl: `${kabiroBase.replace(/^http/, "ws")}/internal/runtime-connect`,
     projectId: tpl.projectId,
@@ -74,12 +77,11 @@ async function startActor(actor: Actor) {
     actorUid: actor.meta.uid,
     workspaceDir: actor.dir,
   });
-  const proc = Bun.spawn([connectorBin], {
+  actor.proc = Bun.spawn([connectorBin], {
     stdin: new TextEncoder().encode(cfg),
     stdout: "ignore",
-    stderr: "pipe",
+    stderr: "inherit",
   });
-  actor.proc = proc;
 }
 
 const actorPayload = (a: Actor) => ({
@@ -148,6 +150,7 @@ function handleRpc(method: string, req: Record<string, unknown>) {
       templateKey: keyOf(input.actorTemplate),
       state: "ACTOR_STATE_RUNNING",
       dir: join(workRoot, uid),
+      epoch: 0,
     };
     actors.set(keyOf(input.metadata), actor);
     setTimeout(() => void startActor(actor), 40);
@@ -202,10 +205,11 @@ if (import.meta.main) {
   const cleanupAll = () => {
     for (const actor of actors.values()) stopActor(actor);
   };
-  process.on("SIGTERM", () => {
-    cleanupAll();
-    process.exit(0);
-  });
+  for (const sig of ["SIGTERM", "SIGINT"] as const)
+    process.on(sig, () => {
+      cleanupAll();
+      process.exit(0);
+    });
   let buf = "";
   const dec = new TextDecoder();
   for await (const chunk of Bun.stdin.stream()) {

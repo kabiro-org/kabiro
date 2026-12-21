@@ -183,7 +183,9 @@ func runConnector(ctx context.Context, assignment protocol.Assignment, token str
 			if ready != nil {
 				ready.Store(true)
 			}
+			readySent := false
 			if rt.channelsReady.Load() {
+				readySent = true
 				procs.Connect(ctrl)
 				if mgrs.commands != nil {
 					mgrs.commands.Reconnect()
@@ -214,7 +216,8 @@ func runConnector(ctx context.Context, assignment protocol.Assignment, token str
 							detach()
 							return err
 						}
-					} else {
+					} else if !readySent {
+						readySent = true
 						if err := ctrl.Write(rt.helloMessage()); err != nil {
 							detach()
 							disconnected = true

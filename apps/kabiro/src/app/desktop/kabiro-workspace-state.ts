@@ -90,54 +90,64 @@ export function useDesktopRouter() {
         const id = ((leaf()?.params ?? {}) as Record<string, unknown>)[key];
         return isUuid(id) ? id : undefined;
       });
-    const navigateTo = (target: DesktopRouteTarget, replace = false) => {
-      if (target.view === "home") return void navigate({ to: "/", replace });
+    const navigateTo = (target: DesktopRouteTarget, replace = false): Promise<void> => {
+      if (target.view === "home") return Promise.resolve(navigate({ to: "/", replace }));
       if (target.view === "project")
-        return void navigate({
-          to: "/projects/$projectId",
-          params: { projectId: target.projectID },
-          replace,
-        });
+        return Promise.resolve(
+          navigate({
+            to: "/projects/$projectId",
+            params: { projectId: target.projectID },
+            replace,
+          }),
+        );
       if (target.view === "ticket")
-        return void navigate({
-          to: "/projects/$projectId/tickets/$ticketId",
-          params: { projectId: target.projectID, ticketId: target.ticketID },
-          replace,
-        });
+        return Promise.resolve(
+          navigate({
+            to: "/projects/$projectId/tickets/$ticketId",
+            params: { projectId: target.projectID, ticketId: target.ticketID },
+            replace,
+          }),
+        );
       if (target.view === "system")
-        return void navigate({
-          to: "/projects/$projectId/system",
-          params: { projectId: target.projectID },
-          search: target.tab ? { tab: target.tab } : {},
-          replace,
-        });
+        return Promise.resolve(
+          navigate({
+            to: "/projects/$projectId/system",
+            params: { projectId: target.projectID },
+            search: target.tab ? { tab: target.tab } : {},
+            replace,
+          }),
+        );
       if (target.view === "knowledge")
-        return void navigate(
-          target.pageID
-            ? {
-                to: "/projects/$projectId/wiki/$pageId",
-                params: { projectId: target.projectID, pageId: target.pageID },
-                replace,
-              }
-            : {
-                to: "/projects/$projectId/wiki",
-                params: { projectId: target.projectID },
-                replace,
-              },
+        return Promise.resolve(
+          navigate(
+            target.pageID
+              ? {
+                  to: "/projects/$projectId/wiki/$pageId",
+                  params: { projectId: target.projectID, pageId: target.pageID },
+                  replace,
+                }
+              : {
+                  to: "/projects/$projectId/wiki",
+                  params: { projectId: target.projectID },
+                  replace,
+                },
+          ),
         );
       const search = {
         ...(target.scope ? { scope: target.scope } : {}),
         ...(target.category ? { category: target.category } : {}),
       };
-      void navigate(
-        target.projectID
-          ? {
-              to: "/projects/$projectId/settings",
-              params: { projectId: target.projectID },
-              search,
-              replace,
-            }
-          : { to: "/settings", search, replace },
+      return Promise.resolve(
+        navigate(
+          target.projectID
+            ? {
+                to: "/projects/$projectId/settings",
+                params: { projectId: target.projectID },
+                search,
+                replace,
+              }
+            : { to: "/settings", search, replace },
+        ),
       );
     };
     return {
@@ -188,13 +198,16 @@ export function createKabiroWorkspaceControllers(
     navigateTo,
   });
 
-  const routeInboxTarget = (item: InboxItem, convTarget: boolean) => {
+  const routeInboxTarget = async (item: InboxItem, convTarget: boolean) => {
     if (item.target === "inputs")
-      workspaceActions.openSettings({ scope: "project", category: "monitoring" });
+      await workspaceActions.openSettings(
+        { scope: "project", category: "monitoring" },
+        item.projectId,
+      );
     else if (item.ticketId && !convTarget)
-      workspaceActions.selectTicket(item.ticketId, true, true, item.projectId);
+      await workspaceActions.selectTicket(item.ticketId, true, true, item.projectId);
     else if (!item.ticketId) {
-      workspaceActions.openBoard();
+      await workspaceActions.openBoard(true, item.projectId);
       windowState.dockChat();
     }
     if (!convTarget) return;
@@ -229,10 +242,11 @@ export function createKabiroWorkspaceControllers(
     try {
       if (windowState.narrowViewport() && !convTarget) windowState.closeChat();
       if (selectedProjectID() !== item.projectId) {
-        workspaceActions.selectProject(item.projectId, true, !item.ticketId || convTarget);
-        if (selectedProjectID() !== item.projectId && !item.ticketId) return;
+        const needsProjectRoute = convTarget || (!item.ticketId && item.target !== "inputs");
+        await workspaceActions.selectProject(item.projectId, true, needsProjectRoute);
+        if (nav.signal.aborted) return;
       }
-      routeInboxTarget(item, convTarget);
+      await routeInboxTarget(item, convTarget);
       if (!nav.signal.aborted) await loadInboxDestination(item, convTarget, nav.signal);
     } catch (cause) {
       if (!nav.signal.aborted)
@@ -295,8 +309,10 @@ export function createKabiroWorkspaceControllers(
       if (!untrack(() => windowState.hasPane("document"))) windowState.openStageTab(routedView);
       return;
     }
-    if ((view === "home" || view === "project") && !untrack(windowState.ephemeralActive))
+    if (view === "home" || view === "project") {
+      if (windowState.consumePreserveEphemeral()) return;
       windowState.openStageBoard();
+    }
   };
   if (router) {
     createChangeEffect(

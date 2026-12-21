@@ -114,7 +114,7 @@ describe("developer IDE language presets and transport", () => {
   class Socket extends EventTarget {
     readyState: number = WebSocket.OPEN;
     bufferedAmount = 0;
-    readonly sent: Array<{ id?: number; method?: string }> = [];
+    readonly sent: Array<{ id?: number; method?: string; params?: unknown }> = [];
     send(body: string) {
       this.sent.push(JSON.parse(body));
     }
@@ -150,8 +150,17 @@ describe("developer IDE language presets and transport", () => {
       );
     await Bun.sleep(0);
     expect(oldSocket.sent).toHaveLength(1);
+    expect(oldSocket.sent[0]?.params).toEqual({
+      textDocument: { uri: "kabiro-workspace://workspace-a/app.ts" },
+    });
     old.dispose();
     expect(await rejected).toBe(true);
+    expect(
+      await languageRequest(old, oldSocket.socket, "textDocument/hover", {}, undefined, 50).then(
+        () => false,
+        (e: unknown) => e instanceof Error,
+      ),
+    ).toBe(true);
 
     const nextSocket = new Socket();
     const next = languageConnection(nextSocket.socket);

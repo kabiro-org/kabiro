@@ -216,7 +216,6 @@ async function viewIn(db: DbExecutor, userId: string, projectId?: string): Promi
   const choices = (
     await listVisibleLibraryChoicesIn(
       db,
-      "mcp",
       rows.map((e) => e.id),
       userId,
       projectId,
@@ -311,7 +310,7 @@ export function createMCPLibrary(database: MCPDatabase) {
         const item = await getLibraryItemIn(db, "mcp", input.libraryId);
         await validateChoiceIn(db, userId, input);
         if (!item) throw new CommandError("not-found", "MCP revision not found");
-        const res = await saveLibraryChoiceIn(db, { kind: "mcp", ...input, userId });
+        const res = await saveLibraryChoiceIn(db, { ...input, userId });
         if (res === "conflict")
           throw new CommandError("conflict", "The MCP choice changed. Reload before saving");
         await notifyMCPItemInvalidationIn(db, item);

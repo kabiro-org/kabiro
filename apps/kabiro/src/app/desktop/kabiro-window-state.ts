@@ -161,6 +161,7 @@ export function createKabiroWindowState(deps: {
     createInitialDesktopLayout(),
   );
   const [ephemeralActive, setEphemeralActive] = createSignal(false);
+  let keepEphemeralNextNav = false;
   const [activeMenu, setActiveMenu] = createSignal<DesktopMenuOverlay>("none");
   const [narrowViewport, setNarrowViewport] = createSignal(false);
   const [savingBg, setSavingBg] = createSignal(false);
@@ -266,6 +267,14 @@ export function createKabiroWindowState(deps: {
     workspaceVisible,
     ephemeralActive,
     setEphemeralActive,
+    preserveEphemeralOnce: () => {
+      keepEphemeralNextNav = true;
+    },
+    consumePreserveEphemeral: () => {
+      const value = keepEphemeralNextNav;
+      keepEphemeralNextNav = false;
+      return value;
+    },
     activeWorkspaceTab,
     workspaceView,
     desktopSpace,
@@ -352,7 +361,7 @@ export function createKabiroWorkspaceActions(deps: {
   setInboxFeedbackID: (value: string | undefined) => void;
   refreshTicketDetail: ReadTicketDetail;
   refreshConversation: (projectID?: string, ticketID?: string) => Promise<unknown>;
-  navigateTo: (target: DesktopRouteTarget, replace?: boolean) => void;
+  navigateTo: (target: DesktopRouteTarget, replace?: boolean) => Promise<void> | void;
 }) {
   const {
     workspaces,
@@ -377,11 +386,12 @@ export function createKabiroWorkspaceActions(deps: {
     windowState.openStageTab(tab.view);
     ensureProposalLoaded(tab.proposalID);
   };
-  const openBoard = (navigate = true) => {
+  const openBoard = (navigate = true, projectOverride?: string) => {
     windowState.closeMenus();
     windowState.openStageBoard();
-    const pid = selectedProjectID();
-    if (navigate) deps.navigateTo(pid ? { view: "project", projectID: pid } : { view: "home" });
+    const pid = projectOverride ?? selectedProjectID();
+    if (navigate)
+      return deps.navigateTo(pid ? { view: "project", projectID: pid } : { view: "home" });
   };
 
   return {
@@ -392,19 +402,19 @@ export function createKabiroWorkspaceActions(deps: {
       if (prev && prev.id !== tab.id) workspaces.activate(prev);
     },
     openBoard,
-    openSettings(selection?: { scope: SettingsRouteScope; category: SettingsRouteCategory }) {
+    openSettings(
+      selection?: { scope: SettingsRouteScope; category: SettingsRouteCategory },
+      projectOverride?: string,
+    ) {
       windowState.closeMenus();
       windowState.setEphemeralActive(false);
       const created = projectSetup?.created();
-      const project = setupVisible()
-        ? created
-          ? { id: created.projectID, name: created.name }
-          : undefined
-        : board.selectedProject();
+      const projectID =
+        projectOverride ?? (setupVisible() ? created?.projectID : board.selectedProject()?.id);
       windowState.openStageTab("settings");
-      deps.navigateTo({
+      return deps.navigateTo({
         view: "settings",
-        ...(project ? { projectID: project.id } : {}),
+        ...(projectID ? { projectID } : {}),
         ...(selection ?? {}),
       });
     },
@@ -429,10 +439,11 @@ export function createKabiroWorkspaceActions(deps: {
       if (!same) deps.agentState.resetAgentView();
       windowState.setEphemeralActive(false);
       windowState.openStageTab("ticket");
-      if (pid) deps.navigateTo({ view: "ticket", projectID: pid, ticketID });
+      const nav = pid ? deps.navigateTo({ view: "ticket", projectID: pid, ticketID }) : undefined;
       if (read && same) void deps.refreshTicketDetail(ticketID).catch(() => undefined);
       if (read && assistantTicketID() === ticketID)
         void deps.refreshConversation(pid, ticketID).catch(() => undefined);
+      return nav;
     },
     selectProject(projectID: string, fromInbox = false, navigate = true) {
       if (!fromInbox) {
@@ -454,7 +465,7 @@ export function createKabiroWorkspaceActions(deps: {
       if (!switching && windowState.agentOpen())
         void deps.refreshConversation(projectID, assistantTicketID()).catch(() => undefined);
       windowState.closeMenus();
-      if (navigate) deps.navigateTo({ view: "project", projectID });
+      if (navigate) return deps.navigateTo({ view: "project", projectID });
     },
   };
 }

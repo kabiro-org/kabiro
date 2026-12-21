@@ -94,8 +94,13 @@ export function languageConnection(socket: WebSocket): LanguageConnection {
   conn.listen();
   return {
     sendRequest: <T>(method: string, params?: unknown, token?: CancelToken) =>
-      conn.sendRequest<T>(method, params, token as never),
-    sendNotification: (method, params) => conn.sendNotification(method, params),
+      token
+        ? conn.sendRequest<T>(method, params, token as never)
+        : params !== undefined
+          ? conn.sendRequest<T>(method, params)
+          : conn.sendRequest<T>(method),
+    sendNotification: (method, params) =>
+      params !== undefined ? conn.sendNotification(method, params) : conn.sendNotification(method),
     onNotification(
       methodOrCb: string | ((method: string, params: unknown) => void),
       cb?: (params: unknown) => void,
@@ -127,7 +132,8 @@ export function languageRequest<T>(
       reject(new Error("Language server did not respond. Reconnect project tools to retry."));
     }, timeoutMS);
   });
-  return Promise.race([conn.sendRequest<T>(method, params, token), deadline]).finally(() =>
-    clearTimeout(timer),
-  );
+  return Promise.race([
+    Promise.resolve().then(() => conn.sendRequest<T>(method, params, token)),
+    deadline,
+  ]).finally(() => clearTimeout(timer));
 }

@@ -153,7 +153,8 @@ export function createSetupReadiness(input: {
     work: () => Promise<unknown>,
     failure = "This step needs attention. Other work stays available.",
   ) {
-    if (currentState !== "pending") return currentState === "ready";
+    if (currentState !== "pending" || liveSteps.get(projectID)?.[name]?.state === "running")
+      return currentState === "ready";
     setLive(projectID, name, { state: "running" });
     await notifyInvalidation(db, { projectId: projectID, scope: "lifecycle" });
     try {
@@ -243,7 +244,7 @@ export function createSetupReadiness(input: {
     projectID: string,
     userID: string,
     starter: boolean,
-    retryWiki = false,
+    retryTask?: SetupTask,
   ): Promise<void> {
     await requireProject(userID, projectID, true);
     const before = await loadRow(projectID);
@@ -267,8 +268,8 @@ export function createSetupReadiness(input: {
     };
     const tasks: Promise<unknown>[] = [
       runStep(projectID, userID, "hook", stateOf("hook"), () => input.hook(projectID)),
-      runStep(projectID, userID, "wiki", retryWiki ? "pending" : stateOf("wiki"), () =>
-        input.wiki(projectID, userID, !retryWiki),
+      runStep(projectID, userID, "wiki", retryTask === "wiki" ? "pending" : stateOf("wiki"), () =>
+        input.wiki(projectID, userID, retryTask !== "wiki"),
       ),
     ];
     if (configured) {
@@ -295,8 +296,12 @@ export function createSetupReadiness(input: {
           validateTemplate,
         ).then(async (ok) => {
           if (ok || row.previewSecretsReady)
-            await runStep(projectID, userID, "main-preview", stateOf("main-preview"), () =>
-              input.preview(projectID, userID),
+            await runStep(
+              projectID,
+              userID,
+              "main-preview",
+              retryTask === "main-preview" ? "pending" : stateOf("main-preview"),
+              () => input.preview(projectID, userID),
             );
         }),
       );
@@ -311,7 +316,7 @@ export function createSetupReadiness(input: {
     await requireProject(userID, projectID, true);
     const observed = (await status(projectID, userID)).find((r) => r.task === name);
     if (observed?.state === "failed") setLive(projectID, name, { state: "pending" });
-    await ensureProjectReady(projectID, userID, starter, name === "wiki");
+    await ensureProjectReady(projectID, userID, starter, name);
   }
 
   return {

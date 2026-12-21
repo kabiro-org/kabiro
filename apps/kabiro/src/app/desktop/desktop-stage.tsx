@@ -299,32 +299,51 @@ export function DesktopStage() {
     windowState.openSolo("document");
   }
 
-  function closeDocumentTab(): boolean {
+  function closeDocumentTab(hasSibling: boolean): { closedEphemeral: boolean; wasRouted: boolean } {
     const tab = windowState.activeWorkspaceTab();
     if (tab && tab.view !== "ide" && tab.view !== "preview") {
-      workspaceActions.closeWorkspaceTab(tab.id);
-      return true;
+      if (hasSibling) shell.workspaces.close(tab.id);
+      else workspaceActions.closeWorkspaceTab(tab.id);
+      return { closedEphemeral: true, wasRouted: false };
     }
-    const tid = windowState.workspaceView() === "ticket" ? selectedTicketID() : undefined;
-    if (tid) shell.closeTicketPill(tid);
-    return false;
+    const view = windowState.workspaceView();
+    const wasRouted =
+      view === "ticket" || view === "knowledge" || view === "system" || view === "settings";
+    const tid = view === "ticket" ? selectedTicketID() : undefined;
+    if (tid) {
+      const pid = shell.selectedProjectID();
+      if (pid) shell.removeRecentTicket(pid, tid);
+    }
+    return { closedEphemeral: false, wasRouted };
   }
+
+  const siblingPane = (slot: SplitPaneSlot): SplitPaneSlot | null => {
+    const cur = layout();
+    if (!cur.split) return null;
+    if (cur.primary === slot) return cur.secondary;
+    return cur.secondary === slot ? cur.primary : null;
+  };
 
   function closePane(slot: SplitPaneSlot) {
     if (slot === "chat") return windowState.closeChat();
-    const cur = layout();
-    const closedTab = slot === "document" && closeDocumentTab();
-    const remaining = !cur.split
-      ? null
-      : cur.primary === slot
-        ? cur.secondary
-        : cur.secondary === slot
-          ? cur.primary
-          : null;
-    if (slot === "document" && remaining === "chat")
-      return windowState.openBeside("chat", "board", { workspaceVisible: false });
-    if (remaining) return expandPane(remaining);
-    if (!closedTab) workspaceActions.openBoard();
+    const remaining = siblingPane(slot);
+    const doc = slot === "document" ? closeDocumentTab(Boolean(remaining)) : undefined;
+    const pid = shell.selectedProjectID();
+    const home = pid ? ({ view: "project", projectID: pid } as const) : ({ view: "home" } as const);
+    if (slot === "document" && remaining === "chat") {
+      windowState.openBeside("chat", "board", { workspaceVisible: false });
+      if (doc?.wasRouted) void shell.navigateTo(home);
+      return;
+    }
+    if (remaining) {
+      expandPane(remaining);
+      if (doc?.wasRouted) {
+        if (remaining === "ide" || remaining === "preview") windowState.preserveEphemeralOnce();
+        void shell.navigateTo(home, true);
+      }
+      return;
+    }
+    if (!doc?.closedEphemeral) workspaceActions.openBoard();
   }
 
   const updateDragHover = (e: DragEvent, setEffect: boolean) => {

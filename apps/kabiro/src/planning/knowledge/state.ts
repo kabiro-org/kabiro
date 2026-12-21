@@ -11,6 +11,7 @@ import {
   saveKnowledgePage,
   searchKnowledge,
 } from "../../platform/server-functions/planning";
+import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorFor, plainErrorMessage } from "../../shared/command-error";
 import type { PlanningKnowledgeOutlineSnapshot, PlanningKnowledgePage } from "../board/contracts";
 import { scopedSignal } from "../local-draft";
@@ -51,6 +52,10 @@ export function createKnowledgeState(options: {
   });
   const projectedOutline = createKeyedListProjection(() => outlineQuery.data()?.pages ?? []);
   const pages = () => (outlineQuery.data() !== undefined ? projectedOutline : undefined);
+
+  createChangeEffect(options.pageID, (id) => {
+    if (id) setDocument(undefined);
+  });
 
   const selectedPageID = createMemo(() => {
     if (document()) return undefined;
