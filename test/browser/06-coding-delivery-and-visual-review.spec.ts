@@ -198,10 +198,24 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
   });
 
   await page.route(/\/api\/changes\/[^/]+\/review\/stills$/, async (route) => {
+    const stillID = crypto.randomUUID();
+    const rawBody = route.request().postData() ?? "";
+    const ctxMatch = /name="context"\r?\n\r?\n([^\r\n]+)/.exec(rawBody);
+    const parsedCtx = ctxMatch?.[1]
+      ? (JSON.parse(ctxMatch[1]) as Record<string, unknown>)
+      : { source: "recording", recordingId: recordingID, timestampMs: 2000, page: "/checkout" };
+    await sql`
+      INSERT INTO kabiro.review_media (
+        id, ticket_id, review_id, kind, state, commit_sha, source_context, created_by
+      ) VALUES (
+        ${stillID}, ${ticketID}, ${reviewID}, 'still', 'complete', ${headSha},
+        ${JSON.stringify({ ...parsedCtx, recordingId: recordingID, page: "/checkout" })}::text::jsonb,
+        ${session.userID}
+      )`;
     await route.fulfill({
       status: 201,
       contentType: "application/json",
-      body: JSON.stringify({ id: crypto.randomUUID(), page: "/checkout" }),
+      body: JSON.stringify({ id: stillID, page: "/checkout" }),
     });
   });
 
@@ -297,9 +311,7 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
   await floatingComposer.getByRole("textbox").fill("Pinned while zoomed in.");
   await floatingComposer.getByRole("button", { name: "Post comment", exact: true }).click();
   await expect(reviewPanel.getByText("Pinned while zoomed in.")).toBeVisible();
-  const pinnedRows = await sql<
-    Array<{ annotation: { region?: { x: number; y: number } } | null }>
-  >`
+  const pinnedRows = await sql<Array<{ annotation: { region?: { x: number; y: number } } | null }>>`
     SELECT annotation FROM kabiro.review_feedback WHERE ticket_id = ${ticketID}`;
   const pinnedRegion = pinnedRows.find((r) => r.annotation?.region)?.annotation?.region;
   expect(pinnedRegion).toBeDefined();
