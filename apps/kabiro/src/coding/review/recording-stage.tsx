@@ -135,12 +135,32 @@ export function RecordingStage(props: {
     recordingIdentity();
     return 0;
   });
+  const [videoEl, setVideoEl] = createSignal<HTMLVideoElement | undefined>(undefined);
   let video: HTMLVideoElement | undefined;
   let commentButton: HTMLButtonElement | undefined;
 
   const setPaused = (paused: boolean) =>
     setMedia((prev) => (prev.kind === "ready" ? { ...prev, paused } : prev));
   const isComplete = () => props.view.recording?.state === "complete";
+  const videoSrc = createMemo(() =>
+    isComplete() && recordingIdentity() ? props.mediaURL(recordingIdentity() as string) : "",
+  );
+  // Assign <video>.src only after Solid mounts the cloned template node into the live document;
+  // setting src on an unattached <template> clone fails Chromium's URL safety check.
+  onSettled(() => {
+    const el = videoEl();
+    const src = videoSrc();
+    if (!el?.isConnected) return;
+    if (src) {
+      if (el.getAttribute("src") !== src) {
+        el.src = src;
+        el.load();
+      }
+    } else if (el.hasAttribute("src")) {
+      el.removeAttribute("src");
+      el.load();
+    }
+  });
   const videoFailed = () => media().kind === "failed";
   const paused = () => {
     const s = media();
@@ -267,14 +287,14 @@ export function RecordingStage(props: {
               }}
             >
               <video
-                ref={video}
+                ref={(el) => {
+                  video = el;
+                  setVideoEl(el);
+                }}
                 class="block w-full h-auto bg-transparent rounded-sm"
                 preload="metadata"
                 playsinline
                 muted
-                src={
-                  recordingIdentity() ? props.mediaURL(recordingIdentity() as string) : undefined
-                }
                 aria-label={t("workspace.recordingTitle")}
                 tabindex="0"
                 onClick={togglePlayback}

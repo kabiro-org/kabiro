@@ -306,25 +306,31 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
   const focusBtn = reviewPanel.getByRole("button", { name: "Toggle focus camera zoom" });
   const cameraViewport = reviewPanel.locator(".review-camera-viewport");
   await expect(focusBtn).toBeEnabled();
-  // Ensure player transport controls never overflow horizontally past the recording container.
-  const overflowCheck = await reviewPanel.evaluate((el) => {
+  // Verify <video> actually loaded metadata cleanly (guards against Solid template-clone URL safety rejection)
+  // and player transport controls stay strictly inside .review-recording with zero horizontal overflow.
+  const mediaAndLayout = await reviewPanel.evaluate((el) => {
+    const v = el.querySelector("video");
     const rec = el.querySelector(".review-recording");
-    const transport = el.querySelector(".review-transport");
-    const comment = el.querySelector(".review-comment-fab");
-    if (!rec || !transport || !comment) return null;
-    const rr = rec.getBoundingClientRect();
-    const tr = transport.getBoundingClientRect();
-    const cr = comment.getBoundingClientRect();
+    const tr = el.querySelector(".review-transport");
+    const cm = el.querySelector(".review-comment-fab");
+    const [rr, tRect, cRect] = [rec, tr, cm].map((n) => n?.getBoundingClientRect());
     return {
-      recOverflow: rec.scrollWidth - rec.clientWidth,
-      transportRightDelta: Math.round(tr.right - rr.right),
-      commentRightDelta: Math.round(cr.right - rr.right),
+      error: v?.error?.message ?? null,
+      readyState: v?.readyState ?? 0,
+      width: v?.videoWidth ?? 0,
+      duration: v && Number.isFinite(v.duration) ? v.duration : 0,
+      recOverflow: rec ? rec.scrollWidth - rec.clientWidth : 999,
+      transportDelta: rr && tRect ? Math.round(tRect.right - rr.right) : 999,
+      commentDelta: rr && cRect ? Math.round(cRect.right - rr.right) : 999,
     };
   });
-  expect(overflowCheck).not.toBeNull();
-  expect(overflowCheck?.recOverflow ?? 999).toBeLessThanOrEqual(2);
-  expect(overflowCheck?.transportRightDelta ?? 999).toBeLessThanOrEqual(2);
-  expect(overflowCheck?.commentRightDelta ?? 999).toBeLessThanOrEqual(2);
+  expect(mediaAndLayout.error).toBeNull();
+  expect(mediaAndLayout.readyState).toBeGreaterThanOrEqual(1);
+  expect(mediaAndLayout.width).toBeGreaterThan(0);
+  expect(mediaAndLayout.duration).toBeGreaterThan(0);
+  expect(mediaAndLayout.recOverflow).toBeLessThanOrEqual(2);
+  expect(mediaAndLayout.transportDelta).toBeLessThanOrEqual(2);
+  expect(mediaAndLayout.commentDelta).toBeLessThanOrEqual(2);
   await expect(focusBtn).toHaveAttribute("aria-pressed", "true");
   await expect(focusBtn).toHaveText("Focus");
   await timeline.fill("2");
