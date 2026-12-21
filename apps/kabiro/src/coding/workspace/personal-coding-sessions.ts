@@ -67,37 +67,28 @@ export const personalCodingFormCancelInput = z.object({
 export const newSessionID = () => `ses_${crypto.randomUUID().replaceAll("-", "")}`;
 export const newPromptID = () => `msg_${crypto.randomUUID().replaceAll("-", "")}`;
 
-function mapFormField(field: FormField): PersonalCodingFormField | null {
-  if (field.type === "external" || field.hidden) return null;
-  const options =
-    "options" in field && field.options
-      ? field.options.map(({ value, label, description }) => ({
-          value,
-          label,
-          ...(description !== undefined ? { description } : {}),
-        }))
-      : undefined;
-  const defaultVal =
-    field.type === "number" || field.type === "integer"
-      ? typeof field.default === "number" && Number.isFinite(field.default)
-        ? field.default
+function mapFormField(f: FormField): PersonalCodingFormField | null {
+  if (f.type === "external" || f.hidden) return null;
+  const out: Record<string, unknown> = { key: f.key, type: f.type };
+  for (const k of ["title", "description", "required", "placeholder", "custom"] as const)
+    if (k in f && (f as Record<string, unknown>)[k] !== undefined)
+      out[k] = (f as Record<string, unknown>)[k];
+  if ("options" in f && f.options)
+    out["options"] = f.options.map(({ value, label, description }) => ({
+      value,
+      label,
+      ...(description !== undefined ? { description } : {}),
+    }));
+  const def =
+    f.type === "number" || f.type === "integer"
+      ? typeof f.default === "number" && Number.isFinite(f.default)
+        ? f.default
         : undefined
-      : Array.isArray(field.default)
-        ? [...field.default]
-        : field.default;
-  return {
-    key: field.key,
-    type: field.type,
-    ...(field.title !== undefined ? { title: field.title } : {}),
-    ...(field.description !== undefined ? { description: field.description } : {}),
-    ...(field.required !== undefined ? { required: field.required } : {}),
-    ...(options !== undefined ? { options } : {}),
-    ...(defaultVal !== undefined ? { default: defaultVal } : {}),
-    ...("placeholder" in field && field.placeholder !== undefined
-      ? { placeholder: field.placeholder }
-      : {}),
-    ...("custom" in field && field.custom !== undefined ? { custom: field.custom } : {}),
-  } as PersonalCodingFormField;
+      : Array.isArray(f.default)
+        ? [...f.default]
+        : f.default;
+  if (def !== undefined) out["default"] = def;
+  return out as PersonalCodingFormField;
 }
 
 export async function readPendingForm(
@@ -152,14 +143,24 @@ export async function readOpenCodeSessionLive(
       .flatMap((item): PersonalCodingMessage[] => {
         const ex = extractOpenCodeMessageContent(item);
         if (!ex) return [];
-        const tools = ex.tools.map((t) => ({
-          name: t.name,
-          status: t.status,
-          ...(t.filePath ? { title: t.filePath, filePath: t.filePath } : {}),
-        }));
-        const rawText = ex.textParts.join("\n").trim();
+        const tools = ex.tools.map((t) => {
+          const inp =
+            t.input && typeof t.input === "object" ? (t.input as Record<string, unknown>) : null;
+          const filePath =
+            typeof inp?.["filePath"] === "string"
+              ? inp["filePath"]
+              : typeof inp?.["path"] === "string"
+                ? inp["path"]
+                : undefined;
+          return {
+            name: t.name,
+            status: t.status,
+            ...(filePath ? { title: filePath, filePath } : {}),
+          };
+        });
+        const raw = ex.textParts.join("\n").trim();
         const text =
-          ex.role === "user" ? rawText : rawText || (ex.errorText ? `Error: ${ex.errorText}` : "");
+          ex.role === "user" ? raw : raw || (ex.errorText ? `Error: ${ex.errorText}` : "");
         return !text && !tools.length
           ? []
           : [
@@ -342,15 +343,14 @@ export async function upsertCodingSession(
     lastError: null,
     lastCheckpointTree: p.promptID,
   };
-  if (p.existing)
-    await database.db
-      .update(workspaceCodingSession)
-      .set({ ...fields, updatedAt: query`now()` })
-      .where(eq(workspaceCodingSession.id, p.rowID));
-  else
-    await database.db
-      .insert(workspaceCodingSession)
-      .values({ id: p.rowID, workspaceId: p.workspaceID, ...fields });
+  await (p.existing
+    ? database.db
+        .update(workspaceCodingSession)
+        .set({ ...fields, updatedAt: query`now()` })
+        .where(eq(workspaceCodingSession.id, p.rowID))
+    : database.db
+        .insert(workspaceCodingSession)
+        .values({ id: p.rowID, workspaceId: p.workspaceID, ...fields }));
   await notifyPersonalWorkspaceInvalidation(database.db, { workspaceId: p.workspaceID });
 }
 

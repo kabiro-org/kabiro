@@ -2,7 +2,6 @@ package commands
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -52,11 +51,6 @@ func (m *Manager) Start(in protocol.CommandRequest) (protocol.CommandView, error
 	if !procutil.CommandIDPattern.MatchString(in.ID) || in.Command == "" || len(in.Command) > 64<<10 {
 		return protocol.CommandView{}, errors.New("invalid command identity or input")
 	}
-	if in.Digest != "" {
-		if _, err := hex.DecodeString(in.Digest); len(in.Digest) != 64 || err != nil {
-			return protocol.CommandView{}, errors.New("invalid command digest")
-		}
-	}
 	if in.Cwd == "" {
 		in.Cwd = m.assignment.WorkspaceFolder
 	}
@@ -65,12 +59,12 @@ func (m *Manager) Start(in protocol.CommandRequest) (protocol.CommandView, error
 	}
 	m.mutex.Lock()
 	if prev := m.commands[in.ID]; prev != nil {
-		if prev.command != in.Command || prev.cwd != in.Cwd || prev.view.Digest != in.Digest || !maps.Equal(prev.env, in.Env) {
-			m.mutex.Unlock()
-			return protocol.CommandView{}, errors.New("command identity already records different input")
-		}
+		same := prev.command == in.Command && prev.cwd == in.Cwd && maps.Equal(prev.env, in.Env)
 		view := snapshotCommand(prev, protocol.CommandRead{})
 		m.mutex.Unlock()
+		if !same {
+			return protocol.CommandView{}, errors.New("command identity already records different input")
+		}
 		return view, nil
 	}
 	if m.activeCountLocked() >= maxConcurrentCommands || m.ctx.Err() != nil {
@@ -81,35 +75,32 @@ func (m *Manager) Start(in protocol.CommandRequest) (protocol.CommandView, error
 	proc.Dir = in.Cwd
 	proc.Env = procutil.AssignedEnvironment(procutil.WorkspaceEnvironment(m.assignment.WorkspaceFolder, m.assignment.RuntimeEnvironment, nil, ""), in.Env)
 	cmd := &workspaceCommand{
-		view: protocol.CommandView{ID: in.ID, Digest: in.Digest, State: "starting"},
+		view:    protocol.CommandView{ID: in.ID, State: "starting"},
 		command: in.Command, cwd: in.Cwd, env: maps.Clone(in.Env), process: proc, done: make(chan struct{}),
 	}
-	appendOut := func(buf *procutil.TailBuffer) writerFunc {
-		return func(p []byte) (int, error) { m.mutex.Lock(); buf.Append(p, commandOutputBytes); m.mutex.Unlock(); return len(p), nil }
-	}
-	proc.Stdout, proc.Stderr = appendOut(&cmd.stdout), appendOut(&cmd.stderr)
+	proc.Stdout, proc.Stderr = writerFunc(func(p []byte) (int, error) { m.mutex.Lock(); cmd.stdout.Append(p, commandOutputBytes); m.mutex.Unlock(); return len(p), nil }), writerFunc(func(p []byte) (int, error) { m.mutex.Lock(); cmd.stderr.Append(p, commandOutputBytes); m.mutex.Unlock(); return len(p), nil })
 	m.commands[in.ID] = cmd
 	m.mutex.Unlock()
 
 	err := proc.Start()
 	m.mutex.Lock()
+	now := time.Now().UTC().Format(time.RFC3339Nano)
 	if err != nil {
-		cmd.view.State, cmd.process, cmd.view.CompletedAt = "failed", nil, time.Now().UTC().Format(time.RFC3339Nano)
+		cmd.view.State, cmd.process, cmd.view.CompletedAt = "failed", nil, now
 		close(cmd.done)
-		view := snapshotCommand(cmd, protocol.CommandRead{})
-		m.mutex.Unlock()
-		m.publish(view)
-		return view, nil
-	}
-	cmd.view.State, cmd.view.PID, cmd.view.StartedAt = "running", proc.Process.Pid, time.Now().UTC().Format(time.RFC3339Nano)
-	if cmd.cancelled || m.ctx.Err() != nil {
-		cmd.cancelled = true
-		procutil.StopAssignedProcess(proc)
+	} else {
+		cmd.view.State, cmd.view.PID, cmd.view.StartedAt = "running", proc.Process.Pid, now
+		if cmd.cancelled || m.ctx.Err() != nil {
+			cmd.cancelled = true
+			procutil.StopAssignedProcess(proc)
+		}
 	}
 	view := snapshotCommand(cmd, protocol.CommandRead{})
 	m.mutex.Unlock()
 	m.publish(view)
-	go m.wait(cmd, proc)
+	if err == nil {
+		go m.wait(cmd, proc)
+	}
 	return view, nil
 }
 
@@ -157,11 +148,11 @@ func (m *Manager) wait(cmd *workspaceCommand, proc *exec.Cmd) {
 }
 
 func cancelLocked(cmd *workspaceCommand) {
-	if cmd.view.State == "running" {
+	if cmd.view.State == "running" || cmd.view.State == "starting" {
 		cmd.cancelled = true
-		procutil.StopAssignedProcess(cmd.process)
-	} else if cmd.view.State == "starting" {
-		cmd.cancelled = true
+		if cmd.view.State == "running" {
+			procutil.StopAssignedProcess(cmd.process)
+		}
 	}
 }
 

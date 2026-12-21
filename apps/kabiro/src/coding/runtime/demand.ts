@@ -35,12 +35,7 @@ export async function waitForRuntimeCondition(options: {
   requireWaiter?: boolean;
   sleep?: ((ms: number) => Promise<unknown>) | undefined;
   now?: () => number;
-  check: () =>
-    | Promise<"done" | "stop" | "wait" | "continue">
-    | "done"
-    | "stop"
-    | "wait"
-    | "continue";
+  check: () => Promise<"done" | "stop" | "wait"> | "done" | "stop" | "wait";
 }): Promise<boolean> {
   const now = options.now ?? Date.now;
   const deadline = now() + options.timeoutMS;
@@ -51,7 +46,6 @@ export async function waitForRuntimeCondition(options: {
     if (verdict === "stop" || options.signal?.aborted) return false;
     const remaining = deadline - now();
     if (remaining <= 0 || (options.requireWaiter && !options.hub?.waitForUpdate)) return false;
-    if (verdict === "continue") continue;
     const waitMS =
       delayMS !== undefined
         ? Math.min(delayMS, Math.max(options.minWaitMS ?? 0, remaining))
@@ -129,13 +123,12 @@ export function createRuntimeDemand(
 ) {
   const inflight = new Map<string, Promise<{ state: string; failure: string | null } | null>>();
   const getAttempt = (id: string) => {
-    let p = inflight.get(id);
-    if (!p) {
-      p = runtime.get(id).finally(() => {
-        if (inflight.get(id) === p) inflight.delete(id);
-      });
-      inflight.set(id, p);
-    }
+    const existing = inflight.get(id);
+    if (existing) return existing;
+    const p = runtime.get(id).finally(() => {
+      if (inflight.get(id) === p) inflight.delete(id);
+    });
+    inflight.set(id, p);
     return p;
   };
   return (attemptID: string, userID: string) =>

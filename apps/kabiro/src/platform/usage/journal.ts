@@ -62,74 +62,80 @@ const addCounters = (t: UsageTotals, c: UsageCounters, step: number): UsageTotal
   cacheWrite: t.cacheWrite + (c.cacheWrite ?? 0),
 });
 
-export function createUsageJournal(database: Database) {
-  const { db } = database;
-  const notify = (projectId: string | null | undefined) =>
-    notifyInvalidation(db, [
-      { projectId: SYSTEM_PROJECT_ID, scope: "usage" },
-      ...(projectId ? [{ projectId, scope: "usage" as const }] : []),
-    ]);
+const notifyUsage = (db: Database["db"], projectId: string | null | undefined) =>
+  notifyInvalidation(db, [
+    { projectId: SYSTEM_PROJECT_ID, scope: "usage" },
+    ...(projectId ? [{ projectId, scope: "usage" as const }] : []),
+  ]);
 
+async function upsertUsage(
+  db: Database["db"],
+  op: UsageOperation,
+  totals?: Partial<UsageTotals>,
+  settle = false,
+) {
+  const [row] = await db
+    .insert(usageOperation)
+    .values({
+      id: op.id,
+      projectId: op.projectID,
+      userId: op.userID,
+      purpose: op.purpose,
+      provider: op.provider,
+      model: op.model,
+      steps: Math.max(0, Math.trunc(totals?.steps ?? 0)),
+      inputTokens: toBigInt(totals?.input),
+      outputTokens: toBigInt(totals?.output),
+      cacheReadTokens: toBigInt(totals?.cacheRead),
+      cacheWriteTokens: toBigInt(totals?.cacheWrite),
+      settledAt: settle ? new Date() : null,
+    })
+    .onConflictDoUpdate({
+      target: usageOperation.id,
+      set: {
+        steps: expression`GREATEST(${usageOperation.steps}, EXCLUDED.steps)`,
+        inputTokens: expression`GREATEST(${usageOperation.inputTokens}, EXCLUDED.input_tokens)`,
+        outputTokens: expression`GREATEST(${usageOperation.outputTokens}, EXCLUDED.output_tokens)`,
+        cacheReadTokens: expression`GREATEST(${usageOperation.cacheReadTokens}, EXCLUDED.cache_read_tokens)`,
+        cacheWriteTokens: expression`GREATEST(${usageOperation.cacheWriteTokens}, EXCLUDED.cache_write_tokens)`,
+        ...(settle
+          ? { settledAt: expression`COALESCE(${usageOperation.settledAt}, EXCLUDED.settled_at)` }
+          : {}),
+      },
+    })
+    .returning({ projectId: usageOperation.projectId });
+  if (settle && row) await notifyUsage(db, row.projectId);
+}
+
+async function settleUsage(db: Database["db"], operationID: string) {
+  const [row] = await db
+    .update(usageOperation)
+    .set({ settledAt: expression`now()` })
+    .where(and(eq(usageOperation.id, operationID), isNull(usageOperation.settledAt)))
+    .returning({ projectId: usageOperation.projectId });
+  if (row) await notifyUsage(db, row.projectId);
+}
+
+export function createUsageJournal({ db }: Database) {
   return {
-    async upsert(
-      op: UsageOperation,
-      totals?: Partial<UsageTotals>,
-      options?: { settle?: boolean },
-    ) {
-      const [row] = await db
-        .insert(usageOperation)
-        .values({
-          id: op.id,
-          projectId: op.projectID,
-          userId: op.userID,
-          purpose: op.purpose,
-          provider: op.provider,
-          model: op.model,
-          steps: Math.max(0, Math.trunc(totals?.steps ?? 0)),
-          inputTokens: toBigInt(totals?.input),
-          outputTokens: toBigInt(totals?.output),
-          cacheReadTokens: toBigInt(totals?.cacheRead),
-          cacheWriteTokens: toBigInt(totals?.cacheWrite),
-          settledAt: options?.settle ? new Date() : null,
-        })
-        .onConflictDoUpdate({
-          target: usageOperation.id,
-          set: {
-            steps: expression`GREATEST(${usageOperation.steps}, EXCLUDED.steps)`,
-            inputTokens: expression`GREATEST(${usageOperation.inputTokens}, EXCLUDED.input_tokens)`,
-            outputTokens: expression`GREATEST(${usageOperation.outputTokens}, EXCLUDED.output_tokens)`,
-            cacheReadTokens: expression`GREATEST(${usageOperation.cacheReadTokens}, EXCLUDED.cache_read_tokens)`,
-            cacheWriteTokens: expression`GREATEST(${usageOperation.cacheWriteTokens}, EXCLUDED.cache_write_tokens)`,
-            ...(options?.settle
-              ? {
-                  settledAt: expression`COALESCE(${usageOperation.settledAt}, EXCLUDED.settled_at)`,
-                }
-              : {}),
-          },
-        })
-        .returning({ projectId: usageOperation.projectId });
-      if (options?.settle && row) await notify(row.projectId);
-    },
-    async settle(operationID: string) {
-      const [row] = await db
-        .update(usageOperation)
-        .set({ settledAt: expression`now()` })
-        .where(and(eq(usageOperation.id, operationID), isNull(usageOperation.settledAt)))
-        .returning({ projectId: usageOperation.projectId });
-      if (row) await notify(row.projectId);
-    },
+    upsert: (op: UsageOperation, totals?: Partial<UsageTotals>, options?: { settle?: boolean }) =>
+      upsertUsage(db, op, totals, options?.settle),
+    settle: (operationID: string) => settleUsage(db, operationID),
     async prune(now = new Date()): Promise<boolean> {
       const cutoff = expression`${now.toISOString()}::timestamptz - interval '13 months'`;
-      const deleted = await db
-        .delete(usageOperation)
-        .where(and(isNotNull(usageOperation.settledAt), lt(usageOperation.createdAt, cutoff)))
-        .returning({ id: usageOperation.id });
-      return deleted.length > 0;
+      return (
+        (
+          await db
+            .delete(usageOperation)
+            .where(and(isNotNull(usageOperation.settledAt), lt(usageOperation.createdAt, cutoff)))
+            .returning({ id: usageOperation.id })
+        ).length > 0
+      );
     },
   };
 }
 
-function parseRawCounters(cur: Record<string, unknown>, provider: string): UsageCounters {
+function rawModelCounters(cur: Record<string, unknown>, provider: string): UsageCounters {
   if (provider === "anthropic" && "input_tokens" in cur)
     return {
       input: int(cur["input_tokens"]) ?? null,
@@ -184,23 +190,22 @@ function modelCounters(usage: unknown, provider: string): UsageCounters {
     };
   let cur: Record<string, unknown> | undefined = u;
   for (let i = 0; i < 3 && cur?.["raw"] !== undefined; i++) cur = obj(cur["raw"]);
-  return cur ? parseRawCounters(cur, provider) : unknownCounters();
+  return cur ? rawModelCounters(cur, provider) : unknownCounters();
 }
 
-export function recordedModelUsage(database: Database, input: UsageOperation): ModelUsageSink {
-  const journal = createUsageJournal(database);
+export function recordedModelUsage({ db }: Database, input: UsageOperation): ModelUsageSink {
   const seen = new Set<string>();
   let totals = zeroTotals();
   return {
-    begin: () => journal.upsert(input),
+    begin: () => upsertUsage(db, input),
     async record(value) {
-      if (seen.has(value.eventID)) return;
-      const next = addCounters(totals, value.counters, value.source === "unobserved" ? 0 : 1);
-      await journal.upsert(input, next);
+      if (value.source === "unobserved" || seen.has(value.eventID)) return;
+      const next = addCounters(totals, value.counters, 1);
+      await upsertUsage(db, input, next);
       seen.add(value.eventID);
       totals = next;
     },
-    settle: () => journal.upsert(input, totals, { settle: true }),
+    settle: () => upsertUsage(db, input, totals, true),
   };
 }
 
@@ -227,16 +232,7 @@ export function createModelUsage(
     },
     async finish(failed = false) {
       if (!started || finished) return;
-      const outcome = signal.aborted ? "interrupted" : failed ? "failed" : "completed";
-      if (ordinal === 0 || failed || signal.aborted)
-        await sink?.record({
-          eventID: "unobserved",
-          source: "unobserved",
-          outcome,
-          counters: unknownCounters(),
-          occurredAt: new Date().toISOString(),
-        });
-      await sink?.settle(outcome);
+      await sink?.settle(signal.aborted ? "interrupted" : failed ? "failed" : "completed");
       finished = true;
     },
   };
@@ -254,22 +250,22 @@ export function openCodeUsageEntry(event: SessionLogOutput, sessionID: string): 
     return null;
   const v = obj(event.data.tokens);
   const c = obj(v?.["cache"]);
-  const nums = [v?.["input"], v?.["output"], v?.["reasoning"], c?.["read"], c?.["write"]].map(int);
-  const counters: UsageCounters = nums.every((n): n is number => n !== undefined)
-    ? (() => {
-        const [inTok, outTok, reasoning, cacheRead, cacheWrite] = nums as [
-          number,
-          number,
-          number,
-          number,
-          number,
-        ];
-        const output = outTok + reasoning;
-        return inTok + output + cacheRead + cacheWrite && Number.isSafeInteger(output)
-          ? { input: inTok, output, reasoning, cacheRead, cacheWrite }
-          : unknownCounters();
-      })()
-    : unknownCounters();
+  const [inTok, outTok, reasoning, cacheRead, cacheWrite] = [
+    v?.["input"],
+    v?.["output"],
+    v?.["reasoning"],
+    c?.["read"],
+    c?.["write"],
+  ].map(int);
+  const output = outTok !== undefined && reasoning !== undefined ? outTok + reasoning : undefined;
+  const valid =
+    inTok !== undefined &&
+    output !== undefined &&
+    reasoning !== undefined &&
+    cacheRead !== undefined &&
+    cacheWrite !== undefined &&
+    inTok + output + cacheRead + cacheWrite > 0 &&
+    Number.isSafeInteger(output);
   return {
     eventID: event.id,
     source:
@@ -281,35 +277,28 @@ export function openCodeUsageEntry(event: SessionLogOutput, sessionID: string): 
       (event.type === "session.step.ended" && event.data.finish === "error")
         ? "failed"
         : "completed",
-    counters,
+    counters: valid
+      ? { input: inTok, output, reasoning, cacheRead, cacheWrite }
+      : unknownCounters(),
     occurredAt: new Date(event.created).toISOString(),
   };
 }
 
-async function drainCursor(
-  sessionID: string,
-  log: () => AsyncIterable<SessionLogOutput>,
-  state: { after: number; totals: UsageTotals; seen: Set<string> },
-): Promise<UsageTotals> {
-  for await (const event of log()) {
-    if (event.type === "log.synced") {
-      if (typeof event.seq === "number" && event.seq > state.after) state.after = event.seq;
-      return state.totals;
-    }
-    if (typeof event.durable?.seq === "number" && event.durable.seq > state.after)
-      state.after = event.durable.seq;
-    const item = openCodeUsageEntry(event, sessionID);
-    if (!item || state.seen.has(item.eventID)) continue;
-    state.seen.add(item.eventID);
-    state.totals = addCounters(state.totals, item.counters, 1);
+export async function drainOpenCodeUsage(input: {
+  sessionID: string;
+  log(): AsyncIterable<SessionLogOutput>;
+}): Promise<UsageTotals> {
+  let totals = zeroTotals();
+  const seen = new Set<string>();
+  for await (const event of input.log()) {
+    if (event.type === "log.synced") return totals;
+    const item = openCodeUsageEntry(event, input.sessionID);
+    if (!item || seen.has(item.eventID)) continue;
+    seen.add(item.eventID);
+    totals = addCounters(totals, item.counters, 1);
   }
   throw new Error("Usage log ended before its replay watermark");
 }
-
-export const drainOpenCodeUsage = (input: {
-  sessionID: string;
-  log(): AsyncIterable<SessionLogOutput>;
-}) => drainCursor(input.sessionID, input.log, { after: 0, totals: zeroTotals(), seen: new Set() });
 
 export async function listOpenCodeSessionTree(
   client: {
@@ -324,8 +313,7 @@ export async function listOpenCodeSessionTree(
 ): Promise<string[]> {
   const result = [root];
   const seen = new Set(result);
-  let frontier = [root];
-  while (frontier.length > 0) {
+  for (let frontier = [root]; frontier.length > 0; ) {
     const levels: string[][] = Array.from({ length: frontier.length }, () => []);
     await runBounded(frontier, 4, async (parentID, index) => {
       for (let cursor: string | undefined; ; ) {
@@ -333,12 +321,11 @@ export async function listOpenCodeSessionTree(
           { parentID, limit: 100, ...(cursor ? { cursor } : {}) },
           { signal: AbortSignal.timeout(5_000) },
         );
-        for (const child of page.data) {
+        for (const child of page.data)
           if (!seen.has(child.id)) {
             seen.add(child.id);
             levels[index]?.push(child.id);
           }
-        }
         cursor = page.cursor.next ?? undefined;
         if (!cursor) break;
       }
@@ -349,10 +336,7 @@ export async function listOpenCodeSessionTree(
   return result;
 }
 
-export function createRecordedOpenCodeUsage(database: ReturnType<typeof createDatabase>) {
-  const { db } = database;
-  const journal = createUsageJournal(database);
-  const cursors = new Map<string, { after: number; totals: UsageTotals; seen: Set<string> }>();
+export function createRecordedOpenCodeUsage({ db }: ReturnType<typeof createDatabase>) {
   const attemptOps = (attemptID: string) =>
     activeRuns
       .all()
@@ -390,22 +374,14 @@ export function createRecordedOpenCodeUsage(database: ReturnType<typeof createDa
     const sessions = sessionIDs ?? (await listOpenCodeSessionTree(client, root));
     const perSession: UsageTotals[] = [];
     await runBounded(sessions, 4, async (sessionID, index) => {
-      const key = `${operationID}:${sessionID}`;
-      let state = cursors.get(key);
-      if (!state) {
-        if (cursors.size >= 512) cursors.delete(cursors.keys().next().value as string);
-        state = { after: 0, totals: zeroTotals(), seen: new Set() };
-        cursors.set(key, state);
-      }
-      perSession[index] = await drainCursor(
+      perSession[index] = await drainOpenCodeUsage({
         sessionID,
-        () =>
+        log: () =>
           client.session.log(
-            { sessionID, after: state.after, follow: false },
+            { sessionID, after: 0, follow: false },
             { signal: AbortSignal.timeout(5_000) },
           ),
-        state,
-      );
+      });
     });
     const t = zeroTotals();
     for (const part of perSession) for (const k of TOTAL_KEYS) t[k] += part?.[k] ?? 0;
@@ -424,14 +400,11 @@ export function createRecordedOpenCodeUsage(database: ReturnType<typeof createDa
   return {
     drain: (turnID: string, client: OpenCodeClient, root: string, sessionIDs?: readonly string[]) =>
       drainSessions(`turn:${turnID}`, client, root, sessionIDs),
-    async settle(turnID: string) {
-      await journal.settle(`turn:${turnID}`);
-      for (const k of cursors.keys()) if (k.startsWith(`turn:${turnID}:`)) cursors.delete(k);
-    },
+    settle: (turnID: string) => settleUsage(db, `turn:${turnID}`),
     async prepare(turnID: string) {
       const run = activeRuns.get(turnID);
       if (!run) throw new Error("Usage needs an admitted Build turn");
-      await journal.upsert({
+      await upsertUsage(db, {
         id: `turn:${turnID}`,
         projectID: run.projectId,
         userID: run.userId,
@@ -440,15 +413,15 @@ export function createRecordedOpenCodeUsage(database: ReturnType<typeof createDa
         model: run.modelId,
       });
     },
-    async preparePersonal(input: {
+    preparePersonal: async (input: {
       operationID: string;
       projectID: string;
       userID: string | null;
       purpose?: "coding" | undefined;
       modelID: string;
       modelConnection?: { connectionID: string; version: number } | undefined;
-    }) {
-      await journal.upsert({
+    }) =>
+      upsertUsage(db, {
         id: input.operationID,
         projectID: input.projectID,
         userID: input.userID,
@@ -458,8 +431,7 @@ export function createRecordedOpenCodeUsage(database: ReturnType<typeof createDa
           process.env["KABIRO_MODEL_PROVIDER"]?.trim() || "openai",
         ),
         model: input.modelID,
-      });
-    },
+      }),
     async settlePersonal(operationID: string, client: OpenCodeClient, root: string) {
       const [admitted] = await db
         .select({ id: usageOperation.id })
@@ -467,14 +439,13 @@ export function createRecordedOpenCodeUsage(database: ReturnType<typeof createDa
         .where(and(eq(usageOperation.id, operationID), isNull(usageOperation.settledAt)));
       if (!admitted) return;
       await drainSessions(operationID, client, root).catch(() => {});
-      await journal.settle(operationID);
+      await settleUsage(db, operationID);
     },
     async drainAttempt(attemptID: string, client: OpenCodeClient) {
-      for (const op of attemptOps(attemptID))
-        await drainSessions(`turn:${op.turnID}`, client, op.sessionID);
+      for (const op of attemptOps(attemptID)) await drainSessions(op.id, client, op.sessionID);
     },
     async markUnavailable(attemptID: string) {
-      for (const op of attemptOps(attemptID)) await journal.settle(op.id);
+      for (const op of attemptOps(attemptID)) await settleUsage(db, op.id);
     },
   };
 }

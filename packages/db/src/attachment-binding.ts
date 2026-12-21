@@ -2,15 +2,7 @@ import { asc, inArray } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
 import { attachment } from "#db/schema";
 import { attachmentIDs } from "#domain/conversation";
-
-class AttachmentContextError extends Error {
-  readonly code = "23514";
-
-  constructor(message = "Attachment is unavailable in this document context") {
-    super(message);
-    this.name = "AttachmentContextError";
-  }
-}
+import { CommandError } from "../../../apps/kabiro/src/shared/command-error";
 
 export async function bindAttachmentReferencesIn(
   db: DbExecutor,
@@ -42,11 +34,9 @@ export async function bindAttachmentReferencesIn(
       asset.projectId !== input.projectId ||
       asset.state !== "ready" ||
       (asset.ownerId !== input.actorId && !asset.shared)
-    ) {
-      throw new AttachmentContextError();
-    }
+    )
+      throw new CommandError("conflict", "Attachment is unavailable in this document context");
   }
-  if (input.shared) {
+  if (input.shared)
     await db.update(attachment).set({ shared: true }).where(inArray(attachment.id, ids));
-  }
 }

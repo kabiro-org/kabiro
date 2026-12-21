@@ -54,11 +54,14 @@ describe("access profile, runtime grants, IDE edge, and previews", () => {
         return allow
           ? [
               {
-                projectId: PROJECT_ID,
+                projectID: PROJECT_ID,
+                kind: "ticket",
+                ownerID: null,
+                accountID: USER_A,
+                disabledAt: null,
                 administratorSince: new Date(),
                 role: null,
-                workspaceKind: "change",
-                workspaceOwnerId: null,
+                manageProject: false,
               },
             ]
           : [];

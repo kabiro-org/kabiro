@@ -110,29 +110,6 @@ export async function inputAssignmentsIn(
   return assignments;
 }
 
-export async function inputTicketAssignmentsIn(
-  database: Database,
-  db: DbExecutor,
-  ticketId: string,
-  projectId: string,
-  userId: string,
-) {
-  const [policy] = await db
-    .select({ sourceAssignments: monitoringHook.sourceAssignments })
-    .from(monitoringIncident)
-    .innerJoin(monitoringHook, eq(monitoringHook.id, monitoringIncident.hookId))
-    .where(
-      and(eq(monitoringIncident.ticketId, ticketId), eq(monitoringIncident.projectId, projectId)),
-    );
-  return resolveRetained(
-    database,
-    db,
-    policy ? retainedInputAssignments(policy) : [],
-    projectId,
-    userId,
-  );
-}
-
 export async function monitoringAuthorityIn(
   database: Database,
   db: DbExecutor,

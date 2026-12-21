@@ -1,11 +1,12 @@
 import type { JSX } from "@solidjs/web";
-import { createSignal, createStore, For, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import { checkPasswordChange, passwordChangeMessage, passwordPolicy } from "#domain/identity";
 import type { UserSSHKeyView } from "#domain/workspace";
 import {
   isLocalePreference,
   localePreference,
   setLocalePreference,
+  type TranslationKey,
   t,
 } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
@@ -193,11 +194,11 @@ function PasswordChange() {
   const pw = (
     id: string,
     name: string,
-    label: string,
+    labelKey: TranslationKey,
     ac: "current-password" | "new-password",
     bounded = false,
   ) => (
-    <SettingsField for={id} label={label}>
+    <SettingsField for={id} label={t(labelKey)}>
       <Input
         id={id}
         name={name}
@@ -270,21 +271,21 @@ function PasswordChange() {
           {pw(
             "password-current",
             "currentPassword",
-            t("settingsCore.passwordCurrentLabel"),
+            "settingsCore.passwordCurrentLabel",
             "current-password",
           )}
           <div class="grid grid-cols-2 gap-3 max-[640px]:grid-cols-1">
             {pw(
               "password-newPassword",
               "newPassword",
-              t("settingsCore.passwordNewLabel"),
+              "settingsCore.passwordNewLabel",
               "new-password",
               true,
             )}
             {pw(
               "password-confirmPassword",
               "confirmPassword",
-              t("settingsCore.passwordConfirmLabel"),
+              "settingsCore.passwordConfirmLabel",
               "new-password",
               true,
             )}
@@ -331,7 +332,8 @@ export function SecuritySettings(props: {
     },
     fallbackError: t("settingsCore.securityLoadFailed"),
   });
-  const [sshDraft, setSshDraft] = createStore({ title: "", publicKey: "" });
+  const [sshTitle, setSshTitle] = createSignal("");
+  const [sshPublicKey, setSshPublicKey] = createSignal("");
   const [patName, setPatName] = createSignal("");
   const [createdToken, setCreatedToken] = createSignal<string | null>(null);
   const [confirm, setConfirm] = createSignal(false);
@@ -422,18 +424,21 @@ export function SecuritySettings(props: {
             t("settingsCore.sshKeysSaveFailed"),
             t("settingsCore.sshKeysRemoveFailed"),
           ]}
-          canSubmit={Boolean(sshDraft.publicKey.trim())}
+          canSubmit={Boolean(sshPublicKey().trim())}
           load={(opts) => listSSHKeys({ ...opts })}
           create={() =>
             addSSHKey({
               data: {
-                title: sshDraft.title.trim() || undefined,
-                publicKey: sshDraft.publicKey.trim(),
+                title: sshTitle().trim() || undefined,
+                publicKey: sshPublicKey().trim(),
               },
             })
           }
           remove={(id) => removeSSHKey({ data: id })}
-          reset={() => setSshDraft((s) => void Object.assign(s, { title: "", publicKey: "" }))}
+          reset={() => {
+            setSshTitle("");
+            setSshPublicKey("");
+          }}
           fields={(busy) => (
             <>
               <SettingsField
@@ -445,14 +450,10 @@ export function SecuritySettings(props: {
                   id="ssh-key-title"
                   type="text"
                   maxlength={80}
-                  value={sshDraft.title}
+                  value={sshTitle()}
                   placeholder={t("settingsCore.sshKeysTitlePlaceholder")}
                   disabled={busy()}
-                  onValueChange={(title) =>
-                    setSshDraft((s) => {
-                      s.title = title;
-                    })
-                  }
+                  onValueChange={setSshTitle}
                 />
               </SettingsField>
               <SettingsField
@@ -464,15 +465,11 @@ export function SecuritySettings(props: {
                   id="ssh-key-public"
                   rows={3}
                   required
-                  value={sshDraft.publicKey}
+                  value={sshPublicKey()}
                   placeholder={t("settingsCore.sshKeysPublicKeyPlaceholder")}
                   disabled={busy()}
                   class="font-mono text-xs"
-                  onValueChange={(publicKey) =>
-                    setSshDraft((s) => {
-                      s.publicKey = publicKey;
-                    })
-                  }
+                  onValueChange={setSshPublicKey}
                 />
               </SettingsField>
             </>

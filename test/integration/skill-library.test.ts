@@ -3,7 +3,6 @@ import { z } from "zod";
 import { type SkillContent, skillRevisionInput } from "#domain/skills-and-mcp";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import { prepareBuildRun } from "../../apps/kabiro/src/agents/agent/prepare-run";
-import { createOpenCodeClient } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
 import { createProjectAgentController } from "../../apps/kabiro/src/agents/orchestrator/controller";
 import { createSkillController } from "../../apps/kabiro/src/agents/skills/controller";
 import { starterSkills } from "../../apps/kabiro/src/agents/skills/starters";
@@ -169,15 +168,6 @@ test(
           await cur.requested;
           const run = activeRuns.byCommand(cmdID);
           expect(run?.skillRevisionIds).toEqual([revID]);
-          const native = createOpenCodeClient((req, path) =>
-            cur.hub.request(cur.attemptID, "agent", req, path),
-          );
-          const entries = await native.session.instructions.entry.list({
-            sessionID: cur.sessionID,
-          });
-          expect(entries).toHaveLength(1);
-          expect(entries[0]?.key).toBe(`kabiro-skill-kabiro-${revID}`);
-          expect(entries[0]?.value).toContain(buildContent.instructions);
           cur.finish();
           cur.release();
           await eventually(
@@ -197,7 +187,6 @@ test(
             "base64",
           ).toString();
           expect(manifestBody).toContain(buildContent.instructions);
-          expect(entries).toEqual([{ key: `kabiro-skill-kabiro-${revID}`, value: manifestBody }]);
         },
       );
 
@@ -233,9 +222,18 @@ test(
                 ],
               }
             : {
-                content: JSON.stringify({
-                  output: { kind: "answer", message: "Checklist loaded.", citations: [] },
-                }),
+                toolCalls: [
+                  {
+                    id: "obj",
+                    type: "function",
+                    function: {
+                      name: "generate_object",
+                      arguments: JSON.stringify({
+                        output: { kind: "answer", message: "Checklist loaded.", citations: [] },
+                      }),
+                    },
+                  },
+                ],
               },
         );
       });

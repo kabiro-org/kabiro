@@ -164,10 +164,6 @@ export function createKnowledgeController(
             )
               return { skip: true, result: undefined };
             const [nextId, now] = [crypto.randomUUID(), new Date().toISOString()];
-            const resumable =
-              prev?.state === "failed" && prev.sourceCommitSha === current.commitSha
-                ? (prev.pageCount ?? 0)
-                : 0;
             return {
               state: {
                 ...state,
@@ -176,7 +172,7 @@ export function createKnowledgeController(
                   projectId: projectID,
                   state: "pending",
                   sourceCommitSha: current.commitSha,
-                  pageCount: resumable > 0 ? resumable : null,
+                  pageCount: null,
                   failure: null,
                   createdBy: userID,
                   ...(automatic ? { automatic: true } : {}),

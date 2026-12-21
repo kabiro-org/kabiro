@@ -1,4 +1,3 @@
-export type { createBuildBrowserController } from "./browser-controller";
 export type { createAgentController } from "./controller";
 export {
   extractOpenCodeMessageContent,

@@ -47,21 +47,7 @@ export {
 type Database = ReturnType<typeof createDatabase>;
 type OpenCodeClient = ReturnType<typeof createAttemptOpenCodeClient>;
 type SessionRow = Awaited<ReturnType<typeof loadPersonalSessions>>[number];
-type PersonalCodingDeps = Partial<{
-  clientFor: (attemptID: string) => OpenCodeClient;
-  resolveWorkspace: typeof resolvePersonalWorkspace;
-  resolveModel: typeof resolveCodingModel;
-  loadSessions: (database: Database, workspaceID: string) => Promise<SessionRow[]>;
-  readGitStatus: typeof readPersonalGitStatus;
-  prepareUsage: (input: {
-    operationID: string;
-    projectID: string;
-    userID: string;
-    modelID: string;
-    modelConnection?: { connectionID: string; version: number } | undefined;
-  }) => Promise<void>;
-  settleUsage: (operationID: string, client: OpenCodeClient, root: string) => Promise<void>;
-}>;
+type ViewInput = z.input<typeof personalCodingViewInput>;
 
 const mapSessionSummaries = (
   rows: ReadonlyArray<Pick<SessionRow, "id" | "title" | "state" | "updatedAt">>,
@@ -72,10 +58,12 @@ const mapSessionSummaries = (
     state: s.state,
     updatedAt: s.updatedAt.toISOString(),
   }));
+
 const pickSession = (sessions: readonly SessionRow[], id?: string, matchOC = false) =>
   !id
     ? sessions[0]
     : (sessions.find((s) => s.id === id || (matchOC && s.opencodeSessionId === id)) ?? sessions[0]);
+
 const offlineWorkspaceState = (state: string | null) =>
   isRuntimeStartingState(state) || state === "ready"
     ? ("waking" as const)
@@ -86,19 +74,34 @@ const offlineWorkspaceState = (state: string | null) =>
 export function createPersonalCoding(
   database: Database,
   hub: Pick<RuntimeHub, "connected" | "request" | "parentOperation">,
-  deps?: PersonalCodingDeps,
+  deps?: Partial<{
+    clientFor: (attemptID: string) => OpenCodeClient;
+    resolveWorkspace: typeof resolvePersonalWorkspace;
+    resolveModel: typeof resolveCodingModel;
+    loadSessions: (database: Database, workspaceID: string) => Promise<SessionRow[]>;
+    readGitStatus: typeof readPersonalGitStatus;
+    prepareUsage: Parameters<
+      ReturnType<typeof createRecordedOpenCodeUsage>["preparePersonal"]
+    >[0] extends infer P
+      ? (input: P) => Promise<void>
+      : never;
+    settleUsage: (operationID: string, client: OpenCodeClient, root: string) => Promise<void>;
+  }>,
 ) {
   const modelSettings = createModelSettingsController(database);
   const git = createPersonalGit(database, hub);
-  const openCodeUsage = createRecordedOpenCodeUsage(database);
-  const clientFor = deps?.clientFor ?? ((id: string) => createAttemptOpenCodeClient(hub, id));
-  const settleUsage =
-    deps?.settleUsage ?? ((op, client, root) => openCodeUsage.settlePersonal(op, client, root));
-  const resolveWorkspace = deps?.resolveWorkspace ?? resolvePersonalWorkspace;
-  const resolveModel = deps?.resolveModel ?? resolveCodingModel;
-  const loadSessions = deps?.loadSessions ?? loadPersonalSessions;
-  const readGitStatus = deps?.readGitStatus ?? readPersonalGitStatus;
-  const prepareUsage = deps?.prepareUsage ?? ((i) => openCodeUsage.preparePersonal(i));
+  const usage = createRecordedOpenCodeUsage(database);
+  const d = {
+    clientFor: (id: string) => createAttemptOpenCodeClient(hub, id),
+    resolveWorkspace: resolvePersonalWorkspace,
+    resolveModel: resolveCodingModel,
+    loadSessions: loadPersonalSessions,
+    readGitStatus: readPersonalGitStatus,
+    prepareUsage: (i: Parameters<typeof usage.preparePersonal>[0]) => usage.preparePersonal(i),
+    settleUsage: (op: string, client: OpenCodeClient, root: string) =>
+      usage.settlePersonal(op, client, root),
+    ...deps,
+  };
 
   const isReady = (
     t: { attemptID: string | null; attemptState: string | null },
@@ -107,22 +110,25 @@ export function createPersonalCoding(
     Boolean(
       t.attemptID && (!requireReady || t.attemptState === "ready") && hub.connected(t.attemptID),
     );
-  const loadScope = async (
-    userID: string,
-    workspaceID: string,
-    raw?: z.input<typeof personalCodingViewInput>,
-  ) => ({
+
+  const loadScope = async (userID: string, workspaceID: string, raw?: ViewInput) => ({
     options: personalCodingViewInput.parse(raw ?? {}),
-    target: await resolveWorkspace(database, workspaceID, userID),
+    target: await d.resolveWorkspace(database, workspaceID, userID),
   });
+
+  const updateSession = (id: string, values: Partial<typeof workspaceCodingSession.$inferInsert>) =>
+    database.db
+      .update(workspaceCodingSession)
+      .set({ ...values, updatedAt: query`now()` })
+      .where(eq(workspaceCodingSession.id, id));
 
   async function readView(
     userID: string,
     workspaceID: string,
-    raw?: z.input<typeof personalCodingViewInput>,
+    raw?: ViewInput,
   ): Promise<PersonalCodingView> {
     const { options, target } = await loadScope(userID, workspaceID, raw);
-    const sessions = await loadSessions(database, workspaceID);
+    const sessions = await d.loadSessions(database, workspaceID);
     const active = pickSession(sessions, options.sessionId);
     const base = {
       workspaceID,
@@ -143,7 +149,7 @@ export function createPersonalCoding(
         branch: null,
         canUndoLast: Boolean(active?.lastCheckpointTree),
       };
-    const client = clientFor(target.attemptID);
+    const client = d.clientFor(target.attemptID);
     const [live, gitStatus, pendingForm] = await Promise.all([
       active
         ? readOpenCodeSessionLive(
@@ -153,26 +159,23 @@ export function createPersonalCoding(
             active.lastCheckpointTree,
           )
         : Promise.resolve({ state: "idle" as const, messages: [], checkpoint: null }),
-      readGitStatus(git, workspaceID, userID),
+      d.readGitStatus(git, workspaceID, userID),
       active ? readPendingForm(client, active.opencodeSessionId) : Promise.resolve(null),
     ]);
     if (active?.state === "working" && live.state === "idle") {
       if (active.activePromptId)
-        await settleUsage(
-          `personal:${active.id}:${active.activePromptId}`,
-          client,
-          active.opencodeSessionId,
-        ).catch(() => {});
-      await database.db
-        .update(workspaceCodingSession)
-        .set({
-          state: "idle",
-          activePromptId: null,
-          ...(live.checkpoint ? { lastCheckpointTree: live.checkpoint } : {}),
-          updatedAt: query`now()`,
-        })
-        .where(eq(workspaceCodingSession.id, active.id))
-        .catch(() => {});
+        await d
+          .settleUsage(
+            `personal:${active.id}:${active.activePromptId}`,
+            client,
+            active.opencodeSessionId,
+          )
+          .catch(() => {});
+      await updateSession(active.id, {
+        state: "idle",
+        activePromptId: null,
+        ...(live.checkpoint ? { lastCheckpointTree: live.checkpoint } : {}),
+      }).catch(() => {});
       await notifyPersonalWorkspaceInvalidation(database.db, { workspaceId: workspaceID }).catch(
         () => {},
       );
@@ -248,21 +251,19 @@ export function createPersonalCoding(
       | { kind: "reply"; input: z.infer<typeof personalCodingFormReplyInput> }
       | { kind: "cancel"; input: z.infer<typeof personalCodingFormCancelInput> },
   ): Promise<PersonalCodingView> {
-    const target = await resolveWorkspace(database, workspaceID, userID);
+    const target = await d.resolveWorkspace(database, workspaceID, userID);
     if (!isReady(target, true))
       throw new CommandError(
         "unavailable",
-        action.kind === "reply"
-          ? "Workspace must be awake to answer this question."
-          : "Workspace must be awake to dismiss this question.",
+        `Workspace must be awake to ${action.kind === "reply" ? "answer" : "dismiss"} this question.`,
       );
     const session = pickSession(
-      await loadSessions(database, workspaceID),
+      await d.loadSessions(database, workspaceID),
       action.input.sessionId,
       true,
     );
     if (!session) throw new CommandError("not-found", "Coding session not found.");
-    const formClient = clientFor(target.attemptID).session.form;
+    const formClient = d.clientFor(target.attemptID).session.form;
     const signal = AbortSignal.timeout(10_000);
     if (action.kind === "reply")
       await formClient.reply(
@@ -282,10 +283,7 @@ export function createPersonalCoding(
         },
         { signal },
       );
-    await database.db
-      .update(workspaceCodingSession)
-      .set({ state: "working", lastError: null, updatedAt: query`now()` })
-      .where(eq(workspaceCodingSession.id, session.id));
+    await updateSession(session.id, { state: "working", lastError: null });
     return notifyAndRead(userID, workspaceID, target.projectID, session.id);
   }
 
@@ -303,8 +301,8 @@ export function createPersonalCoding(
 
   return {
     async listSessions(userID: string, workspaceID: string) {
-      await resolveWorkspace(database, workspaceID, userID);
-      return mapSessionSummaries(await loadSessions(database, workspaceID));
+      await d.resolveWorkspace(database, workspaceID, userID);
+      return mapSessionSummaries(await d.loadSessions(database, workspaceID));
     },
     view: readView,
     async prompt(
@@ -313,19 +311,19 @@ export function createPersonalCoding(
       raw: z.input<typeof personalCodingPromptInput>,
     ): Promise<PersonalCodingView> {
       const input = personalCodingPromptInput.parse(raw);
-      const target = await resolveWorkspace(database, workspaceID, userID);
+      const target = await d.resolveWorkspace(database, workspaceID, userID);
       if (!isReady(target, true))
         throw new CommandError("unavailable", "Workspace is waking up — please retry in a moment.");
       const [resolvedModel, sessions] = await Promise.all([
-        resolveModel(database, modelSettings, target.projectID, userID),
-        loadSessions(database, workspaceID),
+        d.resolveModel(database, modelSettings, target.projectID, userID),
+        d.loadSessions(database, workspaceID),
       ]);
       const existing = pickSession(sessions, input.sessionId);
       const [rowID, sessionID, promptID, client] = [
         existing?.id ?? crypto.randomUUID(),
         existing?.opencodeSessionId ?? newSessionID(),
         newPromptID(),
-        clientFor(target.attemptID),
+        d.clientFor(target.attemptID),
       ];
 
       if (existing?.state === "working" && input.delivery === "steer") {
@@ -356,29 +354,23 @@ export function createPersonalCoding(
         codingReasoning: resolvedModel.codingReasoning ?? "medium",
         modelConnection: resolvedModel.modelConnection,
       });
-      const usageOperationID = `personal:${rowID}:${promptID}`;
-      await prepareUsage({
-        operationID: usageOperationID,
-        projectID: target.projectID,
-        userID,
-        modelID: resolvedModel.modelId,
-        modelConnection: resolvedModel.modelConnection,
-      }).catch(() => {});
-      const gitStatusPromise = readGitStatus(git, workspaceID, userID);
+      const usageOpID = `personal:${rowID}:${promptID}`;
+      await d
+        .prepareUsage({
+          operationID: usageOpID,
+          projectID: target.projectID,
+          userID,
+          modelID: resolvedModel.modelId,
+          modelConnection: resolvedModel.modelConnection,
+        })
+        .catch(() => {});
+      const gitStatusPromise = d.readGitStatus(git, workspaceID, userID);
       try {
         await sendPrompt(client, sessionID, promptID, input.text, input.delivery ?? "queue");
       } catch (cause) {
         const message = cause instanceof Error ? cause.message : "Could not send coding prompt";
-        await settleUsage(usageOperationID, client, sessionID).catch(() => {});
-        await database.db
-          .update(workspaceCodingSession)
-          .set({
-            state: "failed",
-            activePromptId: null,
-            lastError: message,
-            updatedAt: query`now()`,
-          })
-          .where(eq(workspaceCodingSession.id, rowID));
+        await d.settleUsage(usageOpID, client, sessionID).catch(() => {});
+        await updateSession(rowID, { state: "failed", activePromptId: null, lastError: message });
         await notifyPersonalCoding(database, target.projectID, workspaceID, userID);
         throw new CommandError("unavailable", message);
       }
@@ -440,16 +432,12 @@ export function createPersonalCoding(
         kind: "cancel",
         input: personalCodingFormCancelInput.parse(raw),
       }),
-    async stop(
-      userID: string,
-      workspaceID: string,
-      raw?: z.input<typeof personalCodingViewInput>,
-    ): Promise<PersonalCodingView> {
+    async stop(userID: string, workspaceID: string, raw?: ViewInput): Promise<PersonalCodingView> {
       const { options, target } = await loadScope(userID, workspaceID, raw);
-      const session = pickSession(await loadSessions(database, workspaceID), options.sessionId);
+      const session = pickSession(await d.loadSessions(database, workspaceID), options.sessionId);
       if (!session) return readView(userID, workspaceID, {});
       if (isReady(target, false)) {
-        const client = clientFor(target.attemptID);
+        const client = d.clientFor(target.attemptID);
         await client.session
           .interrupt(
             { sessionID: session.opencodeSessionId },
@@ -457,23 +445,18 @@ export function createPersonalCoding(
           )
           .catch(() => {});
         if (session.activePromptId)
-          await settleUsage(
-            `personal:${session.id}:${session.activePromptId}`,
-            client,
-            session.opencodeSessionId,
-          ).catch(() => {});
+          await d
+            .settleUsage(
+              `personal:${session.id}:${session.activePromptId}`,
+              client,
+              session.opencodeSessionId,
+            )
+            .catch(() => {});
       }
-      await database.db
-        .update(workspaceCodingSession)
-        .set({ state: "idle", activePromptId: null, updatedAt: query`now()` })
-        .where(eq(workspaceCodingSession.id, session.id));
+      await updateSession(session.id, { state: "idle", activePromptId: null });
       return notifyAndRead(userID, workspaceID, target.projectID, session.id);
     },
-    async reset(
-      userID: string,
-      workspaceID: string,
-      raw?: z.input<typeof personalCodingViewInput>,
-    ): Promise<PersonalCodingView> {
+    async reset(userID: string, workspaceID: string, raw?: ViewInput): Promise<PersonalCodingView> {
       const { target } = await loadScope(userID, workspaceID, raw);
       const id = crypto.randomUUID();
       await database.db.insert(workspaceCodingSession).values({
@@ -488,39 +471,36 @@ export function createPersonalCoding(
     async undoLast(
       userID: string,
       workspaceID: string,
-      raw?: z.input<typeof personalCodingViewInput>,
+      raw?: ViewInput,
     ): Promise<PersonalCodingView> {
       const { options, target } = await loadScope(userID, workspaceID, raw);
       if (!isReady(target, false))
         throw new CommandError("unavailable", "Workspace must be awake to undo the last turn.");
-      const session = pickSession(await loadSessions(database, workspaceID), options.sessionId);
+      const session = pickSession(await d.loadSessions(database, workspaceID), options.sessionId);
       if (!session?.lastCheckpointTree)
         throw new CommandError("conflict", "No previous turn checkpoint is available to undo.");
-      const [client, signal] = [clientFor(target.attemptID), AbortSignal.timeout(10_000)];
+      const [client, signal] = [d.clientFor(target.attemptID), AbortSignal.timeout(10_000)];
       await client.session.revert.stage(
         { sessionID: session.opencodeSessionId, messageID: session.lastCheckpointTree },
         { signal },
       );
       await client.session.revert.commit({ sessionID: session.opencodeSessionId }, { signal });
-      await database.db
-        .update(workspaceCodingSession)
-        .set({ lastCheckpointTree: null, updatedAt: query`now()` })
-        .where(eq(workspaceCodingSession.id, session.id));
+      await updateSession(session.id, { lastCheckpointTree: null });
       await notifyInvalidation(database.db, [{ projectId: target.projectID, scope: "system" }]);
       return notifyAndRead(userID, workspaceID, target.projectID, session.id);
     },
     async diffFile(userID: string, workspaceID: string, path: string) {
-      await resolveWorkspace(database, workspaceID, userID);
+      await d.resolveWorkspace(database, workspaceID, userID);
       return { path, diff: (await git.diff(workspaceID, userID, path)).diff };
     },
     async discard(
       userID: string,
       workspaceID: string,
       path?: string,
-      raw?: z.input<typeof personalCodingViewInput>,
+      raw?: ViewInput,
     ): Promise<PersonalCodingView> {
       const { options, target } = await loadScope(userID, workspaceID, raw);
-      const status = await readGitStatus(git, workspaceID, userID);
+      const status = await d.readGitStatus(git, workspaceID, userID);
       const matched = path ? (status?.files.filter((i) => i.path === path) ?? []) : [];
       const items = path
         ? matched.length
@@ -553,7 +533,7 @@ export function createPersonalCoding(
       raw?: z.input<typeof personalCodingShipInput>,
     ) {
       const input = personalCodingShipInput.parse(raw ?? {});
-      const target = await resolveWorkspace(database, workspaceID, userID);
+      const target = await d.resolveWorkspace(database, workspaceID, userID);
       if (!isReady(target, false))
         throw new CommandError("unavailable", "Workspace must be awake to ship changes.");
       return shipWorkspaceToReview(database, git, {

@@ -1,10 +1,49 @@
 import { createSignal, For, Show } from "solid-js";
-import type { ProjectSetupFields } from "#domain/project";
+import type { ProjectSetupFields, ProjectSetupView } from "#domain/project";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
-import type { createProjectSetupInteraction } from "./interaction";
+import { createSettingsAction } from "../../shared/settings-action";
+import { createSetupProject } from "../server-functions/platform";
 import { SetupConfigurationStatus, SetupReadiness } from "./settings";
+
+export function createProjectSetupInteraction() {
+  const [visible, setVisible] = createSignal(false);
+  const [created, setCreated] = createSignal<ProjectSetupView | undefined>(undefined);
+  const mutation = createSettingsAction({ fallbackError: t("settingsCore.setupUnavailable") });
+  return {
+    created,
+    visible,
+    pending: mutation.busy,
+    error: mutation.error,
+    setError: mutation.setError,
+    show: setVisible,
+    open: () => {
+      setVisible(true);
+      if (!mutation.busy()) mutation.clearError();
+    },
+    clear: () => {
+      setCreated(undefined);
+      mutation.clearError();
+    },
+    async create(fields: ProjectSetupFields, token: string | undefined, commandID: string) {
+      const result = await mutation.run(async () => {
+        const next = await createSetupProject({
+          data: {
+            commandID,
+            name: fields.name,
+            slug: fields.slug,
+            kind: fields.kind,
+            ...(fields.kind === "import" ? { sourceURL: fields.sourceURL } : {}),
+            ...(fields.kind === "import" && token ? { importToken: token } : {}),
+          },
+        });
+        if (!mutation.disposed()) setCreated(next);
+      });
+      return result.ok;
+    },
+  };
+}
 
 const slugify = (v: string) =>
   v
@@ -83,29 +122,31 @@ export function ProjectSetupPanel(props: {
               disabled={props.setup.pending()}
             >
               <For
-                each={[
-                  {
-                    kind: "starter" as const,
-                    label: t("settingsCore.setupKindStarterLabel"),
-                    detail: t("settingsCore.setupKindStarterDetail"),
-                  },
-                  {
-                    kind: "import" as const,
-                    label: t("settingsCore.setupKindImportLabel"),
-                    detail: t("settingsCore.setupKindImportDetail"),
-                  },
-                ]}
-                keyed={(c) => c.kind}
+                each={
+                  [
+                    [
+                      "starter",
+                      "settingsCore.setupKindStarterLabel",
+                      "settingsCore.setupKindStarterDetail",
+                    ],
+                    [
+                      "import",
+                      "settingsCore.setupKindImportLabel",
+                      "settingsCore.setupKindImportDetail",
+                    ],
+                  ] as const
+                }
+                keyed={([kind]) => kind}
               >
                 {(choice) => (
                   <button
                     type="button"
                     class="grid gap-2 text-left p-3 border border-line-default rounded-sm bg-input text-ink aria-pressed:border-river-deep aria-pressed:bg-accent"
-                    aria-pressed={fields().kind === choice().kind ? "true" : "false"}
-                    onClick={() => update({ kind: choice().kind })}
+                    aria-pressed={fields().kind === choice()[0] ? "true" : "false"}
+                    onClick={() => update({ kind: choice()[0] })}
                   >
-                    <strong>{choice().label}</strong>
-                    <span class="text-xs text-ink-muted">{choice().detail}</span>
+                    <strong>{t(choice()[1])}</strong>
+                    <span class="text-xs text-ink-muted">{t(choice()[2])}</span>
                   </button>
                 )}
               </For>

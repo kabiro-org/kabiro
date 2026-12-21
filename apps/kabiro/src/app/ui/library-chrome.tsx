@@ -1,11 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { For, Show } from "solid-js";
-import {
-  type LibraryCoverKey,
-  libraryCoverCatalog,
-  type SkillRole,
-  type SkillScope,
-} from "#domain/skills-and-mcp";
+import type { SkillRole, SkillScope } from "#domain/skills-and-mcp";
 import { t } from "../i18n/client";
 import { Checkbox } from "./checkbox";
 import { Icon } from "./icon";
@@ -105,22 +100,6 @@ const LibraryCoverImg = (props: { variant: "skill" | "mcp"; src: string; lazy?: 
     loading={props.lazy ? "lazy" : undefined}
     decoding="async"
   />
-);
-
-const LibraryCoverPicker = (props: {
-  coverKey?: LibraryCoverKey | null | undefined;
-  busy: boolean;
-  onSave: (key: LibraryCoverKey) => Promise<boolean>;
-}) => (
-  <div class="library-cover-picker -mt-4 mb-6 flex max-w-xs items-center gap-2">
-    <ChoiceSelect
-      aria-label={t("knowledge.coverAppearance")}
-      value={props.coverKey ?? ""}
-      disabled={props.busy}
-      options={libraryCoverCatalog.map((c) => ({ value: c.key, label: c.name }))}
-      onChange={(key) => void props.onSave(key as LibraryCoverKey)}
-    />
-  </div>
 );
 
 export const LibraryFilterSelect = (props: {
@@ -317,9 +296,6 @@ export const LibraryDetailShell = (props: {
   ariaLabel: string;
   actionsLabel: string;
   coverSrc: string;
-  coverKey?: LibraryCoverKey | null | undefined;
-  busy?: boolean | undefined;
-  onSaveCover?: ((key: LibraryCoverKey) => Promise<boolean>) | undefined;
   title: string | undefined;
   description: string | undefined;
   origin: string;
@@ -389,13 +365,6 @@ export const LibraryDetailShell = (props: {
         <p class="skill-detail-origin mt-4! text-xs! text-ink-muted">{props.origin}</p>
       </div>
     </header>
-    <Show when={props.canEdit && props.onSaveCover}>
-      <LibraryCoverPicker
-        coverKey={props.coverKey}
-        busy={Boolean(props.busy)}
-        onSave={(key) => props.onSaveCover?.(key) ?? Promise.resolve(false)}
-      />
-    </Show>
     {props.children}
   </section>
 );

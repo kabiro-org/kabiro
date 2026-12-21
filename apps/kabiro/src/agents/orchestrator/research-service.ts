@@ -7,12 +7,6 @@ import { attachmentIDs } from "#domain/conversation";
 import { defineZodMcpTool, type MCPSourceTool } from "../../integrations/mcp/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
-import {
-  ModelExecutionBoundError,
-  type ModelPrompt,
-  nativeInputSize,
-} from "../models/execution-policy";
-import { compactPromptToolResults } from "./context";
 import { projectReadInput, projectSearchInput, researchSource } from "./contracts";
 
 export { projectReadInput, projectSearchInput, researchSource };
@@ -424,21 +418,3 @@ export const projectResearchTools = (
     },
   }),
 ];
-
-const MAX_INPUT_BYTES = 256 * 1024;
-const MAX_MEDIA_BYTES = 16 * 1024 * 1024;
-
-export function prepareResearchPrompt(prompt: ModelPrompt, signal: AbortSignal): ModelPrompt {
-  signal.throwIfAborted();
-  const measure = (messages: ModelPrompt) =>
-    nativeInputSize({ messages, systemMessages: [], maxMediaBytes: MAX_MEDIA_BYTES });
-  const size = measure(prompt);
-  const projected =
-    size.textBytes > MAX_INPUT_BYTES
-      ? compactPromptToolResults(prompt, size.textBytes, MAX_INPUT_BYTES)
-      : prompt;
-  const finalSize = projected === prompt ? size : measure(projected);
-  if (finalSize.textBytes > MAX_INPUT_BYTES || finalSize.mediaBytes > MAX_MEDIA_BYTES)
-    throw new ModelExecutionBoundError("input");
-  return projected;
-}

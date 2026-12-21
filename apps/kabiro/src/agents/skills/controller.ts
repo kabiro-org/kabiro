@@ -2,10 +2,11 @@ import { createHash } from "node:crypto";
 import { and, eq, inArray, isNotNull, or } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import {
+  getLibraryItemIn,
   listVisibleLibraryChoicesIn,
   listVisibleSkillsIn,
   saveLibraryChoiceIn,
-  upsertSkillCurrentRevisionIn,
+  upsertLibraryRevisionIn,
 } from "#db/library-item";
 import { authUser, libraryChoice, libraryItem, ticket } from "#db/schema";
 import { resolveScopedChoice } from "#domain/schema-primitives";
@@ -15,7 +16,6 @@ import {
   type LibraryCapabilities,
   librarySkillAssignments,
   NIL_UUID,
-  parseLibraryCoverKey,
   type SkillContent,
   type SkillLibraryView,
   type SkillRevision,
@@ -30,7 +30,6 @@ import {
 import { libraryCapabilitiesIn, projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { activeRuns } from "../active-runs";
-import { libraryFail, saveAuthorizedLibraryCover } from "./library-shared";
 import { starterSkills } from "./starters";
 
 const starterSkillIds = starterSkills.map((s) => s.id);
@@ -170,7 +169,6 @@ async function viewSkillLibraryIn(
         ownerId: library.ownerId,
         projectId: library.projectId,
         editable: canEditLibraryEntry(library, userId, access),
-        coverKey: parseLibraryCoverKey(library.coverKey),
         current,
       },
     ];
@@ -219,27 +217,24 @@ export function createSkillController(database: ReturnType<typeof createDatabase
       database.db.transaction(async (db) => {
         const input = skillLibrarySaveInput.parse(value);
         await authorizeSkillScopeIn(db, userId, input.scope, input.projectId);
-        const [existing] = await db
-          .select({ latestRevision: libraryItem.latestRevision })
-          .from(libraryItem)
-          .where(and(eq(libraryItem.id, input.libraryId), eq(libraryItem.kind, "skill")));
-        const saved = await upsertSkillCurrentRevisionIn(db, {
+        const existing = await getLibraryItemIn(db, "skill", input.libraryId);
+        if (
+          existing &&
+          (existing.scope !== input.scope ||
+            (existing.scope === "personal" && existing.ownerId !== userId) ||
+            (existing.scope === "project" && existing.projectId !== input.projectId))
+        )
+          throw new CommandError("not-found", "Skill not found");
+        const saved = await upsertLibraryRevisionIn(db, "skill", {
           ...input,
           expectedRevision: existing?.latestRevision ?? 0,
           userId,
           storedContent: input.content,
           digest: hashSkillContent(input.content),
-          verifyExisting(item) {
-            if (
-              item.scope !== input.scope ||
-              (item.scope === "personal" && item.ownerId !== userId) ||
-              (item.scope === "project" && item.projectId !== input.projectId)
-            )
-              throw new CommandError("not-found", "Skill not found");
-          },
-          fail: libraryFail,
         });
-        return { libraryId: saved.libraryId, revisionId: saved.revisionId };
+        if (saved.status === "conflict")
+          throw new CommandError("conflict", "This skill changed elsewhere. Reload before saving.");
+        return { libraryId: saved.item.id, revisionId: input.revisionId };
       }),
     choose: (value: unknown, userId: string, projectId?: string) =>
       database.db.transaction(async (db) => {
@@ -251,37 +246,25 @@ export function createSkillController(database: ReturnType<typeof createDatabase
           throw new CommandError("conflict", "Select a Project for skill choices");
         if (input.state === "required" && input.scope === "personal")
           throw new CommandError("conflict", "Only managers can require a skill");
-        await saveLibraryChoiceIn(db, {
-          kind: "skill",
-          ...input,
-          userId,
-          deleteOnInherit: true,
-          notFoundMessage: "Skill is unavailable at this scope",
-          fail: libraryFail,
-          async beforeWrite() {
-            const view = await viewSkillLibraryIn(db, userId, input.projectId);
-            const entry = view.entries.find((item) => item.id === input.libraryId);
-            if (
-              !entry ||
-              (input.scope === "system" && entry.scope !== "system") ||
-              (input.scope === "project" && entry.scope === "personal")
-            )
-              throw new CommandError("not-found", "Skill is unavailable at this scope");
-            const parents = view.choices.filter(
-              (item) =>
-                item.scope !== input.scope &&
-                (input.scope === "personal" || item.scope === "system"),
-            );
-            if (resolveScopedChoice(parents, entry.id, input.role)?.state === "required")
-              throw new CommandError("conflict", "This skill is required by an inherited rule");
-            if (!entry.current.content.roles.includes(input.role))
-              throw new CommandError("conflict", "Select an available role for this skill");
-          },
-        });
+        const view = await viewSkillLibraryIn(db, userId, input.projectId);
+        const entry = view.entries.find((item) => item.id === input.libraryId);
+        if (
+          !entry ||
+          (input.scope === "system" && entry.scope !== "system") ||
+          (input.scope === "project" && entry.scope === "personal")
+        )
+          throw new CommandError("not-found", "Skill is unavailable at this scope");
+        const parents = view.choices.filter(
+          (item) =>
+            item.scope !== input.scope && (input.scope === "personal" || item.scope === "system"),
+        );
+        if (resolveScopedChoice(parents, entry.id, input.role)?.state === "required")
+          throw new CommandError("conflict", "This skill is required by an inherited rule");
+        if (!entry.current.content.roles.includes(input.role))
+          throw new CommandError("conflict", "Select an available role for this skill");
+        await saveLibraryChoiceIn(db, { kind: "skill", ...input, userId, deleteOnInherit: true });
         return { saved: true };
       }),
-    saveCover: (value: unknown, userId: string) =>
-      saveAuthorizedLibraryCover(database, "skill", value, userId),
     inspect: (revisionId: string, userId: string, projectId?: string) =>
       database.db.transaction(async (db) => {
         await libraryCapabilitiesIn(db, userId, projectId);
@@ -444,11 +427,3 @@ export function nativeSkillManifest(revisions: SkillRevision[]) {
     throw new Error("Enabled skill packages exceed the runtime installation limit");
   return { digest: createHash("sha256").update(encoded).digest("hex"), files };
 }
-
-export const skillAdvertisement = (revisions: SkillRevision[]) =>
-  revisions
-    .map(
-      (r) =>
-        `/${r.content.key} (${nativeSkillId(r)}): ${r.content.description}${r.content.manualOnly ? " Load only on explicit human invocation." : ""}`,
-    )
-    .join("\n");

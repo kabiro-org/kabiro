@@ -1,10 +1,11 @@
-import { and, eq, sql as query } from "drizzle-orm";
+import { and, asc, eq, gte, lt, ne, sql as query } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyInvalidation, SYSTEM_PROJECT_ID } from "#db/invalidation";
 import {
   installationSetting,
   type ProjectExecutionPolicyRecord,
   project as projectTable,
+  usageOperation,
 } from "#db/schema";
 import {
   defaultExecutionPolicy,
@@ -13,13 +14,13 @@ import {
   parseStoredExecutionPolicy,
   tighterExecutionPolicy,
   type UsageSettingsView,
+  type UsageSummaryRow,
+  usageMonth,
 } from "#domain/usage";
 import { CommandError } from "../../shared/command-error";
 import { projectAccessIn, requireActiveAccountIn } from "../access/authority";
-import { readUsageSettingsView } from "./policy-views";
 
 const EXECUTION_POLICY_KEY = "execution_policy";
-const STALE_POLICY = "Usage settings changed; reload before saving";
 type GlobalExecutionPolicyPayload = ProjectExecutionPolicyRecord & { timezone: string };
 
 export class ComputeCapacityError extends CommandError {
@@ -28,6 +29,17 @@ export class ComputeCapacityError extends CommandError {
   ) {
     super("conflict", message);
   }
+}
+
+const fmtMonth = (y: number, m: number) =>
+  `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}`;
+
+export function monthLocalBounds(month: string): { startLocal: string; endLocal: string } {
+  const [y, m] = month.split("-").map(Number) as [number, number];
+  return {
+    startLocal: `${month}-01 00:00:00`,
+    endLocal: `${fmtMonth(m === 12 ? y + 1 : y, m === 12 ? 1 : m + 1)}-01 00:00:00`,
+  };
 }
 
 async function authorizeUsageScopeIn(
@@ -97,6 +109,92 @@ export async function admitComputeIn(sql: DbExecutor, projectID: string | null):
     throw new ComputeCapacityError();
 }
 
+async function readUsageSettingsView(input: {
+  db: DbExecutor;
+  actorID: string;
+  projectID: string | null;
+  rights: { systemManager: boolean; manager: boolean };
+  policy: Awaited<ReturnType<typeof policyIn>>;
+  month?: string | undefined;
+}): Promise<UsageSettingsView> {
+  const { db, actorID, projectID, rights, policy } = input;
+  const reqMonth = input.month ? usageMonth.parse(input.month) : null;
+  const bounds = reqMonth ? monthLocalBounds(reqMonth) : null;
+  const [period] = await db.execute<{
+    currentMonth: string;
+    starts: Date | string;
+    ends: Date | string;
+  }>(
+    bounds
+      ? query`SELECT to_char(now() AT TIME ZONE ${policy.timezone}, 'YYYY-MM') AS "currentMonth", (${bounds.startLocal}::timestamp) AT TIME ZONE ${policy.timezone} AS starts, (${bounds.endLocal}::timestamp) AT TIME ZONE ${policy.timezone} AS ends`
+      : query`SELECT to_char(now() AT TIME ZONE ${policy.timezone}, 'YYYY-MM') AS "currentMonth", date_trunc('month', now() AT TIME ZONE ${policy.timezone}) AT TIME ZONE ${policy.timezone} AS starts, (date_trunc('month', now() AT TIME ZONE ${policy.timezone}) + interval '1 month') AT TIME ZONE ${policy.timezone} AS ends`,
+  );
+  const currentMonth = period?.currentMonth ?? new Date().toISOString().slice(0, 7);
+  const selectedMonth = reqMonth ?? currentMonth;
+  const summary: UsageSummaryRow[] = await db
+    .select({
+      provider: usageOperation.provider,
+      model: usageOperation.model,
+      purpose: usageOperation.purpose,
+      steps: query<number>`coalesce(sum(${usageOperation.steps}), 0)::int`,
+      input: query<string>`coalesce(sum(${usageOperation.inputTokens}), 0)::text`,
+      output: query<string>`coalesce(sum(${usageOperation.outputTokens}), 0)::text`,
+      cacheRead: query<string>`coalesce(sum(${usageOperation.cacheReadTokens}), 0)::text`,
+      cacheWrite: query<string>`coalesce(sum(${usageOperation.cacheWriteTokens}), 0)::text`,
+    })
+    .from(usageOperation)
+    .where(
+      and(
+        gte(usageOperation.createdAt, period?.starts ? new Date(period.starts) : new Date()),
+        lt(usageOperation.createdAt, period?.ends ? new Date(period.ends) : new Date()),
+        ne(usageOperation.purpose, "probe"),
+        ...(projectID ? [eq(usageOperation.projectId, projectID)] : []),
+        ...(!rights.manager ? [eq(usageOperation.userId, actorID)] : []),
+      ),
+    )
+    .groupBy(usageOperation.provider, usageOperation.model, usageOperation.purpose)
+    .orderBy(asc(usageOperation.purpose), asc(usageOperation.provider), asc(usageOperation.model));
+
+  let [inTok, outTok, readTok, writeTok, steps] = [0n, 0n, 0n, 0n, 0];
+  for (const r of summary) {
+    inTok += BigInt(r.input);
+    outTok += BigInt(r.output);
+    readTok += BigInt(r.cacheRead);
+    writeTok += BigInt(r.cacheWrite);
+    steps += r.steps;
+  }
+  let [y, m] = currentMonth.split("-").map(Number) as [number, number];
+  const months: string[] = [];
+  for (let i = 0; i < 13; i++) {
+    months.push(fmtMonth(y, m));
+    if (--m === 0) [m, y] = [12, y - 1];
+  }
+  if (!months.includes(selectedMonth)) months.push(selectedMonth);
+  months.sort((a, b) => (a > b ? -1 : a < b ? 1 : 0));
+
+  return {
+    selectedMonth,
+    currentMonth,
+    availableMonths: months,
+    isCurrentMonth: selectedMonth === currentMonth,
+    totalTokens: {
+      input: inTok.toString(),
+      output: outTok.toString(),
+      cacheRead: readTok.toString(),
+      cacheWrite: writeTok.toString(),
+      steps,
+    },
+    kabiro: policy.kabiro,
+    project: policy.project,
+    effective: policy.effective,
+    timezone: policy.timezone,
+    version: policy.version,
+    canEdit: rights.manager,
+    summary,
+    detailScope: !projectID ? "kabiro" : rights.manager ? "project" : "own",
+  };
+}
+
 export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
   return {
     async get(
@@ -115,7 +213,6 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
       const saved = await database.db.transaction(async (db) => {
         const rights = await authorizeUsageScopeIn(db, actorID, projectID, true);
         const cur = await policyIn(db, projectID);
-        if (cur.version !== input.version) throw new CommandError("conflict", STALE_POLICY);
         if (
           projectID &&
           (input.timezone !== undefined || !tighterExecutionPolicy(cur.kabiro, input.policy))
@@ -130,41 +227,24 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
           updatedBy: actorID,
           updatedAt: new Date().toISOString(),
         };
-        const globalPayload: GlobalExecutionPolicyPayload = {
-          ...record,
-          timezone: projectID ? cur.timezone : (input.timezone ?? cur.timezone),
-        };
-        const [updated] = projectID
-          ? await db
-              .update(projectTable)
-              .set({ executionPolicy: record, updatedAt: query`now()` })
-              .where(
-                and(
-                  eq(projectTable.id, projectID),
-                  query`COALESCE((${projectTable.executionPolicy}->>'version')::int, 0) = ${cur.version}`,
-                ),
-              )
-              .returning({ key: projectTable.id })
-          : await db
-              .insert(installationSetting)
-              .values({
-                key: EXECUTION_POLICY_KEY,
-                state: "ready",
-                payload: globalPayload,
-                updatedBy: actorID,
-              })
-              .onConflictDoUpdate({
-                target: installationSetting.key,
-                set: {
-                  state: "ready",
-                  payload: globalPayload,
-                  updatedBy: actorID,
-                  updatedAt: query`now()`,
-                },
-                where: query`COALESCE((${installationSetting.payload}->>'version')::int, 0) = ${cur.version}`,
-              })
-              .returning({ key: installationSetting.key });
-        if (!updated) throw new CommandError("conflict", STALE_POLICY);
+        if (projectID) {
+          await db
+            .update(projectTable)
+            .set({ executionPolicy: record, updatedAt: query`now()` })
+            .where(eq(projectTable.id, projectID));
+        } else {
+          const payload: GlobalExecutionPolicyPayload = {
+            ...record,
+            timezone: input.timezone ?? cur.timezone,
+          };
+          await db
+            .insert(installationSetting)
+            .values({ key: EXECUTION_POLICY_KEY, state: "ready", payload, updatedBy: actorID })
+            .onConflictDoUpdate({
+              target: installationSetting.key,
+              set: { state: "ready", payload, updatedBy: actorID, updatedAt: query`now()` },
+            });
+        }
         await notifyInvalidation(db, [
           { projectId: projectID ?? SYSTEM_PROJECT_ID, scope: "usage" },
           ...(projectID ? [{ projectId: SYSTEM_PROJECT_ID, scope: "usage" as const }] : []),

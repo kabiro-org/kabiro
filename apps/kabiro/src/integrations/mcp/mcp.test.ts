@@ -12,13 +12,13 @@ import { chatCompletionResponse } from "../../../../../test/fixtures/integration
 import { generateProjectResponse } from "../../agents/orchestrator/adapter";
 import { scanRepositoryAdoption, validateAdoptionFiles } from "../../platform/setup/configuration";
 import { createSettingsAction } from "../../shared/settings-action";
-import { createExternalKabiroMCP } from "./external";
 import {
   createMCPOAuthCallback,
   createRemoteMCP,
   publicMCPAddress,
   secureMCPFetch,
-} from "./oauth-provider";
+} from "./connections";
+import { createExternalKabiroMCP } from "./external";
 import { compileSourceToolSchema, mcpSourceAlias } from "./sources";
 
 const reply = (
@@ -145,19 +145,29 @@ describe("MCP sources, planning integration, egress, OAuth, external surface & c
           true,
         ]);
         return reply("i2", {
-          content: JSON.stringify({
-            output: {
-              kind: "requirement",
-              message: "Prepared.",
-              citations: [],
-              ticket: { title: "Expose export", description: "Hidden." },
-              requirement: {
-                summary: "Expose export.",
-                acceptanceCriteria: ["Visible."],
-                nonGoals: [],
+          content: null,
+          tool_calls: [
+            {
+              id: "obj",
+              type: "function",
+              function: {
+                name: "generate_object",
+                arguments: JSON.stringify({
+                  output: {
+                    kind: "requirement",
+                    message: "Prepared.",
+                    citations: [],
+                    ticket: { title: "Expose export", description: "Hidden." },
+                    requirement: {
+                      summary: "Expose export.",
+                      acceptanceCriteria: ["Visible."],
+                      nonGoals: [],
+                    },
+                  },
+                }),
               },
             },
-          }),
+          ],
         });
       },
     });

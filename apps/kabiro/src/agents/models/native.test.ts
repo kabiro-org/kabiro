@@ -3,7 +3,6 @@ import { AIError, ai, type LanguageModel } from "@opencode/ai";
 import { anthropic } from "@opencode/ai/providers/anthropic";
 import { openai } from "@opencode/ai/providers/openai";
 import { model as openaiResp } from "@opencode/ai/providers/openai/responses";
-import ts from "typescript";
 import { z } from "zod";
 import { type ModelConnectionView, modelProvider } from "#domain/models";
 import { runtimeModelToken } from "#domain/runtime";
@@ -22,7 +21,7 @@ import { installationPlanningConnection } from "./connections";
 import { modelEnvironment } from "./controller";
 import * as ep from "./execution-policy";
 import * as nm from "./native";
-import { modelProbeFailure, probeModel, reportedModelLimits } from "./probe";
+import { modelProbeFailure, probeModel } from "./probe";
 import { createModelRelay } from "./relay";
 
 const servers: ReturnType<typeof Bun.serve>[] = [];
@@ -154,7 +153,6 @@ function makeRelay(failVault = false) {
     skillRevisionIds: [],
     attemptId: attemptID,
     sessionId: "sess-1",
-    admittedMcp: {},
     abort: new AbortController(),
     startedAt: Date.now(),
   });
@@ -211,13 +209,6 @@ test("catalogue, endpoint validation, limits, probe failures, and env defaults",
     nm.validateModelEndpoint({ ...priv, endpoint: `${priv.endpoint}/` }, ["https://private.test"]),
   ).toBe(priv.endpoint);
 
-  expect(
-    reportedModelLimits({
-      "X-RateLimit-Limit-Tokens": "2000",
-      "x-ratelimit-remaining-tokens": "0",
-      "anthropic-ratelimit-requests-limit": "50",
-    }),
-  ).toEqual({ requests: 50, tokens: 2000, remainingRequests: null, remainingTokens: 0 });
   const tSig = AbortSignal.abort(new DOMException("expired", "TimeoutError"));
   for (const [err, s, exp] of [
     [{ cause: { statusCode: 401 } }, undefined, "invalid-credentials"],
@@ -296,31 +287,32 @@ test("native model loop: reasoning, tool execution, malformed tool JSON recovery
     true,
   ]);
 
-  let repairHits = 0;
+  let multiHits = 0;
   const multi = serve(async (req, step) => {
     const body = (await req.json()) as {
-      tool_choice?: string;
       messages: Array<{ role: string; content: unknown }>;
     };
-    repairHits = step;
+    multiHits = step;
     if (step === 1)
       return chatOk("m", {
         tool_calls: [{ id: "img1", type: "function", function: { name: "snap", arguments: "{}" } }],
       });
-    if (step === 2) {
-      expect(body.tool_choice).toBe("none");
-      expect(JSON.stringify(body.messages)).toContain("data:image/png;base64,AAAA");
-      return chatOk("m", { content: "not-json" });
-    }
-    return chatOk("m", { content: JSON.stringify({ ok: true }) });
+    expect(JSON.stringify(body.messages)).toContain("data:image/png;base64,AAAA");
+    return chatOk("m", {
+      tool_calls: [
+        {
+          id: "obj1",
+          type: "function",
+          function: { name: "generate_object", arguments: JSON.stringify({ ok: true }) },
+        },
+      ],
+    });
   });
-  const repaired = await runAgent(
+  const structured = await runAgent(
     nm.createNativeModel({ baseURL: multi.url, apiKey: "k" }, "m"),
     {
       maxSteps: 4,
       outputSchema: z.object({ ok: z.boolean() }),
-      repairStructuredOutput: true,
-      prepareStep: async ({ stepNumber }) => (stepNumber >= 1 ? { toolChoice: "none" } : undefined),
     },
     {
       snap: {
@@ -338,7 +330,7 @@ test("native model loop: reasoning, tool execution, malformed tool JSON recovery
       },
     },
   );
-  expect([repaired.object, repairHits, repaired.steps.length]).toEqual([{ ok: true }, 3, 3]);
+  expect([structured.object, multiHits, structured.steps.length]).toEqual([{ ok: true }, 2, 2]);
 
   const png = [
     {
@@ -354,43 +346,6 @@ test("native model loop: reasoning, tool execution, malformed tool JSON recovery
     ep.knownModelRejection({ cause: { statusCode: 429 } }),
     ep.knownModelRejection({ statusCode: 503 }),
   ]).toEqual(["input", true, false]);
-});
-
-test("background worker model resolution explicitly excludes personal configuration", async () => {
-  const code = await Bun.file(
-    new URL("../../integrations/monitoring/worker.ts", import.meta.url),
-  ).text();
-  const src = ts.createSourceFile("worker.ts", code, ts.ScriptTarget.Latest, true);
-  const calls: ts.CallExpression[] = [];
-  const visit = (n: ts.Node) => {
-    if (
-      ts.isCallExpression(n) &&
-      ts.isPropertyAccessExpression(n.expression) &&
-      n.expression.name.text === "resolve"
-    ) {
-      const r = n.expression.expression;
-      const recv = ts.isIdentifier(r)
-        ? r.text
-        : ts.isPropertyAccessExpression(r)
-          ? r.name.text
-          : "";
-      if (recv === "models") calls.push(n);
-    }
-    ts.forEachChild(n, visit);
-  };
-  visit(src);
-  expect(calls).toHaveLength(1);
-  const ctx = calls[0]?.arguments[2];
-  const p =
-    ctx && ts.isObjectLiteralExpression(ctx)
-      ? ctx.properties.find(
-          (x) =>
-            ts.isPropertyAssignment(x) && ts.isIdentifier(x.name) && x.name.text === "personal",
-        )
-      : undefined;
-  expect(p && ts.isPropertyAssignment(p) && p.initializer.kind === ts.SyntaxKind.FalseKeyword).toBe(
-    true,
-  );
 });
 
 test.each(modelProvider.options)(
@@ -529,29 +484,21 @@ test("model probe: OpenAI/Anthropic/DeepSeek flows, usage accounting, cancellati
     signal: sig(),
     usageSink,
   });
-  expect([r1.status, r1.toolCall, r1.structuredOutput, r1.limits.tokens, lc]).toEqual([
+  expect([r1.status, r1.toolCall, r1.structuredOutput, lc]).toEqual([
     "ready",
     true,
     true,
-    30000,
     ["begin", "record", "completed"],
   ]);
 
-  const anth = serve(() =>
-    sse(anthEvents("claude-haiku-4-5", okArgs), { "x-ratelimit-limit-tokens": "20000" }),
-  );
+  const anth = serve(() => sse(anthEvents("claude-haiku-4-5", okArgs)));
   const r2 = await probeModel({
     connection: { provider: "anthropic", apiKey: "k", baseURL: anth.url },
     modelId: "claude-haiku-4-5",
     role: "build",
     signal: sig(),
   });
-  expect([r2.status, r2.toolCall, r2.structuredOutput, r2.limits.tokens]).toEqual([
-    "ready",
-    true,
-    true,
-    20000,
-  ]);
+  expect([r2.status, r2.toolCall, r2.structuredOutput]).toEqual(["ready", true, true]);
 
   const badArg = serve(() =>
     fakeResponsesOutput(

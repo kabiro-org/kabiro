@@ -24,17 +24,6 @@ export const executionQuietMS = (env: Env) =>
 export const executionReviewMS = (env: Env) =>
   minutes(env, "KABIRO_EXECUTION_REVIEW_MINUTES", "10");
 
-function periodicIdleSQL(reviewMS: number) {
-  const reviewSec = reviewMS / 1000;
-  const reviewGuard =
-    reviewSec > 0
-      ? expression`AND NOT (EXISTS(SELECT 1 FROM kabiro.verification v WHERE v.ticket_id = w.ticket_id AND (v.state IN ('pending', 'runner-starting', 'running') OR v.updated_at > now() - make_interval(secs => ${reviewSec})))
-        OR EXISTS(SELECT 1 FROM kabiro.ticket t WHERE t.id = w.ticket_id AND t.head_sha IS NOT NULL AND t.delivery_error IS NULL AND t.updated_at > now() - make_interval(secs => ${reviewSec})))`
-      : expression``;
-  return expression`((w.kind = 'personal' AND NOT EXISTS(SELECT 1 FROM kabiro.workspace_coding_session s WHERE s.workspace_id = w.id AND (s.state = 'working' OR s.active_prompt_id IS NOT NULL)))
-    OR (w.kind = 'ticket' ${reviewGuard}))`;
-}
-
 export function createIdleCompute(
   database: Database,
   hub: IdleHub,
@@ -48,22 +37,26 @@ export function createIdleCompute(
 ) {
   let running: Promise<boolean> | null = null;
   let closed = false;
-  let after: string | null = null;
   const activeChecks = new Set<Promise<void>>();
   const pause = (id: string) => (runtimes.pauseUnlocked ?? runtimes.pause)(id);
-  const idlePredicate = periodicIdleSQL(reviewMS);
+  const reviewSec = reviewMS / 1000;
+  const reviewGuard =
+    reviewSec > 0
+      ? expression`AND NOT (EXISTS(SELECT 1 FROM kabiro.verification v WHERE v.ticket_id = w.ticket_id AND (v.state IN ('pending', 'runner-starting', 'running') OR v.updated_at > now() - make_interval(secs => ${reviewSec})))
+        OR EXISTS(SELECT 1 FROM kabiro.ticket t WHERE t.id = w.ticket_id AND t.head_sha IS NOT NULL AND t.delivery_error IS NULL AND t.updated_at > now() - make_interval(secs => ${reviewSec})))`
+      : expression``;
+  const idlePredicate = expression`((w.kind = 'personal' AND NOT EXISTS(SELECT 1 FROM kabiro.workspace_coding_session s WHERE s.workspace_id = w.id AND (s.state = 'working' OR s.active_prompt_id IS NOT NULL)))
+    OR (w.kind = 'ticket' ${reviewGuard}))`;
 
-  async function pauseIfStillIdle(workspaceID: string): Promise<boolean> {
-    if (!hub.isIdle(workspaceID, idleMS, quietMS)) return false;
+  async function pauseIfIdle(workspaceID: string): Promise<boolean> {
+    if (!idleMS || closed || !hub.isIdle(workspaceID, idleMS, quietMS)) return false;
     return withRuntimeSingleflight(`runtime:${workspaceID}`, async () => {
-      const [stillIdle] = await database.db.execute<{ id: string; ticketID: string | null }>(
-        expression`
-          SELECT w.id, w.ticket_id AS "ticketID" FROM kabiro.workspace w
-          WHERE w.id = ${workspaceID} AND w.state = 'ready' AND ${idlePredicate}`,
-      );
+      const [row] = await database.db.execute<{ id: string; ticketID: string | null }>(expression`
+        SELECT w.id, w.ticket_id AS "ticketID" FROM kabiro.workspace w
+        WHERE w.id = ${workspaceID} AND w.kind IN ('personal', 'ticket') AND w.state = 'ready' AND ${idlePredicate}`);
       if (
-        !stillIdle ||
-        (stillIdle.ticketID && activeRuns.byTicket(stillIdle.ticketID)) ||
+        !row ||
+        (row.ticketID && activeRuns.byTicket(row.ticketID)) ||
         !hub.isIdle(workspaceID, idleMS, quietMS)
       )
         return false;
@@ -72,30 +65,16 @@ export function createIdleCompute(
     });
   }
 
-  async function reconcileOne(workspaceID: string): Promise<boolean> {
-    if (!idleMS || closed || !hub.isIdle(workspaceID, idleMS, quietMS)) return false;
-    const [row] = await database.db.execute<{ id: string; ticketID: string | null }>(expression`
-      SELECT w.id, w.ticket_id AS "ticketID" FROM kabiro.workspace w
-      WHERE w.id = ${workspaceID} AND w.kind IN ('personal', 'ticket') AND w.state = 'ready' AND ${idlePredicate}
-      LIMIT 1`);
-    if (!row || (row.ticketID && activeRuns.byTicket(row.ticketID))) return false;
-    return pauseIfStillIdle(row.id);
-  }
-
   async function reconcile(): Promise<boolean> {
-    if (!idleMS || closed) return false;
-    if (hub.hasConnectedAttempts && !hub.hasConnectedAttempts()) {
-      after = null;
+    if (!idleMS || closed || (hub.hasConnectedAttempts && !hub.hasConnectedAttempts()))
       return false;
-    }
-    const candidates = await database.db.execute<{ id: string; ticketID: string | null }>(
-      expression`
-        SELECT w.id, w.ticket_id AS "ticketID" FROM kabiro.workspace w
-        WHERE w.kind IN ('personal', 'ticket') AND w.state = 'ready'
-          ${after ? expression`AND w.id > ${after}` : expression``} AND ${idlePredicate}
-        ORDER BY w.id ASC LIMIT 64`,
-    );
-    after = candidates.length === 64 ? (candidates.at(-1)?.id ?? null) : null;
+    const candidates = await database.db.execute<{
+      id: string;
+      ticketID: string | null;
+    }>(expression`
+      SELECT w.id, w.ticket_id AS "ticketID" FROM kabiro.workspace w
+      WHERE w.kind IN ('personal', 'ticket') AND w.state = 'ready' AND ${idlePredicate}
+      ORDER BY w.id ASC LIMIT 64`);
     let firstError: unknown;
     let [hasError, pausedAny] = [false, false];
     await runBounded(
@@ -104,7 +83,7 @@ export function createIdleCompute(
       async (ws) => {
         if (ws.ticketID && activeRuns.byTicket(ws.ticketID)) return;
         try {
-          if (await pauseIfStillIdle(ws.id)) pausedAny = true;
+          if (await pauseIfIdle(ws.id)) pausedAny = true;
         } catch (cause) {
           reportFailure("Idle compute candidate failed")(cause);
           if (!hasError) [hasError, firstError] = [true, cause];
@@ -118,9 +97,9 @@ export function createIdleCompute(
 
   const unwatchIdle =
     idleMS > 0 && hub.watchIdle
-      ? hub.watchIdle(idleMS, quietMS, (workspaceID) => {
+      ? hub.watchIdle(idleMS, quietMS, (id) => {
           if (closed) return Promise.resolve(false);
-          const p = reconcileOne(workspaceID).catch((cause) => {
+          const p = pauseIfIdle(id).catch((cause) => {
             reportFailure("Idle compute candidate failed")(cause);
             return false;
           });
@@ -131,11 +110,10 @@ export function createIdleCompute(
       : () => {};
 
   return {
-    sweep: (): Promise<boolean> =>
+    sweep: () =>
       (running ??= reconcile().finally(() => {
         running = null;
       })),
-    reconcileOne,
     start() {},
     async close() {
       closed = true;

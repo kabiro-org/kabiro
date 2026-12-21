@@ -267,7 +267,7 @@ test("Linear craft interactions: smart warm-up tooltips, keyboard chords, optimi
   await page.keyboard.press("w");
   await expect(page.locator(".workspace-window-knowledge")).toBeVisible();
 
-  // 3. Wiki 42px WindowChromeBar, Notion block gutter (+ & ⋮⋮), and Selection-to-Ticket
+  // 3. Wiki 42px WindowChromeBar, slash menu, and Selection-to-Ticket
   await page.getByRole("button", { name: "Architecture Notes", exact: true }).click();
   await expect(page.locator(".workspace-window-knowledge .desktop-pane-header")).toContainText(
     "Architecture Notes",
@@ -276,27 +276,7 @@ test("Linear craft interactions: smart warm-up tooltips, keyboard chords, optimi
   const wikiEditable = page.locator('.markdown-editor [contenteditable="true"]').first();
   await expect(wikiEditable).toBeVisible();
   const wikiParagraph = wikiEditable.locator("p").first();
-  await wikiParagraph.hover();
-  const wikiGutter = page.locator(".workspace-window-knowledge .editor-block-gutter");
-  await expect(wikiGutter).toBeVisible();
-  const [wikiDocBox, wikiGutterBox] = await Promise.all([
-    page.locator(".workspace-window-knowledge .knowledge-document").boundingBox(),
-    wikiGutter.boundingBox(),
-  ]);
-  expect(wikiGutterBox?.x ?? 0).toBeGreaterThanOrEqual((wikiDocBox?.x ?? 0) - 2);
-  const pickBlockAction = async (gutter: ReturnType<typeof page.locator>, name: string) => {
-    await gutter.getByRole("button", { name: "Block actions" }).click();
-    await page.getByRole("menuitem", { name }).click();
-  };
-  await pickBlockAction(wikiGutter, "Duplicate");
-  await expect(wikiEditable.locator("p")).toHaveCount(2);
-  await wikiEditable.locator("p").nth(1).hover();
-  await pickBlockAction(wikiGutter, "Delete");
-  await expect(wikiEditable.locator("p")).toHaveCount(1);
-  await wikiParagraph.hover();
-  await wikiGutter.getByRole("button", { name: "Add block", exact: true }).click();
-  await expect(page.locator(".specification-command-menu")).toBeVisible();
-  await page.keyboard.press("Escape");
+  await expect(wikiParagraph).toBeVisible();
 
   await wikiEditable.locator("p").first().click();
   await page.keyboard.press("ControlOrMeta+a");
@@ -359,21 +339,9 @@ test("Linear craft interactions: smart warm-up tooltips, keyboard chords, optimi
   await expect(page.locator(".ticket-optimistic-shell")).toHaveCount(0);
   await expect(page.getByRole("article", { name: "Ticket document", exact: true })).toBeVisible();
   const ticketEditor = page.locator('.workspace-window-ticket [contenteditable="true"]').first();
-  await ticketEditor.locator("p").first().hover();
-  const ticketGutter = page.locator(".workspace-window-ticket .editor-block-gutter");
-  await expect(ticketGutter).toBeVisible();
-  await pickBlockAction(ticketGutter, "Heading 2");
-  await expect(ticketEditor.locator("h2")).toContainText(
+  await expect(ticketEditor.locator("p").first()).toContainText(
     "Rendered straight from local planning cache.",
   );
-  await ticketEditor.locator("h2").first().hover();
-  await pickBlockAction(ticketGutter, "Duplicate");
-  await expect(ticketEditor.locator("h2")).toHaveCount(2);
-  await ticketEditor.locator("h2").nth(1).hover();
-  await pickBlockAction(ticketGutter, "Move up");
-  await ticketEditor.locator("h2").first().hover();
-  await pickBlockAction(ticketGutter, "Delete");
-  await expect(ticketEditor.locator("h2")).toHaveCount(1);
   await expect(
     page.locator(".workspace-window-ticket .ticket-eyebrow-left > .ticket-meta-ref"),
   ).toBeHidden();

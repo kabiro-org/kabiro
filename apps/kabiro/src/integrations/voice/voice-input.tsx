@@ -1,4 +1,4 @@
-import { onSettled, Repeat, Show, untrack } from "solid-js";
+import { onSettled, Show, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
 import { useVoiceDictation } from "./voice-recorder";
@@ -40,8 +40,6 @@ interface VoiceInputButtonProps {
 
 const STATUS_PILL_CLASS =
   "voice-transcribing-pill inline-flex h-[var(--control-height)] items-center whitespace-nowrap rounded-pill bg-accent px-2.5 font-sans text-xs font-medium leading-none text-river-deep";
-const WAVEFORM_CLASS =
-  "voice-bars inline-flex h-3.5 items-center gap-0.5 [&>span]:block [&>span]:w-0.5 [&>span]:h-[calc(4px+10px*var(--bar-level,0.3))] [&>span]:rounded-full [&>span]:bg-current [&>span]:transition-[height] [&>span]:duration-75 [&>span]:ease-linear motion-reduce:[&>span]:transition-none";
 const TRIGGER_BTN_CLASS =
   "voice-trigger-button inline-grid size-[var(--control-height)] min-h-[var(--control-height)] min-w-[var(--control-height)] cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-muted shadow-none transition-[background-color,color] duration-150 ease-standard hover:not-disabled:bg-[color-mix(in_srgb,var(--color-ink)_7%,transparent)] hover:not-disabled:text-ink disabled:cursor-default disabled:opacity-45 [&_svg]:size-4";
 const POPOVER_BASE =
@@ -105,11 +103,6 @@ export function VoiceInputButton(props: VoiceInputButtonProps) {
               class="voice-live-dot size-1.5 flex-none animate-pulse rounded-full bg-danger motion-reduce:animate-none"
               aria-hidden="true"
             />
-            <span class={WAVEFORM_CLASS} aria-hidden="true">
-              <Repeat count={4}>
-                {(i) => <span style={{ "--bar-level": String(voice.levels()[i]) }} />}
-              </Repeat>
-            </span>
             <button
               type="button"
               class="voice-pill-action voice-pill-cancel inline-grid size-6 min-h-6 min-w-6 cursor-pointer place-items-center rounded-full border-0 bg-transparent p-0 text-ink-muted shadow-none hover:bg-[color-mix(in_srgb,var(--color-ink)_9%,transparent)] hover:text-ink [&_svg]:size-[13px]"

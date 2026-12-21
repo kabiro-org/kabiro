@@ -1,8 +1,6 @@
 import {
   Menu as PrimitiveMenu,
   MenuContent as PrimitiveMenuContent,
-  MenuGroup as PrimitiveMenuGroup,
-  MenuGroupLabel as PrimitiveMenuGroupLabel,
   MenuItem as PrimitiveMenuItem,
   MenuItemIcon as PrimitiveMenuItemIcon,
   MenuSeparator as PrimitiveMenuSeparator,
@@ -14,7 +12,6 @@ import { FLOATING_MENU_ITEM_CLASS, FLOATING_SURFACE_CLASS, mergePartClass } from
 
 export const Menu = PrimitiveMenu;
 export const MenuTrigger = PrimitiveMenuTrigger;
-export const MenuGroup = PrimitiveMenuGroup;
 export const MenuItemIcon = PrimitiveMenuItemIcon;
 
 export const HEADER_SWITCHER_TRIGGER_CLASS =
@@ -31,16 +28,6 @@ export const MenuContent = (props: ComponentProps<typeof PrimitiveMenuContent>) 
     {...omit(props, "class", "sideOffset", "collisionPadding")}
     class={mergePartClass(
       `glass-menu grid max-h-[var(--available-height,calc(100dvh-16px))] min-w-[11rem] max-w-[calc(100vw-16px)] gap-0.5 ${FLOATING_SURFACE_CLASS}`,
-      props.class,
-    )}
-  />
-);
-
-export const MenuGroupLabel = (props: ComponentProps<typeof PrimitiveMenuGroupLabel>) => (
-  <PrimitiveMenuGroupLabel
-    {...omit(props, "class")}
-    class={mergePartClass(
-      "block w-full px-2 pt-1.5 pb-0.5 font-sans text-[11px] font-medium leading-[1.2] text-ink-faint",
       props.class,
     )}
   />

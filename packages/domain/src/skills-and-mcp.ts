@@ -14,56 +14,6 @@ import {
   utf8Bytes,
 } from "./schema-primitives";
 
-export const COVER_KEYS = [
-  "folded-planes",
-  "woven-ribbons",
-  "nested-arches",
-  "branching-paths",
-  "offset-windows",
-  "interlocking-loops",
-  "stacked-horizons",
-  "river-confluence",
-  "dovetail-joint",
-  "open-folio",
-  "balanced-blocks",
-  "spiral-cut",
-  "paired-conduits",
-  "terraced-steps",
-  "woven-lattice",
-  "split-prism",
-  "wave-rhythm",
-  "joined-ends",
-  "spanning-bridge",
-  "root-system",
-  "turning-planes",
-  "orbital-bands",
-  "braided-loop",
-  "open-passage",
-  "ascending-forms",
-  "carved-aperture",
-  "patchwork-fields",
-  "converging-lines",
-  "folded-triangles",
-  "offset-discs",
-] as const;
-
-const libraryCoverKey = z.enum(COVER_KEYS);
-export type LibraryCoverKey = z.infer<typeof libraryCoverKey>;
-export const libraryCoverCatalog: readonly {
-  readonly key: LibraryCoverKey;
-  readonly name: string;
-}[] = COVER_KEYS.map((key) => ({
-  key,
-  name: `${key.charAt(0).toUpperCase()}${key.slice(1).replaceAll("-", " ")}`,
-}));
-export const libraryCoverInput = z.strictObject({ libraryId: z.uuid(), key: libraryCoverKey });
-export const libraryCoverURL = (key: LibraryCoverKey, kind: "skill" | "mcp") =>
-  `/art/library/${key}-${kind}.webp`;
-export const parseLibraryCoverKey = (raw: string | null | undefined): LibraryCoverKey | null => {
-  const parsed = libraryCoverKey.safeParse(raw);
-  return parsed.success ? parsed.data : null;
-};
-
 export const skillRoleInput = z.enum(["planning", "build"]);
 export type SkillRole = z.infer<typeof skillRoleInput>;
 export const skillRevisionIDsInput = z
@@ -209,7 +159,6 @@ type LibraryEntryBase = {
   ownerId: string | null;
   projectId: string | null;
   editable: boolean;
-  coverKey?: LibraryCoverKey | null;
 };
 export type LibraryChoice = {
   libraryId: string;

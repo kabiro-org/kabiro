@@ -2,7 +2,7 @@ import type { JSX } from "@solidjs/web";
 import { createSignal, onCleanup, Show, untrack, useContext } from "solid-js";
 import type { StudioFocus } from "#domain/conversation";
 import type { TicketDeliverySummary } from "../../coding/delivery/contracts";
-import { insertDictatedText, VoiceInputButton } from "../../integrations/voice/client";
+import { insertDictatedText, VoiceInputButton } from "../../integrations/voice/voice-input";
 import { TextareaAttachments } from "../../planning/attachments/ui";
 import { t } from "../i18n/client";
 import {

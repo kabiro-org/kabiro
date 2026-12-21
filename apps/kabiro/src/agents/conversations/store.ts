@@ -300,7 +300,6 @@ export async function readConversation(
 export async function readConversationEntries(
   database: Database,
   conversationID: string,
-  _contextID?: string,
   options?: { readonly stripContext?: boolean; readonly limit?: number },
 ): Promise<ConversationEntry[]> {
   const payloadExpr = options?.stripContext

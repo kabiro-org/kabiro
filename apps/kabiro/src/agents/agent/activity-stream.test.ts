@@ -6,12 +6,7 @@ import { ComputeCapacityError } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { classifyBrowserFailure } from "./browser-controller";
 import { browserMcpResult, createBuildBrowserEndpoint } from "./browser-endpoint";
-import {
-  type ActivityEvent,
-  type AgentView,
-  applyAgentViewPatch,
-  diffAgentView,
-} from "./contracts";
+import type { ActivityEvent, AgentView } from "./contracts";
 import { observeAgentStream } from "./observe-stream";
 import { agentActivityStream, createAgentService } from "./service";
 
@@ -227,33 +222,14 @@ test("observeAgentStream handles exponential backoff, reset on valid frame, and 
     messagesAvailable: true,
     sessionAvailable: true,
     runtimeConnected: true,
-    messages: Array.from({ length: 20 }, (_, i) => ({
-      id: `m-${i}`,
-      role: i % 2 === 0 ? ("user" as const) : ("assistant" as const),
-      text: `Msg ${i} ${"x".repeat(200)}`,
-      at: i + 1,
-    })),
+    messages: [{ id: "m-0", role: "assistant", text: "Hello", at: 1 }],
   };
-  const last = base.messages[19] as AgentView["messages"][number];
-  const streamed: AgentView = {
+  const updated: AgentView = {
     ...base,
-    messages: [...base.messages.slice(0, -1), { ...last, text: `${last.text} more` }],
-  };
-  const tokenPatch = diffAgentView(base, streamed);
-  expect(tokenPatch).toEqual({ lastMessageTextAppend: " more" });
-  expect(applyAgentViewPatch(base, tokenPatch as NonNullable<typeof tokenPatch>)).toEqual(streamed);
-
-  const appended: AgentView = {
-    ...streamed,
     state: "waiting",
     commitSHA: "a".repeat(40),
-    messages: [...streamed.messages, { id: "m-20", role: "assistant", text: "Done.", at: 21 }],
+    messages: [...base.messages, { id: "m-1", role: "assistant", text: "Done.", at: 2 }],
   };
-  const appendPatch = diffAgentView(streamed, appended);
-  expect(applyAgentViewPatch(streamed, appendPatch as NonNullable<typeof appendPatch>)).toEqual(
-    appended,
-  );
-  expect(diffAgentView(appended, appended)).toBeNull();
 
   const observed: AgentView[] = [];
   const [abort, done] = [new AbortController(), Promise.withResolvers<void>()];
@@ -262,7 +238,7 @@ test("observeAgentStream handles exponential backoff, reset on valid frame, and 
       signal: abort.signal,
       snapshot(v) {
         observed.push(v);
-        if (observed.length === 3) {
+        if (observed.length === 2) {
           abort.abort();
           done.resolve();
         }
@@ -273,14 +249,14 @@ test("observeAgentStream handles exponential backoff, reset on valid frame, and 
       new ReadableStream<ActivityEvent<AgentView>>({
         start(c) {
           c.enqueue({ type: "snapshot", view: base });
-          c.enqueue({ type: "patch", patch: tokenPatch as NonNullable<typeof tokenPatch> });
-          c.enqueue({ type: "patch", patch: appendPatch as NonNullable<typeof appendPatch> });
+          c.enqueue({ type: "heartbeat" });
+          c.enqueue({ type: "snapshot", view: updated });
         },
       }),
   );
   try {
     await done.promise;
-    expect(observed).toEqual([base, streamed, appended]);
+    expect(observed).toEqual([base, updated]);
   } finally {
     close();
   }
@@ -333,8 +309,8 @@ describe("build browser MCP endpoint & failure classification", () => {
             arguments: { ...args, url: "https://x.invalid" },
           })
         ).json()
-      ).error.code,
-    ).toBe(-32602);
+      ).result.isError,
+    ).toBe(true);
     expect(
       (await rpc("tools/call", { name: "verification_read", arguments: args }, "Bearer bad"))
         .status,

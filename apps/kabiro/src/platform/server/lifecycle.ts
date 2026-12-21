@@ -95,7 +95,6 @@ export function startKabiroLifecycle(app: KabiroApplication) {
       await Promise.all([
         app.idleCompute.close(),
         app.readInvalidationHub?.close(),
-        app.accessRevocation.close(),
         app.workspaceSources?.close(),
         app.agentController?.shutdown(),
       ]);

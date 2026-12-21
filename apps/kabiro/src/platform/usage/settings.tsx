@@ -92,43 +92,26 @@ export function UsageSettings(props: {
 
   const view = usage.data;
   const baselineFor = (v: UsageSettingsView | undefined) => {
-    if (!v)
-      return {
-        computeTier: "small" as ComputeTier,
-        sandboxes: null as number | null,
-        egressHosts: [] as string[],
-        timezone: "UTC",
-      };
-    const p = activeProjectID() ? v.project : v.kabiro;
+    const p = v ? (activeProjectID() ? v.project : v.kabiro) : null;
     return {
-      computeTier: p?.computeTier ?? v.kabiro.computeTier,
-      sandboxes: p?.sandboxes ?? null,
+      computeTier: (p?.computeTier ?? v?.kabiro.computeTier ?? "small") as ComputeTier,
+      sandboxes: (p?.sandboxes ?? null) as number | null,
       egressHosts: [...(p?.egressHosts ?? [])],
-      timezone: v.timezone,
+      timezone: v?.timezone ?? "UTC",
     };
   };
+  const draftKey = (d: ReturnType<typeof baselineFor>) =>
+    JSON.stringify([
+      d.computeTier,
+      d.sandboxes,
+      d.egressHosts,
+      activeProjectID() ? "" : d.timezone,
+    ]);
   const form = createSettingsDraftStore({
     scope,
     source: view,
     toDraft: baselineFor,
-    isDirty: (d, cur) => {
-      if (!cur?.canEdit) return false;
-      const b = baselineFor(cur);
-      return (
-        JSON.stringify([
-          d.computeTier,
-          d.sandboxes,
-          d.egressHosts,
-          activeProjectID() ? "" : d.timezone,
-        ]) !==
-        JSON.stringify([
-          b.computeTier,
-          b.sandboxes,
-          b.egressHosts,
-          activeProjectID() ? "" : b.timezone,
-        ])
-      );
-    },
+    isDirty: (d, cur) => Boolean(cur?.canEdit && draftKey(d) !== draftKey(baselineFor(cur))),
     onScopeChange: () => {
       setEgressInput("");
       setEgressError("");
@@ -413,8 +396,6 @@ export function UsageSettings(props: {
                               data: {
                                 projectId: target,
                                 input: {
-                                  commandID: crypto.randomUUID(),
-                                  version: current().version,
                                   policy: {
                                     computeTier: form.draft.computeTier,
                                     sandboxes: form.draft.sandboxes,

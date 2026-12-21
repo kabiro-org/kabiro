@@ -1,18 +1,18 @@
 package workspacefiles
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path"
 	"strings"
 	"sync"
-	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -46,8 +46,6 @@ type File struct {
 
 type Source struct {
 	root             *os.Root
-	rootDir          *os.File
-	rootDev          uint64
 	rootUID, rootGID uint32
 	life             sync.RWMutex
 	writes           sync.Mutex
@@ -57,30 +55,19 @@ type Source struct {
 }
 
 func Open(checkout string) (*Source, error) {
-	info, err := os.Lstat(checkout)
-	if err != nil {
+	var st unix.Stat_t
+	if err := unix.Lstat(checkout, &st); err != nil {
 		return nil, err
 	}
-	if !info.IsDir() {
+	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
 		return nil, ErrPath
 	}
 	root, err := os.OpenRoot(checkout)
 	if err != nil {
 		return nil, err
 	}
-	rootDir, err := root.Open(".")
-	if err != nil {
-		_ = root.Close()
-		return nil, err
-	}
-	var st unix.Stat_t
-	if err := unix.Fstat(int(rootDir.Fd()), &st); err != nil {
-		_ = rootDir.Close()
-		_ = root.Close()
-		return nil, err
-	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Source{root: root, rootDir: rootDir, rootDev: uint64(st.Dev), rootUID: st.Uid, rootGID: st.Gid, ctx: ctx, cancel: cancel}, nil
+	return &Source{root: root, rootUID: st.Uid, rootGID: st.Gid, ctx: ctx, cancel: cancel}, nil
 }
 
 func (s *Source) Close() error {
@@ -91,19 +78,11 @@ func (s *Source) Close() error {
 		return nil
 	}
 	s.cancel()
-	_ = s.rootDir.Close()
 	err := s.root.Close()
-	s.root, s.rootDir = nil, nil
+	s.root = nil
 	s.life.Unlock()
 	s.watchers.Wait()
 	return err
-}
-
-func parentPath(name string) string {
-	if p := path.Dir(name); p != "." {
-		return p
-	}
-	return ""
 }
 
 func validPath(name string) bool {
@@ -124,24 +103,14 @@ func validPath(name string) bool {
 	return true
 }
 
-func (s *Source) checkStat(st unix.Stat_t) error {
-	kind := st.Mode & unix.S_IFMT
-	if uint64(st.Dev) != s.rootDev || (kind != unix.S_IFDIR && (kind != unix.S_IFREG || st.Nlink != 1)) {
-		return ErrPath
-	}
-	return nil
+func isPlainMode(mode uint32) bool {
+	k := mode & unix.S_IFMT
+	return k == unix.S_IFDIR || k == unix.S_IFREG
 }
 
-func (s *Source) checkDirEntry(d fs.DirEntry) (bool, error) {
-	if typ := d.Type(); typ&fs.ModeSymlink != 0 || (!d.IsDir() && !typ.IsRegular()) {
-		return false, nil
-	}
-	info, err := d.Info()
-	if err != nil {
-		return false, err
-	}
-	st, ok := info.Sys().(*syscall.Stat_t)
-	return ok && uint64(st.Dev) == s.rootDev && (d.IsDir() || st.Nlink == 1), nil
+func isPlainEntry(d fs.DirEntry) bool {
+	typ := d.Type()
+	return typ&fs.ModeSymlink == 0 && (d.IsDir() || typ.IsRegular())
 }
 
 func mapRootErr(err error) error {
@@ -149,6 +118,18 @@ func mapRootErr(err error) error {
 		return ErrPath
 	}
 	return err
+}
+
+func versionOf(st unix.Stat_t) string {
+	return fmt.Sprintf("v1:%d:%d:%d", st.Mtim.Nano(), st.Size, st.Ino)
+}
+
+func metadata(st unix.Stat_t) Metadata {
+	kind := "file"
+	if st.Mode&unix.S_IFMT == unix.S_IFDIR {
+		kind = "directory"
+	}
+	return Metadata{Kind: kind, Size: st.Size, Mtime: st.Mtim.Nano() / 1e6, Ctime: st.Ctim.Nano() / 1e6}
 }
 
 func (s *Source) descriptor(name string) (*os.File, unix.Stat_t, error) {
@@ -162,22 +143,13 @@ func (s *Source) descriptor(name string) (*os.File, unix.Stat_t, error) {
 	if rel == "" {
 		rel = "."
 	}
-	var file *os.File
-	fd, err := unix.Openat2(int(s.rootDir.Fd()), rel, &unix.OpenHow{
-		Flags:   unix.O_RDONLY | unix.O_NONBLOCK | unix.O_CLOEXEC,
-		Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_XDEV,
-	})
-	if err == nil {
-		file = os.NewFile(uintptr(fd), rel)
-	} else if errors.Is(err, unix.ENOSYS) {
-		file, err = s.root.OpenFile(rel, os.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
-	}
+	file, err := s.root.OpenFile(rel, os.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, unix.Stat_t{}, mapRootErr(err)
 	}
 	var st unix.Stat_t
-	if err := unix.Fstat(int(file.Fd()), &st); err != nil || s.checkStat(st) != nil {
-		file.Close()
+	if err := unix.Fstat(int(file.Fd()), &st); err != nil || !isPlainMode(st.Mode) {
+		_ = file.Close()
 		if err != nil {
 			return nil, st, err
 		}
@@ -189,22 +161,17 @@ func (s *Source) descriptor(name string) (*os.File, unix.Stat_t, error) {
 func (s *Source) statPath(name string) (unix.Stat_t, error) {
 	f, st, err := s.descriptor(name)
 	if err == nil {
-		f.Close()
+		_ = f.Close()
 	}
 	return st, err
-}
-
-func metadata(st unix.Stat_t) Metadata {
-	kind := "file"
-	if st.Mode&unix.S_IFMT == unix.S_IFDIR {
-		kind = "directory"
-	}
-	return Metadata{Kind: kind, Size: st.Size, Mtime: st.Mtim.Nano() / 1e6, Ctime: st.Ctim.Nano() / 1e6}
 }
 
 func (s *Source) withWriteLock(fn func() error) error {
 	s.life.RLock()
 	defer s.life.RUnlock()
+	if s.root == nil {
+		return os.ErrClosed
+	}
 	s.writes.Lock()
 	defer s.writes.Unlock()
 	return fn()
@@ -236,18 +203,6 @@ func (s *Source) openRegular(name string) (*os.File, unix.Stat_t, error) {
 	return f, st, nil
 }
 
-func hashFile(f *os.File) (int64, string, error) {
-	h := sha256.New()
-	n, err := io.Copy(h, io.LimitReader(f, MaxFileBytes+1))
-	if err != nil {
-		return 0, "", err
-	}
-	if n > MaxFileBytes {
-		return 0, "", ErrTooLarge
-	}
-	return n, hex.EncodeToString(h.Sum(nil)), nil
-}
-
 func (s *Source) OpenRead(name string) (*os.File, Metadata, string, error) {
 	s.life.RLock()
 	defer s.life.RUnlock()
@@ -255,17 +210,7 @@ func (s *Source) OpenRead(name string) (*os.File, Metadata, string, error) {
 	if err != nil {
 		return nil, Metadata{}, "", err
 	}
-	n, ver, err := hashFile(f)
-	if err == nil {
-		_, err = f.Seek(0, io.SeekStart)
-	}
-	if err != nil {
-		_ = f.Close()
-		return nil, Metadata{}, "", err
-	}
-	meta := metadata(st)
-	meta.Size = n
-	return f, meta, ver, nil
+	return f, metadata(st), versionOf(st), nil
 }
 
 func (s *Source) readBytes(name string) ([]byte, unix.Stat_t, error) {
@@ -282,16 +227,6 @@ func (s *Source) readBytes(name string) ([]byte, unix.Stat_t, error) {
 		return nil, unix.Stat_t{}, ErrTooLarge
 	}
 	return data, st, nil
-}
-
-func (s *Source) readVersion(name string) (Metadata, unix.Stat_t, string, error) {
-	f, st, err := s.openRegular(name)
-	if err != nil {
-		return Metadata{}, unix.Stat_t{}, "", err
-	}
-	defer f.Close()
-	_, ver, err := hashFile(f)
-	return metadata(st), st, ver, err
 }
 
 func (s *Source) List(name string) ([]Metadata, error) {
@@ -316,7 +251,7 @@ func (s *Source) List(name string) ([]Metadata, error) {
 	for _, entry := range entries {
 		en := entry.Name()
 		var child unix.Stat_t
-		if !validPath(path.Join(name, en)) || unix.Fstatat(int(f.Fd()), en, &child, unix.AT_SYMLINK_NOFOLLOW) != nil || s.checkStat(child) != nil {
+		if !validPath(path.Join(name, en)) || unix.Fstatat(int(f.Fd()), en, &child, unix.AT_SYMLINK_NOFOLLOW) != nil || !isPlainMode(child.Mode) {
 			continue
 		}
 		item := metadata(child)
@@ -329,16 +264,19 @@ func (s *Source) List(name string) ([]Metadata, error) {
 func (s *Source) WriteStream(name string, body io.Reader, observed string) (File, error) {
 	s.life.RLock()
 	defer s.life.RUnlock()
+	if s.root == nil {
+		return File{}, os.ErrClosed
+	}
 	if name == "" || !validPath(name) {
 		return File{}, ErrPath
-	}
-	parent := parentPath(name)
-	if _, err := s.statPath(parent); err != nil {
-		return File{}, err
 	}
 	var rnd [16]byte
 	if _, err := rand.Read(rnd[:]); err != nil {
 		return File{}, err
+	}
+	parent := path.Dir(name)
+	if parent == "." {
+		parent = ""
 	}
 	tmp := path.Join(parent, savePrefix+hex.EncodeToString(rnd[:]))
 	out, err := s.root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0600)
@@ -352,34 +290,25 @@ func (s *Source) WriteStream(name string, body io.Reader, observed string) (File
 		}
 	}()
 	defer out.Close()
-	h := sha256.New()
-	n, err := io.Copy(out, io.TeeReader(io.LimitReader(body, MaxFileBytes+1), h))
-	if err != nil {
+	if n, err := io.Copy(out, io.LimitReader(body, MaxFileBytes+1)); err != nil {
 		return File{}, err
-	}
-	if n > MaxFileBytes {
+	} else if n > MaxFileBytes {
 		return File{}, ErrTooLarge
 	}
-	reqVer := hex.EncodeToString(h.Sum(nil))
 
 	s.writes.Lock()
 	defer s.writes.Unlock()
-	if _, err := s.statPath(parent); err != nil {
-		return File{}, err
-	}
 	mode := os.FileMode(0644)
 	if observed != "" {
-		curMeta, st, curVer, err := s.readVersion(name)
+		f, st, err := s.openRegular(name)
 		if err != nil {
 			if errors.Is(err, unix.ENOENT) {
 				return File{}, ErrConflict
 			}
 			return File{}, err
 		}
-		if curVer == reqVer {
-			return File{Metadata: curMeta, Version: curVer}, nil
-		}
-		if curVer != observed {
+		_ = f.Close()
+		if versionOf(st) != observed {
 			return File{}, ErrConflict
 		}
 		mode = os.FileMode(st.Mode & 0777)
@@ -399,12 +328,10 @@ func (s *Source) WriteStream(name string, body io.Reader, observed string) (File
 	} else {
 		if err := s.root.Link(tmp, name); err != nil {
 			if errors.Is(err, os.ErrExist) {
-				meta, _, existingVer, rErr := s.readVersion(name)
-				if rErr != nil {
-					return File{}, rErr
-				}
-				if existingVer == reqVer {
-					return File{Metadata: meta, Version: existingVer}, nil
+				if cur, st, rErr := s.readBytes(name); rErr == nil {
+					if written, tErr := s.root.ReadFile(tmp); tErr == nil && bytes.Equal(cur, written) {
+						return File{Metadata: metadata(st), Version: versionOf(st)}, nil
+					}
 				}
 				return File{}, ErrConflict
 			}
@@ -417,16 +344,13 @@ func (s *Source) WriteStream(name string, body io.Reader, observed string) (File
 	if err := unix.Fstat(int(out.Fd()), &wst); err != nil {
 		return File{}, err
 	}
-	return File{Metadata: metadata(wst), Version: reqVer}, nil
+	return File{Metadata: metadata(wst), Version: versionOf(wst)}, nil
 }
 
 func (s *Source) Mkdir(name string) error {
 	return s.withWriteLock(func() error {
 		if name == "" || !validPath(name) {
 			return ErrPath
-		}
-		if _, err := s.statPath(parentPath(name)); err != nil {
-			return err
 		}
 		if err := s.root.Mkdir(name, 0755); err != nil {
 			if !errors.Is(err, os.ErrExist) {
@@ -455,13 +379,12 @@ func (s *Source) Rename(name, dst string, overwrite bool) error {
 		if name == dst {
 			return nil
 		}
-		if _, err := s.statPath(parentPath(dst)); err != nil {
-			return err
-		}
-		if _, err := s.statPath(dst); err == nil && !overwrite {
-			return ErrConflict
-		} else if err != nil && !errors.Is(err, unix.ENOENT) {
-			return err
+		if !overwrite {
+			if _, err := s.statPath(dst); err == nil {
+				return ErrConflict
+			} else if !errors.Is(err, unix.ENOENT) {
+				return err
+			}
 		}
 		if err := s.root.Rename(name, dst); err != nil {
 			if errors.Is(err, unix.EEXIST) || errors.Is(err, unix.ENOTEMPTY) {
@@ -478,26 +401,20 @@ func (s *Source) Delete(name string, recursive bool) error {
 		if name == "" || !validPath(name) {
 			return ErrPath
 		}
-		if _, err := s.statPath(name); err != nil {
-			return err
-		}
 		if recursive {
+			if _, err := s.statPath(name); err != nil {
+				return err
+			}
 			count := 0
 			if err := fs.WalkDir(s.root.FS(), name, func(p string, d fs.DirEntry, wErr error) error {
 				if wErr != nil {
 					return mapRootErr(wErr)
 				}
-				if !validPath(p) {
+				if !validPath(p) || !isPlainEntry(d) {
 					return ErrPath
 				}
 				if count++; count > maxDirectoryEntries || strings.Count(p, "/") > 64 {
 					return ErrTooLarge
-				}
-				if ok, err := s.checkDirEntry(d); err != nil || !ok {
-					if err != nil {
-						return err
-					}
-					return ErrPath
 				}
 				return nil
 			}); err != nil {

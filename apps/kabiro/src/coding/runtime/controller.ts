@@ -41,13 +41,10 @@ const PHASE_STATE: Record<string, "ready" | "failed"> = {
 const INVENTORY_SELECT = (sql: Database["client"]) => sql`
   SELECT w.id, w.project_id AS "projectId", w.ticket_id AS "changeId", w.id AS "workspaceId",
     CASE WHEN w.kind IN ('personal', 'ticket') THEN w.kind ELSE NULL END AS "workspaceKind",
-    w.owner_user_id AS "ownerUserId", '1' AS generation,
-    w.revision, w.kind AS "runtimeKind",
+    w.owner_user_id AS "ownerUserId", '1' AS generation, w.revision, w.kind AS "runtimeKind",
     COALESCE(p.staging_workspace_id = w.id, false) AS "currentStaging",
-    w.state, w.failure, w.created_at AS "createdAt", w.updated_at AS "updatedAt",
-    w.ready_at AS "readyAt"
-  FROM kabiro.workspace w
-  LEFT JOIN kabiro.project p ON p.id = w.project_id`;
+    w.state, w.failure, w.created_at AS "createdAt", w.updated_at AS "updatedAt", w.ready_at AS "readyAt"
+  FROM kabiro.workspace w LEFT JOIN kabiro.project p ON p.id = w.project_id`;
 
 function createProjectRepositoryReader(forge: ForgeClient, forgeOwner: string) {
   async function readFile(repositoryURL: string, revision: string, path: string) {
@@ -99,9 +96,7 @@ async function resolveVerificationJobHandle(
     { handle: string | null; runID: string | null; commit: string; repository: string }[]
   >`
     SELECT v.runner_job_handle AS handle, v.action_run_id::text AS "runID", v.commit_sha AS commit, p.repository_url AS repository
-    FROM kabiro.verification v
-    JOIN kabiro.ticket t ON t.id = v.ticket_id
-    JOIN kabiro.project p ON p.id = t.project_id
+    FROM kabiro.verification v JOIN kabiro.ticket t ON t.id = v.ticket_id JOIN kabiro.project p ON p.id = t.project_id
     WHERE v.id = ${verificationID}`;
   if (!row || row.handle || !row.runID) return row?.handle ?? undefined;
   const handle = await forge.verificationJobHandle(
@@ -137,94 +132,20 @@ function createStatusObserver(
         : await sql<{ id: string }[]>`
           UPDATE kabiro.workspace SET state = 'failed', failure = ${error ?? `Connector ${phase}`}, updated_at = now()
           WHERE id = ${attemptID} AND state IN ('starting', 'ready') RETURNING id`;
-    if (changed) {
-      await notifyRuntimeAttemptById(database.db, attemptID);
-      return;
-    }
+    if (changed) return void (await notifyRuntimeAttemptById(database.db, attemptID));
     const [ver] = await sql<{ ticketId: string }[]>`
       UPDATE kabiro.verification SET actor_state = ${state}, updated_at = now()
       WHERE id = ${attemptID} AND actor_state IN ('starting', 'ready') RETURNING ticket_id AS "ticketId"`;
-    if (ver) {
-      await notifyChangeById(database.db, ver.ticketId);
-      return;
-    }
+    if (ver) return void (await notifyChangeById(database.db, ver.ticketId));
     const [rel] = await sql<{ projectId: string }[]>`
       UPDATE kabiro.project_release SET actor_state = ${state}
       WHERE id = ${attemptID} AND actor_state IN ('starting', 'ready') RETURNING project_id AS "projectId"`;
-    if (rel) {
+    if (rel)
       await notifyInvalidation(database.db, [
         { projectId: rel.projectId, scope: "system" },
         { projectId: rel.projectId, scope: "releases" },
       ]);
-    }
   };
-}
-
-async function readEphemeralView(
-  database: Database,
-  attemptID: string,
-): Promise<Omit<RuntimeAttemptView, "native"> | null> {
-  const [ver] = await database.client<
-    {
-      id: string;
-      projectId: string;
-      ticketId: string;
-      revision: string;
-      state: string | null;
-      createdAt: string;
-      updatedAt: string;
-    }[]
-  >`
-    SELECT v.id, t.project_id AS "projectId", v.ticket_id AS "ticketId", v.commit_sha AS revision,
-      v.actor_state AS state, v.created_at AS "createdAt", v.updated_at AS "updatedAt"
-    FROM kabiro.verification v JOIN kabiro.ticket t ON t.id = v.ticket_id
-    WHERE v.id = ${attemptID} AND v.actor_name IS NOT NULL`;
-  if (ver)
-    return {
-      id: ver.id,
-      projectId: ver.projectId,
-      changeId: ver.ticketId,
-      workspaceId: null,
-      workspaceKind: null,
-      ownerUserId: null,
-      generation: "1",
-      revision: ver.revision,
-      runtimeKind: "verification",
-      state: ver.state ?? "stopped",
-      failure: null,
-      createdAt: ver.createdAt,
-      updatedAt: ver.updatedAt,
-    };
-  const [rel] = await database.client<
-    {
-      id: string;
-      projectId: string;
-      revision: string;
-      state: string | null;
-      failure: string | null;
-      createdAt: string;
-    }[]
-  >`
-    SELECT id, project_id AS "projectId", commit_sha AS revision, actor_state AS state,
-      failure, created_at AS "createdAt"
-    FROM kabiro.project_release WHERE id = ${attemptID} AND actor_name IS NOT NULL`;
-  if (rel)
-    return {
-      id: rel.id,
-      projectId: rel.projectId,
-      changeId: null,
-      workspaceId: null,
-      workspaceKind: null,
-      ownerUserId: null,
-      generation: "1",
-      revision: rel.revision,
-      runtimeKind: "publication",
-      state: rel.state ?? "stopped",
-      failure: rel.failure,
-      createdAt: rel.createdAt,
-      updatedAt: rel.createdAt,
-    };
-  return null;
 }
 
 async function getRuntimeAttempt<Native extends { state: string }>(
@@ -232,15 +153,32 @@ async function getRuntimeAttempt<Native extends { state: string }>(
   observeNative: (attemptID: string) => Promise<Native>,
   attemptID: string,
 ) {
-  const [ws] = await database.client<
+  const sql = database.client;
+  const [ws] = await sql<
     Omit<RuntimeAttemptView, "native">[]
-  >`${INVENTORY_SELECT(database.client)} WHERE w.id = ${attemptID}`;
-  const attempt = ws ?? (await readEphemeralView(database, attemptID));
+  >`${INVENTORY_SELECT(sql)} WHERE w.id = ${attemptID}`;
+  const [ephemeral] = ws
+    ? []
+    : await sql<Omit<RuntimeAttemptView, "native">[]>`
+        SELECT v.id, t.project_id AS "projectId", v.ticket_id AS "changeId", NULL::uuid AS "workspaceId",
+          NULL AS "workspaceKind", NULL::uuid AS "ownerUserId", '1' AS generation, v.commit_sha AS revision,
+          'verification' AS "runtimeKind", COALESCE(v.actor_state, 'stopped') AS state, NULL AS failure,
+          v.created_at AS "createdAt", v.updated_at AS "updatedAt"
+        FROM kabiro.verification v JOIN kabiro.ticket t ON t.id = v.ticket_id
+        WHERE v.id = ${attemptID} AND v.actor_name IS NOT NULL
+        UNION ALL
+        SELECT id, project_id AS "projectId", NULL::uuid AS "changeId", NULL::uuid AS "workspaceId",
+          NULL AS "workspaceKind", NULL::uuid AS "ownerUserId", '1' AS generation, commit_sha AS revision,
+          'publication' AS "runtimeKind", COALESCE(actor_state, 'stopped') AS state, failure,
+          created_at AS "createdAt", created_at AS "updatedAt"
+        FROM kabiro.project_release WHERE id = ${attemptID} AND actor_name IS NOT NULL
+        LIMIT 1`;
+  const attempt = ws ?? ephemeral;
   if (!attempt) return null;
   const observation = await observeNative(attempt.id);
   if (!ws || observation.state !== "ACTOR_STATE_CRASHED")
     return { ...attempt, native: observation };
-  const [recorded] = await database.client<
+  const [recorded] = await sql<
     { state: RuntimeAttemptView["state"]; failure: string | null; updatedAt: string }[]
   >`SELECT state, failure, updated_at AS "updatedAt" FROM kabiro.workspace WHERE id = ${attempt.id}`;
   if (!recorded) throw new Error("Recorded runtime outcome is unavailable");
@@ -433,8 +371,7 @@ export function createRuntimeController(
     async startVerification(verificationID: string, userID: string) {
       const [row] = await database.client<{ projectID: string }[]>`
         SELECT t.project_id AS "projectID"
-        FROM kabiro.verification v JOIN kabiro.ticket t ON t.id = v.ticket_id
-        WHERE v.id = ${verificationID}`;
+        FROM kabiro.verification v JOIN kabiro.ticket t ON t.id = v.ticket_id WHERE v.id = ${verificationID}`;
       if (!row) return null;
       await database.db.transaction((tx) => projectAuthorityIn(tx, userID, row.projectID));
       await resolveVerificationJobHandle(database, options.forge, verificationID);
@@ -531,20 +468,19 @@ export function createRuntimeController(
   };
 }
 
-const stripNulls = <T>(row: Record<string, unknown>): T => {
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(row))
-    if (v != null) out[k] = v instanceof Date ? v.toISOString() : v;
-  return out as T;
-};
 const formatAttempt = (row: Record<string, unknown> | null): RuntimeAttempt => {
   if (!row)
     throw new CommandError(
       "unavailable",
       "Runtime response is unconfirmed. Observe this same runtime before retrying.",
     );
-  return stripNulls<RuntimeAttempt>(row);
+  return Object.fromEntries(
+    Object.entries(row)
+      .filter(([, v]) => v != null)
+      .map(([k, v]) => [k, v instanceof Date ? v.toISOString() : v]),
+  ) as RuntimeAttempt;
 };
+
 export function createRuntimeService(options: {
   database: Database;
   delivery: Pick<
@@ -560,20 +496,17 @@ export function createRuntimeService(options: {
   revokeAttempt(attemptID: string): void;
   suspendAttempt(attemptID: string): void;
 }) {
-  const { delivery, runtime, previews } = options;
-  const db = options.database.db;
+  const { delivery, runtime, previews, database } = options;
+  const db = database.db;
   return {
     startPersonal: async (userID: string, projectID: string) =>
       formatAttempt(await runtime.start(projectID, userID)),
     ensureStaging: async (userID: string, projectID: string) =>
       formatAttempt(await runtime.ensureStaging(projectID, userID)),
     async startTicket(userID: string, ticketID: string) {
-      const [row] = await options.database.client<
-        { projectID: string; workspaceID: string | null }[]
-      >`
+      const [row] = await database.client<{ projectID: string; workspaceID: string | null }[]>`
         SELECT t.project_id AS "projectID", w.id AS "workspaceID"
-        FROM kabiro.ticket t
-        LEFT JOIN kabiro.workspace w ON w.ticket_id = t.id AND w.kind = 'ticket'
+        FROM kabiro.ticket t LEFT JOIN kabiro.workspace w ON w.ticket_id = t.id AND w.kind = 'ticket'
         WHERE t.id = ${ticketID}`;
       if (!row) throw new CommandError("not-found", "Ticket not found");
       if (!row.workspaceID || activeRuns.byTicket(ticketID)) {
@@ -589,7 +522,7 @@ export function createRuntimeService(options: {
     },
     async stop(userID: string, attemptID: string) {
       await requireRuntimeIn(db, userID, attemptID, "ide");
-      const [ws] = await options.database.client<
+      const [ws] = await database.client<
         { kind: string }[]
       >`SELECT kind FROM kabiro.workspace WHERE id = ${attemptID}`;
       if (ws && (ws.kind === "personal" || ws.kind === "ticket"))
@@ -625,12 +558,12 @@ export function createRuntimeService(options: {
     },
     async projectLifecycle(userID: string, projectID: string) {
       await projectAuthorityIn(db, userID, projectID);
-      const [c, a, p] = await Promise.all([
+      const [changes, attempts, previewList] = await Promise.all([
         delivery.listLifecycle(projectID),
         runtime.list(projectID, userID),
         previews(projectID, userID),
       ]);
-      return { changes: c, attempts: a.map(formatAttempt), previews: p };
+      return { changes, attempts: attempts.map(formatAttempt), previews: previewList };
     },
   };
 }

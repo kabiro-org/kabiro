@@ -28,21 +28,18 @@ import { projectAuthorityIn, requireActiveAccountIn } from "../../platform/acces
 import { CommandError } from "../../shared/command-error";
 import { moveKnowledgePage, setKnowledgePageIcon } from "../knowledge/page-operations";
 import {
-  assignTicketEpicInput,
-  createEpicInput,
-  createTicketInput,
+  type assignTicketEpicInput,
+  type createEpicInput,
+  type createTicketInput,
   type knowledgePageIconInput,
   type moveKnowledgePageInput,
-  moveTicketInput,
+  type moveTicketInput,
   type PlanningKnowledgePage,
   type PlanningProject,
   type PlanningTicket,
-  planningBoardQueryInput,
-  planningKnowledgePageQueryInput,
-  planningTrashQueryInput,
   projectBackgroundInput,
-  ticketDependencyInput,
-  updateEpicInput,
+  type ticketDependencyInput,
+  type updateEpicInput,
 } from "./contracts";
 
 const cols = <T extends object, const K extends readonly (keyof T)[]>(t: T, keys: K) =>
@@ -143,31 +140,6 @@ const notifyTicket = (tx: DbExecutor, projectId: string, ticketId: string) =>
     tx,
     ticketInvalidationEvents({ projectId, ticketId, planning: true, conversation: true }),
   );
-const assertCanLinkDependency = (
-  owner: Awaited<ReturnType<typeof loadTicketMeta>>,
-  target: Awaited<ReturnType<typeof loadTicketMeta>>,
-  dependencies: readonly { ticketId: string; prerequisiteId: string }[],
-  ticketId: string,
-  prerequisiteId: string,
-) => {
-  if (!owner || owner.trashedAt || owner.convertedToEpicId)
-    throw new CommandError("conflict", "Ticket version conflict");
-  if (!target) throw new CommandError("not-found", "Prerequisite Ticket not found");
-  if (target.trashedAt)
-    throw new CommandError("conflict", "Restore the prerequisite Ticket before linking");
-  if (target.convertedToEpicId)
-    throw new CommandError("conflict", "Link an Epic member instead of the original intent");
-  if (owner.branchName !== null || owner.deliveryState !== null)
-    throw new CommandError(
-      "conflict",
-      "Implementation has already been admitted. Create a new Ticket for new prerequisites.",
-    );
-  if (dependencies.some((e) => e.ticketId === ticketId && e.prerequisiteId === prerequisiteId))
-    throw new CommandError("conflict", "This prerequisite is already linked");
-  if (dependencyWouldCycle(dependencies, ticketId, prerequisiteId))
-    throw new CommandError("conflict", "Ticket dependencies cannot contain a cycle");
-  return owner;
-};
 
 const loadTicketMeta = async (tx: DbExecutor, ticketId: string, projectId: string) =>
   (
@@ -184,11 +156,35 @@ const loadTicketMeta = async (tx: DbExecutor, ticketId: string, projectId: strin
       .limit(1)
   )[0];
 
+function checkDependencyLink(
+  owner: Awaited<ReturnType<typeof loadTicketMeta>>,
+  target: Awaited<ReturnType<typeof loadTicketMeta>>,
+  deps: readonly { ticketId: string; prerequisiteId: string }[],
+  ticketId: string,
+  prerequisiteId: string,
+) {
+  if (!owner || owner.trashedAt || owner.convertedToEpicId)
+    throw new CommandError("conflict", "Ticket version conflict");
+  if (!target) throw new CommandError("not-found", "Prerequisite Ticket not found");
+  if (target.trashedAt)
+    throw new CommandError("conflict", "Restore the prerequisite Ticket before linking");
+  if (target.convertedToEpicId)
+    throw new CommandError("conflict", "Link an Epic member instead of the original intent");
+  if (owner.branchName !== null || owner.deliveryState !== null)
+    throw new CommandError(
+      "conflict",
+      "Implementation has already been admitted. Create a new Ticket for new prerequisites.",
+    );
+  if (deps.some((e) => e.ticketId === ticketId && e.prerequisiteId === prerequisiteId))
+    throw new CommandError("conflict", "This prerequisite is already linked");
+  if (dependencyWouldCycle(deps, ticketId, prerequisiteId))
+    throw new CommandError("conflict", "Ticket dependencies cannot contain a cycle");
+  return owner;
+}
+
 function rethrowCreateTicketError(cause: unknown): never {
   if (cause instanceof CommandError || cause instanceof z.ZodError) throw cause;
   if (cause instanceof Error) {
-    if ("code" in cause && (cause as { code?: unknown }).code === "23514")
-      throw new CommandError("invalid", cause.message);
     if (cause.message === "Project not found") throw new CommandError("not-found", cause.message);
     if (cause.message.includes("already created"))
       throw new CommandError("conflict", cause.message);
@@ -313,9 +309,12 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
       projectID: string,
       options?: { activeLimit?: number; historyLimit?: number },
     ) {
-      const parsed = planningBoardQueryInput.parse({ projectId: projectID, ...options });
-      return withProjectRead(userID, parsed.projectId, async (db) => {
-        const live = liveTicketIn(parsed.projectId);
+      const [activeLimit, historyLimit] = [
+        options?.activeLimit ?? 201,
+        options?.historyLimit ?? 51,
+      ];
+      return withProjectRead(userID, projectID, async (db) => {
+        const live = liveTicketIn(projectID);
         const queryTickets = (cond: ReturnType<typeof and>, limit: number) =>
           db
             .select(boardTicketFields)
@@ -325,27 +324,21 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
             .limit(limit)
             .then((r) => r.map(mapTicket));
         const [activeTickets, historyTickets, prereqRows, epicRows, depRows] = await Promise.all([
-          queryTickets(
-            and(live, notInArray(ticket.state, ["done", "cancelled"])),
-            parsed.activeLimit,
-          ),
-          queryTickets(
-            and(live, inArray(ticket.state, ["done", "cancelled"])),
-            parsed.historyLimit,
-          ),
+          queryTickets(and(live, notInArray(ticket.state, ["done", "cancelled"])), activeLimit),
+          queryTickets(and(live, inArray(ticket.state, ["done", "cancelled"])), historyLimit),
           db
             .select(boardTicketFields)
             .from(ticket)
             .where(
               and(
-                eq(ticket.projectId, parsed.projectId),
+                eq(ticket.projectId, projectID),
                 exists(
                   db
                     .select({ one: sql`1` })
                     .from(ticketDependency)
                     .where(
                       and(
-                        eq(ticketDependency.projectId, parsed.projectId),
+                        eq(ticketDependency.projectId, projectID),
                         eq(ticketDependency.prerequisiteId, ticket.id),
                       ),
                     ),
@@ -355,12 +348,12 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
           db
             .select(epicFields)
             .from(epic)
-            .where(eq(epic.projectId, parsed.projectId))
+            .where(eq(epic.projectId, projectID))
             .orderBy(asc(epic.title)),
           db
             .select(dependencyFields)
             .from(ticketDependency)
-            .where(eq(ticketDependency.projectId, parsed.projectId)),
+            .where(eq(ticketDependency.projectId, projectID)),
         ]);
         const seen = new Set([
           ...activeTickets.map((t) => t.id),
@@ -376,18 +369,16 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
       });
     },
 
-    listTrashTickets(userID: string, projectID: string, limit = 51) {
-      const parsed = planningTrashQueryInput.parse({ projectId: projectID, limit });
-      return withProjectRead(userID, parsed.projectId, async (db) => ({
+    listTrashTickets: (userID: string, projectID: string, limit = 51) =>
+      withProjectRead(userID, projectID, async (db) => ({
         tickets: await db
           .select(boardTicketFields)
           .from(ticket)
-          .where(and(eq(ticket.projectId, parsed.projectId), isNotNull(ticket.trashedAt)))
+          .where(and(eq(ticket.projectId, projectID), isNotNull(ticket.trashedAt)))
           .orderBy(desc(ticket.trashedAt))
-          .limit(parsed.limit)
+          .limit(limit)
           .then((rows) => rows.map(mapTicket)),
-      }));
-    },
+      })),
 
     listKnowledgeOutline: (userID: string, projectID: string) =>
       withProjectRead(userID, projectID, async (db) => ({
@@ -409,13 +400,9 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
       projectID: string,
       pageID: string,
     ): Promise<PlanningKnowledgePage | null> {
-      const parsed = planningKnowledgePageQueryInput.parse({
-        projectId: projectID,
-        pageId: pageID,
-      });
       const row = await withProjectRead(
         userID,
-        parsed.projectId,
+        projectID,
         async (db) =>
           (
             await db
@@ -423,8 +410,8 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
               .from(knowledgePage)
               .where(
                 and(
-                  eq(knowledgePage.projectId, parsed.projectId),
-                  eq(knowledgePage.id, parsed.pageId),
+                  eq(knowledgePage.projectId, projectID),
+                  eq(knowledgePage.id, pageID),
                   eq(knowledgePage.state, "active"),
                 ),
               )
@@ -471,11 +458,7 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
       );
     },
 
-    createTicket(
-      userID: string,
-      rawInput: z.input<typeof createTicketInput>,
-    ): Promise<PlanningTicket> {
-      const args = createTicketInput.parse(rawInput);
+    createTicket(userID: string, args: z.input<typeof createTicketInput>): Promise<PlanningTicket> {
       return database.db.transaction(async (tx) => {
         try {
           await createPlanningTicketIn(tx, userID, args);
@@ -492,19 +475,16 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
       });
     },
 
-    moveTicket(userID: string, rawInput: z.input<typeof moveTicketInput>): Promise<PlanningTicket> {
-      const args = moveTicketInput.parse(rawInput);
-      return withProjectTx(userID, args.projectId, (tx) =>
+    moveTicket: (userID: string, args: z.input<typeof moveTicketInput>): Promise<PlanningTicket> =>
+      withProjectTx(userID, args.projectId, (tx) =>
         casUpdateTicket(tx, { ...args, patch: { state: args.state }, targetState: args.state }),
-      );
-    },
+      ),
 
-    assignTicketEpic(
+    assignTicketEpic: (
       userID: string,
-      rawInput: z.input<typeof assignTicketEpicInput>,
-    ): Promise<PlanningTicket> {
-      const args = assignTicketEpicInput.parse(rawInput);
-      return withProjectTx(userID, args.projectId, async (tx) => {
+      args: z.input<typeof assignTicketEpicInput>,
+    ): Promise<PlanningTicket> =>
+      withProjectTx(userID, args.projectId, async (tx) => {
         if (
           args.epicId &&
           !(await tx.query.epic.findFirst({
@@ -513,26 +493,30 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
         )
           throw new CommandError("not-found", "Epic not found");
         return casUpdateTicket(tx, { ...args, patch: { epicId: args.epicId } });
-      });
-    },
+      }),
 
-    createEpic(userID: string, rawInput: z.input<typeof createEpicInput>) {
-      const args = createEpicInput.parse(rawInput);
-      return withProjectTx(userID, args.projectId, async (tx) => {
-        if (args.parentId) await assertValidEpicParent(tx, args.projectId, null, args.parentId);
+    createEpic: (userID: string, args: z.input<typeof createEpicInput>) =>
+      withProjectTx(userID, args.projectId, async (tx) => {
+        const parentId = args.parentId ?? null;
+        if (parentId) await assertValidEpicParent(tx, args.projectId, null, parentId);
         const [inserted] = await tx
           .insert(epic)
-          .values({ ...args, createdBy: userID })
+          .values({
+            id: args.id,
+            projectId: args.projectId,
+            title: args.title.trim(),
+            description: args.description ?? "",
+            parentId,
+            createdBy: userID,
+          })
           .returning(epicFields);
         if (!inserted) throw new CommandError("conflict", "Epic creation failed");
         await notifyInvalidation(tx, { projectId: args.projectId, scope: "planning" });
         return withMs(inserted);
-      });
-    },
+      }),
 
-    updateEpic(userID: string, rawInput: z.input<typeof updateEpicInput>) {
-      const args = updateEpicInput.parse(rawInput);
-      return withProjectTx(userID, args.projectId, async (tx) => {
+    updateEpic: (userID: string, args: z.input<typeof updateEpicInput>) =>
+      withProjectTx(userID, args.projectId, async (tx) => {
         const cur = await tx.query.epic.findFirst({
           where: { id: args.epicId, projectId: args.projectId },
         });
@@ -542,7 +526,7 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
         const [updated] = await tx
           .update(epic)
           .set({
-            ...(args.title !== undefined ? { title: args.title } : {}),
+            ...(args.title !== undefined ? { title: args.title.trim() } : {}),
             ...(args.description !== undefined ? { description: args.description } : {}),
             ...(args.parentId !== undefined ? { parentId: args.parentId } : {}),
             version: cur.version + 1,
@@ -559,13 +543,11 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
         if (!updated) throw new CommandError("conflict", "Epic version conflict");
         await notifyInvalidation(tx, { projectId: args.projectId, scope: "planning" });
         return withMs(updated);
-      });
-    },
+      }),
 
-    addTicketDependency(userID: string, rawInput: z.input<typeof ticketDependencyInput>) {
-      const args = ticketDependencyInput.parse(rawInput);
-      return withProjectTx(userID, args.projectId, async (tx) => {
-        const [owner, target, dependencies] = await Promise.all([
+    addTicketDependency: (userID: string, args: z.input<typeof ticketDependencyInput>) =>
+      withProjectTx(userID, args.projectId, async (tx) => {
+        const [owner, target, deps] = await Promise.all([
           loadTicketMeta(tx, args.ticketId, args.projectId),
           loadTicketMeta(tx, args.prerequisiteId, args.projectId),
           tx
@@ -576,10 +558,10 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
             .from(ticketDependency)
             .where(eq(ticketDependency.projectId, args.projectId)),
         ]);
-        const validOwner = assertCanLinkDependency(
+        const validOwner = checkDependencyLink(
           owner,
           target,
-          dependencies,
+          deps,
           args.ticketId,
           args.prerequisiteId,
         );
@@ -593,12 +575,10 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
           dependency: { ...inserted, createdAt: inserted.createdAt.getTime() },
           version: validOwner.version,
         };
-      });
-    },
+      }),
 
-    removeTicketDependency(userID: string, rawInput: z.input<typeof ticketDependencyInput>) {
-      const args = ticketDependencyInput.parse(rawInput);
-      return withProjectTx(userID, args.projectId, async (tx) => {
+    removeTicketDependency: (userID: string, args: z.input<typeof ticketDependencyInput>) =>
+      withProjectTx(userID, args.projectId, async (tx) => {
         const owner = await loadTicketMeta(tx, args.ticketId, args.projectId);
         if (!owner || owner.trashedAt || owner.convertedToEpicId)
           throw new CommandError("conflict", "Ticket version conflict");
@@ -620,8 +600,7 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
           prerequisiteId: args.prerequisiteId,
           version: owner.version,
         };
-      });
-    },
+      }),
 
     moveKnowledgePage: (userID: string, rawInput: z.input<typeof moveKnowledgePageInput>) =>
       database.db.transaction((tx) => moveKnowledgePage(tx, userID, rawInput)),

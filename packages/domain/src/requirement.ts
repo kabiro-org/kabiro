@@ -136,72 +136,30 @@ const ACCEPTANCE_HEADING =
   /^#{1,3}\s+(?:acceptance[ \t]+criteri(?:a|on)|akzeptanzkriteri(?:en|um))\s*$/i;
 const NON_GOAL_HEADING =
   /^#{1,3}\s+(?:out[ \t]+of[ \t]+scope|non[-\s]?goals?|exclusions?|nicht[ \t]+im[ \t]+umfang|außerhalb[ \t]+des[ \t]+umfangs|abgrenzung)\s*$/i;
-const EMPTY_LIST_MARKER = /^(?:[-*+]|\d+[.)]|[-*+]\s+\[[ xX]\]|\[[ xX]\])$/;
-const LIST_ITEM_PREFIX = /^(?:[-*+]\s+\[[ xX]\](?:\s+|$)|[-*+]\s+|\d+[.)]\s+|\[[ xX]\](?:\s+|$))/;
-const LIST_LINE_START = /^(?:[-*+]|\d+[.)]|\[[ xX]\])(?:\s|$)/;
+const EMPTY_MARKER = /^(?:[-*+]|\d+[.)]|[-*+]\s+\[[ xX]\]|\[[ xX]\])$/;
+const LIST_PREFIX = /^(?:[-*+]\s+\[[ xX]\](?:\s+|$)|[-*+]\s+|\d+[.)]\s+|\[[ xX]\](?:\s+|$))/;
+const LIST_START = /^(?:[-*+]|\d+[.)]|\[[ xX]\])(?:\s|$)/;
 
-function normalizeLineItem(raw: string): string {
+const cleanItem = (raw: string) => {
   const t = raw.trim();
-  if (!t || EMPTY_LIST_MARKER.test(t)) return "";
-  const s = t.replace(LIST_ITEM_PREFIX, "").trim();
-  return !s || EMPTY_LIST_MARKER.test(s) ? "" : s;
-}
-
-function extractStandaloneCheckboxes(
-  summaryLines: string[],
-  acceptanceCriteria: string[],
-  strip: boolean,
-): string[] {
-  const [remaining, criteria]: [string[], string[]] = [[], []];
-  for (const line of summaryLines) {
-    const m = /^[-*+]\s+\[[ xX]\]\s+(.+)$/.exec(line.trim());
-    const norm = m?.[1] ? normalizeLineItem(m[1]) : "";
-    if (norm) criteria.push(norm);
-    else remaining.push(line);
-  }
-  if (!strip || (criteria.length && remaining.join("\n").trim())) {
-    acceptanceCriteria.push(...criteria);
-    if (strip) return remaining;
-  }
-  return summaryLines;
-}
-
-type ParseState = {
-  section: "summary" | "acceptance" | "non-goals";
-  sawAcceptanceHeading: boolean;
-  sawList: boolean;
-  sawBlankAfterList: boolean;
-  summaryLines: string[];
-  acceptanceCriteria: string[];
-  nonGoals: string[];
+  if (!t || EMPTY_MARKER.test(t)) return "";
+  const s = t.replace(LIST_PREFIX, "").trim();
+  return !s || EMPTY_MARKER.test(s) ? "" : s;
 };
 
-function pushSummaryLine(summaryLines: string[], raw: string) {
-  if (summaryLines.length && summaryLines.at(-1)?.trim() !== "") summaryLines.push("");
-  summaryLines.push(raw);
-}
-
-function consumeSectionLine(st: ParseState, rawLine: string, t: string) {
-  if (!t) {
-    if (st.sawList) st.sawBlankAfterList = true;
-    return;
+function extractCheckboxes(lines: string[], target: string[], strip: boolean): string[] {
+  const [remaining, extracted]: [string[], string[]] = [[], []];
+  for (const line of lines) {
+    const m = /^[-*+]\s+\[[ xX]\]\s+(.+)$/.exec(line.trim());
+    const item = m?.[1] ? cleanItem(m[1]) : "";
+    if (item) extracted.push(item);
+    else remaining.push(line);
   }
-  const isList = LIST_LINE_START.test(t);
-  if (!isList && st.sawBlankAfterList) {
-    [st.section, st.sawList, st.sawBlankAfterList] = ["summary", false, false];
-    pushSummaryLine(st.summaryLines, rawLine);
-    return;
+  if (!strip || (extracted.length && remaining.join("\n").trim())) {
+    target.push(...extracted);
+    if (strip) return remaining;
   }
-  const target = st.section === "acceptance" ? st.acceptanceCriteria : st.nonGoals;
-  const isContinuation =
-    !isList && st.sawList && !st.sawBlankAfterList && /^(?:[ ]{2,}|\t)\S/.test(rawLine);
-  if (isContinuation && target.length) {
-    target[target.length - 1] = `${target[target.length - 1]}\n${t}`;
-    return;
-  }
-  if (isList) [st.sawList, st.sawBlankAfterList] = [true, false];
-  const item = normalizeLineItem(rawLine);
-  if (item) target.push(item);
+  return lines;
 }
 
 export function parseRequirementMarkdown(
@@ -211,48 +169,57 @@ export function parseRequirementMarkdown(
     stripStandaloneFromSummary?: boolean | undefined;
   },
 ): RequirementContent {
-  const st: ParseState = {
-    section: "summary",
-    sawAcceptanceHeading: false,
-    sawList: false,
-    sawBlankAfterList: false,
-    summaryLines: [],
-    acceptanceCriteria: [],
-    nonGoals: [],
+  let section: "summary" | "acceptance" | "non-goals" = "summary";
+  let [sawHeading, sawList, blankAfterList] = [false, false, false];
+  const [summaryLines, acceptanceCriteria, nonGoals]: [string[], string[], string[]] = [[], [], []];
+  const toSummary = (line: string) => {
+    if (summaryLines.length && summaryLines.at(-1)?.trim() !== "") summaryLines.push("");
+    summaryLines.push(line);
   };
-  for (const rawLine of markdown.replace(/\r\n?/g, "\n").split("\n")) {
-    const t = rawLine.trim();
-    if (ACCEPTANCE_HEADING.test(t)) {
-      [st.section, st.sawAcceptanceHeading, st.sawList, st.sawBlankAfterList] = [
-        "acceptance",
-        true,
-        false,
-        false,
-      ];
-    } else if (NON_GOAL_HEADING.test(t)) {
-      [st.section, st.sawList, st.sawBlankAfterList] = ["non-goals", false, false];
-    } else if (st.section !== "summary" && /^#{1,3}\s+/.test(t)) {
-      [st.section, st.sawList, st.sawBlankAfterList] = ["summary", false, false];
-      pushSummaryLine(st.summaryLines, rawLine);
-    } else if (st.section === "summary") {
-      st.summaryLines.push(rawLine);
-    } else {
-      consumeSectionLine(st, rawLine, t);
+  const reset = (next: typeof section) => {
+    [section, sawList, blankAfterList] = [next, false, false];
+  };
+  const consumeSection = (raw: string, t: string) => {
+    if (!t) {
+      if (sawList) blankAfterList = true;
+      return;
     }
+    const isList = LIST_START.test(t);
+    if (!isList && blankAfterList) {
+      reset("summary");
+      return toSummary(raw);
+    }
+    const target = section === "acceptance" ? acceptanceCriteria : nonGoals;
+    if (!isList && sawList && !blankAfterList && /^(?: {2,}|\t)\S/.test(raw) && target.length) {
+      target[target.length - 1] = `${target[target.length - 1]}\n${t}`;
+      return;
+    }
+    if (isList) [sawList, blankAfterList] = [true, false];
+    const item = cleanItem(raw);
+    if (item) target.push(item);
+  };
+
+  for (const raw of markdown.replace(/\r\n?/g, "\n").split("\n")) {
+    const t = raw.trim();
+    if (ACCEPTANCE_HEADING.test(t)) {
+      sawHeading = true;
+      reset("acceptance");
+    } else if (NON_GOAL_HEADING.test(t)) reset("non-goals");
+    else if (section !== "summary" && /^#{1,3}\s+/.test(t)) {
+      reset("summary");
+      toSummary(raw);
+    } else if (section === "summary") summaryLines.push(raw);
+    else consumeSection(raw, t);
   }
-  const effectiveSummary =
-    (options?.includeStandaloneCheckboxes ?? true) && !st.sawAcceptanceHeading
-      ? extractStandaloneCheckboxes(
-          st.summaryLines,
-          st.acceptanceCriteria,
+  const effective =
+    (options?.includeStandaloneCheckboxes ?? true) && !sawHeading
+      ? extractCheckboxes(
+          summaryLines,
+          acceptanceCriteria,
           Boolean(options?.stripStandaloneFromSummary),
         )
-      : st.summaryLines;
-  return {
-    summary: effectiveSummary.join("\n").trim(),
-    acceptanceCriteria: st.acceptanceCriteria,
-    nonGoals: st.nonGoals,
-  };
+      : summaryLines;
+  return { summary: effective.join("\n").trim(), acceptanceCriteria, nonGoals };
 }
 
 export function parseInitialRequirementMarkdown(markdown: string) {

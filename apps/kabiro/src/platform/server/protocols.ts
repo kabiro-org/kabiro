@@ -162,7 +162,6 @@ export function createInternalProtocol(services: KabiroApplication) {
     database,
     forgeConfig,
     kabiroOrigin,
-    mcpSourceEndpoint,
     relayModel,
     releaseController,
     runtimeBootstrapEndpoint,
@@ -181,10 +180,6 @@ export function createInternalProtocol(services: KabiroApplication) {
     [
       /^\/internal\/build-browser\/([0-9a-f-]+)\/([0-9a-f-]+)$/,
       (req, m) => buildBrowserEndpoint(req, { attemptID: m[1] as string, turnID: m[2] as string }),
-    ],
-    [
-      /^\/internal\/mcp\/([0-9a-f-]+)\/([0-9a-f-]+)$/,
-      (req, m) => mcpSourceEndpoint(req, m[1] as string, m[2] as string),
     ],
     [
       /^\/internal\/model\/([0-9a-f-]+)\/v1\/(chat\/completions|responses|messages|models\/[A-Za-z0-9._-]+:(?:streamGenerateContent|generateContent))$/,

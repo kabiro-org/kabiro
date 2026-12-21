@@ -18,7 +18,6 @@ import {
   grantMCPProject,
   reviewMCPAccess,
   saveMCPChoice,
-  saveMCPCover,
 } from "../../platform/server-functions/integrations";
 import { mcpCover, mcpStateLabel } from "./library-state";
 
@@ -133,15 +132,7 @@ export function MCPDetailView(props: {
       variant="mcp"
       ariaLabel={t("settingsOps.mcpDetailAria")}
       actionsLabel={t("settingsOps.mcpActionsAria")}
-      coverSrc={mcpCover(latest().content.provider, props.item.coverKey)}
-      coverKey={props.item.coverKey}
-      busy={props.busy}
-      onSaveCover={(key) =>
-        props.mutate(
-          () => saveMCPCover({ data: { libraryId: props.item.id, key } }),
-          "Cover updated.",
-        )
-      }
+      coverSrc={mcpCover(latest().content.provider)}
       title={latest().content.name}
       description={latest().content.description}
       origin={t("settingsOps.mcpDetailOrigin", {

@@ -1,16 +1,9 @@
 import { createHash } from "node:crypto";
-import { McpServer } from "@modelcontextprotocol/server";
 import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { projectRelease, verification } from "#db/schema";
-import { attachmentURL } from "#domain/conversation";
-import { activeRuns } from "../../agents/active-runs";
-import type { createBuildBrowserController } from "../../agents/agent/api";
-import type { projectResearchTools } from "../../agents/orchestrator/research-service";
-import { createAttachmentTools } from "../../planning/attachments/api";
-import { json } from "../../platform/server/http";
-import { createScopedMcpHandler } from "../../platform/server/mcp-http";
+import type { MCPRole } from "#domain/skills-and-mcp";
 import { CommandError } from "../../shared/command-error";
 import type { createMCPConnections } from "./connections";
 
@@ -155,13 +148,19 @@ export async function readProjectReleasesSummary(
 
 export async function mcpSourceTools(
   connections: ReturnType<typeof createMCPConnections>,
-  turnId: string,
   projectId: string,
   userId: string,
+  role: MCPRole,
   authorize: () => Promise<void>,
   signal: AbortSignal,
+  personal = true,
 ): Promise<MCPSourceTool[]> {
-  const assignments = await connections.library.assignments(turnId);
+  const assignments = await connections.library.resolveAssignments(
+    projectId,
+    userId,
+    role,
+    personal,
+  );
   if (!assignments.length) return [];
   const resolved = await Promise.all(
     assignments.map(async (assignment) => {
@@ -193,66 +192,4 @@ export async function mcpSourceTools(
     }
   }
   return result;
-}
-
-export function createMCPSourceEndpoint(
-  database: ReturnType<typeof createDatabase>,
-  connections: ReturnType<typeof createMCPConnections>,
-  browser: Pick<ReturnType<typeof createBuildBrowserController>, "authorizeRuntime">,
-  researchTools: typeof projectResearchTools,
-) {
-  const attachments = createAttachmentTools(database);
-  const handleMcp = createScopedMcpHandler<readonly MCPSourceTool[]>(
-    (tools) => {
-      const server = new McpServer({ name: "kabiro-sources", version: "1.0.0" });
-      for (const tool of tools ?? [])
-        server.registerTool(
-          tool.name,
-          {
-            description: tool.description,
-            inputSchema: compileSourceToolSchema(tool),
-            annotations: { readOnlyHint: true },
-          },
-          async (args) => {
-            const result = await tool.run(args as Record<string, unknown>);
-            return { content: [{ type: "text", text: result.content }], isError: result.isError };
-          },
-        );
-      return server;
-    },
-    { maxRequestBodySize: 128000 },
-  );
-  return async (request: Request, attemptId: string, turnId: string) => {
-    if (request.headers.has("origin"))
-      return json({ error: "Browser-origin MCP access is not permitted" }, 403);
-    const authorized = await browser.authorizeRuntime(
-      attemptId,
-      turnId,
-      request.headers.get("authorization"),
-    );
-    const run = authorized ? activeRuns.get(turnId) : undefined;
-    if (!authorized || !run || (run.kind !== "build" && run.kind !== "repair"))
-      return json({ error: "MCP execution authority is unavailable" }, 403);
-    const authorize = async () => request.signal.throwIfAborted();
-    const tools = [
-      ...researchTools(database, {
-        projectID: run.projectId,
-        userID: run.userId,
-        authorize,
-        signal: request.signal,
-        discoveredAttachments: async (ids) => {
-          await attachments.discover(turnId, ids.map((id) => attachmentURL(id)).join("\n"));
-        },
-      }),
-      ...(await mcpSourceTools(
-        connections,
-        turnId,
-        run.projectId,
-        run.userId,
-        authorize,
-        request.signal,
-      )),
-    ];
-    return handleMcp(request, tools);
-  };
 }

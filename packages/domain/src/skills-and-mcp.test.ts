@@ -1,7 +1,5 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
-import { resolve } from "node:path";
 import * as N from "../../../apps/kabiro/src/agents/skills/controller";
 import { starterSkills } from "../../../apps/kabiro/src/agents/skills/starters";
 import { resolveScopedChoice } from "./schema-primitives";
@@ -136,23 +134,4 @@ test("skills library scoping, validation, starters, native manifest, MCPs, and c
     S.publicMCPAddress("999.1.1.1"),
     S.publicMCPAddress("e.com"),
   ]).toEqual([true, false, false]);
-
-  expect([
-    S.COVER_KEYS.length,
-    S.libraryCoverCatalog[0],
-    S.libraryCoverURL("folded-planes", "skill"),
-    S.parseLibraryCoverKey("folded-planes"),
-    S.parseLibraryCoverKey("bad"),
-  ]).toEqual([
-    30,
-    { key: "folded-planes", name: "Folded planes" },
-    "/art/library/folded-planes-skill.webp",
-    "folded-planes",
-    null,
-  ]);
-  const publicDir = resolve(import.meta.dir, "../../../apps/kabiro/public");
-  for (const key of S.COVER_KEYS) {
-    expect(existsSync(resolve(publicDir, S.libraryCoverURL(key, "skill").slice(1)))).toBe(true);
-    expect(existsSync(resolve(publicDir, S.libraryCoverURL(key, "mcp").slice(1)))).toBe(true);
-  }
 });

@@ -5,33 +5,27 @@ import { requireChangeAccessIn } from "../../platform/access/api";
 import { CommandError } from "../../shared/command-error";
 import { waitAbortable } from "../../shared/event-stream";
 import { createHeartbeatStream } from "../orchestrator/response-stream";
-import {
-  type ActivityEvent,
-  type AgentView,
-  type AgentViewPatch,
-  diffAgentView,
-} from "./contracts";
+import type { ActivityEvent, AgentView } from "./contracts";
 import type { createAgentController } from "./controller";
 import { navigationMessages } from "./message-projection";
 import { createActivityWake } from "./opencode-adapter";
 
-type ActivityStreamOptions<T, A, P = AgentViewPatch> = {
+type ActivityStreamOptions<T, A> = {
   signal: AbortSignal;
   authorize?(): Promise<A>;
   read(auth: A): Promise<T>;
   subscribe(notify: () => void): Promise<() => void>;
-  diff?(previous: T, next: T): P | null;
   reconcileMS?: number;
   coalesceMS?: number;
 };
 
-async function runActivityLoop<T, A, P>(
-  options: ActivityStreamOptions<T, A, P>,
+async function pumpActivity<T, A>(
+  options: ActivityStreamOptions<T, A>,
   signal: AbortSignal,
   wake: ReturnType<typeof createActivityWake>,
-  queueFrame: (snapshot: T) => void,
-  queueHeartbeat: () => void,
-  closeStream: (error?: unknown) => void,
+  onSnapshot: (s: T) => void,
+  onHeartbeat: () => void,
+  close: (error?: unknown) => void,
 ) {
   let detach: (() => void) | undefined;
   try {
@@ -44,9 +38,9 @@ async function runActivityLoop<T, A, P>(
       if (readNeeded) {
         const snapshot = await options.read(auth);
         if (signal.aborted) break;
-        queueFrame(snapshot);
+        onSnapshot(snapshot);
       } else {
-        queueHeartbeat();
+        onHeartbeat();
       }
       await wake.wait(revision, options.reconcileMS ?? 15_000);
       readNeeded = wake.revision() !== revision;
@@ -54,49 +48,30 @@ async function runActivityLoop<T, A, P>(
     }
   } catch (cause) {
     if (!signal.aborted)
-      closeStream(cause instanceof CommandError ? cause : new Error("Build activity disconnected"));
+      close(cause instanceof CommandError ? cause : new Error("Build activity disconnected"));
   } finally {
     detach?.();
     wake.dispose();
-    closeStream();
+    close();
   }
 }
 
 // The browser observes an admitted Build. Detaching never interrupts or repeats it.
-export function agentActivityStream<T, A = void, P = AgentViewPatch>(
-  options: ActivityStreamOptions<T, A, P>,
-) {
+export function agentActivityStream<T, A = void>(options: ActivityStreamOptions<T, A>) {
   const controller = new AbortController();
   const signal = AbortSignal.any([options.signal, controller.signal]);
-  return createHeartbeatStream<ActivityEvent<T, P>>(signal, {
+  return createHeartbeatStream<ActivityEvent<T>>(signal, {
     heartbeatMs: 0,
     heartbeat: { type: "heartbeat" },
     highWaterMark: 1,
     start(stream) {
       const wake = createActivityWake(signal);
-      let latest: T | undefined;
-      let hasLatest = false;
-      let pendingHeartbeat = false;
-      let lastEmitted: T | undefined;
-      let lastEncoded = "";
-      const nextFrame = (next: T): ActivityEvent<T, P> => {
-        if (lastEmitted === undefined) {
-          lastEmitted = next;
-          lastEncoded = options.diff ? "" : JSON.stringify(next);
-          return { type: "snapshot", view: next };
-        }
-        if (options.diff) {
-          const patch = options.diff(lastEmitted, next);
-          if (patch === null) return { type: "heartbeat" };
-          lastEmitted = next;
-          return { type: "patch", patch };
-        }
-        const encoded = JSON.stringify(next);
-        if (encoded === lastEncoded) return { type: "heartbeat" };
-        lastEncoded = encoded;
-        lastEmitted = next;
-        return { type: "snapshot", view: next };
-      };
+      let [latest, hasLatest, pendingHeartbeat, lastEncoded]: [
+        T | undefined,
+        boolean,
+        boolean,
+        string | undefined,
+      ] = [undefined, false, false, undefined];
       const flush = () => {
         if (signal.aborted || stream.desiredSize() <= 0) return;
         if (!hasLatest) {
@@ -106,29 +81,33 @@ export function agentActivityStream<T, A = void, P = AgentViewPatch>(
           return;
         }
         const next = latest as T;
-        latest = undefined;
-        hasLatest = false;
-        pendingHeartbeat = false;
-        stream.emit(nextFrame(next));
-      };
-      const queueFrame = (snapshot: T) => {
-        latest = snapshot;
-        hasLatest = true;
-        flush();
-      };
-      const queueHeartbeat = () => {
-        if (!hasLatest) pendingHeartbeat = true;
-        flush();
+        [latest, hasLatest, pendingHeartbeat] = [undefined, false, false];
+        const encoded = JSON.stringify(next);
+        if (encoded === lastEncoded) {
+          stream.emit({ type: "heartbeat" });
+          return;
+        }
+        lastEncoded = encoded;
+        stream.emit({ type: "snapshot", view: next });
       };
       stream.onPull(flush);
       stream.onClose(() => {
-        latest = undefined;
-        hasLatest = false;
-        pendingHeartbeat = false;
+        [latest, hasLatest, pendingHeartbeat] = [undefined, false, false];
         controller.abort();
       });
-      void runActivityLoop(options, signal, wake, queueFrame, queueHeartbeat, (error) =>
-        stream.close(error),
+      void pumpActivity(
+        options,
+        signal,
+        wake,
+        (snapshot) => {
+          [latest, hasLatest] = [snapshot, true];
+          flush();
+        },
+        () => {
+          if (!hasLatest) pendingHeartbeat = true;
+          flush();
+        },
+        (error) => stream.close(error),
       );
     },
   });
@@ -179,18 +158,17 @@ export function createAgentService({
         read: async () =>
           project(await controller.get(changeID, undefined, true, developer), developer),
         subscribe: async (notify) => controller.subscribeActivity(changeID, notify),
-        diff: diffAgentView,
       });
     },
     start: (userID: string, changeID: string, input: z.output<typeof changeAgentStartInput>) =>
       runProjected(userID, changeID, true, () =>
-        controller.start(changeID, userID, input.commandId, input.codingReasoning, input.contextId),
+        controller.start(changeID, userID, input.commandId, input.codingReasoning),
       ),
     stop: (userID: string, changeID: string) =>
       runProjected(userID, changeID, false, () => controller.stop(changeID)),
     prompt: (userID: string, changeID: string, input: z.output<typeof changeAgentPromptInput>) =>
       runProjected(userID, changeID, true, () =>
-        controller.prompt(changeID, input.text, userID, input.commandId, false, input.contextId),
+        controller.prompt(changeID, input.text, userID, input.commandId, false),
       ),
   };
 }

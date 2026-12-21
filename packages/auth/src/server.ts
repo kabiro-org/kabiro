@@ -2,7 +2,6 @@ import { sso } from "@better-auth/sso";
 import { APIError, betterAuth, type DBAdapter, getCurrentAdapter } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { betterAuthSchema } from "#db/schema";
-import { createPersonalAccessTokenHelpers } from "./pat";
 import {
   type AuthDatabase,
   developmentAdministratorPassword,
@@ -165,7 +164,6 @@ export function createKabiroAuth(
     adminName: KABIRO_ADMIN_NAME,
     adminPassword: KABIRO_ADMIN_PASSWORD,
   });
-  const patHelpers = createPersonalAccessTokenHelpers(database, policy);
   const policyStatus: IdentityPolicyStatus = {
     sessionDays: policy.sessionDays,
     companySignIn: Boolean(policy.provider),
@@ -189,7 +187,6 @@ export function createKabiroAuth(
       }
       return response;
     },
-    ...patHelpers,
     ...sessionAccess,
   };
 }

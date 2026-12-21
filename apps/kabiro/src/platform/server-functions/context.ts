@@ -1,7 +1,6 @@
 import { createMiddleware } from "@tanstack/solid-start";
 import { z } from "zod";
 import type { createAgentService } from "../../agents/agent/service";
-import type { createLearningService } from "../../agents/learning/service";
 import type { createModelService } from "../../agents/models/api";
 import type { createConversationService } from "../../agents/orchestrator/service";
 import type { createSkillController } from "../../agents/skills/api";
@@ -39,7 +38,6 @@ type SvcPick<F extends (...args: never[]) => unknown, K extends keyof ReturnType
 
 export type KabiroServices = {
   repositoryMirrors: Svc<typeof createRepositoryMirrorController>;
-  learning: Svc<typeof createLearningService>;
   inbox: Svc<typeof createInboxService>;
   planning: Svc<typeof createPlanningService>;
   releases: Svc<typeof createReleaseController>;

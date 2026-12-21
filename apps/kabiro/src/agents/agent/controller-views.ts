@@ -153,7 +153,6 @@ export function createAgentViews(deps: {
     if (!row?.workspaceID) {
       activity.bindActivity(ticketID);
       return {
-        computeWait: null as string | null,
         state: emptyStateFor(turn),
         turn,
         lastError: turn?.summary ?? row?.deliveryError ?? null,
@@ -175,7 +174,6 @@ export function createAgentViews(deps: {
     const state = deriveState(row, turn);
 
     return {
-      computeWait: null as string | null,
       state,
       turn,
       runtimeState: row.workspaceState ?? undefined,

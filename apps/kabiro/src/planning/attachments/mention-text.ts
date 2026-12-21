@@ -90,20 +90,10 @@ export type UploadDraft = {
   busy: boolean;
   status: string;
   error: string;
-  retryFiles: File[];
   files: AttachmentSummary[];
-  attempts: Map<string, string>;
 };
 
-const emptyDraft = (): UploadDraft => ({
-  busy: false,
-  status: "",
-  error: "",
-  retryFiles: [],
-  files: [],
-  attempts: new Map(),
-});
-
+const emptyDraft = (): UploadDraft => ({ busy: false, status: "", error: "", files: [] });
 export type UploadDraftRegistry = ReturnType<typeof createUploadDraftRegistry>;
 
 export function createUploadDraftRegistry() {

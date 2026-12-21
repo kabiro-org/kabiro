@@ -4,15 +4,15 @@ import { type TranslationKey, t } from "../../app/i18n/client";
 import { readLocalDraft } from "../local-draft";
 import type { KnowledgeGeneration, KnowledgePageOutline, WikiFailureCode } from "./contracts";
 
-export function defaultExpandedKeys(
+export const defaultExpandedKeys = (
   pages: readonly Pick<KnowledgePageOutline, "id" | "parentId">[],
-) {
+) => {
   const parents = new Set(pages.flatMap((p) => (p.parentId ? [p.parentId] : [])));
   return [
     "wiki",
     ...pages.filter((p) => p.parentId === null && parents.has(p.id)).map((p) => p.id),
   ];
-}
+};
 
 const formatPhase = (
   state: KnowledgeGeneration["state"],

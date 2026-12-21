@@ -18,7 +18,6 @@ import {
   type createModelConnections,
   createModelSettingsController,
 } from "../models/api";
-import { earlierSubmissionUnchanged, noChangesToSubmit } from "./candidate";
 import { createAgentDispatcher } from "./controller-dispatch";
 import { createAgentMonitor } from "./controller-monitor";
 import {
@@ -31,7 +30,6 @@ import {
   type PromptRecord,
   type RuntimeController,
   readableError,
-  type TurnMcpBinding,
 } from "./controller-types";
 import { createAgentViews } from "./controller-views";
 import { createAttemptOpenCodeClient, createOpenCodeEvents } from "./opencode-adapter";
@@ -58,7 +56,7 @@ function createAgentCandidates(
       cause.action === "git-prepare-commit" &&
       cause.message === NO_CHANGES_TO_COMMIT;
     const detail = noChanges
-      ? noChangesToSubmit + (headSHA ? earlierSubmissionUnchanged : "")
+      ? `This turn changed no files, so there is nothing new to submit.${headSHA ? " The earlier submission is unchanged." : ""}`
       : bounded(readableError(cause), 2_000);
     await database.db
       .update(ticket)
@@ -233,7 +231,6 @@ export function createAgentController(
     connections?: ReturnType<typeof createModelConnections>;
     allowedOrigins?: readonly string[];
   },
-  mcpBinding?: TurnMcpBinding,
 ) {
   const activity = createAgentActivity(hub, browser);
   const usageJournal = createRecordedOpenCodeUsage(database);
@@ -248,7 +245,6 @@ export function createAgentController(
     model: (sql: DbExecutor, context: { projectID: string; userID: string; personal?: boolean }) =>
       modelSettings.resolve("build", sql, context),
     resolveConnection: (sql: DbExecutor) => modelConnections.reference("build", sql),
-    ...(mcpBinding ? { mcpBinding } : {}),
   };
   const stop = createChangeAgentStop(database, hub);
   const resolveReviewModel = async (
@@ -365,19 +361,13 @@ export function createAgentController(
       userID: string,
       commandId: string,
       codingReasoning?: CodingReasoning,
-      contextID?: string,
     ) =>
       runDirect(changeID, () =>
         prepareBuildRun(
           database,
           changeID,
           userID,
-          {
-            kind: "change-start",
-            commandId,
-            ...(codingReasoning ? { codingReasoning } : {}),
-            ...(contextID ? { contextId: contextID } : {}),
-          },
+          { kind: "change-start", commandId, ...(codingReasoning ? { codingReasoning } : {}) },
           buildRunOptions,
         ),
       ),
@@ -404,25 +394,13 @@ export function createAgentController(
       },
       replayed: false,
     }),
-    prompt: (
-      changeID: string,
-      text: string,
-      userID: string,
-      commandId: string,
-      repair = false,
-      contextID?: string,
-    ) =>
+    prompt: (changeID: string, text: string, userID: string, commandId: string, repair = false) =>
       runDirect(changeID, () =>
         prepareBuildRun(
           database,
           changeID,
           userID,
-          {
-            kind: repair ? "change-repair" : "change-prompt",
-            commandId,
-            text,
-            ...(contextID ? { contextId: contextID } : {}),
-          },
+          { kind: repair ? "change-repair" : "change-prompt", commandId, text },
           buildRunOptions,
         ),
       ),

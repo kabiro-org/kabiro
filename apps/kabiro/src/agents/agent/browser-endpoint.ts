@@ -1,18 +1,27 @@
 import { McpServer, ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import type { createDatabase } from "#db/client";
 import {
   type BuildBrowserResult,
   buildBrowserCallInput,
   buildBrowserToolCatalogue,
   verificationToolCallInput,
 } from "#domain/agent-execution";
-import { attachmentToolCallInput } from "#domain/conversation";
+import { attachmentToolCallInput, attachmentURL } from "#domain/conversation";
 import { candidateReviewCallInput, feedbackToolCallInput } from "#domain/review";
 import type { createVisualReviewController } from "../../coding/review/api";
+import {
+  compileSourceToolSchema,
+  type createMCPConnections,
+  type MCPSourceTool,
+  mcpSourceTools,
+} from "../../integrations/mcp/api";
 import type { createAttachmentTools } from "../../planning/attachments/api";
 import { json } from "../../platform/server/http";
 import { createScopedMcpHandler } from "../../platform/server/mcp-http";
 import { CommandError } from "../../shared/command-error";
+import { activeRuns } from "../active-runs";
+import { projectResearchTools } from "../orchestrator/research-service";
 import type { createBuildBrowserController } from "./browser-controller";
 import type { createCandidateReviewController } from "./candidate-review";
 import type { createVerificationTools } from "./verification-tools";
@@ -46,14 +55,12 @@ type BrowserEndpointController = Pick<
   "authorizeRuntime" | "call"
 >;
 type ToolDescriptor = { name: string; description: string; inputSchema: Record<string, unknown> };
-type RequestScope = {
-  routes: Map<string, ToolRoute>;
-  authorized: NonNullable<Awaited<ReturnType<BrowserEndpointController["authorizeRuntime"]>>>;
-  signal: AbortSignal;
-};
-type ToolRoute = {
-  descriptor: ToolDescriptor;
-  invoke: (rawArgs: Record<string, unknown>, scope: RequestScope) => Promise<BuildBrowserResult>;
+type RegisteredTool = {
+  name: string;
+  description: string;
+  inputSchema: z.ZodType;
+  readOnly?: boolean;
+  execute: (args: Record<string, unknown>) => Promise<BuildBrowserResult>;
 };
 
 const INVALID_PARAMS = "Unsupported browser tool or arguments";
@@ -81,23 +88,21 @@ const toolErrorResult = (cause: unknown): BuildBrowserResult => ({
   ],
 });
 
-function routeGroup<T>(
+function groupTools<T>(
   descriptors: readonly ToolDescriptor[],
   schema: z.ZodType<T>,
-  run: (data: T, scope: RequestScope) => Promise<BuildBrowserResult>,
-): Array<[string, ToolRoute]> {
-  return descriptors.map((descriptor) => [
-    descriptor.name,
-    {
-      descriptor,
-      invoke: (rawArgs, scope) => {
-        const parsed = schema.safeParse({ name: descriptor.name, arguments: rawArgs });
-        if (!parsed.success)
-          throw new ProtocolError(ProtocolErrorCode.InvalidParams, INVALID_PARAMS);
-        return run(parsed.data, scope).catch(toolErrorResult);
-      },
+  run: (data: T) => Promise<BuildBrowserResult>,
+): RegisteredTool[] {
+  return descriptors.map((descriptor) => ({
+    name: descriptor.name,
+    description: descriptor.description,
+    inputSchema: compileSchema(descriptor),
+    execute: (rawArgs) => {
+      const parsed = schema.safeParse({ name: descriptor.name, arguments: rawArgs });
+      if (!parsed.success) throw new ProtocolError(ProtocolErrorCode.InvalidParams, INVALID_PARAMS);
+      return run(parsed.data).catch(toolErrorResult);
     },
-  ]);
+  }));
 }
 
 export function createBuildBrowserEndpoint(
@@ -106,36 +111,35 @@ export function createBuildBrowserEndpoint(
   feedback?: ReturnType<typeof createVisualReviewController>,
   attachments?: ReturnType<typeof createAttachmentTools>,
   verification?: ReturnType<typeof createVerificationTools>,
+  sources?: {
+    database: ReturnType<typeof createDatabase>;
+    connections: ReturnType<typeof createMCPConnections>;
+  },
 ) {
-  const handleMcp = createScopedMcpHandler<RequestScope>(
-    (scope) => {
+  const handleMcp = createScopedMcpHandler<readonly RegisteredTool[]>(
+    (tools) => {
       const server = new McpServer(
         { name: "kabiro-build-browser", version: "1" },
         { instructions: INSTRUCTIONS },
       );
-      for (const { descriptor } of scope?.routes.values() ?? [])
+      for (const tool of tools ?? [])
         server.registerTool(
-          descriptor.name,
-          { description: descriptor.description, inputSchema: compileSchema(descriptor) },
-          async () => ({ content: [] }),
+          tool.name,
+          {
+            description: tool.description,
+            inputSchema: tool.inputSchema,
+            ...(tool.readOnly ? { annotations: { readOnlyHint: true } } : {}),
+          },
+          async (args) =>
+            (await tool.execute((args ?? {}) as Record<string, unknown>)) as unknown as {
+              content: Array<{ type: "text"; text: string }>;
+              isError?: boolean;
+              structuredContent?: Record<string, unknown>;
+            },
         );
-      server.server.setRequestHandler("tools/call", async (req) => {
-        if (!scope)
-          throw new ProtocolError(ProtocolErrorCode.InvalidParams, "Missing browser scope");
-        const route = scope.routes.get(req.params.name);
-        if (!route) throw new ProtocolError(ProtocolErrorCode.InvalidParams, INVALID_PARAMS);
-        return (await route.invoke(
-          (req.params.arguments ?? {}) as Record<string, unknown>,
-          scope,
-        )) as unknown as {
-          content: Array<{ type: "text"; text: string }>;
-          isError?: boolean;
-          structuredContent?: Record<string, unknown>;
-        };
-      });
       return server;
     },
-    { maxRequestBodySize: 16_384, unwrapSseToJson: true },
+    { maxRequestBodySize: 128_000, unwrapSseToJson: true },
   );
 
   return async (request: Request, target: { attemptID: string; turnID: string }) => {
@@ -154,40 +158,79 @@ export function createBuildBrowserEndpoint(
       return json({ error: "Browser MCP requires JSON" }, 415);
 
     const turnID = authorized.session.turnID;
-    const [reviewTools, feedbackTools, verificationTools] = await Promise.all([
+    const run = activeRuns.get(turnID);
+    const authorizeSource = async () => request.signal.throwIfAborted();
+    const [reviewTools, feedbackTools, verificationTools, sourceTools] = await Promise.all([
       review?.tools(turnID) ?? Promise.resolve([]),
       feedback?.tools(turnID) ?? Promise.resolve([]),
       verification?.tools(turnID) ?? Promise.resolve([]),
+      sources && run && (run.kind === "build" || run.kind === "repair")
+        ? mcpSourceTools(
+            sources.connections,
+            run.projectId,
+            run.userId,
+            "build",
+            authorizeSource,
+            request.signal,
+          ).then((external): MCPSourceTool[] => [
+            ...projectResearchTools(sources.database, {
+              projectID: run.projectId,
+              userID: run.userId,
+              authorize: authorizeSource,
+              signal: request.signal,
+              ...(attachments
+                ? {
+                    discoveredAttachments: async (ids: string[]) => {
+                      await attachments.discover(
+                        turnID,
+                        ids.map((id) => attachmentURL(id)).join("\n"),
+                      );
+                    },
+                  }
+                : {}),
+            }),
+            ...external,
+          ])
+        : Promise.resolve([] as MCPSourceTool[]),
     ]);
-    const routes = new Map<string, ToolRoute>([
-      ...routeGroup(buildBrowserToolCatalogue, buildBrowserCallInput, async (call, s) => {
-        if (s.authorized.session.state === "closed")
+
+    const tools: RegisteredTool[] = [
+      ...groupTools(buildBrowserToolCatalogue, buildBrowserCallInput, async (call) => {
+        if (authorized.session.state === "closed")
           throw new CommandError("forbidden", "No active Build browser authority");
-        const result = await controller.call(s.authorized.session, call, s.signal);
-        await review?.observeBrowser(s.authorized.session.turnID, call, result);
+        const result = await controller.call(authorized.session, call, request.signal);
+        await review?.observeBrowser(turnID, call, result);
         return browserMcpResult(result);
       }),
       ...(review
-        ? routeGroup(reviewTools, candidateReviewCallInput, (call, s) =>
-            review.call(s.authorized.session.turnID, call),
-          )
+        ? groupTools(reviewTools, candidateReviewCallInput, (call) => review.call(turnID, call))
         : []),
       ...(feedback
-        ? routeGroup(feedbackTools, feedbackToolCallInput, (call, s) =>
-            feedback.call(s.authorized.session.turnID, call),
-          )
+        ? groupTools(feedbackTools, feedbackToolCallInput, (call) => feedback.call(turnID, call))
         : []),
       ...(attachments
-        ? routeGroup(attachments.tools(), attachmentToolCallInput, (call, s) =>
-            attachments.call(s.authorized.session.turnID, call),
+        ? groupTools(attachments.tools(), attachmentToolCallInput, (call) =>
+            attachments.call(turnID, call),
           )
         : []),
       ...(verification
-        ? routeGroup(verificationTools, verificationToolCallInput, (call, s) =>
-            verification.call(s.authorized.session.turnID, call),
+        ? groupTools(verificationTools, verificationToolCallInput, (call) =>
+            verification.call(turnID, call),
           )
         : []),
-    ]);
-    return handleMcp(request, { routes, authorized, signal: request.signal });
+      ...sourceTools.map(
+        (tool): RegisteredTool => ({
+          name: tool.name,
+          description: tool.description,
+          inputSchema: compileSourceToolSchema(tool),
+          readOnly: true,
+          execute: async (args) => {
+            const result = await tool.run(args);
+            return { content: [{ type: "text", text: result.content }], isError: result.isError };
+          },
+        }),
+      ),
+    ];
+    return handleMcp(request, tools);
   };
 }

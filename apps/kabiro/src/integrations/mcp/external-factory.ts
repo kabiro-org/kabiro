@@ -43,8 +43,6 @@ const svc = <T>(v: T | undefined, name: string): T => {
   if (!v) throw new CommandError("unavailable", `${name} service is unavailable`);
   return v;
 };
-const pick = <T extends object, const K extends readonly (keyof T)[]>(o: T, keys: K) =>
-  Object.fromEntries(keys.map((k) => [k, o[k]])) as Pick<T, K[number]>;
 const withAt = <T extends { createdAt: DateLike }>(r: T) => ({ ...r, createdAt: iso(r.createdAt) });
 const withCompleted = <T extends { completedAt: Date | null }>(c: T | null) =>
   c ? { ...c, completedAt: iso(c.completedAt) } : null;
@@ -55,8 +53,7 @@ const str = (max: number) => z.string().trim().min(1).max(max).optional();
 const lim = (def = 50, max = 100) => z.number().int().positive().max(max).default(def);
 const sha = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
 const started = () => or(isNotNull(ticket.branchName), isNotNull(ticket.deliveryState));
-const RO = { readOnlyHint: true } as const;
-const RW = { readOnlyHint: false } as const;
+const [RO, RW] = [{ readOnlyHint: true }, { readOnlyHint: false }] as const;
 
 const schemas = {
   projects: z.strictObject({
@@ -219,13 +216,16 @@ export function registerExternalTools(
     ]);
     const latestDoc = revs.find((r) => r.kind === "requirement" || r.kind === "document");
     const design = develop ? revs.find((r) => r.kind === "technical_design") : null;
-    const fmtRev = (r: (typeof revs)[number]) =>
-      withAt(pick(r, ["id", "ordinal", "canonicalContent", "createdAt"]));
+    const fmtRev = ({ id: rid, ordinal, canonicalContent, createdAt }: (typeof revs)[number]) =>
+      withAt({ id: rid, ordinal, canonicalContent, createdAt });
     return {
       ticket: {
         ticketID: row.id,
         projectID: row.projectId,
-        ...pick(row, ["title", "description", "state", "version"]),
+        title: row.title,
+        description: row.description,
+        state: row.state,
+        version: row.version,
         latestDocumentID: latestDoc?.id ?? null,
         createdAt: iso(row.createdAt),
         updatedAt: iso(row.updatedAt),
@@ -249,6 +249,128 @@ export function registerExternalTools(
           : [],
     };
   }
+
+  tool(
+    "projects",
+    "List accessible Kabiro Projects or get a 1-call Project overview without starting compute or inference.",
+    schemas.projects,
+    RO,
+    async ({ action, projectID }, { userID }) => {
+      const listed = await planning.listProjects(userID);
+      if (action === "list") return { projects: listed.projects };
+      const pid = req(projectID, "projectID is required for overview");
+      const auth = await member(userID, pid);
+      const p = listed.projects.find((x) => x.id === pid);
+      if (!p) throw new CommandError("not-found", "Project not found");
+      const [tickets, wikiPages, workspaces, relView, openIncidents] = await Promise.all([
+        listTickets(userID, pid, 20),
+        listWiki(userID, pid, 30),
+        auth.develop
+          ? db()
+              .select({
+                workspaceID: workspace.id,
+                kind: workspace.kind,
+                changeID: workspace.ticketId,
+              })
+              .from(workspace)
+              .where(
+                and(
+                  eq(workspace.projectId, pid),
+                  or(ne(workspace.kind, "personal"), eq(workspace.ownerUserId, userID)),
+                ),
+              )
+              .limit(20)
+          : [],
+        services.releases?.view(userID, pid).catch(() => null),
+        listIncidents(userID, pid, 10),
+      ]);
+      return {
+        project: {
+          id: p.id,
+          slug: p.slug,
+          name: p.name,
+          defaultBranch: p.defaultBranch,
+          repositoryUrl: p.repositoryUrl,
+        },
+        role: { developer: auth.develop, manager: auth.manage },
+        tickets: tickets.map((t) => ({
+          ticketID: t.id,
+          title: t.title,
+          state: t.state,
+          updatedAt: iso(t.updatedAt),
+        })),
+        wikiPages: wikiPages.map((w) => ({ pageID: w.id, slug: w.slug, title: w.title })),
+        workspaces,
+        releases: (relView?.releases ?? []).slice(0, 5).map((r) => ({
+          id: r.id,
+          version: r.version,
+          state: r.state,
+          commitSha: r.commitSHA,
+          publishedAt: iso(r.publishedAt),
+        })),
+        openIncidents,
+      };
+    },
+  );
+
+  tool(
+    "wiki",
+    "Browse, read, or search Project Wiki pages. Read-only; never wakes compute.",
+    schemas.wiki,
+    RO,
+    async (input, { userID }) => {
+      if (input.action === "list")
+        return {
+          pages: (await listWiki(userID, input.projectID, input.limit)).map((p) => ({
+            pageID: p.id,
+            slug: p.slug,
+            title: p.title,
+            updatedAt: iso(p.updatedAt),
+          })),
+        };
+      if (input.action === "read") {
+        if (!input.pageID && !input.slug)
+          throw new CommandError("invalid", "Provide pageID or slug to read a Wiki page");
+        const pid =
+          input.pageID ??
+          (await planning.listKnowledgeOutline(userID, input.projectID)).pages.find(
+            (p) => p.slug === input.slug,
+          )?.id;
+        const page = pid ? await planning.getKnowledgePage(userID, input.projectID, pid) : null;
+        if (!page) throw new CommandError("not-found", "Wiki page not found");
+        return {
+          page: {
+            pageID: page.id,
+            slug: page.slug,
+            title: page.title,
+            version: page.version,
+            body: page.currentRevision?.body ?? "",
+            updatedAt: iso(page.updatedAt),
+          },
+        };
+      }
+      const [hits, outline] = await Promise.all([
+        searchResearch(
+          database,
+          input.projectID,
+          userID,
+          req(input.query, "query is required for wiki search"),
+          "knowledge",
+        ),
+        planning.listKnowledgeOutline(userID, input.projectID),
+      ]);
+      const byId = new Map(outline.pages.map((p) => [p.id, p]));
+      return {
+        results: hits.slice(0, Math.min(input.limit, 25)).map((h) => ({
+          pageID: h.id,
+          slug: byId.get(h.id)?.slug ?? "",
+          title: h.label,
+          snippet: h.excerpt,
+          updatedAt: iso(byId.get(h.id)?.updatedAt),
+        })),
+      };
+    },
+  );
 
   async function saveTicketRequirements(userID: string, input: z.output<typeof schemas.ticket>) {
     const ticketID = req(input.ticketID, "ticketID is required");
@@ -278,6 +400,179 @@ export function registerExternalTools(
         : null,
     });
   }
+
+  tool(
+    "ticket",
+    "List, inspect, create, update requirements on, or approve and start implementation for Project Tickets.",
+    schemas.ticket,
+    RW,
+    async (input, call) => {
+      if (input.action === "list")
+        return {
+          tickets: (
+            await listTickets(
+              call.userID,
+              req(input.projectID, "projectID is required"),
+              input.limit,
+              input.state,
+            )
+          ).map((t) => ({
+            ticketID: t.id,
+            title: t.title,
+            state: t.state,
+            version: t.version,
+            updatedAt: iso(t.updatedAt),
+          })),
+        };
+      if (input.action === "get")
+        return getTicketDetail(call.userID, req(input.ticketID, "ticketID is required"));
+      call.requireWorkScope();
+      if (input.action === "create") {
+        const msg = "projectID and title are required to create a Ticket";
+        const c = await planning.createTicket(call.userID, {
+          id: crypto.randomUUID(),
+          projectId: req(input.projectID, msg),
+          title: req(input.title, msg),
+          description: input.description ?? "",
+          state: input.state === "ready" ? "ready" : "inbox",
+        });
+        return {
+          ticket: {
+            ticketID: c.id,
+            projectID: c.projectId,
+            title: c.title,
+            description: c.description,
+            state: c.state,
+          },
+        };
+      }
+      if (input.action === "saveRequirements") return saveTicketRequirements(call.userID, input);
+      return svc(services.tickets, "Ticket write").implement(
+        call.userID,
+        req(input.ticketID, "ticketID is required"),
+        {
+          commandId: input.commandId ?? crypto.randomUUID(),
+          revisionId: req(
+            input.requirementRevisionId,
+            "requirementRevisionId is required to start implementation",
+          ),
+          ...(input.technicalDesignRevisionId && {
+            technicalDesignRevisionId: input.technicalDesignRevisionId,
+          }),
+          ...(input.codingReasoning && { codingReasoning: input.codingReasoning }),
+        },
+      );
+    },
+  );
+
+  tool(
+    "system",
+    "Inspect live System Studio topology or open production incidents.",
+    schemas.system,
+    RO,
+    async ({ action, projectID }, { userID }) => {
+      await member(userID, projectID);
+      return action === "topology"
+        ? svc(services.topology, "System Topology").snapshot(userID, projectID)
+        : { incidents: await listIncidents(userID, projectID, 25) };
+    },
+  );
+
+  tool(
+    "releases",
+    "List or publish immutable Project Release artifacts.",
+    schemas.releases,
+    RW,
+    async ({ action, projectID, release }, call) => {
+      const releases = svc(services.releases, "Releases");
+      if (action === "list") return releases.view(call.userID, projectID);
+      call.requireWorkScope();
+      return releases.publish(call.userID, projectID, req(release, "release payload is required"));
+    },
+  );
+
+  tool(
+    "conversations",
+    "Read accessible Kabiro Web Orchestrator threads.",
+    schemas.conversations,
+    RO,
+    async ({ action, projectID, conversationID, limit }, { userID }) => {
+      const { develop } = await member(userID, projectID);
+      const visible = and(
+        eq(ticketConversation.projectId, projectID),
+        or(isNotNull(ticketConversation.ticketId), eq(ticketConversation.createdBy, userID)),
+        or(isNull(ticketConversation.ticketId), isNull(ticket.trashedAt)),
+      );
+      const base = db()
+        .select({
+          conversationID: ticketConversation.id,
+          ticketID: ticketConversation.ticketId,
+          space: ticketConversation.space,
+          mode: ticketConversation.mode,
+          updatedAt: ticketConversation.updatedAt,
+        })
+        .from(ticketConversation)
+        .leftJoin(ticket, eq(ticket.id, ticketConversation.ticketId));
+      if (action === "list") {
+        const rows = await base
+          .where(visible)
+          .orderBy(desc(ticketConversation.updatedAt))
+          .limit(limit);
+        return { conversations: rows.map((r) => ({ ...r, updatedAt: iso(r.updatedAt) })) };
+      }
+      const [conv] = await base
+        .where(
+          and(
+            eq(ticketConversation.id, req(conversationID, "conversationID is required")),
+            visible,
+          ),
+        )
+        .limit(1);
+      if (!conv) throw new CommandError("not-found", "Conversation not found");
+      const { updatedAt: _u, ...meta } = conv;
+      const entries = (await readConversationEntries(database, conv.conversationID))
+        .filter((e) => develop || e.payload?.["visibility"] !== "developer")
+        .slice(-limit)
+        .map((e) => ({
+          id: e.id,
+          ordinal: e.ordinal,
+          actor: e.actor,
+          kind: e.kind,
+          body: e.body,
+          createdAt: e.createdAt,
+          visibility: e.payload?.["visibility"] === "developer" ? "developer" : "all",
+        }));
+      return { conversation: meta, entries };
+    },
+  );
+
+  tool(
+    "setup",
+    "Scan repository paths for adoption, validate .kabiro/* files, or inspect Project setup readiness.",
+    schemas.setup,
+    RO,
+    async (input, { userID }) => {
+      const setup = svc(services.setup, "Setup");
+      if (input.action === "validate") {
+        if (!input.files?.length) throw new CommandError("invalid", "Provide files to validate");
+        return setup.validateFiles(input.files);
+      }
+      const pid = req(input.projectID, "projectID is required");
+      if (input.action === "readiness") {
+        await member(userID, pid);
+        return setup.readiness(userID, pid);
+      }
+      await dev(userID, pid);
+      const paths = input.paths?.length
+        ? input.paths
+        : ((await setup.listRepoPaths?.(userID, pid)) ?? []);
+      return {
+        projectID: pid,
+        scannedPathCount: paths.length,
+        adoption: setup.scanAdoption(paths),
+      };
+    },
+  );
 
   async function readWorkspace(input: z.output<typeof schemas.workspace>, userID: string) {
     if (input.action === "list") {
@@ -353,280 +648,6 @@ export function registerExternalTools(
   }
 
   tool(
-    "projects",
-    "List accessible Kabiro Projects or get a 1-call Project overview without starting compute or inference.",
-    schemas.projects,
-    RO,
-    async ({ action, projectID }, { userID }) => {
-      const listed = await planning.listProjects(userID);
-      if (action === "list") return { projects: listed.projects };
-      const pid = req(projectID, "projectID is required for overview");
-      const auth = await member(userID, pid);
-      const p = listed.projects.find((x) => x.id === pid);
-      if (!p) throw new CommandError("not-found", "Project not found");
-      const [tickets, wikiPages, workspaces, relView, openIncidents] = await Promise.all([
-        listTickets(userID, pid, 20),
-        listWiki(userID, pid, 30),
-        auth.develop
-          ? db()
-              .select({
-                workspaceID: workspace.id,
-                kind: workspace.kind,
-                changeID: workspace.ticketId,
-              })
-              .from(workspace)
-              .where(
-                and(
-                  eq(workspace.projectId, pid),
-                  or(ne(workspace.kind, "personal"), eq(workspace.ownerUserId, userID)),
-                ),
-              )
-              .limit(20)
-          : [],
-        services.releases?.view(userID, pid).catch(() => null),
-        listIncidents(userID, pid, 10),
-      ]);
-      return {
-        project: pick(p, ["id", "slug", "name", "defaultBranch", "repositoryUrl"]),
-        role: { developer: auth.develop, manager: auth.manage },
-        tickets: tickets.map((t) => ({
-          ticketID: t.id,
-          ...pick(t, ["title", "state"]),
-          updatedAt: iso(t.updatedAt),
-        })),
-        wikiPages: wikiPages.map((w) => ({ pageID: w.id, ...pick(w, ["slug", "title"]) })),
-        workspaces,
-        releases: (relView?.releases ?? []).slice(0, 5).map((r) => ({
-          ...pick(r, ["id", "version", "state"]),
-          commitSha: r.commitSHA,
-          publishedAt: iso(r.publishedAt),
-        })),
-        openIncidents,
-      };
-    },
-  );
-
-  tool(
-    "wiki",
-    "Browse, read, or search Project Wiki pages. Read-only; never wakes compute.",
-    schemas.wiki,
-    RO,
-    async (input, { userID }) => {
-      if (input.action === "list")
-        return {
-          pages: (await listWiki(userID, input.projectID, input.limit)).map((p) => ({
-            pageID: p.id,
-            ...pick(p, ["slug", "title"]),
-            updatedAt: iso(p.updatedAt),
-          })),
-        };
-      if (input.action === "read") {
-        if (!input.pageID && !input.slug)
-          throw new CommandError("invalid", "Provide pageID or slug to read a Wiki page");
-        const pid =
-          input.pageID ??
-          (await planning.listKnowledgeOutline(userID, input.projectID)).pages.find(
-            (p) => p.slug === input.slug,
-          )?.id;
-        const page = pid ? await planning.getKnowledgePage(userID, input.projectID, pid) : null;
-        if (!page) throw new CommandError("not-found", "Wiki page not found");
-        return {
-          page: {
-            pageID: page.id,
-            ...pick(page, ["slug", "title", "version"]),
-            body: page.currentRevision?.body ?? "",
-            updatedAt: iso(page.updatedAt),
-          },
-        };
-      }
-      const [hits, outline] = await Promise.all([
-        searchResearch(
-          database,
-          input.projectID,
-          userID,
-          req(input.query, "query is required for wiki search"),
-          "knowledge",
-        ),
-        planning.listKnowledgeOutline(userID, input.projectID),
-      ]);
-      const byId = new Map(outline.pages.map((p) => [p.id, p]));
-      return {
-        results: hits.slice(0, Math.min(input.limit, 25)).map((h) => ({
-          pageID: h.id,
-          slug: byId.get(h.id)?.slug ?? "",
-          title: h.label,
-          snippet: h.excerpt,
-          updatedAt: iso(byId.get(h.id)?.updatedAt),
-        })),
-      };
-    },
-  );
-
-  tool(
-    "ticket",
-    "List, inspect, create, update requirements on, or approve and start implementation for Project Tickets.",
-    schemas.ticket,
-    RW,
-    async (input, call) => {
-      if (input.action === "list")
-        return {
-          tickets: (
-            await listTickets(
-              call.userID,
-              req(input.projectID, "projectID is required"),
-              input.limit,
-              input.state,
-            )
-          ).map((t) => ({
-            ticketID: t.id,
-            ...pick(t, ["title", "state", "version"]),
-            updatedAt: iso(t.updatedAt),
-          })),
-        };
-      if (input.action === "get")
-        return getTicketDetail(call.userID, req(input.ticketID, "ticketID is required"));
-      call.requireWorkScope();
-      if (input.action === "create") {
-        const msg = "projectID and title are required to create a Ticket";
-        const c = await planning.createTicket(call.userID, {
-          id: crypto.randomUUID(),
-          projectId: req(input.projectID, msg),
-          title: req(input.title, msg),
-          description: input.description ?? "",
-          state: input.state === "ready" ? "ready" : "inbox",
-        });
-        return {
-          ticket: {
-            ticketID: c.id,
-            projectID: c.projectId,
-            ...pick(c, ["title", "description", "state"]),
-          },
-        };
-      }
-      if (input.action === "saveRequirements") return saveTicketRequirements(call.userID, input);
-      return svc(services.tickets, "Ticket write").implement(
-        call.userID,
-        req(input.ticketID, "ticketID is required"),
-        {
-          commandId: input.commandId ?? crypto.randomUUID(),
-          revisionId: req(
-            input.requirementRevisionId,
-            "requirementRevisionId is required to start implementation",
-          ),
-          ...(input.technicalDesignRevisionId
-            ? { technicalDesignRevisionId: input.technicalDesignRevisionId }
-            : {}),
-          ...(input.codingReasoning ? { codingReasoning: input.codingReasoning } : {}),
-        },
-      );
-    },
-  );
-
-  tool(
-    "system",
-    "Inspect live System Studio topology or open production incidents.",
-    schemas.system,
-    RO,
-    async ({ action, projectID }, { userID }) => {
-      await member(userID, projectID);
-      return action === "topology"
-        ? svc(services.topology, "System Topology").snapshot(userID, projectID)
-        : { incidents: await listIncidents(userID, projectID, 25) };
-    },
-  );
-
-  tool(
-    "releases",
-    "List or publish immutable Project Release artifacts.",
-    schemas.releases,
-    RW,
-    async ({ action, projectID, release }, call) => {
-      const releases = svc(services.releases, "Releases");
-      if (action === "list") return releases.view(call.userID, projectID);
-      call.requireWorkScope();
-      return releases.publish(call.userID, projectID, req(release, "release payload is required"));
-    },
-  );
-
-  tool(
-    "conversations",
-    "Read accessible Kabiro Web Orchestrator threads.",
-    schemas.conversations,
-    RO,
-    async ({ action, projectID, conversationID, limit }, { userID }) => {
-      const { develop } = await member(userID, projectID);
-      const visible = and(
-        eq(ticketConversation.projectId, projectID),
-        or(isNotNull(ticketConversation.ticketId), eq(ticketConversation.createdBy, userID)),
-        or(isNull(ticketConversation.ticketId), isNull(ticket.trashedAt)),
-      );
-      const base = db()
-        .select({
-          conversationID: ticketConversation.id,
-          ticketID: ticketConversation.ticketId,
-          space: ticketConversation.space,
-          mode: ticketConversation.mode,
-          updatedAt: ticketConversation.updatedAt,
-        })
-        .from(ticketConversation)
-        .leftJoin(ticket, eq(ticket.id, ticketConversation.ticketId));
-      if (action === "list") {
-        const rows = await base
-          .where(visible)
-          .orderBy(desc(ticketConversation.updatedAt))
-          .limit(limit);
-        return { conversations: rows.map((r) => ({ ...r, updatedAt: iso(r.updatedAt) })) };
-      }
-      const [conv] = await base
-        .where(
-          and(
-            eq(ticketConversation.id, req(conversationID, "conversationID is required")),
-            visible,
-          ),
-        )
-        .limit(1);
-      if (!conv) throw new CommandError("not-found", "Conversation not found");
-      const { updatedAt: _u, ...meta } = conv;
-      const entries = (await readConversationEntries(database, conv.conversationID))
-        .filter((e) => develop || e.payload?.["visibility"] !== "developer")
-        .slice(-limit)
-        .map((e) => ({
-          ...pick(e, ["id", "ordinal", "actor", "kind", "body", "createdAt"]),
-          visibility: e.payload?.["visibility"] === "developer" ? "developer" : "all",
-        }));
-      return { conversation: meta, entries };
-    },
-  );
-
-  tool(
-    "setup",
-    "Scan repository paths for adoption, validate .kabiro/* files, or inspect Project setup readiness.",
-    schemas.setup,
-    RO,
-    async (input, { userID }) => {
-      const setup = svc(services.setup, "Setup");
-      if (input.action === "validate") {
-        if (!input.files?.length) throw new CommandError("invalid", "Provide files to validate");
-        return setup.validateFiles(input.files);
-      }
-      const pid = req(input.projectID, "projectID is required");
-      if (input.action === "readiness") {
-        await member(userID, pid);
-        return setup.readiness(userID, pid);
-      }
-      await dev(userID, pid);
-      const paths = input.paths?.length
-        ? input.paths
-        : ((await setup.listRepoPaths?.(userID, pid)) ?? []);
-      return {
-        projectID: pid,
-        scannedPathCount: paths.length,
-        adoption: setup.scanAdoption(paths),
-      };
-    },
-  );
-
-  tool(
     "workspace",
     "Manage Substrate Workspaces (list, open, start/resume, pause, SSH coordinates, or bounded headless commands).",
     schemas.workspace,
@@ -650,7 +671,7 @@ export function registerExternalTools(
           requestID: input.requestID ?? crypto.randomUUID(),
           workspaceID: req(input.workspaceID, msg),
           command: req(input.command, msg),
-          ...(input.cwd ? { cwd: input.cwd } : {}),
+          ...(input.cwd && { cwd: input.cwd }),
           env: {},
         });
       }
@@ -731,7 +752,12 @@ export function registerExternalTools(
       ]);
       return {
         change: withAt({
-          ...pick(row, ["id", "projectId", "branchName", "baseSha", "headSha", "createdAt"]),
+          id: row.id,
+          projectId: row.projectId,
+          branchName: row.branchName,
+          baseSha: row.baseSha,
+          headSha: row.headSha,
+          createdAt: row.createdAt,
           ticketId: row.id,
           state: row.deliveryState ?? "building",
           commitError: row.deliveryError,

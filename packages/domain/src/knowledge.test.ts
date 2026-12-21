@@ -3,40 +3,19 @@ import * as K from "./knowledge";
 import { hasParentCycle } from "./schema-primitives";
 
 test("document merge, wiki generation validation, and page-tree movement", () => {
-  const base = "# Guide\n\n## Setup\nOne.\n\n## Setup\nTwo.\n";
-  const [loc, rem] = [base.replace("One", "Local"), base.replace("Two", "Remote")];
   expect([
-    K.mergeDocumentText(base, loc, rem),
-    K.mergeDocumentText(base, loc, base.replace("One", "Remote")),
-    K.mergeDocumentText("ab", "a1b", "a2b").conflict,
-    K.mergeDocumentText("ab", "1ab", "ab2"),
     K.withoutRepeatedTitle("# Guide\n\nBody", "Guide"),
     K.withoutRepeatedTitle("# Other\n\nBody", "Guide"),
+    K.mergeGeneratedDocument("Old.", "Old.", "New."),
+    K.mergeGeneratedDocument("Old.", "Human.", "New."),
+    K.mergeGeneratedDocument("Old.", "Old.", "x".repeat(120_001)).conflict,
+    K.mergeGeneratedDocument("Old.", "Old.", "").conflict,
   ]).toEqual([
-    { text: loc.replace("Two", "Remote"), conflict: false },
-    { text: loc, conflict: true },
-    true,
-    { text: "1ab2", conflict: false },
     "Body",
     "# Other\n\nBody",
-  ]);
-
-  const note = "Manual acceptance note.";
-  for (const rep of [false, true]) {
-    let [b, h] = ["Old generated.", `Old generated.\n\n${note}`];
-    for (const next of ["Updated source.", "Later source."]) {
-      const m = K.mergeGeneratedDocument(b, h, rep ? `${next}\n\n${note}` : next);
-      expect(m).toEqual({ body: `${next}\n\n${note}`, generatedBody: next, conflict: false });
-      [b, h] = [m.generatedBody, m.body];
-    }
-  }
-  expect([
-    K.mergeGeneratedDocument("Old.", "Human.\n\nOld.", "New."),
-    K.mergeGeneratedDocument("blue.", "green.", "red."),
-    K.mergeGeneratedDocument("Old.", "Old.\n\nNote.", "x".repeat(120_000)).conflict,
-  ]).toEqual([
-    { body: "Human.\n\nNew.", generatedBody: "New.", conflict: false },
-    { body: "green.", generatedBody: "blue.", conflict: true },
+    { body: "New.", generatedBody: "New.", conflict: false },
+    { body: "Human.", generatedBody: "Old.", conflict: true },
+    true,
     true,
   ]);
 

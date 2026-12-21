@@ -24,7 +24,6 @@ type VoiceServerStatus = {
   maxSeconds: number;
 };
 
-const DEFAULT_LEVELS = [0.25, 0.45, 0.35, 0.25] as const;
 const DEFAULT_MAX_SECONDS = 180;
 const DEFAULT_MAX_BYTES = 10 * 1024 * 1024;
 const OFFLINE: VoiceServerStatus = {
@@ -86,8 +85,6 @@ export function useVoiceDictation(opts: {
   const [serverStatus, setServerStatus] = createSignal<VoiceServerStatus>();
   const [caps, setCaps] = createSignal({ speech: false, recorder: false });
   const [phase, setPhaseRaw] = createSignal<"idle" | "recording" | "transcribing">("idle");
-  const [levels, setLevels] =
-    createSignal<readonly [number, number, number, number]>(DEFAULT_LEVELS);
   const [localInterim, setLocalInterim] = createSignal("");
   const [notice, setNotice] = createSignal("");
 
@@ -95,8 +92,6 @@ export function useVoiceDictation(opts: {
   let maxTimer: ReturnType<typeof setTimeout> | undefined;
   let recorder: MediaRecorder | undefined;
   let stream: MediaStream | undefined;
-  let audioContext: AudioContext | undefined;
-  let rafID: number | undefined;
   let recognition: SpeechRec | undefined;
   let chunks: Blob[] = [];
   let cancelled = false;
@@ -139,39 +134,8 @@ export function useVoiceDictation(opts: {
   const stopAudio = () => {
     clearTimeout(maxTimer);
     maxTimer = undefined;
-    if (rafID !== undefined) cancelAnimationFrame(rafID);
-    rafID = undefined;
-    if (audioContext) void audioContext.close().catch(() => {});
-    audioContext = undefined;
-    setLevels(DEFAULT_LEVELS);
     for (const tr of stream?.getTracks() ?? []) tr.stop();
     stream = undefined;
-  };
-
-  const startMeter = (s: MediaStream) => {
-    setLevels(DEFAULT_LEVELS);
-    if (
-      typeof AudioContext === "undefined" ||
-      (typeof window !== "undefined" &&
-        window.matchMedia?.("(prefers-reduced-motion: reduce)").matches)
-    )
-      return;
-    try {
-      const ctx = new AudioContext();
-      audioContext = ctx;
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 64;
-      ctx.createMediaStreamSource(s).connect(analyser);
-      const bins = new Uint8Array(analyser.frequencyBinCount);
-      const tick = () => {
-        if (phase() !== "recording") return;
-        analyser.getByteFrequencyData(bins);
-        const bar = (i: number) => Math.max(0.2, Math.min(1, (bins[i] ?? 0) / 180));
-        setLevels([bar(2), bar(5), bar(9), bar(13)]);
-        rafID = requestAnimationFrame(tick);
-      };
-      rafID = requestAnimationFrame(tick);
-    } catch {}
   };
 
   const resetToIdle = (msg?: string) => {
@@ -218,8 +182,7 @@ export function useVoiceDictation(opts: {
   function startBrowserSpeech() {
     const Ctor = resolveSpeechRec();
     if (!Ctor) return;
-    cancelled = false;
-    finalBuf = "";
+    [cancelled, finalBuf] = [false, ""];
     setNotice("");
     emitInterim("");
     const rec = new Ctor();
@@ -292,8 +255,7 @@ export function useVoiceDictation(opts: {
 
   function cancel() {
     if (phase() !== "recording") return;
-    cancelled = true;
-    finalBuf = "";
+    [cancelled, finalBuf] = [true, ""];
     emitInterim("");
     if (recorder && recorder.state !== "inactive") return recorder.stop();
     teardown();
@@ -303,8 +265,7 @@ export function useVoiceDictation(opts: {
   function start() {
     if (opts.disabled() || phase() !== "idle" || !supported()) return;
     if (!useServerSTT()) return startBrowserSpeech();
-    cancelled = false;
-    chunks = [];
+    [cancelled, chunks] = [false, []];
     setNotice("");
     void navigator.mediaDevices
       .getUserMedia({
@@ -346,7 +307,6 @@ export function useVoiceDictation(opts: {
         };
         maxTimer = setTimeout(finish, (serverStatus()?.maxSeconds ?? DEFAULT_MAX_SECONDS) * 1000);
         setPhase("recording");
-        startMeter(s);
         rec.start(250);
       })
       .catch((cause) =>
@@ -380,7 +340,6 @@ export function useVoiceDictation(opts: {
 
   return {
     phase,
-    levels,
     localInterim,
     notice,
     supported,

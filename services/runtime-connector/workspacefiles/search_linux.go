@@ -110,9 +110,6 @@ func (s *Source) walk(ctx context.Context, exclude []*regexp.Regexp, ignoreAcces
 		}
 		return nil
 	}
-	ignorable := func(err error) bool {
-		return errors.Is(err, os.ErrNotExist) || (ignoreAccess && errors.Is(err, os.ErrPermission))
-	}
 	visited := 0
 	err := fs.WalkDir(s.root.FS(), ".", func(name string, d fs.DirEntry, wErr error) error {
 		if ctx.Err() != nil {
@@ -125,19 +122,12 @@ func (s *Source) walk(ctx context.Context, exclude []*regexp.Regexp, ignoreAcces
 			return skip(d)
 		}
 		if wErr != nil {
-			if ignorable(wErr) {
+			if errors.Is(wErr, os.ErrNotExist) || (ignoreAccess && errors.Is(wErr, os.ErrPermission)) {
 				return nil
 			}
 			return wErr
 		}
-		ok, err := s.checkDirEntry(d)
-		if err != nil {
-			if ignorable(err) {
-				return nil
-			}
-			return err
-		}
-		if !ok {
+		if !isPlainEntry(d) {
 			return skip(d)
 		}
 		if visited >= maxSearchVisited || strings.Count(name, "/") > 64 {

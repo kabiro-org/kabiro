@@ -177,7 +177,6 @@ Map user actions directly to their owning code and focused regression checks (co
 | Start Coding or Stop admitted work | [Coding](apps/kabiro/src/agents/agent/controller.ts) | `bun run test:controllers agent-stop agent-outcomes` |
 | Verify, review & deliver a candidate | [Delivery](apps/kabiro/src/coding/delivery/controller.ts), [Review](apps/kabiro/src/agents/agent/candidate-review.ts) | `bun run test:controllers candidate-review-delivery parallel-delivery visual-review`; `bun run test:browser -- test/browser/06-coding-delivery-and-visual-review.spec.ts` |
 | Generate or update the Wiki | [Knowledge](apps/kabiro/src/planning/knowledge/generation-workflow.ts) | `bun run test:controllers wiki`; `bun run test:browser -- test/browser/02-project-setup-and-wiki.spec.ts` |
-| Run on-demand repository audit | [Repository audit](apps/kabiro/src/agents/learning/service.ts) | `bun run test:unit` |
 | Qualify installation, backup & isolation | [Chart](deploy/helm/kabiro/README.md), [Substrate](deploy/substrate/README.md) | `bun run test:unit scripts/kubernetes/`; `bun run connector:check` |
 
 ## Install

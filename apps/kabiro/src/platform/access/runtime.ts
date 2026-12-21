@@ -1,17 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { and, eq, exists, sql as expression, gt, isNull } from "drizzle-orm";
-import { emergencyAdministratorID } from "#auth/policy";
-import { activeSessionPolicyWhere } from "#auth/session-access";
 import type { createDatabase } from "#db/client";
-import {
-  authSession,
-  authUser,
-  project,
-  projectMembership,
-  userSSHKey,
-  workspace,
-} from "#db/schema";
 import { CommandError } from "../../shared/command-error";
+import { requireRuntimeIn } from "./authority";
 
 export type Grant = {
   attemptID: string;
@@ -118,81 +108,6 @@ export function createRuntimeAccess(
         (channel !== "app" || (g.appChannel ?? "app") === appChannel),
     );
 
-  function credentialExistsWhere(grant: Grant) {
-    const currentPolicy = options?.policy?.();
-    const { db } = database;
-    if (!grant.sshKeyID)
-      return exists(
-        db
-          .select({ id: authSession.id })
-          .from(authSession)
-          .where(activeSessionPolicyWhere(grant.userID, currentPolicy, grant.sessionID)),
-      );
-    const sshExists = exists(
-      db
-        .select({ id: userSSHKey.id })
-        .from(userSSHKey)
-        .where(and(eq(userSSHKey.id, grant.sshKeyID), eq(userSSHKey.userId, grant.userID))),
-    );
-    if (!currentPolicy?.companySignIn || grant.userID === emergencyAdministratorID)
-      return sshExists;
-    return and(
-      sshExists,
-      exists(
-        db
-          .select({ id: authSession.id })
-          .from(authSession)
-          .where(
-            and(
-              eq(authSession.userId, grant.userID),
-              gt(authSession.expiresAt, expression`now()`),
-              eq(authSession.loginMethod, "sso"),
-              gt(authSession.authenticatedAt, expression`now()-interval '24 hours'`),
-            ),
-          ),
-      ),
-    );
-  }
-
-  async function resolveAuthorizedProject(grant: Grant): Promise<string | null> {
-    if (grant.expires <= now() || (!grant.sshKeyID && !grant.sessionID)) return null;
-    if (grant.authorizedProjectID) return grant.authorizedProjectID;
-    const [row] = await database.db
-      .select({
-        projectId: workspace.projectId,
-        administratorSince: authUser.administratorSince,
-        role: projectMembership.role,
-        workspaceKind: workspace.kind,
-        workspaceOwnerId: workspace.ownerUserId,
-      })
-      .from(workspace)
-      .innerJoin(project, eq(project.id, workspace.projectId))
-      .innerJoin(authUser, eq(authUser.id, grant.userID))
-      .leftJoin(
-        projectMembership,
-        and(
-          eq(projectMembership.projectId, workspace.projectId),
-          eq(projectMembership.userId, authUser.id),
-        ),
-      )
-      .where(
-        and(
-          eq(workspace.id, grant.attemptID),
-          isNull(authUser.disabledAt),
-          credentialExistsWhere(grant),
-        ),
-      )
-      .limit(1);
-    if (!row) return null;
-    const isAdmin = Boolean(row.administratorSince);
-    const canDevelop = isAdmin || row.role === "developer";
-    if (row.workspaceKind === "personal")
-      return canDevelop && row.workspaceOwnerId === grant.userID ? row.projectId : null;
-    return (grant.channel === "ide" ? canDevelop : isAdmin || row.role !== null)
-      ? row.projectId
-      : null;
-  }
-
   const has = (token: string) => Boolean(getActive(token));
   function revokeWhere(predicate: (grant: StoredGrant) => boolean) {
     let removed = false;
@@ -207,8 +122,25 @@ export function createRuntimeAccess(
 
   return {
     async issue(grant: Grant) {
-      const projectID = await resolveAuthorizedProject(grant);
-      if (!projectID) throw new CommandError("forbidden", "Runtime access required");
+      if (grant.expires <= now() || (!grant.sshKeyID && !grant.sessionID))
+        throw new CommandError("forbidden", "Runtime access required");
+      let projectID: string;
+      if (grant.authorizedProjectID) {
+        projectID = grant.authorizedProjectID;
+      } else {
+        try {
+          projectID = await requireRuntimeIn(
+            database.db,
+            grant.userID,
+            grant.attemptID,
+            grant.channel,
+          );
+        } catch (cause) {
+          if (cause instanceof CommandError)
+            throw new CommandError("forbidden", "Runtime access required");
+          throw cause;
+        }
+      }
       return mint({
         attemptID: grant.attemptID,
         projectID,

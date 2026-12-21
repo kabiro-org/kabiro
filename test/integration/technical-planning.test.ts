@@ -64,7 +64,18 @@ test("technical revisions, full Planning confirmation, Implement freeze, and Int
         return chatCompletionResponse(
           body.stream,
           { id: `owned-round-${requests}`, created: 1, model: "owned-planning" },
-          { content: JSON.stringify({ output: roundOutput }) },
+          {
+            toolCalls: [
+              {
+                id: `obj-${requests}`,
+                type: "function",
+                function: {
+                  name: "generate_object",
+                  arguments: JSON.stringify({ output: roundOutput }),
+                },
+              },
+            ],
+          },
         );
       },
       async ({ url }) => {

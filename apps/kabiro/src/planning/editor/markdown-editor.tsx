@@ -1,31 +1,38 @@
 import type { JSX } from "@solidjs/web";
+import { Editor } from "@tiptap/core";
+import type { SelectionBookmark } from "@tiptap/pm/state";
 import { createSignal, onCleanup, onSettled, Show, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../shared/change-effect";
 import { AttachmentPicker, type AttachmentPickerHandle } from "../attachments/ui";
-import { createDocumentEditor } from "./document-editor";
 import {
-  bindEditorPopover,
-  DocumentSelectionToolbar,
-  DocumentSlashMenu,
-  EditorBlockGutter,
-  handleSlashMenuKeyDown,
-  isLinkShortcut,
-} from "./document-editor-popovers";
-import {
-  type BlockHandleInfo,
+  applyDocumentFormat,
   type DocumentActiveMarks,
   type DocumentBlock,
   type DocumentEditor as DocumentEditorHandle,
   type DocumentFormat,
   type DocumentSlashItem,
   documentBlocks,
-  type EditorRectangle,
+  documentExtensions,
+  documentSlash,
   type EditorSelectionRange,
   filterDocumentBlocks,
+  insertDocumentText,
   localizedDocumentBlocks,
+  markTableScroll,
+  readDocumentActiveMarks,
+  selectedChain,
+  syncEditorMarkdown,
   voiceSlashCommand,
-} from "./document-model";
+} from "./document-editor";
+import type { EditorRectangle } from "./document-model";
+import {
+  bindEditorPopover,
+  DocumentSelectionToolbar,
+  DocumentSlashMenu,
+  handleSlashMenuKeyDown,
+  isLinkShortcut,
+} from "./document-editor-popovers";
 
 export { DocumentTitle } from "./document-title";
 export type { DocumentSlashItem };
@@ -57,8 +64,6 @@ type DocumentEditorProps = {
 };
 
 const BUILTIN_IDS = new Set<string>(documentBlocks.map((b) => b.id));
-const isBuiltinBlock = (id: string): id is DocumentBlock => BUILTIN_IDS.has(id);
-
 type PopoverState = {
   range: EditorSelectionRange;
   rect: EditorRectangle;
@@ -73,20 +78,19 @@ export function DocumentEditor(props: DocumentEditorProps) {
   let host: HTMLDivElement | undefined;
   let attachments: AttachmentPickerHandle | undefined;
   let controlEl: HTMLDivElement | undefined;
-  let popoverBinding: { place: () => void; dispose: () => void } | undefined;
-  const [editor, setEditor] = createSignal<DocumentEditorHandle>();
+  let popover: { place: () => void; dispose: () => void } | undefined;
+  let publishedValue = untrack(() => props.value);
+  let disposed = false;
+  const pendingAttachments = new Set<{ bookmark: SelectionBookmark }>();
+  const [editor, setEditor] = createSignal<Editor>();
   const [menu, setMenu] = createSignal<PopoverState>();
   const [activeMarks, setActiveMarks] = createSignal<DocumentActiveMarks>();
   const [index, setIndex] = createSignal(0);
   const [linkEditing, setLinkEditing] = createSignal(false);
   const [toolbarVoice, setToolbarVoice] = createSignal(false);
-  const [gutter, setGutter] = createSignal<{ block?: BlockHandleInfo | undefined; open: boolean }>({
-    open: false,
-  });
 
   const isEditable = () => props.editable !== false;
   const slashAllowed = () => props.slashEnabled !== false && isEditable();
-  const showGutter = () => props.variant !== "compact" && slashAllowed();
   const field = () => props.field ?? "document";
   const label = () => props.label ?? t("tickets.editorWikiBodyLabel");
   const surfaceClass = () =>
@@ -97,47 +101,47 @@ export function DocumentEditor(props: DocumentEditorProps) {
 
   createChangeEffect(
     () => [editor(), props.value, isEditable(), label(), field(), props.placeholder] as const,
-    ([inst, value, editable, curLabel, curField, placeholder], prev) => {
-      if (!inst) return;
-      if (!prev || prev[0] !== inst || prev[1] !== value) inst.value(value);
-      if (!prev || prev[0] !== inst || prev[2] !== editable) inst.editable(editable);
+    ([ed, value, editable, curLabel, curField, placeholder], prev) => {
+      if (!ed) return;
+      if ((!prev || prev[0] !== ed || prev[1] !== value) && value !== publishedValue) {
+        publishedValue = value;
+        syncEditorMarkdown(ed, value, host);
+      }
+      if (!prev || prev[0] !== ed || prev[2] !== editable) {
+        ed.setEditable(editable, false);
+        ed.view.dom.setAttribute("aria-readonly", editable ? "false" : "true");
+        ed.view.dom.classList.toggle("inline-editor-surface", editable);
+      }
       if (
         !prev ||
-        prev[0] !== inst ||
+        prev[0] !== ed ||
         prev[3] !== curLabel ||
         prev[4] !== curField ||
         prev[5] !== placeholder
       ) {
-        inst.element.setAttribute("aria-label", curLabel);
-        inst.element.dataset["field"] = curField;
-        inst.element.dataset["placeholder"] = placeholder ?? "";
+        ed.view.dom.setAttribute("aria-label", curLabel);
+        ed.view.dom.dataset["field"] = curField;
+        ed.view.dom.dataset["placeholder"] = placeholder ?? "";
       }
     },
   );
 
-  let autoSlash = false;
-  const clearAutoSlash = () => {
-    if (!autoSlash) return;
-    autoSlash = false;
-    untrack(editor)?.removeSlash(untrack(menu)?.length);
-  };
   const detachPopover = () => {
-    popoverBinding?.dispose();
-    popoverBinding = undefined;
+    popover?.dispose();
+    popover = undefined;
     controlEl = undefined;
   };
   const attachPopover = (el: HTMLDivElement) => {
     controlEl = el;
-    popoverBinding?.dispose();
-    popoverBinding = root
+    popover?.dispose();
+    popover = root
       ? bindEditorPopover({
           element: el,
-          anchor: () => untrack(menu)?.rect,
           root,
+          anchor: () => untrack(menu)?.rect,
           preferBelow: () => Boolean(untrack(menu)?.slash),
           shouldKeepOpen: toolbarVoice,
           onDismiss: () => {
-            clearAutoSlash();
             setMenu(undefined);
             setLinkEditing(false);
           },
@@ -146,6 +150,39 @@ export function DocumentEditor(props: DocumentEditorProps) {
   };
   onCleanup(detachPopover);
 
+  const readSlash = (ed: Editor) => {
+    const { from, to } = ed.state.selection;
+    return from === to
+      ? documentSlash(ed.state.doc.textBetween(Math.max(0, from - 42), from, "\n"))
+      : undefined;
+  };
+  const removeSlash = (ed: Editor | undefined, fallback = 0) => {
+    if (!ed) return;
+    const { from } = ed.state.selection;
+    const len = readSlash(ed)?.length ?? fallback;
+    if (len > 0 && from >= len)
+      ed.chain()
+        .focus()
+        .deleteRange({ from: from - len, to: from })
+        .run();
+  };
+  const selectionInfo = (ed: Editor | undefined) => {
+    if (!ed || disposed || !ed.view.dom.isConnected) return undefined;
+    const { from, to, empty } = ed.state.selection;
+    const [s, e] = [ed.view.coordsAtPos(from), ed.view.coordsAtPos(empty ? from : to)];
+    return {
+      empty,
+      from,
+      to,
+      text: empty ? "" : ed.state.doc.textBetween(from, to, " ").trim(),
+      rect: {
+        left: Math.min(s.left, e.left),
+        right: Math.max(s.right, e.right),
+        top: Math.min(s.top, e.top),
+        bottom: Math.max(s.bottom, e.bottom),
+      },
+    };
+  };
   const filteredBlocks = () => {
     const extras = props.extraSlashItems ?? [];
     const ids = new Set(extras.map((i) => i.id));
@@ -158,10 +195,11 @@ export function DocumentEditor(props: DocumentEditorProps) {
       menu()?.query ?? "",
     );
   };
-  const refreshMarks = () => setActiveMarks(untrack(editor)?.activeMarks());
-  const dismissMenu = (keepSlash = false) => {
-    if (!keepSlash) clearAutoSlash();
-    else autoSlash = false;
+  const refreshMarks = () => {
+    const ed = untrack(editor);
+    setActiveMarks(ed ? readDocumentActiveMarks(ed) : undefined);
+  };
+  const dismissMenu = () => {
     setMenu(undefined);
     setLinkEditing(false);
     setToolbarVoice(false);
@@ -170,51 +208,43 @@ export function DocumentEditor(props: DocumentEditorProps) {
   function updateMenu() {
     if (toolbarVoice() || !isEditable()) return;
     const ed = untrack(editor);
-    const info = ed?.selectionInfo();
-    if (!info) return setMenu(undefined);
-    const range = { from: info.from, to: info.to };
-    if (!info.empty) {
-      setLinkEditing(false);
-      refreshMarks();
-      setMenu({ range, rect: info.rect, text: info.text, slash: false, query: "", length: 0 });
-      popoverBinding?.place();
-      return setIndex(0);
-    }
-    const token = slashAllowed() ? ed?.slash() : undefined;
-    if (!token) return setMenu(undefined);
+    const info = selectionInfo(ed);
+    if (!ed || !info) return setMenu(undefined);
+    const token = info.empty && slashAllowed() ? readSlash(ed) : undefined;
+    if (info.empty && !token) return setMenu(undefined);
     setLinkEditing(false);
+    if (!info.empty) refreshMarks();
     setMenu({
-      range,
+      range: { from: info.from, to: info.to },
       rect: info.rect,
-      text: "",
-      slash: true,
-      query: token.query,
-      length: token.length,
+      text: info.text,
+      slash: Boolean(token),
+      query: token?.query ?? "",
+      length: token?.length ?? 0,
     });
-    popoverBinding?.place();
+    popover?.place();
     setIndex(0);
   }
 
   function format(cmd: DocumentFormat) {
-    const cur = menu();
-    const ed = untrack(editor);
+    const [cur, ed] = [menu(), untrack(editor)];
+    if (!ed) return;
+    const choose = (imagesOnly: boolean) => attachments?.choose(imagesOnly);
     if (cur?.slash) {
-      autoSlash = false;
-      ed?.removeSlash(cur.length);
-      dismissMenu(true);
-      return ed?.format(cmd);
+      removeSlash(ed, cur.length);
+      dismissMenu();
+      return applyDocumentFormat(ed, cmd, undefined, choose);
     }
     setLinkEditing(false);
     setToolbarVoice(false);
-    ed?.format(cmd, cur?.range);
+    applyDocumentFormat(ed, cmd, cur?.range, choose);
     refreshMarks();
   }
 
   function selectSlash(item: DocumentSlashItem) {
-    if (isBuiltinBlock(item.id)) return format(item.id);
-    autoSlash = false;
-    untrack(editor)?.removeSlash(menu()?.length);
-    dismissMenu(true);
+    if (BUILTIN_IDS.has(item.id)) return format(item.id as DocumentBlock);
+    removeSlash(untrack(editor), menu()?.length);
+    dismissMenu();
     if (item.id === "voice") props.onTriggerVoice?.();
   }
 
@@ -236,9 +266,9 @@ export function DocumentEditor(props: DocumentEditorProps) {
     )
       return;
     const ed = untrack(editor);
-    if (isLinkShortcut(event) && isEditable()) {
-      const info = ed?.selectionInfo();
-      if (info && (!info.empty || Boolean(ed?.activeMarks().linkHref))) {
+    if (isLinkShortcut(event) && isEditable() && ed) {
+      const info = selectionInfo(ed);
+      if (info && (!info.empty || Boolean(readDocumentActiveMarks(ed).linkHref))) {
         event.preventDefault();
         refreshMarks();
         setMenu({
@@ -250,7 +280,7 @@ export function DocumentEditor(props: DocumentEditorProps) {
           length: 0,
         });
         setLinkEditing(true);
-        popoverBinding?.place();
+        popover?.place();
         return;
       }
     }
@@ -261,32 +291,94 @@ export function DocumentEditor(props: DocumentEditorProps) {
     props.onKeyDown?.(event, element);
   }
 
-  const initial = untrack(() => ({
-    value: props.value,
-    editable: isEditable(),
-    label: label(),
-    className: `${surfaceClass()}${isEditable() ? " inline-editor-surface" : ""}`,
-    field: field(),
-    ...(props.placeholder ? { placeholder: props.placeholder } : {}),
-  }));
+  function prepareAttachment() {
+    const ed = untrack(editor);
+    if (!ed) return () => {};
+    const pending = { bookmark: ed.state.selection.getBookmark() };
+    pendingAttachments.add(pending);
+    return (markdown: string) => {
+      if (!markdown) return void pendingAttachments.delete(pending);
+      if (disposed) return;
+      const sel = pending.bookmark.resolve(ed.state.doc);
+      const parsed = ed.storage.markdown.manager.parse(markdown);
+      ed.chain()
+        .focus()
+        .setTextSelection({ from: sel.to, to: sel.to })
+        .insertContent(parsed.content ?? [])
+        .run();
+      pending.bookmark = ed.state.selection.getBookmark();
+    };
+  }
 
   onSettled(() => {
     if (!host) return;
-    const instance = createDocumentEditor({
-      host,
-      ...initial,
-      emptyLineHint: slashAllowed() ? () => t("tickets.editorEmptyLineHint") : () => "",
-      onFocus: (el) => props.onFocus?.(el),
-      onInput: (v) => {
-        props.onChange(v);
-        updateMenu();
+    const container = host;
+    const editable = untrack(isEditable);
+    const ed = new Editor({
+      element: container,
+      content: untrack(() => props.value),
+      contentType: "markdown",
+      extensions: documentExtensions(),
+      editable,
+      injectCSS: false,
+      editorProps: {
+        attributes: {
+          class: `${untrack(surfaceClass)}${editable ? " inline-editor-surface" : ""}`,
+          role: "textbox",
+          tabindex: "0",
+          "aria-label": untrack(label),
+          "aria-multiline": "true",
+          "aria-readonly": editable ? "false" : "true",
+          "data-field": untrack(field),
+          "data-placeholder": untrack(() => props.placeholder ?? ""),
+        },
+        handleTextInput: (view, from, to, text): boolean => {
+          const { $from } = view.state.selection;
+          return (
+            text === " " &&
+            from === to &&
+            $from.parentOffset === 1 &&
+            $from.parent.type.name === "paragraph" &&
+            ($from.parent.textContent === "-" || $from.parent.textContent === "*") &&
+            $from.node($from.depth - 1).type.name === "listItem" &&
+            ed
+              .chain()
+              .deleteRange({ from: from - 1, to: from })
+              .sinkListItem("listItem")
+              .run()
+          );
+        },
+        handleDOMEvents: {
+          keydown: (_v, e) => {
+            handleKeyDown(e, ed.view.dom);
+            return e.defaultPrevented;
+          },
+        },
       },
-      onKeyDown: handleKeyDown,
-      onSelection: () => updateMenu(),
-      onChooseAttachment: (imagesOnly) => attachments?.choose(imagesOnly),
+      onFocus: () => props.onFocus?.(ed.view.dom),
+      onUpdate: () => {
+        ed.view.dom.setAttribute("data-empty", String(ed.isEmpty));
+        publishedValue = ed.getMarkdown();
+        props.onChange(publishedValue);
+        updateMenu();
+        markTableScroll(container);
+      },
+      onSelectionUpdate: updateMenu,
+      onTransaction: ({ transaction }) => {
+        for (const p of pendingAttachments) p.bookmark = p.bookmark.map(transaction.mapping);
+      },
     });
-    setEditor(instance);
-    props.onHandle?.(instance);
+    ed.view.dispatch(ed.state.tr.setMeta("preventUpdate", true).setMeta("addToHistory", false));
+    markTableScroll(container);
+    ed.view.dom.setAttribute("data-empty", String(ed.isEmpty));
+    setEditor(ed);
+    props.onHandle?.({
+      element: ed.view.dom,
+      insertText: (text, sel) => {
+        if (ed.isEditable && insertDocumentText(ed, text, sel)) ed.view.focus();
+      },
+    });
+
     const el = root;
     const onClick = (e: MouseEvent) => {
       const href =
@@ -307,23 +399,11 @@ export function DocumentEditor(props: DocumentEditorProps) {
         window.open(href, "_blank", "noopener,noreferrer");
       }
     };
-    const onMouseMove = (e: MouseEvent) => {
-      if (!showGutter() || untrack(gutter).open) return;
-      if (e.target instanceof Element && e.target.closest(".editor-block-gutter")) return;
-      const hit = instance.hoveredBlock(e.target);
-      if (hit) setGutter((g) => ({ ...g, block: hit }));
-    };
-    const onMouseLeave = () => {
-      if (!untrack(gutter).open) setGutter({ open: false });
-    };
     el?.addEventListener("click", onClick);
-    el?.addEventListener("mousemove", onMouseMove, { passive: true });
-    el?.addEventListener("mouseleave", onMouseLeave, { passive: true });
     return () => {
+      disposed = true;
       el?.removeEventListener("click", onClick);
-      el?.removeEventListener("mousemove", onMouseMove);
-      el?.removeEventListener("mouseleave", onMouseLeave);
-      instance.destroy();
+      ed.destroy();
     };
   });
 
@@ -337,38 +417,6 @@ export function DocumentEditor(props: DocumentEditorProps) {
       onScroll={() => !toolbarVoice() && setMenu(undefined)}
     >
       <div class="rich-editor-host relative">
-        <Show when={showGutter() ? gutter().block : undefined}>
-          {(block) => (
-            <EditorBlockGutter
-              block={block()}
-              menuOpen={gutter().open}
-              onMenuOpenChange={(open) =>
-                setGutter((g) => ({ block: open ? g.block : undefined, open }))
-              }
-              onAdd={() => {
-                const inserted = untrack(editor)?.prepareInsertAt(block().pos);
-                if (!inserted) return;
-                autoSlash = true;
-                setGutter({ open: false });
-                setLinkEditing(false);
-                setMenu({
-                  range: inserted.range,
-                  rect: inserted.rect,
-                  text: "",
-                  slash: true,
-                  query: "",
-                  length: 1,
-                });
-                popoverBinding?.place();
-                setIndex(0);
-              }}
-              onAction={(action) => {
-                untrack(editor)?.blockAction(block().pos, action);
-                setGutter({ open: false });
-              }}
-            />
-          )}
-        </Show>
         <div ref={host} />
         <Show when={isEditable()}>
           <AttachmentPicker
@@ -381,8 +429,8 @@ export function DocumentEditor(props: DocumentEditorProps) {
             privacy={
               props.attachmentDraftId ? "create" : field() === "knowledge" ? "autosave" : "save"
             }
-            target={() => editor()?.element}
-            prepare={() => editor()?.prepareAttachment() ?? (() => {})}
+            target={() => editor()?.view.dom}
+            prepare={prepareAttachment}
             ref={(h) => {
               attachments = h;
             }}
@@ -408,28 +456,39 @@ export function DocumentEditor(props: DocumentEditorProps) {
                     startLink: () => {
                       refreshMarks();
                       setLinkEditing(true);
-                      popoverBinding?.place();
+                      popover?.place();
                     },
                     applyLink: (href) => {
-                      untrack(editor)?.link(href, menu()?.range);
+                      const ed = untrack(editor);
+                      if (ed) {
+                        const clean = href.trim();
+                        const chain = selectedChain(ed, menu()?.range);
+                        if (clean) chain.setLink({ href: clean }).run();
+                        else chain.extendMarkRange("link").unsetLink().run();
+                      }
                       dismissMenu();
                     },
                     unlink: () => {
-                      untrack(editor)?.unlink(menu()?.range);
+                      const ed = untrack(editor);
+                      if (ed)
+                        selectedChain(ed, menu()?.range).extendMarkRange("link").unsetLink().run();
                       dismissMenu();
                     },
                     close: () => {
                       const range = menu()?.range;
                       dismissMenu();
-                      untrack(editor)?.focusSelection(range);
+                      const ed = untrack(editor);
+                      if (ed) selectedChain(ed, range).run();
                     },
                     voiceState: (toolbar) => {
                       setToolbarVoice(toolbar);
-                      popoverBinding?.place();
+                      popover?.place();
                     },
                     voiceTranscript: (text) => {
                       dismissMenu();
-                      untrack(editor)?.insertText(text, current().range);
+                      const ed = untrack(editor);
+                      if (ed?.isEditable && insertDocumentText(ed, text, current().range))
+                        ed.view.focus();
                     },
                   }}
                   extraActions={props.toolbarExtraActions?.({

@@ -1,10 +1,4 @@
-import {
-  type LibraryCoverKey,
-  libraryCoverURL,
-  type MCPDefinition,
-  type MCPLibraryEntry,
-  type MCPRole,
-} from "#domain/skills-and-mcp";
+import type { MCPDefinition, MCPLibraryEntry, MCPRole } from "#domain/skills-and-mcp";
 import type { LibraryScope } from "../../agents/skills/library-ui";
 import { t } from "../../app/i18n/client";
 
@@ -28,10 +22,8 @@ const STATE_KEYS = {
   revoked: "settingsOps.mcpStateRevoked",
 } as const;
 
-export const mcpCover = (provider: string, coverKey?: LibraryCoverKey | null) =>
-  coverKey
-    ? libraryCoverURL(coverKey, "mcp")
-    : `/art/mcp/${provider === "sentry" || provider === "datadog" ? provider : "custom"}.webp`;
+export const mcpCover = (provider: string) =>
+  `/art/mcp/${provider === "sentry" || provider === "datadog" ? provider : "custom"}.webp`;
 
 export const mcpHost = (ep: string | undefined) => (ep ? new URL(ep).host : "");
 

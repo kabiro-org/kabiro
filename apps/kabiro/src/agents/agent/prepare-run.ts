@@ -29,26 +29,19 @@ import { CommandError } from "../../shared/command-error";
 import { type ActiveRun, activeRuns } from "../active-runs";
 import { ensureConversationIn } from "../conversations/api";
 import { codingReasoningIn } from "../models/api";
-import {
-  createSkillController,
-  nativeInputSkills,
-  nativeSkillManifest,
-  skillAdvertisement,
-} from "../skills/api";
-import type { BuildIntent, Database, PreparedRun, TurnMcpBinding } from "./controller-types";
+import { createSkillController, nativeInputSkills, nativeSkillManifest } from "../skills/api";
+import type { BuildIntent, Database, PreparedRun } from "./controller-types";
 
 export type BuildRunInput =
   | {
       kind: "change-start";
       commandId: string;
       codingReasoning?: CodingReasoning;
-      contextId?: string;
     }
   | {
       kind: "change-prompt" | "change-repair";
       commandId: string;
       text: string;
-      contextId?: string;
     };
 
 export type BuildRunOptions = {
@@ -59,7 +52,6 @@ export type BuildRunOptions = {
         context: { projectID: string; userID: string; personal?: boolean },
       ) => Promise<string>);
   resolveConnection?: (tx: DbExecutor) => Promise<ModelConnectionReference | undefined>;
-  mcpBinding?: TurnMcpBinding;
 };
 
 const specSchema = z.object({
@@ -107,7 +99,6 @@ function makePreparedRun(params: {
   codingReasoning?: CodingReasoning | undefined;
   skillRevisionIds?: string[];
   sessionID: string;
-  admittedMcp?: Record<string, Record<string, unknown>>;
   runExtra?: Partial<ActiveRun>;
   intent: Omit<BuildIntent, "turnID" | "changeID" | "sessionID" | "promptID">;
 }): PreparedRun {
@@ -128,7 +119,6 @@ function makePreparedRun(params: {
       skillRevisionIds: params.skillRevisionIds ?? [],
       sessionId: params.sessionID,
       promptId: promptID,
-      admittedMcp: params.admittedMcp ?? {},
       abort: new AbortController(),
       startedAt: Date.now(),
       ...params.runExtra,
@@ -321,9 +311,8 @@ export async function prepareBuildRunIn(
     ? `Implement the approved ticket: ${row.title}\n\n${row.description}\n\nApproved specification:\n${latestReq.canonicalContent}\n\nWork only in the current checkout. Run local checks. Do not commit or push.`
     : input.text;
   const spec = specSchema.parse(JSON.parse(latestReq.canonicalContent));
-  const [admittedSkills, rawMcp, knowledge] = await Promise.all([
+  const [admittedSkills, knowledge] = await Promise.all([
     skills.load(assigned.revisionIds, tx),
-    options.mcpBinding?.admitMcpIn?.(database, tx, runID, row.projectID, userID, "build", true),
     buildKnowledgeContext(
       tx,
       row.projectID,
@@ -365,19 +354,12 @@ export async function prepareBuildRunIn(
     codingReasoning,
     skillRevisionIds: assigned.revisionIds,
     sessionID: existingSession ?? `ses_kabiro_${ticketID.replaceAll("-", "")}`,
-    admittedMcp:
-      rawMcp && typeof rawMcp === "object"
-        ? (rawMcp as Record<string, Record<string, unknown>>)
-        : {},
     runExtra: isStart ? {} : { promptText: input.text },
     intent: {
       bootstrap: isBootstrap,
       title: row.title,
       criteria: spec.acceptanceCriteria.length,
-      text:
-        includeFull && admittedSkills.length
-          ? `${basePrompt}\n\nKabiro-approved Build Skills (guidance only; do not commit, push, approve, or merge):\n\n${skillAdvertisement(admittedSkills)}`
-          : basePrompt,
+      text: basePrompt,
       userText: isStart ? null : input.text,
       skillManifest: nativeSkillManifest(admittedSkills),
       skills: nativeInputSkills(userPrompt, admittedSkills, assigned.requiredRevisionIds),

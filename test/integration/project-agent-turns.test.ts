@@ -6,24 +6,16 @@ import {
   chatCompletionResponse,
   createMockOpenAIServer,
   seedProjectGraph,
-  sseChunk,
-  sseResponse,
   uid,
   withEnv,
   withTestDb,
 } from "../fixtures/integration-helpers";
 
-const enc = new TextEncoder();
-
 test(
-  "Project Agent admits once per commandId, rejects concurrent turns, stops cleanly, and streams answers",
+  "Project Agent admits once per commandId, rejects concurrent turns, stops cleanly, and delivers answers",
   () =>
     withTestDb(async (db) => {
-      let [release, requested, tail] = [
-        Promise.withResolvers<void>(),
-        Promise.withResolvers<void>(),
-        Promise.withResolvers<void>(),
-      ];
+      let [release, requested] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
       let [reqs, mode] = [0, "normal" as "normal" | "fail" | "stream"];
       const common = {
         id: "chatcmpl-turn",
@@ -35,40 +27,29 @@ test(
         requested.resolve();
         await release.promise;
         if (mode === "fail") return Response.json({ error: { message: "Err" } }, { status: 503 });
-        if (body.stream && mode === "stream") {
-          return sseResponse(async (c) => {
-            const send = (text: string, done = false) =>
-              c.enqueue(
-                sseChunk(
-                  common.id,
-                  { content: text },
-                  done ? "stop" : null,
-                  undefined,
-                  common.model,
-                ),
-              );
-            send('{"output":{"kind":"answer","message":"Hello');
-            await tail.promise;
-            send(' world","citations":[]}}');
-            send("", true);
-            c.enqueue(enc.encode("data: [DONE]\n\n"));
-            c.close();
-          });
-        }
         return chatCompletionResponse(body.stream, common, {
-          content: JSON.stringify({
-            output: { kind: "answer", message: "Injected output.", citations: [] },
-          }),
+          toolCalls: [
+            {
+              id: "obj",
+              type: "function",
+              function: {
+                name: "generate_object",
+                arguments: JSON.stringify({
+                  output: {
+                    kind: "answer",
+                    message: mode === "stream" ? "Hello world" : "Injected output.",
+                    citations: [],
+                  },
+                }),
+              },
+            },
+          ],
         });
       });
       let controller: ReturnType<typeof createProjectAgentController> | undefined;
       const reset = (nextMode: typeof mode) => {
         mode = nextMode;
-        [release, requested, tail] = [
-          Promise.withResolvers<void>(),
-          Promise.withResolvers<void>(),
-          Promise.withResolvers<void>(),
-        ];
+        [release, requested] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
       };
       try {
         await withEnv(
@@ -164,7 +145,6 @@ test(
                         admitted: (turnId) => c.enqueue({ type: "admitted", turnId }),
                         answerText: (turnId, text) => {
                           c.enqueue({ type: "answer", turnId, text });
-                          if (text.includes("Hello")) tail.resolve();
                         },
                       },
                     });
@@ -183,7 +163,6 @@ test(
         );
       } finally {
         release.resolve();
-        tail.resolve();
         await controller?.shutdown();
         await model.dispose();
       }

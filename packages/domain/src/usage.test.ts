@@ -44,8 +44,6 @@ test("2-scope execution policy, egress hostnames, usageMonth, and compute tiers"
 
   const cmd = (timezone: string) =>
     ok(U.executionPolicyCommand, {
-      commandID: crypto.randomUUID(),
-      version: 0,
       policy: U.defaultExecutionPolicy(),
       timezone,
     });

@@ -14,9 +14,11 @@ export interface UserProfileSnapshot {
 
 function initialsFor(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
-  return parts.length <= 1
-    ? (parts[0] ?? "?").slice(0, 2).toUpperCase()
-    : `${parts[0]?.[0] ?? ""}${parts.at(-1)?.[0] ?? ""}`.toUpperCase();
+  return (
+    parts.length <= 1
+      ? (parts[0] ?? "?").slice(0, 2)
+      : `${parts[0]?.[0] ?? ""}${parts.at(-1)?.[0] ?? ""}`
+  ).toUpperCase();
 }
 
 async function encodeAvatarDataURL(file: File): Promise<string> {
@@ -139,9 +141,8 @@ export function ProfileSettings(props: {
               class="sr-only"
               aria-label={t("settingsCore.profileUploadPhotoAria")}
               onChange={(e) => {
-                const input = e.currentTarget;
-                const file = input.files?.[0];
-                input.value = "";
+                const file = e.currentTarget.files?.[0];
+                e.currentTarget.value = "";
                 if (!file) return;
                 saveAction.reset();
                 void encodeAvatarDataURL(file).then(

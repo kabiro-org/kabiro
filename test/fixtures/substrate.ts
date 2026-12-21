@@ -737,7 +737,6 @@ export async function prepareSubstrateBrowserRuntime(f: SubstrateFixtureHandle) 
     attemptId: f.attemptID,
     sessionId: agentSessionID,
     promptId: `msg_${turnID.replaceAll("-", "")}`,
-    admittedMcp: {},
     abort: new AbortController(),
     startedAt: Date.now(),
   };

@@ -11,12 +11,10 @@ import { createBuildBrowserEndpoint } from "../../agents/agent/browser-endpoint"
 import { createCandidateReviewController } from "../../agents/agent/candidate-review";
 import { createAttemptOpenCodeClient } from "../../agents/agent/opencode-adapter";
 import { createVerificationTools } from "../../agents/agent/verification-tools";
-import { createLearningService } from "../../agents/learning/service";
 import { createOpenBaoModelSecrets } from "../../agents/models/api";
 import { createModelConnections, createModelService } from "../../agents/models/connections";
 import { createModelSettingsController } from "../../agents/models/controller";
 import { createModelRelay } from "../../agents/models/relay";
-import { projectResearchTools } from "../../agents/orchestrator/research-service";
 import { createSkillController } from "../../agents/skills/controller";
 import { createEnvironmentController } from "../../coding/environments/controller";
 import { createOpenBaoEnvironmentSecrets } from "../../coding/environments/openbao";
@@ -47,10 +45,11 @@ import {
 } from "../../coding/workspace/source-controller";
 import { createWorkspaceSSHGateway } from "../../coding/workspace/ssh-gateway";
 import { createWorkspaceSubmission } from "../../coding/workspace/submission";
-import { createMCPConnections } from "../../integrations/mcp/connections";
-import { createMCPOAuthCallback } from "../../integrations/mcp/oauth-provider";
-import { createMCPSecrets } from "../../integrations/mcp/secrets";
-import { createMCPSourceEndpoint } from "../../integrations/mcp/sources";
+import {
+  createMCPConnections,
+  createMCPOAuthCallback,
+  createMCPSecrets,
+} from "../../integrations/mcp/connections";
 import { createAttachmentRoutes } from "../../planning/attachments/routes";
 import { createAttachmentStore } from "../../planning/attachments/store";
 import { createAttachmentTools } from "../../planning/attachments/tools";
@@ -139,7 +138,6 @@ export async function wirePlatform({ config, database, refs }: Omit<WiringBase, 
     mcpConnections,
     mcpOAuthCallback: createMCPOAuthCallback(mcpConnections),
     usageService: createUsagePolicy(database),
-    learningService: createLearningService(database),
   };
 }
 export type PlatformSubsystem = Awaited<ReturnType<typeof wirePlatform>>;
@@ -282,18 +280,16 @@ export async function wireRuntime({
     attachmentRoutes: createAttachmentRoutes(attachmentStore),
     visualReview,
     buildBrowserController,
-    mcpSourceEndpoint: createMCPSourceEndpoint(
-      database,
-      platform.mcpConnections,
-      buildBrowserController,
-      projectResearchTools,
-    ),
     buildBrowserEndpoint: createBuildBrowserEndpoint(
       buildBrowserController,
       createCandidateReviewController(database, forgeClient),
       visualReview,
       createAttachmentTools(database, attachmentStore),
       createVerificationTools(database, forgeClient),
+      {
+        database,
+        connections: platform.mcpConnections,
+      },
     ),
     runtimeAccess,
     workspaceSources,
@@ -359,7 +355,6 @@ export async function wireRuntime({
         await developerIDEEdge.revokeUser(userID);
       },
       revokeAccount: accessRevocation.revokeAccount,
-      onRevocationEnqueued: (userID) => (userID ? accessRevocation.drainUser(userID) : undefined),
     }),
     observeRecoveredRuntimes,
     async runtimeReady(attemptID: string) {

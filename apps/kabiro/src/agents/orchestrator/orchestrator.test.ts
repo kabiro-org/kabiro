@@ -12,7 +12,6 @@ import { planningDesign, planningProduct } from "../../../../../test/fixtures/te
 import { CommandError } from "../../shared/command-error";
 import type { ConversationEntry } from "../conversations/store";
 import { installationPlanningConnection } from "../models/api";
-import { type ModelPrompt, nativeInputSize } from "../models/execution-policy";
 import { starterSkills } from "../skills/starters";
 import {
   generateProjectResponse,
@@ -24,13 +23,11 @@ import {
   buildProjectModelContext,
   ProjectContextLimitError,
   projectContextByteLimit,
-  summarizeOmittedBackground,
 } from "./context";
 import type { ConversationView } from "./contracts";
-import { prepareResearchPrompt } from "./research-service";
+import { resolveTechnicalDesignModel } from "./controller";
 import { createProjectStreamRuntime, projectResponseStream } from "./response-stream";
 import { createConversationService } from "./service";
-import { resolveTechnicalDesignModel } from "./controller";
 import {
   canAdvanceInterviewRound,
   resolveEnvTechnicalConnection,
@@ -133,26 +130,7 @@ describe("orchestrator citations, context, structured output, adapter & streamin
     ).toBe(expected);
   });
 
-  test("context projection, background summary, and research prompt compaction enforce bounds", () => {
-    const summary = summarizeOmittedBackground(
-      [
-        mkEntry(1, { actor: "project-agent", kind: "agent-message", body: "alpha ".repeat(80) }),
-        mkEntry(2, {
-          actor: "project-agent",
-          kind: "question",
-          body: "TTL 15m?",
-          payload: { question: { id: "ttl" } },
-        }),
-        mkEntry(3, { kind: "answer", body: "Enforce 15m TTL." }),
-      ],
-      512,
-    );
-    expect([
-      Buffer.byteLength(summary ?? "") <= 512,
-      summary?.includes("#2 [question]"),
-      summary?.includes("#3 [answer]"),
-    ]).toEqual([true, true, true]);
-
+  test("context projection enforces bounds", () => {
     const pinned = mkEntry(1, {
       actor: "system",
       kind: "agent-message",
@@ -173,54 +151,6 @@ describe("orchestrator citations, context, structured output, adapter & streamin
         history: [mkEntry(1, { body: "界".repeat(40_000) })],
       }),
     ).toThrow(ProjectContextLimitError);
-
-    const sha = "a".repeat(40);
-    const step = (id: string, body: string): ModelPrompt => [
-      {
-        role: "assistant",
-        content: [
-          {
-            type: "tool-call",
-            id,
-            name: "readCode",
-            input: { commitSha: sha, path: `src/${id}.ts`, startLine: 1, lineCount: 80 },
-          },
-        ],
-      },
-      {
-        role: "tool",
-        content: [
-          {
-            type: "tool-result",
-            id,
-            name: "readCode",
-            result: {
-              type: "json",
-              value: {
-                body,
-                path: `src/${id}.ts`,
-                commitSha: sha,
-                startLine: 1,
-                lineCount: 80,
-                truncated: false,
-              },
-            },
-          },
-        ],
-      },
-    ];
-    const prompt: ModelPrompt = [
-      { role: "system", content: "Sys" },
-      { role: "user", content: [{ type: "text", text: "Check" }] },
-      ...step("old", "x".repeat(270_000)),
-      ...step("latest", "export const latest = true;"),
-    ];
-    const compacted = prepareResearchPrompt(prompt, AbortSignal.timeout(1000));
-    expect([
-      nativeInputSize({ messages: compacted, systemMessages: [] }).textBytes < 256 * 1024,
-      JSON.stringify(compacted).includes("latest = true"),
-      JSON.stringify(compacted).includes("sourceTextOmittedFromPrompt"),
-    ]).toEqual([true, true, true]);
   });
 
   test("structured output schemas, error redaction, intent/locale/model resolution, and stream runtime", async () => {
@@ -250,17 +180,10 @@ describe("orchestrator citations, context, structured output, adapter & streamin
       isStructuredOutputFailure(new Error("net")),
     ]).toEqual([true, true, false]);
 
-    const err = new ProjectAgentOutputError(
-      Object.assign(new Error("Failed with private-secret"), {
-        id: "STRUCTURED_OUTPUT_SCHEMA_VALIDATION_FAILED",
-        details: {
-          value: JSON.stringify({
-            output: { kind: "answer", message: { p: "private-secret" }, citations: [] },
-          }),
-        },
-      }),
-      projectAgentProviderOutputFor(),
-    );
+    const zodErr = projectAgentProviderOutputFor().safeParse({
+      output: { kind: "answer", message: { p: "private-secret" }, citations: [] },
+    });
+    const err = new ProjectAgentOutputError(zodErr.success ? undefined : zodErr.error);
     expect([err.diagnostic, err.retainedMessage.includes("private-secret")]).toEqual([
       "output.message: invalid_type",
       false,
@@ -419,16 +342,19 @@ describe("orchestrator citations, context, structured output, adapter & streamin
                 args: { source: "ticket", id: tid, offset: 0, expectedVersion: 1 },
               },
             ])
-          : chatJson(
-              "m",
-              JSON.stringify({
-                output: {
-                  kind: "answer",
-                  message: "Planned.[^1]",
-                  citations: [{ source: "ticket", id: tid, label: "Export", reference: 1 }],
+          : chatJson("m", null, [
+              {
+                id: "obj",
+                name: "generate_object",
+                args: {
+                  output: {
+                    kind: "answer",
+                    message: "Planned.[^1]",
+                    citations: [{ source: "ticket", id: tid, label: "Export", reference: 1 }],
+                  },
                 },
-              }),
-            ),
+              },
+            ]),
     );
     const out = await callAgent(s1.url, {
       research: {
@@ -468,25 +394,28 @@ describe("orchestrator citations, context, structured output, adapter & streamin
       expect(
         ((await req.json()) as { messages: Array<{ content: string }> }).messages[0]?.content,
       ).toContain("requirements-interview");
-      return chatJson(
-        "m",
-        JSON.stringify({
-          output: {
-            kind: "question",
-            message: "Q",
-            citations: [],
-            question: {
-              type: "single-select",
-              prompt: "Format?",
-              allowCustom: false,
-              options: [
-                { id: "csv", label: "CSV", description: "Text" },
-                { id: "pdf", label: "PDF", description: "Doc" },
-              ],
+      return chatJson("m", null, [
+        {
+          id: "obj",
+          name: "generate_object",
+          args: {
+            output: {
+              kind: "question",
+              message: "Q",
+              citations: [],
+              question: {
+                type: "single-select",
+                prompt: "Format?",
+                allowCustom: false,
+                options: [
+                  { id: "csv", label: "CSV", description: "Text" },
+                  { id: "pdf", label: "PDF", description: "Doc" },
+                ],
+              },
             },
           },
-        }),
-      );
+        },
+      ]);
     });
     const iv = await callAgent(ivSrv.url, {
       requirementsInterview: true,
@@ -523,7 +452,7 @@ describe("orchestrator citations, context, structured output, adapter & streamin
         ],
         design: planningDesign,
       };
-      return chatJson("m", JSON.stringify({ output }));
+      return chatJson("m", null, [{ id: "obj", name: "generate_object", args: { output } }]);
     });
     const tech = await callAgent(techSrv.url, {
       technicalPlanning: {

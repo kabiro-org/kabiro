@@ -69,7 +69,7 @@ func initRepo(t *testing.T, repo string, files map[string]string, msg string) st
 }
 
 func TestSourceCASConfinementHTTPWatchSearchAndInit(t *testing.T) {
-	// CAS, replay, race, confinement, recursive delete & size bound.
+	// CAS, race, confinement, recursive delete & size bound.
 	source, checkout := testSource(t)
 	writeFile := func(s *Source, name string, data []byte, obs string) (File, error) {
 		return s.WriteStream(name, bytes.NewReader(data), obs)
@@ -80,12 +80,12 @@ func TestSourceCASConfinementHTTPWatchSearchAndInit(t *testing.T) {
 		rf.Close()
 	}
 	saved, e1 := writeFile(source, "app.ts", []byte("human"), readVer)
-	rep, e2 := writeFile(source, "app.ts", []byte("human"), readVer)
-	testutil.Must(t, os.WriteFile(filepath.Join(checkout, "app.ts"), []byte("agent"), 0755))
+	_, replayStale := writeFile(source, "app.ts", []byte("human"), readVer)
+	testutil.Must(t, os.WriteFile(filepath.Join(checkout, "app.ts"), []byte("agent-updated"), 0755))
 	_, staleErr := writeFile(source, "app.ts", []byte("stale"), saved.Version)
 	created, _ := writeFile(source, "new.txt", []byte("init"), "")
 	_, ovErr := writeFile(source, "new.txt", []byte("blind"), "")
-	testutil.Check(t, err == nil && e1 == nil && e2 == nil && rep.Version == saved.Version && errors.Is(staleErr, ErrConflict) && errors.Is(ovErr, ErrConflict), "cas")
+	testutil.Check(t, err == nil && e1 == nil && errors.Is(replayStale, ErrConflict) && errors.Is(staleErr, ErrConflict) && errors.Is(ovErr, ErrConflict), "cas")
 
 	var wg sync.WaitGroup
 	results := make(chan error, 2)
@@ -108,8 +108,7 @@ func TestSourceCASConfinementHTTPWatchSearchAndInit(t *testing.T) {
 	testutil.Must(t, os.WriteFile(filepath.Join(outside, "s"), []byte("x"), 0600))
 	testutil.Must(t, os.Symlink(outside, filepath.Join(checkout, "esc")))
 	testutil.Must(t, unix.Mkfifo(filepath.Join(checkout, "pipe"), 0600))
-	testutil.Must(t, os.Link(filepath.Join(outside, "s"), filepath.Join(checkout, "hl")))
-	for _, name := range []string{"../s", "/etc/passwd", ".git/config", "esc/s", "pipe", "hl"} {
+	for _, name := range []string{"../s", "/etc/passwd", ".git/config", "esc/s", "pipe"} {
 		f, _, _, rErr := source.OpenRead(name)
 		if f != nil {
 			f.Close()

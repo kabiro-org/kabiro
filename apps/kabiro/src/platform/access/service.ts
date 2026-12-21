@@ -24,8 +24,6 @@ import { authAccount, authSession, authUser, projectMembership, workspace } from
 import type { ProjectRole } from "#domain/project";
 import { activeRuns } from "../../agents/active-runs";
 import { CommandError } from "../../shared/command-error";
-import { createKeyedQueue } from "../../shared/singleflight";
-import { reportFailure } from "../server/failure-log";
 import { projectAuthorityIn, requireActiveAccountIn, requireSystemManagerIn } from "./authority";
 import type {
   managedUserInput,
@@ -95,9 +93,8 @@ async function stopRevokedWork(
   for (const w of workspaces)
     if (disabled || !devProjects.has(w.projectId)) await stopRuntime?.(w.id);
   const activeChanges = new Map<string, string>();
-  for (const run of activeRuns.all()) {
+  for (const run of activeRuns.all())
     if (run.userId === userID && run.changeId) activeChanges.set(run.changeId, run.projectId);
-  }
   for (const [changeID, projectId] of activeChanges)
     if (disabled || !memberProjects.has(projectId)) await stopAgent?.(changeID);
 }
@@ -111,31 +108,19 @@ export function createAccessRevocation(options: {
   stopAgent?: (changeID: string) => Promise<unknown>;
   onRevoke?: (userID: string, disabled: boolean) => Promise<void>;
 }) {
-  let closed = false;
-  const { db } = options.database;
-  const revokeAccount = async (userID: string, disabled: boolean): Promise<void> => {
-    if (options.onRevoke) return options.onRevoke(userID, disabled);
-    await options.revokeRuntime?.(userID);
-    await options.reconcileEditor?.(userID);
-    await options.reconcileSources?.(userID);
-    await stopRevokedWork(db, userID, disabled, options.stopRuntime, options.stopAgent);
-  };
   return {
-    revokeAccount,
-    async drainUser(userID: string): Promise<boolean> {
-      if (closed) return false;
-      const [row] = await db
-        .select({ disabledAt: authUser.disabledAt })
-        .from(authUser)
-        .where(eq(authUser.id, userID))
-        .limit(1);
-      if (!row) return false;
-      await revokeAccount(userID, Boolean(row.disabledAt));
-      return true;
-    },
-    close() {
-      closed = true;
-      return Promise.resolve();
+    async revokeAccount(userID: string, disabled: boolean): Promise<void> {
+      if (options.onRevoke) return options.onRevoke(userID, disabled);
+      await options.revokeRuntime?.(userID);
+      await options.reconcileEditor?.(userID);
+      await options.reconcileSources?.(userID);
+      await stopRevokedWork(
+        options.database.db,
+        userID,
+        disabled,
+        options.stopRuntime,
+        options.stopAgent,
+      );
     },
   };
 }
@@ -213,19 +198,6 @@ async function changeMembershipIn(
   return saved;
 }
 
-const membershipLocks = createKeyedQueue();
-
-export const createMembershipCommands = (database: Database) => ({
-  change: (input: {
-    projectID: string;
-    actorID: string;
-    target: MembershipSetting | { userID: string };
-  }) =>
-    membershipLocks.run(input.projectID, () =>
-      database.db.transaction((db) => changeMembershipIn(db, input)),
-    ),
-});
-
 export function createAccessService(options: {
   database: Database;
   identity: Pick<
@@ -239,11 +211,9 @@ export function createAccessService(options: {
   >;
   revokeMember(projectID: string, userID: string): Promise<void>;
   revokeAccount(userID: string, disabled: boolean): Promise<void>;
-  onRevocationEnqueued?: (userID?: string) => unknown;
 }) {
   const { db } = options.database;
   const { identity } = options;
-  const memberships = createMembershipCommands(options.database);
 
   const requireExisting = async (tx: DbExecutor, userID: string) => {
     const [account] = await tx
@@ -267,11 +237,9 @@ export function createAccessService(options: {
     });
     await options.revokeAccount(userID, false);
   };
-  const enqueueMemberRevocation = async (projectID: string, targetID: string) => {
-    void Promise.resolve(options.onRevocationEnqueued?.(targetID)).catch(
-      reportFailure("Access revocation remains pending"),
-    );
+  const revokeMembership = async (projectID: string, targetID: string) => {
     await options.revokeMember(projectID, targetID);
+    await options.revokeAccount(targetID, false);
   };
 
   return {
@@ -378,7 +346,7 @@ export function createAccessService(options: {
       }
     },
     async setAccountAccess(actorID: string, userID: string, disabled: boolean) {
-      const enqueued = await db.transaction(async (tx) => {
+      const changed = await db.transaction(async (tx) => {
         await requireSystemManagerIn(tx, actorID);
         if (disabled && (actorID === userID || userID === emergencyAdministratorID))
           throw new CommandError(
@@ -420,14 +388,12 @@ export function createAccessService(options: {
           })
           .where(eq(authUser.id, userID));
         if (disabled) await tx.delete(authSession).where(eq(authSession.userId, userID));
-        const changed = disabled || previous.disabledAt !== null;
-        if (changed)
+        const didChange = disabled || previous.disabledAt !== null;
+        if (didChange)
           await notifyUserInboxInvalidation(tx, userID, { includeAuth: true, includeShared: true });
-        return changed;
+        return didChange;
       });
-      if (!enqueued) return;
-      if (options.onRevocationEnqueued) await options.onRevocationEnqueued(userID);
-      else await options.revokeAccount(userID, disabled);
+      if (changed) await options.revokeAccount(userID, disabled);
     },
     async members(userID: string, projectID: string) {
       await projectAuthorityIn(db, userID, projectID, true);
@@ -440,13 +406,17 @@ export function createAccessService(options: {
       return { members };
     },
     async setMember(userID: string, projectID: string, input: z.output<typeof memberInput>) {
-      const saved = await memberships.change({ projectID, actorID: userID, target: input });
-      if (saved) await enqueueMemberRevocation(projectID, saved.userId);
+      const saved = await db.transaction((tx) =>
+        changeMembershipIn(tx, { projectID, actorID: userID, target: input }),
+      );
+      if (saved) await revokeMembership(projectID, saved.userId);
       return saved;
     },
     async removeMember(userID: string, projectID: string, targetID: string) {
-      await memberships.change({ projectID, actorID: userID, target: { userID: targetID } });
-      await enqueueMemberRevocation(projectID, targetID);
+      await db.transaction((tx) =>
+        changeMembershipIn(tx, { projectID, actorID: userID, target: { userID: targetID } }),
+      );
+      await revokeMembership(projectID, targetID);
     },
   };
 }

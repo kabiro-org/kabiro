@@ -143,7 +143,6 @@ function MountedTicketWorkspace(props: {
       onRestore={() => void ticketCommands.ticketTrashCommand(ticket().id, "restore")}
       onImplement={(revisionID) => void ticketCommands.implementTicket(revisionID)}
       implementationAvailable={modelRelayConfigured()}
-      computeWait={agentState.agent().computeWait}
       onStopImplementation={() => void codingCommands.stopAgent()}
       onOpenIDE={() => void spaceActions.openTicketIDE()}
       onOpenLocalConnect={

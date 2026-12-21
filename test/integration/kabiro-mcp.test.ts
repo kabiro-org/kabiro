@@ -5,23 +5,18 @@ import { emergencyAdministratorID } from "#auth/policy";
 import { personalWorkspaceIdentity } from "#domain/digests";
 import type { MCPAssignment } from "#domain/skills-and-mcp";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
+import { createBuildBrowserEndpoint } from "../../apps/kabiro/src/agents/agent/browser-endpoint";
 import { prepareBuildRun } from "../../apps/kabiro/src/agents/agent/prepare-run";
 import {
-  projectResearchTools,
-  readResearch,
-  searchResearch,
-} from "../../apps/kabiro/src/agents/orchestrator/research-service";
-import { createMCPConnections } from "../../apps/kabiro/src/integrations/mcp/connections";
+  createMCPConnections,
+  type MCPSecret,
+  mcpSecretKey,
+} from "../../apps/kabiro/src/integrations/mcp/connections";
 import {
   createKabiroTicketCommand,
   createKabiroTools,
 } from "../../apps/kabiro/src/integrations/mcp/kabiro";
-import { createMCPLibrary } from "../../apps/kabiro/src/integrations/mcp/library-service";
-import { type MCPSecret, mcpSecretKey } from "../../apps/kabiro/src/integrations/mcp/secrets";
-import {
-  createMCPSourceEndpoint,
-  mcpSourceAlias,
-} from "../../apps/kabiro/src/integrations/mcp/sources";
+import { mcpSourceAlias } from "../../apps/kabiro/src/integrations/mcp/sources";
 import { ownedMCPAuthorization } from "../fixtures/auth-providers";
 import { buildModelID, fixture as changeFixture } from "../fixtures/change-agent-turns";
 import {
@@ -92,22 +87,12 @@ test(
               await database.client`SELECT 1 FROM kabiro.project_membership WHERE project_id=${projectID} AND user_id=${author}`;
             if (!member) throw new Error("Revoked");
           },
-          search: ({ query, source }) => searchResearch(database, projectID, author, query, source),
-          read: ({ source, id, offset, expectedVersion }) =>
-            readResearch(database, projectID, author, source, id, offset, expectedVersion),
         });
       const runOk = async (
         tools: ReturnType<typeof toolsFor>,
         name: string,
         args: Record<string, unknown> = {},
-      ) => {
-        const res = await must(
-          tools.find((t) => t.name === name),
-          name,
-        ).run(args);
-        expect(res.isError).toBe(false);
-        return JSON.parse(res.content);
-      };
+      ) => must(tools[name], name).execute(args) as Promise<Record<string, unknown>>;
 
       const turn = await admit();
       let mcp = toolsFor(turn);
@@ -127,14 +112,14 @@ test(
         stage: "ideas",
       });
       expect(
-        await runOk(mcp, "assignEpic", { key: "a1", ticketId: ticket.id, epicId: epic.id }),
-      ).toMatchObject({ epicId: epic.id });
+        await runOk(mcp, "assignEpic", { key: "a1", ticketId: ticket["id"], epicId: epic["id"] }),
+      ).toMatchObject({ epicId: epic["id"] });
       activeRuns.finish(turn.id);
-      await expect(
-        mcp.find((t) => t.name === "createTicket")?.run({ key: "after", title: "No" }),
-      ).rejects.toThrow("Revoked");
+      await expect(mcp["createTicket"]?.execute({ key: "after", title: "No" })).rejects.toThrow(
+        "Revoked",
+      );
 
-      const scoped = await admit(ticket.id, "requirements-interview");
+      const scoped = await admit(ticket["id"] as string, "requirements-interview");
       mcp = toolsFor(scoped);
       await expect(
         createKabiroTicketCommand(database)(
@@ -401,9 +386,7 @@ test(
         expect([refreshes, (await conn()).state]).toEqual([2, "reconnect"]);
 
         await database.client`DELETE FROM kabiro.project_membership WHERE project_id=${projectID} AND user_id=${author}`;
-        await expect(mcp.find((t) => t.name === "readProjectReleases")?.run({})).rejects.toThrow(
-          "Revoked",
-        );
+        await expect(mcp["readProjectReleases"]?.execute({})).rejects.toThrow("Revoked");
       } finally {
         activeRuns.clearProject(projectID);
         await handler.close();
@@ -548,34 +531,18 @@ test(
           );
         await lib.grant(id, f.projectID, mgr.id, true);
         await choice("required", 0);
-        const buildOpts = {
-          model: buildModelID,
-          mcpBinding: {
-            admitMcpIn: (
-              db: typeof f.database,
-              tx: Parameters<ReturnType<typeof createMCPLibrary>["admitIn"]>[0],
-              tid: string,
-              pid: string,
-              u: string,
-              r: "planning" | "build",
-              p: boolean,
-            ) => createMCPLibrary(db).admitIn(tx, tid, pid, u, r, p),
-          },
-        };
         const first = await prepareBuildRun(
           f.database,
           f.changeID,
           f.userID,
           { kind: "change-start", commandId: uid() },
-          buildOpts,
+          { model: buildModelID },
         );
         first.run.attemptId = f.attemptID;
         activeRuns.start(first.run);
-        const original = await lib.assignments(first.run.id);
+        const original = await lib.resolveAssignments(f.projectID, f.userID, "build", true);
         expect(original.map((s) => s.connectionId)).toEqual([id]);
-        const facade = createMCPSourceEndpoint(
-          f.database,
-          conns,
+        const facade = createBuildBrowserEndpoint(
           {
             authorizeRuntime: async (a, t, auth) =>
               a === f.attemptID &&
@@ -596,11 +563,18 @@ test(
                     },
                   }
                 : null,
+            call: async () => {
+              throw new Error("Unused");
+            },
           },
-          projectResearchTools,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          { database: f.database, connections: conns },
         );
         const resp = await facade(
-          new Request("https://kabiro.example/internal/source-proof", {
+          new Request("https://kabiro.example/internal/build-browser/proof", {
             method: "POST",
             headers: {
               authorization: "Bearer cap",
@@ -614,23 +588,12 @@ test(
               params: { name: mcpSourceAlias(id, "read"), arguments: {} },
             }),
           }),
-          f.attemptID,
-          first.run.id,
+          { attemptID: f.attemptID, turnID: first.run.id },
         );
         expect([resp.status, (await resp.text()).includes("Owned read")]).toEqual([200, true]);
-        // Disabling the source does not mutate the live run's frozen MCP assignments.
         await choice("disable", 1);
-        expect(await lib.assignments(first.run.id)).toEqual(original);
+        expect(await lib.resolveAssignments(f.projectID, f.userID, "build", true)).toEqual([]);
         activeRuns.finish(first.run.id);
-        // Subsequent turns resolve the updated choices.
-        const correction = await prepareBuildRun(
-          f.database,
-          f.changeID,
-          f.userID,
-          { kind: "change-prompt", commandId: uid(), text: "Fix" },
-          buildOpts,
-        );
-        expect(Object.keys(correction.run.admittedMcp)).toEqual([]);
       } finally {
         await handler.close();
       }

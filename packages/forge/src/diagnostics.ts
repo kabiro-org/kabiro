@@ -1,12 +1,7 @@
 import type { VerificationDiagnosis, VerificationReceipt } from "#domain/agent-execution";
+import { redactSecrets } from "#domain/schema-primitives";
 import type { ForgeRepository } from "./contracts";
-import {
-  boundedJson,
-  excerptBytes,
-  type ForgeTransport,
-  readBoundedResponseBytes,
-  repositoryPath,
-} from "./forge-http";
+import { excerptBytes, type ForgeTransport, repositoryPath } from "./forge-http";
 
 type RunRes = {
   id: number;
@@ -25,7 +20,6 @@ type JobRes = {
 };
 
 const TERMINAL = new Set(["success", "failure", "cancelled", "skipped"]);
-const MAX_STREAM_BYTES = 2 * 1024 * 1024;
 const MAX_DIAG_BYTES = 2_400;
 
 const mapStatus = (v: string): VerificationReceipt["status"] =>
@@ -39,88 +33,51 @@ const diag = (
   kind: VerificationDiagnosis["kind"],
   summary: string,
   jobs: VerificationDiagnosis["jobs"] = [],
-): VerificationDiagnosis => ({
-  kind,
-  summary,
-  jobs,
-});
+): VerificationDiagnosis => ({ kind, summary, jobs });
 
 function sanitizeOutput(text: string, credential: string) {
-  return (
-    (credential ? text.replaceAll(credential, "<REDACTED>") : text)
-      // biome-ignore lint/suspicious/noControlCharactersInRegex: Strip native ANSI output.
-      .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "")
-      .replace(
-        /-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/g,
-        "<REDACTED PRIVATE KEY>",
-      )
-      .replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/gi, "$1<REDACTED>@")
-      .replace(/\b(Bearer|Basic)\s+[a-z0-9+/_.=-]+/gi, "$1 <REDACTED>")
-      .replace(
-        /((?:["']?[\w.-]*(?:token|password|secret|api[_-]?key|credential)[\w.-]*["']?)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi,
-        "$1<REDACTED>",
-      )
+  return redactSecrets(credential ? text.replaceAll(credential, "[redacted]") : text)
+    .replace(
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: Strip native ANSI escape sequences.
+      /\u001b\[[0-?]*[ -/]*[@-~]/g,
+      "",
+    )
+    .replace(
+      /-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/g,
+      "[redacted private key]",
+    )
+    .replace(
+      /((?:["']?[\w.-]*(?:token|password|secret|api[_-]?key|credential)[\w.-]*["']?)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi,
+      "$1[redacted]",
+    )
+    .replace(
       // biome-ignore lint/suspicious/noControlCharactersInRegex: Preserve tabs and newlines only.
-      .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "")
-  );
+      /[\u0000-\u0008\u000b-\u001f\u007f]/g,
+      "",
+    );
 }
 
-function tailUtf8(buf: Buffer, maxBytes: number) {
+function tailUtf8(text: string, maxBytes: number) {
+  const buf = Buffer.from(text);
   let start = Math.max(0, buf.length - maxBytes);
   while (start < buf.length && ((buf[start] ?? 0) & 0xc0) === 0x80) start++;
   return buf.subarray(start).toString("utf8");
 }
 
-async function readDiagnostic(response: Response, credential: string) {
-  const reader = response.body?.getReader();
-  if (!reader) throw new Error("Failed step output is unavailable");
-  const windowBytes = MAX_DIAG_BYTES * 2;
-  let [total, truncated] = [0, false];
-  let tail: Buffer<ArrayBufferLike> = Buffer.alloc(0);
-  try {
-    for (let next = await reader.read(); !next.done; next = await reader.read()) {
-      const rem = MAX_STREAM_BYTES - total;
-      const chunk = Buffer.from(
-        next.value.buffer,
-        next.value.byteOffset,
-        Math.min(next.value.byteLength, rem),
-      );
-      total += chunk.length;
-      const combined = Buffer.concat([tail, chunk]);
-      tail =
-        combined.length > windowBytes ? combined.subarray(combined.length - windowBytes) : combined;
-      if (next.value.byteLength > rem || total >= MAX_STREAM_BYTES) {
-        truncated = true;
-        break;
-      }
-    }
-    if (!total) throw new Error("Failed step output is unavailable");
-    const sanitized = sanitizeOutput(tailUtf8(tail, windowBytes), credential);
-    const prefix = truncated ? `[Output truncated after ${total} bytes]\n` : "";
-    return prefix + tailUtf8(Buffer.from(sanitized), MAX_DIAG_BYTES - Buffer.byteLength(prefix));
-  } finally {
-    await reader.cancel().catch(() => {});
-  }
-}
-
 export function createForgejoDiagnostics(transport: ForgeTransport, credential: string) {
   const actions = (repo: ForgeRepository) => `${repositoryPath(repo)}/actions`;
-  const readJson = async <T>(route: string) =>
-    (await boundedJson(await transport.response(route), 256 * 1024, "Forge diagnosis response", {
-      allowEmpty: true,
-    })) as T;
   const cleanName = (name: string, max: number) =>
     excerptBytes(sanitizeOutput(name, credential), max);
   const readRun = async (repo: ForgeRepository, id: number, commit: string) => {
-    const val = await readJson<RunRes>(`${actions(repo)}/runs/${id}`);
+    const val = await transport.json<RunRes>(`${actions(repo)}/runs/${id}`);
     if (val.commit_sha !== commit)
       throw new Error("Verification run does not match its admitted candidate");
     return val;
   };
   const readJob = (repo: ForgeRepository, id: number) =>
-    readJson<JobRes>(`${actions(repo)}/jobs/${id}`);
+    transport.json<JobRes>(`${actions(repo)}/jobs/${id}`);
   const listJobs = (repo: ForgeRepository, runID: number) =>
-    readJson<JobRes[]>(`${actions(repo)}/runs/${runID}/jobs`);
+    transport.json<JobRes[]>(`${actions(repo)}/runs/${runID}/jobs`);
 
   async function diagnoseFailedJob(repo: ForgeRepository, item: JobRes) {
     const detail = await readJob(repo, item.id);
@@ -134,16 +91,12 @@ export function createForgejoDiagnostics(transport: ForgeTransport, credential: 
         status: "execution-failed" as const,
         entry: { id: item.id, attempt: item.attempt, name },
       };
-    const logPath = `${actions(repo)}/jobs/${item.id}/logs?attempt=${item.attempt}&step=${failure.number}`;
-    const ranged = await transport.send(logPath, {
-      headers: { accept: "text/plain", range: `bytes=-${MAX_DIAG_BYTES * 3}` },
-    });
-    let logRes = ranged;
-    if (!ranged.ok) {
-      await ranged.body?.cancel();
-      logRes = await transport.response(logPath, { headers: { accept: "text/plain" } });
-    }
-    const output = await readDiagnostic(logRes, credential);
+    const res = await transport.response(
+      `${actions(repo)}/jobs/${item.id}/logs?attempt=${item.attempt}&step=${failure.number}`,
+      { headers: { accept: "text/plain" } },
+    );
+    const raw = await res.text();
+    const output = tailUtf8(sanitizeOutput(raw, credential), MAX_DIAG_BYTES);
     if (!output.trim()) throw new Error("Failed step output is unavailable");
     return {
       status: "check-failed" as const,
@@ -177,8 +130,7 @@ export function createForgejoDiagnostics(transport: ForgeTransport, credential: 
         const current = await readRun(repo, runID, commit);
         receipt.status = mapStatus(current.status);
         const listed = await listJobs(repo, runID);
-        if (!listed.length || listed.length > 8)
-          throw new Error("Verification job observations are incomplete");
+        if (!listed.length) throw new Error("Verification job observations are incomplete");
         const details = await Promise.all(listed.map((item) => readJob(repo, item.id)));
         let complete = TERMINAL.has(current.status);
         for (const d of details) {
@@ -186,7 +138,6 @@ export function createForgejoDiagnostics(transport: ForgeTransport, credential: 
           complete &&=
             TERMINAL.has(d.status) &&
             steps.length > 0 &&
-            steps.length <= 16 &&
             steps.every((s) => TERMINAL.has(s.status)) &&
             (current.status !== "success" || d.status === "success" || d.status === "skipped");
           receipt.jobs.push({
@@ -194,7 +145,7 @@ export function createForgejoDiagnostics(transport: ForgeTransport, credential: 
             attempt: d.attempt,
             name: cleanName(d.name, 120),
             status: mapStatus(d.status),
-            steps: steps.slice(0, 16).map((s) => ({
+            steps: steps.map((s) => ({
               number: s.number,
               name: cleanName(s.name, 120),
               status: mapStatus(s.status),
@@ -224,8 +175,8 @@ export function createForgejoDiagnostics(transport: ForgeTransport, credential: 
         if (!TERMINAL.has(current.status) || listed.some((item) => !TERMINAL.has(item.status)))
           return diag("pending", "Waiting for the exact Verification jobs to finish.");
         const failed = listed.filter((item) => item.status === "failure");
-        if (current.status !== "failure" || !failed.length || failed.length > 8)
-          throw new Error("No bounded failed workflow step was established");
+        if (current.status !== "failure" || !failed.length)
+          throw new Error("No failed workflow step was established");
         const diagnosed = await Promise.all(failed.map((item) => diagnoseFailedJob(repo, item)));
         if (diagnosed.some((d) => d.status === "pending"))
           return diag(
@@ -269,12 +220,9 @@ export function createForgejoDiagnostics(transport: ForgeTransport, credential: 
           headers: { accept: "text/plain", range: `bytes=${input.offset}-${input.offset + 4095}` },
         },
       );
-      const bytes = await readBoundedResponseBytes(response, 4096, "Forge diagnosis response", {
-        allowEmpty: true,
-      });
       const match = response.headers.get("content-range")?.match(/^bytes \d+-(\d+)\/(\d+)$/);
       return {
-        output: sanitizeOutput(bytes.toString("utf8"), credential),
+        output: sanitizeOutput(await response.text(), credential),
         nextOffset: match && Number(match[1]) + 1 < Number(match[2]) ? Number(match[1]) + 1 : null,
       };
     },

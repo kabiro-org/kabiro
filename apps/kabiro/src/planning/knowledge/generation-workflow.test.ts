@@ -10,11 +10,9 @@ import { generateWiki, type WikiGenerationInput } from "./generation-workflow";
 
 type Role = "planner" | "writer";
 type Prompt = Record<string, unknown> & { input?: Record<string, unknown>; correction?: string };
-type Seen = { role: Role; prompt: Prompt; toolChoice?: string; maxTokens?: number; index: number };
+type Seen = { role: Role; prompt: Prompt; toolChoice?: string; index: number };
 type Reply = { output: unknown } | { tool: string[] } | { raw: string; finish?: "length" | "stop" };
-type Opts = Partial<
-  Pick<WikiGenerationInput, "pages" | "completedPageIDs" | "sources" | "inventory" | "readFiles">
-> & {
+type Opts = Partial<Pick<WikiGenerationInput, "pages" | "sources" | "inventory" | "readFiles">> & {
   topics?: ReturnType<typeof topic>[];
   reply?(seen: Seen): Reply | undefined;
   budget?: { remaining: number };
@@ -70,8 +68,6 @@ async function runRaw(opts: Opts) {
       reqs++;
       const inc = (await request.json()) as {
         tool_choice?: string;
-        max_completion_tokens?: number;
-        max_tokens?: number;
         messages: Array<{ role: string; content: string | Array<{ text?: string }> | null }>;
       };
       const role: Role = inc.messages.some(
@@ -84,12 +80,10 @@ async function runRaw(opts: Opts) {
           "",
       );
       const prompt = JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1));
-      const maxTokens = inc.max_completion_tokens ?? inc.max_tokens;
       const entry: Seen = {
         role,
         prompt,
         ...(inc.tool_choice ? { toolChoice: inc.tool_choice } : {}),
-        ...(maxTokens ? { maxTokens } : {}),
         index: seen.filter((e) => e.role === role).length,
       };
       seen.push(entry);
@@ -101,22 +95,31 @@ async function runRaw(opts: Opts) {
         (role === "planner"
           ? { output: { topics: opts.topics ?? [] } }
           : { output: page(`Body of ${t?.slug ?? "topic"}.`, t?.paths?.slice(0, 1)) });
-      if ("tool" in reply)
+      if ("tool" in reply || "output" in reply)
         return chatCompletionResponse(
           true,
           { id: "w", model: "m" },
           {
             toolCalls: [
-              {
-                id: `r-${reqs}`,
-                type: "function",
-                function: { name: "readSource", arguments: JSON.stringify({ paths: reply.tool }) },
-              },
+              "tool" in reply
+                ? {
+                    id: `r-${reqs}`,
+                    type: "function",
+                    function: {
+                      name: "readSource",
+                      arguments: JSON.stringify({ paths: reply.tool }),
+                    },
+                  }
+                : {
+                    id: `obj-${reqs}`,
+                    type: "function",
+                    function: { name: "generate_object", arguments: JSON.stringify(reply.output) },
+                  },
             ],
           },
         );
-      const content = "raw" in reply ? reply.raw : JSON.stringify(reply.output);
-      if (!("raw" in reply) || !reply.finish || reply.finish === "stop")
+      const content = reply.raw;
+      if (!reply.finish || reply.finish === "stop")
         return chatCompletionResponse(true, { id: "w", model: "m" }, { content });
       const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 };
       const body = new TextDecoder().decode(
@@ -146,7 +149,6 @@ async function runRaw(opts: Opts) {
       changedPaths: files.map((f) => f.path),
       sources: opts.sources ?? [],
       signal: AbortSignal.timeout(20_000),
-      ...(opts.completedPageIDs ? { completedPageIDs: opts.completedPageIDs } : {}),
       providerRequests: opts.budget ?? { remaining: 60 },
       progress: async (v) => {
         lastToolRounds = v.stats?.toolRounds ?? lastToolRounds;
@@ -190,7 +192,7 @@ const runWriter = (reply: (e: Seen) => Reply | undefined, extra: Opts = {}) =>
     reply: (e) => (e.role === "writer" ? reply(e) : undefined),
   });
 
-test("plan validation, progressive publish, repair, budget, human merge, and truncation recovery", async () => {
+test("plan validation, progressive publish, repair, budget, and merge", async () => {
   const readme = { path: "README", content: "Hello\n" };
   for (const [topics, reason] of [
     [[topic("overview", ["README.md"], null)], "Unknown seed paths"],
@@ -218,12 +220,12 @@ test("plan validation, progressive publish, repair, budget, human merge, and tru
   );
 
   const [cur, src] = [
-    snap({ slug: "overview", title: "Overview", body: "Starter.\n\nHuman note." }),
+    snap({ slug: "overview", title: "Overview", body: "Starter." }),
     { path: "README.md", content: "# Overview\n\nUpdated." },
   ];
   let [genBody, pubBody] = ["Starter.", cur.body];
   const curTopic = { pages: [cur], topics: [topic(cur.slug, ["src/file-0.ts"], null, [cur.id])] };
-  const [merged, foreign, skipped, bounded, repaired, trunc] = await Promise.all([
+  const [merged, foreign, bounded, repaired, trunc] = await Promise.all([
     runWriter(() => ({ output: upd(cur.id, cur.title, "Updated.", [src.path]) }), {
       pages: [cur],
       inventory: [{ path: src.path, sha: SHA, size: src.content.length }],
@@ -236,10 +238,7 @@ test("plan validation, progressive publish, repair, budget, human merge, and tru
       },
     }),
     runWriter(() => ({ output: upd(crypto.randomUUID(), "X", "B.", ["src/file-0.ts"]) }), curTopic),
-    runRaw({ ...curTopic, completedPageIDs: [cur.id] }),
-    runWriter(({ toolChoice }) =>
-      toolChoice !== "none" ? { tool: ["src/file-5.ts"] } : undefined,
-    ),
+    runWriter(({ index }) => (index < 6 ? { tool: ["src/file-5.ts"] } : undefined)),
     runWriter(
       ({ index }) =>
         index === 0
@@ -255,22 +254,19 @@ test("plan validation, progressive publish, repair, budget, human merge, and tru
         : { output: page("Short.") },
     ),
   ]);
-  const tw = trunc.seen.filter((e) => e.role === "writer");
   expect([
     merged.error,
     pubBody,
     errMsg(foreign.error),
-    skipped.pubs,
     bounded.lastToolRounds,
     repaired.pages.find((p) => p.id === cur.id)?.citations.map((c) => c.path),
-    tw[1]?.maxTokens,
+    trunc.error,
   ]).toEqual([
     undefined,
-    "Updated.\n\nHuman note.",
+    "Updated.",
     expect.stringContaining("Structured output"),
-    0,
     6,
     ["src/file-1.ts"],
-    (tw[0]?.maxTokens ?? 0) * 2,
+    undefined,
   ]);
 }, 20_000);

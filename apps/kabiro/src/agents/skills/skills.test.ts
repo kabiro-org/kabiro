@@ -3,7 +3,6 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import {
   type LibraryChoice,
-  libraryCoverURL,
   type SkillLibraryEntry,
   type SkillLibraryView,
   type SkillRevision,
@@ -154,8 +153,7 @@ describe("skill library, native input, starters, and content hashing", () => {
       expect([
         skillContentInput.safeParse(s.content).success,
         existsSync(resolve(publicDir, skillCover(s.id).slice(1))),
-        skillCover(s.id, "folded-planes"),
-      ]).toEqual([true, true, libraryCoverURL("folded-planes", "skill")]);
+      ]).toEqual([true, true]);
     }
     expect(existsSync(resolve(publicDir, skillCover("custom").slice(1)))).toBe(true);
 

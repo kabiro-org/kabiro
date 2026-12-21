@@ -114,44 +114,6 @@ export async function collectPages<T>(options: {
   throw new Error(options.overflowMessage);
 }
 
-export interface ProtectBranchInput {
-  readonly repository: ForgeRepository;
-  readonly branch: string;
-  readonly writers?: readonly string[] | undefined;
-  readonly merger?: string | undefined;
-  readonly protectedFiles?: string | undefined;
-}
-
-export async function protectBranch(transport: ForgeTransport, input: ProtectBranchInput) {
-  const base = `${repositoryPath(input.repository)}/branch_protections`;
-  const endpoint = `${base}/${segment(input.branch)}`;
-  const existing = await nullOnNotFound(() => transport.json(endpoint, { method: "GET" }));
-  const writers = input.writers ?? [];
-  return transport.jsonBody(
-    existing === null ? base : endpoint,
-    existing === null ? "POST" : "PATCH",
-    {
-      rule_name: input.branch,
-      enable_push: writers.length > 0,
-      enable_push_whitelist: writers.length > 0,
-      push_whitelist_usernames: [...writers].sort(),
-      push_whitelist_teams: [],
-      push_whitelist_deploy_keys: false,
-      ...(input.merger !== undefined
-        ? {
-            enable_merge_whitelist: true,
-            merge_whitelist_usernames: [input.merger],
-            merge_whitelist_teams: [],
-            apply_to_admins: true,
-          }
-        : {}),
-      ...(input.protectedFiles !== undefined
-        ? { protected_file_patterns: input.protectedFiles }
-        : {}),
-    },
-  );
-}
-
 export interface ForgeClientOptions {
   readonly apiURL: string;
   readonly token: string;
@@ -173,39 +135,6 @@ export interface ForgeTransport {
   ): Promise<T>;
   deleteOptional(path: string): Promise<void>;
 }
-
-export async function readBoundedResponseBytes(
-  response: Response,
-  maxBytes: number,
-  label: string,
-  options?: { readonly allowEmpty?: boolean },
-): Promise<Buffer> {
-  const reader = response.body?.getReader();
-  if (!reader) {
-    if (options?.allowEmpty) return Buffer.alloc(0);
-    throw new Error(`${label} is unavailable`);
-  }
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  try {
-    for (let next = await reader.read(); !next.done; next = await reader.read()) {
-      size += next.value.byteLength;
-      if (size > maxBytes) throw new Error(`${label} exceeds its bound`);
-      chunks.push(next.value);
-    }
-    return Buffer.concat(chunks, size);
-  } finally {
-    await reader.cancel().catch(() => {});
-  }
-}
-
-export const boundedJson = async (
-  response: Response,
-  maxBytes: number,
-  label: string,
-  options?: { readonly allowEmpty?: boolean },
-): Promise<unknown> =>
-  JSON.parse((await readBoundedResponseBytes(response, maxBytes, label, options)).toString("utf8"));
 
 export function createForgeTransport(options: ForgeClientOptions): ForgeTransport {
   const request = options.fetch ?? fetch;

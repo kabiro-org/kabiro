@@ -354,13 +354,6 @@ export const sseChunk = (
   created = 1,
 ): Uint8Array => textEncoder.encode(sseChunkStr(id, delta, finish_reason, usage, model, created));
 
-export const sseResponse = (
-  write: (controller: ReadableStreamDefaultController<Uint8Array>) => Promise<void> | void,
-): Response =>
-  new Response(new ReadableStream({ start: write }), {
-    headers: { "content-type": "text/event-stream" },
-  });
-
 export function chatCompletionResponse(
   stream: boolean | undefined,
   common: { id: string; created?: number; model: string },
@@ -500,7 +493,6 @@ export async function admitTestTurn(
     userId: opts.userId,
     modelId: opts.modelId,
     skillRevisionIds: opts.skillRevisionIds ?? [],
-    admittedMcp: {},
     abort: new AbortController(),
     startedAt: Date.now(),
   };

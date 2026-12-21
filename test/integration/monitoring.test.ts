@@ -196,19 +196,28 @@ describe("monitoring", () => {
                         ],
                       }
                     : {
-                        content: JSON.stringify({
-                          output: {
-                            kind: "requirement",
-                            message: "Prepared.",
-                            citations: [],
-                            ticket: { title: "Handle missing invoices", description: "Fix." },
-                            requirement: {
-                              summary: "Return null.",
-                              acceptanceCriteria: ["Return null."],
-                              nonGoals: [],
+                        toolCalls: [
+                          {
+                            id: "obj-1",
+                            type: "function",
+                            function: {
+                              name: "generate_object",
+                              arguments: JSON.stringify({
+                                output: {
+                                  kind: "requirement",
+                                  message: "Prepared.",
+                                  citations: [],
+                                  ticket: { title: "Handle missing invoices", description: "Fix." },
+                                  requirement: {
+                                    summary: "Return null.",
+                                    acceptanceCriteria: ["Return null."],
+                                    nonGoals: [],
+                                  },
+                                },
+                              }),
                             },
                           },
-                        }),
+                        ],
                       },
                 );
               },

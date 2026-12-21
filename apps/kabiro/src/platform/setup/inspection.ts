@@ -12,8 +12,12 @@ import type { ForgeRepository } from "#forge/contracts";
 import type { createForgejoClient } from "#forge/forge";
 import { CommandError } from "../../shared/command-error";
 import { projectAuthorityIn } from "../access/api";
-import { proposeRepositorySetup, type SetupProposal } from "./bootstrap-proposal";
-import { requiredConfiguration, validateAdoptionFiles } from "./configuration";
+import {
+  proposeRepositorySetup,
+  requiredConfiguration,
+  type SetupProposal,
+  validateAdoptionFiles,
+} from "./configuration";
 
 const INSPECT_PATHS = [
   "package.json",
@@ -70,16 +74,6 @@ export function createSetupInspection(input: {
     return { row, repository, branch };
   }
 
-  async function view(projectID: string, userID: string) {
-    await projectAuthorityIn(db, userID, projectID);
-    const [row] = await db
-      .select({ setupState: projectTable.setupState })
-      .from(projectTable)
-      .where(eq(projectTable.id, projectID));
-    const raw = isRecord(row?.setupState) ? (row.setupState as SetupStateRecord).inspection : null;
-    return isRecord(raw) ? toView(projectID, raw as SetupInspectionRecord) : null;
-  }
-
   async function start(projectID: string, userID: string, _id?: string) {
     const { repository, branch } = await loadProjectRepo(projectID, userID);
     const paths = new Set(
@@ -90,13 +84,14 @@ export function createSetupInspection(input: {
     if (missing.length > 0) {
       failure = `Missing required configuration files: ${missing.join(", ")}. Review the auto-generated setup below and commit it to start your Workspace, or ask Kabiro's Orchestrator to customize it.`;
     } else {
-      const contents = await Promise.all(
-        requiredConfiguration.map(async (path) => ({
-          path,
-          content: await input.forge.getFile(repository, path, branch.headSha),
-        })),
+      const checked = validateAdoptionFiles(
+        await Promise.all(
+          requiredConfiguration.map(async (path) => ({
+            path,
+            content: await input.forge.getFile(repository, path, branch.headSha),
+          })),
+        ),
       );
-      const checked = validateAdoptionFiles(contents);
       if (!checked.valid)
         failure = `Invalid project configuration (${checked.errors.map((e) => `${e.path}: ${e.message}`).join("; ")}). Review and apply the suggested fix below.`;
     }
@@ -123,23 +118,30 @@ export function createSetupInspection(input: {
     repository: ForgeRepository,
     headSha: string,
   ): Promise<SetupProposal> {
-    const files = await input.forge.listFiles(repository, headSha);
-    const pathSet = new Set(files.map((f) => f.path));
+    const filePaths = (await input.forge.listFiles(repository, headSha)).map((f) => f.path);
+    const pathSet = new Set(filePaths);
     const fetched = await Promise.all(
       INSPECT_PATHS.filter((p) => pathSet.has(p)).map(async (p) => [
         p,
         await input.forge.getFile(repository, p, headSha).catch(() => undefined),
       ]),
     );
-    return proposeRepositorySetup({
-      filePaths: files.map((f) => f.path),
-      existingFiles: Object.fromEntries(fetched),
-    });
+    return proposeRepositorySetup({ filePaths, existingFiles: Object.fromEntries(fetched) });
   }
 
   return {
     start,
-    view,
+    async view(projectID: string, userID: string) {
+      await projectAuthorityIn(db, userID, projectID);
+      const [row] = await db
+        .select({ setupState: projectTable.setupState })
+        .from(projectTable)
+        .where(eq(projectTable.id, projectID));
+      const raw = isRecord(row?.setupState)
+        ? (row.setupState as SetupStateRecord).inspection
+        : null;
+      return isRecord(raw) ? toView(projectID, raw as SetupInspectionRecord) : null;
+    },
     propose: async (projectID: string, userID: string) => {
       const { repository, branch } = await loadProjectRepo(projectID, userID);
       return proposeFromRepo(repository, branch.headSha);
@@ -154,11 +156,10 @@ export function createSetupInspection(input: {
     ): Promise<{ mode: "main" | "pr"; inspection?: SetupInspectionView; prUrl?: string }> {
       const { row, repository, branch } = await loadProjectRepo(projectID, userID);
       const provided = options.files ?? [];
-      const providedPaths = new Set(provided.map((f) => f.path));
       let candidateFiles = provided;
       let validationFiles = [...provided];
       let stackLabel = "Project";
-      if (!requiredConfiguration.every((p) => providedPaths.has(p))) {
+      if (!requiredConfiguration.every((p) => provided.some((f) => f.path === p))) {
         const proposal = await proposeFromRepo(repository, branch.headSha);
         candidateFiles =
           provided.length > 0 ? provided : proposal.files.filter((f) => f.action === "create");

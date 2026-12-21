@@ -8,7 +8,7 @@ import {
   tool,
   type Usage,
 } from "@opencode/ai";
-import { z } from "zod";
+import type { z } from "zod";
 
 export class ModelExecutionBoundError extends Error {
   constructor(bound: "input" | "requests") {
@@ -36,7 +36,7 @@ export const modelExecutionBound = (cause: unknown) =>
     if (r["message"].startsWith("Model requests bound reached.")) return "requests";
   });
 
-export type ModelPrompt = Array<Message | Message.Input>;
+type ModelPrompt = Array<Message | Message.Input>;
 export type ModelToolDef = {
   description: string;
   inputSchema: z.ZodType;
@@ -52,24 +52,16 @@ export type ModelStepSummary = {
   toolResults: Array<{ toolCallId: string; toolName: string; isError: boolean }>;
 };
 
-type StepCfg = {
-  prepared: ModelPrompt;
-  activeTools?: string[] | undefined;
-  key: string;
-  toolChoice: "auto" | "none" | "required";
-};
 type LoopOptions = {
   model: LanguageModel;
   system: string;
   prompt?: string;
   tools?: Record<string, ModelToolDef>;
   outputSchema?: z.ZodType;
-  repairStructuredOutput?: boolean;
   maxSteps: number;
   maxOutputTokens?: number;
   affinity?: string;
   abortSignal: AbortSignal;
-  preparePrompt?: (messages: ModelPrompt) => Promise<ModelPrompt> | ModelPrompt;
   prepareStep?: (args: {
     stepNumber: number;
     messages: ModelPrompt;
@@ -79,316 +71,153 @@ type LoopOptions = {
   onDelta?: (chunk: string) => void;
 };
 
-const toNativeTools = (defs: Record<string, ModelToolDef> | undefined, active?: Set<string>) =>
-  Object.entries(defs ?? {})
-    .filter(([name]) => !active || active.has(name))
-    .map(([name, def]) => {
-      const base = {
-        name,
-        description: def.description,
-        input: def.inputSchema as ToolInput,
-        execute: (args: unknown) => def.execute(args),
-      };
-      const map = def.toModelOutput;
-      return map ? tool({ ...base, toModelOutput: ({ output }) => map(output) }) : tool(base);
-    });
+const toNativeTools = (defs: Record<string, ModelToolDef> | undefined) =>
+  Object.entries(defs ?? {}).map(([name, def]) => {
+    const base = {
+      name,
+      description: def.description,
+      input: def.inputSchema as ToolInput,
+      execute: (args: unknown) => def.execute(args),
+    };
+    const map = def.toModelOutput;
+    return map ? tool({ ...base, toModelOutput: ({ output }) => map(output) }) : tool(base);
+  });
 
-function parseStructured(text: string, schema: z.ZodType, truncated: boolean) {
-  const s = text.trim();
-  const fail = (id: string, cause: unknown) =>
-    Object.assign(
-      new Error(
-        id === "STRUCTURED_OUTPUT_TRUNCATED"
-          ? "Structured output truncated"
-          : "Structured output is not valid JSON",
-        { cause },
-      ),
-      { id },
-    );
-  let parsed: unknown;
-  try {
-    const fenced = /```(?:json)?\s*\n([\s\S]*?)\n?```/i.exec(s)?.[1]?.trim();
-    const [a, b] = [s.indexOf("{"), s.lastIndexOf("}")];
-    parsed = JSON.parse(
-      s.startsWith("{") ? s : (fenced ?? (a >= 0 && b > a ? s.slice(a, b + 1) : s)),
-    );
-  } catch (cause) {
-    throw fail(
-      truncated ? "STRUCTURED_OUTPUT_TRUNCATED" : "STRUCTURED_OUTPUT_SCHEMA_VALIDATION_FAILED",
-      cause,
-    );
-  }
-  const checked = schema.safeParse(parsed);
-  if (checked.success) return checked.data;
-  if (truncated) throw fail("STRUCTURED_OUTPUT_TRUNCATED", checked.error);
-  throw checked.error;
-}
+const structuredError = (id: string, message: string, cause?: unknown) =>
+  Object.assign(new Error(message, cause !== undefined ? { cause } : undefined), { id });
 
-function createStepFold(
-  messages: ModelPrompt,
-  steps: ModelStepSummary[],
-  onStepFinish?: LoopOptions["onStepFinish"],
-  onDelta?: LoopOptions["onDelta"],
+async function collectLoopEvents(
+  events: AsyncIterable<StreamEvent & { readonly object?: unknown }>,
+  options: Pick<LoopOptions, "abortSignal" | "onDelta" | "onStepFinish">,
 ) {
-  let [text, reason, finalText] = ["", "unknown", ""];
-  let [expected, flushed, finished] = [0, false, false];
-  let usage: Usage | undefined;
-  let calls: Array<{ type: "tool-call"; id: string; name: string; input: unknown }> = [];
-  let results: ModelStepSummary["toolResults"] = [];
-  let toolMsgs: Message[] = [];
-  let finishMsg: Message | undefined;
-
+  const steps: ModelStepSummary[] = [];
+  let [text, object]: [string, unknown] = ["", undefined];
+  let current: ModelStepSummary | undefined;
   const flush = async () => {
-    if (flushed) return;
-    flushed = true;
-    const asst =
-      finishMsg ??
-      (text || calls.length
-        ? Message.assistant([...(text ? [{ type: "text" as const, text }] : []), ...calls])
-        : undefined);
-    if (asst) messages.push(asst);
-    messages.push(...toolMsgs);
-    const summary: ModelStepSummary = {
-      usage: usage ?? {},
-      finishReason: reason,
-      toolCalls: calls.map((c) => ({ toolCallId: c.id, toolName: c.name, args: c.input })),
-      toolResults: results,
-    };
-    steps.push(summary);
-    await onStepFinish?.(summary);
+    if (!current) return;
+    steps.push(current);
+    const done = current;
+    current = undefined;
+    await options.onStepFinish?.(done);
   };
-
-  return {
-    done: () => finished,
-    text: () => finalText,
-    async onEvent(ev: StreamEvent) {
-      switch (ev.type) {
-        case "step-start":
-          [text, reason, usage, finishMsg] = ["", "unknown", undefined, undefined];
-          [calls, results, toolMsgs, expected, flushed] = [[], [], [], 0, false];
-          return;
-        case "text-delta":
-          if (ev.text) {
-            text += ev.text;
-            onDelta?.(ev.text);
-          }
-          return;
-        case "tool-call":
-        case "tool-input-error":
-          calls.push({
-            type: "tool-call",
-            id: ev.id,
-            name: ev.name,
-            input: ev.type === "tool-call" ? (ev.input ?? {}) : {},
-          });
-          return;
-        case "step-finish":
-          [usage, reason, expected] = [
-            ev.usage,
-            ev.reason,
-            ev.reason === "length" ? 0 : calls.length,
-          ];
-          return;
-        case "tool-result":
-          results.push({
-            toolCallId: ev.id,
-            toolName: ev.name,
-            isError: ev.result.type === "error",
-          });
-          toolMsgs.push(Message.tool({ id: ev.id, name: ev.name, result: ev.result }));
-          if (expected > 0 && results.length >= expected) await flush();
-          return;
-        case "finish":
-          finishMsg = ev.message;
-          finalText = text || (ev.message ? Message.text(ev.message) : "");
-          await flush();
-          finished = true;
-      }
-    },
-  };
-}
-
-async function resolveStructured(
-  options: LoopOptions,
-  system: string,
-  messages: ModelPrompt,
-  steps: ModelStepSummary[],
-  finalText: string,
-) {
-  const schema = options.outputSchema;
-  if (!schema) return { text: finalText, object: undefined, steps };
-  const truncated = steps.at(-1)?.finishReason === "length";
-  try {
-    return { text: finalText, object: parseStructured(finalText, schema, truncated), steps };
-  } catch (err) {
-    if (
-      !options.repairStructuredOutput ||
-      truncated ||
-      options.abortSignal.aborted ||
-      steps.length >= options.maxSteps
-    )
-      throw err;
-    const issue =
-      err instanceof z.ZodError
-        ? err.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")
-        : err instanceof Error
-          ? err.message
-          : "Invalid JSON";
-    messages.push(
-      Message.user(
-        `Your previous response did not match the required JSON schema (${issue.slice(0, 400)}). Return ONLY a single valid JSON object matching the schema, with no prose or markdown fences.`,
-      ),
-    );
-    const rep = await ai.generate(
-      {
-        model: options.model,
-        system,
-        messages: options.preparePrompt ? await options.preparePrompt(messages) : messages,
-        ...(options.maxOutputTokens !== undefined ? { maxTokens: options.maxOutputTokens } : {}),
-        ...(options.affinity ? { affinity: options.affinity } : {}),
-      },
-      { signal: options.abortSignal },
-    );
-    const step: ModelStepSummary = {
-      usage: rep.usage ?? {},
-      finishReason: rep.finish.reason,
-      toolCalls: [],
-      toolResults: [],
-    };
-    steps.push(step);
-    await options.onStepFinish?.(step);
-    const text = Message.text(rep.message);
-    return { text, object: parseStructured(text, schema, step.finishReason === "length"), steps };
+  for await (const ev of events) {
+    options.abortSignal.throwIfAborted();
+    switch (ev.type) {
+      case "step-start":
+        await flush();
+        current = { usage: {}, finishReason: "unknown", toolCalls: [], toolResults: [] };
+        break;
+      case "text-delta":
+        if (ev.text) options.onDelta?.(ev.text);
+        break;
+      case "tool-call":
+      case "tool-input-error":
+        current?.toolCalls.push({
+          toolCallId: ev.id,
+          toolName: ev.name,
+          args: ev.type === "tool-call" ? (ev.input ?? {}) : {},
+        });
+        break;
+      case "step-finish":
+        if (current) [current.usage, current.finishReason] = [ev.usage ?? {}, ev.reason];
+        break;
+      case "tool-result":
+        current?.toolResults.push({
+          toolCallId: ev.id,
+          toolName: ev.name,
+          isError: ev.result.type === "error",
+        });
+        break;
+      case "finish":
+        await flush();
+        text = ev.message ? Message.text(ev.message) : "";
+        if ("object" in ev) object = ev.object;
+        break;
+    }
   }
+  return { text, object, steps };
 }
 
 export async function runModelLoop(
   options: LoopOptions,
 ): Promise<{ text: string; object: unknown; steps: ModelStepSummary[] }> {
-  const schemaObj = options.outputSchema
-    ? (({ $schema: _, ...rest }) => rest)(
-        z.toJSONSchema(options.outputSchema) as Record<string, unknown>,
-      )
-    : undefined;
-  const systemText = schemaObj
-    ? `${options.system}\n\nRespond with a single valid JSON object matching this schema:\n${JSON.stringify(schemaObj)}`
-    : options.system;
-  const messages: ModelPrompt = [Message.user(options.prompt ?? "")];
-  const steps: ModelStepSummary[] = [];
-  let finalText = "";
-
-  const prepareForStep = async (stepNumber: number): Promise<StepCfg> => {
-    options.abortSignal.throwIfAborted();
-    const prepared = options.preparePrompt ? await options.preparePrompt(messages) : messages;
-    const cfg = await options.prepareStep?.({
-      stepNumber,
-      messages: prepared,
-      systemMessages: [systemText],
-    });
-    return {
-      prepared,
-      activeTools: cfg?.activeTools,
-      key: cfg?.activeTools ? [...cfg.activeTools].sort().join(",") : "*",
-      toolChoice: cfg?.toolChoice ?? "auto",
-    };
+  options.abortSignal.throwIfAborted();
+  const baseInput = {
+    model: options.model,
+    system: options.system,
+    prompt: options.prompt ?? "",
+    tools: toNativeTools(options.tools),
+    ...(options.maxOutputTokens !== undefined ? { maxTokens: options.maxOutputTokens } : {}),
+    ...(options.affinity ? { affinity: options.affinity } : {}),
+    until: ({ steps: done }: { steps: readonly unknown[] }) => done.length >= options.maxSteps,
   };
-
-  let nextCfg: StepCfg | undefined;
-  while (steps.length < options.maxSteps) {
-    const cfg = nextCfg ?? (await prepareForStep(steps.length));
-    nextCfg = undefined;
-    const activeTools = toNativeTools(
-      options.tools,
-      cfg.activeTools ? new Set(cfg.activeTools) : undefined,
-    );
-    const baseStep = steps.length;
-    const fold = createStepFold(messages, steps, options.onStepFinish, options.onDelta);
-    let [reqIndex, mwError]: [number, unknown] = [0, undefined];
-    const events = ai.loop(
-      {
-        model: options.model,
-        system: systemText,
-        messages: cfg.prepared,
-        tools: activeTools,
-        ...(activeTools.length ? { toolChoice: cfg.toolChoice } : {}),
-        ...(options.maxOutputTokens !== undefined ? { maxTokens: options.maxOutputTokens } : {}),
-        ...(options.affinity ? { affinity: options.affinity } : {}),
-        until: ({ steps: done }) => baseStep + done.length >= options.maxSteps,
-      },
-      {
-        signal: options.abortSignal,
-        middleware: async (req, next) => {
-          if (reqIndex++ > 0 && (options.preparePrompt || options.prepareStep)) {
-            const up = await prepareForStep(steps.length).catch((err) => {
+  let [stepNumber, mwError]: [number, unknown] = [0, undefined];
+  const runOpts = {
+    signal: options.abortSignal,
+    ...(options.prepareStep
+      ? {
+          middleware: async (req: Request, next: (r: Request) => Promise<Response>) => {
+            try {
+              await options.prepareStep?.({
+                stepNumber: stepNumber++,
+                messages: [Message.user(options.prompt ?? "")],
+                systemMessages: [options.system],
+              });
+            } catch (err) {
               mwError = err;
               throw err;
-            });
-            const loopChoice = cfg.toolChoice === "required" ? "auto" : cfg.toolChoice;
-            if (up.prepared !== messages || up.key !== cfg.key || up.toolChoice !== loopChoice) {
-              nextCfg = up;
-              throw new Error("segment-pause");
             }
-          }
-          return next(req);
-        },
-      },
-    );
-    try {
-      for await (const ev of events) {
-        options.abortSignal.throwIfAborted();
-        await fold.onEvent(ev);
-      }
-    } catch (err) {
-      if (nextCfg) continue;
-      if (mwError !== undefined) throw mwError;
-      throw err;
-    }
-    finalText = fold.text();
-    if (fold.done()) break;
+            return next(req);
+          },
+        }
+      : {}),
+  };
+  const events: AsyncIterable<StreamEvent & { readonly object?: unknown }> = options.outputSchema
+    ? ai.loop({ ...baseInput, schema: options.outputSchema }, runOpts)
+    : ai.loop(baseInput, runOpts);
+  try {
+    const result = await collectLoopEvents(events, options);
+    if (options.outputSchema && result.object === undefined)
+      throw structuredError(
+        result.steps.at(-1)?.finishReason === "length"
+          ? "STRUCTURED_OUTPUT_TRUNCATED"
+          : "STRUCTURED_OUTPUT_OBJECT_UNDEFINED",
+        "Structured output was not produced within the step limit",
+      );
+    return result;
+  } catch (err) {
+    if (mwError !== undefined) throw mwError;
+    if (
+      options.outputSchema &&
+      err instanceof AIError &&
+      err.reason._tag === "InvalidProviderOutput"
+    )
+      throw structuredError(
+        err.message.includes("token limit")
+          ? "STRUCTURED_OUTPUT_TRUNCATED"
+          : "STRUCTURED_OUTPUT_SCHEMA_VALIDATION_FAILED",
+        err.message,
+        err,
+      );
+    throw err;
   }
-
-  return resolveStructured(options, systemText, messages, steps, finalText);
 }
-
-const isImageField = (p: Record<string, unknown>, k: string, raw: unknown) =>
-  (p["type"] === "file" &&
-    String(p["mime"]).startsWith("image/") &&
-    k === "uri" &&
-    typeof raw === "string" &&
-    raw.startsWith("data:")) ||
-  ((k === "data" || k === "image") &&
-    (p["type"] === "image-data" ||
-      p["type"] === "image" ||
-      (p["type"] === "file" && String(p["mediaType"]).startsWith("image/"))));
 
 export function nativeInputSize(input: {
   messages: readonly unknown[];
   systemMessages: readonly unknown[];
   maxMediaBytes?: number;
 }) {
-  let [mediaBytes, extraBytes] = [0, 0];
-  const serialized = JSON.stringify([input.systemMessages, input.messages], function (key, value) {
-    const raw = this && typeof this === "object" ? (this as Record<string, unknown>)[key] : value;
-    if (
-      input.maxMediaBytes &&
-      this &&
-      typeof this === "object" &&
-      isImageField(this as Record<string, unknown>, key, raw)
-    ) {
-      if (raw instanceof Uint8Array) mediaBytes += raw.byteLength;
-      else if (typeof raw === "string") {
-        const comma = raw.startsWith("data:") ? raw.indexOf(",") : -1;
-        mediaBytes += Math.ceil(((comma >= 0 ? raw.length - comma - 1 : raw.length) * 3) / 4);
-      }
-      return "";
-    }
+  let mediaBytes = 0;
+  const serialized = JSON.stringify([input.systemMessages, input.messages], function (k, v) {
+    const raw = this && typeof this === "object" ? (this as Record<string, unknown>)[k] : v;
     if (raw instanceof Uint8Array) {
-      extraBytes += raw.byteLength;
+      mediaBytes += raw.byteLength;
       return "";
     }
-    return value;
+    return v;
   });
-  return { textBytes: Buffer.byteLength(serialized ?? "") + extraBytes, mediaBytes };
+  return { textBytes: Buffer.byteLength(serialized ?? ""), mediaBytes };
 }
 
 const REJECT_STATUSES = [400, 401, 403, 404, 413, 422, 429];

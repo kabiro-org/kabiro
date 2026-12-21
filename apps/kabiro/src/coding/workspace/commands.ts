@@ -12,10 +12,10 @@ import type { RuntimeHub } from "../runtime/api";
 import { createEnsureWorkspaceReady, type WorkspaceRuntime } from "./compute-access";
 
 const MAX_ACTIVE_COMMANDS = 500;
+const TERMINAL_STATES = new Set(["exited", "cancelled", "failed", "interrupted"]);
 
 const nativeView = z.object({
   id: z.uuid(),
-  digest: z.string().optional(),
   state: z.enum(["starting", "running", "exited", "cancelled", "failed"]),
   pid: z.number().int().positive().optional(),
   startedAt: z.string().datetime({ offset: true }).optional(),
@@ -32,21 +32,18 @@ const nativeView = z.object({
 type NativeView = z.infer<typeof nativeView>;
 
 type CommandRecord = {
-  id: string;
+  commandID: string;
   workspaceID: string;
   attemptID: string;
   actorID: string;
   state: string;
   kind: "shell";
-  createdAt: string;
   pid: number | null;
   startedAt: string | null;
   completedAt: string | null;
   exitCode: number | null;
   summary: string | null;
 };
-
-const TERMINAL_STATES = new Set(["exited", "cancelled", "failed", "interrupted"]);
 
 const outcomeOf = (v: NativeView) => ({
   pid: v.pid ?? null,
@@ -61,7 +58,14 @@ const outcomeOf = (v: NativeView) => ({
         : null,
 });
 
-const view = ({ id, createdAt: _, ...rest }: CommandRecord) => ({ commandID: id, ...rest });
+function parseNative(raw: string): NativeView | null {
+  try {
+    const parsed = nativeView.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
 
 export function createWorkspaceCommands(
   database: ReturnType<typeof createDatabase>,
@@ -72,11 +76,11 @@ export function createWorkspaceCommands(
   let closing = false;
   const ensureReady = createEnsureWorkspaceReady(database, hub, runtime, () => closing);
 
-  function getRecord(id: string) {
+  const getRecord = (id: string) => {
     const r = activeCommands.get(id);
     if (!r) throw new CommandError("not-found", "Command not found");
     return r;
-  }
+  };
 
   function observe(attemptID: string, value: NativeView) {
     const r = activeCommands.get(value.id);
@@ -86,22 +90,18 @@ export function createWorkspaceCommands(
   }
 
   const unsubscribe = hub.onCommandState((attemptID, data) => {
-    try {
-      const parsed = nativeView.safeParse(JSON.parse(data));
-      if (parsed.success) observe(attemptID, parsed.data);
-    } catch {
-      /* ignore malformed event */
-    }
+    const parsed = parseNative(data);
+    if (parsed) observe(attemptID, parsed);
   });
   const unsubscribeConnectivity =
     typeof hub.onConnectivityChange === "function"
       ? hub.onConnectivityChange((attemptID, event) => {
           if (event !== "disconnected") return;
-          for (const record of activeCommands.values()) {
-            if (record.attemptID === attemptID && !TERMINAL_STATES.has(record.state)) {
-              record.state = "interrupted";
-              record.completedAt ??= new Date().toISOString();
-              record.summary ??= "Workspace disconnected before the command completed.";
+          for (const r of activeCommands.values()) {
+            if (r.attemptID === attemptID && !TERMINAL_STATES.has(r.state)) {
+              r.state = "interrupted";
+              r.completedAt ??= new Date().toISOString();
+              r.summary ??= "Workspace disconnected before the command completed.";
             }
           }
         })
@@ -115,17 +115,11 @@ export function createWorkspaceCommands(
       data: JSON.stringify(data),
     });
     if (!response) throw new CommandError("unavailable", "Native command outcome is unconfirmed");
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(response);
-    } catch {
+    const checked = parseNative(response);
+    if (!checked)
       throw new CommandError("unavailable", "Native command returned an invalid response");
-    }
-    const checked = nativeView.safeParse(parsed);
-    if (!checked.success)
-      throw new CommandError("unavailable", "Native command returned an invalid response");
-    observe(record.attemptID, checked.data);
-    return checked.data;
+    observe(record.attemptID, checked);
+    return checked;
   }
 
   return {
@@ -136,20 +130,19 @@ export function createWorkspaceCommands(
       if (activeCommands.has(input.requestID))
         throw new CommandError("conflict", "Command request ID is already in use");
       const record: CommandRecord = {
-        id: input.requestID,
+        commandID: input.requestID,
         workspaceID: input.workspaceID,
         attemptID,
         actorID: userID,
         state: "starting",
         kind: "shell",
-        createdAt: new Date().toISOString(),
         pid: null,
         startedAt: null,
         completedAt: null,
         exitCode: null,
         summary: null,
       };
-      activeCommands.set(record.id, record);
+      activeCommands.set(record.commandID, record);
       if (activeCommands.size > MAX_ACTIVE_COMMANDS) {
         for (const [key, item] of activeCommands) {
           if (activeCommands.size <= MAX_ACTIVE_COMMANDS) break;
@@ -161,7 +154,7 @@ export function createWorkspaceCommands(
           record,
           "command-start",
           {
-            id: record.id,
+            id: record.commandID,
             command: input.command,
             ...(input.cwd ? { cwd: input.cwd } : {}),
             env: input.env,
@@ -169,11 +162,11 @@ export function createWorkspaceCommands(
           true,
         );
       } catch (cause) {
-        if (activeCommands.get(record.id) === record && record.state === "starting")
-          activeCommands.delete(record.id);
+        if (activeCommands.get(record.commandID) === record && record.state === "starting")
+          activeCommands.delete(record.commandID);
         throw cause;
       }
-      return view(record);
+      return { ...record };
     },
 
     async read(userID: string, value: WorkspaceCommandRead) {
@@ -193,15 +186,17 @@ export function createWorkspaceCommands(
           });
       }
       if (!hub.connected(record.attemptID))
-        return { ...view(record), stdout: "", stderr: "", outputAvailable: false };
+        return { ...record, stdout: "", stderr: "", outputAvailable: false };
       const result = await sendToHub(
         record,
         "command-read",
-        { id: record.id, stdout: input.stdout, stderr: input.stderr },
+        { id: record.commandID, stdout: input.stdout, stderr: input.stderr },
         false,
       );
       return {
-        ...view({ ...record, state: result.state, ...outcomeOf(result) }),
+        ...record,
+        state: result.state,
+        ...outcomeOf(result),
         stdout: Buffer.from(result.stdout ?? "", "base64").toString("utf8"),
         stderr: Buffer.from(result.stderr ?? "", "base64").toString("utf8"),
         stdoutFrom: result.stdoutFrom,
@@ -221,8 +216,8 @@ export function createWorkspaceCommands(
         { write: true },
       );
       if (!TERMINAL_STATES.has(record.state))
-        await sendToHub(record, "command-cancel", { id: record.id }, true);
-      return view(record);
+        await sendToHub(record, "command-cancel", { id: record.commandID }, true);
+      return { ...record };
     },
 
     async close() {

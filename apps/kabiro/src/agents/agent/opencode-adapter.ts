@@ -75,48 +75,6 @@ export async function readOpenCodeInputMessages(
   }
 }
 
-export async function syncOpenCodeInputGuidance(
-  client: OpenCodeClient,
-  input: {
-    sessionID: string;
-    skills: readonly { id: string }[];
-    skillManifest: { files: readonly { path: string; body: string }[] };
-  },
-) {
-  const prefix = "kabiro-skill-";
-  const expected = new Map<string, string>(
-    input.skills.map((skill) => {
-      const file = input.skillManifest.files.find((f) => f.path === `${skill.id}/SKILL.md`);
-      if (!file) throw new Error("Admitted native guidance has no exact Skill package");
-      return [`${prefix}${skill.id}`, Buffer.from(file.body, "base64").toString("utf8")] as const;
-    }),
-  );
-  const entries = await client.session.instructions.entry.list(
-    { sessionID: input.sessionID },
-    timeout5s(),
-  );
-  const existing = new Map(entries.map((entry) => [entry.key, entry.value]));
-  const ops: Promise<unknown>[] = [
-    ...entries
-      .filter((e) => e.key.startsWith(prefix) && !expected.has(e.key))
-      .map((e) =>
-        client.session.instructions.entry.remove(
-          { sessionID: input.sessionID, key: e.key },
-          timeout5s(),
-        ),
-      ),
-    ...[...expected]
-      .filter(([key, value]) => existing.get(key) !== value)
-      .map(([key, value]) =>
-        client.session.instructions.entry.put(
-          { sessionID: input.sessionID, key, value },
-          timeout5s(),
-        ),
-      ),
-  ];
-  if (ops.length) await Promise.all(ops);
-}
-
 export async function promptRecordedOpenCodeInput(
   client: OpenCodeClient,
   input: {
@@ -335,54 +293,34 @@ export async function awaitOpenCodeModel(
   );
 }
 
-const facades = {
-  kabiro_browser: {
-    timeout: { startup: 10_000, catalog: 10_000, execution: 245_000 },
-    failure: "The native Kabiro browser tools did not connect before Build dispatch",
-  },
-  kabiro_sources: {
-    timeout: { startup: 10_000, catalog: 15_000, execution: 35_000 },
-    failure: "The admitted MCP source tools did not connect before Build dispatch",
-  },
-};
-
-async function registerOpenCodeFacade(
+export async function connectOpenCodeBrowser(
   client: OpenCodeClient,
-  server: keyof typeof facades,
-  url: string,
+  endpoint: string,
   bearer: string,
 ) {
-  const facade = facades[server];
   await client.experimental.mcp.add(
     {
-      server,
+      server: "kabiro_browser",
       config: {
         type: "remote",
-        url,
+        url: endpoint,
         headers: { Authorization: `Bearer ${bearer}` },
         oauth: false,
         codemode: false,
         protocol: "legacy",
-        timeout: facade.timeout,
+        timeout: { startup: 10_000, catalog: 10_000, execution: 245_000 },
       },
     },
     { signal: AbortSignal.timeout(30_000) },
   );
   const servers = await client.mcp.list(undefined, timeout5s());
-  if (!servers.data.some((entry) => entry.name === server && entry.status.status === "connected"))
-    throw new Error(facade.failure);
+  if (
+    !servers.data.some(
+      (entry) => entry.name === "kabiro_browser" && entry.status.status === "connected",
+    )
+  )
+    throw new Error("The native Kabiro browser tools did not connect before Build dispatch");
 }
-
-export const connectOpenCodeBrowser = (client: OpenCodeClient, endpoint: string, bearer: string) =>
-  registerOpenCodeFacade(client, "kabiro_browser", endpoint, bearer);
-
-export const connectOpenCodeSources = (client: OpenCodeClient, endpoint: string, bearer: string) =>
-  registerOpenCodeFacade(
-    client,
-    "kabiro_sources",
-    endpoint.replace("/internal/build-browser/", "/internal/mcp/"),
-    bearer,
-  );
 
 type EventSource = {
   controller: AbortController;

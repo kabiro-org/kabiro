@@ -6,28 +6,12 @@ import { openCodeModelConfiguration } from "#runtime-kubernetes/agent-process";
 import type { ModelProbeInput } from "./inference-contracts";
 import { createNativeModel, createProviderModel } from "./native";
 
-export function reportedModelLimits(
-  headers: Headers | Record<string, string> | undefined,
-): ModelProbeResult["limits"] {
-  const values = new Headers(headers);
-  const count = (...names: string[]) => {
-    for (const name of names) {
-      const value = values.get(name);
-      if (value !== null && /^\d{1,16}$/.test(value) && Number.isSafeInteger(Number(value)))
-        return Number(value);
-    }
-    return null;
-  };
-  return {
-    requests: count("x-ratelimit-limit-requests", "anthropic-ratelimit-requests-limit"),
-    tokens: count("x-ratelimit-limit-tokens", "anthropic-ratelimit-tokens-limit"),
-    remainingRequests: count(
-      "x-ratelimit-remaining-requests",
-      "anthropic-ratelimit-requests-remaining",
-    ),
-    remainingTokens: count("x-ratelimit-remaining-tokens", "anthropic-ratelimit-tokens-remaining"),
-  };
-}
+const EMPTY_LIMITS: ModelProbeResult["limits"] = {
+  requests: null,
+  tokens: null,
+  remainingRequests: null,
+  remainingTokens: null,
+};
 
 const STATUS_MAP: Record<number, ModelProbeResult["status"]> = {
   400: "unsupported",
@@ -76,7 +60,6 @@ export async function probeModel(input: ModelProbeInput): Promise<ModelProbeResu
     input.signal,
     AbortSignal.timeout(input.role === "build" ? 60_000 : 15_000),
   ]);
-  let limits = reportedModelLimits(undefined);
   let [toolCall, admitted] = [false, false];
   try {
     signal.throwIfAborted();
@@ -110,14 +93,7 @@ export async function probeModel(input: ModelProbeInput): Promise<ModelProbeResu
         ],
         toolChoice: { type: "tool", name: "kabiro_connection_probe" },
       },
-      {
-        signal,
-        middleware: async (request, next) => {
-          const res = await next(request);
-          limits = reportedModelLimits(res.headers);
-          return res;
-        },
-      },
+      { signal },
     );
     const u = response.usage;
     await input.usageSink?.record({
@@ -147,7 +123,7 @@ export async function probeModel(input: ModelProbeInput): Promise<ModelProbeResu
       modelId: input.modelId,
       toolCall,
       structuredOutput,
-      limits,
+      limits: EMPTY_LIMITS,
     };
   } catch (cause) {
     if (admitted) {
@@ -166,7 +142,7 @@ export async function probeModel(input: ModelProbeInput): Promise<ModelProbeResu
       modelId: input.modelId,
       toolCall,
       structuredOutput: false,
-      limits,
+      limits: EMPTY_LIMITS,
     };
   }
 }

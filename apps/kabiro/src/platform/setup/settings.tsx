@@ -113,8 +113,7 @@ export function SetupConfigurationStatus(props: {
   children?: ((state: () => SetupConfigurationState) => JSX.Element) | undefined;
 }) {
   const opts = { fallbackError: t("settingsCore.setupUnavailable") };
-  const check = createSettingsAction(opts);
-  const commitAction = createSettingsAction(opts);
+  const [check, commitAction] = [createSettingsAction(opts), createSettingsAction(opts)];
   const [prUrl, setPrUrl] = createSignal(() => {
     void props.projectID;
     return "";
@@ -125,7 +124,6 @@ export function SetupConfigurationStatus(props: {
   });
   const activeScope = () =>
     props.projectID && props.active !== false ? props.projectID : undefined;
-
   const inspection = setupRead<SetupInspectionView | null>(
     activeScope,
     getSetupInspection,
@@ -137,11 +135,11 @@ export function SetupConfigurationStatus(props: {
     "settingsCore.setupInspectionUnavailable",
   );
 
-  async function applySetup(mode: "main" | "pr") {
+  const applySetup = (mode: "main" | "pr") => {
     const [projectID, current] = [props.projectID, proposal.data()];
     if (!current) return;
     setPrUrl("");
-    await commitAction.run(async () => {
+    void commitAction.run(async () => {
       await saveEnteredEnvVars(projectID, current, envDrafts());
       const files = current.files
         .filter((f) => f.action === "create")
@@ -154,7 +152,7 @@ export function SetupConfigurationStatus(props: {
       if (out.prUrl) setPrUrl(out.prUrl);
       if (out.inspection) inspection.mutate(out.inspection);
     });
-  }
+  };
 
   const configState = (): SetupConfigurationState => {
     const st = inspection.data()?.state;
@@ -164,6 +162,8 @@ export function SetupConfigurationStatus(props: {
         ? "needs-setup"
         : "loading";
   };
+  const anyError = () =>
+    check.error() || commitAction.error() || inspection.error() || proposal.error();
 
   return (
     <>
@@ -250,7 +250,7 @@ export function SetupConfigurationStatus(props: {
                     class="primary-button"
                     type="button"
                     disabled={commitAction.busy() || check.busy()}
-                    onClick={() => void applySetup("main")}
+                    onClick={() => applySetup("main")}
                   >
                     {t(
                       commitAction.busy()
@@ -262,7 +262,7 @@ export function SetupConfigurationStatus(props: {
                     class="quiet-button"
                     type="button"
                     disabled={commitAction.busy() || check.busy()}
-                    onClick={() => void applySetup("pr")}
+                    onClick={() => applySetup("pr")}
                   >
                     {t("settingsCore.setupCommitPr")}
                   </button>
@@ -278,11 +278,9 @@ export function SetupConfigurationStatus(props: {
               </a>
             </p>
           </Show>
-          <Show
-            when={check.error() || commitAction.error() || inspection.error() || proposal.error()}
-          >
+          <Show when={anyError()}>
             <p class="form-error m-0" role="alert">
-              {check.error() || commitAction.error() || inspection.error() || proposal.error()}
+              {anyError()}
             </p>
           </Show>
           <div class="flex flex-wrap items-center gap-2">
@@ -315,31 +313,30 @@ export function SetupReadiness(props: {
   projectID: string;
   canRetry?: boolean;
 }) {
-  const [retryError, setRetryError] = createSignal("");
+  const retryAction = createSettingsAction({
+    fallbackError: t("settingsCore.setupReadinessRetryFailed"),
+  });
   const [retrying, setRetrying] = createSignal<SetupTask>();
   const readiness = setupRead<SetupTaskView[]>(
     () => (props.projectID && props.active !== false ? props.projectID : undefined),
     getSetupReadiness,
     "settingsCore.setupReadinessUnavailable",
-    () => setRetryError(""),
+    () => retryAction.clearError(),
   );
   const rows = () => readiness.data() ?? [];
-  const error = () => retryError() || readiness.error();
+  const error = () => retryAction.error() || readiness.error();
 
-  async function retry(task: SetupTask) {
-    if (retrying()) return;
+  const retry = (task: SetupTask) => {
+    if (retryAction.busy()) return;
     const pid = props.projectID;
     setRetrying(task);
-    setRetryError("");
-    try {
-      const value = await retrySetupTask({ data: { id: pid, input: task } });
-      if (props.projectID === pid) readiness.mutate(value);
-    } catch {
-      setRetryError(t("settingsCore.setupReadinessRetryFailed"));
-    } finally {
-      setRetrying(undefined);
-    }
-  }
+    void retryAction
+      .run(async () => {
+        const value = await retrySetupTask({ data: { id: pid, input: task } });
+        if (props.projectID === pid) readiness.mutate(value);
+      })
+      .finally(() => setRetrying(undefined));
+  };
 
   return (
     <section
@@ -405,7 +402,7 @@ export function SetupReadiness(props: {
             type="button"
             disabled={readiness.loading()}
             onClick={() => {
-              setRetryError("");
+              retryAction.clearError();
               void readiness.reload();
             }}
           >

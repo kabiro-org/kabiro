@@ -5,19 +5,17 @@ import { EditorState, TextSelection } from "@tiptap/pm/state";
 import { DecorationSet } from "@tiptap/pm/view";
 import { toHtml } from "hast-util-to-html";
 import {
+  documentBlocks,
   documentExtensions,
+  documentSlash,
+  filterDocumentBlocks,
   insertDocumentText,
+  localizedDocumentBlocks,
   preserveDocumentSelection,
   readDocumentActiveMarks,
-} from "./document-editor";
-import {
-  documentBlocks,
-  documentSlash,
-  editorPopoverPosition,
-  filterDocumentBlocks,
-  localizedDocumentBlocks,
   voiceSlashCommand,
-} from "./document-model";
+} from "./document-editor";
+import { editorPopoverPosition } from "./document-model";
 import { codeBlockHighlighter, highlightedCode, markdownHTML } from "./markdown";
 
 function withEditor<T>(content: string, fn: (editor: Editor) => T): T {

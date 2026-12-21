@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
-import type { WikiPageSnapshot } from "#domain/knowledge";
 import { createPlanningService } from "../../apps/kabiro/src/planning/board/service";
 import { knowledgeSaveSchema } from "../../apps/kabiro/src/planning/knowledge/contracts";
 import { createKnowledgeController } from "../../apps/kabiro/src/planning/knowledge/controller";
@@ -171,9 +170,6 @@ test(
           updatedAt: now,
         };
         await db.client`UPDATE kabiro.project SET knowledge_state=jsonb_build_object('generation',${JSON.stringify(gen)}::text::jsonb,'lastSucceededCommitSha',NULL::text,'sourceUpdate',knowledge_state->'sourceUpdate') WHERE id=${projectId}`;
-        const pages = await db.client<
-          WikiPageSnapshot[]
-        >`SELECT id,slug,title,current_body AS body,version::int AS version,current_revision_id AS "revisionId",parent_id AS "parentId",state,citations FROM kabiro.knowledge_page WHERE project_id=${projectId}`;
         const pub = (
           complete: boolean,
           out: Parameters<typeof publishWikiPackage>[1]["output"]["pages"],
@@ -184,7 +180,6 @@ test(
             projectID: projectId,
             userID: userId,
             commitSha: nextSha,
-            pages,
             complete,
             output: { pages: out },
           });

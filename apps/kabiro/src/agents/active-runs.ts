@@ -24,7 +24,6 @@ export type ActiveRun = {
   commitSha?: string | undefined;
   baseSha?: string | undefined;
   feedbackBatch?: Array<{ id: string; version: number }> | undefined;
-  admittedMcp: Record<string, Record<string, unknown>>;
   abort: AbortController;
   done?: Promise<void> | undefined;
   startedAt: number;

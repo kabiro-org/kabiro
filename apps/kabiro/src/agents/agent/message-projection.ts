@@ -42,48 +42,43 @@ type ExtractedTool = {
   status: string;
   hasState: boolean;
   input?: unknown;
-  filePath?: string;
   content?: ReadonlyArray<{ type?: unknown; text?: unknown }>;
   metadata?: Record<string, unknown>;
   error?: unknown;
   createdAt?: number;
 };
 
-const ACTIVITY_STATUSES = new Set(["pending", "streaming", "running", "completed", "error"]);
-const TODO_NAMES = new Set(["todowrite", "todo_write", "update_plan"]);
+const ACTIVITY_STATUSES = new Set<ActivityStatus>([
+  "pending",
+  "streaming",
+  "running",
+  "completed",
+  "error",
+]);
 const TODO_STATUS: Record<string, AgentTodoItem["status"]> = {
   done: "completed",
   complete: "completed",
   completed: "completed",
   in_progress: "in_progress",
   "in-progress": "in_progress",
-  active: "in_progress",
-  running: "in_progress",
   cancelled: "cancelled",
   canceled: "cancelled",
   skipped: "cancelled",
 };
-
 const asStr = (v: unknown) => (typeof v === "string" ? v : undefined);
-const isTodoTool = (n: string) => {
-  const l = n.trim().toLowerCase();
-  return TODO_NAMES.has(l) || /(?:_todowrite|_todo_write|_update_plan)$/.test(l);
-};
+const isTodoTool = (n: string) =>
+  /(?:^|_)(?:todowrite|todo_write|update_plan)$/.test(n.toLowerCase());
 const objStr = (v: unknown, k: string) => {
   const s = asRecord(v)?.[k];
   return typeof s === "string" && s.trim() ? s.trim() : null;
 };
 
-function extractTool(part: unknown): ExtractedTool | null {
-  const r = asRecord(part);
-  if (r?.["type"] !== "tool") return null;
-  const name = asStr(r["name"]) ?? asStr(r["tool"]);
+function extractTool(part: Record<string, unknown>): ExtractedTool | null {
+  const name = asStr(part["name"]) ?? asStr(part["tool"]);
   if (!name) return null;
-  const st = asRecord(r["state"]);
-  const inp = asRecord(st?.["input"]);
-  const filePath = asStr(inp?.["filePath"]) ?? asStr(inp?.["path"]);
-  const id = asStr(r["id"]);
-  const created = asRecord(r["time"])?.["created"];
+  const st = asRecord(part["state"]);
+  const id = asStr(part["id"]);
+  const created = asRecord(part["time"])?.["created"];
   const metadata = asRecord(st?.["metadata"]);
   return {
     ...(id ? { id } : {}),
@@ -91,7 +86,6 @@ function extractTool(part: unknown): ExtractedTool | null {
     status: asStr(st?.["status"]) ?? "completed",
     hasState: Boolean(st),
     ...(st?.["input"] !== undefined ? { input: st["input"] } : {}),
-    ...(filePath ? { filePath } : {}),
     ...(Array.isArray(st?.["content"]) ? { content: st["content"] } : {}),
     ...(metadata ? { metadata } : {}),
     ...(st?.["error"] !== undefined ? { error: st["error"] } : {}),
@@ -181,16 +175,13 @@ export const readOpenCodePageMessages = (page: unknown): unknown[] =>
       ? (asRecord(page)?.["data"] as unknown[])
       : [];
 
-function parseTodos(rawList: readonly unknown[]): AgentTodoItem[] {
+function parseTodoList(list: readonly unknown[]): AgentTodoItem[] {
   const [items, seen]: [AgentTodoItem[], Set<string>] = [[], new Set()];
-  for (let i = 0; i < rawList.length && items.length < 30; i++) {
-    const e = asRecord(rawList[i]);
-    if (!e) continue;
-    const text =
-      objStr(e, "content") ?? objStr(e, "text") ?? objStr(e, "step") ?? objStr(e, "title");
+  for (let i = 0; i < list.length && items.length < 30; i++) {
+    const e = asRecord(list[i]);
+    const text = e && (objStr(e, "content") ?? objStr(e, "text") ?? objStr(e, "step"));
     if (!text) continue;
-    const rawId = objStr(e, "id") ?? (typeof e["id"] === "number" ? String(e["id"]) : null);
-    const base = rawId ? bounded(rawId, 120) : `todo-${i + 1}`;
+    const base = bounded(objStr(e, "id") ?? `todo-${i + 1}`, 120);
     const id = seen.has(base) ? bounded(`${base}-${i + 1}`, 120) : base;
     seen.add(id);
     items.push({
@@ -206,7 +197,7 @@ function parseTodos(rawList: readonly unknown[]): AgentTodoItem[] {
 }
 
 export function extractOpenCodeTodos(page: unknown): AgentTodoItem[] {
-  const candidates = readOpenCodePageMessages(page)
+  const assistantTools = readOpenCodePageMessages(page)
     .flatMap((entry, index) => {
       const raw = asRecord(entry) as RawOpenCodeMessage | null;
       const ex = raw ? extractOpenCodeMessageContent(raw) : null;
@@ -214,20 +205,18 @@ export function extractOpenCodeTodos(page: unknown): AgentTodoItem[] {
         ? [{ created: raw?.time?.created ?? 0, index, tools: ex.tools }]
         : [];
     })
-    .sort((a, b) => a.created - b.created || a.index - b.index);
+    .sort((a, b) => a.created - b.created || a.index - b.index)
+    .flatMap((m) => m.tools);
   let latest: AgentTodoItem[] = [];
-  for (const { tools } of candidates) {
-    for (const t of tools) {
-      if (!isTodoTool(t.name) || t.status === "streaming" || t.status === "error") continue;
-      const inp = asRecord(t.input);
-      const list = Array.isArray(inp?.["todos"])
-        ? inp["todos"]
-        : Array.isArray(inp?.["plan"])
-          ? inp["plan"]
-          : null;
-      if (!list) continue;
-      latest = list.length ? parseTodos(list) : [];
-    }
+  for (const t of assistantTools) {
+    if (!isTodoTool(t.name) || t.status === "streaming" || t.status === "error") continue;
+    const inp = asRecord(t.input);
+    const list = Array.isArray(inp?.["todos"])
+      ? inp["todos"]
+      : Array.isArray(inp?.["plan"])
+        ? inp["plan"]
+        : null;
+    if (list) latest = parseTodoList(list);
   }
   return latest;
 }
@@ -250,8 +239,8 @@ function projectToolPart(
   ordinal: number,
   checkoutDirectory?: string,
 ): AgentProjectedMessage[] {
-  if (!tool.hasState || tool.createdAt === undefined || !ACTIVITY_STATUSES.has(tool.status))
-    return [];
+  if (!tool.hasState || tool.createdAt === undefined) return [];
+  if (!ACTIVITY_STATUSES.has(tool.status as ActivityStatus)) return [];
   const status = tool.status as ActivityStatus;
   const browserAction = tool.name.startsWith("kabiro_browser_browser_")
     ? tool.name.slice(23)
@@ -262,7 +251,7 @@ function projectToolPart(
     .map((i) => (i.text as string).trim())
     .join("\n");
   const errText =
-    !output && tool.status === "error" && tool.error
+    !output && status === "error" && tool.error
       ? readableError(tool.error, browserAction ? "browser" : "tool")
       : "";
   const detail = output

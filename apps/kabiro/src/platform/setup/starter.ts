@@ -1,8 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { z } from "zod";
 import { nativeRuntimeArchitecture } from "#runtime-kubernetes/substrate-profile";
-import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
 
 const platform = z.enum(["linux/amd64", "linux/arm64"]);
 const pinned = z.string().regex(/^[a-zA-Z0-9._:/-]+@sha256:[a-f0-9]{64}$/);
@@ -21,108 +20,89 @@ export function nativeStarterImages(selectedPlatform: string, input: unknown): S
   return images;
 }
 
-async function configuredStarterImages() {
-  const catalog = process.env["KABIRO_STARTER_IMAGES"];
-  const configuration = process.env["KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION"];
-  if (!catalog || !configuration)
-    throw new Error(
-      "Starter creation requires published KABIRO_STARTER_IMAGES and the selected KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION",
-    );
-  const { runtime } = JSON.parse(await readFile(configuration, "utf8"));
-  return nativeStarterImages(`linux/${nativeRuntimeArchitecture(runtime)}`, JSON.parse(catalog));
-}
-
 const WORK_BOOT_CMD =
   'if [ -f /opt/kabiro-starter-deps/package-lock.sha256 ] && [ "$(sha256sum package-lock.json | awk \'{print $1}\')" = "$(cat /opt/kabiro-starter-deps/package-lock.sha256)" ]; then [ -e node_modules ] || ln -s /opt/kabiro-starter-deps/node_modules node_modules; else [ -L node_modules ] && rm -f node_modules; npm ci --no-audit --no-fund; fi && npm run db:wait && npm run db:migrate';
 
-const actorTemplate = (images: StarterImages) =>
-  `${JSON.stringify(
-    parseSubstrateProjectTemplate(
-      JSON.stringify({
-        containers: [
-          {
-            name: "work",
-            image: images.development,
-            command: ["/bin/sh", "-ec", WORK_BOOT_CMD],
-            volumeMounts: [{ name: "source", mountPath: "/workspace" }],
-          },
-          {
-            name: "postgres",
-            image: images.postgres,
-            command: ["/usr/local/bin/docker-entrypoint.sh", "postgres", "-h", "127.0.0.1"],
-            env: [
-              { name: "POSTGRES_DB", value: "app" },
-              { name: "POSTGRES_USER", value: "app" },
-              { name: "PGDATA", value: "/data/pgdata" },
-            ],
-            volumeMounts: [{ name: "database", mountPath: "/data" }],
-          },
-        ],
-        volumes: [
-          { name: "source", durableDir: {} },
-          { name: "database", durableDir: {} },
-        ],
-      }),
-    ),
-    null,
-    2,
-  )}\n`;
-
-type StarterFile = { path: string; content: string };
 const SKIP_DIRS = new Set(["node_modules", "dist", ".output", ".tanstack", ".git"]);
-let baseTemplatePromise: Promise<readonly StarterFile[]> | undefined;
-const starterFilesCache = new Map<string, readonly StarterFile[]>();
+let basePromise: Promise<readonly { path: string; content: string }[]> | undefined;
 
-async function loadBaseTemplateFiles(): Promise<readonly StarterFile[]> {
-  baseTemplatePromise ??= (async () => {
-    const files: StarterFile[] = [];
-    const walk = async (directory: string, prefix = "") => {
-      const entries = await readdir(directory, { withFileTypes: true });
+async function loadBaseFiles() {
+  basePromise ??= (async () => {
+    const root = resolve(import.meta.dir, "../../../../../templates/starter-app");
+    const entries = await readdir(root, { recursive: true, withFileTypes: true });
+    const files = (
       await Promise.all(
-        entries.map(async (entry) => {
-          if (SKIP_DIRS.has(entry.name) || entry.name.startsWith(".env")) return;
-          if (entry.isSymbolicLink()) throw new Error("Starter contains a symlink");
-          const path = prefix + entry.name;
-          if (entry.isDirectory()) await walk(resolve(directory, entry.name), `${path}/`);
-          else if (entry.isFile())
-            files.push({ path, content: await readFile(resolve(directory, entry.name), "utf8") });
+        entries.map(async (e) => {
+          const rel = join(e.parentPath.slice(root.length + 1), e.name).replace(/\\/g, "/");
+          const parts = rel.split("/");
+          if (parts.some((p) => SKIP_DIRS.has(p)) || e.name.startsWith(".env")) return null;
+          if (e.isSymbolicLink()) throw new Error("Starter contains a symlink");
+          return e.isFile()
+            ? { path: rel, content: await readFile(join(root, rel), "utf8") }
+            : null;
         }),
-      );
-    };
-    await walk(resolve(import.meta.dir, "../../../../../templates/starter-app"));
-    files.sort((a, b) => a.path.localeCompare(b.path));
+      )
+    ).filter((f): f is { path: string; content: string } => f !== null);
     if (files.some((f) => f.path === ".kabiro/actor-template.json"))
       throw new Error("Starter ActorTemplate must use the selected published image catalog");
     return files;
   })().catch((cause) => {
-    baseTemplatePromise = undefined;
+    basePromise = undefined;
     throw cause;
   });
-  return baseTemplatePromise;
+  return basePromise;
 }
 
 export async function starterFiles(input?: { platform?: string; images?: unknown }) {
-  const images =
-    input?.platform !== undefined
-      ? nativeStarterImages(input.platform, input.images)
-      : await configuredStarterImages();
-  const cacheKey = JSON.stringify(images);
-  const cached = starterFilesCache.get(cacheKey);
-  if (cached) return cached.map((file) => ({ ...file }));
-  const files = [
-    ...(await loadBaseTemplateFiles()),
-    { path: ".kabiro/actor-template.json", content: actorTemplate(images) },
-  ];
-  if (
-    files.length > 100 ||
-    files.reduce((size, file) => size + Buffer.byteLength(file.content), 0) > 2_000_000
-  )
-    throw new Error("Starter exceeds the supported source bounds");
-  files.sort((a, b) => a.path.localeCompare(b.path));
-  if (starterFilesCache.size >= 8) {
-    const oldest = starterFilesCache.keys().next().value;
-    if (oldest !== undefined) starterFilesCache.delete(oldest);
+  let images: StarterImages;
+  if (input?.platform !== undefined) {
+    images = nativeStarterImages(input.platform, input.images);
+  } else {
+    const [catalog, cfg] = [
+      process.env["KABIRO_STARTER_IMAGES"],
+      process.env["KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION"],
+    ];
+    if (!catalog || !cfg)
+      throw new Error(
+        "Starter creation requires published KABIRO_STARTER_IMAGES and the selected KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION",
+      );
+    const { runtime } = JSON.parse(await readFile(cfg, "utf8"));
+    images = nativeStarterImages(
+      `linux/${nativeRuntimeArchitecture(runtime)}`,
+      JSON.parse(catalog),
+    );
   }
-  starterFilesCache.set(cacheKey, files);
-  return files.map((file) => ({ ...file }));
+  const tpl = `${JSON.stringify(
+    {
+      containers: [
+        {
+          name: "work",
+          image: images.development,
+          command: ["/bin/sh", "-ec", WORK_BOOT_CMD],
+          volumeMounts: [{ name: "source", mountPath: "/workspace" }],
+        },
+        {
+          name: "postgres",
+          image: images.postgres,
+          command: ["/usr/local/bin/docker-entrypoint.sh", "postgres", "-h", "127.0.0.1"],
+          env: [
+            { name: "POSTGRES_DB", value: "app" },
+            { name: "POSTGRES_USER", value: "app" },
+            { name: "PGDATA", value: "/data/pgdata" },
+          ],
+          volumeMounts: [{ name: "database", mountPath: "/data" }],
+        },
+      ],
+      volumes: [
+        { name: "source", durableDir: {} },
+        { name: "database", durableDir: {} },
+      ],
+    },
+    null,
+    2,
+  )}\n`;
+  const files = [...(await loadBaseFiles()), { path: ".kabiro/actor-template.json", content: tpl }];
+  if (files.length > 100 || files.reduce((n, f) => n + Buffer.byteLength(f.content), 0) > 2_000_000)
+    throw new Error("Starter exceeds the supported source bounds");
+  return files.map((f) => ({ ...f })).sort((a, b) => a.path.localeCompare(b.path));
 }

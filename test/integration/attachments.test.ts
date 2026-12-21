@@ -157,7 +157,7 @@ test(
               revision: { id: uid(), kind: "requirement", ordinal: 2 },
             }),
           ),
-        ).rejects.toMatchObject({ code: "23514" });
+        ).rejects.toMatchObject({ code: "conflict", status: 409 });
       }
       await rejects(
         f.database.db.transaction((tx) =>

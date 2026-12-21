@@ -1,28 +1,62 @@
 import { and, asc, eq, sql as expression, inArray, lt, ne } from "drizzle-orm";
-import type { DbExecutor } from "#db/client";
+import { z } from "zod";
+import type { createDatabase, DbExecutor } from "#db/client";
 import { attachment, installationSetting } from "#db/schema";
-import { attachmentIDs, attachmentInput } from "#domain/conversation";
+import {
+  type AttachmentSummary,
+  attachmentIDs,
+  attachmentInput,
+  attachmentLimits,
+} from "#domain/conversation";
 import { projectAuthorityIn } from "../../platform/access/authority";
+import {
+  createPrivateObjects,
+  objectDigest,
+  type PrivateObjects,
+} from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import type { ConvertedAttachment } from "./conversion";
-import {
-  ATTACHMENT_STORAGE_SETTING_KEY,
-  type AttachmentConverter,
-  type AttachmentDatabase,
-  type AttachmentObjects,
-  type AttachmentRow,
-  attachmentDigest,
-  attachmentFields,
-  attachmentSummaryFromRow,
-  configuredAttachmentLimits,
-  createAttachmentObjects,
-  readableAttachmentIn,
-  requireReadyProjectAttachmentIn,
-  type StoredAttachmentObject,
-} from "./store-context";
 
-export { configuredAttachmentLimits } from "./store-context";
+type AttachmentDatabase = ReturnType<typeof createDatabase>;
+type AttachmentObjects = Pick<PrivateObjects, "put" | "read" | "remove"> &
+  Partial<Pick<PrivateObjects, "open">>;
+type AttachmentConverter = (data: Uint8Array, mediaType: string) => Promise<ConvertedAttachment>;
+type StoredAttachmentObject = (typeof attachment.$inferSelect)["objects"][number];
+
+const metaFields = {
+  id: attachment.id,
+  projectId: attachment.projectId,
+  ownerId: attachment.ownerId,
+  draftId: attachment.draftId,
+  shared: attachment.shared,
+  name: attachment.name,
+  mediaType: attachment.mediaType,
+  bytes: attachment.byteLength,
+  sha256: attachment.sha256,
+  state: attachment.state,
+  failure: attachment.failure,
+  textCharacters: attachment.textCharacters,
+  objects: attachment.objects,
+};
+const attachmentFields = { ...metaFields, text: attachment.textContent };
+
+export type AttachmentRow = {
+  id: string;
+  projectId: string;
+  ownerId: string;
+  draftId: string | null;
+  shared: boolean;
+  name: string;
+  mediaType: string;
+  bytes: number;
+  sha256: string;
+  state: (typeof attachment.$inferSelect)["state"];
+  failure: string | null;
+  text: string;
+  textCharacters: number | null;
+  objects: StoredAttachmentObject[];
+};
 
 const USER_VISIBLE_ERROR =
   /^(?:The file content|This (?:image|PDF|DOCX)|Text files|Extracted text|Image processing|File processing)/;
@@ -32,52 +66,118 @@ const uploadingWhere = (id: string) =>
   and(eq(attachment.id, id), eq(attachment.state, "uploading"));
 const storageIdCache = new WeakMap<AttachmentDatabase, Promise<string>>();
 
-let activeConversions = 0;
-const waitingConversions: Array<() => void> = [];
-
-export async function processAttachment(
-  data: Uint8Array,
-  mediaType: string,
-): Promise<ConvertedAttachment> {
-  if (waitingConversions.length >= 8)
-    throw new Error(
-      "File processing is busy. Retry the upload explicitly after another file finishes.",
-    );
-  if (activeConversions >= 2) await new Promise<void>((r) => waitingConversions.push(r));
-  activeConversions++;
-  let worker: Worker | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    worker = new globalThis.Worker(WORKER_URL, { env: {}, preload: [] });
-    const running = worker;
-    return await new Promise<ConvertedAttachment>((resolve, reject) => {
-      timer = setTimeout(
-        () => reject(new Error("File processing timed out. Attach a smaller document.")),
-        60_000,
-      );
-      running.onmessage = (e: MessageEvent<{ result?: ConvertedAttachment; error?: string }>) =>
-        e.data.result
-          ? resolve(e.data.result)
-          : reject(new Error(e.data.error ?? "File processing failed."));
-      running.onerror = () =>
-        reject(new Error("File processing failed. Check the document and try again."));
-      running.postMessage({ data, mediaType });
-    });
-  } finally {
-    clearTimeout(timer);
-    worker?.terminate();
-    activeConversions--;
-    waitingConversions.shift()?.();
-  }
+export function configuredAttachmentLimits() {
+  const read = (name: keyof typeof attachmentLimits) => {
+    const env = `KABIRO_ATTACHMENT_${name.replace(/[A-Z]/g, (c) => `_${c}`).toUpperCase()}`;
+    const raw = process.env[env];
+    const bytes = raw === undefined ? attachmentLimits[name] : Number(raw);
+    if (!Number.isSafeInteger(bytes) || bytes < 1)
+      throw new Error(`${env} must be a positive safe integer number of bytes`);
+    return bytes;
+  };
+  return { fileBytes: read("fileBytes"), messageBytes: read("messageBytes") };
 }
 
+const summaryOf = (row: AttachmentRow): AttachmentSummary => ({
+  id: row.id,
+  name: row.name,
+  mediaType: row.mediaType,
+  bytes: row.bytes,
+  sha256: row.sha256,
+  state: row.state,
+  failure: row.failure,
+  pages: Math.max(0, row.objects.length - 1),
+});
+
+async function readableAttachmentIn(
+  db: DbExecutor,
+  userID: string,
+  id: string,
+  includeText = false,
+): Promise<AttachmentRow> {
+  const [row] = await db
+    .select(includeText ? attachmentFields : metaFields)
+    .from(attachment)
+    .where(eq(attachment.id, z.uuid().parse(id)));
+  if (!row) throw new CommandError("not-found", "Attachment not found");
+  await projectAuthorityIn(db, userID, row.projectId);
+  if (
+    row.state === "deleted" ||
+    row.state === "deleting" ||
+    (row.ownerId !== userID && !row.shared)
+  )
+    throw new CommandError("not-found", "Attachment not found");
+  return { ...row, text: "text" in row && typeof row.text === "string" ? row.text : "" };
+}
+
+export async function requireReadyProjectAttachmentIn(
+  db: DbExecutor,
+  userID: string,
+  projectID: string,
+  id: string,
+  code: "conflict" | "not-found",
+  message: string,
+  includeText = false,
+) {
+  const asset = await readableAttachmentIn(db, userID, id, includeText);
+  if (asset.projectId !== projectID || asset.state !== "ready")
+    throw new CommandError(code, message);
+  return asset;
+}
+
+const conversionGate = (() => {
+  let active = 0;
+  const queue: Array<() => void> = [];
+  return async <T>(run: () => Promise<T>): Promise<T> => {
+    if (queue.length >= 8)
+      throw new Error(
+        "File processing is busy. Retry the upload explicitly after another file finishes.",
+      );
+    if (active >= 2) await new Promise<void>((r) => queue.push(r));
+    active++;
+    try {
+      return await run();
+    } finally {
+      active--;
+      queue.shift()?.();
+    }
+  };
+})();
+
+export const processAttachment = (
+  data: Uint8Array,
+  mediaType: string,
+): Promise<ConvertedAttachment> =>
+  conversionGate(async () => {
+    const worker = new globalThis.Worker(WORKER_URL, { env: {}, preload: [] });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await new Promise<ConvertedAttachment>((resolve, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("File processing timed out. Attach a smaller document.")),
+          60_000,
+        );
+        worker.onmessage = (e: MessageEvent<{ result?: ConvertedAttachment; error?: string }>) =>
+          e.data.result
+            ? resolve(e.data.result)
+            : reject(new Error(e.data.error ?? "File processing failed."));
+        worker.onerror = () =>
+          reject(new Error("File processing failed. Check the document and try again."));
+        worker.postMessage({ data, mediaType });
+      });
+    } finally {
+      clearTimeout(timer);
+      worker.terminate();
+    }
+  });
+
 function attachmentStorageId(database: AttachmentDatabase): Promise<string> {
-  const cached = storageIdCache.get(database);
-  if (cached) return cached;
+  const hit = storageIdCache.get(database);
+  if (hit) return hit;
   const pending = database.db
     .select({ key: installationSetting.key, payload: installationSetting.payload })
     .from(installationSetting)
-    .where(eq(installationSetting.key, ATTACHMENT_STORAGE_SETTING_KEY))
+    .where(eq(installationSetting.key, "attachment_storage"))
     .then(([s]) => {
       if (!s) throw new Error("Attachment storage identity is unavailable");
       return typeof s.payload["id"] === "string" && s.payload["id"].length > 0
@@ -128,45 +228,10 @@ function sliceUtf16Safe(text: string, offset: number, maxChars = 16000) {
 
 export function createAttachmentStore(
   database: AttachmentDatabase,
-  objects: AttachmentObjects = createAttachmentObjects(),
+  objects: AttachmentObjects = createPrivateObjects(),
   convert: AttachmentConverter = processAttachment,
 ) {
   const limits = configuredAttachmentLimits();
-
-  async function claimUploadRow(userID: string, id: string, data: Uint8Array) {
-    let uploadDigest: string | undefined;
-    const row = await database.db.transaction(async (tx) => {
-      const r = await readableAttachmentIn(tx, userID, id);
-      if (r.ownerId !== userID) throw new CommandError("not-found", "Upload not found");
-      uploadDigest = attachmentDigest(data);
-      if (r.bytes !== data.byteLength || r.sha256 !== uploadDigest)
-        throw new CommandError(
-          "conflict",
-          "The upload does not match its recorded size and content hash.",
-        );
-      if (r.state === "ready") return r;
-      if (activeUploads.has(id))
-        throw new CommandError(
-          "conflict",
-          "This file is already being processed. Check its status before retrying.",
-        );
-      activeUploads.add(id);
-      const [claimed] = await tx
-        .update(attachment)
-        .set({ state: "uploading", failure: null })
-        .where(and(eq(attachment.id, id), inArray(attachment.state, ["uploading", "failed"])))
-        .returning({ id: attachment.id });
-      if (!claimed) {
-        activeUploads.delete(id);
-        throw new CommandError(
-          "conflict",
-          "This file is already being processed. Check its status before retrying.",
-        );
-      }
-      return r;
-    });
-    return { row, uploadDigest };
-  }
 
   return {
     limits,
@@ -208,20 +273,51 @@ export function createAttachmentStore(
             "conflict",
             "The upload identity was reused with different content.",
           );
-        return attachmentSummaryFromRow(row);
+        return summaryOf(row);
       });
     },
     async upload(userID: string, id: string, data: Uint8Array) {
-      const { row, uploadDigest } = await claimUploadRow(userID, id, data);
-      if (row.state === "ready") return attachmentSummaryFromRow(row);
+      const uploadDigest = objectDigest(data);
+      const row = await database.db.transaction(async (tx) => {
+        const r = await readableAttachmentIn(tx, userID, id);
+        if (r.ownerId !== userID) throw new CommandError("not-found", "Upload not found");
+        if (r.bytes !== data.byteLength || r.sha256 !== uploadDigest)
+          throw new CommandError(
+            "conflict",
+            "The upload does not match its recorded size and content hash.",
+          );
+        if (r.state === "ready") return r;
+        if (activeUploads.has(id))
+          throw new CommandError(
+            "conflict",
+            "This file is already being processed. Check its status before retrying.",
+          );
+        activeUploads.add(id);
+        const [claimed] = await tx
+          .update(attachment)
+          .set({ state: "uploading", failure: null })
+          .where(and(eq(attachment.id, id), inArray(attachment.state, ["uploading", "failed"])))
+          .returning({ id: attachment.id });
+        if (!claimed) {
+          activeUploads.delete(id);
+          throw new CommandError(
+            "conflict",
+            "This file is already being processed. Check its status before retrying.",
+          );
+        }
+        return r;
+      });
+      if (row.state === "ready") return summaryOf(row);
+
       let convertedDone = false;
+      let manifest: StoredAttachmentObject[] | undefined;
       try {
         const converted = await convert(data, row.mediaType);
         convertedDone = true;
         const parts = [{ name: row.name, mediaType: row.mediaType, data }, ...converted.previews];
         const storageId = await attachmentStorageId(database);
-        const manifest: StoredAttachmentObject[] = parts.map((p, i) => {
-          const sha256 = i === 0 ? (uploadDigest ?? row.sha256) : attachmentDigest(p.data);
+        manifest = parts.map((p, i) => {
+          const sha256 = i === 0 ? uploadDigest : objectDigest(p.data);
           return {
             key: `kabiro-attachments/${storageId}/${id}/${i}-${sha256}`,
             name: p.name,
@@ -230,35 +326,24 @@ export function createAttachmentStore(
             sha256,
           };
         });
-        await database.db.transaction(async (tx) => {
-          await projectAuthorityIn(tx, userID, row.projectId);
-          const [ok] = await tx
-            .update(attachment)
-            .set({
-              objects: manifest,
-              textContent: converted.text,
-              textCharacters: converted.text.length,
-            })
-            .where(uploadingWhere(id))
-            .returning({ id: attachment.id });
-          if (!ok) throw new CommandError("conflict", "This upload no longer owns publication.");
-        });
+        const storedManifest = manifest;
         await runBounded(parts, 16, async (part, i) => {
-          const stored = manifest[i];
-          if (!stored) throw new Error("Attachment processing lost its recorded object");
-          await objects.put(stored.key, part.data, part.mediaType);
+          const stored = storedManifest[i];
+          if (stored) await objects.put(stored.key, part.data, part.mediaType);
         });
-        return await database.db.transaction(async (tx) => {
-          await projectAuthorityIn(tx, userID, row.projectId);
-          const [pub] = await tx
-            .update(attachment)
-            .set({ state: "ready" })
-            .where(uploadingWhere(id))
-            .returning({ id: attachment.id });
-          if (!pub)
-            throw new CommandError("conflict", "Attachment publication is no longer current.");
-          return attachmentSummaryFromRow(await readableAttachmentIn(tx, userID, id));
-        });
+        const [published] = await database.db
+          .update(attachment)
+          .set({
+            state: "ready",
+            objects: storedManifest,
+            textContent: converted.text,
+            textCharacters: converted.text.length,
+          })
+          .where(uploadingWhere(id))
+          .returning({ id: attachment.id });
+        if (!published)
+          throw new CommandError("conflict", "Attachment publication is no longer current.");
+        return summaryOf({ ...row, state: "ready", objects: storedManifest });
       } catch (cause) {
         const message =
           cause instanceof CommandError
@@ -268,7 +353,7 @@ export function createAttachmentStore(
               : "File storage or processing is unavailable. Your document was not published. Retry the upload explicitly.";
         await database.db
           .update(attachment)
-          .set({ state: "failed", failure: message })
+          .set({ state: "failed", failure: message, ...(manifest ? { objects: manifest } : {}) })
           .where(uploadingWhere(id));
         if (cause instanceof CommandError) throw cause;
         throw new CommandError("conflict", message);
@@ -277,7 +362,7 @@ export function createAttachmentStore(
       }
     },
     metadata: async (userID: string, id: string) =>
-      attachmentSummaryFromRow(await readableAttachmentIn(database.db, userID, id)),
+      summaryOf(await readableAttachmentIn(database.db, userID, id)),
     async read(userID: string, id: string, page?: number, ifNoneMatch?: string | null) {
       const asset = await readableAttachmentIn(database.db, userID, id);
       if (asset.state !== "ready")
@@ -320,11 +405,10 @@ export function createAttachmentStore(
         );
       const preview = asset.objects[page + 1];
       if (page > 0 && !preview) throw new CommandError("not-found", "Attachment page not found");
-      const text = asset.text;
-      if (offset > (asset.textCharacters ?? text.length) || offset > text.length)
+      if (offset > (asset.textCharacters ?? asset.text.length) || offset > asset.text.length)
         throw new CommandError("invalid", "Attachment offset exceeds text length");
       const image = preview && offset === 0 ? await objects.read(preview.key) : undefined;
-      const { slice, nextOffset } = sliceUtf16Safe(text, offset);
+      const { slice, nextOffset } = sliceUtf16Safe(asset.text, offset);
       return {
         id: asset.id,
         name: asset.name,

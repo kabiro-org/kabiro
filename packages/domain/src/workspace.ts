@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { gitCommitSha, nonEmpty, safeNonNegInt, UUID_RE } from "./schema-primitives";
 
-export type DevelopmentWorkspaceKind = "personal" | "ticket";
 export type WorkspaceSourceState = "preparing" | "ready" | "paused" | "failed" | "stopped";
 export type LocalIDEKind = "vscode" | "cursor" | "zed";
 export const DEFAULT_NATIVE_WORKSPACE_FOLDER = "/var/lib/kabiro/source/project";

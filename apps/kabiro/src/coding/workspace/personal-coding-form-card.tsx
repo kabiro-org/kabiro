@@ -26,15 +26,15 @@ const LINK_BTN =
 const DANGER_LINK =
   "cursor-pointer border-0 bg-transparent p-0 font-sans text-[10.5px] text-ink-faint hover:text-danger disabled:opacity-45";
 
-const choiceModeOf = (f: PersonalCodingFormField): "single" | "multi" | undefined =>
+const choiceModeOf = (f: PersonalCodingFormField) =>
   f.options?.length
     ? f.type === "string"
-      ? "single"
+      ? ("single" as const)
       : f.type === "multiselect"
-        ? "multi"
+        ? ("multi" as const)
         : undefined
     : undefined;
-const splitCustom = (raw: string) =>
+const splitCSV = (raw: string) =>
   raw
     .split(",")
     .map((s) => s.trim())
@@ -49,8 +49,7 @@ function initChoiceField(
   mode: "single" | "multi",
   state: FormState,
 ) {
-  const opts = field.options ?? [];
-  const def = field.default;
+  const [opts, def] = [field.options ?? [], field.default];
   if (mode === "single") {
     const s = typeof def === "string" ? def : "";
     if (s && opts.some((o) => o.value === s)) state.answers[field.key] = s;
@@ -78,7 +77,7 @@ function initField(field: PersonalCodingFormField, state: FormState) {
   const def = field.default;
   state.answers[field.key] =
     field.type === "boolean"
-      ? typeof def === "boolean" && def
+      ? def === true
       : field.type === "multiselect"
         ? nonEmptyStrings(def)
             .map((e) => e.trim())
@@ -99,17 +98,14 @@ function resolveScalarField(
   const text = typeof raw === "string" ? raw : "";
   const trimmed = text.trim();
   if (field.type === "multiselect") {
-    const list = [...new Set(splitCustom(text))];
+    const list = [...new Set(splitCSV(text))];
     return { valid: !field.required || list.length > 0, value: list };
   }
   if (field.type === "number" || field.type === "integer") {
     if (!trimmed) return { valid: !field.required, value: undefined };
-    const parsed = Number(trimmed);
-    const ok = Number.isFinite(parsed) && (field.type === "number" || Number.isInteger(parsed));
-    return {
-      valid: ok,
-      value: ok ? (field.type === "integer" ? Math.trunc(parsed) : parsed) : undefined,
-    };
+    const n = Number(trimmed);
+    const ok = Number.isFinite(n) && (field.type === "number" || Number.isInteger(n));
+    return { valid: ok, value: ok ? (field.type === "integer" ? Math.trunc(n) : n) : undefined };
   }
   return {
     valid: !field.required || trimmed.length > 0,
@@ -136,10 +132,7 @@ function resolveField(
   }
   if (mode === "multi") {
     const list = [
-      ...new Set([
-        ...(Array.isArray(raw) ? raw : []),
-        ...(field.custom ? splitCustom(custom) : []),
-      ]),
+      ...new Set([...(Array.isArray(raw) ? raw : []), ...(field.custom ? splitCSV(custom) : [])]),
     ];
     return { valid: !field.required || list.length > 0, value: list };
   }
@@ -548,11 +541,9 @@ export function PersonalCodingChangeReceipt(props: {
                             patch: diff(),
                           }}
                           open
-                          viewed={false}
                           findings={[]}
                           postedComments={[]}
                           readOnly
-                          onToggleViewed={() => {}}
                           onComment={async () => false}
                         />
                       )}

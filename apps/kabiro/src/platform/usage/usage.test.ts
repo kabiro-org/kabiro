@@ -8,7 +8,7 @@ import {
   recordedModelUsage,
   type UsageEntry,
 } from "./journal";
-import { monthLocalBounds } from "./policy-views";
+import { monthLocalBounds } from "./policy";
 
 describe("OpenCode usage accounting", () => {
   const mkEvent = (
@@ -122,7 +122,7 @@ describe("AI SDK usage sink & month bounds", () => {
     const failed = createModelUsage(sink, "openai", abort.signal);
     await failed.begin();
     await failed.finish(true);
-    expect([entries.at(-1)?.source, settled.at(-1)]).toEqual(["unobserved", "failed"]);
+    expect([entries.length, settled.at(-1)]).toEqual([1, "failed"]);
 
     const upserts: Array<Record<string, unknown>> = [];
     let failNext = false;

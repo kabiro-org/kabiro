@@ -9,8 +9,7 @@ import {
 } from "#domain/conversation";
 import { activeRuns } from "../../agents/active-runs";
 import { CommandError } from "../../shared/command-error";
-import { createAttachmentStore } from "./store";
-import { requireReadyProjectAttachmentIn } from "./store-context";
+import { createAttachmentStore, requireReadyProjectAttachmentIn } from "./store";
 
 const LOST_TASK_MSG = "Attachment access no longer owns this task.";
 
@@ -18,26 +17,26 @@ export function createAttachmentTools(
   database: ReturnType<typeof createDatabase>,
   store = createAttachmentStore(database),
 ) {
-  async function withAuthorizedTurn<T>(
+  const withTurn = <T>(
     turnID: string,
-    invalidMessage: string,
-    run: (tx: DbExecutor, scope: { createdBy: string; projectId: string }) => Promise<T>,
-  ): Promise<T> {
+    msg: string,
+    run: (tx: DbExecutor, scope: { userId: string; projectId: string }) => Promise<T>,
+  ) => {
     const active = activeRuns.get(turnID);
-    if (!active) throw new CommandError("forbidden", invalidMessage);
+    if (!active) throw new CommandError("forbidden", msg);
     return database.db.transaction((tx) =>
-      run(tx, { createdBy: active.userId, projectId: active.projectId }),
+      run(tx, { userId: active.userId, projectId: active.projectId }),
     );
-  }
+  };
 
   return {
     tools: () => attachmentToolCatalogue,
     discover: (turnID: string, content: string) =>
-      withAuthorizedTurn(turnID, "Source attachment authority changed.", async (tx, scope) => {
+      withTurn(turnID, "Source attachment authority changed.", async (tx, scope) => {
         for (const id of attachmentIDs(content))
           await requireReadyProjectAttachmentIn(
             tx,
-            scope.createdBy,
+            scope.userId,
             scope.projectId,
             id,
             "not-found",
@@ -47,7 +46,7 @@ export function createAttachmentTools(
     async call(turnID: string, raw: unknown): Promise<BuildBrowserResult> {
       const call = attachmentToolCallInput.parse(raw);
       if (call.name === "attachment_list") {
-        const rows = await withAuthorizedTurn(turnID, LOST_TASK_MSG, (tx, scope) =>
+        const rows = await withTurn(turnID, LOST_TASK_MSG, (tx, scope) =>
           tx
             .select({
               id: attachment.id,
@@ -62,7 +61,7 @@ export function createAttachmentTools(
               and(
                 eq(attachment.projectId, scope.projectId),
                 eq(attachment.state, "ready"),
-                or(eq(attachment.shared, true), eq(attachment.ownerId, scope.createdBy)),
+                or(eq(attachment.shared, true), eq(attachment.ownerId, scope.userId)),
               ),
             )
             .orderBy(asc(attachment.createdAt), asc(attachment.id))
@@ -85,15 +84,15 @@ export function createAttachmentTools(
           ],
         };
       }
-      const asset = await withAuthorizedTurn(turnID, LOST_TASK_MSG, (tx, scope) =>
+      const asset = await withTurn(turnID, LOST_TASK_MSG, (tx, scope) =>
         requireReadyProjectAttachmentIn(
           tx,
-          scope.createdBy,
+          scope.userId,
           scope.projectId,
           call.arguments.id,
           "not-found",
           "Attachment is unavailable in this Project",
-          { includeText: true },
+          true,
         ),
       );
       const { image, mediaType, ...text } = await store.modelReadAsset(
@@ -101,8 +100,6 @@ export function createAttachmentTools(
         call.arguments.page,
         call.arguments.offset,
       );
-      if (image && !mediaType)
-        throw new CommandError("unavailable", "Attachment image format is missing.");
       return {
         content: [
           { type: "text", text: JSON.stringify(text) },

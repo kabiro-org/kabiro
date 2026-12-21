@@ -4,7 +4,6 @@ import type { DbExecutor } from "#db/client";
 import { knowledgePage, project } from "#db/schema";
 import {
   mergeGeneratedDocument,
-  validateWikiGeneration,
   type WikiGenerationOutput,
   type WikiGenerationProgress,
   type WikiPageSnapshot,
@@ -32,7 +31,7 @@ import {
   readProjectKnowledgeState,
 } from "./repository-source";
 
-export type ModelSettingsController = ReturnType<typeof createModelSettingsController>;
+type ModelSettingsController = ReturnType<typeof createModelSettingsController>;
 export type ModelConnectionsController = Pick<
   ReturnType<typeof createModelConnections>,
   "reference" | "resolve"
@@ -52,7 +51,6 @@ type PublishInput = {
   projectID: string;
   userID: string;
   commitSha: string;
-  pages?: WikiPageSnapshot[];
   output: WikiGenerationOutput;
   complete: boolean;
 };
@@ -77,59 +75,13 @@ const pageSnapshotsIn = (db: DbExecutor, projectID: string): Promise<WikiPageSna
     .where(eq(knowledgePage.projectId, projectID))
     .orderBy(asc(knowledgePage.sortOrder), asc(knowledgePage.id));
 
-async function resolveGenerationConnection(
-  database: KnowledgeDatabase,
-  models: ModelSettingsController,
-  generationID: string,
-  attemptId: string,
-  generation: { projectID: string; userID: string; modelId: string | null },
-  modelConnections: ModelConnectionsController = createDefaultModelConnections(database),
-) {
-  const settings = await models.getInherited(generation.projectID, generation.userID);
-  const modelId = generation.modelId ?? settings.projectEffective.planning.modelId;
-  if (!settings.system.models.includes(modelId))
-    throw new Error("Wiki model is no longer approved");
-  const ref = await mutateProjectKnowledgeState(
-    database,
-    generation.projectID,
-    async (state, tx) => {
-      const cur = state.generation;
-      if (!cur || cur.id !== generationID || cur.attemptId !== attemptId)
-        throw new Error("Wiki execution changed");
-      const pinned =
-        cur.modelConnectionId && cur.modelConnectionVersion
-          ? { connectionID: cur.modelConnectionId, version: cur.modelConnectionVersion }
-          : await modelConnections.reference("planning", tx);
-      return {
-        state: {
-          ...state,
-          generation: {
-            ...cur,
-            modelId,
-            modelConnectionId: pinned?.connectionID ?? null,
-            modelConnectionVersion: pinned?.version ?? null,
-            updatedAt: new Date().toISOString(),
-          },
-        },
-        result: pinned,
-      };
-    },
-  );
-  return {
-    modelId,
-    connection: ref
-      ? await modelConnections.resolve(ref.connectionID, ref.version)
-      : installationPlanningConnection(),
-  };
-}
-
 async function updatePublishedPageIn(
   db: DbExecutor,
   input: PublishInput,
   page: PublishInput["output"]["pages"][number],
   prev: { id: string; title: string; body: string; generatedBody: string },
   citations: Array<{ path: string; commitSha: string }>,
-) {
+): Promise<string | undefined> {
   const merged = mergeGeneratedDocument(prev.generatedBody, prev.body, page.body);
   if (merged.conflict)
     throw new WikiGenerationError("conflict", "Wiki generation overlaps human text edits");
@@ -147,13 +99,12 @@ async function updatePublishedPageIn(
         );
     return undefined;
   }
-  const revisionID = crypto.randomUUID();
   await db
     .update(knowledgePage)
     .set({
       title: page.title,
       version: expression`${knowledgePage.version} + 1`,
-      currentRevisionId: revisionID,
+      currentRevisionId: crypto.randomUUID(),
       currentBody: merged.body,
       generatedBody: merged.generatedBody,
       sourceCommitSha: input.commitSha,
@@ -169,16 +120,10 @@ async function updatePublishedPageIn(
       updatedBy: input.userID,
     })
     .where(eq(knowledgePage.id, prev.id));
-  await bindAttachmentReferencesIn(db, {
-    projectId: input.projectID,
-    actorId: input.userID,
-    content: merged.body,
-    shared: true,
-  });
-  return revisionID;
+  return merged.body;
 }
 
-async function upsertPublishedPagesIn(db: DbExecutor, input: PublishInput): Promise<string[]> {
+async function upsertPublishedPagesIn(db: DbExecutor, input: PublishInput): Promise<number> {
   const existing = await db
     .select({
       id: knowledgePage.id,
@@ -198,39 +143,40 @@ async function upsertPublishedPagesIn(db: DbExecutor, input: PublishInput): Prom
     if (!id) throw new Error("Wiki page identity is missing");
     return id;
   };
-  const revIds: string[] = [];
+  let published = 0;
   for (const [index, page] of input.output.pages.entries()) {
     const citations = page.sources.map((path) => ({ path, commitSha: input.commitSha }));
+    let writtenBody: string | undefined;
     if (page.id) {
       const prev = byId.get(page.id);
       if (!prev) throw new Error("Wiki page identity is missing");
-      const revId = await updatePublishedPageIn(db, input, page, prev, citations);
-      if (revId) revIds.push(revId);
-      continue;
+      writtenBody = await updatePublishedPageIn(db, input, page, prev, citations);
+      if (writtenBody === undefined) continue;
+    } else {
+      await db.insert(knowledgePage).values({
+        id: idOf(page.slug),
+        projectId: input.projectID,
+        slug: page.slug,
+        title: page.title,
+        currentRevisionId: crypto.randomUUID(),
+        currentBody: page.body,
+        generatedBody: page.body,
+        sourceCommitSha: input.commitSha,
+        citations,
+        createdBy: input.userID,
+        updatedBy: input.userID,
+        sortOrder: existing.length + index,
+        icon: page.icon ?? "knowledge",
+      });
+      writtenBody = page.body;
     }
-    const revisionID = crypto.randomUUID();
-    await db.insert(knowledgePage).values({
-      id: idOf(page.slug),
-      projectId: input.projectID,
-      slug: page.slug,
-      title: page.title,
-      currentRevisionId: revisionID,
-      currentBody: page.body,
-      generatedBody: page.body,
-      sourceCommitSha: input.commitSha,
-      citations,
-      createdBy: input.userID,
-      updatedBy: input.userID,
-      sortOrder: existing.length + index,
-      icon: page.icon ?? "knowledge",
-    });
     await bindAttachmentReferencesIn(db, {
       projectId: input.projectID,
       actorId: input.userID,
-      content: page.body,
+      content: writtenBody,
       shared: true,
     });
-    revIds.push(revisionID);
+    published++;
   }
   for (const page of input.output.pages)
     if (!page.id && page.parentSlug)
@@ -238,7 +184,7 @@ async function upsertPublishedPagesIn(db: DbExecutor, input: PublishInput): Prom
         .update(knowledgePage)
         .set({ parentId: idOf(page.parentSlug) })
         .where(eq(knowledgePage.id, idOf(page.slug)));
-  return revIds;
+  return published;
 }
 
 export async function publishWikiPackage(database: KnowledgeDatabase, input: PublishInput) {
@@ -251,7 +197,7 @@ export async function publishWikiPackage(database: KnowledgeDatabase, input: Pub
         const activeGen = state.generation;
         if (!activeGen || !isRunningGen(activeGen, input.generationID, input.attemptID))
           throw new Error("Wiki execution no longer owns publication");
-        const revIds = await upsertPublishedPagesIn(db, input);
+        const count = await upsertPublishedPagesIn(db, input);
         const now = new Date().toISOString();
         return {
           state: {
@@ -261,7 +207,7 @@ export async function publishWikiPackage(database: KnowledgeDatabase, input: Pub
               : state.lastSucceededCommitSha,
             generation: {
               ...activeGen,
-              pageCount: (activeGen.pageCount ?? 0) + revIds.length,
+              pageCount: (activeGen.pageCount ?? 0) + count,
               progress:
                 input.complete && activeGen.progress
                   ? {
@@ -316,7 +262,8 @@ function updateCurrentGeneration<T = undefined>(
 }
 
 export async function executeWikiGeneration(deps: WikiGenerationDeps, generationID: string) {
-  const { database, repository, models, modelConnections, generationAgent, signal } = deps;
+  const { database, repository, models, generationAgent, signal } = deps;
+  const modelConnections = deps.modelConnections ?? createDefaultModelConnections(database);
   const attemptId = crypto.randomUUID();
   let failureCode: WikiFailureCode = "auth-or-model";
   let claimedProjectID: string | undefined;
@@ -354,14 +301,39 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
     await database.db.transaction((tx) =>
       projectAuthorityIn(tx, generation.userID, generation.projectID),
     );
-    const { modelId, connection } = await resolveGenerationConnection(
+    const settings = await models.getInherited(generation.projectID, generation.userID);
+    const modelId = generation.modelId ?? settings.projectEffective.planning.modelId;
+    if (!settings.system.models.includes(modelId))
+      throw new Error("Wiki model is no longer approved");
+    const ref = await mutateProjectKnowledgeState(
       database,
-      models,
-      generationID,
-      attemptId,
-      generation,
-      modelConnections,
+      generation.projectID,
+      async (state, tx) => {
+        const cur = state.generation;
+        if (!cur || cur.id !== generationID || cur.attemptId !== attemptId)
+          throw new Error("Wiki execution changed");
+        const pinned =
+          cur.modelConnectionId && cur.modelConnectionVersion
+            ? { connectionID: cur.modelConnectionId, version: cur.modelConnectionVersion }
+            : await modelConnections.reference("planning", tx);
+        return {
+          state: {
+            ...state,
+            generation: {
+              ...cur,
+              modelId,
+              modelConnectionId: pinned?.connectionID ?? null,
+              modelConnectionVersion: pinned?.version ?? null,
+              updatedAt: new Date().toISOString(),
+            },
+          },
+          result: pinned,
+        };
+      },
     );
+    const connection = ref
+      ? await modelConnections.resolve(ref.connectionID, ref.version)
+      : installationPlanningConnection();
     signal.throwIfAborted();
     failureCode = "source";
     const pages = await pageSnapshotsIn(database.db, generation.projectID);
@@ -375,28 +347,12 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
       curGen.sourceCommitSha !== generation.commitSha
     )
       throw new Error("Wiki execution no longer owns analysis");
-    const completedPageIDs = curGen.pageCount
-      ? (
-          await database.db
-            .select({ id: knowledgePage.id })
-            .from(knowledgePage)
-            .where(
-              and(
-                eq(knowledgePage.projectId, generation.projectID),
-                eq(knowledgePage.state, "active"),
-                eq(knowledgePage.sourceCommitSha, generation.commitSha),
-              ),
-            )
-            .orderBy(asc(knowledgePage.id))
-        ).map((p) => p.id)
-      : [];
     const bundle = await repository.sourceBundle(generation.projectID, generation.commitSha, pages);
     const publishPkg = (out: WikiGenerationOutput, complete: boolean) =>
       publishWikiPackage(database, {
         generationID,
         attemptID: attemptId,
         ...generation,
-        pages,
         output: out,
         complete,
       });
@@ -409,7 +365,6 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
       modelId,
       connection,
       pages,
-      completedPageIDs,
       inventory: bundle.candidates,
       changedPaths: bundle.changedPaths,
       sources: bundle.sources,
@@ -439,12 +394,10 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
         }),
       publish: async (out) => {
         signal.throwIfAborted();
-        validateWikiGeneration(out, pages, bundle.readPaths());
         pages.splice(0, pages.length, ...(await publishPkg(out, false)));
         return pages;
       },
     });
-    if (output.pages.length > 0) validateWikiGeneration(output, pages, bundle.readPaths());
     failureCode = "source";
     await repository.verifyHead(
       bundle.project.repository,
@@ -461,11 +414,7 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
       claimedProjectID,
       generationID,
       { states: ["pending", "running"], attemptId },
-      (now) => ({
-        state: "failed",
-        failure: failureCode,
-        completedAt: now,
-      }),
+      (now) => ({ state: "failed", failure: failureCode, completedAt: now }),
     );
   }
 }

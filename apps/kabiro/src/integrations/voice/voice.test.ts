@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createVoiceRoutes, MAX_VOICE_BYTES } from "./routes";
 
-const voiceRecorderPath = new URL("./voice-recorder.ts", import.meta.url).pathname;
+const voiceInputPath = new URL("./voice-recorder.ts", import.meta.url).pathname;
 
 async function runBrowserCondition(script: string) {
   const child = Bun.spawn(
@@ -103,22 +103,15 @@ describe("voice HTTP routes", () => {
   });
 });
 
-describe("voice waveform level meter", () => {
-  test.each([
-    [false, "cancel"],
-    [false, "finish"],
-    [false, "dispose"],
-    [true, "cancel"],
-  ] as const)(
-    "reducedMotion=%s mode=%s cleans up AudioContext & rAF",
-    async (reducedMotion, mode) => {
+describe("voice dictation lifecycle", () => {
+  test.each(["cancel", "finish", "dispose"] as const)(
+    "mode=%s stops microphone tracks cleanly",
+    async (mode) => {
       await runBrowserCondition(`
       import assert from "node:assert/strict";
       import { createRoot, flush } from "solid-js";
-      import { useVoiceDictation } from ${JSON.stringify(voiceRecorderPath)};
-      const frames = new Map(); const cancelled = []; const bins = new Uint8Array(32);
-      bins[2] = 0; bins[5] = 90; bins[9] = 180; bins[13] = 255;
-      let nextFrame = 1, created = 0, closed = 0, tracks = 0;
+      import { useVoiceDictation } from ${JSON.stringify(voiceInputPath)};
+      let tracks = 0;
       globalThis.MediaRecorder = class {
         state = "inactive"; mimeType = "audio/webm";
         static isTypeSupported = () => true;
@@ -130,32 +123,18 @@ describe("voice waveform level meter", () => {
           this.onstop?.();
         }
       };
-      globalThis.AudioContext = class {
-        constructor() { created++; }
-        createAnalyser() { return { frequencyBinCount: 32, fftSize: 64, getByteFrequencyData: (t) => t.set(bins) }; }
-        createMediaStreamSource() { return { connect() {} }; }
-        close() { closed++; return Promise.resolve(); }
-      };
-      globalThis.window = { addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: ${reducedMotion} }) };
+      globalThis.window = { addEventListener() {}, removeEventListener() {} };
       globalThis.navigator = { language: "en-US", mediaDevices: { getUserMedia: () => Promise.resolve({ getTracks: () => [{ stop() { tracks++; } }] }) } };
-      globalThis.requestAnimationFrame = (cb) => { const id = nextFrame++; frames.set(id, cb); return id; };
-      globalThis.cancelAnimationFrame = (id) => { cancelled.push(id); frames.delete(id); };
       globalThis.fetch = (u) => Promise.resolve(Response.json(String(u).includes("/status") ? { available: true, mode: "cluster", maxBytes: ${MAX_VOICE_BYTES}, maxSeconds: 180 } : { text: "hello world" }));
       let dispose; const transcripts = [];
       const voice = createRoot((end) => { dispose = end; return useVoiceDictation({ disabled: () => false, contextHint: () => undefined, onTranscript: (t) => transcripts.push(t) }); });
       flush(); await Bun.sleep(10); flush();
       voice.start(); await Bun.sleep(10); flush();
       assert.equal(voice.phase(), "recording");
-      if (${reducedMotion}) assert.equal(created, 0);
-      else {
-        const [id, cb] = [...frames.entries()][0]; frames.delete(id); cb(16); flush();
-        assert.deepEqual(voice.levels(), [0.2, 0.5, 1, 1]);
-      }
       if (${JSON.stringify(mode)} === "cancel") { voice.cancel(); flush(); dispose(); }
       else if (${JSON.stringify(mode)} === "finish") { voice.finish(); await Bun.sleep(10); flush(); assert.deepEqual(transcripts, ["hello world"]); dispose(); }
       else { dispose(); flush(); }
       assert.equal(tracks, 1);
-      if (!${reducedMotion}) { assert.equal(closed, 1); assert.ok(cancelled.length > 0); assert.equal(frames.size, 0); }
     `);
     },
   );

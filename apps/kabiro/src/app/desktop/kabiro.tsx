@@ -1,7 +1,6 @@
 import { useRouter } from "@tanstack/solid-router";
 import { createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import { epicProposalInput, type StudioFocus } from "#domain/conversation";
-import { createConversationSelection } from "../../agents/orchestrator/selection";
 import { createWorkspaceState } from "../../coding/workspace/state";
 import type { InboxItem } from "../../planning/inbox/contracts";
 import { repositoryBrowserURL } from "../../planning/knowledge/source-link";
@@ -13,7 +12,7 @@ import type { UserProfileSnapshot } from "../../platform/access/profile-settings
 import { startPersonalWorkspace } from "../../platform/server-functions/coding";
 import { getPlanningTrash } from "../../platform/server-functions/planning";
 import { getModelAvailability } from "../../platform/server-functions/platform";
-import { createProjectSetupInteraction } from "../../platform/setup/interaction";
+import { createProjectSetupInteraction } from "../../platform/setup/panel";
 import { plainErrorFor } from "../../shared/command-error";
 import type { Bootstrap, BootstrapAttachmentLimits } from "../bootstrap/contracts";
 import { t } from "../i18n/client";
@@ -26,7 +25,7 @@ import { createAsyncRead, createPreloadStore, toPlanningResult } from "../realti
 import { notify } from "../ui/toast";
 import { createAssistantPresentation } from "./assistant-presentation";
 import { createBoardProjection } from "./board-projection";
-import { createConversationState } from "./conversation-state";
+import { createConversationSelection, createConversationState } from "./conversation-state";
 import {
   createDesktopWorkspaceStore,
   DesktopShellContext,

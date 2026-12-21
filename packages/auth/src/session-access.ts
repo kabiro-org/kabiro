@@ -1,14 +1,25 @@
+import { createHash, randomBytes } from "node:crypto";
 import { APIError } from "better-auth";
-import { and, DrizzleQueryError, eq, sql as expression, gt, isNull, ne, or } from "drizzle-orm";
+import {
+  and,
+  desc,
+  DrizzleQueryError,
+  eq,
+  sql as expression,
+  gt,
+  isNull,
+  lt,
+  ne,
+  or,
+} from "drizzle-orm";
 import { notifyUserInboxInvalidation } from "#db/invalidation";
-import { authAccount, authSession, authUser } from "#db/schema";
+import { authAccount, authSession, authUser, personalAccessToken } from "#db/schema";
 import {
   type AuthDatabase,
   checkPasswordChange,
   developmentAdministratorPassword,
   emergencyAdministratorID,
   type IdentityPolicy,
-  isSessionPolicyDisallowed,
   PasswordChangeError,
   passwordChangeMessage,
 } from "./policy";
@@ -16,24 +27,41 @@ import type { KabiroBetterAuth } from "./server";
 
 type SessionPolicyInput = { readonly companySignIn?: boolean; readonly provider?: unknown };
 
-export function activeSessionPolicyWhere(
-  userId: string,
-  policy: SessionPolicyInput | undefined,
-  sessionId?: string,
-) {
-  const restricted =
-    Boolean(policy?.companySignIn || policy?.provider) && userId !== emergencyAdministratorID;
-  return and(
-    ...(sessionId !== undefined ? [eq(authSession.id, sessionId)] : []),
-    eq(authSession.userId, userId),
-    gt(authSession.expiresAt, expression`now()`),
-    ...(restricted ? [ne(authSession.loginMethod, "password")] : []),
-    or(
-      ne(authSession.loginMethod, "sso"),
-      gt(authSession.authenticatedAt, expression`now()-interval '24 hours'`),
-    ),
-  );
+const PAT_PREFIX = "kabiro_pat_";
+const ALLOWED_SCOPES = new Set(["kabiro:read", "kabiro:work"]);
+
+export type PersonalAccessTokenSummary = {
+  id: string;
+  name: string;
+  prefix: string;
+  scopes: string[];
+  createdAt: string;
+  lastUsedAt: string | null;
+  expiresAt: string | null;
+};
+
+export const hashPersonalAccessToken = (raw: string) =>
+  createHash("sha256").update(raw).digest("hex");
+
+export function extractBearerToken(request: Request): string | null {
+  const token = /^Bearer\s+(\S+)$/i.exec((request.headers.get("authorization") ?? "").trim())?.[1];
+  return token?.startsWith(PAT_PREFIX) ? token : null;
 }
+
+const toTokenSummary = (row: {
+  id: string;
+  name: string;
+  prefix: string;
+  scopes: string[];
+  createdAt: Date;
+  lastUsedAt: Date | null;
+  expiresAt: Date | null;
+}): PersonalAccessTokenSummary => ({
+  ...row,
+  createdAt: row.createdAt.toISOString(),
+  lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
+  expiresAt: row.expiresAt?.toISOString() ?? null,
+});
 
 export async function hasActivePolicySession(
   db: AuthDatabase["db"],
@@ -44,7 +72,19 @@ export async function hasActivePolicySession(
     requireAccountActive?: boolean;
   },
 ): Promise<boolean> {
-  const baseWhere = activeSessionPolicyWhere(input.userId, input.policy, input.sessionId);
+  const restricted =
+    Boolean(input.policy?.companySignIn || input.policy?.provider) &&
+    input.userId !== emergencyAdministratorID;
+  const baseWhere = and(
+    ...(input.sessionId !== undefined ? [eq(authSession.id, input.sessionId)] : []),
+    eq(authSession.userId, input.userId),
+    gt(authSession.expiresAt, expression`now()`),
+    ...(restricted ? [ne(authSession.loginMethod, "password")] : []),
+    or(
+      ne(authSession.loginMethod, "sso"),
+      gt(authSession.authenticatedAt, expression`now()-interval '24 hours'`),
+    ),
+  );
   const [row] = input.requireAccountActive
     ? await db
         .select({ id: authSession.id })
@@ -75,8 +115,7 @@ export function createSessionAccessHelpers(deps: {
   return {
     async session(request: Request) {
       const resolved = await auth.api.getSession({ headers: request.headers });
-      if (!resolved || isSessionPolicyDisallowed(resolved.session, resolved.user.id, policy))
-        return null;
+      if (!resolved) return null;
       return {
         ...resolved,
         systemManager: Boolean(
@@ -208,6 +247,108 @@ export function createSessionAccessHelpers(deps: {
             .where(and(eq(authSession.userId, userID), ne(authSession.id, sessionID)));
         })
         .catch(authWriteFailure);
+    },
+    async createPersonalAccessToken(input: {
+      userId: string;
+      name: string;
+      scopes?: readonly string[] | undefined;
+      expiresInDays?: number | undefined;
+    }): Promise<PersonalAccessTokenSummary & { token: string }> {
+      const scopes = (input.scopes?.length ? input.scopes : ["kabiro:read", "kabiro:work"]).filter(
+        (s) => ALLOWED_SCOPES.has(s),
+      );
+      if (!scopes.includes("kabiro:read")) scopes.unshift("kabiro:read");
+      const raw = `${PAT_PREFIX}${randomBytes(24).toString("hex")}`;
+      const [row] = await db
+        .insert(personalAccessToken)
+        .values({
+          id: crypto.randomUUID(),
+          userId: input.userId,
+          name: input.name.trim().slice(0, 120) || "MCP access token",
+          prefix: raw.slice(0, PAT_PREFIX.length + 8),
+          tokenHash: hashPersonalAccessToken(raw),
+          scopes,
+          expiresAt:
+            input.expiresInDays && input.expiresInDays > 0
+              ? new Date(Date.now() + input.expiresInDays * 86_400_000)
+              : null,
+        })
+        .returning();
+      if (!row) throw new Error("Personal access token was not persisted");
+      return { ...toTokenSummary(row), token: raw };
+    },
+    async listPersonalAccessTokens(userId: string): Promise<PersonalAccessTokenSummary[]> {
+      const rows = await db
+        .select({
+          id: personalAccessToken.id,
+          name: personalAccessToken.name,
+          prefix: personalAccessToken.prefix,
+          scopes: personalAccessToken.scopes,
+          createdAt: personalAccessToken.createdAt,
+          lastUsedAt: personalAccessToken.lastUsedAt,
+          expiresAt: personalAccessToken.expiresAt,
+        })
+        .from(personalAccessToken)
+        .where(and(eq(personalAccessToken.userId, userId), isNull(personalAccessToken.revokedAt)))
+        .orderBy(desc(personalAccessToken.createdAt));
+      return rows.map(toTokenSummary);
+    },
+    async revokePersonalAccessToken(userId: string, tokenId: string): Promise<boolean> {
+      const [revoked] = await db
+        .update(personalAccessToken)
+        .set({ revokedAt: new Date() })
+        .where(
+          and(
+            eq(personalAccessToken.id, tokenId),
+            eq(personalAccessToken.userId, userId),
+            isNull(personalAccessToken.revokedAt),
+          ),
+        )
+        .returning({ id: personalAccessToken.id });
+      return Boolean(revoked);
+    },
+    async mcpSession(request: Request): Promise<{ userID: string; scopes: string[] }> {
+      const raw = extractBearerToken(request);
+      if (!raw) throw new Error("Missing Kabiro personal access token");
+      const now = new Date();
+      const [row] = await db
+        .select({
+          id: personalAccessToken.id,
+          userId: personalAccessToken.userId,
+          scopes: personalAccessToken.scopes,
+          disabledAt: authUser.disabledAt,
+        })
+        .from(personalAccessToken)
+        .innerJoin(authUser, eq(authUser.id, personalAccessToken.userId))
+        .where(
+          and(
+            eq(personalAccessToken.tokenHash, hashPersonalAccessToken(raw)),
+            isNull(personalAccessToken.revokedAt),
+            or(isNull(personalAccessToken.expiresAt), gt(personalAccessToken.expiresAt, now)),
+          ),
+        )
+        .limit(1);
+      if (!row || row.disabledAt) throw new Error("Invalid or revoked Kabiro access token");
+      if (
+        policy.provider &&
+        row.userId !== emergencyAdministratorID &&
+        !(await hasActivePolicySession(db, { userId: row.userId, policy }))
+      )
+        throw new Error("Active company sign-in session required for MCP access");
+      void db
+        .update(personalAccessToken)
+        .set({ lastUsedAt: now })
+        .where(
+          and(
+            eq(personalAccessToken.id, row.id),
+            or(
+              isNull(personalAccessToken.lastUsedAt),
+              lt(personalAccessToken.lastUsedAt, new Date(now.getTime() - 5 * 60_000)),
+            ),
+          ),
+        )
+        .catch(() => {});
+      return { userID: row.userId, scopes: row.scopes };
     },
   };
 }

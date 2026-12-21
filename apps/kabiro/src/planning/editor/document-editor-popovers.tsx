@@ -4,27 +4,10 @@ import { type TranslationKey, t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Icon, type IconName } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
-import {
-  Menu,
-  MenuContent,
-  MenuGroup,
-  MenuGroupLabel,
-  MenuItem,
-  MenuSeparator,
-  MenuTrigger,
-} from "../../app/ui/menu";
 import { bindSurfaceLayer } from "../../app/ui/popover";
-import { VoiceInputButton } from "../../integrations/voice/client";
-import {
-  type BlockAction,
-  type BlockHandleInfo,
-  type DocumentActiveMarks,
-  type DocumentBlock,
-  type DocumentFormat,
-  type DocumentSlashItem,
-  type EditorRectangle,
-  editorPopoverPosition,
-} from "./document-model";
+import { VoiceInputButton } from "../../integrations/voice/voice-input";
+import type { DocumentActiveMarks, DocumentFormat, DocumentSlashItem } from "./document-editor";
+import { type EditorRectangle, editorPopoverPosition } from "./document-model";
 
 export const isLinkShortcut = (e: KeyboardEvent): boolean =>
   (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k";
@@ -43,21 +26,87 @@ const MARK_BTNS: ReadonlyArray<
   ["strike", "tickets.editorFormatStrike", "strike"],
   ["code", "common.code", "code"],
 ];
-const TURN_INTO: ReadonlyArray<readonly [DocumentBlock, TranslationKey]> = [
-  ["paragraph", "tickets.blockParagraph"],
-  ["heading-1", "tickets.blockHeading1"],
-  ["heading-2", "tickets.blockHeading2"],
-  ["heading-3", "tickets.blockHeading3"],
-  ["bullet-list", "tickets.blockBulletList"],
-  ["checklist", "tickets.blockChecklist"],
-  ["callout", "tickets.blockCallout"],
-  ["toggle", "tickets.blockToggle"],
-  ["code-block", "tickets.blockCodeBlock"],
-];
 const TOOLBAR_BTN =
   "selection-toolbar-btn h-[var(--editor-format-control-height)] min-h-0 min-w-[var(--editor-format-control-height)] px-1.5 text-xs font-semibold text-ink aria-pressed:bg-accent aria-pressed:text-river-deep";
-const GUTTER_BTN =
-  "inline-grid size-6 min-h-0 min-w-0 cursor-pointer place-items-center rounded-xs border-0 bg-transparent p-0 text-ink-faint shadow-none hover:bg-row-hover hover:text-ink [&_svg]:size-3.5";
+
+export function bindEditorPopover(options: {
+  element: HTMLElement;
+  root: HTMLElement;
+  anchor: () => EditorRectangle | undefined;
+  preferBelow: () => boolean;
+  onDismiss: () => void;
+  shouldKeepOpen?: () => boolean;
+}) {
+  const place = () => {
+    const anchor = options.anchor();
+    if (!anchor || !options.element.isConnected) return;
+    const [origin, size, preferBelow] = [
+      options.root.getBoundingClientRect(),
+      options.element.getBoundingClientRect(),
+      options.preferBelow(),
+    ];
+    const pos = editorPopoverPosition({
+      anchor,
+      bounds: { left: 8, top: 8, right: window.innerWidth - 8, bottom: window.innerHeight - 8 },
+      width: size.width,
+      height: size.height,
+      gap: 8,
+      preferBelow,
+      align:
+        preferBelow || options.element.classList.contains("is-link-editing") ? "start" : "center",
+    });
+    options.element.style.left = `${pos.left - origin.left}px`;
+    options.element.style.top = `${pos.top - origin.top}px`;
+    options.element.setAttribute("data-placement", "floating");
+    options.element.setAttribute("data-positioned", "true");
+  };
+  queueMicrotask(place);
+  window.addEventListener("resize", place, { passive: true });
+  const unbind = bindSurfaceLayer(options.element, {
+    onDismiss: () => !options.shouldKeepOpen?.() && options.onDismiss(),
+    closeOnFocusOut: false,
+    autoFocus: false,
+  });
+  return {
+    place: () => queueMicrotask(place),
+    dispose: () => {
+      window.removeEventListener("resize", place);
+      unbind();
+    },
+  };
+}
+
+export function handleSlashMenuKeyDown<T>(
+  event: KeyboardEvent,
+  options: {
+    items: readonly T[];
+    activeIndex: number;
+    setActiveIndex: (n: number) => void;
+    onSelect: (item: T) => void;
+    onClose: () => void;
+  },
+): boolean {
+  if (event.isComposing) return false;
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    if (options.items.length)
+      options.setActiveIndex(
+        (options.activeIndex + (event.key === "ArrowDown" ? 1 : -1) + options.items.length) %
+          options.items.length,
+      );
+    return true;
+  }
+  if (event.key === "Enter" || event.key === "Escape") {
+    event.preventDefault();
+    if (event.key === "Escape") options.onClose();
+    else {
+      const chosen = options.items[options.activeIndex] ?? options.items[0];
+      if (chosen) options.onSelect(chosen);
+    }
+    return true;
+  }
+  return false;
+}
 
 function DocumentLinkEditor(props: {
   initialHref?: string | null | undefined;
@@ -133,87 +182,6 @@ function DocumentLinkEditor(props: {
       </Show>
     </form>
   );
-}
-
-export function bindEditorPopover(options: {
-  element: HTMLElement;
-  anchor: () => EditorRectangle | undefined;
-  root: HTMLElement;
-  preferBelow: () => boolean;
-  onDismiss: () => void;
-  shouldKeepOpen?: () => boolean;
-}) {
-  const place = () => {
-    const anchor = options.anchor();
-    if (!anchor || !options.element.isConnected) return;
-    const [origin, size, preferBelow] = [
-      options.root.getBoundingClientRect(),
-      options.element.getBoundingClientRect(),
-      options.preferBelow(),
-    ];
-    const pos = editorPopoverPosition({
-      anchor,
-      bounds: { left: 8, top: 8, right: window.innerWidth - 8, bottom: window.innerHeight - 8 },
-      width: size.width,
-      height: size.height,
-      gap: 8,
-      preferBelow,
-      align:
-        preferBelow || options.element.classList.contains("is-link-editing") ? "start" : "center",
-    });
-    options.element.style.left = `${pos.left - origin.left}px`;
-    options.element.style.top = `${pos.top - origin.top}px`;
-    options.element.setAttribute("data-placement", "floating");
-    options.element.setAttribute("data-positioned", "true");
-  };
-  queueMicrotask(place);
-  window.addEventListener("resize", place, { passive: true });
-  const unbindLayer = bindSurfaceLayer(options.element, {
-    onDismiss: () => !options.shouldKeepOpen?.() && options.onDismiss(),
-    closeOnFocusOut: false,
-    autoFocus: false,
-  });
-  return {
-    place: () => queueMicrotask(place),
-    dispose: () => {
-      window.removeEventListener("resize", place);
-      unbindLayer();
-    },
-  };
-}
-
-export function handleSlashMenuKeyDown<T>(
-  event: KeyboardEvent,
-  options: {
-    items: readonly T[];
-    activeIndex: number;
-    setActiveIndex: (n: number) => void;
-    onSelect: (item: T) => void;
-    onClose: () => void;
-  },
-): boolean {
-  if (event.isComposing) return false;
-  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-    event.preventDefault();
-    if (options.items.length)
-      options.setActiveIndex(
-        (options.activeIndex + (event.key === "ArrowDown" ? 1 : -1) + options.items.length) %
-          options.items.length,
-      );
-    return true;
-  }
-  if (event.key === "Enter") {
-    event.preventDefault();
-    const chosen = options.items[options.activeIndex] ?? options.items[0];
-    if (chosen) options.onSelect(chosen);
-    return true;
-  }
-  if (event.key === "Escape") {
-    event.preventDefault();
-    options.onClose();
-    return true;
-  }
-  return false;
 }
 
 export function DocumentSelectionToolbar(props: {
@@ -370,84 +338,6 @@ export function DocumentSlashMenu<T extends DocumentSlashItem>(props: {
           {t("tickets.editorNoMatchingBlocks")}
         </small>
       </Show>
-    </div>
-  );
-}
-
-export function EditorBlockGutter(props: {
-  block: BlockHandleInfo;
-  menuOpen: boolean;
-  onMenuOpenChange(open: boolean): void;
-  onAdd(): void;
-  onAction(action: BlockAction): void;
-}) {
-  return (
-    <div
-      class="editor-block-gutter absolute -left-13 z-3 hidden items-center gap-0.5 pr-1 select-none md:flex"
-      style={{ top: `${Math.max(0, props.block.top)}px` }}
-      contenteditable={false}
-    >
-      <button
-        type="button"
-        class={GUTTER_BTN}
-        aria-label={t("tickets.editorAddBlock")}
-        title={t("tickets.editorAddBlock")}
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={() => props.onAdd()}
-      >
-        <Icon name="plus" />
-      </button>
-      <Menu open={props.menuOpen} onOpenChange={props.onMenuOpenChange}>
-        <MenuTrigger
-          class={GUTTER_BTN}
-          aria-label={t("tickets.editorBlockActions")}
-          title={t("tickets.editorBlockActions")}
-          onMouseDown={(e) => e.preventDefault()}
-        >
-          <Icon name="grip-vertical" />
-        </MenuTrigger>
-        <MenuContent
-          class="w-48"
-          align="start"
-          side="bottom"
-          aria-label={t("tickets.editorBlockActions")}
-        >
-          <Show when={props.block.canTurnInto !== false}>
-            <MenuGroup>
-              <MenuGroupLabel>{t("tickets.editorTurnInto")}</MenuGroupLabel>
-              <For each={TURN_INTO}>
-                {([blockId, labelKey]) => (
-                  <MenuItem
-                    value={`turn:${blockId}`}
-                    onSelect={() => props.onAction({ turnInto: blockId })}
-                  >
-                    {t(labelKey)}
-                  </MenuItem>
-                )}
-              </For>
-            </MenuGroup>
-            <MenuSeparator />
-          </Show>
-          <MenuGroup>
-            <Show when={props.block.index > 0}>
-              <MenuItem value="move-up" onSelect={() => props.onAction("move-up")}>
-                {t("tickets.editorMoveUp")}
-              </MenuItem>
-            </Show>
-            <Show when={props.block.index < props.block.count - 1}>
-              <MenuItem value="move-down" onSelect={() => props.onAction("move-down")}>
-                {t("tickets.editorMoveDown")}
-              </MenuItem>
-            </Show>
-            <MenuItem value="duplicate" onSelect={() => props.onAction("duplicate")}>
-              {t("tickets.editorDuplicateBlock")}
-            </MenuItem>
-            <MenuItem value="delete" data-danger="true" onSelect={() => props.onAction("delete")}>
-              {t("tickets.editorDeleteBlock")}
-            </MenuItem>
-          </MenuGroup>
-        </MenuContent>
-      </Menu>
     </div>
   );
 }

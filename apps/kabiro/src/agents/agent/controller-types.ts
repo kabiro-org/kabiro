@@ -13,12 +13,7 @@ import {
 } from "../../shared/command-error";
 import type { ActiveRun } from "../active-runs";
 import type { createBuildBrowserController } from "./browser-controller";
-import {
-  connectOpenCodeBrowser,
-  connectOpenCodeSources,
-  type createOpenCodeClient,
-  syncOpenCodeInputGuidance,
-} from "./opencode-adapter";
+import { connectOpenCodeBrowser, type createOpenCodeClient } from "./opencode-adapter";
 import type { createSessionArchives } from "./session-archive";
 
 export type Database = ReturnType<typeof createDatabase>;
@@ -26,17 +21,6 @@ export type RuntimeController = {
   startPersisted(changeID: string, userID: string): Promise<RuntimeAttemptView | null>;
   get?(attemptID: string): Promise<RuntimeAttemptView | null>;
   processAction?: ReturnType<typeof createRuntimeController>["processAction"];
-};
-export type TurnMcpBinding = {
-  admitMcpIn?: (
-    database: Database,
-    tx: DbExecutor,
-    turnId: string,
-    projectId: string,
-    userId: string,
-    role: "planning" | "build",
-    personal: boolean,
-  ) => Promise<unknown>;
 };
 export type BuildIntent = {
   turnID: string;
@@ -167,7 +151,6 @@ export async function prepareOpenCodeTurnSession(params: {
 }): Promise<void> {
   const { client, intent, browser, turnID, isReview } = params;
   await Promise.all([
-    syncOpenCodeInputGuidance(client, intent),
     ...(isReview
       ? [
           client.session.instructions.entry.put({
@@ -179,13 +162,7 @@ export async function prepareOpenCodeTurnSession(params: {
       : []),
     (async () => {
       const grant = await browser?.prepare(turnID);
-      if (!grant) return;
-      await Promise.all([
-        connectOpenCodeBrowser(client, grant.runtimeEndpoint, grant.runtimeBearer),
-        ...(isReview
-          ? []
-          : [connectOpenCodeSources(client, grant.runtimeEndpoint, grant.runtimeBearer)]),
-      ]);
+      if (grant) await connectOpenCodeBrowser(client, grant.runtimeEndpoint, grant.runtimeBearer);
     })(),
     params.afterConfirm?.(),
   ]);

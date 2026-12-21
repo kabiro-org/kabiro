@@ -12,12 +12,7 @@ import {
   personalModelInput,
   projectModelInput,
 } from "#domain/models";
-import {
-  libraryCoverInput,
-  skillChoiceInput,
-  skillLibrarySaveInput,
-  skillRoleInput,
-} from "#domain/skills-and-mcp";
+import { skillChoiceInput, skillLibrarySaveInput, skillRoleInput } from "#domain/skills-and-mcp";
 import {
   conversationObserveInput,
   conversationReadInput,
@@ -61,7 +56,7 @@ export const sendCodingPrompt = createServerFn({ method: "POST" })
   .validator(idWith(changeAgentPromptInput))
   .handler(run((kabiro, a, d) => kabiro.agent.prompt(a, d.id, d.input)));
 
-// Conversations & Repository Audit
+// Conversations
 export const getConversation = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator(convIn)
@@ -86,10 +81,6 @@ export const stopConversationTurn = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(idWith(conversationObserveInput))
   .handler(run((kabiro, a, d) => kabiro.conversations.stop(a, d.id, d.input)));
-export const runRepositoryAudit = createServerFn({ method: "POST" })
-  .middleware([writeMiddleware])
-  .validator(id)
-  .handler(run((kabiro, a, d) => kabiro.learning.auditRepository(a, d)));
 
 // Models
 export const getModelSettings = createServerFn({ method: "POST" })
@@ -147,7 +138,3 @@ export const saveSkillChoice = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(v(skillChoiceInput))
   .handler(run((kabiro, a, d) => kabiro.skills.chooseLibrary(d, a, d.projectId)));
-export const saveSkillCover = createServerFn({ method: "POST" })
-  .middleware([writeMiddleware])
-  .validator(v(libraryCoverInput))
-  .handler(run((kabiro, a, d) => kabiro.skills.library.saveCover(d, a)));

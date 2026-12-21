@@ -18,7 +18,6 @@ import { createRuntimeAccess } from "../../apps/kabiro/src/platform/access/runti
 import {
   createAccessRevocation,
   createAccessService,
-  createMembershipCommands,
 } from "../../apps/kabiro/src/platform/access/service";
 import { oidcProviderFixture } from "../fixtures/auth-providers";
 import { fixture } from "../fixtures/change-agent-turns";
@@ -63,49 +62,7 @@ test(
         membership: false,
       });
 
-      // 1. Role boundaries & last-manager concurrent serialization.
-      const memberships = createMembershipCommands(database);
-      await memberships.change({
-        projectID,
-        actorID: adminID,
-        target: { email: leadEmail, role: "product-contributor", manageProject: true },
-      });
-      await expect(
-        memberships.change({
-          projectID,
-          actorID: leadID,
-          target: { email: leadEmail, role: "developer", manageProject: true },
-        }),
-      ).rejects.toThrow();
-      await memberships.change({
-        projectID,
-        actorID: leadID,
-        target: { email: devEmail, role: "developer", manageProject: false },
-      });
-      await memberships.change({
-        projectID,
-        actorID: leadID,
-        target: { email: otherEmail, role: "product-contributor", manageProject: true },
-      });
-      expect([
-        await canDevelopIn(database.db, leadID, projectID),
-        await canDevelopIn(database.db, devID, projectID),
-      ]).toEqual([false, true]);
-      await expect(projectDevelopmentAuthorityIn(database.db, leadID, projectID)).rejects.toThrow(
-        "Developer access required",
-      );
-      const removed = await Promise.allSettled(
-        [leadEmail, otherEmail].map((email) =>
-          memberships.change({
-            projectID,
-            actorID: leadID,
-            target: { email, role: "product-contributor", manageProject: false },
-          }),
-        ),
-      );
-      expect(removed.filter((r) => r.status === "fulfilled")).toHaveLength(1);
-
-      // 2. Disablement revokes account access & triggers access revocation reconciliation.
+      // 1. Role boundaries, last-manager guard, and disablement revocation.
       const revokedCalls: Array<{ id: string; disabled: boolean }> = [];
       const observer = createAccessRevocation({
         database,
@@ -126,36 +83,74 @@ test(
           revokePersonalAccessToken: async () => false,
         },
         revokeMember: async () => {},
-        revokeAccount: async () => {},
-        onRevocationEnqueued: (id) => (id ? void observer.drainUser(id) : undefined),
+        revokeAccount: observer.revokeAccount,
       });
-      try {
-        await accessService.setAccountAccess(adminID, devID, true);
-        await expect(projectDevelopmentAuthorityIn(database.db, devID, projectID)).rejects.toThrow(
-          "Account access is disabled",
-        );
-        await eventually(
-          async () => revokedCalls.findLast((c) => c.id === devID)?.disabled,
-          Boolean,
-          "Disablement did not revoke",
-        );
-        const slug = `owned-${uid().slice(0, 8)}`;
-        await database.db.transaction((tx) =>
-          commitRegisteredProjectIn(tx, {
-            id: uid(),
-            slug,
-            name: "Reconciled",
-            repositoryUrl: `https://forge.test/kabiro/${slug}.git`,
-            defaultBranch: "main",
-            actorTemplatePath: ".kabiro/actor-template.json",
-            createdBy: adminID,
-          }),
-        );
-        await observer.drainUser(adminID);
-        expect(revokedCalls.some((c) => c.id === adminID)).toBe(true);
-      } finally {
-        await observer.close();
-      }
+      await accessService.setMember(adminID, projectID, {
+        email: leadEmail,
+        role: "product-contributor",
+        manageProject: true,
+      });
+      await expect(
+        accessService.setMember(leadID, projectID, {
+          email: leadEmail,
+          role: "developer",
+          manageProject: true,
+        }),
+      ).rejects.toThrow();
+      await accessService.setMember(leadID, projectID, {
+        email: devEmail,
+        role: "developer",
+        manageProject: false,
+      });
+      await accessService.setMember(leadID, projectID, {
+        email: otherEmail,
+        role: "product-contributor",
+        manageProject: true,
+      });
+      expect([
+        await canDevelopIn(database.db, leadID, projectID),
+        await canDevelopIn(database.db, devID, projectID),
+      ]).toEqual([false, true]);
+      await expect(projectDevelopmentAuthorityIn(database.db, leadID, projectID)).rejects.toThrow(
+        "Developer access required",
+      );
+      await accessService.setMember(leadID, projectID, {
+        email: otherEmail,
+        role: "product-contributor",
+        manageProject: false,
+      });
+      await expect(
+        accessService.setMember(leadID, projectID, {
+          email: leadEmail,
+          role: "product-contributor",
+          manageProject: false,
+        }),
+      ).rejects.toThrow("last one");
+
+      // 2. Disablement revokes account access directly.
+      await accessService.setAccountAccess(adminID, devID, true);
+      await expect(projectDevelopmentAuthorityIn(database.db, devID, projectID)).rejects.toThrow(
+        "Account access is disabled",
+      );
+      await eventually(
+        async () => revokedCalls.findLast((c) => c.id === devID)?.disabled,
+        Boolean,
+        "Disablement did not revoke",
+      );
+      const slug = `owned-${uid().slice(0, 8)}`;
+      await database.db.transaction((tx) =>
+        commitRegisteredProjectIn(tx, {
+          id: uid(),
+          slug,
+          name: "Reconciled",
+          repositoryUrl: `https://forge.test/kabiro/${slug}.git`,
+          defaultBranch: "main",
+          actorTemplatePath: ".kabiro/actor-template.json",
+          createdBy: adminID,
+        }),
+      );
+      await observer.revokeAccount(adminID, false);
+      expect(revokedCalls.some((c) => c.id === adminID)).toBe(true);
 
       // 3. Cross-project isolation, personal preview privacy, and runtime grant revocation.
       const [owned, other] = [

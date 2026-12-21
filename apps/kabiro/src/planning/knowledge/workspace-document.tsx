@@ -12,7 +12,7 @@ import {
   WindowChromeBar,
   WindowControlCluster,
 } from "../../app/ui/workspace-chrome";
-import { VoiceInputButton, type VoiceInputHandle } from "../../integrations/voice/client";
+import { VoiceInputButton, type VoiceInputHandle } from "../../integrations/voice/voice-input";
 import { DocumentSaveAlert } from "../document-save-alert";
 import type { DocumentEditor as DocumentEditorHandle } from "../editor/client";
 import { DocumentEditor, DocumentTitle } from "../editor/markdown-editor";

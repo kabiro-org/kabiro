@@ -389,7 +389,6 @@ export function createProjectAgentController(
   database: ProjectAgentDatabase,
   knowledge?: ProjectKnowledgeTools,
   mcp?: ReturnType<typeof createMCPConnections>,
-  _unusedRetainedMessages?: unknown,
   deps?: {
     modelSettings?: ReturnType<typeof createModelSettingsController>;
     modelConnections?: ReturnType<typeof createModelConnections>;
@@ -556,7 +555,7 @@ export function createProjectAgentController(
     if (!current) return null;
     const [developer, history] = await Promise.all([
       canDevelopIn(database.db, userID, current.projectId),
-      readConversationEntries(database, current.id, undefined, { stripContext: true }),
+      readConversationEntries(database, current.id, { stripContext: true }),
     ]);
     return {
       ...current,
@@ -595,7 +594,6 @@ export function createProjectAgentController(
         ? { modelConnection: turn.authority.modelConnection }
         : {}),
       skillRevisionIds: turn.authority.skillRevisionIds,
-      admittedMcp: {},
       abort,
       startedAt: Date.now(),
     };
@@ -794,7 +792,6 @@ export function createProjectAgentController(
       projectID: string,
       ticketID: string | undefined,
       userID: string,
-      _contextID?: string,
       space?: NonTicketConversationSpace,
     ) {
       await projectAuthorityIn(database.db, userID, projectID);

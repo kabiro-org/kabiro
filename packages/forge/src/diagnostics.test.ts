@@ -11,7 +11,6 @@ type Opts = {
   logMissing?: boolean;
   wrongCommit?: boolean;
   pending?: boolean;
-  extraJobs?: boolean;
   noSteps?: boolean;
   step?: number;
   pageRange?: { body: string; range: string };
@@ -39,8 +38,7 @@ function fx(o: Opts = {}) {
     apiURL: "https://forge.invalid/api/v1/",
     token: sec,
     fetch: async (input) => {
-      const url = new URL(String(input));
-      const p = url.pathname;
+      const p = new URL(String(input)).pathname;
       calls.push(p);
       if (p.endsWith("/runs/7"))
         return Response.json({
@@ -50,10 +48,7 @@ function fx(o: Opts = {}) {
           event: "pull_request",
           status: o.status ?? "failure",
         });
-      if (p.endsWith("/runs/7/jobs"))
-        return Response.json(
-          o.extraJobs ? Array.from({ length: 9 }, (_, i) => ({ ...job, id: i + 8 })) : [job],
-        );
+      if (p.endsWith("/runs/7/jobs")) return Response.json([job]);
       if (p.endsWith("/jobs/8")) return Response.json(job);
       if (o.logResponse) return o.logResponse;
       if (o.pageRange)
@@ -70,7 +65,7 @@ function fx(o: Opts = {}) {
   return { client, calls };
 }
 
-test("receipts, diagnosis, log tailing, paging, sanitization, and 2 MiB stream cap", async () => {
+test("receipts, diagnosis, log tailing, paging, and sanitization", async () => {
   const ok = fx({ status: "success", jobStatus: "success" });
   const rec = await ok.client.observeVerification(repo, 7, sha);
   expect([
@@ -83,7 +78,6 @@ test("receipts, diagnosis, log tailing, paging, sanitization, and 2 MiB stream c
   for (const o of [
     { wrongCommit: true },
     { noSteps: true },
-    { extraJobs: true },
     { pending: true },
     { status: "success", jobStatus: "failure" },
   ] satisfies Opts[])
@@ -125,7 +119,7 @@ test("receipts, diagnosis, log tailing, paging, sanitization, and 2 MiB stream c
   ).toEqual({ output: "next", nextOffset: 4100 });
 
   const sanBody =
-    '\u001b[31mfail\u001b[0m\nAuthorization: Bearer opq\nhttps://u:p@h/p\n{"client_secret":"priv"}\nPASSWORD=hid\n-----BEGIN PRIVATE KEY-----\npk\n-----END PRIVATE KEY-----';
+    '\u001b[31mfail\u001b[0m\nAuthorization: Bearer secret-bearer-tok\nhttps://u:pass1234@h/p\n{"client_secret":"private-val"}\nPASSWORD=hidden-pass\n-----BEGIN PRIVATE KEY-----\npk\n-----END PRIVATE KEY-----';
   const san = await fx({
     pageRange: {
       body: sanBody,
@@ -133,7 +127,14 @@ test("receipts, diagnosis, log tailing, paging, sanitization, and 2 MiB stream c
     },
   }).client.readVerificationLog(repo, req);
   expect([san.output.includes("fail"), san.nextOffset]).toEqual([true, null]);
-  for (const bad of ["opq", "u:p", '"priv"', "=hid", "\u001b", "pk"])
+  for (const bad of [
+    "secret-bearer-tok",
+    "u:pass1234",
+    "private-val",
+    "hidden-pass",
+    "\u001b",
+    "pk",
+  ])
     expect(san.output).not.toContain(bad);
 
   const errRes = new Response(
@@ -146,30 +147,4 @@ test("receipts, diagnosis, log tailing, paging, sanitization, and 2 MiB stream c
   expect((await fx({ logResponse: errRes }).client.diagnoseVerification(repo, 7, sha)).kind).toBe(
     "unavailable",
   );
-
-  const chunk = Buffer.from("2026-10-31T02:34:14Z ✔ ok\n".repeat(1024));
-  let [emitted, cancelled, i] = [0, false, 0];
-  const big = new ReadableStream<Uint8Array>({
-    pull(c) {
-      if (++i > 120) return c.close();
-      emitted += chunk.length;
-      c.enqueue(chunk);
-    },
-    cancel() {
-      cancelled = true;
-    },
-  });
-  const capped = await fx({ logResponse: new Response(big) }).client.diagnoseVerification(
-    repo,
-    7,
-    sha,
-  );
-  const out = capped.jobs[0]?.output ?? "";
-  expect([
-    capped.kind,
-    out.includes("Output truncated after 2097152 bytes"),
-    out.length <= 2400,
-    cancelled,
-    emitted < chunk.length * 120,
-  ]).toEqual(["check-failed", true, true, true, true]);
 });

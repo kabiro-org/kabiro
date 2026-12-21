@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import type { createDatabase } from "#db/client";
 import type { RuntimeHub } from "../../coding/runtime/hub";
 import { listOpenCodeSessionTree } from "../../platform/usage/api";
-import { buildGoalInstructions } from "./prepare-run";
 import { agentTodoItemSchema } from "./contracts";
 import { classifyAgentTurn, projectFailureNotice, readableError } from "./controller-types";
 import { createAgentFollower, firstChangedLine } from "./follow-agent";
@@ -15,7 +14,6 @@ import {
 import {
   cancelQueuedOpenCodeInput,
   connectOpenCodeBrowser,
-  connectOpenCodeSources,
   createActivityWake,
   createOpenCodeClient,
   createOpenCodeEvents,
@@ -23,8 +21,8 @@ import {
   promptRecordedOpenCodeInput,
   readOpenCodeInputMessages,
   readOpenCodeWorkspace,
-  syncOpenCodeInputGuidance,
 } from "./opencode-adapter";
+import { buildGoalInstructions } from "./prepare-run";
 import { parseRetainedMessages } from "./session-archive";
 import { createCodingRuntimeShutdown, waitForBuildSandbox } from "./stop";
 
@@ -214,32 +212,6 @@ describe("agent turn classification, projection, OpenCode adapter, follower & sh
       pid,
     ]);
 
-    const entries = new Map<string, unknown>([
-      ["other", "Keep"],
-      ["kabiro-skill-old", "Old"],
-    ]);
-    await syncOpenCodeInputGuidance(
-      oc(async (req, path) => {
-        const key = decodeURIComponent(path.slice(path.lastIndexOf("/") + 1));
-        if (req.method === "GET") return ok([...entries].map(([k, v]) => ({ key: k, value: v })));
-        if (req.method === "PUT") entries.set(key, (await req.json()).value);
-        else if (req.method === "DELETE") entries.delete(key);
-        return noContent();
-      }),
-      {
-        sessionID: sid,
-        skills: [{ id: "kabiro-new" }],
-        skillManifest: {
-          files: [{ path: "kabiro-new/SKILL.md", body: Buffer.from("Exact").toString("base64") }],
-        },
-      },
-    );
-    expect([
-      entries.get("kabiro-skill-kabiro-new"),
-      entries.has("kabiro-skill-old"),
-      entries.get("other"),
-    ]).toEqual(["Exact", false, "Keep"]);
-
     const tree = oc(async (_r, p) => {
       const u = new URL(p, "http://x");
       return u.pathname === `/api/session/${sid}`
@@ -289,35 +261,29 @@ describe("agent turn classification, projection, OpenCode adapter, follower & sh
     );
     expect(cancelled).toBe(true);
 
-    for (const [name, fn, expectedUrl] of [
-      [
-        "kabiro_browser",
-        connectOpenCodeBrowser,
-        "http://kabiro.test/internal/build-browser/owned/turn",
-      ],
-      ["kabiro_sources", connectOpenCodeSources, "http://kabiro.test/internal/mcp/owned/turn"],
-    ] as const) {
-      await fn(
-        oc(async (r) => {
-          if (r.method === "PUT") {
-            expect((await r.json()).config.url).toBe(expectedUrl);
-            return noContent();
-          }
-          return ok([{ name, status: { status: "connected" } }]);
-        }),
-        "http://kabiro.test/internal/build-browser/owned/turn",
-        "cap",
-      );
-      await expect(
-        fn(
-          oc(async (r) =>
-            r.method === "PUT" ? noContent() : ok([{ name, status: { status: "failed" } }]),
-          ),
-          "http://kabiro.test/internal/build-browser/owned/turn",
-          "cap",
+    const expectedUrl = "http://kabiro.test/internal/build-browser/owned/turn";
+    await connectOpenCodeBrowser(
+      oc(async (r) => {
+        if (r.method === "PUT") {
+          expect((await r.json()).config.url).toBe(expectedUrl);
+          return noContent();
+        }
+        return ok([{ name: "kabiro_browser", status: { status: "connected" } }]);
+      }),
+      expectedUrl,
+      "cap",
+    );
+    await expect(
+      connectOpenCodeBrowser(
+        oc(async (r) =>
+          r.method === "PUT"
+            ? noContent()
+            : ok([{ name: "kabiro_browser", status: { status: "failed" } }]),
         ),
-      ).rejects.toThrow("did not connect before Build dispatch");
-    }
+        expectedUrl,
+        "cap",
+      ),
+    ).rejects.toThrow("did not connect before Build dispatch");
 
     const [seen, streams]: [string[], ReadableStreamDefaultController<Uint8Array>[]] = [[], []];
     const events = createOpenCodeEvents(() =>

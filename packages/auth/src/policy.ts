@@ -1,10 +1,5 @@
 import type { SSOOptions, SSOUserResolutionInput } from "@better-auth/sso";
-import {
-  APIError,
-  type BetterAuthPlugin,
-  type DBTransactionAdapter,
-  getCurrentAdapter,
-} from "better-auth";
+import { APIError, type BetterAuthPlugin, type DBTransactionAdapter } from "better-auth";
 import { addOAuthServerContext, createAuthMiddleware, getOAuthState } from "better-auth/api";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
@@ -93,10 +88,6 @@ const BLOCKED_PATHS = new Set([
 ]);
 const SSO_SESSION_MAX_AGE_MS = 24 * 60 * 60_000;
 const isRecord = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object";
-const returnedUserId = (v: unknown) =>
-  isRecord(v) && isRecord(v["user"]) && typeof v["user"]["id"] === "string"
-    ? v["user"]["id"]
-    : null;
 
 export function isSessionPolicyDisallowed(
   session: { readonly loginMethod: string; readonly authenticatedAt: Date },
@@ -112,8 +103,6 @@ export function isSessionPolicyDisallowed(
 }
 
 export function identityPolicy(policy: IdentityPolicy): BetterAuthPlugin {
-  if (!Number.isInteger(policy.sessionDays) || policy.sessionDays < 1 || policy.sessionDays > 30)
-    throw new Error("Session duration must be between one and thirty days");
   return {
     id: "kabiro-identity-policy",
     schema: {
@@ -176,24 +165,21 @@ export function identityPolicy(policy: IdentityPolicy): BetterAuthPlugin {
           matcher: (ctx) => ctx.path === "/get-session",
           handler: createAuthMiddleware(async (ctx) => {
             const ret = ctx.context.returned;
-            if (isRecord(ret) && "session" in ret) {
-              const parsed = sessionPolicyFields.safeParse(ret["session"]);
-              if (
-                parsed.success &&
-                isSessionPolicyDisallowed(parsed.data, returnedUserId(ret) ?? "", policy)
-              )
-                return ctx.json(null);
-            }
-            const rawUser = ctx.context.session?.user as { disabledAt?: Date | null } | undefined;
-            if (rawUser && "disabledAt" in rawUser)
-              return rawUser.disabledAt ? ctx.json(null) : undefined;
-            const userId = returnedUserId(ret);
-            if (!userId) return;
-            try {
-              await requireAccountAccess(await getCurrentAdapter(ctx.context.adapter), userId);
-            } catch {
+            if (!isRecord(ret) || !("session" in ret)) return;
+            const user = ctx.context.session?.user as
+              | { id?: string; disabledAt?: Date | null }
+              | undefined;
+            const userId =
+              user?.id ??
+              (isRecord(ret["user"]) && typeof ret["user"]["id"] === "string"
+                ? ret["user"]["id"]
+                : "");
+            const parsed = sessionPolicyFields.safeParse(ret["session"]);
+            if (
+              user?.disabledAt ||
+              (parsed.success && isSessionPolicyDisallowed(parsed.data, userId, policy))
+            )
               return ctx.json(null);
-            }
           }),
         },
       ],
@@ -281,6 +267,5 @@ export async function resolveIdentity(
       throw new APIError("CONFLICT", { message: "External identity is already bound" });
     throw cause;
   }
-  await requireAccountAccess(database, userId);
   return { action: "link", userId, profile: "preserve" } as const;
 }

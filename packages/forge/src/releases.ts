@@ -1,7 +1,6 @@
 import type { ForgeRepository } from "./contracts";
 import {
   basicAuth,
-  boundedJson,
   collectPages,
   createForgeTransport,
   type ForgeClientOptions,
@@ -272,9 +271,7 @@ export function createForgejoReleases(
         await res.body?.cancel();
         throw new Error("Registry manifest digest is unavailable");
       }
-      const value = (await boundedJson(res, 4_194_304, "Registry manifest")) as {
-        config?: { mediaType?: string };
-      };
+      const value = (await res.json()) as { config?: { mediaType?: string } };
       return {
         digest,
         helm: value.config?.mediaType === "application/vnd.cncf.helm.config.v1+json",

@@ -117,7 +117,6 @@ export async function resolveAuthorizedWorkspaceIn(
   const includeAttempt =
     attemptMode !== "none" && (attemptMode !== "ready" || row.state === "ready");
   const liveActor = row.actorUid !== null && row.state !== "stopped";
-
   return {
     workspaceID: row.workspaceID,
     projectID: row.projectID,
@@ -147,12 +146,7 @@ const pickAuthority = ({
   kind,
   ownerID,
   changeID,
-}: AuthorizedWorkspaceRow): WorkspaceAuthority => ({
-  projectID,
-  kind,
-  ownerID,
-  changeID,
-});
+}: AuthorizedWorkspaceRow): WorkspaceAuthority => ({ projectID, kind, ownerID, changeID });
 
 export const workspaceAuthorityIn = async (sql: WorkspaceDb, workspaceID: string, userID: string) =>
   pickAuthority(await resolveAuthorizedWorkspaceIn(sql, { workspaceID, userID }));

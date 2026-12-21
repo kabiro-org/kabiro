@@ -18,6 +18,7 @@ import { endSentence } from "../local-draft";
 import {
   appendAttachmentMarkdown,
   appendTextareaAttachment,
+  onAttachmentContentChange,
   readAttachmentContent,
   removeAttachmentMarkdown,
   removeTextareaAttachment,
@@ -41,13 +42,13 @@ const sha256Hex = async (bytes: ArrayBuffer) =>
     .map((v) => v.toString(16).padStart(2, "0"))
     .join("");
 
-function checkFile(
+const checkFile = (
   file: File,
   limits: BootstrapAttachmentLimits,
   isMessage: boolean,
   used: number,
-) {
-  if (file.size === 0) return { error: "The file is empty." };
+) => {
+  if (!file.size) return { error: "The file is empty." };
   if (file.size > limits.fileBytes)
     return { error: `Each file must be at most ${formatFileSize(limits.fileBytes)}.` };
   const mediaType = detectAttachmentFileType(file);
@@ -57,93 +58,15 @@ function checkFile(
       error: `Attachments must total at most ${formatFileSize(limits.messageBytes)} per message.`,
     };
   return { mediaType };
-}
+};
 
-async function uploadFiles(input: {
-  files: File[];
-  projectId: string;
-  draftId: string | undefined;
-  key: string;
-  isMessage: boolean;
-  limits: BootstrapAttachmentLimits;
-  drafts: UploadDraftRegistry;
-  beginScopeUpload: () => () => void;
-  prepare(): (markdown: string) => void;
-  isActive(): boolean;
-  onFinished(): void;
-}) {
-  const { files, projectId, draftId, key, isMessage, limits, drafts } = input;
-  const insert = input.prepare();
-  const finish = input.beginScopeUpload();
-  let curName = "File";
-  drafts.update(key, { busy: true, status: "", error: "", retryFiles: [] });
-
-  try {
-    if (!limits.configured)
-      throw new Error(
-        "Kabiro file storage is unavailable. Ask your administrator to check storage.",
-      );
-    let used = isMessage ? drafts.get(key).files.reduce((s, f) => s + f.bytes, 0) : 0;
-    for (const file of files) {
-      curName = file.name;
-      const checked = checkFile(file, limits, isMessage, used);
-      if ("error" in checked) {
-        drafts.update(key, { error: `${file.name} was not attached. ${checked.error}` });
-        continue;
-      }
-      drafts.update(key, { status: `Uploading ${file.name}…` });
-      const bytes = await file.arrayBuffer();
-      const sha256 = await sha256Hex(bytes);
-      const id = crypto.randomUUID();
-      const initial = await beginAttachment({
-        data: {
-          id,
-          projectId,
-          name: file.name,
-          mediaType: checked.mediaType,
-          bytes: file.size,
-          sha256,
-          ...(draftId ? { draftId } : {}),
-        },
-      });
-      const ready =
-        initial.state === "ready"
-          ? initial
-          : await apiUpload(attachmentSummary, attachmentURL(id), {
-              body: bytes,
-              mediaType: checked.mediaType,
-              onProgress: () => {},
-              onTransferred: () => drafts.update(key, { status: `Preparing ${file.name}…` }),
-            });
-      if (ready.state !== "ready")
-        throw new Error(ready.failure ?? "File processing is not confirmed.");
-      if (input.isActive()) insert(attachmentMarkdown(ready));
-      const prev = drafts.get(key).files;
-      drafts.update(key, {
-        files: [...prev.filter((i) => i.id !== ready.id), ready],
-        status: `${file.name} is ready.`,
-      });
-      used += ready.bytes;
-    }
-  } catch (cause) {
-    const reason = cause instanceof Error ? plainErrorMessage(cause.message) : "Upload failed.";
-    drafts.update(key, { error: `${curName} was not attached. ${endSentence(reason)}` });
-  } finally {
-    finish();
-    insert("");
-    drafts.update(key, { busy: false });
-    input.onFinished();
-  }
-}
-
-type AttachmentScopeValue = {
+const AttachmentScope = createContext<{
   projectId(): string | undefined;
   identity(): string;
   limits(): BootstrapAttachmentLimits;
   begin(): () => void;
   drafts: UploadDraftRegistry;
-};
-const AttachmentScope = createContext<AttachmentScopeValue>();
+}>();
 
 export function AttachmentProvider(props: {
   projectId: string | undefined;
@@ -177,10 +100,7 @@ export function AttachmentProvider(props: {
   );
 }
 
-export type AttachmentPickerHandle = {
-  choose(imagesOnly?: boolean): void;
-  upload(files: File[]): void;
-};
+export type AttachmentPickerHandle = { choose(imagesOnly?: boolean): void };
 
 export function AttachmentPicker(props: {
   target?(): HTMLElement | undefined;
@@ -207,34 +127,88 @@ export function AttachmentPicker(props: {
     ]);
   const draft = () => drafts.get(identity());
   const blocked = () => Boolean(props.disabled || draft().busy);
-  const ids = () => attachmentIDs(props.content ?? "");
-  const uploaded = () => (props.compact ? [] : draft().files.filter((f) => ids().includes(f.id)));
+  const uploaded = () =>
+    props.compact
+      ? []
+      : draft().files.filter((f) => attachmentIDs(props.content ?? "").includes(f.id));
   const [dragging, setDragging] = createSignal(false);
   const isMsg = () => ["send", "personal", "feedback"].includes(props.privacy ?? "save");
 
   let input: HTMLInputElement | undefined;
+  let rootEl: HTMLDivElement | undefined;
   let disposed = false;
-  let unbindEvents: (() => void) | undefined;
+
+  async function uploadSingleFile(
+    file: File,
+    projectId: string,
+    key: string,
+    limits: BootstrapAttachmentLimits,
+    used: number,
+    insert: (md: string) => void,
+  ): Promise<number> {
+    const checked = checkFile(file, limits, isMsg(), used);
+    if ("error" in checked) {
+      drafts.update(key, { error: `${file.name} was not attached. ${checked.error}` });
+      return 0;
+    }
+    drafts.update(key, { status: `Uploading ${file.name}…` });
+    const [bytes, id] = [await file.arrayBuffer(), crypto.randomUUID()];
+    const initial = await beginAttachment({
+      data: {
+        id,
+        projectId,
+        name: file.name,
+        mediaType: checked.mediaType,
+        bytes: file.size,
+        sha256: await sha256Hex(bytes),
+        ...(props.draftId ? { draftId: props.draftId } : {}),
+      },
+    });
+    const ready =
+      initial.state === "ready"
+        ? initial
+        : await apiUpload(attachmentSummary, attachmentURL(id), {
+            body: bytes,
+            mediaType: checked.mediaType,
+            onProgress: () => {},
+            onTransferred: () => drafts.update(key, { status: `Preparing ${file.name}…` }),
+          });
+    if (ready.state !== "ready")
+      throw new Error(ready.failure ?? "File processing is not confirmed.");
+    if (!disposed && identity() === key) insert(attachmentMarkdown(ready));
+    drafts.update(key, {
+      files: [...drafts.get(key).files.filter((i) => i.id !== ready.id), ready],
+      status: `${file.name} is ready.`,
+    });
+    return ready.bytes;
+  }
 
   async function upload(files: File[]) {
     if (disposed || !files.length || blocked()) return;
-    const [projectId, key] = [scope.projectId(), identity()];
+    const [projectId, key, limits] = [scope.projectId(), identity(), scope.limits()];
     if (!projectId) return drafts.update(key, { error: t("common.attachmentSelectProjectFirst") });
-    await uploadFiles({
-      files,
-      projectId,
-      draftId: props.draftId,
-      key,
-      isMessage: isMsg(),
-      limits: scope.limits(),
-      drafts,
-      beginScopeUpload: scope.begin,
-      prepare: props.prepare,
-      isActive: () => !disposed && identity() === key,
-      onFinished: () => {
-        if (input) input.value = "";
-      },
-    });
+    const [insert, finish] = [props.prepare(), scope.begin()];
+    let curName = "File";
+    drafts.update(key, { busy: true, status: "", error: "" });
+    try {
+      if (!limits.configured)
+        throw new Error(
+          "Kabiro file storage is unavailable. Ask your administrator to check storage.",
+        );
+      let used = isMsg() ? drafts.get(key).files.reduce((s, f) => s + f.bytes, 0) : 0;
+      for (const file of files) {
+        curName = file.name;
+        used += await uploadSingleFile(file, projectId, key, limits, used, insert);
+      }
+    } catch (cause) {
+      const reason = cause instanceof Error ? plainErrorMessage(cause.message) : "Upload failed.";
+      drafts.update(key, { error: `${curName} was not attached. ${endSentence(reason)}` });
+    } finally {
+      finish();
+      insert("");
+      drafts.update(key, { busy: false });
+      if (input) input.value = "";
+    }
   }
 
   function choose(imagesOnly = false) {
@@ -244,20 +218,14 @@ export function AttachmentPicker(props: {
   }
 
   onSettled(() => {
-    props.ref?.({ choose, upload: (files) => void upload(files) });
-    return () => props.ref?.(undefined);
-  });
-  onCleanup(() => {
-    disposed = true;
-    unbindEvents?.();
-  });
-
-  function bindHost(root: HTMLDivElement) {
-    const bound = props.target?.() ?? root.closest("form")?.querySelector("textarea") ?? undefined;
+    props.ref?.({ choose });
+    const root = rootEl;
+    if (!root) return () => props.ref?.(undefined);
+    const bound = props.target?.() ?? root;
     const form = root.closest("form");
-    const host = root.closest("form, .rich-editor-host");
+    const host = root.closest("form, .rich-editor-host") ?? root;
     const toggleDrag = (active: boolean) => {
-      for (const cls of DROP_CLASSES) host?.classList.toggle(cls, active);
+      for (const cls of DROP_CLASSES) host.classList.toggle(cls, active);
       setDragging(active);
     };
     const onDrop = (e: DragEvent) => {
@@ -270,9 +238,10 @@ export function AttachmentPicker(props: {
     };
     const onPaste = (e: ClipboardEvent) => {
       const files = [...(e.clipboardData?.files ?? [])];
-      if (!files.length) return;
-      e.preventDefault();
-      void upload(files);
+      if (files.length) {
+        e.preventDefault();
+        void upload(files);
+      }
     };
     const onOver = (e: DragEvent) => {
       if (e.dataTransfer?.types.includes("Files")) {
@@ -281,8 +250,7 @@ export function AttachmentPicker(props: {
       }
     };
     const onLeave = (e: DragEvent) => {
-      if (!(e.relatedTarget instanceof Node) || !bound?.contains(e.relatedTarget))
-        toggleDrag(false);
+      if (!(e.relatedTarget instanceof Node) || !bound.contains(e.relatedTarget)) toggleDrag(false);
     };
     const onSubmit = (e: Event) => {
       if (!draft().busy) return;
@@ -291,25 +259,28 @@ export function AttachmentPicker(props: {
       drafts.update(identity(), { error: t("common.attachmentWaitBeforeSending") });
     };
     const onReset = () => drafts.clear(identity());
-    bound?.addEventListener("drop", onDrop);
-    bound?.addEventListener("paste", onPaste);
-    bound?.addEventListener("dragover", onOver);
-    bound?.addEventListener("dragleave", onLeave);
+    bound.addEventListener("drop", onDrop);
+    bound.addEventListener("paste", onPaste);
+    bound.addEventListener("dragover", onOver);
+    bound.addEventListener("dragleave", onLeave);
     form?.addEventListener("submit", onSubmit, true);
     form?.addEventListener("reset", onReset);
     return () => {
-      host?.classList.remove(...DROP_CLASSES);
-      bound?.removeEventListener("drop", onDrop);
-      bound?.removeEventListener("paste", onPaste);
-      bound?.removeEventListener("dragover", onOver);
-      bound?.removeEventListener("dragleave", onLeave);
+      disposed = true;
+      props.ref?.(undefined);
+      host.classList.remove(...DROP_CLASSES);
+      bound.removeEventListener("drop", onDrop);
+      bound.removeEventListener("paste", onPaste);
+      bound.removeEventListener("dragover", onOver);
+      bound.removeEventListener("dragleave", onLeave);
       form?.removeEventListener("submit", onSubmit, true);
       form?.removeEventListener("reset", onReset);
     };
-  }
+  });
 
   return (
     <div
+      ref={rootEl}
       class={[
         "attachment-insert flex flex-wrap items-center gap-2 text-ink min-w-0 font-sans text-sm",
         props.compact
@@ -317,13 +288,6 @@ export function AttachmentPicker(props: {
           : "attachment-insert-strip p-0",
         { "attachment-insert-drop": Boolean(dragging()) },
       ]}
-      ref={(el) =>
-        queueMicrotask(() => {
-          if (disposed) return;
-          unbindEvents?.();
-          unbindEvents = bindHost(el);
-        })
-      }
     >
       <input
         class="sr-only"
@@ -441,30 +405,27 @@ export function TextareaAttachments(props: {
 }) {
   let root: HTMLSpanElement | undefined;
   const [content, setContent] = createSignal("");
-  const findTextarea = () =>
-    root?.querySelector("textarea") ??
-    root?.closest("form")?.querySelector("textarea") ??
-    undefined;
+  const textarea = () => root?.querySelector("textarea") ?? undefined;
   const sync = () => {
-    const target = findTextarea();
+    const target = textarea();
     setContent(target ? readAttachmentContent(target) : "");
   };
 
   onSettled(() => {
-    const target = findTextarea();
+    const target = textarea();
     if (!target) return;
     const reset = () => {
       restoreAttachmentContent(target, "");
       queueMicrotask(sync);
     };
+    const unsubscribe = onAttachmentContentChange(target, sync);
     target.addEventListener("input", sync);
-    target.addEventListener("kabiro-attachment-content", sync);
     target.form?.addEventListener("reset", reset);
     if (props.content !== undefined) restoreAttachmentContent(target, props.content);
     sync();
     return () => {
+      unsubscribe();
       target.removeEventListener("input", sync);
-      target.removeEventListener("kabiro-attachment-content", sync);
       target.form?.removeEventListener("reset", reset);
     };
   });
@@ -473,14 +434,14 @@ export function TextareaAttachments(props: {
     <span class="attachment-composer block min-w-0 w-full basis-full" ref={root}>
       <AttachmentPicker
         textEntry={props.children}
-        target={() => root?.closest("form") ?? undefined}
+        target={() => root?.closest("form") ?? root}
         disabled={props.disabled}
         draftId={props.draftId}
         scopeKey={props.scopeKey}
         content={props.content ?? content()}
         privacy={props.privacy ?? "send"}
         remove={(id) => {
-          const target = findTextarea();
+          const target = textarea();
           if (props.content !== undefined && props.onContentChange) {
             props.onContentChange(removeAttachmentMarkdown(props.content, id));
             target?.focus({ preventScroll: true });
@@ -489,7 +450,7 @@ export function TextareaAttachments(props: {
         prepare={() => (md) => {
           if (props.content !== undefined && props.onContentChange) {
             if (md) props.onContentChange(appendAttachmentMarkdown(props.content, md));
-          } else appendTextareaAttachment(findTextarea(), md, props.onContentChange);
+          } else appendTextareaAttachment(textarea(), md, props.onContentChange);
         }}
       />
     </span>

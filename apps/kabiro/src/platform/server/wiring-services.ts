@@ -2,9 +2,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
-import type { createDatabase, DbExecutor } from "#db/client";
 import { project as projectTable } from "#db/schema";
-import type { MCPRole } from "#domain/skills-and-mcp";
 import { VERIFICATION_WORKFLOW_PATH } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { createAgentController } from "../../agents/agent/controller";
@@ -23,8 +21,6 @@ import { createChangeIntegration } from "../../coding/delivery/integration";
 import { createRuntimeService } from "../../coding/runtime/api";
 import { createSystemTopologyController } from "../../coding/system-topology/controller";
 import { createExternalKabiroMCP } from "../../integrations/mcp/external";
-import { createMCPLibrary } from "../../integrations/mcp/library-service";
-import { inputTicketAssignmentsIn } from "../../integrations/monitoring/authority";
 import { createMonitoringController } from "../../integrations/monitoring/controller";
 import { createMonitoringRoutes } from "../../integrations/monitoring/routes";
 import { createMonitoringWorker } from "../../integrations/monitoring/worker";
@@ -55,19 +51,6 @@ import { kabiroBuildDirectory } from "./build-directory";
 import { reportFailure } from "./failure-log";
 import { createPageHint, createStaticAssets } from "./static-assets";
 import type { PlatformSubsystem, RuntimeSubsystem, WiringBase } from "./wiring-runtime";
-
-const turnMcpBinding = {
-  admitMcpIn: (
-    database: ReturnType<typeof createDatabase>,
-    tx: DbExecutor,
-    turnId: string,
-    projectId: string,
-    userId: string,
-    role: MCPRole,
-    personal?: boolean,
-  ) => createMCPLibrary(database).admitIn(tx, turnId, projectId, userId, role, personal),
-  inputTicketAssignmentsIn,
-};
 
 export async function wireProductAndServices({
   config,
@@ -110,7 +93,6 @@ export async function wireProductAndServices({
       connections: modelConnections,
       allowedOrigins: modelAllowedOrigins,
     },
-    turnMcpBinding,
   );
   const deliveryController = createDeliveryController(
     database,
@@ -165,7 +147,6 @@ export async function wireProductAndServices({
     database,
     knowledgeController,
     mcpConnections,
-    undefined,
     {
       ...modelOpts,
       forge: forgeClient,
@@ -345,7 +326,6 @@ export async function wireProductAndServices({
         owner,
         allowedOrigins: config.gitImportOrigins,
       }),
-      learning: platform.learningService,
       inbox: createInboxService(database),
       planning: planningService,
       releases: releaseController,

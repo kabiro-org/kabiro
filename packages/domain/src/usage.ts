@@ -77,15 +77,12 @@ const executionPolicy = z.strictObject({
 export type ExecutionPolicy = z.output<typeof executionPolicy>;
 
 export const defaultExecutionPolicy = (): ExecutionPolicy => executionPolicy.parse({});
-
 export const parseStoredExecutionPolicy = (raw: unknown): ExecutionPolicy =>
   raw && typeof raw === "object" && !Array.isArray(raw)
     ? executionPolicy.parse(raw)
     : defaultExecutionPolicy();
 
 export const executionPolicyCommand = z.strictObject({
-  commandID: z.uuid(),
-  version: nonNegInt,
   policy: executionPolicy,
   timezone: nonEmpty(100)
     .optional()

@@ -1,9 +1,35 @@
 import { type Accessor, createSignal, onCleanup } from "solid-js";
 import type { NonTicketConversationSpace, ProjectAgentProgress } from "#domain/conversation";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
-import type { createConversationSelection } from "../../agents/orchestrator/selection";
 import { isActiveTurnState } from "../../planning/tickets/client";
 import { queryKeys } from "../realtime/query-keys";
+
+export function createConversationSelection(
+  _userID: Accessor<string> | string,
+  projectID: Accessor<string | undefined>,
+  ticketID: Accessor<string | undefined>,
+  space?: Accessor<NonTicketConversationSpace>,
+) {
+  const [readyKey, setReadyKey] = createSignal<string | undefined>(undefined);
+  const scope = () => {
+    const pid = projectID() ?? "none";
+    const tid = ticketID();
+    if (tid) return `${pid}:${tid}`;
+    const s = space?.() ?? "project";
+    return `${pid}:${s === "project" ? "none" : `space:${s}`}`;
+  };
+  const key = () => `assistant:${scope()}:original`;
+  return {
+    scope,
+    key,
+    selected: (): string | undefined => undefined,
+    isReady: () => readyKey() === key(),
+    setReadyKey,
+    setSelections: (
+      _next: Record<string, string> | ((prev: Record<string, string>) => Record<string, string>),
+    ) => {},
+  };
+}
 
 type ProvisionalUserMessage = {
   readonly commandId: string;

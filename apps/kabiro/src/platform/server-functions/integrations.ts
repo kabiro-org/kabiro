@@ -2,7 +2,6 @@ import { createServerFn } from "@tanstack/solid-start";
 import { monitoringChange, monitoringSave } from "#domain/monitoring";
 import { repositoryMirrorCreate, repositoryMirrorRemove } from "#domain/project";
 import {
-  libraryCoverInput,
   mcpChoiceInput,
   mcpConnectInput,
   mcpGrantInput,
@@ -34,10 +33,6 @@ export const saveMCPChoice = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(v(mcpChoiceInput))
   .handler(run((kabiro, a, d) => kabiro.mcp.library.choose(d, a)));
-export const saveMCPCover = createServerFn({ method: "POST" })
-  .middleware([writeMiddleware])
-  .validator(v(libraryCoverInput))
-  .handler(run((kabiro, a, d) => kabiro.mcp.library.saveCover(d, a)));
 export const connectMCP = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(idWith(mcpConnectInput))

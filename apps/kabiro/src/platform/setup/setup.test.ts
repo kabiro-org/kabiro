@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import type { createDatabase } from "#db/client";
 import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
-import { proposeRepositorySetup } from "./bootstrap-proposal";
 import {
   configurationPath,
+  proposeRepositorySetup,
   requiredConfiguration,
   SetupConfigurationError,
   scanRepositoryAdoption,

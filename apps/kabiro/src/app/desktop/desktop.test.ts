@@ -5,12 +5,11 @@ import type { ActivityEvent, AgentView } from "../../agents/agent/contracts";
 import { observeAgentStream } from "../../agents/agent/observe-stream";
 import { generateProjectResponse } from "../../agents/orchestrator/adapter";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
-import { createConversationSelection } from "../../agents/orchestrator/selection";
 import { createWorkspaceState } from "../../coding/workspace/state";
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
 import { buildPersonalThreadItems, resolveChatHeaderIdentity } from "./assistant-presentation";
 import { createBoardProjection } from "./board-projection";
-import { createConversationState } from "./conversation-state";
+import { createConversationSelection, createConversationState } from "./conversation-state";
 import {
   type ChatTarget,
   closePane,

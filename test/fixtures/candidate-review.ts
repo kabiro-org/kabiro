@@ -84,12 +84,12 @@ export function createBuildBrowserFixture(
 ) {
   const native: Pick<
     ReturnType<typeof createSubstrateBrowsers>,
-    "prepare" | "operation" | "close" | "downloadRecording"
+    "prepare" | "operation" | "close" | "openRecordingStream"
   > = {
     prepare: async (_scope, signal) => void signal?.throwIfAborted(),
     operation: (scope, operation) => hub.parentOperation(scope.attemptID, operation),
-    downloadRecording: async (scope, maxBytes) =>
-      Buffer.from(
+    openRecordingStream: async (scope, maxBytes) => {
+      const raw = Buffer.from(
         String(
           (
             await hub.parentOperation(scope.attemptID, {
@@ -100,7 +100,19 @@ export function createBuildBrowserFixture(
           )["data"] ?? "",
         ),
         "base64",
-      ),
+      );
+      const bytes = new Uint8Array(new ArrayBuffer(raw.byteLength));
+      bytes.set(raw);
+      return {
+        body: new ReadableStream<Uint8Array<ArrayBuffer>>({
+          start(c) {
+            c.enqueue(bytes);
+            c.close();
+          },
+        }),
+        contentLength: bytes.byteLength,
+      };
+    },
     close: async () => {},
   };
   return Object.assign(createBuildBrowserController(database, secret, native, media), { native });

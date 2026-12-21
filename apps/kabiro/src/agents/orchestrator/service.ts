@@ -46,7 +46,7 @@ export function createConversationService(options: {
 
   return {
     get: (userId: string, projectId: string, input: z.output<typeof conversationReadInput>) =>
-      controller.get(projectId, input.ticketId, userId, input.contextId, input.space),
+      controller.get(projectId, input.ticketId, userId, input.space),
     message: (
       userId: string,
       projectId: string,

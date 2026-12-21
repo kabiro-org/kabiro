@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { and, eq, sql as expression, isNotNull } from "drizzle-orm";
+import { eq, sql as expression } from "drizzle-orm";
 import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/client";
-import { authUser, project } from "#db/schema";
+import { project } from "#db/schema";
 import {
   isStarterProjectKind,
   type ProjectSetupView,
@@ -43,13 +43,12 @@ function formatSetupFailure(error: unknown, kind: "starter" | "import"): string 
     return "Repository authentication failed. Check your access token and repository permissions.";
   if (status === 404)
     return "The source repository could not be found. Check the Git URL and access token.";
-  if (status === 422) {
-    if (/authentication failed|could not read username/i.test(msg))
-      return "Repository authentication failed. Enter an access token for private repositories.";
-    return kind === "import"
-      ? "The repository could not be imported. Check the Git URL, access token, and repository name."
-      : "The repository could not be created. Check the repository name and try again.";
-  }
+  if (status === 422)
+    return /authentication failed|could not read username/i.test(msg)
+      ? "Repository authentication failed. Enter an access token for private repositories."
+      : kind === "import"
+        ? "The repository could not be imported. Check the Git URL, access token, and repository name."
+        : "The repository could not be created. Check the repository name and try again.";
   if (/KABIRO_STARTER_IMAGES|Starter images|Starter creation requires/.test(msg))
     return "Starter project images are not configured for this installation. Contact an administrator.";
   return kind === "import"
@@ -169,111 +168,88 @@ export function createProjectSetupController(options: {
     if (taken) throw new CommandError("conflict", "A Project with that slug already exists.");
   }
 
-  async function commitProject(input: {
-    userID: string;
-    projectID: string;
-    name: string;
-    slug: string;
-    kind: "starter" | "import";
-    branch: string;
-  }) {
-    let committed: { id: string; name: string; slug: string; kind: string | null } | undefined;
-    await db.transaction(async (tx) => {
-      const [manager] = await tx
-        .select({ userID: authUser.id })
-        .from(authUser)
-        .where(and(eq(authUser.id, input.userID), isNotNull(authUser.administratorSince)));
-      if (!manager) throw new CommandError("forbidden", "System Manager access required");
-      const [existing] = await selectCommitted(tx, input.projectID);
-      if (existing) {
-        committed = existing;
-        return;
+  return {
+    async create(userID: string, input: unknown): Promise<ProjectSetupView> {
+      await requireSystemManagerIn(db, userID);
+      const value = projectSetupCreate.parse(input);
+      const sourceURL = resolveSourceURL(value, options.importOrigins);
+      if (value.importToken && value.kind !== "import")
+        throw new CommandError(
+          "invalid",
+          "Access tokens are only used when importing a repository.",
+        );
+
+      const setupID = deterministicUUID("project-setup-id", userID, value.commandID);
+      const projectID = deterministicUUID("project-setup-project", userID, value.commandID);
+      const [replayed] = await selectCommitted(db, projectID);
+      if (replayed) return toView(replayed, value.kind);
+      await assertSlugAvailable(value.slug);
+
+      try {
+        const branch = await ensureRepository(
+          { setupID, slug: value.slug, kind: value.kind, sourceURL },
+          value.importToken,
+        );
+        const committed = await db.transaction(async (tx) => {
+          await requireSystemManagerIn(tx, userID);
+          const [existing] = await selectCommitted(tx, projectID);
+          if (existing) return existing;
+          const repositoryUrl = new URL(
+            `${encodeURIComponent(options.forgeOwner)}/${encodeURIComponent(value.slug)}`,
+            `${options.forgeOrigin}/`,
+          ).toString();
+          const intent = JSON.stringify({ kind: value.kind, state: "committed" });
+          await commitProjectRegistrationIn(
+            tx,
+            { id: projectID, createdBy: userID },
+            {
+              createProject: () =>
+                options.createProjectIn(tx, {
+                  id: projectID,
+                  slug: value.slug,
+                  name: value.name,
+                  repositoryUrl,
+                  defaultBranch: branch,
+                  actorTemplatePath: ".kabiro/actor-template.json",
+                  createdBy: userID,
+                }),
+              afterAccessEnqueued: async (commitTx) => {
+                await commitTx
+                  .update(project)
+                  .set({
+                    setupState: expression`${project.setupState} || jsonb_build_object('repositoryIntent', ${intent}::text::jsonb)`,
+                  })
+                  .where(eq(project.id, projectID));
+              },
+            },
+          );
+          return undefined;
+        });
+        if (committed) return toView(committed, value.kind);
+        await options.onCreated(projectID, userID);
+        return toView(
+          { id: projectID, name: value.name, slug: value.slug, kind: value.kind },
+          value.kind,
+        );
+      } catch (error) {
+        if (isUniqueViolation(error)) {
+          const [existing] = await selectCommitted(db, projectID);
+          if (existing) return toView(existing, value.kind);
+          await assertSlugAvailable(value.slug);
+        }
+        logFailure("Project setup failed", error, {
+          userId: userID,
+          projectId: projectID,
+          component: "setup.controller",
+          setupID,
+          kind: value.kind,
+        });
+        if (error instanceof CommandError) throw error;
+        throw new CommandError(
+          error instanceof ForgeConflictError ? "conflict" : "unavailable",
+          formatSetupFailure(error, value.kind),
+        );
       }
-      const repositoryUrl = new URL(
-        `${encodeURIComponent(options.forgeOwner)}/${encodeURIComponent(input.slug)}`,
-        `${options.forgeOrigin}/`,
-      ).toString();
-      const intent = JSON.stringify({ kind: input.kind, state: "committed" });
-      await commitProjectRegistrationIn(
-        tx,
-        { id: input.projectID, createdBy: input.userID },
-        {
-          createProject: () =>
-            options.createProjectIn(tx, {
-              id: input.projectID,
-              slug: input.slug,
-              name: input.name,
-              repositoryUrl,
-              defaultBranch: input.branch,
-              actorTemplatePath: ".kabiro/actor-template.json",
-              createdBy: input.userID,
-            }),
-          afterAccessEnqueued: async (commitTx) => {
-            await commitTx
-              .update(project)
-              .set({
-                setupState: expression`${project.setupState} || jsonb_build_object('repositoryIntent', ${intent}::text::jsonb)`,
-              })
-              .where(eq(project.id, input.projectID));
-          },
-        },
-      );
-    });
-    return committed;
-  }
-
-  async function create(userID: string, input: unknown): Promise<ProjectSetupView> {
-    await requireSystemManagerIn(db, userID);
-    const value = projectSetupCreate.parse(input);
-    const sourceURL = resolveSourceURL(value, options.importOrigins);
-    if (value.importToken && value.kind !== "import")
-      throw new CommandError("invalid", "Access tokens are only used when importing a repository.");
-
-    const setupID = deterministicUUID("project-setup-id", userID, value.commandID);
-    const projectID = deterministicUUID("project-setup-project", userID, value.commandID);
-    const [replayed] = await selectCommitted(db, projectID);
-    if (replayed) return toView(replayed, value.kind);
-    await assertSlugAvailable(value.slug);
-
-    try {
-      const branch = await ensureRepository(
-        { setupID, slug: value.slug, kind: value.kind, sourceURL },
-        value.importToken,
-      );
-      const committed = await commitProject({
-        userID,
-        projectID,
-        name: value.name,
-        slug: value.slug,
-        kind: value.kind,
-        branch,
-      });
-      if (committed) return toView(committed, value.kind);
-      await options.onCreated(projectID, userID);
-      return toView(
-        { id: projectID, name: value.name, slug: value.slug, kind: value.kind },
-        value.kind,
-      );
-    } catch (error) {
-      if (isUniqueViolation(error)) {
-        const [existing] = await selectCommitted(db, projectID);
-        if (existing) return toView(existing, value.kind);
-        await assertSlugAvailable(value.slug);
-      }
-      logFailure("Project setup failed", error, {
-        userId: userID,
-        projectId: projectID,
-        component: "setup.controller",
-        setupID,
-        kind: value.kind,
-      });
-      if (error instanceof CommandError) throw error;
-      throw new CommandError(
-        error instanceof ForgeConflictError ? "conflict" : "unavailable",
-        formatSetupFailure(error, value.kind),
-      );
-    }
-  }
-
-  return { create };
+    },
+  };
 }

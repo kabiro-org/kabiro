@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { checkPasswordChange, passwordChangeMessage, passwordPolicy } from "#domain/identity";
-import { extractBearerToken, hashPersonalAccessToken } from "./pat";
+import { extractBearerToken, hashPersonalAccessToken } from "./session-access";
 import * as policy from "./policy";
 import { kabiroSigningSecret } from "./signing-secret";
 

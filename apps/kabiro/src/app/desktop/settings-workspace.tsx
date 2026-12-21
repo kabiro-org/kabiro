@@ -15,7 +15,6 @@ type Category =
   | "models"
   | "skills"
   | "mcp"
-  | "usage"
   | "limits"
   | "security"
   | "repositories";
@@ -34,7 +33,6 @@ const PANELS = {
   security: definePanel(
     async () => (await import("../../platform/access/security-settings")).SecuritySettings,
   ),
-  usage: definePanel(async () => (await import("../../agents/learning/settings")).LearningSettings),
   limits: definePanel(async () => (await import("../../platform/usage/settings")).UsageSettings),
   environment: definePanel(
     async () => (await import("../../coding/environments/settings")).EnvironmentSettings,
@@ -215,17 +213,6 @@ export function SettingsWorkspace(props: {
       ),
     ],
     [
-      "usage",
-      canSeeModels,
-      () => (
-        <PANELS.usage
-          project={props.project}
-          systemManager={props.systemManager}
-          onOpenTicket={props.onOpenTicket}
-        />
-      ),
-    ],
-    [
       "limits",
       () => Boolean(props.project || props.systemManager),
       () => (
@@ -288,7 +275,6 @@ export function SettingsWorkspace(props: {
         ...(canSeeModels() ? (["models"] as Category[]) : []),
         "mcp",
         "skills",
-        ...(canSeeModels() ? (["usage"] as Category[]) : []),
         ...(props.project || props.systemManager ? (["limits"] as Category[]) : []),
       ] as Category[],
     },
@@ -312,7 +298,7 @@ export function SettingsWorkspace(props: {
 
   const scopeCaption = () => {
     const cur = selection();
-    return ["skills", "mcp", "models", "usage", "limits"].includes(cur.category)
+    return ["skills", "mcp", "models", "limits"].includes(cur.category)
       ? ""
       : cur.scope === "system"
         ? t("settingsCore.navGroupAdministration")

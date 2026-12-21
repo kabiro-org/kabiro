@@ -1,13 +1,11 @@
 import { resolveScopedChoice } from "#domain/schema-primitives";
-import {
-  type LibraryChoice,
-  type LibraryCoverKey,
-  libraryCoverURL,
-  type SkillContent,
-  type SkillLibraryEntry,
-  type SkillLibraryView,
-  type SkillRole,
-  type SkillScope,
+import type {
+  LibraryChoice,
+  SkillContent,
+  SkillLibraryEntry,
+  SkillLibraryView,
+  SkillRole,
+  SkillScope,
 } from "#domain/skills-and-mcp";
 import type { LibraryFilterState } from "../../app/ui/library-chrome";
 
@@ -21,10 +19,8 @@ const starterCovers: Readonly<Record<string, string>> = {
   "faca0001-0000-4000-8000-000000000007": "frontend-design",
 };
 
-export const skillCover = (libraryId: string, coverKey?: LibraryCoverKey | null) =>
-  coverKey
-    ? libraryCoverURL(coverKey, "skill")
-    : `/art/skills/${starterCovers[libraryId] ?? "personal-fallback"}.webp`;
+export const skillCover = (libraryId: string) =>
+  `/art/skills/${starterCovers[libraryId] ?? "personal-fallback"}.webp`;
 
 export type SkillChoiceState = LibraryChoice["state"];
 export type SkillFilters = LibraryFilterState;
