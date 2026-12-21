@@ -9,7 +9,6 @@ import {
 } from "#domain/runtime";
 import {
   isNativeActor,
-  isReadyNativeTag,
   isSubstrateRPCError,
   type NativeActor,
   type SubstrateControl,
@@ -27,14 +26,12 @@ import { withRuntimeSingleflight } from "../../shared/singleflight";
 import type { RuntimeHub } from "./hub";
 import {
   cachedPersistentControl,
-  canWarmForkTemplate,
   ensureSubstrateResources,
   projectAtespaceName,
   type SubstrateActorObservation,
   type SubstrateInstallationConfiguration,
   substrateActorView,
   trackNativeOperation,
-  warmBaseTagName,
 } from "./substrate-config";
 import { substrateActorSelector } from "./substrate-template";
 
@@ -43,9 +40,8 @@ export { substrateActorSelector, substrateTemplateSHA256 } from "./substrate-tem
 
 export type EphemeralActorRecord = {
   id: string;
-  kind: "verification" | "publication" | "warm-base";
+  kind: "verification" | "publication";
   projectID: string;
-  branch?: string | null | undefined;
   revision: string;
   repository: string;
   atespace: string;
@@ -119,8 +115,6 @@ export async function authorizeRuntimeSourceIn(tx: DbExecutor, attemptID: string
       AND w.state IN ('starting', 'ready') AND w.ready_at IS NULL
       AND (w.ticket_id IS NULL OR (t.id IS NOT NULL AND t.trashed_at IS NULL))`);
   if (ws) return ws.repository;
-  const warmBase = ephemeralActors.get(attemptID);
-  if (warmBase?.kind === "warm-base") return warmBase.repository;
   const [ephemeral] = await tx.execute<{ repository: string }>(expression`
     SELECT p.repository_url AS repository FROM kabiro.verification v JOIN kabiro.ticket t ON t.id = v.ticket_id JOIN kabiro.project p ON p.id = t.project_id
     WHERE v.id = ${attemptID} AND v.actor_state IN ('starting', 'ready') AND t.trashed_at IS NULL
@@ -196,12 +190,8 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
     name: string,
     template: { metadata: { name: string } } & Record<string, unknown>,
     matchLabels: Record<string, string>,
-    options?: {
-      allowWarmFork?: boolean | undefined;
-      sourceTag?: { atespace: string; name: string } | undefined;
-    },
   ) => {
-    const templateUID = await ensureSubstrateResources({
+    await ensureSubstrateResources({
       atespace,
       projectID,
       editorPrincipal: installation.editorPrincipal,
@@ -210,33 +200,11 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
       owner,
     });
     const ref = { atespace, name };
-    const baseInput = {
+    return editor.ensureActor(ref, {
       metadata: ref,
       actorTemplate: { atespace, name: template.metadata.name },
       workerSelector: { matchLabels },
-    };
-    if (options?.sourceTag) {
-      return editor.forkActor(ref, { ...baseInput, sourceTag: options.sourceTag });
-    }
-    if (options?.allowWarmFork && canWarmForkTemplate(template)) {
-      const tagRef = {
-        atespace,
-        name: warmBaseTagName(template.metadata.name, templateUID),
-      };
-      const warmTag = await editor.getTag(tagRef).catch(() => null);
-      if (isReadyNativeTag(warmTag, templateUID)) {
-        try {
-          return await editor.forkActor(ref, { ...baseInput, sourceTag: tagRef });
-        } catch (cause) {
-          if (
-            !isSubstrateRPCError(cause, "FailedPrecondition") &&
-            !isSubstrateRPCError(cause, "NotFound")
-          )
-            throw cause;
-        }
-      }
-    }
-    return editor.ensureActor(ref, baseInput);
+    });
   };
 
   async function remember(
@@ -467,17 +435,11 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
     initialRow: WorkspaceActorRow,
     template?: { metadata: { name: string } } & Record<string, unknown>,
     hasUser = true,
-    options?: {
-      allowWarmFork?: boolean | undefined;
-      sourceTag?: { atespace: string; name: string } | undefined;
-    },
   ): Promise<string> {
     if (initialRow.state === "stopped")
       throw new Error("Native name is retired; it cannot be recreated");
     let row = initialRow;
     let actor: NativeActor;
-    const allowWarmFork =
-      options?.allowWarmFork ?? (row.kind === "personal" || row.kind === "ticket");
     if (!row.actorUID) {
       if (!template) throw new Error("ActorTemplate is required to create a native Actor");
       actor = await remember(
@@ -489,7 +451,6 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
           row.actorName,
           template,
           row.spec?.workerSelector ?? substrateActorSelector(secret, row.id),
-          { allowWarmFork, sourceTag: options?.sourceTag },
         ),
       );
       row = { ...row, actorUID: actor.metadata.uid };
@@ -497,86 +458,6 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
     await ensureEgress(refOf(row), row.spec, row.readyAt);
     await resumeActor(db, row, actor, hasUser, true);
     return row.id;
-  }
-
-  async function seedWarmBaseTag(input: {
-    projectID: string;
-    branch: string;
-    revision: string;
-    repository: string;
-    spec: WorkspaceSpec;
-    template: { metadata: { name: string } } & Record<string, unknown>;
-  }) {
-    if (!canWarmForkTemplate(input.template))
-      throw new CommandError(
-        "conflict",
-        "Warm base snapshots require SNAPSHOT_FIDELITY_ROOTFS without stateful sidecar durableDir volumes",
-      );
-    const atespace = projectAtespaceName(input.projectID);
-    const templateUID = await ensureSubstrateResources({
-      atespace,
-      projectID: input.projectID,
-      editorPrincipal: installation.editorPrincipal,
-      template: input.template,
-      editor,
-      owner,
-    });
-    const tagRef = {
-      atespace,
-      name: warmBaseTagName(input.template.metadata.name, templateUID),
-    };
-    return trackNativeOperation(
-      withRuntimeSingleflight(`warm-tag:${atespace}:${tagRef.name}`, async () => {
-        const existing = await editor.getTag(tagRef);
-        if (isReadyNativeTag(existing, templateUID)) return existing;
-        // Never delete a PENDING tag being created by another replica or an in-use COMPLETED tag.
-        if (existing) return null;
-        const baseID = crypto.randomUUID();
-        const actorName = `base-${input.template.metadata.name.slice(0, 16).replace(/-+$/, "")}-${baseID.slice(0, 8)}`;
-        const baseRef = { atespace, name: actorName };
-        const baseActor = await editor.ensureActor(baseRef, {
-          metadata: baseRef,
-          actorTemplate: { atespace, name: input.template.metadata.name },
-          workerSelector: { matchLabels: input.spec.workerSelector },
-        });
-        if (!isNativeActor(baseActor)) throw new Error("Native base Actor response is invalid");
-        ephemeralActors.set({
-          id: baseID,
-          kind: "warm-base",
-          projectID: input.projectID,
-          branch: input.branch,
-          revision: input.revision,
-          repository: input.repository,
-          atespace,
-          actorName,
-          actorUID: baseActor.metadata.uid,
-          spec: {
-            ...input.spec,
-            environment: { environment: "development", version: 0, secretKey: null },
-          },
-        });
-        try {
-          await ensureEgress(baseRef, input.spec, null);
-          allow(baseID, baseActor.metadata.uid);
-          if (baseActor.status.state !== "ACTOR_STATE_RUNNING") await editor.resumeActor(baseRef);
-          hub.suspend(baseID);
-          const suspended = await editor.suspendActor(baseRef, "DURABILITY_MODE_SYNCHRONOUS");
-          if (suspended?.status.state !== "ACTOR_STATE_SUSPENDED")
-            throw new Error("Clean warm base Actor did not suspend");
-          hub.revoke(baseID);
-          return await editor.ensureTag({
-            metadata: tagRef,
-            scope: "TAG_SCOPE_ATESPACE",
-            sourceActor: baseRef,
-          });
-        } finally {
-          hub.suspend(baseID);
-          hub.revoke(baseID);
-          ephemeralActors.delete(baseID);
-          await editor.deleteActor(baseRef, { uid: baseActor.metadata.uid }).catch(() => false);
-        }
-      }),
-    );
   }
 
   async function ensureEphemeralRunning(input: {
@@ -667,7 +548,6 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
     loadWorkspace,
     ensureRunning,
     ensureEphemeralRunning,
-    seedWarmBaseTag,
     stopIn,
     get: (id: string): Promise<SubstrateActorObservation> =>
       lockOwner(id, async (db) => {

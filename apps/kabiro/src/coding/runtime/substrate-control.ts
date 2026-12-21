@@ -58,7 +58,7 @@ const MIN_RPC_TIMEOUT_MS = 1_000;
 const BRIDGE_TIMEOUT_HEADROOM_MS = 5_000;
 
 function substrateMethodTimeoutMs(method: string): number {
-  return method === "SuspendActor" || method === "ResumeActor" || method === "CreateTag"
+  return method === "SuspendActor" || method === "ResumeActor"
     ? LIFECYCLE_RPC_TIMEOUT_MS
     : DEFAULT_RPC_TIMEOUT_MS;
 }
@@ -331,41 +331,10 @@ type NativeActorTemplate = {
   [key: string]: unknown;
 };
 
-type NativeSnapshot = {
-  uuid: string;
-  generation: number;
-  owner?: string | undefined;
-  fidelity?: string | undefined;
-  actorTemplateUid?: string | undefined;
-  locality?: string | undefined;
-  durableSnapshot?:
-    | {
-        state: string;
-        object?: { snapshotUri: string } | undefined;
-      }
-    | undefined;
-  sandboxRuntime?: NativeRuntime | undefined;
-};
-
-type NativeTagScope = "TAG_SCOPE_ATESPACE" | "TAG_SCOPE_PUBLISHED";
-
-export type NativeTag = {
-  metadata: NativeMetadata;
-  scope: NativeTagScope;
-  sourceActor: NativeResourceRef;
-  status?:
-    | {
-        snapshot?: NativeSnapshot | undefined;
-        actorTemplateUid?: string | undefined;
-      }
-    | undefined;
-};
-
 export type NativeActor = {
   metadata: NativeMetadata;
   actorTemplate: NativeResourceRef;
   workerSelector?: { matchLabels: Record<string, string> } | undefined;
-  sourceTag?: NativeResourceRef | undefined;
   status: {
     state: string;
     // A suspended Actor can release its worker assignment while its checkpoint
@@ -373,7 +342,7 @@ export type NativeActor = {
     assignedNode?: string | undefined;
     crash?: { message: string; crashTime?: string | undefined } | undefined;
     lastAssignedGeneration?: number | undefined;
-    snapshots?: NativeSnapshot[] | undefined;
+    snapshots?: unknown[] | undefined;
     workerAssignment?: { sandboxRuntime: NativeRuntime; [key: string]: unknown } | undefined;
   };
 };
@@ -391,13 +360,6 @@ type CreateActorInput = {
   metadata: NativeResourceRef;
   actorTemplate: NativeResourceRef;
   workerSelector?: { matchLabels: Record<string, string> } | undefined;
-  sourceTag?: NativeResourceRef | undefined;
-};
-
-type CreateTagInput = {
-  metadata: NativeResourceRef;
-  scope: NativeTagScope;
-  sourceActor: NativeResourceRef;
 };
 
 type DeleteResourceOptions = SubstrateCallOptions & {
@@ -415,19 +377,6 @@ export const isNativeActor = (value: unknown): value is NativeActor =>
   value !== null &&
   typeof (value as NativeActor).metadata?.uid === "string" &&
   typeof (value as NativeActor).status?.state === "string";
-
-export const isReadyNativeTag = (
-  tag: NativeTag | null | undefined,
-  expectedTemplateUID?: string,
-): boolean =>
-  Boolean(
-    tag &&
-      typeof tag.metadata?.uid === "string" &&
-      tag.status?.snapshot?.durableSnapshot?.state === "SNAPSHOT_STORAGE_STATE_COMPLETED" &&
-      typeof tag.status.snapshot.durableSnapshot.object?.snapshotUri === "string" &&
-      tag.status.snapshot.durableSnapshot.object.snapshotUri.length > 0 &&
-      (expectedTemplateUID === undefined || tag.status.actorTemplateUid === expectedTemplateUID),
-  );
 
 function unwrapNativeActor(response: unknown): NativeActor | null {
   const raw =
@@ -448,11 +397,6 @@ export type SubstrateControl = {
     actorTemplate: Record<string, unknown>,
     options?: SubstrateCallOptions,
   ): Promise<void>;
-  ensureActorTemplate(
-    ref: NativeResourceRef,
-    actorTemplate: Record<string, unknown>,
-    options?: SubstrateCallOptions,
-  ): Promise<NativeActorTemplate>;
   deleteActorTemplate(ref: NativeResourceRef, options?: DeleteResourceOptions): Promise<boolean>;
   getActor(ref: NativeResourceRef, options?: SubstrateCallOptions): Promise<NativeActor | null>;
   ensureActor(
@@ -460,14 +404,6 @@ export type SubstrateControl = {
     actor: CreateActorInput,
     options?: SubstrateCallOptions,
   ): Promise<NativeActor>;
-  forkActor(
-    ref: NativeResourceRef,
-    actor: CreateActorInput & { sourceTag: NativeResourceRef },
-    options?: SubstrateCallOptions,
-  ): Promise<NativeActor>;
-  getTag(ref: NativeResourceRef, options?: SubstrateCallOptions): Promise<NativeTag | null>;
-  ensureTag(tag: CreateTagInput, options?: SubstrateCallOptions): Promise<NativeTag>;
-  deleteTag(ref: NativeResourceRef, options?: DeleteResourceOptions): Promise<boolean>;
   resumeActor(ref: NativeResourceRef, options?: SubstrateCallOptions): Promise<NativeActor | null>;
   suspendActor(
     ref: NativeResourceRef,
@@ -588,15 +524,6 @@ export function createSubstrateControl(call: SubstrateCall): SubstrateControl {
     },
     ensureActorTemplateExists: (actorTemplate, options) =>
       idempotentCreate(call, "CreateActorTemplate", { actorTemplate }, options),
-    ensureActorTemplate: (ref, actorTemplate, options) =>
-      createOrGet<NativeActorTemplate>(
-        call,
-        "CreateActorTemplate",
-        { actorTemplate },
-        "GetActorTemplate",
-        { actorTemplate: ref },
-        options,
-      ),
     deleteActorTemplate: (ref, options) =>
       optimisticDelete<NativeActorTemplate>(
         call,
@@ -608,13 +535,6 @@ export function createSubstrateControl(call: SubstrateCall): SubstrateControl {
     getActor: (ref, options) => optionalRPC<NativeActor>(call, "GetActor", { actor: ref }, options),
     ensureActor: (ref, actor, options) =>
       createOrGet<NativeActor>(call, "CreateActor", { actor }, "GetActor", { actor: ref }, options),
-    forkActor: (ref, actor, options) =>
-      createOrGet<NativeActor>(call, "CreateActor", { actor }, "GetActor", { actor: ref }, options),
-    getTag: (ref, options) => optionalRPC<NativeTag>(call, "GetTag", { tag: ref }, options),
-    ensureTag: (tag, options) =>
-      createOrGet<NativeTag>(call, "CreateTag", { tag }, "GetTag", { tag: tag.metadata }, options),
-    deleteTag: (ref, options) =>
-      optimisticDelete<NativeTag>(call, "GetTag", "DeleteTag", { tag: ref }, options),
     resumeActor: async (ref, options) =>
       unwrapNativeActor(await call("ResumeActor", { actor: ref }, options)),
     suspendActor: async (ref, mode = "DURABILITY_MODE_ASYNCHRONOUS", options) =>

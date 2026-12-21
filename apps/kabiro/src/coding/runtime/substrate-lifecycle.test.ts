@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { resolveActorEgressRules } from "#domain/runtime";
-import { createSubstrateControl, isReadyNativeTag, SubstrateRPCError } from "./substrate-control";
+import { createSubstrateControl, SubstrateRPCError } from "./substrate-control";
 import {
   nativeProjectBootstrap,
   nativeProjectDefinition,
@@ -11,13 +11,11 @@ import { executionIdleMS, executionQuietMS, executionReviewMS } from "./idle";
 import {
   applyActorEdgeConfiguration,
   applyProjectExecutionPolicy,
-  canWarmForkTemplate,
   drainNativeOperations,
   ensureSubstrateResources,
   substrateInstallationConfiguration,
   substrateResourceReservation,
   trackNativeOperation,
-  warmBaseTagName,
 } from "./substrate-config";
 import { renderSubstrateTemplate } from "./substrate-template";
 
@@ -150,83 +148,18 @@ describe("Substrate resources, configuration, and lifecycle", () => {
     const tpl = renderTestTemplate(projSpace);
     const mockCtrl = createSubstrateControl(createMockSubstrateStore(fixtureRuntime).call);
     await mockCtrl.ensureAtespace(projSpace, EDITOR_PRINCIPAL);
-    const createdTpl = await mockCtrl.ensureActorTemplate(
-      { atespace: projSpace, name: tpl.metadata.name },
-      tpl,
-    );
-    const baseActor = await mockCtrl.ensureActor(
-      { atespace: projSpace, name: "a1" },
-      {
-        metadata: { atespace: projSpace, name: "a1" },
-        actorTemplate: { atespace: projSpace, name: tpl.metadata.name },
-      },
-    );
-    expect(baseActor.metadata.uid).toBeTruthy();
-    await mockCtrl.resumeActor({ atespace: projSpace, name: "a1" });
-    await mockCtrl.suspendActor({ atespace: projSpace, name: "a1" });
-    const tagRef = {
-      atespace: projSpace,
-      name: warmBaseTagName(tpl.metadata.name, createdTpl.metadata.uid),
-    };
-    expect(warmBaseTagName(`${"a".repeat(58)}-`)).not.toEndWith("-");
-    expect([
-      canWarmForkTemplate({
-        containers: [{ name: "work" }],
-        snapshotConfig: { preferredFidelity: "SNAPSHOT_FIDELITY_MEMORY" },
-      }),
-      canWarmForkTemplate({
-        containers: [{ name: "work" }],
-        snapshotConfig: { preferredFidelity: "SNAPSHOT_FIDELITY_ROOTFS" },
-      }),
-      canWarmForkTemplate({
-        containers: [
-          { name: "work", volumeMounts: [{ name: "source" }] },
-          { name: "postgres", volumeMounts: [{ name: "pgdata" }, { name: "kabiro-trust" }] },
-        ],
-        volumes: [
-          { name: "source", durableDir: {} },
-          { name: "pgdata", durableDir: {} },
-          { name: "kabiro-trust", durableDir: {} },
-        ],
-        snapshotConfig: { preferredFidelity: "SNAPSHOT_FIDELITY_ROOTFS" },
-      }),
-      canWarmForkTemplate({
-        containers: [
-          { name: "work", volumeMounts: [{ name: "source" }] },
-          { name: "cache", volumeMounts: [{ name: "kabiro-trust" }] },
-        ],
-        volumes: [
-          { name: "source", durableDir: {} },
-          { name: "kabiro-trust", durableDir: {} },
-        ],
-        snapshotConfig: { preferredFidelity: "SNAPSHOT_FIDELITY_ROOTFS" },
-      }),
-    ]).toEqual([false, true, false, true]);
-    expect(await mockCtrl.getTag(tagRef)).toBeNull();
-    const tag = await mockCtrl.ensureTag({
-      metadata: tagRef,
-      scope: "TAG_SCOPE_ATESPACE",
-      sourceActor: { atespace: projSpace, name: "a1" },
-    });
-    expect(isReadyNativeTag(tag, createdTpl.metadata.uid)).toBe(true);
-    expect(isReadyNativeTag(tag, crypto.randomUUID())).toBe(false);
-    const forked = await mockCtrl.forkActor(
-      { atespace: projSpace, name: "a2" },
-      {
-        metadata: { atespace: projSpace, name: "a2" },
-        actorTemplate: { atespace: projSpace, name: tpl.metadata.name },
-        sourceTag: tagRef,
-      },
-    );
-    expect([
-      forked.metadata.uid !== baseActor.metadata.uid,
-      forked.sourceTag?.name,
-      forked.status.snapshots?.[0]?.owner,
-    ]).toEqual([true, tagRef.name, "SNAPSHOT_OWNER_TAG"]);
+    await mockCtrl.ensureActorTemplateExists(tpl);
     expect(
-      await mockCtrl.deleteTag(tagRef, { uid: tag.metadata.uid, version: tag.metadata.version }),
-    ).toBe(true);
-    expect(await mockCtrl.getTag(tagRef)).toBeNull();
+      (
+        await mockCtrl.ensureActor(
+          { atespace: projSpace, name: "a1" },
+          {
+            metadata: { atespace: projSpace, name: "a1" },
+            actorTemplate: { atespace: projSpace, name: tpl.metadata.name },
+          },
+        )
+      ).metadata.uid,
+    ).toBeTruthy();
 
     const gate = Promise.withResolvers<void>();
     const p = trackNativeOperation(gate.promise);

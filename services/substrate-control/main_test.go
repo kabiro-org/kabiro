@@ -31,13 +31,10 @@ import (
 
 type testControl struct {
 	ate.UnimplementedControlServer
-	suspendMode      ate.DurabilityMode
-	deleteOptions    *ate.DeleteOptions
-	deleteTagOptions *ate.DeleteOptions
-	createdTag       *ate.Tag
-	createdActor     *ate.Actor
-	blockResume      chan struct{}
-	resumeEntered    chan struct{}
+	suspendMode   ate.DurabilityMode
+	deleteOptions *ate.DeleteOptions
+	blockResume   chan struct{}
+	resumeEntered chan struct{}
 }
 
 func (s *testControl) GetActor(ctx context.Context, r *ate.GetActorRequest) (*ate.Actor, error) {
@@ -56,52 +53,7 @@ func (s *testControl) DeleteActor(_ context.Context, r *ate.DeleteActorRequest) 
 	return &ate.Actor{}, nil
 }
 func (s *testControl) CreateActor(_ context.Context, r *ate.CreateActorRequest) (*ate.Actor, error) {
-	s.createdActor = r.GetActor()
 	return r.GetActor(), nil
-}
-func (s *testControl) CreateTag(_ context.Context, r *ate.CreateTagRequest) (*ate.Tag, error) {
-	s.createdTag = r.GetTag()
-	return &ate.Tag{
-		Metadata:    &ate.ResourceMetadata{Atespace: r.GetTag().GetMetadata().GetAtespace(), Name: r.GetTag().GetMetadata().GetName(), Uid: "tag-uid-1", Version: 1},
-		Scope:       r.GetTag().GetScope(),
-		SourceActor: r.GetTag().GetSourceActor(),
-		Status: &ate.TagStatus{
-			ActorTemplateUid: "tpl-uid-1",
-			Snapshot: &ate.Snapshot{
-				Uuid:       "snap-1",
-				Generation: 1,
-				Owner:      ate.SnapshotOwner_SNAPSHOT_OWNER_TAG,
-				Fidelity:   ate.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
-				DurableSnapshot: &ate.SnapshotStorage{
-					State:  ate.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED,
-					Object: &ate.ObjectSnapshot{SnapshotUri: "s3://bucket/tags/tag-uid-1/snap-1"},
-				},
-			},
-		},
-	}, nil
-}
-func (s *testControl) GetTag(_ context.Context, r *ate.GetTagRequest) (*ate.Tag, error) {
-	return &ate.Tag{
-		Metadata: &ate.ResourceMetadata{Atespace: r.GetTag().GetAtespace(), Name: r.GetTag().GetName(), Uid: "tag-uid-1", Version: 1},
-		Scope:    ate.TagScope_TAG_SCOPE_ATESPACE,
-		Status: &ate.TagStatus{
-			ActorTemplateUid: "tpl-uid-1",
-			Snapshot: &ate.Snapshot{
-				Uuid:       "snap-1",
-				Generation: 1,
-				Owner:      ate.SnapshotOwner_SNAPSHOT_OWNER_TAG,
-				Fidelity:   ate.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
-				DurableSnapshot: &ate.SnapshotStorage{
-					State:  ate.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED,
-					Object: &ate.ObjectSnapshot{SnapshotUri: "s3://bucket/tags/tag-uid-1/snap-1"},
-				},
-			},
-		},
-	}, nil
-}
-func (s *testControl) DeleteTag(_ context.Context, r *ate.DeleteTagRequest) (*ate.Tag, error) {
-	s.deleteTagOptions = r.GetOptions()
-	return &ate.Tag{}, nil
 }
 func (s *testControl) ResumeActor(ctx context.Context, r *ate.ResumeActorRequest) (*ate.ResumeActorResponse, error) {
 	if s.resumeEntered != nil {
@@ -256,27 +208,6 @@ func TestTrustDispatchAndMethodAllowlist(t *testing.T) {
 	c.Request = json.RawMessage(`{"actor":{"atespace":"owned","name":"original"},"options":{"uid":"u1","version":"7"}}`)
 	if _, err := callWithCache(ctx, c, cache); err != nil || control.deleteOptions.Uid != "u1" || control.deleteOptions.Version != 7 {
 		t.Fatalf("DeleteActor failed: %v", err)
-	}
-	c.Method = "CreateTag"
-	c.Request = json.RawMessage(`{"tag":{"metadata":{"atespace":"owned","name":"warm-tpl-1"},"scope":"TAG_SCOPE_ATESPACE","sourceActor":{"atespace":"owned","name":"original"}}}`)
-	tagRes, err := callWithCache(ctx, c, cache)
-	if err != nil || control.createdTag.GetScope() != ate.TagScope_TAG_SCOPE_ATESPACE || control.createdTag.GetSourceActor().GetName() != "original" || tagRes.(*ate.Tag).GetStatus().GetActorTemplateUid() != "tpl-uid-1" {
-		t.Fatalf("CreateTag failed: %v / %v", tagRes, err)
-	}
-	c.Method = "GetTag"
-	c.Request = json.RawMessage(`{"tag":{"atespace":"owned","name":"warm-tpl-1"}}`)
-	if res, err := callWithCache(ctx, c, cache); err != nil || res.(*ate.Tag).GetStatus().GetSnapshot().GetDurableSnapshot().GetState() != ate.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED {
-		t.Fatalf("GetTag failed: %v / %v", res, err)
-	}
-	c.Method = "CreateActor"
-	c.Request = json.RawMessage(`{"actor":{"metadata":{"atespace":"owned","name":"forked"},"actorTemplate":{"atespace":"owned","name":"tpl-1"},"sourceTag":{"atespace":"owned","name":"warm-tpl-1"}}}`)
-	if _, err := callWithCache(ctx, c, cache); err != nil || control.createdActor.GetSourceTag().GetAtespace() != "owned" || control.createdActor.GetSourceTag().GetName() != "warm-tpl-1" {
-		t.Fatalf("CreateActor with sourceTag failed: %v", err)
-	}
-	c.Method = "DeleteTag"
-	c.Request = json.RawMessage(`{"tag":{"atespace":"owned","name":"warm-tpl-1"},"options":{"uid":"tag-uid-1","version":"1"}}`)
-	if _, err := callWithCache(ctx, c, cache); err != nil || control.deleteTagOptions.GetUid() != "tag-uid-1" || control.deleteTagOptions.GetVersion() != 1 {
-		t.Fatalf("DeleteTag failed: %v", err)
 	}
 	for _, bad := range []struct{ method, req string }{
 		{"CreateGlobalAccessPolicy", `{}`},

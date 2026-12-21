@@ -13,7 +13,7 @@ import {
   type SubstrateControl,
   substrateConnection,
 } from "./substrate-control";
-import { SUBSTRATE_RESERVED_NAMES, substrateDigestImageSchema } from "./substrate-project-template";
+import { substrateDigestImageSchema } from "./substrate-project-template";
 import { withRuntimeSingleflight } from "../../shared/singleflight";
 
 const inFlightOperations = new Set<Promise<unknown>>();
@@ -53,42 +53,6 @@ export const substrateResourceReservation = (config: {
 export const projectAtespaceName = (projectID: string) => `proj-${projectID.replaceAll("-", "")}`;
 export const freshActorName = (id: string) =>
   `ws-${id.slice(0, 8)}-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 6)}`;
-export const warmBaseTagName = (templateName: string, templateUID?: string) => {
-  const suffix = templateUID ? `-${templateUID.replaceAll("-", "").slice(0, 8)}` : "";
-  const maxBase = 63 - 5 - suffix.length;
-  const base = templateName.slice(0, maxBase).replace(/-+$/, "");
-  return `warm-${base}${suffix}`;
-};
-export function canWarmForkTemplate(template: Record<string, unknown>): boolean {
-  const snap = template["snapshotConfig"] as { preferredFidelity?: unknown } | undefined;
-  if (snap?.preferredFidelity !== "SNAPSHOT_FIDELITY_ROOTFS") return false;
-  const volumes = Array.isArray(template["volumes"])
-    ? (template["volumes"] as Array<{ name?: unknown; durableDir?: unknown }>)
-    : [];
-  const statefulVolumes = new Set(
-    volumes
-      .filter(
-        (v) =>
-          typeof v?.name === "string" &&
-          !SUBSTRATE_RESERVED_NAMES.has(v.name) &&
-          v.durableDir !== undefined,
-      )
-      .map((v) => v.name as string),
-  );
-  const containers = Array.isArray(template["containers"])
-    ? (template["containers"] as Array<{
-        name?: unknown;
-        volumeMounts?: Array<{ name?: unknown }>;
-      }>)
-    : [];
-  return !containers.some(
-    (c) =>
-      typeof c?.name === "string" &&
-      c.name !== "work" &&
-      Array.isArray(c.volumeMounts) &&
-      c.volumeMounts.some((m) => typeof m?.name === "string" && statefulVolumes.has(m.name)),
-  );
-}
 export const substrateStagingOwner = (projectID: string) =>
   runtimeIdentity(`staging:${projectID}`, 1).attemptID;
 export const substrateBrowserResources = { cpuMilli: 1500, memoryMiB: 1536 } as const;
@@ -238,19 +202,14 @@ export async function ensureSubstrateResources(input: {
   editor: SubstrateControl;
   owner: SubstrateControl;
   projectID?: string;
-}): Promise<string | undefined> {
+}): Promise<void> {
   await withRuntimeSingleflight(`project-atespace:${input.projectID ?? input.atespace}`, () =>
     input.owner.ensureAtespace(input.atespace, input.editorPrincipal),
   );
-  const ensured = await withRuntimeSingleflight(
+  await withRuntimeSingleflight(
     `project-template:${input.atespace}:${input.template.metadata.name}`,
-    () =>
-      input.editor.ensureActorTemplate(
-        { atespace: input.atespace, name: input.template.metadata.name },
-        input.template,
-      ),
+    () => input.editor.ensureActorTemplateExists(input.template),
   );
-  return typeof ensured?.metadata?.uid === "string" ? ensured.metadata.uid : undefined;
 }
 
 export async function deleteNativeActorAndTemplate(

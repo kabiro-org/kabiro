@@ -323,9 +323,7 @@ export function createSubstrateProvisioner(deps: {
       await notifyRuntimeAttemptById(tx, ws.id);
       if (afterUpsert) await afterUpsert(tx);
     });
-    return lifecycle.ensureRunning(db, await lifecycle.loadWorkspace(db, ws.id), template, true, {
-      allowWarmFork: ws.kind === "personal" || ws.kind === "ticket",
-    });
+    return lifecycle.ensureRunning(db, await lifecycle.loadWorkspace(db, ws.id), template);
   }
 
   async function loadWorkspaceSource(
@@ -620,32 +618,6 @@ export function createSubstrateProvisioner(deps: {
       );
     },
     startStaging: provisionStaging,
-    async seedWarmBase(projectID: string, userID: string) {
-      const proj = await database.db.transaction(async (tx) => {
-        await projectDevelopmentAuthorityIn(tx, userID, projectID);
-        return loadProject(tx, projectID);
-      });
-      const revision = await resolveRepositoryRevision(proj.repository, proj.branch);
-      const prepared = await prepareActorTemplateAndSpec(database.db, {
-        projectID,
-        repository: proj.repository,
-        revision,
-        actorTemplatePath: proj.actorTemplatePath,
-        envScope: null,
-        applyTier: true,
-        allowAgent: true,
-        branch: proj.branch,
-        includeContract: "none",
-      });
-      return lifecycle.seedWarmBaseTag({
-        projectID,
-        branch: proj.branch,
-        revision: prepared.revision,
-        repository: proj.repository,
-        spec: prepared.spec,
-        template: prepared.template,
-      });
-    },
     startVerification: (projectID: string, id: string, userID: string) =>
       provisionEphemeral("verification", projectID, id, userID),
     startPublication: (projectID: string, id: string, userID: string) =>

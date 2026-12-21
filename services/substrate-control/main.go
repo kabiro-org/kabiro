@@ -130,12 +130,6 @@ func dispatchRPC(ctx context.Context, client ate.ControlClient, c command) (prot
 		return invokeRPC(ctx, c.Request, client.DeleteActor)
 	case "CreateActorEgressPolicy":
 		return invokeRPC(ctx, c.Request, client.CreateActorEgressPolicy)
-	case "CreateTag":
-		return invokeRPC(ctx, c.Request, client.CreateTag)
-	case "GetTag":
-		return invokeRPC(ctx, c.Request, client.GetTag)
-	case "DeleteTag":
-		return invokeRPC(ctx, c.Request, client.DeleteTag)
 	default:
 		return nil, invalidArg("unsupported Kabiro native operation")
 	}

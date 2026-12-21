@@ -154,7 +154,7 @@ function parseRpcTarget(method: string, req: RpcReq) {
       : kind === "ActorEgressPolicy"
         ? "egressPolicy"
         : `${kind[0]?.toLowerCase()}${kind.slice(1)}`;
-  const refObj = req["atespace"] ?? req["actorTemplate"] ?? req["actor"] ?? req["tag"] ?? {};
+  const refObj = req["atespace"] ?? req["actorTemplate"] ?? req["actor"] ?? {};
   const metaRef = (req[specKey]?.["metadata"] ?? refObj["metadata"]) as
     | { name?: string; atespace?: string }
     | undefined;
@@ -164,7 +164,7 @@ function parseRpcTarget(method: string, req: RpcReq) {
     metaRef?.atespace ??
     refObj["atespace"];
   const space = typeof rawScope === "string" ? rawScope : "default";
-  const objectName = ["ActorTemplate", "Actor", "ActorEgressPolicy", "Tag"].includes(kind)
+  const objectName = ["ActorTemplate", "Actor", "ActorEgressPolicy"].includes(kind)
     ? String(refObj["name"] ?? metaRef?.name ?? "")
     : "";
   return {
@@ -533,107 +533,18 @@ export function createMockSubstrateStore(
       creates.set(t.kind, (creates.get(t.kind) ?? 0) + 1);
       const spec = req[t.specKey];
       if (!spec) throw new Error(`Missing ${t.kind}`);
-      const meta = {
-        ...(spec["metadata"] as object),
-        uid: uid(),
-        version: "1",
-        createTime: await now(),
+      const value = (t.kind === "Actor" && opts.onCreateActor
+        ? await opts.onCreateActor(spec)
+        : undefined) ?? {
+        ...spec,
+        metadata: {
+          ...(spec["metadata"] as object),
+          uid: uid(),
+          version: "1",
+          createTime: await now(),
+        },
+        ...(t.kind === "Actor" && { status: { state: "ACTOR_STATE_SUSPENDED" } }),
       };
-      let value: Record<string, unknown>;
-      if (t.kind === "Tag") {
-        const srcRef = spec["sourceActor"] as { atespace?: string; name?: string } | undefined;
-        const srcActor = srcRef?.name
-          ? (bucket(srcRef.atespace ?? t.space).get(`Actor:${srcRef.name}`) as
-              | NativeActor
-              | undefined)
-          : undefined;
-        const latestSnap = srcActor?.status.snapshots?.at(-1);
-        if (srcActor?.status.state !== "ACTOR_STATE_SUSPENDED" || !latestSnap)
-          return rpcErr(
-            "FailedPrecondition",
-            "CreateTag requires a suspended Actor with a snapshot",
-          );
-        const snapUID = uid();
-        const tplUid = latestSnap.actorTemplateUid ?? uid();
-        value = {
-          ...spec,
-          metadata: meta,
-          status: {
-            actorTemplateUid: tplUid,
-            snapshot: {
-              ...structuredClone(latestSnap),
-              uuid: snapUID,
-              generation: 1,
-              owner: "SNAPSHOT_OWNER_TAG",
-              actorTemplateUid: tplUid,
-              durableSnapshot: {
-                state: "SNAPSHOT_STORAGE_STATE_COMPLETED",
-                object: {
-                  snapshotUri: `s3://owned/atespaces/${t.space}/tags/${meta.uid}/snapshots/${snapUID}`,
-                },
-              },
-            },
-          },
-        };
-      } else {
-        let actorStatus: NativeActor["status"] = { state: "ACTOR_STATE_SUSPENDED" };
-        if (t.kind === "Actor" && spec["sourceTag"]) {
-          const tagRef = spec["sourceTag"] as { atespace?: string; name?: string };
-          const tag = tagRef.name
-            ? (bucket(tagRef.atespace ?? t.space).get(`Tag:${tagRef.name}`) as
-                | {
-                    scope?: string;
-                    metadata?: { atespace?: string };
-                    status?: {
-                      actorTemplateUid?: string;
-                      snapshot?: {
-                        durableSnapshot?: { state?: string; object?: { snapshotUri?: string } };
-                      };
-                    };
-                  }
-                | undefined)
-            : undefined;
-          if (!tag) return rpcErr("FailedPrecondition", "Tag not found");
-          if (tag.scope === "TAG_SCOPE_ATESPACE" && tag.metadata?.atespace !== t.space)
-            return rpcErr("FailedPrecondition", "Tag is not published outside its Atespace");
-          const snap = tag.status?.snapshot;
-          if (
-            snap?.durableSnapshot?.state !== "SNAPSHOT_STORAGE_STATE_COMPLETED" ||
-            !snap.durableSnapshot.object?.snapshotUri
-          )
-            return rpcErr(
-              "FailedPrecondition",
-              "source Tag is still being created or failed creation",
-            );
-          const tplRef = spec["actorTemplate"] as { atespace?: string; name?: string } | undefined;
-          const tplUid = (
-            bucket(tplRef?.atespace ?? t.space).get(`ActorTemplate:${tplRef?.name ?? ""}`) as
-              | { metadata?: { uid?: string } }
-              | undefined
-          )?.metadata?.uid;
-          if (tplUid && tag.status?.actorTemplateUid && tag.status.actorTemplateUid !== tplUid)
-            return rpcErr("FailedPrecondition", "source Tag template UID mismatch");
-          actorStatus = {
-            state: "ACTOR_STATE_SUSPENDED",
-            lastAssignedGeneration: 1,
-            snapshots: [
-              {
-                ...structuredClone(snap),
-                generation: 1,
-                owner: "SNAPSHOT_OWNER_TAG",
-                actorTemplateUid: tag.status?.actorTemplateUid,
-              } as NonNullable<NativeActor["status"]["snapshots"]>[number],
-            ],
-          };
-        }
-        value = (t.kind === "Actor" && opts.onCreateActor
-          ? await opts.onCreateActor(spec)
-          : undefined) ?? {
-          ...spec,
-          metadata: meta,
-          ...(t.kind === "Actor" && { status: actorStatus }),
-        };
-      }
       setObj(objects, t.kind, t.objectName, t.key, value);
       const lostMsg = opts.shouldLose?.(method, t.kind);
       if (lostMsg) rpcErr("Unavailable", lostMsg);
@@ -689,11 +600,10 @@ export function createMockSubstrateStore(
       setObj(objects, "Actor", t.objectName, t.key, actor);
       return { actor: structuredClone(actor) };
     }
-    if (method === "DeleteActor" || method === "DeleteActorTemplate" || method === "DeleteTag") {
+    if (method === "DeleteActor" || method === "DeleteActorTemplate") {
       const raw = objects.get(t.key);
-      if (!raw && (method === "DeleteActor" || method === "DeleteTag"))
-        rpcErr("NotFound", `${t.objectName} absent`);
-      if (raw && (method === "DeleteActor" || method === "DeleteTag")) {
+      if (!raw && method === "DeleteActor") rpcErr("NotFound", `${t.objectName} absent`);
+      if (raw && method === "DeleteActor") {
         const meta = (raw["metadata"] ?? {}) as { uid?: string; version?: string };
         const o = req["options"] as { uid?: string; version?: string | number } | undefined;
         if (
