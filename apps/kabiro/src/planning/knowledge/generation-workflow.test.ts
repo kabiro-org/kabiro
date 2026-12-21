@@ -5,14 +5,16 @@ import {
   type WikiPageSnapshot,
 } from "#domain/knowledge";
 import { chatCompletionResponse, sseChunk } from "../../../../../test/fixtures/integration-helpers";
-import { knownModelRejection } from "../../agents/models/execution-policy";
+import { knownModelRejection, modelExecutionBound } from "../../agents/models/execution-policy";
 import { generateWiki, type WikiGenerationInput } from "./generation-workflow";
 
 type Role = "planner" | "writer";
 type Prompt = Record<string, unknown> & { input?: Record<string, unknown>; correction?: string };
 type Seen = { role: Role; prompt: Prompt; toolChoice?: string; index: number };
 type Reply = { output: unknown } | { tool: string[] } | { raw: string; finish?: "length" | "stop" };
-type Opts = Partial<Pick<WikiGenerationInput, "pages" | "sources" | "inventory" | "readFiles">> & {
+type Opts = Partial<
+  Pick<WikiGenerationInput, "pages" | "sources" | "inventory" | "readFiles" | "contextBounds">
+> & {
   topics?: ReturnType<typeof topic>[];
   reply?(seen: Seen): Reply | undefined;
   budget?: { remaining: number };
@@ -148,6 +150,7 @@ async function runRaw(opts: Opts) {
       inventory: files,
       changedPaths: files.map((f) => f.path),
       sources: opts.sources ?? [],
+      ...(opts.contextBounds ? { contextBounds: opts.contextBounds } : {}),
       signal: AbortSignal.timeout(20_000),
       providerRequests: opts.budget ?? { remaining: 60 },
       progress: async (v) => {
@@ -269,4 +272,53 @@ test("plan validation, progressive publish, repair, budget, and merge", async ()
     ["src/file-1.ts"],
     undefined,
   ]);
+}, 20_000);
+
+test("upfront repo tree orientation, unrestricted self-navigation, and graceful compaction", async () => {
+  const inventory = [
+    { path: "package.json", sha: SHA, size: 120 },
+    { path: ".kabiro/system.json", sha: SHA, size: 80 },
+    ...Array.from({ length: 240 }, (_, i) => ({
+      path: `packages/mod-${Math.floor(i / 20)}/file-${i}.ts`,
+      sha: SHA,
+      size: 6_000,
+    })),
+  ];
+  const pkg = {
+    path: "package.json",
+    content: JSON.stringify({ name: "big-repo", scripts: { test: "bun test" } }),
+  };
+  const deepPath = "packages/mod-11/file-239.ts";
+
+  const ok = await runRaw({
+    inventory,
+    sources: [pkg],
+    contextBounds: { softLimitBytes: 18_000, hardLimitBytes: 64_000 },
+    readFiles: async (paths) =>
+      paths.map((path) => ({ path, content: `// ${path}\n${"a".repeat(8_000)}` })),
+    topics: [topic("overview", ["package.json"], null)],
+    reply: (seen) => {
+      if (seen.role === "planner") return undefined;
+      if (seen.index === 0) return { tool: ["packages/mod-0/file-0.ts"] };
+      if (seen.index === 1) return { tool: [deepPath] };
+      return { output: page("Documented across large repo.", ["package.json", deepPath]) };
+    },
+  });
+  expect(ok.error).toBeUndefined();
+  expect(ok.pubs).toBe(1);
+  const plannerPayload = ok.seen.find((e) => e.role === "planner")?.prompt;
+  const repo = plannerPayload?.["repository"] as Record<string, unknown> | undefined;
+  expect(typeof repo?.["tree"]).toBe("string");
+  expect(String(repo?.["tree"])).toContain("packages/ (240 files)");
+  expect(repo?.["manifests"]).toEqual([".kabiro/system.json", "package.json"]);
+  expect(plannerPayload?.["changedPathsTotal"]).toBe(inventory.length);
+  expect((plannerPayload?.["changedPaths"] as string[] | undefined)?.length).toBe(200);
+  expect(ok.pages[0]?.citations.map((c) => c.path)).toEqual(["package.json", deepPath]);
+
+  const ceiling = await runRaw({
+    inventory: [{ path: "src/a.ts", sha: SHA, size: 100 }],
+    contextBounds: { softLimitBytes: 100, hardLimitBytes: 256 },
+    topics: [topic("overview", ["src/a.ts"], null)],
+  });
+  expect(modelExecutionBound(ceiling.error)).toBe("input");
 }, 20_000);

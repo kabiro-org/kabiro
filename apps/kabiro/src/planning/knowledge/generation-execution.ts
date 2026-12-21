@@ -19,6 +19,7 @@ import { recordedModelUsage } from "../../platform/usage/api";
 import type { WikiFailureCode } from "./contracts";
 import {
   type generateWiki,
+  repositoryMap,
   WikiGenerationError,
   type WikiGenerationInput,
   wikiGenerationFailureCode,
@@ -351,6 +352,11 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
     )
       throw new Error("Wiki execution no longer owns analysis");
     const bundle = await repository.sourceBundle(generation.projectID, generation.commitSha, pages);
+    const repoMap = repositoryMap(
+      bundle.candidates,
+      bundle.project.actorTemplatePath,
+      bundle.sources,
+    );
     const publishPkg = (out: WikiGenerationOutput, complete: boolean) =>
       publishWikiPackage(database, {
         generationID,
@@ -371,6 +377,7 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
       inventory: bundle.candidates,
       changedPaths: bundle.changedPaths,
       sources: bundle.sources,
+      repositoryMap: repoMap,
       readFiles: bundle.readFiles,
       signal,
       progress: async (progress: WikiGenerationProgress) => {
