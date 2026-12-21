@@ -1,8 +1,7 @@
-import { createHash } from "node:crypto";
 import { sql as expression } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
+import { deterministicUuid } from "#domain/digests";
 import { substrateRepositoryCloneURL } from "#domain/runtime";
-import { formatUuidV5 } from "#domain/schema-primitives";
 import { activeRuns } from "../../agents/active-runs";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError, plainErrorMessage } from "../../shared/command-error";
@@ -79,9 +78,7 @@ export function createChangeIntegration(
       const ready = await ensureReadyRuntime(ticketID, row.userID, headSHA);
       if (!ready) return false;
 
-      const operationId = formatUuidV5(
-        createHash("sha256").update(`kabiro:integration:${ticketID}:${headSHA}:${base}`).digest(),
-      );
+      const operationId = deterministicUuid(`kabiro:integration:${ticketID}:${headSHA}:${base}`);
       try {
         const integratedSHA = await prepareAndPushChangeCommit(
           (attemptID, op) => hub.parentOperation(attemptID, op),

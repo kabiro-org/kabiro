@@ -59,7 +59,6 @@ export type TicketAttention = {
 
 export const responsibilityInput = z
   .object({
-    commandId: z.uuid(),
     responsibleId: z.uuid().nullable(),
   })
   .strict();

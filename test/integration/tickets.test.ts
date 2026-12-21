@@ -106,7 +106,6 @@ test(
           updatedBy: owned.userID,
         });
         await inbox.responsibility(owned.userID, owned.ticketID, {
-          commandId: uid(),
           responsibleId: colleague,
         });
         const respId = `responsibility:${owned.ticketID}`;

@@ -168,19 +168,6 @@ async function resolveFollowUpCanonicalIn(
   return row?.canonical;
 }
 
-function nextDocumentRevisionID(
-  approvedRevisionID: string | null,
-  canonical: string | null,
-  completeSuccess: boolean,
-  isNewReq: boolean,
-  commandId: string,
-  latestId: string | undefined,
-): string | null {
-  if (approvedRevisionID) return approvedRevisionID;
-  if (canonical !== null && !completeSuccess) return null;
-  return isNewReq ? commandId : (latestId ?? null);
-}
-
 async function writeDocumentSaveIn(
   db: DbExecutor,
   ticketID: string,
@@ -202,15 +189,9 @@ async function writeDocumentSaveIn(
     canonical !== null &&
     completeSuccess &&
     (changed || Boolean(input.proposalEntryId));
-  const revisionID = nextDocumentRevisionID(
-    ticket.approvedRevisionID,
-    canonical,
-    completeSuccess,
-    isNewReq,
-    input.commandId,
-    latest?.id,
-  );
+  let revisionID = ticket.approvedRevisionID;
   if (isNewReq && canonical !== null) {
+    revisionID = input.commandId;
     await appendTicketAuthoringIn(db, {
       projectId: ticket.projectID,
       ticketId: ticketID,
@@ -229,12 +210,15 @@ async function writeDocumentSaveIn(
     });
   } else {
     if (!ticket.approvedRevisionID && completeSuccess && latest) {
+      revisionID = latest.id;
       await db
         .update(ticketRevision)
         .set({
           meta: sql`coalesce(${ticketRevision.meta}, '{}'::jsonb) || ${JSON.stringify({ title: input.title, description: input.description })}::jsonb`,
         })
         .where(eq(ticketRevision.id, latest.id));
+    } else if (!ticket.approvedRevisionID && canonical === null) {
+      revisionID = latest?.id ?? null;
     }
     await syncTicketAttachmentsIn(
       db,

@@ -6,6 +6,7 @@ import { authUser, projectMembership } from "#db/schema";
 import { personalWorkspaceIdentity } from "#domain/digests";
 import {
   buildGrantRedeemResponse,
+  createBoundedGrantMap,
   readGrantCookies,
   type RuntimeIdentityPolicyReader,
 } from "../../platform/access/runtime";
@@ -143,13 +144,16 @@ export function createDeveloperIDEEdge(
   const ideDir = resolve(rawDir);
 
   const requests = new Map<AbortController, string>();
-  const grantMap = new Map<string, CachedIDEGrant>();
   const now = options?.now ?? Date.now;
-  const revokeGrant = (token: string) => {
-    grantMap.delete(token);
-    runtime.revokeEditor(token);
-    for (const [controller, owner] of requests) if (owner === token) controller.abort();
-  };
+  const grantMap = createBoundedGrantMap<CachedIDEGrant>({
+    max: MAX_IDE_GRANTS,
+    now,
+    mintToken: () => crypto.randomUUID(),
+    onRemove: (token) => {
+      runtime.revokeEditor(token);
+      for (const [controller, owner] of requests) if (owner === token) controller.abort();
+    },
+  });
   const grantMatches = (grant: CachedIDEGrant, url: URL, userID: string) =>
     grant.userID === userID && url.origin === developerIDEOrigin(kabiroOrigin, grant.userID);
   const parseRoute = (request: Request) => {
@@ -169,17 +173,13 @@ export function createDeveloperIDEEdge(
   async function authorizeAccess(request: Request, userID: string, requireFresh = false) {
     const tokens = readGrantCookies(request, "kabiro_editor_access");
     if (!tokens.length) return undefined;
-    const [url, currentNow] = [kabiroRequestURL(request, kabiroOrigin), now()];
+    const url = kabiroRequestURL(request, kabiroOrigin);
     for (const token of tokens) {
       const grant = grantMap.get(token);
       if (grant?.kind !== "access" || !grantMatches(grant, url, userID)) continue;
-      if (grant.expires <= currentNow) {
-        revokeGrant(token);
-        continue;
-      }
       if (!requireFresh) return { token, grant };
       if (!(await hasValidSession(grant)) || grantMap.get(token) !== grant) {
-        revokeGrant(token);
+        grantMap.remove(token);
         continue;
       }
       return { token, grant };
@@ -193,12 +193,11 @@ export function createDeveloperIDEEdge(
     if (!grantParam || exchange?.kind !== "exchange" || !grantMatches(exchange, url, userID))
       return undefined;
     if (!(await hasValidSession(exchange)) || grantMap.get(grantParam) !== exchange) {
-      revokeGrant(grantParam);
+      grantMap.remove(grantParam);
       return undefined;
     }
-    if (!grantMap.delete(grantParam)) return undefined;
-    const accessToken = crypto.randomUUID();
-    grantMap.set(accessToken, { ...exchange, kind: "access" });
+    if (!grantMap.take(grantParam)) return undefined;
+    const accessToken = grantMap.mint({ ...exchange, kind: "access" });
     url.searchParams.delete("kabiro-grant");
     return buildGrantRedeemResponse({
       url,
@@ -209,19 +208,6 @@ export function createDeveloperIDEEdge(
       noStore: true,
     });
   }
-
-  const storeGrant = (grant: CachedIDEGrant) => {
-    const t = now();
-    for (const [tok, g] of [...grantMap]) if (g.expires <= t) revokeGrant(tok);
-    while (grantMap.size >= MAX_IDE_GRANTS) {
-      const oldest = grantMap.keys().next().value;
-      if (oldest === undefined) break;
-      revokeGrant(oldest);
-    }
-    const token = crypto.randomUUID();
-    grantMap.set(token, grant);
-    return token;
-  };
 
   async function forwardAuthorized(
     suffix: string,
@@ -295,7 +281,7 @@ export function createDeveloperIDEEdge(
       if (!(await hasValidSession(grant)))
         throw new CommandError("forbidden", "Editor access required");
       const url = new URL(developerIDEPath(userID), developerIDEOrigin(kabiroOrigin, userID));
-      url.searchParams.set("kabiro-grant", storeGrant(grant));
+      url.searchParams.set("kabiro-grant", grantMap.mint(grant));
       if (resolvedWorkspaceID) url.searchParams.set("workspace", resolvedWorkspaceID);
       if (theme) url.searchParams.set("theme", theme);
       if (issueOpts?.accent && IDE_ACCENT_PATTERN.test(issueOpts.accent))
@@ -339,16 +325,16 @@ export function createDeveloperIDEEdge(
       return forwardAuthorized(parsed.suffix, parsed.userID, request, authorized);
     },
     async revokeUser(userID: string) {
-      for (const [token, grant] of [...grantMap]) if (grant.userID === userID) revokeGrant(token);
+      grantMap.removeWhere((g) => g.userID === userID);
     },
     async sweep(userID?: string): Promise<boolean> {
       const currentNow = now();
       const active: Array<readonly [string, CachedIDEGrant]> = [];
       let swept = false;
-      for (const [token, grant] of [...grantMap]) {
+      for (const [token, grant] of grantMap.entries()) {
         if (userID && grant.userID !== userID) continue;
         swept = true;
-        if (grant.expires <= currentNow) revokeGrant(token);
+        if (grant.expires <= currentNow) grantMap.remove(token);
         else active.push([token, grant]);
       }
       const [sessionResults, devResults] = [new Map<string, boolean>(), new Map<string, boolean>()];
@@ -373,7 +359,7 @@ export function createDeveloperIDEEdge(
           }
           ok = devOk;
         }
-        if (!ok) revokeGrant(token);
+        if (!ok) grantMap.remove(token);
       }
       return swept || requests.size > 0;
     },

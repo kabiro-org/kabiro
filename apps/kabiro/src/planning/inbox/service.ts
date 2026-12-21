@@ -180,7 +180,7 @@ export function createInboxService(database: ReturnType<typeof createDatabase>) 
               userIds: [input.responsibleId],
               itemKey: `responsibility:${ticketID}`,
               kind: "responsibility",
-              eventId: input.commandId,
+              eventId: crypto.randomUUID(),
               projectId: cur.projectID,
               ticketId: ticketID,
               title: "You are responsible for this Ticket",

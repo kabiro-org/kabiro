@@ -68,7 +68,7 @@ export function TicketAttentionControls(props: { ticketID: string; projectID?: s
               void change(() =>
                 rpc.setTicketResponsibility({
                   id: props.ticketID,
-                  input: { commandId: crypto.randomUUID(), responsibleId },
+                  input: { responsibleId },
                 }),
               );
           };
