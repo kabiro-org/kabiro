@@ -27,14 +27,11 @@ import {
 import { CommandError } from "../../shared/command-error";
 import { forgejoSsoURL, sourceReviewURL } from "../../shared/source-review";
 import {
-  closeWorkspaceTabState,
-  followStagingPromotion,
-  openWorkspaceTabState,
-  selectedWorkspaceTab,
-  type WorkspaceTab,
-  workspaceTabRuntimeURL,
-} from "../../shared/workspace-tabs";
-import { appResponseNotice, boundedCause, previewStatus } from "../runtime/runtime-workspace-state";
+  appResponseNotice,
+  boundedCause,
+  previewRuntimeURL,
+  previewStatus,
+} from "../runtime/runtime-workspace-state";
 import { createDeveloperIDEEdge, isEditorApplicationFile } from "./developer-ide-edge";
 import { developmentPreviewMessage } from "./ide-messages";
 
@@ -43,7 +40,7 @@ const [ATTEMPT_ID, WORKSPACE_ID] = [
   "01994a7d-0000-7000-8000-000000000002",
 ];
 
-describe("preview-status, workspace-tabs, and source-review", () => {
+describe("preview-status, previewRuntimeURL, and source-review", () => {
   const app = { label: "App", port: 3000, state: "ready" };
   test.each([
     [
@@ -72,19 +69,13 @@ describe("preview-status, workspace-tabs, and source-review", () => {
     ],
     ["generic", { waited: 0 }, "Opening preview…", undefined],
     ["generic slow", { waited: 31_000 }, "taking longer than usual", undefined],
-    [
-      "capacity wait",
-      { attempt: { state: "starting", computeWait: "capacity" as const }, waited: 0 },
-      "available workspace",
-      undefined,
-    ],
   ] as const)("previewStatus loading: %s", (_l, input, head, detail) => {
     const s = previewStatus({ ...input, phase: "loading" });
     expect(s.headline).toContain(head);
     if (detail) expect(s.detail).toContain(detail);
   });
 
-  test("previewStatus failures, workspace tabs, staging promotion, and sourceReviewURL", () => {
+  test("previewStatus failures, previewRuntimeURL, and sourceReviewURL", () => {
     for (const [process, cause] of [
       [{ state: "failed", exitCode: 1 }, "exited with code 1"],
       [{ state: "stopped" }, "isn't running"],
@@ -136,47 +127,17 @@ describe("preview-status, workspace-tabs, and source-review", () => {
       boundedCause("App exited 7"),
     ]).toEqual([true, true, "App exited 7"]);
 
-    const ticket: WorkspaceTab = { id: "draft:1", view: "ticket-draft", label: "Draft" };
-    const ide: WorkspaceTab = { id: "ide:1", view: "ide", label: "IDE" };
-    const preview: WorkspaceTab = { id: "preview:1", view: "preview", label: "Preview" };
-    const web: WorkspaceTab = {
-      ...preview,
-      id: "preview:staging:project:app",
-      appChannel: "app",
-      attemptID: "old",
-    };
-    const dev: WorkspaceTab = {
-      ...preview,
-      id: "preview:app:dev:app-forms",
-      appChannel: "app-forms",
-      attemptID: "dev",
-    };
-    expect(
-      followStagingPromotion({ tabs: [web, dev], activeTabID: web.id }, "project", "new").tabs,
-    ).toEqual([{ ...web, attemptID: "new" }, dev]);
-    const st = { tabs: [ticket, ide], activeTabID: ticket.id };
-    expect(followStagingPromotion(st, "other", "new")).toBe(st);
-    expect(
-      selectedWorkspaceTab(
-        openWorkspaceTabState({ tabs: [ticket] }, { ...ticket, label: "Renamed" }),
-      )?.label,
-    ).toBe("Renamed");
-    expect(
-      closeWorkspaceTabState({ tabs: [ticket, ide, preview], activeTabID: ide.id }, ide.id),
-    ).toMatchObject({ state: { tabs: [ticket, preview], activeTabID: preview.id } });
-    const tabCases: Array<[WorkspaceTab, boolean, string | undefined]> = [
-      [{ ...ide, workspaceID: "w1" }, false, "/api/developer-ide/access?workspace=w1"],
-      [{ ...ide, workspaceID: "w1" }, true, "/api/developer-ide/access?embed=1&workspace=w1"],
-      [{ ...ide, attemptID: "a1" }, false, undefined],
-      [{ ...preview, attemptID: "a2" }, false, "/api/runtime-access?path=%2Fruntime%2Fa2%2Fapp%2F"],
+    for (const [target, embed, expected] of [
+      [{}, false, undefined],
+      [{ attemptID: "a2" }, false, "/api/runtime-access?path=%2Fruntime%2Fa2%2Fapp%2F"],
+      [{ attemptID: "a2" }, true, "/api/runtime-access?embed=1&path=%2Fruntime%2Fa2%2Fapp%2F"],
       [
-        { ...preview, attemptID: "a2", appChannel: "web" },
+        { attemptID: "a2", appChannel: "web" },
         false,
         "/api/runtime-access?path=%2Fruntime%2Fa2%2Fpreview%2Fweb%2F",
       ],
-    ];
-    for (const [tab, embed, expected] of tabCases)
-      expect(workspaceTabRuntimeURL(tab, embed)).toBe(expected);
+    ] as const)
+      expect(previewRuntimeURL(target, embed)).toBe(expected);
 
     expect([
       sourceReviewURL("http://127.0.0.1:33030/owned/project/pulls/7"),

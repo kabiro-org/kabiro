@@ -1,4 +1,4 @@
-import { createSignal, For, onSettled, Show } from "solid-js";
+import { createSignal, For, onCleanup, Show } from "solid-js";
 import { pageSiblings } from "#domain/knowledge";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
@@ -52,12 +52,8 @@ export function KnowledgeTree(props: {
   const [dropTarget, setDropTarget] = createSignal("");
   const [dropPosition, setDropPosition] = createSignal<DropPosition>("inside");
   let disposed = false;
-
-  onSettled(() => {
-    disposed = false;
-    return () => {
-      disposed = true;
-    };
+  onCleanup(() => {
+    disposed = true;
   });
 
   const isOpen = (key: string) => expanded().has(key);

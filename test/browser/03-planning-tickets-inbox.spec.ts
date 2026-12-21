@@ -1,7 +1,7 @@
 import { expect } from "@playwright/test";
 import { notifyInvalidation } from "#db/invalidation";
 import { test } from "../fixtures/browser-test";
-import { browserFunction, mockKabiroFunctions, serverCall } from "../fixtures/server-functions";
+import { browserRpc, mockKabiroRpc, unwrapRpc } from "../fixtures/rpc";
 import { fixtureValue } from "../fixtures/value";
 import {
   createBrowserSession,
@@ -55,13 +55,11 @@ test("a newer background read cannot discard the exact autosave acknowledgement"
     await page.locator(".ticket-card-body").filter({ hasText: "Retain my requirements" }).click();
     const criterion = page.getByRole("textbox", { name: "Ticket description", exact: true });
     await expect(criterion).toBeVisible();
-    await mockKabiroFunctions(page, {
+    await mockKabiroRpc(page, {
       tickets: {
         async save(_actor, id, input) {
           writes.push(input);
-          const value = await serverCall(
-            browserFunction(page, "saveTicketDocument", { id, input }),
-          );
+          const value = await unwrapRpc(browserRpc(page, "saveTicketDocument", { id, input }));
           if (writes.length === 1) {
             await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 50)));
             saved = true;
@@ -71,7 +69,7 @@ test("a newer background read cannot discard the exact autosave acknowledgement"
         },
         async detail(_actor, id) {
           const number = saved && reads < 2 ? ++reads : 0;
-          const value = await serverCall(browserFunction(page, "getTicketDetail", id));
+          const value = await unwrapRpc(browserRpc(page, "getTicketDetail", id));
           if (number === 1) {
             capturedAck.resolve();
             await releaseAck.promise;
@@ -147,14 +145,12 @@ for (const switchProject of [false, true])
         description: "Original B",
         state: "ready",
       });
-      await mockKabiroFunctions(page, {
+      await mockKabiroRpc(page, {
         workspaces: unavailableWorkspaceMocks("Owned autosave fixture starts no runtime"),
         tickets: {
           async save(_actor, id, input) {
             writes.push({ ticketID: id, ...input });
-            const value = await serverCall(
-              browserFunction(page, "saveTicketDocument", { id, input }),
-            );
+            const value = await unwrapRpc(browserRpc(page, "saveTicketDocument", { id, input }));
             if (writes.length === 1) {
               acknowledgedVersion = value.ticketVersion;
               await release.promise;

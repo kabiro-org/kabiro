@@ -18,7 +18,6 @@ export interface KabiroGitStatus {
   readonly files: ReadonlyArray<KabiroGitFile>;
   readonly branches?: ReadonlyArray<string>;
   readonly baseFiles?: ReadonlyArray<KabiroGitFile>;
-  readonly stashes?: ReadonlyArray<{ readonly index: string; readonly message: string }>;
 }
 export type KabiroGitAction =
   | "status"
@@ -32,9 +31,7 @@ export type KabiroGitAction =
   | "pull"
   | "push"
   | "branch-create"
-  | "branch-switch"
-  | "stash-push"
-  | "stash-pop";
+  | "branch-switch";
 
 export class KabiroGitClient {
   constructor(

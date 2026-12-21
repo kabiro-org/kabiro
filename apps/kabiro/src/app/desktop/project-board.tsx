@@ -4,10 +4,10 @@ import { VoiceInputButton } from "../../integrations/voice/voice-input";
 import { ticketReference } from "../../planning/projects/contracts";
 import { TicketBoardContents } from "../../planning/tickets/ticket-board";
 import { t } from "../i18n/client";
-import { hasOpenDialog } from "../ui/client";
+import { hasOpenDialog, resizeComposer } from "../ui/client";
 import { Icon } from "../ui/icon";
 import { DesktopEmpty } from "../ui/workspace-chrome";
-import { ChatInput, dictateIntoTextarea, resizeComposer } from "./chat-primitives";
+import { ChatInput, dictateIntoTextarea } from "./chat-primitives";
 import { useDesktopShell } from "./desktop-space-state";
 import { writeDockDragPayload } from "./top-dock";
 
@@ -27,14 +27,15 @@ export function ProjectBoard(props: { visible?: boolean }) {
     windowState,
     pending,
     routeProjectID,
-    workspaceActions,
-    commands: { projectCommands },
+    inbox,
+    nav,
+    commands: { project, space, conversation },
   } = shell;
 
   const isVisible = () =>
     props.visible !== undefined ? props.visible : !windowState.workspaceVisible();
 
-  useShortcut("n", () => projectCommands.openTicketDraft(), {
+  useShortcut("n", () => project.openTicketDraft(), {
     allowInInput: false,
     when: () =>
       isVisible() &&
@@ -105,16 +106,18 @@ export function ProjectBoard(props: { visible?: boolean }) {
           status={board.boardStatus}
           blockers={board.blockersFor}
           reference={ticketReference}
-          onSelect={workspaceActions.selectTicket}
-          onCreateTicket={() => projectCommands.openTicketDraft()}
-          needsYouItems={shell.needsYouItems()}
-          onOpenInboxItem={(item, beside) => void shell.openInboxFromHome(item, beside)}
+          onSelect={nav.selectTicket}
+          onCreateTicket={() => project.openTicketDraft()}
+          needsYouItems={inbox
+            .allNeedsYou()
+            .filter((i) => !selectedProjectID() || i.projectId === selectedProjectID())}
+          onOpenInboxItem={(item, beside) => void inbox.open(item, beside)}
           onCardDragStart={(e, ticket) =>
             writeDockDragPayload(e, { kind: "ticket", ticketID: ticket.id })
           }
           epicID={planning.selectedEpicID()}
           onEpic={planning.setSelectedEpicID}
-          onSaveEpic={projectCommands.saveEpic}
+          onSaveEpic={project.saveEpic}
           canCreateEpic={false}
           ticketsIncomplete={
             planning.boardQuery.loading() ||
@@ -140,7 +143,11 @@ export function ProjectBoard(props: { visible?: boolean }) {
               projectID={selectedProjectID()}
               projectName={board.selectedProject()?.name}
               busy={pending()}
-              onAskOrchestrator={shell.askFromHome}
+              onAskOrchestrator={async (message) => {
+                if (!selectedProjectID() || !message.trim()) return;
+                await space.selectChatTarget({ kind: "orchestrator" }, { openDock: true });
+                await conversation.sendProjectMessage(message.trim());
+              }}
             />
           </div>
         </Show>

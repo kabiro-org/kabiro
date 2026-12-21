@@ -68,7 +68,7 @@ function buildProjectEntries(
   shell: DesktopShellContextValue,
   projectName: string,
 ): Entry[] {
-  const { permissions, store, setStore, windowState, workspaceActions, commands } = shell;
+  const { permissions, store, setStore, windowState, nav, commands } = shell;
   const canDev = permissions.canDevelopProject();
   return [
     {
@@ -79,7 +79,7 @@ function buildProjectEntries(
       keywords: t("desktop.paletteKeywordsAssistant"),
       meta: projectName,
       shortcut: formatShortcut("mod+j"),
-      run: () => void commands.spaceActions.openOrchestrator(true, { toggle: true }),
+      run: () => void commands.space.openOrchestrator(true, { toggle: true }),
     },
     {
       id: "action:new-ticket",
@@ -89,7 +89,7 @@ function buildProjectEntries(
       keywords: t("desktop.paletteKeywordsNewTicket"),
       meta: projectName,
       shortcut: "N",
-      run: () => commands.projectCommands.openTicketDraft(),
+      run: () => commands.project.openTicketDraft(),
     },
     {
       id: "action:toggle-history",
@@ -103,7 +103,7 @@ function buildProjectEntries(
       keywords: t("desktop.paletteKeywordsHistory"),
       meta: projectName,
       run: () => {
-        workspaceActions.openBoard();
+        nav.openBoard();
         setStore((s) => {
           s.boardHistoryOpen = !s.boardHistoryOpen;
         });
@@ -119,7 +119,7 @@ function buildProjectEntries(
             keywords: t("desktop.paletteKeywordsWallpaper"),
             meta: t("common.appearance"),
             run: () => {
-              workspaceActions.openBoard();
+              nav.openBoard();
               windowState.setActiveMenu("profile-menu");
             },
           },
@@ -132,8 +132,7 @@ function buildProjectEntries(
       icon: "trash",
       keywords: t("desktop.paletteKeywordsTrash"),
       meta: projectName,
-      run: () =>
-        workspaceActions.openWorkspaceTab({ id: "trash", view: "trash", label: t("common.trash") }),
+      run: () => nav.openEphemeral({ id: "trash", view: "trash", label: t("common.trash") }),
     },
     ...(canDev && props.onOpenLocalConnect
       ? [
@@ -177,7 +176,7 @@ function buildProjectEntries(
 }
 
 function buildEntries(props: Props, shell: DesktopShellContextValue): Entry[] {
-  const { board, planning, projectSetup, windowState, workspaceActions } = shell;
+  const { board, planning, projectSetup, windowState, nav } = shell;
   const project = board.selectedProject();
   return [
     ...(project ? buildProjectEntries(props, shell, project.name) : []),
@@ -241,7 +240,7 @@ function buildEntries(props: Props, shell: DesktopShellContextValue): Entry[] {
       keywords: t("desktop.paletteKeywordsSettings"),
       meta: t("desktop.paletteMetaSettings"),
       shortcut: formatShortcut("mod+,"),
-      run: () => workspaceActions.openSettings(),
+      run: () => nav.openSettings(),
     },
     ...board
       .scopedTickets()
@@ -256,7 +255,7 @@ function buildEntries(props: Props, shell: DesktopShellContextValue): Entry[] {
           icon: "ticket",
           keywords: `${ref} ${tk.title} ${status} ${raw} ticket`,
           meta: `${ref} · ${status}`,
-          run: () => workspaceActions.selectTicket(tk.id),
+          run: () => nav.selectTicket(tk.id),
         };
       }),
     ...(planning.projects() ?? [])
@@ -269,7 +268,7 @@ function buildEntries(props: Props, shell: DesktopShellContextValue): Entry[] {
           icon: "folder",
           keywords: `project projekt switch wechseln ${p.name} ${p.slug}`,
           meta: p.slug,
-          run: () => workspaceActions.selectProject(p.id),
+          run: () => nav.selectProject(p.id),
         }),
       ),
   ];
@@ -337,7 +336,7 @@ export function CommandPalette(props: Props) {
               Esc
             </kbd>
           </div>
-          <CommandEmpty class="command-palette-empty m-0 px-4 py-6 text-center text-sm text-ink-muted">
+          <CommandEmpty class="command-palette-empty m-0 hidden px-4 py-6 text-center text-sm text-ink-muted data-[empty]:block">
             {t("desktop.paletteNoMatches", { query: query().trim() })}
           </CommandEmpty>
           <CommandList

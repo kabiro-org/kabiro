@@ -26,12 +26,11 @@ import { hasParentCycle } from "#domain/schema-primitives";
 import { canPlanTicket, dependencyWouldCycle, type TicketState } from "#domain/ticket";
 import { projectAuthorityIn, requireActiveAccountIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
-import { moveKnowledgePage, setKnowledgePageIcon } from "../knowledge/page-operations";
+import { moveKnowledgePage } from "../knowledge/page-operations";
 import {
   type assignTicketEpicInput,
   type createEpicInput,
   type createTicketInput,
-  type knowledgePageIconInput,
   type moveKnowledgePageInput,
   type moveTicketInput,
   type PlanningKnowledgePage,
@@ -105,7 +104,6 @@ const knowledgeOutlineFields = cols(knowledgePage, [
   "title",
   "state",
   "version",
-  "currentRevisionId",
   "createdAt",
   "updatedAt",
   "parentId",
@@ -121,7 +119,9 @@ const ALL_STATES: readonly TicketState[] = [
   "done",
 ];
 
-const withMs = <T extends { createdAt: Date; updatedAt: Date }>(r: T) => ({
+const withMs = <T extends { createdAt: Date; updatedAt: Date }>(
+  r: T,
+): Omit<T, "createdAt" | "updatedAt"> & { createdAt: number; updatedAt: number } => ({
   ...r,
   createdAt: r.createdAt.getTime(),
   updatedAt: r.updatedAt.getTime(),
@@ -421,19 +421,17 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
       if (!row) return null;
       const { currentBody, ...outlineRow } = row;
       const outline = withMs(outlineRow);
-      return row.currentRevisionId
-        ? {
-            ...outline,
-            currentRevision: {
-              id: row.currentRevisionId,
-              pageId: row.id,
-              ordinal: row.version,
-              title: row.title,
-              body: currentBody,
-              createdAt: row.updatedAt.getTime(),
-            },
-          }
-        : outline;
+      return {
+        ...outline,
+        currentRevision: {
+          id: row.id,
+          pageId: row.id,
+          ordinal: row.version,
+          title: row.title,
+          body: currentBody,
+          createdAt: row.updatedAt.getTime(),
+        },
+      };
     },
 
     setProjectBackground(
@@ -604,7 +602,5 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
 
     moveKnowledgePage: (userID: string, rawInput: z.input<typeof moveKnowledgePageInput>) =>
       database.db.transaction((tx) => moveKnowledgePage(tx, userID, rawInput)),
-    setKnowledgePageIcon: (userID: string, rawInput: z.input<typeof knowledgePageIconInput>) =>
-      database.db.transaction((tx) => setKnowledgePageIcon(tx, userID, rawInput)),
   };
 }

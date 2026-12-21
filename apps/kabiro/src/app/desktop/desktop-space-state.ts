@@ -4,27 +4,111 @@ import type { TicketDeliverySummary } from "../../coding/delivery/contracts";
 import type { RuntimeAttempt } from "../../coding/runtime/contracts";
 import { deriveWorkspaceID } from "../../coding/workspace/client";
 import type { ActivityNavigationRequest } from "../../coding/workspace/ide-messages";
-import { ticketReference } from "../../planning/projects/contracts";
-import type { PersonalTicketDraft, Ticket } from "../../planning/tickets/contracts";
-import type { WorkspaceTab, WorkspaceView } from "../../shared/workspace-tabs";
+import { type ProjectSummary, ticketReference } from "../../planning/projects/contracts";
+import type {
+  PersonalTicketDraft,
+  RequirementProposal,
+  TechnicalDesignRevision,
+  Ticket,
+  TicketDocumentRevision,
+} from "../../planning/tickets/contracts";
+import type { Session } from "../../platform/access/contracts";
+import type { Bootstrap } from "../bootstrap/contracts";
 import { type TranslationKey, t } from "../i18n/client";
+import type { SettingsRouteCategory, SettingsRouteScope } from "../navigation/params";
 import type { IconName } from "../ui/icon";
 import type { ThemePreference } from "../ui/theme";
 import type { StudioWindowChrome } from "../ui/workspace-chrome";
 import type { DesktopContext } from "./kabiro";
 import type { DockDragPayload, OpenTicketPill } from "./top-dock";
 
+export type WorkspaceView =
+  | "ticket-draft"
+  | "ticket"
+  | "epic-proposal"
+  | "system"
+  | "knowledge"
+  | "ide"
+  | "preview"
+  | "settings"
+  | "trash";
+
+export type IDEPaneState = {
+  readonly id: string;
+  readonly label: string;
+  readonly workspaceID?: string | undefined;
+  readonly attemptID?: string | undefined;
+  readonly changeID?: string | undefined;
+  readonly ticketID?: string | undefined;
+  readonly preparationFailure?: string | undefined;
+};
+
+export type PreviewPaneState = {
+  readonly id: string;
+  readonly label: string;
+  readonly attemptID?: string | undefined;
+  readonly appChannel?: string | undefined;
+  readonly changeID?: string | undefined;
+  readonly preparationFailure?: string | undefined;
+};
+
+export type DraftPillEntry = { readonly id: string; readonly label: string };
+
+export type EphemeralDocumentView =
+  | { readonly view: "ticket-draft"; readonly id: string; readonly label: string }
+  | {
+      readonly view: "epic-proposal";
+      readonly id: string;
+      readonly label: string;
+      readonly proposalID: string;
+      readonly ticketID?: string | undefined;
+    }
+  | { readonly view: "trash"; readonly id: "trash"; readonly label: string };
+
+type ActiveEphemeralView =
+  { readonly view: "ide" } | { readonly view: "preview" } | EphemeralDocumentView;
+
+export type ProjectPaneState = {
+  readonly ide?: IDEPaneState | undefined;
+  readonly preview?: PreviewPaneState | undefined;
+  readonly personalWorkspaceID?: string | undefined;
+  readonly drafts?: readonly DraftPillEntry[] | undefined;
+  readonly active?: ActiveEphemeralView | undefined;
+};
+
+export type KabiroDesktopProps = Pick<
+  Bootstrap,
+  "modelRelayConfigured" | "forgeOrigins" | "initialProjects" | "initialBoard"
+> & { session: Session };
+export type DesktopProject = ProjectSummary;
+export type TicketDetail = {
+  ticket: Ticket;
+  documentRevisions: TicketDocumentRevision[];
+  proposal?: RequirementProposal | null;
+  origin: { id: string; title: string } | null;
+  followUps: Array<{ id: string; title: string }>;
+  technicalDesigns?: TechnicalDesignRevision[] | undefined;
+  technicalDesignPresent?: boolean | undefined;
+  technicalPlanningPending?: boolean | undefined;
+};
+export type DesktopRouteTarget =
+  | { view: "home" }
+  | { view: "project"; projectID: string }
+  | { view: "ticket"; projectID: string; ticketID: string }
+  | { view: "system"; projectID: string; tab?: "topology" | "releases" | "signals" | undefined }
+  | { view: "knowledge"; projectID: string; pageID?: string | undefined }
+  | {
+      view: "settings";
+      projectID?: string | undefined;
+      scope?: SettingsRouteScope | undefined;
+      category?: SettingsRouteCategory | undefined;
+    };
+
 export type ComposerRequest = {
   readonly text?: string | undefined;
   readonly replace?: boolean | undefined;
   readonly focus: boolean;
   readonly seq: number;
-};
-type PendingInterviewAnswerState = {
-  key: string;
-  questionID: string;
-  text: string;
-  selectedOptionIds?: readonly string[] | undefined;
 };
 export type DesktopSpaceKind =
   | "board"
@@ -46,13 +130,19 @@ export type StagePaneSlot = Exclude<SplitPaneSlot, "chat">;
 
 export type DesktopWorkspaceStore = {
   chatTarget: ChatTarget;
-  chatHistory: ChatTarget[];
   crossProjectReturn:
     | { readonly projectID: string; readonly projectName: string; readonly target: ChatTarget }
     | undefined;
   epicProposals: Record<string, EpicProposal>;
   ideNavigation: ActivityNavigationRequest | undefined;
-  pendingInterviewAnswer: PendingInterviewAnswerState | undefined;
+  pendingInterviewAnswer:
+    | {
+        key: string;
+        questionID: string;
+        text: string;
+        selectedOptionIds?: readonly string[] | undefined;
+      }
+    | undefined;
   syncError: string;
   boardHistoryOpen: boolean;
 };
@@ -60,7 +150,6 @@ export type DesktopWorkspaceStore = {
 export const createDesktopWorkspaceStore = () =>
   createStore<DesktopWorkspaceStore>({
     chatTarget: { kind: "orchestrator" },
-    chatHistory: [],
     crossProjectReturn: undefined,
     epicProposals: {},
     ideNavigation: undefined,
@@ -154,8 +243,7 @@ const paneLabel = (slot: SplitPaneSlot, space: DesktopSpaceKind, ticketLabel?: s
         );
 
 const sameChatTarget = (a: ChatTarget, b: ChatTarget) =>
-  a.kind === b.kind &&
-  (a.kind !== "ticket" || a.ticketID === (b as Extract<ChatTarget, { kind: "ticket" }>).ticketID);
+  a.kind === b.kind && (a.kind !== "ticket" || a.ticketID === (b as { ticketID: string }).ticketID);
 
 export function resolveSmartFollowTarget(input: {
   readonly splitChatOpen: boolean;
@@ -177,7 +265,9 @@ export function resolveSmartFollowTarget(input: {
         ? { kind: "ticket", ticketID: input.selectedTicketID }
         : input.space === "my-ide" && input.canDevelop && !input.ideIsTicketWorkspace
           ? { kind: "coding" }
-          : undefined;
+          : input.currentTarget.kind === "coding"
+            ? { kind: "orchestrator" }
+            : undefined;
   return desired && !sameChatTarget(desired, input.currentTarget) ? desired : undefined;
 }
 
@@ -363,22 +453,6 @@ export function resolvePaneLayout(
   };
 }
 
-export function pushChatHistory(
-  history: readonly ChatTarget[],
-  from: ChatTarget,
-  to: ChatTarget,
-): ChatTarget[] {
-  if (sameChatTarget(from, to)) return [...history];
-  const filtered = history.filter((e) => !sameChatTarget(e, to));
-  const last = filtered.at(-1);
-  return last && sameChatTarget(last, from) ? filtered : [...filtered, from].slice(-12);
-}
-
-export const popChatHistory = (history: readonly ChatTarget[]) => ({
-  target: history.at(-1) ?? ({ kind: "orchestrator" } as const),
-  rest: history.slice(0, -1),
-});
-
 export function resolvePersonalDraftOpen(input: {
   readonly projectID: string;
   readonly userID: string;
@@ -411,7 +485,6 @@ export function resolvePersonalDraftOpen(input: {
 
 const keepOther = (a: SplitPaneSlot | null, b: SplitPaneSlot | null, ex: SplitPaneSlot) =>
   a && a !== ex ? a : b && b !== ex ? b : null;
-
 const placeSplit = (slot: SplitPaneSlot, keep: SplitPaneSlot | null, side: "left" | "right") =>
   side === "left"
     ? { companion: keep, desiredLeft: slot, desiredRight: keep }
@@ -488,33 +561,36 @@ export type RecentTicketPill = {
 };
 
 export function selectOpenTicketPills(p: {
-  tabs: readonly WorkspaceTab[];
+  drafts: readonly DraftPillEntry[];
   recentTickets: readonly RecentTicketPill[];
   desktopSpace: DesktopSpaceKind;
-  activeTab: WorkspaceTab | undefined;
+  activeDraftID: string | undefined;
   selectedTicketID: string | undefined;
 }): OpenTicketPill[] {
   const activeTicketID = p.desktopSpace === "ticket" ? p.selectedTicketID : undefined;
-  const activeDraftID = p.desktopSpace === "ticket-draft" ? p.activeTab?.id : undefined;
-  const draftPills: OpenTicketPill[] = p.tabs
-    .filter((tab) => tab.view === "ticket-draft")
-    .map((tab) => ({
-      id: tab.id,
-      kind: "draft",
-      ticketID: tab.id,
-      ref: t("common.draft"),
-      title: tab.label || t("common.newTicket"),
-      active: tab.id === activeDraftID,
-    }));
-  const ticketPills: OpenTicketPill[] = p.recentTickets.slice(-3).map((item) => ({
-    id: `ticket:${item.ticketID}`,
-    kind: "ticket",
-    ticketID: item.ticketID,
-    ref: ticketReference(item.ticketID),
-    title: item.title,
-    active: item.ticketID === activeTicketID,
-  }));
-  return [...draftPills, ...ticketPills];
+  const activeDraftID = p.desktopSpace === "ticket-draft" ? p.activeDraftID : undefined;
+  return [
+    ...p.drafts.map(
+      (draft): OpenTicketPill => ({
+        id: draft.id,
+        kind: "draft",
+        ticketID: draft.id,
+        ref: t("common.draft"),
+        title: draft.label || t("common.newTicket"),
+        active: draft.id === activeDraftID,
+      }),
+    ),
+    ...p.recentTickets.slice(-3).map(
+      (item): OpenTicketPill => ({
+        id: `ticket:${item.ticketID}`,
+        kind: "ticket",
+        ticketID: item.ticketID,
+        ref: ticketReference(item.ticketID),
+        title: item.title,
+        active: item.ticketID === activeTicketID,
+      }),
+    ),
+  ];
 }
 
 const hasProject = (s: DesktopShellContextValue) => Boolean(s.board.selectedProject());
@@ -549,7 +625,7 @@ export const DESKTOP_SPACES: readonly SpaceDesc[] = [
     icon: "home",
     isActive: (s) => s.windowState.desktopSpace() === "board",
     isAvailable: () => true,
-    open: (s) => s.workspaceActions.openBoard(),
+    open: (s) => s.nav.openBoard(),
   },
   {
     id: "system",
@@ -566,7 +642,7 @@ export const DESKTOP_SPACES: readonly SpaceDesc[] = [
     isVisible: (s) => s.permissions.canDevelopProject() || s.permissions.canManageProject(),
     isAvailable: (s) =>
       hasProject(s) && (s.permissions.canDevelopProject() || s.permissions.canManageProject()),
-    open: (s, b) => s.openSystemSpace(b),
+    open: (s, b) => s.nav.openSystemSpace(b),
   },
   {
     id: "wiki",
@@ -581,7 +657,7 @@ export const DESKTOP_SPACES: readonly SpaceDesc[] = [
     drag: { kind: "wiki" },
     isActive: (s) => s.windowState.desktopSpace() === "wiki",
     isAvailable: hasProject,
-    open: (s, b) => s.commands.openWikiSpace(b),
+    open: (s, b) => s.nav.openWikiSpace(b),
   },
   {
     id: "ide",
@@ -597,7 +673,7 @@ export const DESKTOP_SPACES: readonly SpaceDesc[] = [
     isActive: (s) => s.windowState.hasPane("ide"),
     isVisible: (s) => s.permissions.canDevelopProject(),
     isAvailable: (s) => hasProject(s) && s.permissions.canDevelopProject(),
-    open: (s, b) => void s.commands.spaceActions.openPersonalIDE(b),
+    open: (s, b) => void s.commands.space.openPersonalIDE(b),
   },
   {
     id: "preview",
@@ -611,8 +687,8 @@ export const DESKTOP_SPACES: readonly SpaceDesc[] = [
     icon: "preview",
     drag: { kind: "preview" },
     isActive: (s) => s.windowState.hasPane("preview"),
-    isAvailable: (s) => hasProject(s) && Boolean(s.commands.spaceActions.mainPreviewTarget()),
-    open: (s, b) => void s.commands.spaceActions.openLiveApp(b),
+    isAvailable: (s) => hasProject(s) && Boolean(s.commands.space.mainPreviewTarget()),
+    open: (s, b) => void s.commands.space.openLiveApp(b),
   },
 ];
 

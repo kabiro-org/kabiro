@@ -4,7 +4,7 @@ import { t } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
 import { createClipboardFeedback } from "../../app/ui/client";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
-import { getSSHGatewayInfo } from "../../platform/server-functions/platform";
+import { rpc } from "../../platform/rpc/client";
 
 export type LocalConnectTarget = {
   workspaceID?: string | undefined;
@@ -54,7 +54,7 @@ export function LocalIDEDialog(props: {
   const sshInfoQuery = createAsyncRead<{ enabled: boolean; host: string; port: number }, true>({
     scope: () => (props.open ? true : undefined),
     fetch: (_scope, signal) =>
-      getSSHGatewayInfo({ ...(signal ? { signal } : {}) }).catch(() => ({
+      rpc.getSSHGatewayInfo(undefined, signal).catch(() => ({
         enabled: false,
         host: "",
         port: 2222,
@@ -62,8 +62,7 @@ export function LocalIDEDialog(props: {
     fallbackError: "",
   });
 
-  const mcpURL = () =>
-    `${typeof window !== "undefined" ? window.location.origin : "https://kabiro.local"}/api/mcp`;
+  const mcpURL = () => `${window.location.origin}/api/mcp`;
   const sshCommand = createMemo(() => {
     const [info, workspaceID] = [sshInfoQuery.data(), props.target?.workspaceID?.trim()];
     if (!info?.enabled || !info.host || !workspaceID) return "";
@@ -84,7 +83,7 @@ export function LocalIDEDialog(props: {
   );
 
   async function copy(key: "prompt" | "url" | "ssh", value: string) {
-    if (!value || typeof navigator === "undefined" || !navigator.clipboard) return;
+    if (!value || !navigator.clipboard) return;
     setCopiedKey(key);
     await clipboard.copy(value);
   }

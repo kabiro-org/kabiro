@@ -13,7 +13,7 @@ import type {
 } from "../../apps/kabiro/src/platform/server/invalidation-hub";
 import { runProcess } from "../../scripts/kubernetes/command";
 import type { kabiroProcess } from "./kabiro-process";
-import type { createCompiledCaller } from "./server-functions";
+import { decodeRpcResponse, kabiroRpcEndpoint, rpcRequest, unwrapRpc } from "./rpc";
 import { fixtureValue } from "./value";
 
 type Disposable = { dispose(): Promise<void> | void };
@@ -633,8 +633,8 @@ export async function seedKnowledgePage(
   } = {},
 ): Promise<string> {
   const id = opts.id ?? uid();
-  await sql`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,state,parent_id,sort_order,icon,current_revision_id,current_body,generated_body,version,source_commit_sha,created_by)
-    VALUES(${id},${projectId},${slug},${title},${opts.state ?? "active"},${opts.parentId ?? null},${opts.sortOrder ?? 0},${opts.icon ?? "knowledge"},${opts.revisionId ?? null},${body},${opts.generatedBody ?? body},${opts.version ?? 1},${opts.commitSha ?? sha("a")},${createdBy})`;
+  await sql`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,state,parent_id,sort_order,icon,current_body,generated_body,version,source_commit_sha,created_by)
+    VALUES(${id},${projectId},${slug},${title},${opts.state ?? "active"},${opts.parentId ?? null},${opts.sortOrder ?? 0},${opts.icon ?? "knowledge"},${body},${opts.generatedBody ?? body},${opts.version ?? 1},${opts.commitSha ?? sha("a")},${createdBy})`;
   return id;
 }
 
@@ -660,28 +660,19 @@ export async function seedVerification(
   return id;
 }
 
-export async function createNativeServerCaller(
-  options: Parameters<typeof createCompiledCaller>[0],
+export function createNativeServerCaller(
+  options: Parameters<typeof kabiroRpcEndpoint>[0],
   defaultActor?: string,
-  resultLabel = "Server function result",
+  resultLabel = "RPC result",
 ) {
-  const { createCompiledCaller: makeCaller, serverCall: unwrap } = await import(
-    "./server-functions"
-  );
-  const invoke = await makeCaller(options);
-  return async (name: string, data?: unknown, actor = defaultActor) =>
-    unwrap(
-      Promise.resolve(
-        fixtureValue(
-          await invoke<unknown>(
-            name,
-            data,
-            actor !== undefined ? { "x-owned-actor": actor } : undefined,
-          ),
-          resultLabel,
-        ),
-      ),
+  const endpoint = kabiroRpcEndpoint(options);
+  return async (name: string, data?: unknown, actor = defaultActor) => {
+    const headers = actor !== undefined ? { "x-owned-actor": actor } : undefined;
+    const decoded = await decodeRpcResponse<unknown>(
+      await endpoint(rpcRequest(options.origin, name, data, headers)),
     );
+    return unwrapRpc(Promise.resolve(fixtureValue(decoded, resultLabel)));
+  };
 }
 
 export function createMemorySecrets<T>(
@@ -784,11 +775,10 @@ export async function seedMcpSource(
   const { normalizeMCPTools } = await import(
     "../../apps/kabiro/src/integrations/mcp/library-service"
   );
-  const [id, revisionId] = [uid(), uid()];
+  const id = uid();
   await conns.library.save(
     {
       libraryId: id,
-      revisionId,
       expectedRevision: 0,
       scope: opts.scope,
       ...(opts.projectId && { projectId: opts.projectId }),
@@ -805,12 +795,10 @@ export async function seedMcpSource(
   );
   await conns.connect(id, userId, {
     commandId: uid(),
-    revisionId,
-    expectedVersion: 0,
     ...(opts.token && { token: opts.token }),
   });
   const full = await database.db.transaction((tx) => conns.library.connectionIn(tx, id));
   const tool = normalizeMCPTools(full.tools)[0];
   if (opts.reviewFirst !== false && tool) await conns.library.review(id, userId, [tool.name]);
-  return { id, revisionId, full, tool };
+  return { id, full, tool };
 }

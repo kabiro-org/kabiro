@@ -101,7 +101,6 @@ export function createInboxService(database: ReturnType<typeof createDatabase>) 
           preview: inboxItem.preview,
           target: inboxItem.target,
           targetId: inboxItem.targetId,
-          contextId: sql<string | null>`NULL`,
           needsAction: inboxItem.needsAction,
           unread: inboxItem.unread,
           archived: inboxItem.archived,

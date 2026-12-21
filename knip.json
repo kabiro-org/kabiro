@@ -5,9 +5,6 @@
       "entry": [
         "apps/kabiro/src/client.tsx!",
         "apps/kabiro/src/server.ts!",
-        "apps/kabiro/src/start.ts!",
-        "apps/kabiro/src/start-server.ts!",
-        "apps/kabiro/src/router.tsx!",
         "apps/kabiro/src/routes/**/*.{ts,tsx}!",
         "packages/db/src/{migrate,generate}.ts!",
         "scripts/kabiro/{compress-assets,image-smoke,local-deploy,local-reset,local-status}.ts!",

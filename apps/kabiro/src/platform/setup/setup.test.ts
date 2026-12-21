@@ -3,7 +3,6 @@ import type { createDatabase } from "#db/client";
 import { parseSubstrateProjectTemplate } from "../../coding/runtime/substrate-project-template";
 import {
   configurationPath,
-  proposeRepositorySetup,
   requiredConfiguration,
   SetupConfigurationError,
   scanRepositoryAdoption,
@@ -60,7 +59,7 @@ const validFiles = () => [
   { path: wfPath, content: wfYaml },
 ];
 
-describe("deterministic setup configuration & proposal", () => {
+describe("deterministic setup configuration, starter, and readiness", () => {
   test.each([
     [tplPath, true],
     [".kabiro/system.json", true],
@@ -129,86 +128,7 @@ describe("deterministic setup configuration & proposal", () => {
     expect(scanRepositoryAdoption(requiredConfiguration).ready).toBe(true);
   });
 
-  test.each([
-    [
-      "node-pnpm + existing system.json",
-      ["package.json", "pnpm-lock.yaml", ".env.example", ".kabiro/system.json"],
-      { ".env.example": "DATABASE_URL=x\nOPENAI_API_KEY=\n", ".kabiro/system.json": sysJson },
-      "node-pnpm",
-      ["DATABASE_URL", "OPENAI_API_KEY"],
-      "keep",
-      undefined,
-    ],
-    ["bun", ["package.json", "bun.lock"], {}, "node-bun", [], "create", undefined],
-    ["dotnet", ["App.csproj"], {}, "dotnet", [], "create", undefined],
-    ["python", ["pyproject.toml"], {}, "python", [], "create", undefined],
-    ["go", ["go.mod"], {}, "go", [], "create", undefined],
-    [
-      "Node 22 .nvmrc",
-      ["package.json", "pnpm-lock.yaml", ".nvmrc"],
-      { ".nvmrc": "v22.14.0\n" },
-      "node-pnpm",
-      [],
-      "create",
-      "node:22-trixie-slim@sha256:",
-    ],
-    [
-      "Node 24 .node-version",
-      ["package.json", "pnpm-lock.yaml", ".node-version"],
-      { ".node-version": "v24.17.0\n" },
-      "node-pnpm",
-      [],
-      "create",
-      "node:24-trixie-slim@sha256:",
-    ],
-    [
-      "Node 24 mise.toml",
-      ["package.json", "mise.toml"],
-      { "mise.toml": '[tools]\nnode = "24.17.0"\n' },
-      "node-npm",
-      [],
-      "create",
-      "node:24-trixie-slim@sha256:",
-    ],
-  ] as const)(
-    "proposeRepositorySetup: %s",
-    (_l, filePaths, existingFiles, stack, envHints, sysAct, imgPart) => {
-      const p = proposeRepositorySetup({ filePaths, existingFiles });
-      expect([
-        p.stack,
-        p.envHints,
-        p.files.find((f) => f.path === ".kabiro/system.json")?.action,
-      ]).toEqual([stack, [...envHints], sysAct]);
-      expect(
-        validateAdoptionFiles(p.files.map(({ path, content }) => ({ path, content }))).valid,
-      ).toBe(true);
-      const tContent = p.files.find((f) => f.path === tplPath)?.content ?? "";
-      expect(tContent).not.toMatch(
-        /npm ci|npm install|pnpm install|bun install|pip install|go mod download|dotnet restore/,
-      );
-      if (imgPart) expect(p.workImage).toContain(imgPart);
-    },
-  );
-
-  test("proposeRepositorySetup parses .env.example defaults and starter/readiness checks", async () => {
-    const p = proposeRepositorySetup({
-      filePaths: ["package.json", ".env.example"],
-      existingFiles: {
-        "package.json": JSON.stringify({ name: "app", scripts: { start: "node index.js" } }),
-        ".env.example":
-          'DATABASE_URL=\nPUBLIC_SITE="https://example.test"\nOPENAI_API_KEY=\nPATH=/bad\n',
-      },
-    });
-    expect(p.envVars).toEqual([
-      { name: "DATABASE_URL", defaultValue: "", secretLike: false },
-      { name: "PUBLIC_SITE", defaultValue: "https://example.test", secretLike: false },
-      { name: "OPENAI_API_KEY", defaultValue: "", secretLike: true },
-    ]);
-    expect(
-      JSON.parse(p.files.find((f) => f.path === ".kabiro/system.json")?.content ?? "{}").apps[0]
-        ?.command,
-    ).toEqual(["npm", "run", "start"]);
-
+  test("validates starter images and observes readiness state", async () => {
     const images = {
       platform: "linux/arm64" as const,
       development: `r/dev@sha256:${dA}`,

@@ -14,7 +14,6 @@ import {
   safeRuntimeHeaders,
 } from "./hub-frames";
 
-const b64 = (v: string | Buffer) => Buffer.from(v).toString("base64");
 const dec = (v: Uint8Array | undefined) => new TextDecoder().decode(v);
 const R = (url: string, init?: RequestInit) => new Request(url, init);
 const AID = "01994a7d-0000-7000-8000-000000000001";
@@ -210,16 +209,13 @@ test("connector authorization, lifecycle, superseding, and status error handling
   }
 });
 
-test("process snapshots, output truncation, direct SSE events, and onAppRunning", async () => {
-  const started: Array<[string, string]> = [];
+test("process snapshots, output truncation, and direct SSE events", async () => {
   const f = createHub({ open: true, actor: "a1" });
-  f.hub.onAppRunning((id, app) => started.push([id, app]));
   f.hello([{ name: "app", kind: "app" }]);
   f.proc(f.sock, "app", "running", { processLabel: "Web", startedAt: "2026-11-20T00:00:00Z" });
   f.proc(f.sock, "app", "running");
   f.out(f.sock, "app", "x".repeat(20_000));
   f.out(f.sock, "app", "y".repeat(20_000));
-  expect(started).toEqual([["attempt", "app"]]);
   expect(
     f.hub.processes("attempt").find((p) => p.name === "app")?.output.length,
   ).toBeLessThanOrEqual(32 << 10);
@@ -343,22 +339,6 @@ test("HTTP binary streaming, cookie scoping, abort, Browser App sockets, operati
   f.replyHTTP(f.sock, sentHttp?.streamId, 200);
   expect((await bHttp).status).toBe(200);
 
-  const openP = f.hub.openBrowserAppSocket(
-    "attempt",
-    "app",
-    R("https://app.test/ws", { headers: { "sec-websocket-protocol": "chat" } }),
-    "/ws",
-  );
-  const sid = String(f.sent.at(-1)?.streamId);
-  f.msg(f.sock, { type: "websocket-ready", streamId: sid, protocol: "chat" });
-  const sock = await openP;
-  await sock.send(1, Buffer.from("ping"));
-  expect(f.sent.at(-1)).toMatchObject({ type: "websocket-message", data: b64("ping") });
-  f.hub.message(f.sock, encodeBinaryWebSocketMessage(sid, 1, Buffer.from("pong")));
-  const reader = sock.messages.getReader();
-  expect(dec((await reader.read()).value?.data)).toBe("pong");
-  sock.close();
-
   const p1 = f.hub.parentOperation("attempt", { operationId: "op-1", action: "git-push" });
   expect(f.hub.parentOperation("attempt", { operationId: "op-1", action: "git-push" })).toBe(p1);
   await expect(
@@ -386,7 +366,6 @@ test("HTTP binary streaming, cookie scoping, abort, Browser App sockets, operati
   expect([rx[0]?.includes("terminal-ready"), f.hub.attended("attempt")]).toEqual([true, true]);
   f.hub.close(bs);
   expect([f.hub.attended("attempt"), f.hub.use("attempt")]).toEqual([false, true]);
-  f.hub.stop("attempt");
   f.hub.revoke("attempt");
 });
 

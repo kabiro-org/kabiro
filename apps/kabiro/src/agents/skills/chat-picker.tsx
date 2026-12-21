@@ -9,7 +9,7 @@ import {
   TriggerMenuList,
   textFieldAdapter,
 } from "../../app/ui/trigger-menu";
-import { getSkillInvocations } from "../../platform/server-functions/agents";
+import { rpc } from "../../platform/rpc/client";
 import { plainErrorMessage } from "../../shared/command-error";
 
 export function ChatSkillPicker(props: {
@@ -31,7 +31,7 @@ export function ChatSkillPicker(props: {
   });
   const [loaded, setLoaded] = createSignal<{
     scope: string;
-    view: Awaited<ReturnType<typeof getSkillInvocations>> | undefined;
+    view: Awaited<ReturnType<typeof rpc.getSkillInvocations>> | undefined;
     error: string;
   }>({ scope: "", view: undefined, error: "" });
   const view = () => (loaded().scope === scopeKey() ? loaded().view : undefined);
@@ -56,14 +56,14 @@ export function ChatSkillPicker(props: {
     request = current;
     setLoaded({ scope: capturedScope, view: undefined, error: "" });
     try {
-      const result = await getSkillInvocations({
-        signal: current.signal,
-        data: {
+      const result = await rpc.getSkillInvocations(
+        {
           projectId: projectID,
           role: props.workType,
           ...(props.changeID ? { changeId: props.changeID } : {}),
         },
-      });
+        current.signal,
+      );
       if (!current.signal.aborted && scopeKey() === capturedScope)
         setLoaded({ scope: capturedScope, view: result, error: "" });
     } catch (cause) {

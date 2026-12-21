@@ -1,258 +1,163 @@
 import { createFileRoute } from "@tanstack/solid-router";
-import { Match, onCleanup, Show, Switch } from "solid-js";
-import { LazyRuntimeWorkspaceTabs as RuntimeWorkspaceTabs } from "../app/desktop/desktop-runtime-panes";
+import { Match, Show, Switch } from "solid-js";
+import { LazyRuntimePreviewPane as RuntimePreviewPane } from "../app/desktop/desktop-runtime-panes";
 import {
-  type DesktopShellContextValue,
   resolveLocalConnectContext,
+  type TicketDetail,
   useDesktopShell,
   useStudioWindowChrome,
 } from "../app/desktop/desktop-space-state";
 import { latestAgentToolActivity } from "../app/desktop/kabiro-agent-state";
-import type { TicketDetail } from "../app/desktop/kabiro-workspace-state";
 import { t } from "../app/i18n/client";
-import { isUuid, unavailableLink } from "../app/navigation/params";
-import { routeHead } from "../app/navigation/route-helpers";
-import { createAsyncRead } from "../app/realtime/reads";
+import { isUuid, routeHead } from "../app/navigation/params";
 import { definePanel } from "../app/ui/feedback";
 import { openLocalConnect } from "../coding/workspace/client";
 import { TicketAttentionControls } from "../planning/inbox/ticket-people";
 import { ticketReference } from "../planning/projects/contracts";
-import { getTicketDetail } from "../platform/server-functions/planning";
-import { plainErrorMessage } from "../shared/command-error";
 import { UnavailableRouteView } from "./$";
 
 const TicketWorkspace = definePanel(
   async () => (await import("../planning/tickets/ticket-workspace")).TicketWorkspace,
 );
 
-function MountedTicketWorkspace(props: {
-  current: () => NonNullable<ReturnType<DesktopShellContextValue["detail"]>>;
-}) {
-  const shell = useDesktopShell();
+function MountedTicketWorkspace(props: { current: () => TicketDetail }) {
+  const s = useDesktopShell();
   const windowChrome = useStudioWindowChrome();
-  const {
-    bootstrap,
-    modelRelayConfigured,
-    permissions,
-    selectedProjectID,
-    assistantTicketID,
-    changes,
-    attempts,
-    appPreviews,
-    delivery,
-    ticketDrafts,
-    planning,
-    board,
-    windowState,
-    pending,
-    workspaceActions,
-    inboxState,
-    conversationState,
-    agentState,
-    presentation,
-    assistantPending,
-    commands: {
-      projectCommands,
-      ticketCommands,
-      codingCommands,
-      conversationCommands,
-      runtimeNavigation,
-      spaceActions,
-    },
-  } = shell;
-  const ticket = () => props.current().ticket;
+  const { project, ticket: ticketCmd, coding, conversation, runtime, space } = s.commands;
+  const tk = () => props.current().ticket;
+  const change = () => s.presentation.selectedChange();
+  const sameChat = () => s.assistantTicketID() === tk().id;
   const matchesAgent = () => {
-    const selectedChangeID = presentation.selectedChange()?.id;
-    const assistID = assistantTicketID();
+    const cid = change()?.id;
+    const aid = s.assistantTicketID();
     return Boolean(
-      selectedChangeID &&
-        (!assistID ||
-          assistID === ticket().id ||
-          !changes().some((e) => e.id === assistID && e.id !== selectedChangeID)),
+      cid && (!aid || aid === tk().id || !s.changes().some((e) => e.id === aid && e.id !== cid)),
     );
   };
-  const sameTicketChat = () => assistantTicketID() === ticket().id;
-  const interviewDecisions = () => {
-    if (!sameTicketChat()) return undefined;
-    const list = (conversationState.current()?.entries ?? []).flatMap((e) => {
-      if (e.kind !== "question") return [];
-      const answer = presentation.answerSummary(e.id)?.trim();
-      return answer ? [{ id: e.id, question: e.body.trim(), answer }] : [];
-    });
-    return list.length ? list : undefined;
-  };
-  const previewTarget = () =>
-    presentation.selectedChange()
-      ? runtimeNavigation.ticketPreviewTarget(presentation.selectedChange()?.id)
-      : undefined;
+  const previewTarget = () => (change() ? runtime.ticketPreviewTarget(change()?.id) : undefined);
 
   return (
     <TicketWorkspace
       windowChrome={windowChrome()}
-      projectID={ticket().projectId}
+      projectID={tk().projectId}
       people={
-        <Show when={!ticket().trashedAt && !ticket().convertedToEpicId}>
-          <TicketAttentionControls ticketID={ticket().id} projectID={ticket().projectId} />
+        <Show when={!tk().trashedAt && !tk().convertedToEpicId}>
+          <TicketAttentionControls ticketID={tk().id} projectID={tk().projectId} />
         </Show>
       }
-      feedbackID={inboxState.inboxFeedbackID()}
-      drafts={ticketDrafts}
+      feedbackID={s.inbox.feedbackID()}
+      drafts={s.ticketDrafts}
       current={props.current()}
-      onConfirmRequirements={ticketCommands.confirmRequirements}
-      clarificationAction={presentation.ticketClarificationAction()}
-      awaitingAnswer={presentation.ticketClarificationAction().question && sameTicketChat()}
-      interviewActive={presentation.isInterviewActive(ticket().id)}
-      interviewDecisions={interviewDecisions()}
-      chatSplitOpen={windowState.layout().split && windowState.hasPane("chat")}
-      ticketReference={ticketReference(ticket().id)}
-      change={presentation.selectedChange()}
-      delivery={delivery()}
-      deliveryBlock={agentState.deliveryBlockFor(presentation.selectedChange())}
-      latestRevision={presentation.latestRevision()}
-      latestRequirement={presentation.latestRequirement()}
-      pending={pending()}
-      buildInProgress={presentation.agentTurnBusy()}
-      buildTodos={matchesAgent() ? agentState.agent().todos : undefined}
+      onConfirmRequirements={ticketCmd.confirmRequirements}
+      clarificationAction={s.presentation.ticketClarificationAction()}
+      awaitingAnswer={s.presentation.ticketClarificationAction().question && sameChat()}
+      interviewActive={s.presentation.isInterviewActive(tk().id)}
+      chatSplitOpen={s.windowState.layout().split && s.windowState.hasPane("chat")}
+      ticketReference={ticketReference(tk().id)}
+      change={change()}
+      delivery={s.delivery()}
+      deliveryBlock={s.agentState.deliveryBlockFor(change())}
+      latestRevision={s.presentation.latestRevision()}
+      latestRequirement={s.presentation.latestRequirement()}
+      pending={s.pending()}
+      buildInProgress={s.presentation.agentTurnBusy()}
+      buildTodos={matchesAgent() ? s.agentState.agent().todos : undefined}
       buildActivity={
-        matchesAgent() && presentation.agentTurnBusy()
-          ? latestAgentToolActivity(agentState.agent().messages)
+        matchesAgent() && s.presentation.agentTurnBusy()
+          ? latestAgentToolActivity(s.agentState.agent().messages)
           : undefined
       }
-      buildMessages={matchesAgent() ? agentState.agent().messages : undefined}
-      epics={board.epicList()}
+      buildMessages={matchesAgent() ? s.agentState.agent().messages : undefined}
+      epics={s.board.epicList()}
       dependencies={{
-        prerequisites: board.prerequisitesFor(ticket().id),
-        candidates: board.dependencyCandidates(ticket().id),
-        admitted: Boolean(presentation.selectedChange()),
-        onOpen: workspaceActions.selectTicket,
-        onAdd: (id) => projectCommands.editDependency("add", id),
-        onRemove: (id) => void projectCommands.editDependency("remove", id),
+        prerequisites: s.board.prerequisitesFor(tk().id),
+        candidates: s.board.dependencyCandidates(tk().id),
+        admitted: Boolean(change()),
+        onOpen: s.nav.selectTicket,
+        onAdd: (id) => project.editDependency("add", id),
+        onRemove: (id) => void project.editDependency("remove", id),
       }}
-      onAssignEpic={(epicId) => void projectCommands.assignTicketEpic(epicId)}
-      onInterview={() => void conversationCommands.beginRequirementsInterview()}
-      onFullPlanning={() => void conversationCommands.beginRequirementsInterview("full-planning")}
-      onTechnicalPlanning={() =>
-        void conversationCommands.beginRequirementsInterview("technical-planning")
-      }
-      onSaveTechnicalDesign={ticketCommands.saveTechnicalDesign}
-      planningBusy={assistantPending() && sameTicketChat()}
-      onSaveDocument={ticketCommands.saveTicketDocument}
-      onFollowUp={() => void ticketCommands.createFollowUp()}
-      onOpenTicket={workspaceActions.selectTicket}
+      onAssignEpic={(epicId) => void project.assignTicketEpic(epicId)}
+      onInterview={() => void conversation.beginRequirementsInterview()}
+      onFullPlanning={() => void conversation.beginRequirementsInterview("full-planning")}
+      onTechnicalPlanning={() => void conversation.beginRequirementsInterview("technical-planning")}
+      onSaveTechnicalDesign={ticketCmd.saveTechnicalDesign}
+      planningBusy={s.assistantPending() && sameChat()}
+      onSaveDocument={ticketCmd.saveTicketDocument}
+      onFollowUp={() => void ticketCmd.createFollowUp()}
+      onOpenTicket={s.nav.selectTicket}
       onOpenEpic={(id) => {
-        planning.setSelectedEpicID(id);
-        workspaceActions.openBoard();
+        s.planning.setSelectedEpicID(id);
+        s.nav.openBoard();
       }}
-      onTrash={() => void ticketCommands.ticketTrashCommand(ticket().id, "trash")}
-      onRestore={() => void ticketCommands.ticketTrashCommand(ticket().id, "restore")}
-      onImplement={(revisionID) => void ticketCommands.implementTicket(revisionID)}
-      implementationAvailable={modelRelayConfigured()}
-      onStopImplementation={() => void codingCommands.stopAgent()}
-      onOpenIDE={() => void spaceActions.openTicketIDE()}
+      onTrash={() => void ticketCmd.ticketTrashCommand(tk().id, "trash")}
+      onRestore={() => void ticketCmd.ticketTrashCommand(tk().id, "restore")}
+      onImplement={(revisionID) => void ticketCmd.implementTicket(revisionID)}
+      implementationAvailable={s.modelRelayConfigured()}
+      onStopImplementation={() => void coding.stopAgent()}
+      onOpenIDE={() => void space.openTicketIDE()}
       onOpenLocalConnect={
-        permissions.canDevelopProject()
+        s.permissions.canDevelopProject()
           ? () =>
               void resolveLocalConnectContext({
-                projectID: selectedProjectID(),
-                userID: bootstrap.session.user.id,
+                projectID: s.selectedProjectID(),
+                userID: s.bootstrap.session.user.id,
                 canDevelop: true,
-                ticket: ticket(),
-                change: presentation.selectedChange(),
-                attempts: attempts(),
+                ticket: tk(),
+                change: change(),
+                attempts: s.attempts(),
               }).then(openLocalConnect)
           : undefined
       }
       onOpenPreview={
-        presentation.selectedChange() &&
-        (previewTarget() ||
-          (permissions.canDevelopProject() && presentation.selectedChange()?.state === "active"))
-          ? () => void spaceActions.openTicketPreview()
+        change() &&
+        (previewTarget() || (s.permissions.canDevelopProject() && change()?.state === "active"))
+          ? () => void space.openTicketPreview()
           : undefined
       }
       livePreview={
         previewTarget()?.attemptId
           ? () => {
               const target = previewTarget();
-              if (!target?.attemptId) return null;
-              const syntheticTab = {
-                id: `qa-stage-preview:${target.id}`,
-                view: "preview" as const,
-                label: target.label,
-                attemptID: target.attemptId,
-                appChannel: target.appChannel ?? ("app" as const),
-                ...(target.changeId ? { changeID: target.changeId } : {}),
-              };
-              return (
-                <RuntimeWorkspaceTabs
-                  projectID={selectedProjectID() ?? ""}
-                  tabs={[syntheticTab]}
-                  activeTabID={syntheticTab.id}
-                  attempts={attempts()}
-                  previews={appPreviews()}
-                  pending={pending()}
-                  userID={bootstrap.session.user.id}
-                  canDevelop={permissions.canDevelopProject()}
-                  onRetryMainPreview={runtimeNavigation.retryMainPreview}
+              return target?.attemptId ? (
+                <RuntimePreviewPane
+                  projectID={s.selectedProjectID() ?? ""}
+                  preview={{
+                    id: `qa-stage-preview:${target.id}`,
+                    attemptID: target.attemptId,
+                    appChannel: target.appChannel ?? "app",
+                  }}
+                  active
+                  attempts={s.attempts()}
+                  previews={s.appPreviews()}
+                  pending={s.pending()}
+                  userID={s.bootstrap.session.user.id}
+                  canDevelop={s.permissions.canDevelopProject()}
+                  onRetryMainPreview={runtime.retryMainPreview}
                 />
-              );
+              ) : null;
             }
           : undefined
       }
-      active={windowState.workspaceVisible() && windowState.hasPane("document")}
-      onApproveDelivery={(id) => void ticketCommands.approveDelivery(id)}
-      onRetryReview={(id) => void ticketCommands.retryReview(id)}
-      onResumeChecks={(id) => void ticketCommands.resumeChecks(id)}
-      canDevelop={permissions.canDevelopProject()}
-      userID={bootstrap.session.user.id}
+      active={s.windowState.workspaceVisible() && s.windowState.hasPane("document")}
+      onApproveDelivery={(id) => void ticketCmd.approveDelivery(id)}
+      onRetryReview={(id) => void ticketCmd.retryReview(id)}
+      onResumeChecks={(id) => void ticketCmd.resumeChecks(id)}
+      canDevelop={s.permissions.canDevelopProject()}
+      userID={s.bootstrap.session.user.id}
     />
   );
 }
 
 function TicketRouteView() {
   const params = Route.useParams();
-  const { board, setSyncError, registerTicketDetail, recordRecentTicket } = useDesktopShell();
+  const { board, ticketDetailQuery } = useDesktopShell();
   const valid = () => isUuid(params().projectId) && isUuid(params().ticketId);
-  const ticketDetailQuery: ReturnType<
-    typeof createAsyncRead<TicketDetail, { projectId: string; ticketId: string }>
-  > = createAsyncRead<TicketDetail, { projectId: string; ticketId: string }>({
-    scope: () => {
-      const { projectId, ticketId } = params();
-      return isUuid(projectId) && isUuid(ticketId) ? { projectId, ticketId } : undefined;
-    },
-    readSource: ({ projectId, ticketId }) => ({
-      projectId,
-      scope: "ticket",
-      resourceId: ticketId,
-    }),
-    fallbackError: t("desktop.errTicketUpdatesUnavailable"),
-    fetch: async ({ projectId, ticketId }, signal) => {
-      const body = await getTicketDetail({ ...(signal ? { signal } : {}), data: ticketId });
-      if (body.ticket.id !== ticketId || body.ticket.projectId !== projectId)
-        throw new Error(unavailableLink);
-      setSyncError("");
-      const existing = ticketDetailQuery.data();
-      return existing?.ticket.id === ticketId && body.ticket.version < existing.ticket.version
-        ? existing
-        : body;
-    },
-    onSuccess: (body, { projectId, ticketId }) => {
-      recordRecentTicket(projectId, ticketId, body.ticket.title);
-    },
-    onError: (cause) =>
-      setSyncError(
-        cause instanceof Error
-          ? plainErrorMessage(cause.message)
-          : t("desktop.errTicketUpdatesUnavailable"),
-      ),
-  });
-  const unregister = registerTicketDetail(ticketDetailQuery);
-  onCleanup(unregister);
-
   const currentDetail = () => {
     const cur = ticketDetailQuery.data();
     return cur?.ticket.id === params().ticketId ? cur : undefined;
   };
-  const optimisticTicket = () =>
+  const optimistic = () =>
     !currentDetail() ? board.scopedTickets().find((c) => c.id === params().ticketId) : undefined;
 
   return (
@@ -265,18 +170,10 @@ function TicketRouteView() {
         </Show>
       }
     >
-      <Match when={currentDetail()?.ticket.id}>
-        {(matchedID) => (
-          <Show when={matchedID()} keyed>
-            {(_key) => (
-              <Show when={currentDetail()}>
-                {(current) => <MountedTicketWorkspace current={current} />}
-              </Show>
-            )}
-          </Show>
-        )}
+      <Match when={currentDetail()}>
+        {(current) => <MountedTicketWorkspace current={current} />}
       </Match>
-      <Match when={optimisticTicket()}>
+      <Match when={optimistic()}>
         {(cached) => (
           <section
             class="ticket-workspace ticket-optimistic-shell"

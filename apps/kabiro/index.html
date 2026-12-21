@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#f7f5ef" />
+    <title>Kabiro</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <script>
+      (() => {
+        try {
+          const raw = localStorage.getItem("kabiro:locale");
+          const pref = raw === "en" || raw === "de" ? raw : "system";
+          let locale = pref;
+          if (locale === "system") {
+            const langs = navigator.languages?.length
+              ? navigator.languages
+              : [navigator.language || "en"];
+            locale = "en";
+            for (const entry of langs) {
+              const base = String(entry || "")
+                .toLowerCase()
+                .split(/[-_]/)[0];
+              if (base === "de" || base === "en") {
+                locale = base;
+                break;
+              }
+            }
+          }
+          document.documentElement.lang = locale;
+          document.documentElement.dataset.locale = locale;
+          document.documentElement.dataset.localePreference = pref;
+        } catch {}
+        try {
+          const match = /^\/projects\/([^/]+)/.exec(location.pathname);
+          const id = match?.[1] ? decodeURIComponent(match[1]) : "";
+          const bg = id
+            ? localStorage.getItem(`kabiro:bg:project:${id}`)
+            : localStorage.getItem("kabiro:bg:last");
+          if (bg && /^[a-z-]+$/.test(bg)) document.documentElement.dataset.background = bg;
+        } catch {}
+        try {
+          const rawTheme = localStorage.getItem("kabiro:theme");
+          const themePref = rawTheme === "light" || rawTheme === "dark" ? rawTheme : "system";
+          const dark =
+            themePref === "dark" ||
+            (themePref === "system" &&
+              Boolean(window.matchMedia?.("(prefers-color-scheme: dark)").matches));
+          document.documentElement.dataset.theme = dark ? "dark" : "light";
+          document.documentElement.dataset.themePreference = themePref;
+          const meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute("content", dark ? "#131715" : "#f7f5ef");
+        } catch {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/client.tsx"></script>
+  </body>
+</html>

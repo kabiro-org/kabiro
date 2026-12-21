@@ -23,7 +23,6 @@ import {
   projectAuthorityIn,
   projectDevelopmentAuthorityIn,
 } from "../../platform/access/authority";
-import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 import { saveTechnicalDesignIn, technicalPlanningOutstandingIn } from "../technical-design/api";
 import type { RequirementProposal, TechnicalDesignRevision, TicketDetail } from "./contracts";
@@ -97,17 +96,7 @@ type LockedTicket = {
   approvedRevisionID: string | null;
 };
 
-type ContinuePlanningFn = (
-  tx: DbExecutor,
-  input: {
-    commandID: string;
-    projectID: string;
-    ticketID: string;
-    userID: string;
-    sourceCommit: string;
-    contextID?: string;
-  },
-) => Promise<unknown>;
+type ContinuePlanningFn = ReturnType<typeof createProjectAgentController>["admitTechnicalIn"];
 
 async function verifyProposalEntryIn(
   tx: DbExecutor,
@@ -117,7 +106,7 @@ async function verifyProposalEntryIn(
   proposalEntryId: string,
   completeSuccess: boolean,
   hasContinuePlanning: boolean,
-): Promise<{ fullPlanningSource?: string; planningContextID?: string }> {
+): Promise<{ fullPlanningSource?: string }> {
   if (ticket.approvedRevisionID)
     throw new CommandError("conflict", "These requirements already have implementation scope");
   const [entry] = await tx.execute<{ payload: Record<string, unknown> }>(sql`
@@ -133,9 +122,6 @@ async function verifyProposalEntryIn(
         .string()
         .regex(/^[a-f0-9]{40}$/)
         .parse(payload["sourceCommit"])
-    : undefined;
-  const planningContextID = fullPlanning
-    ? z.uuid().optional().parse(payload["contextId"])
     : undefined;
   if (fullPlanning && (!completeSuccess || !hasContinuePlanning))
     throw new CommandError(
@@ -154,7 +140,6 @@ async function verifyProposalEntryIn(
     );
   return {
     ...(fullPlanningSource ? { fullPlanningSource } : {}),
-    ...(planningContextID ? { planningContextID } : {}),
   };
 }
 
@@ -248,7 +233,7 @@ export function createTicketService(options: {
   delivery?: Pick<ReturnType<typeof createDeliveryController>, "start">;
   agent?: Pick<ReturnType<typeof createAgentController>, "admitStartIn">;
   continuePlanning?: ContinuePlanningFn;
-  planning?: Pick<ReturnType<typeof createProjectAgentController>, "recover">;
+  planning?: Pick<ReturnType<typeof createProjectAgentController>, "dispatchTurn">;
 }) {
   const db = options.database.db;
   const requireTicketDevelopment = async (userID: string, ticketID: string) => {
@@ -476,6 +461,7 @@ export function createTicketService(options: {
         ? canonicalRequirementContent(complete.data)
         : JSON.stringify(input.requirement);
       let saved: { id: string; ticketVersion: number; requirementRevisionId: string | null };
+      let admittedTurn: Awaited<ReturnType<ContinuePlanningFn>> | undefined;
       try {
         saved = await db.transaction(async (tx) => {
           const [ticket] = await tx
@@ -522,14 +508,13 @@ export function createTicketService(options: {
             canonical,
             complete.success,
           );
-          if (planning.fullPlanningSource && revisionID)
-            await options.continuePlanning?.(tx, {
+          if (planning.fullPlanningSource && revisionID && options.continuePlanning)
+            admittedTurn = await options.continuePlanning(tx, {
               commandID: input.commandId,
               projectID: ticket.projectID,
               ticketID,
               userID,
               sourceCommit: planning.fullPlanningSource,
-              ...(planning.planningContextID ? { contextID: planning.planningContextID } : {}),
             });
           return {
             id: input.commandId,
@@ -542,8 +527,7 @@ export function createTicketService(options: {
           throw new CommandError("conflict", "This save command belongs to another document");
         throw cause;
       }
-      if (input.proposalEntryId)
-        void options.planning?.recover().catch(reportFailure("Planning recovery"));
+      if (admittedTurn && !admittedTurn.replayed) options.planning?.dispatchTurn(admittedTurn.turn);
       return saved;
     },
 

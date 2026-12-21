@@ -1,6 +1,6 @@
 import { sql as expression, type SQL } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
-import { notifyChangeById, notifyInvalidation, notifyRuntimeAttemptById } from "#db/invalidation";
+import { notifyRuntimeAttemptById } from "#db/invalidation";
 import type { WorkspaceKind, WorkspaceSpec, WorkspaceState } from "#db/schema";
 import {
   hashConnectorToken,
@@ -27,7 +27,6 @@ import type { RuntimeHub } from "./hub";
 import {
   cachedPersistentControl,
   ensureSubstrateResources,
-  projectAtespaceName,
   type SubstrateActorObservation,
   type SubstrateInstallationConfiguration,
   substrateActorView,
@@ -37,27 +36,6 @@ import { substrateActorSelector } from "./substrate-template";
 
 export { substrateStagingOwner } from "./substrate-config";
 export { substrateActorSelector, substrateTemplateSHA256 } from "./substrate-template";
-
-export type EphemeralActorRecord = {
-  id: string;
-  kind: "verification" | "publication";
-  projectID: string;
-  revision: string;
-  repository: string;
-  atespace: string;
-  actorName: string;
-  actorUID: string;
-  spec: WorkspaceSpec;
-};
-
-const ephemeralMap = new Map<string, EphemeralActorRecord>();
-export const ephemeralActors = {
-  set: (r: EphemeralActorRecord) => ephemeralMap.set(r.id, r),
-  get: (id: string) => ephemeralMap.get(id),
-  findByActorUID: (projectID: string, actorUID: string) =>
-    [...ephemeralMap.values()].find((r) => r.projectID === projectID && r.actorUID === actorUID),
-  delete: (id: string) => ephemeralMap.delete(id),
-};
 
 export async function ensureAndResumeActor(opts: {
   control: SubstrateControl;
@@ -114,15 +92,8 @@ export async function authorizeRuntimeSourceIn(tx: DbExecutor, attemptID: string
     WHERE w.id = ${attemptID} AND w.spec IS NOT NULL AND w.actor_uid IS NOT NULL
       AND w.state IN ('starting', 'ready') AND w.ready_at IS NULL
       AND (w.ticket_id IS NULL OR (t.id IS NOT NULL AND t.trashed_at IS NULL))`);
-  if (ws) return ws.repository;
-  const [ephemeral] = await tx.execute<{ repository: string }>(expression`
-    SELECT p.repository_url AS repository FROM kabiro.verification v JOIN kabiro.ticket t ON t.id = v.ticket_id JOIN kabiro.project p ON p.id = t.project_id
-    WHERE v.id = ${attemptID} AND v.actor_state IN ('starting', 'ready') AND t.trashed_at IS NULL
-    UNION ALL
-    SELECT p.repository_url AS repository FROM kabiro.project_release r JOIN kabiro.project p ON p.id = r.project_id
-    WHERE r.id = ${attemptID} AND r.actor_state IN ('starting', 'ready') AND r.ended_at IS NULL LIMIT 1`);
-  if (!ephemeral) throw new CommandError("forbidden", "Current native Source grant required");
-  return ephemeral.repository;
+  if (!ws) throw new CommandError("forbidden", "Current native Source grant required");
+  return ws.repository;
 }
 
 export type SubstrateLifecycleDeps = {
@@ -301,63 +272,6 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
     );
   }
 
-  async function resolveEphemeral(db: DbExecutor, id: string, needDb: boolean) {
-    const live = ephemeralActors.get(id);
-    const [dbRow] =
-      needDb || !live
-        ? await db.execute<{
-            kind: "verification" | "publication";
-            projectID: string;
-            ticketID: string | null;
-            actorName: string | null;
-            actorState: string | null;
-          }>(expression`
-            SELECT 'verification' AS kind, t.project_id AS "projectID", v.ticket_id AS "ticketID", v.actor_name AS "actorName", v.actor_state AS "actorState"
-            FROM kabiro.verification v JOIN kabiro.ticket t ON t.id = v.ticket_id WHERE v.id = ${id}
-            UNION ALL
-            SELECT 'publication' AS kind, project_id AS "projectID", NULL AS "ticketID", actor_name AS "actorName", actor_state AS "actorState"
-            FROM kabiro.project_release WHERE id = ${id} LIMIT 1`)
-        : [];
-    const actorName = live?.actorName ?? dbRow?.actorName ?? null;
-    const projectID = live?.projectID ?? dbRow?.projectID ?? null;
-    return {
-      live,
-      dbRow: dbRow ?? null,
-      actorName,
-      projectID,
-      atespace: live?.atespace ?? (projectID ? projectAtespaceName(projectID) : null),
-    };
-  }
-
-  async function setEphemeralState(
-    db: DbExecutor,
-    kind: "verification" | "publication",
-    id: string,
-    projectID: string,
-    ticketID: string | null | undefined,
-    actorState: "starting" | "stopped",
-    actorName?: string,
-  ) {
-    if (kind === "verification") {
-      await db.execute(
-        actorName
-          ? expression`UPDATE kabiro.verification SET actor_name = ${actorName}, actor_state = ${actorState}, state = 'runner-starting', updated_at = now() WHERE id = ${id}`
-          : expression`UPDATE kabiro.verification SET actor_state = ${actorState}, updated_at = now() WHERE id = ${id}`,
-      );
-      if (ticketID) await notifyChangeById(db, ticketID);
-      return;
-    }
-    await db.execute(
-      actorName
-        ? expression`UPDATE kabiro.project_release SET actor_name = ${actorName}, actor_state = ${actorState} WHERE id = ${id}`
-        : expression`UPDATE kabiro.project_release SET actor_state = ${actorState} WHERE id = ${id}`,
-    );
-    await notifyInvalidation(db, [
-      { projectId: projectID, scope: "system" },
-      { projectId: projectID, scope: "releases" },
-    ]);
-  }
-
   async function onResumeError(
     db: DbExecutor,
     row: WorkspaceActorRow,
@@ -455,56 +369,9 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
       );
       row = { ...row, actorUID: actor.metadata.uid };
     } else actor = await observe(db, row);
-    await ensureEgress(refOf(row), row.spec, row.readyAt);
+    await ensureEgress(refOf(row), row.spec, row.readyAt, row.kind === "publication");
     await resumeActor(db, row, actor, hasUser, true);
     return row.id;
-  }
-
-  async function ensureEphemeralRunning(input: {
-    id: string;
-    kind: "verification" | "publication";
-    projectID: string;
-    ticketID?: string | null | undefined;
-    revision: string;
-    repository: string;
-    actorName: string;
-    spec: WorkspaceSpec;
-    template: { metadata: { name: string } } & Record<string, unknown>;
-  }): Promise<string> {
-    const atespace = projectAtespaceName(input.projectID);
-    const created = await createActor(
-      atespace,
-      input.projectID,
-      input.actorName,
-      input.template,
-      input.spec.workerSelector,
-    );
-    if (!isNativeActor(created)) throw new Error("Native Actor response is invalid");
-    ephemeralActors.set({
-      id: input.id,
-      kind: input.kind,
-      projectID: input.projectID,
-      revision: input.revision,
-      repository: input.repository,
-      atespace,
-      actorName: input.actorName,
-      actorUID: created.metadata.uid,
-      spec: input.spec,
-    });
-    await setEphemeralState(
-      database.db,
-      input.kind,
-      input.id,
-      input.projectID,
-      input.ticketID,
-      "starting",
-      input.actorName,
-    );
-    const ref = { atespace, name: input.actorName };
-    await ensureEgress(ref, input.spec, null, input.kind === "publication");
-    allow(input.id, created.metadata.uid);
-    if (created.status.state !== "ACTOR_STATE_RUNNING") await editor.resumeActor(ref);
-    return input.id;
   }
 
   async function recoverIn(db: DbExecutor, row: WorkspaceActorRow) {
@@ -547,19 +414,9 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
     findWorkspace,
     loadWorkspace,
     ensureRunning,
-    ensureEphemeralRunning,
     stopIn,
     get: (id: string): Promise<SubstrateActorObservation> =>
-      lockOwner(id, async (db) => {
-        const row = await findWorkspace(db, id);
-        if (row) return observeWorkspace(db, row);
-        const { live, dbRow, actorName, atespace } = await resolveEphemeral(db, id, false);
-        if (!actorName || !atespace) throw new CommandError("not-found", "Runtime not found");
-        if (dbRow?.actorState === "stopped" && !live)
-          return { engine: "substrate", state: "deleted" };
-        const actor = await editor.getActor({ atespace, name: actorName });
-        return actor ? substrateActorView(actor) : { engine: "substrate", state: "pending" };
-      }),
+      withWorkspaceLock(id, observeWorkspace),
     resume: (id: string) =>
       withWorkspaceLock(id, async (db, row) => {
         if (row.state === "stopped") throw new Error("Native Actor is stopped");
@@ -571,23 +428,7 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
     stop: (id: string) =>
       lockOwner(id, async (db) => {
         const row = await findWorkspace(db, id);
-        if (row) return stopIn(db, row);
-        const { live, dbRow, actorName, projectID, atespace } = await resolveEphemeral(
-          db,
-          id,
-          true,
-        );
-        if (!actorName || !projectID || !atespace) return void ephemeralActors.delete(id);
-        if (dbRow?.actorState === "stopped" && !live) return;
-        hub.suspend(id);
-        hub.revoke(id);
-        await editor.deleteActor(
-          { atespace, name: actorName },
-          { uid: live?.actorUID, throwOnError: true },
-        );
-        ephemeralActors.delete(id);
-        if (dbRow)
-          await setEphemeralState(db, dbRow.kind, id, projectID, dbRow.ticketID, "stopped");
+        if (row) await stopIn(db, row);
       }),
     recoverAttempt: (id: string) =>
       lockOwner(id, async (db) => {

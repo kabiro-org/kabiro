@@ -86,7 +86,6 @@ async function executeRelay(params: {
   suffix: string;
   rewriteModelId?: string | null | undefined;
   modelLabel?: string | undefined;
-  drainUsage?: () => Promise<void> | undefined;
 }): Promise<Response> {
   const googleModel = GOOGLE_RELAY_SUFFIX.exec(params.suffix)?.[1] ?? null;
   const [parsed, resolvedOutcome] = await Promise.all([
@@ -95,7 +94,7 @@ async function executeRelay(params: {
       if (!params.modelConnection)
         return { ...params.fallbackConnection, provider: "openai" as ModelProvider };
       const ref = modelConnectionReference.parse(params.modelConnection);
-      const r = await params.connections.resolve(ref.connectionID, ref.version);
+      const r = await params.connections.resolve(ref.connectionID);
       return { ...r, provider: (r.provider || "openai") as ModelProvider };
     })().then(
       (value) => ({ ok: true as const, value }),
@@ -123,8 +122,9 @@ async function executeRelay(params: {
       ? "?alt=sse"
       : "";
   try {
-    const [response] = await Promise.all([
-      fetch(`${resolved.baseURL.replace(/\/$/, "")}/${effectiveSuffix}${querySuffix}`, {
+    const response = await fetch(
+      `${resolved.baseURL.replace(/\/$/, "")}/${effectiveSuffix}${querySuffix}`,
+      {
         method: "POST",
         headers: {
           ...providerAuthHeaders(resolved.provider, resolved.apiKey),
@@ -133,9 +133,8 @@ async function executeRelay(params: {
         body,
         signal: params.request.signal,
         redirect: "error",
-      }).catch(() => null),
-      Promise.resolve(params.drainUsage?.()).catch(() => undefined),
-    ]);
+      },
+    ).catch(() => null);
     if (!response) return json({ error: "Model provider is unavailable" }, 502);
     if (!response.ok) {
       const errText = await response.text().catch(() => "");
@@ -164,7 +163,6 @@ export function createModelRelay(
   database: ReturnType<typeof createDatabase>,
   secret: string,
   connection: { baseURL: string | undefined; apiKey: string | undefined } = readModelEnv(),
-  drainUsage?: (turnID: string, attemptID: string, sessionID: string) => Promise<void>,
   connectionsOverride?: ReturnType<typeof createModelConnections>,
 ) {
   const connections = connectionsOverride ?? createDefaultModelConnections(database);
@@ -232,8 +230,6 @@ export function createModelRelay(
     return executeRelay({
       ...shared,
       modelConnection: active.modelConnection ?? null,
-      drainUsage: () =>
-        active.sessionId ? drainUsage?.(active.id, attemptID, active.sessionId) : undefined,
     });
   };
 }

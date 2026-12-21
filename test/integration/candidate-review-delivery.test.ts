@@ -18,7 +18,7 @@ import { retryDeliveryStep } from "../../apps/kabiro/src/coding/delivery/promoti
 import { createVisualReviewController } from "../../apps/kabiro/src/coding/review/controller";
 import { createReviewMedia } from "../../apps/kabiro/src/coding/review/media";
 import { RuntimeHub, RuntimeParentOperationError } from "../../apps/kabiro/src/coding/runtime/hub";
-import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
+import type { KabiroServices } from "../../apps/kabiro/src/platform/rpc/server";
 import {
   applyEnv,
   createNativeServerCaller,

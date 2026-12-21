@@ -12,6 +12,7 @@ import { Checkbox } from "../../app/ui/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
 import { Icon } from "../../app/ui/icon";
 import { markdownHTML } from "../../planning/editor/client";
+import { ticketReference } from "../../planning/projects/contracts";
 import type { AgentMessage } from "../agent/contracts";
 import {
   activeActivity,
@@ -411,6 +412,75 @@ function parseProposalPreview(entry: ConversationEntry) {
   };
 }
 
+const workerBroadcastSchema = z.object({
+  ticketId: z.string().trim().min(1),
+  gate: z.enum(["needs-reply", "ready-for-review", "blocked", "delivered"]),
+  gateKey: z.string().optional(),
+  summary: z.string().optional(),
+});
+
+export type WorkerBroadcastGate = z.infer<typeof workerBroadcastSchema>["gate"];
+
+const WORKER_GATE_META: Record<
+  WorkerBroadcastGate,
+  {
+    readonly dot: string;
+    readonly labelKey:
+      | "common.chatGateReadyForReview"
+      | "common.chatGateNeedsReply"
+      | "common.chatGateBlocked"
+      | "common.chatGateDelivered";
+    readonly actionKey:
+      | "common.chatGateActionReview"
+      | "common.chatGateActionReply"
+      | "common.openTicket";
+    readonly emphasis: boolean;
+  }
+> = {
+  "ready-for-review": {
+    dot: "bg-success shadow-[var(--shadow-success-ring)]",
+    labelKey: "common.chatGateReadyForReview",
+    actionKey: "common.chatGateActionReview",
+    emphasis: true,
+  },
+  "needs-reply": {
+    dot: "bg-warning",
+    labelKey: "common.chatGateNeedsReply",
+    actionKey: "common.chatGateActionReply",
+    emphasis: true,
+  },
+  blocked: {
+    dot: "bg-danger",
+    labelKey: "common.chatGateBlocked",
+    actionKey: "common.openTicket",
+    emphasis: false,
+  },
+  delivered: {
+    dot: "bg-success",
+    labelKey: "common.chatGateDelivered",
+    actionKey: "common.openTicket",
+    emphasis: false,
+  },
+};
+
+function parseWorkerBroadcast(entry: ConversationEntry, knownTitle?: string) {
+  const parsed = workerBroadcastSchema.safeParse(entry.payload["workerBroadcast"]);
+  if (!parsed.success) return undefined;
+  const rawBody = entry.body.trim();
+  const sep = rawBody.indexOf(": ");
+  const fallbackTitle = sep > 0 ? rawBody.slice(0, sep).trim() : rawBody;
+  const fallbackDetail = sep > 0 ? rawBody.slice(sep + 2).trim() : "";
+  const title = knownTitle?.trim() || fallbackTitle || ticketReference(parsed.data.ticketId);
+  const summary = parsed.data.summary?.trim() || fallbackDetail;
+  return {
+    ticketId: parsed.data.ticketId,
+    gate: parsed.data.gate,
+    ref: ticketReference(parsed.data.ticketId),
+    title,
+    summary: summary && summary.toLowerCase() !== title.toLowerCase() ? summary : undefined,
+  };
+}
+
 export function ConversationEntryCard(props: {
   entry: ConversationEntry;
   grouped?: boolean | undefined;
@@ -433,10 +503,22 @@ export function ConversationEntryCard(props: {
   requirementVisible: boolean;
   createdTicketId?: string | undefined;
   onReviewRequirements(): void;
+  resolveTicketTitle?: ((ticketId: string) => string | undefined) | undefined;
+  onOpenBroadcast?: ((ticketId: string, gate: WorkerBroadcastGate) => void) | undefined;
   onCitation(citation: ConversationEntry["citations"][number]): void;
 }) {
   const question = createMemo(() =>
     props.entry.kind === "question" ? conversationQuestion(props.entry) : undefined,
+  );
+  const broadcast = createMemo(() => {
+    const raw = props.entry.payload["workerBroadcast"] as { ticketId?: unknown } | undefined;
+    const tid = typeof raw?.ticketId === "string" ? raw.ticketId : undefined;
+    return parseWorkerBroadcast(props.entry, tid ? props.resolveTicketTitle?.(tid) : undefined);
+  });
+  const actionCitation = createMemo(() =>
+    props.entry.payload["kabiroAction"]
+      ? props.entry.citations.find((c) => c.source === "ticket" || c.source === "epic")
+      : undefined,
   );
   const clock = () => formatChatClock(props.entry.createdAt);
 
@@ -447,9 +529,91 @@ export function ConversationEntryCard(props: {
           entry={props.entry}
           grouped={props.grouped}
           onCitation={props.onCitation}
+          footer={
+            <Show when={actionCitation()}>
+              {(cit) => (
+                <div class="mt-1.5 flex items-center justify-end border-t border-line-subtle/75 pt-1.5">
+                  <button
+                    type="button"
+                    class="inline-flex cursor-pointer items-center gap-1 rounded-pill border border-line-subtle bg-subpane px-2.5 py-0.5 text-xs font-medium text-ink transition-colors hover:border-line-accent hover:bg-accent hover:text-river-deep"
+                    onClick={() => props.onCitation(cit())}
+                  >
+                    <span>{cit().source === "ticket" ? t("common.openTicket") : cit().label}</span>
+                    <span aria-hidden="true">→</span>
+                  </button>
+                </div>
+              )}
+            </Show>
+          }
         />
       }
     >
+      <Match when={broadcast()}>
+        {(b) => {
+          const meta = () => WORKER_GATE_META[b().gate];
+          return (
+            <article
+              class={[
+                "agent-message assistant conversation-broadcast worker-broadcast-card group/msg relative min-w-0 shrink-0 grid gap-1.5 box-border w-[90%] max-w-[90%] self-start first:mt-0 py-2.5 px-3 border border-line-subtle rounded-[14px_14px_14px_4px] bg-subpane text-ink transition-[border-color] duration-[var(--duration-fast)] ease-standard hover:border-line-default animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none",
+                props.grouped ? "is-grouped mt-1" : "mt-2.5",
+              ]}
+              id={`conversation-entry-${props.entry.id}`}
+              data-gate={b().gate}
+              tabindex="-1"
+              title={clock() || undefined}
+            >
+              <header class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span class="inline-flex items-center gap-1.5 text-[11px] font-medium leading-[1.2] text-ink-muted">
+                  <span
+                    class={["size-1.5 flex-none rounded-full", meta().dot]}
+                    aria-hidden="true"
+                  />
+                  <span>{t(meta().labelKey)}</span>
+                </span>
+                <span class="font-mono text-[10.5px] font-semibold text-river-deep">{b().ref}</span>
+              </header>
+              <div class="grid gap-0.5">
+                <strong class="text-sm font-semibold leading-[1.35] text-ink [overflow-wrap:anywhere]">
+                  {b().title}
+                </strong>
+                <Show when={b().summary}>
+                  {(summary) => (
+                    <p class="m-0 text-xs leading-[1.45] text-ink-muted [overflow-wrap:anywhere]">
+                      {summary()}
+                    </p>
+                  )}
+                </Show>
+              </div>
+              <footer class="flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle/80 pt-1.5">
+                <Show when={clock()} fallback={<span />}>
+                  {(time) => (
+                    <time class="font-sans text-[10px] tabular-nums text-ink-faint/80">
+                      {time()}
+                    </time>
+                  )}
+                </Show>
+                <Show when={props.onOpenBroadcast}>
+                  {(open) => (
+                    <button
+                      type="button"
+                      class={[
+                        "worker-broadcast-cta inline-flex cursor-pointer items-center gap-1 rounded-pill px-2.5 py-1 font-sans text-xs font-semibold leading-[1.3] transition-[background-color,color,border-color] duration-[var(--duration-fast)] ease-standard max-[760px]:min-h-10 pointer-coarse:min-h-10",
+                        meta().emphasis
+                          ? "border border-line-accent bg-accent text-river-deep hover:bg-river-deep hover:text-ink-inverse"
+                          : "border border-line-subtle bg-transparent text-ink hover:border-line-accent hover:bg-accent hover:text-river-deep",
+                      ]}
+                      onClick={() => open()(b().ticketId, b().gate)}
+                    >
+                      <span>{t(meta().actionKey)}</span>
+                      <span aria-hidden="true">→</span>
+                    </button>
+                  )}
+                </Show>
+              </footer>
+            </article>
+          );
+        }}
+      </Match>
       <Match when={question()}>
         {(q) => {
           const choices = createMemo(() => interviewOptions(q()));

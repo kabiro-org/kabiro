@@ -3,10 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { createDatabase } from "#db/client";
-import { createForgejoClient } from "#forge/forge";
-import { createProjectAppPreviews } from "../../coding/runtime/previews";
 import { createDeveloperIDEEdge } from "../../coding/workspace/developer-ide-edge";
-import { ownProfileInput, sessionSchema } from "./contracts";
+import { ownProfileInput } from "./contracts";
 import { createRuntimeAccess } from "./runtime";
 
 const USER_A = "11111111-1111-4111-8111-111111111111";
@@ -24,8 +22,8 @@ const makeSelectDb = (read: () => unknown[]) => {
   return { client: {}, db: { select: () => c } } as unknown as ReturnType<typeof createDatabase>;
 };
 
-describe("access profile, runtime grants, IDE edge, and previews", () => {
-  test("ownProfileInput & sessionSchema validate names and raster avatars", () => {
+describe("access profile, runtime grants, and IDE edge", () => {
+  test("ownProfileInput rejects unsafe/oversized avatars and empty names", () => {
     const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB";
     expect(ownProfileInput.parse({ name: "  Ada  ", image: png })).toEqual({
       name: "Ada",
@@ -38,12 +36,6 @@ describe("access profile, runtime grants, IDE edge, and previews", () => {
       { name: "Ada", image: `data:image/png;base64,${"A".repeat(190_000)}` },
     ])
       expect(() => ownProfileInput.parse(bad)).toThrow();
-    expect(
-      sessionSchema.parse({
-        user: { id: "u1", name: "Ada", email: "a@b.c", image: png },
-        systemManager: true,
-      }).user.image,
-    ).toBe(png);
   });
 
   test("runtimeAccess verifies grants with 0 DB calls and honors instant revocations", async () => {
@@ -107,7 +99,6 @@ describe("access profile, runtime grants, IDE edge, and previews", () => {
     await expect(access.user(cookieTok)).rejects.toThrow("Runtime access revoked");
 
     for (const fn of [
-      () => access.revokeAttempt(ATTEMPT_ID),
       () => access.revokeMember(PROJECT_ID, USER_A),
       () => access.revokeUser(USER_A),
       (t: string) => access.revoke(t),
@@ -172,78 +163,5 @@ describe("access profile, runtime grants, IDE edge, and previews", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
-
-  test("createProjectAppPreviews delegates commit-SHA caching to Forge client", async () => {
-    let [rev, fetchCalls, qi] = ["a".repeat(40), 0, 0];
-    const mk = (rows: () => unknown[]) => {
-      const c = {
-        from: () => c,
-        innerJoin: () => c,
-        leftJoin: () => c,
-        where: () =>
-          Object.assign(Promise.resolve(rows()), {
-            orderBy: () => ({ limit: async () => rows() }),
-          }),
-      };
-      return c;
-    };
-    const db = {
-      client: {},
-      db: {
-        select(f?: Record<string, unknown>) {
-          if (f && "disabledAt" in f)
-            return mk(() => [
-              {
-                disabledAt: null,
-                administratorSince: new Date(),
-                projectId: USER_A,
-                role: "developer",
-                manageProject: false,
-              },
-            ]);
-          return qi++ % 2 === 0
-            ? mk(() => [])
-            : mk(() => [
-                {
-                  id: "33333333-3333-4333-8333-333333333333",
-                  owner: "Dev",
-                  title: "T",
-                  apps: ["app"],
-                  state: "ready",
-                  revision: rev,
-                  repositoryURL: "https://forge.test/k/d.git",
-                },
-              ]);
-        },
-      },
-    } as unknown as ReturnType<typeof createDatabase>;
-    const contract = JSON.stringify({
-      version: 1,
-      primaryApp: "web",
-      apps: [
-        { id: "web", label: "Web App", command: ["node", "a.js"], port: 3000, healthPath: "/" },
-      ],
-    });
-    const forge = createForgejoClient({
-      apiURL: "https://forge.test/api/v1",
-      token: "tok",
-      fetch: async () => {
-        fetchCalls++;
-        return Response.json({
-          encoding: "base64",
-          sha: "b".repeat(40),
-          content: Buffer.from(contract).toString("base64"),
-        });
-      },
-    });
-    const previews = createProjectAppPreviews(db, forge, () => ["app"]);
-    expect((await previews(USER_A, ATTEMPT_ID))[0]?.label).toBe("Web App · T");
-    await previews(USER_A, ATTEMPT_ID);
-    expect(fetchCalls).toBe(1);
-    rev = "main";
-    await previews(USER_A, ATTEMPT_ID);
-    await previews(USER_A, ATTEMPT_ID);
-    expect(fetchCalls).toBe(3);
   });
 });

@@ -1,7 +1,21 @@
 import { statSync } from "node:fs";
 import { resolve, sep } from "node:path";
-import { acceptsEncoding, negotiateEncoding } from "./compression";
 import { parseKabiroOrigin } from "./http";
+
+export function acceptsPrecompressed(header: string | null, enc: "br" | "gzip"): boolean {
+  if (!header) return false;
+  let wildcard = false;
+  for (const part of header.toLowerCase().split(",")) {
+    const [rawName, ...params] = part.trim().split(";");
+    const name = rawName?.trim();
+    if (name !== enc && name !== "*") continue;
+    const qStr = params.map((p) => /^q\s*=\s*([0-9.]+)$/.exec(p.trim())?.[1]).find(Boolean);
+    const q = qStr !== undefined && Number.isFinite(Number(qStr)) ? Number(qStr) : 1;
+    if (name === enc) return q > 0;
+    wildcard = q > 0;
+  }
+  return wildcard;
+}
 
 const HTML_HEADERS: ReadonlyArray<readonly [string, string]> = [
   ["cache-control", "no-store, no-transform"],
@@ -23,8 +37,8 @@ function serveFile(fullPath: string, urlPath: string, request: Request): Respons
   const immutable = /\/assets\/[^/]+-[\w-]{8,}\.[a-z0-9]+$/i.test(fullPath);
   const artwork = /^\/(?:art|font-licenses)\//.test(urlPath) || urlPath === "/favicon.svg";
   const ae = request.headers.has("range") ? null : request.headers.get("accept-encoding");
-  const br = negotiateEncoding(ae, false) === "br" ? statFile(`${fullPath}.br`) : undefined;
-  const gz = !br && acceptsEncoding(ae, "gzip") ? statFile(`${fullPath}.gz`) : undefined;
+  const br = acceptsPrecompressed(ae, "br") ? statFile(`${fullPath}.br`) : undefined;
+  const gz = !br && acceptsPrecompressed(ae, "gzip") ? statFile(`${fullPath}.gz`) : undefined;
   const [encoding, served] = br
     ? (["br", br] as const)
     : gz
@@ -53,28 +67,37 @@ function serveFile(fullPath: string, urlPath: string, request: Request): Respons
   return new Response(request.method === "HEAD" ? null : Bun.file(served.path), { headers });
 }
 
-export function createStaticAssets(
-  directory: string,
-  renderPage: (request: Request) => Promise<Response>,
-  securityHeaders?: { kabiroOrigin: string },
-) {
+export function createStaticAssets(directory: string, securityHeaders?: { kabiroOrigin: string }) {
   const root = resolve(directory);
+  const indexPath = resolve(root, "index.html");
   let isHttps = false;
   if (securityHeaders) {
     try {
       isHttps = parseKabiroOrigin(securityHeaders.kabiroOrigin).isHttps;
     } catch {}
   }
-  const renderHtml = securityHeaders
-    ? async (req: Request) => {
-        const res = await renderPage(req);
-        const headers = new Headers(res.headers);
-        for (const [k, v] of HTML_HEADERS) headers.set(k, v);
-        if (isHttps)
-          headers.set("strict-transport-security", "max-age=31536000; includeSubDomains");
-        return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
-      }
-    : renderPage;
+
+  const serveIndex = (request: Request): Response => {
+    const raw = statFile(indexPath);
+    if (!raw) return new Response("Kabiro client build is missing", { status: 503 });
+    const ae = request.headers.get("accept-encoding");
+    const br = acceptsPrecompressed(ae, "br") ? statFile(`${indexPath}.br`) : undefined;
+    const gz = !br && acceptsPrecompressed(ae, "gzip") ? statFile(`${indexPath}.gz`) : undefined;
+    const [encoding, served] = br
+      ? (["br", br] as const)
+      : gz
+        ? (["gzip", gz] as const)
+        : (["identity", raw] as const);
+    const headers = new Headers({
+      "content-type": "text/html; charset=utf-8",
+      vary: "Accept-Encoding",
+      "content-length": String(served.size),
+    });
+    if (encoding !== "identity") headers.set("content-encoding", encoding);
+    for (const [k, v] of HTML_HEADERS) headers.set(k, v);
+    if (isHttps) headers.set("strict-transport-security", "max-age=31536000; includeSubDomains");
+    return new Response(request.method === "HEAD" ? null : Bun.file(served.path), { headers });
+  };
 
   return async (request: Request): Promise<Response> => {
     if (request.method !== "GET" && request.method !== "HEAD")
@@ -90,16 +113,16 @@ export function createStaticAssets(
       /\0|\.(?:br|gz)$/.test(path)
     )
       return new Response(null, { status: 404 });
-    if (path === "/") return renderHtml(request);
+    if (path === "/" || path === "/index.html") return serveIndex(request);
     const fullPath = resolve(root, `.${path}`);
     const served = fullPath.startsWith(`${root}${sep}`)
       ? serveFile(fullPath, path, request)
       : undefined;
     if (served) return served;
     const fallback =
-      !/^\/(?:api|internal|_server|assets|src)(?:\/|$)/.test(path) &&
+      !/^\/(?:api|internal|_rpc|assets|src)(?:\/|$)/.test(path) &&
       !path.split("/").at(-1)?.includes(".") &&
       Boolean(request.headers.get("accept")?.includes("text/html"));
-    return fallback ? renderHtml(request) : new Response(null, { status: 404 });
+    return fallback ? serveIndex(request) : new Response(null, { status: 404 });
   };
 }

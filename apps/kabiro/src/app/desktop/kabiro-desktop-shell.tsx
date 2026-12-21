@@ -117,15 +117,15 @@ export function KabiroDesktopShell(props: {
     board,
     planning,
     projectSetup,
-    setupVisible,
     windowState,
-    inboxState,
-    workspaceActions,
-    reads,
+    inbox,
+    nav,
+    refreshServerState,
     conversationScopeKey,
     presentation,
-    commands: { spaceActions },
+    commands: { space },
   } = shell;
+  const setupVisible = () => projectSetup?.visible() === true;
   const [commandPaletteOpen, setCommandPaletteOpen] = createSignal(false);
   const [shortcutsOpen, setShortcutsOpen] = createSignal(false);
   const [gChordActive, setGChordActive] = createSignal(false);
@@ -137,7 +137,7 @@ export function KabiroDesktopShell(props: {
 
   let baselinePrimed = false;
   const seenInboxKeys = new Set<string>();
-  createChangeEffect(inboxState.inbox.view, (inboxView) => {
+  createChangeEffect(inbox.client.view, (inboxView) => {
     if (!inboxView) return;
     const items = inboxView.items.filter((i) => i.needsAction && i.target !== "inputs");
     if (!baselinePrimed) {
@@ -154,7 +154,7 @@ export function KabiroDesktopShell(props: {
     });
     for (const i of items) seenInboxKeys.add(`${i.id}:${i.eventId}`);
     for (const i of fresh.slice(0, 3))
-      showInboxToast(i, pid, (next) => shell.openCrossProjectInboxItem(next));
+      showInboxToast(i, pid, (next) => inbox.openCrossProject(next));
   });
 
   const resolveLocalContext = () => {
@@ -211,13 +211,13 @@ export function KabiroDesktopShell(props: {
   );
   bind(
     "mod+j ctrl+j",
-    () => void spaceActions.openOrchestrator(true, { toggle: true }),
+    () => void space.openOrchestrator(true, { toggle: true }),
     true,
     () => !anyModal(),
   );
   bind(
     "mod+, ctrl+,",
-    () => workspaceActions.openSettings(),
+    () => nav.openSettings(),
     true,
     () => !anyModal(),
   );
@@ -239,10 +239,21 @@ export function KabiroDesktopShell(props: {
       () => navEnabled() && gChordActive(),
     );
 
+  const activeScopeID = () => {
+    const active = windowState.activeEphemeral();
+    return !active
+      ? ""
+      : active.view === "ide"
+        ? (shell.panes.ide()?.id ?? "")
+        : active.view === "preview"
+          ? (shell.panes.preview()?.id ?? "")
+          : active.id;
+  };
+
   return (
     <AttachmentProvider
       projectId={selectedProjectID()}
-      scopeKey={`${selectedProjectID() ?? "none"}:${selectedTicketID() ?? "none"}:${conversationScopeKey()}:${routePageID() ?? ""}:${windowState.activeWorkspaceTab()?.id ?? ""}`}
+      scopeKey={`${selectedProjectID() ?? "none"}:${selectedTicketID() ?? "none"}:${conversationScopeKey()}:${routePageID() ?? ""}:${activeScopeID()}`}
       limits={props.attachmentLimits}
     >
       <MentionSupport projectID={selectedProjectID()} sharedTicket={Boolean(assistantTicketID())}>
@@ -271,7 +282,7 @@ export function KabiroDesktopShell(props: {
           <PlanningSyncStatus
             queries={syncQueries()}
             readError={store.syncError}
-            onRetry={reads.refreshServerState}
+            onRetry={refreshServerState}
           />
           <KabiroToastHost />
           <TopDock
@@ -298,7 +309,7 @@ export function KabiroDesktopShell(props: {
                 }
                 onCopyAgentPrompt={() =>
                   void resolveLocalContext().then(async (ctx) => {
-                    if (typeof navigator !== "undefined" && navigator.clipboard)
+                    if (navigator.clipboard)
                       await navigator.clipboard.writeText(localAgentPrompt(ctx)).catch(() => {});
                   })
                 }
@@ -324,17 +335,17 @@ export function KabiroDesktopShell(props: {
                     setup={setup()}
                     onCancel={closeSetup}
                     onSettings={() => {
-                      workspaceActions.openSettings();
+                      nav.openSettings();
                       closeSetup();
                     }}
                     onProject={(id) => {
                       closeSetup();
-                      workspaceActions.selectProject(id);
+                      nav.selectProject(id);
                     }}
                     onOpenSystem={(id) => {
                       closeSetup();
-                      workspaceActions.selectProject(id);
-                      shell.openSystemSpace();
+                      nav.selectProject(id);
+                      nav.openSystemSpace();
                     }}
                   />
                 </SettingsDialog>

@@ -3,7 +3,7 @@ import type { createDatabase } from "#db/client";
 import { CommandError } from "../../shared/command-error";
 import { requireRuntimeIn } from "./authority";
 
-export type Grant = {
+type Grant = {
   attemptID: string;
   channel: "app" | "ide";
   appChannel?: string;
@@ -14,18 +14,11 @@ export type Grant = {
   expires: number;
   mode: "embedded" | "top-level";
 };
-
 type StoredGrant = Pick<Grant, "attemptID" | "channel" | "userID" | "mode" | "expires"> & {
   readonly projectID: string;
   readonly appChannel: string | undefined;
 };
-export type RuntimeRevokeMatcher = string | ((token: string) => boolean);
 export type RuntimeIdentityPolicyReader = () => { readonly companySignIn: boolean };
-export interface RuntimeAccessOptions {
-  now?: () => number;
-  policy?: RuntimeIdentityPolicyReader;
-  cookieTtlMs?: number;
-}
 
 const DEFAULT_COOKIE_TTL_MS = 15 * 60 * 1_000;
 const MAX_GRANTS = 8_192;
@@ -67,8 +60,8 @@ export function buildGrantRedeemResponse(options: {
 
 export function createRuntimeAccess(
   database: ReturnType<typeof createDatabase>,
-  onRevoke: (match: RuntimeRevokeMatcher) => void,
-  options?: RuntimeAccessOptions,
+  onRevoke: (match: string | ((token: string) => boolean)) => void,
+  options?: { now?: () => number; cookieTtlMs?: number },
 ) {
   const now = options?.now ?? Date.now;
   const cookieTtlMs = options?.cookieTtlMs ?? DEFAULT_COOKIE_TTL_MS;
@@ -112,10 +105,9 @@ export function createRuntimeAccess(
   function revokeWhere(predicate: (grant: StoredGrant) => boolean) {
     let removed = false;
     for (const [token, grant] of grants) {
-      if (predicate(grant)) {
-        grants.delete(token);
-        removed = true;
-      }
+      if (!predicate(grant)) continue;
+      grants.delete(token);
+      removed = true;
     }
     if (removed) onRevoke((token) => !has(token));
   }
@@ -124,10 +116,8 @@ export function createRuntimeAccess(
     async issue(grant: Grant) {
       if (grant.expires <= now() || (!grant.sshKeyID && !grant.sessionID))
         throw new CommandError("forbidden", "Runtime access required");
-      let projectID: string;
-      if (grant.authorizedProjectID) {
-        projectID = grant.authorizedProjectID;
-      } else {
+      let projectID = grant.authorizedProjectID;
+      if (!projectID) {
         try {
           projectID = await requireRuntimeIn(
             database.db,
@@ -207,7 +197,6 @@ export function createRuntimeAccess(
       grants.delete(token);
       onRevoke(token);
     },
-    revokeAttempt: (attemptID: string) => revokeWhere((g) => g.attemptID === attemptID),
     revokeUser: (userID: string) => revokeWhere((g) => g.userID === userID),
     async revokeMember(projectID: string, userID: string) {
       revokeWhere((g) => g.projectID === projectID && g.userID === userID);

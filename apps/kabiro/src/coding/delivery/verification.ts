@@ -10,9 +10,10 @@ import type { createForgejoClient } from "#forge/forge";
 import { activeRuns } from "../../agents/active-runs";
 import { broadcastWorkerGateIn } from "../../agents/conversations/api";
 import { reportFailure } from "../../platform/server/failure-log";
-import { runBounded } from "../../shared/run-bounded";
+import { createWorkWatch, runBounded } from "../../shared/run-bounded";
 import {
   type AgentController,
+  activeDeliverySql,
   bounded,
   type Database,
   type ForgeClient,
@@ -21,6 +22,75 @@ import {
 } from "./state";
 
 type EphemeralRunnerRegistration = { id: number; uuid: string; token: string };
+export type ReconcileFollowUp = "watch" | "retry" | "none";
+
+export function createActionsReconciler(options: {
+  baseRetryMs: number;
+  watchDelayMs: number;
+  reconcile(id: string): Promise<{ progressed?: boolean; followUp: ReconcileFollowUp }>;
+  onWatchError?: (cause: unknown) => void;
+}) {
+  const tasks = new Map<string, { promise: Promise<boolean>; dirty: boolean }>();
+  let closed = false;
+  let closing: Promise<void> | undefined;
+  const watch = createWorkWatch<string>(
+    (id) => void run(id).catch(options.onWatchError ?? (() => {})),
+    { baseRetryMs: options.baseRetryMs },
+  );
+
+  function run(id: string): Promise<boolean> {
+    if (closed) return Promise.resolve(false);
+    watch.clear(id);
+    const active = tasks.get(id);
+    if (active) {
+      active.dirty = true;
+      return active.promise;
+    }
+    const entry = { promise: null as unknown as Promise<boolean>, dirty: false };
+    entry.promise = (async () => {
+      let [progressed, followUp]: [boolean, ReconcileFollowUp] = [false, "none"];
+      try {
+        do {
+          entry.dirty = false;
+          const out = await options.reconcile(id);
+          if (out.progressed) progressed = true;
+          followUp = out.followUp;
+        } while (entry.dirty && !closed);
+        return progressed;
+      } finally {
+        tasks.delete(id);
+        if (!closed) {
+          if (followUp === "watch") {
+            watch.reset(id);
+            watch.schedule(id, options.watchDelayMs);
+          } else if (followUp === "retry") watch.retry(id);
+          else watch.reset(id);
+        }
+      }
+    })();
+    tasks.set(id, entry);
+    return entry.promise;
+  }
+
+  return {
+    run,
+    watch,
+    isClosed: () => closed,
+    async drain(id: string) {
+      watch.clear(id);
+      for (let active = tasks.get(id); active; active = tasks.get(id)) {
+        active.dirty = false;
+        await active.promise.catch(() => {});
+      }
+    },
+    close() {
+      closed = true;
+      watch.close();
+      closing ??= Promise.allSettled([...tasks.values()].map((t) => t.promise)).then(() => {});
+      return closing;
+    },
+  };
+}
 
 export async function teardownEphemeralRunnerResources(o: {
   stopRuntime?: (() => Promise<unknown>) | undefined;
@@ -127,7 +197,7 @@ export async function stopVerificationResources(
     target.actorName && target.actorState === undefined
       ? (
           await deps.db.execute<{ actorState: string | null }>(
-            query`SELECT actor_state AS "actorState" FROM kabiro.verification WHERE id=${target.id}`,
+            query`SELECT state AS "actorState" FROM kabiro.workspace WHERE id=${target.id}`,
           )
         )[0]?.actorState
       : target.actorState;
@@ -136,9 +206,6 @@ export async function stopVerificationResources(
       target.actorName && actorState && actorState !== "stopped"
         ? async () => {
             await deps.runtime.stop(target.id);
-            await deps.db.execute(
-              query`UPDATE kabiro.verification SET actor_state='stopped', updated_at=now() WHERE id=${target.id} AND actor_state IS DISTINCT FROM 'stopped'`,
-            );
             options?.onStopped?.();
           }
         : undefined,
@@ -202,20 +269,20 @@ export function createDeliveryVerification(
     Boolean(
       (
         await db.execute<{ id: string }>(query`
-          SELECT id FROM kabiro.verification
-          WHERE id=${id} AND runner_id IS NULL
-            AND (actor_state IS NULL OR actor_state IN ('stopped', 'failed'))`)
+          SELECT v.id FROM kabiro.verification v LEFT JOIN kabiro.workspace w ON w.id=v.id
+          WHERE v.id=${id} AND v.runner_id IS NULL
+            AND (w.state IS NULL OR w.state IN ('stopped', 'failed'))`)
       )[0],
     );
 
   const readVerification = (ticketID: string, commitSHA: string) =>
     db.execute<VerificationRow>(query`
-      SELECT id, state, action_run_id::text AS "actionRunID",
-        actor_name AS "actorName", actor_state AS "actorState", updated_at::text AS "updatedAt",
-        runner_id::text AS "runnerID", runner_uuid::text AS "runnerUUID", runner_token AS "runnerToken",
-        diagnosis, review_id AS "reviewId", review_state AS "reviewState", review_result AS "reviewResult"
-      FROM kabiro.verification
-      WHERE ticket_id=${ticketID} AND commit_sha=${commitSHA}`);
+      SELECT v.id, v.state, v.action_run_id::text AS "actionRunID",
+        w.actor_name AS "actorName", w.state AS "actorState", v.updated_at::text AS "updatedAt",
+        v.runner_id::text AS "runnerID", v.runner_uuid::text AS "runnerUUID", v.runner_token AS "runnerToken",
+        v.diagnosis, v.review_id AS "reviewId", v.review_state AS "reviewState", v.review_result AS "reviewResult"
+      FROM kabiro.verification v LEFT JOIN kabiro.workspace w ON w.id=v.id
+      WHERE v.ticket_id=${ticketID} AND v.commit_sha=${commitSHA}`);
 
   const isActive = async (id: string, ticketID: string, requireIdle = false) => {
     if (requireIdle && activeRuns.hasActiveChange(ticketID)) return false;
@@ -223,8 +290,7 @@ export function createDeliveryVerification(
       SELECT EXISTS(
         SELECT 1 FROM kabiro.verification v JOIN kabiro.ticket t ON t.id=v.ticket_id
         WHERE v.id=${id} AND v.state NOT IN ('succeeded','cancelled')
-          AND v.commit_sha=t.head_sha AND t.trashed_at IS NULL AND t.state <> 'cancelled'
-          AND t.delivery_state IN ('building','verifying','reviewing','ready')
+          AND v.commit_sha=t.head_sha AND ${activeDeliverySql("t")}
       ) AS active`);
     return row?.active === true;
   };
@@ -260,8 +326,7 @@ export function createDeliveryVerification(
       INSERT INTO kabiro.verification (id, ticket_id, commit_sha, pr_number, created_by)
       SELECT ${crypto.randomUUID()}::uuid, t.id, ${commitSHA}, ${prNum}, ${candidate.userID}::uuid
       FROM kabiro.ticket t
-      WHERE t.id=${candidate.id} AND t.trashed_at IS NULL AND t.state <> 'cancelled'
-        AND t.delivery_state IN ('building','verifying','reviewing','ready')
+      WHERE t.id=${candidate.id} AND ${activeDeliverySql("t")}
       ON CONFLICT (ticket_id, commit_sha) DO NOTHING RETURNING id`);
     if (inserted.length) {
       await db.execute(query`
@@ -569,15 +634,22 @@ export function createDeliveryVerification(
         actorState: string | null;
         runnerID: string | null;
       }>(query`
-        UPDATE kabiro.verification v
-        SET state='cancelled', completed_at=COALESCE(completed_at, now()), updated_at=now()
-        WHERE v.ticket_id=${ticketID}
-          AND (${keepCommitSHA}::text IS NULL OR (v.commit_sha<>${keepCommitSHA} AND ${keepCommitSHA}=(SELECT head_sha FROM kabiro.ticket WHERE id=v.ticket_id)))
-          AND (
-            v.state IN ('pending','runner-starting','running')
-            OR (v.state='cancelled' AND (v.runner_id IS NOT NULL OR v.actor_state IN ('starting','ready')))
-          )
-        RETURNING v.id, v.actor_name AS "actorName", v.actor_state AS "actorState", v.runner_id::text AS "runnerID"`);
+        WITH cancelled AS (
+          UPDATE kabiro.verification v
+          SET state='cancelled', completed_at=COALESCE(completed_at, now()), updated_at=now()
+          WHERE v.ticket_id=${ticketID}
+            AND (${keepCommitSHA}::text IS NULL OR (v.commit_sha<>${keepCommitSHA} AND ${keepCommitSHA}=(SELECT head_sha FROM kabiro.ticket WHERE id=v.ticket_id)))
+            AND (
+              v.state IN ('pending','runner-starting','running')
+              OR (v.state='cancelled' AND (
+                v.runner_id IS NOT NULL
+                OR EXISTS(SELECT 1 FROM kabiro.workspace w WHERE w.id=v.id AND w.state IN ('starting','ready'))
+              ))
+            )
+          RETURNING v.id, v.runner_id
+        )
+        SELECT c.id, w.actor_name AS "actorName", w.state AS "actorState", c.runner_id::text AS "runnerID"
+        FROM cancelled c LEFT JOIN kabiro.workspace w ON w.id=c.id`);
       await notifyIf(db, rows, ticketID);
       await runBounded(rows, 6, (v) => stopOne(repo, v));
     },
@@ -588,8 +660,9 @@ export function createDeliveryVerification(
         actorState: string | null;
         runnerID: string | null;
       }>(query`
-        SELECT id, actor_name AS "actorName", actor_state AS "actorState", runner_id::text AS "runnerID"
-        FROM kabiro.verification WHERE ticket_id=${ticketID} AND runner_id IS NOT NULL`);
+        SELECT v.id, w.actor_name AS "actorName", w.state AS "actorState", v.runner_id::text AS "runnerID"
+        FROM kabiro.verification v LEFT JOIN kabiro.workspace w ON w.id=v.id
+        WHERE v.ticket_id=${ticketID} AND v.runner_id IS NOT NULL`);
       await runBounded(retained, 6, (v) => stopOne(repo, v));
       const [rem] = await db.execute<{ id: string }>(query`
         SELECT id FROM kabiro.verification WHERE ticket_id=${ticketID} AND runner_id IS NOT NULL LIMIT 1`);

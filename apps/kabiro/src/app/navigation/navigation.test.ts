@@ -1,9 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { createRoot, createSignal, flush } from "solid-js";
-import { createWorkspaceState } from "../../coding/workspace/state";
 import { isUuid, parseProjectIDFromPath, settingsSearchSchema, systemSearchSchema } from "./params";
 
-describe("navigation params, search schemas, and workspace tab state", () => {
+describe("navigation params and search schemas", () => {
   const projectID = "00000000-0000-4000-8000-000000000001";
   const ticketID = "00000000-0000-4000-8000-000000000002";
 
@@ -37,36 +35,6 @@ describe("navigation params, search schemas, and workspace tab state", () => {
     expect(settingsSearchSchema.parse({ scope: "bogus", category: "nope" })).toEqual({
       scope: undefined,
       category: undefined,
-    });
-  });
-
-  test("createWorkspaceState retains per-project tabs and drafts across project switches", () => {
-    createRoot((dispose) => {
-      const [project, setProject] = createSignal(projectID);
-      const workspaces = createWorkspaceState(project);
-      const draft = { id: "draft", view: "ticket-draft" as const, label: "Keep my writing" };
-      workspaces.open(draft);
-      flush();
-      workspaces.open({ id: "ide", view: "ide", label: "IDE", ticketID });
-      flush();
-      setProject("another-project");
-      flush();
-      expect(workspaces.tabs().length).toBe(0);
-      workspaces.open({ id: "trash", view: "trash", label: "Trash" });
-      flush();
-      setProject(projectID);
-      flush();
-      expect(workspaces.tabs().map((tab) => tab.id)).toEqual(["draft", "ide"]);
-      workspaces.close("ide");
-      flush();
-      expect(workspaces.current()?.activeTabID).toBe(draft.id);
-      expect(workspaces.tabs()[0]?.label).toBe("Keep my writing");
-      workspaces.close("does-not-exist");
-      expect(workspaces.tabs().length).toBe(1);
-      setProject("another-project");
-      flush();
-      expect(workspaces.tabs()[0]?.id).toBe("trash");
-      dispose();
     });
   });
 });

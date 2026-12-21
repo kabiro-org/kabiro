@@ -9,13 +9,7 @@ import {
   skillContentInput,
 } from "#domain/skills-and-mcp";
 import { fixtureValue } from "../../../../../test/fixtures/value";
-import {
-  hashSkillContent,
-  invokedSkills,
-  nativeInputSkills,
-  nativeSkillId,
-  nativeSkillManifest,
-} from "./controller";
+import { invokedSkills, nativeInputSkills, nativeSkillId, nativeSkillManifest } from "./controller";
 import {
   resolveManagementScope,
   resolveSkillScope,
@@ -51,9 +45,8 @@ describe("skill library, native input, starters, and content hashing", () => {
       projectId: null,
       editable: false,
       current: {
-        id: "rev-2",
+        id: "lib",
         revision: 2,
-        digest: "a".repeat(64),
         content: {
           key: "review-code",
           name: "Code review",
@@ -105,12 +98,11 @@ describe("skill library, native input, starters, and content hashing", () => {
       ).toBe(exp);
   });
 
-  test("nativeInputSkills, manifest generation, starters, covers, and stable content hashing", () => {
+  test("nativeInputSkills, manifest generation, starters, and covers", () => {
     const mkRev = (id: string, key: string, manualOnly = false): SkillRevision => ({
       id,
       revision: 1,
       content: { ...reqSkill, key, roles: ["build"], manualOnly },
-      digest: "a".repeat(64),
     });
     const [req, opt, man] = [
       mkRev("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "required-rule"),
@@ -156,12 +148,5 @@ describe("skill library, native input, starters, and content hashing", () => {
       ]).toEqual([true, true]);
     }
     expect(existsSync(resolve(publicDir, skillCover("custom").slice(1)))).toBe(true);
-
-    const content = skillContentInput.parse({ ...reqSkill, roles: ["build" as const] });
-    expect(
-      hashSkillContent(
-        skillContentInput.parse(Object.fromEntries(Object.entries(content).reverse())),
-      ),
-    ).toBe(hashSkillContent(content));
   });
 });

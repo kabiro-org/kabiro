@@ -240,7 +240,7 @@ test(
               resumeForSource: noCompute,
               get: async () => null,
             },
-            runtimeAccess: createRuntimeAccess(f.database, () => {}, { policy: () => policy }),
+            runtimeAccess: createRuntimeAccess(f.database, () => {}),
             kabiroOrigin: "https://kabiro.test",
             policy: () => policy,
           });

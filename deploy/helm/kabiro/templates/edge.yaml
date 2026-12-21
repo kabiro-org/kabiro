@@ -68,6 +68,7 @@ http:
     kabiro:
       entryPoints: [websecure]
       rule: 'Host(`{{ .kabiroHost }}`) || HostRegexp(`^[a-z0-9-]+\.runtime\.{{ .escapedKabiroHost }}$`)'
+      middlewares: [compress]
       service: kabiro
       {{- if eq .tlsMode "acme" }}
       tls:

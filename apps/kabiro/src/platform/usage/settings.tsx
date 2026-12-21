@@ -13,7 +13,7 @@ import {
   SettingsScopeTabs,
 } from "../../app/ui/settings-controls";
 import { createSettingsAction } from "../../shared/settings-action";
-import { getUsage, saveUsage } from "../server-functions/platform";
+import { rpc } from "../rpc/client";
 
 const SANDBOX_PRESETS = [null, 2, 5, 10] as const;
 const TIERS: ReadonlyArray<readonly [ComputeTier, TranslationKey, TranslationKey, TranslationKey]> =
@@ -83,10 +83,7 @@ export function UsageSettings(props: {
       resourceId: projectID ?? SYSTEM_SCOPE_PROJECT_ID,
     }),
     fetch: (target, signal) =>
-      getUsage({
-        data: { projectId: target.projectID, month: target.month },
-        ...(signal ? { signal } : {}),
-      }),
+      rpc.getUsage({ projectId: target.projectID, month: target.month }, signal),
     fallbackError: t("settingsCore.usageUnavailable"),
   });
 
@@ -392,17 +389,15 @@ export function UsageSettings(props: {
                         const target = scope();
                         void saveState.run(
                           async () => {
-                            const next = await saveUsage({
-                              data: {
-                                projectId: target,
-                                input: {
-                                  policy: {
-                                    computeTier: form.draft.computeTier,
-                                    sandboxes: form.draft.sandboxes,
-                                    egressHosts: snapshot(form.draft.egressHosts),
-                                  },
-                                  ...(!target ? { timezone: form.draft.timezone } : {}),
+                            const next = await rpc.saveUsage({
+                              projectId: target,
+                              input: {
+                                policy: {
+                                  computeTier: form.draft.computeTier,
+                                  sandboxes: form.draft.sandboxes,
+                                  egressHosts: snapshot(form.draft.egressHosts),
                                 },
+                                ...(!target ? { timezone: form.draft.timezone } : {}),
                               },
                             });
                             if (scope() !== target) return;

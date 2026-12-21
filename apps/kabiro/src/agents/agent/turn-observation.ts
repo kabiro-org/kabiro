@@ -51,19 +51,19 @@ export async function readTurnObservation(
   const skillRows = run.skillRevisionIds.length
     ? await database.db
         .select({
-          id: libraryItem.currentRevisionId,
+          id: libraryItem.id,
           name: sql<string>`${libraryItem.currentContent}->>'name'`,
           revision: libraryItem.latestRevision,
-          digest: libraryItem.currentContentDigest,
         })
         .from(libraryItem)
-        .where(and(eqSkill, inArray(libraryItem.currentRevisionId, run.skillRevisionIds)))
+        .where(and(eqSkill, inArray(libraryItem.id, run.skillRevisionIds)))
     : [];
-  const skills = skillRows.flatMap((s) =>
-    s.id && s.digest
-      ? [{ id: s.id, name: s.name, revision: s.revision, digest: s.digest, loaded: false }]
-      : [],
-  );
+  const skills = skillRows.map((s) => ({
+    id: s.id,
+    name: s.name,
+    revision: s.revision,
+    loaded: false,
+  }));
   const state: AgentTurnState =
     run.kind === "plan" || (run.sessionId && run.promptId) ? "running" : "dispatching";
   return buildTurnObservation(run, state, null, skills);

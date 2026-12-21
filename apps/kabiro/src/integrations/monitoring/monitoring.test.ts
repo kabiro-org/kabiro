@@ -194,7 +194,6 @@ describe("OTLP intake, payload parsing, sources, routes, and rate limiter", () =
       current: {
         id: "r1",
         revision: 1,
-        digest: "a".repeat(64),
         content: {
           name: "M",
           description: "",
@@ -206,9 +205,7 @@ describe("OTLP intake, payload parsing, sources, routes, and rate limiter", () =
       },
       connection: {
         id: "source",
-        revisionId: "r1",
         state: "ready" as const,
-        version: 1,
         tools: [],
         allowedTools: ["read"],
         projectGrants: [] as string[],
@@ -225,7 +222,7 @@ describe("OTLP intake, payload parsing, sources, routes, and rate limiter", () =
       [{ ...base, connection: { ...base.connection, allowedTools: [] } }, "p1", false],
       [shared, "p1", false],
       [{ ...shared, connection: { ...base.connection, projectGrants: ["p1"] } }, "p1", true],
-      [{ ...base, current: { ...base.current, id: "other" } }, "p1", false],
+      [{ ...base, connection: { ...base.connection, state: "reconnect" } }, "p1", false],
     ];
     for (const [entry, pid, ok] of cases) expect(monitoringSourceAvailable(entry, pid)).toBe(ok);
 

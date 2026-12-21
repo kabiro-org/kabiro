@@ -96,7 +96,6 @@ export const starterSkills = editions.map((edition, index) => {
   });
   return {
     id: `faca0001-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
-    revisionId: `faca0002-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
     content,
     enabled: edition.enabled,
   };

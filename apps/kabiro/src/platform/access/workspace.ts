@@ -1,9 +1,9 @@
 import { and, eq, sql as expression } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
-import { authUser, project, projectMembership, ticket, workspace } from "#db/schema";
+import { authUser, project, ticket, workspace } from "#db/schema";
 import { activeRuns } from "../../agents/active-runs";
 import { CommandError } from "../../shared/command-error";
-import { resolveProjectCapabilities } from "./authority";
+import { assertWorkspaceAccess, workspaceAccountQuery } from "./authority";
 
 type WorkspaceDb = Pick<DbExecutor, "select">;
 type WorkspaceAuthority = {
@@ -59,53 +59,30 @@ export async function resolveAuthorizedWorkspaceIn(
           eq(workspace.ownerUserId, userID),
         );
 
-  const [row] = await sql
-    .select({
-      workspaceID: workspace.id,
-      projectID: workspace.projectId,
-      projectName: project.name,
-      repositoryURL: project.repositoryUrl,
-      defaultBranch: project.defaultBranch,
-      kind: workspace.kind,
-      ownerID: workspace.ownerUserId,
-      ticketID: workspace.ticketId,
-      baseSha: ticket.baseSha,
-      ticketTitle: ticket.title,
-      available: expression<boolean>`${workspace.kind} = 'personal' OR (${ticketChangeActiveSql})`,
-      accountUserID: authUser.id,
-      authorName: authUser.name,
-      authorEmail: authUser.email,
-      disabledAt: authUser.disabledAt,
-      administratorSince: authUser.administratorSince,
-      role: projectMembership.role,
-      manageProject: projectMembership.manageProject,
-      state: workspace.state,
-      failure: workspace.failure,
-      actorUid: workspace.actorUid,
-      spec: options.includeBinding ? workspace.spec : expression<unknown>`NULL`,
-    })
-    .from(workspace)
-    .innerJoin(project, eq(project.id, workspace.projectId))
-    .leftJoin(authUser, eq(authUser.id, userID))
-    .leftJoin(
-      projectMembership,
-      and(eq(projectMembership.projectId, project.id), eq(projectMembership.userId, authUser.id)),
-    )
+  const [raw] = await workspaceAccountQuery(sql, userID, {
+    workspaceID: workspace.id,
+    projectID: workspace.projectId,
+    projectName: project.name,
+    repositoryURL: project.repositoryUrl,
+    defaultBranch: project.defaultBranch,
+    kind: workspace.kind,
+    ownerID: workspace.ownerUserId,
+    ticketID: workspace.ticketId,
+    baseSha: ticket.baseSha,
+    ticketTitle: ticket.title,
+    available: expression<boolean>`${workspace.kind} = 'personal' OR (${ticketChangeActiveSql})`,
+    authorName: authUser.name,
+    authorEmail: authUser.email,
+    state: workspace.state,
+    failure: workspace.failure,
+    actorUid: workspace.actorUid,
+    spec: options.includeBinding ? workspace.spec : expression<unknown>`NULL`,
+  })
     .leftJoin(ticket, eq(ticket.id, workspace.ticketId))
     .where(whereClause)
     .limit(1);
 
-  if (!row) throw new CommandError("not-found", options.notFoundMessage ?? "Workspace not found");
-  if (!row.accountUserID || row.disabledAt)
-    throw new CommandError("forbidden", "Account access is disabled");
-  if (
-    !resolveProjectCapabilities(true, row.role, row.manageProject, Boolean(row.administratorSince))
-      .develop
-  )
-    throw new CommandError("forbidden", "Developer access required");
-  if (row.kind === "personal" && row.ownerID !== userID)
-    throw new CommandError("not-found", "Workspace not found");
-
+  const row = assertWorkspaceAccess(raw, userID, true, options.notFoundMessage);
   const changeID = row.kind === "ticket" ? row.ticketID : null;
   if (options.write && changeID && activeRuns.hasActiveChange(changeID))
     throw new CommandError(

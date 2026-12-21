@@ -315,7 +315,7 @@ export class KabiroScmContribution
       if (serial === this.#serial && this.#provider)
         this.#apply(
           skipEnrich && prev && next.head === prev.head
-            ? { ...next, branches: prev.branches, baseFiles: prev.baseFiles, stashes: prev.stashes }
+            ? { ...next, branches: prev.branches, baseFiles: prev.baseFiles }
             : next,
         );
     } catch {}

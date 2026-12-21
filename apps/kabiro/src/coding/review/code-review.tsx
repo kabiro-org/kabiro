@@ -5,8 +5,8 @@ import { t } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
-import { getChangeDiff } from "../../platform/server-functions/coding";
-import type { ChangeCodeDiff, ChangeCodeDiffFile } from "../delivery/contracts";
+import { rpc } from "../../platform/rpc/client";
+import type { ChangeCodeDiff } from "../delivery/contracts";
 import { type ChangeGuideDelivery, type CodeChecksDrawerTab, CodeChecksStrip } from "./code-checks";
 import {
   CODE_STATUS_BADGE,
@@ -23,106 +23,6 @@ import { formatCodeCommentBody } from "./panel-state";
 const CODE_COMMENT_PREFIX = /^`([^`:]+?)(?::L(\d+))?`:\s*([\s\S]+)$/;
 const STRIP_ACTION =
   "inline-flex cursor-pointer items-center rounded-pill border-0 bg-transparent px-2 py-0.5 font-sans text-xs font-medium text-ink-muted shadow-none transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:text-ink";
-
-const updateSet = (
-  setter: (fn: (prev: Set<string>) => Set<string>) => void,
-  key: string,
-  add?: boolean,
-) =>
-  setter((prev) => {
-    const next = new Set(prev);
-    if (add ?? !next.has(key)) next.add(key);
-    else next.delete(key);
-    return next;
-  });
-
-function CodeFileSidebar(props: {
-  files: readonly ChangeCodeDiffFile[];
-  findingsByPath: ReadonlyMap<string, ReviewFinding[]>;
-  activeFile?: string | undefined;
-  searchQuery: string;
-  onSearch(next: string): void;
-  onSelect(filename: string): void;
-}) {
-  return (
-    <aside
-      class="code-file-sidebar hidden min-w-0 self-start @min-[860px]/code-review:sticky @min-[860px]/code-review:top-4 @min-[860px]/code-review:grid @min-[860px]/code-review:max-h-[calc(100vh-9rem)] @min-[860px]/code-review:gap-3 @min-[860px]/code-review:overflow-y-auto @min-[860px]/code-review:pe-3"
-      aria-label={t("workspace.codeSidebarAria")}
-    >
-      <div class="flex items-center rounded-md border border-transparent bg-[color-mix(in_srgb,var(--color-ink)_4%,transparent)] px-2.5 py-1 transition-colors focus-within:border-line-subtle focus-within:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)]">
-        <Input
-          type="text"
-          class="h-5 min-w-0 flex-1 border-0 bg-transparent px-0 py-0 font-sans text-xs text-ink shadow-none outline-none placeholder:text-ink-faint focus-visible:outline-none"
-          aria-label={t("workspace.codeFilterPlaceholder")}
-          placeholder={t("workspace.codeFilterPlaceholder")}
-          value={props.searchQuery}
-          onValueChange={props.onSearch}
-          onKeyDown={(e) => {
-            if (e.key === "Escape" && props.searchQuery) {
-              e.preventDefault();
-              props.onSearch("");
-            }
-          }}
-        />
-        <Show when={props.searchQuery}>
-          <button
-            type="button"
-            class="ms-1 inline-grid size-4 flex-none cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-faint hover:text-ink [&_svg]:size-3"
-            aria-label={t("workspace.codeFilterClear")}
-            data-tip={t("workspace.codeFilterClear")}
-            onClick={() => props.onSearch("")}
-          >
-            <Icon name="close" />
-          </button>
-        </Show>
-      </div>
-      <Show
-        when={props.files.length > 0}
-        fallback={
-          <p class="m-0 px-1 text-xs text-ink-faint">{t("workspace.codeFilterNoMatches")}</p>
-        }
-      >
-        <ul class="m-0 grid list-none gap-0.5 p-0">
-          <For each={props.files} keyed={(f) => f.filename}>
-            {(file) => {
-              const badge = () => CODE_STATUS_BADGE[file().status];
-              const findingCount = () => props.findingsByPath.get(file().filename)?.length ?? 0;
-              return (
-                <li>
-                  <button
-                    type="button"
-                    class={`group/nav flex w-full cursor-pointer items-center gap-1.5 rounded-sm border-0 px-1.5 py-1 text-left font-sans text-xs shadow-none transition-colors ${props.activeFile === file().filename ? "bg-[color-mix(in_srgb,var(--color-ink)_7%,transparent)] text-ink" : "bg-transparent text-ink-muted hover:bg-[color-mix(in_srgb,var(--color-ink)_4.5%,transparent)] hover:text-ink"}`}
-                    title={file().filename}
-                    onClick={() => props.onSelect(file().filename)}
-                  >
-                    <span
-                      class={`w-3 flex-none text-center font-mono text-[10.5px] font-semibold ${badge().cls}`}
-                      aria-hidden="true"
-                    >
-                      {badge().short}
-                    </span>
-                    <span class="min-w-0 flex-1 truncate font-mono text-[11.5px]">
-                      {splitCodePath(file().filename).name}
-                    </span>
-                    <Show when={findingCount() > 0}>
-                      <span class="flex-none rounded-pill bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] px-1.5 font-mono text-[10px] font-medium tabular-nums text-ink">
-                        {findingCount()}
-                      </span>
-                    </Show>
-                    <span class="flex-none font-mono text-[10px] tabular-nums text-ink-faint">
-                      <Show when={file().additions > 0}>+{file().additions}</Show>
-                      <Show when={file().deletions > 0}> -{file().deletions}</Show>
-                    </span>
-                  </button>
-                </li>
-              );
-            }}
-          </For>
-        </ul>
-      </Show>
-    </aside>
-  );
-}
 
 export function CodeReviewPanel(props: {
   projectID?: string | undefined;
@@ -141,8 +41,6 @@ export function CodeReviewPanel(props: {
   onFeedbackCreated?: (() => void) | undefined;
 }) {
   const [searchQuery, setSearchQuery] = createSignal("");
-  const [activeFile, setActiveFile] = createSignal<string | undefined>(undefined);
-
   const diffQuery = createAsyncRead<ChangeCodeDiff, { id: string; sha: string; pr: number }>({
     scope: () =>
       props.changeID
@@ -152,7 +50,7 @@ export function CodeReviewPanel(props: {
             pr: props.delivery?.pullRequestNumber ?? 0,
           }
         : undefined,
-    fetch: (s, signal) => getChangeDiff({ data: s.id, ...(signal ? { signal } : {}) }),
+    fetch: (s, signal) => rpc.getChangeDiff(s.id, signal),
     fallbackError: t("workspace.codeDiffLoadFailed"),
   });
   const review = useReviewFeedback({
@@ -163,16 +61,14 @@ export function CodeReviewPanel(props: {
   });
 
   const data = () => diffQuery.data();
-  const openFilesKey = createMemo(
-    () => `${props.changeID}:${data()?.headSha ?? ""}:${Boolean(data()?.files.length)}`,
-  );
-
   const findingsByPath = createMemo(() => {
     const map = new Map<string, ReviewFinding[]>();
     for (const f of props.findings ?? []) if (f.path) pushGrouped(map, f.path, f);
     return map;
   });
-
+  const openFilesKey = createMemo(
+    () => `${props.changeID}:${data()?.headSha ?? ""}:${Boolean(data()?.files.length)}`,
+  );
   const [openFiles, setOpenFiles] = createSignal<Set<string>>(() => {
     openFilesKey();
     return untrack(() => {
@@ -187,12 +83,18 @@ export function CodeReviewPanel(props: {
       );
     });
   });
+  const toggleFile = (filename: string, open?: boolean) =>
+    setOpenFiles((prev) => {
+      const next = new Set(prev);
+      if (open ?? !next.has(filename)) next.add(filename);
+      else next.delete(filename);
+      return next;
+    });
 
   const visibleFiles = createMemo(() => {
     const q = searchQuery().trim().toLowerCase();
     return (data()?.files ?? []).filter((f) => !q || f.filename.toLowerCase().includes(q));
   });
-
   const commentsByPath = createMemo(() => {
     const map = new Map<string, PostedCodeComment[]>();
     for (const item of props.feedback ?? review.feedback()) {
@@ -214,16 +116,6 @@ export function CodeReviewPanel(props: {
   const showSidebar = () => !props.chatSplitOpen && !props.activeChecksDrawer && hasFiles();
   const allExpanded = () =>
     visibleFiles().length > 0 && visibleFiles().every((f) => openFiles().has(f.filename));
-
-  const jumpToFile = (filename: string) => {
-    setActiveFile(filename);
-    updateSet(setOpenFiles, filename, true);
-    queueMicrotask(() =>
-      document
-        .getElementById(codeFileAnchorId(filename))
-        ?.scrollIntoView({ behavior: "smooth", block: "start" }),
-    );
-  };
   const handleComment = async (filename: string, text: string, line?: number) => {
     const ok = await review.createFeedback({
       kind: "thread",
@@ -306,14 +198,90 @@ export function CodeReviewPanel(props: {
             class={`grid min-w-0 items-start gap-6 ${showSidebar() ? "@min-[860px]/code-review:grid-cols-[14.5rem_minmax(0,1fr)]" : "grid-cols-[minmax(0,1fr)]"}`}
           >
             <Show when={showSidebar()}>
-              <CodeFileSidebar
-                files={visibleFiles()}
-                findingsByPath={findingsByPath()}
-                activeFile={activeFile()}
-                searchQuery={searchQuery()}
-                onSearch={setSearchQuery}
-                onSelect={jumpToFile}
-              />
+              <aside
+                class="code-file-sidebar hidden min-w-0 self-start @min-[860px]/code-review:sticky @min-[860px]/code-review:top-4 @min-[860px]/code-review:grid @min-[860px]/code-review:max-h-[calc(100vh-9rem)] @min-[860px]/code-review:gap-3 @min-[860px]/code-review:overflow-y-auto @min-[860px]/code-review:pe-3"
+                aria-label={t("workspace.codeSidebarAria")}
+              >
+                <div class="flex items-center rounded-md border border-transparent bg-[color-mix(in_srgb,var(--color-ink)_4%,transparent)] px-2.5 py-1 focus-within:border-line-subtle">
+                  <Input
+                    type="text"
+                    class="h-5 min-w-0 flex-1 border-0 bg-transparent px-0 py-0 font-sans text-xs text-ink shadow-none outline-none placeholder:text-ink-faint"
+                    aria-label={t("workspace.codeFilterPlaceholder")}
+                    placeholder={t("workspace.codeFilterPlaceholder")}
+                    value={searchQuery()}
+                    onValueChange={setSearchQuery}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape" && searchQuery()) {
+                        e.preventDefault();
+                        setSearchQuery("");
+                      }
+                    }}
+                  />
+                  <Show when={searchQuery()}>
+                    <button
+                      type="button"
+                      class="ms-1 inline-grid size-4 flex-none cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-faint hover:text-ink [&_svg]:size-3"
+                      aria-label={t("workspace.codeFilterClear")}
+                      onClick={() => setSearchQuery("")}
+                    >
+                      <Icon name="close" />
+                    </button>
+                  </Show>
+                </div>
+                <Show
+                  when={visibleFiles().length > 0}
+                  fallback={
+                    <p class="m-0 px-1 text-xs text-ink-faint">
+                      {t("workspace.codeFilterNoMatches")}
+                    </p>
+                  }
+                >
+                  <ul class="m-0 grid list-none gap-0.5 p-0">
+                    <For each={visibleFiles()} keyed={(f) => f.filename}>
+                      {(file) => {
+                        const badge = () => CODE_STATUS_BADGE[file().status];
+                        const count = () => findingsByPath().get(file().filename)?.length ?? 0;
+                        return (
+                          <li>
+                            <button
+                              type="button"
+                              class="flex w-full cursor-pointer items-center gap-1.5 rounded-sm border-0 bg-transparent px-1.5 py-1 text-left font-sans text-xs text-ink-muted hover:bg-[color-mix(in_srgb,var(--color-ink)_4.5%,transparent)] hover:text-ink"
+                              title={file().filename}
+                              onClick={() => {
+                                toggleFile(file().filename, true);
+                                queueMicrotask(() =>
+                                  document
+                                    .getElementById(codeFileAnchorId(file().filename))
+                                    ?.scrollIntoView({ behavior: "smooth", block: "start" }),
+                                );
+                              }}
+                            >
+                              <span
+                                class={`w-3 flex-none text-center font-mono text-[10.5px] font-semibold ${badge().cls}`}
+                                aria-hidden="true"
+                              >
+                                {badge().short}
+                              </span>
+                              <span class="min-w-0 flex-1 truncate font-mono text-[11.5px]">
+                                {splitCodePath(file().filename).name}
+                              </span>
+                              {count() > 0 && (
+                                <span class="flex-none rounded-pill bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] px-1.5 font-mono text-[10px] font-medium tabular-nums text-ink">
+                                  {count()}
+                                </span>
+                              )}
+                              <span class="flex-none font-mono text-[10px] tabular-nums text-ink-faint">
+                                {file().additions > 0 && `+${file().additions}`}
+                                {file().deletions > 0 && ` -${file().deletions}`}
+                              </span>
+                            </button>
+                          </li>
+                        );
+                      }}
+                    </For>
+                  </ul>
+                </Show>
+              </aside>
             </Show>
             <Show
               when={visibleFiles().length > 0}
@@ -334,7 +302,7 @@ export function CodeReviewPanel(props: {
                       findings={findingsByPath().get(file().filename) ?? []}
                       postedComments={commentsByPath().get(file().filename) ?? []}
                       readOnly={props.readOnly}
-                      onToggleOpen={(open) => updateSet(setOpenFiles, file().filename, open)}
+                      onToggleOpen={(open) => toggleFile(file().filename, open)}
                       onOpenReview={props.onOpenReview}
                       onComment={handleComment}
                     />

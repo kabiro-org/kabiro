@@ -10,11 +10,17 @@ export const conversationScopeKey = (
 ) =>
   `assistant:${projectID ?? "none"}:${ticketID ?? (space === "project" ? "none" : `space:${space}`)}:original`;
 
-type ProvisionalUserMessage = {
+export type ProvisionalUserMessage = {
   readonly commandId: string;
   readonly text: string;
   readonly createdAt: string;
   readonly state: "sending" | "failed";
+};
+
+type LiveTurnEntry = {
+  readonly turnId: string;
+  readonly text?: string | undefined;
+  readonly progress?: ProjectAgentProgress | undefined;
 };
 
 const persistedCommandIds = (entries: ConversationView["entries"]) =>
@@ -32,10 +38,7 @@ export function createConversationState(input: {
   setCurrent: (value: ConversationView | undefined) => void;
   onEntry(entry: ConversationView["entries"][number]): void;
 }) {
-  const [answers, setAnswers] = createSignal<Record<string, { turnId: string; text: string }>>({});
-  const [progressByScope, setProgressByScope] = createSignal<
-    Record<string, { turnId: string; progress: ProjectAgentProgress }>
-  >({});
+  const [liveByScope, setLiveByScope] = createSignal<Record<string, LiveTurnEntry>>({});
   const [provisionalUsers, setProvisionalUsers] = createSignal<
     Record<string, readonly ProvisionalUserMessage[]>
   >({});
@@ -45,20 +48,13 @@ export function createConversationState(input: {
   let rafId: number | undefined;
   let disposed = false;
 
-  const isSettled = (turnId: string) => {
+  const activeLive = () => {
+    const entry = disposed ? undefined : liveByScope()[input.scopeKey()];
     const turn = input.current()?.turn;
-    return turn?.id === turnId && !isActiveTurnState(turn.state);
+    return entry && !(turn?.id === entry.turnId && !isActiveTurnState(turn.state))
+      ? entry
+      : undefined;
   };
-  const deleteIfTurn = <T extends { turnId: string }>(
-    setter: (fn: (prev: Record<string, T>) => Record<string, T>) => void,
-    scope: string,
-    turnId: string | undefined,
-  ) =>
-    setter((prev) => {
-      if (prev[scope]?.turnId !== turnId) return prev;
-      const { [scope]: _, ...rest } = prev;
-      return rest;
-    });
   const updateProvisional = (
     scope: string,
     fn: (existing: readonly ProvisionalUserMessage[]) => readonly ProvisionalUserMessage[] | null,
@@ -83,7 +79,7 @@ export function createConversationState(input: {
 
   const clearSettled = (settled: string) => {
     for (const [s, p] of pendingAnswers) if (p.turnId === settled) pendingAnswers.delete(s);
-    setProgressByScope((prev) => {
+    setLiveByScope((prev) => {
       const kept = Object.entries(prev).filter(([, item]) => item.turnId !== settled);
       return kept.length === Object.keys(prev).length ? prev : Object.fromEntries(kept);
     });
@@ -122,38 +118,60 @@ export function createConversationState(input: {
       onPublished(value);
     },
     provisional() {
-      const answer = disposed ? undefined : answers()[input.scopeKey()];
-      return answer?.text && !isSettled(answer.turnId) ? answer : undefined;
+      const entry = activeLive();
+      return entry?.text ? { turnId: entry.turnId, text: entry.text } : undefined;
     },
     publishProvisional(scope: string, turnId: string, text: string) {
       if (disposed) return;
+      const merge = (
+        prev: Record<string, LiveTurnEntry>,
+        batch: Record<string, { turnId: string; text: string }>,
+      ) => {
+        const next = { ...prev };
+        for (const [k, v] of Object.entries(batch)) {
+          const cur = prev[k];
+          next[k] = {
+            turnId: v.turnId,
+            text: v.text,
+            ...(cur?.turnId === v.turnId ? { progress: cur.progress } : {}),
+          };
+        }
+        return next;
+      };
       if (typeof requestAnimationFrame !== "function")
-        return void setAnswers((prev) => ({ ...prev, [scope]: { turnId, text } }));
+        return void setLiveByScope((prev) => merge(prev, { [scope]: { turnId, text } }));
       pendingAnswers.set(scope, { turnId, text });
       rafId ??= requestAnimationFrame(() => {
         rafId = undefined;
         if (disposed || !pendingAnswers.size) return void pendingAnswers.clear();
         const batch = Object.fromEntries(pendingAnswers);
         pendingAnswers.clear();
-        setAnswers((prev) => ({ ...prev, ...batch }));
+        setLiveByScope((prev) => merge(prev, batch));
       });
     },
     clearProvisional(scope: string, turnId: string | undefined) {
       if (disposed) return;
       if (pendingAnswers.get(scope)?.turnId === turnId) pendingAnswers.delete(scope);
-      deleteIfTurn(setAnswers, scope, turnId);
-      deleteIfTurn(setProgressByScope, scope, turnId);
+      setLiveByScope((prev) => {
+        if (prev[scope]?.turnId !== turnId) return prev;
+        const { [scope]: _, ...rest } = prev;
+        return rest;
+      });
     },
-    liveProgress(): ProjectAgentProgress | undefined {
-      const entry = disposed ? undefined : progressByScope()[input.scopeKey()];
-      return entry && !isSettled(entry.turnId) ? entry.progress : undefined;
-    },
+    liveProgress: (): ProjectAgentProgress | undefined => activeLive()?.progress,
     publishProgress: (scope: string, turnId: string, progress: ProjectAgentProgress) =>
-      !disposed && setProgressByScope((prev) => ({ ...prev, [scope]: { turnId, progress } })),
+      !disposed &&
+      setLiveByScope((prev) => {
+        const cur = prev[scope];
+        return {
+          ...prev,
+          [scope]: { turnId, progress, ...(cur?.turnId === turnId ? { text: cur.text } : {}) },
+        };
+      }),
     activeStreamTurnId(): string | undefined {
       streamRevision();
-      for (const turnId of streams.values()) {
-        const id = turnId?.();
+      for (const fn of streams.values()) {
+        const id = fn?.();
         if (id) return id;
       }
       return undefined;

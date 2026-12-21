@@ -12,7 +12,7 @@ import {
   seedTicket,
 } from "../../fixtures/integration-helpers";
 import { deleteKabiroProject, signIn } from "../../fixtures/kabiro-fixture";
-import { browserBootstrap, mockKabiroFunctions } from "../../fixtures/server-functions";
+import { browserBootstrap, mockKabiroRpc } from "../../fixtures/rpc";
 
 type BrowserProjectSeed = {
   id?: string;
@@ -67,7 +67,7 @@ export async function mockUnavailableWorkspaceRuntime(
   page: Page,
   message = "Owned browser fixture starts no runtime",
 ) {
-  await mockKabiroFunctions(page, { workspaces: unavailableWorkspaceMocks(message) });
+  await mockKabiroRpc(page, { workspaces: unavailableWorkspaceMocks(message) });
 }
 
 /** Open Settings via the Top Dock avatar popover. */

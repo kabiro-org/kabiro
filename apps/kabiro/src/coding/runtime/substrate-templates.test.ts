@@ -97,6 +97,7 @@ describe("native Actor & Browser template rendering", () => {
       agentSessionId: "ses_1",
       ownerId: "a".repeat(64),
       token: "b".repeat(64),
+      appProxyUrl: `https://kabiro.internal/internal/browser-app/${sessionId}`,
       apps: [{ name: "app", kind: "app" as const, target: "http://127.0.0.1:3000/" }],
     };
     const rendered = renderSubstrateBrowserTemplate(base);

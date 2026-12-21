@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { AIError, ai, type LanguageModel, Message, ToolCallPart } from "@opencode/ai";
+import { AIError, ai, type LanguageModel } from "@opencode/ai";
 import { anthropic } from "@opencode/ai/providers/anthropic";
 import { openai } from "@opencode/ai/providers/openai";
 import { model as openaiResp } from "@opencode/ai/providers/openai/responses";
@@ -11,7 +11,6 @@ import {
   uid,
   withEnv,
 } from "../../../../../test/fixtures/integration-helpers";
-import { t } from "../../app/i18n/client";
 import { maximumHTTPRequestBytes } from "../../platform/server/http";
 import type { UsageEntry } from "../../platform/usage/journal";
 import { activeRuns } from "../active-runs";
@@ -159,7 +158,7 @@ function makeRelay(failVault = false) {
     changeId: ticketId,
     userId: uid(),
     modelId: "owned",
-    ...(failVault ? { modelConnection: { connectionID: uid(), version: 1 } } : {}),
+    ...(failVault ? { modelConnection: { connectionID: uid() } } : {}),
     codingReasoning: "medium",
     skillRevisionIds: [],
     attemptId: attemptID,
@@ -175,7 +174,6 @@ function makeRelay(failVault = false) {
     { db: { select: () => ({ from }) } } as never,
     secret,
     { baseURL: undefined, apiKey: undefined },
-    undefined,
     (failVault ? { resolve: async () => Promise.reject(new Error("vault")) } : undefined) as never,
   );
   return (body?: BodyInit, headers?: Record<string, string>, signal?: AbortSignal) =>
@@ -343,15 +341,22 @@ test("native model loop: reasoning, tool execution, malformed tool JSON recovery
   );
   expect([structured.object, multiHits, structured.steps.length]).toEqual([{ ok: true }, 2, 2]);
 
-  const png = [
-    {
-      role: "user",
-      content: [{ type: "file", mediaType: "image/png", data: Buffer.alloc(1200, 1) }],
-    },
-  ];
-  expect(
-    ep.nativeInputSize({ messages: png, systemMessages: [], maxMediaBytes: 2048 }).mediaBytes,
-  ).toBe(1200);
+  let stepCount = 0;
+  const maxSrv = serve(() => {
+    stepCount++;
+    return chatOk("m", {
+      tool_calls: [
+        { id: `tc_${stepCount}`, type: "function", function: { name: "ping", arguments: "{}" } },
+      ],
+    });
+  });
+  const maxRes = await runAgent(
+    nm.createNativeModel({ provider: "openai", apiKey: "k", baseURL: maxSrv.url }, "m"),
+    { maxSteps: 6 },
+    { ping: { description: "ping", inputSchema: z.object({}), execute: async () => "pong" } },
+  );
+  expect([stepCount, maxRes.steps.length]).toEqual([6, 6]);
+
   expect([
     ep.modelExecutionBound(new ep.ModelExecutionBoundError("input")),
     ep.knownModelRejection({ cause: { statusCode: 429 } }),
@@ -411,19 +416,14 @@ test("model relay validation, bounds, cancellation, connection-state helpers, an
   expect([
     cs.connectionLabel(sample),
     cs.describeRoleAccessStatus({ checking: true, active: undefined, endpoint: null }),
-    cs.formatConnectionSaveError("bad"),
-  ]).toEqual([
-    "Azure · my-resource · abcdef",
-    "Checking access…",
-    t("settingsCore.modelsSaveConnectionFailed"),
-  ]);
+  ]).toEqual(["Azure · my-resource · abcdef", "Checking access…"]);
   const data: cs.Catalogue = {
     providers: [{ provider: "openai", label: "OpenAI", models: ["gpt-5.4", "gpt-4.1"] }],
     connections: [sample],
     roles: [
       {
         role: "planning",
-        active: { connectionID: sample.connectionID, version: 3, modelId: "custom" },
+        active: { connectionID: sample.connectionID, modelId: "custom" },
         check: null,
       },
     ],
@@ -557,496 +557,4 @@ test("model probe: OpenAI/Anthropic/DeepSeek flows, usage accounting, cancellati
   expect(cs.modelProbeExplanation("unavailable", "https://llm.example.com/v1")).toContain(
     "modelAllowedOrigins",
   );
-});
-
-const mkTurn = (id: string, path: string, body: string) => [
-  Message.assistant([ToolCallPart.make({ id, name: "readSource", input: { paths: [path] } })]),
-  Message.tool({
-    id,
-    name: "readSource",
-    result: { type: "json", value: [{ path, content: body }] },
-  }),
-];
-
-test.each([
-  {
-    name: "compacts older bulky tool results with path hints and keeps recent turns intact",
-    history: [
-      Message.user("Orient and document."),
-      ...mkTurn("c1", "src/a.ts", "x".repeat(1200)),
-      ...mkTurn("c2", "src/b.ts", "y".repeat(1200)),
-      ...mkTurn("c3", "src/c.ts", "z".repeat(400)),
-    ],
-    opts: { targetBytes: 4000, keepRecentMessages: 2 },
-    assert: (out: Message[]) => {
-      expect(out.length).toBe(7);
-      expect(JSON.stringify(out[2])).toContain("compacted readSource output");
-      expect(JSON.stringify(out[2])).toContain("paths: src/a.ts");
-      expect(JSON.stringify(out[6])).toContain("z".repeat(400));
-    },
-  },
-  {
-    name: "drops oldest complete turns when Stage 1 alone exceeds targetBytes",
-    history: [
-      Message.user("Orient."),
-      ...mkTurn("c1", "src/a.ts", "a".repeat(2000)),
-      ...mkTurn("c2", "src/b.ts", "b".repeat(2000)),
-      ...mkTurn("c3", "src/c.ts", "c".repeat(600)),
-    ],
-    opts: { targetBytes: 1200, keepRecentMessages: 2 },
-    assert: (out: Message[]) => {
-      expect(out[0]?.role).toBe("user");
-      expect(out.length).toBe(3);
-      expect(out.map((m) => m.role)).toEqual(["user", "assistant", "tool"]);
-      expect(JSON.stringify(out[2])).toContain("src/c.ts");
-    },
-  },
-  {
-    name: "compacts latest turn tool payload when single remaining turn still exceeds targetBytes",
-    history: [Message.user("Orient."), ...mkTurn("c1", "src/giant.ts", "g".repeat(4000))],
-    opts: { targetBytes: 900, keepRecentMessages: 2 },
-    assert: (out: Message[]) => {
-      expect(out.length).toBe(3);
-      expect(JSON.stringify(out[2])).toContain("compacted readSource output");
-      expect(JSON.stringify(out[2])).toContain("src/giant.ts");
-    },
-  },
-  {
-    name: "compacts older turn payload before dropping full turns on a 2-turn conversation",
-    history: [
-      Message.user("Orient."),
-      ...mkTurn("c1", "src/a.ts", "a".repeat(2000)),
-      ...mkTurn("c2", "src/b.ts", "b".repeat(400)),
-    ],
-    opts: { targetBytes: 1500, keepRecentMessages: 4 },
-    assert: (out: Message[]) => {
-      expect(out.length).toBe(5);
-      expect(JSON.stringify(out[2])).toContain("compacted readSource output");
-      expect(JSON.stringify(out[2])).toContain("paths: src/a.ts");
-      expect(JSON.stringify(out[4])).toContain("b".repeat(400));
-    },
-  },
-  {
-    name: "preserves error result type when compacting bulky tool errors",
-    history: [
-      Message.user("Orient."),
-      Message.assistant([ToolCallPart.make({ id: "e1", name: "readSource", input: {} })]),
-      Message.tool({
-        id: "e1",
-        name: "readSource",
-        result: { type: "error", value: `Source unavailable: ${"x".repeat(600)}` },
-      }),
-      ...mkTurn("c2", "src/b.ts", "ok"),
-    ],
-    opts: { targetBytes: 1200, keepRecentMessages: 2 },
-    assert: (out: Message[]) => {
-      const toolMsg = out[2];
-      expect(toolMsg?.role).toBe("tool");
-      if (toolMsg?.role === "tool") {
-        expect(toolMsg.content[0]?.result.type).toBe("error");
-      }
-    },
-  },
-])("compactToolHistory: $name", ({ history, opts, assert }) => {
-  assert(ep.compactToolHistory(history, opts));
-});
-
-const fakeResponsesToolCall = (callId: string, name: string, args: string) => {
-  const item = {
-    id: `fc_${callId}`,
-    call_id: callId,
-    type: "function_call" as const,
-    name,
-    arguments: args,
-  };
-  const events = [
-    { type: "response.created", response: { id: `resp_${callId}` } },
-    { type: "response.output_item.added", output_index: 0, item: { ...item, arguments: "" } },
-    { type: "response.function_call_arguments.delta", item_id: item.id, delta: item.arguments },
-    { type: "response.output_item.done", output_index: 0, item },
-    { type: "response.completed", response: { id: `resp_${callId}`, output: [item] } },
-  ];
-  return new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""), {
-    headers: { "content-type": "text/event-stream; charset=utf-8" },
-  });
-};
-
-test.each([
-  {
-    mode: "native",
-    provider: "responses" as const,
-    softLimitBytes: 2_500,
-    hardLimitBytes: 64_000,
-    compactStatus: 200,
-    overflowOnce: false,
-    expectedMechanism: "native" as const,
-    expectBoundError: false,
-  },
-  {
-    mode: "native-fallback-on-404",
-    provider: "responses" as const,
-    softLimitBytes: 2_500,
-    hardLimitBytes: 64_000,
-    compactStatus: 404,
-    overflowOnce: false,
-    expectedMechanism: "fallback" as const,
-    expectBoundError: false,
-  },
-  {
-    mode: "chat-fallback",
-    provider: "chat" as const,
-    softLimitBytes: 2_500,
-    hardLimitBytes: 64_000,
-    compactStatus: 404,
-    overflowOnce: false,
-    expectedMechanism: "fallback" as const,
-    expectBoundError: false,
-  },
-  {
-    mode: "overflow-recovery",
-    provider: "chat" as const,
-    softLimitBytes: 500_000,
-    hardLimitBytes: 1_000_000,
-    compactStatus: 404,
-    overflowOnce: true,
-    expectedMechanism: "fallback" as const,
-    expectBoundError: false,
-  },
-  {
-    mode: "hard-ceiling-enforced",
-    provider: "chat" as const,
-    softLimitBytes: 200,
-    hardLimitBytes: 400,
-    compactStatus: 404,
-    overflowOnce: false,
-    expectedMechanism: "fallback" as const,
-    expectBoundError: true,
-  },
-])(
-  "runModelLoop compaction: $mode",
-  async ({
-    provider,
-    softLimitBytes,
-    hardLimitBytes,
-    compactStatus,
-    overflowOnce,
-    expectedMechanism,
-    expectBoundError,
-  }) => {
-    let [stepCalls, compactHits, overflowed] = [0, 0, false];
-    const events: Array<{
-      mechanism: "native" | "fallback";
-      beforeBytes: number;
-      afterBytes: number;
-    }> = [];
-    const srv = serve(async (req) => {
-      const path = new URL(req.url).pathname;
-      const body = (await req.json()) as Record<string, unknown>;
-      if (path.endsWith("/responses/compact")) {
-        compactHits++;
-        if (compactStatus !== 200)
-          return Response.json({ error: { message: "not supported" } }, { status: compactStatus });
-        return Response.json({
-          object: "response.compaction",
-          output: [
-            {
-              type: "message",
-              role: "user",
-              content: [{ type: "input_text", text: "Document repo." }],
-            },
-            { type: "compaction", id: "cmp_1", encrypted_content: "enc_checkpoint_payload" },
-          ],
-          usage: { input_tokens: 400, output_tokens: 40, total_tokens: 440 },
-        });
-      }
-      stepCalls++;
-      if (overflowOnce && stepCalls === 2 && !overflowed) {
-        overflowed = true;
-        return Response.json(
-          { error: { message: "This model's maximum context length is 4096 tokens" } },
-          { status: 400 },
-        );
-      }
-      if (provider === "responses") {
-        if (stepCalls === 1)
-          return fakeResponsesToolCall(
-            "call_1",
-            "readSource",
-            JSON.stringify({ path: "src/a.ts" }),
-          );
-        if (compactStatus === 200)
-          expect(JSON.stringify(body["input"])).toContain("enc_checkpoint_payload");
-        return fakeResponsesToolCall("call_2", "generate_object", JSON.stringify({ done: true }));
-      }
-      if (stepCalls === 1)
-        return chatOk("m", {
-          tool_calls: [
-            {
-              id: "tc_1",
-              type: "function",
-              function: { name: "readSource", arguments: JSON.stringify({ path: "src/a.ts" }) },
-            },
-          ],
-        });
-      expect(JSON.stringify(body["messages"])).toContain("compacted readSource output");
-      return chatOk("m", {
-        tool_calls: [
-          {
-            id: "tc_2",
-            type: "function",
-            function: { name: "generate_object", arguments: JSON.stringify({ done: true }) },
-          },
-        ],
-      });
-    });
-
-    const model =
-      provider === "responses"
-        ? openaiResp("gpt-6.1-sol", { apiKey: "k", baseURL: srv.url })
-        : nm.createNativeModel({ provider: "openai", apiKey: "k", baseURL: srv.url }, "m");
-    const run = ep.runModelLoop({
-      model,
-      system: "Brief.",
-      prompt: "Document repo.",
-      outputSchema: z.object({ done: z.boolean() }),
-      maxSteps: 5,
-      abortSignal: sig(),
-      compaction: {
-        softLimitBytes,
-        hardLimitBytes,
-        keepRecentMessages: 1,
-        onCompaction: (info) => {
-          events.push({
-            mechanism: info.mechanism,
-            beforeBytes: info.beforeBytes,
-            afterBytes: info.afterBytes,
-          });
-        },
-      },
-      tools: {
-        readSource: {
-          description: "read",
-          inputSchema: z.object({ path: z.string() }),
-          execute: async (raw) => [
-            { path: (raw as { path: string }).path, content: "x".repeat(4_000) },
-          ],
-        },
-      },
-    });
-    if (expectBoundError) {
-      const err = await run.catch((e: unknown) => e);
-      expect(ep.modelExecutionBound(err)).toBe("input");
-      return;
-    }
-    const res = await run;
-    expect(res.object).toEqual({ done: true });
-    expect(events.length).toBe(1);
-    expect(events[0]?.mechanism).toBe(expectedMechanism);
-    expect((events[0]?.afterBytes ?? Number.MAX_SAFE_INTEGER) < (events[0]?.beforeBytes ?? 0)).toBe(
-      true,
-    );
-    if (provider === "responses") expect(compactHits).toBe(1);
-  },
-);
-
-test("runModelLoop enforces exact maxSteps, guards overflow retry once per step, budgets native compact, and preserves Anthropic thinking signature across compaction", async () => {
-  // 1. Exact maxSteps (6 steps -> exactly 6 provider calls)
-  let stepCount = 0;
-  const maxSrv = serve(() => {
-    stepCount++;
-    return chatOk("m", {
-      tool_calls: [
-        { id: `tc_${stepCount}`, type: "function", function: { name: "ping", arguments: "{}" } },
-      ],
-    });
-  });
-  const maxRes = await ep.runModelLoop({
-    model: nm.createNativeModel({ provider: "openai", apiKey: "k", baseURL: maxSrv.url }, "m"),
-    system: "Brief.",
-    prompt: "Loop.",
-    maxSteps: 6,
-    abortSignal: sig(),
-    tools: {
-      ping: { description: "ping", inputSchema: z.object({}), execute: async () => "pong" },
-    },
-  });
-  expect([stepCount, maxRes.steps.length]).toEqual([6, 6]);
-
-  // 2. Repeated context-overflow on the same step compacts at most once and keeps stepNumber exact
-  const seenStepNums: number[] = [];
-  let overflowCompactions = 0;
-  let ovCalls = 0;
-  const ovSrv = serve(() => {
-    ovCalls++;
-    if (ovCalls === 1)
-      return chatOk("m", {
-        tool_calls: [{ id: "ov1", type: "function", function: { name: "big", arguments: "{}" } }],
-      });
-    return Response.json(
-      { error: { message: "This model's maximum context length is 4096 tokens" } },
-      { status: 400 },
-    );
-  });
-  const ovErr = await ep
-    .runModelLoop({
-      model: nm.createNativeModel({ provider: "openai", apiKey: "k", baseURL: ovSrv.url }, "m"),
-      system: "Brief.",
-      prompt: "Overflow.",
-      maxSteps: 5,
-      abortSignal: sig(),
-      prepareStep: async ({ stepNumber }) => {
-        seenStepNums.push(stepNumber);
-        return undefined;
-      },
-      compaction: {
-        softLimitBytes: 500_000,
-        hardLimitBytes: 1_000_000,
-        onCompaction: () => {
-          overflowCompactions++;
-        },
-      },
-      tools: {
-        big: {
-          description: "big",
-          inputSchema: z.object({}),
-          execute: async () => "x".repeat(4000),
-        },
-      },
-    })
-    .catch((e: unknown) => e);
-  expect([ovErr instanceof AIError, overflowCompactions, seenStepNums]).toEqual([
-    true,
-    1,
-    [0, 1, 1],
-  ]);
-
-  // 3. beforeNativeCompact returning false skips /responses/compact and uses fallback
-  let skippedCompactEndpoint = 0;
-  let budgetCalls = 0;
-  const budgetSrv = serve((req) => {
-    if (new URL(req.url).pathname.endsWith("/responses/compact")) {
-      skippedCompactEndpoint++;
-      return Response.json({ error: { message: "should not be called" } }, { status: 500 });
-    }
-    budgetCalls++;
-    return budgetCalls === 1
-      ? fakeResponsesToolCall("b1", "big", "{}")
-      : fakeResponsesToolCall("b2", "generate_object", JSON.stringify({ ok: true }));
-  });
-  const budgetMechanisms: string[] = [];
-  const budgetRes = await ep.runModelLoop({
-    model: openaiResp("gpt-6.1-sol", { apiKey: "k", baseURL: budgetSrv.url }),
-    system: "Brief.",
-    prompt: "Budget.",
-    outputSchema: z.object({ ok: z.boolean() }),
-    maxSteps: 4,
-    abortSignal: sig(),
-    compaction: {
-      softLimitBytes: 2_000,
-      hardLimitBytes: 64_000,
-      beforeNativeCompact: () => false,
-      onCompaction: (info) => void budgetMechanisms.push(info.mechanism),
-    },
-    tools: {
-      big: { description: "big", inputSchema: z.object({}), execute: async () => "y".repeat(4000) },
-    },
-  });
-  expect([budgetRes.object, skippedCompactEndpoint, budgetMechanisms]).toEqual([
-    { ok: true },
-    0,
-    ["fallback"],
-  ]);
-
-  // 4. Anthropic thinking signature arrives on reasoning-end (text: undefined) and survives compaction replay
-  let anthStep = 0;
-  let replayedBody = "";
-  const anthThinkingEvents = () =>
-    [
-      [
-        "message_start",
-        {
-          type: "message_start",
-          message: {
-            id: "m1",
-            type: "message",
-            role: "assistant",
-            model: "claude-sonnet-4-6",
-            content: [],
-            usage: { input_tokens: 10, output_tokens: 0 },
-          },
-        },
-      ],
-      [
-        "content_block_start",
-        {
-          type: "content_block_start",
-          index: 0,
-          content_block: { type: "thinking", thinking: "" },
-        },
-      ],
-      [
-        "content_block_delta",
-        {
-          type: "content_block_delta",
-          index: 0,
-          delta: { type: "thinking_delta", thinking: "Inspecting code." },
-        },
-      ],
-      [
-        "content_block_delta",
-        {
-          type: "content_block_delta",
-          index: 0,
-          delta: { type: "signature_delta", signature: "sig_anthropic_preserved_123" },
-        },
-      ],
-      ["content_block_stop", { type: "content_block_stop", index: 0 }],
-      [
-        "content_block_start",
-        {
-          type: "content_block_start",
-          index: 1,
-          content_block: { type: "tool_use", id: "tu_1", name: "big", input: {} },
-        },
-      ],
-      [
-        "content_block_delta",
-        {
-          type: "content_block_delta",
-          index: 1,
-          delta: { type: "input_json_delta", partial_json: "{}" },
-        },
-      ],
-      ["content_block_stop", { type: "content_block_stop", index: 1 }],
-      [
-        "message_delta",
-        { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 15 } },
-      ],
-      ["message_stop", { type: "message_stop" }],
-    ].map(([ev, d]) => `event: ${ev}\ndata: ${JSON.stringify(d)}\n\n`);
-  const anthSrv = serve(async (req) => {
-    anthStep++;
-    const raw = await req.text();
-    if (anthStep === 1) return sse(anthThinkingEvents());
-    replayedBody = raw;
-    return sse(anthEvents("claude-sonnet-4-6"));
-  });
-  const anthRes = await ep.runModelLoop({
-    model: nm.createNativeModel(
-      { provider: "anthropic", apiKey: "k", baseURL: anthSrv.url },
-      "claude-sonnet-4-6",
-    ),
-    system: "Brief.",
-    prompt: "Analyze.",
-    maxSteps: 4,
-    abortSignal: sig(),
-    compaction: { softLimitBytes: 2_000, hardLimitBytes: 64_000, keepRecentMessages: 1 },
-    tools: {
-      big: { description: "big", inputSchema: z.object({}), execute: async () => "z".repeat(4000) },
-    },
-  });
-  expect(anthRes.text).toBe("ok");
-  expect(replayedBody).toContain("sig_anthropic_preserved_123");
-  expect(replayedBody).toContain("Inspecting code.");
-  expect(replayedBody).toContain("compacted big output");
 });

@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
-import { createPlanningService } from "../../apps/kabiro/src/planning/board/service";
 import { knowledgeSaveSchema } from "../../apps/kabiro/src/planning/knowledge/contracts";
 import { createKnowledgeController } from "../../apps/kabiro/src/planning/knowledge/controller";
 import { publishWikiPackage } from "../../apps/kabiro/src/planning/knowledge/generation-execution";
@@ -8,7 +7,6 @@ import { WikiGenerationError } from "../../apps/kabiro/src/planning/knowledge/ge
 import {
   editKnowledgeIn,
   moveKnowledgePage,
-  setKnowledgePageIcon,
 } from "../../apps/kabiro/src/planning/knowledge/page-operations";
 import {
   createWikiSourceUpdates,
@@ -104,32 +102,19 @@ test(
               }),
             ),
           ).rejects.toThrow("cycle");
-          await db.db.transaction((tx) =>
-            setKnowledgePageIcon(tx, userId, {
-              projectId,
-              pageId: root,
-              icon: "home",
-              expectedVersion: 1,
-            }),
-          );
-          expect(
-            (await createPlanningService(db).listKnowledgeOutline(userId, projectId)).pages.find(
-              (p) => p.id === root,
-            )?.icon,
-          ).toBe("home");
           expect(
             knowledgeSaveSchema.parse(
               await db.db.transaction((tx) =>
                 editKnowledgeIn(
                   tx,
                   root,
-                  { expectedVersion: 2, title: "Root v2", body: "Human." },
+                  { expectedVersion: 1, title: "Root v2", body: "Human." },
                   userId,
                 ),
               ),
             ).version,
-          ).toBe(3);
-          await ctl.archive(root, 3, userId);
+          ).toBe(2);
+          await ctl.archive(root, 2, userId);
           expect(
             (
               await db.client`SELECT parent_id AS "parentId", state FROM kabiro.knowledge_page WHERE id=${child}`

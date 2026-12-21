@@ -11,17 +11,16 @@ import type { BootstrapAttachmentLimits } from "../../app/bootstrap/contracts";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
 import { AttachmentPendingProvider } from "../../app/ui/workspace-actions";
-import { beginAttachment } from "../../platform/server-functions/planning";
+import { rpc } from "../../platform/rpc/client";
 import { apiUpload } from "../../shared/api-client";
+import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
 import { endSentence } from "../local-draft";
 import {
+  ATTACHMENT_CONTENT_EVENT,
   appendAttachmentMarkdown,
-  appendTextareaAttachment,
-  onAttachmentContentChange,
   readAttachmentContent,
   removeAttachmentMarkdown,
-  removeTextareaAttachment,
   restoreAttachmentContent,
 } from "./composer";
 import {
@@ -153,15 +152,13 @@ export function AttachmentPicker(props: {
     }
     drafts.update(key, { status: `Uploading ${file.name}…` });
     const [bytes, id] = [await file.arrayBuffer(), crypto.randomUUID()];
-    const initial = await beginAttachment({
-      data: {
-        id,
-        projectId,
-        name: file.name,
-        mediaType: checked.mediaType,
-        bytes: file.size,
-        sha256: await sha256Hex(bytes),
-      },
+    const initial = await rpc.beginAttachment({
+      id,
+      projectId,
+      name: file.name,
+      mediaType: checked.mediaType,
+      bytes: file.size,
+      sha256: await sha256Hex(bytes),
     });
     const ready =
       initial.state === "ready"
@@ -216,41 +213,60 @@ export function AttachmentPicker(props: {
     input.click();
   }
 
+  createChangeEffect(
+    () => props.target?.() ?? rootEl,
+    (bound) => {
+      const root = rootEl;
+      if (!root || !bound) return;
+      const host = root.closest("form, .rich-editor-host") ?? root;
+      const toggleDrag = (active: boolean) => {
+        for (const cls of DROP_CLASSES) host.classList.toggle(cls, active);
+        setDragging(active);
+      };
+      const onDrop = (e: DragEvent) => {
+        const files = [...(e.dataTransfer?.files ?? [])];
+        if (!files.length) return;
+        e.preventDefault();
+        e.stopPropagation();
+        toggleDrag(false);
+        void upload(files);
+      };
+      const onPaste = (e: ClipboardEvent) => {
+        const files = [...(e.clipboardData?.files ?? [])];
+        if (files.length) {
+          e.preventDefault();
+          void upload(files);
+        }
+      };
+      const onOver = (e: DragEvent) => {
+        if (e.dataTransfer?.types.includes("Files")) {
+          e.preventDefault();
+          toggleDrag(true);
+        }
+      };
+      const onLeave = (e: DragEvent) => {
+        if (!(e.relatedTarget instanceof Node) || !bound.contains(e.relatedTarget))
+          toggleDrag(false);
+      };
+      bound.addEventListener("drop", onDrop);
+      bound.addEventListener("paste", onPaste);
+      bound.addEventListener("dragover", onOver);
+      bound.addEventListener("dragleave", onLeave);
+      return () => {
+        host.classList.remove(...DROP_CLASSES);
+        bound.removeEventListener("drop", onDrop);
+        bound.removeEventListener("paste", onPaste);
+        bound.removeEventListener("dragover", onOver);
+        bound.removeEventListener("dragleave", onLeave);
+      };
+    },
+  );
+
   onSettled(() => {
     props.ref?.({ choose });
     const root = rootEl;
     if (!root) return () => props.ref?.(undefined);
-    const bound = props.target?.() ?? root;
     const form = root.closest("form");
-    const host = root.closest("form, .rich-editor-host") ?? root;
-    const toggleDrag = (active: boolean) => {
-      for (const cls of DROP_CLASSES) host.classList.toggle(cls, active);
-      setDragging(active);
-    };
-    const onDrop = (e: DragEvent) => {
-      const files = [...(e.dataTransfer?.files ?? [])];
-      if (!files.length) return;
-      e.preventDefault();
-      e.stopPropagation();
-      toggleDrag(false);
-      void upload(files);
-    };
-    const onPaste = (e: ClipboardEvent) => {
-      const files = [...(e.clipboardData?.files ?? [])];
-      if (files.length) {
-        e.preventDefault();
-        void upload(files);
-      }
-    };
-    const onOver = (e: DragEvent) => {
-      if (e.dataTransfer?.types.includes("Files")) {
-        e.preventDefault();
-        toggleDrag(true);
-      }
-    };
-    const onLeave = (e: DragEvent) => {
-      if (!(e.relatedTarget instanceof Node) || !bound.contains(e.relatedTarget)) toggleDrag(false);
-    };
     const onSubmit = (e: Event) => {
       if (!draft().busy) return;
       e.preventDefault();
@@ -258,20 +274,11 @@ export function AttachmentPicker(props: {
       drafts.update(identity(), { error: t("common.attachmentWaitBeforeSending") });
     };
     const onReset = () => drafts.clear(identity());
-    bound.addEventListener("drop", onDrop);
-    bound.addEventListener("paste", onPaste);
-    bound.addEventListener("dragover", onOver);
-    bound.addEventListener("dragleave", onLeave);
     form?.addEventListener("submit", onSubmit, true);
     form?.addEventListener("reset", onReset);
     return () => {
       disposed = true;
       props.ref?.(undefined);
-      host.classList.remove(...DROP_CLASSES);
-      bound.removeEventListener("drop", onDrop);
-      bound.removeEventListener("paste", onPaste);
-      bound.removeEventListener("dragover", onOver);
-      bound.removeEventListener("dragleave", onLeave);
       form?.removeEventListener("submit", onSubmit, true);
       form?.removeEventListener("reset", onReset);
     };
@@ -340,7 +347,7 @@ export function AttachmentPicker(props: {
                   <Show when={Boolean(props.remove)}>
                     <button
                       type="button"
-                      class="quiet-button attachment-file-remove grid place-items-center min-w-[var(--control-height)] min-h-[var(--control-height)] p-1"
+                      class="attachment-file-remove inline-grid size-7 min-h-7 min-w-7 cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-muted shadow-none transition-colors hover:not-disabled:bg-row-hover hover:not-disabled:text-ink [&_svg]:size-3.5"
                       disabled={blocked()}
                       aria-label={t("common.attachmentRemoveAria", { name: file().name })}
                       onClick={() => props.remove?.(file().id)}
@@ -361,7 +368,7 @@ export function AttachmentPicker(props: {
         <Show when={!props.compact}>
           <button
             type="button"
-            class="quiet-button attachment-add inline-flex items-center justify-center min-w-[var(--control-height)] px-2 [&>svg]:size-4"
+            class="attachment-add inline-grid size-8 min-h-8 min-w-8 flex-none cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-muted shadow-none transition-colors hover:not-disabled:bg-row-hover hover:not-disabled:text-ink [&>svg]:size-4"
             onClick={() => choose()}
             disabled={blocked()}
             aria-label={t("common.attachmentAddAria")}
@@ -417,17 +424,39 @@ export function TextareaAttachments(props: {
       restoreAttachmentContent(target, "");
       queueMicrotask(sync);
     };
-    const unsubscribe = onAttachmentContentChange(target, sync);
+    target.addEventListener(ATTACHMENT_CONTENT_EVENT, sync);
     target.addEventListener("input", sync);
     target.form?.addEventListener("reset", reset);
-    if (props.content !== undefined) restoreAttachmentContent(target, props.content);
     sync();
     return () => {
-      unsubscribe();
+      target.removeEventListener(ATTACHMENT_CONTENT_EVENT, sync);
       target.removeEventListener("input", sync);
       target.form?.removeEventListener("reset", reset);
     };
   });
+
+  createChangeEffect(
+    () => props.content,
+    (value) => {
+      const target = textarea();
+      if (target && value !== undefined) restoreAttachmentContent(target, value);
+    },
+  );
+
+  const applyChange = (nextFrom: (current: string) => string, focus = false) => {
+    const target = textarea();
+    if (props.content !== undefined && props.onContentChange) {
+      props.onContentChange(nextFrom(props.content));
+      if (focus) target?.focus({ preventScroll: true });
+      return;
+    }
+    if (!target || (!focus && !target.isConnected)) return;
+    const next = nextFrom(readAttachmentContent(target));
+    restoreAttachmentContent(target, next);
+    props.onContentChange?.(readAttachmentContent(target));
+    target.dispatchEvent(new Event("input", { bubbles: true }));
+    if (focus) target.focus({ preventScroll: true });
+  };
 
   return (
     <span class="attachment-composer block min-w-0 w-full basis-full" ref={root}>
@@ -439,17 +468,9 @@ export function TextareaAttachments(props: {
         scopeKey={props.scopeKey}
         content={props.content ?? content()}
         privacy={props.privacy ?? "send"}
-        remove={(id) => {
-          const target = textarea();
-          if (props.content !== undefined && props.onContentChange) {
-            props.onContentChange(removeAttachmentMarkdown(props.content, id));
-            target?.focus({ preventScroll: true });
-          } else removeTextareaAttachment(target, id, props.onContentChange);
-        }}
+        remove={(id) => applyChange((cur) => removeAttachmentMarkdown(cur, id), true)}
         prepare={() => (md) => {
-          if (props.content !== undefined && props.onContentChange) {
-            if (md) props.onContentChange(appendAttachmentMarkdown(props.content, md));
-          } else appendTextareaAttachment(textarea(), md, props.onContentChange);
+          if (md) applyChange((cur) => appendAttachmentMarkdown(cur, md));
         }}
       />
     </span>

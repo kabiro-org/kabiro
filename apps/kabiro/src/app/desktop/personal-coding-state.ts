@@ -1,24 +1,22 @@
 import { createMemo, createSignal, createStore, untrack } from "solid-js";
 import type { PersonalCodingView } from "../../coding/workspace/contracts";
-import {
-  diffPersonalCodingFile,
-  discardPersonalCoding,
-  getPersonalCodingView,
-  resetPersonalCoding,
-  sendPersonalCodingPrompt,
-  shipPersonalCoding,
-  stopPersonalCoding,
-  undoPersonalCoding,
-} from "../../platform/server-functions/coding";
+import { rpc } from "../../platform/rpc/client";
 import { plainErrorMessage } from "../../shared/command-error";
 import { createAsyncRead } from "../realtime/reads";
+import { createScopedCommand } from "../ui/client";
 import { useDraftText } from "./chat-primitives";
 import type { DesktopShellContextValue } from "./desktop-space-state";
-import type { CodingComposerMode } from "./window-header";
 
-type BusyAction = "idle" | "sending" | "replying" | "undoing" | "discarding" | "shipping";
+export type CodingComposerMode = "build" | "plan";
+export const toggleCodingMode = (mode: CodingComposerMode): CodingComposerMode =>
+  mode === "build" ? "plan" : "build";
+export const isCodingModeShortcut = (
+  e: Pick<KeyboardEvent, "key" | "shiftKey" | "altKey" | "ctrlKey" | "metaKey">,
+): boolean => e.key === "Tab" && e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey;
+
+const BUSY_ACTIONS = ["sending", "replying", "undoing", "discarding", "shipping"] as const;
+type BusyAction = "idle" | (typeof BUSY_ACTIONS)[number];
 type ScopeUi = {
-  actionError: string;
   diffOpen: boolean;
   activeDiff: { path: string; diff: string } | null;
   diffLoading: boolean;
@@ -26,14 +24,11 @@ type ScopeUi = {
 };
 
 const emptyUi = (): ScopeUi => ({
-  actionError: "",
   diffOpen: false,
   activeDiff: null,
   diffLoading: false,
   shippedResult: null,
 });
-const errMsg = (cause: unknown) =>
-  plainErrorMessage(cause instanceof Error ? cause.message : String(cause));
 
 export function createPersonalCodingController(
   shell: DesktopShellContextValue,
@@ -44,10 +39,10 @@ export function createPersonalCodingController(
     selectedProjectID: projectID,
     studio,
     personalWorkspaceID: wsID,
-    userID,
+    bootstrap,
   } = shell;
+  const userID = bootstrap.session.user.id;
   const scopeKey = createMemo(() => `${wsID() ?? ""}:${active() ? "1" : "0"}`);
-
   const [selectedSessionID, setSelectedSessionID] = createSignal<string | undefined>(() => {
     wsID();
     return undefined;
@@ -61,8 +56,9 @@ export function createPersonalCodingController(
       Object.assign(s, partial);
     });
   const [mode, setMode] = createSignal<CodingComposerMode>("build");
-  const [busyAction, setBusyAction] = createSignal<BusyAction>("idle");
   const [draft, setDraft] = useDraftText(() => `${userID}:coding:project:${projectID() ?? "none"}`);
+  const cmd = createScopedCommand({ contextKey: scopeKey, fallbackError: "" });
+  const busyAction = (): BusyAction => BUSY_ACTIONS.find((k) => cmd.pending(k)) ?? "idle";
 
   let [wakeCount, lastWakeProj, lastWokenWs] = [
     0,
@@ -84,22 +80,22 @@ export function createPersonalCodingController(
     },
     fetch: ({ workspaceID }, signal) => {
       const sessionId = untrack(selectedSessionID);
-      return getPersonalCodingView({
-        data: { workspaceId: workspaceID, options: sessionId ? { sessionId } : {} },
-        ...(signal ? { signal } : {}),
-      });
+      return rpc.getPersonalCodingView(
+        { workspaceId: workspaceID, options: sessionId ? { sessionId } : {} },
+        signal,
+      );
     },
     fallbackError: "",
-    formatError: errMsg,
+    formatError: (cause) =>
+      plainErrorMessage(cause instanceof Error ? cause.message : String(cause)),
     onSuccess: (next, sc) => {
       if (next.sessionId && !untrack(selectedSessionID)) setSelectedSessionID(next.sessionId);
-      patchUi({ actionError: next.lastError ?? "" });
+      cmd.setError(next.lastError ?? "");
       const pid = untrack(projectID);
       if (pid !== lastWakeProj) [lastWakeProj, wakeCount, lastWokenWs] = [pid, 0, undefined];
       if (!next.available && next.workspaceState === "stopped") {
         if (wakeCount < 1 && sc.workspaceID !== lastWokenWs) {
-          lastWokenWs = sc.workspaceID;
-          wakeCount += 1;
+          [lastWokenWs, wakeCount] = [sc.workspaceID, wakeCount + 1];
           studio.wakePersonalWorkspace();
         }
       } else lastWokenWs = undefined;
@@ -107,7 +103,7 @@ export function createPersonalCodingController(
   });
 
   const view = viewQuery.data;
-  const error = () => ui.actionError || viewQuery.error();
+  const error = () => cmd.error() || viewQuery.error();
   const sessionOpts = () => {
     const id = selectedSessionID();
     return id ? { sessionId: id } : {};
@@ -116,24 +112,20 @@ export function createPersonalCodingController(
     viewQuery.mutate(next);
     if (next.sessionId) setSelectedSessionID(next.sessionId);
   };
-  async function runTask(
+  async function exec(
     task: (ws: string) => Promise<void>,
-    opts?: { busy?: Exclude<BusyAction, "idle">; clearError?: boolean; onFail?: () => void },
+    busy?: Exclude<BusyAction, "idle">,
+    onFail?: () => void,
   ) {
     const ws = wsID();
-    if (!ws || (opts?.busy && busyAction() !== "idle")) return false;
-    if (opts?.busy) setBusyAction(opts.busy);
-    if (opts?.busy || opts?.clearError) patchUi({ actionError: "" });
-    try {
-      await task(ws);
-      return true;
-    } catch (cause) {
-      patchUi({ actionError: errMsg(cause) });
-      opts?.onFail?.();
-      return false;
-    } finally {
-      if (opts?.busy) setBusyAction("idle");
-    }
+    if (!ws || (busy && busyAction() !== "idle")) return false;
+    const res = await cmd.mutate(
+      () => task(ws),
+      () => wsID() === ws,
+      busy ?? "bg",
+    );
+    if (!res.ok) onFail?.();
+    return res.ok;
   }
 
   return {
@@ -141,10 +133,12 @@ export function createPersonalCodingController(
     ui,
     patchUi,
     activeToolLabel: createMemo(() => {
-      for (const msg of [...(view()?.messages ?? [])].reverse()) {
-        if (msg.role !== "assistant" || !msg.tools.length) continue;
+      const msgs = view()?.messages ?? [];
+      for (let i = msgs.length - 1; i >= 0; i -= 1) {
+        const msg = msgs[i];
+        if (msg?.role !== "assistant" || !msg.tools.length) continue;
         const target =
-          [...msg.tools].reverse().find((t) => t.status === "running" || t.status === "pending") ??
+          msg.tools.findLast((tool) => tool.status === "running" || tool.status === "pending") ??
           msg.tools.at(-1);
         if (target) return target.title || target.name;
       }
@@ -154,29 +148,6 @@ export function createPersonalCodingController(
     composerError: () => (view()?.state === "failed" ? "" : error()),
     isWorking: () => view()?.state === "working" || busyAction() === "sending",
     isAvailable: () => Boolean(view()?.available),
-    sendPrompt: (
-      item: { text: string; mode: CodingComposerMode; delivery?: "steer" | "queue" | undefined },
-      onFail?: () => void,
-    ) =>
-      runTask(
-        async (ws) => {
-          patchUi({ shippedResult: null });
-          applyView(
-            await sendPersonalCodingPrompt({
-              data: {
-                id: ws,
-                input: {
-                  text: item.text,
-                  mode: item.mode,
-                  ...sessionOpts(),
-                  ...(item.delivery ? { delivery: item.delivery } : {}),
-                },
-              },
-            }),
-          );
-        },
-        { busy: "sending", ...(onFail ? { onFail } : {}) },
-      ),
     workspaceReady: () => Boolean(wsID()),
     sessionKey: () => `${wsID() ?? "none"}:${selectedSessionID() ?? "default"}`,
     mode,
@@ -186,55 +157,66 @@ export function createPersonalCodingController(
     busyAction,
     selectSession(sessionId: string) {
       setSelectedSessionID(sessionId);
-      patchUi({ actionError: "" });
+      cmd.setError("");
       if (wsID() && active()) void viewQuery.reload();
     },
-    newSession: () =>
-      runTask(
+    sendPrompt: (
+      item: { text: string; mode: CodingComposerMode; delivery?: "steer" | "queue" | undefined },
+      onFail?: () => void,
+    ) =>
+      exec(
         async (ws) => {
           patchUi({ shippedResult: null });
-          const next = await resetPersonalCoding({ data: { workspaceId: ws, options: {} } });
-          setSelectedSessionID(next.sessionId ?? undefined);
-          if (active()) applyView(next);
+          applyView(
+            await rpc.sendPersonalCodingPrompt({
+              id: ws,
+              input: {
+                text: item.text,
+                mode: item.mode,
+                ...sessionOpts(),
+                ...(item.delivery ? { delivery: item.delivery } : {}),
+              },
+            }),
+          );
         },
-        { clearError: true },
+        "sending",
+        onFail,
       ),
+    newSession: () =>
+      exec(async (ws) => {
+        patchUi({ shippedResult: null });
+        const next = await rpc.resetPersonalCoding({ workspaceId: ws, options: {} });
+        setSelectedSessionID(next.sessionId ?? undefined);
+        if (active()) applyView(next);
+      }),
     stop: () =>
-      runTask(async (ws) =>
-        viewQuery.mutate(
-          await stopPersonalCoding({ data: { workspaceId: ws, options: sessionOpts() } }),
-        ),
+      exec(async (ws) =>
+        viewQuery.mutate(await rpc.stopPersonalCoding({ workspaceId: ws, options: sessionOpts() })),
       ),
     undoLast: () =>
-      runTask(
-        async (ws) => {
-          viewQuery.mutate(
-            await undoPersonalCoding({ data: { workspaceId: ws, options: sessionOpts() } }),
-          );
-          patchUi({ activeDiff: null });
-        },
-        { busy: "undoing" },
-      ),
+      exec(async (ws) => {
+        viewQuery.mutate(await rpc.undoPersonalCoding({ workspaceId: ws, options: sessionOpts() }));
+        patchUi({ activeDiff: null });
+      }, "undoing"),
     discard: (path?: string) =>
-      runTask(
-        async (ws) => {
-          const next = await discardPersonalCoding({
-            data: { workspaceId: ws, path: path ?? null, options: sessionOpts() },
-          });
-          viewQuery.mutate(next);
-          patchUi({
-            ...(!path || ui.activeDiff?.path === path ? { activeDiff: null } : {}),
-            ...(!next.dirtyFiles?.length ? { diffOpen: false } : {}),
-          });
-        },
-        { busy: "discarding" },
-      ),
+      exec(async (ws) => {
+        const next = await rpc.discardPersonalCoding({
+          workspaceId: ws,
+          path: path ?? null,
+          options: sessionOpts(),
+        });
+        viewQuery.mutate(next);
+        patchUi({
+          ...(!path || ui.activeDiff?.path === path ? { activeDiff: null } : {}),
+          ...(!next.dirtyFiles?.length ? { diffOpen: false } : {}),
+        });
+      }, "discarding"),
     async openFileDiff(path: string) {
       if (ui.activeDiff?.path === path) return patchUi({ activeDiff: null });
       patchUi({ diffLoading: true });
       try {
-        await runTask(async (ws) =>
-          patchUi({ activeDiff: await diffPersonalCodingFile({ data: { id: ws, input: path } }) }),
+        await exec(async (ws) =>
+          patchUi({ activeDiff: await rpc.diffPersonalCodingFile({ id: ws, input: path }) }),
         );
       } finally {
         patchUi({ diffLoading: false });
@@ -243,23 +225,21 @@ export function createPersonalCodingController(
     shipToReview: () =>
       !(view()?.dirtyFiles.length ?? 0)
         ? Promise.resolve(false)
-        : runTask(
-            async (ws) => {
-              const title = view()?.sessionTitle;
-              const res = await shipPersonalCoding({
-                data: { workspaceId: ws, input: title ? { title } : {} },
-              });
-              patchUi({
-                shippedResult: { ticketId: res.ticketId, branch: res.branch },
-                diffOpen: false,
-                activeDiff: null,
-              });
-              await viewQuery.reload();
-            },
-            { busy: "shipping" },
-          ),
+        : exec(async (ws) => {
+            const title = view()?.sessionTitle;
+            const res = await rpc.shipPersonalCoding({
+              workspaceId: ws,
+              input: title ? { title } : {},
+            });
+            patchUi({
+              shippedResult: { ticketId: res.ticketId, branch: res.branch },
+              diffOpen: false,
+              activeDiff: null,
+            });
+            await viewQuery.reload();
+          }, "shipping"),
     submitForm: (run: (ws: string) => Promise<PersonalCodingView>) =>
-      runTask(async (ws) => applyView(await run(ws)), { busy: "replying" }),
+      exec(async (ws) => applyView(await run(ws)), "replying"),
   };
 }
 

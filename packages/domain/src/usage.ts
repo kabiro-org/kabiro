@@ -114,15 +114,17 @@ export function effectiveExecutionPolicy(
 export const tighterExecutionPolicy = (kabiro: ExecutionPolicy, project: ExecutionPolicy) =>
   project.sandboxes === null || kabiro.sandboxes === null || project.sandboxes <= kabiro.sandboxes;
 
-export type UsageSummaryRow = {
-  provider: string;
-  model: string;
-  purpose: UsagePurpose;
-  steps: number;
+type TokenTotals = {
   input: string;
   output: string;
   cacheRead: string;
   cacheWrite: string;
+  steps: number;
+};
+export type UsageSummaryRow = TokenTotals & {
+  provider: string;
+  model: string;
+  purpose: UsagePurpose;
 };
 
 export type UsageSettingsView = {
@@ -130,13 +132,7 @@ export type UsageSettingsView = {
   currentMonth: string;
   availableMonths: string[];
   isCurrentMonth: boolean;
-  totalTokens: {
-    input: string;
-    output: string;
-    cacheRead: string;
-    cacheWrite: string;
-    steps: number;
-  };
+  totalTokens: TokenTotals;
   kabiro: ExecutionPolicy;
   project: ExecutionPolicy | null;
   effective: ExecutionPolicy;

@@ -1,91 +1,23 @@
-type BridgePhase =
-  | { kind: "disconnected" }
-  | { kind: "attached"; token: string }
-  | { kind: "waiting"; token: string; selected: Element | null }
-  | { kind: "selected"; token: string; selectionId: string; selected: Element | null };
-type BridgeSession = ReturnType<typeof createBridgeSession>;
-
-// Self-contained session state serialized into the isolated App origin bridge script.
-// Must not reference any outer module bindings.
-export function createBridgeSession(initialPage: string) {
-  const state = {
-    phase: { kind: "disconnected" } as BridgePhase,
-    documentId: crypto.randomUUID(),
-    page: initialPage,
-    lastActivityAt: -Infinity,
-    frameScheduled: false,
-  };
-  const currentToken = () => (state.phase.kind === "disconnected" ? "" : state.phase.token);
-  return {
-    phase: () => state.phase,
-    documentId: () => state.documentId,
-    page: () => state.page,
-    token: currentToken,
-    isActive: () => state.phase.kind === "waiting" || state.phase.kind === "selected",
-    isWaiting: () => state.phase.kind === "waiting",
-    selectedElement: () =>
-      state.phase.kind === "waiting" || state.phase.kind === "selected"
-        ? state.phase.selected
-        : null,
-    enterSelect(token: string, mode: unknown, initialTarget: Element | null) {
-      state.phase =
-        mode === "element"
-          ? { kind: "waiting", token, selected: initialTarget }
-          : { kind: "attached", token };
-      return state.phase;
-    },
-    hover(node: Element | null) {
-      if (state.phase.kind === "waiting") state.phase = { ...state.phase, selected: node };
-    },
-    choose(node: Element, selectionId: string) {
-      const token = currentToken();
-      if (!token) return state.phase;
-      state.phase = { kind: "selected", token, selectionId, selected: node };
-      return state.phase;
-    },
-    cancel() {
-      const token = currentToken();
-      state.phase = token ? { kind: "attached", token } : { kind: "disconnected" };
-      return state.phase;
-    },
-    invalidate(nextPage: string) {
-      state.documentId = crypto.randomUUID();
-      state.page = nextPage;
-      if (state.phase.kind === "selected") state.phase = { ...state.phase, selectionId: "" };
-      return Boolean(currentToken());
-    },
-    claimActivity(now: number) {
-      if (now - state.lastActivityAt < 15_000) return false;
-      state.lastActivityAt = now;
-      return true;
-    },
-    scheduleFrame(run: () => void) {
-      if (state.frameScheduled || !this.isActive()) return;
-      state.frameScheduled = true;
-      requestAnimationFrame(() => {
-        state.frameScheduled = false;
-        run();
-      });
-    },
-  };
-}
-
-let serializedBridgeParts: { readonly prefix: string; readonly suffix: string } | undefined;
+let cachedBridge: { readonly prefix: string; readonly suffix: string } | undefined;
 
 export function previewBridge(origin: string) {
-  serializedBridgeParts ??= {
+  cachedBridge ??= {
     prefix: `(${installPreviewBridge.toString()})(`,
-    suffix: `, ${createBridgeSession.toString()})`,
+    suffix: ")",
   };
-  return `${serializedBridgeParts.prefix}${JSON.stringify(origin)}${serializedBridgeParts.suffix}`;
+  return `${cachedBridge.prefix}${JSON.stringify(origin)}${cachedBridge.suffix}`;
 }
 
-function installPreviewBridge(
-  kabiroOrigin: string,
-  createSession: (initialPage: string) => BridgeSession,
-) {
+function installPreviewBridge(kabiroOrigin: string) {
   const scriptSource = (document.currentScript as HTMLScriptElement | null)?.src;
-  const session = createSession(location.pathname);
+  let phase: "disconnected" | "attached" | "waiting" | "selected" = "disconnected";
+  let token = "";
+  let documentId = crypto.randomUUID();
+  let selected: Element | null = null;
+  let lastActivityAt = -Infinity;
+  let frameScheduled = false;
+
+  const isActive = () => phase === "waiting" || phase === "selected";
   const outline = document.createElement("div");
   outline.dataset["kabiroReview"] = "";
   outline.setAttribute("aria-hidden", "true");
@@ -113,7 +45,7 @@ function installPreviewBridge(
         .map((id) => document.getElementById(id)?.textContent ?? "")
         .join(" ")
         .trim() ||
-      (field ? [...(node.labels ?? [])].map((item) => item.textContent).join(" ") : "") ||
+      (field ? [...(node.labels ?? [])].map((i) => i.textContent).join(" ") : "") ||
       node.getAttribute("alt") ||
       node.textContent ||
       ""
@@ -164,13 +96,12 @@ function installPreviewBridge(
   };
 
   const send = (data: Record<string, unknown>) =>
-    parent.postMessage(
-      { ...data, token: session.token(), documentId: session.documentId() },
-      kabiroOrigin,
-    );
+    parent.postMessage({ ...data, token, documentId }, kabiroOrigin);
 
   const reportUse = () => {
-    if (document.hidden || !scriptSource || !session.claimActivity(Date.now())) return;
+    const now = Date.now();
+    if (document.hidden || !scriptSource || now - lastActivityAt < 15_000) return;
+    lastActivityAt = now;
     const target = new URL(scriptSource);
     if (target.origin !== location.origin) return;
     target.pathname = target.pathname.replace(/[^/]+$/, "activity");
@@ -212,18 +143,18 @@ function installPreviewBridge(
   }
 
   function choose(node: Element) {
-    if (innerWidth <= 0 || innerHeight <= 0) return;
+    if (innerWidth <= 0 || innerHeight <= 0 || !token) return;
     const r = node.getBoundingClientRect();
     const [x, y] = [
       Math.max(0, Math.min(innerWidth - 1, r.x)),
       Math.max(0, Math.min(innerHeight - 1, r.y)),
     ];
-    const selectionId = crypto.randomUUID();
-    session.choose(node, selectionId);
+    phase = "selected";
+    selected = node;
     showOutline(node);
     send({
       type: "kabiro-review-selection",
-      selectionId,
+      selectionId: crypto.randomUUID(),
       page: location.pathname,
       element: label(node),
       selector: selector(node),
@@ -261,20 +192,23 @@ function installPreviewBridge(
     } else if (d["type"] === "kabiro-review-select" && typeof d["token"] === "string") {
       outline.style.display = "none";
       if (!outline.isConnected) document.documentElement.append(outline);
-      const phase = session.enterSelect(
-        d["token"],
-        d["mode"],
-        d["mode"] === "element" ? document.body : null,
-      );
-      if (phase.kind === "waiting") send({ type: "kabiro-review-ready", page: location.pathname });
+      token = d["token"];
+      if (d["mode"] === "element") {
+        phase = "waiting";
+        selected = document.body;
+        send({ type: "kabiro-review-ready", page: location.pathname });
+      } else {
+        phase = "attached";
+        selected = null;
+      }
     }
   });
 
   window.addEventListener(
     "pointermove",
     (e) => {
-      if (session.isWaiting() && e.target instanceof Element && e.target !== outline) {
-        session.hover(e.target);
+      if (phase === "waiting" && e.target instanceof Element && e.target !== outline) {
+        selected = e.target;
         showOutline(e.target);
       }
     },
@@ -284,38 +218,40 @@ function installPreviewBridge(
     window.addEventListener(
       name,
       (e) => {
-        if (!session.isActive() || e.target === outline) return;
+        if (!isActive() || e.target === outline) return;
         e.preventDefault();
         e.stopImmediatePropagation();
-        if (name === "click" && session.isWaiting() && e.target instanceof Element) {
-          session.hover(e.target);
+        if (name === "click" && phase === "waiting" && e.target instanceof Element)
           choose(e.target);
-        }
       },
       true,
     );
   window.addEventListener(
     "keydown",
     (e) => {
-      if (!session.isActive() || e.key !== "Escape") return;
+      if (!isActive() || e.key !== "Escape") return;
       e.preventDefault();
       e.stopImmediatePropagation();
-      session.cancel();
+      phase = token ? "attached" : "disconnected";
+      selected = null;
       outline.style.display = "none";
       send({ type: "kabiro-review-cancel" });
     },
     true,
   );
 
-  const reposition = () =>
-    session.scheduleFrame(() => {
-      const cur = session.selectedElement();
-      if (cur && session.isActive()) showOutline(cur);
+  const reposition = () => {
+    if (frameScheduled || !isActive()) return;
+    frameScheduled = true;
+    requestAnimationFrame(() => {
+      frameScheduled = false;
+      if (selected && isActive()) showOutline(selected);
     });
+  };
   const onRouteChange = () => {
     outline.style.display = "none";
-    if (session.invalidate(location.pathname))
-      send({ type: "kabiro-review-ready", page: session.page() });
+    documentId = crypto.randomUUID();
+    if (token) send({ type: "kabiro-review-ready", page: location.pathname });
     reportLocation();
   };
   window.addEventListener("scroll", reposition, true);

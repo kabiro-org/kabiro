@@ -15,8 +15,6 @@ var ErrResponseTooLarge = errors.New("channel response exceeded limit")
 const (
 	BinaryOpStreamData       byte = 0x01
 	BinaryOpWebSocketMessage byte = 0x02
-	BinaryOpBrowserAppData   byte = 0x02
-	BinaryOpBrowserAppSocket byte = 0x03
 	BinaryOpProcessOutput    byte = 0x04
 	BinaryFlagWSText         byte = 0x00
 	BinaryFlagWSBinary       byte = 0x01

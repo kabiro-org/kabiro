@@ -10,13 +10,7 @@ import {
   SettingsCardSkeleton,
   SettingsConfirmInline,
 } from "../../app/ui/settings-controls";
-import {
-  createRepositoryMirror,
-  getRepositoryMirrorProjects,
-  getRepositoryMirrors,
-  removeRepositoryMirror,
-  syncRepositoryMirrors,
-} from "../../platform/server-functions/integrations";
+import { rpc } from "../../platform/rpc/client";
 import { createSettingsAction, readableSettingsError } from "../../shared/settings-action";
 
 type Draft = { open: boolean; target: string; username: string; token: string; confirmed: boolean };
@@ -32,7 +26,7 @@ export function RepositoryMirrorSettings(props: {
 
   const projectsQ = createAsyncRead<RepositoryMirrorProject[], string | null>({
     scope: () => (props.active ? (props.projectID ?? null) : undefined),
-    fetch: (_id, signal) => getRepositoryMirrorProjects({ ...(signal ? { signal } : {}) }),
+    fetch: (_id, signal) => rpc.getRepositoryMirrorProjects(undefined, signal),
     fallbackError: t("settingsOps.mirrorProjectsLoadError"),
     formatError: () => t("settingsOps.mirrorProjectsLoadError"),
   });
@@ -61,7 +55,7 @@ export function RepositoryMirrorSettings(props: {
   });
   const mirrorsQ = createAsyncRead<RepositoryMirrorView>({
     scope: () => (props.active && selectedID() ? selectedID() : undefined),
-    fetch: (id, signal) => getRepositoryMirrors({ data: id, ...(signal ? { signal } : {}) }),
+    fetch: (id, signal) => rpc.getRepositoryMirrors(id, signal),
     fallbackError: t("settingsOps.mirrorStatusUnavailable"),
     formatError: (c) => readableSettingsError(c, t("settingsOps.mirrorStatusUnavailable")),
   });
@@ -170,7 +164,7 @@ export function RepositoryMirrorSettings(props: {
                         disabled={busy() || draft().open}
                         onClick={() =>
                           void runCmd(
-                            () => syncRepositoryMirrors({ data: selectedID() }),
+                            () => rpc.syncRepositoryMirrors(selectedID()),
                             t("settingsOps.mirrorSyncedNotice"),
                             { sync: true },
                           )
@@ -270,14 +264,12 @@ export function RepositoryMirrorSettings(props: {
                                       onConfirm={() =>
                                         void runCmd(
                                           () =>
-                                            removeRepositoryMirror({
-                                              data: {
-                                                id: selectedID(),
-                                                input: {
-                                                  commandID: crypto.randomUUID(),
-                                                  remoteName: m().remoteName,
-                                                  targetURL: m().targetURL,
-                                                },
+                                            rpc.removeRepositoryMirror({
+                                              id: selectedID(),
+                                              input: {
+                                                commandID: crypto.randomUUID(),
+                                                remoteName: m().remoteName,
+                                                targetURL: m().targetURL,
                                               },
                                             }),
                                           t("settingsOps.mirrorRemovedNotice"),
@@ -301,16 +293,14 @@ export function RepositoryMirrorSettings(props: {
                               if (!cur.token || !cur.confirmed) return;
                               void runCmd(
                                 () =>
-                                  createRepositoryMirror({
-                                    data: {
-                                      id: selectedID(),
-                                      input: {
-                                        commandID: crypto.randomUUID(),
-                                        targetURL: cur.target,
-                                        username: cur.username,
-                                        token: cur.token,
-                                        confirmOverwrite: true,
-                                      },
+                                  rpc.createRepositoryMirror({
+                                    id: selectedID(),
+                                    input: {
+                                      commandID: crypto.randomUUID(),
+                                      targetURL: cur.target,
+                                      username: cur.username,
+                                      token: cur.token,
+                                      confirmOverwrite: true,
                                     },
                                   }),
                                 t("settingsOps.mirrorConfiguredNotice"),

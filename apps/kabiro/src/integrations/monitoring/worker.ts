@@ -1,7 +1,6 @@
-import { and, asc, eq, inArray, lt, notExists, sql as query } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
+import { and, eq, inArray, lt, sql as query } from "drizzle-orm";
 import { z } from "zod";
-import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/client";
+import { type createDatabase, isUniqueViolation } from "#db/client";
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import { monitoringIncident } from "#db/schema";
 import { insertInitialTicketIn } from "#db/ticket-authoring";
@@ -42,24 +41,8 @@ type Incident = {
 };
 
 const monitoringUsageId = (id: string) => `monitoring:${id}`;
-const incidentInvalidations = (projectId: string) =>
+const incidentScopes = (projectId: string) =>
   (["inbox", "system", "inputs"] as const).map((scope) => ({ projectId, scope }));
-
-const hasBusyProjectIncidentIn = async (db: DbExecutor, projectId: string) =>
-  Boolean(
-    (
-      await db
-        .select({ id: monitoringIncident.id })
-        .from(monitoringIncident)
-        .where(
-          and(
-            eq(monitoringIncident.projectId, projectId),
-            eq(monitoringIncident.state, "diagnosing"),
-          ),
-        )
-        .limit(1)
-    )[0],
-  );
 
 function classifyFailure(cause: unknown): string {
   if (cause instanceof CommandError) return cause.message;
@@ -97,9 +80,8 @@ export function createMonitoringWorker(
 
   const running = new Map<string, AbortController>();
   const pending = new Set<Promise<void>>();
-  let closed = false;
+  let [closed, sweeping] = [false, false];
   let closing: Promise<void> | undefined;
-  let sweeping = false;
 
   async function settleFailure(id: string, reason: string) {
     const [settled] = await database.db
@@ -112,39 +94,44 @@ export function createMonitoringWorker(
         ),
       )
       .returning({ projectId: monitoringIncident.projectId });
-    if (settled) await notifyInvalidation(database.db, incidentInvalidations(settled.projectId));
+    if (settled) await notifyInvalidation(database.db, incidentScopes(settled.projectId));
   }
 
-  async function admitDiagnosis(incident: Incident) {
+  async function claimNextIncident(projectId: string) {
+    let candidate: Incident | undefined;
     try {
       return await database.db.transaction(async (db) => {
-        if (await hasBusyProjectIncidentIn(db, incident.projectId)) return null;
-        const authority = await monitoringAuthorityIn(database, db, incident.id);
+        [candidate] = await db.execute<Incident>(query`
+          SELECT id, project_id AS "projectId", title, reference, coalesce(context, '') AS context
+          FROM kabiro.monitoring_incident
+          WHERE project_id = ${projectId} AND state = 'queued'
+            AND NOT EXISTS (
+              SELECT 1 FROM kabiro.monitoring_incident
+              WHERE project_id = ${projectId} AND state = 'diagnosing'
+            )
+          ORDER BY received_at ASC, id ASC
+          LIMIT 1`);
+        if (!candidate) return null;
+        const authority = await monitoringAuthorityIn(database, db, candidate.id);
         const [claimed] = await db
           .update(monitoringIncident)
           .set({ state: "diagnosing", startedAt: query<Date>`now()` })
           .where(
-            and(eq(monitoringIncident.id, incident.id), eq(monitoringIncident.state, "queued")),
+            and(eq(monitoringIncident.id, candidate.id), eq(monitoringIncident.state, "queued")),
           )
           .returning({ id: monitoringIncident.id });
         if (!claimed) return null;
-        const modelId = await models.resolve("planning", db, {
-          projectID: incident.projectId,
-          userID: authority.userId,
-          personal: false,
-        });
-        const [reference, assigned, codeAccess, projectContext] = await Promise.all([
+        const sharedScope = { projectID: projectId, userID: authority.userId, personal: false };
+        const [modelId, reference, assigned, codeAccess, projectContext] = await Promise.all([
+          models.resolve("planning", db, sharedScope),
           connections.reference("planning", db),
-          skills.resolveAssignment("planning", db, {
-            projectID: incident.projectId,
-            userID: authority.userId,
-            personal: false,
-          }),
-          hasProjectDevelopmentAuthorityIn(db, authority.userId, incident.projectId),
-          admittedProjectContext(db, incident.projectId, null),
+          skills.resolveAssignment("planning", db, sharedScope),
+          hasProjectDevelopmentAuthorityIn(db, authority.userId, projectId),
+          admittedProjectContext(db, projectId, null),
         ]);
-        await notifyInvalidation(db, incidentInvalidations(incident.projectId));
+        await notifyInvalidation(db, incidentScopes(projectId));
         return {
+          incident: candidate,
           authority,
           modelId,
           reference,
@@ -152,10 +139,10 @@ export function createMonitoringWorker(
         };
       });
     } catch (cause) {
-      if (isUniqueViolation(cause)) return { kind: "busy" as const };
-      if (cause instanceof CommandError) {
-        await settleFailure(incident.id, cause.message);
-        return { kind: "blocked" as const };
+      if (isUniqueViolation(cause)) return null;
+      if (cause instanceof CommandError && candidate) {
+        await settleFailure(candidate.id, cause.message);
+        return "blocked" as const;
       }
       throw cause;
     }
@@ -176,7 +163,7 @@ export function createMonitoringWorker(
           .returning({ id: monitoringIncident.id });
         if (!updated)
           throw new CommandError("conflict", "Monitoring result lost execution ownership");
-        return notifyInvalidation(db, incidentInvalidations(incident.projectId));
+        return notifyInvalidation(db, incidentScopes(incident.projectId));
       }
       if (!result.requirements)
         throw new CommandError(
@@ -232,86 +219,57 @@ export function createMonitoringWorker(
     });
   }
 
-  async function scheduleNextQueued(projectId: string) {
-    if (closed) return;
-    const [more] = await database.db
-      .select({ id: monitoringIncident.id })
-      .from(monitoringIncident)
-      .where(
-        and(eq(monitoringIncident.projectId, projectId), eq(monitoringIncident.state, "queued")),
-      )
-      .limit(1)
-      .catch(() => []);
-    if (more) void project(projectId);
-  }
-
   async function runProject(projectId: string) {
     if (closed || running.has(projectId)) return;
     const controller = new AbortController();
     running.set(projectId, controller);
-    let processed = false;
     try {
-      if (await hasBusyProjectIncidentIn(database.db, projectId)) return;
-      const [incident] = await database.db
-        .select({
-          id: monitoringIncident.id,
-          projectId: monitoringIncident.projectId,
-          title: monitoringIncident.title,
-          reference: monitoringIncident.reference,
-          context: query<string>`coalesce(${monitoringIncident.context}, '')`,
-        })
-        .from(monitoringIncident)
-        .where(
-          and(eq(monitoringIncident.projectId, projectId), eq(monitoringIncident.state, "queued")),
-        )
-        .orderBy(asc(monitoringIncident.receivedAt), asc(monitoringIncident.id))
-        .limit(1);
-      if (!incident) return;
-      const admitted = await admitDiagnosis(incident);
-      if (!admitted || "kind" in admitted) {
-        if (admitted && "kind" in admitted && admitted.kind === "blocked") processed = true;
-        return;
-      }
-      processed = true;
-      const runSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(600_000)]);
-      try {
-        const { authority } = admitted;
-        const connection = admitted.reference
-          ? await connections.resolve(admitted.reference.connectionID, admitted.reference.version)
-          : installationPlanningConnection();
-        if (!input.prepare)
-          throw new CommandError("unavailable", "Monitoring input clarification is not configured");
-        const result = inputClarification.parse(
-          await input.prepare({
-            ...authority,
-            database,
-            title: incident.title,
-            context: incident.context,
-            modelId: admitted.modelId,
-            connection,
-            code: input.code,
-            mcp: input.mcp,
-            skills: await skills.load(admitted.skillAssignment.revisionIds),
-            skillAssignment: admitted.skillAssignment,
-            signal: runSignal,
-            authorize: async () => runSignal.throwIfAborted(),
-            usage: recordedModelUsage(database, {
-              id: monitoringUsageId(incident.id),
-              projectID: incident.projectId,
-              userID: authority.userId,
-              purpose: "research",
-              provider: connection.provider ?? "openai",
-              model: admitted.modelId,
+      while (!closed) {
+        const admitted = await claimNextIncident(projectId);
+        if (!admitted) break;
+        if (admitted === "blocked") continue;
+        const { incident, authority } = admitted;
+        const runSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(600_000)]);
+        try {
+          if (!input.prepare)
+            throw new CommandError(
+              "unavailable",
+              "Monitoring input clarification is not configured",
+            );
+          const connection = admitted.reference
+            ? await connections.resolve(admitted.reference.connectionID)
+            : installationPlanningConnection();
+          const result = inputClarification.parse(
+            await input.prepare({
+              ...authority,
+              database,
+              title: incident.title,
+              context: incident.context,
+              modelId: admitted.modelId,
+              connection,
+              code: input.code,
+              mcp: input.mcp,
+              skills: await skills.load(admitted.skillAssignment.revisionIds),
+              skillAssignment: admitted.skillAssignment,
+              signal: runSignal,
+              authorize: async () => runSignal.throwIfAborted(),
+              usage: recordedModelUsage(database, {
+                id: monitoringUsageId(incident.id),
+                projectID: projectId,
+                userID: authority.userId,
+                purpose: "research",
+                provider: connection.provider ?? "openai",
+                model: admitted.modelId,
+              }),
             }),
-          }),
-        );
-        await persistOutcome(incident, authority.userId, result);
-      } catch (cause) {
-        await settleFailure(incident.id, classifyFailure(cause));
+          );
+          await persistOutcome(incident, authority.userId, result);
+        } catch (cause) {
+          await settleFailure(incident.id, classifyFailure(cause));
+        }
       }
     } finally {
       running.delete(projectId);
-      if (processed) void scheduleNextQueued(projectId);
     }
   }
 
@@ -323,7 +281,7 @@ export function createMonitoringWorker(
     return task;
   }
 
-  async function sweep(expireAllDiagnosing = false): Promise<boolean> {
+  async function sweep(expireAll = false): Promise<boolean> {
     if (closed) return false;
     if (sweeping) return true;
     sweeping = true;
@@ -332,12 +290,12 @@ export function createMonitoringWorker(
         .update(monitoringIncident)
         .set({
           state: "blocked",
-          reason: expireAllDiagnosing
+          reason: expireAll
             ? "Diagnosis was interrupted by a restart before completing."
             : "Diagnosis timed out before completing. No automatic retry was started.",
         })
         .where(
-          expireAllDiagnosing
+          expireAll
             ? eq(monitoringIncident.state, "diagnosing")
             : and(
                 eq(monitoringIncident.state, "diagnosing"),
@@ -348,33 +306,18 @@ export function createMonitoringWorker(
       if (expired.length) {
         await notifyInvalidation(
           database.db,
-          expired.flatMap((r) => incidentInvalidations(r.projectId)),
+          expired.flatMap((r) => incidentScopes(r.projectId)),
         );
         const journal = createUsageJournal(database);
         for (const item of expired) await journal.settle(monitoringUsageId(item.id));
       }
-      const diagnosing = alias(monitoringIncident, "diagnosing");
-      const projects = await database.db
-        .selectDistinct({ id: monitoringIncident.projectId })
-        .from(monitoringIncident)
-        .where(
-          and(
-            eq(monitoringIncident.state, "queued"),
-            notExists(
-              database.db
-                .select({ id: diagnosing.id })
-                .from(diagnosing)
-                .where(
-                  and(
-                    eq(diagnosing.projectId, monitoringIncident.projectId),
-                    eq(diagnosing.state, "diagnosing"),
-                  ),
-                ),
-            ),
-          ),
+      const projects = await database.db.execute<{ id: string }>(query`
+        SELECT DISTINCT q.project_id AS id FROM kabiro.monitoring_incident q
+        WHERE q.state = 'queued' AND NOT EXISTS (
+          SELECT 1 FROM kabiro.monitoring_incident d
+          WHERE d.project_id = q.project_id AND d.state = 'diagnosing'
         )
-        .orderBy(asc(monitoringIncident.projectId))
-        .limit(50);
+        ORDER BY q.project_id ASC LIMIT 50`);
       for (const row of projects)
         void project(row.id).catch(reportFailure("Monitoring project sweep"));
       return expired.length > 0 || projects.length > 0 || running.size > 0;

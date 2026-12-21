@@ -5,7 +5,6 @@ export {
   NO_CHANGES_TO_COMMIT,
   prepareAndPushChangeCommit,
   readWorkspaceGitStatus,
-  resolveRepositoryRevision,
 } from "./git-http";
 export {
   type RuntimeHub,

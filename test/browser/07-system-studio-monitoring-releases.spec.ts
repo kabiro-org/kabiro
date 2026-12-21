@@ -1,7 +1,7 @@
 import { expect, type Page } from "@playwright/test";
 import { z } from "zod";
 import { chooseSettingsPage, test } from "../fixtures/browser-test";
-import { browserFunction, serverCall } from "../fixtures/server-functions";
+import { browserRpc, unwrapRpc } from "../fixtures/rpc";
 import {
   buildOtlpTracesPayload,
   createBrowserSession,
@@ -51,7 +51,9 @@ test("Signals endpoint ingests OTLP traces and Monitoring webhooks into 3-tab Sy
   await expect(
     page.getByRole("button", { name: /OTel Topology Project, open project menu/i }),
   ).toBeVisible();
-  const systemNav = page.getByRole("navigation", { name: "System studio navigation" });
+  const systemNav = page
+    .locator(".desktop-pane-header-center")
+    .getByRole("navigation", { name: "System studio navigation" });
   await expect(systemNav.getByRole("button", { name: "Targets", exact: true })).toHaveCount(0);
   await systemNav.getByRole("button", { name: "Signals", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Inputs & publishing" })).toBeVisible();
@@ -119,8 +121,8 @@ test("Contributor role is fenced from System dock access", async ({ page, browse
   const contributorEmail = `contributor-${crypto.randomUUID().slice(0, 8)}@system-fence.test`;
   const contributorPassword = "contributor-fence-password-123";
   const created = z.object({ id: z.uuid() }).parse(
-    await serverCall(
-      browserFunction(page, "createAccount", {
+    await unwrapRpc(
+      browserRpc(page, "createAccount", {
         name: "Product Contributor",
         email: contributorEmail,
         password: contributorPassword,

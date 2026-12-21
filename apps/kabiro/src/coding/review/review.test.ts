@@ -12,7 +12,7 @@ import {
 } from "./focus-camera";
 import { createReviewMediaRoutes } from "./media-routes";
 import * as PS from "./panel-state";
-import { createBridgeSession, previewBridge } from "./preview-bridge";
+import { previewBridge } from "./preview-bridge";
 
 const sha = "a".repeat(40);
 const mkRec = (
@@ -49,22 +49,6 @@ const mkScen = (
   ...(extra.hasRecordingPosition !== undefined
     ? { hasRecordingPosition: extra.hasRecordingPosition }
     : {}),
-});
-const mkFb = (
-  id: string,
-  annotation: Parameters<typeof PS.isFeedbackSeekable>[0]["annotation"],
-  state: "open" | "resolved" = "open",
-) => ({
-  id,
-  kind: "thread" as const,
-  state,
-  version: 1,
-  authorId: "u1",
-  author: "A",
-  commitSha: sha,
-  annotation,
-  createdAt: "2026-01-01T00:00:00.000Z",
-  messages: [],
 });
 
 describe("review panel state, preview bridge, and media routes", () => {
@@ -110,7 +94,7 @@ describe("review panel state, preview bridge, and media routes", () => {
     ]);
   });
 
-  test("localized notices, playback chapters, speed, annotations, criteria, and focus", async () => {
+  test("localized notices, playback chapters, speed, annotations, and criteria", async () => {
     try {
       for (const locale of ["en", "de"] as const) {
         await loadLocaleDictionary(locale);
@@ -192,13 +176,24 @@ describe("review panel state, preview bridge, and media routes", () => {
     });
     expect(
       PS.isFeedbackSeekable(
-        mkFb(crypto.randomUUID(), {
-          source: "recording",
-          mediaId: mediaID,
-          recordingId: recID,
-          timestampMs: 4200,
-          page: "/health",
-        }),
+        {
+          id: crypto.randomUUID(),
+          kind: "thread",
+          state: "open",
+          version: 1,
+          authorId: "u1",
+          author: "A",
+          commitSha: sha,
+          annotation: {
+            source: "recording",
+            mediaId: mediaID,
+            recordingId: recID,
+            timestampMs: 4200,
+            page: "/health",
+          },
+          createdAt: "2026-01-01T00:00:00.000Z",
+          messages: [],
+        },
         {
           feedback: [],
           recording: mkRec({ id: recID, format: "video", durationMs: 8000 }),
@@ -206,24 +201,6 @@ describe("review panel state, preview bridge, and media routes", () => {
         },
       ),
     ).toBe(true);
-
-    let [opened, scrolled, focused] = [0, 0, 0];
-    const el = {
-      scrollIntoView: () => scrolled++,
-      focus: () => focused++,
-    } as unknown as HTMLElement;
-    await PS.focusFeedbackEntry(
-      mkFb("fb-1", null, "resolved"),
-      undefined,
-      undefined,
-      {
-        querySelector: <E extends HTMLElement>(s: string) =>
-          s === "#review-feedback-fb-1" ? (el as E) : null,
-      },
-      () => opened++,
-    );
-    expect([opened, scrolled, focused]).toEqual([1, 1, 1]);
-
     expect(
       PS.buildCriteriaMatrix(["A", "B"], [{ criterion: 1, status: "passed", evidence: "ok" }]),
     ).toEqual([
@@ -232,45 +209,24 @@ describe("review panel state, preview bridge, and media routes", () => {
     ]);
   });
 
-  test("preview bridge session, message parsing, isolated script, and media routes", async () => {
-    const session = createBridgeSession("/home");
-    const fakeEl = {} as Element;
-    expect(session.enterSelect("tok-1", "element", fakeEl)).toEqual({
-      kind: "waiting",
-      token: "tok-1",
-      selected: fakeEl,
-    });
-    expect(session.choose(fakeEl, "sel-1")).toEqual({
-      kind: "selected",
-      token: "tok-1",
-      selectionId: "sel-1",
-      selected: fakeEl,
-    });
-    const prevDoc = session.documentId();
-    expect([
-      session.invalidate("/next"),
-      session.documentId() !== prevDoc,
-      session.page(),
-      session.cancel(),
-    ]).toEqual([true, true, "/next", { kind: "attached", token: "tok-1" }]);
-
+  test("preview bridge message parsing, isolated script, and media routes", async () => {
     const [docId, selId] = [
       "11111111-1111-4111-8111-111111111111",
       "22222222-2222-4222-8222-222222222222",
     ];
     expect([
-      PS.parsePreviewBridgeMessage({
+      PS.parseReviewBridgeMessage({
         type: "kabiro-review-ready",
         documentId: docId,
         page: "/app",
       }),
-      PS.parsePreviewBridgeMessage({
+      PS.parseReviewBridgeMessage({
         type: "kabiro-review-ready",
         documentId: "bad",
         page: "/app",
       }),
     ]).toEqual([{ type: "ready", documentId: docId, page: "/app" }, null]);
-    const sel = PS.parsePreviewBridgeMessage({
+    const sel = PS.parseReviewBridgeMessage({
       type: "kabiro-review-selection",
       selectionId: selId,
       documentId: docId,
@@ -287,7 +243,7 @@ describe("review panel state, preview bridge, and media routes", () => {
     const windowTarget = new EventTarget();
     const makeEl = (tag: string) => {
       const children: unknown[] = [];
-      const el: Record<string, unknown> = {
+      return {
         tagName: tag.toUpperCase(),
         dataset: {},
         style: {},
@@ -308,7 +264,6 @@ describe("review panel state, preview bridge, and media routes", () => {
         }),
         querySelectorAll: () => [],
       };
-      return el;
     };
     const fakeParent = {
       postMessage: (data: Record<string, unknown>, origin: string) =>

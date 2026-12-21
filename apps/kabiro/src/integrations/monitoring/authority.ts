@@ -60,13 +60,13 @@ async function resolveShared(
   if (!connection) throw new CommandError("not-found", "MCP connection not found");
   const [, revision] = await Promise.all([
     library.usableIn(db, connection, projectId, userId),
-    library.revisionIn(db, connection.revisionId),
+    library.definitionIn(db, connection.id),
   ]);
   if (!revision.content.roles.includes("planning") || !revision.content.roles.includes("build"))
     throw new CommandError("conflict", "Enable this source for both planning and Build work");
   const tools = filterAllowedTools(connection.tools, connection.allowedTools);
   if (!tools.length) throw new CommandError("conflict", "Enable at least one source tool first");
-  return { connectionId, revisionId: connection.revisionId, tools, required };
+  return { connectionId, tools, required };
 }
 
 const resolveRetained = (

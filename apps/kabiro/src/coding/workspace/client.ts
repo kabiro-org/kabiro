@@ -1,4 +1,4 @@
-import { createSignal } from "solid-js";
+import { createRoot, createSignal, runWithOwner } from "solid-js";
 import { formatUuidV5 } from "#domain/schema-primitives";
 
 export type LocalConnectRequest = {
@@ -13,7 +13,9 @@ export type LocalConnectRequest = {
 type ConnectState = { open: boolean; target: LocalConnectRequest | undefined };
 let connectSignals: ReturnType<typeof createSignal<ConnectState>> | undefined;
 function getConnectSignals() {
-  connectSignals ??= createSignal<ConnectState>({ open: false, target: undefined });
+  connectSignals ??= runWithOwner(null, () =>
+    createRoot(() => createSignal<ConnectState>({ open: false, target: undefined })),
+  );
   return connectSignals;
 }
 

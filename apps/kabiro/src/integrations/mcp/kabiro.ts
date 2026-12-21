@@ -26,12 +26,7 @@ const createTicketSchema = z.strictObject({
 });
 
 type ActionCitation = { source: "ticket" | "epic"; id: string; label: string; reference: number };
-type TurnActionResult<Outcome> = {
-  outcome: Outcome;
-  kind: string;
-  body: string;
-  citations: ActionCitation[];
-};
+type TurnActionResult<O> = { outcome: O; kind: string; body: string; citations: ActionCitation[] };
 type KabiroTurn = Pick<
   ActiveRun,
   "id" | "kind" | "projectId" | "ticketId" | "conversationId" | "userId"
@@ -105,23 +100,22 @@ async function loadEpic(db: DbExecutor, projectId: string, epicId: string) {
   return row;
 }
 
-async function commitTurnNotice<Outcome>(
+async function commitTurnNotice<O>(
   database: ReturnType<typeof createDatabase>,
   turn: KabiroTurn,
   key: string,
   signal: AbortSignal,
-  execute: (db: DbExecutor) => Promise<TurnActionResult<Outcome>>,
+  execute: (db: DbExecutor) => Promise<TurnActionResult<O>>,
   forbidden = "Action requires an active personal Project chat.",
-): Promise<Outcome> {
+): Promise<O> {
   if (!isPersonalPlanChat(turn) || !turn.conversationId)
     throw new CommandError("forbidden", forbidden);
   const convId = turn.conversationId;
-  if (!activeRuns.get(turn.id))
-    throw new CommandError("forbidden", "Kabiro action no longer owns this conversation.");
+  const lostMsg = "Kabiro action no longer owns this conversation.";
+  if (!activeRuns.get(turn.id)) throw new CommandError("forbidden", lostMsg);
   signal.throwIfAborted();
   return database.db.transaction(async (tx) => {
-    if (!activeRuns.get(turn.id))
-      throw new CommandError("forbidden", "Kabiro action no longer owns this conversation.");
+    if (!activeRuns.get(turn.id)) throw new CommandError("forbidden", lostMsg);
     const entry = await execute(tx);
     await appendConversationEntry(tx, convId, {
       kind: "agent-message",
@@ -149,11 +143,8 @@ export function createKabiroTicketCommand(database: ReturnType<typeof createData
     const input = createTicketSchema.parse(value);
     signal.throwIfAborted();
     const run = activeRuns.get(turnID);
-    if (!run)
-      throw new CommandError(
-        "forbidden",
-        "Ticket creation requires an active personal Project chat.",
-      );
+    const msg = "Ticket creation requires an active personal Project chat.";
+    if (!run) throw new CommandError("forbidden", msg);
     return commitTurnNotice(
       database,
       run,
@@ -174,51 +165,8 @@ export function createKabiroTicketCommand(database: ReturnType<typeof createData
           citations: cite("ticket", outcome.id, outcome.title),
         };
       },
-      "Ticket creation requires an active personal Project chat.",
+      msg,
     );
-  };
-}
-
-async function loadWorkerStatus(input: KabiroMCPInput, ticketId: string) {
-  const developer = (await input.canDevelop?.()) ?? false;
-  const row = await loadTicket(input.database.db, input.turn.projectId, ticketId);
-  const ticketRow = { id: row.id, title: row.title, state: row.state, updatedAt: row.updatedAt };
-  input.observedTicket?.(row.id);
-  if (!hasStartedWorker(row))
-    return { ticket: ticketRow, worker: null, observedAt: new Date().toISOString() };
-  const liveRun = activeRuns.byChange(row.id) ?? activeRuns.byTicket(row.id);
-  const { latestVerification: lv, latestReview: lr } = await readLatestChangeChecks(
-    input.database.db,
-    row.id,
-  );
-  return {
-    ticket: ticketRow,
-    worker: {
-      changeId: row.id,
-      state: row.deliveryState ?? "building",
-      ...(developer ? { branchName: row.branchName, baseSha: row.baseSha } : {}),
-      failure: row.deliveryError,
-      createdAt: row.createdAt,
-      latestTurn: liveRun
-        ? {
-            id: liveRun.id,
-            state: "running",
-            summary: null,
-            updatedAt: new Date(liveRun.startedAt).toISOString(),
-          }
-        : null,
-      latestVerification: lv
-        ? {
-            state: lv.state,
-            ...(developer ? { commitSha: lv.commitSha } : {}),
-            completedAt: lv.completedAt?.toISOString() ?? null,
-          }
-        : null,
-      latestReview: lr
-        ? { id: lr.reviewID, state: lr.state, completedAt: lr.completedAt?.toISOString() ?? null }
-        : null,
-    },
-    observedAt: new Date().toISOString(),
   };
 }
 
@@ -253,7 +201,57 @@ export function createKabiroTools(input: KabiroMCPInput): Record<string, ModelTo
     readWorkerStatus: def(
       "Read the current execution status of a Ticket's Worker (active Change, latest build turn, verification and independent review state). Read-only.",
       z.strictObject({ ticketId: z.uuid() }),
-      ({ ticketId }) => loadWorkerStatus(input, ticketId),
+      async ({ ticketId }) => {
+        const developer = (await input.canDevelop?.()) ?? false;
+        const row = await loadTicket(database.db, pid, ticketId);
+        const ticketRow = {
+          id: row.id,
+          title: row.title,
+          state: row.state,
+          updatedAt: row.updatedAt,
+        };
+        input.observedTicket?.(row.id);
+        const observedAt = new Date().toISOString();
+        if (!hasStartedWorker(row)) return { ticket: ticketRow, worker: null, observedAt };
+        const liveRun = activeRuns.byChange(row.id) ?? activeRuns.byTicket(row.id);
+        const { latestVerification: lv, latestReview: lr } = await readLatestChangeChecks(
+          database.db,
+          row.id,
+        );
+        return {
+          ticket: ticketRow,
+          worker: {
+            changeId: row.id,
+            state: row.deliveryState ?? "building",
+            ...(developer ? { branchName: row.branchName, baseSha: row.baseSha } : {}),
+            failure: row.deliveryError,
+            createdAt: row.createdAt,
+            latestTurn: liveRun
+              ? {
+                  id: liveRun.id,
+                  state: "running",
+                  summary: null,
+                  updatedAt: new Date(liveRun.startedAt).toISOString(),
+                }
+              : null,
+            latestVerification: lv
+              ? {
+                  state: lv.state,
+                  ...(developer ? { commitSha: lv.commitSha } : {}),
+                  completedAt: lv.completedAt?.toISOString() ?? null,
+                }
+              : null,
+            latestReview: lr
+              ? {
+                  id: lr.reviewID,
+                  state: lr.state,
+                  completedAt: lr.completedAt?.toISOString() ?? null,
+                }
+              : null,
+          },
+          observedAt,
+        };
+      },
     ),
     readProjectReleases: def(
       "Read this Project's confirmed releases and version-bump suggestions to help prepare a release. Read-only.",
@@ -499,11 +497,7 @@ export function createKabiroTools(input: KabiroMCPInput): Record<string, ModelTo
         });
         return {
           kind: "route-to-ticket",
-          outcome: {
-            routedTo: "ticket-planning-thread",
-            ticketId: target.id,
-            title: target.title,
-          },
+          outcome: { routedTo: "ticket-planning-thread", ticketId: target.id, title: target.title },
           body: `Added note to **${escMd(target.title)}** thread.[^1]`,
           citations: cite("ticket", target.id, target.title),
         };
@@ -526,12 +520,7 @@ export function createKabiroTools(input: KabiroMCPInput): Record<string, ModelTo
       await coordinator.stopWorker(target.id);
       return commit(parsed.key, async () => ({
         kind: "stop-worker",
-        outcome: {
-          stopped: true,
-          ticketId: target.id,
-          title: target.title,
-          changeId: target.id,
-        },
+        outcome: { stopped: true, ticketId: target.id, title: target.title, changeId: target.id },
         body: `Requested stop for **${escMd(target.title)}** worker.[^1]`,
         citations: cite("ticket", target.id, target.title),
       }));

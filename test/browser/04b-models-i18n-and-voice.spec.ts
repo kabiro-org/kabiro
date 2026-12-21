@@ -2,7 +2,7 @@ import { expect } from "@playwright/test";
 import type { ModelConnectionView } from "#domain/models";
 import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { chooseSettingsPage, test } from "../fixtures/browser-test";
-import { browserFunction, mockKabiroFunctions, serverCall } from "../fixtures/server-functions";
+import { browserRpc, mockKabiroRpc, unwrapRpc } from "../fixtures/rpc";
 import {
   createBrowserSession,
   expectNoHorizontalOverflow,
@@ -27,7 +27,7 @@ test.describe("Model settings", () => {
   }) => {
     await page.setViewportSize({ width: 1280, height: 720 });
     const models = ["kabiro-planning-model", "kabiro-coding-model"];
-    await mockKabiroFunctions(page, {
+    await mockKabiroRpc(page, {
       models: {
         get: async () =>
           makeModelView({
@@ -77,7 +77,7 @@ test.describe("Model settings", () => {
     test.setTimeout(60_000);
     await page.setViewportSize({ width: 1440, height: 960 });
     const settings = await openKabiroModels(page);
-    const connections = await serverCall(browserFunction(page, "getModelConnections", undefined));
+    const connections = await unwrapRpc(browserRpc(page, "getModelConnections", undefined));
     await expect(settings.locator(".settings-content details")).toHaveCount(0);
     for (const role of connections.roles) {
       const expected = role.active?.modelId ?? "Not configured";
@@ -120,7 +120,7 @@ test.describe("Model settings", () => {
     let conflict = false;
     const connectionID = crypto.randomUUID();
     const writes: unknown[] = [];
-    await mockKabiroFunctions(page, {
+    await mockKabiroRpc(page, {
       models: {
         catalogue: async () =>
           makeCatalogue({
@@ -137,12 +137,12 @@ test.describe("Model settings", () => {
             roles: [
               {
                 role: "planning",
-                active: { connectionID, version: 1, modelId: "plan" },
+                active: { connectionID, modelId: "plan" },
                 check: null,
               },
               {
                 role: "build",
-                active: { connectionID, version: 1, modelId: "gpt-6.1-sol" },
+                active: { connectionID, modelId: "gpt-6.1-sol" },
                 check: null,
               },
             ],
@@ -203,7 +203,7 @@ test.describe("Model settings", () => {
     let saved: ModelConnectionView | undefined;
     const writes: Array<{ commandID: string }> = [];
     let roleCalls = 0;
-    await mockKabiroFunctions(page, {
+    await mockKabiroRpc(page, {
       models: {
         get: async () =>
           makeModelView({
@@ -335,11 +335,13 @@ test.describe("i18n and Voice dictation", () => {
     const accountButton = page.getByRole("button", { name: /^(Account menu for|Kontomenü für)/ });
     await accountButton.click();
     await expect(page.getByRole("group", { name: "Darstellung", exact: true })).toBeVisible();
+    await expect(page.locator("#profile-popover .dock-mcp-section code")).toContainText("/api/mcp");
     await page.keyboard.press("Escape");
 
     await page.keyboard.press("ControlOrMeta+k");
     const paletteInput = page.locator(".command-palette input");
     await expect(paletteInput).toBeVisible();
+    await expect(page.locator(".command-palette-empty")).toBeHidden();
     await paletteInput.fill("Sprache");
     await expect(page.getByText("Sprache: Deutsch", { exact: true })).toBeVisible();
     await page.keyboard.press("Escape");
@@ -354,6 +356,9 @@ test.describe("i18n and Voice dictation", () => {
       .locator("#profile-popover")
       .getByRole("button", { name: /Einstellungen/ })
       .click();
+    await expect(
+      page.locator(".settings-sidebar").getByRole("button", { name: "Einrichtung", exact: true }),
+    ).toHaveCount(0);
     await chooseSettingsPage(page, "Profil & Sicherheit");
     await expect(page.getByRole("combobox", { name: "Sprache", exact: true })).toBeVisible();
     await expectNoHorizontalOverflow(page);

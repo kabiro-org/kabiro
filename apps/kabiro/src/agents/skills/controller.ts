@@ -1,25 +1,15 @@
 import { createHash } from "node:crypto";
 import { and, eq, inArray, isNotNull, or } from "drizzle-orm";
+import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
-import {
-  getLibraryItemIn,
-  listVisibleLibraryChoicesIn,
-  listVisibleSkillsIn,
-  saveLibraryChoiceIn,
-  upsertLibraryRevisionIn,
-} from "#db/library-item";
+import { listVisibleLibraryChoicesIn, listVisibleSkillsIn } from "#db/library-item";
 import { authUser, libraryChoice, libraryItem, ticket } from "#db/schema";
-import { resolveScopedChoice } from "#domain/schema-primitives";
 import {
-  canEditLibraryEntry,
-  canManageLibraryScope,
   type LibraryCapabilities,
   librarySkillAssignments,
-  type SkillContent,
   type SkillLibraryView,
   type SkillRevision,
   type SkillRole,
-  type SkillScope,
   skillChoiceInput,
   skillContentInput,
   skillLibrarySaveInput,
@@ -29,46 +19,33 @@ import {
 import { libraryCapabilitiesIn, projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { activeRuns } from "../active-runs";
+import { canEditLibraryEntry, chooseLibraryItemIn, saveLibraryItemIn } from "./library-core";
 import { starterSkills } from "./starters";
 
 const starterSkillIds = starterSkills.map((s) => s.id);
 const skillRevisionColumns = {
-  id: libraryItem.currentRevisionId,
+  id: libraryItem.id,
   revision: libraryItem.latestRevision,
   content: libraryItem.currentContent,
-  digest: libraryItem.currentContentDigest,
 };
+const { key, name, description, roles, manualOnly, origin, review } = skillContentInput.shape;
+const skillSummarySchema = z.object({ key, name, description, roles, manualOnly, origin, review });
+const revisionMetaSchema = skillRevisionInput.omit({ content: true });
 
-export const hashSkillContent = (content: SkillContent) =>
-  createHash("sha256").update(JSON.stringify(content)).digest("hex");
-
-const parseSkillRevisionRow = (row: {
-  id: string | null;
-  revision: number;
-  content: unknown;
-  digest: string | null;
-}): SkillRevision =>
-  skillRevisionInput.parse({ ...row, content: skillContentInput.parse(row.content) });
-
-async function authorizeSkillScopeIn(
-  db: DbExecutor,
-  userId: string,
-  scope: SkillScope,
-  projectId?: string,
-) {
-  const access = await libraryCapabilitiesIn(db, userId, projectId);
-  if (!canManageLibraryScope(access, scope, projectId))
-    throw new CommandError(
-      "forbidden",
-      scope === "system"
-        ? "Kabiro administrator access required"
-        : "Project manager access required",
-    );
-}
+const parseSkillRevisionRow = (
+  row: { id: string; revision: number; content: unknown },
+  summaryOnly = false,
+): SkillRevision =>
+  summaryOnly
+    ? {
+        ...revisionMetaSchema.parse(row),
+        content: { ...skillSummarySchema.parse(row.content), instructions: "", references: [] },
+      }
+    : skillRevisionInput.parse({ ...row, content: skillContentInput.parse(row.content) });
 
 async function seedStarterSkillsIn(db: DbExecutor, userId: string) {
   if (!starterSkillIds.length) return;
-  const existingIds = new Set(
+  const existing = new Set(
     (
       await db
         .select({ id: libraryItem.id })
@@ -76,7 +53,7 @@ async function seedStarterSkillsIn(db: DbExecutor, userId: string) {
         .where(and(eq(libraryItem.kind, "skill"), inArray(libraryItem.id, starterSkillIds)))
     ).map((r) => r.id),
   );
-  const missing = starterSkills.filter((s) => !existingIds.has(s.id));
+  const missing = starterSkills.filter((s) => !existing.has(s.id));
   if (!missing.length) return;
   const [admin] = await db
     .select({ id: authUser.id })
@@ -93,9 +70,7 @@ async function seedStarterSkillsIn(db: DbExecutor, userId: string) {
         kind: "skill",
         scope: "system",
         latestRevision: 1,
-        currentRevisionId: starter.revisionId,
         currentContent: starter.content,
-        currentContentDigest: hashSkillContent(starter.content),
         currentCreatedBy: authorId,
       })
       .onConflictDoNothing()
@@ -112,7 +87,6 @@ async function seedStarterSkillsIn(db: DbExecutor, userId: string) {
             userId: null,
             role,
             state: "enable" as const,
-            revisionId: null,
             version: 0,
             createdBy: authorId,
           })),
@@ -138,46 +112,34 @@ async function viewSkillLibraryIn(
       projectId,
     )
   ).map(({ libraryId, choice: { scope, role, state } }) => ({ libraryId, scope, role, state }));
-  const entries = visible.flatMap((library) => {
-    if (!library.currentRevisionId || !library.currentContent || !library.currentContentDigest)
-      return [];
-    const contentInput = summaryOnly
-      ? {
-          ...(library.currentContent as Record<string, unknown>),
-          instructions: "summary",
-          references: [],
-        }
-      : library.currentContent;
-    const parsed = parseSkillRevisionRow({
-      id: library.currentRevisionId,
-      revision: library.latestRevision,
-      content: contentInput,
-      digest: library.currentContentDigest,
-    });
-    const current = summaryOnly
-      ? {
-          ...parsed,
-          content: { ...parsed.content, instructions: "", references: [] },
-        }
-      : parsed;
-    return [
-      {
-        id: library.id,
-        scope: skillScopeInput.parse(library.scope),
-        ownerId: library.ownerId,
-        projectId: library.projectId,
-        editable: canEditLibraryEntry(library, userId, access),
-        current,
-      },
-    ];
-  });
+  const entries = visible.flatMap((library) =>
+    library.currentContent
+      ? [
+          {
+            id: library.id,
+            scope: skillScopeInput.parse(library.scope),
+            ownerId: library.ownerId,
+            projectId: library.projectId,
+            editable: canEditLibraryEntry(library, userId, access),
+            current: parseSkillRevisionRow(
+              {
+                id: library.id,
+                revision: library.latestRevision,
+                content: library.currentContent,
+              },
+              summaryOnly,
+            ),
+          },
+        ]
+      : [],
+  );
   return { ...access, choices, entries };
 }
 
 export function createSkillController(database: ReturnType<typeof createDatabase>) {
   let startersSeeded = false;
   let seedingPromise: Promise<void> | undefined;
-  const ensureStartersCommitted = (userId: string): Promise<void> => {
+  const ensureStarters = (userId: string): Promise<void> => {
     if (startersSeeded) return Promise.resolve();
     if (!seedingPromise) {
       seedingPromise = database.db
@@ -207,74 +169,50 @@ export function createSkillController(database: ReturnType<typeof createDatabase
   const library = {
     viewIn,
     view: async (userId: string, projectId?: string, summaryOnly = false) => {
-      await ensureStartersCommitted(userId);
-      const access = await libraryCapabilitiesIn(database.db, userId, projectId);
-      return viewSkillLibraryIn(database.db, userId, projectId, access, summaryOnly);
+      await ensureStarters(userId);
+      return viewSkillLibraryIn(database.db, userId, projectId, undefined, summaryOnly);
     },
     save: (value: unknown, userId: string) =>
       database.db.transaction(async (db) => {
         const input = skillLibrarySaveInput.parse(value);
-        await authorizeSkillScopeIn(db, userId, input.scope, input.projectId);
-        const existing = await getLibraryItemIn(db, "skill", input.libraryId);
-        if (
-          existing &&
-          (existing.scope !== input.scope ||
-            (existing.scope === "personal" && existing.ownerId !== userId) ||
-            (existing.scope === "project" && existing.projectId !== input.projectId))
-        )
-          throw new CommandError("not-found", "Skill not found");
-        const saved = await upsertLibraryRevisionIn(db, "skill", {
-          ...input,
-          expectedRevision: existing?.latestRevision ?? 0,
+        const item = await saveLibraryItemIn(db, "skill", {
+          libraryId: input.libraryId,
+          expectedRevision: input.expectedRevision,
+          scope: input.scope,
+          projectId: input.projectId,
           userId,
           storedContent: input.content,
-          digest: hashSkillContent(input.content),
         });
-        if (saved.status === "conflict")
-          throw new CommandError("conflict", "This skill changed elsewhere. Reload before saving.");
-        return { libraryId: saved.item.id, revisionId: input.revisionId };
+        return { libraryId: item.id, revision: item.latestRevision };
       }),
     choose: (value: unknown, userId: string, projectId?: string) =>
       database.db.transaction(async (db) => {
         const input = skillChoiceInput.parse(value);
         if (projectId && input.projectId !== projectId)
           throw new CommandError("conflict", "Skill choice Project does not match its context");
-        await authorizeSkillScopeIn(db, userId, input.scope, input.projectId);
-        if (input.scope !== "system" && !input.projectId)
-          throw new CommandError("conflict", "Select a Project for skill choices");
-        if (input.state === "required" && input.scope === "personal")
-          throw new CommandError("conflict", "Only managers can require a skill");
-        const view = await viewSkillLibraryIn(db, userId, input.projectId);
+        const view = await viewSkillLibraryIn(db, userId, input.projectId, undefined, true);
         const entry = view.entries.find((item) => item.id === input.libraryId);
-        if (
-          !entry ||
-          (input.scope === "system" && entry.scope !== "system") ||
-          (input.scope === "project" && entry.scope === "personal")
-        )
-          throw new CommandError("not-found", "Skill is unavailable at this scope");
-        const parents = view.choices.filter(
-          (item) =>
-            item.scope !== input.scope && (input.scope === "personal" || item.scope === "system"),
-        );
-        if (resolveScopedChoice(parents, entry.id, input.role)?.state === "required")
-          throw new CommandError("conflict", "This skill is required by an inherited rule");
-        if (!entry.current.content.roles.includes(input.role))
-          throw new CommandError("conflict", "Select an available role for this skill");
-        await saveLibraryChoiceIn(db, { ...input, userId, deleteOnInherit: true });
+        await chooseLibraryItemIn(db, "skill", {
+          ...input,
+          userId,
+          deleteOnInherit: true,
+          entry: entry
+            ? { id: entry.id, scope: entry.scope, roles: entry.current.content.roles }
+            : undefined,
+          choices: view.choices,
+        });
         return { saved: true };
       }),
-    inspect: (revisionId: string, userId: string, projectId?: string) =>
+    inspect: (id: string, userId: string, projectId?: string) =>
       database.db.transaction(async (db) => {
         await libraryCapabilitiesIn(db, userId, projectId);
-        const usedInActiveRun =
+        const active =
           Boolean(projectId) &&
           activeRuns
             .all()
             .some(
               (r) =>
-                r.projectId === projectId &&
-                r.ticketId !== null &&
-                r.skillRevisionIds.includes(revisionId),
+                r.projectId === projectId && r.ticketId !== null && r.skillRevisionIds.includes(id),
             );
         const [row] = await db
           .select(skillRevisionColumns)
@@ -282,8 +220,8 @@ export function createSkillController(database: ReturnType<typeof createDatabase
           .where(
             and(
               eq(libraryItem.kind, "skill"),
-              eq(libraryItem.currentRevisionId, revisionId),
-              ...(usedInActiveRun
+              eq(libraryItem.id, id),
+              ...(active
                 ? []
                 : [
                     or(
@@ -318,8 +256,8 @@ export function createSkillController(database: ReturnType<typeof createDatabase
           context.personal !== false,
         );
         return {
-          revisionIds: assignments.map((i) => i.revisionId),
-          requiredRevisionIds: assignments.filter((i) => i.required).map((i) => i.revisionId),
+          revisionIds: assignments.map((i) => i.id),
+          requiredRevisionIds: assignments.filter((i) => i.required).map((i) => i.id),
         };
       } catch (error) {
         throw new CommandError(
@@ -336,7 +274,7 @@ export function createSkillController(database: ReturnType<typeof createDatabase
       const rows = await (tx ?? database.db)
         .select(skillRevisionColumns)
         .from(libraryItem)
-        .where(and(eq(libraryItem.kind, "skill"), inArray(skillRevisionColumns.id, ids)));
+        .where(and(eq(libraryItem.kind, "skill"), inArray(libraryItem.id, ids)));
       const byId = new Map(rows.map((row) => [row.id, parseSkillRevisionRow(row)] as const));
       return ids.map((id) => {
         const rev = byId.get(id);

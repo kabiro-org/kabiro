@@ -2,7 +2,7 @@ import { expect } from "@playwright/test";
 import type { SetupInspectionView } from "#domain/project";
 import { test } from "../fixtures/browser-test";
 import { seedKnowledgePage } from "../fixtures/integration-helpers";
-import { mockKabiroFunctions } from "../fixtures/server-functions";
+import { mockKabiroRpc } from "../fixtures/rpc";
 import {
   createBrowserSession,
   expectNoHorizontalOverflow,
@@ -27,7 +27,7 @@ for (const device of SETUP_VIEWPORT_DEVICES) {
       page,
     }) => {
       const projectID = crypto.randomUUID();
-      await mockKabiroFunctions(page, {
+      await mockKabiroRpc(page, {
         setup: {
           controller: {
             create: async (
@@ -62,7 +62,7 @@ for (const device of SETUP_VIEWPORT_DEVICES) {
     }) => {
       const projectID = crypto.randomUUID();
       let checks = 0;
-      await mockKabiroFunctions(page, {
+      await mockKabiroRpc(page, {
         setup: {
           controller: {
             create: async (
@@ -85,7 +85,6 @@ for (const device of SETUP_VIEWPORT_DEVICES) {
               failure:
                 "Missing required configuration files: .kabiro/system.json. Open Kabiro's Orchestrator to author them.",
             }),
-            propose: async () => null,
             start: async (): Promise<SetupInspectionView> => {
               checks++;
               return {
@@ -203,7 +202,7 @@ test.describe("document lazy loading and live Wiki editing", () => {
       assets.filter((asset) => asset.bytes > 1024).every((asset) => asset.encoding === "br"),
     ).toBe(true);
     expect(assets.every((asset) => asset.cache.includes("immutable"))).toBe(true);
-    expect((await page.request.get("/server/entry.js")).status()).toBe(404);
+    expect((await page.request.get("/assets/missing.js")).status()).toBe(404);
   });
 
   test("Wiki edits persist to PostgreSQL across reload without triggering AI inference", async ({

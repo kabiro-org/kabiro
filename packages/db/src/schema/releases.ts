@@ -13,8 +13,7 @@ import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 
-type ReleaseState =
-  "pending" | "dispatching" | "running" | "checking" | "publishing" | "published" | "failed";
+type ReleaseState = "running" | "published" | "failed";
 
 export const projectRelease = kabiroSchema.table(
   "project_release",
@@ -28,7 +27,7 @@ export const projectRelease = kabiroSchema.table(
     commitSha: text("commit_sha").notNull(),
     contract: jsonb("contract"),
     notes: text("notes").notNull(),
-    state: text("state").$type<ReleaseState>().default("pending").notNull(),
+    state: text("state").$type<ReleaseState>().default("running").notNull(),
     createdBy: uuid("created_by")
       .notNull()
       .references(() => authUser.id),
@@ -43,17 +42,13 @@ export const projectRelease = kabiroSchema.table(
     runnerUuid: text("runner_uuid"),
     runnerToken: text("runner_token"),
     jobHandle: text("job_handle"),
-    actorName: text("actor_name"),
-    actorState: text("actor_state").$type<"starting" | "ready" | "stopped" | "failed">(),
     attemptCompletedAt: timestamp("attempt_completed_at", { withTimezone: true }),
     failure: text("failure"),
   },
   (t) => [
     uniqueIndex("project_release_one_active")
       .on(t.projectId)
-      .where(
-        sql`${t.state} = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text, 'checking'::text, 'publishing'::text]) AND ${t.endedAt} IS NULL`,
-      ),
+      .where(sql`${t.state} = 'running'::text AND ${t.endedAt} IS NULL`),
     index("project_release_project_published_idx").on(t.projectId, t.publishedAt, t.id),
     unique("project_release_project_id_version_key").on(t.projectId, t.version),
     unique("project_release_command_id_key").on(t.commandId),

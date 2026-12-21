@@ -26,7 +26,7 @@ import {
 } from "./context";
 import type { ConversationView } from "./contracts";
 import { resolveTechnicalDesignModel } from "./controller";
-import { createProjectStreamRuntime, projectResponseStream } from "./response-stream";
+import { projectResponseStream } from "./response-stream";
 import { createConversationService } from "./service";
 import {
   canAdvanceInterviewRound,
@@ -218,8 +218,8 @@ describe("orchestrator citations, context, structured output, adapter & streamin
     ]).toEqual(["general", "interview", "technical", false, "de"]);
 
     const [buildC, planC]: [ModelConnectionReference, ModelConnectionReference] = [
-      { connectionID: uid(), version: 2 },
-      { connectionID: uid(), version: 1 },
+      { connectionID: uid() },
+      { connectionID: uid() },
     ];
     const mkDeps = (buildErr: boolean) =>
       ({
@@ -270,7 +270,6 @@ describe("orchestrator citations, context, structured output, adapter & streamin
       projectId: "owned",
       mode: "plan",
       version: 1,
-      contextId: null,
       entries: [],
     };
     const turnId = uid();
@@ -278,10 +277,8 @@ describe("orchestrator citations, context, structured output, adapter & streamin
       projectResponseStream(
         async (obs) => {
           obs.admitted(turnId);
-          for (const text of ["Hello", "Hello, world", "Rewritten"]) {
-            obs.answerText(turnId, text);
-            await Bun.sleep(5);
-          }
+          obs.progress?.(turnId, { phase: "searching", completedLookups: 0 });
+          obs.answerText(turnId, "Final answer");
           return conversation;
         },
         new AbortController().signal,
@@ -290,19 +287,10 @@ describe("orchestrator citations, context, structured output, adapter & streamin
     );
     expect(events).toEqual([
       { type: "admitted", turnId },
-      { type: "answer", turnId, text: "Hello" },
-      { type: "answer-delta", turnId, delta: ", world" },
-      { type: "answer", turnId, text: "Rewritten" },
+      { type: "progress", turnId, progress: { phase: "searching", completedLookups: 0 } },
+      { type: "answer", turnId, text: "Final answer" },
       { type: "complete", conversation },
     ]);
-
-    const rt = createProjectStreamRuntime();
-    const seen: unknown[] = [];
-    const unsub = rt.subscribeProgress(turnId, (v) => seen.push(v));
-    rt.publishProgress(turnId, { phase: "searching", completedLookups: 0 });
-    unsub();
-    rt.shutdown();
-    expect(seen).toEqual([{ phase: "searching", completedLookups: 0 }]);
 
     const svc = createConversationService({
       requireProject: async () => {},
@@ -419,7 +407,7 @@ describe("orchestrator citations, context, structured output, adapter & streamin
     });
     const iv = await callAgent(ivSrv.url, {
       requirementsInterview: true,
-      skills: [{ id: uid(), revision: 1, digest: "a".repeat(64), content: skill }],
+      skills: [{ id: uid(), revision: 1, content: skill }],
     });
     expect(
       iv.kind === "question" && iv.question.type === "single-select" && iv.question.allowCustom,

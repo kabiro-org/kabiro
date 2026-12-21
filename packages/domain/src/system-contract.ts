@@ -1,44 +1,34 @@
 import { z } from "zod";
-import {
-  APP_ID_RE,
-  commandArgv,
-  nonEmpty,
-  parseJsonContract,
-  trimmed,
-  trimmedOpt,
-} from "./schema-primitives";
+import { nonEmpty, trimmed, trimmedOpt, utf8Bytes } from "./schema-primitives";
 
 const appID = z
   .string()
-  .regex(APP_ID_RE)
+  .regex(/^[a-z][a-z0-9-]{0,26}$/)
   .refine((v) => !["agent", "ide", "terminal", "verification"].includes(v), {
     message: "App id is reserved by Kabiro",
   });
-
 const healthPath = nonEmpty(256).refine(
   (v) => v.startsWith("/") && !v.startsWith("//") && !v.includes("?") && !v.includes("#"),
   { message: "Health path must be one absolute path without query or fragment" },
 );
-
-const COMPONENT_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
-const SAFE_REPO_PATH_SEGMENT = /^[a-zA-Z0-9._@$[\]()+-]+$/;
-
-const isSafeSystemRepoPath = (raw: string): boolean => {
+const commandArgv = z
+  .array(
+    nonEmpty(1_024).refine((v) => !v.includes("\0"), { message: "Command contains a null byte" }),
+  )
+  .min(1)
+  .max(32);
+const componentId = (msg: string) => z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/, msg);
+const safeRepoPath = trimmed(240).refine((raw) => {
   const clean = raw.replace(/\/+$/, "");
   if (!clean || clean.length > 240 || clean.startsWith("/") || /[\\\0]/.test(clean)) return false;
   const parts = clean.split("/");
   return (
     parts.length <= 16 &&
-    parts.every((seg) => Boolean(seg) && !/^\.+$/.test(seg) && SAFE_REPO_PATH_SEGMENT.test(seg))
+    parts.every(
+      (seg) => Boolean(seg) && !/^\.+$/.test(seg) && /^[a-zA-Z0-9._@$[\]()+-]+$/.test(seg),
+    )
   );
-};
-
-const safeRepoPath = trimmed(240).refine(
-  isSafeSystemRepoPath,
-  "Path must be a clean repository-relative path without traversal",
-);
-
-const componentId = (msg: string) => z.string().regex(COMPONENT_ID_RE, msg);
+}, "Path must be a clean repository-relative path without traversal");
 
 const systemArchitectureSchema = z.strictObject({
   summary: trimmed(240),
@@ -71,6 +61,54 @@ const systemArchitectureSchema = z.strictObject({
 });
 export type SystemArchitecture = z.output<typeof systemArchitectureSchema>;
 
+function validateArchitecture(
+  arch: SystemArchitecture,
+  appIds: ReadonlySet<string>,
+  fail: (msg: string, path: (string | number)[]) => void,
+) {
+  const compIds = new Set<string>();
+  arch.components.forEach((c, i) => {
+    if (compIds.has(c.id))
+      fail(`Architecture component id "${c.id}" is duplicated`, [
+        "architecture",
+        "components",
+        i,
+        "id",
+      ]);
+    if (c.appId && !appIds.has(c.appId))
+      fail(`Architecture component "${c.id}" references unknown appId "${c.appId}"`, [
+        "architecture",
+        "components",
+        i,
+        "appId",
+      ]);
+    compIds.add(c.id);
+  });
+  arch.connections.forEach((c, i) => {
+    if (c.from === c.to)
+      fail(`Architecture connection "${c.from}" cannot target itself`, [
+        "architecture",
+        "connections",
+        i,
+        "to",
+      ]);
+    if (!compIds.has(c.from))
+      fail(`Architecture connection references unknown source "${c.from}"`, [
+        "architecture",
+        "connections",
+        i,
+        "from",
+      ]);
+    if (!compIds.has(c.to))
+      fail(`Architecture connection references unknown target "${c.to}"`, [
+        "architecture",
+        "connections",
+        i,
+        "to",
+      ]);
+  });
+}
+
 export const systemContract = z
   .strictObject({
     version: z.literal(1),
@@ -93,64 +131,38 @@ export const systemContract = z
   .superRefine((value, ctx) => {
     const fail = (message: string, path: (string | number)[]) =>
       ctx.addIssue({ code: "custom", message, path });
-    const ids = new Set<string>();
-    const ports = new Set<number>();
-    for (const [i, app] of value.apps.entries()) {
+    const [ids, ports] = [new Set<string>(), new Set<number>()];
+    value.apps.forEach((app, i) => {
       if (ids.has(app.id)) fail(`App id ${app.id} is duplicated`, ["apps", i, "id"]);
       if (ports.has(app.port)) fail(`App port ${app.port} is duplicated`, ["apps", i, "port"]);
       ids.add(app.id);
       ports.add(app.port);
-    }
+    });
     if (!ids.has(value.primaryApp)) fail("Primary App must name one declared App", ["primaryApp"]);
-    if (!value.architecture) return;
-    const compIds = new Set<string>();
-    for (const [i, c] of value.architecture.components.entries()) {
-      if (compIds.has(c.id))
-        fail(`Architecture component id "${c.id}" is duplicated`, [
-          "architecture",
-          "components",
-          i,
-          "id",
-        ]);
-      if (c.appId && !ids.has(c.appId))
-        fail(`Architecture component "${c.id}" references unknown appId "${c.appId}"`, [
-          "architecture",
-          "components",
-          i,
-          "appId",
-        ]);
-      compIds.add(c.id);
-    }
-    for (const [i, conn] of value.architecture.connections.entries()) {
-      if (conn.from === conn.to)
-        fail(`Architecture connection "${conn.from}" cannot target itself`, [
-          "architecture",
-          "connections",
-          i,
-          "to",
-        ]);
-      if (!compIds.has(conn.from))
-        fail(`Architecture connection references unknown source "${conn.from}"`, [
-          "architecture",
-          "connections",
-          i,
-          "from",
-        ]);
-      if (!compIds.has(conn.to))
-        fail(`Architecture connection references unknown target "${conn.to}"`, [
-          "architecture",
-          "connections",
-          i,
-          "to",
-        ]);
-    }
+    if (value.architecture) validateArchitecture(value.architecture, ids, fail);
   });
 
 export type SystemContract = z.output<typeof systemContract>;
-
 export class SystemContractError extends Error {
   override readonly name = "SystemContractError";
 }
 
-export const parseSystemContract = (content: string): SystemContract =>
-  parseJsonContract(content, ".kabiro/system.json", systemContract, SystemContractError);
+export function parseSystemContract(content: string): SystemContract {
+  if (utf8Bytes(content) > 64 * 1_024)
+    throw new SystemContractError(".kabiro/system.json exceeds 64 KiB");
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(content);
+  } catch {
+    throw new SystemContractError(".kabiro/system.json is not valid JSON");
+  }
+  const parsed = systemContract.safeParse(decoded);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    const loc = issue?.path.length ? ` at ${issue.path.join(".")}` : "";
+    throw new SystemContractError(
+      `.kabiro/system.json is invalid${loc}: ${issue?.message ?? "unknown error"}`,
+    );
+  }
+  return parsed.data;
+}

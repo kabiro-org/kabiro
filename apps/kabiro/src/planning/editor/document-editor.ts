@@ -1,4 +1,5 @@
 import type { Editor } from "@tiptap/core";
+import { CodeBlockLowlight } from "@tiptap/extension-code-block-lowlight";
 import { Image } from "@tiptap/extension-image";
 import { TableKit } from "@tiptap/extension-table";
 import { TaskItem } from "@tiptap/extension-task-item";
@@ -8,12 +9,7 @@ import type { Node as DocumentNode } from "@tiptap/pm/model";
 import { TextSelection, type Transaction } from "@tiptap/pm/state";
 import { StarterKit } from "@tiptap/starter-kit";
 import { type TranslationKey, t } from "../../app/i18n/client";
-import {
-  CalloutNode,
-  CodeBlockNode,
-  ToggleNode,
-  ToggleSummaryNode,
-} from "./document-editor-blocks";
+import { codeBlockHighlighter } from "./markdown";
 
 const ATTACHMENT_SRC_RE = /^\/api\/attachments\/[a-f0-9-]{36}$/i;
 type DocumentBlockSection = "basic" | "structure" | "ticket";
@@ -35,8 +31,6 @@ const BLOCKS = [
   ["numbered-list", "tickets.blockNumberedList", "basic", "1.", ["ordered", "list"]],
   ["checklist", "tickets.blockChecklist", "basic", "[]", ["todo", "tasks"]],
   ["quote", "tickets.blockQuote", "basic", ">", ["blockquote"]],
-  ["callout", "tickets.blockCallout", "structure", "[!]", ["note", "tip", "warning"]],
-  ["toggle", "tickets.blockToggle", "structure", "▸", ["collapse", "details"]],
   ["code-block", "tickets.blockCodeBlock", "structure", "```", ["snippet"]],
   ["table", "tickets.blockTable", "structure", undefined, []],
   ["divider", "tickets.blockDivider", "structure", "---", ["hr", "separator"]],
@@ -61,8 +55,6 @@ const ACTIVE_BLOCKS = [
   ["taskList", undefined, "checklist"],
   ["bulletList", undefined, "bullet-list"],
   ["orderedList", undefined, "numbered-list"],
-  ["callout", undefined, "callout"],
-  ["toggle", undefined, "toggle"],
   ["blockquote", undefined, "quote"],
   ["codeBlock", undefined, "code-block"],
 ] as const;
@@ -118,12 +110,10 @@ export function filterDocumentBlocks<T extends DocumentSlashItem>(
 ): T[] {
   const q = query.trim().toLocaleLowerCase();
   if (!q) return [...blocks];
-  return blocks.filter(
-    (b) =>
-      b.label.toLocaleLowerCase().includes(q) ||
-      b.id.toLocaleLowerCase().includes(q) ||
-      b.command?.replace(/^\//, "").toLocaleLowerCase().includes(q) ||
-      b.keywords?.some((k) => k.toLocaleLowerCase().includes(q)),
+  return blocks.filter((b) =>
+    [b.label, b.id, b.command?.replace(/^\//, ""), ...(b.keywords ?? [])].some((v) =>
+      v?.toLocaleLowerCase().includes(q),
+    ),
   );
 }
 
@@ -145,11 +135,8 @@ export function preserveDocumentSelection(transaction: Transaction, selection: T
 export function documentExtensions() {
   return [
     StarterKit.configure({ link: { openOnClick: false }, codeBlock: false }),
-    CodeBlockNode,
+    CodeBlockLowlight.configure({ lowlight: codeBlockHighlighter, defaultLanguage: "plaintext" }),
     Markdown,
-    CalloutNode,
-    ToggleSummaryNode,
-    ToggleNode,
     Image.extend({
       addNodeView:
         () =>
@@ -295,10 +282,7 @@ const sectionContent = (heading: string, checklist: boolean) => [
     : { type: "bulletList", content: [{ type: "listItem", content: [{ type: "paragraph" }] }] },
 ];
 
-const FORMAT_COMMANDS: Record<
-  Exclude<DocumentFormat, "image" | "file" | "callout" | "toggle">,
-  (c: Chain) => void
-> = {
+const FORMAT_COMMANDS: Record<Exclude<DocumentFormat, "image" | "file">, (c: Chain) => void> = {
   paragraph: (c) => void c.setParagraph().run(),
   "heading-1": (c) => void c.toggleHeading({ level: 1 }).run(),
   "heading-2": (c) => void c.toggleHeading({ level: 2 }).run(),
@@ -326,30 +310,5 @@ export function applyDocumentFormat(
   onChooseAttachment?: (imagesOnly: boolean) => void,
 ) {
   if (command === "image" || command === "file") return onChooseAttachment?.(command === "image");
-  const c = selectedChain(editor, selection);
-  if (command === "callout") {
-    if (editor.isActive("callout")) c.lift("callout").run();
-    else if (!c.wrapIn("callout", { kind: "note" }).run())
-      editor
-        .chain()
-        .focus()
-        .insertContent({
-          type: "callout",
-          attrs: { kind: "note" },
-          content: [{ type: "paragraph" }],
-        })
-        .run();
-    return;
-  }
-  if (command === "toggle") {
-    const pos = editor.state.selection.from;
-    c.insertContent({
-      type: "toggle",
-      attrs: { open: true },
-      content: [{ type: "toggleSummary" }, { type: "paragraph" }],
-    }).run();
-    editor.commands.setTextSelection(Math.min(pos + 1, editor.state.doc.content.size));
-    return;
-  }
-  FORMAT_COMMANDS[command](c);
+  FORMAT_COMMANDS[command](selectedChain(editor, selection));
 }

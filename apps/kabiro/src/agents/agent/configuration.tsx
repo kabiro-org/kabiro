@@ -5,7 +5,7 @@ import { librarySkillAssignments, type SkillLibraryView } from "#domain/skills-a
 import { t } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
-import { getProjectModels, getSkillLibrary } from "../../platform/server-functions/agents";
+import { rpc } from "../../platform/rpc/client";
 
 function resolveTurnNotice(
   turn: Pick<TurnObservation, "id" | "state" | "summary">,
@@ -36,18 +36,14 @@ export function AgentBlockers(props: {
 
   const modelsQuery = createAsyncRead<InheritedModelSettingsView, string>({
     scope: activeProjectID,
-    fetch: (projectID, signal) =>
-      getProjectModels({ data: projectID, ...(signal ? { signal } : {}) }),
+    fetch: (projectID, signal) => rpc.getProjectModels(projectID, signal),
     fallbackError: t("workspace.agentConfigCheckError"),
   });
 
   const skillsQuery = createAsyncRead<SkillLibraryView, string>({
     scope: activeProjectID,
     fetch: (projectID, signal) =>
-      getSkillLibrary({
-        data: { projectId: projectID, summaryOnly: true },
-        ...(signal ? { signal } : {}),
-      }),
+      rpc.getSkillLibrary({ projectId: projectID, summaryOnly: true }, signal),
     fallbackError: t("workspace.agentConfigCheckError"),
   });
 

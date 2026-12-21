@@ -10,8 +10,6 @@ import { CommandError } from "../../shared/command-error";
 
 const MAX_SSH_KEYS_PER_USER = 25;
 
-export type { UserSSHKeyView };
-
 export function createUserSSHKeys(database: ReturnType<typeof createDatabase>) {
   const { db } = database;
   return {
@@ -67,8 +65,7 @@ export function createUserSSHKeys(database: ReturnType<typeof createDatabase>) {
           "conflict",
           "This SSH public key is already registered on another account.",
         );
-      const id = crypto.randomUUID();
-      const now = new Date();
+      const [id, now] = [crypto.randomUUID(), new Date()];
       try {
         await db.insert(userSSHKey).values({
           id,

@@ -1,5 +1,4 @@
 import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { createKabiroAuth } from "#auth/server";
@@ -14,7 +13,6 @@ import { createBuildBrowserController } from "../../agents/agent/browser-control
 import { createBuildBrowserEndpoint } from "../../agents/agent/browser-endpoint";
 import { createCandidateReviewController } from "../../agents/agent/candidate-review";
 import { createAgentController } from "../../agents/agent/controller";
-import { createAttemptOpenCodeClient } from "../../agents/agent/opencode-adapter";
 import { createAgentService } from "../../agents/agent/service";
 import {
   createOrchestratorTriggerRouter,
@@ -89,10 +87,8 @@ import { createForgeAccessReconciliation } from "../access/forge";
 import { createRuntimeAccess } from "../access/runtime";
 import { createAccessRevocation, createAccessService } from "../access/service";
 import { createUserSSHKeys } from "../access/ssh-keys";
-import {
-  createKabiroContextBuilder,
-  createServerFunctionEndpoint,
-} from "../server-functions/endpoint";
+import { kabiroProcedures } from "../rpc/procedures";
+import { createRpcEndpoint } from "../rpc/server";
 import {
   scanRepositoryAdoption,
   validateAdoptionFiles,
@@ -101,7 +97,6 @@ import {
 import { createProjectSetupController } from "../setup/controller";
 import { createSetupInspection } from "../setup/inspection";
 import { createSetupReadiness } from "../setup/readiness";
-import { createRecordedOpenCodeUsage } from "../usage/api";
 import { createUsagePolicy } from "../usage/policy";
 import { kabiroBuildDirectory } from "./build-directory";
 import { readServerConfig } from "./config";
@@ -208,19 +203,22 @@ export async function createKabiroApplication() {
     );
   });
 
-  const [recordedUsage, relayDrain] = [createRecordedOpenCodeUsage(database), new Set<string>()];
   const reviewMedia = createReviewMedia(database);
   const attachmentStore = createAttachmentStore(database);
   const visualReview = createVisualReviewController(database, reviewMedia.bytes);
+  const substrateBrowsers = createSubstrateBrowsers(
+    database,
+    runtimeHub,
+    runtimeSecret,
+    nativeSetup,
+  );
   const buildBrowserController = createBuildBrowserController(
     database,
     runtimeSecret,
-    createSubstrateBrowsers(database, runtimeHub, runtimeSecret, nativeSetup),
+    substrateBrowsers,
   );
   browserRef = buildBrowserController;
-  const runtimeAccess = createRuntimeAccess(database, (m) => runtimeHub.revokeAccess(m), {
-    policy,
-  });
+  const runtimeAccess = createRuntimeAccess(database, (m) => runtimeHub.revokeAccess(m));
   const runtimeController = createRuntimeController(database, runtimeHub, runtimeSecret, {
     configuration: nativeSetup,
     stopCoding: async (changeID) => void (await refs.stopCoding(changeID)),
@@ -380,14 +378,13 @@ export async function createKabiroApplication() {
     signingKey: runtimeSecret,
     prepare: clarifyProjectInput,
   });
-  await Promise.all([projectAgentController.recover(), monitoringWorker.recover()]);
+  await monitoringWorker.recover();
 
   const systemTopologyController = createSystemTopologyController({
     database,
     forge: forgeClient,
     forgeOwner: owner,
     mcpConnections,
-    runtimeHub,
   });
   const orchestratorTriggers = createOrchestratorTriggerRouter({
     database,
@@ -481,9 +478,6 @@ export async function createKabiroApplication() {
     forgePublicURL: publicOrigin,
     forgeOwner: owner,
     resolveForgeSource: kabiroForgeSource,
-    reconcileMainProtection: forgeAccess
-      ? (pid, repo, branch, pw) => forgeAccess.protectMain(pid, repo, branch, pw)
-      : undefined,
     ready: (pid, uid) => setupReadiness.markConfigurationReady(pid, uid),
   });
   const projectSetup = createProjectSetupController({
@@ -516,9 +510,6 @@ export async function createKabiroApplication() {
   const planningService = createPlanningService(database);
   const requireSession = (request: Request) => kabiroAuth.session(request);
   const buildDir = kabiroBuildDirectory();
-  const serverFunctions: typeof import("../../start-server") = await import(
-    pathToFileURL(resolve(buildDir, "server/entry.js")).href
-  );
   const contextDeps = {
     session: requireSession,
     services: {
@@ -549,9 +540,6 @@ export async function createKabiroApplication() {
               : undefined;
           },
         ),
-        closeBrowser: (id) => buildBrowserController.closeChange(id),
-        revokeAttempt: (id) => runtimeAccess.revokeAttempt(id),
-        suspendAttempt: (id) => runtimeHub.suspend(id),
       }),
       agent: createAgentService({ database, controller: agentController }),
       conversations: createConversationService({ database, controller: projectAgentController }),
@@ -614,7 +602,6 @@ export async function createKabiroApplication() {
       knowledge: knowledgeController,
     },
   };
-  const buildKabiroContext = createKabiroContextBuilder(contextDeps);
 
   return {
     kabiroAuth,
@@ -627,31 +614,13 @@ export async function createKabiroApplication() {
       environmentSecrets,
       runtimeSecret,
     ),
-    relayModel: createModelRelay(
-      database,
-      runtimeSecret,
-      undefined,
-      async (turnID, attemptID, sessionID) => {
-        if (relayDrain.has(turnID)) return;
-        relayDrain.add(turnID);
-        void recordedUsage
-          .drain(turnID, createAttemptOpenCodeClient(runtimeHub, attemptID), sessionID)
-          .catch((cause) =>
-            logFailure("Background OpenCode usage drain failed", cause, {
-              component: "model-relay",
-              turnId: turnID,
-              attemptId: attemptID,
-            }),
-          )
-          .finally(() => relayDrain.delete(turnID));
-      },
-      modelConnections,
-    ),
+    relayModel: createModelRelay(database, runtimeSecret, undefined, modelConnections),
     reviewMedia,
     reviewMediaRoutes: createReviewMediaRoutes(reviewMedia),
     attachmentStore,
     attachmentRoutes: createAttachmentRoutes(attachmentStore),
     buildBrowserController,
+    substrateBrowsers,
     buildBrowserEndpoint: createBuildBrowserEndpoint(
       buildBrowserController,
       createCandidateReviewController(database, forgeClient),
@@ -714,18 +683,12 @@ export async function createKabiroApplication() {
         },
       },
     }),
-    serverFunctionEndpoint: createServerFunctionEndpoint({
+    rpcEndpoint: createRpcEndpoint({
       origin: kabiroOrigin,
       ...contextDeps,
-      handle: async (req, opts) => serverFunctions.default.fetch(req, opts),
-      functionIDs: serverFunctions.functionIDs,
+      procedures: kabiroProcedures,
     }),
-    staticAssets: createStaticAssets(
-      resolve(buildDir, "client"),
-      async (req) =>
-        serverFunctions.default.fetch(req, { context: { kabiro: await buildKabiroContext(req) } }),
-      { kabiroOrigin },
-    ),
+    staticAssets: createStaticAssets(resolve(buildDir, "client"), { kabiroOrigin }),
     voiceRoutes: createVoiceRoutes({ config: config.voiceTranscription }),
     database,
     readInvalidationHub,

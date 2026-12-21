@@ -16,12 +16,14 @@ import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 import {
   type AgentController,
+  activeDeliveryStateSql,
   bounded,
   type Database,
   type DeliveryState,
   type ForgeClient,
   failureMessage,
   notifyIf,
+  preDeliverySql,
   type RuntimeController,
 } from "./state";
 import { stopVerificationResources, verificationWorkflowPath } from "./verification";
@@ -89,8 +91,9 @@ async function cleanupAfterDelivery(
     actorState: string | null;
     runnerID: string | null;
   }>(query`
-    SELECT id, actor_name AS "actorName", actor_state AS "actorState", runner_id::text AS "runnerID"
-    FROM kabiro.verification WHERE ticket_id=${state.id}`);
+    SELECT v.id, w.actor_name AS "actorName", w.state AS "actorState", v.runner_id::text AS "runnerID"
+    FROM kabiro.verification v LEFT JOIN kabiro.workspace w ON w.id=v.id
+    WHERE v.ticket_id=${state.id}`);
   const tasks: Promise<unknown>[] = [
     ...verRows.map((rec) =>
       stopVerificationResources(
@@ -150,7 +153,7 @@ export async function deliverApprovedTicket(
       await tx.execute<{ id: string }>(query`
         UPDATE kabiro.ticket
         SET delivery_state='delivering', delivery_error=NULL, version=version+1, updated_at=now()
-        WHERE id=${state.id} AND delivery_state IN ('building','verifying','reviewing','ready')
+        WHERE id=${state.id} AND ${activeDeliveryStateSql}
         RETURNING id`),
       state.id,
     );
@@ -252,7 +255,7 @@ async function readTicketScopeIn(tx: DbExecutor, ticketID: string) {
   const [row] = await tx.execute<{ projectID: string; available: boolean }>(query`
     SELECT project_id AS "projectID",
       (branch_name IS NOT NULL AND trashed_at IS NULL AND state <> 'cancelled'
-        AND delivery_state NOT IN ('delivering', 'delivered')) AS available
+        AND ${preDeliverySql}) AS available
     FROM kabiro.ticket WHERE id=${ticketID}`);
   if (!row) throw new CommandError("not-found", "Change not found");
   return row;
@@ -261,13 +264,16 @@ async function readTicketScopeIn(tx: DbExecutor, ticketID: string) {
 async function retryBootstrapIn(tx: DbExecutor, ticketID: string, verificationID: string) {
   const [reset] = await tx.execute<{ id: string }>(query`
     UPDATE kabiro.verification
-    SET state='pending', actor_name=NULL, actor_state=NULL, summary=NULL, completed_at=NULL,
+    SET state='pending', summary=NULL, completed_at=NULL,
         updated_at=now(), runner_id=NULL, runner_uuid=NULL, runner_token=NULL, diagnosis=NULL
     WHERE id=${verificationID} AND ticket_id=${ticketID} AND state='failed' RETURNING id`);
   if (!reset) throw new CommandError("conflict", "Verification is not in a retryable failed state");
   await tx.execute(query`
+    DELETE FROM kabiro.workspace
+    WHERE id=${verificationID} AND kind='verification' AND state IN ('stopped', 'failed')`);
+  await tx.execute(query`
     UPDATE kabiro.ticket SET delivery_state='verifying', delivery_error=NULL, updated_at=now()
-    WHERE id=${ticketID} AND delivery_state NOT IN ('delivering','delivered')`);
+    WHERE id=${ticketID} AND ${preDeliverySql}`);
   await notifyChangeById(tx, ticketID);
   return true;
 }
@@ -278,8 +284,7 @@ async function retryResumeChecksIn(tx: DbExecutor, ticketID: string, available: 
   const [resumed] = await tx.execute<{ id: string }>(query`
     UPDATE kabiro.ticket
     SET delivery_state='verifying', delivery_error=NULL, updated_at=now()
-    WHERE id=${ticketID} AND head_sha IS NOT NULL AND trashed_at IS NULL
-      AND delivery_state NOT IN ('delivering','delivered')
+    WHERE id=${ticketID} AND head_sha IS NOT NULL AND trashed_at IS NULL AND ${preDeliverySql}
     RETURNING id`);
   if (!resumed)
     throw new CommandError("conflict", "Resume checks only after a candidate commit is present");
@@ -314,7 +319,7 @@ async function retryReviewIn(
   if (!updated) throw new CommandError("conflict", "A newer candidate review already exists");
   await tx.execute(query`
     UPDATE kabiro.ticket SET delivery_state='reviewing', delivery_error=NULL, updated_at=now()
-    WHERE id=${ticketID} AND delivery_state NOT IN ('delivering','delivered')`);
+    WHERE id=${ticketID} AND ${preDeliverySql}`);
   await notifyChangeById(tx, ticketID);
   return true;
 }

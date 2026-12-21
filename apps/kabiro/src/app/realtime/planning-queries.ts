@@ -6,7 +6,7 @@ import type {
   PlanningProjectsSnapshot,
   PlanningTicket,
 } from "../../planning/board/contracts";
-import { movePlanningTicket, setProjectBackground } from "../../platform/server-functions/planning";
+import { rpc } from "../../platform/rpc/client";
 import type { AsyncRead } from "./reads";
 
 type Cell<T> = Pick<AsyncRead<T>, "data" | "mutate" | "optimistic">;
@@ -44,7 +44,7 @@ const moveInBoard = (b: PlanningProjectBoardSnapshot, tk: PlanningTicket) => {
 export const optimisticSetProjectBackground = (
   projectsQuery: Cell<PlanningProjectsSnapshot>,
   args: z.input<typeof projectBackgroundInput>,
-  run = (input: z.input<typeof projectBackgroundInput>) => setProjectBackground({ data: input }),
+  run = (input: z.input<typeof projectBackgroundInput>) => rpc.setProjectBackground(input),
 ) =>
   runOptimistic(
     projectsQuery,
@@ -64,7 +64,7 @@ export const optimisticSetProjectBackground = (
 export const optimisticMoveTicket = (
   boardQuery: Cell<PlanningProjectBoardSnapshot>,
   args: z.input<typeof moveTicketInput>,
-  run = (input: z.input<typeof moveTicketInput>) => movePlanningTicket({ data: input }),
+  run = (input: z.input<typeof moveTicketInput>) => rpc.movePlanningTicket(input),
 ) =>
   runOptimistic(
     boardQuery,

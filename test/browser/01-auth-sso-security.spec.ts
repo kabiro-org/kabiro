@@ -1,11 +1,11 @@
 import { expect } from "@playwright/test";
 import { developerIDEPath } from "../../apps/kabiro/src/coding/workspace/developer-ide-edge";
-import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
+import type { KabiroServices } from "../../apps/kabiro/src/platform/rpc/server";
 import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { developerIDEOrigin } from "../../apps/kabiro/src/shared/runtime-origins";
 import { chooseSettingsPage, test } from "../fixtures/browser-test";
 import { signIn } from "../fixtures/kabiro-fixture";
-import { browserFunction, mockKabiroFunctions } from "../fixtures/server-functions";
+import { browserRpc, mockKabiroRpc } from "../fixtures/rpc";
 import {
   assertSignedOutContrastFloor,
   fillPasswordForm,
@@ -254,7 +254,7 @@ test.describe("SSH keys, PAT MCP auth, and Local Agent Connect", () => {
     const { publicKey, fingerprint } = await generateEd25519PublicKey("macbook@kabiro.test");
     createdFingerprints.push(fingerprint);
 
-    const invalidResult = await browserFunction(page, "addSSHKey", {
+    const invalidResult = await browserRpc(page, "addSSHKey", {
       title: "Broken Key",
       publicKey: "ssh-dss AAAAB3NzaC1kc3MAAACBinvalid broken@kabiro.test",
     });
@@ -264,7 +264,7 @@ test.describe("SSH keys, PAT MCP auth, and Local Agent Connect", () => {
       expect(invalidResult.message).toContain("Unsupported SSH key type");
     }
 
-    const addedResult = await browserFunction(page, "addSSHKey", {
+    const addedResult = await browserRpc(page, "addSSHKey", {
       title: "MacBook Pro SSH",
       publicKey,
     });
@@ -277,7 +277,7 @@ test.describe("SSH keys, PAT MCP auth, and Local Agent Connect", () => {
       });
     }
 
-    const duplicateResult = await browserFunction(page, "addSSHKey", {
+    const duplicateResult = await browserRpc(page, "addSSHKey", {
       title: "Duplicate Laptop",
       publicKey,
     });
@@ -372,7 +372,7 @@ test.describe("SSH keys, PAT MCP auth, and Local Agent Connect", () => {
   test("Local Agent Connect dialog renders MCP URL, generated prompt, and SSH command with copy controls", async ({
     page,
   }) => {
-    await mockKabiroFunctions(page, {
+    await mockKabiroRpc(page, {
       sshGateway: {
         publicConfig: () => ({ enabled: true, host: "ssh.kabiro.test", port: 2222 }),
       } as unknown as NonNullable<KabiroServices["sshGateway"]>,

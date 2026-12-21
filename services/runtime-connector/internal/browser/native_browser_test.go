@@ -17,7 +17,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -41,8 +40,9 @@ func (*unitInput) Close() error { return nil }
 func unitBootstrap() nativeBrowserBootstrap {
 	return nativeBrowserBootstrap{
 		Version: 1, AttemptID: "01994a7d-0000-7000-8000-000000000001", Generation: 7, Token: strings.Repeat("b", 64),
-		Scope: RuntimeRequest{SessionID: "01994a7d-0000-7000-8000-000000000002", TurnID: "01994a7d-0000-7000-8000-000000000003", OwnerID: strings.Repeat("a", 64), AgentSessionID: "ses_unit"},
-		Apps:  []protocol.Channel{{Name: "web", Kind: "app", Target: "http://127.0.0.1:3000"}},
+		AppProxyURL: "https://kabiro.internal/internal/browser-app/01994a7d-0000-7000-8000-000000000002",
+		Scope:       RuntimeRequest{SessionID: "01994a7d-0000-7000-8000-000000000002", TurnID: "01994a7d-0000-7000-8000-000000000003", OwnerID: strings.Repeat("a", 64), AgentSessionID: "ses_unit"},
+		Apps:        []protocol.Channel{{Name: "web", Kind: "app", Target: "http://127.0.0.1:3000"}},
 	}
 }
 
@@ -67,41 +67,33 @@ func TestNativeBrowserGatewayWorkerRecordingAndTools(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	b := unitBootstrap()
 	testutil.Must(t, b.validate())
-	gw := &nativeBrowserGateway{ctx: ctx, bootstrap: b, uid: unitUID}
+	gw, err := newNativeBrowserGateway(ctx, b, unitUID)
+	testutil.Must(t, err)
 	srv := httptest.NewServer(gw)
-	t.Cleanup(func() { gw.mu.Lock(); gw.closing = true; gw.mu.Unlock(); cancel(); srv.Close(); gw.handlers.Wait() })
+	t.Cleanup(func() { gw.mu.Lock(); gw.closing = true; gw.mu.Unlock(); cancel(); srv.Close(); gw.handlers.Wait(); gw.close() })
 	hdr := http.Header{"Authorization": {"Bearer " + b.Token}, "X-Kabiro-Actor-Uid": {unitUID}, "X-Kabiro-Browser-Session": {b.Scope.SessionID}}
 
-	for _, tc := range []struct {
-		p, sub string
-		mut    func(http.Header)
-	}{
-		{nativeBrowserPath, nativeBrowserProtocol, func(h http.Header) { h.Set("X-Kabiro-Actor-Uid", otherUID) }},
-		{nativeBrowserPath, nativeBrowserProtocol, func(h http.Header) { h.Set("Origin", "https://evil.test") }},
-		{nativeBrowserPath + "?q=1", nativeBrowserProtocol, nil},
-		{nativeBrowserPath, "wrong", nil},
+	// /readyz succeeds without auth; invalid headers/queries on /operation are rejected with 403.
+	rz, err := http.Get(srv.URL + "/readyz")
+	testutil.Must(t, err)
+	rz.Body.Close()
+	testutil.Check(t, rz.StatusCode == 200, rz.StatusCode)
+
+	for _, mut := range []func(http.Header){
+		func(h http.Header) { h.Set("X-Kabiro-Actor-Uid", otherUID) },
+		func(h http.Header) { h.Set("Origin", "https://evil.test") },
+		func(h http.Header) { h.Set("Authorization", "Bearer wrong") },
 	} {
 		h := hdr.Clone()
-		if tc.mut != nil {
-			tc.mut(h)
-		}
-		c, resp, err := (&websocket.Dialer{Subprotocols: []string{tc.sub}}).Dial(testutil.WSURL(srv)+tc.p, h)
-		if resp != nil {
-			resp.Body.Close()
-		}
-		if c != nil {
-			c.Close()
-		}
-		testutil.Check(t, err != nil && resp != nil && resp.StatusCode == 403 && !gw.connected.Load(), tc)
-	}
-	conn, resp, err := (&websocket.Dialer{Subprotocols: []string{nativeBrowserProtocol}}).Dial(testutil.WSURL(srv)+nativeBrowserPath, hdr)
-	if resp != nil {
+		mut(h)
+		req, _ := http.NewRequest("POST", srv.URL+nativeBrowserOperationPath, strings.NewReader("{}"))
+		req.Header = h
+		resp, err := http.DefaultClient.Do(req)
+		testutil.Must(t, err)
 		resp.Body.Close()
+		testutil.Check(t, resp.StatusCode == 403, resp.StatusCode)
 	}
-	testutil.Must(t, err)
-	var hello struct{ Type, SessionID string }
-	testutil.Must(t, conn.ReadJSON(&hello))
-	testutil.Check(t, hello.Type == "browser-connected" && hello.SessionID == b.Scope.SessionID, hello)
+
 	s := b.Scope
 	s.ExpiresAt = time.Now().Add(20 * time.Second)
 	opBody, _ := json.Marshal(unitOp(b, s, "browser-recording-start"))
@@ -113,8 +105,6 @@ func TestNativeBrowserGatewayWorkerRecordingAndTools(t *testing.T) {
 	testutil.Must(t, json.NewDecoder(opResp.Body).Decode(&opReply))
 	opResp.Body.Close()
 	testutil.Check(t, opResp.StatusCode == 200 && opReply.Error != "", opReply)
-	conn.Close()
-	gw.handlers.Wait()
 
 	// Worker page tracking, failed nav, recording & JPEG bounds.
 	snapCall := ToolCall{Name: "browser_snapshot", Arguments: json.RawMessage(`{}`)}
@@ -185,7 +175,6 @@ func TestNativeBrowserGatewayWorkerRecordingAndTools(t *testing.T) {
 	testutil.Check(t, noRecResp.Error == "" && json.Unmarshal([]byte(noRecResp.Data), &noRecRes) == nil &&
 		noRecRes.Region == nil && !strings.Contains(bin.String(), "agent_browser_get_box"), noRecRes)
 
-	// Start recording: click captures box before clicking; fill captures box after fill scrolls into view.
 	bw.recordingStarted = time.Now().Add(-time.Second)
 	bw.responses <- browserMCPReply{ID: 2, Result: json.RawMessage(`{"content":[{"type":"text","text":"box"}],"structuredContent":{"response":{"success":true,"data":{"x":640,"y":360,"width":128,"height":72}}}}`)}
 	bw.responses <- browserMCPReply{ID: 3, Result: json.RawMessage(`{"content":[{"type":"text","text":"Clicked"}]}`)}
@@ -196,7 +185,6 @@ func TestNativeBrowserGatewayWorkerRecordingAndTools(t *testing.T) {
 		clickRes.Region != nil && *clickRes.Region == (browserRegion{X: 0.5, Y: 0.5, Width: 0.1, Height: 0.1}) &&
 		strings.Contains(bin.String(), "agent_browser_get_box"), clickRes)
 
-	// Resize viewport and fill an element partially outside the viewport; fill runs before get_box and clips to [0..1].
 	bw.responses <- browserMCPReply{ID: 4, Result: json.RawMessage(`{"content":[{"type":"text","text":"Resized"}]}`)}
 	bsc.Call = ToolCall{Name: "browser_resize", Arguments: json.RawMessage(`{"width":400,"height":500}`)}
 	resizeResp := bw.handle(context.Background(), unitOp(bwb, bsc, "browser-call"))
@@ -213,7 +201,6 @@ func TestNativeBrowserGatewayWorkerRecordingAndTools(t *testing.T) {
 		fillRes.Region != nil && *fillRes.Region == (browserRegion{X: 0, Y: 0.8, Width: 0.25, Height: 0.2}) &&
 		strings.Index(fillSent, "agent_browser_fill") < strings.Index(fillSent, "agent_browser_get_box"), fillRes)
 
-	// If get_box returns an error, click still succeeds with nil Region.
 	bw.responses <- browserMCPReply{ID: 7, Result: json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"no box"}]}`)}
 	bw.responses <- browserMCPReply{ID: 8, Result: json.RawMessage(`{"content":[{"type":"text","text":"Clicked"}]}`)}
 	bsc.Call = ToolCall{Name: "browser_click", Arguments: json.RawMessage(`{"uid":"@e9"}`)}
@@ -222,62 +209,56 @@ func TestNativeBrowserGatewayWorkerRecordingAndTools(t *testing.T) {
 	testutil.Check(t, fallbackResp.Error == "" && json.Unmarshal([]byte(fallbackResp.Data), &fallbackRes) == nil && fallbackRes.Region == nil, fallbackRes)
 }
 
-func TestNativeBrowserPeerRelayProxyAndBinary(t *testing.T) {
+func TestNativeBrowserUpstreamProxyAndConfinement(t *testing.T) {
 	b := unitBootstrap()
-	newPeer := func() (*nativeBrowserPeer, *websocket.Conn, func()) {
-		ctx, cancel := context.WithCancel(context.Background())
-		conns, rel := make(chan *websocket.Conn, 1), make(chan struct{})
-		up := websocket.Upgrader{Subprotocols: []string{nativeBrowserProtocol}}
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if c, e := up.Upgrade(w, r, nil); e == nil {
-				defer c.Close()
-				conns <- c
-				<-rel
-			}
-		}))
-		conn, resp, err := (&websocket.Dialer{Subprotocols: []string{nativeBrowserProtocol}}).Dial(testutil.WSURL(srv), nil)
-		if resp != nil {
-			resp.Body.Close()
+	cookies := []string{"s=1; HttpOnly"}
+	upgrader := websocket.Upgrader{Subprotocols: []string{"owned-app"}, CheckOrigin: func(*http.Request) bool { return true }}
+	upstreamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Kabiro-Browser-Token") != b.Token {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
 		}
-		testutil.Must(t, err)
-		peer, err := newNativeBrowserPeer(ctx, conn, b.Scope, b.Apps)
-		testutil.Must(t, err)
-		remote := <-conns
-		return peer, remote, func() { cancel(); peer.close(); remote.Close(); close(rel); srv.Close() }
-	}
+		if websocket.IsWebSocketUpgrade(r) {
+			c, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer c.Close()
+			mt, data, err := c.ReadMessage()
+			if err == nil {
+				_ = c.WriteMessage(mt, data)
+			}
+			return
+		}
+		for _, ck := range cookies {
+			w.Header().Add("Set-Cookie", ck)
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, r.URL.RequestURI())
+	}))
+	defer upstreamSrv.Close()
 
-	// WS relay over browserAppProxy.
-	peer, remote, cleanup := newPeer()
-	var wg sync.WaitGroup
-	defer wg.Wait()
-	defer cleanup()
-	wg.Go(func() {
-		for fr, e := readNativeBrowserFrame(peer.connection); e == nil && peer.receive(fr) == nil; fr, e = readNativeBrowserFrame(peer.connection) {
-		}
-		peer.close()
-	})
-	wg.Go(func() {
-		for fr, e := readNativeBrowserFrame(remote); e == nil && fr.Type != "relay-cancel"; fr, e = readNativeBrowserFrame(remote) {
-			if fr.Type == "app-socket-open" {
-				_ = remote.WriteJSON(nativeBrowserFrame{Type: "app-socket-ready", ID: fr.ID, Protocol: "owned-app"})
-			} else if fr.Type == "app-socket-message" {
-				fl := protocol.BinaryFlagWSText
-				if fr.MessageType == websocket.BinaryMessage {
-					fl = protocol.BinaryFlagWSBinary
-				}
-				w, _ := protocol.EncodeBinarySocketFrame(protocol.BinaryOpBrowserAppSocket, fl, fr.ID, fr.RawData)
-				_ = remote.WriteMessage(websocket.BinaryMessage, w)
-			}
-		}
-	})
-	proxy, err := newBrowserAppProxy(peer.ctx, b.Apps, peer)
+	up, err := newBrowserAppUpstream(upstreamSrv.URL+"/internal/browser-app/s1", b.Token, "")
 	testutil.Must(t, err)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	proxy, err := newBrowserAppProxy(context.Background(), b.Apps, up)
+	testutil.Must(t, err)
+	defer proxy.close()
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.URL.Scheme, r.URL.Host = "http", "web.kabiro.invalid"
 		proxy.ServeHTTP(w, r)
 	}))
-	defer srv.Close()
-	c, resp, err := (&websocket.Dialer{Subprotocols: []string{"owned-app"}}).Dial(testutil.WSURL(srv)+"/hmr", nil)
+	defer proxySrv.Close()
+
+	// HTTP proxy forwards through upstream with Bearer token & preserves Set-Cookie.
+	hResp, err := http.Post(proxySrv.URL+"/submit?k=1", "text/plain", strings.NewReader("body"))
+	testutil.Must(t, err)
+	gotBody, _ := io.ReadAll(hResp.Body)
+	hResp.Body.Close()
+	testutil.Check(t, hResp.StatusCode == 201 && reflect.DeepEqual(hResp.Header.Values("Set-Cookie"), cookies) &&
+		string(gotBody) == "/internal/browser-app/s1/web/submit?k=1", string(gotBody))
+
+	// WS proxy forwards through upstream with subprotocol & Bearer token.
+	c, resp, err := (&websocket.Dialer{Subprotocols: []string{"owned-app"}}).Dial(testutil.WSURL(proxySrv)+"/hmr", nil)
 	if resp != nil {
 		resp.Body.Close()
 	}
@@ -286,31 +267,6 @@ func TestNativeBrowserPeerRelayProxyAndBinary(t *testing.T) {
 	k, d, err := c.ReadMessage()
 	c.Close()
 	testutil.Check(t, err == nil && k == websocket.TextMessage && string(d) == "hello", string(d))
-
-	// HTTP demux & binary codec.
-	p2, rem2, clean2 := newPeer()
-	defer clean2()
-	resCh := make(chan *http.Response, 1)
-	go func() {
-		req, _ := http.NewRequest("POST", "http://127.0.0.1:3000/submit", strings.NewReader("body"))
-		r, _ := p2.RoundTrip(req)
-		resCh <- r
-	}()
-	var fr nativeBrowserFrame
-	testutil.Must(t, rem2.ReadJSON(&fr))
-	cookies := []string{"s=1; HttpOnly"}
-	testutil.Must(t, p2.receive(nativeBrowserFrame{Type: "app-head", ID: fr.ID, Status: 201, Headers: http.Header{"set-cookie": cookies}}))
-	r2 := <-resCh
-	testutil.Must(t, p2.receive(nativeBrowserFrame{Type: "app-data", ID: fr.ID, RawData: []byte("ok")}))
-	testutil.Must(t, p2.receive(nativeBrowserFrame{Type: "app-end", ID: fr.ID}))
-	gotBody, _ := io.ReadAll(r2.Body)
-	r2.Body.Close()
-	testutil.Check(t, r2.StatusCode == 201 && reflect.DeepEqual(r2.Header.Values("Set-Cookie"), cookies) && string(gotBody) == "ok", string(gotBody))
-
-	w1, _ := protocol.EncodeBinaryStreamFrame(protocol.BinaryOpBrowserAppData, "r1", []byte{1, 2})
-	d1, e1 := decodeNativeBrowserBinary(w1)
-	_, eBad := decodeNativeBrowserBinary([]byte{0x99, 1, 'a'})
-	testutil.Check(t, e1 == nil && d1.Type == "app-data" && eBad != nil, "bin")
 
 	// Proxy confinement, redirect escape, revocation & 8-App cap.
 	var escaped atomic.Int32

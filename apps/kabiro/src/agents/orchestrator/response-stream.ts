@@ -1,32 +1,7 @@
-import type { ProjectAgentProgress } from "#domain/conversation";
 import { CommandError } from "../../shared/command-error";
 import { createManagedEventStream } from "../../shared/event-stream";
 import type { ConversationStreamEvent, ConversationView } from "./contracts";
 import type { ProjectResponseObserver } from "./controller";
-
-export type ProjectStreamRuntime = ReturnType<typeof createProjectStreamRuntime>;
-
-export function createProjectStreamRuntime() {
-  const listeners = new Map<string, Set<(progress: ProjectAgentProgress) => void>>();
-  return {
-    publishProgress(runId: string, progress: ProjectAgentProgress) {
-      for (const listener of [...(listeners.get(runId) ?? [])])
-        try {
-          listener(progress);
-        } catch {}
-    },
-    subscribeProgress(runId: string, onProgress: (progress: ProjectAgentProgress) => void) {
-      const set = listeners.get(runId) ?? new Set<(progress: ProjectAgentProgress) => void>();
-      set.add(onProgress);
-      listeners.set(runId, set);
-      return () => {
-        set.delete(onProgress);
-        if (!set.size && listeners.get(runId) === set) listeners.delete(runId);
-      };
-    },
-    shutdown: () => listeners.clear(),
-  };
-}
 
 export function createHeartbeatStream<T>(
   signal: AbortSignal,
@@ -88,18 +63,6 @@ export function createHeartbeatStream<T>(
   );
 }
 
-const nextAnswerEvent = (
-  turnId: string,
-  text: string,
-  last: { turnId: string; text: string } | undefined,
-): ConversationStreamEvent | null => {
-  const prev = last?.turnId === turnId ? last.text : undefined;
-  if (prev !== undefined && text === prev) return null;
-  return prev && text.startsWith(prev)
-    ? { type: "answer-delta", turnId, delta: text.slice(prev.length) }
-    : { type: "answer", turnId, text };
-};
-
 // Disconnecting the browser detaches this observer, not the admitted paid work.
 export function projectResponseStream(
   run: (observer: ProjectResponseObserver) => Promise<ConversationView>,
@@ -110,51 +73,10 @@ export function projectResponseStream(
     ...(options?.heartbeatMs !== undefined ? { heartbeatMs: options.heartbeatMs } : {}),
     heartbeat: { type: "heartbeat" },
     start(stream) {
-      let pendingAnswer: { turnId: string; text: string } | undefined;
-      let pendingProgress: Extract<ConversationStreamEvent, { type: "progress" }> | undefined;
-      let lastEmitted: { turnId: string; text: string } | undefined;
-
-      const flush = (force = false) => {
-        if (stream.isClosed() || (!force && stream.desiredSize() <= 0)) return;
-        if (pendingProgress) {
-          const progress = pendingProgress;
-          pendingProgress = undefined;
-          stream.emit(progress);
-          if (!force && stream.desiredSize() <= 0) return;
-        }
-        if (!pendingAnswer) return;
-        const { turnId, text } = pendingAnswer;
-        pendingAnswer = undefined;
-        const event = nextAnswerEvent(turnId, text, lastEmitted);
-        if (!event) return;
-        lastEmitted = { turnId, text };
-        stream.emit(event);
-      };
-
       const send = (event: ConversationStreamEvent) => {
-        if (stream.isClosed()) return;
-        if (event.type === "progress") {
-          pendingProgress = event;
-          return flush();
-        }
-        if (event.type === "answer") {
-          pendingAnswer = { turnId: event.turnId, text: event.text };
-          return flush();
-        }
-        if (event.type === "complete") {
-          pendingProgress = undefined;
-          flush(true);
-        } else if (event.type === "error") {
-          pendingAnswer = undefined;
-          pendingProgress = undefined;
-        }
-        stream.emit(event, event.type === "complete" || event.type === "error");
+        if (!stream.isClosed())
+          stream.emit(event, event.type === "complete" || event.type === "error");
       };
-
-      stream.onPull(() => flush());
-      stream.onClose(() => {
-        pendingAnswer = pendingProgress = lastEmitted = undefined;
-      });
       void (async () => {
         try {
           const conversation = await run({

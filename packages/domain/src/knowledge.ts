@@ -123,7 +123,6 @@ export const moveKnowledgePageInput = z.object({
   parentId: z.uuid().nullable(),
   beforeId: z.uuid().nullable(),
 });
-export const knowledgePageIconInput = z.object({ ...pageMetaBase, icon: z.enum(knowledgeIcons) });
 
 type KnowledgeNode = {
   id: string;

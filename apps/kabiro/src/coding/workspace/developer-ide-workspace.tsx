@@ -1,13 +1,10 @@
 import { createMemo, createSignal, onSettled, Show, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
-import { createAsyncRead, createChangeEffect } from "../../app/realtime/reads";
+import { createAsyncRead } from "../../app/realtime/reads";
 import { resolvedTheme } from "../../app/ui/theme";
 import { createWaitElapsed, waitLabel } from "../../app/ui/wait-elapsed";
-import {
-  ensurePersonalSource,
-  ensureWorkspaceSource,
-  getWorkspaceSource,
-} from "../../platform/server-functions/coding";
+import { rpc } from "../../platform/rpc/client";
+import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
 import { developerIDEOrigin } from "../../shared/runtime-origins";
 import { postIframeMessage, subscribeIframeMessages } from "../runtime/runtime-workspace-state";
@@ -88,7 +85,7 @@ export function DeveloperIDEWorkspace(props: {
       resourceId: projectID,
     }),
     fetch: async ({ workspaceID }, signal) => {
-      const source = await getWorkspaceSource({ ...(signal ? { signal } : {}), data: workspaceID });
+      const source = await rpc.getWorkspaceSource(workspaceID, signal);
       if (source.workspaceID !== workspaceID)
         throw new Error("File access returned a different Workspace. Nothing was selected.");
       return source;
@@ -101,7 +98,6 @@ export function DeveloperIDEWorkspace(props: {
   });
 
   const readSurfacePalette = (): IDEThemePalette => {
-    if (typeof document === "undefined" || typeof getComputedStyle !== "function") return {};
     const styles = getComputedStyle(
       container?.closest<HTMLElement>("[data-background]") ?? document.documentElement,
     );
@@ -210,7 +206,7 @@ export function DeveloperIDEWorkspace(props: {
     setSourceRecovering(true);
     setSourceActionError("");
     try {
-      const source = await ensureWorkspaceSource({ signal, data: workspaceID });
+      const source = await rpc.ensureWorkspaceSource(workspaceID, signal);
       signal.throwIfAborted();
       if (props.workspaceID !== source.workspaceID)
         throw new Error(
@@ -296,9 +292,9 @@ export function DeveloperIDEWorkspace(props: {
       if (next.prepareProject && !preparedProjects.has(next.prepareProject)) {
         const pid = next.prepareProject;
         preparedProjects.add(pid);
-        void ensurePersonalSource({ signal: AbortSignal.timeout(15_000), data: pid }).catch(() =>
-          preparedProjects.delete(pid),
-        );
+        void rpc
+          .ensurePersonalSource(pid, AbortSignal.timeout(15_000))
+          .catch(() => preparedProjects.delete(pid));
       }
       let selectionRetry: ReturnType<typeof setTimeout> | undefined;
       if (next.selection) {
@@ -365,18 +361,15 @@ export function DeveloperIDEWorkspace(props: {
           },
         }),
     );
-    let observer: MutationObserver | undefined;
-    if (typeof document !== "undefined" && typeof MutationObserver !== "undefined") {
-      observer = new MutationObserver(pushTheme);
-      observer.observe(
-        container?.closest<HTMLElement>("[data-background]") ?? document.documentElement,
-        { attributes: true, attributeFilter: ["data-background"] },
-      );
-      observer.observe(document.documentElement, {
-        attributes: true,
-        attributeFilter: ["data-theme", "data-background"],
-      });
-    }
+    const observer = new MutationObserver(pushTheme);
+    observer.observe(
+      container?.closest<HTMLElement>("[data-background]") ?? document.documentElement,
+      { attributes: true, attributeFilter: ["data-background"] },
+    );
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme", "data-background"],
+    });
     return () => {
       clearTimeout(reloadTimer);
       observer?.disconnect();

@@ -11,14 +11,17 @@ const ok = (s: { safeParse(v: unknown): { success: boolean } }, v: unknown) =>
 const reqSkillEntry = starterSkills.find((s) => s.content.key === "requirements-interview");
 if (!reqSkillEntry) throw new Error("Missing requirements-interview starter skill");
 const reqSkill = reqSkillEntry.content;
-const mkEntry = (scope: "system" | "personal" = "system"): S.SkillLibraryEntry => ({
-  id: uid(),
-  scope,
-  ownerId: scope === "personal" ? uid() : null,
-  projectId: null,
-  editable: scope === "personal",
-  current: { id: uid(), revision: 1, content: reqSkill, digest: "a".repeat(64) },
-});
+const mkEntry = (scope: "system" | "personal" = "system"): S.SkillLibraryEntry => {
+  const id = uid();
+  return {
+    id,
+    scope,
+    ownerId: scope === "personal" ? uid() : null,
+    projectId: null,
+    editable: scope === "personal",
+    current: { id, revision: 1, content: reqSkill },
+  };
+};
 const mkC = (libraryId: string, o: Partial<S.LibraryChoice> = {}): S.LibraryChoice => ({
   libraryId,
   role: "planning",
@@ -64,7 +67,7 @@ test("skills library scoping, validation, starters, native manifest, MCPs, and c
       "planning",
       false,
     ),
-  ]).toEqual([[{ revisionId: priv.current.id, required: false }], [], []]);
+  ]).toEqual([[{ id: priv.id, required: false }], [], []]);
 
   const sha = (v: unknown) => createHash("sha256").update(JSON.stringify(v)).digest("hex");
   expect(sha(S.skillContentInput.parse(reqSkill))).toBe(sha(reqSkill));
@@ -97,7 +100,6 @@ test("skills library scoping, validation, starters, native manifest, MCPs, and c
     id: uid(),
     revision: 1,
     content: { ...reqSkill, manualOnly: true },
-    digest: "a".repeat(64),
   };
   expect(
     Buffer.from(N.nativeSkillManifest([rv]).files[0]?.body ?? "", "base64").toString(),

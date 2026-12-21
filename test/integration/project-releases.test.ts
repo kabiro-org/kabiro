@@ -88,8 +88,6 @@ test(
                 runnerUuid: null,
                 runnerToken: null,
                 jobHandle: null,
-                actorName: null,
-                actorState: null,
                 attemptCompletedAt: null,
                 ...over,
               })
@@ -123,7 +121,7 @@ test(
           ).rejects.toThrow("Staging");
 
           await sql`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,notes,created_by) VALUES(${releaseID},${projectID},${releaseID},'1.2.3',${shaA},'n',${userID})`;
-          await setAttempt(releaseID, "pending");
+          await setAttempt(releaseID, "running");
           await ctl.reconcile(userID, projectID, releaseID);
           await ctl.recover();
           expect((await ctl.view(userID, projectID)).releases[0]?.state).toBe("published");

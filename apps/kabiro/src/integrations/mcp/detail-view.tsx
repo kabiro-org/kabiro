@@ -12,13 +12,7 @@ import {
   localizedLibraryRole,
   localizedLibraryScope,
 } from "../../app/ui/library-chrome";
-import {
-  connectMCP,
-  disconnectMCP,
-  grantMCPProject,
-  reviewMCPAccess,
-  saveMCPChoice,
-} from "../../platform/server-functions/integrations";
+import { rpc } from "../../platform/rpc/client";
 import { mcpCover, mcpStateLabel } from "./library-state";
 
 export const MCP_ACTIONS_CLASS =
@@ -38,15 +32,16 @@ export function MCPDetailView(props: {
 }) {
   const [token, setToken] = createSignal("");
   const [authUrl, setAuthUrl] = createSignal<string | undefined>();
-  const [toolsOv, setToolsOv] = createSignal<{ ver: number; tools: string[] } | null>(null);
+  const [toolsOv, setToolsOv] = createSignal<{ key: string; tools: string[] } | null>(null);
   const latest = () => props.item.current;
   const conn = () => props.item.connection;
   const isReady = () => conn()?.state === "ready";
+  const toolsKey = () => (conn()?.allowedTools ?? []).join("\0");
   const allowed = () => {
     const ov = toolsOv();
-    return ov && ov.ver === (conn()?.version ?? -1) ? ov.tools : (conn()?.allowedTools ?? []);
+    return ov && ov.key === toolsKey() ? ov.tools : (conn()?.allowedTools ?? []);
   };
-  const setAllowed = (tools: string[]) => setToolsOv({ ver: conn()?.version ?? -1, tools });
+  const setAllowed = (tools: string[]) => setToolsOv({ key: toolsKey(), tools });
   const hasGrant = () => Boolean(conn()?.projectGrants.includes(props.projectId ?? ""));
   const needsGrant = () =>
     props.scope !== "system" &&
@@ -62,15 +57,11 @@ export function MCPDetailView(props: {
     const rev = latest();
     setAuthUrl(undefined);
     void props.mutate(async () => {
-      const res = await connectMCP({
-        data: {
-          id: props.item.id,
-          input: {
-            commandId: crypto.randomUUID(),
-            revisionId: rev.id,
-            expectedVersion: conn()?.version ?? 0,
-            ...(rev.content.authentication === "bearer" ? { token: token() } : {}),
-          },
+      const res = await rpc.connectMCP({
+        id: props.item.id,
+        input: {
+          commandId: crypto.randomUUID(),
+          ...(rev.content.authentication === "bearer" ? { token: token() } : {}),
         },
       });
       setToken("");
@@ -84,14 +75,11 @@ export function MCPDetailView(props: {
     if (!cur || !props.projectId) return;
     void props.mutate(
       () =>
-        grantMCPProject({
-          data: {
-            id: props.item.id,
-            input: {
-              projectId: props.projectId as string,
-              expectedVersion: cur.version,
-              enabled: !hasGrant(),
-            },
+        rpc.grantMCPProject({
+          id: props.item.id,
+          input: {
+            projectId: props.projectId as string,
+            enabled: !hasGrant(),
           },
         }),
       "Project connection access updated.",
@@ -101,16 +89,13 @@ export function MCPDetailView(props: {
   const saveRoleChoice = (role: MCPRole, state: string) =>
     void props.mutate(
       () =>
-        saveMCPChoice({
-          data: {
-            libraryId: props.item.id,
-            revisionId: latest().id,
-            scope: props.scope,
-            role,
-            state: state as MCPChoice["state"],
-            expectedVersion: ownChoice(role)?.version ?? 0,
-            ...(props.scope !== "system" && props.projectId ? { projectId: props.projectId } : {}),
-          },
+        rpc.saveMCPChoice({
+          libraryId: props.item.id,
+          scope: props.scope,
+          role,
+          state: state as MCPChoice["state"],
+          expectedVersion: ownChoice(role)?.version ?? 0,
+          ...(props.scope !== "system" && props.projectId ? { projectId: props.projectId } : {}),
         }),
       "MCP choice saved for new work.",
     );
@@ -120,8 +105,9 @@ export function MCPDetailView(props: {
     if (cur)
       void props.mutate(
         () =>
-          reviewMCPAccess({
-            data: { id: props.item.id, input: { expectedVersion: cur.version, tools: allowed() } },
+          rpc.reviewMCPAccess({
+            id: props.item.id,
+            input: { tools: allowed() },
           }),
         "Enabled tools updated.",
       );
@@ -171,7 +157,7 @@ export function MCPDetailView(props: {
                 disabled={props.busy}
                 onClick={() =>
                   void props.mutate(
-                    () => disconnectMCP({ data: props.item.id }),
+                    () => rpc.disconnectMCP(props.item.id),
                     "Connection disconnected.",
                   )
                 }

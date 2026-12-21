@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { eq } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
@@ -8,21 +7,8 @@ import type { ForgeRepository } from "#forge/contracts";
 import type { createForgejoClient } from "#forge/forge";
 import { CommandError } from "../../shared/command-error";
 import { projectAuthorityIn } from "../access/api";
-import {
-  proposeRepositorySetup,
-  requiredConfiguration,
-  type SetupProposal,
-  validateAdoptionFiles,
-} from "./configuration";
+import { requiredConfiguration, validateAdoptionFiles } from "./configuration";
 
-const INSPECT_PATHS = [
-  "package.json",
-  "mise.toml",
-  ".nvmrc",
-  ".node-version",
-  ".env.example",
-  ...requiredConfiguration,
-] as const;
 const toView = (
   projectID: string,
   r: { sourceCommit: string; state: "complete" | "failed"; failure: string | null },
@@ -47,13 +33,10 @@ export function createSetupInspection(input: {
     publicURL?: string,
   ) => ForgeRepository;
   ready(projectID: string, userID: string): Promise<void>;
-  reconcileMainProtection?:
-    | ((pid: string, repo: string, branch: string, protectWorkflow?: boolean) => Promise<void>)
-    | undefined;
 }) {
   const { db } = input.database;
 
-  async function loadProjectRepo(projectID: string, userID: string) {
+  async function start(projectID: string, userID: string, _id?: string) {
     await projectAuthorityIn(db, userID, projectID, true);
     const [row] = await db
       .select({ url: projectTable.repositoryUrl, branch: projectTable.defaultBranch })
@@ -68,18 +51,14 @@ export function createSetupInspection(input: {
     );
     const branch = await input.forge.getBranch(repository, row.branch);
     if (!branch) throw new CommandError("conflict", "Project default branch is not available");
-    return { row, repository, branch };
-  }
 
-  async function start(projectID: string, userID: string, _id?: string) {
-    const { repository, branch } = await loadProjectRepo(projectID, userID);
     const paths = new Set(
       (await input.forge.listFiles(repository, branch.headSha)).map((f) => f.path),
     );
     const missing = requiredConfiguration.filter((p) => !paths.has(p));
     let failure: string | null = null;
     if (missing.length > 0) {
-      failure = `Missing required configuration files: ${missing.join(", ")}. Review the auto-generated setup below and commit it to start your Workspace, or ask Kabiro's Orchestrator to customize it.`;
+      failure = `Missing required configuration files: ${missing.join(", ")}. Open Kabiro's Orchestrator to author them.`;
     } else {
       const checked = validateAdoptionFiles(
         await Promise.all(
@@ -90,7 +69,7 @@ export function createSetupInspection(input: {
         ),
       );
       if (!checked.valid)
-        failure = `Invalid project configuration (${checked.errors.map((e) => `${e.path}: ${e.message}`).join("; ")}). Review and apply the suggested fix below.`;
+        failure = `Invalid project configuration (${checked.errors.map((e) => `${e.path}: ${e.message}`).join("; ")}). Open Kabiro's Orchestrator to update them.`;
     }
     const record = {
       sourceCommit: branch.headSha,
@@ -113,21 +92,6 @@ export function createSetupInspection(input: {
     return toView(projectID, record);
   }
 
-  async function proposeFromRepo(
-    repository: ForgeRepository,
-    headSha: string,
-  ): Promise<SetupProposal> {
-    const filePaths = (await input.forge.listFiles(repository, headSha)).map((f) => f.path);
-    const pathSet = new Set(filePaths);
-    const fetched = await Promise.all(
-      INSPECT_PATHS.filter((p) => pathSet.has(p)).map(async (p) => [
-        p,
-        await input.forge.getFile(repository, p, headSha).catch(() => undefined),
-      ]),
-    );
-    return proposeRepositorySetup({ filePaths, existingFiles: Object.fromEntries(fetched) });
-  }
-
   return {
     start,
     async view(projectID: string, userID: string) {
@@ -147,86 +111,6 @@ export function createSetupInspection(input: {
             failure: row.failure ?? null,
           })
         : null;
-    },
-    propose: async (projectID: string, userID: string) => {
-      const { repository, branch } = await loadProjectRepo(projectID, userID);
-      return proposeFromRepo(repository, branch.headSha);
-    },
-    async commitProposal(
-      projectID: string,
-      userID: string,
-      options: {
-        mode: "main" | "pr";
-        files?: readonly { path: string; content: string }[] | undefined;
-      },
-    ): Promise<{ mode: "main" | "pr"; inspection?: SetupInspectionView; prUrl?: string }> {
-      const { row, repository, branch } = await loadProjectRepo(projectID, userID);
-      const provided = options.files ?? [];
-      let candidateFiles = provided;
-      let validationFiles = [...provided];
-      let stackLabel = "Project";
-      if (!requiredConfiguration.every((p) => provided.some((f) => f.path === p))) {
-        const proposal = await proposeFromRepo(repository, branch.headSha);
-        candidateFiles =
-          provided.length > 0 ? provided : proposal.files.filter((f) => f.action === "create");
-        const merged = new Map(proposal.files.map((f) => [f.path, f.content]));
-        for (const f of candidateFiles) merged.set(f.path, f.content);
-        validationFiles = [...merged.entries()].map(([path, content]) => ({ path, content }));
-        stackLabel = proposal.stackLabel;
-      }
-      if (!candidateFiles.length)
-        return { mode: options.mode, inspection: await start(projectID, userID) };
-      const checked = validateAdoptionFiles(validationFiles);
-      if (!checked.valid)
-        throw new CommandError(
-          "invalid",
-          `Setup configuration is invalid: ${checked.errors.map((e) => `${e.path}: ${e.message}`).join("; ")}`,
-        );
-
-      const digest = createHash("sha256")
-        .update(JSON.stringify([...candidateFiles].sort((a, b) => a.path.localeCompare(b.path))))
-        .digest("hex")
-        .slice(0, 8);
-      const setupBranch = `kabiro/setup-${branch.headSha.slice(0, 8)}-${digest}`;
-      const existingBranch = await input.forge.getBranch(repository, setupBranch).catch(() => null);
-      let commitSha: string;
-      if (existingBranch && existingBranch.headSha !== branch.headSha) {
-        commitSha = existingBranch.headSha;
-      } else {
-        if (!existingBranch)
-          await input.forge.ensureBranch(repository, setupBranch, branch.headSha);
-        commitSha = (
-          await input.forge.upsertFiles({
-            repository,
-            branch: setupBranch,
-            message: "Configure Kabiro workspace, system contract, and verification workflow",
-            files: candidateFiles.map(({ path, content }) => ({ path, content })),
-          })
-        ).commitSha;
-      }
-      const pr = await input.forge.ensurePullRequest({
-        repository,
-        baseBranch: row.branch,
-        headBranch: setupBranch,
-        expectedHeadSha: commitSha,
-        title: "Configure Kabiro project setup",
-        body: `Auto-generated Kabiro setup for **${stackLabel}**.\n\nFiles:\n${candidateFiles.map((f) => `- \`${f.path}\``).join("\n")}`,
-      });
-      if (options.mode === "pr") return { mode: "pr", prUrl: pr.url };
-
-      await input.reconcileMainProtection?.(projectID, repository.name, row.branch, false);
-      let merged = false;
-      try {
-        await input.forge.mergeFastForward(repository, pr.number, commitSha, row.branch);
-        merged = true;
-        await input.reconcileMainProtection?.(projectID, repository.name, row.branch, true);
-        return { mode: "main", inspection: await start(projectID, userID) };
-      } finally {
-        if (!merged)
-          await input
-            .reconcileMainProtection?.(projectID, repository.name, row.branch)
-            .catch(() => {});
-      }
     },
   };
 }

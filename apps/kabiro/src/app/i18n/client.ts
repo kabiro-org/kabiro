@@ -1,6 +1,6 @@
 import { resolveRichTemplate, resolveTemplate, translator } from "@solid-primitives/i18n";
 import type { JSX } from "@solidjs/web";
-import { createSignal, untrack } from "solid-js";
+import { createRoot, createSignal, runWithOwner, untrack } from "solid-js";
 import en from "./locales/en.json";
 
 export type SupportedLocale = "en" | "de";
@@ -69,11 +69,13 @@ type LocaleSignals = {
 };
 let localeSignals: LocaleSignals | undefined;
 const getLocaleSignals = (): LocaleSignals =>
-  (localeSignals ??= {
-    preference: createSignal<LocalePreference>(readStoredLocalePreference()),
-    system: createSignal<SupportedLocale>(readSystemLocale()),
-    dictionary: createSignal<FlatStringDict>(enFlat),
-  });
+  (localeSignals ??= runWithOwner(null, () =>
+    createRoot(() => ({
+      preference: createSignal<LocalePreference>(readStoredLocalePreference()),
+      system: createSignal<SupportedLocale>(readSystemLocale()),
+      dictionary: createSignal<FlatStringDict>(enFlat),
+    })),
+  ));
 
 function syncDictionaryFor(resolved: SupportedLocale): Promise<void> {
   const { dictionary } = getLocaleSignals();
@@ -230,5 +232,3 @@ export const translateErrorCode = (code: string | undefined, fallbackMessage?: s
   const mapped = code ? VOICE_ERROR_CODE_TO_KEY[code] : undefined;
   return mapped ? t(mapped) : fallbackMessage || t("common.unexpectedError");
 };
-
-export const PREPAINT_LOCALE_SCRIPT = `(function(){try{var p=localStorage.getItem(${JSON.stringify(LOCALE_STORAGE_KEY)});if(p!=="en"&&p!=="de")p="system";var l=p;if(l==="system"){var langs=(navigator.languages&&navigator.languages.length)?navigator.languages:[navigator.language||"en"];l="en";for(var i=0;i<langs.length;i++){var b=String(langs[i]||"").toLowerCase().split(/[-_]/)[0];if(b==="de"){l="de";break;}if(b==="en"){l="en";break;}}}document.documentElement.lang=l;document.documentElement.dataset.locale=l;document.documentElement.dataset.localePreference=p;}catch(e){}})();`;

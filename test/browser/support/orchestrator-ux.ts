@@ -12,8 +12,16 @@ import { seedBrowserProject } from "./browser-seed";
 type Database = ReturnType<typeof createDatabase>;
 
 export async function seedOrchestratorUxProject(database: Database, userID: string) {
-  const [projectID, questionTicketID, buildTicketID, questionConvID, buildConvID, questionEntryID] =
-    [uid(), uid(), uid(), uid(), uid(), uid()];
+  const [
+    projectID,
+    questionTicketID,
+    buildTicketID,
+    projectConvID,
+    questionConvID,
+    buildConvID,
+    questionEntryID,
+    broadcastEntryID,
+  ] = [uid(), uid(), uid(), uid(), uid(), uid(), uid(), uid()];
   const slug = `ux-orch-${projectID.slice(0, 8)}`;
 
   await seedBrowserProject(database, userID, {
@@ -38,28 +46,42 @@ export async function seedOrchestratorUxProject(database: Database, userID: stri
   });
   await database.client.begin(async (sql) => {
     await sql`
-      INSERT INTO kabiro.ticket_conversation(id, project_id, ticket_id, mode, created_by)
+      INSERT INTO kabiro.ticket_conversation(id, project_id, ticket_id, space, mode, created_by)
       VALUES
-        (${questionConvID}, ${projectID}, ${questionTicketID}, 'plan', ${userID}),
-        (${buildConvID}, ${projectID}, ${buildTicketID}, 'build', ${userID})
+        (${projectConvID}, ${projectID}, NULL, 'project', 'plan', ${userID}),
+        (${questionConvID}, ${projectID}, ${questionTicketID}, 'ticket', 'plan', ${userID}),
+        (${buildConvID}, ${projectID}, ${buildTicketID}, 'ticket', 'build', ${userID})
     `;
     await sql`
       INSERT INTO kabiro.conversation_entry(id, conversation_id, ordinal, kind, actor, mode, body, payload)
-      VALUES (
-        ${questionEntryID}, ${questionConvID}, 1, 'question', 'project-agent', 'plan',
-        'When should invoices generate?',
-        ${JSON.stringify({
-          question: {
-            type: "single-select",
-            prompt: "When should invoices generate?",
-            options: [
-              { id: "opt-monthly", label: "Monthly on the 1st" },
-              { id: "opt-checkout", label: "Immediately at checkout" },
-            ],
-            allowCustom: true,
-          },
-        })}::text::jsonb
-      )
+      VALUES
+        (
+          ${broadcastEntryID}, ${projectConvID}, 1, 'agent-message', 'project-agent', 'plan',
+          'Ship dark theme tokens: Checks passed — ready for review',
+          ${JSON.stringify({
+            workerBroadcast: {
+              ticketId: buildTicketID,
+              gate: "ready-for-review",
+              gateKey: `ready-for-review:${buildTicketID}:seed`,
+              summary: "Checks passed — ready for review",
+            },
+          })}::text::jsonb
+        ),
+        (
+          ${questionEntryID}, ${questionConvID}, 1, 'question', 'project-agent', 'plan',
+          'When should invoices generate?',
+          ${JSON.stringify({
+            question: {
+              type: "single-select",
+              prompt: "When should invoices generate?",
+              options: [
+                { id: "opt-monthly", label: "Monthly on the 1st" },
+                { id: "opt-checkout", label: "Immediately at checkout" },
+              ],
+              allowCustom: true,
+            },
+          })}::text::jsonb
+        )
     `;
     await sql`
       INSERT INTO kabiro.inbox_item(id, user_id, item_key, kind, event_id, project_id, ticket_id, title, preview, target, target_id, needs_action, unread)

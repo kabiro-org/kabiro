@@ -22,7 +22,6 @@ import {
   runtimeAppOriginRoute,
 } from "../../shared/runtime-origins";
 import { kabiroBuildDirectory } from "./build-directory";
-import { compressResponse, isCompressibleContentType, negotiateEncoding } from "./compression";
 import { logFailure, reportFailure } from "./failure-log";
 import {
   kabiroRequestURL,
@@ -44,7 +43,7 @@ describe("command-error & failure-log", () => {
     "Kabiro could not confirm its saved state. Check the current status before starting another action.";
 
   test.each([
-    ["Server function call failed with status 500", genericFailure],
+    ["request failed with 500", genericFailure],
     ["TypeError: x is undefined", genericFailure],
     ["Request failed with 502", genericFailure],
     ["Release command identity was already used", reload],
@@ -288,15 +287,10 @@ describe("static-assets, origin, bounded reads, and compression", () => {
         writeFile(`${root}/${asset}.gz`, gzipSync(code)),
         writeFile(`${root}/.vite/manifest.json`, "priv"),
         writeFile(`${root}/art/river.jpg`, "img"),
+        writeFile(`${root}/index.html`, "Start"),
         writeFile(`${root}/robots.txt`, "plain"),
       ]);
-      const serve = createStaticAssets(
-        root,
-        async (r) =>
-          new Response(r.method === "HEAD" ? null : "Start", {
-            headers: { "cache-control": "no-store" },
-          }),
-      );
+      const serve = createStaticAssets(root);
       const get = (p: string, headers?: HeadersInit, method = "GET") =>
         serve(new Request(`http://kabiro.test/${p}`, { method, ...(headers ? { headers } : {}) }));
 
@@ -320,7 +314,7 @@ describe("static-assets, origin, bounded reads, and compression", () => {
         "%00",
         "api/x",
         "internal/x",
-        "_server/x",
+        "_rpc/x",
       ])
         expect((await get(bad, { accept: "text/html" })).status).toBe(404);
       expect(kabiroBuildDirectory("/owned")).toBe("/owned");
@@ -403,70 +397,5 @@ describe("static-assets, origin, bounded reads, and compression", () => {
     } finally {
       await Promise.all(listeners.map((l) => l.stop(true)));
     }
-  });
-
-  test.each([
-    [
-      "zstd, br, gzip",
-      "zstd",
-      (b: ArrayBuffer) => Buffer.from(Bun.zstdDecompressSync(new Uint8Array(b))).toString(),
-    ],
-    ["br, gzip", "br", (b: ArrayBuffer) => brotliDecompressSync(b).toString()],
-    ["br;q=0, gzip;q=1", "gzip", (b: ArrayBuffer) => gunzipSync(b).toString()],
-  ] as const)("compressResponse negotiates %s", async (ae, enc, decode) => {
-    const payload = JSON.stringify({ data: "repeated-payload-".repeat(200) });
-    const res = await compressResponse(
-      new Request(`${ORIGIN}/_server/read`, { method: "POST", headers: { "accept-encoding": ae } }),
-      new Response(payload, { headers: { "content-type": "application/json", etag: '"s1"' } }),
-    );
-    expect(res.headers.get("content-encoding")).toBe(enc);
-    expect(res.headers.get("etag")).toBe('W/"s1"');
-    expect(decode(await res.arrayBuffer())).toBe(payload);
-  });
-
-  test.each([
-    ["GET", "br", "application/json", "{}", 200, {}],
-    ["HEAD", "br", "application/json", "x".repeat(4096), 200, {}],
-    ["GET", "br", "text/event-stream", "data: ok\n\n".repeat(200), 200, {}],
-    ["GET", "br", "image/jpeg", "x".repeat(4096), 200, {}],
-    ["GET", "br", "application/json", "x".repeat(4096), 200, { "content-encoding": "br" }],
-    ["GET", "br;q=0", "application/json", "x".repeat(4096), 200, {}],
-    ["GET", "br", "text/plain", "x".repeat(4096), 206, {}],
-  ] as const)("compressResponse skips (%s %s)", async (method, ae, ct, body, status, extra) => {
-    const res = await compressResponse(
-      new Request(`${ORIGIN}/api/t`, { method, headers: { "accept-encoding": ae } }),
-      new Response(method === "HEAD" ? null : body, {
-        status,
-        headers: { "content-type": ct, ...extra },
-      }),
-    );
-    expect(res.headers.get("content-encoding")).toBe(
-      (extra as Record<string, string>)["content-encoding"] ?? null,
-    );
-  });
-
-  test("compressResponse skips streaming responses while preserving Vary and MIME checks", async () => {
-    expect(negotiateEncoding("gzip, deflate")).toBe("gzip");
-    expect(isCompressibleContentType("application/problem+json")).toBe(true);
-    expect(isCompressibleContentType("text/event-stream")).toBe(false);
-    const enc = new TextEncoder();
-    const res = await compressResponse(
-      new Request(`${ORIGIN}/_server/s`, {
-        method: "POST",
-        headers: { "accept-encoding": "gzip" },
-      }),
-      new Response(
-        new ReadableStream({
-          start(c) {
-            c.enqueue(enc.encode(`first:${"a".repeat(2048)}\n`));
-            c.close();
-          },
-        }),
-        { headers: { "content-type": "text/plain", "x-server-function-format": "0" } },
-      ),
-    );
-    expect(res.headers.get("content-encoding")).toBeNull();
-    expect(res.headers.get("vary")).toContain("Accept-Encoding");
-    expect(await res.text()).toBe(`first:${"a".repeat(2048)}\n`);
   });
 });

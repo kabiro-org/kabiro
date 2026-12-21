@@ -1,4 +1,4 @@
-import { ClientOnly, useLoaderData, useRouter } from "@tanstack/solid-router";
+import { useLoaderData, useRouter } from "@tanstack/solid-router";
 import {
   createMemo,
   createSignal,
@@ -9,7 +9,7 @@ import {
   Show,
   Switch,
 } from "solid-js";
-import { type DesktopBackgroundKey, defaultDesktopBackgroundKey } from "#domain/interface";
+import { defaultDesktopBackgroundKey } from "#domain/interface";
 import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorFor } from "../../shared/command-error";
 import { attachSystemLocaleListener, t } from "../i18n/client";
@@ -24,14 +24,10 @@ import {
 } from "../ui/theme";
 
 const MAX_BOOT_AUTO_RETRIES = 5;
-const loadAuthenticatedKabiro = () => import("./kabiro");
-const AuthenticatedKabiro = definePanel(
-  async () => (await loadAuthenticatedKabiro()).AuthenticatedKabiro,
-);
+const AuthenticatedKabiro = definePanel(async () => (await import("./kabiro")).AuthenticatedKabiro);
 const SignIn = definePanel(async () => (await import("../../platform/access/sign-in")).SignIn);
 
 export function OpeningFallback(props: {
-  background?: DesktopBackgroundKey | undefined;
   cause?: unknown;
   retry?: () => void;
   nextDelayMS?: () => number | undefined;
@@ -39,14 +35,14 @@ export function OpeningFallback(props: {
   const [showSlowNotice, setShowSlowNotice] = createSignal(false);
   const [autoRetrying, setAutoRetrying] = createSignal(false);
   const [signingOut, setSigningOut] = createSignal(false);
-  const [cachedBackground, setCachedBackground] = createSignal(() => props.background);
+  const background = () =>
+    readCachedDesktopBackground(parseProjectIDFromPath(window.location.pathname));
   let localAttempts = 0;
 
   createChangeEffect(
     () => [props.cause, props.retry] as const,
     ([err, retry]) => {
-      if (typeof window === "undefined" || err === undefined || !retry)
-        return void setAutoRetrying(false);
+      if (err === undefined || !retry) return void setAutoRetrying(false);
       console.error("[kabiro] Unhandled UI error:", err);
       if (tryChunkReload(err)) return;
       let delay: number | undefined;
@@ -62,21 +58,22 @@ export function OpeningFallback(props: {
     },
   );
 
-  onSettled(() => {
-    if (typeof window === "undefined") return;
-    if (!props.background) {
-      const stored = readCachedDesktopBackground(parseProjectIDFromPath(window.location.pathname));
-      if (stored) setCachedBackground(stored);
-    }
-    if (props.cause !== undefined) return;
-    const timer = setTimeout(() => setShowSlowNotice(true), 1_400);
-    return () => clearTimeout(timer);
-  });
+  createChangeEffect(
+    () => props.cause !== undefined,
+    (hasCause) => {
+      if (hasCause) {
+        setShowSlowNotice(false);
+        return;
+      }
+      const timer = setTimeout(() => setShowSlowNotice(true), 1_400);
+      return () => clearTimeout(timer);
+    },
+  );
 
   return (
     <main
       class="loading relative isolate grid min-h-screen place-items-center overflow-hidden font-mono text-sm font-medium tracking-[var(--tracking-label)] uppercase"
-      data-background={cachedBackground()}
+      data-background={background()}
     >
       <h1 class="sr-only">{t("common.brandName")}</h1>
       <Show
@@ -104,11 +101,7 @@ export function OpeningFallback(props: {
             <p role="status">{t("common.reconnectingAutomatically")}</p>
           </Show>
           <div class="flex flex-wrap items-center justify-center gap-2 pt-1">
-            <Button
-              variant="primary"
-              size="md"
-              onClick={() => typeof window !== "undefined" && window.location.reload()}
-            >
+            <Button variant="primary" size="md" onClick={() => window.location.reload()}>
               {t("common.reloadPage")}
             </Button>
             <Button
@@ -116,7 +109,7 @@ export function OpeningFallback(props: {
               size="md"
               disabled={signingOut()}
               onClick={() => {
-                if (typeof window === "undefined" || signingOut()) return;
+                if (signingOut()) return;
                 setSigningOut(true);
                 void signOutSession({ reloadOnError: true });
               }}
@@ -134,7 +127,7 @@ export function Kabiro() {
   const router = useRouter();
   const bootstrap = useLoaderData({ from: "__root__" });
   const [error, setError] = createSignal("");
-  let [bootRetries, bootBackoff, preloadedDesktop] = [0, 1_500, false];
+  let [bootRetries, bootBackoff] = [0, 1_500];
   const authenticated = createMemo(() => {
     const value = bootstrap();
     return value?.session ? { ...value, session: value.session } : undefined;
@@ -146,10 +139,6 @@ export function Kabiro() {
       attachSystemLocaleListener(),
       attachGlassMotionListener(),
     ];
-    if (authenticated() && !preloadedDesktop) {
-      preloadedDesktop = true;
-      void loadAuthenticatedKabiro();
-    }
     return () => {
       for (const stop of stops) stop();
     };
@@ -184,21 +173,7 @@ export function Kabiro() {
               background={defaultDesktopBackgroundKey}
             />
           </Match>
-          <Match when={authenticated()}>
-            {(value) => {
-              const bg = () => {
-                const projects = value().initialProjects?.projects;
-                const tid = value().initialBoard?.projectId;
-                return (tid ? projects?.find((p) => p.id === tid) : projects?.[0])
-                  ?.desktopBackgroundKey;
-              };
-              return (
-                <ClientOnly fallback={<OpeningFallback background={bg()} />}>
-                  <AuthenticatedKabiro {...value()} />
-                </ClientOnly>
-              );
-            }}
-          </Match>
+          <Match when={authenticated()}>{(value) => <AuthenticatedKabiro {...value()} />}</Match>
         </Switch>
       </Loading>
     </Errored>

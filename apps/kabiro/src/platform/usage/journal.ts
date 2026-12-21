@@ -346,17 +346,12 @@ export function createRecordedOpenCodeUsage({ db }: ReturnType<typeof createData
       .sort((a, b) => a.startedAt - b.startedAt)
       .map((r) => ({ id: `turn:${r.id}`, turnID: r.id, sessionID: r.sessionId }));
 
-  const resolveProvider = async (
-    conn?: { connectionID: string; version: number },
-    fallback = "openai",
-  ) => {
+  const resolveProvider = async (conn?: { connectionID: string }, fallback = "openai") => {
     if (!conn) return fallback;
     const [row] = await db
       .select({ provider: modelConnection.provider })
       .from(modelConnection)
-      .where(
-        and(eq(modelConnection.id, conn.connectionID), eq(modelConnection.version, conn.version)),
-      );
+      .where(eq(modelConnection.id, conn.connectionID));
     return row?.provider || fallback;
   };
 
@@ -419,7 +414,7 @@ export function createRecordedOpenCodeUsage({ db }: ReturnType<typeof createData
       userID: string | null;
       purpose?: "coding" | undefined;
       modelID: string;
-      modelConnection?: { connectionID: string; version: number } | undefined;
+      modelConnection?: { connectionID: string } | undefined;
     }) =>
       upsertUsage(db, {
         id: input.operationID,

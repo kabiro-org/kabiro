@@ -24,7 +24,7 @@ export const makeCatalogue = (
     connections?: ModelConnectionView[];
     roles?: Array<{
       role: "planning" | "build";
-      active: { connectionID: string; version: number; modelId: string } | null;
+      active: { connectionID: string; modelId: string } | null;
       check: null;
     }>;
   } = {},

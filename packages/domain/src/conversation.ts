@@ -156,7 +156,6 @@ const conversationTargetFields = {
 export const conversationMessageInput = z
   .strictObject({
     ...conversationTargetFields,
-    contextId: z.uuid().optional(),
     text: trimmed(12_000),
     intent: planningIntentInput.optional(),
     studioFocus: studioFocusInput.optional(),
@@ -167,7 +166,6 @@ export const conversationMessageInput = z
 export const interviewAnswerCommandInput = z.strictObject({
   ...conversationTargetFields,
   questionEntryId: z.uuid(),
-  contextId: z.uuid().optional(),
   answer: interviewAnswerInput,
   locale: responseLocaleInput.optional(),
 });
@@ -412,7 +410,7 @@ export type TurnObservation = {
   modelId: string;
   codingReasoning?: CodingReasoning | undefined;
   progress?: ProjectAgentProgress | undefined;
-  skills: Array<{ id: string; name: string; revision: number; digest: string; loaded: boolean }>;
+  skills: Array<{ id: string; name: string; revision: number; loaded: boolean }>;
 };
 export type ConversationEntry = {
   id: string;
@@ -434,7 +432,6 @@ export type ConversationView = {
   space?: NonTicketConversationSpace | undefined;
   mode: ConversationMode;
   version: number;
-  contextId: string | null;
   entries: ConversationEntry[];
   turn?: TurnObservation | undefined;
 };
@@ -443,6 +440,5 @@ export type ConversationStreamEvent =
   | { type: "heartbeat" }
   | { type: "progress"; turnId: string; progress: ProjectAgentProgress }
   | { type: "answer"; turnId: string; text: string }
-  | { type: "answer-delta"; turnId: string; delta: string }
   | { type: "complete"; conversation: ConversationView }
   | { type: "error"; error: string };

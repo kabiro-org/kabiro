@@ -11,7 +11,7 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 import { isUniqueViolation } from "#db/client";
-import { projectRelease, projectReleaseGrant } from "#db/schema";
+import { projectRelease, projectReleaseGrant, workspace } from "#db/schema";
 import {
   publishRelease,
   type ReleaseArtifact,
@@ -27,8 +27,12 @@ import { timingSafeEqualString } from "../../agents/active-runs";
 import { projectAccessIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
-import { createWorkWatch, runBounded } from "../../shared/run-bounded";
-import { reconcileEphemeralJob, teardownEphemeralRunnerResources } from "../delivery/api";
+import { runBounded } from "../../shared/run-bounded";
+import {
+  createActionsReconciler,
+  reconcileEphemeralJob,
+  teardownEphemeralRunnerResources,
+} from "../delivery/api";
 import {
   createReleaseAccessGrants,
   notifyReleaseInvalidation,
@@ -47,6 +51,8 @@ type AttemptPatch = Partial<
 type ReleaseRow = Omit<typeof projectRelease.$inferSelect, "contract" | "artifacts"> & {
   contract: z.output<typeof releaseContract> | null;
   artifacts: ReleaseArtifact[];
+  actorName: string | null;
+  actorState: string | null;
 };
 
 export function createReleaseController(options: ReleaseControllerOptions) {
@@ -56,8 +62,13 @@ export function createReleaseController(options: ReleaseControllerOptions) {
 
   async function record(id: string): Promise<ReleaseRow | undefined> {
     const [row] = await database.db
-      .select(getTableColumns(projectRelease))
+      .select({
+        ...getTableColumns(projectRelease),
+        actorName: workspace.actorName,
+        actorState: workspace.state,
+      })
       .from(projectRelease)
+      .leftJoin(workspace, eq(workspace.id, projectRelease.id))
       .where(eq(projectRelease.id, id));
     return row
       ? {
@@ -233,7 +244,6 @@ export function createReleaseController(options: ReleaseControllerOptions) {
   async function reconcileContract(repository: ForgeRepository, row: ReleaseRow) {
     if (!row.runId) {
       await publication.protectReleaseTags(repository);
-      await patchRelease(row, {}, { state: "dispatching" });
       const admitted = await publication.dispatch(
         repository,
         row.commitSha,
@@ -268,13 +278,11 @@ export function createReleaseController(options: ReleaseControllerOptions) {
       await advanceRun(repository, row);
       return row.state === "failed" ? ("terminal" as const) : ("pending" as const);
     }
-    await patchRelease(row, {}, { state: "checking" });
     await verifyArtifacts(row);
     return "ready" as const;
   }
 
   async function publishTag(repository: ForgeRepository, row: ReleaseRow) {
-    await patchRelease(row, {}, { state: "publishing" });
     const receipt = row.artifacts.map((a) =>
       a.kind === "file"
         ? `- ${a.name}/${a.filename}: \`${a.digest}\``
@@ -289,25 +297,21 @@ export function createReleaseController(options: ReleaseControllerOptions) {
     await database.db
       .update(projectRelease)
       .set({ state: "published", releaseUrl: url, publishedAt: new Date(), failure: null })
-      .where(and(eq(projectRelease.id, row.id), eq(projectRelease.state, "publishing")));
+      .where(and(eq(projectRelease.id, row.id), eq(projectRelease.state, "running")));
     await notifyReleaseInvalidation(database.db, row.projectId);
     row.state = "published";
     await cleanup(row);
   }
 
-  const watch = createWorkWatch<string>(
-    (id) => void reconcileOne(id).catch(reportFailure("Release reconciliation")),
-    { baseRetryMs: 15_000 },
-  );
   const isAuthRevocationError = (cause: unknown) =>
     cause instanceof CommandError && ["forbidden", "not-found"].includes(cause.code);
 
-  async function handleReconcileFailure(id: string, row: ReleaseRow, cause: unknown) {
-    if (row.state === "published") return;
+  async function handleReconcileFailure(row: ReleaseRow, cause: unknown) {
+    if (row.state === "published") return "none" as const;
     if (isAuthRevocationError(cause)) {
       await patchRelease(row, {}, { state: "failed", failure: "Publication authority ended" });
       await cleanup(row);
-      return;
+      return "none" as const;
     }
     const failure =
       cause instanceof Error && cause.message
@@ -318,37 +322,41 @@ export function createReleaseController(options: ReleaseControllerOptions) {
       .set({ failure })
       .where(and(eq(projectRelease.id, row.id), ne(projectRelease.state, "published")));
     await notifyReleaseInvalidation(database.db, row.projectId);
-    watch.retry(id);
+    return "retry" as const;
   }
 
-  const reconcileOne = (id: string) => {
-    watch.clear(id);
-    return lock(id, async (db) => {
-      const row = await record(id);
-      if (!row) return;
-      if (["published", "failed"].includes(row.state)) {
-        await cleanup(row).then(
-          () => watch.reset(id),
-          () => watch.retry(id),
-        );
-        return;
-      }
-      try {
-        await authorize(db, row.createdBy, row.projectId);
-        const { repository } = await project(row.projectId);
-        if (row.contract) {
-          const outcome = await reconcileContract(repository, row);
-          watch.reset(id);
-          if (outcome === "pending") return watch.schedule(id, 10_000);
-          if (outcome === "terminal") return;
+  const reconciler = createActionsReconciler({
+    baseRetryMs: 15_000,
+    watchDelayMs: 10_000,
+    onWatchError: reportFailure("Release reconciliation"),
+    reconcile: (id) =>
+      lock(id, async (db) => {
+        const row = await record(id);
+        if (!row) return { followUp: "none" };
+        if (["published", "failed"].includes(row.state)) {
+          return {
+            followUp: await cleanup(row).then(
+              () => "none" as const,
+              () => "retry" as const,
+            ),
+          };
         }
-        await publishTag(repository, row);
-        watch.reset(id);
-      } catch (cause) {
-        await handleReconcileFailure(id, row, cause);
-      }
-    });
-  };
+        try {
+          await authorize(db, row.createdBy, row.projectId);
+          const { repository } = await project(row.projectId);
+          if (row.contract) {
+            const outcome = await reconcileContract(repository, row);
+            if (outcome === "pending") return { followUp: "watch" };
+            if (outcome === "terminal") return { followUp: "none" };
+          }
+          await publishTag(repository, row);
+          return { followUp: "none" };
+        } catch (cause) {
+          return { followUp: await handleReconcileFailure(row, cause) };
+        }
+      }),
+  });
+  const reconcileOne = (id: string) => reconciler.run(id).then(() => {});
 
   return {
     async view(userID: string, projectID: string) {
@@ -518,7 +526,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
       await reconcileOne(id);
     },
     end: (userID: string, projectID: string, id: string) => {
-      watch.reset(id);
+      reconciler.watch.reset(id);
       return lock(id, async (db) => {
         await authorize(db, userID, projectID);
         const row = await record(id);
@@ -620,6 +628,6 @@ export function createReleaseController(options: ReleaseControllerOptions) {
       );
       return reconciled > 0;
     },
-    close: watch.close,
+    close: () => reconciler.close(),
   };
 }

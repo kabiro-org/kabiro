@@ -1,9 +1,14 @@
+import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { Input } from "../../app/ui/input";
-import { createSettingsDraftStore, SettingsCard } from "../../app/ui/settings-controls";
+import {
+  createSettingsDraftStore,
+  SettingsCard,
+  SettingsCardSkeleton,
+} from "../../app/ui/settings-controls";
 import { createSettingsAction } from "../../shared/settings-action";
-import { updateOwnProfile } from "../server-functions/platform";
+import { rpc } from "../rpc/client";
 
 export interface UserProfileSnapshot {
   readonly id: string;
@@ -12,25 +17,74 @@ export interface UserProfileSnapshot {
   readonly image?: string | null | undefined;
 }
 
-function initialsFor(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-  return (
-    parts.length <= 1
-      ? (parts[0] ?? "?").slice(0, 2)
-      : `${parts[0]?.[0] ?? ""}${parts.at(-1)?.[0] ?? ""}`
-  ).toUpperCase();
-}
+export const Btn = (p: {
+  label: string;
+  cls?: string;
+  submit?: boolean;
+  disabled?: boolean;
+  ariaLabel?: string;
+  onClick?: () => void;
+}) => (
+  <button
+    type={p.submit ? "submit" : "button"}
+    class={p.cls ?? "quiet-button"}
+    disabled={p.disabled}
+    aria-label={p.ariaLabel}
+    onClick={() => p.onClick?.()}
+  >
+    {p.label}
+  </button>
+);
+
+export const FormBar = (p: {
+  busy: boolean;
+  canSubmit?: boolean;
+  label: string;
+  onCancel: () => void;
+}) => (
+  <div class="flex flex-wrap items-center justify-end gap-2">
+    <Btn label={t("common.cancel")} disabled={p.busy} onClick={() => p.onCancel()} />
+    <Btn label={p.label} cls="primary-button" submit disabled={p.busy || p.canSubmit === false} />
+  </div>
+);
+
+export const ListBody = (p: {
+  loading: boolean;
+  count: number;
+  rows?: number;
+  showEmpty: boolean;
+  emptyText: string;
+  children: JSX.Element;
+}) => (
+  <Show
+    when={!p.loading || p.count > 0}
+    fallback={<SettingsCardSkeleton rows={p.rows ?? 3} label={t("common.loading")} />}
+  >
+    <Show
+      when={p.count > 0}
+      fallback={
+        <Show when={p.showEmpty}>
+          <p class="model-settings-note m-0">{p.emptyText}</p>
+        </Show>
+      }
+    >
+      <ul class="m-0 grid list-none divide-y divide-line-subtle border-y border-line-subtle p-0">
+        {p.children}
+      </ul>
+    </Show>
+  </Show>
+);
 
 async function encodeAvatarDataURL(file: File): Promise<string> {
   if (!/^image\/(?:png|jpeg|webp)$/i.test(file.type))
     throw new Error(t("settingsCore.profileInvalidImageType"));
-  const objectURL = URL.createObjectURL(file);
+  const url = URL.createObjectURL(file);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const candidate = Object.assign(new Image(), {
-        onload: () => resolve(candidate),
+      const el = Object.assign(new Image(), {
+        onload: () => resolve(el),
         onerror: () => reject(new Error(t("settingsCore.profileUnreadableImage"))),
-        src: objectURL,
+        src: url,
       });
     });
     const canvas = Object.assign(document.createElement("canvas"), { width: 96, height: 96 });
@@ -41,8 +95,8 @@ async function encodeAvatarDataURL(file: File): Promise<string> {
     const side = Math.min(w, h);
     ctx.drawImage(
       img,
-      Math.max(0, Math.floor((w - side) / 2)),
-      Math.max(0, Math.floor((h - side) / 2)),
+      Math.floor((w - side) / 2),
+      Math.floor((h - side) / 2),
       side,
       side,
       0,
@@ -57,7 +111,7 @@ async function encodeAvatarDataURL(file: File): Promise<string> {
     ctx.fillRect(0, 0, 96, 96);
     return canvas.toDataURL("image/jpeg", 0.78);
   } finally {
-    URL.revokeObjectURL(objectURL);
+    URL.revokeObjectURL(url);
   }
 }
 
@@ -67,14 +121,18 @@ export function ProfileSettings(props: {
 }) {
   const form = createSettingsDraftStore({
     source: () => props.profile,
-    toDraft: (profile) => ({ name: profile?.name ?? "", image: profile?.image ?? null }),
-    isDirty: (draft, base) =>
-      Boolean(
-        base && (draft.name.trim() !== base.name || (draft.image ?? null) !== (base.image ?? null)),
-      ),
+    toDraft: (p) => ({ name: p?.name ?? "", image: p?.image ?? null }),
+    isDirty: (d, b) =>
+      Boolean(b && (d.name.trim() !== b.name || (d.image ?? null) !== (b.image ?? null))),
   });
-  const saveAction = createSettingsAction({ fallbackError: t("settingsCore.profileSaveFailed") });
+  const save = createSettingsAction({ fallbackError: t("settingsCore.profileSaveFailed") });
   let fileInput: HTMLInputElement | undefined;
+  const initials = () => {
+    const p = (form.draft.name || props.profile.name).trim().split(/\s+/).filter(Boolean);
+    return (
+      p.length <= 1 ? (p[0] ?? "?").slice(0, 2) : `${p[0]?.[0] ?? ""}${p.at(-1)?.[0] ?? ""}`
+    ).toUpperCase();
+  };
 
   return (
     <form
@@ -83,11 +141,11 @@ export function ProfileSettings(props: {
       onSubmit={(e) => {
         e.preventDefault();
         const name = form.draft.name.trim();
-        if (!name) return saveAction.setError(t("settingsCore.profileNameRequired"));
-        void saveAction.run(
+        if (!name) return save.setError(t("settingsCore.profileNameRequired"));
+        void save.run(
           async () => {
-            const updated = await updateOwnProfile({ data: { name, image: form.draft.image } });
-            if (!saveAction.disposed()) {
+            const updated = await rpc.updateOwnProfile({ name, image: form.draft.image });
+            if (!save.disposed()) {
               form.sync(updated);
               props.onProfileSaved?.(updated);
             }
@@ -100,40 +158,33 @@ export function ProfileSettings(props: {
         title={t("settingsCore.profileTitle")}
         description={t("settingsCore.profileDescription")}
         footerHint={
-          <Show
-            when={saveAction.notice()}
-            fallback={<span>{t("settingsCore.profilePhotoHint")}</span>}
-          >
+          <Show when={save.notice()} fallback={<span>{t("settingsCore.profilePhotoHint")}</span>}>
             {(msg) => (
-              <span class="access-profile-saved text-sm text-success" role="status">
+              <span class="text-sm text-success" role="status">
                 {msg()}
               </span>
             )}
           </Show>
         }
         footer={
-          <button
-            type="submit"
-            class="primary-button"
-            disabled={saveAction.busy() || !form.dirty() || !form.draft.name.trim()}
-          >
-            {t(saveAction.busy() ? "common.saving" : "settingsCore.profileSaveButton")}
-          </button>
+          <Btn
+            label={t(save.busy() ? "common.saving" : "settingsCore.profileSaveButton")}
+            cls="primary-button"
+            submit
+            disabled={save.busy() || !form.dirty() || !form.draft.name.trim()}
+          />
         }
       >
-        <div class="access-profile-avatar-row flex flex-wrap items-center gap-3">
+        <div class="flex flex-wrap items-center gap-3">
           <span
-            class="access-profile-avatar inline-grid place-items-center flex-none size-[52px] overflow-hidden border border-line-subtle rounded-full bg-river-deep text-ink-inverse text-md font-semibold"
+            class="inline-grid place-items-center flex-none size-[52px] overflow-hidden border border-line-subtle rounded-full bg-river-deep text-ink-inverse text-md font-semibold"
             aria-hidden="true"
           >
-            <Show
-              when={form.draft.image}
-              fallback={<span>{initialsFor(form.draft.name || props.profile.name)}</span>}
-            >
+            <Show when={form.draft.image} fallback={<span>{initials()}</span>}>
               {(src) => <img src={src()} alt="" class="size-full object-cover block" />}
             </Show>
           </span>
-          <div class="access-profile-avatar-actions flex flex-wrap items-center gap-2">
+          <div class="flex flex-wrap items-center gap-2">
             <input
               ref={fileInput}
               type="file"
@@ -144,46 +195,40 @@ export function ProfileSettings(props: {
                 const file = e.currentTarget.files?.[0];
                 e.currentTarget.value = "";
                 if (!file) return;
-                saveAction.reset();
+                save.reset();
                 void encodeAvatarDataURL(file).then(
-                  (image) => !saveAction.disposed() && form.patch({ image }),
-                  (cause) =>
-                    saveAction.setError(
-                      cause instanceof Error
-                        ? cause.message
+                  (image) => !save.disposed() && form.patch({ image }),
+                  (err) =>
+                    save.setError(
+                      err instanceof Error
+                        ? err.message
                         : t("settingsCore.profileProcessPhotoFailed"),
                     ),
                 );
               }}
             />
-            <button
-              type="button"
-              class="quiet-button"
-              disabled={saveAction.busy()}
-              onClick={() => fileInput?.click()}
-            >
-              {t(
+            <Btn
+              label={t(
                 form.draft.image
                   ? "settingsCore.profileChangePhoto"
                   : "settingsCore.profileUploadPhoto",
               )}
-            </button>
+              disabled={save.busy()}
+              onClick={() => fileInput?.click()}
+            />
             <Show when={form.draft.image}>
-              <button
-                type="button"
-                class="quiet-button"
-                disabled={saveAction.busy()}
+              <Btn
+                label={t("settingsCore.profileRemovePhoto")}
+                disabled={save.busy()}
                 onClick={() => {
                   form.patch({ image: null });
-                  saveAction.reset();
+                  save.reset();
                 }}
-              >
-                {t("settingsCore.profileRemovePhoto")}
-              </button>
+              />
             </Show>
           </div>
         </div>
-        <label class="access-profile-field grid gap-1 max-w-[24rem]">
+        <label class="grid gap-1 max-w-[24rem]">
           <span class="text-sm font-medium text-ink-soft">
             {t("settingsCore.profileDisplayNameLabel")}
           </span>
@@ -193,14 +238,14 @@ export function ProfileSettings(props: {
             maxlength={120}
             required
             value={form.draft.name}
-            disabled={saveAction.busy()}
+            disabled={save.busy()}
             onValueChange={(name) => {
               form.patch({ name });
-              saveAction.reset();
+              save.reset();
             }}
           />
         </label>
-        <Show when={saveAction.error()}>
+        <Show when={save.error()}>
           {(msg) => (
             <p class="inline-error" role="alert">
               {msg()}

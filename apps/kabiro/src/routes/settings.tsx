@@ -1,11 +1,11 @@
 import { createFileRoute } from "@tanstack/solid-router";
 import { useDesktopShell } from "../app/desktop/desktop-space-state";
 import {
+  routeHead,
   type SettingsRouteCategory,
   type SettingsRouteScope,
   settingsSearchSchema,
 } from "../app/navigation/params";
-import { routeHead } from "../app/navigation/route-helpers";
 import { definePanel } from "../app/ui/feedback";
 
 const SettingsWorkspace = definePanel(
@@ -26,13 +26,13 @@ export function SettingsRouteView(props: {
   const {
     bootstrap,
     userProfile,
-    onProfileSaved,
+    setUserProfile,
     refreshModelAvailability,
     permissions,
     selectedProjectID,
     planning,
     windowState,
-    workspaceActions,
+    nav,
   } = useDesktopShell();
   const project = () => {
     const found = props.projectId
@@ -47,7 +47,7 @@ export function SettingsRouteView(props: {
         active={windowState.hasPane("document")}
         userID={bootstrap.session.user.id}
         userProfile={userProfile()}
-        onProfileSaved={onProfileSaved}
+        onProfileSaved={setUserProfile}
         initialSelection={
           props.scope && props.category
             ? { scope: props.scope, category: props.category }
@@ -58,9 +58,8 @@ export function SettingsRouteView(props: {
         projectManager={permissions.canManageSettingsProject(project()?.id)}
         onModelsChanged={refreshModelAvailability}
         onOpenTicket={(ticketID, projectID) => {
-          if (selectedProjectID() !== projectID)
-            workspaceActions.selectProject(projectID, false, false);
-          workspaceActions.selectTicket(ticketID, false, true, projectID);
+          if (selectedProjectID() !== projectID) nav.selectProject(projectID, false, false);
+          nav.selectTicket(ticketID, false, true, projectID);
         }}
         developer={permissions.canDevelopSettingsProject(project()?.id)}
       />

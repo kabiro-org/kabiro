@@ -16,18 +16,14 @@ import {
   SettingsCardSkeleton,
   SettingsErrorBanner,
 } from "../../app/ui/settings-controls";
-import {
-  getProjectModels,
-  savePersonalModels,
-  saveProjectModels,
-} from "../../platform/server-functions/agents";
+import { rpc } from "../../platform/rpc/client";
 import { createSettingsAction } from "../../shared/settings-action";
 import { roleLabel } from "./connection-state";
 
 export function ProjectModelSettings(props: { projectID: string; management: boolean }) {
   const query = createAsyncRead<InheritedModelSettingsView, string>({
     scope: () => props.projectID,
-    fetch: (id, signal) => getProjectModels({ data: id, ...(signal ? { signal } : {}) }),
+    fetch: (id, signal) => rpc.getProjectModels(id, signal),
     fallbackError: t("settingsCore.modelsLoadFailed"),
   });
   const action = createSettingsAction({ fallbackError: t("settingsCore.modelsSaveFailed") });
@@ -62,8 +58,8 @@ export function ProjectModelSettings(props: { projectID: string; management: boo
       .run(
         () =>
           props.management
-            ? saveProjectModels({ data: { id, input: snap.project as ProjectSettings } })
-            : savePersonalModels({ data: { id, input: snap.personal as PersonalModelSettings } }),
+            ? rpc.saveProjectModels({ id, input: snap.project as ProjectSettings })
+            : rpc.savePersonalModels({ id, input: snap.personal as PersonalModelSettings }),
         { notice: "saved", isCurrent: () => id === props.projectID },
       )
       .then((res) => {

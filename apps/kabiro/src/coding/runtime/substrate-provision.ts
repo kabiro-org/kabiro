@@ -1,7 +1,7 @@
 import { sql as expression } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
-import { notifyInvalidation, notifyRuntimeAttemptById } from "#db/invalidation";
-import type { WorkspaceSpec } from "#db/schema";
+import { notifyChangeById, notifyInvalidation, notifyRuntimeAttemptById } from "#db/invalidation";
+import type { WorkspaceKind, WorkspaceSpec } from "#db/schema";
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
 import { substrateRepositoryCloneURL } from "#domain/runtime";
 import type { SystemContract } from "#domain/system-contract";
@@ -16,11 +16,7 @@ import { admitComputeIn, policyIn } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { withRuntimeSingleflight } from "../../shared/singleflight";
 import { resolveRepositoryRevision } from "./git-http";
-import {
-  type createSubstrateLifecycle,
-  ephemeralActors,
-  type WorkspaceActorRow,
-} from "./substrate";
+import type { createSubstrateLifecycle, WorkspaceActorRow } from "./substrate";
 import {
   applyProjectExecutionPolicy,
   freshActorName,
@@ -294,7 +290,7 @@ export function createSubstrateProvisioner(deps: {
     ws: {
       id: string;
       projectID: string;
-      kind: "personal" | "ticket" | "staging";
+      kind: WorkspaceKind;
       ownerUserID: string | null;
       ticketID: string | null;
       branch: string;
@@ -544,21 +540,17 @@ export function createSubstrateProvisioner(deps: {
           actorTemplatePath: string;
           revision: string;
           ticketID: string | null;
-          actorName: string | null;
-          actorState: string | null;
         }>(
           kind === "verification"
             ? expression`
                 SELECT p.repository_url AS repository, p.actor_template_path AS "actorTemplatePath",
-                  v.commit_sha AS revision, v.ticket_id AS "ticketID",
-                  v.actor_name AS "actorName", v.actor_state AS "actorState"
+                  v.commit_sha AS revision, v.ticket_id AS "ticketID"
                 FROM kabiro.verification v JOIN kabiro.ticket t ON t.id = v.ticket_id JOIN kabiro.project p ON p.id = t.project_id
                 WHERE v.id = ${ownerID} AND t.project_id = ${projectID}
                   AND t.trashed_at IS NULL AND v.state IN ('pending', 'runner-starting', 'running')`
             : expression`
                 SELECT p.repository_url AS repository, p.actor_template_path AS "actorTemplatePath",
-                  r.commit_sha AS revision, NULL AS "ticketID",
-                  r.actor_name AS "actorName", r.actor_state AS "actorState"
+                  r.commit_sha AS revision, NULL AS "ticketID"
                 FROM kabiro.project_release r JOIN kabiro.project p ON p.id = r.project_id
                 WHERE r.id = ${ownerID} AND r.project_id = ${projectID} AND r.state = 'running' AND r.ended_at IS NULL`,
         );
@@ -571,10 +563,15 @@ export function createSubstrateProvisioner(deps: {
           );
         return row;
       });
-      const activeActorName =
-        scope.actorName && (scope.actorState === "starting" || scope.actorState === "ready")
-          ? scope.actorName
-          : ephemeralActors.get(ownerID)?.actorName;
+      const existing = await lifecycle.findWorkspace(db, ownerID);
+      if (
+        existing &&
+        (existing.state === "starting" || existing.state === "ready") &&
+        existing.actorUID
+      )
+        return lifecycle.ensureRunning(db, existing);
+      if (existing && existing.state === "failed" && existing.actorUID)
+        await lifecycle.stopIn(db, existing);
       const prepared = await prepareActorTemplateAndSpec(db, {
         projectID,
         repository: scope.repository,
@@ -586,18 +583,36 @@ export function createSubstrateProvisioner(deps: {
         includeContract: "none",
         validateCloneURL: true,
       });
-      await database.db.transaction((tx) => admitComputeIn(tx, projectID));
-      return lifecycle.ensureEphemeralRunning({
-        id: ownerID,
-        kind,
-        projectID,
-        ticketID: scope.ticketID,
-        revision: scope.revision,
-        repository: scope.repository,
-        actorName: activeActorName ?? freshActorName(ownerID),
-        spec: prepared.spec,
-        template: prepared.template,
-      });
+      return provisionWorkspaceActor(
+        db,
+        {
+          id: ownerID,
+          projectID,
+          kind,
+          ownerUserID: null,
+          ticketID: scope.ticketID,
+          branch: scope.revision,
+          revision: scope.revision,
+          declaredApps: [],
+          spec: prepared.spec,
+          userID,
+        },
+        prepared.template,
+        undefined,
+        async (tx) => {
+          if (kind === "verification") {
+            await tx.execute(
+              expression`UPDATE kabiro.verification SET state = 'runner-starting', updated_at = now() WHERE id = ${ownerID} AND state = 'pending'`,
+            );
+            if (scope.ticketID) await notifyChangeById(tx, scope.ticketID);
+          } else {
+            await notifyInvalidation(tx, [
+              { projectId: projectID, scope: "system" },
+              { projectId: projectID, scope: "releases" },
+            ]);
+          }
+        },
+      );
     });
   }
 

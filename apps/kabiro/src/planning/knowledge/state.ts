@@ -1,16 +1,6 @@
 import { type Accessor, createMemo, createSignal, onCleanup } from "solid-js";
 import { createAsyncRead, createKeyedListProjection } from "../../app/realtime/reads";
-import {
-  archiveKnowledgePage,
-  generateKnowledge,
-  getKnowledgeGeneration,
-  getPlanningKnowledgeOutline,
-  getPlanningKnowledgePage,
-  getRepositoryDocument,
-  getRepositoryDocuments,
-  saveKnowledgePage,
-  searchKnowledge,
-} from "../../platform/server-functions/planning";
+import { rpc } from "../../platform/rpc/client";
 import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorFor, plainErrorMessage } from "../../shared/command-error";
 import type { PlanningKnowledgeOutlineSnapshot, PlanningKnowledgePage } from "../board/contracts";
@@ -22,8 +12,6 @@ import type {
   RepositoryDocument,
 } from "./contracts";
 import type { KnowledgeDraft } from "./draft";
-
-const sig = (signal?: AbortSignal) => (signal ? { signal } : {});
 
 export function createKnowledgeState(options: {
   projectID: Accessor<string | undefined>;
@@ -46,7 +34,7 @@ export function createKnowledgeState(options: {
   const outlineQuery = createAsyncRead<PlanningKnowledgeOutlineSnapshot, string>({
     scope: options.projectID,
     readSource: (id) => ({ projectId: id, scope: "knowledge", resourceId: id }),
-    fetch: (id, signal) => getPlanningKnowledgeOutline({ ...sig(signal), data: id }),
+    fetch: (id, signal) => rpc.getPlanningKnowledgeOutline(id, signal),
     fallbackError: "Unable to load planning data.",
     formatError: plainErrorFor,
   });
@@ -75,7 +63,7 @@ export function createKnowledgeState(options: {
     },
     readSource: (t) => ({ projectId: t.projectId, scope: "knowledge", resourceId: t.projectId }),
     fetch: (t, signal) =>
-      getPlanningKnowledgePage({ ...sig(signal), data: { projectId: t.projectId, id: t.pageId } }),
+      rpc.getPlanningKnowledgePage({ projectId: t.projectId, id: t.pageId }, signal),
     fallbackError: "Unable to load planning data.",
     formatError: plainErrorFor,
   });
@@ -85,7 +73,7 @@ export function createKnowledgeState(options: {
     scope: options.projectID,
     readSource: (projectId) => ({ projectId, scope: "knowledge", resourceId: "" }),
     fetch: async (projectId, signal) =>
-      (await getKnowledgeGeneration({ ...sig(signal), data: projectId })) ?? undefined,
+      (await rpc.getKnowledgeGeneration(projectId, signal)) ?? undefined,
     fallbackError: "Wiki status could not be loaded.",
   });
 
@@ -93,7 +81,7 @@ export function createKnowledgeState(options: {
     scope: () => (options.canDevelop() && docsRequested() ? options.projectID() : undefined),
     readSource: (projectId) => ({ projectId, scope: "knowledge", resourceId: "" }),
     fetch: async (projectId, signal) =>
-      (await getRepositoryDocuments({ ...sig(signal), data: projectId })).documents,
+      (await rpc.getRepositoryDocuments(projectId, signal)).documents,
     fallbackError: "Repository documents could not be loaded.",
   });
 
@@ -129,17 +117,17 @@ export function createKnowledgeState(options: {
     async generate() {
       const projectId = options.projectID();
       if (!projectId) return;
-      const value = await generateKnowledge({ data: projectId });
+      const value = await rpc.generateKnowledge(projectId);
       if (options.projectID() === projectId) generationQuery.mutate(value ?? undefined);
     },
     save: (pageId: string, expectedVersion: number, title: string, body: string) =>
-      saveKnowledgePage({ data: { id: pageId, input: { expectedVersion, title, body } } }),
+      rpc.saveKnowledgePage({ id: pageId, input: { expectedVersion, title, body } }),
     async archive() {
       const current = page();
       if (!current) return false;
       let archived = false;
       await options.mutate(async () => {
-        await archiveKnowledgePage({ data: { id: current.id, input: current.version } });
+        await rpc.archiveKnowledgePage({ id: current.id, input: current.version });
         archived = true;
       });
       return archived;
@@ -151,10 +139,7 @@ export function createKnowledgeState(options: {
       const ctrl = new AbortController();
       docAbort = ctrl;
       try {
-        const value = await getRepositoryDocument({
-          signal: ctrl.signal,
-          data: { id: projectId, input: path },
-        });
+        const value = await rpc.getRepositoryDocument({ id: projectId, input: path }, ctrl.signal);
         if (ctrl.signal.aborted || options.projectID() !== projectId || !options.canDevelop())
           return false;
         setDocument(value);
@@ -180,10 +165,7 @@ export function createKnowledgeState(options: {
       const ctrl = new AbortController();
       searchAbort = ctrl;
       try {
-        const body = await searchKnowledge({
-          signal: ctrl.signal,
-          data: { id: projectId, input: text.trim() },
-        });
+        const body = await rpc.searchKnowledge({ id: projectId, input: text.trim() }, ctrl.signal);
         if (ctrl.signal.aborted || options.projectID() !== projectId) return "superseded";
         setResults(body.results);
         return "found";

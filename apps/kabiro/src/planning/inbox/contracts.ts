@@ -36,7 +36,6 @@ export type InboxItem = {
   updates: number;
   target: "ticket" | "conversation" | "coding" | "review" | "inputs";
   targetId: string | null;
-  contextId: string | null;
 };
 
 export type InboxView = {
@@ -87,23 +86,4 @@ export function inboxSectionItems(
           ? item.archived
           : !item.needsAction && !item.archived),
   );
-}
-
-export type InboxQueue = {
-  ids: readonly string[];
-  current: InboxItem;
-  section: InboxSection;
-  project: string;
-};
-
-/** Keep the chosen order. New arrivals never move an in-progress queue's next item. */
-export function nextInboxQueueItem(queue: InboxQueue, items: readonly InboxItem[]) {
-  const remaining = new Map(inboxSectionItems(items, queue).map((item) => [item.id, item]));
-  const index = queue.ids.indexOf(queue.current.id);
-  if (index < 0) return undefined;
-  for (const id of queue.ids.slice(index + 1)) {
-    const item = remaining.get(id);
-    if (item) return item;
-  }
-  return undefined;
 }

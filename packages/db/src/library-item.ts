@@ -9,7 +9,7 @@ import {
   or,
   type SQL,
 } from "drizzle-orm";
-import { type DbExecutor, isUniqueViolation } from "#db/client";
+import type { DbExecutor } from "#db/client";
 import { mcpSourceInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import { authUser, libraryChoice, libraryItem } from "#db/schema";
 import type { SkillRole, SkillScope } from "#domain/skills-and-mcp";
@@ -17,20 +17,16 @@ import type { SkillRole, SkillScope } from "#domain/skills-and-mcp";
 type LibraryKind = "skill" | "mcp";
 export type LibraryItemRow = Pick<typeof libraryItem.$inferSelect, keyof typeof libraryItemColumns>;
 
-export const libraryItemColumns = {
+const libraryItemColumns = {
   id: libraryItem.id,
   kind: libraryItem.kind,
   scope: libraryItem.scope,
   ownerId: libraryItem.ownerId,
   projectId: libraryItem.projectId,
   latestRevision: libraryItem.latestRevision,
-  currentRevisionId: libraryItem.currentRevisionId,
   currentContent: libraryItem.currentContent,
-  currentContentDigest: libraryItem.currentContentDigest,
   currentCreatedBy: libraryItem.currentCreatedBy,
-  connectionRevisionId: libraryItem.connectionRevisionId,
   connectionState: libraryItem.connectionState,
-  connectionVersion: libraryItem.connectionVersion,
   secretKey: libraryItem.secretKey,
   tools: libraryItem.tools,
   allowedTools: libraryItem.allowedTools,
@@ -122,12 +118,10 @@ export const listVisibleSkillsIn = (
             scope: libraryItem.scope,
             ownerId: libraryItem.ownerId,
             projectId: libraryItem.projectId,
-            currentRevisionId: libraryItem.currentRevisionId,
             latestRevision: libraryItem.latestRevision,
             currentContent: expression<
               typeof libraryItem.$inferSelect.currentContent
             >`${libraryItem.currentContent} - 'instructions' - 'references' - 'files' - 'sourceSkill'`,
-            currentContentDigest: libraryItem.currentContentDigest,
           }
         : libraryItemColumns,
     )
@@ -155,7 +149,6 @@ export async function listVisibleLibraryChoicesIn(
       scope: libraryChoice.scope,
       role: libraryChoice.role,
       state: libraryChoice.state,
-      revisionId: libraryChoice.revisionId,
       version: libraryChoice.version,
     })
     .from(libraryChoice)
@@ -186,23 +179,22 @@ export async function getLibraryItemIn(db: DbExecutor, kind: LibraryKind, id: st
   return row;
 }
 
-export async function upsertLibraryRevisionIn(
+export async function upsertLibraryItemIn(
   db: DbExecutor,
   kind: LibraryKind,
   p: {
     libraryId: string;
-    revisionId: string;
     expectedRevision: number;
     scope: SkillScope;
     projectId?: string | undefined;
     userId: string;
     storedContent: Record<string, unknown>;
-    digest: string;
+    reconnectOnChange?: boolean;
   },
-): Promise<{ status: "ok"; item: LibraryItemRow; inserted: boolean } | { status: "conflict" }> {
-  let item = await getLibraryItemIn(db, kind, p.libraryId);
-  let inserted = false;
-  if (!item) {
+): Promise<{ status: "ok"; item: LibraryItemRow } | { status: "conflict" }> {
+  const existing = await getLibraryItemIn(db, kind, p.libraryId);
+  if (!existing) {
+    if (p.expectedRevision !== 0) return { status: "conflict" };
     const [created] = await db
       .insert(libraryItem)
       .values({
@@ -211,37 +203,30 @@ export async function upsertLibraryRevisionIn(
         scope: p.scope,
         ownerId: p.scope === "personal" ? p.userId : null,
         projectId: p.scope === "project" ? (p.projectId ?? null) : null,
+        latestRevision: 1,
+        currentContent: p.storedContent,
+        currentCreatedBy: p.userId,
       })
       .onConflictDoNothing({ target: libraryItem.id })
       .returning(libraryItemColumns);
-    if (created) {
-      item = created;
-      inserted = true;
-    } else item = await getLibraryItemIn(db, kind, p.libraryId);
+    return created ? { status: "ok", item: created } : { status: "conflict" };
   }
-  if (!item) return { status: "conflict" };
-  if (item.currentRevisionId === p.revisionId) return { status: "ok", item, inserted };
-  if (item.latestRevision !== p.expectedRevision) return { status: "conflict" };
-  try {
-    const [updated] = await db
-      .update(libraryItem)
-      .set({
-        latestRevision: p.expectedRevision + 1,
-        currentRevisionId: p.revisionId,
-        currentContent: p.storedContent,
-        currentContentDigest: p.digest,
-        currentCreatedBy: p.userId,
-      })
-      .where(and(eq(libraryItem.id, item.id), eq(libraryItem.latestRevision, p.expectedRevision)))
-      .returning(libraryItemColumns);
-    if (updated) return { status: "ok", item: updated, inserted };
-  } catch (cause) {
-    if (!isUniqueViolation(cause)) throw cause;
-  }
-  const latest = await getLibraryItemIn(db, kind, p.libraryId);
-  return latest?.currentRevisionId === p.revisionId
-    ? { status: "ok", item: latest, inserted }
-    : { status: "conflict" };
+  if (existing.latestRevision !== p.expectedRevision) return { status: "conflict" };
+  const reconnect =
+    p.reconnectOnChange &&
+    existing.connectionState !== null &&
+    existing.connectionState !== "revoked";
+  const [updated] = await db
+    .update(libraryItem)
+    .set({
+      latestRevision: p.expectedRevision + 1,
+      currentContent: p.storedContent,
+      currentCreatedBy: p.userId,
+      ...(reconnect ? { connectionState: "reconnect" as const } : {}),
+    })
+    .where(and(eq(libraryItem.id, existing.id), eq(libraryItem.latestRevision, p.expectedRevision)))
+    .returning(libraryItemColumns);
+  return updated ? { status: "ok", item: updated } : { status: "conflict" };
 }
 
 export async function saveLibraryChoiceIn(
@@ -253,7 +238,6 @@ export async function saveLibraryChoiceIn(
     userId: string;
     role: SkillRole;
     state: "inherit" | "enable" | "disable" | "required";
-    revisionId?: string | null;
     expectedVersion?: number;
     deleteOnInherit?: boolean;
   },
@@ -289,7 +273,6 @@ export async function saveLibraryChoiceIn(
       userId: ownerId,
       role: p.role,
       state: p.state,
-      revisionId: p.revisionId ?? null,
       version: nextVersion,
       createdBy: p.userId,
     });
@@ -299,7 +282,6 @@ export async function saveLibraryChoiceIn(
     .update(libraryChoice)
     .set({
       state: p.state,
-      revisionId: p.revisionId ?? null,
       version: nextVersion,
       updatedAt: expression`now()`,
     })

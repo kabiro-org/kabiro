@@ -1,16 +1,11 @@
-import { createSignal, untrack } from "solid-js";
+import { createRoot, createSignal, runWithOwner, untrack } from "solid-js";
 import { type DesktopBackgroundKey, isDesktopBackgroundKey } from "#domain/interface";
 
 export function readCachedDesktopBackground(projectID?: string): DesktopBackgroundKey | undefined {
-  if (typeof window === "undefined") return undefined;
   try {
-    for (const key of [
-      projectID ? `kabiro:bg:project:${projectID}` : undefined,
-      "kabiro:bg:last",
-    ]) {
-      const value = key ? localStorage.getItem(key) : null;
-      if (value && isDesktopBackgroundKey(value)) return value;
-    }
+    const key = projectID ? `kabiro:bg:project:${projectID}` : "kabiro:bg:last";
+    const value = globalThis.localStorage?.getItem(key);
+    if (value && isDesktopBackgroundKey(value)) return value;
   } catch {}
   return undefined;
 }
@@ -19,9 +14,6 @@ export type ThemePreference = "system" | "light" | "dark";
 type ResolvedTheme = "light" | "dark";
 
 export const THEME_STORAGE_KEY = "kabiro:theme";
-const LIGHT_THEME_COLOR = "#f7f5ef";
-const DARK_THEME_COLOR = "#131715";
-
 export const isThemePreference = (value: unknown): value is ThemePreference =>
   value === "system" || value === "light" || value === "dark";
 export const resolveThemePreference = (
@@ -51,9 +43,7 @@ export function writeStoredThemePreference(
   try {
     if (preference === "system") storage?.removeItem(THEME_STORAGE_KEY);
     else storage?.setItem(THEME_STORAGE_KEY, preference);
-  } catch {
-    /* Ignore storage quota or private browsing failures. */
-  }
+  } catch {}
 }
 
 const readSystemPrefersDark = () =>
@@ -65,7 +55,7 @@ let themeSwitchFrame: number | undefined;
 function applyThemeToDocument(
   resolved: ResolvedTheme,
   preference: ThemePreference,
-  doc: Document | undefined = typeof document !== "undefined" ? document : undefined,
+  doc = typeof document !== "undefined" ? document : undefined,
 ): void {
   if (!doc) return;
   const root = doc.documentElement;
@@ -74,7 +64,7 @@ function applyThemeToDocument(
   root.dataset["theme"] = resolved;
   root.dataset["themePreference"] = preference;
   const meta = doc.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-  if (meta) meta.content = resolved === "dark" ? DARK_THEME_COLOR : LIGHT_THEME_COLOR;
+  if (meta) meta.content = resolved === "dark" ? "#131715" : "#f7f5ef";
   if (!switching) return;
   const view = doc.defaultView;
   if (view && typeof view.requestAnimationFrame === "function") {
@@ -97,10 +87,12 @@ type ThemeSignals = {
 };
 let themeSignals: ThemeSignals | undefined;
 const getThemeSignals = (): ThemeSignals =>
-  (themeSignals ??= {
-    preference: createSignal<ThemePreference>(readStoredThemePreference()),
-    systemDark: createSignal<boolean>(readSystemPrefersDark()),
-  });
+  (themeSignals ??= runWithOwner(null, () =>
+    createRoot(() => ({
+      preference: createSignal<ThemePreference>(readStoredThemePreference()),
+      systemDark: createSignal<boolean>(readSystemPrefersDark()),
+    })),
+  ));
 
 export function attachSystemThemeListener(): () => void {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return () => {};
@@ -133,49 +125,16 @@ export function setThemePreference(preference: ThemePreference): void {
   applyThemeToDocument(resolveThemePreference(preference, untrack(s.systemDark[0])), preference);
 }
 
-export const PREPAINT_THEME_SCRIPT = `(function(){try{var p=localStorage.getItem(${JSON.stringify(THEME_STORAGE_KEY)});if(p!=="light"&&p!=="dark")p="system";var d=p==="dark"||(p==="system"&&window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches);var r=d?"dark":"light";document.documentElement.dataset.theme=r;document.documentElement.dataset.themePreference=p;var m=document.querySelector('meta[name="theme-color"]');if(m)m.content=d?${JSON.stringify(DARK_THEME_COLOR)}:${JSON.stringify(LIGHT_THEME_COLOR)};}catch(e){}})();`;
-
-const GLASS_LIFT_SELECTOR = [
-  ".glass-lift",
-  '[data-glass-interactive="lift"]',
-  ".primary-button",
-  ".quiet-button",
-  ".danger-button",
-  ".lane-add-ticket",
-].join(", ");
-const GLASS_SHEEN_SELECTOR = [
-  '[data-glass-interactive="sheen"]',
-  ".top-dock-pill",
-  ".ticket-card",
-  ".epic-stack",
-  ".home-brain-dump",
-].join(", ");
+const GLASS_LIFT_SELECTOR =
+  '.glass-lift, [data-glass-interactive="lift"], .primary-button, .quiet-button, .danger-button, .lane-add-ticket';
+const GLASS_SHEEN_SELECTOR =
+  '[data-glass-interactive="sheen"], .top-dock-pill, .ticket-card, .epic-stack, .home-brain-dump';
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 const softCurve = (n: number) => (n === 0 ? 0 : Math.sign(n) * Math.abs(n) ** 0.85);
 const isGlassDisabled = (el: HTMLElement) =>
   el.matches(":disabled") ||
   el.getAttribute("aria-disabled") === "true" ||
   el.dataset["dragging"] === "true";
-
-function computeGlassTiltState(
-  rect: Pick<DOMRect, "left" | "top" | "width" | "height">,
-  clientX: number,
-  clientY: number,
-  lift: boolean,
-) {
-  if (rect.width <= 0 || rect.height <= 0) return { px: 0, py: 0, mx: 0, my: 0, rx: 0, ry: 0 };
-  const px = clamp(clientX - rect.left, 0, rect.width);
-  const py = clamp(clientY - rect.top, 0, rect.height);
-  if (!lift) return { px, py, mx: 0, my: 0, rx: 0, ry: 0 };
-  const nx = clamp((clientX - (rect.left + rect.width / 2)) / (rect.width / 2), -1, 1);
-  const ny = clamp((clientY - (rect.top + rect.height / 2)) / (rect.height / 2), -1, 1);
-  const maxTilt = rect.width > 140 ? 2.2 : 3.6;
-  const mx = Number((softCurve(nx) * 2 * (rect.width > 120 ? 0.75 : 1)).toFixed(2));
-  const my = Number((softCurve(ny) * 2 * (rect.height > 64 ? 0.65 : 0.85)).toFixed(2));
-  const rx = Number((-softCurve(ny) * maxTilt).toFixed(2));
-  const ry = Number((softCurve(nx) * maxTilt).toFixed(2));
-  return { px, py, mx, my, rx, ry };
-}
 
 function clearGlassVars(el: HTMLElement | null) {
   if (!el) return;
@@ -184,20 +143,18 @@ function clearGlassVars(el: HTMLElement | null) {
     el.style.removeProperty(prop);
 }
 
-/**
- * Passive RAF-throttled Liquid Glass pointer motion: drives subtle 3D micro-tilt,
- * magnetic lift, and cursor-following specular sheen on standalone glass controls.
- */
 export function attachGlassMotionListener(
-  doc: Document | undefined = typeof document !== "undefined" ? document : undefined,
+  doc = typeof document !== "undefined" ? document : undefined,
 ): () => void {
   if (typeof window === "undefined" || !doc) return () => {};
   const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
   const finePointer = window.matchMedia?.("(hover: hover) and (pointer: fine)");
-  let activeLift: HTMLElement | null = null;
-  let activeSheen: HTMLElement | null = null;
-  let pending: PointerEvent | null = null;
-  let frameID: number | undefined;
+  let [activeLift, activeSheen, pending, frameID]: [
+    HTMLElement | null,
+    HTMLElement | null,
+    PointerEvent | null,
+    number | undefined,
+  ] = [null, null, null, undefined];
 
   const reset = () => {
     pending = null;
@@ -207,22 +164,30 @@ export function attachGlassMotionListener(
     }
     clearGlassVars(activeLift);
     clearGlassVars(activeSheen);
-    activeLift = null;
-    activeSheen = null;
+    [activeLift, activeSheen] = [null, null];
   };
 
   const apply = (el: HTMLElement | null, event: PointerEvent, lift: boolean) => {
     if (!el) return;
-    const s = computeGlassTiltState(el.getBoundingClientRect(), event.clientX, event.clientY, lift);
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return;
     el.dataset["glassHover"] = "true";
-    el.style.setProperty("--glass-px", `${s.px.toFixed(1)}px`);
-    el.style.setProperty("--glass-py", `${s.py.toFixed(1)}px`);
-    if (lift) {
-      el.style.setProperty("--glass-mx", `${s.mx}px`);
-      el.style.setProperty("--glass-my", `${s.my}px`);
-      el.style.setProperty("--glass-rx", `${s.rx}deg`);
-      el.style.setProperty("--glass-ry", `${s.ry}deg`);
-    }
+    el.style.setProperty("--glass-px", `${clamp(event.clientX - r.left, 0, r.width).toFixed(1)}px`);
+    el.style.setProperty("--glass-py", `${clamp(event.clientY - r.top, 0, r.height).toFixed(1)}px`);
+    if (!lift) return;
+    const nx = clamp((event.clientX - (r.left + r.width / 2)) / (r.width / 2), -1, 1);
+    const ny = clamp((event.clientY - (r.top + r.height / 2)) / (r.height / 2), -1, 1);
+    const maxTilt = r.width > 140 ? 2.2 : 3.6;
+    el.style.setProperty(
+      "--glass-mx",
+      `${Number((softCurve(nx) * 2 * (r.width > 120 ? 0.75 : 1)).toFixed(2))}px`,
+    );
+    el.style.setProperty(
+      "--glass-my",
+      `${Number((softCurve(ny) * 2 * (r.height > 64 ? 0.65 : 0.85)).toFixed(2))}px`,
+    );
+    el.style.setProperty("--glass-rx", `${Number((-softCurve(ny) * maxTilt).toFixed(2))}deg`);
+    el.style.setProperty("--glass-ry", `${Number((softCurve(nx) * maxTilt).toFixed(2))}deg`);
   };
 
   const flush = () => {
@@ -244,27 +209,27 @@ export function attachGlassMotionListener(
       sheenHit && sheenHit !== nextLift && !isGlassDisabled(sheenHit) ? sheenHit : null;
     if (activeLift !== nextLift) clearGlassVars(activeLift);
     if (activeSheen !== nextSheen) clearGlassVars(activeSheen);
-    activeLift = nextLift;
-    activeSheen = nextSheen;
+    [activeLift, activeSheen] = [nextLift, nextSheen];
     apply(activeLift, event, true);
     apply(activeSheen, event, false);
   };
 
-  const onMove = (event: PointerEvent) => {
-    if (event.pointerType === "touch") return;
-    pending = event;
-    if (frameID === undefined) frameID = window.requestAnimationFrame(flush);
-  };
-
-  doc.addEventListener("pointermove", onMove, { passive: true });
-  doc.addEventListener("pointerleave", reset, { passive: true });
-  doc.addEventListener("pointercancel", reset, { passive: true });
-  window.addEventListener("blur", reset, { passive: true });
+  const ac = new AbortController();
+  const opts = { passive: true, signal: ac.signal };
+  doc.addEventListener(
+    "pointermove",
+    (event) => {
+      if (event.pointerType === "touch") return;
+      pending = event;
+      frameID ??= window.requestAnimationFrame(flush);
+    },
+    opts,
+  );
+  doc.addEventListener("pointerleave", reset, opts);
+  doc.addEventListener("pointercancel", reset, opts);
+  window.addEventListener("blur", reset, opts);
   return () => {
     reset();
-    doc.removeEventListener("pointermove", onMove);
-    doc.removeEventListener("pointerleave", reset);
-    doc.removeEventListener("pointercancel", reset);
-    window.removeEventListener("blur", reset);
+    ac.abort();
   };
 }

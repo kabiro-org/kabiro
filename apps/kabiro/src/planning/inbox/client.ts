@@ -1,7 +1,7 @@
 import { createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { createAsyncRead, createKeyedListProjection } from "../../app/realtime/reads";
-import { getInbox, markInboxItem } from "../../platform/server-functions/planning";
+import { rpc } from "../../platform/rpc/client";
 import { APIRequestError } from "../../shared/api-client";
 import { genericFailure } from "../../shared/command-error";
 import type { InboxItem, InboxView } from "./contracts";
@@ -22,7 +22,7 @@ export function createInboxClient() {
   const inbox = createAsyncRead<InboxView, "inbox">({
     scope: () => "inbox",
     readSource: () => "inbox",
-    fetch: (_scope, signal) => getInbox({ ...(signal ? { signal } : {}) }),
+    fetch: (_scope, signal) => rpc.getInbox(undefined, signal),
     fallbackError: REFRESH_ERROR,
     formatError: (cause) => errOf(cause, REFRESH_ERROR),
     onSuccess: () => setActionError(""),
@@ -56,7 +56,7 @@ export function createInboxClient() {
     }
     let failed = false;
     try {
-      await markInboxItem({ data: { itemId: item.id, action } });
+      await rpc.markInboxItem({ itemId: item.id, action });
     } catch (cause) {
       failed = true;
       setActionError(errOf(cause, t("knowledge.inboxWriteFailed")));

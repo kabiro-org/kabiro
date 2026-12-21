@@ -11,15 +11,7 @@ import { CommandError } from "../../shared/command-error";
 import { waitAbortable } from "../../shared/event-stream";
 import type { AgentMessage } from "../agent/contracts";
 
-const EVENT_TYPES = new Set([
-  "admitted",
-  "heartbeat",
-  "progress",
-  "answer",
-  "answer-delta",
-  "complete",
-  "error",
-]);
+const EVENT_TYPES = new Set(["admitted", "heartbeat", "progress", "answer", "complete", "error"]);
 const parseEvent = (
   v: unknown,
 ): { success: true; data: ConversationStreamEvent } | { success: false } => {
@@ -153,19 +145,12 @@ function makeEventHandler<R>(h: {
   onComplete: (c: ConversationView) => { stop: true; result: R };
   onError: (msg: string) => { stop: true; result: R } | never;
 }): (e: ConversationStreamEvent) => { stop: true; result: R } | undefined {
-  const answers = new Map<string, string>();
   return (e) => {
     h.onFrame?.();
     if (e.type === "heartbeat") return undefined;
     if (e.type === "error") return h.onError(e.error);
-    if (e.type === "answer" || e.type === "answer-delta") {
-      const text = e.type === "answer" ? e.text : (answers.get(e.turnId) ?? "") + e.delta;
-      answers.set(e.turnId, text);
-      h.onAnswer?.(e.turnId, text);
-      h.onEvent?.({ type: "answer", turnId: e.turnId, text });
-      return undefined;
-    }
-    if (e.type === "progress") h.onProgress?.(e.turnId, e.progress);
+    if (e.type === "answer") h.onAnswer?.(e.turnId, e.text);
+    else if (e.type === "progress") h.onProgress?.(e.turnId, e.progress);
     h.onEvent?.(e);
     return e.type === "complete" ? h.onComplete(e.conversation) : undefined;
   };

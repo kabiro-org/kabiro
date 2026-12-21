@@ -9,7 +9,6 @@ import {
   createSubstrateBrowsers,
 } from "../../apps/kabiro/src/coding/runtime/api";
 import { substrateActorSelector } from "../../apps/kabiro/src/coding/runtime/substrate";
-import type { SubstrateBrowserRelay } from "../../apps/kabiro/src/coding/runtime/substrate-browser-relay";
 import { substrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-config";
 import { createSubstrateControl } from "../../apps/kabiro/src/coding/runtime/substrate-control";
 import { activeSandboxesIn } from "../../apps/kabiro/src/platform/usage/policy";
@@ -184,7 +183,7 @@ test(
     withOwnedResource(
       () => substrateFixture(sha("a"), "ticket"),
       async (f) => {
-        let relay: SubstrateBrowserRelay | undefined;
+        let sessionToken = "";
         type Res = {
           metadata: {
             name: string;
@@ -277,10 +276,10 @@ test(
               caFile: "/unused/ca",
               credentialFile: "/unused/client",
             },
-            async connect(cfg, callbacks, signal) {
+            async connect(cfg, signal) {
               expect(cfg).not.toHaveProperty("image");
               signal?.throwIfAborted();
-              relay = callbacks;
+              sessionToken = cfg.token;
               return {
                 operation: async () => ({
                   data: JSON.stringify({ content: [{ type: "text", text: "OK" }], page: "/" }),
@@ -318,18 +317,22 @@ test(
           expect(calls.filter((c) => c.method.startsWith("Create")).map((c) => c.method)).toEqual([
             "CreateActorTemplate",
             "CreateActor",
+            "CreateActorEgressPolicy",
           ]);
           f.hub.requestBrowserApp = async (_a, app, _r, path) => {
             expect([app, path]).toEqual(["app", "/api/state"]);
             return new Response("owned App");
           };
-          const req = () => new Request("http://browser.internal/api/state");
-          expect(await (await relay?.requestApp("app", req(), "/api/state"))?.text()).toBe(
-            "owned App",
-          );
-          await expect(relay?.requestApp("foreign", req(), "/api/state")).rejects.toThrow(
-            "not declared",
-          );
+          const req = () =>
+            new Request("http://browser.internal/api/state", {
+              headers: { "x-kabiro-browser-token": sessionToken },
+            });
+          expect(
+            await (await native.proxyApp(req(), auth.session.id, "app", "/api/state")).text(),
+          ).toBe("owned App");
+          expect(
+            (await native.proxyApp(req(), auth.session.id, "foreign", "/api/state")).status,
+          ).toBe(403);
 
           const [enteredDelete, releaseDelete] = [
             Promise.withResolvers<void>(),

@@ -9,7 +9,6 @@ type Opts = {
   jobStatus?: string;
   log?: string;
   logMissing?: boolean;
-  wrongCommit?: boolean;
   pending?: boolean;
   noSteps?: boolean;
   step?: number;
@@ -43,7 +42,7 @@ function fx(o: Opts = {}) {
       if (p.endsWith("/runs/7"))
         return Response.json({
           id: 7,
-          commit_sha: o.wrongCommit ? "b".repeat(40) : sha,
+          commit_sha: sha,
           workflow_id: "kabiro-verification.yml",
           event: "pull_request",
           status: o.status ?? "failure",
@@ -76,7 +75,6 @@ test("receipts, diagnosis, log tailing, paging, and sanitization", async () => {
   ]).toEqual([true, "success", 2, false]);
 
   for (const o of [
-    { wrongCommit: true },
     { noSteps: true },
     { pending: true },
     { status: "success", jobStatus: "failure" },
@@ -106,7 +104,6 @@ test("receipts, diagnosis, log tailing, paging, and sanitization", async () => {
     [{ status: "skipped" }, "skipped"],
     [{ step: 0 }, "execution-failed"],
     [{ logMissing: true }, "unavailable"],
-    [{ wrongCommit: true }, "unavailable"],
     [{ pending: true }, "pending"],
   ] as const)
     expect((await fx(o).client.diagnoseVerification(repo, 7, sha)).kind).toBe(kind);

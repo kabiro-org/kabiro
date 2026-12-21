@@ -383,7 +383,7 @@ main.loading[data-background] {
 
   .home-brain-dump {
     .attachment-insert {
-      @apply grid w-full min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-1.5 py-0;
+      @apply grid w-full min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-1.5 gap-y-0 py-0;
     }
     &:is([data-multiline="true"], :has(.attachment-file)) .attachment-insert {
       @apply items-end;
@@ -392,16 +392,21 @@ main.loading[data-background] {
       @apply gap-y-1.5;
     }
     .attachment-files {
-      @apply col-span-full [&:not(:has(.attachment-file))]:hidden;
+      @apply col-span-full row-start-1 [&:not(:has(.attachment-file))]:hidden;
     }
     .attachment-toolbar {
-      @apply inline-flex items-center gap-1 [grid-area:2/1];
-    }
-    .attachment-add {
-      @apply inline-grid size-8 min-h-8 min-w-8 flex-none place-items-center rounded-full bg-transparent p-0 text-ink-muted hover:not-disabled:bg-[color-mix(in_srgb,var(--color-ink)_7%,transparent)] hover:not-disabled:text-ink;
+      @apply col-start-1 row-start-1 inline-flex items-center gap-1;
     }
     .attachment-text-entry {
-      @apply min-w-0 [grid-area:2/2];
+      @apply col-start-2 row-start-1 min-w-0;
+    }
+    &:has(.attachment-file) {
+      .attachment-toolbar {
+        @apply row-start-2;
+      }
+      .attachment-text-entry {
+        @apply row-start-2;
+      }
     }
   }
 

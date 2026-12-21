@@ -17,7 +17,7 @@ import {
   SettingsScopeTabs,
 } from "../../app/ui/settings-controls";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
-import { getEnvironment, saveEnvironment } from "../../platform/server-functions/coding";
+import { rpc } from "../../platform/rpc/client";
 import { plainErrorMessage } from "../../shared/command-error";
 import { createSettingsAction } from "../../shared/settings-action";
 import {
@@ -48,10 +48,7 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
       resourceId: projectID,
     }),
     fetch: ({ projectID, environment }, signal) =>
-      getEnvironment({
-        data: { id: projectID, input: environment },
-        ...(signal ? { signal } : {}),
-      }),
+      rpc.getEnvironment({ id: projectID, input: environment }, signal),
     fallbackError: t("settingsCore.envLoadError"),
     formatError: (cause) =>
       cause instanceof Error ? plainErrorMessage(cause.message) : t("settingsCore.envLoadError"),
@@ -98,8 +95,10 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
     };
     await saveAction.run(
       async () => {
-        const saved = await saveEnvironment({
-          data: { projectId: props.projectID, environment: env, input },
+        const saved = await rpc.saveEnvironment({
+          projectId: props.projectID,
+          environment: env,
+          input,
         });
         if (isCurrent()) {
           query.mutate(saved);
@@ -112,7 +111,8 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
         isCurrent,
         notice: t("settingsCore.envSaveNotice"),
         onError: () => {
-          void getEnvironment({ data: { id: props.projectID, input: env } })
+          void rpc
+            .getEnvironment({ id: props.projectID, input: env })
             .then((latest) => {
               if (isCurrent()) query.mutate(latest);
             })

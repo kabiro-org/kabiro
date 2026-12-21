@@ -1,7 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { Resizable, ResizableHandle, ResizablePanel } from "@ui-sdk/solid/resizable";
 import { createMemo, createSignal, Show } from "solid-js";
-import type { PersonalCodingSessionSummary } from "../../coding/workspace/contracts";
 import { t } from "../i18n/client";
 import { IconBox, type IconName } from "../ui/icon";
 import { Toggle, ToggleGroup } from "../ui/tabs";
@@ -162,80 +161,3 @@ export function TiledDesktopSplit(props: {
     </div>
   );
 }
-
-export type CodingComposerMode = "build" | "plan";
-export const toggleCodingMode = (mode: CodingComposerMode): CodingComposerMode =>
-  mode === "build" ? "plan" : "build";
-export const isCodingModeShortcut = (
-  e: Pick<KeyboardEvent, "key" | "shiftKey" | "altKey" | "ctrlKey" | "metaKey">,
-): boolean => e.key === "Tab" && e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey;
-
-export interface CodingSwitcherSessions {
-  readonly sessions: () => readonly PersonalCodingSessionSummary[];
-  readonly activeSessionId: () => string | null | undefined;
-  readonly canCreateSession: () => boolean;
-  readonly onSelectSession: (sessionId: string) => void;
-  readonly onNewSession: () => void;
-}
-export interface FlatCodingThreadEntry {
-  readonly id: string;
-  readonly sessionId?: string | undefined;
-  readonly title: string;
-  readonly spaceLabel: string;
-  readonly state: "idle" | "working" | "failed";
-  readonly active: boolean;
-  readonly updatedAt: string;
-}
-
-export const matchesSwitcherText = (query: string, ...fields: readonly (string | undefined)[]) => {
-  const needle = query.trim().toLowerCase();
-  return !needle || fields.some((f) => f?.toLowerCase().includes(needle));
-};
-
-export function resolveFlatCodingThreads(input: {
-  readonly label: string;
-  readonly keywords: string;
-  readonly sessions: readonly PersonalCodingSessionSummary[];
-  readonly active: boolean;
-  readonly activeSessionId: string | null | undefined;
-  readonly query: string;
-}): FlatCodingThreadEntry[] {
-  const needle = input.query.trim().toLowerCase();
-  const entries: FlatCodingThreadEntry[] = input.sessions.length
-    ? input.sessions.flatMap((s, i) =>
-        matchesSwitcherText(needle, s.title, input.label, input.keywords)
-          ? [
-              {
-                id: `ide:${s.id}`,
-                sessionId: s.id,
-                title: s.title,
-                spaceLabel: input.label,
-                state: s.state,
-                active:
-                  input.active &&
-                  (input.activeSessionId ? s.id === input.activeSessionId : i === 0),
-                updatedAt: s.updatedAt,
-              },
-            ]
-          : [],
-      )
-    : input.active || (needle && matchesSwitcherText(needle, input.label, input.keywords))
-      ? [
-          {
-            id: "ide:default",
-            title: input.label,
-            spaceLabel: input.label,
-            state: "idle",
-            active: input.active,
-            updatedAt: "",
-          },
-        ]
-      : [];
-  return entries.sort(
-    (a, b) =>
-      (a.state === "working" ? 0 : 1) - (b.state === "working" ? 0 : 1) ||
-      b.updatedAt.localeCompare(a.updatedAt),
-  );
-}
-
-export { resolveChatHeaderIdentity } from "./assistant-presentation";

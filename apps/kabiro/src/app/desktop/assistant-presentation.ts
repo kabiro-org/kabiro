@@ -16,8 +16,8 @@ import { isActiveTurnState } from "../../planning/tickets/client";
 import { t } from "../i18n/client";
 import type { IconName } from "../ui/icon";
 import type { ChatTarget } from "./desktop-space-state";
+import type { DesktopCore } from "./kabiro";
 import { buildAgentNeedsStart, type createKabiroAgentState } from "./kabiro-agent-state";
-import type { DesktopCore } from "./kabiro-workspace-state";
 
 export const interviewReplyLabel = (ticketID: string | undefined) =>
   ticketID
@@ -41,7 +41,6 @@ export function createAssistantPresentation(deps: {
   } = deps.core;
   const { agentState } = deps;
   const conversation = conversationState.current;
-
   const selectedChange = () => {
     const id = selectedTicketID();
     return id ? board.changeFor(id) : undefined;
@@ -229,7 +228,7 @@ export function buildPersonalThreadItems(
   return items;
 }
 
-function resolveCodingIdentity(
+function codingHeaderIdentity(
   companionVisible: boolean,
   sessionTitle?: string | null,
   rawBranch?: string | null,
@@ -238,21 +237,21 @@ function resolveCodingIdentity(
   const raw = sessionTitle?.trim();
   const title = raw && raw.toLowerCase() !== space.toLowerCase() ? raw : undefined;
   const branch = rawBranch?.trim() || undefined;
-  if (title)
-    return {
-      icon: "ide" as const,
-      title,
-      subtitle: companionVisible ? branch : branch ? `${space} · ${branch}` : space,
-      subtitleMono: companionVisible ? Boolean(branch) : false,
-    };
-  return {
-    icon: "ide" as const,
-    title: companionVisible
-      ? t("desktop.workspaceNewSession")
-      : t("desktop.spaceChatTitle", { space }),
-    subtitle: companionVisible ? branch : (branch ?? t("desktop.liveWorkspace")),
-    subtitleMono: Boolean(branch),
-  };
+  return title
+    ? {
+        icon: "ide" as const,
+        title,
+        subtitle: companionVisible ? branch : branch ? `${space} · ${branch}` : space,
+        subtitleMono: companionVisible ? Boolean(branch) : false,
+      }
+    : {
+        icon: "ide" as const,
+        title: companionVisible
+          ? t("desktop.workspaceNewSession")
+          : t("desktop.spaceChatTitle", { space }),
+        subtitle: companionVisible ? branch : (branch ?? t("desktop.liveWorkspace")),
+        subtitleMono: Boolean(branch),
+      };
 }
 
 export function resolveChatHeaderIdentity(input: {
@@ -272,9 +271,9 @@ export function resolveChatHeaderIdentity(input: {
   readonly subtitleMono?: boolean | undefined;
 } {
   if (input.target.kind === "orchestrator")
-    return { icon: "agent", title: input.projectName?.trim() || t("desktop.projectAssistant") };
+    return { icon: "agent", title: t("desktop.kabiroAssistant") };
   if (input.target.kind === "coding")
-    return resolveCodingIdentity(input.companionVisible, input.sessionTitle, input.branch);
+    return codingHeaderIdentity(input.companionVisible, input.sessionTitle, input.branch);
   const roleTitle = t(
     input.ticketImplementationSelected ? "desktop.codingAgent" : "desktop.ticketChat",
   );

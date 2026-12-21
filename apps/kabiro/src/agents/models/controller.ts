@@ -21,7 +21,7 @@ import {
 } from "#domain/models";
 import { projectAuthorityIn, requireSystemManagerIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
-import { providerCatalogue } from "./native";
+import { discoveredModelsByConnection, providerCatalogue } from "./native";
 
 const DEFAULT_SETTINGS_WHERE = and(
   eq(modelPreference.scopeType, "default"),
@@ -191,6 +191,7 @@ export function createModelSettingsController(
         .select({
           role: modelPreference.scopeKey,
           version: modelPreference.version,
+          connectionId: modelConnection.id,
           provider: modelConnection.provider,
           settings: modelPreference.settings,
           endpoint: modelConnection.endpoint,
@@ -218,10 +219,11 @@ export function createModelSettingsController(
         ...connections.flatMap((binding) => [
           ...(bindingModelId(binding) ? [bindingModelId(binding) as string] : []),
           ...(Array.isArray(binding.settings["discoveredModels"])
-            ? binding.settings["discoveredModels"].filter(
-                (id): id is string => typeof id === "string",
+            ? (binding.settings["discoveredModels"] as unknown[]).filter(
+                (m): m is string => typeof m === "string",
               )
             : []),
+          ...(discoveredModelsByConnection.get(binding.connectionId) ?? []),
           ...(catalogue.find((entry) => entry.provider === binding.provider)?.models ?? []),
         ]),
       ]),

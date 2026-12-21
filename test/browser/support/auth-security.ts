@@ -3,7 +3,7 @@ import { desktopBackgroundKeys } from "#domain/interface";
 import { computeOpenSSHFingerprint, parseOpenSSHPublicKey } from "#domain/workspace";
 import { chooseSettingsPage } from "../../fixtures/browser-test";
 import { signIn } from "../../fixtures/kabiro-fixture";
-import { mockKabiroFunctions } from "../../fixtures/server-functions";
+import { mockKabiroRpc } from "../../fixtures/rpc";
 import { luminance, rgb } from "../../fixtures/visual-contrast";
 import { unavailableWorkspaceMocks } from "./browser-seed";
 
@@ -81,7 +81,7 @@ export async function openPasswordSettings(
   const logs: string[] = [];
   page.on("console", (message) => logs.push(message.text()));
   await signIn(page);
-  await mockKabiroFunctions(page, {
+  await mockKabiroRpc(page, {
     workspaces: unavailableWorkspaceMocks("Password fixture owns no runtime"),
     access: {
       policy: async () => ({ companySignIn: false, sessionDays: 7 }),

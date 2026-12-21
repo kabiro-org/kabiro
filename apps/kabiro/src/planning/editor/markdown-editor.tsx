@@ -25,14 +25,12 @@ import {
   syncEditorMarkdown,
   voiceSlashCommand,
 } from "./document-editor";
-import type { EditorRectangle } from "./document-model";
 import {
   bindEditorPopover,
   DocumentSelectionToolbar,
   DocumentSlashMenu,
-  handleSlashMenuKeyDown,
-  isLinkShortcut,
 } from "./document-editor-popovers";
+import type { EditorRectangle } from "./document-model";
 
 export { DocumentTitle } from "./document-title";
 export type { DocumentSlashItem };
@@ -78,7 +76,7 @@ export function DocumentEditor(props: DocumentEditorProps) {
   let host: HTMLDivElement | undefined;
   let attachments: AttachmentPickerHandle | undefined;
   let controlEl: HTMLDivElement | undefined;
-  let popover: { place: () => void; dispose: () => void } | undefined;
+  let popover: ReturnType<typeof bindEditorPopover> | undefined;
   let publishedValue = untrack(() => props.value);
   let disposed = false;
   const pendingAttachments = new Set<{ bookmark: SelectionBookmark }>();
@@ -90,7 +88,6 @@ export function DocumentEditor(props: DocumentEditorProps) {
   const [toolbarVoice, setToolbarVoice] = createSignal(false);
 
   const isEditable = () => props.editable !== false;
-  const slashAllowed = () => props.slashEnabled !== false && isEditable();
   const field = () => props.field ?? "document";
   const label = () => props.label ?? t("tickets.editorWikiBodyLabel");
   const surfaceClass = () =>
@@ -126,27 +123,31 @@ export function DocumentEditor(props: DocumentEditorProps) {
     },
   );
 
+  const dismissMenu = () => {
+    setMenu(undefined);
+    setLinkEditing(false);
+    setToolbarVoice(false);
+  };
   const detachPopover = () => {
     popover?.dispose();
     popover = undefined;
     controlEl = undefined;
   };
   const attachPopover = (el: HTMLDivElement) => {
+    detachPopover();
     controlEl = el;
-    popover?.dispose();
-    popover = root
-      ? bindEditorPopover({
-          element: el,
-          root,
-          anchor: () => untrack(menu)?.rect,
-          preferBelow: () => Boolean(untrack(menu)?.slash),
-          shouldKeepOpen: toolbarVoice,
-          onDismiss: () => {
-            setMenu(undefined);
-            setLinkEditing(false);
-          },
-        })
-      : undefined;
+    if (root)
+      popover = bindEditorPopover(
+        el,
+        root,
+        () => untrack(menu)?.rect,
+        () => Boolean(untrack(menu)?.slash),
+        () => {
+          setMenu(undefined);
+          setLinkEditing(false);
+        },
+        toolbarVoice,
+      );
   };
   onCleanup(detachPopover);
 
@@ -195,25 +196,17 @@ export function DocumentEditor(props: DocumentEditorProps) {
       menu()?.query ?? "",
     );
   };
-  const refreshMarks = () => {
-    const ed = untrack(editor);
-    setActiveMarks(ed ? readDocumentActiveMarks(ed) : undefined);
-  };
-  const dismissMenu = () => {
-    setMenu(undefined);
-    setLinkEditing(false);
-    setToolbarVoice(false);
-  };
 
-  function updateMenu() {
+  function updateMenu(forceLink = false) {
     if (toolbarVoice() || !isEditable()) return;
     const ed = untrack(editor);
     const info = selectionInfo(ed);
     if (!ed || !info) return setMenu(undefined);
-    const token = info.empty && slashAllowed() ? readSlash(ed) : undefined;
-    if (info.empty && !token) return setMenu(undefined);
-    setLinkEditing(false);
-    if (!info.empty) refreshMarks();
+    const token =
+      !forceLink && info.empty && props.slashEnabled !== false ? readSlash(ed) : undefined;
+    if (!forceLink && info.empty && !token) return setMenu(undefined);
+    setLinkEditing(forceLink);
+    if (forceLink || !info.empty) setActiveMarks(readDocumentActiveMarks(ed));
     setMenu({
       range: { from: info.from, to: info.to },
       rect: info.rect,
@@ -238,7 +231,7 @@ export function DocumentEditor(props: DocumentEditorProps) {
     setLinkEditing(false);
     setToolbarVoice(false);
     applyDocumentFormat(ed, cmd, cur?.range, choose);
-    refreshMarks();
+    setActiveMarks(readDocumentActiveMarks(ed));
   }
 
   function selectSlash(item: DocumentSlashItem) {
@@ -248,41 +241,44 @@ export function DocumentEditor(props: DocumentEditorProps) {
     if (item.id === "voice") props.onTriggerVoice?.();
   }
 
+  function handleSlashKey(event: KeyboardEvent) {
+    const items = filteredBlocks();
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (!items.length) return true;
+      const next = (index() + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+      setIndex(next);
+      controlEl
+        ?.querySelector<HTMLButtonElement>(`[data-slash-index="${next}"]`)
+        ?.scrollIntoView({ block: "nearest" });
+      return true;
+    }
+    if (event.key !== "Enter" && event.key !== "Escape") return false;
+    event.preventDefault();
+    if (event.key === "Escape") dismissMenu();
+    else {
+      const chosen = items[index()] ?? items[0];
+      if (chosen) selectSlash(chosen);
+    }
+    return true;
+  }
+
   function handleKeyDown(event: KeyboardEvent, element: HTMLElement) {
-    if (
-      menu()?.slash &&
-      handleSlashMenuKeyDown(event, {
-        items: filteredBlocks(),
-        activeIndex: index(),
-        setActiveIndex: (next) => {
-          setIndex(next);
-          controlEl
-            ?.querySelector<HTMLButtonElement>(`[data-slash-index="${next}"]`)
-            ?.scrollIntoView({ block: "nearest" });
-        },
-        onSelect: selectSlash,
-        onClose: dismissMenu,
-      })
-    )
-      return;
+    if (menu()?.slash && !event.isComposing && handleSlashKey(event)) return;
     const ed = untrack(editor);
-    if (isLinkShortcut(event) && isEditable() && ed) {
-      const info = selectionInfo(ed);
-      if (info && (!info.empty || Boolean(readDocumentActiveMarks(ed).linkHref))) {
-        event.preventDefault();
-        refreshMarks();
-        setMenu({
-          range: { from: info.from, to: info.to },
-          rect: info.rect,
-          text: info.text,
-          slash: false,
-          query: "",
-          length: 0,
-        });
-        setLinkEditing(true);
-        popover?.place();
-        return;
-      }
+    const linkKey =
+      (event.metaKey || event.ctrlKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === "k";
+    if (
+      linkKey &&
+      isEditable() &&
+      ed &&
+      (!ed.state.selection.empty || Boolean(readDocumentActiveMarks(ed).linkHref))
+    ) {
+      event.preventDefault();
+      return updateMenu(true);
     }
     if (event.key === "Escape" && !toolbarVoice() && menu()) {
       event.preventDefault();
@@ -363,7 +359,7 @@ export function DocumentEditor(props: DocumentEditorProps) {
         updateMenu();
         markTableScroll(container);
       },
-      onSelectionUpdate: updateMenu,
+      onSelectionUpdate: () => updateMenu(),
       onTransaction: ({ transaction }) => {
         for (const p of pendingAttachments) p.bookmark = p.bookmark.map(transaction.mapping);
       },
@@ -451,45 +447,44 @@ export function DocumentEditor(props: DocumentEditorProps) {
                   activeMarks={activeMarks()}
                   voiceActive={toolbarVoice()}
                   voiceDisabled={!isEditable()}
-                  actions={{
-                    format,
-                    startLink: () => {
-                      refreshMarks();
-                      setLinkEditing(true);
-                      popover?.place();
-                    },
-                    applyLink: (href) => {
-                      const ed = untrack(editor);
-                      if (ed) {
-                        const clean = href.trim();
-                        const chain = selectedChain(ed, menu()?.range);
-                        if (clean) chain.setLink({ href: clean }).run();
-                        else chain.extendMarkRange("link").unsetLink().run();
-                      }
-                      dismissMenu();
-                    },
-                    unlink: () => {
-                      const ed = untrack(editor);
-                      if (ed)
-                        selectedChain(ed, menu()?.range).extendMarkRange("link").unsetLink().run();
-                      dismissMenu();
-                    },
-                    close: () => {
-                      const range = menu()?.range;
-                      dismissMenu();
-                      const ed = untrack(editor);
-                      if (ed) selectedChain(ed, range).run();
-                    },
-                    voiceState: (toolbar) => {
-                      setToolbarVoice(toolbar);
-                      popover?.place();
-                    },
-                    voiceTranscript: (text) => {
-                      dismissMenu();
-                      const ed = untrack(editor);
-                      if (ed?.isEditable && insertDocumentText(ed, text, current().range))
-                        ed.view.focus();
-                    },
+                  onFormat={format}
+                  onStartLink={() => {
+                    const ed = untrack(editor);
+                    if (ed) setActiveMarks(readDocumentActiveMarks(ed));
+                    setLinkEditing(true);
+                    popover?.place();
+                  }}
+                  onApplyLink={(href) => {
+                    const ed = untrack(editor);
+                    if (ed) {
+                      const clean = href.trim();
+                      const chain = selectedChain(ed, menu()?.range);
+                      if (clean) chain.setLink({ href: clean }).run();
+                      else chain.extendMarkRange("link").unsetLink().run();
+                    }
+                    dismissMenu();
+                  }}
+                  onUnlink={() => {
+                    const ed = untrack(editor);
+                    if (ed)
+                      selectedChain(ed, menu()?.range).extendMarkRange("link").unsetLink().run();
+                    dismissMenu();
+                  }}
+                  onClose={() => {
+                    const range = menu()?.range;
+                    dismissMenu();
+                    const ed = untrack(editor);
+                    if (ed) selectedChain(ed, range).run();
+                  }}
+                  onVoiceState={(toolbar) => {
+                    setToolbarVoice(toolbar);
+                    popover?.place();
+                  }}
+                  onVoiceTranscript={(text) => {
+                    dismissMenu();
+                    const ed = untrack(editor);
+                    if (ed?.isEditable && insertDocumentText(ed, text, current().range))
+                      ed.view.focus();
                   }}
                   extraActions={props.toolbarExtraActions?.({
                     selectedText: current().text,

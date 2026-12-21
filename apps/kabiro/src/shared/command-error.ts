@@ -83,7 +83,7 @@ const providerPatterns: Partial<Record<CommandErrorReason, RegExp>> = {
 const plainRules: ReadonlyArray<readonly [RegExp, string]> = [
   [/^Failed query:/i, databaseFailureMessage],
   [NETWORK_FETCH_RE, unreachableMessage],
-  [/server function call failed|^request failed with \d+$/i, genericFailure],
+  [/^request failed with \d+$/i, genericFailure],
   [
     /\b(identity|command)\b.*\b(reused|already used|different input|changed input|belongs to (another|different)|changed|invalid)\b|\baction key already\b|\b(changed input|different input|changed target|changed its original)\b|\bbelongs to (different|another) (input|work|document|request)\b/i,
     reasonMessages["stale-request"],

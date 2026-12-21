@@ -2,7 +2,7 @@ import { expect } from "@playwright/test";
 import { canonicalRequirementContent } from "#domain/requirement";
 import { test } from "../fixtures/browser-test";
 import { approveTicketRequirement } from "../fixtures/integration-helpers";
-import { mockKabiroFunctions } from "../fixtures/server-functions";
+import { mockKabiroRpc } from "../fixtures/rpc";
 import { createBrowserSession, mockUnavailableWorkspaceRuntime } from "./support/browser-seed";
 import { SAMPLE_QA_WEBM } from "./support/qa-sample-webm";
 
@@ -190,7 +190,7 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
       })}::text::jsonb
     )`;
 
-  await mockKabiroFunctions(page, {
+  await mockKabiroRpc(page, {
     delivery: {
       diff: async () => ({
         baseBranch: "main",

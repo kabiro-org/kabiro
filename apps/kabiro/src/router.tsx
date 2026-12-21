@@ -2,19 +2,8 @@ import { createRouter } from "@tanstack/solid-router";
 import type { KabiroRouteView } from "./app/navigation/params";
 import { routeTree } from "./routeTree.gen";
 
-const ROUTE_STALE_TIME_MS = 10_000;
-
 export function getRouter() {
-  return createRouter({
-    routeTree,
-    context: {
-      sessionUserId: undefined as string | undefined,
-    },
-    defaultStaleTime: ROUTE_STALE_TIME_MS,
-    defaultPreload: "intent",
-    defaultPreloadStaleTime: ROUTE_STALE_TIME_MS,
-    defaultNotFoundComponent: () => null,
-  });
+  return createRouter({ routeTree });
 }
 
 declare module "@tanstack/solid-router" {

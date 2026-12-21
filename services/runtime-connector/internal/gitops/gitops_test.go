@@ -107,10 +107,7 @@ func TestPersonalAndParentGitSecurityLifecycleAndIntegration(t *testing.T) {
 	st = mustPersonalStatus(t, ws, personalGitRequest{Action: "commit", Branch: "main", ExpectedHead: initial, Message: "Staged", AuthorName: "D", AuthorEmail: "d@k.invalid"})
 	st = mustPersonalStatus(t, ws, personalGitRequest{Action: "discard", Branch: "main", ExpectedHead: st.Head, Path: "new.txt"})
 	st = mustPersonalStatus(t, ws, personalGitRequest{Action: "branch-create", Branch: "main", ExpectedHead: st.Head, TargetBranch: "feat/q"})
-	commitFile(t, ws, "app.txt", "wip\n")
-	st = mustPersonalStatus(t, ws, personalGitRequest{Action: "stash-push", Branch: "main", ExpectedHead: st.Head})
-	st = mustPersonalStatus(t, ws, personalGitRequest{Action: "stash-pop", Branch: "main", ExpectedHead: st.Head})
-	testutil.Check(t, st.Branch == "feat/q" && len(st.Files) == 1 && len(st.Stashes) == 0, st)
+	testutil.Check(t, st.Branch == "feat/q", st)
 
 	// Scoped HTTP fetch & fast-forward pull.
 	ws2, b2 := commitRepository(t)

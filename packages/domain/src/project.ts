@@ -4,7 +4,6 @@ import {
   isPlainUrl,
   nonEmpty,
   nonNegInt,
-  SAFE_ENV_VAR_RE,
   sha1Hex,
   trimmed,
   trimmedOpt,
@@ -33,12 +32,10 @@ const RESERVED_ENV_NAMES = new Set(
     " ",
   ),
 );
-export const isReservedEnvName = (n: string) =>
-  /^(KABIRO_|KUBERNETES_|BAO_)/.test(n) || RESERVED_ENV_NAMES.has(n);
 const variableName = z
   .string()
-  .regex(SAFE_ENV_VAR_RE)
-  .refine((n) => !isReservedEnvName(n), {
+  .regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/)
+  .refine((n) => !/^(KABIRO_|KUBERNETES_|BAO_)/.test(n) && !RESERVED_ENV_NAMES.has(n), {
     message: "This variable is reserved for infrastructure",
   });
 const secretValue = z
@@ -64,17 +61,15 @@ export const environmentWrite = z
       .array(variableMetadata.extend({ value: secretValue.optional() }).strict())
       .max(256),
   })
-  .refine((input) => hasUnique(input.variables, (i) => i.name), {
+  .refine((i) => hasUnique(i.variables, (v) => v.name), {
     path: ["variables"],
     message: "Entries must be unique",
   });
 export type EnvironmentWrite = z.output<typeof environmentWrite>;
 export type EnvironmentWriteInput = z.input<typeof environmentWrite>;
-
-export const environmentBundle = z.strictObject({
-  variables: z.array(variableMetadata.extend({ value: secretValue }).strict()).max(256),
-});
-export type EnvironmentBundle = z.output<typeof environmentBundle>;
+export type EnvironmentBundle = {
+  variables: Array<EnvironmentManifest["variables"][number] & { value: string }>;
+};
 export const environmentMetadata = (bundle: EnvironmentBundle): EnvironmentManifest => ({
   variables: bundle.variables.map(({ value: _v, ...m }) => m),
 });
@@ -83,13 +78,13 @@ export function replaceEnvironment(
   input: EnvironmentWrite,
   previous: EnvironmentBundle,
 ): EnvironmentBundle {
-  return environmentBundle.parse({
+  return {
     variables: input.variables.map((v) => {
       const value = v.value ?? previous.variables.find((i) => i.name === v.name)?.value;
       if (value === undefined) throw new Error("A new variable needs a value");
-      return { ...v, value };
+      return { ...v, value: secretValue.parse(value) };
     }),
-  });
+  };
 }
 
 export type EnvironmentSettingsView = EnvironmentManifest & {
@@ -194,14 +189,7 @@ export type ReleaseSettingsView = {
     id: string;
     version: string;
     commitSHA: string;
-    state:
-      | "pending"
-      | "dispatching"
-      | "running"
-      | "checking"
-      | "publishing"
-      | "published"
-      | "failed";
+    state: "running" | "published" | "failed";
     notes: string;
     createdAt: string;
     publishedAt: string | null;
@@ -221,9 +209,11 @@ export type ReleaseSettingsView = {
 };
 
 export function versionSuggestions(previous: string | null) {
-  const source =
-    previous !== null && releaseVersion.safeParse(previous).success ? previous : "0.0.0";
-  const [major, minor, patch] = source.split(".").map(Number) as [number, number, number];
+  const [major, minor, patch] = (
+    previous !== null && releaseVersion.safeParse(previous).success ? previous : "0.0.0"
+  )
+    .split(".")
+    .map(Number) as [number, number, number];
   return {
     patch: `${major}.${minor}.${patch + 1}`,
     minor: `${major}.${minor + 1}.0`,
@@ -272,12 +262,6 @@ const sourceURLSchema = trimmedOpt(2000).refine((v) => {
   }
 }, "Use an HTTPS Git URL without credentials or query parameters.");
 
-const projectSetupFields = z.strictObject({
-  name: trimmedOpt(200),
-  slug: trimmedOpt(63).refine((v) => !v || /^[a-z][a-z0-9-]{1,62}$/.test(v)),
-  kind: z.enum(["starter", "import"]),
-  sourceURL: sourceURLSchema,
-});
 export const projectSetupCreate = z.strictObject({
   name: trimmed(200),
   slug: z
@@ -291,7 +275,12 @@ export const projectSetupCreate = z.strictObject({
     .refine((v) => !unsafeChars(v))
     .optional(),
 });
-export type ProjectSetupFields = z.output<typeof projectSetupFields>;
+export type ProjectSetupFields = {
+  name: string;
+  slug: string;
+  kind: "starter" | "import";
+  sourceURL: string;
+};
 export type ProjectSetupView = {
   projectID: string;
   name: string;

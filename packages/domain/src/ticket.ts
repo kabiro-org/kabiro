@@ -68,8 +68,7 @@ function walkReachable(
 ): Set<string> {
   const adj = new Map<string, string[]>();
   for (const [from, to] of edges) adj.set(from, [...(adj.get(from) ?? []), to]);
-  const visited = new Set<string>();
-  const stack = [start];
+  const [visited, stack] = [new Set<string>(), [start]];
   while (stack.length) {
     const id = stack.pop();
     if (!id || visited.has(id)) continue;
@@ -117,18 +116,13 @@ export const dependencyWouldCycle = (
 export const mentionText = (person: { id: string; name: string }) =>
   `[@${person.name.replace(/[\r\n[\]\\]/g, " ").trim() || "Member"}](kabiro-person:${person.id})`;
 
+const MENTION_RE = new RegExp(`\\[@[^\\]\\n]+\\]\\(kabiro-person:(${UUID_PATTERN})\\)`, "gi");
 export function mentionedPeople(body: string): string[] {
   const prose = body
     .replace(/(^|\n)[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ \t]*\2[ \t]*(?=\n|$)|$)/g, "$1")
     .replace(/(`+)[\s\S]*?\1/g, "")
     .replace(/\\./g, "");
   return [
-    ...new Set(
-      [
-        ...prose.matchAll(
-          new RegExp(`\\[@[^\\]\\n]+\\]\\(kabiro-person:(${UUID_PATTERN})\\)`, "gi"),
-        ),
-      ].flatMap((m) => (m[1] ? [m[1].toLowerCase()] : [])),
-    ),
+    ...new Set([...prose.matchAll(MENTION_RE)].flatMap((m) => (m[1] ? [m[1].toLowerCase()] : []))),
   ];
 }

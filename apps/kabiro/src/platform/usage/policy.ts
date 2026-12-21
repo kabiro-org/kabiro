@@ -54,7 +54,7 @@ async function authorizeUsageScopeIn(
       throw new CommandError("forbidden", "Kabiro usage requires System management");
     return { systemManager: true, manager: true };
   }
-  const access = await projectAccessIn(sql, actorID, projectID, { systemManager });
+  const access = await projectAccessIn(sql, actorID, projectID);
   if (manage && !access.manage)
     throw new CommandError("forbidden", "Project management is required");
   return { systemManager, manager: access.manage };

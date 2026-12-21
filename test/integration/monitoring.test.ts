@@ -117,7 +117,7 @@ describe("monitoring", () => {
               buildModelId: "owned-personal-model",
             });
             const skills = createSkillController(f.database);
-            const privSkill = { libraryId: uid(), revisionId: uid() };
+            const privSkill = { libraryId: uid() };
             await skills.library.save(
               {
                 ...privSkill,
@@ -152,7 +152,7 @@ describe("monitoring", () => {
                 expect([
                   input.modelId,
                   input.assignments[0]?.connectionId,
-                  input.skillAssignment.revisionIds.includes(privSkill.revisionId),
+                  input.skillAssignment.revisionIds.includes(privSkill.libraryId),
                 ]).toEqual(["owned-shared-model", f.source.id, false]);
                 await input.authorize();
                 await input.usage.begin();

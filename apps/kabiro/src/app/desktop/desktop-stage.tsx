@@ -1,17 +1,15 @@
-import { Outlet, useRouter } from "@tanstack/solid-router";
+import { Outlet } from "@tanstack/solid-router";
 import { createMemo, createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
 import { ticketReference } from "../../planning/projects/contracts";
 import { isSparseInterviewMode } from "../../planning/tickets/client";
 import { readPersonalTicketDraft, type Ticket } from "../../planning/tickets/contracts";
-import { getPlanningTrash } from "../../platform/server-functions/planning";
+import { rpc } from "../../platform/rpc/client";
 import { plainErrorFor } from "../../shared/command-error";
-import type { WorkspaceView } from "../../shared/workspace-tabs";
 import { t } from "../i18n/client";
 import { createAsyncRead } from "../realtime/reads";
 import { definePanel, PaneBoundary } from "../ui/feedback";
 import type { IconName } from "../ui/icon";
 import type { StudioWindowChrome } from "../ui/workspace-chrome";
-import { hasDockDragType } from "./chat-primitives";
 import { DesktopRuntimePanes } from "./desktop-runtime-panes";
 import {
   type DesktopSpaceKind,
@@ -23,9 +21,10 @@ import {
   StudioWindowChromeContext,
   useDesktopShell,
   useStudioWindowChrome,
+  type WorkspaceView,
 } from "./desktop-space-state";
 import { ProjectBoard } from "./project-board";
-import { readDockDragPayload, writeDockDragPayload } from "./top-dock";
+import { hasDockDragType, readDockDragPayload, writeDockDragPayload } from "./top-dock";
 import { TiledDesktopSplit, WindowHeader } from "./window-header";
 
 const AssistantPanel = definePanel(async () => (await import("./assistant-panel")).AssistantPanel);
@@ -62,8 +61,8 @@ function TrashView() {
     selectedProjectID,
     planning,
     pending,
-    workspaceActions,
-    commands: { ticketCommands },
+    nav,
+    commands: { ticket },
   } = useDesktopShell();
   const trashQuery = createAsyncRead({
     scope: () => {
@@ -71,7 +70,7 @@ function TrashView() {
       return projectId ? { projectId, limit: planning.trashLimit() + 1 } : undefined;
     },
     readSource: (tr) => ({ projectId: tr.projectId, scope: "planning", resourceId: tr.projectId }),
-    fetch: (tr, signal) => getPlanningTrash({ ...(signal ? { signal } : {}), data: tr }),
+    fetch: (tr, signal) => rpc.getPlanningTrash(tr, signal),
     fallbackError: "Unable to load planning data.",
     formatError: plainErrorFor,
   });
@@ -84,8 +83,8 @@ function TrashView() {
       error={trashQuery.error() || undefined}
       onRetry={() => void trashQuery.reload()}
       pending={pending()}
-      onOpen={workspaceActions.selectTicket}
-      onRestore={(id) => void ticketCommands.ticketTrashCommand(id, "restore")}
+      onOpen={nav.selectTicket}
+      onRestore={(id) => void ticket.ticketTrashCommand(id, "restore")}
       hasMore={(trashQuery.data()?.tickets.length ?? 0) > planning.trashLimit()}
       onShowMore={() => planning.setTrashLimit((l) => l + 50)}
     />
@@ -99,20 +98,20 @@ function DocumentWindowPanels() {
     store,
     selectedProjectID,
     personalDrafts,
-    workspaces,
+    panes,
     windowState,
     pending,
-    commands: { projectCommands, ticketCommands, conversationCommands },
+    commands: { project, ticket, conversation },
   } = useDesktopShell();
   const windowChrome = useStudioWindowChrome();
 
   return (
     <Switch>
       <Match
-        when={
-          windowState.workspaceView() === "epic-proposal" &&
-          windowState.activeWorkspaceTab()?.proposalID
-        }
+        when={(() => {
+          const active = windowState.activeEphemeral();
+          return active?.view === "epic-proposal" ? active.proposalID : undefined;
+        })()}
       >
         {(proposalID) => (
           <Show when={proposalID()} keyed>
@@ -124,7 +123,7 @@ function DocumentWindowPanels() {
                     initial={proposal()}
                     storageKey={`epic-proposal:${bootstrap.session.user.id}:${id}`}
                     pending={pending()}
-                    onConfirm={(value) => ticketCommands.confirmEpicWork(id, value)}
+                    onConfirm={(value) => ticket.confirmEpicWork(id, value)}
                   />
                 )}
               </Show>
@@ -137,7 +136,7 @@ function DocumentWindowPanels() {
           when={(() => {
             const pid = selectedProjectID();
             if (!pid) return undefined;
-            const active = windowState.activeWorkspaceTab();
+            const active = windowState.activeEphemeral();
             return active?.view === "ticket-draft" ? active.id : `ticket-draft:${pid}`;
           })()}
           keyed
@@ -155,14 +154,14 @@ function DocumentWindowPanels() {
                 initial={personalDrafts.get(tabID) ?? readPersonalTicketDraft(storageKey)}
                 pending={pending()}
                 onCreate={async (draft, mode) => {
-                  const ok = await projectCommands.publishTicketDraft(
+                  const ok = await project.publishTicketDraft(
                     draft,
                     mode === "refine" ? "ready" : "inbox",
                     projectID,
                     tabID,
                   );
                   if (ok && mode === "refine")
-                    void conversationCommands.beginRequirementsInterview(
+                    void conversation.beginRequirementsInterview(
                       permissions.canDevelopProject() ? "full-planning" : "requirements-interview",
                       draft.id,
                     );
@@ -170,14 +169,7 @@ function DocumentWindowPanels() {
                 }}
                 onChange={(draft) => {
                   personalDrafts.set(tabID, draft);
-                  workspaces.update(
-                    {
-                      id: tabID,
-                      view: "ticket-draft",
-                      label: draft.title || t("common.newTicket"),
-                    },
-                    projectID,
-                  );
+                  panes.updateDraftLabel(tabID, draft.title || t("common.newTicket"), projectID);
                 }}
               />
             );
@@ -200,14 +192,10 @@ export function DesktopStage() {
     ticketDrafts,
     studio,
     windowState,
-    workspaceActions,
+    nav,
     presentation,
-    commands: { runtimeNavigation, spaceActions, openWikiSpace },
+    commands: { runtime, space: spaceCmds },
   } = shell;
-  let routed = false;
-  try {
-    routed = Boolean(useRouter({ warn: false }));
-  } catch {}
   const [dropSide, setDropSide] = createSignal<"left" | "right" | null>(null);
   const [dockDragActive, setDockDragActive] = createSignal(false);
   let dragLeaveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -279,31 +267,30 @@ export function DesktopStage() {
   function expandPane(slot: SplitPaneSlot) {
     if (slot === "board") {
       windowState.openSolo("board", { workspaceVisible: false });
-      return workspaceActions.openBoard();
+      return nav.openBoard();
     }
-    if (slot === "chat") return void spaceActions.openOrchestrator(false, { full: true });
+    if (slot === "chat") return void spaceCmds.openOrchestrator(false, { full: true });
     if (slot === "ide")
       return space() === "my-ide"
         ? windowState.openSolo("ide")
         : space() === "ticket" && presentation.selectedChange() && permissions.canDevelopProject()
-          ? void spaceActions.openTicketIDE(false)
-          : void spaceActions.openPersonalIDE(false);
+          ? void spaceCmds.openTicketIDE(false)
+          : void spaceCmds.openPersonalIDE(false);
     if (slot === "preview")
       return space() === "live-app"
         ? windowState.openSolo("preview")
         : space() === "ticket" &&
             presentation.selectedChange() &&
-            runtimeNavigation.ticketPreviewTarget(presentation.selectedChange()?.id)
-          ? void spaceActions.openTicketPreview(false, { solo: true })
-          : void spaceActions.openLiveApp(false, { solo: true });
+            runtime.ticketPreviewTarget(presentation.selectedChange()?.id)
+          ? void spaceCmds.openTicketPreview(false, { solo: true })
+          : void spaceCmds.openLiveApp(false, { solo: true });
     windowState.openSolo("document");
   }
 
   function closeDocumentTab(hasSibling: boolean): { closedEphemeral: boolean; wasRouted: boolean } {
-    const tab = windowState.activeWorkspaceTab();
-    if (tab && tab.view !== "ide" && tab.view !== "preview") {
-      if (hasSibling) shell.workspaces.close(tab.id);
-      else workspaceActions.closeWorkspaceTab(tab.id);
+    const active = windowState.activeEphemeral();
+    if (active && active.view !== "ide" && active.view !== "preview") {
+      nav.closeEphemeral(active.id, !hasSibling);
       return { closedEphemeral: true, wasRouted: false };
     }
     const view = windowState.workspaceView();
@@ -332,18 +319,15 @@ export function DesktopStage() {
     const home = pid ? ({ view: "project", projectID: pid } as const) : ({ view: "home" } as const);
     if (slot === "document" && remaining === "chat") {
       windowState.openBeside("chat", "board", { workspaceVisible: false });
-      if (doc?.wasRouted) void shell.navigateTo(home);
+      if (doc?.wasRouted) void nav.navigateTo(home);
       return;
     }
     if (remaining) {
       expandPane(remaining);
-      if (doc?.wasRouted) {
-        if (remaining === "ide" || remaining === "preview") windowState.preserveEphemeralOnce();
-        void shell.navigateTo(home, true);
-      }
+      if (doc?.wasRouted) void nav.navigateTo(home, true);
       return;
     }
-    if (!doc?.closedEphemeral) workspaceActions.openBoard();
+    if (!doc?.closedEphemeral) nav.openBoard();
   }
 
   const updateDragHover = (e: DragEvent, setEffect: boolean) => {
@@ -397,43 +381,45 @@ export function DesktopStage() {
     };
     switch (payload.kind) {
       case "orchestrator":
-        return drop("chat", true, () => spaceActions.openOrchestrator(true));
+        return drop("chat", true, () => spaceCmds.openOrchestrator(true));
       case "ide":
-        return drop("ide", true, () => spaceActions.openPersonalIDE(false));
+        return drop("ide", true, () => spaceCmds.openPersonalIDE(false));
       case "preview":
-        return drop("preview", true, () => spaceActions.openLiveApp(false));
+        return drop("preview", true, () => spaceCmds.openLiveApp(false));
       case "system":
-        return drop("document", space() === "system", () => shell.openSystemSpace(false));
+        return drop("document", space() === "system", () => nav.openSystemSpace(false));
       case "wiki":
-        return drop("document", space() === "wiki", () => openWikiSpace(false));
+        return drop("document", space() === "wiki", () => nav.openWikiSpace(false));
       case "ticket":
         return drop(
           "document",
           space() === "ticket" && selectedTicketID() === payload.ticketID,
-          () => workspaceActions.selectTicket(payload.ticketID),
+          () => nav.selectTicket(payload.ticketID),
         );
-      case "draft":
+      case "draft": {
+        const active = windowState.activeEphemeral();
         return drop(
           "document",
-          space() === "ticket-draft" && windowState.activeWorkspaceTab()?.id === payload.tabID,
+          space() === "ticket-draft" &&
+            active?.view === "ticket-draft" &&
+            active.id === payload.tabID,
           () => {
-            const tab = shell.workspaces
-              .tabs()
-              .find((c) => c.view === "ticket-draft" && c.id === payload.tabID);
-            if (tab) workspaceActions.activateWorkspaceTab(tab);
+            const draft = shell.panes.drafts().find((d) => d.id === payload.tabID);
+            if (draft)
+              nav.openEphemeral({ view: "ticket-draft", id: draft.id, label: draft.label });
           },
         );
+      }
     }
   }
 
-  const documentTitle = () =>
-    desktopSpaceLabel(space(), {
+  const documentTitle = () => {
+    const active = windowState.activeEphemeral();
+    return desktopSpaceLabel(space(), {
       ticketRef: ticketRef(),
-      draftTitle:
-        windowState.activeWorkspaceTab()?.view === "ticket-draft"
-          ? windowState.activeWorkspaceTab()?.label
-          : undefined,
+      draftTitle: active?.view === "ticket-draft" ? active.label : undefined,
     });
+  };
   const isBoardTransparent = () =>
     (layout().primary === "board" && (!layout().split || layout().secondary === "chat")) ||
     (layout().primary === "chat" && layout().secondary === "board");
@@ -545,10 +531,13 @@ export function DesktopStage() {
           <StudioWindowChromeContext value={studioWindowChrome}>
             <div class="workspace-view-body" id="workspace-view-panel" tabindex="-1">
               <PaneBoundary
-                loadingOn={
-                  windowState.activeWorkspaceTab()?.id ??
-                  `${windowState.workspaceView() ?? ""}:${selectedTicketID() ?? ""}`
-                }
+                loadingOn={(() => {
+                  const active = windowState.activeEphemeral();
+                  return (
+                    (active && "id" in active ? active.id : undefined) ??
+                    `${windowState.workspaceView() ?? ""}:${selectedTicketID() ?? ""}`
+                  );
+                })()}
                 loading={
                   <p class="muted" role="status">
                     {t("desktop.openingWorkspace")}
@@ -560,11 +549,7 @@ export function DesktopStage() {
                     const v = windowState.workspaceView();
                     return Boolean(v && EPHEMERAL_VIEWS.has(v));
                   })()}
-                  fallback={
-                    <Show when={routed}>
-                      <Outlet />
-                    </Show>
-                  }
+                  fallback={<Outlet />}
                 >
                   <DocumentWindowPanels />
                 </Show>
@@ -601,7 +586,7 @@ export function DesktopStage() {
               <AssistantPanel
                 split={layout().split && !windowState.narrowViewport()}
                 onExpand={() => expandPane("chat")}
-                onReturnToStage={() => void spaceActions.openOrchestrator(true)}
+                onReturnToStage={() => void spaceCmds.openOrchestrator(true)}
                 onCloseWindow={() => closePane("chat")}
               />
             </PaneBoundary>

@@ -215,6 +215,11 @@ export function TicketSecondaryActions(props: {
                 title={a().title}
                 onSelect={() => a().run()}
               >
+                <Show when={a().id === "ide" || a().id === "preview"}>
+                  <MenuItemIcon>
+                    <Icon name={a().id === "ide" ? "ide" : "preview"} />
+                  </MenuItemIcon>
+                </Show>
                 {a().label}
               </MenuItem>
             )}

@@ -1,11 +1,10 @@
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { monitoringHook, monitoringIncident, project, projectRelease, workspace } from "#db/schema";
+import { monitoringIncident, project, projectRelease } from "#db/schema";
 import {
-  declaredAppsFromContract,
-  parseActorTemplateContainers,
+  type ObservedOtelEdge,
+  type ObservedOtelService,
   parseSystemJsonSafe,
-  type SystemRuntimeSummary,
   type SystemTopologySnapshot,
   synthesizeSystemTopology,
 } from "#domain/system-topology";
@@ -13,119 +12,33 @@ import type { createForgejoClient } from "#forge/forge";
 import type { createMCPConnections } from "../../integrations/mcp/api";
 import { projectAccessIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
-import type { RuntimeHub } from "../runtime/api";
-import { readPersonalWorkspaceOverlay } from "../workspace/api";
 
-const EMPTY_SCAN = {
-  repoPaths: [] as string[],
-  repoFiles: [] as Array<{ path: string; content: string }>,
-};
-const isTopologyCandidate = (path: string, tplPath: string) =>
-  path === ".kabiro/system.json" || path === ".kabiro/release.json" || path === tplPath;
-const summarizeEnvironments = (
-  environments: typeof project.$inferSelect.environments | null | undefined,
-): SystemRuntimeSummary["environments"] =>
-  (["development", "main-preview"] as const).map((name) => {
-    const entry = environments?.[name];
-    const vars = (entry?.manifest as { variables?: unknown[] } | null)?.variables;
-    const variableCount = Array.isArray(vars) ? vars.length : 0;
-    return {
-      name,
-      variableCount,
-      configured: Boolean(entry && (entry.version > 0 || variableCount > 0 || entry.secretKey)),
-    };
-  });
-const mapStagingState = (state: string | undefined): SystemRuntimeSummary["stagingState"] =>
-  !state
-    ? "none"
-    : state === "ready" || state === "starting" || state === "paused" || state === "failed"
-      ? state
-      : "stopped";
-
-export function createSystemTopologyController(dependencies: {
+export function createSystemTopologyController(deps: {
   database: ReturnType<typeof createDatabase>;
   forge?: ReturnType<typeof createForgejoClient> | undefined;
   forgeOwner?: string | undefined;
   mcpConnections?: ReturnType<typeof createMCPConnections> | undefined;
-  runtimeHub?:
-    | Pick<
-        RuntimeHub,
-        "connected" | "parentOperation" | "request" | "appChannels" | "sourceConnected"
-      >
-    | undefined;
 }) {
-  const { database, forge, forgeOwner, mcpConnections, runtimeHub } = dependencies;
+  const { database, forge, forgeOwner, mcpConnections } = deps;
 
-  async function readProjectRepository(repositoryUrl: string | undefined, tplPath: string) {
+  async function readRepo(repositoryUrl: string | undefined) {
     const repoName = repositoryUrl
       ? (/\/([\w.-]+?)(?:\.git)?$/i.exec(repositoryUrl.trim())?.[1] ?? null)
       : null;
-    if (!forge || !forgeOwner || !repoName) return EMPTY_SCAN;
+    if (!forge || !forgeOwner || !repoName)
+      return { repoPaths: [] as string[], systemJson: undefined as string | undefined };
     try {
       const repo = { owner: forgeOwner, name: repoName };
       const { headSha } = await forge.getDefaultBranchCached(repo);
       const entries = await forge.listFiles(repo, headSha);
-      const loaded = await Promise.all(
-        entries
-          .filter((e) => isTopologyCandidate(e.path, tplPath))
-          .map(async (e) => {
-            const content = (await forge.getOptionalFile(repo, e.path, headSha)) ?? "";
-            return content ? { path: e.path, content } : undefined;
-          }),
-      );
-      return {
-        repoPaths: entries.map((e) => e.path),
-        repoFiles: loaded.filter((f): f is { path: string; content: string } => Boolean(f)),
-      };
+      const systemJson = entries.some((e) => e.path === ".kabiro/system.json")
+        ? ((await forge.getOptionalFile(repo, ".kabiro/system.json", headSha)) ?? undefined)
+        : undefined;
+      return { repoPaths: entries.map((e) => e.path), systemJson };
     } catch {
-      return EMPTY_SCAN;
+      return { repoPaths: [] as string[], systemJson: undefined };
     }
   }
-
-  async function resolveStagingWorkspace(projectID: string, attachedId: string | null | undefined) {
-    const cols = {
-      id: workspace.id,
-      state: workspace.state,
-      revision: workspace.revision,
-    };
-    if (attachedId) {
-      const [attached] = await database.db
-        .select(cols)
-        .from(workspace)
-        .where(and(eq(workspace.id, attachedId), eq(workspace.projectId, projectID)))
-        .limit(1);
-      if (attached) return attached;
-    }
-    return (
-      await database.db
-        .select(cols)
-        .from(workspace)
-        .where(and(eq(workspace.projectId, projectID), eq(workspace.kind, "staging")))
-        .orderBy(desc(workspace.updatedAt))
-        .limit(1)
-    )[0];
-  }
-
-  const loadMcps = (userID: string, projectID: string) =>
-    mcpConnections
-      ? mcpConnections.library
-          .view(userID, projectID)
-          .then((v) =>
-            v.entries.flatMap((e) =>
-              e.connection
-                ? [
-                    {
-                      id: e.id,
-                      name: e.current.content.name,
-                      description: e.current.content.description,
-                      connected: e.connection.state === "ready",
-                    },
-                  ]
-                : [],
-            ),
-          )
-          .catch(() => [])
-      : Promise.resolve([]);
 
   return {
     async snapshot(
@@ -139,135 +52,95 @@ export function createSystemTopologyController(dependencies: {
           "forbidden",
           "Developer or Project Manager permission is required to view System topology.",
         );
-      const includeRepo = options?.includeRepo ?? true;
       const [projRow] = await database.db
         .select({
-          id: project.id,
           name: project.name,
           repositoryUrl: project.repositoryUrl,
-          actorTemplatePath: project.actorTemplatePath,
           otelTopology: project.otelTopology,
-          environments: project.environments,
-          stagingWorkspaceId: project.stagingWorkspaceId,
         })
         .from(project)
         .where(eq(project.id, projectID))
         .limit(1);
-      const actorTemplatePath = projRow?.actorTemplatePath || ".kabiro/actor-template.json";
 
-      const [scan, hooks, incidents, releases, mcps, overlay, latestStaging, activeWs] =
-        await Promise.all([
-          includeRepo
-            ? readProjectRepository(projRow?.repositoryUrl, actorTemplatePath)
-            : Promise.resolve(EMPTY_SCAN),
-          database.db
-            .select({ id: monitoringHook.id })
-            .from(monitoringHook)
-            .where(and(eq(monitoringHook.projectId, projectID), eq(monitoringHook.enabled, true)))
-            .limit(1),
-          database.db
-            .select({
-              id: monitoringIncident.id,
-              title: monitoringIncident.title,
-              status: monitoringIncident.state,
-              context: sql<string>`left(coalesce(${monitoringIncident.context}, ''), 240)`,
-              ticketId: monitoringIncident.ticketId,
-              createdAt: monitoringIncident.lastSeenAt,
-            })
-            .from(monitoringIncident)
-            .where(eq(monitoringIncident.projectId, projectID))
-            .orderBy(desc(monitoringIncident.lastSeenAt))
-            .limit(20)
-            .then((rows) => rows.map((r) => ({ ...r, createdAt: r.createdAt.toISOString() }))),
-          database.db
-            .select({
-              id: projectRelease.id,
-              version: projectRelease.version,
-              commitSha: projectRelease.commitSha,
-              publishedAt: projectRelease.publishedAt,
-              artifactCount: sql<number>`coalesce(jsonb_array_length(${projectRelease.artifacts}), 0)`,
-            })
-            .from(projectRelease)
-            .where(
-              and(eq(projectRelease.projectId, projectID), eq(projectRelease.state, "published")),
-            )
-            .orderBy(desc(projectRelease.publishedAt))
-            .limit(12),
-          loadMcps(userID, projectID),
-          includeRepo && access.develop && runtimeHub
-            ? readPersonalWorkspaceOverlay(database, runtimeHub, userID, projectID, (p) =>
-                isTopologyCandidate(p, actorTemplatePath),
+      const [scan, incidents, releases, mcps] = await Promise.all([
+        (options?.includeRepo ?? true)
+          ? readRepo(projRow?.repositoryUrl)
+          : Promise.resolve({ repoPaths: [] as string[], systemJson: undefined }),
+        database.db
+          .select({
+            id: monitoringIncident.id,
+            title: monitoringIncident.title,
+            status: monitoringIncident.state,
+            context: sql<string>`left(coalesce(${monitoringIncident.context}, ''), 240)`,
+            ticketId: monitoringIncident.ticketId,
+            createdAt: monitoringIncident.lastSeenAt,
+          })
+          .from(monitoringIncident)
+          .where(eq(monitoringIncident.projectId, projectID))
+          .orderBy(desc(monitoringIncident.lastSeenAt))
+          .limit(20)
+          .then((rows) => rows.map((r) => ({ ...r, createdAt: r.createdAt.toISOString() }))),
+        database.db
+          .select({
+            id: projectRelease.id,
+            version: projectRelease.version,
+            commitSha: projectRelease.commitSha,
+            publishedAt: projectRelease.publishedAt,
+            artifactCount: sql<number>`coalesce(jsonb_array_length(${projectRelease.artifacts}), 0)`,
+          })
+          .from(projectRelease)
+          .where(
+            and(eq(projectRelease.projectId, projectID), eq(projectRelease.state, "published")),
+          )
+          .orderBy(desc(projectRelease.publishedAt))
+          .limit(12),
+        mcpConnections
+          ? mcpConnections.library
+              .view(userID, projectID)
+              .then((v) =>
+                v.entries.flatMap((e) =>
+                  e.connection
+                    ? [
+                        {
+                          id: e.id,
+                          name: e.current.content.name,
+                          description: e.current.content.description,
+                          connected: e.connection.state === "ready",
+                        },
+                      ]
+                    : [],
+                ),
               )
-            : Promise.resolve(null),
-          resolveStagingWorkspace(projectID, projRow?.stagingWorkspaceId),
-          database.db
-            .select({ id: workspace.id })
-            .from(workspace)
-            .where(
-              and(
-                eq(workspace.projectId, projectID),
-                inArray(workspace.kind, ["personal", "ticket"]),
-                eq(workspace.state, "ready"),
-              ),
-            )
-            .limit(20),
-        ]);
+              .catch(() => [])
+          : Promise.resolve([]),
+      ]);
 
-      const fileMap = new Map(scan.repoFiles.map((f) => [f.path, f.content]));
-      const workspaceOverlayPaths =
-        overlay?.files.map((f) => {
-          fileMap.set(f.path, f.content);
-          return f.path;
-        }) ?? [];
-      const stagingChannels = new Set(
-        latestStaging && latestStaging.state === "ready" && runtimeHub?.connected(latestStaging.id)
-          ? runtimeHub.appChannels(latestStaging.id)
-          : [],
-      );
-      const releaseSummaries = releases.flatMap((r) =>
-        r.publishedAt
-          ? [
-              {
-                id: r.id,
-                version: r.version,
-                commitSha: r.commitSha,
-                publishedAt: r.publishedAt.toISOString(),
-                artifactCount: Number(r.artifactCount) || 0,
-              },
-            ]
-          : [],
-      );
       const rawOtel = (projRow?.otelTopology ?? {}) as {
-        services?: Parameters<typeof synthesizeSystemTopology>[0]["observedServices"];
-        edges?: Parameters<typeof synthesizeSystemTopology>[0]["observedEdges"];
+        services?: ObservedOtelService[];
+        edges?: ObservedOtelEdge[];
       };
-      const parsedContract = parseSystemJsonSafe(fileMap.get(".kabiro/system.json"));
-
       return synthesizeSystemTopology({
         projectId: projectID,
         projectName: projRow?.name ?? "Project",
-        actorTemplatePath,
-        parsedContract,
-        runtime: {
-          stagingState: mapStagingState(latestStaging?.state),
-          stagingRevision: latestStaging?.revision ?? null,
-          activeWorkspaces: new Set(activeWs.map((r) => r.id)).size,
-          apps: declaredAppsFromContract(parsedContract, stagingChannels),
-          containers: parseActorTemplateContainers(fileMap.get(actorTemplatePath)),
-          environments: summarizeEnvironments(projRow?.environments),
-        },
-        hasMonitoringHook: hooks.length > 0,
-        repoPaths: overlay
-          ? [...new Set([...scan.repoPaths, ...overlay.dirtyPaths])]
-          : scan.repoPaths,
-        repoFiles: [...fileMap.entries()].map(([path, content]) => ({ path, content })),
-        workspaceOverlayPaths,
-        releases: releaseSummaries,
+        contract: parseSystemJsonSafe(scan.systemJson),
+        repoPaths: scan.repoPaths,
+        releases: releases.flatMap((r) =>
+          r.publishedAt
+            ? [
+                {
+                  id: r.id,
+                  version: r.version,
+                  commitSha: r.commitSha,
+                  publishedAt: r.publishedAt.toISOString(),
+                  artifactCount: Number(r.artifactCount) || 0,
+                },
+              ]
+            : [],
+        ),
         observedServices: Array.isArray(rawOtel.services) ? rawOtel.services : [],
         observedEdges: Array.isArray(rawOtel.edges) ? rawOtel.edges : [],
         incidents,
         mcps,
-        latestRelease: releaseSummaries[0] ?? null,
       });
     },
   };

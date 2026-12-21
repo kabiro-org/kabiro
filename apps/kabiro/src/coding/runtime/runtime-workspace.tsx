@@ -1,13 +1,13 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, Show } from "solid-js";
 import { workspacePresence } from "#domain/interface";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { createWaitElapsed, waitLabel } from "../../app/ui/wait-elapsed";
 import { plainErrorMessage } from "../../shared/command-error";
-import type { WorkspaceTab } from "../../shared/workspace-tabs";
 import type { AppPreview, RuntimeAttempt } from "./contracts";
 import { AttachedRuntimeFrame, type RuntimeReviewContext } from "./runtime-workspace-preview";
 import {
+  type PreviewPaneTarget,
   previewStatus,
   retryableMainPreview,
   runtimeReconnecting,
@@ -16,12 +16,12 @@ import {
 
 const STARTING_STATES = new Set(["starting", "paused"]);
 const isStartingPreview = (attempt: RuntimeAttempt | undefined) =>
-  STARTING_STATES.has(attempt?.state ?? "") && !attempt?.computeWait;
+  STARTING_STATES.has(attempt?.state ?? "");
 
-function RuntimeWorkspaceTabItem(props: {
-  tab: WorkspaceTab;
+type PreviewPaneProps = {
   projectID: string;
-  activeTabID: string | undefined;
+  preview: PreviewPaneTarget | undefined;
+  active: boolean;
   prewarm?: boolean | undefined;
   attempts: readonly RuntimeAttempt[];
   previews: readonly AppPreview[];
@@ -29,31 +29,34 @@ function RuntimeWorkspaceTabItem(props: {
   userID: string;
   canDevelop: boolean;
   onOpenTicket?: ((changeID: string) => void) | undefined;
-  onRetryMainPreview?: ((tab: WorkspaceTab) => Promise<void>) | undefined;
+  onRetryMainPreview?: ((preview: PreviewPaneTarget) => Promise<void>) | undefined;
   onViewLogsInIDE?: ((process?: string) => void) | undefined;
-}) {
+};
+
+function MountedRuntimePreview(
+  props: Omit<PreviewPaneProps, "preview"> & { preview: PreviewPaneTarget },
+) {
   const [retrying, setRetrying] = createSignal(false);
   const [retryError, setRetryError] = createSignal("");
-  const active = () => props.activeTabID === props.tab.id;
   const attempt = () =>
-    props.attempts.find((c) => c.id === props.tab.attemptID && c.projectId === props.projectID);
+    props.attempts.find((c) => c.id === props.preview.attemptID && c.projectId === props.projectID);
   const url = createMemo<string | undefined>((attachedURL) =>
     runtimeWorkspaceURL(
-      props.tab,
+      props.preview,
       props.projectID,
       props.attempts,
       attachedURL,
       props.previews,
-      active(),
+      props.active,
       Boolean(props.prewarm),
     ),
   );
   const app = () =>
     props.previews.find(
       (p) =>
-        p.attemptID === props.tab.attemptID &&
+        p.attemptID === props.preview.attemptID &&
         p.projectID === props.projectID &&
-        p.channel === props.tab.appChannel,
+        p.channel === props.preview.appChannel,
     );
   const reconnecting = () => runtimeReconnecting(attempt());
   const waited = createWaitElapsed(() =>
@@ -71,10 +74,10 @@ function RuntimeWorkspaceTabItem(props: {
         }
       : undefined;
   });
-  const prewarmingHidden = () => !active() && Boolean(props.prewarm && url());
+  const prewarmingHidden = () => !props.active && Boolean(props.prewarm && url());
   const failure = () => {
     if (reconnecting()) return undefined;
-    const raw = attempt()?.failure ?? props.tab.preparationFailure;
+    const raw = attempt()?.failure ?? props.preview.preparationFailure;
     return raw === undefined ? undefined : plainErrorMessage(raw);
   };
   const loadingLabel = () => {
@@ -82,7 +85,6 @@ function RuntimeWorkspaceTabItem(props: {
     if (reconnecting()) return t("workspace.runtimeReconnecting");
     if (a?.runtimeKind === "staging" && a.state === "failed")
       return t("workspace.runtimeMainPreviewFailed");
-    if (a?.computeWait) return t("workspace.runtimeWaitingForWorkspace");
     if (a && isStartingPreview(a))
       return previewStatus({ attempt: a, app: app(), waited: waited(), phase: "loading" }).headline;
     if (a) return workspacePresence({ runtimeState: a.state });
@@ -107,7 +109,7 @@ function RuntimeWorkspaceTabItem(props: {
     setRetrying(true);
     setRetryError("");
     try {
-      await props.onRetryMainPreview?.(props.tab);
+      await props.onRetryMainPreview?.(props.preview);
     } catch (cause) {
       setRetryError(
         cause instanceof Error
@@ -129,9 +131,9 @@ function RuntimeWorkspaceTabItem(props: {
           ),
         },
       ]}
-      aria-hidden={!active() ? "true" : undefined}
-      hidden={!active() && !prewarmingHidden()}
-      inert={!active()}
+      aria-hidden={!props.active ? "true" : undefined}
+      hidden={!props.active && !prewarmingHidden()}
+      inert={!props.active}
     >
       <div class="runtime-workspace relative flex-1">
         <Show
@@ -159,14 +161,14 @@ function RuntimeWorkspaceTabItem(props: {
           {(frameUrl) => (
             <AttachedRuntimeFrame
               title={t("common.preview")}
-              attemptID={props.tab.attemptID}
-              appChannel={props.tab.appChannel}
+              attemptID={props.preview.attemptID}
+              appChannel={props.preview.appChannel}
               attempt={attempt()}
               app={app()}
               url={frameUrl()}
               reconnecting={reconnecting()}
               review={review()}
-              active={active()}
+              active={props.active}
               onViewLogsInIDE={props.onViewLogsInIDE}
             />
           )}
@@ -176,24 +178,15 @@ function RuntimeWorkspaceTabItem(props: {
   );
 }
 
-export function RuntimeWorkspaceTabs(props: {
-  projectID: string;
-  tabs: readonly WorkspaceTab[];
-  activeTabID: string | undefined;
-  prewarm?: boolean | undefined;
-  attempts: readonly RuntimeAttempt[];
-  previews: readonly AppPreview[];
-  pending: boolean;
-  userID: string;
-  canDevelop: boolean;
-  onOpenTicket?(changeID: string): void;
-  onRetryMainPreview?: ((tab: WorkspaceTab) => Promise<void>) | undefined;
-  onViewLogsInIDE?: ((process?: string) => void) | undefined;
-}) {
+export function RuntimePreviewPane(props: PreviewPaneProps) {
+  const paneKey = () =>
+    props.preview
+      ? `${props.projectID}:${props.preview.id ?? "preview"}:${props.preview.attemptID ?? "pending"}`
+      : undefined;
   return (
-    <For
-      each={props.tabs.filter((tab) => tab.view === "preview")}
-      keyed={(tab) => `${props.projectID}:${tab.id}:${tab.attemptID ?? "pending"}`}
+    <Show
+      when={paneKey()}
+      keyed
       fallback={
         <div class="runtime-workspace-tab flex min-w-0 min-h-0 col-span-full [&[hidden]]:hidden [&>.runtime-workspace]:relative [&>.runtime-workspace]:flex-1">
           <div class="runtime-workspace runtime-workspace-empty relative flex-1" role="status">
@@ -204,22 +197,26 @@ export function RuntimeWorkspaceTabs(props: {
         </div>
       }
     >
-      {(tab) => (
-        <RuntimeWorkspaceTabItem
-          tab={tab()}
-          projectID={props.projectID}
-          activeTabID={props.activeTabID}
-          prewarm={props.prewarm}
-          attempts={props.attempts}
-          previews={props.previews}
-          pending={props.pending}
-          userID={props.userID}
-          canDevelop={props.canDevelop}
-          onOpenTicket={props.onOpenTicket}
-          onRetryMainPreview={props.onRetryMainPreview}
-          onViewLogsInIDE={props.onViewLogsInIDE}
-        />
+      {(_k) => (
+        <Show when={props.preview}>
+          {(preview) => (
+            <MountedRuntimePreview
+              preview={preview()}
+              projectID={props.projectID}
+              active={props.active}
+              prewarm={props.prewarm}
+              attempts={props.attempts}
+              previews={props.previews}
+              pending={props.pending}
+              userID={props.userID}
+              canDevelop={props.canDevelop}
+              onOpenTicket={props.onOpenTicket}
+              onRetryMainPreview={props.onRetryMainPreview}
+              onViewLogsInIDE={props.onViewLogsInIDE}
+            />
+          )}
+        </Show>
       )}
-    </For>
+    </Show>
   );
 }

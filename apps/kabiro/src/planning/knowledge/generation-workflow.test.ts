@@ -308,15 +308,20 @@ test("upfront repo tree orientation, unrestricted self-navigation, and graceful 
   expect(ok.pubs).toBe(1);
   const plannerPayload = ok.seen.find((e) => e.role === "planner")?.prompt;
   const repo = plannerPayload?.["repository"] as Record<string, unknown> | undefined;
-  expect(typeof repo?.["tree"]).toBe("string");
-  expect(String(repo?.["tree"])).toContain("packages/ (240 files)");
-  expect(repo?.["manifests"]).toEqual([".kabiro/system.json", "package.json"]);
+  expect(repo?.["files"]).toBe(inventory.length);
+  expect(repo?.["truncated"]).toBe(true);
+  expect((repo?.["paths"] as string[] | undefined)?.slice(0, 2)).toEqual([
+    ".kabiro/system.json",
+    "package.json",
+  ]);
+  expect((repo?.["paths"] as string[] | undefined)?.length).toBe(200);
   expect(plannerPayload?.["changedPathsTotal"]).toBe(inventory.length);
   expect((plannerPayload?.["changedPaths"] as string[] | undefined)?.length).toBe(200);
   expect(ok.pages[0]?.citations.map((c) => c.path)).toEqual(["package.json", deepPath]);
 
   const ceiling = await runRaw({
-    inventory: [{ path: "src/a.ts", sha: SHA, size: 100 }],
+    inventory: [{ path: "src/a.ts", sha: SHA, size: 500 }],
+    sources: [{ path: "src/a.ts", content: "x".repeat(500) }],
     contextBounds: { softLimitBytes: 100, hardLimitBytes: 256 },
     topics: [topic("overview", ["src/a.ts"], null)],
   });

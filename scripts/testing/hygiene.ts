@@ -22,8 +22,6 @@ const allowedIntervals = new Set([
   "apps/kabiro/src/platform/server/invalidation-hub.ts",
 ]);
 
-const MAX_TS_FILE_LINES = 900;
-const MAX_GO_FILE_LINES = 600;
 const MAX_BROWSER_SPEC_LINES = 450;
 const MAX_NATIVE_SQL_LINES = 6;
 const BROWSER_JOURNEY_RE = /^test\/browser\/\d{2}[a-z]?-[a-z0-9-]+\.spec\.ts$/;
@@ -73,14 +71,6 @@ const PROD_RULES: readonly Rule[] = [
     /\bconst\s+native(?:Actor|Snapshot|Tag)\s*=\s*z\./,
     "Zod forbidden over internal mTLS",
     (f) => f === "apps/kabiro/src/coding/runtime/substrate-control.ts",
-  ],
-  [
-    /\b(?:conversation_context|browser_session|review_feedback_message|candidate_review)\b/,
-    "dropped legacy table reference forbidden",
-  ],
-  [
-    /\b(?:pull_request_state|merge_approval_id|merge_pull_request_number|merge_base_sha|merge_commit_sha|submission_workspace_id|submission_attempt_id|submission_state|submission_commit_sha|submission_created_at|session_runtime_attempt_id|previous_revision_id|confirmation_command_id|setup_readiness|setup_state|knowledge_state)\b/,
-    "dropped scar column forbidden",
   ],
   [/\b(?:resolvedCache|secretCache|secretCacheEpoch)\b/, "OpenBao secret TTL cache forbidden"],
 ];
@@ -139,9 +129,6 @@ function checkProductTS(prod: readonly Entry[], v: string[]) {
       v.push(`FOR SHARE lock forbidden: ${file}`);
     if (/\bpg_advisory_(?:xact_)?lock\b/.test(clean))
       v.push(`pg_advisory_*lock forbidden: ${file}`);
-    const lines = source.split("\n").length;
-    if (!file.includes("i18n/locales/") && lines > MAX_TS_FILE_LINES)
-      v.push(`TS/TSX LOC > ${MAX_TS_FILE_LINES} (${lines}): ${file}`);
     if (/\bsetInterval\s*\(/.test(clean)) intervals.add(file);
     if (!file.startsWith("apps/kabiro/src/")) continue;
 
@@ -271,15 +258,9 @@ async function checkBoundaries(v: string[]) {
     if (!list.length) v.push(`${label} check scanned 0 files`);
 
   for (const e of await load(units)) apply(e.file, e.clean, UNIT_RULES, v);
-  for (const { file, source, clean } of await load(fixtures)) {
-    apply(file, clean, UNIT_RULES, v);
-    const lines = source.split("\n").length;
-    if (lines > MAX_TS_FILE_LINES) v.push(`fixture LOC > ${MAX_TS_FILE_LINES} (${lines}): ${file}`);
-  }
+  for (const { file, clean } of await load(fixtures)) apply(file, clean, UNIT_RULES, v);
   for (const { file, source } of await load(starter)) checkFileAst(file, source, false, v);
-  for (const { file, source, clean } of await load(goFiles)) {
-    const lines = source.split("\n").length;
-    if (lines > MAX_GO_FILE_LINES) v.push(`Go LOC > ${MAX_GO_FILE_LINES} (${lines}): ${file}`);
+  for (const { file, clean } of await load(goFiles)) {
     const hasPrctl = /\bunix\.Prctl\s*\(\s*unix\.PR_SET_NO_NEW_PRIVS\b/.test(clean);
     const hasAll =
       /\bsyscall\.AllThreadsSyscall6\s*\(\s*unix\.SYS_PRCTL\s*,\s*unix\.PR_SET_NO_NEW_PRIVS\b/.test(

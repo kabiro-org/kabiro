@@ -103,8 +103,8 @@ describe("MCP sources, planning integration, egress, OAuth, external surface & c
     ]).toEqual([405, undefined]);
 
     expect([
-      mcpReviewInput.safeParse({ expectedVersion: 1, tools: ["list"] }).success,
-      mcpReviewInput.safeParse({ expectedVersion: 1, tools: [] }).success,
+      mcpReviewInput.safeParse({ tools: ["list"] }).success,
+      mcpReviewInput.safeParse({ tools: [] }).success,
     ]).toEqual([true, false]);
     await createRoot(async (dispose) => {
       const action = createSettingsAction({ fallbackError: "Fallback" });

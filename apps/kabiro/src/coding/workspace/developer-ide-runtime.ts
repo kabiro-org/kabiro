@@ -258,7 +258,7 @@ export function createDeveloperIDERuntime(
   return {
     async route(suffix: string, req: Request, authorized: EditorAuthorization) {
       const gitM = suffix.match(
-        /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/git\/(status|diff|show|stage|unstage|discard|commit|fetch|pull|push|branch-create|branch-switch|stash-push|stash-pop)$/,
+        /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/git\/(status|diff|show|stage|unstage|discard|commit|fetch|pull|push|branch-create|branch-switch)$/,
       );
       if (gitM?.[1] && gitM[2]) return handleGit(gitM[1], gitM[2], req, authorized.grant.userID);
       const selM = suffix.match(

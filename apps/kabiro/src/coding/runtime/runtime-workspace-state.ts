@@ -1,11 +1,28 @@
 import { t } from "../../app/i18n/client";
-import { type WorkspaceTab, workspaceTabRuntimeURL } from "../../shared/workspace-tabs";
 import {
   type AppPreview,
   isRuntimeAsleepState,
   isRuntimeStartingState,
   type RuntimeAttempt,
 } from "./contracts";
+
+export type PreviewPaneTarget = {
+  readonly id?: string | undefined;
+  readonly attemptID?: string | undefined;
+  readonly appChannel?: string | undefined;
+  readonly preparationFailure?: string | undefined;
+};
+
+export function previewRuntimeURL(
+  target: Pick<PreviewPaneTarget, "attemptID" | "appChannel">,
+  embedded = false,
+) {
+  if (!target.attemptID) return undefined;
+  const path = target.appChannel
+    ? `/runtime/${target.attemptID}/preview/${target.appChannel}/`
+    : `/runtime/${target.attemptID}/app/`;
+  return `/api/runtime-access?${embedded ? "embed=1&" : ""}path=${encodeURIComponent(path)}`;
+}
 
 export const retryableMainPreview = (attempt: RuntimeAttempt | undefined, projectID: string) =>
   Boolean(
@@ -45,7 +62,7 @@ export function subscribeIframeMessages(
 }
 
 export function runtimeWorkspaceURL(
-  tab: WorkspaceTab,
+  target: PreviewPaneTarget,
   projectID: string,
   attempts: readonly RuntimeAttempt[],
   attachedURL?: string,
@@ -53,19 +70,20 @@ export function runtimeWorkspaceURL(
   active = true,
   prewarm = false,
 ) {
-  if (tab.view !== "preview") return undefined;
-  const attempt = attempts.find((c) => c.id === tab.attemptID && c.projectId === projectID);
+  const attempt = attempts.find((c) => c.id === target.attemptID && c.projectId === projectID);
   const projection = previews.find(
     (p) =>
-      p.attemptID === tab.attemptID && p.projectID === projectID && p.channel === tab.appChannel,
+      p.attemptID === target.attemptID &&
+      p.projectID === projectID &&
+      p.channel === target.appChannel,
   );
   const canPrewarm =
     prewarm &&
     attempt?.runtimeKind === "staging" &&
     attempt.state === "ready" &&
-    (!tab.appChannel || projection?.state === "ready");
+    (!target.appChannel || projection?.state === "ready");
   if (!active && !attachedURL && !canPrewarm) return undefined;
-  const url = workspaceTabRuntimeURL(tab, true);
+  const url = previewRuntimeURL(target, true);
   const isAvailable = (state: string | undefined) =>
     Boolean(
       state &&
@@ -73,10 +91,11 @@ export function runtimeWorkspaceURL(
           isRuntimeAsleepState(state) ||
           (runtimeReconnecting(attempt) && attachedURL === url)),
     );
-  if (tab.appChannel && projection && isAvailable(attempt?.state ?? projection.state)) return url;
+  if (target.appChannel && projection && isAvailable(attempt?.state ?? projection.state))
+    return url;
   if (!attempt) return undefined;
   const dev = attempt.runtimeKind === "personal" || attempt.runtimeKind === "ticket";
-  if (tab.appChannel ? !dev || !attempt.workspaceId : attempt.runtimeKind !== "staging")
+  if (target.appChannel ? !dev || !attempt.workspaceId : attempt.runtimeKind !== "staging")
     return undefined;
   return isAvailable(attempt.state) ? url : undefined;
 }
@@ -95,7 +114,7 @@ export const runtimeStateLabel = (state: string | undefined) =>
     : (STATE_LABELS[state] ?? `${state.charAt(0).toUpperCase()}${state.slice(1)}`);
 
 type PreviewStatusInput = {
-  attempt?: Pick<RuntimeAttempt, "state" | "failure" | "computeWait"> | undefined;
+  attempt?: Pick<RuntimeAttempt, "state" | "failure"> | undefined;
   app?: Pick<AppPreview, "port" | "process" | "state"> | undefined;
   waited: number;
   phase: "loading" | "failed";
@@ -146,7 +165,6 @@ export function previewStatus(input: PreviewStatusInput): {
   const { attempt, app } = input;
   const processCause = appProcessCause(app?.process);
   if (input.phase === "failed") return failedPreviewStatus(input, processCause);
-  if (attempt?.computeWait) return { headline: t("workspace.runtimeWaitingForWorkspace") };
   if (isRuntimeStartingState(attempt?.state))
     return {
       headline: t("workspace.previewStartingHeadline"),

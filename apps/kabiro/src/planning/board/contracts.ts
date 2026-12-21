@@ -1,10 +1,6 @@
 import { z } from "zod";
 import type { DesktopBackgroundKey } from "#domain/interface";
-import {
-  type knowledgeIcons,
-  knowledgePageIconInput,
-  moveKnowledgePageInput,
-} from "#domain/knowledge";
+import { type knowledgeIcons, moveKnowledgePageInput } from "#domain/knowledge";
 import {
   assignTicketEpicInput,
   createEpicInput,
@@ -20,7 +16,6 @@ export {
   assignTicketEpicInput,
   createEpicInput,
   createTicketInput,
-  knowledgePageIconInput,
   moveKnowledgePageInput,
   moveTicketInput,
   projectBackgroundInput,
@@ -95,7 +90,6 @@ export interface PlanningKnowledgePageOutline {
   title: string;
   state: "active" | "archived";
   version: number;
-  currentRevisionId: string | null;
   createdAt: number;
   updatedAt: number;
   parentId: string | null;

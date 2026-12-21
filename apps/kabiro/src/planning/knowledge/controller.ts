@@ -110,17 +110,15 @@ export function createKnowledgeController(
         allIds.push(gen.id);
       }
       if (runningIds.length) {
-        const abandoned = await database.db
+        const runningSet = new Set(runningIds);
+        const unsettled = await database.db
           .select({ id: usageOperation.id })
           .from(usageOperation)
-          .where(
-            and(
-              eq(usageOperation.purpose, "wiki"),
-              isNull(usageOperation.settledAt),
-              inArray(expression<string>`split_part(${usageOperation.id},':',2)`, runningIds),
-            ),
-          );
-        for (const op of abandoned) await createUsageJournal(database).settle(op.id);
+          .where(and(eq(usageOperation.purpose, "wiki"), isNull(usageOperation.settledAt)));
+        const journal = createUsageJournal(database);
+        for (const op of unsettled) {
+          if (runningSet.has(op.id.split(":")[1] ?? "")) await journal.settle(op.id);
+        }
         for (const projectID of runningProjects)
           await mutateProjectKnowledgeState(database, projectID, (state) =>
             state.generation?.state !== "running"

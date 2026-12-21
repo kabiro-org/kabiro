@@ -83,11 +83,11 @@ function CodeFindingCard(props: {
             ·
           </span>
           <strong class="font-medium text-ink">{props.finding.title}</strong>
-          <Show when={props.finding.line}>
-            {(line) => (
-              <span class="font-mono text-[11px] tabular-nums text-ink-faint">L{line()}</span>
-            )}
-          </Show>
+          {props.finding.line && (
+            <span class="font-mono text-[11px] tabular-nums text-ink-faint">
+              L{props.finding.line}
+            </span>
+          )}
         </div>
         <Show when={!props.readOnly}>
           <Show
@@ -98,7 +98,7 @@ function CodeFindingCard(props: {
           >
             <button
               type="button"
-              class="cursor-pointer rounded-pill border-0 bg-[color-mix(in_srgb,var(--color-ink)_7%,transparent)] px-2 py-0.5 font-sans text-[11px] font-medium text-ink-muted shadow-none transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_12%,transparent)] hover:text-ink disabled:opacity-45"
+              class="cursor-pointer rounded-pill border-0 bg-[color-mix(in_srgb,var(--color-ink)_7%,transparent)] px-2 py-0.5 font-sans text-[11px] font-medium text-ink-muted hover:bg-[color-mix(in_srgb,var(--color-ink)_12%,transparent)] hover:text-ink disabled:opacity-45"
               disabled={state() === "saving"}
               onClick={async () => {
                 setState("saving");
@@ -122,141 +122,25 @@ function CodeFindingCard(props: {
   );
 }
 
-const FindingList = (props: {
-  items: readonly ReviewFinding[];
-  filename: string;
-  readOnly: boolean;
-  class: string;
-  onPromote(filename: string, text: string, line?: number): Promise<boolean>;
-}) => (
-  <Show when={props.items.length > 0}>
-    <div class={props.class}>
-      <For each={props.items} keyed={(f) => `${f.severity}:${f.title}:${f.line ?? ""}`}>
-        {(finding) => (
-          <CodeFindingCard
-            finding={finding()}
-            filename={props.filename}
-            readOnly={props.readOnly}
-            onPromote={props.onPromote}
-          />
-        )}
-      </For>
-    </div>
-  </Show>
-);
-
-const CommentList = (props: {
-  items: readonly PostedCodeComment[];
-  class: string;
-  onOpenReview?: (() => void) | undefined;
-}) => (
-  <Show when={props.items.length > 0}>
-    <div class={props.class}>
-      <For each={props.items} keyed={(c) => c.id}>
-        {(comment) => (
-          <div class={CARD_CLS}>
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <span class="inline-flex items-center gap-1.5 text-[11px] font-medium text-ink-muted">
-                <span
-                  class={`size-1.5 rounded-full ${comment().resolved ? "bg-success" : "bg-river-deep"}`}
-                  aria-hidden="true"
-                />
-                <span>
-                  {comment().author ||
-                    t(comment().resolved ? "common.resolved" : "workspace.codeCommentSaved")}
-                </span>
-                <Show when={comment().resolved}>
-                  <span class="rounded-pill bg-success-soft px-1.5 py-0 text-[10px] font-medium text-[var(--color-success)]">
-                    {t("common.resolved")}
-                  </span>
-                </Show>
-                <Show when={comment().line}>
-                  {(line) => <span class="font-mono tabular-nums text-ink-faint">· L{line()}</span>}
-                </Show>
-              </span>
-              <Show when={props.onOpenReview}>
-                {(open) => (
-                  <button
-                    type="button"
-                    class="cursor-pointer border-0 bg-transparent p-0 font-sans text-[11px] font-medium text-ink-muted shadow-none transition-colors hover:text-ink"
-                    onClick={() => open()()}
-                  >
-                    {t("workspace.codeCommentViewInReview")}
-                  </button>
-                )}
-              </Show>
-            </div>
-            <p class="m-0 whitespace-pre-wrap leading-[1.5] text-ink">{comment().body}</p>
-          </div>
-        )}
-      </For>
-    </div>
-  </Show>
-);
-
-function CodeCommentBox(props: {
-  targetLabel: string;
-  placeholder: string;
-  onSubmit(text: string): Promise<boolean>;
-  onCancel(): void;
-}) {
-  const [body, setBody] = createSignal("");
-  const [saving, setSaving] = createSignal(false);
-  const [error, setError] = createSignal("");
-  async function submit(e: SubmitEvent) {
-    e.preventDefault();
-    const text = body().trim();
-    if (!text || saving()) return;
-    setSaving(true);
-    setError("");
-    try {
-      if (await props.onSubmit(text)) {
-        setBody("");
-        props.onCancel();
-      }
-    } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? plainErrorMessage(cause.message)
-          : t("workspace.reviewSaveFailedRetry"),
-      );
-    } finally {
-      setSaving(false);
-    }
-  }
-  return (
-    <ReviewComposer
-      variant="plain"
-      active
-      body={body()}
-      busy={saving()}
-      source={props.targetLabel}
-      hint={t("workspace.codeCommentHint")}
-      error={error() || undefined}
-      placeholder={props.placeholder}
-      onBody={setBody}
-      onSubmit={(e) => void submit(e)}
-      onCancel={props.onCancel}
-    />
-  );
-}
-
 export function CodeDiffFileBlock(props: {
   file: ChangeCodeDiffFile;
   open: boolean;
-  viewed?: boolean | undefined;
   findings: readonly ReviewFinding[];
   postedComments: readonly PostedCodeComment[];
   readOnly: boolean;
   onToggleOpen?: ((open: boolean) => void) | undefined;
-  onToggleViewed?: ((filename: string) => void) | undefined;
   onOpenReview?: (() => void) | undefined;
   onComment(filename: string, body: string, line?: number): Promise<boolean>;
 }) {
-  const [fileCommentOpen, setFileCommentOpen] = createSignal(false);
-  const [commentLineKey, setCommentLineKey] = createSignal<string | undefined>(undefined);
+  const [commentTarget, setCommentTarget] = createSignal<{ key: string; line?: number } | null>(
+    null,
+  );
+  const [draft, setDraft] = createSignal("");
+  const [saving, setSaving] = createSignal(false);
+  const [commentError, setCommentError] = createSignal("");
   const parts = () => splitCodePath(props.file.filename);
   const badge = () => CODE_STATUS_BADGE[props.file.status];
+
   const hunks = createMemo(() => {
     const lang = codeLanguageForPath(props.file.filename);
     return parseUnifiedPatch(props.file.patch).map((hunk, hi) => ({
@@ -292,6 +176,107 @@ export function CodeDiffFileBlock(props: {
     return { byLine, fileLevel };
   });
 
+  const submitComment = async (e: SubmitEvent, line?: number) => {
+    e.preventDefault();
+    const text = draft().trim();
+    if (!text || saving()) return;
+    setSaving(true);
+    setCommentError("");
+    try {
+      if (await props.onComment(props.file.filename, text, line)) {
+        setDraft("");
+        setCommentTarget(null);
+      }
+    } catch (cause) {
+      setCommentError(
+        cause instanceof Error
+          ? plainErrorMessage(cause.message)
+          : t("workspace.reviewSaveFailedRetry"),
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const renderComposer = (source: string, placeholder: string, line?: number) => (
+    <ReviewComposer
+      variant="plain"
+      active
+      body={draft()}
+      busy={saving()}
+      source={source}
+      hint={t("workspace.codeCommentHint")}
+      error={commentError() || undefined}
+      placeholder={placeholder}
+      onBody={setDraft}
+      onSubmit={(e) => void submitComment(e, line)}
+      onCancel={() => {
+        setCommentTarget(null);
+        setCommentError("");
+      }}
+    />
+  );
+
+  const renderFindings = (items: readonly ReviewFinding[], cls: string) => (
+    <Show when={items.length > 0}>
+      <div class={cls}>
+        <For each={items} keyed={(f) => `${f.severity}:${f.title}:${f.line ?? ""}`}>
+          {(f) => (
+            <CodeFindingCard
+              finding={f()}
+              filename={props.file.filename}
+              readOnly={props.readOnly}
+              onPromote={props.onComment}
+            />
+          )}
+        </For>
+      </div>
+    </Show>
+  );
+
+  const renderComments = (items: readonly PostedCodeComment[], cls: string) => (
+    <Show when={items.length > 0}>
+      <div class={cls}>
+        <For each={items} keyed={(c) => c.id}>
+          {(c) => (
+            <div class={CARD_CLS}>
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="inline-flex items-center gap-1.5 text-[11px] font-medium text-ink-muted">
+                  <span
+                    class={`size-1.5 rounded-full ${c().resolved ? "bg-success" : "bg-river-deep"}`}
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {c().author ||
+                      t(c().resolved ? "common.resolved" : "workspace.codeCommentSaved")}
+                  </span>
+                  {c().resolved && (
+                    <span class="rounded-pill bg-success-soft px-1.5 text-[10px] font-medium text-[var(--color-success)]">
+                      {t("common.resolved")}
+                    </span>
+                  )}
+                  {c().line && (
+                    <span class="font-mono tabular-nums text-ink-faint">· L{c().line}</span>
+                  )}
+                </span>
+                {props.onOpenReview && (
+                  <button
+                    type="button"
+                    class="cursor-pointer border-0 bg-transparent p-0 font-sans text-[11px] font-medium text-ink-muted hover:text-ink"
+                    onClick={() => props.onOpenReview?.()}
+                  >
+                    {t("workspace.codeCommentViewInReview")}
+                  </button>
+                )}
+              </div>
+              <p class="m-0 whitespace-pre-wrap leading-[1.5] text-ink">{c().body}</p>
+            </div>
+          )}
+        </For>
+      </div>
+    </Show>
+  );
+
   return (
     <section
       id={codeFileAnchorId(props.file.filename)}
@@ -317,32 +302,26 @@ export function CodeDiffFileBlock(props: {
           <span class="min-w-0 truncate font-mono text-xs font-medium text-ink">
             {parts().name}
           </span>
-          <Show when={parts().dir}>
-            {(dir) => (
-              <span class="min-w-0 truncate font-mono text-[11px] text-ink-faint">{dir()}</span>
-            )}
-          </Show>
-          <Show when={props.findings.length > 0}>
-            <span class="inline-flex flex-none items-center rounded-pill bg-[color-mix(in_srgb,var(--color-ink)_7%,transparent)] px-1.5 py-0 font-mono text-[10.5px] font-medium text-ink-muted">
+          {parts().dir && (
+            <span class="min-w-0 truncate font-mono text-[11px] text-ink-faint">{parts().dir}</span>
+          )}
+          {props.findings.length > 0 && (
+            <span class="inline-flex flex-none items-center rounded-pill bg-[color-mix(in_srgb,var(--color-ink)_7%,transparent)] px-1.5 font-mono text-[10.5px] font-medium text-ink-muted">
               {props.findings.length}
             </span>
-          </Show>
+          )}
         </button>
         <div class="flex flex-none items-center gap-2 text-xs">
           <span class="inline-flex items-center gap-1.5 font-mono text-[11px] tabular-nums">
-            <Show when={props.file.additions > 0}>
-              <span class="text-success">+{props.file.additions}</span>
-            </Show>
-            <Show when={props.file.deletions > 0}>
-              <span class="text-danger">-{props.file.deletions}</span>
-            </Show>
+            {props.file.additions > 0 && <span class="text-success">+{props.file.additions}</span>}
+            {props.file.deletions > 0 && <span class="text-danger">-{props.file.deletions}</span>}
           </span>
           <Show when={!props.readOnly}>
             <button
               type="button"
-              class="inline-flex h-6 cursor-pointer items-center gap-1 rounded-pill border-0 bg-transparent px-2 font-sans text-xs font-medium text-ink-faint shadow-none transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:text-ink [&_svg]:size-3"
-              aria-expanded={fileCommentOpen() ? "true" : "false"}
-              onClick={() => setFileCommentOpen((v) => !v)}
+              class="inline-flex h-6 cursor-pointer items-center gap-1 rounded-pill border-0 bg-transparent px-2 font-sans text-xs font-medium text-ink-faint hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:text-ink [&_svg]:size-3"
+              aria-expanded={commentTarget()?.key === "file" ? "true" : "false"}
+              onClick={() => setCommentTarget((p) => (p?.key === "file" ? null : { key: "file" }))}
             >
               <Icon name="comment" />
               <span>{t("workspace.recordingComment")}</span>
@@ -350,29 +329,17 @@ export function CodeDiffFileBlock(props: {
           </Show>
         </div>
       </div>
-      <Show when={fileCommentOpen()}>
+      <Show when={commentTarget()?.key === "file"}>
         <div class="mt-2">
-          <CodeCommentBox
-            targetLabel={props.file.filename}
-            placeholder={t("workspace.codeCommentPlaceholder", { file: parts().name })}
-            onSubmit={(text) => props.onComment(props.file.filename, text)}
-            onCancel={() => setFileCommentOpen(false)}
-          />
+          {renderComposer(
+            props.file.filename,
+            t("workspace.codeCommentPlaceholder", { file: parts().name }),
+          )}
         </div>
       </Show>
-      <CommentList
-        items={anchoredComments().fileLevel}
-        class="mt-2 grid gap-1.5"
-        onOpenReview={props.onOpenReview}
-      />
+      {renderComments(anchoredComments().fileLevel, "mt-2 grid gap-1.5")}
       <Show when={props.open}>
-        <FindingList
-          items={anchoredFindings().unanchored}
-          filename={props.file.filename}
-          readOnly={props.readOnly}
-          class="mt-2 grid gap-1.5"
-          onPromote={props.onComment}
-        />
+        {renderFindings(anchoredFindings().unanchored, "mt-2 grid gap-1.5")}
         <Show
           when={hunks().length > 0}
           fallback={
@@ -388,9 +355,7 @@ export function CodeDiffFileBlock(props: {
                   <Show when={hunk().context || hi() > 0}>
                     <div class="flex items-center gap-2 bg-[color-mix(in_srgb,var(--color-ink)_3.5%,transparent)] px-3 py-1 text-[11px] text-ink-faint">
                       <span class="tabular-nums">L{hunk().newStart}</span>
-                      <Show when={hunk().context}>
-                        <span class="truncate">{hunk().context}</span>
-                      </Show>
+                      {hunk().context && <span class="truncate">{hunk().context}</span>}
                     </div>
                   </Show>
                   <For each={hunk().lines} keyed={(l) => l.key}>
@@ -410,15 +375,15 @@ export function CodeDiffFileBlock(props: {
                           <div
                             class={`group/line grid grid-cols-[2.25rem_2.25rem_1.25rem_minmax(0,1fr)] items-stretch ${style().row}`}
                           >
-                            <span class="select-none px-1.5 text-end text-[10.5px] text-ink-faint/70 tabular-nums">
+                            <span class="select-none px-1.5 text-end text-[10.5px] tabular-nums text-ink-faint/70">
                               {line().oldLine ?? ""}
                             </span>
-                            <span class="relative select-none border-e border-line-subtle/45 px-1.5 text-end text-[10.5px] text-ink-faint/70 tabular-nums">
+                            <span class="relative select-none border-e border-line-subtle/45 px-1.5 text-end text-[10.5px] tabular-nums text-ink-faint/70">
                               <span>{line().newLine ?? ""}</span>
                               <Show when={!props.readOnly && targetLine() !== undefined}>
                                 <button
                                   type="button"
-                                  class="absolute inset-y-0 start-0.5 my-auto inline-grid size-4 cursor-pointer place-items-center rounded-pill border-0 bg-river-deep p-0 font-sans text-[11px] font-semibold leading-none text-ink-inverse opacity-0 shadow-none transition-opacity group-hover/line:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
+                                  class="absolute inset-y-0 start-0.5 my-auto inline-grid size-4 cursor-pointer place-items-center rounded-pill border-0 bg-river-deep p-0 font-sans text-[11px] font-semibold leading-none text-ink-inverse opacity-0 transition-opacity group-hover/line:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
                                   aria-label={t("workspace.codeCommentLineAria", {
                                     line: targetLine() ?? 0,
                                   })}
@@ -426,8 +391,15 @@ export function CodeDiffFileBlock(props: {
                                     line: targetLine() ?? 0,
                                   })}
                                   onClick={() =>
-                                    setCommentLineKey((p) =>
-                                      p === line().key ? undefined : line().key,
+                                    setCommentTarget((p) =>
+                                      p?.key === line().key
+                                        ? null
+                                        : {
+                                            key: line().key,
+                                            ...(targetLine() !== undefined
+                                              ? { line: targetLine() as number }
+                                              : {}),
+                                          },
                                     )
                                   }
                                 >
@@ -450,31 +422,18 @@ export function CodeDiffFileBlock(props: {
                               {(m) => <span class="whitespace-pre pe-3" innerHTML={m()} />}
                             </Show>
                           </div>
-                          <FindingList
-                            items={lineFindings()}
-                            filename={props.file.filename}
-                            readOnly={props.readOnly}
-                            class={LINE_ANNEX_CLS}
-                            onPromote={props.onComment}
-                          />
-                          <CommentList
-                            items={lineComments()}
-                            class={LINE_ANNEX_CLS}
-                            onOpenReview={props.onOpenReview}
-                          />
-                          <Show when={commentLineKey() === line().key}>
+                          {renderFindings(lineFindings(), LINE_ANNEX_CLS)}
+                          {renderComments(lineComments(), LINE_ANNEX_CLS)}
+                          <Show when={commentTarget()?.key === line().key}>
                             <div class="border-y border-line-subtle/50 bg-transparent px-3 py-2">
-                              <CodeCommentBox
-                                targetLabel={`${parts().name}:L${targetLine() ?? 0}`}
-                                placeholder={t("workspace.codeCommentLinePlaceholder", {
+                              {renderComposer(
+                                `${parts().name}:L${targetLine() ?? 0}`,
+                                t("workspace.codeCommentLinePlaceholder", {
                                   file: parts().name,
                                   line: targetLine() ?? 0,
-                                })}
-                                onSubmit={(text) =>
-                                  props.onComment(props.file.filename, text, targetLine())
-                                }
-                                onCancel={() => setCommentLineKey(undefined)}
-                              />
+                                }),
+                                targetLine(),
+                              )}
                             </div>
                           </Show>
                         </>

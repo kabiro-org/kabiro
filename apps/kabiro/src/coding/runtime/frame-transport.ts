@@ -58,32 +58,6 @@ export function createPendingRpcMap<T, Meta = undefined>() {
   };
 }
 
-export function decodeStrictBase64(
-  encoded: string | undefined,
-  maxBytes: number,
-  errorMessage: string,
-): Buffer<ArrayBuffer> {
-  const raw = encoded ?? "";
-  if (!raw) return Buffer.alloc(0);
-  if (raw.length > Math.ceil(maxBytes / 3) * 4 + 4) throw new Error(errorMessage);
-  const data = Buffer.from(raw, "base64");
-  if (data.byteLength > maxBytes) throw new Error(errorMessage);
-  return data;
-}
-
-export function validateLocalAppPath(path: string | undefined, errorMessage: string): URL {
-  if (
-    !path?.startsWith("/") ||
-    path.startsWith("//") ||
-    path.length > 16 << 10 ||
-    /[\r\n\0\\]/.test(path)
-  )
-    throw new Error(errorMessage);
-  const target = new URL(path, "http://browser.internal");
-  if (target.origin !== "http://browser.internal" || target.hash) throw new Error(errorMessage);
-  return target;
-}
-
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 

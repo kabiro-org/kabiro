@@ -3,12 +3,10 @@ import { z } from "zod";
 import { deterministicUuid } from "./digests";
 import { isPlainUrl } from "./schema-primitives";
 
-const DEV_PACKAGE_REGISTRY_EGRESS_HOSTS = (
-  "registry.npmjs.org registry.yarnpkg.com pypi.org files.pythonhosted.org proxy.golang.org " +
-  "sum.golang.org index.crates.io static.crates.io crates.io objects.githubusercontent.com " +
-  "codeload.github.com raw.githubusercontent.com release-assets.githubusercontent.com " +
-  "nodejs.org bun.sh rubygems.org repo1.maven.org api.nuget.org"
-).split(" ");
+const DEV_PACKAGE_REGISTRY_EGRESS_HOSTS =
+  "registry.npmjs.org registry.yarnpkg.com pypi.org files.pythonhosted.org proxy.golang.org sum.golang.org index.crates.io static.crates.io crates.io objects.githubusercontent.com codeload.github.com raw.githubusercontent.com release-assets.githubusercontent.com nodejs.org bun.sh rubygems.org repo1.maven.org api.nuget.org".split(
+    " ",
+  );
 
 export function resolveActorEgressRules(options: {
   connectorHost: string;
@@ -28,17 +26,16 @@ export function resolveActorEgressRules(options: {
   const rule = (hostnames: string[], port: number) => ({
     tlsPassthrough: { hostnames, ports: { numbers: [port] } },
   });
-  if (options.connectorPort === 443)
-    return [rule([...new Set([options.connectorHost, ...httpsHosts])], 443)];
-  return [
-    rule([options.connectorHost], options.connectorPort),
-    ...(httpsHosts.length ? [rule(httpsHosts, 443)] : []),
-  ];
+  return options.connectorPort === 443
+    ? [rule([...new Set([options.connectorHost, ...httpsHosts])], 443)]
+    : [
+        rule([options.connectorHost], options.connectorPort),
+        ...(httpsHosts.length ? [rule(httpsHosts, 443)] : []),
+      ];
 }
 
 export function substrateKabiroURL(path: string, binding: unknown) {
-  const { connectorURL } = z.object({ connectorURL: z.url() }).parse(binding);
-  const url = new URL(connectorURL);
+  const url = new URL(z.object({ connectorURL: z.url() }).parse(binding).connectorURL);
   if (!isPlainUrl(url, "wss:", "/internal/runtime-connect"))
     throw new Error("Native callback requires the exact admitted WSS Connector binding");
   url.protocol = "https:";
@@ -54,7 +51,7 @@ export function substrateKabiroURL(path: string, binding: unknown) {
   return callback.href;
 }
 
-const isLoopbackLocalhost = (h: string) => h === "localhost" || h.endsWith(".localhost");
+const isLocalhost = (h: string) => h === "localhost" || h.endsWith(".localhost");
 
 export function substrateRepositoryCloneURL(
   repositoryURL: string,
@@ -77,8 +74,8 @@ export function substrateRepositoryCloneURL(
   if (
     !isPlainUrl(connector, "wss:", "/internal/runtime-connect") ||
     !isPlainUrl(forge, "https:", "/") ||
-    isLoopbackLocalhost(connector.hostname) ||
-    isLoopbackLocalhost(forge.hostname) ||
+    isLocalhost(connector.hostname) ||
+    isLocalhost(forge.hostname) ||
     Number(forge.port || 443) !== Number(connector.port || 443) ||
     ![connector.hostname, ...native.egressHosts].includes(forge.hostname)
   )
@@ -130,9 +127,12 @@ export const hashConnectorToken = (token: string) =>
   createHash("sha256").update(token).digest("hex");
 export const runtimePublicationToken = (secret: string, publicationID: string) =>
   hmacToken(secret, `kabiro-publication:${publicationID}`);
-
 export const runtimeConnectorToken = (secret: string, attemptID: string, generation: number) =>
   hmacToken(secret, `kabiro-runtime-connector-v1:${attemptID}:${generation}`, generation);
+export const runtimeModelToken = (secret: string, attemptID: string, generation: number) =>
+  hmacToken(secret, `kabiro-model-relay-v1:${attemptID}:${generation}`, generation);
+export const runtimeBuildBrowserToken = (secret: string, attemptID: string, generation: number) =>
+  hmacToken(secret, `kabiro-build-browser-runtime-v1:${attemptID}:${generation}`, generation);
 
 export function runtimeProjectEntryToken(secret: string, projectID: string, container: string) {
   if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(projectID))
@@ -141,10 +141,5 @@ export function runtimeProjectEntryToken(secret: string, projectID: string, cont
     throw new Error("Invalid native Project container name");
   return hmacToken(secret, `kabiro-project-entry-v2:${projectID}:${container}`);
 }
-
-export const runtimeModelToken = (secret: string, attemptID: string, generation: number) =>
-  hmacToken(secret, `kabiro-model-relay-v1:${attemptID}:${generation}`, generation);
-export const runtimeBuildBrowserToken = (secret: string, attemptID: string, generation: number) =>
-  hmacToken(secret, `kabiro-build-browser-runtime-v1:${attemptID}:${generation}`, generation);
 
 export const nativeLifecycleWindowMS = 420_000;

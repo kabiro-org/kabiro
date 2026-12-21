@@ -7,10 +7,10 @@ import { authUser, projectMembership } from "#db/schema";
 import { personalWorkspaceIdentity } from "#domain/digests";
 import {
   buildGrantRedeemResponse,
-  type RuntimeIdentityPolicyReader,
   readGrantCookies,
+  type RuntimeIdentityPolicyReader,
 } from "../../platform/access/runtime";
-import { acceptsEncoding, negotiateEncoding } from "../../platform/server/compression";
+import { acceptsPrecompressed } from "../../platform/server/static-assets";
 import { json, kabiroRequestURL } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import { developerIDEOrigin } from "../../shared/runtime-origins";
@@ -134,9 +134,9 @@ function serveStaticEditorFile(
   const isIndex = fullPath === resolve(rootDir, "index.html");
   const ae = isIndex ? null : request.headers.get("accept-encoding");
   const encoding =
-    !isIndex && negotiateEncoding(ae, false) === "br" && existsSync(`${fullPath}.br`)
+    !isIndex && acceptsPrecompressed(ae, "br") && existsSync(`${fullPath}.br`)
       ? "br"
-      : !isIndex && acceptsEncoding(ae, "gzip") && existsSync(`${fullPath}.gz`)
+      : !isIndex && acceptsPrecompressed(ae, "gzip") && existsSync(`${fullPath}.gz`)
         ? "gzip"
         : "identity";
   const servedPath =

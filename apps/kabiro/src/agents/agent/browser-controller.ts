@@ -154,6 +154,13 @@ export function createBuildBrowserController(
 ) {
   const sessions = new Map<string, BrowserSession>();
   const closed = new Set<string>();
+  const markClosed = (id: string) => {
+    closed.add(id);
+    if (closed.size > 512) {
+      const oldest = closed.values().next().value;
+      if (oldest !== undefined) closed.delete(oldest);
+    }
+  };
 
   async function interruptRecordings(
     target:
@@ -278,7 +285,7 @@ export function createBuildBrowserController(
   const cleanupWatch = createWorkWatch<string>((id) => void closeSession(id).catch(() => {}));
 
   async function closeSession(id: string) {
-    closed.add(id);
+    markClosed(id);
     const active = sessions.get(id);
     if (!active) return;
     active.state = "closed";
@@ -493,7 +500,7 @@ export function createBuildBrowserController(
       }
     },
     async closeTurn(turnID: string) {
-      closed.add(browserSessionIdForTurn(turnID));
+      markClosed(browserSessionIdForTurn(turnID));
       await interruptRecordings(
         { kind: "turn", turnID },
         "Recording interrupted. No App actions were repeated.",

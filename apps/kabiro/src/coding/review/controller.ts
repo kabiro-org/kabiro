@@ -46,7 +46,7 @@ async function feedbackIn(db: DbExecutor, ticketID: string): Promise<ReviewFeedb
     .innerJoin(authUser, eq(authUser.id, reviewFeedback.authorId))
     .where(eq(reviewFeedback.ticketId, ticketID))
     .orderBy(reviewFeedback.createdAt, reviewFeedback.id);
-  const activeBatch = new Map(
+  const batch = new Map(
     (activeRuns.byChange(ticketID)?.feedbackBatch ?? []).map((e) => [e.id, e.version]),
   );
   return rows.map((row) => ({
@@ -55,7 +55,7 @@ async function feedbackIn(db: DbExecutor, ticketID: string): Promise<ReviewFeedb
     messages: Array.isArray(row.messages) ? row.messages : [],
     correctionState:
       row.kind === "thread" && row.state === "open"
-        ? (activeBatch.get(row.id) ?? -1) >= row.version
+        ? (batch.get(row.id) ?? -1) >= row.version
           ? "running"
           : "pending"
         : null,
@@ -68,7 +68,7 @@ export async function reviewChangeIn(
   userID: string,
   write = false,
 ) {
-  const [current] = await db
+  const [cur] = await db
     .select({
       projectID: ticket.projectId,
       state: ticket.state,
@@ -79,20 +79,20 @@ export async function reviewChangeIn(
     })
     .from(ticket)
     .where(eq(ticket.id, ticketID));
-  if (!current?.branchName) throw new CommandError("not-found", "Change not found");
-  await projectAccessIn(db, userID, current.projectID);
+  if (!cur?.branchName) throw new CommandError("not-found", "Change not found");
+  await projectAccessIn(db, userID, cur.projectID);
   const editable =
-    current.trashedAt === null &&
-    current.state !== "cancelled" &&
-    current.state !== "done" &&
-    current.deliveryState !== null &&
-    EDITABLE_DELIVERY_STATES.has(current.deliveryState);
+    cur.trashedAt === null &&
+    cur.state !== "cancelled" &&
+    cur.state !== "done" &&
+    cur.deliveryState !== null &&
+    EDITABLE_DELIVERY_STATES.has(cur.deliveryState);
   if (write && !editable)
     throw new CommandError("conflict", "Review feedback is read-only after Delivery starts");
   return {
-    projectID: current.projectID,
-    state: current.deliveryState ?? current.state,
-    commitSHA: current.commitSHA,
+    projectID: cur.projectID,
+    state: cur.deliveryState ?? cur.state,
+    commitSHA: cur.commitSHA,
     editable,
   };
 }
@@ -115,9 +115,7 @@ async function appendMessageAndNotify(
   };
   await tx
     .update(reviewFeedback)
-    .set({
-      messages: query`${reviewFeedback.messages} || ${JSON.stringify([entry])}::text::jsonb`,
-    })
+    .set({ messages: query`${reviewFeedback.messages} || ${JSON.stringify([entry])}::text::jsonb` })
     .where(eq(reviewFeedback.id, p.feedbackId));
   await bindAttachmentReferencesIn(tx, {
     projectId: p.projectID,
@@ -134,8 +132,7 @@ async function executeFeedbackToolInTx(
   call: z.output<typeof feedbackToolCallInput>,
   mediaBytes?: (id: string) => Promise<Uint8Array>,
 ): Promise<BuildBrowserResult> {
-  const ticketID = run.changeId;
-  const selection = run.feedbackBatch;
+  const [ticketID, selection] = [run.changeId, run.feedbackBatch];
   if (!ticketID || !Array.isArray(selection) || selection.length === 0)
     throw new CommandError("forbidden", "This turn has no human revision batch");
   await reviewChangeIn(tx, ticketID, run.userId, true);
@@ -143,7 +140,7 @@ async function executeFeedbackToolInTx(
     return { content: [{ type: "text", text: JSON.stringify(selection) }] };
   const selected = selection.find((item) => item.id === call.arguments.feedbackId);
   if (!selected) throw new CommandError("forbidden", "Thread is not in this revision batch");
-  const [feedback] = await tx
+  const [fb] = await tx
     .select({
       id: reviewFeedback.id,
       kind: reviewFeedback.kind,
@@ -156,18 +153,17 @@ async function executeFeedbackToolInTx(
     })
     .from(reviewFeedback)
     .where(and(eq(reviewFeedback.id, selected.id), eq(reviewFeedback.ticketId, ticketID)));
-  if (!feedback) throw new CommandError("not-found", "Feedback not found");
-  const alreadyImplemented =
-    feedback.state === "implemented" && feedback.version === selected.version + 1;
-  if (feedback.version !== selected.version && !alreadyImplemented)
+  if (!fb) throw new CommandError("not-found", "Feedback not found");
+  const alreadyImplemented = fb.state === "implemented" && fb.version === selected.version + 1;
+  if (fb.version !== selected.version && !alreadyImplemented)
     throw new CommandError("conflict", "Thread changed. Ask the human to request a new revision.");
   if (call.name !== "feedback_implemented") {
-    const messages = Array.isArray(feedback.messages) ? feedback.messages : [];
+    const msgs = Array.isArray(fb.messages) ? fb.messages : [];
     const text = JSON.stringify({
-      id: feedback.id,
-      commit: feedback.commitSha,
-      annotation: feedback.annotation,
-      messages: messages.map((m) => m.body),
+      id: fb.id,
+      commit: fb.commitSha,
+      annotation: fb.annotation,
+      messages: msgs.map((m) => m.body),
     });
     if (Buffer.byteLength(text) > 32_768)
       throw new CommandError(
@@ -175,12 +171,12 @@ async function executeFeedbackToolInTx(
         "This discussion exceeds the context read limit. Ask the human to summarize it in a new Thread.",
       );
     const result: BuildBrowserResult = { content: [{ type: "text", text }] };
-    if (feedback.mediaID && mediaBytes) {
+    if (fb.mediaID && mediaBytes) {
       try {
         result.content.push({
           type: "image",
           mimeType: "image/jpeg",
-          data: Buffer.from(await mediaBytes(feedback.mediaID)).toString("base64"),
+          data: Buffer.from(await mediaBytes(fb.mediaID)).toString("base64"),
         });
       } catch {
         result.content.push({
@@ -191,7 +187,7 @@ async function executeFeedbackToolInTx(
     }
     return result;
   }
-  if (feedback.kind !== "thread" || feedback.state === "resolved")
+  if (fb.kind !== "thread" || fb.state === "resolved")
     throw new CommandError("conflict", "Thread changed or is resolved. Ask the human to recheck.");
   if (!alreadyImplemented) {
     const [updated] = await tx
@@ -287,7 +283,7 @@ async function resolveFeedbackAnnotation(
   };
 }
 
-function projectVisualReviewScenarios(
+function projectScenarios(
   raw: Array<Record<string, unknown>> | undefined,
   recording: { durationMs: number | null; browserSessionId: string | null } | undefined,
   hasReview: boolean,
@@ -303,8 +299,10 @@ function projectVisualReviewScenarios(
           : String(l["id"] ?? "").localeCompare(String(r["id"] ?? ""));
       })
     : [];
-  const durationMs = recording?.durationMs ?? 0;
-  const recSession = recording?.browserSessionId ?? null;
+  const [durationMs, recSession] = [
+    recording?.durationMs ?? 0,
+    recording?.browserSessionId ?? null,
+  ];
   const starts = recording
     ? ordered.map((item) => {
         const ms = item["mediaStartedMs"];
@@ -343,8 +341,7 @@ export function createVisualReviewController(
 ) {
   return {
     async tools(turnID: string) {
-      const run = activeRuns.get(turnID);
-      return run?.feedbackBatch?.length ? feedbackToolCatalogue : [];
+      return activeRuns.get(turnID)?.feedbackBatch?.length ? feedbackToolCatalogue : [];
     },
     async call(turnID: string, raw: unknown): Promise<BuildBrowserResult> {
       const call = feedbackToolCallInput.parse(raw);
@@ -355,7 +352,7 @@ export function createVisualReviewController(
     },
     async get(ticketID: string, userID: string): Promise<VisualReview> {
       const db = database.db;
-      const currentChange = await reviewChangeIn(db, ticketID, userID, false);
+      const cur = await reviewChangeIn(db, ticketID, userID, false);
       const [feedback, [recording], [review]] = await Promise.all([
         feedbackIn(db, ticketID),
         db
@@ -384,19 +381,19 @@ export function createVisualReviewController(
           .orderBy(desc(verification.createdAt))
           .limit(1),
       ]);
-      const scenarioReviewId = recording ? recording.reviewId : (review?.id ?? null);
-      const scenarioSource =
-        scenarioReviewId && scenarioReviewId === review?.id
+      const scenReviewId = recording ? recording.reviewId : (review?.id ?? null);
+      const scenSource =
+        scenReviewId && scenReviewId === review?.id
           ? review
-          : scenarioReviewId
+          : scenReviewId
             ? (
                 await db
                   .select({ scenarios: verification.reviewScenarios })
                   .from(verification)
-                  .where(eq(verification.reviewId, scenarioReviewId))
+                  .where(eq(verification.reviewId, scenReviewId))
               )[0]
             : undefined;
-      const parsedCues =
+      const cues =
         recording?.state === "complete"
           ? reviewCueSchema
               .array()
@@ -405,9 +402,9 @@ export function createVisualReviewController(
           : undefined;
       return {
         feedback,
-        readOnly: !currentChange.editable,
-        currentCommitSha: currentChange.commitSHA,
-        canSendCorrections: !activeRuns.hasActiveChange(ticketID) && currentChange.editable,
+        readOnly: !cur.editable,
+        currentCommitSha: cur.commitSHA,
+        canSendCorrections: !activeRuns.hasActiveChange(ticketID) && cur.editable,
         recordingCurrent: Boolean(recording && recording.reviewId === review?.id),
         recording: recording
           ? {
@@ -419,24 +416,20 @@ export function createVisualReviewController(
               reason: recording.reason,
             }
           : null,
-        scenarios: projectVisualReviewScenarios(
-          scenarioSource?.scenarios,
-          recording,
-          Boolean(review),
-        ),
-        cues: (parsedCues?.success ? parsedCues.data : []) as ReviewCue[],
+        scenarios: projectScenarios(scenSource?.scenarios, recording, Boolean(review)),
+        cues: (cues?.success ? cues.data : []) as ReviewCue[],
       };
     },
     async create(ticketID: string, userID: string, raw: unknown) {
       const input = feedbackCreateInput.parse(raw);
       return database.db.transaction(async (tx) => {
-        const current = await reviewChangeIn(tx, ticketID, userID, true);
-        await assertMessageAttachmentsIn(tx, current.projectID, userID, input.body);
+        const cur = await reviewChangeIn(tx, ticketID, userID, true);
+        await assertMessageAttachmentsIn(tx, cur.projectID, userID, input.body);
         const { commitSHA, annotation } = await resolveFeedbackAnnotation(
           tx,
           ticketID,
           userID,
-          current.commitSHA,
+          cur.commitSHA,
           input.annotation,
         );
         const id = crypto.randomUUID();
@@ -451,7 +444,7 @@ export function createVisualReviewController(
         });
         await appendMessageAndNotify(tx, {
           ticketID,
-          projectID: current.projectID,
+          projectID: cur.projectID,
           feedbackId: id,
           userID,
           body: input.body,
@@ -462,17 +455,16 @@ export function createVisualReviewController(
     async update(ticketID: string, userID: string, raw: unknown) {
       const input = feedbackUpdateInput.parse(raw);
       return database.db.transaction(async (tx) => {
-        const current = await reviewChangeIn(tx, ticketID, userID, true);
-        const [feedback] = await tx
+        const cur = await reviewChangeIn(tx, ticketID, userID, true);
+        const [fb] = await tx
           .select({ version: reviewFeedback.version, authorID: reviewFeedback.authorId })
           .from(reviewFeedback)
           .where(
             and(eq(reviewFeedback.id, input.feedbackId), eq(reviewFeedback.ticketId, ticketID)),
           );
-        if (!feedback) throw new CommandError("not-found", "Feedback not found");
+        if (!fb) throw new CommandError("not-found", "Feedback not found");
         const staleMsg = "Feedback changed. Reload before replying or resolving.";
-        if (feedback.version !== input.expectedVersion)
-          throw new CommandError("conflict", staleMsg);
+        if (fb.version !== input.expectedVersion) throw new CommandError("conflict", staleMsg);
         const bump = async (state?: "open" | "resolved") => {
           const [row] = await tx
             .update(reviewFeedback)
@@ -488,19 +480,18 @@ export function createVisualReviewController(
         };
         if (input.action === "reply") {
           if (!input.body) throw new CommandError("conflict", "Reply cannot be empty");
-          await assertMessageAttachmentsIn(tx, current.projectID, userID, input.body);
+          await assertMessageAttachmentsIn(tx, cur.projectID, userID, input.body);
           await bump();
           await appendMessageAndNotify(tx, {
             ticketID,
-            projectID: current.projectID,
+            projectID: cur.projectID,
             feedbackId: input.feedbackId,
             userID,
             body: input.body,
           });
           return { feedbackId: input.feedbackId };
         }
-        if (feedback.authorID !== userID)
-          await projectDevelopmentAuthorityIn(tx, userID, current.projectID);
+        if (fb.authorID !== userID) await projectDevelopmentAuthorityIn(tx, userID, cur.projectID);
         await bump(input.action === "resolve" ? "resolved" : "open");
         await notifyChangeById(tx, ticketID);
         return { feedbackId: input.feedbackId };

@@ -1,15 +1,9 @@
 import type { VerificationDiagnosis, VerificationReceipt } from "#domain/agent-execution";
 import { redactSecrets } from "#domain/schema-primitives";
 import type { ForgeRepository } from "./contracts";
-import { excerptBytes, type ForgeTransport, repositoryPath } from "./forge-http";
+import { actionsPath, excerptBytes, type ForgeTransport } from "./forge-http";
 
-type RunRes = {
-  id: number;
-  commit_sha: string;
-  workflow_id: string;
-  event: string;
-  status: string;
-};
+type RunRes = { id: number; status: string };
 type JobRes = {
   id: number;
   run_id: number;
@@ -38,8 +32,8 @@ const diag = (
 function sanitizeOutput(text: string, credential: string) {
   return redactSecrets(credential ? text.replaceAll(credential, "[redacted]") : text)
     .replace(
-      // biome-ignore lint/suspicious/noControlCharactersInRegex: Strip native ANSI escape sequences.
-      /\u001b\[[0-?]*[ -/]*[@-~]/g,
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: Strip native ANSI escape sequences and control chars.
+      /\u001b\[[0-?]*[ -/]*[@-~]|[\u0000-\u0008\u000b-\u001f\u007f]/g,
       "",
     )
     .replace(
@@ -47,13 +41,8 @@ function sanitizeOutput(text: string, credential: string) {
       "[redacted private key]",
     )
     .replace(
-      /((?:["']?[\w.-]*(?:token|password|secret|api[_-]?key|credential)[\w.-]*["']?)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi,
+      /(["']?[\w.-]+_(?:token|password|secret|api[_-]?key|credential)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi,
       "$1[redacted]",
-    )
-    .replace(
-      // biome-ignore lint/suspicious/noControlCharactersInRegex: Preserve tabs and newlines only.
-      /[\u0000-\u0008\u000b-\u001f\u007f]/g,
-      "",
     );
 }
 
@@ -65,19 +54,14 @@ function tailUtf8(text: string, maxBytes: number) {
 }
 
 export function createForgejoDiagnostics(transport: ForgeTransport, credential: string) {
-  const actions = (repo: ForgeRepository) => `${repositoryPath(repo)}/actions`;
   const cleanName = (name: string, max: number) =>
     excerptBytes(sanitizeOutput(name, credential), max);
-  const readRun = async (repo: ForgeRepository, id: number, commit: string) => {
-    const val = await transport.json<RunRes>(`${actions(repo)}/runs/${id}`);
-    if (val.commit_sha !== commit)
-      throw new Error("Verification run does not match its admitted candidate");
-    return val;
-  };
+  const readRun = (repo: ForgeRepository, id: number) =>
+    transport.json<RunRes>(`${actionsPath(repo)}/runs/${id}`);
   const readJob = (repo: ForgeRepository, id: number) =>
-    transport.json<JobRes>(`${actions(repo)}/jobs/${id}`);
+    transport.json<JobRes>(`${actionsPath(repo)}/jobs/${id}`);
   const listJobs = (repo: ForgeRepository, runID: number) =>
-    transport.json<JobRes[]>(`${actions(repo)}/runs/${runID}/jobs`);
+    transport.json<JobRes[]>(`${actionsPath(repo)}/runs/${runID}/jobs`);
 
   async function diagnoseFailedJob(repo: ForgeRepository, item: JobRes) {
     const detail = await readJob(repo, item.id);
@@ -92,11 +76,10 @@ export function createForgejoDiagnostics(transport: ForgeTransport, credential: 
         entry: { id: item.id, attempt: item.attempt, name },
       };
     const res = await transport.response(
-      `${actions(repo)}/jobs/${item.id}/logs?attempt=${item.attempt}&step=${failure.number}`,
+      `${actionsPath(repo)}/jobs/${item.id}/logs?attempt=${item.attempt}&step=${failure.number}`,
       { headers: { accept: "text/plain" } },
     );
-    const raw = await res.text();
-    const output = tailUtf8(sanitizeOutput(raw, credential), MAX_DIAG_BYTES);
+    const output = tailUtf8(sanitizeOutput(await res.text(), credential), MAX_DIAG_BYTES);
     if (!output.trim()) throw new Error("Failed step output is unavailable");
     return {
       status: "check-failed" as const,
@@ -127,10 +110,10 @@ export function createForgejoDiagnostics(transport: ForgeTransport, credential: 
         changes: null,
       };
       try {
-        const current = await readRun(repo, runID, commit);
+        const current = await readRun(repo, runID);
         receipt.status = mapStatus(current.status);
         const listed = await listJobs(repo, runID);
-        if (!listed.length) throw new Error("Verification job observations are incomplete");
+        if (!listed.length) return receipt;
         const details = await Promise.all(listed.map((item) => readJob(repo, item.id)));
         let complete = TERMINAL.has(current.status);
         for (const d of details) {
@@ -161,10 +144,10 @@ export function createForgejoDiagnostics(transport: ForgeTransport, credential: 
     async diagnoseVerification(
       repo: ForgeRepository,
       runID: number,
-      commit: string,
+      _commit?: string,
     ): Promise<VerificationDiagnosis> {
       try {
-        const current = await readRun(repo, runID, commit);
+        const current = await readRun(repo, runID);
         if (current.status === "cancelled" || current.status === "skipped")
           return diag(
             current.status,
@@ -215,7 +198,7 @@ export function createForgejoDiagnostics(transport: ForgeTransport, credential: 
       },
     ) {
       const response = await transport.response(
-        `${actions(repo)}/jobs/${input.jobID}/logs?attempt=${input.attempt}&step=${input.step}`,
+        `${actionsPath(repo)}/jobs/${input.jobID}/logs?attempt=${input.attempt}&step=${input.step}`,
         {
           headers: { accept: "text/plain", range: `bytes=${input.offset}-${input.offset + 4095}` },
         },

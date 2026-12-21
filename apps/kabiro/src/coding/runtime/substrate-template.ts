@@ -234,6 +234,8 @@ const browserInput = z.strictObject({
   generation: substrateBrowserConfigSchema.shape.generation,
   ...substrateBrowserConfigSchema.shape.scope.shape,
   token: substrateBrowserConfigSchema.shape.token,
+  appProxyUrl: z.url(),
+  kabiroCA: z.string().optional(),
   apps: z
     .array(
       z.strictObject({
@@ -299,6 +301,8 @@ export function renderSubstrateBrowserTemplate(input: z.infer<typeof browserInpu
               },
               apps: v.apps,
               token: v.token,
+              appProxyUrl: v.appProxyUrl,
+              ...(v.kabiroCA ? { kabiroCA: v.kabiroCA } : {}),
             }),
           },
         ],

@@ -1,6 +1,7 @@
+import { resolve } from "node:path";
 import solid from "@solidjs/vite-plugin";
 import tailwindcss from "@tailwindcss/vite";
-import { tanstackStart } from "@tanstack/solid-start/plugin/vite";
+import { tanstackRouter } from "@tanstack/router-plugin/vite";
 import { defineConfig, type Plugin } from "vite";
 import { kabiroDevelopmentProxy } from "../../scripts/kabiro/dev-proxy.js";
 import { kabiroBuildDirectory } from "./src/platform/server/build-directory.js";
@@ -35,65 +36,41 @@ export default defineConfig(() => ({
   plugins: [
     latinWoff2Fonts(),
     tailwindcss(),
-    tanstackStart({ server: { entry: "./start-server.ts" }, serverFns: { base: "/_server" } }),
-    solid({ ssr: true }),
+    tanstackRouter({
+      target: "solid",
+      autoCodeSplitting: true,
+      routesDirectory: "./src/routes",
+      generatedRouteTree: "./src/routeTree.gen.ts",
+    }),
+    solid({ ssr: false }),
     kabiroDevelopmentProxy(),
   ],
   build: {
     target: "esnext",
-    outDir: kabiroBuildDirectory(),
+    outDir: resolve(kabiroBuildDirectory(), "client"),
     emptyOutDir: true,
-  },
-  environments: {
-    client: {
-      build: {
-        rolldownOptions: {
-          output: {
-            codeSplitting: {
-              minSize: 20_000,
-              groups: [
-                // Reader/highlighter and Tiptap share these packages. Assign them
-                // before the editor group recursively captures its dependencies.
-                { name: "document-shared", test: /node_modules\/(?:marked|devlop)\// },
-                {
-                  name: "document-highlighting",
-                  test: /node_modules\/(?:highlight\.js|lowlight|hast-util-[^/]+|property-information|comma-separated-tokens|space-separated-tokens)\//,
-                },
-                {
-                  name: "document-engine",
-                  test: /node_modules\/(?:@tiptap\/|prosemirror-[^/]+\/)/,
-                },
-                {
-                  name: "framework-vendor",
-                  test: /node_modules\/(?:@tanstack\/|solid-js|@solidjs\/|zod)\//,
-                },
-                // Let Rolldown split `@ui-sdk/*` and `app/ui/*` into their consumer chunks so
-                // `/sign-in` and `__root__` only load core primitives rather than dialogs/settings UI.
-              ],
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          minSize: 20_000,
+          groups: [
+            // Reader/highlighter and Tiptap share these packages. Assign them
+            // before the editor group recursively captures its dependencies.
+            { name: "document-shared", test: /node_modules\/(?:marked|devlop)\// },
+            {
+              name: "document-highlighting",
+              test: /node_modules\/(?:highlight\.js|lowlight|hast-util-[^/]+|property-information|comma-separated-tokens|space-separated-tokens)\//,
             },
-          },
+            {
+              name: "document-engine",
+              test: /node_modules\/(?:@tiptap\/|prosemirror-[^/]+\/)/,
+            },
+            {
+              name: "framework-vendor",
+              test: /node_modules\/(?:@tanstack\/|solid-js|@solidjs\/|zod)\//,
+            },
+          ],
         },
-      },
-    },
-    ssr: {
-      resolve: {
-        noExternal: [
-          "@tiptap/core",
-          "@tiptap/extension-code-block-lowlight",
-          "@tiptap/extension-image",
-          "@tiptap/extension-table",
-          "@tiptap/extension-task-item",
-          "@tiptap/extension-task-list",
-          "@tiptap/markdown",
-          "@tiptap/pm",
-          "@tiptap/starter-kit",
-          "hast-util-to-html",
-          "highlight.js",
-          "lowlight",
-        ],
-      },
-      build: {
-        rolldownOptions: { output: { entryFileNames: "entry.js" } },
       },
     },
   },

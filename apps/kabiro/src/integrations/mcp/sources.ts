@@ -39,8 +39,9 @@ export function defineZodMcpTool<T extends z.ZodType>(
     description: spec.description,
     get inputSchema() {
       if (!cachedJsonSchema) {
-        cachedJsonSchema = z.toJSONSchema(spec.schema, { io: "input" }) as Record<string, unknown>;
-        delete cachedJsonSchema["$schema"];
+        const json = z.toJSONSchema(spec.schema, { io: "input" }) as Record<string, unknown>;
+        delete json["$schema"];
+        cachedJsonSchema = json;
       }
       return cachedJsonSchema;
     },
@@ -55,10 +56,10 @@ export function defineZodMcpTool<T extends z.ZodType>(
           isError: true,
         };
       try {
-        const serialized = JSON.stringify(await spec.execute(parsed.data));
+        const out = JSON.stringify(await spec.execute(parsed.data));
         scope.signal.throwIfAborted();
         return {
-          content: spec.maxChars === undefined ? serialized : serialized.slice(0, spec.maxChars),
+          content: spec.maxChars === undefined ? out : out.slice(0, spec.maxChars),
           isError: false,
         };
       } catch (cause) {

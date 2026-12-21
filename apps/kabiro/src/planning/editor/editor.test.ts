@@ -138,7 +138,7 @@ describe("document editor, markdown, and highlighting", () => {
     });
   });
 
-  test("slash parsing, block filtering, popover position, active marks, callouts/toggles, and HTML rendering", () => {
+  test("slash parsing, block filtering, popover position, active marks, and HTML rendering", () => {
     expect([
       documentSlash("/t"),
       documentSlash("A /table"),
@@ -172,8 +172,6 @@ describe("document editor, markdown, and highlighting", () => {
       ["# Title", "heading-1"],
       ["## Section", "heading-2"],
       ["> Quote", "quote"],
-      ["> [!NOTE]\n> Heads up", "callout"],
-      ["<details>\n<summary>More</summary>\n\nInside\n</details>", "toggle"],
       ["- Bullet", "bullet-list"],
       ["1. Step", "numbered-list"],
       ["- [ ] Task", "checklist"],
@@ -182,25 +180,6 @@ describe("document editor, markdown, and highlighting", () => {
         ed.commands.setTextSelection(ed.state.doc.content.size - 1);
         expect(readDocumentActiveMarks(ed).block).toBe(block);
       });
-
-    for (const [src, type, frag] of [
-      ["> [!WARNING]\n> First.\n>\n> Second.", "callout", 'data-callout="warning"'],
-      [
-        "<details open>\n<summary>Outer</summary>\n\n<details>\n<summary>Inner</summary>\n\nIn.\n</details>\n</details>",
-        "toggle",
-        '<details class="document-toggle" open>',
-      ],
-      [
-        "<details>\n<summary>Code</summary>\n\n```html\n</details>\n```\n\nInside.\n</details>",
-        "toggle",
-        "Inside.",
-      ],
-    ] as const) {
-      withEditor(src, (ed) => {
-        expect([ed.getJSON().content?.[0]?.type, ed.getMarkdown()]).toEqual([type, src]);
-      });
-      expect(markdownHTML(src)).toContain(frag);
-    }
 
     const [uid, id] = ["10000000-0000-4000-8000-000000000001", crypto.randomUUID()];
     expect([

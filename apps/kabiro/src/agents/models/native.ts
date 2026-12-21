@@ -92,6 +92,8 @@ function parseEntryModelId(provider: ModelProvider, entry: unknown): string | nu
   return typeof item["id"] === "string" && item["id"].trim() ? item["id"].trim() : null;
 }
 
+export const discoveredModelsByConnection = new Map<string, string[]>();
+
 export async function discoverProviderModels(
   connection: ResolvedModelConnection,
   signal?: AbortSignal,

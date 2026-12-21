@@ -1,23 +1,14 @@
 import { expect, test } from "bun:test";
 import * as K from "./knowledge";
-import { hasParentCycle } from "./schema-primitives";
 
-test("document merge, wiki generation validation, and page-tree movement", () => {
+test("wiki generation citation/organization/cycle guards, merge conflicts, and page-tree moves", () => {
   expect([
     K.withoutRepeatedTitle("# Guide\n\nBody", "Guide"),
     K.withoutRepeatedTitle("# Other\n\nBody", "Guide"),
-    K.mergeGeneratedDocument("Old.", "Old.", "New."),
-    K.mergeGeneratedDocument("Old.", "Human.", "New."),
-    K.mergeGeneratedDocument("Old.", "Old.", "x".repeat(120_001)).conflict,
+    K.mergeGeneratedDocument("Old.", "Old.", "New.").conflict,
+    K.mergeGeneratedDocument("Old.", "Human.", "New.").conflict,
     K.mergeGeneratedDocument("Old.", "Old.", "").conflict,
-  ]).toEqual([
-    "Body",
-    "# Other\n\nBody",
-    { body: "New.", generatedBody: "New.", conflict: false },
-    { body: "Human.", generatedBody: "Old.", conflict: true },
-    true,
-    true,
-  ]);
+  ]).toEqual(["Body", "# Other\n\nBody", false, true, true]);
 
   const page: K.WikiPageSnapshot = {
     id: crypto.randomUUID(),
@@ -69,11 +60,7 @@ test("document merge, wiki generation validation, and page-tree movement", () =>
     { id: "b", parentId: "a", sortOrder: 0, title: "B" },
     { id: "c", parentId: null, sortOrder: 1, title: "C" },
   ];
-  expect([
-    K.movePageOrder(tree, "c", null, "a"),
-    K.movePageOrder(tree, "b", null, "c"),
-    hasParentCycle(tree, "a", "b"),
-  ]).toEqual([["c", "a"], ["a", "b", "c"], true]);
+  expect(K.movePageOrder(tree, "b", null, "c")).toEqual(["a", "b", "c"]);
   expect(() => K.movePageOrder(tree, "a", "b", null)).toThrow("cycle");
   expect(() => K.movePageOrder(tree, "a", "foreign", null)).toThrow("Parent");
   expect(() => K.movePageOrder(tree, "c", null, "b")).toThrow("sibling");

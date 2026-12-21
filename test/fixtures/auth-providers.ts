@@ -2,11 +2,11 @@ import { generateKeyPairSync, sign } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { callKabiroFunction, serverCall } from "./server-functions";
+import { callRpc, unwrapRpc } from "./rpc";
 
 export async function ownedMCPAuthorization(base: string, cookie: string, work = true) {
-  const created = await serverCall(
-    callKabiroFunction(
+  const created = await unwrapRpc(
+    callRpc(
       base,
       "createAccessToken",
       { name: "Owned MCP proof", scopes: work ? ["kabiro:read", "kabiro:work"] : ["kabiro:read"] },

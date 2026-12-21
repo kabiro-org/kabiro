@@ -1,14 +1,10 @@
 import { expect, test } from "bun:test";
-import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
+import type { KabiroServices } from "../../apps/kabiro/src/platform/rpc/server";
 import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { uid } from "../fixtures/integration-helpers";
-import {
-  compiledKabiroEndpoint,
-  decodeKabiroResponse as decodeResponse,
-  kabiroFunctionRequest,
-} from "../fixtures/server-functions";
+import { decodeRpcResponse, kabiroRpcEndpoint, rpcRequest } from "../fixtures/rpc";
 
-test("compiled server functions enforce auth, Zod validation, CSRF, actor binding, and CommandError statuses", async () => {
+test("Kabiro RPC procedures enforce auth, Zod validation, CSRF, actor binding, and CommandError statuses", async () => {
   const [origin, actorID, projectID, targetID] = ["https://kabiro.test", uid(), uid(), uid()];
   let [authenticated, throwNotFound] = [true, false];
   const effects: Array<{ method: string; args: unknown[] }> = [];
@@ -39,13 +35,13 @@ test("compiled server functions enforce auth, Zod validation, CSRF, actor bindin
     },
   } satisfies { [K in keyof KabiroServices]?: Partial<KabiroServices[K]> };
 
-  const endpoint = await compiledKabiroEndpoint({
+  const endpoint = kabiroRpcEndpoint({
     origin,
     services: services as unknown as KabiroServices,
     session: async () => (authenticated ? { user: { id: actorID } } : null),
   });
   const call = async (name: string, data?: unknown) =>
-    decodeResponse(await endpoint(await kabiroFunctionRequest(origin, name, data)));
+    decodeRpcResponse(await endpoint(rpcRequest(origin, name, data)));
 
   expect(await call("getPlanningProjects", undefined)).toMatchObject({ ok: true });
   const account = {
@@ -78,7 +74,7 @@ test("compiled server functions enforce auth, Zod validation, CSRF, actor bindin
   ]);
 
   // Cross-origin CSRF POST rejected (403); CommandError maps to 404; unauthenticated rejected (401).
-  const forged = await kabiroFunctionRequest(origin, "trashTicket", uid());
+  const forged = rpcRequest(origin, "trashTicket", uid());
   forged.headers.set("origin", "https://evil.example");
   expect((await endpoint(forged)).status).toBe(403);
 

@@ -1,7 +1,7 @@
 import type { ForgeRepository } from "./contracts";
 import {
+  actionsPath,
   basicAuth,
-  collectPages,
   createForgeTransport,
   type ForgeClientOptions,
   nullOnNotFound,
@@ -11,19 +11,6 @@ import {
   segment,
 } from "./forge-http";
 
-export type PublicationRun = {
-  id: number;
-  index_in_repo: number;
-  commit_sha: string;
-  event: string;
-  event_payload: string;
-  workflow_id: string;
-  status: string;
-  html_url: string;
-  trigger_user: { login: string };
-};
-
-type RawRun = PublicationRun & { trigger_event?: string };
 type PublicationJob = {
   id: number;
   handle: string;
@@ -33,10 +20,6 @@ type PublicationJob = {
   status: string;
 };
 
-const readRun = ({ trigger_event, ...v }: RawRun): PublicationRun => ({
-  ...v,
-  event: trigger_event === "workflow_dispatch" ? trigger_event : v.event,
-});
 const TOKEN_SCOPES = {
   git: "read:repository",
   publish: "write:package",
@@ -80,42 +63,28 @@ export function createForgejoReleases(
 
   return {
     configuredAccess: Boolean(options.adminToken),
-    async dispatch(repo: ForgeRepository, sha: string, id: string, version: string, owner: string) {
-      const res = await transport.sendBody(
-        `${repositoryPath(repo)}/actions/workflows/kabiro-release.yml/dispatches`,
+    dispatch: (repo: ForgeRepository, sha: string, id: string, version: string, owner: string) =>
+      transport.jsonBody<{ id: number; run_number: number; jobs: string[] }>(
+        `${actionsPath(repo)}/workflows/kabiro-release.yml/dispatches`,
         "POST",
         {
           ref: sha,
           return_run_info: true,
           inputs: { kabiro_release_id: id, version, package_owner: owner },
         },
-      );
-      if (res.status !== 201) throw new Error("Forgejo did not confirm the publication run");
-      return (await res.json()) as { id: number; run_number: number; jobs: string[] };
-    },
-    runs: async (repo: ForgeRepository, sha: string) =>
-      (
-        await collectPages({
-          overflowMessage: "Forgejo publication inventory exceeds its bound",
-          async fetchPage(page) {
-            const data = await reqJson<RawRun[] | { workflow_runs?: RawRun[] }>(
-              `${repositoryPath(repo)}/actions/runs?head_sha=${segment(sha)}&limit=50&page=${page}`,
-              "Forgejo publication inventory is unavailable",
-            );
-            return Array.isArray(data) ? data : (data?.workflow_runs ?? []);
-          },
-        })
-      ).map(readRun),
+      ),
     run: (repo: ForgeRepository, id: number) =>
-      nullOnNotFound(async () =>
-        readRun(await transport.json<RawRun>(`${repositoryPath(repo)}/actions/runs/${id}`)),
+      nullOnNotFound(() =>
+        transport.json<{ id: number; status: string; html_url: string }>(
+          `${actionsPath(repo)}/runs/${id}`,
+        ),
       ),
     async jobs(repo: ForgeRepository, label: string) {
       const labels =
         label && label !== "kabiro-publication" ? `kabiro-publication,${label}` : label;
       return (
         (await reqJson<PublicationJob[] | null>(
-          `${repositoryPath(repo)}/actions/runners/jobs${labels ? `?labels=${segment(labels)}` : ""}`,
+          `${actionsPath(repo)}/runners/jobs${labels ? `?labels=${segment(labels)}` : ""}`,
           "Publication jobs are unavailable",
         )) ?? []
       );
@@ -250,8 +219,7 @@ export function createForgejoReleases(
         { headers: { authorization: basicAuth(username, token) } },
       );
       const file = files.find((v) => v.name === filename);
-      if (!file || !/^[a-f0-9]{64}$/.test(file.sha256))
-        throw new Error("Expected release file is unavailable");
+      if (!file?.sha256) throw new Error("Expected release file is unavailable");
       return `sha256:${file.sha256}`;
     },
     async manifest(owner: string, name: string, version: string, username: string, token: string) {

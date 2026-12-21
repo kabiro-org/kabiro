@@ -16,15 +16,8 @@ const nodeLibs = new Set(builtinModules.map((n) => n.replace(/^node:/, "")));
 const serverLibsRe =
   /^(?:postgres|drizzle-orm|@opencode\/|@modelcontextprotocol\/(?:server|client)|@napi-rs\/canvas|mammoth|pdfjs-dist|@tanstack\/solid-start\/server(?:-entry)?|@solidjs\/web\/server-functions\/server|@types\/node)(?:\/|$)|^bun$|^(?:better-auth|@better-auth\/[^/]+)(?:$|\/(?!client(?:\.|\/|$)|dist\/client(?:\.|\/|$)))|^@tanstack\/solid-start\/.*\/server(?:\.|\/|$)/;
 const serverImpl =
-  /^(?:packages\/(?:db|auth|forge)\/|apps\/kabiro\/src\/(?:platform\/(?:secrets|storage|installation|server)\/|(?:server|start-server)(?:\.|$)|platform\/server-functions\/(?:context|entry|endpoint)(?:\.|$)|[^/]+\/[^/]+\/(?:(?:[^/]*-)?(?:controller|service|store|secrets|openbao|native|integration|hub|routes)|(?:controller|hub)-[^/]+)(?:\.|\/|$))|templates\/starter-app\/src\/(?:(?:services\.server|auth|server|dev|otel)\.[cm]?ts$|db\/))/;
+  /^(?:packages\/(?:db|auth|forge)\/|apps\/kabiro\/src\/(?:platform\/(?:secrets|storage|installation|server)\/|server(?:\.|$)|platform\/rpc\/(?:server|procedures(?:-[^/]+)?)(?:\.|$)|[^/]+\/[^/]+\/(?:(?:[^/]*-)?(?:controller|service|store|secrets|openbao|native|integration|hub|routes)|(?:controller|hub)-[^/]+)(?:\.|\/|$))|templates\/starter-app\/src\/(?:(?:services\.server|auth|server|dev|otel)\.[cm]?ts$|db\/))/;
 const genTrees = new Map([
-  [
-    "apps/kabiro/src/routeTree.gen.ts",
-    {
-      route: /^apps\/kabiro\/src\/routes\/(?:api|editor|health|hooks|internal|runtime)\//,
-      start: "apps/kabiro/src/start.ts",
-    },
-  ],
   [
     "templates/starter-app/src/routeTree.gen.ts",
     {
@@ -47,10 +40,7 @@ type Edge = {
 type Mod = { edges: Edge[]; serverFn: boolean; esm: string[] };
 
 function isServerFnMod(file: string, sf: ts.SourceFile) {
-  if (
-    !/^(?:apps\/kabiro\/src\/platform|templates\/starter-app\/src)\/server-functions\//.test(file)
-  )
-    return false;
+  if (!/^templates\/starter-app\/src\/server-functions\//.test(file)) return false;
   const factories = new Set<string>();
   for (const s of sf.statements)
     if (
@@ -235,9 +225,11 @@ if (import.meta.main) {
         const chain = [...trail, loc];
         if (
           b === "browser" &&
-          f === "templates/starter-app/src/proxy.ts" &&
           e.typeOnly &&
-          e.name === "node:http"
+          ((f === "apps/kabiro/src/platform/rpc/client.ts" &&
+            (e.target === "apps/kabiro/src/platform/rpc/procedures.ts" ||
+              e.target === "apps/kabiro/src/platform/rpc/server.ts")) ||
+            (f === "templates/starter-app/src/proxy.ts" && e.name === "node:http"))
         )
           continue;
         if (isForbidden(e, b)) {

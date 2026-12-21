@@ -1,10 +1,11 @@
 import { z } from "zod";
-import { gitCommitSha, nonEmpty, safeNonNegInt, UUID_RE } from "./schema-primitives";
+import { gitCommitSha, nonEmpty, safeNonNegInt, UUID_PATTERN } from "./schema-primitives";
 
 export type WorkspaceSourceState = "preparing" | "ready" | "paused" | "failed" | "stopped";
-export type LocalIDEKind = "vscode" | "cursor" | "zed";
 export const DEFAULT_NATIVE_WORKSPACE_FOLDER = "/var/lib/kabiro/source/project";
 export const DEFAULT_SSH_PORT = 2222;
+
+const UUID_RE = new RegExp(`^${UUID_PATTERN}$`, "i");
 
 export const workspaceCommandInput = z.strictObject({
   requestID: z.uuid(),
@@ -13,13 +14,11 @@ export const workspaceCommandInput = z.strictObject({
   cwd: nonEmpty(4096).optional(),
   env: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.string().max(65_536)).default({}),
 });
-
 export const workspaceCommandRead = z.strictObject({
   commandID: z.uuid(),
   stdout: safeNonNegInt.default(0),
   stderr: safeNonNegInt.default(0),
 });
-
 export type WorkspaceCommandInput = z.infer<typeof workspaceCommandInput>;
 export type WorkspaceCommandRead = z.infer<typeof workspaceCommandRead>;
 
@@ -62,10 +61,10 @@ export type UserSSHKeyView = {
   lastUsedAt: string | null;
 };
 
-const normalizedWorkspaceUuid = (workspaceID: string) => {
-  const normalized = workspaceID.trim().toLowerCase();
-  if (!UUID_RE.test(normalized)) throw new Error("Workspace identity must be a UUID");
-  return normalized;
+const normalizedUuid = (workspaceID: string) => {
+  const id = workspaceID.trim().toLowerCase();
+  if (!UUID_RE.test(id)) throw new Error("Workspace identity must be a UUID");
+  return id;
 };
 
 const sshTarget = (o: { host: string; port: number; workspaceID: string }) => {
@@ -99,13 +98,12 @@ export function localAgentPrompt(input: {
 }
 
 export const workspaceSSHHostAlias = (workspaceID: string) =>
-  `kabiro-${normalizedWorkspaceUuid(workspaceID).replaceAll("-", "").slice(0, 12)}`;
-export const workspaceSSHUsername = (workspaceID: string) =>
-  `ws-${normalizedWorkspaceUuid(workspaceID)}`;
+  `kabiro-${normalizedUuid(workspaceID).replaceAll("-", "").slice(0, 12)}`;
+export const workspaceSSHUsername = (workspaceID: string) => `ws-${normalizedUuid(workspaceID)}`;
 
 export function parseWorkspaceSSHUsername(username: string): string | null {
-  const trimmed = username.trim().toLowerCase();
-  const candidate = trimmed.startsWith("ws-") ? trimmed.slice(3) : trimmed;
+  const s = username.trim().toLowerCase();
+  const candidate = s.startsWith("ws-") ? s.slice(3) : s;
   return UUID_RE.test(candidate) ? candidate : null;
 }
 
@@ -116,14 +114,14 @@ export function workspaceSSHCommand(options: { host: string; port: number; works
   return port === 22 ? `ssh ${user}@${host}` : `ssh -p ${port} ${user}@${host}`;
 }
 
-const IDE_URL_PREFIXES: Record<LocalIDEKind, string> = {
+const IDE_URL_PREFIXES = {
   vscode: "vscode://vscode-remote/ssh-remote+",
   cursor: "cursor://vscode-remote/ssh-remote+",
   zed: "zed://ssh/",
-};
+} as const;
 
 export function workspaceLocalIDEURL(
-  ide: LocalIDEKind,
+  ide: keyof typeof IDE_URL_PREFIXES,
   options: { host: string; port: number; workspaceID: string; remoteFolder?: string | undefined },
 ): string {
   const { host, user, port } = sshTarget(options);
@@ -152,16 +150,15 @@ export function workspaceSSHConfigBlock(options: {
 }
 
 export function parseOpenSSHPublicKey(raw: string) {
-  const singleLine = raw.trim();
-  if (!singleLine || /[\r\n]/.test(singleLine))
+  const line = raw.trim();
+  if (!line || /[\r\n]/.test(line))
     throw new Error(
       "Paste a single-line OpenSSH public key (for example from ~/.ssh/id_ed25519.pub)",
     );
-  if (singleLine.length > 16_384) throw new Error("SSH public key is too large");
-  const parts = singleLine.split(/\s+/);
-  if (parts.length < 2)
+  if (line.length > 16_384) throw new Error("SSH public key is too large");
+  const [keyType = "", keyDataBase64 = "", ...rest] = line.split(/\s+/);
+  if (!keyDataBase64)
     throw new Error("SSH public key must include a key type and base64 key payload");
-  const [keyType = "", keyDataBase64 = "", ...rest] = parts;
   if (!ALLOWED_SSH_KEY_TYPES.has(keyType))
     throw new Error(
       `Unsupported SSH key type "${keyType}". Use ed25519, RSA, ECDSA, or FIDO/SK OpenSSH keys.`,

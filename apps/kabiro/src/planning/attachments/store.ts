@@ -41,7 +41,6 @@ const metaFields = {
   textCharacters: attachment.textCharacters,
   objects: attachment.objects,
 };
-const attachmentFields = { ...metaFields, text: attachment.textContent };
 
 export type AttachmentRow = {
   id: string;
@@ -74,8 +73,8 @@ const storageIdCache = new WeakMap<AttachmentDatabase, Promise<string>>();
 export function configuredAttachmentLimits() {
   const read = (name: keyof typeof attachmentLimits) => {
     const env = `KABIRO_ATTACHMENT_${name.replace(/[A-Z]/g, (c) => `_${c}`).toUpperCase()}`;
-    const raw = process.env[env];
-    const bytes = raw === undefined ? attachmentLimits[name] : Number(raw);
+    const bytes =
+      process.env[env] === undefined ? attachmentLimits[name] : Number(process.env[env]);
     if (!Number.isSafeInteger(bytes) || bytes < 1)
       throw new Error(`${env} must be a positive safe integer number of bytes`);
     return bytes;
@@ -101,7 +100,7 @@ async function readableAttachmentIn(
   includeText = false,
 ): Promise<AttachmentRow> {
   const [row] = await db
-    .select(includeText ? attachmentFields : metaFields)
+    .select(includeText ? { ...metaFields, text: attachment.textContent } : metaFields)
     .from(attachment)
     .where(eq(attachment.id, z.uuid().parse(id)));
   if (!row) throw new CommandError("not-found", "Attachment not found");
@@ -130,51 +129,42 @@ export async function requireReadyProjectAttachmentIn(
   return asset;
 }
 
-const conversionGate = (() => {
-  let active = 0;
-  const queue: Array<() => void> = [];
-  return async <T>(run: () => Promise<T>): Promise<T> => {
-    if (queue.length >= 8)
-      throw new Error(
-        "File processing is busy. Retry the upload explicitly after another file finishes.",
-      );
-    if (active >= 2) await new Promise<void>((r) => queue.push(r));
-    active++;
-    try {
-      return await run();
-    } finally {
-      active--;
-      queue.shift()?.();
-    }
-  };
-})();
+let activeConversions = 0;
+const conversionQueue: Array<() => void> = [];
 
-export const processAttachment = (
+export async function processAttachment(
   data: Uint8Array,
   mediaType: string,
-): Promise<ConvertedAttachment> =>
-  conversionGate(async () => {
-    const worker = new globalThis.Worker(WORKER_URL, { env: {}, preload: [] });
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      return await new Promise<ConvertedAttachment>((resolve, reject) => {
-        timer = setTimeout(
-          () => reject(new Error("File processing timed out. Attach a smaller document.")),
-          60_000,
-        );
-        worker.onmessage = (e: MessageEvent<{ result?: ConvertedAttachment; error?: string }>) =>
-          e.data.result
-            ? resolve(e.data.result)
-            : reject(new Error(e.data.error ?? "File processing failed."));
-        worker.onerror = () =>
-          reject(new Error("File processing failed. Check the document and try again."));
-        worker.postMessage({ data, mediaType });
-      });
-    } finally {
-      clearTimeout(timer);
-      worker.terminate();
-    }
-  });
+): Promise<ConvertedAttachment> {
+  if (conversionQueue.length >= 8)
+    throw new Error(
+      "File processing is busy. Retry the upload explicitly after another file finishes.",
+    );
+  if (activeConversions >= 2) await new Promise<void>((r) => conversionQueue.push(r));
+  activeConversions++;
+  const worker = new globalThis.Worker(WORKER_URL, { env: {}, preload: [] });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await new Promise<ConvertedAttachment>((resolve, reject) => {
+      timer = setTimeout(
+        () => reject(new Error("File processing timed out. Attach a smaller document.")),
+        60_000,
+      );
+      worker.onmessage = (e: MessageEvent<{ result?: ConvertedAttachment; error?: string }>) =>
+        e.data.result
+          ? resolve(e.data.result)
+          : reject(new Error(e.data.error ?? "File processing failed."));
+      worker.onerror = () =>
+        reject(new Error("File processing failed. Check the document and try again."));
+      worker.postMessage({ data, mediaType });
+    });
+  } finally {
+    clearTimeout(timer);
+    worker.terminate();
+    activeConversions--;
+    conversionQueue.shift()?.();
+  }
+}
 
 function attachmentStorageId(database: AttachmentDatabase): Promise<string> {
   const hit = storageIdCache.get(database);
@@ -185,9 +175,7 @@ function attachmentStorageId(database: AttachmentDatabase): Promise<string> {
     .where(eq(installationSetting.key, "attachment_storage"))
     .then(([s]) => {
       if (!s) throw new Error("Attachment storage identity is unavailable");
-      return typeof s.payload["id"] === "string" && s.payload["id"].length > 0
-        ? s.payload["id"]
-        : s.key;
+      return typeof s.payload["id"] === "string" && s.payload["id"] ? s.payload["id"] : s.key;
     });
   pending.catch(() => storageIdCache.get(database) === pending && storageIdCache.delete(database));
   storageIdCache.set(database, pending);
@@ -290,11 +278,8 @@ export function createAttachmentStore(
             "The upload does not match its recorded size and content hash.",
           );
         if (r.state === "ready") return r;
-        if (activeUploads.has(id))
-          throw new CommandError(
-            "conflict",
-            "This file is already being processed. Check its status before retrying.",
-          );
+        const busyMsg = "This file is already being processed. Check its status before retrying.";
+        if (activeUploads.has(id)) throw new CommandError("conflict", busyMsg);
         activeUploads.add(id);
         const [claimed] = await tx
           .update(attachment)
@@ -303,10 +288,7 @@ export function createAttachmentStore(
           .returning({ id: attachment.id });
         if (!claimed) {
           activeUploads.delete(id);
-          throw new CommandError(
-            "conflict",
-            "This file is already being processed. Check its status before retrying.",
-          );
+          throw new CommandError("conflict", busyMsg);
         }
         return r;
       });
@@ -319,7 +301,7 @@ export function createAttachmentStore(
         convertedDone = true;
         const parts = [{ name: row.name, mediaType: row.mediaType, data }, ...converted.previews];
         const storageId = await attachmentStorageId(database);
-        manifest = parts.map((p, i) => {
+        const storedManifest = parts.map((p, i) => {
           const sha256 = i === 0 ? uploadDigest : objectDigest(p.data);
           return {
             key: `kabiro-attachments/${storageId}/${id}/${i}-${sha256}`,
@@ -329,7 +311,7 @@ export function createAttachmentStore(
             sha256,
           };
         });
-        const storedManifest = manifest;
+        manifest = storedManifest;
         await runBounded(parts, 16, async (part, i) => {
           const stored = storedManifest[i];
           if (stored) await objects.put(stored.key, part.data, part.mediaType);
@@ -393,12 +375,15 @@ export function createAttachmentStore(
           await opened.body?.cancel();
           throw new CommandError("not-found", "Attachment object not found");
         }
-        headers["content-length"] = String(part.bytes);
-        return new Response(opened.body, { status: 200, headers });
+        return new Response(opened.body, {
+          status: 200,
+          headers: { ...headers, "content-length": String(part.bytes) },
+        });
       }
       const bytes = await objects.read(part.key);
-      headers["content-length"] = String(bytes.byteLength);
-      return new Response(new Uint8Array(bytes).buffer, { headers });
+      return new Response(new Uint8Array(bytes).buffer, {
+        headers: { ...headers, "content-length": String(bytes.byteLength) },
+      });
     },
     async modelReadAsset(asset: AttachmentRow, page = 0, offset = 0) {
       if (!Number.isInteger(page) || page < 0 || !Number.isInteger(offset) || offset < 0)
@@ -457,7 +442,7 @@ export function createAttachmentStore(
               eq(attachment.shared, false),
             ),
           )
-          .returning({ objects: attachmentFields.objects });
+          .returning({ objects: metaFields.objects });
         if (!row) continue;
         swept = true;
         await runBounded(row.objects, 16, (obj) => objects.remove(obj.key));

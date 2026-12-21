@@ -3,7 +3,6 @@ import {
   decodeBinaryStreamFrame,
   encodeBinarySocketFrame,
   encodeBinaryStreamFrame,
-  validateLocalAppPath,
 } from "./frame-transport";
 import { kabiroRequestURL } from "../../platform/server/http";
 
@@ -115,8 +114,6 @@ export class RuntimeProcessEvents {
 }
 
 export const HUB_PROTOCOL = "kabiro-runtime-connector-v1";
-export const MAX_BROWSER_SOCKET_FRAME_BYTES = 64 << 10;
-export const MAX_BROWSER_SOCKET_QUEUE_BYTES = 1 << 20;
 
 export type BinaryConnectorFrame =
   | { readonly type: "stream-data"; readonly streamId: string; readonly payload: Uint8Array }
@@ -377,13 +374,4 @@ export function scopeAppCookies(response: Response, path: string, originScoped =
     statusText: response.statusText,
     headers,
   });
-}
-
-export const validateBrowserAppSocketPath = (path: string) =>
-  validateLocalAppPath(path, "Browser App WebSocket path is invalid");
-export function parseBrowserAppSocketProtocol(headers: Headers): string {
-  const protocols = headers.get("sec-websocket-protocol")?.split(",") ?? [];
-  if (protocols.length > 16 || protocols.some((v) => !WS_PROTO.test(v.trim())))
-    throw new Error("Browser App WebSocket protocol is invalid");
-  return protocols[0]?.trim() ?? "";
 }

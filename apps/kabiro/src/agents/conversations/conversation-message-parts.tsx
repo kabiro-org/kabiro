@@ -251,6 +251,7 @@ export function ConversationMessageBubble(props: {
   entry: ConversationEntry;
   grouped?: boolean | undefined;
   showTime?: boolean | undefined;
+  footer?: JSX.Element | undefined;
   onCitation(citation: ConversationEntry["citations"][number]): void;
 }) {
   const parsedFocus = createMemo(() =>
@@ -280,6 +281,7 @@ export function ConversationMessageBubble(props: {
       )}
       focus={parsedFocus().success ? parsedFocus().data : undefined}
       citations={props.entry.citations}
+      footer={props.footer}
       onCitation={props.onCitation}
     />
   );

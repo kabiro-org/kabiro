@@ -39,17 +39,11 @@ import { canEditTicketSpecification, type TicketWorkspaceProps } from "./ticket-
 type TicketTabID = "review" | "code" | "spec" | "activity" | "technical";
 type TicketTabItem = {
   readonly id: TicketTabID;
+  readonly icon: IconName;
   readonly label: string;
   readonly badge?: string | undefined;
   readonly live?: boolean | undefined;
   readonly alert?: boolean | undefined;
-};
-
-const CHROME_GHOST_BTN =
-  "workspace-action ticket-header-action inline-flex h-7 flex-none cursor-pointer items-center justify-center gap-1.5 rounded-xs border-0 bg-transparent px-2 font-sans text-xs font-medium leading-none text-ink-muted shadow-none hover:not-disabled:bg-row-hover hover:not-disabled:text-ink disabled:opacity-40 whitespace-nowrap [&_svg]:size-3.5";
-const UTILITY_ICONS: Readonly<Partial<Record<string, IconName>>> = {
-  ide: "ide",
-  preview: "preview",
 };
 
 export const TicketWorkspace = (props: TicketWorkspaceProps) => (
@@ -133,23 +127,27 @@ function TicketDocument(props: TicketWorkspaceProps) {
         effectiveOpenReviewThreads(openReviewThreads(), props.delivery?.openReviewThreads) ?? 0;
       list.push({
         id: "review",
+        icon: "comment",
         label: t("common.review"),
         ...(threads > 0 ? { badge: String(threads) } : {}),
       });
     }
-    if (showCodeTab()) list.push({ id: "code", label: t("common.code"), ...model().codeTab });
-    list.push({ id: "spec", label: t("tickets.chapterProduct") });
+    if (showCodeTab())
+      list.push({ id: "code", icon: "ide", label: t("common.code"), ...model().codeTab });
+    list.push({ id: "spec", icon: "ticket", label: t("tickets.chapterProduct") });
     const bs = status().buildStatus;
     if (bs) {
       const done = bs.todos?.filter((i) => i.status === "completed").length ?? 0;
       list.push({
         id: "activity",
+        icon: "signal",
         label: t("tickets.tabActivity"),
         live: true,
         ...(bs.todos?.length ? { badge: `${done}/${bs.todos.length}` } : {}),
       });
     }
-    if (showTechnical()) list.push({ id: "technical", label: t("tickets.chapterTechnicalDesign") });
+    if (showTechnical())
+      list.push({ id: "technical", icon: "epic", label: t("tickets.chapterTechnicalDesign") });
     return list;
   });
 
@@ -250,12 +248,14 @@ function TicketDocument(props: TicketWorkspaceProps) {
             <strong class="desktop-pane-title flex-none font-mono text-xs font-semibold text-ink">
               {props.ticketReference}
             </strong>
-            <span class="hidden text-xs text-ink-faint md:inline" aria-hidden="true">
-              ·
-            </span>
-            <span class="hidden truncate text-xs font-medium text-ink-muted md:inline">
-              {stageLabel()}
-            </span>
+            <Show when={tabs().length <= 1}>
+              <span class="hidden text-xs text-ink-faint md:inline" aria-hidden="true">
+                ·
+              </span>
+              <span class="hidden truncate text-xs font-medium text-ink-muted md:inline">
+                {stageLabel()}
+              </span>
+            </Show>
           </span>
         }
         center={
@@ -282,13 +282,14 @@ function TicketDocument(props: TicketWorkspaceProps) {
                         setSelectedTab(tab().id);
                       }}
                     >
+                      <Icon name={tab().icon} weight={selected() ? "duotone" : "regular"} />
+                      <span>{tab().label}</span>
                       <Show when={tab().alert || tab().live}>
                         <span
                           class={`size-1.5 flex-none rounded-full ${tab().alert ? "bg-danger" : "bg-river-deep animate-[activity-pulse_1.8s_ease-in-out_infinite]"}`}
                           aria-hidden="true"
                         />
                       </Show>
-                      <span>{tab().label}</span>
                       <Show when={tab().badge}>
                         {(b) => (
                           <span class="font-mono text-[10.5px] tabular-nums text-ink-faint">
@@ -328,24 +329,6 @@ function TicketDocument(props: TicketWorkspaceProps) {
                 />
               )}
             </Show>
-            <For each={model().chromeUtilityActions} keyed={(a) => a.id}>
-              {(action) => (
-                <button
-                  type="button"
-                  class={CHROME_GHOST_BTN}
-                  data-persistent={action().persistent ? "true" : undefined}
-                  disabled={action().disabled}
-                  aria-label={action().label}
-                  title={action().title ?? action().label}
-                  onClick={() => action().run()}
-                >
-                  <Show when={UTILITY_ICONS[action().id]}>{(name) => <Icon name={name()} />}</Show>
-                  <span class={props.chatSplitOpen ? "hidden" : "hidden sm:inline"}>
-                    {action().label}
-                  </span>
-                </button>
-              )}
-            </For>
             <Show when={status().buildStatus}>
               <button
                 type="button"
@@ -425,11 +408,7 @@ function TicketDocument(props: TicketWorkspaceProps) {
         windowControls={
           <WindowControlCluster
             hasActions={Boolean(
-              model().chromeUtilityActions.length ||
-                model().chromePrimaryAction ||
-                status().buildStatus ||
-                statusPill() ||
-                showMenu(),
+              model().chromePrimaryAction || status().buildStatus || statusPill() || showMenu(),
             )}
             onSwap={props.windowChrome?.onSwap}
             onClose={props.windowChrome?.onClose}

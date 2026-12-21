@@ -1,4 +1,4 @@
-import { createSignal, onSettled } from "solid-js";
+import { createSignal } from "solid-js";
 import { z } from "zod";
 import {
   type CandidateReviewResult,
@@ -7,6 +7,7 @@ import {
   type VisualReview,
 } from "#domain/review";
 import { t } from "../../app/i18n/client";
+import { createChangeEffect } from "../../shared/change-effect";
 
 type Scenario = VisualReview["scenarios"][number];
 
@@ -36,8 +37,7 @@ export const reviewMediaURL = (changeID: string, mediaID: string) =>
 
 export function createObjectURL(source: () => Blob | undefined): () => string {
   const [url, setUrl] = createSignal("");
-  onSettled(() => {
-    const blob = source();
+  createChangeEffect(source, (blob) => {
     if (!blob) return void setUrl("");
     const created = URL.createObjectURL(blob);
     setUrl(created);
@@ -78,7 +78,6 @@ export const nextPlaybackSpeed = (current: ReviewPlaybackSpeed): ReviewPlaybackS
   ] ?? 1;
 
 export function readPlaybackSpeed(): ReviewPlaybackSpeed {
-  if (typeof window === "undefined") return 1;
   try {
     const speed = Number(window.localStorage.getItem(SPEED_STORAGE_KEY));
     return REVIEW_PLAYBACK_SPEEDS.includes(speed as ReviewPlaybackSpeed)
@@ -90,7 +89,6 @@ export function readPlaybackSpeed(): ReviewPlaybackSpeed {
 }
 
 export function writePlaybackSpeed(speed: ReviewPlaybackSpeed): void {
-  if (typeof window === "undefined") return;
   try {
     window.localStorage.setItem(SPEED_STORAGE_KEY, String(speed));
   } catch {}
@@ -230,26 +228,12 @@ export function buildCriteriaMatrix(
   });
 }
 
-export type PreviewSelectionPayload = z.infer<typeof selectionInput>;
-export type PreviewBridgeEvent =
+export type ReviewBridgeEvent =
   | { type: "ready"; documentId: string; page: string }
   | { type: "cancel" }
-  | { type: "selection"; payload: PreviewSelectionPayload };
+  | { type: "selection"; payload: z.infer<typeof selectionInput> };
 
-export const createPreviewCapture = (
-  v: PreviewSelectionPayload,
-  attemptID: string,
-): PanelReviewCapture => ({
-  id: v.selectionId,
-  context: { source: "preview", attemptId: attemptID },
-  page: v.page,
-  documentId: v.documentId,
-  region: v.region,
-  ...(v.selector ? { selector: v.selector } : {}),
-  ...(v.element ? { element: v.element } : {}),
-});
-
-export function parsePreviewBridgeMessage(raw: unknown): PreviewBridgeEvent | null {
+export function parseReviewBridgeMessage(raw: unknown): ReviewBridgeEvent | null {
   if (!raw || typeof raw !== "object" || !("type" in raw)) return null;
   const d = raw as Record<string, unknown>;
   if (d["type"] === "kabiro-review-ready") {
@@ -264,46 +248,18 @@ export function parsePreviewBridgeMessage(raw: unknown): PreviewBridgeEvent | nu
   return null;
 }
 
-type ComposerPosition = { x: number; y: number };
-export type ReviewLoadState =
-  { kind: "loading" } | { kind: "failed" } | { kind: "loaded"; view: VisualReview };
-export type ComposerPhase =
-  | { kind: "closed"; position: ComposerPosition; capture?: PanelReviewCapture | undefined }
-  | { kind: "marking"; position: ComposerPosition; capture: PanelReviewCapture }
-  | { kind: "open"; position: ComposerPosition; capture?: PanelReviewCapture | undefined };
-export type RecordingMediaState =
-  | { kind: "loading"; playhead: number; duration: number; ratio: number }
-  | { kind: "ready"; paused: boolean; playhead: number; duration: number; ratio: number }
-  | { kind: "failed"; playhead: number; duration: number; ratio: number };
-
-export async function focusFeedbackEntry(
-  item: ReviewFeedback,
-  view: VisualReview | undefined,
-  stage:
-    | { pause(): void; exitFullscreen(): Promise<void>; seek(seconds: number): void }
-    | undefined,
-  surface: { querySelector<E extends HTMLElement>(selector: string): E | null } | undefined,
-  onOpenResolved?: () => void,
-) {
-  stage?.pause();
-  await stage?.exitFullscreen();
-  const a = item.annotation;
-  if (a?.source === "recording" && a.recordingId === view?.recording?.id) {
-    stage?.pause();
-    stage?.seek(a.timestampMs / 1000);
-  }
-  if (item.state === "resolved") {
-    onOpenResolved?.();
-    await new Promise<void>((r) =>
-      typeof requestAnimationFrame === "function"
-        ? requestAnimationFrame(() => r())
-        : queueMicrotask(r),
-    );
-  }
-  const entry = surface?.querySelector<HTMLElement>(`#review-feedback-${item.id}`);
-  entry?.scrollIntoView({ block: "nearest" });
-  entry?.focus({ preventScroll: true });
-}
+export const createPreviewCapture = (
+  v: z.infer<typeof selectionInput>,
+  attemptID: string,
+): PanelReviewCapture => ({
+  id: v.selectionId,
+  context: { source: "preview", attemptId: attemptID },
+  page: v.page,
+  documentId: v.documentId,
+  region: v.region,
+  ...(v.selector ? { selector: v.selector } : {}),
+  ...(v.element ? { element: v.element } : {}),
+});
 
 export type DiffLine = {
   readonly kind: "add" | "del" | "context" | "meta";

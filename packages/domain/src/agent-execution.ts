@@ -3,18 +3,16 @@ import { codingReasoningInput } from "./models";
 import { reviewRegion } from "./review";
 import {
   buildToolCatalogue,
-  isoTimestamp,
   nonEmpty,
   nonNegInt,
   posInt,
   safeNonNegInt,
-  safePosInt,
   sha1Hex,
   toolCall,
   trimmed,
 } from "./schema-primitives";
 
-const changeAgentBase = { commandId: z.uuid(), contextId: z.uuid().optional() };
+const changeAgentBase = { commandId: z.uuid() };
 export const changeAgentStartInput = z.strictObject({
   ...changeAgentBase,
   codingReasoning: codingReasoningInput.optional(),
@@ -25,6 +23,19 @@ export const changeAgentRepairInput = z.strictObject({ ...changeAgentBase, text:
 const uid = z.string().regex(/^@?e[0-9]{1,8}$/);
 const appName = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
 const emptyArgs = z.strictObject({});
+const BROWSER_KEYS = [
+  "Tab",
+  "Shift+Tab",
+  "Enter",
+  "Space",
+  "Escape",
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+  "Home",
+  "End",
+] as const;
 
 export const buildBrowserCallInput = z.discriminatedUnion("name", [
   toolCall(
@@ -42,24 +53,7 @@ export const buildBrowserCallInput = z.discriminatedUnion("name", [
     "browser_resize",
     z.strictObject({ width: z.int().min(320).max(1280), height: z.int().min(240).max(720) }),
   ),
-  toolCall(
-    "browser_press_key",
-    z.strictObject({
-      key: z.enum([
-        "Tab",
-        "Shift+Tab",
-        "Enter",
-        "Space",
-        "Escape",
-        "ArrowUp",
-        "ArrowDown",
-        "ArrowLeft",
-        "ArrowRight",
-        "Home",
-        "End",
-      ]),
-    }),
-  ),
+  toolCall("browser_press_key", z.strictObject({ key: z.enum(BROWSER_KEYS) })),
 ]);
 export type BuildBrowserCall = z.infer<typeof buildBrowserCallInput>;
 
@@ -82,11 +76,11 @@ export const buildBrowserResultInput = z.strictObject({
       turnId: z.uuid(),
       changeId: z.uuid().optional(),
       runtimeAttemptId: z.uuid(),
-      generation: safePosInt,
+      generation: z.int().positive().max(Number.MAX_SAFE_INTEGER),
       app: appName,
       headCommit: sha1Hex,
       workingTreeModified: z.boolean(),
-      observedAt: isoTimestamp,
+      observedAt: z.iso.datetime(),
       recordingTimeMs: nonNegInt.optional(),
       page: nonEmpty(2_048).optional(),
       region: reviewRegion.optional(),
@@ -142,17 +136,15 @@ const TEST_FILE_RE = /(?:^|\/)(?:test|tests|__tests__)(?:\/|$)|(?:\.test|\.spec)
 const CI_FILE_RE =
   /(?:^|\/)(?:\.forgejo|\.github|\.circleci|ci)(?:\/|$)|(?:^|\/)(?:package\.json|(?:playwright|vite)\.config\.[^/]+|tsconfig(?:\.[^/]+)?\.json|biome\.json|mise\.toml|bun\.lock|go\.(?:mod|sum)|\.gitlab-ci\.yml|Jenkinsfile)$|(?:^|\/)scripts\/testing\//i;
 
-export function verificationChangeScopeFromFiles(
+export const verificationChangeScopeFromFiles = (
   baseCommit: string,
   files: readonly { path: string; status: string }[],
-): NonNullable<VerificationReceipt["changes"]> {
-  return {
-    baseCommit,
-    tests: files.some((f) => TEST_FILE_RE.test(f.path)),
-    ci: files.some((f) => CI_FILE_RE.test(f.path)),
-    removedTests: files.some((f) => TEST_FILE_RE.test(f.path) && f.status === "deleted"),
-  };
-}
+): NonNullable<VerificationReceipt["changes"]> => ({
+  baseCommit,
+  tests: files.some((f) => TEST_FILE_RE.test(f.path)),
+  ci: files.some((f) => CI_FILE_RE.test(f.path)),
+  removedTests: files.some((f) => TEST_FILE_RE.test(f.path) && f.status === "deleted"),
+});
 
 export const verificationDiagnosisInput = z.strictObject({
   kind: z.enum([

@@ -4,7 +4,7 @@ import { createMemo, createSignal, createUniqueId, For, onCleanup, Show } from "
 import { t } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
 import { type MentionBinder, MentionContext } from "../../app/ui/client";
-import { getAttentionPeople } from "../../platform/server-functions/planning";
+import { rpc } from "../../platform/rpc/client";
 import { chooseMention, mentionEndingAt } from "../attachments/mention-text";
 import { editorPopoverPosition } from "../editor/document-model";
 import { scopedSignal } from "../local-draft";
@@ -30,9 +30,7 @@ export function MentionSupport(props: {
   const peopleQuery = createAsyncRead<AttentionPerson[], string>({
     scope: () => (open() ? props.projectID : undefined),
     fetch: (id, signal) =>
-      props.loadPeople
-        ? props.loadPeople(id)
-        : getAttentionPeople({ ...(signal ? { signal } : {}), data: id }),
+      props.loadPeople ? props.loadPeople(id) : rpc.getAttentionPeople(id, signal),
     fallbackError: t("knowledge.inboxMembersLoadFailed"),
   });
   const options = createMemo(() => {

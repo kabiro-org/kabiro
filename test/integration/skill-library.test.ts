@@ -86,7 +86,7 @@ test(
         );
 
       // 1. Personal/project/system scoping & required inheritance.
-      const [libraryId, revisionId] = [uid(), uid()];
+      const libraryId = uid();
       const content: SkillContent = {
         key: "corporate-design",
         name: "Corporate design",
@@ -97,30 +97,28 @@ test(
       };
       const save = {
         libraryId,
-        revisionId,
         expectedRevision: 0,
         scope: "personal" as const,
         content,
       };
       await skills.library.save(save, author);
-      await expect(skills.library.inspect(revisionId, collaborator, project)).rejects.toThrow(
+      await expect(skills.library.inspect(libraryId, collaborator, project)).rejects.toThrow(
         "not found",
       );
       await expect(
         skills.library.save(
-          { ...save, libraryId: uid(), revisionId: uid(), scope: "project", projectId: project },
+          { ...save, libraryId: uid(), scope: "project", projectId: project },
           author,
         ),
       ).rejects.toThrow("manager");
       await choosePlan(author, libraryId, "personal", "enable");
-      expect(await resolvePlan(project)).toContain(revisionId);
-      expect(await resolvePlan(secondProject)).not.toContain(revisionId);
+      expect(await resolvePlan(project)).toContain(libraryId);
+      expect(await resolvePlan(secondProject)).not.toContain(libraryId);
 
-      const [sharedLibraryId, sharedRevisionId] = [uid(), uid()];
+      const sharedLibraryId = uid();
       await skills.library.save(
         {
           libraryId: sharedLibraryId,
-          revisionId: sharedRevisionId,
           expectedRevision: 0,
           scope: "project",
           projectId: project,
@@ -140,7 +138,7 @@ test(
           await cur.database.db.transaction((tx) =>
             disableStarterSkillsIn(tx, cur.userID, cur.projectID, cur.database),
           );
-          const [sysLibId, revID] = [uid(), uid()];
+          const sysLibId = uid();
           const buildContent = {
             ...reqSkillContent,
             key: "owned-build-discipline",
@@ -151,7 +149,6 @@ test(
           await skills.library.save(
             {
               libraryId: sysLibId,
-              revisionId: revID,
               expectedRevision: 0,
               scope: "system",
               content: buildContent,
@@ -167,7 +164,7 @@ test(
           await ctrl.prompt(cur.changeID, "Implement within scope", cur.userID, cmdID);
           await cur.requested;
           const run = activeRuns.byCommand(cmdID);
-          expect(run?.skillRevisionIds).toEqual([revID]);
+          expect(run?.skillRevisionIds).toEqual([sysLibId]);
           cur.finish();
           cur.release();
           await eventually(
@@ -181,7 +178,7 @@ test(
             { kind: "change-prompt", commandId: uid(), text: "Continue" },
             { model: buildModelID },
           );
-          expect(next.run.skillRevisionIds).toEqual([revID]);
+          expect(next.run.skillRevisionIds).toEqual([sysLibId]);
           const manifestBody = Buffer.from(
             next.intent.skillManifest?.files[0]?.body ?? "",
             "base64",
@@ -247,11 +244,10 @@ test(
       const agent = createProjectAgentController(db);
       try {
         await db.db.transaction((tx) => disableStarterSkillsIn(tx, author, secondProject, db));
-        const [sysPlanLib, sysPlanRev] = [uid(), uid()];
+        const sysPlanLib = uid();
         await skills.library.save(
           {
             libraryId: sysPlanLib,
-            revisionId: sysPlanRev,
             expectedRevision: 0,
             scope: "system",
             content: reqSkillContent,
@@ -270,11 +266,9 @@ test(
         });
         expect(obs[0]?.tools).toContain("skill_read");
         expect(obs.at(-1)?.instructions).toBe(true);
-        const replID = uid();
         await skills.library.save(
           {
             libraryId: sysPlanLib,
-            revisionId: replID,
             expectedRevision: 1,
             scope: "system",
             content: {
@@ -285,7 +279,7 @@ test(
           admin,
         );
         expect(
-          skillRevisionInput.parse(await skills.library.inspect(replID, admin)).content
+          skillRevisionInput.parse(await skills.library.inspect(sysPlanLib, admin)).content
             .instructions,
         ).toContain("Replacement content");
         await agent.message({

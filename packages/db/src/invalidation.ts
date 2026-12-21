@@ -141,9 +141,11 @@ export async function notifyRuntimeAttemptById(target: Target, workspaceId: stri
     .limit(1);
   if (!r) return;
   await notifyInvalidation(target, [
-    ...(r.t
-      ? changeInvalidationEvents({ projectId: r.p, changeId: r.t, ticketId: r.t })
-      : [ev(r.p, "inbox"), ev(r.p, "lifecycle")]),
+    ...(r.k === "publication"
+      ? [ev(r.p, "system"), ev(r.p, "releases")]
+      : r.t
+        ? changeInvalidationEvents({ projectId: r.p, changeId: r.t, ticketId: r.t })
+        : [ev(r.p, "inbox"), ev(r.p, "lifecycle")]),
     r.k === "personal" && r.u ? ev(r.p, "personal-coding", workspaceId, r.u) : null,
   ]);
 }

@@ -126,7 +126,7 @@ test("ticket model, actions, status, recovery, markdown, stages, and drafts", ()
       reload: noop,
     },
   });
-  expect([revM.chromeUtilityActions.map((x) => x.id), revM.chromePrimaryAction?.id]).toEqual([
+  expect([revM.secondaryMenuActions.map((x) => x.id), revM.chromePrimaryAction?.id]).toEqual([
     ["ide"],
     "revision",
   ]);

@@ -5,28 +5,24 @@ import { nativeLifecycleWindowMS } from "#domain/runtime";
 import { parseSystemContract, SystemContractError } from "#domain/system-contract";
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
-import type { SubstrateControl } from "./substrate-control";
 import { activeRuns } from "../../agents/active-runs";
 import { createChangeAgentStop, createCodingRuntimeShutdown } from "../../agents/agent/api";
-import {
-  projectDevelopmentAuthorityIn,
-  requireChangeIn,
-  requireRuntimeIn,
-} from "../../platform/access/api";
+import { projectDevelopmentAuthorityIn, requireRuntimeIn } from "../../platform/access/api";
 import { projectAuthorityIn, requireSetupReady } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 import type { createDeliveryController } from "../delivery/controller";
-import type { AppPreview, RuntimeAttempt, RuntimeAttemptView } from "./contracts";
+import type { RuntimeAttempt, RuntimeAttemptView } from "./contracts";
 import { waitForRuntimeCondition } from "./demand";
 import type { RuntimeHub } from "./hub";
 import type { createProjectAppPreviews } from "./previews";
-import { createSubstrateLifecycle, ephemeralActors } from "./substrate";
+import { createSubstrateLifecycle } from "./substrate";
 import {
   configuredSubstrateInstallation,
   type SubstrateInstallationConfiguration,
   substrateInstallationConfiguration,
 } from "./substrate-config";
+import type { SubstrateControl } from "./substrate-control";
 import { createSubstrateProvisioner } from "./substrate-provision";
 import { declaredAppName } from "./substrate-template";
 
@@ -41,7 +37,7 @@ const PHASE_STATE: Record<string, "ready" | "failed"> = {
 const INVENTORY_SELECT = (sql: Database["client"]) => sql`
   SELECT w.id, w.project_id AS "projectId", w.ticket_id AS "changeId", w.id AS "workspaceId",
     CASE WHEN w.kind IN ('personal', 'ticket') THEN w.kind ELSE NULL END AS "workspaceKind",
-    w.owner_user_id AS "ownerUserId", '1' AS generation, w.revision, w.kind AS "runtimeKind",
+    w.owner_user_id AS "ownerUserId", w.revision, w.kind AS "runtimeKind",
     COALESCE(p.staging_workspace_id = w.id, false) AS "currentStaging",
     w.state, w.failure, w.created_at AS "createdAt", w.updated_at AS "updatedAt", w.ready_at AS "readyAt"
   FROM kabiro.workspace w LEFT JOIN kabiro.project p ON p.id = w.project_id`;
@@ -126,25 +122,23 @@ function createStatusObserver(
     if (!state || (state === "ready" && !hub.ready(attemptID))) return;
     const [changed] =
       state === "ready"
-        ? await sql<{ id: string }[]>`
+        ? await sql<{ id: string; kind: string; projectId: string; ticketId: string | null }[]>`
           UPDATE kabiro.workspace SET state = 'ready', ready_at = COALESCE(ready_at, now()), failure = NULL, updated_at = now()
-          WHERE id = ${attemptID} AND state IN ('starting', 'ready') RETURNING id`
-        : await sql<{ id: string }[]>`
+          WHERE id = ${attemptID} AND state IN ('starting', 'ready')
+          RETURNING id, kind, project_id AS "projectId", ticket_id AS "ticketId"`
+        : await sql<{ id: string; kind: string; projectId: string; ticketId: string | null }[]>`
           UPDATE kabiro.workspace SET state = 'failed', failure = ${error ?? `Connector ${phase}`}, updated_at = now()
-          WHERE id = ${attemptID} AND state IN ('starting', 'ready') RETURNING id`;
-    if (changed) return void (await notifyRuntimeAttemptById(database.db, attemptID));
-    const [ver] = await sql<{ ticketId: string }[]>`
-      UPDATE kabiro.verification SET actor_state = ${state}, updated_at = now()
-      WHERE id = ${attemptID} AND actor_state IN ('starting', 'ready') RETURNING ticket_id AS "ticketId"`;
-    if (ver) return void (await notifyChangeById(database.db, ver.ticketId));
-    const [rel] = await sql<{ projectId: string }[]>`
-      UPDATE kabiro.project_release SET actor_state = ${state}
-      WHERE id = ${attemptID} AND actor_state IN ('starting', 'ready') RETURNING project_id AS "projectId"`;
-    if (rel)
-      await notifyInvalidation(database.db, [
-        { projectId: rel.projectId, scope: "system" },
-        { projectId: rel.projectId, scope: "releases" },
-      ]);
+          WHERE id = ${attemptID} AND state IN ('starting', 'ready')
+          RETURNING id, kind, project_id AS "projectId", ticket_id AS "ticketId"`;
+    if (!changed) return;
+    if (changed.kind === "verification" && changed.ticketId)
+      return void (await notifyChangeById(database.db, changed.ticketId));
+    if (changed.kind === "publication")
+      return void (await notifyInvalidation(database.db, [
+        { projectId: changed.projectId, scope: "system" },
+        { projectId: changed.projectId, scope: "releases" },
+      ]));
+    await notifyRuntimeAttemptById(database.db, attemptID);
   };
 }
 
@@ -154,30 +148,12 @@ async function getRuntimeAttempt<Native extends { state: string }>(
   attemptID: string,
 ) {
   const sql = database.client;
-  const [ws] = await sql<
+  const [attempt] = await sql<
     Omit<RuntimeAttemptView, "native">[]
   >`${INVENTORY_SELECT(sql)} WHERE w.id = ${attemptID}`;
-  const [ephemeral] = ws
-    ? []
-    : await sql<Omit<RuntimeAttemptView, "native">[]>`
-        SELECT v.id, t.project_id AS "projectId", v.ticket_id AS "changeId", NULL::uuid AS "workspaceId",
-          NULL AS "workspaceKind", NULL::uuid AS "ownerUserId", '1' AS generation, v.commit_sha AS revision,
-          'verification' AS "runtimeKind", COALESCE(v.actor_state, 'stopped') AS state, NULL AS failure,
-          v.created_at AS "createdAt", v.updated_at AS "updatedAt"
-        FROM kabiro.verification v JOIN kabiro.ticket t ON t.id = v.ticket_id
-        WHERE v.id = ${attemptID} AND v.actor_name IS NOT NULL
-        UNION ALL
-        SELECT id, project_id AS "projectId", NULL::uuid AS "changeId", NULL::uuid AS "workspaceId",
-          NULL AS "workspaceKind", NULL::uuid AS "ownerUserId", '1' AS generation, commit_sha AS revision,
-          'publication' AS "runtimeKind", COALESCE(actor_state, 'stopped') AS state, failure,
-          created_at AS "createdAt", created_at AS "updatedAt"
-        FROM kabiro.project_release WHERE id = ${attemptID} AND actor_name IS NOT NULL
-        LIMIT 1`;
-  const attempt = ws ?? ephemeral;
   if (!attempt) return null;
   const observation = await observeNative(attempt.id);
-  if (!ws || observation.state !== "ACTOR_STATE_CRASHED")
-    return { ...attempt, native: observation };
+  if (observation.state !== "ACTOR_STATE_CRASHED") return { ...attempt, native: observation };
   const [recorded] = await sql<
     { state: RuntimeAttemptView["state"]; failure: string | null; updatedAt: string }[]
   >`SELECT state, failure, updated_at AS "updatedAt" FROM kabiro.workspace WHERE id = ${attempt.id}`;
@@ -189,7 +165,7 @@ async function readProcessOutput(database: Database, hub: RuntimeHub, attemptID:
   const [ws] = await database.client<
     { state: string }[]
   >`SELECT state FROM kabiro.workspace WHERE id = ${attemptID}`;
-  const state = ws?.state ?? (ephemeralActors.get(attemptID) ? "ready" : null);
+  const state = ws?.state ?? null;
   if (!state) throw new CommandError("not-found", "Runtime Attempt not found");
   if (!["starting", "ready"].includes(state))
     return { processes: [{ name: "app", state, output: "" }] };
@@ -387,17 +363,6 @@ export function createRuntimeController(
         "Publication",
         (projectID) => provisioner.startPublication(projectID, publicationID, userID),
       ),
-    async startStagingReplacement(ticketID: string, userID: string) {
-      const [row] = await database.client<{ projectID: string; revision: string | null }[]>`
-        SELECT project_id AS "projectID", merge_sha AS revision FROM kabiro.ticket WHERE id = ${ticketID}`;
-      if (!row?.revision) throw new CommandError("not-found", "Merged Ticket not found");
-      return recordedAttempt(
-        await provisioner.startStaging(row.projectID, userID, {
-          revision: row.revision,
-          replacement: true,
-        }),
-      );
-    },
     async resumeForApp(attemptID: string, userID: string) {
       await requireRuntimeIn(database.db, userID, attemptID, "app");
       const observed = await lifecycle.resume(attemptID);
@@ -435,7 +400,8 @@ export function createRuntimeController(
       return [
         ...(await sql<Omit<RuntimeAttemptView, "native">[]>`
         ${INVENTORY_SELECT(sql)}
-        WHERE ${projectID === undefined ? sql`TRUE` : sql`w.project_id = ${projectID}`}
+        WHERE w.kind IN ('personal', 'ticket', 'staging')
+          AND ${projectID === undefined ? sql`TRUE` : sql`w.project_id = ${projectID}`}
           AND (w.kind IS DISTINCT FROM 'personal' OR w.owner_user_id = ${userID})
           AND (EXISTS(SELECT 1 FROM auth."user" au WHERE au.id = ${userID} AND au.administrator_since IS NOT NULL)
             OR EXISTS(SELECT 1 FROM kabiro.project_membership pm WHERE pm.project_id = w.project_id AND pm.user_id = ${userID}))
@@ -483,18 +449,12 @@ const formatAttempt = (row: Record<string, unknown> | null): RuntimeAttempt => {
 
 export function createRuntimeService(options: {
   database: Database;
-  delivery: Pick<
-    ReturnType<typeof createDeliveryController>,
-    "listLifecycle" | "cancel" | "getLifecycle"
-  >;
+  delivery: Pick<ReturnType<typeof createDeliveryController>, "listLifecycle">;
   runtime: Pick<
     ReturnType<typeof createRuntimeController>,
-    "list" | "ensureStaging" | "start" | "startPersisted" | "stop"
+    "list" | "ensureStaging" | "start" | "startPersisted"
   >;
   previews: ReturnType<typeof createProjectAppPreviews>;
-  closeBrowser(changeID: string): Promise<unknown>;
-  revokeAttempt(attemptID: string): void;
-  suspendAttempt(attemptID: string): void;
 }) {
   const { delivery, runtime, previews, database } = options;
   const db = database.db;
@@ -519,42 +479,6 @@ export function createRuntimeService(options: {
         );
       }
       return formatAttempt(await runtime.startPersisted(ticketID, userID));
-    },
-    async stop(userID: string, attemptID: string) {
-      await requireRuntimeIn(db, userID, attemptID, "ide");
-      const [ws] = await database.client<
-        { kind: string }[]
-      >`SELECT kind FROM kabiro.workspace WHERE id = ${attemptID}`;
-      if (ws && (ws.kind === "personal" || ws.kind === "ticket"))
-        throw new CommandError(
-          "conflict",
-          "Use Pause compute for this Workspace. Stop is reserved for isolated execution.",
-        );
-      try {
-        return formatAttempt(await runtime.stop(attemptID));
-      } finally {
-        options.revokeAttempt(attemptID);
-        options.suspendAttempt(attemptID);
-      }
-    },
-    async cancelChange(userID: string, changeID: string) {
-      await projectDevelopmentAuthorityIn(db, userID, await requireChangeIn(db, userID, changeID));
-      const cancelled = await delivery.cancel(changeID);
-      await options.closeBrowser(changeID);
-      if (!cancelled) throw new CommandError("not-found", "Change not found");
-      return cancelled;
-    },
-    async changes(userID: string, projectID?: string) {
-      if (projectID) await projectAuthorityIn(db, userID, projectID);
-      return { changes: await delivery.listLifecycle(projectID) };
-    },
-    async attempts(userID: string, projectID?: string) {
-      if (projectID) await projectAuthorityIn(db, userID, projectID);
-      return { attempts: (await runtime.list(projectID, userID)).map(formatAttempt) };
-    },
-    async previews(userID: string, projectID: string): Promise<{ previews: AppPreview[] }> {
-      await projectAuthorityIn(db, userID, projectID);
-      return { previews: await previews(projectID, userID) };
     },
     async projectLifecycle(userID: string, projectID: string) {
       await projectAuthorityIn(db, userID, projectID);

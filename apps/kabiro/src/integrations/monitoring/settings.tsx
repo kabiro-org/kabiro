@@ -22,13 +22,7 @@ import {
 } from "../../app/ui/settings-controls";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
 import { StudioChrome, type StudioWindowChrome } from "../../app/ui/workspace-chrome";
-import {
-  disableProjectMonitoring,
-  getMCPLibrary,
-  getProjectMonitoring,
-  rotateProjectMonitoring,
-  saveProjectMonitoring,
-} from "../../platform/server-functions/integrations";
+import { rpc } from "../../platform/rpc/client";
 import { createSettingsAction } from "../../shared/settings-action";
 
 type MonitoringHook = MonitoringView["hooks"][number];
@@ -62,14 +56,13 @@ export function MonitoringSettings(props: {
   const inputs = createAsyncRead<MonitoringView>({
     scope,
     readSource: (id) => ({ projectId: id, scope: "inputs", resourceId: id }),
-    fetch: (id, signal) => getProjectMonitoring({ data: id, ...(signal ? { signal } : {}) }),
+    fetch: (id, signal) => rpc.getProjectMonitoring(id, signal),
     fallbackError: "Inputs could not load.",
   });
   const mcpSources = createAsyncRead<MCPLibraryView>({
     scope,
     readSource: (id) => ({ projectId: id, scope: "sources", resourceId: id }),
-    fetch: (id, signal) =>
-      getMCPLibrary({ data: { projectId: id }, ...(signal ? { signal } : {}) }),
+    fetch: (id, signal) => rpc.getMCPLibrary({ projectId: id }, signal),
     fallbackError: "Sources could not load.",
   });
   const reset = () => {
@@ -165,7 +158,7 @@ export function MonitoringSettings(props: {
         : "Input disabled. Pending automatic work is stopped; retained Tickets are unchanged.",
       kind === "rotate",
       () =>
-        kind === "disable" ? disableProjectMonitoring({ data }) : rotateProjectMonitoring({ data }),
+        kind === "disable" ? rpc.disableProjectMonitoring(data) : rpc.rotateProjectMonitoring(data),
     );
   }
 
@@ -562,7 +555,7 @@ export function MonitoringSettings(props: {
                 );
                 const parsed = monitoringSave.parse(cur);
                 void runOp(projectId, notice, false, () =>
-                  saveProjectMonitoring({ data: { id: projectId, input: parsed } }),
+                  rpc.saveProjectMonitoring({ id: projectId, input: parsed }),
                 );
               }}
             >

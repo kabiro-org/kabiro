@@ -165,6 +165,7 @@ export function createInternalProtocol(services: KabiroApplication) {
     relayModel,
     releaseController,
     runtimeBootstrapEndpoint,
+    substrateBrowsers,
   } = services;
   const routes: ReadonlyArray<
     readonly [RegExp, (req: Request, m: RegExpMatchArray) => Promise<Response>]
@@ -175,6 +176,18 @@ export function createInternalProtocol(services: KabiroApplication) {
         releaseController
           .credentials(req, m[1] as string)
           .catch(() => new Response(null, { status: 503, headers: NO_STORE })),
+    ],
+    [
+      /^\/internal\/browser-app\/([0-9a-f-]{36})\/([a-z][a-z0-9-]{0,31})(\/.*)?$/,
+      (req, m) => {
+        const u = new URL(req.url);
+        return substrateBrowsers.proxyApp(
+          req,
+          m[1] as string,
+          m[2] as string,
+          `${m[3] || "/"}${u.search}`,
+        );
+      },
     ],
     [
       /^\/internal\/build-browser\/([0-9a-f-]+)\/([0-9a-f-]+)$/,

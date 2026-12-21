@@ -15,11 +15,10 @@ export const laneExceptionSets = [
 const isSelfContained = (n: string) => n.endsWith("-baseline.test.ts") || selfContained.has(n);
 const needsDb = (p: string) => {
   const n = basename(p);
-  return (
-    !isSelfContained(n) && !/^(?:server-function-|substrate-adapter|substrate-workspace)/.test(n)
-  );
+  return !isSelfContained(n) && !/^(?:rpc-authority|substrate-adapter|substrate-workspace)/.test(n);
 };
-const needsBuild = (p: string) => !isSelfContained(basename(p));
+const processBuildTests = set("bootstrap.test.ts kabiro-mcp.test.ts");
+const needsBuild = (p: string) => processBuildTests.has(basename(p));
 
 function parseArgs(args: string[]) {
   const flags = args.filter((a) => a.startsWith("--shard="));

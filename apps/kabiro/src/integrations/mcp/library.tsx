@@ -29,7 +29,7 @@ import {
   libraryScopeOptions,
   localizedLibraryScope,
 } from "../../app/ui/library-chrome";
-import { getMCPLibrary, saveMCPDefinition } from "../../platform/server-functions/integrations";
+import { rpc } from "../../platform/rpc/client";
 import { createSettingsAction } from "../../shared/settings-action";
 import { MCP_ACTIONS_CLASS, MCPDetailView } from "./detail-view";
 import {
@@ -67,8 +67,7 @@ export function MCPLibrary(props: {
       scope: "sources",
       resourceId: pid ?? SYSTEM_SCOPE_PROJECT_ID,
     }),
-    fetch: (projectId, signal) =>
-      getMCPLibrary({ data: projectId ? { projectId } : undefined, ...(signal ? { signal } : {}) }),
+    fetch: (projectId, signal) => rpc.getMCPLibrary(projectId ? { projectId } : undefined, signal),
     fallbackError: "Could not load connections.",
     shouldRefresh: () => !untrack(() => action.busy() || Boolean(action.error())),
     onSuccess: (res) => {
@@ -112,15 +111,12 @@ export function MCPLibrary(props: {
       return void action.setError(parsed.error.issues[0]?.message ?? "Check the MCP definition");
     const libraryId = cur.entry?.id ?? crypto.randomUUID();
     await mutate(async () => {
-      await saveMCPDefinition({
-        data: {
-          libraryId,
-          revisionId: crypto.randomUUID(),
-          expectedRevision: cur.entry?.current.revision ?? 0,
-          scope: cur.scope,
-          ...(cur.scope === "project" && cur.projectId ? { projectId: cur.projectId } : {}),
-          content: parsed.data,
-        },
+      await rpc.saveMCPDefinition({
+        libraryId,
+        expectedRevision: cur.entry?.current.revision ?? 0,
+        scope: cur.scope,
+        ...(cur.scope === "project" && cur.projectId ? { projectId: cur.projectId } : {}),
+        content: parsed.data,
       });
       setDraft(null);
       setEditorOpen(false);

@@ -8,26 +8,18 @@ import {
   validateTechnicalDesignCoverage,
 } from "./requirement";
 
-test("requirement revisions, formatting key, and technical design coverage", () => {
-  const c = {
-    summary: "  Export audit data  ",
-    acceptanceCriteria: ["CSV downloads", "Exact timestamps"],
-    nonGoals: ["Scheduled exports"],
-  };
+test("requirement canonicalization, formatting key, and technical design criterion coverage", () => {
   const rev = createRequirementRevision({
     id: crypto.randomUUID(),
     ticketId: crypto.randomUUID(),
     ordinal: 1,
-    content: c,
+    content: {
+      summary: "  Export audit data  ",
+      acceptanceCriteria: ["CSV downloads"],
+      nonGoals: [],
+    },
   });
-  const want =
-    '{"acceptanceCriteria":["CSV downloads","Exact timestamps"],"nonGoals":["Scheduled exports"],"summary":"Export audit data"}';
-  expect([rev.canonicalContent, Object.isFrozen(rev), canonicalRequirementContent(c)]).toEqual([
-    want,
-    true,
-    want,
-  ]);
-  expect(rev.contentDigest).toMatch(/^[0-9a-f]{64}$/);
+  expect([Object.isFrozen(rev), /^[0-9a-f]{64}$/.test(rev.contentDigest)]).toEqual([true, true]);
   expect(() =>
     canonicalRequirementContent({
       summary: "Export",
@@ -44,24 +36,24 @@ test("requirement revisions, formatting key, and technical design coverage", () 
   ).toThrow();
   expect(() =>
     validateTechnicalDesignCoverage(
-      { ...td, validation: [...td.validation, { criterion: 4, check: "Invented" }] },
+      { ...td, validation: [...td.validation, { criterion: 4, check: "Extra" }] },
       cr,
     ),
   ).toThrow();
 
   const a = canonicalRequirementContent({
-    summary: "Export invoices.\n\nKeep headers.",
-    acceptanceCriteria: ["CSV downloads cleanly"],
+    summary: "Export.\n\nKeep.",
+    acceptanceCriteria: ["CSV"],
     nonGoals: [],
   });
   const b = canonicalRequirementContent({
-    summary: "Export  invoices.\r\n\r\n\r\nKeep headers.  ",
-    acceptanceCriteria: ["CSV   downloads cleanly"],
+    summary: "Export.\r\n\r\n\r\nKeep.  ",
+    acceptanceCriteria: ["CSV"],
     nonGoals: [],
   });
   const d = canonicalRequirementContent({
-    summary: "Export invoices.",
-    acceptanceCriteria: ["CSV downloads cleanly", "Includes tax column"],
+    summary: "Export.",
+    acceptanceCriteria: ["CSV", "Tax"],
     nonGoals: [],
   });
   expect([

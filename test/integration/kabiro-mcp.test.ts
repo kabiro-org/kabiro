@@ -32,7 +32,7 @@ import {
   withOwnedResource,
   withTestDb,
 } from "../fixtures/integration-helpers";
-import { callKabiroFunction, serverCall } from "../fixtures/server-functions";
+import { callRpc, unwrapRpc } from "../fixtures/rpc";
 import { fixtureValue } from "../fixtures/value";
 
 const must = <T>(v: T | undefined, label = "fixture") => fixtureValue(v, label);
@@ -157,7 +157,6 @@ test(
         };
         const pIn = {
           libraryId: uid(),
-          revisionId: uid(),
           expectedRevision: 0,
           scope: "personal" as const,
           content: personalContent,
@@ -173,7 +172,6 @@ test(
             lib.save(
               {
                 ...pIn,
-                revisionId: uid(),
                 expectedRevision: 1,
                 content: { ...personalContent, name },
               },
@@ -183,11 +181,7 @@ test(
         );
         expect(race.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
 
-        const {
-          id: libId,
-          revisionId: revId,
-          full,
-        } = await seedMcpSource(database, conns, mgr, {
+        const { id: libId, full } = await seedMcpSource(database, conns, mgr, {
           scope: "system",
           name: "Shared",
           endpoint: "https://mcp.example/mcp",
@@ -200,7 +194,6 @@ test(
         await lib.review(libId, mgr, [read.name]);
         const asgn: MCPAssignment = {
           connectionId: libId,
-          revisionId: revId,
           tools: [read],
           required: true,
         };
@@ -230,12 +223,32 @@ test(
           calls,
           JSON.stringify(await lib.view(author, projectID)).includes("secret-bearer-token"),
         ]).toEqual([1, false]);
+        await lib.save(
+          {
+            libraryId: libId,
+            expectedRevision: 1,
+            scope: "system",
+            content: {
+              name: "Shared",
+              description: "Updated endpoint",
+              endpoint: "https://mcp-v2.example/mcp",
+              provider: "custom",
+              authentication: "bearer",
+              roles: ["planning", "build"],
+            },
+          },
+          mgr,
+        );
+        expect((await database.db.transaction((tx) => lib.connectionIn(tx, libId))).state).toBe(
+          "reconnect",
+        );
+        await expect(conns.resolveAssignment(asgn, projectID, author)).rejects.toThrow("Reconnect");
         await lib.disconnect(libId, mgr);
         expect(stored.size).toBe(0);
         await expect(conns.resolveAssignment(asgn, projectID, author)).rejects.toThrow("Reconnect");
 
         // 3. OAuth PKCE, session-bound callbacks, refresh rotation, scope safety.
-        const [oid, orev] = [uid(), uid()];
+        const oid = uid();
         const osec = new Map<string, MCPSecret>();
         let [exchanges, refreshes, expired, broadenScope, challenge, now] = [
           0,
@@ -323,7 +336,6 @@ test(
         await oconns.library.save(
           {
             libraryId: oid,
-            revisionId: orev,
             expectedRevision: 0,
             scope: "personal",
             content: {
@@ -340,8 +352,6 @@ test(
         const startFlow = async () => {
           const res = await oconns.connect(oid, mgr, {
             commandId: uid(),
-            revisionId: orev,
-            expectedVersion: 0,
           });
           const redirect = new URL(must(res.authorizationUrl ?? undefined, "authorizationUrl"));
           challenge = must(redirect.searchParams.get("code_challenge") ?? undefined, "challenge");
@@ -368,7 +378,7 @@ test(
         await oconns.library.review(oid, mgr, [otool.name]);
         const oread = () =>
           oconns.call(
-            { connectionId: oid, revisionId: orev, tools: [otool], required: true },
+            { connectionId: oid, tools: [otool], required: true },
             "read_issue",
             { id: "7" },
             async () => {},
@@ -459,14 +469,10 @@ test(
           ).toBe(401);
           expect(
             JSON.stringify(
-              await serverCall(
-                callKabiroFunction(proc.base, "listAccessTokens", undefined, { cookie }),
-              ),
+              await unwrapRpc(callRpc(proc.base, "listAccessTokens", undefined, { cookie })),
             ),
           ).not.toContain(readG.accessToken);
-          await serverCall(
-            callKabiroFunction(proc.base, "revokeAccessToken", readG.tokenID, { cookie }),
-          );
+          await unwrapRpc(callRpc(proc.base, "revokeAccessToken", readG.tokenID, { cookie }));
           expect(
             (
               await fetch(`${proc.base}/api/mcp`, {
@@ -511,7 +517,7 @@ test(
       );
       try {
         const lib = conns.library;
-        const { id, revisionId: revId } = await seedMcpSource(f.database, conns, mgr.id, {
+        const { id } = await seedMcpSource(f.database, conns, mgr.id, {
           scope: "system",
           name: "Frozen",
           roles: ["build"],
@@ -520,7 +526,6 @@ test(
           lib.choose(
             {
               libraryId: id,
-              revisionId: revId,
               projectId: f.projectID,
               scope: "project",
               role: "build",

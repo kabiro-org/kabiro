@@ -162,7 +162,6 @@ CREATE TABLE "kabiro"."knowledge_page" (
 	"title" text NOT NULL,
 	"state" text DEFAULT 'active' NOT NULL,
 	"version" bigint DEFAULT 1 NOT NULL,
-	"current_revision_id" uuid,
 	"current_body" text NOT NULL,
 	"generated_body" text NOT NULL,
 	"source_commit_sha" text NOT NULL,
@@ -186,7 +185,6 @@ CREATE TABLE "kabiro"."library_choice" (
 	"user_id" uuid,
 	"role" text NOT NULL,
 	"state" text NOT NULL,
-	"revision_id" uuid,
 	"version" bigint DEFAULT 0 NOT NULL,
 	"created_by" uuid,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
@@ -200,15 +198,10 @@ CREATE TABLE "kabiro"."library_item" (
 	"scope" text NOT NULL,
 	"owner_id" uuid,
 	"project_id" uuid,
-	"cover_key" text,
 	"latest_revision" bigint DEFAULT 0 NOT NULL,
-	"current_revision_id" uuid,
 	"current_content" jsonb,
-	"current_content_digest" text,
 	"current_created_by" uuid,
-	"connection_revision_id" uuid,
 	"connection_state" text,
-	"connection_version" bigint DEFAULT 0 NOT NULL,
 	"secret_key" text,
 	"tools" jsonb DEFAULT '[]' NOT NULL,
 	"allowed_tools" jsonb DEFAULT '[]' NOT NULL,
@@ -334,7 +327,7 @@ CREATE TABLE "kabiro"."project_release" (
 	"commit_sha" text NOT NULL,
 	"contract" jsonb,
 	"notes" text NOT NULL,
-	"state" text DEFAULT 'pending' NOT NULL,
+	"state" text DEFAULT 'running' NOT NULL,
 	"created_by" uuid NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"published_at" timestamp with time zone,
@@ -347,8 +340,6 @@ CREATE TABLE "kabiro"."project_release" (
 	"runner_uuid" text,
 	"runner_token" text,
 	"job_handle" text,
-	"actor_name" text,
-	"actor_state" text,
 	"attempt_completed_at" timestamp with time zone,
 	"failure" text,
 	CONSTRAINT "project_release_project_id_version_key" UNIQUE("project_id","version")
@@ -524,8 +515,6 @@ CREATE TABLE "kabiro"."verification" (
 	"runner_uuid" uuid,
 	"runner_token" text,
 	"runner_job_handle" text,
-	"actor_name" text,
-	"actor_state" text,
 	"review_id" uuid CONSTRAINT "verification_review_id_key" UNIQUE,
 	"review_state" text,
 	"review_result" jsonb,
@@ -597,7 +586,6 @@ CREATE INDEX "library_choice_project_idx" ON "kabiro"."library_choice" ("project
 CREATE INDEX "library_item_kind_scope_idx" ON "kabiro"."library_item" ("kind","scope");
 CREATE INDEX "library_item_project_idx" ON "kabiro"."library_item" ("project_id");
 CREATE INDEX "library_item_owner_idx" ON "kabiro"."library_item" ("owner_id");
-CREATE UNIQUE INDEX "library_item_current_revision_uidx" ON "kabiro"."library_item" ("current_revision_id") WHERE "current_revision_id" IS NOT NULL;
 CREATE INDEX "monitoring_hook_project_idx" ON "kabiro"."monitoring_hook" ("project_id");
 CREATE INDEX "monitoring_incident_project_seen_idx" ON "kabiro"."monitoring_incident" ("project_id","last_seen_at");
 CREATE INDEX "monitoring_pending" ON "kabiro"."monitoring_incident" ("project_id","received_at","id") WHERE "state" = ANY (ARRAY['queued'::text, 'diagnosing'::text]);
@@ -605,7 +593,7 @@ CREATE UNIQUE INDEX "monitoring_ticket" ON "kabiro"."monitoring_incident" ("tick
 CREATE UNIQUE INDEX "monitoring_incident_project_diagnosing_idx" ON "kabiro"."monitoring_incident" ("project_id") WHERE "state" = 'diagnosing'::text;
 CREATE INDEX "personal_access_token_user_idx" ON "auth"."personal_access_token" ("user_id");
 CREATE INDEX "project_membership_user_idx" ON "kabiro"."project_membership" ("user_id","project_id");
-CREATE UNIQUE INDEX "project_release_one_active" ON "kabiro"."project_release" ("project_id") WHERE "state" = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text, 'checking'::text, 'publishing'::text]) AND "ended_at" IS NULL;
+CREATE UNIQUE INDEX "project_release_one_active" ON "kabiro"."project_release" ("project_id") WHERE "state" = 'running'::text AND "ended_at" IS NULL;
 CREATE INDEX "project_release_project_published_idx" ON "kabiro"."project_release" ("project_id","published_at","id");
 CREATE INDEX "project_release_grant_project_idx" ON "kabiro"."project_release_grant" ("project_id","created_at");
 CREATE UNIQUE INDEX "project_release_grant_release_uidx" ON "kabiro"."project_release_grant" ("project_id","release_id") WHERE "release_id" IS NOT NULL;

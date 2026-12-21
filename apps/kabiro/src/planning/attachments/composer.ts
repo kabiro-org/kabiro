@@ -1,9 +1,9 @@
 import { attachmentIDs } from "#domain/conversation";
 import { readableMentions, replaceOutsideCode, serializeMentions } from "./mention-text";
 
-const references = new WeakMap<HTMLTextAreaElement, string[]>();
-const listeners = new WeakMap<HTMLTextAreaElement, () => void>();
+const ATTACHMENTS_EVENT = "kabiro:attachments";
 const ATTACHMENT_LINK_RE = /(?:\n\n)?!?\[[^\]\n]*\]\(\/api\/attachments\/[a-f0-9-]{36}\)/gi;
+const references = new WeakMap<HTMLTextAreaElement, string[]>();
 const joinParts = (text: string, files: readonly string[]) =>
   [text, ...files].filter(Boolean).join("\n\n");
 
@@ -18,13 +18,6 @@ function splitAttachmentContent(content: string) {
   );
   return { text, files };
 }
-
-export const onAttachmentContentChange = (input: HTMLTextAreaElement, listener: () => void) => {
-  listeners.set(input, listener);
-  return () => {
-    if (listeners.get(input) === listener) listeners.delete(input);
-  };
-};
 
 export const attachmentText = (content: string) =>
   readableMentions(splitAttachmentContent(content).text);
@@ -47,38 +40,7 @@ export function restoreAttachmentContent(input: HTMLTextAreaElement, content: st
   references.set(input, draft.files);
   const visible = readableMentions(draft.text, input);
   if (input.value !== visible) input.value = visible;
-  listeners.get(input)?.();
+  input.dispatchEvent(new Event(ATTACHMENTS_EVENT));
 }
 
-function writeAttachment(
-  target: HTMLTextAreaElement,
-  next: string,
-  onChange?: (content: string) => void,
-) {
-  restoreAttachmentContent(target, next);
-  onChange?.(readAttachmentContent(target));
-  target.dispatchEvent(new Event("input", { bubbles: true }));
-}
-
-export function appendTextareaAttachment(
-  target: HTMLTextAreaElement | null | undefined,
-  markdown: string,
-  onChange?: (content: string) => void,
-) {
-  if (markdown && target?.isConnected)
-    writeAttachment(
-      target,
-      appendAttachmentMarkdown(readAttachmentContent(target), markdown),
-      onChange,
-    );
-}
-
-export function removeTextareaAttachment(
-  target: HTMLTextAreaElement | null | undefined,
-  id: string,
-  onChange?: (content: string) => void,
-) {
-  if (!target) return;
-  writeAttachment(target, removeAttachmentMarkdown(readAttachmentContent(target), id), onChange);
-  target.focus({ preventScroll: true });
-}
+export const ATTACHMENT_CONTENT_EVENT = ATTACHMENTS_EVENT;

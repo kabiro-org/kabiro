@@ -75,19 +75,23 @@ function cuePoseAt(cue: ReviewCue | undefined, tMs: number, reducedMotion: boole
     : blendPose(target, IDENTITY_POSE, smoothstep((dt - HOLD_MS) / RELAX_MS));
 }
 
+export const prepareFocusCues = (cues: readonly ReviewCue[] | undefined): readonly ReviewCue[] =>
+  cues
+    ? cues
+        .filter((c) => Boolean(c.region) || c.kind === "navigate")
+        .toSorted((a, b) => a.tMs - b.tMs)
+    : [];
+
 function findActiveCues(
-  cues: readonly ReviewCue[],
+  sorted: readonly ReviewCue[],
   tMs: number,
 ): [ReviewCue | undefined, ReviewCue | undefined] {
-  const relevant = cues
-    .filter((c) => Boolean(c.region) || c.kind === "navigate")
-    .toSorted((a, b) => a.tMs - b.tMs);
   let idx = -1;
-  for (let i = 0; i < relevant.length; i++) {
-    const c = relevant[i];
+  for (let i = 0; i < sorted.length; i++) {
+    const c = sorted[i];
     if (c && tMs >= (c.region ? c.tMs - LEAD_IN_MS : c.tMs)) idx = i;
   }
-  return idx < 0 ? [undefined, undefined] : [relevant[idx], relevant[idx - 1]];
+  return idx < 0 ? [undefined, undefined] : [sorted[idx], sorted[idx - 1]];
 }
 
 function clickRipple(cur: ReviewCue, dt: number, reducedMotion: boolean): FocusRipple | null {
@@ -104,9 +108,10 @@ export function evaluateFocusCamera(
   tMs: number,
   enabled: boolean,
   reducedMotion = false,
+  prepared = false,
 ): FocusCameraFrame {
   if (!enabled || !cues?.length) return { pose: IDENTITY_POSE, ripple: null };
-  const [cur, prev] = findActiveCues(cues, tMs);
+  const [cur, prev] = findActiveCues(prepared ? cues : prepareFocusCues(cues), tMs);
   if (!cur) return { pose: IDENTITY_POSE, ripple: null };
   const dt = tMs - cur.tMs;
   if (!cur.region) {

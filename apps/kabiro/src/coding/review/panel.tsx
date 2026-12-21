@@ -11,46 +11,37 @@ import {
   untrack,
 } from "solid-js";
 import { pendingReviewThreads, type ReviewFeedback, type VisualReview } from "#domain/review";
-import { formatPlural, t } from "../../app/i18n/client";
-import { Button } from "../../app/ui/button";
-import { useAttachmentPending, WorkspaceActionBar } from "../../app/ui/workspace-actions";
+import { t } from "../../app/i18n/client";
+import { Icon } from "../../app/ui/icon";
+import { Toggle, ToggleGroup } from "../../app/ui/tabs";
 import { createChangeEffect } from "../../shared/change-effect";
 import { FeedbackItem, ReviewComposer, useReviewFeedback } from "./feedback-item";
 import {
-  type ComposerPhase,
-  calculatePopoverPosition,
-  createObjectURL,
   defaultReviewStageTab,
-  focusFeedbackEntry,
   isFeedbackSeekable,
-  type PanelReviewCapture,
   resolveRecordingNotice,
   resolveReviewStagePresentation,
   reviewMediaURL,
-  reviewTime,
 } from "./panel-state";
-import {
-  RecordingScenarioSummary,
-  type RecordingStageHandle,
-  ReviewStageBar,
-} from "./player-controls";
-import { RecordingStage } from "./recording-stage";
+import { RecordingScenarioSummary, RecordingStage } from "./recording-stage";
 
-type ReviewRevisionAction = {
-  count: number;
-  disabled: boolean;
-  disabledReason?: string | undefined;
-  sending: boolean;
-  request(): void;
+export type ReviewActions = {
+  revision:
+    | {
+        count: number;
+        disabled: boolean;
+        disabledReason?: string | undefined;
+        sending: boolean;
+        request(): void;
+      }
+    | undefined;
+  reload(): void;
 };
-export type ReviewActions = { revision: ReviewRevisionAction | undefined; reload(): void };
 
-const composerSource = (c: PanelReviewCapture | undefined) =>
-  !c
-    ? undefined
-    : c.context.source === "recording"
-      ? t("workspace.feedbackVideoTime", { time: reviewTime((c.timestampMs ?? 0) / 1000, true) })
-      : (c.element ?? c.page);
+const STAGE_BTN =
+  "inline-flex items-center gap-1.5 min-h-[1.65rem] px-2 py-0 border-0 rounded-xs bg-transparent shadow-none text-ink-muted font-sans text-xs font-medium leading-none cursor-pointer transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:text-ink [&>svg]:size-[0.85rem]";
+const SEGMENTED_TAB =
+  "review-stage-tab inline-flex items-center gap-1.5 min-h-[1.65rem] px-2 py-0 border-0 rounded-xs bg-transparent shadow-none text-ink-muted font-sans text-xs font-medium leading-none cursor-pointer transition-colors hover:text-ink aria-pressed:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] aria-pressed:text-ink [&>svg]:size-[0.8rem]";
 
 export function ReviewPanel(props: {
   changeID: string;
@@ -68,11 +59,9 @@ export function ReviewPanel(props: {
   livePreview?: (() => JSX.Element) | undefined;
   onActions?(actions: Accessor<ReviewActions | undefined> | undefined): void;
 }) {
-  const uploading = useAttachmentPending();
   const viewKey = createMemo(() => `${props.userID}:${props.changeID}`);
-  const changeKey = createMemo(() => props.changeID);
   const review = useReviewFeedback({
-    changeID: changeKey,
+    changeID: () => props.changeID,
     attemptID: () => props.attemptID,
     projectID: () => props.projectID,
     active: () => props.active !== false,
@@ -80,17 +69,13 @@ export function ReviewPanel(props: {
     scope: viewKey,
   });
 
-  const [composerPhase, setComposerPhase] = createSignal((): ComposerPhase => {
-    viewKey();
-    return { kind: "closed", position: { x: 12, y: 12 } };
-  });
   const [body, setBody] = createSignal(() => {
     viewKey();
     return "";
   });
   const [chosenStageTab, setChosenStageTab] = createSignal<"recording" | "preview" | undefined>(
     () => {
-      changeKey();
+      props.changeID;
       return undefined;
     },
   );
@@ -99,21 +84,21 @@ export function ReviewPanel(props: {
     viewKey();
     return "";
   });
+  const [seekRequest, setSeekRequest] = createSignal<
+    { seconds: number; scroll?: boolean; nonce: number } | undefined
+  >(undefined);
+  let [seekNonce, surface, stageShell] = [
+    0,
+    undefined as HTMLElement | undefined,
+    undefined as HTMLDivElement | undefined,
+  ];
 
-  let surface: HTMLElement | undefined;
-  let stageShell: HTMLDivElement | undefined;
-  let stageHandle: RecordingStageHandle | undefined;
-
-  const frameURL = createObjectURL(() => composerPhase().capture?.frame);
   const openItems = createMemo(() => review.feedback().filter((i) => i.state !== "resolved"));
   const resolvedItems = createMemo(() => review.feedback().filter((i) => i.state === "resolved"));
-  const openThreadCount = createMemo(() => openItems().filter((i) => i.kind === "thread").length);
-  const pendingThreads = createMemo(() => pendingReviewThreads(review.feedback()));
   const [resolvedOpen, setResolvedOpen] = createSignal(() => {
     viewKey();
     return Boolean(props.feedbackID && resolvedItems().some((i) => i.id === props.feedbackID));
   });
-
   const presentation = createMemo(() =>
     resolveReviewStagePresentation({
       recording: review.view()?.recording,
@@ -124,39 +109,25 @@ export function ReviewPanel(props: {
   const stageMode = () =>
     chosenStageTab() ?? defaultReviewStageTab(presentation(), Boolean(props.livePreview));
 
-  async function submitFeedback(event: SubmitEvent) {
-    event.preventDefault();
-    const text = body().trim();
-    if (!text || review.action.busy()) return;
-    if (
-      await review.createFeedback({ body: text, kind: "thread", capture: composerPhase().capture })
-    ) {
-      setBody("");
-      setComposerPhase((prev) => ({ kind: "closed", position: prev.position }));
-    }
-  }
-
-  const revisionAction = createMemo<ReviewRevisionAction | undefined>(() => {
-    const pending = pendingThreads();
-    if (review.readOnly() || !pending.length) return undefined;
+  const actions = createMemo<ReviewActions>(() => {
+    const pending = pendingReviewThreads(review.feedback());
     return {
-      count: pending.length,
-      disabled: review.action.busy() || review.view()?.canSendCorrections === false,
-      disabledReason:
-        review.view()?.canSendCorrections === false
-          ? t("tickets.actionTipRevisionBusy")
-          : undefined,
-      sending: review.sendingRevision(),
-      request: () => void review.sendRevision(pending),
+      revision:
+        review.readOnly() || !pending.length
+          ? undefined
+          : {
+              count: pending.length,
+              disabled: review.action.busy() || review.view()?.canSendCorrections === false,
+              disabledReason:
+                review.view()?.canSendCorrections === false
+                  ? t("tickets.actionTipRevisionBusy")
+                  : undefined,
+              sending: review.sendingRevision(),
+              request: () => void review.sendRevision(pending),
+            },
+      reload: () => void review.forceReload(),
     };
   });
-
-  const canAddFeedback = () => Boolean(review.view()) && !review.readOnly();
-  const showComposer = () => composerPhase().kind === "open" && !review.readOnly();
-  const actions = createMemo<ReviewActions>(() => ({
-    revision: revisionAction(),
-    reload: () => void review.forceReload(),
-  }));
 
   const toggleStageFullscreen = async () => {
     if (!stageShell) return;
@@ -165,15 +136,39 @@ export function ReviewPanel(props: {
     else await stageShell.requestFullscreen?.().catch(() => undefined);
   };
 
-  onSettled(() => {
-    if (props.stageVisible === false) stageHandle?.pause();
-  });
-  createChangeEffect(review.query.data, (result) => {
-    if (result)
+  async function focusFeedback(item: ReviewFeedback) {
+    if (document.fullscreenElement) await document.exitFullscreen().catch(() => undefined);
+    const a = item.annotation;
+    if (a?.source === "recording" && a.recordingId === review.view()?.recording?.id) {
+      setChosenStageTab("recording");
+      setSeekRequest({ seconds: a.timestampMs / 1000, nonce: ++seekNonce });
+    }
+    if (item.state === "resolved") {
+      setResolvedOpen(true);
+      await new Promise<void>((r) => requestAnimationFrame(() => r()));
+    }
+    const entry = surface?.querySelector<HTMLElement>(`#review-feedback-${item.id}`);
+    entry?.scrollIntoView({ block: "nearest" });
+    entry?.focus({ preventScroll: true });
+  }
+
+  createChangeEffect(review.query.data, (res) => {
+    if (res)
       props.onThreadCount?.(
-        result.feedback.filter((i) => i.kind === "thread" && i.state !== "resolved").length,
+        res.feedback.filter((i) => i.kind === "thread" && i.state !== "resolved").length,
       );
   });
+
+  const selectStageTab = (next: "recording" | "preview" | undefined) => {
+    if (next === "recording") setChosenStageTab("recording");
+    else if (next === "preview") {
+      if (props.livePreview) setChosenStageTab("preview");
+      else {
+        setChosenStageTab("recording");
+        props.onOpenPreview?.();
+      }
+    }
+  };
 
   onSettled(() => {
     const publish = untrack(() => props.onActions);
@@ -184,123 +179,82 @@ export function ReviewPanel(props: {
     return () => {
       document.removeEventListener("fullscreenchange", onFs);
       publish?.(undefined);
-      stageHandle?.pause();
     };
   });
 
-  const renderFloatingComposer = () => (
+  const renderStageBar = (showStageTabs: boolean, isPreview: boolean) => (
     <div
-      class="review-composer-placement is-floating absolute left-[var(--review-composer-x)] top-[var(--review-composer-y)] z-30 w-80 max-w-[calc(100%-var(--space-6))] max-[780px]:static max-[780px]:mt-4 max-[780px]:w-full max-[780px]:max-w-full"
-      style={{
-        "--review-composer-x": `${composerPhase().position.x}px`,
-        "--review-composer-y": `${composerPhase().position.y}px`,
-      }}
+      class="review-stage-bar flex flex-wrap items-center justify-between gap-2 pb-2"
+      role="toolbar"
+      aria-label={t("workspace.reviewStageModeAria")}
     >
-      <ReviewComposer
-        variant="popover"
-        attachmentScopeKey={`feedback:${props.changeID}:new`}
-        body={body()}
-        busy={review.action.busy()}
-        locked={!review.view()}
-        source={composerSource(composerPhase().capture)}
-        image={composerPhase().capture?.frame ? frameURL() || undefined : undefined}
-        onBody={setBody}
-        active={props.active !== false && showComposer()}
-        onSubmit={(e) => void submitFeedback(e)}
-        onDismiss={() =>
-          setComposerPhase((p) => ({ kind: "closed", position: p.position, capture: p.capture }))
+      <Show
+        when={showStageTabs}
+        fallback={
+          <span class="inline-flex items-center gap-1.5 text-xs font-medium text-ink-muted [&>svg]:size-3.5">
+            <Icon name={isPreview ? "preview" : "play"} />
+            <span class="truncate">
+              {t(isPreview ? "workspace.feedbackLivePreview" : "workspace.reviewStageRecording")}
+            </span>
+          </span>
         }
-        onCancel={() => {
-          setBody("");
-          setComposerPhase((p) => ({ kind: "closed", position: p.position }));
-        }}
-      />
+      >
+        <ToggleGroup
+          class="inline-flex items-center gap-1"
+          deselectable={false}
+          value={[isPreview ? "preview" : "recording"]}
+          onValueChange={(v) => selectStageTab(v[0] as "recording" | "preview" | undefined)}
+        >
+          <Toggle value="recording" class={SEGMENTED_TAB}>
+            <Icon name="play" />
+            <span>{t("workspace.reviewStageRecording")}</span>
+          </Toggle>
+          <Toggle value="preview" class={SEGMENTED_TAB}>
+            <Icon name="preview" />
+            <span>{t("workspace.feedbackLivePreview")}</span>
+          </Toggle>
+        </ToggleGroup>
+      </Show>
+      <button
+        type="button"
+        class={`review-stage-fullscreen-btn ${STAGE_BTN}`}
+        aria-label={t(
+          stageFullscreen()
+            ? "workspace.reviewStageExitFullscreenAria"
+            : "workspace.reviewStageFullscreenAria",
+        )}
+        title={t(
+          stageFullscreen()
+            ? "workspace.reviewStageExitFullscreenTitle"
+            : "workspace.reviewStageFullscreen",
+        )}
+        onClick={() => void toggleStageFullscreen()}
+      >
+        <Icon name={stageFullscreen() ? "close" : "fullscreen"} />
+        <span>
+          {t(stageFullscreen() ? "workspace.reviewStageExit" : "workspace.reviewStageFullscreen")}
+        </span>
+      </button>
     </div>
   );
 
-  const headerActions = () => {
-    const rev = revisionAction();
-    return [
-      { id: "reload", label: t("workspace.reviewReload"), run: () => void review.forceReload() },
-      ...(props.onOpenPreview
-        ? [{ id: "preview", label: t("workspace.reviewOpenLivePreview"), run: props.onOpenPreview }]
-        : []),
-      ...(!review.readOnly()
-        ? [
-            {
-              id: "feedback",
-              label: t("common.addFeedback"),
-              disabled: !canAddFeedback(),
-              title: !review.view()
-                ? t(
-                    review.loadState().kind === "failed"
-                      ? "workspace.reviewReloadBeforeFeedback"
-                      : "workspace.reviewWaitBeforeFeedback",
-                  )
-                : undefined,
-              run: () => {
-                if (!canAddFeedback())
-                  return review.action.setError(
-                    t(
-                      review.readOnly()
-                        ? "workspace.reviewReadOnly"
-                        : "workspace.reviewUnavailableReload",
-                    ),
-                  );
-                setComposerPhase((p) => ({
-                  kind: "open",
-                  position: { x: Math.max(12, (surface?.clientWidth ?? 340) - 326), y: 12 },
-                  capture: body().trim() ? p.capture : undefined,
-                }));
-              },
-            },
-          ]
-        : []),
-      ...(rev
-        ? [
-            {
-              id: "revision",
-              label: t(
-                rev.sending ? "common.requestingChangesCount" : "common.requestChangesCount",
-                { count: rev.count },
-              ),
-              disabled: rev.disabled,
-              title:
-                rev.disabledReason ??
-                formatPlural(rev.count, {
-                  one: "common.requestChangesTipOne",
-                  other: "common.requestChangesTipOther",
-                }),
-              primary: true,
-              run: () => rev.request(),
-            },
-          ]
-        : []),
-    ];
-  };
-
-  const feedbackRow = (item: Accessor<ReviewFeedback>, currentView: VisualReview) => (
+  const feedbackRow = (item: Accessor<ReviewFeedback>, cur: VisualReview) => (
     <FeedbackItem
       item={item()}
       mediaURL={(id) => reviewMediaURL(props.changeID, id)}
       readOnly={review.readOnly()}
       canResolve={props.canDevelop || props.userID === item().authorId}
       busy={review.action.busy()}
-      previous={Boolean(
-        currentView.currentCommitSha && item().commitSha !== currentView.currentCommitSha,
-      )}
-      pinLabel={String(currentView.feedback.findIndex((e) => e.id === item().id) + 1)}
+      previous={Boolean(cur.currentCommitSha && item().commitSha !== cur.currentCommitSha)}
+      pinLabel={String(cur.feedback.findIndex((e) => e.id === item().id) + 1)}
       reply={review.replies()[item().id] ?? ""}
       onReply={(v) => review.setReply(item().id, v)}
-      canSeek={isFeedbackSeekable(item(), currentView)}
+      canSeek={isFeedbackSeekable(item(), cur)}
       onSeek={() => {
-        const latest = review.view();
         const a = item().annotation;
-        if (!latest || a?.source !== "recording" || a.recordingId !== latest.recording?.id) return;
+        if (a?.source !== "recording" || a.recordingId !== review.view()?.recording?.id) return;
         setChosenStageTab("recording");
-        stageHandle?.pause();
-        stageHandle?.seek(a.timestampMs / 1000);
-        stageHandle?.scrollIntoView();
+        setSeekRequest({ seconds: a.timestampMs / 1000, scroll: true, nonce: ++seekNonce });
       }}
       onAction={(act, reply) => review.updateFeedback(item(), act, reply)}
     />
@@ -310,55 +264,12 @@ export function ReviewPanel(props: {
     <section
       ref={surface}
       class={[
-        "visual-review relative mt-0 mb-3 min-w-0 font-sans text-sm font-normal leading-[1.5] text-ink",
+        "visual-review relative mt-0 mb-3 min-w-0 font-sans text-sm leading-[1.5] text-ink",
         { "is-loading min-h-96": review.loadState().kind === "loading" },
       ]}
       aria-label={t("workspace.reviewSectionAria")}
     >
-      <header
-        class={[
-          "review-heading",
-          props.onActions ? "sr-only" : "mb-1 flex flex-wrap items-center justify-between gap-2",
-        ]}
-      >
-        <div class="min-w-0">
-          <h3 class="sr-only">{t("common.review")}</h3>
-          <Show when={!props.onThreadCount && Boolean(review.view())}>
-            <span class="review-thread-count text-xs text-ink-muted" role="status">
-              {formatPlural(openThreadCount(), {
-                zero: "workspace.reviewNoOpenThreads",
-                one: "workspace.reviewOpenThreadsBlockOne",
-                other: "workspace.reviewOpenThreadsBlockOther",
-              })}
-            </span>
-          </Show>
-        </div>
-        <Show when={!props.onActions}>
-          <WorkspaceActionBar class="ticket-header-actions" label={t("tickets.ticketActions")}>
-            <For
-              each={[
-                ...headerActions().filter((a) => a.primary),
-                ...headerActions().filter((a) => !a.primary),
-              ]}
-              keyed={(a) => a.id}
-            >
-              {(action) => (
-                <Button
-                  variant={action().primary ? "primary" : "quiet"}
-                  size="sm"
-                  class="workspace-action ticket-header-action rounded-pill"
-                  data-primary={action().primary ? "true" : undefined}
-                  disabled={action().disabled || uploading()}
-                  title={uploading() ? t("tickets.waitFilePreparation") : action().title}
-                  onClick={() => action().run()}
-                >
-                  {action().label}
-                </Button>
-              )}
-            </For>
-          </WorkspaceActionBar>
-        </Show>
-      </header>
+      <h3 class="sr-only">{t("common.review")}</h3>
       <Show when={review.action.error()}>
         <p role="alert" class="review-error m-0 text-danger">
           {review.action.error()}
@@ -369,7 +280,6 @@ export function ReviewPanel(props: {
           {review.action.notice()}
         </p>
       </Show>
-
       <Show
         when={review.view()}
         fallback={
@@ -378,38 +288,29 @@ export function ReviewPanel(props: {
             fallback={<p role="status">{t("workspace.reviewLoading")}</p>}
           >
             <p role="status">
-              {t("workspace.reviewUnavailableReload")}
-              <Show when={props.onActions}>
-                {" "}
-                <button
-                  type="button"
-                  class="quiet-button"
-                  onClick={() => void review.forceReload()}
-                >
-                  {t("workspace.reviewReload")}
-                </button>
-              </Show>
+              {t("workspace.reviewUnavailableReload")}{" "}
+              <button type="button" class="quiet-button" onClick={() => void review.forceReload()}>
+                {t("workspace.reviewReload")}
+              </button>
             </p>
           </Show>
         }
       >
-        {(currentView) => {
+        {(cur) => {
           const mode = () => presentation();
           const isPreview = () => stageMode() === "preview";
-          const floatingPinned = () =>
-            stageMode() === "recording" &&
-            showComposer() &&
-            composerPhase().capture?.context.source === "recording";
-          const runningTitle = () => currentView().scenarios.find((s) => s.status === null)?.title;
+          const showStageTabs = () =>
+            mode() !== "collapsed" &&
+            mode() !== "preview" &&
+            Boolean(props.livePreview || props.onOpenPreview);
+          const runningTitle = () => cur().scenarios.find((s) => s.status === null)?.title;
           return (
-            <div
-              class={`review-layout flex flex-col gap-4 ${props.onActions ? "border-t-0 pt-0" : "pt-1"}`}
-            >
+            <div class="review-layout flex flex-col gap-4">
               <Show
                 when={mode() !== "collapsed" || Boolean(props.livePreview)}
                 fallback={
                   <div class="review-stage-collapsed flex min-w-0 flex-col gap-2">
-                    <Show when={resolveRecordingNotice(currentView().recording)}>
+                    <Show when={resolveRecordingNotice(cur().recording)}>
                       {(n) => (
                         <p class="m-0 rounded-sm border border-line-subtle bg-subpane px-3 py-2 text-xs text-ink-muted">
                           {n()}
@@ -417,7 +318,7 @@ export function ReviewPanel(props: {
                       )}
                     </Show>
                     <RecordingScenarioSummary
-                      view={currentView()}
+                      view={cur()}
                       selectedScenario={selectedScenario()}
                       onSelectScenario={(s) => setSelectedScenario(s.id)}
                     />
@@ -433,33 +334,14 @@ export function ReviewPanel(props: {
                   data-stage-mode={stageMode()}
                   data-stage-presentation={mode()}
                 >
-                  <ReviewStageBar
-                    isPreview={isPreview()}
-                    showStageTabs={
-                      mode() !== "collapsed" &&
-                      mode() !== "preview" &&
-                      Boolean(props.livePreview || props.onOpenPreview)
-                    }
-                    isFullscreen={stageFullscreen()}
-                    onSelectStage={(next) => {
-                      if (next === "recording") setChosenStageTab("recording");
-                      else if (props.livePreview) {
-                        stageHandle?.pause();
-                        setChosenStageTab("preview");
-                      } else {
-                        setChosenStageTab("recording");
-                        props.onOpenPreview?.();
-                      }
-                    }}
-                    onToggleFullscreen={() => void toggleStageFullscreen()}
-                  />
+                  {renderStageBar(showStageTabs(), isPreview())}
                   <div hidden={isPreview() && Boolean(props.livePreview)}>
                     <Switch>
                       <Match when={mode() === "live-progress"}>
                         <div class="review-live-progress flex flex-col gap-2.5 rounded-sm border border-line-subtle bg-subpane p-3.5">
                           <div class="flex items-center gap-2 text-xs font-medium text-ink">
                             <span
-                              class="inline-block size-2 rounded-pill bg-river-deep animate-pulse flex-none"
+                              class="inline-block size-2 flex-none animate-pulse rounded-pill bg-river-deep"
                               aria-hidden="true"
                             />
                             <span>
@@ -471,7 +353,7 @@ export function ReviewPanel(props: {
                             </span>
                           </div>
                           <RecordingScenarioSummary
-                            view={currentView()}
+                            view={cur()}
                             selectedScenario={selectedScenario()}
                             onSelectScenario={(s) => setSelectedScenario(s.id)}
                           />
@@ -479,65 +361,21 @@ export function ReviewPanel(props: {
                       </Match>
                       <Match when={mode() === "video"}>
                         <RecordingStage
-                          view={currentView()}
-                          mediaURL={(id) => reviewMediaURL(props.changeID, id)}
-                          state={{
-                            readOnly: review.readOnly(),
-                            locked: review.action.busy(),
-                            hasDraftBody: Boolean(body().trim()),
-                            markingVideo: composerPhase().kind === "marking",
-                            selectedScenario: selectedScenario(),
-                            showRecordingComposer: floatingPinned(),
-                          }}
-                          composer={renderFloatingComposer}
-                          actions={{
-                            onCancelMarking: () =>
-                              setComposerPhase((p) =>
-                                p.kind === "marking" ? { kind: "closed", position: p.position } : p,
-                              ),
-                            onSelectedScenario: setSelectedScenario,
-                            onOpenComposer: () =>
-                              setComposerPhase((p) => ({
-                                kind: "open",
-                                position: p.position,
-                                capture: p.capture,
-                              })),
-                            onCapturedFrame: (capture) =>
-                              setComposerPhase((p) => ({
-                                kind: "marking",
-                                position: p.position,
-                                capture,
-                              })),
-                            onSelectFramePoint: (x, y, rect, screenPoint) =>
-                              setComposerPhase((p) => ({
-                                kind: "open",
-                                position: calculatePopoverPosition(
-                                  stageShell?.getBoundingClientRect() ??
-                                    surface?.getBoundingClientRect(),
-                                  rect,
-                                  screenPoint?.x ?? x,
-                                  screenPoint?.y ?? y,
-                                ),
-                                capture: p.capture
-                                  ? { ...p.capture, region: { x, y, width: 0.001, height: 0.001 } }
-                                  : undefined,
-                              })),
-                            onFocusFeedback: (item) => {
-                              if (item.state === "resolved") setResolvedOpen(true);
-                              void focusFeedbackEntry(
-                                item,
-                                review.view(),
-                                stageHandle,
-                                surface,
-                                () => setResolvedOpen(true),
-                              );
-                            },
-                            onError: review.action.setError,
-                            onStageReady: (h) => {
-                              stageHandle = h;
-                            },
-                            onRequestStageFullscreen: () => void toggleStageFullscreen(),
-                          }}
+                          changeID={props.changeID}
+                          view={cur()}
+                          readOnly={review.readOnly()}
+                          busy={review.action.busy()}
+                          active={
+                            props.active !== false && props.stageVisible !== false && !isPreview()
+                          }
+                          seekRequest={seekRequest()}
+                          stageShell={() => stageShell}
+                          onSubmitFeedback={(text, capture) =>
+                            review.createFeedback({ body: text, kind: "thread", capture })
+                          }
+                          onFocusFeedback={(item) => void focusFeedback(item)}
+                          onError={review.action.setError}
+                          onToggleFullscreen={() => void toggleStageFullscreen()}
                         />
                       </Match>
                     </Switch>
@@ -565,85 +403,62 @@ export function ReviewPanel(props: {
                       <h3 class="m-0 font-sans text-xs font-semibold text-ink">
                         {t("common.feedback")}
                       </h3>
-                      <Show when={openItems().length > 0}>
-                        <span class="inline-flex min-w-4 items-center justify-center rounded-pill bg-metadata px-1.5 py-0 font-mono text-[11px] font-medium leading-[1.4] tabular-nums text-ink-muted">
+                      {openItems().length > 0 && (
+                        <span class="inline-flex min-w-4 items-center justify-center rounded-pill bg-metadata px-1.5 font-mono text-[11px] font-medium tabular-nums text-ink-muted">
                           {openItems().length}
                         </span>
-                      </Show>
-                      <Show when={review.readOnly()}>
+                      )}
+                      {review.readOnly() && (
                         <span class="inline-flex items-center rounded-pill border border-line-subtle bg-subpane px-2 py-0.5 text-[11px] font-medium text-ink-faint">
                           {t("common.readOnly")}
                         </span>
-                      </Show>
+                      )}
                     </div>
-                    <div class="inline-flex items-center gap-3">
-                      <Show when={resolvedItems().length > 0}>
-                        <button
-                          type="button"
-                          class="review-text-action cursor-pointer border-0 bg-transparent p-0 font-sans text-xs font-medium tabular-nums text-ink-muted hover:text-ink"
-                          aria-expanded={resolvedOpen() ? "true" : "false"}
-                          onClick={() => setResolvedOpen((v) => !v)}
-                        >
-                          {t(
-                            resolvedOpen()
-                              ? "workspace.reviewHideResolvedCount"
-                              : "workspace.reviewResolvedCount",
-                            { count: resolvedItems().length },
-                          )}
-                        </button>
-                      </Show>
-                      <Show when={!props.hideRevisionAction ? revisionAction() : undefined}>
-                        {(rev) => (
-                          <Button
-                            variant="primary"
-                            size="sm"
-                            class="whitespace-nowrap tabular-nums"
-                            disabled={rev().disabled}
-                            title={rev().disabledReason}
-                            onClick={() => rev().request()}
-                          >
-                            {t(
-                              rev().sending
-                                ? "common.requestingChangesCount"
-                                : "common.requestChangesCount",
-                              { count: rev().count },
-                            )}
-                          </Button>
+                    <Show when={resolvedItems().length > 0}>
+                      <button
+                        type="button"
+                        class="review-text-action cursor-pointer border-0 bg-transparent p-0 font-sans text-xs font-medium tabular-nums text-ink-muted hover:text-ink"
+                        aria-expanded={resolvedOpen() ? "true" : "false"}
+                        onClick={() => setResolvedOpen((v) => !v)}
+                      >
+                        {t(
+                          resolvedOpen()
+                            ? "workspace.reviewHideResolvedCount"
+                            : "workspace.reviewResolvedCount",
+                          { count: resolvedItems().length },
                         )}
-                      </Show>
-                    </div>
+                      </button>
+                    </Show>
                   </header>
                 </Show>
-                <Show
-                  when={
-                    !review.readOnly() && !floatingPinned() && composerPhase().kind !== "marking"
-                  }
-                >
+                <Show when={!review.readOnly()}>
                   <ReviewComposer
                     variant="inline"
                     attachmentScopeKey={`feedback:${props.changeID}:general`}
                     body={body()}
                     busy={review.action.busy()}
                     locked={false}
-                    active={showComposer() && !floatingPinned()}
+                    active={false}
                     placeholder={t("workspace.reviewInlineGeneralPlaceholder")}
                     onBody={setBody}
-                    onSubmit={(e) => {
-                      setComposerPhase((prev) => ({ kind: "closed", position: prev.position }));
-                      void submitFeedback(e);
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      const text = body().trim();
+                      if (!text || review.action.busy()) return;
+                      if (await review.createFeedback({ body: text, kind: "thread" })) setBody("");
                     }}
                     onCancel={() => setBody("")}
                     onDismiss={() => setBody("")}
                   />
                 </Show>
                 <div class="review-feedback-list [&>.review-feedback:first-child]:pt-1">
-                  <For each={openItems()} keyed={(item) => item.id}>
-                    {(item) => feedbackRow(item, currentView())}
+                  <For each={openItems()} keyed={(i) => i.id}>
+                    {(item) => feedbackRow(item, cur())}
                   </For>
                   <Show when={resolvedOpen() && resolvedItems().length > 0}>
                     <div class="review-resolved opacity-80">
-                      <For each={resolvedItems()} keyed={(item) => item.id}>
-                        {(item) => feedbackRow(item, currentView())}
+                      <For each={resolvedItems()} keyed={(i) => i.id}>
+                        {(item) => feedbackRow(item, cur())}
                       </For>
                     </div>
                   </Show>

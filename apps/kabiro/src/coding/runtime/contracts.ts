@@ -2,7 +2,6 @@ import { z } from "zod";
 import { optionalEnum, optionalString } from "#domain/schema-primitives";
 
 export const runtimeAttemptSchema = z.object({
-  computeWait: optionalString,
   id: z.string(),
   projectId: z.string(),
   changeId: optionalString,
@@ -18,7 +17,6 @@ export const runtimeAttemptSchema = z.object({
   createdAt: optionalString,
   updatedAt: optionalString,
   readyAt: optionalString,
-  appReadyAt: z.record(z.string(), z.string()).optional(),
   native: z
     .object({
       engine: z.literal("substrate"),
@@ -65,17 +63,15 @@ export type RuntimeAttemptView = {
   workspaceId: string | null;
   workspaceKind: "personal" | "ticket" | null;
   ownerUserId: string | null;
-  generation: string;
+  generation?: string;
   revision: string;
   runtimeKind: "personal" | "ticket" | "staging" | "verification" | "publication" | null;
   currentStaging?: boolean;
   state: string;
-  computeWait?: string | null;
   failure: string | null;
   createdAt: string;
   updatedAt: string;
   readyAt?: string | null;
-  appReadyAt?: Record<string, string>;
   native?: {
     engine: "substrate";
     actorUID?: string;

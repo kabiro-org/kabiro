@@ -317,7 +317,7 @@ test.concurrent("Built-in Edge supports local CA, ACME DNS-01, operator secret, 
   const cfg = edgeCfg(le);
   expectAt(cfg.s, { "entryPoints.websecure.address": ":8443", "entryPoints.ssh.address": ":2222" });
   expectAt(cfg.d, {
-    "http.routers.kabiro.middlewares": undefined,
+    "http.routers.kabiro.middlewares": ["compress"],
     "http.routers.forgejo.middlewares": ["compress"],
     "tcp.services.ssh.loadBalancer.servers.0.address": "portable-ssh.kabiro-proof.svc:2222",
     "tls.certificates.0.certFile": "/run/traefik/tls/tls.crt",

@@ -29,7 +29,6 @@ export async function disableStarterSkillsIn(
       userId: null,
       role: c.role,
       state: "disable" as const,
-      revisionId: null,
       version: 1,
       createdBy: userID,
     }));

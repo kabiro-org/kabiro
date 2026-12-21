@@ -24,7 +24,6 @@ export type ConversationRow = {
   space: NonTicketConversationSpace;
   mode: ConversationMode;
   version: number;
-  contextId?: string | undefined;
 };
 
 export type Citation = z.infer<typeof sourceCitationInput>;
@@ -182,7 +181,6 @@ export async function appendConversationEntry(
   conversationID: string,
   entry: Omit<ConversationEntry, "id" | "ordinal" | "createdAt"> & {
     createdBy?: string;
-    contextId?: string;
   },
 ): Promise<ConversationEntry> {
   const conv = await loadConversationMeta(db, conversationID);

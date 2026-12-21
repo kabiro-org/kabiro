@@ -8,7 +8,6 @@ import {
   createOptimistic,
   createProjection,
   createSignal,
-  isPending,
   onCleanup,
   onSettled,
   refresh,
@@ -17,8 +16,6 @@ import {
 } from "solid-js";
 import { createChangeEffect, shallowEqual } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
-
-export { createChangeEffect };
 
 export const SYSTEM_SCOPE_PROJECT_ID = "00000000-0000-0000-0000-000000000000";
 const RECONNECT_MIN_MS = 500;
@@ -313,7 +310,6 @@ export type AsyncReadOptions<T, Scope = string> = {
 
 export type AsyncRead<T> = {
   data: Accessor<T | undefined>;
-  pending: Accessor<boolean>;
   loading: Accessor<boolean>;
   error: Accessor<string>;
   reload: () => Promise<void>;
@@ -455,7 +451,6 @@ export function createAsyncRead<T, Scope = string>(
     data: () => (isActive() && matches(view().scope) ? view().value : undefined),
     error: () => (isActive() && matches(resource().scope) ? resource().error : ""),
     loading,
-    pending: () => isActive() && (loading() || isPending(() => resource())),
     async reload() {
       if (!disposed && untrack(targetState).scope !== undefined) await runReload();
     },

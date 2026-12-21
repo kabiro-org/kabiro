@@ -1,4 +1,5 @@
 import { and, DrizzleQueryError, desc, eq, isNotNull, sql as query, type SQL } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
 import {
@@ -35,6 +36,22 @@ export type AgentController = {
     repair?: boolean,
   ): Promise<unknown>;
 };
+
+const ACTIVE_DELIVERY_STATES = new Set<string>(["building", "verifying", "reviewing", "ready"]);
+export const isActiveDeliveryState = (state: string | null | undefined) =>
+  Boolean(state && ACTIVE_DELIVERY_STATES.has(state));
+export const activeDeliverySql = (alias?: "t") => {
+  const p = alias ? `${alias}.` : "";
+  return query.raw(
+    `${p}trashed_at IS NULL AND ${p}state <> 'cancelled' AND ${p}delivery_state IN ('building','verifying','reviewing','ready')`,
+  );
+};
+export const activeDeliveryStateSql = query.raw(
+  `delivery_state IN ('building','verifying','reviewing','ready')`,
+);
+export const preDeliverySql = query.raw(`delivery_state NOT IN ('delivering','delivered')`);
+export const isReviewReady = (r: { state: string; hasBlockingFindings: boolean }) =>
+  r.state === "passed" || (r.state === "incomplete" && !r.hasBlockingFindings);
 
 const isoOpt = (v: Date | string | null | undefined): string | undefined =>
   v == null ? undefined : v instanceof Date ? v.toISOString() : v;
@@ -154,18 +171,19 @@ export async function loadDeliveryState(db: DbExecutor, ticketID: string) {
       (SELECT count(*)::int FROM kabiro.review_feedback rf WHERE rf.ticket_id=t.id AND rf.kind='thread' AND rf.state<>'resolved') AS "openReviewThreads",
       v.id AS "verId", v.commit_sha AS "verCommitSHA", v.state AS "verState",
       v.summary AS "verSummary", v.diagnosis AS "verDiagnosis", v.action_run_url AS "verActionRunUrl",
-      v.runner_id::text AS "verRunnerID", v.actor_name AS "verActorName", v.actor_state AS "verActorState",
+      v.runner_id::text AS "verRunnerID", vw.actor_name AS "verActorName", vw.state AS "verActorState",
       v.review_id AS "revId", v.review_state AS "revState", v.review_result AS "revResult"
     FROM kabiro.ticket t
     JOIN kabiro.project p ON p.id=t.project_id
     LEFT JOIN kabiro.workspace w ON w.ticket_id=t.id AND w.kind='ticket'
     LEFT JOIN LATERAL (
-      SELECT id, commit_sha, state, summary, diagnosis, action_run_url, runner_id, actor_name, actor_state,
+      SELECT id, commit_sha, state, summary, diagnosis, action_run_url, runner_id,
         review_id, review_state, review_result
       FROM kabiro.verification
       WHERE ticket_id=t.id AND commit_sha=t.head_sha
       ORDER BY created_at DESC LIMIT 1
     ) v ON t.head_sha IS NOT NULL
+    LEFT JOIN kabiro.workspace vw ON vw.id=v.id
     WHERE t.id=${ticketID} AND t.branch_name IS NOT NULL
     LIMIT 1`);
   if (!r) return null;
@@ -234,9 +252,14 @@ export function assertReadyForDelivery(
   params: { commitSHA: string; baseSHA: string },
 ) {
   const [v, r] = [s?.verification, s?.latestReview];
-  const passes =
-    r && (r.state === "passed" || (r.state === "incomplete" && !r.hasBlockingFindings));
-  if (!s || !v || v.commitSHA !== params.commitSHA || v.state !== "succeeded" || !passes)
+  if (
+    !s ||
+    !v ||
+    v.commitSHA !== params.commitSHA ||
+    v.state !== "succeeded" ||
+    !r ||
+    !isReviewReady(r)
+  )
     throw new IneligibleCommitError();
   if (s.baseSHA !== params.baseSHA) throw new IneligibleCommitError();
   if (
@@ -254,8 +277,7 @@ export function assertReadyForDelivery(
     s.trashed ||
     s.ticketState === "cancelled" ||
     s.hasActiveTurn ||
-    !s.deliveryState ||
-    ["delivering", "delivered", "failed"].includes(s.deliveryState) ||
+    !isActiveDeliveryState(s.deliveryState) ||
     s.commitSHA !== v.commitSHA
   )
     throw new CommandError(
@@ -270,14 +292,10 @@ export const listReconcilableChanges = (db: DbExecutor) =>
     SELECT DISTINCT t.id, t.project_id AS "projectID", t.created_at AS "createdAt"
     FROM kabiro.ticket t
     WHERE EXISTS(
-        SELECT 1 FROM kabiro.verification v
-        WHERE v.ticket_id=t.id AND (v.runner_id IS NOT NULL OR v.actor_state IN ('starting','ready'))
+      SELECT 1 FROM kabiro.verification v LEFT JOIN kabiro.workspace vw ON vw.id=v.id
+      WHERE v.ticket_id=t.id AND (v.runner_id IS NOT NULL OR vw.state IN ('starting','ready'))
       )
-      OR (
-        t.branch_name IS NOT NULL AND t.head_sha IS NOT NULL AND t.trashed_at IS NULL
-        AND t.state <> 'cancelled'
-        AND t.delivery_state IN ('building','verifying','reviewing','ready')
-      )
+      OR (t.branch_name IS NOT NULL AND t.head_sha IS NOT NULL AND ${activeDeliverySql("t")})
     ORDER BY t.created_at ASC, t.id ASC`);
 
 const JOB_STATUSES = new Set<VerificationJobView["status"]>([
@@ -364,12 +382,14 @@ export async function loadDeliverySummaries(
   filter?: SQL,
   listOrder = false,
 ): Promise<TicketDeliverySummary[]> {
+  const vw = alias(workspace, "ver_workspace");
   const latestVer = db
     .select({
       state: verification.state,
-      actorState: verification.actorState,
+      actorState: query<WorkspaceState | null>`${vw.state}`.as("actor_state"),
     })
     .from(verification)
+    .leftJoin(vw, eq(vw.id, verification.id))
     .where(
       and(
         eq(verification.ticketId, ticketTable.id),
@@ -451,10 +471,7 @@ export function buildDeliveryView(s: DeliveryState): DeliveryView {
   const r = s.latestReview;
   const diag = v?.diagnosis ?? null;
   const active =
-    !s.trashed &&
-    s.ticketState !== "cancelled" &&
-    s.deliveryState !== null &&
-    !["delivering", "delivered", "failed"].includes(s.deliveryState);
+    !s.trashed && s.ticketState !== "cancelled" && isActiveDeliveryState(s.deliveryState);
   const failedActor = Boolean(v && ACTIVE_VER_STATES.has(v.state) && v.actorState === "failed");
   const checksRetry = Boolean(
     active &&

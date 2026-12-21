@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
+import { createStickToBottom } from "@ui-sdk/core";
 import { type Accessor, createSignal, onCleanup, Show, untrack, useContext } from "solid-js";
-import type { StudioFocus } from "#domain/conversation";
 import type { TicketDeliverySummary } from "../../coding/delivery/contracts";
 import { insertDictatedText } from "../../integrations/voice/voice-input";
 import { restoreAttachmentContent } from "../../planning/attachments/composer";
@@ -10,16 +10,13 @@ import { t } from "../i18n/client";
 import {
   COMPOSER_INPUT_SHELL_BASE_CLASS,
   COMPOSER_TEXTAREA_CLASS,
+  composerKeyDown,
   joinClass,
   MentionContext,
+  resizeComposer,
 } from "../ui/client";
 import { IconBox, type IconName } from "../ui/icon";
 import { Textarea } from "../ui/input";
-import { composerKeyDown, followConversation, resizeComposer } from "./kabiro-agent-state";
-import { StudioFocusChip } from "./studio-focus-chip";
-import { DOCK_DRAG_MIME } from "./top-dock";
-
-export { composerKeyDown, resizeComposer };
 
 export const STOP_PILL_CLASS =
   "agent-control inline-flex items-center justify-center gap-1 h-7 min-h-7 flex-none rounded-pill border border-line-subtle bg-subpane px-2 text-xs text-ink-muted cursor-pointer transition-colors hover:border-line-danger hover:bg-danger-surface hover:text-danger [&>svg]:size-3 max-[760px]:min-w-11 max-[760px]:min-h-11 pointer-coarse:min-w-11 pointer-coarse:min-h-11";
@@ -104,19 +101,6 @@ export const ChatEmptyState = (props: {
   </div>
 );
 
-export const ComposerFocusStrip = (props: {
-  focus: StudioFocus | undefined;
-  onClear?: (() => void) | undefined;
-}) => (
-  <Show when={props.focus}>
-    {(focus) => (
-      <div class="flex items-center gap-1.5 border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-window)_42%,transparent)] px-3 py-1.5">
-        <StudioFocusChip focus={focus()} onClear={props.onClear} />
-      </div>
-    )}
-  </Show>
-);
-
 export function ChatScrollViewport(props: {
   resetKey: string;
   ariaLive?: "polite" | "off" | undefined;
@@ -127,7 +111,9 @@ export function ChatScrollViewport(props: {
     void props.resetKey;
     return true;
   });
-  let scroller: ReturnType<typeof followConversation> | undefined;
+  let scroller:
+    | { scrollToBottom: (behavior?: ScrollBehavior) => void; dispose: () => void }
+    | undefined;
   onCleanup(() => {
     scroller?.dispose();
     scroller = undefined;
@@ -144,7 +130,20 @@ export function ChatScrollViewport(props: {
             aria-live={props.ariaLive}
             ref={(el) => {
               scroller?.dispose();
-              scroller = followConversation(el, { onAtBottomChange: setAtBottom });
+              const stick = createStickToBottom({
+                threshold: 24,
+                initial: true,
+                onChange: (s) => setAtBottom(s.following || s.atBottom),
+              });
+              const dispose = stick.connect(el);
+              stick.scrollToBottom({ behavior: "instant" });
+              scroller = {
+                scrollToBottom(behavior: ScrollBehavior = "smooth") {
+                  setAtBottom(true);
+                  stick.scrollToBottom({ behavior });
+                },
+                dispose,
+              };
             }}
           >
             {props.children}
@@ -262,9 +261,3 @@ export function setTextareaValue(
   if (options?.moveCaretToEnd) textarea.setSelectionRange(value.length, value.length);
   if (options?.resize !== false) resizeComposer(textarea);
 }
-
-export const hasDockDragType = (e: DragEvent): boolean =>
-  Boolean(
-    e.dataTransfer?.types &&
-      Array.from(e.dataTransfer.types).some((v) => v.toLowerCase() === DOCK_DRAG_MIME),
-  );

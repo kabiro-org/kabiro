@@ -4,7 +4,6 @@ export {
   projectAuthorityIn,
   projectDevelopmentAuthorityIn,
   requireChangeAccessIn,
-  requireChangeIn,
   requireRuntimeIn,
   requireSystemManagerIn,
 } from "./authority";

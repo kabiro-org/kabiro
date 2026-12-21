@@ -39,6 +39,7 @@ export function segment(value: string) {
 
 export const repositoryPath = (repo: ForgeRepository) =>
   `repos/${segment(repo.owner)}/${segment(repo.name)}`;
+export const actionsPath = (repo: ForgeRepository) => `${repositoryPath(repo)}/actions`;
 export const encodeRepoFilePath = (path: string) =>
   path.split("/").filter(Boolean).map(segment).join("/");
 export const hasInvalidRelativePath = (path: string) =>

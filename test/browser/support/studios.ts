@@ -4,7 +4,7 @@ import type {
   EnvironmentWrite,
   ReleaseSettingsView,
 } from "#domain/project";
-import { mockKabiroFunctions } from "../../fixtures/server-functions";
+import { mockKabiroRpc } from "../../fixtures/rpc";
 import { unavailableWorkspaceMocks } from "./browser-seed";
 
 export async function installDevExSettingsMocks(page: Page, projectID: string) {
@@ -38,7 +38,7 @@ export async function installDevExSettingsMocks(page: Page, projectID: string) {
     variables: savedEnvVars,
   });
 
-  await mockKabiroFunctions(page, {
+  await mockKabiroRpc(page, {
     workspaces: unavailableWorkspaceMocks("Compute is outside this UI fixture."),
     environments: {
       get: async (targetProjectID, _actor, scope) => {
@@ -74,7 +74,7 @@ export async function installDevExSettingsMocks(page: Page, projectID: string) {
               id: releaseID,
               version: input.version,
               commitSHA: input.commitSHA,
-              state: "pending",
+              state: "running",
               notes: input.notes,
               createdAt: new Date().toISOString(),
               publishedAt: null,

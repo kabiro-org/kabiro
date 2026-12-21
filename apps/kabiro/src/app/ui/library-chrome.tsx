@@ -1,17 +1,14 @@
 import type { JSX } from "@solidjs/web";
-import { For, Show } from "solid-js";
+import { For, Repeat, Show } from "solid-js";
 import type { SkillRole, SkillScope } from "#domain/skills-and-mcp";
 import { t } from "../i18n/client";
 import { Checkbox } from "./checkbox";
 import { Icon } from "./icon";
 import { Input } from "./input";
+import { Popover, PopoverContent, PopoverTrigger } from "./popover";
 import { ChoiceSelect } from "./select";
 import {
-  GALLERY_GRID_CLASS,
-  LibraryFilterPopover,
   SettingsAuthorityBadge,
-  SettingsGallerySkeleton,
-  SettingsScopeBarSkeleton,
   type SettingsScopeOption,
   SettingsScopeTabs,
 } from "./settings-controls";
@@ -19,10 +16,21 @@ import { WorkspaceActionBar } from "./workspace-actions";
 
 const PANE_SCROLL =
   "min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-1 [scrollbar-color:var(--line-strong)_transparent] [scrollbar-width:thin] [&[hidden]]:hidden!";
+const GALLERY_GRID = {
+  skills:
+    "grid grid-cols-4 items-start gap-x-5 gap-y-6 @max-[680px]/skill-library:grid-cols-3 @max-[440px]/skill-library:grid-cols-2 @max-[440px]/skill-library:gap-x-4",
+  mcp: "grid grid-cols-3 items-start gap-x-5 gap-y-6 @max-[680px]/skill-library:grid-cols-2 @max-[440px]/skill-library:gap-x-4 @max-[360px]/skill-library:grid-cols-1",
+} as const;
+const AUTHORITY_META = {
+  system: ["settingsOps.authorityKabiroLabel", "settingsOps.authorityKabiroDetail"],
+  project: ["settingsOps.authorityProjectLabel", "settingsOps.authorityProjectDetail"],
+  personal: ["settingsOps.authorityPersonalLabel", "settingsOps.authorityPersonalDetail"],
+} as const;
+
 export const LIBRARY_SCREEN_CLASS = `skill-editor-screen ${PANE_SCROLL}`;
 export const LIBRARY_GALLERY_CLASS = {
-  skills: `skill-gallery ${GALLERY_GRID_CLASS.skills}`,
-  mcp: `skill-gallery mcp-gallery ${GALLERY_GRID_CLASS.mcp}`,
+  skills: `skill-gallery ${GALLERY_GRID.skills}`,
+  mcp: `skill-gallery mcp-gallery ${GALLERY_GRID.mcp}`,
 } as const;
 
 export type LibraryFilterState = {
@@ -218,40 +226,45 @@ export const LibraryHeader = (props: {
           onValueChange={props.onQuery}
         />
       </label>
-      <LibraryFilterPopover
-        open={props.filtersOpen}
-        onOpenChange={props.onFiltersOpen}
-        label={
-          props.filterCount > 0
-            ? t("settingsOps.filterWithCount", { count: props.filterCount })
-            : t("settingsOps.filter")
-        }
-      >
-        <LibraryFilterSelect
-          label={t("settingsOps.filterOwnership")}
-          value={props.owner}
-          options={[
-            { value: "all", label: t("settingsOps.filterAllOwners") },
-            ...(props.includePersonalOwner !== false
-              ? [{ value: "personal", label: t("settingsOps.scopeOnlyMe") }]
-              : []),
-            { value: "project", label: t("common.project") },
-            { value: "system", label: t("common.brandName") },
-          ]}
-          onChange={props.onOwner}
-        />
-        <LibraryFilterSelect
-          label={t("settingsOps.filterWorkType")}
-          value={props.workType}
-          options={[
-            { value: "all", label: t("settingsOps.filterAllWorkTypes") },
-            { value: "planning", label: t("common.planning") },
-            { value: "build", label: t("common.build") },
-          ]}
-          onChange={props.onWorkType}
-        />
-        {props.extraFilters}
-      </LibraryFilterPopover>
+      <div class="skill-filter-control">
+        <Popover open={props.filtersOpen} onOpenChange={props.onFiltersOpen}>
+          <PopoverTrigger class="workspace-action skill-filter-toggle whitespace-nowrap">
+            {props.filterCount > 0
+              ? t("settingsOps.filterWithCount", { count: props.filterCount })
+              : t("settingsOps.filter")}
+          </PopoverTrigger>
+          <PopoverContent
+            align="end"
+            sideOffset={8}
+            class="skill-filter-options grid w-[min(280px,calc(100vw-24px))] gap-3 rounded-sm p-3 shadow-float"
+          >
+            <LibraryFilterSelect
+              label={t("settingsOps.filterOwnership")}
+              value={props.owner}
+              options={[
+                { value: "all", label: t("settingsOps.filterAllOwners") },
+                ...(props.includePersonalOwner !== false
+                  ? [{ value: "personal", label: t("settingsOps.scopeOnlyMe") }]
+                  : []),
+                { value: "project", label: t("common.project") },
+                { value: "system", label: t("common.brandName") },
+              ]}
+              onChange={props.onOwner}
+            />
+            <LibraryFilterSelect
+              label={t("settingsOps.filterWorkType")}
+              value={props.workType}
+              options={[
+                { value: "all", label: t("settingsOps.filterAllWorkTypes") },
+                { value: "planning", label: t("common.planning") },
+                { value: "build", label: t("common.build") },
+              ]}
+              onChange={props.onWorkType}
+            />
+            {props.extraFilters}
+          </PopoverContent>
+        </Popover>
+      </div>
     </div>
   </header>
 );
@@ -377,7 +390,7 @@ export const LibraryDetailShell = (props: {
   </section>
 );
 
-export function LibraryBrowserShell(props: {
+export const LibraryBrowserShell = (props: {
   variant: "skills" | "mcp";
   hidden: boolean;
   detailOpen: boolean;
@@ -397,78 +410,79 @@ export function LibraryBrowserShell(props: {
   afterGallery?: JSX.Element | undefined;
   detail?: JSX.Element | undefined;
   children: JSX.Element;
-}) {
-  const authority = () =>
-    props.scopeValue === "system"
-      ? {
-          label: t("settingsOps.authorityKabiroLabel"),
-          tone: "system" as const,
-          detail: t("settingsOps.authorityKabiroDetail"),
-        }
-      : props.scopeValue === "project"
-        ? {
-            label: t("settingsOps.authorityProjectLabel"),
-            tone: "project" as const,
-            detail: t("settingsOps.authorityProjectDetail", {
-              project: props.projectName ?? t("common.thisProjectLower"),
-            }),
-          }
-        : {
-            label: t("settingsOps.authorityPersonalLabel"),
-            tone: "personal" as const,
-            detail: t("settingsOps.authorityPersonalDetail"),
-          };
-  return (
-    <div
-      class="skill-library-browser flex min-h-0 flex-1 flex-col gap-0 [&[hidden]]:hidden!"
-      hidden={props.hidden}
-    >
-      <Show
-        when={props.scopeVisible}
-        fallback={
-          <Show when={props.scopeSkeleton}>
-            <SettingsScopeBarSkeleton />
-          </Show>
-        }
-      >
-        <Show when={props.scopeOptions.length > 1}>
-          <div class="skill-library-context mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-line-subtle pb-3">
-            <SettingsScopeTabs
-              label={props.scopeLabel}
-              options={props.scopeOptions}
-              value={props.scopeValue}
-              onChange={props.onScopeChange}
-            />
-            <SettingsAuthorityBadge {...authority()} />
+}) => (
+  <div
+    class="skill-library-browser flex min-h-0 flex-1 flex-col gap-0 [&[hidden]]:hidden!"
+    hidden={props.hidden}
+  >
+    <Show
+      when={props.scopeVisible && props.scopeOptions.length > 1}
+      fallback={
+        <Show when={!props.scopeVisible && props.scopeSkeleton}>
+          <div
+            class="mb-4 flex min-h-[42px] items-center justify-between border-b border-line-subtle pb-3"
+            aria-hidden="true"
+          >
+            <span class="settings-skeleton-bar h-8 w-56 rounded-pill" />
           </div>
         </Show>
-      </Show>
-      <div class="skill-library-layout flex min-h-0 flex-1 flex-col">
-        <div class={`skill-gallery-scroll ${PANE_SCROLL}`} hidden={props.detailOpen}>
-          <Show when={props.loaded} fallback={<SettingsGallerySkeleton variant={props.variant} />}>
-            <section
-              class={LIBRARY_GALLERY_CLASS[props.variant]}
-              aria-label={props.galleryAriaLabel}
-            >
-              {props.children}
-            </section>
-          </Show>
-          <Show when={props.showEmpty}>
-            <div class="skill-library-empty grid justify-items-start gap-3 py-6">
-              <h3>{props.emptyTitle}</h3>
-              <p>{props.emptyBody}</p>
-              <button type="button" class="quiet-button" onClick={() => props.onClearFilters()}>
-                {t("common.clearFilters")}
-              </button>
-            </div>
-          </Show>
-          {props.afterGallery}
-        </div>
-        {props.detail}
+      }
+    >
+      <div class="skill-library-context mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-line-subtle pb-3">
+        <SettingsScopeTabs
+          label={props.scopeLabel}
+          options={props.scopeOptions}
+          value={props.scopeValue}
+          onChange={props.onScopeChange}
+        />
+        <SettingsAuthorityBadge
+          tone={props.scopeValue}
+          label={t(AUTHORITY_META[props.scopeValue][0])}
+          detail={t(
+            AUTHORITY_META[props.scopeValue][1],
+            props.scopeValue === "project"
+              ? { project: props.projectName ?? t("common.thisProjectLower") }
+              : undefined,
+          )}
+        />
       </div>
+    </Show>
+    <div class="skill-library-layout flex min-h-0 flex-1 flex-col">
+      <div class={`skill-gallery-scroll ${PANE_SCROLL}`} hidden={props.detailOpen}>
+        <Show
+          when={props.loaded}
+          fallback={
+            <div class={GALLERY_GRID[props.variant]} aria-busy="true">
+              <Repeat count={props.variant === "skills" ? 8 : 6}>
+                {() => (
+                  <span
+                    class={`settings-skeleton-bar w-full ${props.variant === "skills" ? "aspect-[3/4] rounded-xs" : "aspect-[3/2] rounded-sm"}`}
+                    aria-hidden="true"
+                  />
+                )}
+              </Repeat>
+            </div>
+          }
+        >
+          <section class={LIBRARY_GALLERY_CLASS[props.variant]} aria-label={props.galleryAriaLabel}>
+            {props.children}
+          </section>
+        </Show>
+        <Show when={props.showEmpty}>
+          <div class="skill-library-empty grid justify-items-start gap-3 py-6">
+            <h3>{props.emptyTitle}</h3>
+            <p>{props.emptyBody}</p>
+            <button type="button" class="quiet-button" onClick={() => props.onClearFilters()}>
+              {t("common.clearFilters")}
+            </button>
+          </div>
+        </Show>
+        {props.afterGallery}
+      </div>
+      {props.detail}
     </div>
-  );
-}
+  </div>
+);
 
 export const LibraryStatusFooter = (props: {
   statusText: string;
@@ -479,26 +493,20 @@ export const LibraryStatusFooter = (props: {
   onRetry: () => void;
 }) => (
   <>
-    <Show when={props.errorText}>
+    <Show when={props.errorText || props.actionError}>
       <div class="skill-library-error mt-3 flex flex-wrap items-center gap-3 text-danger">
-        <p role="alert">{props.errorText}</p>
-        <button
-          type="button"
-          class="quiet-button"
-          disabled={props.retryDisabled}
-          onClick={() => props.onRetry()}
-        >
-          {props.retryLabel}
-        </button>
+        <p role="alert">{props.errorText || props.actionError}</p>
+        <Show when={props.errorText}>
+          <button
+            type="button"
+            class="quiet-button"
+            disabled={props.retryDisabled}
+            onClick={() => props.onRetry()}
+          >
+            {props.retryLabel}
+          </button>
+        </Show>
       </div>
-    </Show>
-    <Show when={props.actionError}>
-      <p
-        class="skill-library-error mt-3 mb-3 flex flex-wrap items-center gap-3 text-danger"
-        role="alert"
-      >
-        {props.actionError}
-      </p>
     </Show>
     <p role="status" class="skill-library-status text-ink-muted not-empty:mt-3">
       {props.statusText}

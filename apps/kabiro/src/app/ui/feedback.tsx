@@ -114,12 +114,12 @@ export function SaveFeedback(props: { state: SaveFeedbackState }) {
     },
   );
   const eff = () => (props.state === "saved" && expired() ? "idle" : props.state);
-  const msg = () => {
-    const k = SAVE_KEYS[eff()];
-    return k ? t(k) : "";
+  const message = () => {
+    const key = SAVE_KEYS[eff()];
+    return key ? t(key) : "";
   };
   return (
-    <Feedback class="save-feedback min-w-[5.5rem]" state={SAVE_STATE[eff()]} message={msg()} />
+    <Feedback class="save-feedback min-w-[5.5rem]" state={SAVE_STATE[eff()]} message={message()} />
   );
 }
 
@@ -179,12 +179,12 @@ export function CopyButton(props: {
 }
 
 const CHUNK_ERROR_RE =
-  /failed to fetch dynamically imported module|importing a module script failed|error loading dynamically imported module|loading chunk|chunkloaderror|updating|new version|server function/i;
+  /failed to fetch dynamically imported module|importing a module script failed|error loading dynamically imported module|loading chunk|chunkloaderror|updating|new version/i;
 const isChunkLoadError = (cause: unknown) =>
   CHUNK_ERROR_RE.test(cause instanceof Error ? cause.message : String(cause ?? ""));
 
 export function tryChunkReload(err: unknown): boolean {
-  if (typeof window === "undefined" || !isChunkLoadError(err)) return false;
+  if (!isChunkLoadError(err)) return false;
   try {
     const key = "kabiro:chunk-reload";
     if (Date.now() - Number(sessionStorage.getItem(key) ?? "0") > 15_000) {

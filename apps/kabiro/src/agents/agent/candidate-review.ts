@@ -12,11 +12,11 @@ import {
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { CommandError } from "../../shared/command-error";
-import { runBounded } from "../../shared/run-bounded";
 import { activeRuns } from "../active-runs";
 
 type ReviewForgeClient = ReturnType<typeof createForgejoClient>;
 type Inventory = Array<{ path: string; sha: string; size: number }>;
+type ScenarioRow = Record<string, unknown>;
 type ReviewScope = {
   id: string;
   ticketID: string;
@@ -25,11 +25,10 @@ type ReviewScope = {
   repositoryURL: string;
   criteria: number;
   result: unknown;
+  scenarios: ScenarioRow[];
   previousSHA: string | null;
-  attemptID: string;
 };
 type ReviewCall = ReturnType<typeof candidateReviewCallInput.parse>;
-type ScenarioRow = Record<string, unknown>;
 
 const MAX_FILE_BYTES = 1_048_576;
 const asRows = (v: unknown): ScenarioRow[] => (Array.isArray(v) ? (v as ScenarioRow[]) : []);
@@ -102,10 +101,8 @@ function applyScenarioCall(
 
 export function createCandidateReviewController(
   database: ReturnType<typeof createDatabase>,
-  forgeOrOptions?: ReviewForgeClient | { forge?: ReviewForgeClient },
+  forge?: ReviewForgeClient,
 ) {
-  const forge =
-    forgeOrOptions && "listFiles" in forgeOrOptions ? forgeOrOptions : forgeOrOptions?.forge;
   const reqForge = () => {
     if (!forge) throw new CommandError("unavailable", "Review repository reader is not configured");
     return forge;
@@ -143,7 +140,7 @@ export function createCandidateReviewController(
     return content;
   };
 
-  function matchLines(
+  function scanLines(
     path: string,
     content: string,
     q: string,
@@ -166,26 +163,23 @@ export function createCandidateReviewController(
   ) {
     const { revision, pathPrefix, offset, startLine, query: q } = args;
     const rev = await listRev(scope, revision);
+    const repo = repoOf(scope);
     const files = rev.files
       .filter((f) => f.path.startsWith(pathPrefix))
       .sort((a, b) => a.path.localeCompare(b.path));
-    const slice = files.slice(offset, offset + 40);
+    const slice = files.slice(offset, offset + 10);
     const matches: Array<{ path: string; line: number; text: string }> = [];
     const skipped: string[] = [];
-    const contents = new Map<string, string>();
-    await runBounded(
-      slice.filter((f) => f.size <= MAX_FILE_BYTES),
-      8,
-      async (f) => {
-        contents.set(f.path, await reqForge().getFile(repoOf(scope), f.path, rev.sha));
-      },
-    );
     for (let i = 0; i < slice.length && matches.length < 100; i++) {
       const f = slice[i];
       if (!f) break;
-      const content = contents.get(f.path);
-      if (!content || content.includes("\0")) skipped.push(f.path);
-      else matchLines(f.path, content, q, i === 0 ? startLine - 1 : 0, matches);
+      if (f.size > MAX_FILE_BYTES) {
+        skipped.push(f.path);
+        continue;
+      }
+      const content = await reqForge().getFile(repo, f.path, rev.sha);
+      if (content.includes("\0")) skipped.push(f.path);
+      else scanLines(f.path, content, q, i === 0 ? startLine - 1 : 0, matches);
     }
     return {
       revision,
@@ -220,32 +214,22 @@ export function createCandidateReviewController(
           .join("\n"),
       };
     }
-    if (call.name === "review_diff") {
-      const [beforeRev, cand] = await Promise.all([
-        listRev(scope, call.arguments.comparison),
-        listRev(scope, "candidate"),
-      ]);
-      const p = call.arguments.path;
-      const [bFile, cFile] = [beforeRev.byPath.get(p), cand.byPath.get(p)];
-      if (!bFile && !cFile) throw new CommandError("not-found", "File is absent from the review");
-      const [before, after] = await Promise.all([
-        bFile ? readSource(scope, beforeRev.byPath, p, beforeRev.sha) : "",
-        cFile ? readSource(scope, cand.byPath, p, cand.sha) : "",
-      ]);
-      return createTwoFilesPatch(
-        `base/${p}`,
-        `candidate/${p}`,
-        before,
-        after,
-        beforeRev.sha,
-        cand.sha,
-        { context: 4 },
-      );
-    }
     const [comp, cand] = await Promise.all([
       listRev(scope, call.arguments.comparison),
       listRev(scope, "candidate"),
     ]);
+    if (call.name === "review_diff") {
+      const p = call.arguments.path;
+      const [bFile, cFile] = [comp.byPath.get(p), cand.byPath.get(p)];
+      if (!bFile && !cFile) throw new CommandError("not-found", "File is absent from the review");
+      const [before, after] = await Promise.all([
+        bFile ? readSource(scope, comp.byPath, p, comp.sha) : "",
+        cFile ? readSource(scope, cand.byPath, p, cand.sha) : "",
+      ]);
+      return createTwoFilesPatch(`base/${p}`, `candidate/${p}`, before, after, comp.sha, cand.sha, {
+        context: 4,
+      });
+    }
     const files = [...new Set([...comp.byPath.keys(), ...cand.byPath.keys()])]
       .sort()
       .map((path) => ({
@@ -282,12 +266,13 @@ export function createCandidateReviewController(
       activeRuns.byChange(run.ticketId)?.id !== turnID
     )
       throw new CommandError("conflict", "Independent review authority changed");
-    const { ticketId, reviewId, attemptId, commitSha, baseSha } = run;
+    const { ticketId, reviewId, commitSha, baseSha } = run;
     return database.db.transaction(async (tx) => {
       const [row] = await tx
         .select({
           verificationID: verification.id,
           result: verification.reviewResult,
+          scenarios: verification.reviewScenarios,
           repositoryURL: project.repositoryUrl,
           criteria: query<number>`jsonb_array_length(${ticketRevision.canonicalContent}::jsonb->'acceptanceCriteria')`,
         })
@@ -330,13 +315,13 @@ export function createCandidateReviewController(
         repositoryURL: row.repositoryURL,
         criteria: Number(row.criteria),
         result: row.result,
+        scenarios: asRows(row.scenarios),
         previousSHA: prev?.commitSha ?? null,
-        attemptID: attemptId,
       });
     });
   };
 
-  async function saveReport(turnID: string, scope: ReviewScope, result: CandidateReviewResult) {
+  async function saveReportIn(tx: DbExecutor, scope: ReviewScope, result: CandidateReviewResult) {
     if (
       result.criteria.length !== scope.criteria ||
       result.criteria.some((i) => i.criterion > scope.criteria)
@@ -345,19 +330,17 @@ export function createCandidateReviewController(
         "conflict",
         "Review must cover every approved acceptance criterion exactly once",
       );
-    await authorized(turnID, async (db, current) => {
-      if (current.result) {
-        if (!Bun.deepEquals(current.result, result))
-          throw new CommandError("conflict", "The immutable review report changed");
-        return;
-      }
-      const [saved] = await db
-        .update(verification)
-        .set({ reviewResult: result })
-        .where(and(eq(verification.reviewId, current.id), isNull(verification.reviewResult)))
-        .returning({ ticketId: verification.ticketId });
-      if (saved) await notifyChangeById(db, saved.ticketId);
-    });
+    if (scope.result) {
+      if (!Bun.deepEquals(scope.result, result))
+        throw new CommandError("conflict", "The immutable review report changed");
+      return;
+    }
+    const [saved] = await tx
+      .update(verification)
+      .set({ reviewResult: result })
+      .where(and(eq(verification.reviewId, scope.id), isNull(verification.reviewResult)))
+      .returning({ ticketId: verification.ticketId });
+    if (saved) await notifyChangeById(tx, saved.ticketId);
   }
 
   return {
@@ -381,17 +364,14 @@ export function createCandidateReviewController(
         return;
       const offsetMs = Math.max(0, Math.round(ctx.recordingTimeMs));
       await authorized(turnID, async (tx, current) => {
-        const [rev] = await tx
-          .select({ scenarios: verification.reviewScenarios })
-          .from(verification)
-          .where(eq(verification.reviewId, current.id));
-        const rows = asRows(rev?.scenarios);
-        const idx = rows.findIndex((r) => r["state"] === "active" && r["mediaStartedMs"] == null);
+        const idx = current.scenarios.findIndex(
+          (r) => r["state"] === "active" && r["mediaStartedMs"] == null,
+        );
         if (idx === -1) return;
         await tx
           .update(verification)
           .set({
-            reviewScenarios: rows.map((r, i) =>
+            reviewScenarios: current.scenarios.map((r, i) =>
               i === idx ? { ...r, mediaStartedMs: offsetMs, mediaSessionId: ctx.sessionId } : r,
             ),
           })
@@ -405,24 +385,11 @@ export function createCandidateReviewController(
         await authorized(turnID, async (tx, current) => {
           if (current.result)
             throw new CommandError("conflict", "Review report is already recorded");
-          const [rev] = await tx
-            .select({
-              state: verification.reviewState,
-              result: verification.reviewResult,
-              scenarios: verification.reviewScenarios,
-            })
-            .from(verification)
-            .where(eq(verification.reviewId, current.id));
-          if (!rev || rev.result !== null || !["pending", "running"].includes(rev.state ?? ""))
-            throw new CommandError(
-              "conflict",
-              "Review scenario intent and completed outcome are immutable",
-            );
           await tx
             .update(verification)
             .set({
               reviewScenarios: applyScenarioCall(
-                asRows(rev.scenarios),
+                current.scenarios,
                 call,
                 current.criteria,
                 new Date().toISOString(),
@@ -435,13 +402,13 @@ export function createCandidateReviewController(
           "Case recorded. Continue with the actual observations; do not replay App actions.",
         );
       }
-      const scope = await authorized(turnID, async (_tx, c) => c);
       if (call.name === "review_report") {
-        await saveReport(turnID, scope, call.arguments);
+        await authorized(turnID, (tx, current) => saveReportIn(tx, current, call.arguments));
         return formatText(
           "Review report recorded. End with a brief ordinary summary. Kabiro still requires native settlement, exact checks and human Delivery approval.",
         );
       }
+      const scope = await authorized(turnID, async (_tx, c) => c);
       if (scope.result) throw new CommandError("conflict", "Review report is already recorded");
       return formatText(await runSourceTool(scope, call));
     },

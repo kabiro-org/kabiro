@@ -2,7 +2,6 @@ import type { JSX } from "@solidjs/web";
 import { createStore, createUniqueId, For, Repeat, Show, snapshot, untrack } from "solid-js";
 import { CopyButton } from "./feedback";
 import { Input } from "./input";
-import { Popover, PopoverContent, PopoverTrigger } from "./popover";
 import { Toggle, ToggleGroup } from "./tabs";
 
 const scopeKey = (v: unknown): string =>
@@ -27,19 +26,19 @@ export function createSettingsDraftStore<Draft extends object, Source, Scope = u
       const nextKey = scopeKey(currentScope);
       if (options.scope && nextKey !== lastScopeKey) {
         const previous = lastScope;
-        lastScope = currentScope;
-        lastScopeKey = nextKey;
-        syncedScopeKey = next !== undefined ? nextKey : undefined;
+        [lastScope, lastScopeKey, syncedScopeKey] = [
+          currentScope,
+          nextKey,
+          next !== undefined ? nextKey : undefined,
+        ];
         options.onScopeChange?.(currentScope, previous);
         return { baseline: next, draft: options.toDraft(next) };
       }
       const sameActive = syncedScopeKey === nextKey;
       if (next === undefined) {
-        if (!sameActive) {
-          syncedScopeKey = undefined;
-          return { baseline: undefined, draft: options.toDraft(undefined) };
-        }
-        return;
+        if (sameActive) return;
+        syncedScopeKey = undefined;
+        return { baseline: undefined, draft: options.toDraft(undefined) };
       }
       if (
         sameActive &&
@@ -84,14 +83,7 @@ export type SettingsAuthorityTone = "personal" | "project" | "system" | "readonl
 
 const CARD_SHELL =
   "settings-card grid max-w-[var(--settings-canvas-max,52rem)] min-w-0 bg-transparent [.settings-card+&]:mt-7 [.settings-card+&]:border-t [.settings-card+&]:border-line-subtle [.settings-card+&]:pt-7 [.settings-section+&]:mt-7 [.settings-section+&]:border-t [.settings-section+&]:border-line-subtle [.settings-section+&]:pt-7";
-const CARD_FOOTER =
-  "mt-3 flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-line-subtle pt-3 [.settings-card-body:has(>.settings-rows:last-child)+&]:mt-0 [.settings-card-body:has(>.settings-rows:last-child)+&]:border-t-0";
 
-export const GALLERY_GRID_CLASS = {
-  skills:
-    "grid grid-cols-4 items-start gap-x-5 gap-y-6 @max-[680px]/skill-library:grid-cols-3 @max-[440px]/skill-library:grid-cols-2 @max-[440px]/skill-library:gap-x-4",
-  mcp: "grid grid-cols-3 items-start gap-x-5 gap-y-6 @max-[680px]/skill-library:grid-cols-2 @max-[440px]/skill-library:gap-x-4 @max-[360px]/skill-library:grid-cols-1",
-} as const;
 export const SETTINGS_BODY_CLASS =
   "model-settings-body mx-auto w-full max-w-[calc(var(--settings-canvas-max,52rem)+2*var(--settings-canvas-inline,calc(var(--space-6)+var(--space-1))))] px-[var(--settings-canvas-inline,calc(var(--space-6)+var(--space-1)))] pt-4 pb-8 @max-[760px]/workspace:px-4 @max-[760px]/workspace:pt-3 @max-[760px]/workspace:pb-5";
 
@@ -180,7 +172,7 @@ export const SettingsCard = (props: {
     </Show>
     <div class="settings-card-body grid min-w-0 gap-3 py-0 empty:hidden">{props.children}</div>
     <Show when={props.footer || props.footerHint}>
-      <footer class={["settings-card-footer", CARD_FOOTER]}>
+      <footer class="settings-card-footer mt-3 flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-line-subtle pt-3 [.settings-card-body:has(>.settings-rows:last-child)+&]:mt-0 [.settings-card-body:has(>.settings-rows:last-child)+&]:border-t-0">
         <div class="settings-card-footer-hint min-w-0 flex-[1_1_14rem] text-xs leading-[var(--leading-body)] text-ink-muted">
           {props.footerHint}
         </div>
@@ -214,28 +206,6 @@ export const SettingsCardSkeleton = (props: {
         )}
       </Repeat>
     </div>
-  </div>
-);
-
-export const SettingsScopeBarSkeleton = () => (
-  <div
-    class="mb-4 flex min-h-[42px] items-center justify-between border-b border-line-subtle pb-3"
-    aria-hidden="true"
-  >
-    <span class="settings-skeleton-bar h-8 w-56 rounded-pill" />
-  </div>
-);
-
-export const SettingsGallerySkeleton = (props: { variant: "skills" | "mcp" }) => (
-  <div class={GALLERY_GRID_CLASS[props.variant]} aria-busy="true">
-    <Repeat count={props.variant === "skills" ? 8 : 6}>
-      {() => (
-        <span
-          class={`settings-skeleton-bar w-full ${props.variant === "skills" ? "aspect-[3/4] rounded-xs" : "aspect-[3/2] rounded-sm"}`}
-          aria-hidden="true"
-        />
-      )}
-    </Repeat>
   </div>
 );
 
@@ -385,25 +355,3 @@ export const SecretRevealField = (props: {
     </div>
   );
 };
-
-export const LibraryFilterPopover = (props: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  label: string;
-  children: JSX.Element;
-}) => (
-  <div class="skill-filter-control">
-    <Popover open={props.open} onOpenChange={props.onOpenChange}>
-      <PopoverTrigger class="workspace-action skill-filter-toggle whitespace-nowrap">
-        {props.label}
-      </PopoverTrigger>
-      <PopoverContent
-        align="end"
-        sideOffset={8}
-        class="skill-filter-options grid w-[min(280px,calc(100vw-24px))] gap-3 rounded-sm p-3 shadow-float"
-      >
-        {props.children}
-      </PopoverContent>
-    </Popover>
-  </div>
-);

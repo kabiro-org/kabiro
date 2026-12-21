@@ -24,7 +24,6 @@ import { json } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import { type EnvironmentSecrets, emptyEnvironment } from "../environments/openbao";
 import { runtimeAgentProcess, runtimeVerificationProcess } from "./agent-process";
-import { ephemeralActors } from "./substrate";
 import { isForbiddenTransportVar, substrateProjectSource } from "./substrate-project-template";
 import {
   buildDeclaredAppAssignment,
@@ -118,7 +117,6 @@ async function workspaceAgentConfigIn(tx: DbExecutor, row: ActorAssignmentRecord
     const [conn] = await tx.execute<{ provider: ModelProvider }>(expression`
       SELECT provider FROM kabiro.model_connection
       WHERE id = ${activeRun.modelConnection.connectionID}::uuid
-        AND version = ${activeRun.modelConnection.version}
       LIMIT 1`);
     admittedProvider = conn?.provider ?? null;
   }
@@ -253,19 +251,7 @@ async function resolveActorRecordIn(
       AND w.spec IS NOT NULL
       AND NULLIF(w.spec->'environment', 'null'::jsonb) IS NOT NULL
     LIMIT 1`);
-  if (ws) return ws;
-  const ephemeral = ephemeralActors.findByActorUID(projectID, actorUID);
-  if (!ephemeral?.spec.environment) return null;
-  return {
-    id: ephemeral.id,
-    projectID: ephemeral.projectID,
-    kind: ephemeral.kind,
-    ticketID: null,
-    branch: null,
-    revision: ephemeral.revision,
-    repository: ephemeral.repository,
-    spec: ephemeral.spec,
-  };
+  return ws ?? null;
 }
 
 async function resolveActorBootstrapIn(

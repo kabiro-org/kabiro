@@ -1,12 +1,10 @@
 import type { Accessor } from "solid-js";
 import type { BootstrapInitialBoard } from "../../app/bootstrap/contracts";
 import { createAsyncRead, SYSTEM_SCOPE_PROJECT_ID } from "../../app/realtime/reads";
-import { getPlanningBoard, getPlanningProjects } from "../../platform/server-functions/planning";
+import { rpc } from "../../platform/rpc/client";
 import { plainErrorFor } from "../../shared/command-error";
 import type { PlanningProjectBoardSnapshot, PlanningProjectsSnapshot } from "../board/contracts";
 import { scopedSignal } from "../local-draft";
-
-const sig = (signal?: AbortSignal) => (signal ? { signal } : {});
 
 export function createProjectPlanning(
   projectID: Accessor<string | undefined>,
@@ -22,7 +20,7 @@ export function createProjectPlanning(
       scope: "projects",
       resourceId: SYSTEM_SCOPE_PROJECT_ID,
     }),
-    fetch: (_id, signal) => getPlanningProjects(sig(signal)),
+    fetch: (_id, signal) => rpc.getPlanningProjects(undefined, signal),
     initialData: () => initial?.projects,
     fallbackError: "Unable to load planning data.",
     formatError: plainErrorFor,
@@ -44,7 +42,7 @@ export function createProjectPlanning(
         : undefined;
     },
     readSource: (t) => ({ projectId: t.projectId, scope: "planning", resourceId: t.projectId }),
-    fetch: (t, signal) => getPlanningBoard({ ...sig(signal), data: t }),
+    fetch: (t, signal) => rpc.getPlanningBoard(t, signal),
     initialData: (t) =>
       initial?.board?.projectId === t.projectId ? initial.board.board : undefined,
     fallbackError: "Unable to load planning data.",

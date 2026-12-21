@@ -35,8 +35,6 @@ export const verification = kabiroSchema.table(
     runnerUuid: uuid("runner_uuid"),
     runnerToken: text("runner_token"),
     runnerJobHandle: text("runner_job_handle"),
-    actorName: text("actor_name"),
-    actorState: text("actor_state").$type<"starting" | "ready" | "stopped" | "failed">(),
     reviewId: uuid("review_id"),
     reviewState: text("review_state").$type<
       "pending" | "running" | "passed" | "changes-requested" | "incomplete"

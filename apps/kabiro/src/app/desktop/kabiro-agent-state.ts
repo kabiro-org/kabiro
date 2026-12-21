@@ -1,4 +1,3 @@
-import { createStickToBottom } from "@ui-sdk/core";
 import { createMemo, createSignal, untrack } from "solid-js";
 import { deliveryBlocker } from "#domain/interface";
 import type { AgentView } from "../../agents/agent/contracts";
@@ -9,53 +8,12 @@ import type { AppPreview, RuntimeAttempt, RuntimeDockTarget } from "../../coding
 import { ticketReference } from "../../planning/projects/contracts";
 import { createChangeEffect } from "../../shared/change-effect";
 import { type TranslationKey, t } from "../i18n/client";
-import { resizeComposer } from "../ui/client";
 import { TERMINAL_CHANGE_STATES } from "./desktop-space-state";
-import type { DesktopCore } from "./kabiro-workspace-state";
-
-export { resizeComposer };
-
-export function composerKeyDown(event: KeyboardEvent) {
-  if (
-    event.defaultPrevented ||
-    event.key !== "Enter" ||
-    event.shiftKey ||
-    event.isComposing ||
-    event.keyCode === 229
-  )
-    return;
-  event.preventDefault();
-  const el = event.currentTarget as HTMLTextAreaElement;
-  const submitter = el.form?.querySelector<HTMLButtonElement>('button[type="submit"]');
-  if (!el.disabled && el.value.trim() && submitter && !submitter.disabled)
-    el.form?.requestSubmit(submitter);
-}
-
-export function followConversation(
-  element: HTMLDivElement,
-  options?: { onAtBottomChange?: ((atBottom: boolean) => void) | undefined },
-) {
-  const stick = createStickToBottom({
-    threshold: 24,
-    initial: true,
-    ...(options?.onAtBottomChange
-      ? { onChange: (s) => options.onAtBottomChange?.(s.following || s.atBottom) }
-      : {}),
-  });
-  const dispose = stick.connect(element);
-  stick.scrollToBottom({ behavior: "instant" });
-  return {
-    scrollToBottom(behavior: ScrollBehavior = "smooth") {
-      options?.onAtBottomChange?.(true);
-      stick.scrollToBottom({ behavior });
-    },
-    dispose,
-  };
-}
+import type { DesktopCore } from "./kabiro";
 
 export type AgentSnapshot = { changeID: string; view: AgentView };
 
-export function createAgentReadFence() {
+function createAgentReadFence() {
   let [revision, read] = [0, 0];
   return {
     beginRead: () => ({ revision, read: ++read }),
@@ -135,7 +93,7 @@ export function latestAgentToolActivity(messages: AgentView["messages"]): string
   return undefined;
 }
 
-export function retainAgentActivity(
+function retainAgentActivity(
   prev: AgentSnapshot | undefined,
   changeID: string,
   view: AgentView,
@@ -236,6 +194,7 @@ export function createKabiroAgentState(deps: { core: DesktopCore; sessionUserID:
     lifecycleProjectID,
     clarificationOrigins,
     board,
+    panes,
     windowState,
     conversationScopeKey,
     permissions,
@@ -263,19 +222,19 @@ export function createKabiroAgentState(deps: { core: DesktopCore; sessionUserID:
     setAgent(lastSnapshot.view);
     setObservedAgentChangeID(changeID);
     const target = agentFollower.next(changeID, lastSnapshot.view.messages);
-    const tab = untrack(windowState.activeWorkspaceTab);
+    const ide = untrack(panes.ide);
     if (
       target &&
       untrack(permissions.canDevelopProject) &&
-      tab?.view === "ide" &&
-      tab.changeID === changeID &&
-      tab.workspaceID &&
+      untrack(windowState.workspaceView) === "ide" &&
+      ide?.changeID === changeID &&
+      ide.workspaceID &&
       !untrack(() => store.ideNavigation)
     )
       setStore((s) => {
         s.ideNavigation = {
           id: crypto.randomUUID(),
-          workspaceID: tab.workspaceID ?? "",
+          workspaceID: ide.workspaceID ?? "",
           path: target.path,
           kind: "follow",
           ...(target.line ? { line: target.line } : {}),

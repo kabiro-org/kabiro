@@ -8,7 +8,7 @@ import { knowledgeEditInput, movePageOrder } from "#domain/knowledge";
 import { canDevelopIn, projectDevelopmentAuthorityIn } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
-import { knowledgePageIconInput, moveKnowledgePageInput } from "../board/contracts";
+import { moveKnowledgePageInput } from "../board/contracts";
 import type { KnowledgeSearchResult } from "./contracts";
 import {
   isMarkdownDocument,
@@ -24,7 +24,6 @@ export async function editKnowledgeIn(
   pageID: string,
   input: KnowledgeEdit,
   userID: string,
-  revisionID: string = crypto.randomUUID(),
 ) {
   knowledgeEditInput.parse(input);
   const active = and(eq(knowledgePage.id, pageID), eq(knowledgePage.state, "active"));
@@ -33,7 +32,6 @@ export async function editKnowledgeIn(
       projectId: knowledgePage.projectId,
       title: knowledgePage.title,
       body: knowledgePage.currentBody,
-      revisionId: knowledgePage.currentRevisionId,
       version: knowledgePage.version,
     })
     .from(knowledgePage)
@@ -46,7 +44,7 @@ export async function editKnowledgeIn(
       version: page.version,
       title: page.title,
       body: page.body,
-      revisionId: page.revisionId,
+      revisionId: pageID,
     };
   if (page.version !== input.expectedVersion)
     throw new CommandError("conflict", "Wiki Page changed. Reload it before saving.");
@@ -61,7 +59,6 @@ export async function editKnowledgeIn(
     .set({
       title: input.title,
       currentBody: input.body,
-      currentRevisionId: revisionID,
       version: expression`${knowledgePage.version}+1`,
       updatedAt: expression`now()`,
       updatedBy: userID,
@@ -75,7 +72,7 @@ export async function editKnowledgeIn(
     version: page.version + 1,
     title: input.title,
     body: input.body,
-    revisionId: revisionID,
+    revisionId: pageID,
   };
 }
 
@@ -136,33 +133,6 @@ export async function moveKnowledgePage(
     await notifyInvalidation(db, { projectId: args.projectId, scope: "knowledge" });
   }
   return { pageId: args.pageId, parentId: args.parentId, version: nextVersion };
-}
-
-export async function setKnowledgePageIcon(
-  db: DbExecutor,
-  userID: string,
-  rawArgs: z.input<typeof knowledgePageIconInput>,
-) {
-  const args = knowledgePageIconInput.parse(rawArgs);
-  await projectAuthorityIn(db, userID, args.projectId);
-  const [updated] = await db
-    .update(knowledgePage)
-    .set({
-      icon: args.icon,
-      version: expression`CASE WHEN ${knowledgePage.icon} = ${args.icon} THEN ${knowledgePage.version} ELSE ${knowledgePage.version} + 1 END`,
-      updatedAt: expression`CASE WHEN ${knowledgePage.icon} = ${args.icon} THEN ${knowledgePage.updatedAt} ELSE now() END`,
-    })
-    .where(
-      and(
-        eq(knowledgePage.id, args.pageId),
-        eq(knowledgePage.projectId, args.projectId),
-        eq(knowledgePage.state, "active"),
-      ),
-    )
-    .returning({ id: knowledgePage.id, icon: knowledgePage.icon, version: knowledgePage.version });
-  if (!updated) throw new CommandError("not-found", "Wiki page not found.");
-  await notifyInvalidation(db, { projectId: args.projectId, scope: "knowledge" });
-  return { pageId: updated.id, icon: updated.icon, version: updated.version };
 }
 
 const STOP_WORDS = new Set(["about", "from", "have", "that", "this", "what", "which"]);

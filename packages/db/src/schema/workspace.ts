@@ -14,7 +14,7 @@ import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 import { ticket } from "./tickets";
 
-export type WorkspaceKind = "personal" | "ticket" | "staging";
+export type WorkspaceKind = "personal" | "ticket" | "staging" | "verification" | "publication";
 export type WorkspaceState = "starting" | "ready" | "paused" | "stopped" | "failed";
 
 export type WorkspaceSpec = {

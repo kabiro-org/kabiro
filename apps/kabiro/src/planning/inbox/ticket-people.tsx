@@ -3,11 +3,7 @@ import { t } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
 import { navigatePopoverList, Popover, PopoverContent, PopoverTrigger } from "../../app/ui/popover";
-import {
-  getTicketAttention,
-  setTicketFollowing,
-  setTicketResponsibility,
-} from "../../platform/server-functions/planning";
+import { rpc } from "../../platform/rpc/client";
 import { plainErrorMessage } from "../../shared/command-error";
 import { scopedSignal } from "../local-draft";
 import { matchesSearchTerms, SearchablePopoverPicker } from "../tickets/ticket-secondary-menu";
@@ -30,7 +26,7 @@ export function TicketAttentionControls(props: { ticketID: string; projectID?: s
     scope: () => props.ticketID || undefined,
     readSource: (id) =>
       props.projectID ? { projectId: props.projectID, scope: "ticket", resourceId: id } : null,
-    fetch: (id, signal) => getTicketAttention({ data: id, ...(signal ? { signal } : {}) }),
+    fetch: (id, signal) => rpc.getTicketAttention(id, signal),
     fallbackError: t("knowledge.inboxTicketPeopleLoadFailed"),
     onSuccess: () => setActionError(""),
     onError: () => setActionError(""),
@@ -69,11 +65,9 @@ export function TicketAttentionControls(props: { ticketID: string; projectID?: s
             setOpen(false);
             if (responsibleId !== current().responsibleId)
               void change(() =>
-                setTicketResponsibility({
-                  data: {
-                    id: props.ticketID,
-                    input: { commandId: crypto.randomUUID(), responsibleId },
-                  },
+                rpc.setTicketResponsibility({
+                  id: props.ticketID,
+                  input: { commandId: crypto.randomUUID(), responsibleId },
                 }),
               );
           };
@@ -160,8 +154,9 @@ export function TicketAttentionControls(props: { ticketID: string; projectID?: s
                         onClick={() =>
                           !busy() &&
                           void change(() =>
-                            setTicketFollowing({
-                              data: { id: props.ticketID, input: !current().following },
+                            rpc.setTicketFollowing({
+                              id: props.ticketID,
+                              input: !current().following,
                             }),
                           )
                         }

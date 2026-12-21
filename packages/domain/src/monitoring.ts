@@ -30,14 +30,6 @@ export const monitoringSave = z.strictObject({
 
 export const monitoringChange = z.strictObject({ commandId: z.uuid(), expectedVersion: posInt });
 
-type MonitoringIncidentState =
-  | "queued"
-  | "diagnosing"
-  | "insufficient-context"
-  | "not-application-defect"
-  | "prepared"
-  | "blocked";
-
 export type MonitoringView = {
   canManage: boolean;
   hooks: Array<{
@@ -54,7 +46,13 @@ export type MonitoringView = {
     id: string;
     hookId: string;
     title: string;
-    state: MonitoringIncidentState;
+    state:
+      | "queued"
+      | "diagnosing"
+      | "insufficient-context"
+      | "not-application-defect"
+      | "prepared"
+      | "blocked";
     occurrences: number;
     reason: string | null;
     ticketId: string | null;
@@ -68,15 +66,13 @@ export function monitoringSourceAvailable(
   projectId: string,
 ) {
   const { connection } = entry;
-  const revision = entry.current.id === connection?.revisionId ? entry.current : undefined;
   return (
     entry.scope !== "personal" &&
     (entry.scope !== "project" || entry.projectId === projectId) &&
     connection?.state === "ready" &&
     Boolean(connection.allowedTools.length) &&
-    Boolean(
-      revision?.content.roles.includes("planning") && revision.content.roles.includes("build"),
-    ) &&
+    entry.current.content.roles.includes("planning") &&
+    entry.current.content.roles.includes("build") &&
     (entry.scope !== "system" || connection.projectGrants.includes(projectId))
   );
 }

@@ -15,7 +15,7 @@ import {
 } from "@modelcontextprotocol/client";
 import { and, eq, sql as expression, gt, isNotNull, ne } from "drizzle-orm";
 import { z } from "zod";
-import { updateMCPItemIn } from "#db/library-item";
+import { getLibraryItemIn, updateMCPItemIn } from "#db/library-item";
 import { libraryItem } from "#db/schema";
 import {
   type MCPAssignment,
@@ -34,7 +34,7 @@ import {
   type MCPDatabase,
   mcpInvalidationReturning,
   notifyMCPItemInvalidation,
-  parseCurrentMCPRevision,
+  parseCurrentMCPDefinition,
 } from "./library-service";
 
 export { publicMCPAddress };
@@ -197,10 +197,7 @@ export function createMCPConnections(
     const committed = await database.db.transaction(async (db) => {
       const [updated] = await db
         .update(libraryItem)
-        .set({
-          secretKey,
-          connectionVersion: expression<number>`${libraryItem.connectionVersion}+1`,
-        })
+        .set({ secretKey })
         .where(
           and(
             eq(libraryItem.id, id),
@@ -235,6 +232,9 @@ export function createMCPConnections(
       data = { ...data, ...p };
       await persistMaterial(id, data);
     };
+    const needReconnect = () => {
+      throw new CommandError("conflict", "Reconnect this MCP connection in Settings");
+    };
     const provider: OAuthClientProvider = {
       redirectUrl,
       clientMetadata: {
@@ -244,10 +244,7 @@ export function createMCPConnections(
         grant_types: ["authorization_code", "refresh_token"],
         token_endpoint_auth_method: "none",
       },
-      state: () => {
-        if (!state) throw new CommandError("conflict", "Reconnect this MCP connection in Settings");
-        return state;
-      },
+      state: () => state ?? needReconnect(),
       clientInformation: (c) => (c ? data.clients?.[c.issuer] : undefined),
       saveClientInformation: async (info, c) => {
         if (!state) {
@@ -279,18 +276,16 @@ export function createMCPConnections(
             );
           }
         }
-        data = {
-          ...data,
-          tokens:
-            tokens.scope === undefined && data.tokens?.scope
-              ? { ...tokens, scope: data.tokens.scope }
-              : tokens,
-        };
-        delete data.verifier;
+        const nextTokens =
+          tokens.scope === undefined && data.tokens?.scope
+            ? { ...tokens, scope: data.tokens.scope }
+            : tokens;
+        const { verifier: _, ...rest } = data;
+        data = { ...rest, tokens: nextTokens };
         await persistMaterial(id, data, refreshing && !state);
       },
       redirectToAuthorization: (url) => {
-        if (!state) throw new CommandError("conflict", "Reconnect this MCP connection in Settings");
+        if (!state) needReconnect();
         if (url.protocol !== "https:" || url.username || url.password)
           throw new Error("OAuth authorization requires a secure URL");
         redirect = url.href;
@@ -334,31 +329,18 @@ export function createMCPConnections(
   }
 
   async function openRemote(id: string, state?: string, signal?: AbortSignal, flow?: OAuthFlow) {
-    const [row] = await database.db
-      .select({
-        revisionId: libraryItem.connectionRevisionId,
-        state: libraryItem.connectionState,
-        secretKey: libraryItem.secretKey,
-        authorizedBy: libraryItem.authorizedBy,
-        currentRevisionId: libraryItem.currentRevisionId,
-        latestRevision: libraryItem.latestRevision,
-        currentContent: libraryItem.currentContent,
-        currentContentDigest: libraryItem.currentContentDigest,
-      })
-      .from(libraryItem)
-      .where(and(eq(libraryItem.id, id), isNotNull(libraryItem.connectionState)))
-      .limit(1);
-    if (!row?.state || !row.revisionId || !row.authorizedBy)
+    const row = await getLibraryItemIn(database.db, "mcp", id);
+    if (!row?.connectionState || !row.authorizedBy)
       throw new CommandError("not-found", "MCP connection not found");
-    if (row.state === "revoked")
+    if (row.connectionState === "revoked")
       throw new CommandError("forbidden", "MCP authorization was replaced or disconnected");
-    if (!state && !flow && row.state === "reconnect")
+    if (!state && !flow && row.connectionState === "reconnect")
       throw new CommandError(
         "conflict",
         "MCP token renewal is pending or uncertain. Reconnect in Settings",
       );
-    const rev = row.currentRevisionId === row.revisionId ? parseCurrentMCPRevision(row) : null;
-    if (!rev) throw new CommandError("not-found", "MCP revision not found");
+    const rev = parseCurrentMCPDefinition(row);
+    if (!rev) throw new CommandError("not-found", "MCP definition not found");
     let data: Material = {};
     if (row.secretKey) {
       const stored = await secrets.read(row.secretKey);
@@ -391,7 +373,6 @@ export function createMCPConnections(
         connectionState: "ready",
         tools,
         allowedTools: tools.map((t) => t.name),
-        connectionVersion: expression<number>`${libraryItem.connectionVersion}+1`,
       },
       eq(libraryItem.connectionState, "authorizing"),
     );
@@ -417,17 +398,13 @@ export function createMCPConnections(
   async function runConnect(id: string, userId: string, input: z.output<typeof mcpConnectInput>) {
     const auth = await database.db.transaction(async (db) => {
       await library.authorizeIn(db, id, userId);
-      const rev = await library.revisionIn(db, input.revisionId);
-      if (rev.libraryId !== id)
-        throw new CommandError("conflict", "MCP revision belongs to another entry");
+      const rev = await library.definitionIn(db, id);
       if (rev.content.authentication === "bearer" && !input.token)
         throw new CommandError("conflict", "Enter the read-only access token");
       if (rev.content.authentication !== "bearer" && input.token)
         throw new CommandError("conflict", "This MCP connection does not accept a bearer token");
       await updateMCPItemIn(db, id, {
-        connectionRevisionId: input.revisionId,
         connectionState: "authorizing",
-        connectionVersion: expression<number>`CASE WHEN ${libraryItem.connectionState} IS NULL THEN 0 ELSE ${libraryItem.connectionVersion}+1 END`,
         secretKey: null,
         tools: [],
         allowedTools: [],
@@ -467,7 +444,7 @@ export function createMCPConnections(
     resolveAssignment: async (assignment: MCPAssignment, projectId: string, userId: string) => {
       const conn = await library.connectionIn(database.db, assignment.connectionId);
       await library.usableIn(database.db, conn, projectId, userId);
-      return { name: (await library.revisionIn(database.db, conn.revisionId)).content.name };
+      return { name: (await library.definitionIn(database.db, conn.id)).content.name };
     },
     connect: (id: string, userId: string, value: unknown) => {
       const input = mcpConnectInput.parse(value);

@@ -30,7 +30,7 @@ import { eventually } from "../fixtures/kabiro-process";
 import { nativeProjectTemplate, ownedRuntimeConfiguration } from "../fixtures/native-project";
 import { ownedPostgresServer, ownedTestDatabase } from "../fixtures/postgres-server";
 import { ownedAttachmentS3 } from "../fixtures/private-objects";
-import { callKabiroFunction, serverCall } from "../fixtures/server-functions";
+import { callRpc, unwrapRpc } from "../fixtures/rpc";
 import { substrateTestTransport } from "../fixtures/substrate";
 
 const liveSchema = z.object({
@@ -192,8 +192,8 @@ test("fresh Workspace through authenticated KabiroApplication: native provisioni
       "native-developer@kabiro.local",
       "owned-native-developer-password",
     );
-    const callFn = (name: Parameters<typeof callKabiroFunction>[1], arg: string) =>
-      serverCall(callKabiroFunction(base, name, arg as never, { cookie }));
+    const callFn = (name: Parameters<typeof callRpc>[1], arg: string) =>
+      unwrapRpc(callRpc(base, name, arg as never, { cookie }));
     expect(
       z.object({ id: z.uuid() }).parse(await callFn("startPersonalWorkspace", projectID)).id,
     ).toBe(attemptID);
@@ -220,9 +220,7 @@ test("fresh Workspace through authenticated KabiroApplication: native provisioni
     expect(
       z.object({ id: z.uuid() }).parse(await callFn("startPersonalWorkspace", projectID)).id,
     ).toBe(attemptID);
-    expect(
-      z.object({ state: z.string() }).parse(await callFn("stopRuntimeAttempt", attemptID)).state,
-    ).toBe("stopped");
+    expect((await app.runtimeController.stop(attemptID))?.state).toBe("stopped");
     await expect(
       editor("GetActor", { actor: { atespace, name: `runtime-${attemptID.replaceAll("-", "")}` } }),
     ).rejects.toBeInstanceOf(SubstrateRPCError);

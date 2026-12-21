@@ -12,7 +12,7 @@ import type { createProjectPlanning } from "../../planning/projects/planning";
 import type { Ticket } from "../../planning/tickets/contracts";
 import { t } from "../i18n/client";
 import { createKeyedListProjection } from "../realtime/reads";
-import type { TicketDetail } from "./kabiro-workspace-state";
+import type { TicketDetail } from "./desktop-space-state";
 
 export function createBoardProjection(deps: {
   changes: Accessor<TicketDeliverySummary[]>;

@@ -70,9 +70,6 @@ export type TicketWorkspaceProps = {
   buildMessages?: readonly AgentMessage[] | undefined;
   chatSplitOpen?: boolean | undefined;
   interviewActive?: boolean | undefined;
-  interviewDecisions?:
-    | readonly { readonly id: string; readonly question: string; readonly answer: string }[]
-    | undefined;
   epics: readonly Epic[];
   dependencies: TicketDependencyPickerProps & {
     prerequisites: readonly PrerequisiteView[];
@@ -101,7 +98,6 @@ export type TicketWorkspaceProps = {
   onRestore(): void;
   onImplement(revisionID: string): void;
   implementationAvailable: boolean;
-  computeWait?: string | null | undefined;
   onStopImplementation(): void;
   onOpenIDE(): void;
   onOpenLocalConnect?: (() => void) | undefined;

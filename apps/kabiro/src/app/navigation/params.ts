@@ -1,6 +1,10 @@
 export type KabiroRouteView =
   "home" | "project" | "ticket" | "system" | "knowledge" | "settings" | "unavailable";
 
+export const routeHead = (prefix?: string) => ({
+  meta: [{ title: prefix ? `${prefix} · Kabiro` : "Kabiro" }],
+});
+
 export const unavailableLink =
   "This link is unavailable. You may not have access, or the item was removed.";
 

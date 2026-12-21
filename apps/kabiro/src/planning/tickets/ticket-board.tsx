@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import {
   type BoardStage,
   boardGroups,
@@ -50,8 +50,8 @@ const STATUS_KEYS: Readonly<Record<TicketBoardStatusCode, TranslationKey>> = {
 };
 
 export const localizeBoardStatus = (status: string): string => {
-  const key = STATUS_KEYS[status as TicketBoardStatusCode];
-  return key ? t(key) : status;
+  const k = STATUS_KEYS[status as TicketBoardStatusCode];
+  return k ? t(k) : status;
 };
 
 const needsYouCta = (item: InboxItem) =>
@@ -91,155 +91,30 @@ type TicketBoardProps = {
   exitingTicketIDs?: ReadonlySet<string> | undefined;
 };
 
-function TicketBoardCard(props: {
-  ticket: Ticket;
-  showStatus?: boolean;
-  board: TicketBoardProps;
-  draggingID: () => string | undefined;
-  needsYou: () => ReadonlyMap<string, InboxItem>;
-  setDraggingID: (id: string | undefined) => void;
-}) {
-  const status = createMemo(() => props.board.status(props.ticket));
-  const blockers = createMemo(() => props.board.blockers(props.ticket.id));
-  const attention = () => props.needsYou().get(props.ticket.id);
-  return (
-    <article
-      class={[CARD_BASE, props.board.selectedTicketID === props.ticket.id ? CARD_SELECTED : ""]}
-      data-ticket-id={props.ticket.id}
-      data-needs-you={attention() ? "true" : undefined}
-      data-dragging={props.draggingID() === props.ticket.id ? "true" : undefined}
-      data-exiting={props.board.exitingTicketIDs?.has(props.ticket.id) ? "true" : undefined}
-      draggable={props.board.onCardDragStart ? "true" : "false"}
-      onDragStart={(e) => {
-        props.setDraggingID(props.ticket.id);
-        props.board.onCardDragStart?.(e, props.ticket);
-      }}
-      onDragEnd={() => props.setDraggingID(undefined)}
-      onContextMenu={(e) => props.board.onCardContextMenu?.(e, props.ticket)}
-    >
-      <button
-        type="button"
-        class="ticket-card-body grid w-full min-w-0 gap-1 border-0 bg-transparent p-0 text-left text-inherit [overflow-wrap:anywhere] focus-visible:outline-none"
-        disabled={props.board.pending}
-        onPointerEnter={() => props.board.onPrefetchTicket?.(props.ticket.id)}
-        onFocus={() => props.board.onPrefetchTicket?.(props.ticket.id)}
-        onClick={() => {
-          props.board.onEpic("");
-          const item = attention();
-          if (item && props.board.onOpenInboxItem) props.board.onOpenInboxItem(item);
-          else props.board.onSelect(props.ticket.id);
-        }}
-      >
-        <div class="ticket-card-meta flex min-w-0 items-center justify-between gap-1.5">
-          <small class="font-mono text-xs text-ink-muted">
-            {props.board.reference(props.ticket.id)}
-          </small>
-          <Show when={attention()}>
-            {(item) => (
-              <span class="ticket-needs-you-badge inline-flex flex-none items-center gap-1 whitespace-nowrap rounded-pill bg-warning-soft px-1.5 py-0.5 text-xs font-semibold text-warning">
-                <span class="size-1.5 rounded-full bg-warning" aria-hidden="true" />
-                <span>{needsYouCta(item())}</span>
-              </span>
-            )}
-          </Show>
-        </div>
-        <strong class="text-md font-medium leading-[var(--leading-label)]">
-          {props.ticket.title}
-        </strong>
-        <Show when={props.showStatus || !HIDDEN_STATUSES.has(status())}>
-          <span class="font-mono text-xs text-ink-muted">{localizeBoardStatus(status())}</span>
-        </Show>
-      </button>
-      <Show when={blockers().length}>
-        <div class="ticket-card-blockers grid gap-1 border-t border-line-subtle pt-1.5 text-xs">
-          <small class="font-mono text-xs text-ink-muted">{t("tickets.blockedBy")}</small>
-          <For each={blockers()} keyed={(p) => p.id}>
-            {(pre) => (
-              <button
-                type="button"
-                class="dependency-link min-h-0 border-0 bg-transparent p-0 text-left text-ink hover:underline"
-                disabled={props.board.pending}
-                onClick={() => {
-                  props.board.onEpic("");
-                  props.board.onSelect(pre().id);
-                }}
-              >
-                {pre().title}
-              </button>
-            )}
-          </For>
-        </div>
-      </Show>
-    </article>
-  );
-}
-
-function EpicFolderCard(props: {
-  epic: { id: string; title: string };
-  tickets: readonly Ticket[];
-  ticketsIncomplete?: boolean | undefined;
-  onOpen: (id: string) => void;
-}) {
-  const count = () =>
-    props.ticketsIncomplete
-      ? t("tickets.boardLoadedCount", { count: props.tickets.length })
-      : String(props.tickets.length);
-  return (
-    <article class="epic-stack relative m-0 mb-2 rounded-md border border-glass-border bg-[var(--material-board-card)] [background-image:var(--glass-sheen)] [box-shadow:var(--shadow-card),0_var(--space-1)_0_calc(-1*var(--space-0-5))_var(--material-chrome),var(--glass-edge)]">
-      <button
-        type="button"
-        class="epic-stack-open flex w-full items-start justify-between gap-2 rounded-[inherit] border-0 bg-transparent px-3 py-2 text-left text-sm text-inherit [&>span]:flex-1 [&>svg]:size-4 [&>svg]:flex-none"
-        data-epic-id={props.epic.id}
-        aria-label={
-          props.tickets[0]
-            ? t("tickets.boardOpenEpicPreviewAria", {
-                title: props.epic.title,
-                preview: props.tickets[0].title,
-                count: count(),
-              })
-            : t("tickets.boardOpenEpicAria", { title: props.epic.title, count: count() })
-        }
-        aria-haspopup="dialog"
-        onClick={() => props.onOpen(props.epic.id)}
-      >
-        <Icon name="folder" />
-        <span class="epic-stack-label grid min-w-0 gap-1 [overflow-wrap:anywhere]">
-          <strong class="font-medium">{props.epic.title}</strong>
-          <Show when={props.tickets[0]}>
-            <span class="epic-stack-preview text-sm text-ink-muted">{props.tickets[0]?.title}</span>
-          </Show>
-        </span>
-        <small class="text-xs text-ink-muted">{count()}</small>
-      </button>
-    </article>
-  );
-}
-
 export function TicketBoardContents(props: TicketBoardProps) {
   const [editing, setEditing] = scopedSignal(
     () => props.epicID,
     () => false,
   );
   const [creatingEpic, setCreatingEpic] = createSignal(false);
-  const [draggingID, setDraggingID] = createSignal<string | undefined>(undefined);
+  const [draggingID, setDraggingID] = createSignal<string>();
   let board: HTMLDivElement | undefined;
-  let historyContainer: HTMLDivElement | undefined;
+  let historyEl: HTMLDivElement | undefined;
 
   onSettled(() => {
-    if (typeof window === "undefined") return;
     const onKeyDown = (event: KeyboardEvent) => {
-      const container = props.historyOpen ? historyContainer : board;
+      const el = props.historyOpen ? historyEl : board;
       if (
-        !container?.isConnected ||
-        container.offsetParent === null ||
+        !el?.isConnected ||
+        el.offsetParent === null ||
         document.querySelector('dialog[open], [role="dialog"], [role="menu"]')
       )
         return;
-      const selector = props.historyOpen
+      const sel = props.historyOpen
         ? ".ticket-archive-row:not(:disabled)"
         : ".ticket-card-body:not(:disabled), .epic-stack-open:not(:disabled)";
       navigateKeyboardList(event, {
-        elements: () => [...(container.querySelectorAll<HTMLElement>(selector) ?? [])],
+        elements: () => [...el.querySelectorAll<HTMLElement>(sel)],
         wrap: true,
         blurOnEscape: true,
       });
@@ -255,42 +130,152 @@ export function TicketBoardContents(props: TicketBoardProps) {
   });
   const needsYou = createMemo(() => {
     const map = new Map<string, InboxItem>();
-    for (const item of props.needsYouItems ?? []) {
-      if (!item.ticketId) continue;
-      const prev = map.get(item.ticketId);
-      if (!prev || (prev.target !== "review" && item.target === "review"))
-        map.set(item.ticketId, item);
-    }
+    for (const i of props.needsYouItems ?? [])
+      if (
+        i.ticketId &&
+        (!map.has(i.ticketId) ||
+          (map.get(i.ticketId)?.target !== "review" && i.target === "review"))
+      )
+        map.set(i.ticketId, i);
     return map;
   });
   const emptyRoots = createMemo(() => {
-    const parentById = new Map(props.epics.map((e) => [e.id, e.parentId]));
+    const parents = new Map(props.epics.map((e) => [e.id, e.parentId]));
     const nonEmpty = new Set<string>();
     for (const tk of props.tickets)
-      for (let cur = tk.epicId; cur && !nonEmpty.has(cur) && parentById.has(cur); ) {
-        nonEmpty.add(cur);
-        cur = parentById.get(cur) ?? null;
-      }
+      for (let c = tk.epicId; c && !nonEmpty.has(c) && parents.has(c); c = parents.get(c) ?? null)
+        nonEmpty.add(c);
     return props.epics.filter(
-      (e) => !(e.parentId && parentById.has(e.parentId)) && !nonEmpty.has(e.id),
+      (e) => !(e.parentId && parents.has(e.parentId)) && !nonEmpty.has(e.id),
     );
   });
   const ticketsByStage = createMemo(() => {
-    const buckets: Record<BoardStage, Ticket[]> = {
+    const b: Record<BoardStage, Ticket[]> = {
       ideas: [],
       requirements: [],
       implementation: [],
       review: [],
     };
     for (const tk of props.tickets) {
-      const stage = props.stage(tk);
-      if (stage !== "history") buckets[stage].push(tk);
+      const s = props.stage(tk);
+      if (s !== "history") b[s].push(tk);
     }
-    if (needsYou().size > 0)
+    if (needsYou().size)
       for (const s of boardStages)
-        buckets[s.id].sort((a, b) => Number(needsYou().has(b.id)) - Number(needsYou().has(a.id)));
-    return buckets;
+        b[s.id].sort((x, y) => Number(needsYou().has(y.id)) - Number(needsYou().has(x.id)));
+    return b;
   });
+  const openTicket = (id: string, item?: InboxItem) => {
+    props.onEpic("");
+    if (item && props.onOpenInboxItem) props.onOpenInboxItem(item);
+    else props.onSelect(id);
+  };
+  const closeEditor = () => {
+    setCreatingEpic(false);
+    setEditing(false);
+  };
+
+  const TicketCard = (p: { ticket: Ticket; showStatus?: boolean }) => {
+    const status = createMemo(() => props.status(p.ticket));
+    const blockers = createMemo(() => props.blockers(p.ticket.id));
+    const attention = () => needsYou().get(p.ticket.id);
+    return (
+      <article
+        class={[CARD_BASE, props.selectedTicketID === p.ticket.id ? CARD_SELECTED : ""]}
+        data-ticket-id={p.ticket.id}
+        data-needs-you={attention() ? "true" : undefined}
+        data-dragging={draggingID() === p.ticket.id ? "true" : undefined}
+        data-exiting={props.exitingTicketIDs?.has(p.ticket.id) ? "true" : undefined}
+        draggable={props.onCardDragStart ? "true" : "false"}
+        onDragStart={(e) => {
+          setDraggingID(p.ticket.id);
+          props.onCardDragStart?.(e, p.ticket);
+        }}
+        onDragEnd={() => setDraggingID(undefined)}
+        onContextMenu={(e) => props.onCardContextMenu?.(e, p.ticket)}
+      >
+        <button
+          type="button"
+          class="ticket-card-body grid w-full min-w-0 gap-1 border-0 bg-transparent p-0 text-left text-inherit [overflow-wrap:anywhere] focus-visible:outline-none"
+          disabled={props.pending}
+          onPointerEnter={() => props.onPrefetchTicket?.(p.ticket.id)}
+          onFocus={() => props.onPrefetchTicket?.(p.ticket.id)}
+          onClick={() => openTicket(p.ticket.id, attention())}
+        >
+          <div class="ticket-card-meta flex min-w-0 items-center justify-between gap-1.5">
+            <small class="font-mono text-xs text-ink-muted">{props.reference(p.ticket.id)}</small>
+            <Show when={attention()}>
+              {(item) => (
+                <span class="ticket-needs-you-badge inline-flex flex-none items-center gap-1 whitespace-nowrap rounded-pill bg-warning-soft px-1.5 py-0.5 text-xs font-semibold text-warning">
+                  <span class="size-1.5 rounded-full bg-warning" aria-hidden="true" />
+                  <span>{needsYouCta(item())}</span>
+                </span>
+              )}
+            </Show>
+          </div>
+          <strong class="text-md font-medium leading-[var(--leading-label)]">
+            {p.ticket.title}
+          </strong>
+          <Show when={p.showStatus || !HIDDEN_STATUSES.has(status())}>
+            <span class="font-mono text-xs text-ink-muted">{localizeBoardStatus(status())}</span>
+          </Show>
+        </button>
+        <Show when={blockers().length}>
+          <div class="ticket-card-blockers grid gap-1 border-t border-line-subtle pt-1.5 text-xs">
+            <small class="font-mono text-xs text-ink-muted">{t("tickets.blockedBy")}</small>
+            <For each={blockers()} keyed={(x) => x.id}>
+              {(pre) => (
+                <button
+                  type="button"
+                  class="dependency-link min-h-0 border-0 bg-transparent p-0 text-left text-ink hover:underline"
+                  disabled={props.pending}
+                  onClick={() => openTicket(pre().id)}
+                >
+                  {pre().title}
+                </button>
+              )}
+            </For>
+          </div>
+        </Show>
+      </article>
+    );
+  };
+
+  const EpicCard = (p: { epic: { id: string; title: string }; tickets: readonly Ticket[] }) => {
+    const count = () =>
+      props.ticketsIncomplete
+        ? t("tickets.boardLoadedCount", { count: p.tickets.length })
+        : String(p.tickets.length);
+    return (
+      <article class="epic-stack relative m-0 mb-2 rounded-md border border-glass-border bg-[var(--material-board-card)] [background-image:var(--glass-sheen)] [box-shadow:var(--shadow-card),0_var(--space-1)_0_calc(-1*var(--space-0-5))_var(--material-chrome),var(--glass-edge)]">
+        <button
+          type="button"
+          class="epic-stack-open flex w-full items-start justify-between gap-2 rounded-[inherit] border-0 bg-transparent px-3 py-2 text-left text-sm text-inherit [&>span]:flex-1 [&>svg]:size-4 [&>svg]:flex-none"
+          data-epic-id={p.epic.id}
+          aria-label={
+            p.tickets[0]
+              ? t("tickets.boardOpenEpicPreviewAria", {
+                  title: p.epic.title,
+                  preview: p.tickets[0].title,
+                  count: count(),
+                })
+              : t("tickets.boardOpenEpicAria", { title: p.epic.title, count: count() })
+          }
+          aria-haspopup="dialog"
+          onClick={() => props.onEpic(p.epic.id)}
+        >
+          <Icon name="folder" />
+          <span class="epic-stack-label grid min-w-0 gap-1 [overflow-wrap:anywhere]">
+            <strong class="font-medium">{p.epic.title}</strong>
+            <Show when={p.tickets[0]}>
+              <span class="epic-stack-preview text-sm text-ink-muted">{p.tickets[0]?.title}</span>
+            </Show>
+          </span>
+          <small class="text-xs text-ink-muted">{count()}</small>
+        </button>
+      </article>
+    );
+  };
 
   return (
     <>
@@ -298,7 +283,7 @@ export function TicketBoardContents(props: TicketBoardProps) {
         when={!props.historyOpen}
         fallback={
           <div
-            ref={historyContainer}
+            ref={historyEl}
             class="board board-history board-enter mx-auto block min-h-0 w-[min(1240px,100%)] flex-1 overflow-auto px-6 pt-3 pb-20 max-[760px]:px-3"
           >
             <section
@@ -315,7 +300,7 @@ export function TicketBoardContents(props: TicketBoardProps) {
               </header>
               <For
                 each={props.archivedTickets}
-                keyed={(ticket) => ticket.id}
+                keyed={(tk) => tk.id}
                 fallback={
                   <p
                     class="ticket-archive-empty m-0 px-2 py-4 text-sm text-ink-muted"
@@ -325,21 +310,21 @@ export function TicketBoardContents(props: TicketBoardProps) {
                   </p>
                 }
               >
-                {(ticket) => (
+                {(tk) => (
                   <button
                     type="button"
                     class="ticket-archive-row grid w-full grid-cols-[6.5rem_minmax(0,1fr)_auto] items-center gap-3 rounded-xs border-0 bg-transparent p-2 text-left hover:bg-accent"
                     disabled={props.pending}
-                    onClick={() => props.onSelect(ticket().id)}
+                    onClick={() => props.onSelect(tk().id)}
                   >
                     <small class="font-mono text-xs text-ink-muted">
-                      {props.reference(ticket().id)}
+                      {props.reference(tk().id)}
                     </small>
                     <strong class="min-w-0 text-md font-normal [overflow-wrap:anywhere]">
-                      {ticket().title}
+                      {tk().title}
                     </strong>
                     <span class="whitespace-nowrap rounded-xs bg-code px-2 py-1 font-mono text-xs text-ink-muted">
-                      {localizeBoardStatus(props.status(ticket()))}
+                      {localizeBoardStatus(props.status(tk()))}
                     </span>
                   </button>
                 )}
@@ -382,7 +367,7 @@ export function TicketBoardContents(props: TicketBoardProps) {
                     <Show when={stage.id === "ideas" && props.onCreateTicket}>
                       <button
                         type="button"
-                        class="lane-add-ticket ml-0.5 inline-grid size-5 cursor-pointer place-items-center rounded-full border-0 bg-[color-mix(in_srgb,var(--color-river-deep)_12%,transparent)] p-0 text-river-deep hover:not-disabled:bg-river-deep hover:not-disabled:text-ink-inverse [&_svg]:size-3"
+                        class="lane-add-ticket ml-0.5 inline-grid size-[18px] min-h-0 min-w-0 cursor-pointer place-items-center rounded-full border-0 bg-[color-mix(in_srgb,var(--color-river-deep)_12%,transparent)] p-0 text-river-deep hover:not-disabled:bg-river-deep hover:not-disabled:text-ink-inverse [&_svg]:size-2.5"
                         aria-label={t("common.newTicket")}
                         data-tip={t("common.newTicket")}
                         data-tip-kbd="N"
@@ -407,47 +392,30 @@ export function TicketBoardContents(props: TicketBoardProps) {
                         g.kind === "epic" ? `epic:${g.epic.id}` : `ticket:${g.ticket.id}`
                       }
                     >
-                      {(group) => (
-                        <Show
-                          when={
-                            group().kind === "epic"
-                              ? (group() as Extract<ReturnType<typeof group>, { kind: "epic" }>)
-                              : undefined
-                          }
-                          fallback={
-                            <TicketBoardCard
-                              ticket={
-                                (group() as Extract<ReturnType<typeof group>, { kind: "ticket" }>)
-                                  .ticket
-                              }
-                              board={props}
-                              draggingID={draggingID}
-                              needsYou={needsYou}
-                              setDraggingID={setDraggingID}
-                            />
-                          }
-                        >
-                          {(v) => (
-                            <EpicFolderCard
-                              epic={v().epic}
-                              tickets={v().tickets}
-                              ticketsIncomplete={props.ticketsIncomplete}
-                              onOpen={props.onEpic}
-                            />
-                          )}
-                        </Show>
-                      )}
+                      {(group) =>
+                        untrack(group).kind === "epic" ? (
+                          <EpicCard
+                            epic={
+                              (group() as Extract<ReturnType<typeof group>, { kind: "epic" }>).epic
+                            }
+                            tickets={
+                              (group() as Extract<ReturnType<typeof group>, { kind: "epic" }>)
+                                .tickets
+                            }
+                          />
+                        ) : (
+                          <TicketCard
+                            ticket={
+                              (group() as Extract<ReturnType<typeof group>, { kind: "ticket" }>)
+                                .ticket
+                            }
+                          />
+                        )
+                      }
                     </For>
                     <Show when={stage.id === "ideas"}>
                       <For each={emptyRoots()} keyed={(e) => e.id}>
-                        {(e) => (
-                          <EpicFolderCard
-                            epic={e()}
-                            tickets={[]}
-                            ticketsIncomplete={props.ticketsIncomplete}
-                            onOpen={props.onEpic}
-                          />
-                        )}
+                        {(e) => <EpicCard epic={e()} tickets={[]} />}
                       </For>
                       <Show
                         when={
@@ -484,105 +452,91 @@ export function TicketBoardContents(props: TicketBoardProps) {
           aria-labelledby="epic-folder-title"
         >
           <Show when={selected()}>
-            {(epic) => (
-              <>
-                <header class="epic-folder-heading flex flex-col items-start gap-1.5">
-                  <Show when={props.epics.find((p) => p.id === epic().parentId)}>
-                    {(parent) => (
-                      <button
-                        type="button"
-                        class="epic-folder-breadcrumb inline-flex min-h-[24px] items-center gap-1 rounded-pill border border-line-subtle px-2.5 py-0.5 text-xs font-medium text-ink-muted hover:text-ink"
-                        onClick={() => props.onEpic(parent().id)}
-                      >
-                        <span aria-hidden="true">↑</span>
-                        <span>{parent().title}</span>
-                      </button>
-                    )}
+            {(epic) => {
+              const children = () => props.epics.filter((c) => c.parentId === epic().id);
+              const direct = () =>
+                [...boardStages.map((s) => s.id), "history"].flatMap((st) =>
+                  members().filter((tk) => tk.epicId === epic().id && props.stage(tk) === st),
+                );
+              return (
+                <>
+                  <header class="epic-folder-heading flex flex-col items-start gap-1.5">
+                    <Show when={props.epics.find((p) => p.id === epic().parentId)}>
+                      {(parent) => (
+                        <button
+                          type="button"
+                          class="epic-folder-breadcrumb inline-flex min-h-[24px] items-center gap-1 rounded-pill border border-line-subtle px-2.5 py-0.5 text-xs font-medium text-ink-muted hover:text-ink"
+                          onClick={() => props.onEpic(parent().id)}
+                        >
+                          <span aria-hidden="true">↑</span>
+                          <span>{parent().title}</span>
+                        </button>
+                      )}
+                    </Show>
+                    <div class="flex w-full flex-wrap items-start justify-between gap-2.5">
+                      <div class="min-w-0 flex-1">
+                        <h2
+                          id="epic-folder-title"
+                          class="m-0 mb-0.5 text-xl font-semibold [overflow-wrap:anywhere]"
+                        >
+                          {epic().title}
+                        </h2>
+                        <span class="epic-progress text-xs text-ink-muted">
+                          {t("tickets.epicProgressDone", {
+                            done: members().filter((tk) => tk.state === "done").length,
+                            total: members().length,
+                          })}
+                        </span>
+                      </div>
+                      <div class="inline-flex flex-none items-center gap-1.5">
+                        <button
+                          type="button"
+                          class="workspace-action h-[30px] rounded-pill border border-line-subtle px-2.5 text-xs font-medium text-ink-muted hover:text-ink"
+                          aria-label={t("tickets.epicEditorEditTitle")}
+                          disabled={props.pending}
+                          onClick={() => setEditing(true)}
+                        >
+                          {t("common.edit")}
+                        </button>
+                        <button
+                          type="button"
+                          class="bare-icon inline-grid size-[30px] place-items-center rounded-full border border-line-subtle text-ink-muted hover:text-ink"
+                          aria-label={t("tickets.epicCloseAria")}
+                          title={t("tickets.epicCloseAria")}
+                          onClick={() => props.onEpic("")}
+                        >
+                          <Icon name="close" />
+                        </button>
+                      </div>
+                    </div>
+                  </header>
+                  <Show when={epic().description}>
+                    <p class="mt-2 mb-0 max-w-[65ch] text-sm text-ink-muted [overflow-wrap:anywhere]">
+                      {epic().description}
+                    </p>
                   </Show>
-                  <div class="flex w-full flex-wrap items-start justify-between gap-2.5">
-                    <div class="min-w-0 flex-1">
-                      <h2
-                        id="epic-folder-title"
-                        class="m-0 mb-0.5 text-xl font-semibold [overflow-wrap:anywhere]"
-                      >
-                        {epic().title}
-                      </h2>
-                      <span class="epic-progress text-xs text-ink-muted">
-                        {t("tickets.epicProgressDone", {
-                          done: members().filter((tk) => tk.state === "done").length,
-                          total: members().length,
-                        })}
-                      </span>
-                    </div>
-                    <div class="inline-flex flex-none items-center gap-1.5">
-                      <button
-                        type="button"
-                        class="workspace-action h-[30px] rounded-pill border border-line-subtle px-2.5 text-xs font-medium text-ink-muted hover:text-ink"
-                        aria-label={t("tickets.epicEditorEditTitle")}
-                        disabled={props.pending}
-                        onClick={() => setEditing(true)}
-                      >
-                        {t("common.edit")}
-                      </button>
-                      <button
-                        type="button"
-                        class="bare-icon inline-grid size-[30px] place-items-center rounded-full border border-line-subtle text-ink-muted hover:text-ink"
-                        aria-label={t("tickets.epicCloseAria")}
-                        title={t("tickets.epicCloseAria")}
-                        onClick={() => props.onEpic("")}
-                      >
-                        <Icon name="close" />
-                      </button>
-                    </div>
+                  <div class="epic-folder-grid mt-4 flex flex-wrap justify-center gap-3 [&>.epic-stack]:m-0 [&>.epic-stack]:flex-[0_1_17rem] [&>.ticket-card]:m-0 [&>.ticket-card]:flex-[0_1_17rem]">
+                    <For each={children()} keyed={(c) => c.id}>
+                      {(child) => (
+                        <EpicCard
+                          epic={child()}
+                          tickets={members().filter(
+                            (tk) =>
+                              tk.epicId && epicFamilyIds(props.epics, child().id).has(tk.epicId),
+                          )}
+                        />
+                      )}
+                    </For>
+                    <For each={direct()} keyed={(tk) => tk.id}>
+                      {(tk) => <TicketCard ticket={tk()} showStatus />}
+                    </For>
+                    <Show when={!members().length && !children().length}>
+                      <p class="m-0 text-center text-sm text-ink-muted">{t("tickets.epicEmpty")}</p>
+                    </Show>
                   </div>
-                </header>
-                <Show when={epic().description}>
-                  <p class="mt-2 mb-0 max-w-[65ch] text-sm text-ink-muted [overflow-wrap:anywhere]">
-                    {epic().description}
-                  </p>
-                </Show>
-                <div class="epic-folder-grid mt-4 flex flex-wrap justify-center gap-3 [&>.epic-stack]:m-0 [&>.epic-stack]:flex-[0_1_17rem] [&>.ticket-card]:m-0 [&>.ticket-card]:flex-[0_1_17rem]">
-                  <For
-                    each={props.epics.filter((c) => c.parentId === epic().id)}
-                    keyed={(c) => c.id}
-                  >
-                    {(child) => (
-                      <EpicFolderCard
-                        epic={child()}
-                        tickets={members().filter(
-                          (tk) =>
-                            tk.epicId && epicFamilyIds(props.epics, child().id).has(tk.epicId),
-                        )}
-                        ticketsIncomplete={props.ticketsIncomplete}
-                        onOpen={props.onEpic}
-                      />
-                    )}
-                  </For>
-                  <For
-                    each={[...boardStages.map((s) => s.id), "history"].flatMap((st) =>
-                      members().filter((tk) => tk.epicId === epic().id && props.stage(tk) === st),
-                    )}
-                    keyed={(tk) => tk.id}
-                  >
-                    {(ticket) => (
-                      <TicketBoardCard
-                        ticket={ticket()}
-                        showStatus
-                        board={props}
-                        draggingID={draggingID}
-                        needsYou={needsYou}
-                        setDraggingID={setDraggingID}
-                      />
-                    )}
-                  </For>
-                  <Show
-                    when={!members().length && !props.epics.some((c) => c.parentId === epic().id)}
-                  >
-                    <p class="m-0 text-center text-sm text-ink-muted">{t("tickets.epicEmpty")}</p>
-                  </Show>
-                </div>
-              </>
-            )}
+                </>
+              );
+            }}
           </Show>
         </DialogContent>
       </Dialog>
@@ -591,15 +545,10 @@ export function TicketBoardContents(props: TicketBoardProps) {
           current={creatingEpic() ? undefined : selected()}
           epics={props.epics}
           pending={props.pending}
-          onClose={() => {
-            setCreatingEpic(false);
-            setEditing(false);
-          }}
+          onClose={closeEditor}
           onSave={async (input) => {
-            if (await props.onSaveEpic(input, creatingEpic() ? undefined : selected())) {
-              setCreatingEpic(false);
-              setEditing(false);
-            }
+            if (await props.onSaveEpic(input, creatingEpic() ? undefined : selected()))
+              closeEditor();
           }}
         />
       </Show>

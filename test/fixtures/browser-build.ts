@@ -50,7 +50,7 @@ const buildKabiro: Build = async (env, signal) => {
 
 async function requireBuild(directory: string) {
   await Promise.all([
-    access(resolve(directory, "server/entry.js")),
+    access(resolve(directory, "client/index.html")),
     access(resolve(directory, "client/assets")),
   ]);
 }

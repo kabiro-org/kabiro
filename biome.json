@@ -13,7 +13,6 @@
       "!deploy/helm/kabiro/templates",
       "!templates/release/chart/templates",
       "!apps/kabiro/src/routeTree.gen.ts",
-      "!apps/kabiro/.tanstack",
       "!**/.impeccable",
       "!.agents",
       "!.opencode",
@@ -155,7 +154,42 @@
                       "splitProps"
                     ],
                     "message": "Solid 2.0 removed this export; use onSettled, Loading, Errored, keyed For / Repeat, or direct props access."
-                  },
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["apps/kabiro/src/**/*.{ts,tsx}"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "@tanstack/solid-start": {
+                    "message": "apps/kabiro is a pure @tanstack/solid-router SPA + Bun AOT RPC; do not import @tanstack/solid-start."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["templates/starter-app/src/**/*.{ts,tsx}"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
                   "@tanstack/solid-router": {
                     "importNames": [
                       "createServerFn",

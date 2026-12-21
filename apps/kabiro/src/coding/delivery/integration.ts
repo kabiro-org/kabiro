@@ -10,7 +10,7 @@ import {
   type RuntimeHub,
   RuntimeParentOperationError,
 } from "../runtime/api";
-import { type AgentController, type Database, notifyIf } from "./state";
+import { type AgentController, activeDeliverySql, type Database, notifyIf } from "./state";
 
 function deterministicIntegrationOperationId(ticketID: string, headSHA: string, base: string) {
   const bytes = createHash("sha256")
@@ -36,8 +36,7 @@ export function createChangeIntegration(
     database.db.transaction(async (tx) => {
       if (activeRuns.hasActiveChange(ticketID)) return false;
       const [row] = await tx.execute<{ available: boolean }>(expression`
-        SELECT (trashed_at IS NULL AND state <> 'cancelled'
-          AND delivery_state IN ('building','verifying','reviewing','ready')) AS available
+        SELECT (${activeDeliverySql()}) AS available
         FROM kabiro.ticket WHERE id=${ticketID}`);
       if (!row?.available) return false;
       return Boolean(await notifyIf(tx, await update(tx), ticketID));
@@ -85,8 +84,7 @@ export function createChangeIntegration(
           t.base_sha AS "baseSHA", t.head_sha AS "headSHA", t.delivery_error AS failure,
           p.repository_url AS repository
         FROM kabiro.ticket t JOIN kabiro.project p ON p.id=t.project_id
-        WHERE t.id=${ticketID} AND t.trashed_at IS NULL AND t.state <> 'cancelled'
-          AND t.delivery_state IN ('building','verifying','reviewing','ready')
+        WHERE t.id=${ticketID} AND ${activeDeliverySql("t")}
           AND t.head_sha IS NOT NULL AND t.branch_name IS NOT NULL`);
       const headSHA = row?.headSHA;
       if (!headSHA || !row.branch) return false;

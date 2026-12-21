@@ -3,13 +3,13 @@ import {
   createSignal,
   For,
   Loading,
-  lazy,
   onCleanup,
   onSettled,
   Show,
   untrack,
 } from "solid-js";
 import { type TranslationKey, t } from "../../app/i18n/client";
+import { definePanel } from "../../app/ui/feedback";
 import { Icon, type IconName } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
 import { createWaitElapsed, waitLabel } from "../../app/ui/wait-elapsed";
@@ -25,9 +25,7 @@ import {
   subscribeIframeMessages,
 } from "./runtime-workspace-state";
 
-const PreviewReview = lazy(() =>
-  import("../review/preview").then((m) => ({ default: m.PreviewReview })),
-);
+const PreviewReview = definePanel(async () => (await import("../review/preview")).PreviewReview);
 
 export interface RuntimeReviewContext {
   projectID?: string | undefined;
@@ -118,10 +116,7 @@ type AttachedRuntimeFrameProps = {
   title: string;
   attemptID: string | undefined;
   appChannel?: string | undefined;
-  attempt?:
-    | (Pick<RuntimeAttempt, "state" | "failure" | "computeWait"> &
-        Partial<Pick<RuntimeAttempt, "appReadyAt">>)
-    | undefined;
+  attempt?: Pick<RuntimeAttempt, "state" | "failure"> | undefined;
   app?: (AppPreview & { ready?: boolean | undefined }) | undefined;
   url: string;
   reconnecting?: boolean;
@@ -160,11 +155,7 @@ function AttachedRuntimeFrameBody(props: AttachedRuntimeFrameProps) {
       : "",
   );
   const appReady = createMemo(() =>
-    Boolean(
-      props.app?.ready === true ||
-        props.app?.process?.state === "running" ||
-        props.attempt?.appReadyAt?.[props.appChannel ?? "app"],
-    ),
+    Boolean(props.app?.ready === true || props.app?.process?.state === "running"),
   );
   const frameSrc = () =>
     props.app?.process?.state === "starting" && !appReady() && !frameState().loadedOnce

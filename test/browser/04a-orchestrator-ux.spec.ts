@@ -61,12 +61,17 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
   await page.locator(".dock-orchestrator-button").click();
   await expect(page.locator(".stage-pane-chat")).toBeVisible();
   await expect(page.locator(".home-bottom-composer-dock")).toHaveCount(0);
+  await expect(page.locator(".chat-header-switcher-trigger")).toContainText("Kabiro Assistant");
+  const broadcastCard = page.locator(".worker-broadcast-card").first();
+  await expect(broadcastCard).toContainText("Checks passed — ready for review");
+  await expect(broadcastCard.getByRole("button", { name: /Review/ })).toBeVisible();
   await page.locator(".chat-header-switcher-trigger").click();
   const attentionRow = page
     .locator(".chat-thread-switcher .chat-thread-row.is-attention")
     .filter({ hasText: "Clarify billing flow" });
   await expect(attentionRow).toBeVisible();
   await expect(page.locator(".chat-thread-switcher .chat-thread-archive")).toHaveCount(0);
+  await expect(page.locator(".chat-thread-switcher")).not.toContainText("IDE sessions");
   await page.keyboard.press("Escape");
 
   // 3. Decoupled Ticket click with Chat CLOSED keeps Chat CLOSED (on normal Ticket card)
@@ -85,11 +90,9 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
   await expect(page.locator(".chat-header-back")).toBeVisible();
   await expect(page.locator(".chat-header-spec-link")).toHaveCount(0);
 
-  // Switch back to Project Assistant, then switch to the interview Ticket thread via the switcher
+  // Switch back to Kabiro Assistant, then switch to the interview Ticket thread via the switcher
   await page.locator(".chat-header-back").click();
-  await expect(page.locator(".chat-header-switcher-trigger")).toContainText(
-    "Orchestrator UX Proof",
-  );
+  await expect(page.locator(".chat-header-switcher-trigger")).toContainText("Kabiro Assistant");
   await page.locator(".chat-header-switcher-trigger").click();
   await page
     .locator(".chat-thread-switcher .chat-thread-row")
@@ -140,11 +143,9 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
     "When should invoices generate?",
   );
 
-  // 6. Return to Project Assistant and drill into Build Ticket from Home
+  // 6. Return to Kabiro Assistant and drill into Build Ticket from Home
   await page.locator(".chat-header-back").click();
-  await expect(page.locator(".chat-header-switcher-trigger")).toContainText(
-    "Orchestrator UX Proof",
-  );
+  await expect(page.locator(".chat-header-switcher-trigger")).toContainText("Kabiro Assistant");
   await page.getByRole("button", { name: /^Home/ }).click();
   await expect(page.getByRole("region", { name: "Ticket board" })).toBeVisible();
   await page.locator(".chat-header-switcher-trigger").click();
@@ -318,7 +319,7 @@ test("Linear craft interactions: smart warm-up tooltips, keyboard chords, optimi
   const ticketReadHeld = new Promise<void>((resolve) => {
     releaseTicketRead = resolve;
   });
-  await page.route("**/_server/**", async (route) => {
+  await page.route("**/_rpc/**", async (route) => {
     const body = route.request().postData() ?? "";
     if (body.includes(ticketID)) {
       await ticketReadHeld;

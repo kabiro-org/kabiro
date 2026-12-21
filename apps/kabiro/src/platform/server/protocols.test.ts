@@ -126,7 +126,7 @@ function makeHub(onKabiroCall: () => void) {
         message: () => {},
       },
       staticAssets: deny(),
-      serverFunctionEndpoint: deny(),
+      rpcEndpoint: deny(),
     } as unknown as Parameters<typeof startKabiroTransport>[0],
   };
 }

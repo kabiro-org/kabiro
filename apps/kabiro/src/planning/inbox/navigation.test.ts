@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { type InboxItem, inboxSectionItems, nextInboxQueueItem } from "./contracts";
+import { type InboxItem, inboxSectionItems } from "./contracts";
 
 const item = (id: string, over: Partial<InboxItem> = {}): InboxItem => ({
   id,
@@ -17,7 +17,6 @@ const item = (id: string, over: Partial<InboxItem> = {}): InboxItem => ({
   updates: 1,
   target: "ticket",
   targetId: null,
-  contextId: null,
   ...over,
 });
 
@@ -33,30 +32,4 @@ test("Inbox sections and queue navigation preserve order and isolate sections", 
     inboxSectionItems(items, { section: "activity", project: "" }).map((i) => i.id),
     inboxSectionItems(items, { section: "archive", project: "" }).map((i) => i.id),
   ]).toEqual([["request"], ["read"], ["archived"]]);
-
-  const queue = {
-    ids: ["first", "resolved", "next", "last"],
-    current: item("first"),
-    section: "action" as const,
-    project: "",
-  };
-  const remaining = [item("arrival"), item("last"), item("next")];
-  expect([
-    nextInboxQueueItem(queue, remaining)?.id,
-    nextInboxQueueItem({ ...queue, current: item("next") }, remaining)?.id,
-    nextInboxQueueItem({ ...queue, current: item("last") }, remaining),
-    nextInboxQueueItem({ ...queue, current: item("unknown") }, remaining),
-  ]).toEqual(["next", "last", undefined, undefined]);
-
-  expect(
-    nextInboxQueueItem(
-      {
-        ids: ["first", "archived", "other", "request", "read"],
-        current: item("first", { needsAction: false }),
-        section: "activity",
-        project: "project-a",
-      },
-      items,
-    )?.id,
-  ).toBe("read");
 });

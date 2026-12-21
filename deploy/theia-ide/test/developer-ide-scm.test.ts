@@ -41,7 +41,6 @@ describe("developer IDE Git client & SCM bridge", () => {
               files: action === "commit" ? [] : [{ path: "src/app.ts", status: "M " }],
               branches: ["main", "feat/devex"],
               baseFiles: [{ path: "src/app.ts", status: "M " }],
-              stashes: action === "stash-push" ? [{ index: "stash@{0}", message: "WIP" }] : [],
             });
       },
       () => baseURL,

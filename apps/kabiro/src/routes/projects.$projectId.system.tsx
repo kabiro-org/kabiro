@@ -1,8 +1,7 @@
 import { createFileRoute } from "@tanstack/solid-router";
 import { useDesktopShell, useStudioWindowChrome } from "../app/desktop/desktop-space-state";
 import { t } from "../app/i18n/client";
-import { systemSearchSchema } from "../app/navigation/params";
-import { routeHead } from "../app/navigation/route-helpers";
+import { routeHead, systemSearchSchema } from "../app/navigation/params";
 import { definePanel } from "../app/ui/feedback";
 
 const SystemStudioWorkspace = definePanel(
@@ -13,15 +12,17 @@ const SystemStudioWorkspace = definePanel(
 function SystemRouteView() {
   const params = Route.useParams();
   const search = Route.useSearch();
-  const shell = useDesktopShell();
   const {
     permissions,
     board,
     studio,
     windowState,
-    workspaceActions,
-    commands: { projectCommands, runtimeNavigation, spaceActions },
-  } = shell;
+    nav,
+    selectedProjectID,
+    modelRelayConfigured,
+    requestComposer,
+    commands: { project, runtime, space, conversation },
+  } = useDesktopShell();
   const windowChrome = useStudioWindowChrome();
 
   return (
@@ -36,10 +37,26 @@ function SystemRouteView() {
         canDevelop={permissions.canDevelopProject()}
         initialTab={search().tab}
         onFocusForOrchestrator={(focus) => studio.setActiveStudioFocus(focus)}
-        onOpenStudioOrchestrator={(input) => void shell.openStudioOrchestrator(input)}
-        onOpenCoding={(prompt) => void shell.openStudioCoding(prompt)}
+        onOpenStudioOrchestrator={async (req) => {
+          if (!selectedProjectID()) return;
+          const trimmed = req.message?.trim();
+          await space.selectChatTarget({ kind: "orchestrator" }, { openDock: true });
+          studio.setActiveStudioFocus(req.focus);
+          if (req.autoSend && trimmed && modelRelayConfigured()) {
+            await conversation.sendProjectMessage(trimmed, undefined, req.focus);
+            return void studio.setActiveStudioFocus(undefined);
+          }
+          requestComposer({ ...(trimmed ? { text: trimmed } : {}), focus: true });
+        }}
+        onOpenCoding={async (prompt) => {
+          if (!selectedProjectID() || !permissions.canDevelopProject()) return;
+          const trimmed = prompt.trim();
+          await space.openPersonalIDE(false);
+          await space.selectChatTarget({ kind: "coding" }, { openDock: true });
+          requestComposer({ ...(trimmed ? { text: trimmed, replace: true } : {}), focus: true });
+        }}
         onCreateTicketDraft={(input) =>
-          projectCommands.openTicketDraft({
+          project.openTicketDraft({
             id: crypto.randomUUID(),
             title: input.title.trim().slice(0, 140),
             description: input.body.trim().slice(0, 10_000),
@@ -49,13 +66,15 @@ function SystemRouteView() {
           permissions.canDevelopProject()
             ? (file) =>
                 file?.path
-                  ? void runtimeNavigation.openIDEFile(file.path, file.line)
-                  : void spaceActions.openPersonalIDE(false)
+                  ? void runtime.openIDEFile(file.path, file.line)
+                  : void space.openPersonalIDE(false)
             : undefined
         }
-        onOpenTicket={(ticketID) => shell.openTicketBeside(ticketID)}
+        onOpenTicket={(ticketID) =>
+          windowState.openDocumentPane(() => nav.selectTicket(ticketID), { beside: true })
+        }
         onOpenSettings={(category) =>
-          workspaceActions.openSettings(
+          nav.openSettings(
             category === "environment" || category === "monitoring"
               ? { scope: "project", category }
               : undefined,

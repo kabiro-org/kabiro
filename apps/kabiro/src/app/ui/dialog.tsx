@@ -1,35 +1,24 @@
 import {
-  Command as PrimitiveCommand,
-  CommandEmpty as PrimitiveCommandEmpty,
-  CommandGroup as PrimitiveCommandGroup,
   CommandGroupLabel as PrimitiveCommandGroupLabel,
-  CommandInput as PrimitiveCommandInput,
   CommandItem as PrimitiveCommandItem,
-  CommandItemIcon as PrimitiveCommandItemIcon,
-  CommandList as PrimitiveCommandList,
 } from "@ui-sdk/solid/command";
 import {
-  Dialog as PrimitiveDialog,
   DialogBackdrop as PrimitiveDialogBackdrop,
-  DialogClose as PrimitiveDialogClose,
   DialogContent as PrimitiveDialogContent,
-  DialogDescription as PrimitiveDialogDescription,
-  DialogTitle as PrimitiveDialogTitle,
 } from "@ui-sdk/solid/dialog";
 import type { ComponentProps } from "solid-js";
 import { omit } from "solid-js";
 import { mergePartClass } from "./client";
 
-export const Dialog = PrimitiveDialog;
-export const DialogClose = PrimitiveDialogClose;
-export const DialogTitle = PrimitiveDialogTitle;
-export const DialogDescription = PrimitiveDialogDescription;
-export const Command = PrimitiveCommand;
-export const CommandInput = PrimitiveCommandInput;
-export const CommandList = PrimitiveCommandList;
-export const CommandEmpty = PrimitiveCommandEmpty;
-export const CommandGroup = PrimitiveCommandGroup;
-export const CommandItemIcon = PrimitiveCommandItemIcon;
+export {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItemIcon,
+  CommandList,
+} from "@ui-sdk/solid/command";
+export { Dialog, DialogClose, DialogDescription, DialogTitle } from "@ui-sdk/solid/dialog";
 
 export const DialogBackdrop = (props: ComponentProps<typeof PrimitiveDialogBackdrop>) => (
   <PrimitiveDialogBackdrop

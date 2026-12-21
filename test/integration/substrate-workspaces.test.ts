@@ -9,7 +9,6 @@ import {
 import { runtimeAttemptSchema } from "../../apps/kabiro/src/coding/runtime/contracts";
 import {
   authorizeRuntimeSourceIn,
-  ephemeralActors,
   substrateStagingOwner,
 } from "../../apps/kabiro/src/coding/runtime/substrate";
 import { createRuntimeBootstrapEndpoint } from "../../apps/kabiro/src/coding/runtime/substrate-bootstrap";
@@ -278,19 +277,7 @@ test(
       const verificationID = await seedVerification(sql, f.changeID, revision, f.userID);
       await sql`UPDATE kabiro.verification SET review_id=${reviewID},review_state='passed',review_result='{"verdict":"passed"}'::jsonb,updated_at=now() WHERE id=${verificationID}`;
       await sql`UPDATE kabiro.ticket SET delivery_state='delivered',pr_number=COALESCE(pr_number,1),merge_sha=${revision},delivered_at=now(),state='done',updated_at=now() WHERE id=${f.changeID}`;
-      const replacement = await runtime.startStagingReplacement(f.changeID, f.userID);
-      if (!replacement) throw new Error("Replacement missing");
-      f.hub.ready = () => true;
-      f.hub.appChannels = () => ["app"];
-      f.hub.processes = () => [{ name: "app", state: "running", output: "" }];
-      await runtime.status(replacement.id, "ready");
-      expect([
-        (
-          await sql`SELECT staging_workspace_id AS id FROM kabiro.project WHERE id=${f.projectID}`
-        )[0]?.["id"],
-        (await runtime.get(replacement.id))?.state,
-        (await runtime.stop(original.id))?.state,
-      ]).toEqual([original.id, "ready", "stopped"]);
+      expect((await runtime.stop(original.id))?.state).toBe("stopped");
 
       // Publication & Verification enforce TLS egress and never persist runner tokens in spec.
       const [pubID, verID] = [uid(), uid()];
@@ -308,9 +295,10 @@ test(
           process.env["KABIRO_FORGEJO_PUBLIC_URL"] = "https://git.native.test";
           const pubAttempt = await runtime.startPublication(pubID, f.userID);
           expect(pubAttempt?.runtimeKind).toBe("publication");
-          expect(JSON.stringify(ephemeralActors.get(pubID)?.spec ?? {})).not.toContain(
-            "secret-pub-token",
-          );
+          const [pubWs] = await sql<
+            { spec: unknown }[]
+          >`SELECT spec FROM kabiro.workspace WHERE id=${pubID}`;
+          expect(JSON.stringify(pubWs?.spec ?? {})).not.toContain("secret-pub-token");
           expect((await runtime.stop(pubAttempt?.id ?? ""))?.state).toBe("stopped");
 
           await sql`DELETE FROM kabiro.verification WHERE ticket_id=${f.changeID}`;
@@ -319,16 +307,19 @@ test(
           VALUES(${verID},${f.changeID},${revision},1,1,${f.userID},${uid()},'secret-ver-token','ver-job')`;
           const verAttempt = await runtime.startVerification(verID, f.userID);
           expect(verAttempt?.state).toBe("starting");
-          const verActorName = ephemeralActors.get(verID)?.actorName;
+          const [verWs1] = await sql<
+            { actor_name: string; spec: unknown }[]
+          >`SELECT actor_name, spec FROM kabiro.workspace WHERE id=${verID}`;
           const verActorsBefore = store.creates.get("Actor") ?? 0;
           await runtime.startVerification(verID, f.userID);
-          expect([ephemeralActors.get(verID)?.actorName, store.creates.get("Actor") ?? 0]).toEqual([
-            verActorName,
+          const [verWs2] = await sql<
+            { actor_name: string }[]
+          >`SELECT actor_name FROM kabiro.workspace WHERE id=${verID}`;
+          expect([verWs2?.actor_name, store.creates.get("Actor") ?? 0]).toEqual([
+            verWs1?.actor_name,
             verActorsBefore,
           ]);
-          expect(JSON.stringify(ephemeralActors.get(verID)?.spec ?? {})).not.toContain(
-            "secret-ver-token",
-          );
+          expect(JSON.stringify(verWs1?.spec ?? {})).not.toContain("secret-ver-token");
           expect((await runtime.stop(verAttempt?.id ?? ""))?.state).toBe("stopped");
         },
       );

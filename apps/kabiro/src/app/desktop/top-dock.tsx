@@ -1,11 +1,11 @@
 import type { JSX } from "@solidjs/web";
 import { formatShortcut } from "@ui-sdk/solid/shortcuts";
-import { createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import { ticketReference } from "../../planning/projects/contracts";
 import { plainErrorMessage } from "../../shared/command-error";
 import { formatPlural, t } from "../i18n/client";
 import { Button } from "../ui/button";
-import { signOutSession } from "../ui/client";
+import { createClipboardFeedback, signOutSession } from "../ui/client";
 import { NotificationBadge } from "../ui/feedback";
 import { Icon, IconBox } from "../ui/icon";
 import { navigatePopoverList, Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
@@ -14,11 +14,13 @@ import { setThemePreference, type ThemePreference, themePreference } from "../ui
 import {
   DESKTOP_SPACES,
   DESKTOP_THEME_OPTIONS,
+  isRunningProjectChange,
+  type KabiroDesktopProps,
   type SplitPaneSlot,
+  selectOpenTicketPills,
   useDesktopShell,
 } from "./desktop-space-state";
 import { desktopBackgrounds } from "./kabiro-window-state";
-import type { KabiroDesktopProps } from "./kabiro-workspace-state";
 
 export type DockDragPayload =
   | { kind: "orchestrator" | "system" | "wiki" | "ide" | "preview" }
@@ -34,7 +36,12 @@ export type OpenTicketPill = {
   active: boolean;
 };
 
-export const DOCK_DRAG_MIME = "application/x-kabiro-dock-item";
+const DOCK_DRAG_MIME = "application/x-kabiro-dock-item";
+export const hasDockDragType = (e: DragEvent): boolean =>
+  Boolean(
+    e.dataTransfer?.types &&
+      Array.from(e.dataTransfer.types).some((v) => v.toLowerCase() === DOCK_DRAG_MIME),
+  );
 export function writeDockDragPayload(event: DragEvent, payload: DockDragPayload) {
   if (!event.dataTransfer) return;
   event.dataTransfer.effectAllowed = "move";
@@ -99,11 +106,15 @@ function DockProjectMenu() {
     projectSetup,
     windowState,
     setError,
-    workspaceActions,
+    nav,
+    inbox,
+    selectedProjectID,
   } = shell;
-  const otherWaiting = () => shell.otherProjectsNeedsYouItems().length;
-  const waitingFor = (id: string) =>
-    shell.allNeedsYouItems().filter((i) => i.projectId === id).length;
+  const otherWaiting = () => {
+    const pid = selectedProjectID();
+    return pid ? inbox.allNeedsYou().filter((i) => i.projectId !== pid).length : 0;
+  };
+  const waitingFor = (id: string) => inbox.allNeedsYou().filter((i) => i.projectId === id).length;
   const projects = () => planning.projects() ?? [];
 
   return (
@@ -178,7 +189,7 @@ function DockProjectMenu() {
                     setStore((s) => {
                       s.crossProjectReturn = undefined;
                     });
-                    workspaceActions.selectProject(project().id);
+                    nav.selectProject(project().id);
                   }}
                 >
                   <span class="grid min-w-0 gap-0.5">
@@ -284,8 +295,7 @@ function DockWallpaperSection() {
 }
 
 function DockProfileMenu(props: { onOpenShortcuts?: (() => void) | undefined }) {
-  const shell = useDesktopShell();
-  const { bootstrap, userProfile, windowState, setError, workspaceActions } = shell;
+  const { bootstrap, userProfile, windowState, setError, nav, inbox } = useDesktopShell();
   const [signingOut, setSigningOut] = createSignal(false);
   const currentUser = () => userProfile() ?? bootstrap.session.user;
   const rawAvatarSrc = () => userAvatarUrl(currentUser());
@@ -293,6 +303,14 @@ function DockProfileMenu(props: { onOpenShortcuts?: (() => void) | undefined }) 
     rawAvatarSrc();
     return false;
   });
+  const settingsAlertCount = createMemo(
+    () =>
+      (inbox.client.view()?.items ?? []).filter(
+        (i) => i.target === "inputs" && (i.needsAction || (i.unread && !i.archived)),
+      ).length,
+  );
+  const mcpURL = () => `${window.location.origin}/api/mcp`;
+  const mcpClipboard = createClipboardFeedback(() => windowState.activeMenu() === "profile-menu");
 
   return (
     <div class="dock-profile-control relative inline-flex items-center">
@@ -300,10 +318,10 @@ function DockProfileMenu(props: { onOpenShortcuts?: (() => void) | undefined }) 
         <PopoverTrigger
           class={`dock-avatar-trigger ${DOCK_GLASS_BTN} inline-flex size-9 min-h-0 min-w-0 flex-none items-center justify-center rounded-full p-0 text-sm font-medium text-ink data-[active=true]:border-line-accent data-[active=true]:bg-chrome-hover data-[active=true]:shadow-[var(--shadow-control-active),var(--shadow-selection-ring)]`}
           aria-label={
-            shell.settingsAlertCount() > 0
+            settingsAlertCount() > 0
               ? t("desktop.accountMenuForWithAlerts", {
                   name: currentUser().name,
-                  count: shell.settingsAlertCount(),
+                  count: settingsAlertCount(),
                 })
               : t("desktop.accountMenuFor", { name: currentUser().name })
           }
@@ -333,7 +351,7 @@ function DockProfileMenu(props: { onOpenShortcuts?: (() => void) | undefined }) 
               )}
             </Show>
           </span>
-          <Show when={shell.settingsAlertCount() > 0}>
+          <Show when={settingsAlertCount() > 0}>
             <span
               class="dock-alert-dot absolute top-1 right-1 size-[7px] rounded-full bg-warning shadow-[0_0_0_2px_var(--color-warning-soft)]"
               aria-hidden="true"
@@ -362,8 +380,8 @@ function DockProfileMenu(props: { onOpenShortcuts?: (() => void) | undefined }) 
               class={ACCOUNT_ITEM_CLASS}
               onClick={() => {
                 windowState.closeMenus();
-                workspaceActions.openSettings(
-                  shell.settingsAlertCount() > 0
+                nav.openSettings(
+                  settingsAlertCount() > 0
                     ? { scope: "project", category: "monitoring" }
                     : undefined,
                 );
@@ -372,14 +390,14 @@ function DockProfileMenu(props: { onOpenShortcuts?: (() => void) | undefined }) 
               <Icon name="settings" />
               <span class="dock-account-label flex-1">{t("common.settings")}</span>
               <Show
-                when={shell.settingsAlertCount() > 0}
+                when={settingsAlertCount() > 0}
                 fallback={
                   <kbd class="dock-account-kbd rounded-xs border border-line-subtle px-1 py-0.5 font-mono text-[10px] font-medium leading-[1.2] text-ink-muted">
                     {formatShortcut("mod+,")}
                   </kbd>
                 }
               >
-                <NotificationBadge count={shell.settingsAlertCount()} tone="accent" />
+                <NotificationBadge count={settingsAlertCount()} tone="accent" />
               </Show>
             </button>
             <Show when={props.onOpenShortcuts}>
@@ -400,6 +418,23 @@ function DockProfileMenu(props: { onOpenShortcuts?: (() => void) | undefined }) 
                 </button>
               )}
             </Show>
+          </div>
+          <div class="dock-mcp-section grid min-w-0 gap-1.5 border-t border-line-subtle pt-2">
+            <span class="p-0 text-xs font-semibold tracking-[0.04em] text-ink-faint uppercase">
+              {t("workspace.localAgentMcpUrlLabel")}
+            </span>
+            <div class="flex min-w-0 items-center gap-1.5 rounded-md border border-line-subtle bg-subpane px-2 py-1">
+              <code class="min-w-0 flex-1 truncate font-mono text-[11px] text-ink" title={mcpURL()}>
+                {mcpURL()}
+              </code>
+              <button
+                type="button"
+                class="flex-none cursor-pointer rounded-pill border border-line-default bg-chrome px-2 py-0.5 text-[11px] font-medium text-ink transition-colors hover:bg-chrome-hover"
+                onClick={() => void mcpClipboard.copy(mcpURL())}
+              >
+                {mcpClipboard.state() === "success" ? t("common.copied") : t("common.copyUrl")}
+              </button>
+            </div>
           </div>
           <div class="dock-appearance-section m-0 grid min-w-0 gap-1.5 border-0 border-t border-line-subtle px-0 pt-2 pb-0">
             <span class="p-0 text-xs font-semibold tracking-[0.04em] text-ink-faint uppercase">
@@ -458,20 +493,57 @@ function DockProfileMenu(props: { onOpenShortcuts?: (() => void) | undefined }) 
 }
 
 function DockTicketPills() {
-  const shell = useDesktopShell();
+  const {
+    panes,
+    recentTickets,
+    removeRecentTicket,
+    selectedProjectID,
+    selectedTicketID,
+    windowState,
+    nav,
+  } = useDesktopShell();
+  const openPills = createMemo<OpenTicketPill[]>(() => {
+    const pid = selectedProjectID();
+    const active = windowState.activeEphemeral();
+    return selectOpenTicketPills({
+      drafts: panes.drafts(),
+      recentTickets: pid ? recentTickets().filter((r) => r.projectID === pid) : [],
+      desktopSpace: windowState.desktopSpace(),
+      activeDraftID: active?.view === "ticket-draft" ? active.id : undefined,
+      selectedTicketID: selectedTicketID(),
+    });
+  });
+  const openPill = (ticketID: string, beside = false) => {
+    const draft = panes.drafts().find((d) => d.id === ticketID);
+    if (draft)
+      windowState.openDocumentPane(
+        () => nav.openEphemeral({ view: "ticket-draft", id: draft.id, label: draft.label }),
+        { beside },
+      );
+    else if (beside)
+      windowState.openDocumentPane(() => nav.selectTicket(ticketID), { beside: true });
+    else nav.selectTicket(ticketID);
+  };
+  const closePill = (ticketID: string) => {
+    if (panes.drafts().some((d) => d.id === ticketID)) return nav.closeEphemeral(ticketID);
+    const pid = selectedProjectID();
+    if (pid) removeRecentTicket(pid, ticketID);
+    if (selectedTicketID() === ticketID && windowState.workspaceView() === "ticket")
+      nav.openBoard();
+  };
   const pillLabel = (pill: OpenTicketPill) => {
     if (pill.kind !== "draft") return pill.ref || ticketReference(pill.ticketID);
     const trimmed = pill.title.trim();
     return trimmed && trimmed !== t("common.newTicket") ? trimmed : pill.ref;
   };
   return (
-    <Show when={shell.openTicketPills().length > 0}>
+    <Show when={openPills().length > 0}>
       <span
         class="dock-divider relative z-10 mx-1 h-5 w-px flex-none bg-line-default"
         aria-hidden="true"
       />
       <div class="dock-ticket-pills relative z-10 inline-flex flex-none items-center gap-1">
-        <For each={shell.openTicketPills()} keyed={(p) => p.id}>
+        <For each={openPills()} keyed={(p) => p.id}>
           {(pill) => {
             const isDraft = () => pill().kind === "draft";
             return (
@@ -493,7 +565,7 @@ function DockTicketPills() {
                   }
                   data-tip={`${pill().ref} · ${pill().title}`}
                   aria-current={pill().active ? "page" : undefined}
-                  onClick={(e) => shell.openTicketPill(pill().ticketID, e.altKey)}
+                  onClick={(e) => openPill(pill().ticketID, e.altKey)}
                 >
                   <Show
                     when={isDraft()}
@@ -512,7 +584,7 @@ function DockTicketPills() {
                   })}
                   onClick={(e) => {
                     e.stopPropagation();
-                    shell.closeTicketPill(pill().ticketID);
+                    closePill(pill().ticketID);
                   }}
                 >
                   <Icon name="close" />
@@ -531,8 +603,12 @@ export function TopDock(props: {
   onOpenCommandPalette?: (() => void) | undefined;
 }) {
   const shell = useDesktopShell();
-  const { board, windowState, commands } = shell;
-  const needsYouCount = () => shell.allNeedsYouItems().length;
+  const { board, windowState, commands, inbox, changes, selectedProjectID } = shell;
+  const needsYouCount = () => inbox.allNeedsYou().length;
+  const runningBuildCount = createMemo(() => {
+    const pid = selectedProjectID();
+    return pid ? changes().filter((c) => isRunningProjectChange(c, pid)).length : 0;
+  });
   const agentActive = () => windowState.agentOpen();
 
   return (
@@ -559,7 +635,7 @@ export function TopDock(props: {
           data-tip-speed={needsYouCount() > 0 ? "quick" : "normal"}
           disabled={!board.selectedProject()}
           draggable="false"
-          onClick={() => void commands.spaceActions.openOrchestrator(true, { toggle: true })}
+          onClick={() => void commands.space.openOrchestrator(true, { toggle: true })}
         >
           <Icon
             name={agentActive() ? "agent-panel" : "agent"}
@@ -568,7 +644,7 @@ export function TopDock(props: {
           <Show
             when={needsYouCount() > 0}
             fallback={
-              <Show when={shell.runningBuildCount() > 0}>
+              <Show when={runningBuildCount() > 0}>
                 <span
                   class="dock-orchestrator-live absolute top-[7px] right-[7px] size-[7px] rounded-full bg-river shadow-[0_0_0_2px_var(--material-window)]"
                   aria-hidden="true"
@@ -606,25 +682,31 @@ export function TopDock(props: {
         aria-label={t("desktop.workspaceDockAria")}
       >
         <div class="top-dock-pill relative inline-flex h-10 max-w-full items-center gap-0.5 overflow-x-auto rounded-pill border border-glass-border-strong bg-chrome [background-image:var(--glass-sheen)] p-1 shadow-float [backdrop-filter:var(--backdrop-chrome)] [scrollbar-width:none] max-[640px]:h-10 max-[640px]:p-0.5 [&::-webkit-scrollbar]:hidden">
-          <For each={DESKTOP_SPACES.filter((app) => app.isVisible?.(shell) !== false)}>
+          <For
+            each={DESKTOP_SPACES.filter((app) => app.isVisible?.(shell) !== false)}
+            keyed={(app) => app.id}
+          >
             {(app) => {
-              const active = () => app.isActive(shell);
-              const disabled = () => !app.isAvailable(shell);
+              const active = () => app().isActive(shell);
+              const disabled = () => !app().isAvailable(shell);
               return (
                 <Button
                   class="dock-app-item relative z-10 inline-flex h-8 min-h-0 flex-none items-center justify-center gap-1.5 whitespace-nowrap rounded-pill border-0 bg-transparent px-3 text-sm font-medium text-ink-muted shadow-none transition-[background-color,color,box-shadow,scale] duration-150 ease-standard hover:not-disabled:not-data-[active=true]:bg-[color-mix(in_srgb,var(--color-ink)_7%,var(--material-chrome-hover))] hover:not-disabled:not-data-[active=true]:text-ink focus-visible:outline-offset-0 active:not-disabled:scale-[var(--glass-press-scale)] disabled:opacity-38 data-[active=true]:bg-accent-strong data-[active=true]:font-semibold data-[active=true]:text-river-deep max-[820px]:w-[34px] max-[820px]:px-0 max-[640px]:size-9 [&_svg]:size-[15px] [&_svg]:flex-none"
-                  aria-label={t(app.label)}
+                  aria-label={t(app().label)}
                   aria-current={active() ? "page" : undefined}
                   data-active={active() ? "true" : "false"}
                   disabled={disabled()}
-                  data-tip={t(app.tooltip)}
-                  data-tip-kbd={app.kbd}
-                  draggable={app.drag && !disabled() ? "true" : "false"}
-                  onDragStart={(e) => app.drag && writeDockDragPayload(e, app.drag)}
-                  onClick={(e) => app.open(shell, e.altKey)}
+                  data-tip={t(app().tooltip)}
+                  data-tip-kbd={app().kbd}
+                  draggable={app().drag && !disabled() ? "true" : "false"}
+                  onDragStart={(e) => {
+                    const drag = app().drag;
+                    if (drag) writeDockDragPayload(e, drag);
+                  }}
+                  onClick={(e) => app().open(shell, e.altKey)}
                 >
-                  <Icon name={app.icon} weight={active() ? "duotone" : "regular"} />
-                  <span class="dock-app-label max-[820px]:hidden">{t(app.label)}</span>
+                  <Icon name={app().icon} weight={active() ? "duotone" : "regular"} />
+                  <span class="dock-app-label max-[820px]:hidden">{t(app().label)}</span>
                 </Button>
               );
             }}

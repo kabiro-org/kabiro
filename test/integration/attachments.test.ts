@@ -19,7 +19,7 @@ import {
   createAttachmentStore,
 } from "../../apps/kabiro/src/planning/attachments/store";
 import { createAttachmentTools } from "../../apps/kabiro/src/planning/attachments/tools";
-import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
+import type { KabiroServices } from "../../apps/kabiro/src/platform/rpc/server";
 import { attachmentReferenceCases, ownedBrowserJPEG } from "../fixtures/attachment-files";
 import * as h from "../fixtures/integration-helpers";
 import { memoryPrivateObjects } from "../fixtures/private-objects";
@@ -113,7 +113,7 @@ test(
             await tx.update(ticket).set({ description: content }).where(eq(ticket.id, f.ticketID));
         });
 
-      // Server functions, PUT upload, reference corpus, unpublished/foreign rejections.
+      // RPC, PUT upload, reference corpus, unpublished/foreign rejections.
       const bytes = enc("Native private reference");
       const input = mk("native.txt", bytes);
       expect(await call("beginAttachment", input)).toMatchObject({
@@ -121,7 +121,7 @@ test(
         state: "uploading",
       });
       await rejects(call("beginAttachment", { ...input, sha256: "f".repeat(64) }), 409);
-      await rejects(call("getAttachmentMetadata", input.id, other), 404);
+      await rejects(store.metadata(other, input.id), 404);
       const putRes = await fixtureValue(
         await createAttachmentRoutes(store)(
           new Request(`${origin}/api/attachments/${input.id}`, { method: "PUT", body: bytes }),
@@ -168,9 +168,7 @@ test(
         409,
       );
       await bind(attachmentMarkdown(input));
-      expect(await call("getAttachmentMetadata", input.id, other)).toMatchObject({
-        state: "ready",
-      });
+      expect(await store.metadata(other, input.id)).toMatchObject({ state: "ready" });
 
       // Private read gating, byte limit, membership revocation, and sweep retries.
       const refBytes = enc("The required confirmation code is 7319.");
@@ -188,7 +186,7 @@ test(
         await rejects(() => reduced.begin(f.userID, { ...ref, id: uid() }), 409);
       });
       await sql`DELETE FROM kabiro.project_membership WHERE project_id=${f.projectID} AND user_id=${other}`;
-      await rejects(call("getAttachmentMetadata", input.id, other), 404);
+      await rejects(store.metadata(other, input.id), 404);
 
       await sql`UPDATE kabiro.attachment SET created_at=now()-interval '2 days' WHERE id=${unpublished.id}`;
       const beforeSweep = await reserved();

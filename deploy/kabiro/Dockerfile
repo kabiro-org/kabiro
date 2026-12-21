@@ -56,24 +56,6 @@ COPY package.json bun.lock ./
 # Prune CLI/build-only packages, TypeScript source/types, docs, and tests from production node_modules.
 RUN --mount=type=cache,target=/root/.bun/install/cache bun install --production --frozen-lockfile \
   && rm -rf \
-    node_modules/drizzle-kit \
-    node_modules/.bun/drizzle-kit* \
-    node_modules/vite \
-    node_modules/.bun/vite* \
-    node_modules/rolldown \
-    node_modules/@rolldown \
-    node_modules/.bun/rolldown* \
-    node_modules/.bun/@rolldown* \
-    node_modules/lightningcss* \
-    node_modules/.bun/lightningcss* \
-    node_modules/prettier \
-    node_modules/.bun/prettier* \
-    node_modules/bun-types \
-    node_modules/.bun/bun-types* \
-    node_modules/@tanstack/start-plugin-core \
-    node_modules/.bun/@tanstack+start-plugin-core* \
-    node_modules/caniuse-lite/data/regions \
-    node_modules/.bun/caniuse-lite*/node_modules/caniuse-lite/data/regions \
     node_modules/effect/src \
     node_modules/effect/ai-docs \
     node_modules/zod/src \
@@ -113,7 +95,7 @@ COPY --from=theia /src/deploy/theia-ide/browser-app/lib/frontend ./deploy/theia-
 COPY packages/db/migrations ./packages/db/migrations
 COPY deploy/helm/kabiro/image-pins.json ./deploy/helm/kabiro/image-pins.json
 COPY templates ./templates
-# Runtime ships the Bun 1.5 AOT binary + Vite SSR/client bundles + migrations + starter templates,
+# Runtime ships the Bun 1.5 AOT binary + static Vite SPA client bundle + migrations + starter templates,
 # keeping all TypeScript source and test suites out of the production image.
 RUN chmod -R u=rwX,go=rX kabiro.aot apps packages templates deploy package.json upstream.json LICENSE
 ENV NODE_ENV=production

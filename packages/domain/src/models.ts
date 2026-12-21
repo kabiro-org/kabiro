@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { nonNegInt, posInt, safeNonNegInt, trimmed } from "./schema-primitives";
+import { nonNegInt, safeNonNegInt, trimmed } from "./schema-primitives";
 
 export const modelIdInput = trimmed(200)
   .regex(/^[\w./:-]+$/)
@@ -100,7 +100,7 @@ export type ModelConnectionView = ModelConnectionMetadata & {
   configured: boolean;
 };
 
-export const modelConnectionReference = z.strictObject({ connectionID: z.uuid(), version: posInt });
+export const modelConnectionReference = z.object({ connectionID: z.uuid() });
 export type ModelConnectionReference = z.output<typeof modelConnectionReference>;
 
 export const modelRoles = ["planning", "build"] as const;
@@ -108,7 +108,7 @@ export type ModelRole = (typeof modelRoles)[number];
 
 export const modelRoleConnectionInput = z
   .strictObject({
-    ...modelConnectionReference.shape,
+    connectionID: z.uuid(),
     commandID: z.uuid(),
     settingsVersion: nonNegInt,
     role: z.enum(modelRoles),
@@ -129,7 +129,7 @@ export const modelRoleConnectionCheck = z.object({
 
 export type ModelRoleConnectionView = {
   role: ModelRole;
-  active: { connectionID: string; version: number; modelId: string } | null;
+  active: { connectionID: string; modelId: string } | null;
   check: z.output<typeof modelRoleConnectionCheck> | null;
 };
 

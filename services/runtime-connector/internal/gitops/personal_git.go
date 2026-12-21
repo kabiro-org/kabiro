@@ -28,7 +28,6 @@ type personalGitRequest struct {
 	TargetBranch       string   `json:"targetBranch,omitempty"`
 	AllowDefaultBranch bool     `json:"allowDefaultBranch,omitempty"`
 	SkipEnrich         bool     `json:"skipEnrich,omitempty"`
-	StashIndex         string   `json:"stashIndex,omitempty"`
 	ExpectedHead       string   `json:"expectedHead,omitempty"`
 	Repository         string   `json:"repository,omitempty"`
 	Message            string   `json:"message,omitempty"`
@@ -47,18 +46,12 @@ type PorcelainStatus struct {
 	Files  []PersonalGitFile
 }
 
-type personalGitStash struct {
-	Index   string `json:"index"`
-	Message string `json:"message"`
-}
-
 type personalGitStatus struct {
-	Head      string             `json:"head"`
-	Branch    string             `json:"branch"`
-	Files     []PersonalGitFile  `json:"files"`
-	Branches  []string           `json:"branches,omitempty"`
-	BaseFiles []PersonalGitFile  `json:"baseFiles,omitempty"`
-	Stashes   []personalGitStash `json:"stashes,omitempty"`
+	Head      string            `json:"head"`
+	Branch    string            `json:"branch"`
+	Files     []PersonalGitFile `json:"files"`
+	Branches  []string          `json:"branches,omitempty"`
+	BaseFiles []PersonalGitFile `json:"baseFiles,omitempty"`
 }
 
 func personalGitOptions(workspace string, discardErr bool) (RunOptions, error) {
@@ -242,15 +235,6 @@ func enrichPersonalGitStatus(ctx context.Context, workspace string, status *pers
 			}
 		})
 	}
-	wg.Go(func() {
-		if raw, err := PersonalGitCommand(ctx, workspace, "stash", "list", "-n", "10", "--format=%gd%x1f%gs"); err == nil {
-			for line := range strings.SplitSeq(strings.TrimSpace(raw), "\n") {
-				if idx, msg, ok := strings.Cut(line, "\x1f"); ok {
-					status.Stashes = append(status.Stashes, personalGitStash{Index: idx, Message: msg})
-				}
-			}
-		}
-	})
 	wg.Wait()
 }
 
@@ -396,30 +380,6 @@ func PersonalGit(ctx context.Context, assignment protocol.Assignment, message pr
 			return "", errors.New("Commit or stash your changes before switching branches")
 		} else if _, err := git("checkout", input.TargetBranch); err != nil {
 			return "", errors.New("Could not switch to branch")
-		}
-	case "stash-push", "stash-pop":
-		if !headMatches {
-			return "", errors.New("Workspace HEAD changed. Refresh Git status before continuing")
-		}
-		if input.Action == "stash-push" {
-			if len(status.Files) == 0 {
-				return "", errors.New("There are no changes to stash")
-			}
-			msg := strings.TrimSpace(input.Message)
-			if msg == "" {
-				msg = "Workspace stash"
-			}
-			if _, err := git("stash", "push", "-u", "-m", msg); err != nil {
-				return "", err
-			}
-		} else {
-			args := []string{"stash", "pop"}
-			if strings.HasPrefix(input.StashIndex, "stash@{") && strings.HasSuffix(input.StashIndex, "}") {
-				args = append(args, input.StashIndex)
-			}
-			if _, err := git(args...); err != nil {
-				return "", errors.New("Could not apply stash cleanly. Inspect conflicts in the editor")
-			}
 		}
 	case "commit", "fetch", "pull", "push":
 		if !headMatches || status.Branch == "" {

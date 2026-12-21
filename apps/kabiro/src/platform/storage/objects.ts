@@ -119,19 +119,22 @@ export function createPrivateObjects(): PrivateObjects {
       }
     },
     async read(key) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         const file = storage().file(key);
         const bytes = await Promise.race([
           file.bytes(),
-          new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error("Object storage read timed out")), 30_000),
-          ),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error("Object storage read timed out")), 30_000);
+          }),
         ]);
         if (bytes.byteLength > 125 * 1024 * 1024)
           throw new Error("Object storage read exceeded maximum allowed size");
         return bytes;
       } catch (cause) {
         return storageError(cause);
+      } finally {
+        clearTimeout(timer);
       }
     },
     async remove(key) {

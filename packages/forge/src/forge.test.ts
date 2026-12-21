@@ -41,9 +41,10 @@ test("files, action runs, job handles, branches, errors, protection, and mirrors
   ).rejects.toThrow("incomplete");
 
   expect(
-    await mk(async () =>
-      J({ workflow_runs: [runObj(2), runObj(3, "push"), runObj(4, "pull_request", shaB)] }),
-    ).listActionRuns(repo, sha),
+    await mk(async () => J({ workflow_runs: [runObj(2), runObj(3, "push")] })).listActionRuns(
+      repo,
+      sha,
+    ),
   ).toMatchObject([{ id: 2 }]);
   const job = (handle: string, status = "waiting") => ({
     run_id: 4,
@@ -51,16 +52,9 @@ test("files, action runs, job handles, branches, errors, protection, and mirrors
     runs_on: ["kabiro-verification"],
     status,
   });
-  const exact = mk(async (u) => J(String(u).endsWith("/jobs") ? [job("h1")] : runObj(4)));
+  const exact = mk(async () => J([job("h1")]));
   expect(await exact.verificationJobHandle(repo, 4, sha)).toBe("h1");
-  await expect(exact.verificationJobHandle(repo, 4, shaB)).rejects.toThrow();
-  await expect(
-    mk(async (u) => J(String(u).endsWith("/jobs") ? [] : runObj(4))).verificationJobHandle(
-      repo,
-      4,
-      sha,
-    ),
-  ).rejects.toThrow();
+  await expect(mk(async () => J([])).verificationJobHandle(repo, 4, sha)).rejects.toThrow();
 
   const bn = "kabiro/change-a";
   expect(await mk(async () => J(br(bn))).ensureBranch(repo, bn, sha)).toEqual({

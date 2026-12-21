@@ -29,7 +29,6 @@ export const knowledgePage = kabiroSchema.table(
     title: text("title").notNull(),
     state: text("state").$type<KnowledgePageState>().default("active").notNull(),
     version: bigint("version", { mode: "number" }).default(1).notNull(),
-    currentRevisionId: uuid("current_revision_id"),
     currentBody: text("current_body").notNull(),
     generatedBody: text("generated_body").notNull(),
     sourceCommitSha: text("source_commit_sha").notNull(),

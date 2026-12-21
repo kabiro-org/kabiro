@@ -11,7 +11,6 @@ type Category =
   | "environment"
   | "monitoring"
   | "people"
-  | "setup"
   | "models"
   | "skills"
   | "mcp"
@@ -37,9 +36,6 @@ const PANELS = {
   environment: definePanel(
     async () => (await import("../../coding/environments/settings")).EnvironmentSettings,
   ),
-  setup: definePanel(
-    async () => (await import("../../platform/setup/settings")).ProjectSetupSettings,
-  ),
   people: definePanel(async () => (await import("../../platform/access/settings")).AccessSettings),
 };
 
@@ -50,7 +46,6 @@ const KEEP_ALIVE = new Set<Category>([
   "mcp",
   "monitoring",
   "limits",
-  "setup",
 ]);
 const HOST_PANELS = new Set<Category>(["models", "skills", "mcp", "monitoring"]);
 
@@ -120,9 +115,7 @@ export function SettingsWorkspace(props: {
           skills: "common.skills",
           mcp: "common.mcpConnections",
           monitoring: "common.inputsAndPublishing",
-          usage: "settingsCore.navSelfLearning",
           environment: "settingsCore.navEnvironments",
-          setup: "settingsCore.navSetup",
         } as const
       )[value],
     );
@@ -229,17 +222,6 @@ export function SettingsWorkspace(props: {
       () => <PANELS.environment projectID={props.project?.id ?? ""} navigation={navTitle()} />,
     ],
     [
-      "setup",
-      hasProjectDev,
-      () => (
-        <PANELS.setup
-          active={tabActive("setup")}
-          projectID={props.project?.id ?? ""}
-          canManage={canManage()}
-        />
-      ),
-    ],
-    [
       "people",
       canManage,
       () => (
@@ -260,7 +242,7 @@ export function SettingsWorkspace(props: {
             scope: "project" as const,
             label: t("common.projectNamed", { name: props.project.name }),
             categories: [
-              ...(props.developer || canManage() ? (["setup", "environment"] as Category[]) : []),
+              ...(props.developer || canManage() ? (["environment"] as Category[]) : []),
               "monitoring",
               ...(canManage() ? (["people"] as Category[]) : []),
             ] as Category[],

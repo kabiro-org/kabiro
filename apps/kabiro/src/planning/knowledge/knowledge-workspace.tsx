@@ -1,5 +1,5 @@
 import { createSignal, onCleanup, Show, untrack } from "solid-js";
-import { type knowledgeIcons, withoutRepeatedTitle } from "#domain/knowledge";
+import { withoutRepeatedTitle } from "#domain/knowledge";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
 import type { StudioWindowChrome } from "../../app/ui/workspace-chrome";
@@ -72,7 +72,6 @@ export type KnowledgeWorkspaceProps = {
   onSources(pageID: string): Promise<Array<{ path: string; commitSha: string }>>;
   onArchive(): void;
   onMove(move: PageMove): Promise<void>;
-  onIcon(icon: (typeof knowledgeIcons)[number]): Promise<void>;
   onOpenIDE(): void;
   onCreateTicketFromSelection?: ((selectedText: string, pageTitle?: string) => void) | undefined;
 };
@@ -91,8 +90,7 @@ export function KnowledgeWorkspace(props: KnowledgeWorkspaceProps) {
   let voiceHandle: VoiceInputHandle | undefined;
   let activeKey: string | undefined;
 
-  const readySnap = (page: KnowledgePage | undefined) =>
-    !page || (page.currentRevisionId && !page.currentRevision) ? undefined : pageSnapshot(page);
+  const readySnap = (page: KnowledgePage | undefined) => (page ? pageSnapshot(page) : undefined);
   const canSave = (cur: KnowledgeDraft | undefined) =>
     Boolean(
       cur &&

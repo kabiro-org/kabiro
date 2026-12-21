@@ -89,26 +89,11 @@ const BOARD_STATUS_LABELS = {
 } as const;
 export type TicketBoardStatusCode = keyof typeof BOARD_STATUS_LABELS;
 
-const HISTORY_CODES = new Set<TicketBoardStatusCode>(["delivered", "cancelled", "completed"]);
-const REVIEW_CODES = new Set<TicketBoardStatusCode>([
-  "delivering",
-  "review-needs-attention",
-  "preparing-review",
-  "independent-review",
-  "verified",
-  "verification-running",
-  "verification-starting",
-  "verification-pending",
-]);
-const ACTIVE_REVIEW_CHANGES = new Set(["active", "starting", "failed"]);
-const ACTIVE_BUILD_TURNS = new Set(["pending", "dispatching", "running"]);
-const ACTIVE_IMPL_STATES = new Set(["starting", "working", "waiting"]);
-const TERMINAL_CHANGES: Record<string, TicketBoardStatusCode> = {
-  delivered: "delivered",
-  cancelled: "cancelled",
-  delivering: "delivering",
-  cancelling: "cancelling",
-};
+const REVIEW_CODES = new Set(
+  "delivering review-needs-attention preparing-review independent-review verified verification-running verification-starting verification-pending".split(
+    " ",
+  ),
+);
 const VERIFICATION_CODES: Record<string, TicketBoardStatusCode> = {
   succeeded: "verified",
   failed: "verification-failed",
@@ -117,44 +102,50 @@ const VERIFICATION_CODES: Record<string, TicketBoardStatusCode> = {
   pending: "verification-pending",
 };
 
-function reviewTurnStatus(
+const reviewTurnStatus = (
   i: TicketBoardInput,
   allowPreparing: boolean,
-): TicketBoardStatusCode | undefined {
-  if (i.buildTurnPurpose !== "review" || i.buildTurnState === "completed") return undefined;
-  if (i.buildTurnState === "failed" || i.buildTurnState === "stopped")
-    return "review-needs-attention";
-  return allowPreparing && i.changeState === "starting" ? "preparing-review" : "independent-review";
-}
+): TicketBoardStatusCode | undefined =>
+  i.buildTurnPurpose !== "review" || i.buildTurnState === "completed"
+    ? undefined
+    : i.buildTurnState === "failed" || i.buildTurnState === "stopped"
+      ? "review-needs-attention"
+      : allowPreparing && i.changeState === "starting"
+        ? "preparing-review"
+        : "independent-review";
 
-function activeImplementationStatus(i: TicketBoardInput): TicketBoardStatusCode | undefined {
-  if (i.buildTurnPurpose === "review" && ACTIVE_REVIEW_CHANGES.has(i.changeState ?? ""))
+function activeImplStatus(i: TicketBoardInput): TicketBoardStatusCode | undefined {
+  if (
+    i.buildTurnPurpose === "review" &&
+    ["active", "starting", "failed"].includes(i.changeState ?? "")
+  )
     return undefined;
   const [turn, impl] = [i.buildTurnState ?? "", i.implementationState ?? ""];
-  if (ACTIVE_BUILD_TURNS.has(turn)) return "implementation";
+  if (["pending", "dispatching", "running"].includes(turn)) return "implementation";
   if (turn === "failed" || impl === "failed") return "implementation-paused";
   if (turn === "stopped" || impl === "stopped") return "stopped";
-  return ACTIVE_IMPL_STATES.has(impl) ? "implementation" : undefined;
+  return ["starting", "working", "waiting"].includes(impl) ? "implementation" : undefined;
 }
 
 export function ticketBoardStatusCode(i: TicketBoardInput): TicketBoardStatusCode {
-  const terminal =
-    (i.changeState && TERMINAL_CHANGES[i.changeState]) ||
-    (i.ticketState === "cancelled"
-      ? "cancelled"
-      : i.ticketState === "done"
-        ? "completed"
-        : undefined);
-  if (terminal) return terminal;
-  const activeReview = ACTIVE_REVIEW_CHANGES.has(i.changeState ?? "")
-    ? reviewTurnStatus(i, true)
-    : undefined;
-  if (activeReview) return activeReview;
+  if (
+    i.changeState === "delivered" ||
+    i.changeState === "cancelled" ||
+    i.changeState === "delivering" ||
+    i.changeState === "cancelling"
+  )
+    return i.changeState;
+  if (i.ticketState === "cancelled") return "cancelled";
+  if (i.ticketState === "done") return "completed";
+  if (["active", "starting", "failed"].includes(i.changeState ?? "")) {
+    const rev = reviewTurnStatus(i, true);
+    if (rev) return rev;
+  }
   if (i.changeState === "starting") return "change-starting";
   if (i.changeState === "failed") return "change-failed";
   return (
     reviewTurnStatus(i, false) ??
-    activeImplementationStatus(i) ??
+    activeImplStatus(i) ??
     (i.verificationState ? VERIFICATION_CODES[i.verificationState] : undefined) ??
     (i.changeState || i.ticketState === "in-progress"
       ? "implementation"
@@ -166,7 +157,7 @@ export function ticketBoardStatusCode(i: TicketBoardInput): TicketBoardStatusCod
 
 export function ticketBoardStage(input: TicketBoardInput): BoardStage | "history" {
   const code = ticketBoardStatusCode(input);
-  if (HISTORY_CODES.has(code)) return "history";
+  if (code === "delivered" || code === "cancelled" || code === "completed") return "history";
   if (REVIEW_CODES.has(code)) return "review";
   return code === "requirements" ? "requirements" : code === "idea" ? "ideas" : "implementation";
 }
@@ -174,28 +165,24 @@ export function ticketBoardStage(input: TicketBoardInput): BoardStage | "history
 export const ticketBoardStatus = (input: TicketBoardInput): string =>
   BOARD_STATUS_LABELS[ticketBoardStatusCode(input)];
 
-type DeliveryBlockReason = "in-progress";
-export type DeliveryBlock = { title: string; reason: DeliveryBlockReason };
+export type DeliveryBlock = { title: string; reason: "in-progress" };
 
 export function deliveryBlocker(
   own: { id: string; deliveryState?: string | null | undefined },
   changes: readonly { id: string; deliveryState?: string | null | undefined }[],
-): { ticketId: string; reason: DeliveryBlockReason } | undefined {
+): { ticketId: string; reason: "in-progress" } | undefined {
   if (own.deliveryState === "delivered") return undefined;
   const blocking = changes.find((c) => c.id !== own.id && c.deliveryState === "delivering");
   return blocking ? { ticketId: blocking.id, reason: "in-progress" } : undefined;
 }
 
-const CHANGE_PREFIX_LABELS: Record<string, string> = {
+const PRESENCE_LABELS: Record<string, string> = {
   delivered: "Delivered",
   cancelled: "Change cancelled",
   cancelling: "Change cancelling",
   delivering: "Delivery in progress",
-};
-const RUNTIME_LABELS: Record<string, string> = {
   stopped: "Workspace stopped",
   paused: "Workspace paused",
-  failed: "Workspace failed",
 };
 
 export function workspacePresence(i: {
@@ -205,8 +192,10 @@ export function workspacePresence(i: {
   connectionInterrupted?: boolean | undefined;
 }): string {
   const label =
-    (i.changeState && CHANGE_PREFIX_LABELS[i.changeState]) ||
-    (i.runtimeState && RUNTIME_LABELS[i.runtimeState]);
+    (i.changeState && PRESENCE_LABELS[i.changeState]) ||
+    (i.runtimeState === "failed"
+      ? "Workspace failed"
+      : i.runtimeState && PRESENCE_LABELS[i.runtimeState]);
   if (label) return label;
   if (i.connectionInterrupted && (i.runtimeState === "starting" || i.runtimeState === "ready"))
     return "Workspace reconnecting";

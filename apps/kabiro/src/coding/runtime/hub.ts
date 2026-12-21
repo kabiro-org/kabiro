@@ -54,7 +54,6 @@ export class RuntimeHub {
   readonly #terminal = new WeakSet<WS>();
   readonly #failedSource = new WeakSet<WS>();
   readonly #cmdListeners = new Set<(id: string, data: string) => void>();
-  readonly #appRunning: Array<(id: string, app: string) => void> = [];
   readonly #connListeners = new Set<(id: string, ev: RuntimeConnectivityEvent) => void>();
   readonly #processDecoders = new WeakMap<object, TextDecoder>();
   #idleWatcher:
@@ -201,9 +200,6 @@ export class RuntimeHub {
   hasAppChannel = (id: string, ch: string) => this.#attempts.get(id)?.appChannels.has(ch) === true;
   appChannels = (id: string) => [...(this.#attempts.get(id)?.appChannels ?? [])];
   suspend = (id: string) => this.#failAttempt(id, "Runtime is stopping");
-  onAppRunning = (l: (id: string, app: string) => void) => {
-    this.#appRunning.push(l);
-  };
   onConnectivityChange = (l: (id: string, ev: RuntimeConnectivityEvent) => void) => {
     this.#connListeners.add(l);
     return () => this.#connListeners.delete(l);
@@ -453,10 +449,7 @@ export class RuntimeHub {
   #applyProcessState(id: string, procName: string, msg: ConnectorMessage) {
     const proc = this.#process(id, procName);
     if (!proc) return;
-    const next = msg.processState as RuntimeProcessSnapshot["state"];
-    const wasRunning = proc.state === "running";
-    proc.state = next;
-    if (next === "running" && !wasRunning) for (const l of this.#appRunning) l(id, procName);
+    proc.state = msg.processState as RuntimeProcessSnapshot["state"];
     if (msg.processLabel?.trim() && msg.processLabel.length <= 64) proc.label = msg.processLabel;
     if (msg.startedAt && !Number.isNaN(Date.parse(msg.startedAt))) proc.startedAt = msg.startedAt;
     else delete proc.startedAt;
@@ -586,8 +579,6 @@ export class RuntimeHub {
   }
   childRequest = (id: string, op: Record<string, string>, timeoutMS = 20_000) =>
     this.#dispatch(id, { ...op }, timeoutMS).then((r) => r.data);
-  openBrowserAppSocket = (...args: Parameters<RuntimeStreamManager["openBrowserApp"]>) =>
-    this.#streams.openBrowserApp(...args);
 
   request(
     id: string,
@@ -638,17 +629,6 @@ export class RuntimeHub {
       this.#requireBrowserAppChannel(id, ch);
       return filterRuntimeHeaders(req.headers, "browser-app");
     });
-  }
-
-  stop(id: string) {
-    const r = this.#attempts.get(id);
-    if (r) delete r.authority;
-    this.#streams.closeBrowserApps(id, "Browser App WebSocket authority ended");
-    if (!r?.connector) {
-      this.#prune(id);
-      return false;
-    }
-    return r.connector.send(JSON.stringify({ type: "stop" })) !== 0;
   }
 
   revokeAccess(match: string | ((token: string) => boolean)) {

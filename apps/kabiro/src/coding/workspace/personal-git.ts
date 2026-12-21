@@ -8,7 +8,6 @@ import {
   workspaceAuthorityIn,
 } from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";
-import { runBounded } from "../../shared/run-bounded";
 import { createKeyedQueue } from "../../shared/singleflight";
 import { type RuntimeHub, RuntimeParentOperationError } from "../runtime/api";
 import {
@@ -34,7 +33,6 @@ const mutationSchema = z.strictObject({
   skipEnrich: z.boolean().optional(),
   targetBranch: z.string().max(255).optional(),
   allowDefaultBranch: z.boolean().optional(),
-  stashIndex: z.string().max(64).optional(),
 });
 
 type Database = ReturnType<typeof createDatabase>;
@@ -60,8 +58,6 @@ const MUTATION_ACTIONS = new Set([
   "push",
   "branch-create",
   "branch-switch",
-  "stash-push",
-  "stash-pop",
 ]);
 
 export async function personalGitRepository(
@@ -264,67 +260,4 @@ export function createPersonalGit(
       });
     },
   };
-}
-
-export async function readPersonalWorkspaceOverlay(
-  database: Database,
-  hub: Pick<RuntimeHub, "connected" | "parentOperation" | "request" | "sourceConnected">,
-  userID: string,
-  projectID: string,
-  shouldInclude: (path: string) => boolean,
-) {
-  let ws: { workspaceID: string; attemptID: string } | null = null;
-  try {
-    const row = await resolveAuthorizedWorkspaceIn(
-      database.db,
-      { projectID, userID, kind: "personal" },
-      { write: false, attempt: "ready" },
-    );
-    if (row.attemptID && hub.connected(row.attemptID) && hub.sourceConnected(row.attemptID))
-      ws = { workspaceID: row.workspaceID, attemptID: row.attemptID };
-  } catch (cause) {
-    if (!(cause instanceof CommandError)) throw cause;
-  }
-  if (!ws) return null;
-  try {
-    const status = await createPersonalGit(database, hub).read(ws.workspaceID, userID, undefined, {
-      skipEnrich: true,
-    });
-    const statusFiles = "files" in status ? status.files : [];
-    const candidatePaths = [
-      ...new Set(
-        statusFiles
-          .filter((c) => !c.status.includes("D"))
-          .map((c) => c.path)
-          .filter(shouldInclude),
-      ),
-    ].slice(0, 40);
-    const files: Array<{ path: string; content: string }> = [];
-    const readPath = `/v1/workspaces/${ws.workspaceID}/read`;
-    await runBounded(candidatePaths, 8, async (relPath) => {
-      try {
-        const res = await hub.request(
-          ws.attemptID,
-          "source",
-          new Request("http://source/read", {
-            method: "POST",
-            headers: {
-              "x-kabiro-source-raw": "1",
-              "x-kabiro-source-path": encodeURIComponent(relPath),
-            },
-          }),
-          readPath,
-        );
-        if (res.ok) files.push({ path: relPath, content: await res.text() });
-      } catch {}
-    });
-    return {
-      workspaceID: ws.workspaceID,
-      dirtyPaths: statusFiles.map((c) => c.path),
-      deletedPaths: statusFiles.filter((c) => c.status.includes("D")).map((c) => c.path),
-      files,
-    };
-  } catch {
-    return null;
-  }
 }

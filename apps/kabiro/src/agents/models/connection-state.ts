@@ -9,20 +9,38 @@ import {
 } from "#domain/models";
 import { type TranslationKey, t } from "../../app/i18n/client";
 import type { SettingsScopeOption } from "../../app/ui/settings-controls";
-import type { getModelConnections } from "../../platform/server-functions/agents";
-import { plainErrorMessage } from "../../shared/command-error";
+import type { rpc } from "../../platform/rpc/client";
 
 export type ModelScope = "system" | "project" | "personal";
-export type SelectOption = { value: string; label: string };
+export type Catalogue = Awaited<ReturnType<typeof rpc.getModelConnections>>;
+export type ModelRole = "planning" | "build";
+export type RoleSelection = {
+  connectionID: string;
+  modelId: string;
+  reasoningEffort?: PlanningReasoning;
+};
+export type ConnectionDraft = {
+  target: ModelConnectionView | undefined;
+  provider: ModelProvider;
+  apiKey: string;
+  endpoint: string;
+};
+export type RoleDraftState = {
+  connectionID: string;
+  model: string;
+  custom: boolean;
+  reasoning: PlanningReasoning;
+  dirty: boolean;
+  result?: ModelProbeResult | undefined;
+};
 
-const REASONING_KEYS: Record<PlanningReasoning, TranslationKey> = {
+export const REASONING_KEYS: Record<PlanningReasoning, TranslationKey> = {
   low: "common.low",
   medium: "common.medium",
   high: "common.high",
   xhigh: "settingsCore.modelsReasoningXhigh",
   max: "settingsCore.modelsReasoningMax",
 };
-
 export const AUTHORITY_KEYS: Record<ModelScope, TranslationKey> = {
   system: "settingsCore.authorityKabiroAdmin",
   project: "settingsCore.modelsAuthorityProjectLabel",
@@ -32,33 +50,6 @@ export const AUTHORITY_KEYS: Record<ModelScope, TranslationKey> = {
 export const roleLabel = (r: ModelRole) => t(r === "planning" ? "common.planning" : "common.build");
 export const reasoningSchemaFor = (r: ModelRole) =>
   r === "planning" ? planningReasoningInput : codingReasoningInput;
-
-export const connectionOptionsFor = (data: Catalogue): SelectOption[] => [
-  { value: "", label: t("settingsCore.modelsChooseConnection") },
-  ...data.connections
-    .filter((e) => e.configured)
-    .map((e) => ({ value: e.connectionID, label: connectionLabel(e) })),
-];
-
-export const roleModelOptionsFor = (
-  data: Catalogue,
-  role: ModelRole,
-  draft: RoleDraftState,
-  provider: ModelProvider | undefined,
-): SelectOption[] => [
-  { value: "", label: t("settingsCore.modelsChooseModel") },
-  ...availableModelsForRole({
-    data,
-    role,
-    model: draft.model,
-    provider,
-    connectionID: draft.connectionID,
-  }).map((id) => ({ value: id, label: id })),
-  { value: "__custom", label: t("settingsCore.modelsOtherModelOption") },
-];
-
-export const reasoningOptionsFor = (role: ModelRole): SelectOption[] =>
-  reasoningSchemaFor(role).options.map((value) => ({ value, label: t(REASONING_KEYS[value]) }));
 
 export const modelScopeOptions = (input: {
   systemManager: boolean;
@@ -95,33 +86,6 @@ export const modelScopeOptions = (input: {
     : []),
 ];
 
-export const formatConnectionSaveError = (cause: unknown): string =>
-  cause instanceof Error
-    ? plainErrorMessage(cause.message)
-    : t("settingsCore.modelsSaveConnectionFailed");
-
-export type Catalogue = Awaited<ReturnType<typeof getModelConnections>>;
-export type ModelRole = "planning" | "build";
-export type RoleSelection = {
-  connectionID: string;
-  modelId: string;
-  reasoningEffort?: PlanningReasoning;
-};
-export type ConnectionDraft = {
-  target: ModelConnectionView | undefined;
-  provider: ModelProvider;
-  apiKey: string;
-  endpoint: string;
-};
-export type RoleDraftState = {
-  connectionID: string;
-  model: string;
-  custom: boolean;
-  reasoning: PlanningReasoning;
-  dirty: boolean;
-  result?: ModelProbeResult | undefined;
-};
-
 const PROBE_KEYS: Record<Exclude<ModelProbeResult["status"], "unavailable">, TranslationKey> = {
   ready: "settingsCore.modelsProbeReady",
   "invalid-credentials": "settingsCore.modelsProbeInvalidCredentials",
@@ -144,13 +108,13 @@ export function modelProbeExplanation(
     : t("settingsCore.modelsProbeUnavailableDefault");
 }
 
-export function connectionLabel(connection: {
+export function connectionLabel(c: {
   provider: ModelProvider;
   endpoint: string | null;
   connectionID: string;
 }): string {
-  const host = connection.endpoint ? new URL(connection.endpoint).host : connection.provider;
-  return `${host.endsWith(".openai.azure.com") ? `Azure · ${host.replace(/\.openai\.azure\.com$/, "")}` : host} · ${connection.connectionID.slice(0, 6)}`;
+  const host = c.endpoint ? new URL(c.endpoint).host : c.provider;
+  return `${host.endsWith(".openai.azure.com") ? `Azure · ${host.replace(/\.openai\.azure\.com$/, "")}` : host} · ${c.connectionID.slice(0, 6)}`;
 }
 
 export function initialRoleDraft(
@@ -158,8 +122,8 @@ export function initialRoleDraft(
   settings: ModelSettingsView,
   roleName: ModelRole,
 ): RoleDraftState {
-  const role = data.roles.find((entry) => entry.role === roleName)?.active;
-  const available = data.connections.filter((entry) => entry.configured);
+  const role = data.roles.find((e) => e.role === roleName)?.active;
+  const available = data.connections.filter((e) => e.configured);
   return {
     connectionID:
       role?.connectionID ?? (available.length === 1 ? available[0]?.connectionID : undefined) ?? "",
@@ -180,20 +144,20 @@ export function availableModelsForRole(input: {
   provider: ModelProvider | undefined;
   connectionID?: string | undefined;
 }): string[] {
-  const active = input.data.roles.find((entry) => entry.role === input.role)?.active;
+  const active = input.data.roles.find((e) => e.role === input.role)?.active;
   const selected = input.connectionID
-    ? input.data.connections.find((entry) => entry.connectionID === input.connectionID)
+    ? input.data.connections.find((e) => e.connectionID === input.connectionID)
     : undefined;
   const provider = selected?.provider ?? input.provider;
   const activeProvider = input.data.connections.find(
-    (entry) => entry.connectionID === active?.connectionID,
+    (e) => e.connectionID === active?.connectionID,
   )?.provider;
   return [
     ...new Set([
       ...(input.model ? [input.model] : []),
       ...(active?.modelId && activeProvider === provider ? [active.modelId] : []),
       ...(selected?.discoveredModels ?? []),
-      ...(input.data.providers.find((entry) => entry.provider === provider)?.models ?? []),
+      ...(input.data.providers.find((e) => e.provider === provider)?.models ?? []),
     ]),
   ];
 }

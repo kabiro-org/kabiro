@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, Show } from "solid-js";
+import type { PersonalCodingSessionSummary } from "../../coding/workspace/contracts";
 import type { InboxItem } from "../../planning/inbox/contracts";
 import { ticketReference } from "../../planning/projects/contracts";
 import { t } from "../i18n/client";
@@ -10,11 +11,66 @@ import { HEADER_SWITCHER_TRIGGER_CLASS } from "../ui/menu";
 import { navigatePopoverList, Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { changeStatusLabel } from "./chat-primitives";
 import { type ChatTarget, isRunningProjectChange, useDesktopShell } from "./desktop-space-state";
-import {
-  type CodingSwitcherSessions,
-  matchesSwitcherText,
-  resolveFlatCodingThreads,
-} from "./window-header";
+
+export interface CodingSwitcherSessions {
+  readonly sessions: () => readonly PersonalCodingSessionSummary[];
+  readonly activeSessionId: () => string | null | undefined;
+  readonly canCreateSession: () => boolean;
+  readonly onSelectSession: (sessionId: string) => void;
+  readonly onNewSession: () => void;
+}
+
+const matchesSwitcherText = (query: string, ...fields: readonly (string | undefined)[]) => {
+  const needle = query.trim().toLowerCase();
+  return !needle || fields.some((f) => f?.toLowerCase().includes(needle));
+};
+
+function resolveFlatCodingThreads(input: {
+  readonly label: string;
+  readonly keywords: string;
+  readonly sessions: readonly PersonalCodingSessionSummary[];
+  readonly active: boolean;
+  readonly activeSessionId: string | null | undefined;
+  readonly query: string;
+}) {
+  const needle = input.query.trim().toLowerCase();
+  const entries = input.sessions.length
+    ? input.sessions.flatMap((s, i) =>
+        matchesSwitcherText(needle, s.title, input.label, input.keywords)
+          ? [
+              {
+                id: `ide:${s.id}`,
+                sessionId: s.id,
+                title: s.title,
+                spaceLabel: input.label,
+                state: s.state,
+                active:
+                  input.active &&
+                  (input.activeSessionId ? s.id === input.activeSessionId : i === 0),
+                updatedAt: s.updatedAt,
+              },
+            ]
+          : [],
+      )
+    : input.active || (needle && matchesSwitcherText(needle, input.label, input.keywords))
+      ? [
+          {
+            id: "ide:default",
+            sessionId: undefined as string | undefined,
+            title: input.label,
+            spaceLabel: input.label,
+            state: "idle" as const,
+            active: input.active,
+            updatedAt: "",
+          },
+        ]
+      : [];
+  return entries.sort(
+    (a, b) =>
+      (a.state === "working" ? 0 : 1) - (b.state === "working" ? 0 : 1) ||
+      b.updatedAt.localeCompare(a.updatedAt),
+  );
+}
 
 const THREAD_ROW =
   "chat-thread-row flex-auto flex items-center gap-2 min-w-0 py-1.5 px-2 rounded-menu-item text-ink text-left cursor-pointer hover:bg-accent data-[active=true]:bg-[color-mix(in_srgb,var(--material-accent)_72%,transparent)] data-[active=true]:text-river-deep";
@@ -124,8 +180,9 @@ export function OrchestratorThreadSwitcher(props: {
     assistantTicketID,
     changes,
     board,
+    windowState,
     commands,
-    inboxState,
+    inbox,
   } = shell;
   const [filterQuery, setFilterQuery] = createSignal("");
   const q = () => filterQuery().trim().toLowerCase();
@@ -137,7 +194,7 @@ export function OrchestratorThreadSwitcher(props: {
   };
   const close = () => setOpen(false);
   const selectTarget = (next: ChatTarget) => {
-    void commands.spaceActions.selectChatTarget(next, { openDock: true });
+    void commands.space.selectChatTarget(next, { openDock: true });
     close();
   };
 
@@ -147,8 +204,9 @@ export function OrchestratorThreadSwitcher(props: {
       .filter((c) => isRunningProjectChange(c, selectedProjectID()))
       .map((change) => ({ change, ticket: byId.get(change.id) }));
   });
+  const ideVisible = () => windowState.hasPane("ide") || store.chatTarget.kind === "coding";
   const flatCoding = createMemo(() =>
-    permissions.canDevelopProject()
+    permissions.canDevelopProject() && ideVisible()
       ? resolveFlatCodingThreads({
           label: t("desktop.ide"),
           keywords: `${t("desktop.paletteKeywordsIde")} coding`,
@@ -167,7 +225,6 @@ export function OrchestratorThreadSwitcher(props: {
   ): ThreadRow => {
     const isReview = item.target === "review";
     const preview = item.preview.trim();
-    const fallback = t(isReview ? "desktop.readyToReview" : "common.actionNeeded");
     return {
       id: `${cross ? "other" : isReview ? "ready" : "needs"}:${item.id}`,
       rowClass: isReview ? "is-ready" : "is-attention",
@@ -177,20 +234,20 @@ export function OrchestratorThreadSwitcher(props: {
       title: item.ticketTitle || item.title,
       subtitle: cross
         ? `${item.projectName} · ${preview || t("common.actionNeeded")}`
-        : preview || fallback,
+        : preview || t(isReview ? "desktop.readyToReview" : "common.actionNeeded"),
       onSelect: () => {
         if (cross) {
           close();
-          void shell.openCrossProjectInboxItem(item, false);
+          void inbox.openCrossProject(item, false);
         } else if (item.ticketId && (item.target === "conversation" || item.target === "coding")) {
           selectTarget({ kind: "ticket", ticketID: item.ticketId });
         } else {
           close();
-          void shell.openInboxFromHome(item, false);
+          void inbox.open(item, false);
         }
       },
       onArchive:
-        !cross && !item.needsAction ? () => void inboxState.inbox.mark(item, "archive") : undefined,
+        !cross && !item.needsAction ? () => void inbox.client.mark(item, "archive") : undefined,
     };
   };
 
@@ -222,7 +279,9 @@ export function OrchestratorThreadSwitcher(props: {
 
   const groups = createMemo(() => {
     const activeTicket = assistantTicketID();
-    const needs = shell.needsYouItems();
+    const pid = selectedProjectID();
+    const allNeeds = inbox.allNeedsYou();
+    const needs = allNeeds.filter((i) => !pid || i.projectId === pid);
     const needsIDs = new Set(needs.flatMap((i) => (i.ticketId ? [i.ticketId] : [])));
     const runIDs = new Set(runningBuilds().map((e) => e.change.id));
     const activeRows: ThreadRow[] = [
@@ -279,8 +338,7 @@ export function OrchestratorThreadSwitcher(props: {
     const ideRows = flatCoding()
       .filter((e) => e.state !== "working")
       .map(codingRow);
-    const otherRows = shell
-      .otherProjectsNeedsYouItems()
+    const otherRows = (pid ? allNeeds.filter((i) => i.projectId !== pid) : [])
       .filter((i) => matches(i.ticketTitle || i.title, i.ticketId, i.projectName))
       .slice(0, 6)
       .map((i) => inboxRow(i, true, activeTicket));
@@ -304,6 +362,7 @@ export function OrchestratorThreadSwitcher(props: {
   const showMain = () =>
     matchesSwitcherText(
       q(),
+      t("desktop.kabiroAssistant"),
       board.selectedProject()?.name,
       t("desktop.projectAssistant"),
       t("desktop.orchestrator"),
@@ -312,7 +371,7 @@ export function OrchestratorThreadSwitcher(props: {
   const showFilter = createMemo(
     () =>
       flatCoding().length +
-        shell.allNeedsYouItems().length +
+        inbox.allNeedsYou().length +
         runningBuilds().length +
         board.ticketList().length >
       4,
@@ -365,8 +424,8 @@ export function OrchestratorThreadSwitcher(props: {
               iconClass: "text-river-deep",
               rowClass: "is-main",
               active: store.chatTarget.kind === "orchestrator",
-              title: board.selectedProject()?.name || t("desktop.projectAssistant"),
-              subtitle: t("desktop.projectAssistantRole"),
+              title: t("desktop.kabiroAssistant"),
+              subtitle: board.selectedProject()?.name || t("desktop.projectAssistantRole"),
               onSelect: () => selectTarget({ kind: "orchestrator" }),
             }}
           />

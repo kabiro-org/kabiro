@@ -23,7 +23,7 @@ import {
 } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
-import { createWorkWatch, runBounded } from "../../shared/run-bounded";
+import { runBounded } from "../../shared/run-bounded";
 import { createKeyedQueue } from "../../shared/singleflight";
 import type { ChangeCodeDiff, DeliveryView, TicketDeliverySummary } from "./contracts";
 import {
@@ -34,6 +34,7 @@ import {
 } from "./promotion";
 import {
   type AgentController,
+  activeDeliverySql,
   assertReadyForDelivery,
   buildDeliveryView,
   countFailedCorrections,
@@ -46,6 +47,8 @@ import {
   getDeliveryView,
   hasActiveAgentTurn,
   IneligibleCommitError,
+  isActiveDeliveryState,
+  isReviewReady,
   listReconcilableChanges,
   loadDeliveryState,
   loadDeliverySummaries,
@@ -55,7 +58,11 @@ import {
   type ReviewResultShape,
   type RuntimeController,
 } from "./state";
-import { createDeliveryVerification } from "./verification";
+import {
+  createActionsReconciler,
+  createDeliveryVerification,
+  type ReconcileFollowUp,
+} from "./verification";
 
 export type ImplementationAdmission = {
   commandID: string;
@@ -71,9 +78,8 @@ type RetryStepInput =
   | { kind: "resume-checks" }
   | { kind: "review"; previousReviewID: string };
 
-const ACTIVE_DELIVERY_STATES = new Set(["building", "verifying", "reviewing", "ready"]);
 const isActiveImpl = (row: { branchName: string | null; deliveryState: string | null }) =>
-  Boolean(row.branchName && row.deliveryState && ACTIVE_DELIVERY_STATES.has(row.deliveryState));
+  Boolean(row.branchName && isActiveDeliveryState(row.deliveryState));
 
 const notifyChangeAndTicketIn = (target: DbExecutor, projectId: string, ticketId: string) =>
   notifyInvalidation(target, [
@@ -285,16 +291,16 @@ export function createDeliveryController(
   const db = database.db;
   const { client: forge, owner: allowedOwner } = forgeBinding;
   const { integration, onReady, protectNewBranch } = options ?? {};
-  const tasks = new Map<string, { promise: Promise<boolean>; dirty: boolean }>();
   const promptedReviewRepairs = new Set<string>();
   const mergeQueue = createKeyedQueue();
-  let [closed, sweeping] = [false, false];
-  let closing: Promise<void> | undefined;
+  let sweeping = false;
   const checks = createDeliveryVerification(database, runtime, forge, agent, (id) =>
     countFailedCorrections(db, id),
   );
-  const watch = createWorkWatch<string>((id) => void reconcileTracked(id).catch(() => {}), {
+  const reconciler = createActionsReconciler({
     baseRetryMs: 10_000,
+    watchDelayMs: 5_000,
+    reconcile: reconcilePass,
   });
 
   const transitionDeliveryState = async (
@@ -381,7 +387,7 @@ export function createDeliveryController(
     ticketID: string,
     defaultBranch?: { name: string; headSha: string },
   ): Promise<"activated" | "retry" | "noop"> {
-    if (closed) return "noop";
+    if (reconciler.isClosed()) return "noop";
     const row = await loadTicketProjectRow(db, ticketID);
     if (row?.deliveryState !== "building" || !row.branchName || !row.baseSha || row.workspaceId)
       return "noop";
@@ -402,7 +408,7 @@ export function createDeliveryController(
           );
         await forge.ensureBranch(repo, row.branchName, row.baseSha);
       }
-      watch.reset(ticketID);
+      reconciler.watch.reset(ticketID);
       await notifyInvalidation(
         db,
         changeInvalidationEvents({
@@ -414,7 +420,7 @@ export function createDeliveryController(
       return "activated";
     } catch (cause) {
       if (isTransientForgeError(cause)) return "retry";
-      watch.reset(ticketID);
+      reconciler.watch.reset(ticketID);
       const [failed] = await db
         .update(ticketTable)
         .set({
@@ -438,41 +444,7 @@ export function createDeliveryController(
     }
   }
 
-  function reconcileTracked(ticketID: string): Promise<boolean> {
-    if (closed) return Promise.resolve(false);
-    watch.clear(ticketID);
-    const active = tasks.get(ticketID);
-    if (active) {
-      active.dirty = true;
-      return active.promise;
-    }
-    const entry = { promise: null as unknown as Promise<boolean>, dirty: false };
-    entry.promise = (async (): Promise<boolean> => {
-      let progressed = false;
-      let followUp: "watch" | "retry" | "none" = "none";
-      try {
-        do {
-          entry.dirty = false;
-          const outcome = await reconcilePass(ticketID);
-          if (outcome.progressed) progressed = true;
-          followUp = outcome.followUp;
-        } while (entry.dirty && !closed);
-        return progressed;
-      } finally {
-        tasks.delete(ticketID);
-        if (!closed) {
-          if (followUp === "watch") {
-            watch.reset(ticketID);
-            watch.schedule(ticketID, 5_000);
-          } else if (followUp === "retry") watch.retry(ticketID);
-          else watch.reset(ticketID);
-        }
-      }
-    })();
-    tasks.set(ticketID, entry);
-    return entry.promise;
-  }
-
+  const reconcileTracked = (ticketID: string): Promise<boolean> => reconciler.run(ticketID);
   const reconcile = (ticketID: string): Promise<void> => reconcileTracked(ticketID).then(() => {});
 
   async function createPendingReview(state: DeliveryState, verificationID: string) {
@@ -492,9 +464,6 @@ export function createDeliveryController(
       state.deliveryState = "reviewing";
     state.latestReview = makeReviewSummary(created[0].id, created[0].state, created[0].result);
   }
-
-  const isReviewReady = (r: NonNullable<DeliveryState["latestReview"]>) =>
-    r.state === "passed" || (r.state === "incomplete" && !r.hasBlockingFindings);
 
   async function ensureCandidateReview(state: DeliveryState): Promise<void> {
     const v = state.verification;
@@ -582,7 +551,7 @@ export function createDeliveryController(
 
   async function reconcilePass(
     ticketID: string,
-  ): Promise<{ progressed: boolean; followUp: "watch" | "retry" | "none" }> {
+  ): Promise<{ progressed: boolean; followUp: ReconcileFollowUp }> {
     let latestState: DeliveryState | null = null;
     try {
       const initial = await loadDeliveryState(db, ticketID);
@@ -591,7 +560,7 @@ export function createDeliveryController(
       if (initial.deliveryState === "building" && !initial.workspaceID && !initial.commitSHA) {
         const res = await activateBranch(ticketID);
         if (res === "retry") return { progressed: false, followUp: "retry" };
-        if (res === "activated" && !closed) await onReady?.(ticketID);
+        if (res === "activated" && !reconciler.isClosed()) await onReady?.(ticketID);
         return { progressed: res === "activated", followUp: "none" };
       }
       const { progressed, state } = await runReconcile(initial);
@@ -636,9 +605,9 @@ export function createDeliveryController(
       for (const t of pending) {
         void activateBranch(t.id)
           .then((res) => {
-            if (closed) return;
+            if (reconciler.isClosed()) return;
             if (res === "activated") return onReady?.(t.id);
-            if (res === "retry") watch.retry(t.id);
+            if (res === "retry") reconciler.watch.retry(t.id);
           })
           .catch(reportFailure("Change branch recovery"));
       }
@@ -651,13 +620,13 @@ export function createDeliveryController(
     ): Promise<TicketDeliverySummary | null> {
       const { changeID, defaultBranch } = await commissionChange(ticketID, userID, implementation);
       const res = await activateBranch(changeID, defaultBranch);
-      if (res === "retry" && !closed) watch.retry(changeID);
+      if (res === "retry" && !reconciler.isClosed()) reconciler.watch.retry(changeID);
       const view = await api.getLifecycle(changeID);
       if (view?.state === "active" && res !== "retry") await onReady?.(changeID);
       return view;
     },
     async sweep(): Promise<boolean> {
-      if (closed) return false;
+      if (reconciler.isClosed()) return false;
       if (sweeping) return true;
       sweeping = true;
       try {
@@ -672,29 +641,21 @@ export function createDeliveryController(
       }
     },
     async reconcileAttempt(attemptID: string): Promise<void> {
-      if (closed) return;
+      if (reconciler.isClosed()) return;
       const rows = await db.execute<{ id: string }>(query`
-        SELECT DISTINCT id FROM (
-          SELECT ticket_id AS id FROM kabiro.workspace WHERE id=${attemptID}::uuid AND ticket_id IS NOT NULL
-          UNION ALL
-          SELECT ticket_id AS id FROM kabiro.verification WHERE id=${attemptID}::uuid OR actor_name=${attemptID}
-        ) matched`);
+        SELECT DISTINCT ticket_id AS id FROM kabiro.workspace
+        WHERE id=${attemptID}::uuid AND ticket_id IS NOT NULL`);
       await runBounded(rows, 4, (r) => reconcileTracked(r.id).then(() => {}));
     },
     async reconcileProject(projectID: string): Promise<void> {
-      if (closed) return;
+      if (reconciler.isClosed()) return;
       const rows = await db.execute<{ id: string }>(query`
         SELECT id FROM kabiro.ticket
         WHERE project_id=${projectID} AND branch_name IS NOT NULL AND head_sha IS NOT NULL
-          AND trashed_at IS NULL AND delivery_state IN ('building','verifying','reviewing','ready')`);
+          AND ${activeDeliverySql()}`);
       await runBounded(rows, 6, (r) => reconcileTracked(r.id).then(() => {}));
     },
-    close() {
-      closed = true;
-      watch.close();
-      closing ??= Promise.allSettled([...tasks.values()].map((t) => t.promise)).then(() => {});
-      return closing;
-    },
+    close: () => reconciler.close(),
     async approve(ticketID: string, userID: string) {
       const state = await loadDeliveryState(db, ticketID);
       if (!state) throw new CommandError("not-found", "Change not found");
@@ -731,61 +692,22 @@ export function createDeliveryController(
       });
       return getDeliveryView(database, ticketID);
     },
-    async cancel(ticketID: string): Promise<TicketDeliverySummary | null> {
-      watch.reset(ticketID);
-      const row = await loadTicketProjectRow(db, ticketID);
-      if (!row?.branchName || row.deliveryState === "delivered") return api.getLifecycle(ticketID);
-      await checks.cancel(ticketID, forgeRepositoryFromURL(row.repositoryURL));
-      let stopError: string | null = null;
-      if (row.workspaceId && row.workspaceState !== "stopped") {
-        try {
-          await runtime.stop(row.workspaceId);
-        } catch (cause) {
-          stopError = cause instanceof Error ? cause.message : "Runtime cleanup failed";
-        }
-      }
-      await db
-        .update(ticketTable)
-        .set(
-          stopError
-            ? {
-                deliveryState: "failed",
-                deliveryError: stopError,
-                version: query`${ticketTable.version} + 1`,
-                updatedAt: query`now()`,
-              }
-            : {
-                deliveryState: null,
-                deliveryError: null,
-                state: row.state === "done" ? "done" : "cancelled",
-                version: query`${ticketTable.version} + 1`,
-                updatedAt: query`now()`,
-              },
-        )
-        .where(eq(ticketTable.id, ticketID));
-      await notifyChangeAndTicketIn(db, row.projectID, ticketID);
-      return api.getLifecycle(ticketID);
-    },
     async retryStep(ticketID: string, userID: string, commandID: string, step: RetryStepInput) {
       const resolved: RetryDeliveryStep = step.kind === "review" ? { ...step, agent } : step;
       const admitted = await retryDeliveryStep(database, ticketID, userID, commandID, resolved);
       if (step.kind === "resume-checks" || (admitted && step.kind !== "review"))
         await reconcile(ticketID);
-      else if (admitted && step.kind === "review") watch.schedule(ticketID, 5_000);
+      else if (admitted && step.kind === "review" && !reconciler.isClosed())
+        reconciler.watch.schedule(ticketID, 5_000);
       return getDeliveryView(database, ticketID);
     },
     async stopForTrash(ticketID: string) {
-      watch.clear(ticketID);
+      reconciler.watch.clear(ticketID);
       const state = await loadDeliveryState(db, ticketID);
       if (!state) return;
       const repo = forgeRepositoryFromURL(state.repositoryURL);
       await checks.cancel(ticketID, repo);
-      while (tasks.has(ticketID)) {
-        const active = tasks.get(ticketID);
-        if (!active) break;
-        active.dirty = false;
-        await active.promise.catch(() => {});
-      }
+      await reconciler.drain(ticketID);
       await checks.cancel(ticketID, repo);
       await checks.revokeRetainedRunners(ticketID, repo);
     },

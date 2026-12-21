@@ -12,20 +12,6 @@ import yaml from "highlight.js/lib/languages/yaml";
 import { createLowlight } from "lowlight";
 import { Marked } from "marked";
 
-export const codeLanguages = [
-  "plaintext",
-  "typescript",
-  "javascript",
-  "json",
-  "bash",
-  "css",
-  "html",
-  "python",
-  "go",
-  "sql",
-  "yaml",
-] as const;
-
 const hl = createLowlight({
   typescript,
   javascript,
@@ -47,6 +33,7 @@ hl.registerAlias({
 });
 
 const MAX_HL = 80_000;
+const ATTACHMENT_RE = /^\/api\/attachments\/[a-f0-9-]{36}$/i;
 const hlCache = new Map<string, string>();
 const mdCache = new Map<string, string>();
 
@@ -88,81 +75,6 @@ const esc = (v: string) =>
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
 
-export type CalloutKind = "note" | "tip" | "warning";
-export const normalizeCalloutKind = (v: unknown): CalloutKind => {
-  const l = typeof v === "string" ? v.toLowerCase() : "";
-  return l === "tip" || l === "warning" ? l : "note";
-};
-
-const CALLOUT_LABELS: Readonly<Record<CalloutKind, string>> = {
-  note: "Note",
-  tip: "Tip",
-  warning: "Warning",
-};
-const ATTACHMENT_RE = /^\/api\/attachments\/[a-f0-9-]{36}$/i;
-export const CALLOUT_START_RE = /^>[ \t]*\[!(?:NOTE|TIP|WARNING)\]/im;
-const CALLOUT_BLOCK_RE =
-  /^(?:>[ \t]*\[!(NOTE|TIP|WARNING)\][ \t]*(?:\n|$))((?:>[ \t]?.*(?:\n|$))*)/i;
-export const TOGGLE_START_RE = /^<details(?:\s+open)?>/im;
-
-function matchBalancedDetails(src: string) {
-  const open = /^<details(\s+open)?>\s*<summary>([\s\S]*?)<\/summary>/i.exec(src);
-  if (!open) return undefined;
-  const tagRe =
-    /(?:^|\r?\n)[ \t]*(`{3,}|~{3,})[^\r\n]*\r?\n[\s\S]*?(?:\r?\n[ \t]*\1[ \t]*(?=\r?\n|$)|$)|<details(?:\s+open)?>|<\/details>/gi;
-  tagRe.lastIndex = open[0].length;
-  let depth = 1;
-  for (let tag = tagRe.exec(src); tag !== null; tag = tagRe.exec(src)) {
-    if (tag[1] !== undefined) continue;
-    if (!tag[0].startsWith("</")) {
-      depth++;
-      continue;
-    }
-    if (--depth !== 0) continue;
-    const closeEnd = tag.index + tag[0].length;
-    const trailing = /^[ \t]*(?:\r?\n|$)/.exec(src.slice(closeEnd));
-    if (!trailing) return undefined;
-    return {
-      raw: src.slice(0, closeEnd + trailing[0].length),
-      open: Boolean(open[1]),
-      summaryText: (open[2] ?? "").trim(),
-      bodyText: src.slice(open[0].length, tag.index).trim(),
-    };
-  }
-  return undefined;
-}
-
-type BlockLexer<T> = { blockTokens(src: string): T[]; inlineTokens(src: string): T[] };
-
-export function tokenizeCalloutBlock<T>(
-  src: string,
-  lexer: Pick<BlockLexer<T>, "blockTokens">,
-  type: string,
-) {
-  const m = CALLOUT_BLOCK_RE.exec(src);
-  if (!m) return undefined;
-  const body = (m[2] ?? "").replace(/^>[ \t]?/gm, "").trimEnd();
-  return {
-    type,
-    raw: m[0],
-    kind: normalizeCalloutKind(m[1]),
-    tokens: body ? lexer.blockTokens(body) : [],
-  };
-}
-
-export function tokenizeToggleBlock<T>(src: string, lexer: BlockLexer<T>, type: string) {
-  const m = matchBalancedDetails(src);
-  return m
-    ? {
-        type,
-        raw: m.raw,
-        open: m.open,
-        summaryTokens: m.summaryText ? lexer.inlineTokens(m.summaryText) : [],
-        tokens: m.bodyText ? lexer.blockTokens(m.bodyText) : [],
-      }
-    : undefined;
-}
-
 function createReader(
   codeControls = false,
   citationMap?: ReadonlyMap<number, string | undefined>,
@@ -198,74 +110,47 @@ function createReader(
       },
     },
   });
-  instance.use({
-    extensions: [
-      {
-        name: "kabiroCallout",
-        level: "block",
-        start: (s) => s.search(CALLOUT_START_RE),
-        tokenizer(s) {
-          return tokenizeCalloutBlock(s, this.lexer, "kabiroCallout");
-        },
-        renderer(tok) {
-          const kind = normalizeCalloutKind(tok["kind"]);
-          return `<div class="document-callout" data-callout="${kind}"><div class="document-callout-header">${CALLOUT_LABELS[kind]}</div><div class="document-callout-body">${this.parser.parse(tok.tokens ?? [])}</div></div>\n`;
-        },
-      },
-      {
-        name: "kabiroToggle",
-        level: "block",
-        start: (s) => s.search(TOGGLE_START_RE),
-        tokenizer(s) {
-          return tokenizeToggleBlock(s, this.lexer, "kabiroToggle");
-        },
-        renderer(tok) {
-          const summary = this.parser.parseInline(
-            (tok["summaryTokens"] as Parameters<typeof this.parser.parseInline>[0]) ?? [],
-          );
-          return `<details class="document-toggle"${tok["open"] ? " open" : ""}><summary class="document-toggle-summary">${summary}</summary><div class="document-toggle-body">${this.parser.parse(tok.tokens ?? [])}</div></details>\n`;
-        },
-      },
-      ...(wikiPageMap?.size
-        ? [
-            {
-              name: "kabiroWikiReference",
-              level: "inline" as const,
-              start: (s: string) => s.indexOf("#wiki/"),
-              tokenizer(this: { lexer: { state: { inLink?: boolean } } }, s: string) {
-                if (this.lexer.state.inLink) return;
-                const m = /^#wiki\/([a-z0-9]+(?:-[a-z0-9]+)*)(?![\w/-])/.exec(s);
-                const title = m?.[1] && wikiPageMap.get(m[1]);
-                return m && title
-                  ? { type: "kabiroWikiReference", raw: m[0], slug: m[1], title }
-                  : undefined;
-              },
-              renderer: (t: Record<string, unknown>) =>
-                `<a href="#wiki/${esc(String(t["slug"]))}" rel="noopener noreferrer">${esc(String(t["title"]))}</a>`,
+  const extensions = [
+    ...(wikiPageMap?.size
+      ? [
+          {
+            name: "kabiroWikiReference",
+            level: "inline" as const,
+            start: (s: string) => s.indexOf("#wiki/"),
+            tokenizer(this: { lexer: { state: { inLink?: boolean } } }, s: string) {
+              if (this.lexer.state.inLink) return;
+              const m = /^#wiki\/([a-z0-9]+(?:-[a-z0-9]+)*)(?![\w/-])/.exec(s);
+              const title = m?.[1] && wikiPageMap.get(m[1]);
+              return m && title
+                ? { type: "kabiroWikiReference", raw: m[0], slug: m[1], title }
+                : undefined;
             },
-          ]
-        : []),
-      ...(citationMap?.size
-        ? [
-            {
-              name: "kabiroCitation",
-              level: "inline" as const,
-              start: (s: string) => s.indexOf("[^"),
-              tokenizer(s: string) {
-                const m = /^\[\^(\d{1,2})\]/.exec(s);
-                const reference = Number(m?.[1]);
-                const label = citationMap.get(reference);
-                return m && label
-                  ? { type: "kabiroCitation", raw: m[0], reference, label }
-                  : undefined;
-              },
-              renderer: (t: Record<string, unknown>) =>
-                `&#8288;<button type="button" class="inline-citation" data-citation="${t["reference"]}" title="${esc(String(t["label"]))}" aria-label="Source ${t["reference"]}: ${esc(String(t["label"]))}"><sup>${t["reference"]}</sup></button>`,
+            renderer: (t: Record<string, unknown>) =>
+              `<a href="#wiki/${esc(String(t["slug"]))}" rel="noopener noreferrer">${esc(String(t["title"]))}</a>`,
+          },
+        ]
+      : []),
+    ...(citationMap?.size
+      ? [
+          {
+            name: "kabiroCitation",
+            level: "inline" as const,
+            start: (s: string) => s.indexOf("[^"),
+            tokenizer(s: string) {
+              const m = /^\[\^(\d{1,2})\]/.exec(s);
+              const reference = Number(m?.[1]);
+              const label = citationMap.get(reference);
+              return m && label
+                ? { type: "kabiroCitation", raw: m[0], reference, label }
+                : undefined;
             },
-          ]
-        : []),
-    ],
-  });
+            renderer: (t: Record<string, unknown>) =>
+              `&#8288;<button type="button" class="inline-citation" data-citation="${t["reference"]}" title="${esc(String(t["label"]))}" aria-label="Source ${t["reference"]}: ${esc(String(t["label"]))}"><sup>${t["reference"]}</sup></button>`,
+          },
+        ]
+      : []),
+  ];
+  if (extensions.length) instance.use({ extensions });
   return instance;
 }
 

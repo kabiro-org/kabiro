@@ -7,7 +7,6 @@ import {
   editorFrameOverlayMessage,
   sourceWaitDetailMessage,
 } from "./ide-messages";
-import { createPersonalCoding } from "./personal-coding";
 import { boundedSourceBody, createWorkspaceSourceProtocol } from "./source-controller";
 
 describe("developer IDE state, session, origin, and workspace ID derivation", () => {
@@ -164,47 +163,4 @@ describe("source protocol routing and body bounds", () => {
     await expect(pending).rejects.toThrow("Source upload canceled");
     expect(canceledAbort).toBe(true);
   });
-});
-
-describe("workspace self-healing startup transitions", () => {
-  test.each([
-    [true, "ready", "ready"],
-    [true, "starting", "waking"],
-    [false, "starting", "waking"],
-    [false, "ready", "waking"],
-    [false, "paused", "stopped"],
-    [false, "stopped", "stopped"],
-    [false, "failed", "failed"],
-    [false, null, "stopped"],
-  ] as const)(
-    "createPersonalCoding.view workspaceState(connected=%s, attemptState=%s) -> %s",
-    async (connected, attemptState, expected) => {
-      const coding = createPersonalCoding(
-        {} as never,
-        {
-          connected: () => connected,
-          request: async () => new Response(),
-          parentOperation: async () => ({}) as never,
-        },
-        {
-          resolveWorkspace: async () =>
-            ({
-              workspaceID: "01994a7d-0000-7000-8000-000000000010",
-              projectID: "01994a7d-0000-7000-8000-000000000020",
-              attemptID: "01994a7d-0000-7000-8000-000000000040",
-              attemptState,
-              repositoryURL: "https://forge.test/owned/demo",
-              defaultBranch: "main",
-            }) as never,
-          loadSessions: async () => [],
-          readGitStatus: async () => null,
-        },
-      );
-      const view = await coding.view(
-        "01994a7d-0000-7000-8000-000000000030",
-        "01994a7d-0000-7000-8000-000000000010",
-      );
-      expect(view.workspaceState).toBe(expected);
-    },
-  );
 });

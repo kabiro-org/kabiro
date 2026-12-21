@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, sql as expression } from "drizzle-orm";
+import { and, asc, eq, sql as expression } from "drizzle-orm";
 import type { z } from "zod";
 import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/client";
 import { modelConnection, modelPreference } from "#db/schema";
@@ -14,7 +14,6 @@ import {
   modelConnectionWrite,
   modelRoleConnectionCheck,
   modelRoleConnectionInput,
-  type PlanningReasoning,
 } from "#domain/models";
 import { requireSystemManagerIn } from "../../platform/access/authority";
 import { createTypedOpenBaoStore, type OpenBaoOptions } from "../../platform/secrets/openbao";
@@ -27,13 +26,17 @@ import {
   readRoleAndDefaultPreferencesIn,
 } from "./controller";
 import type { ResolvedModelConnection } from "./inference-contracts";
-import { discoverProviderModels, providerCatalogue, validateModelEndpoint } from "./native";
+import {
+  discoveredModelsByConnection,
+  discoverProviderModels,
+  providerCatalogue,
+  validateModelEndpoint,
+} from "./native";
 import { probeModel } from "./probe";
 
-export type StoredModelConnection = ModelConnectionMetadata & {
+export type StoredModelConnection = Omit<ModelConnectionMetadata, "discoveredModels"> & {
   commandID: string;
   connectionID: string;
-  fingerprint?: string | undefined;
   apiKey: string;
 };
 export type ModelSecrets = {
@@ -65,7 +68,7 @@ export function installationPlanningConnection(): ResolvedModelConnection {
 
 type ModelsDatabase = ReturnType<typeof createDatabase>;
 
-const readConnection = async (db: DbExecutor, id: string, version?: number) =>
+const readConnection = async (db: DbExecutor, id: string) =>
   (
     await db
       .select({
@@ -75,13 +78,7 @@ const readConnection = async (db: DbExecutor, id: string, version?: number) =>
         secretKey: modelConnection.secretKey,
       })
       .from(modelConnection)
-      .where(
-        and(
-          eq(modelConnection.id, id),
-          ...(version !== undefined ? [eq(modelConnection.version, version)] : []),
-        ),
-      )
-      .orderBy(desc(modelConnection.version))
+      .where(eq(modelConnection.id, id))
       .limit(1)
   )[0];
 
@@ -90,19 +87,13 @@ export async function readRoleConnectionReference(
   role: "planning" | "build",
 ): Promise<ModelConnectionReference | undefined> {
   const [row] = await db
-    .select({
-      connectionID: modelPreference.connectionId,
-      version: modelConnection.version,
-    })
+    .select({ connectionID: modelPreference.connectionId })
     .from(modelPreference)
-    .leftJoin(modelConnection, eq(modelConnection.id, modelPreference.connectionId))
     .where(
       and(eq(modelPreference.scopeType, "role_connection"), eq(modelPreference.scopeKey, role)),
     )
     .limit(1);
-  return row?.connectionID && row.version !== null
-    ? { connectionID: row.connectionID, version: row.version }
-    : undefined;
+  return row?.connectionID ? { connectionID: row.connectionID } : undefined;
 }
 
 export async function resolveRoleModelConnection(db: DbExecutor, role: "planning" | "build") {
@@ -110,10 +101,7 @@ export async function resolveRoleModelConnection(db: DbExecutor, role: "planning
   const roleRow = rows.find((r) => r.scopeType === "role_connection");
   const defaultRow = rows.find((r) => r.scopeType === "default");
   const conn = roleRow?.connectionID ? await readConnection(db, roleRow.connectionID) : undefined;
-  const reference =
-    roleRow?.connectionID && conn
-      ? { connectionID: roleRow.connectionID, version: conn.version }
-      : null;
+  const reference = roleRow?.connectionID && conn ? { connectionID: roleRow.connectionID } : null;
   const roleModel =
     typeof roleRow?.settings["modelId"] === "string" ? roleRow.settings["modelId"].trim() : "";
   const defaultKey = role === "planning" ? "planningModelId" : "buildModelId";
@@ -153,17 +141,10 @@ export function createModelConnections(
   discover: typeof discoverProviderModels = discoverProviderModels,
 ) {
   const endpointOrigins = [...new Set(allowedOrigins)];
-  const discoveredCache = new Map<string, string[]>();
 
-  async function resolve(connectionID: string, version?: number): Promise<ResolvedModelConnection> {
-    const row = await readConnection(database.db, connectionID, version);
-    if (
-      !row ||
-      (version !== undefined && row.version !== version) ||
-      !row.provider ||
-      !row.endpoint ||
-      !row.secretKey
-    )
+  async function resolve(connectionID: string): Promise<ResolvedModelConnection> {
+    const row = await readConnection(database.db, connectionID);
+    if (!row?.provider || !row.endpoint || !row.secretKey)
       throw new CommandError("unavailable", "The admitted model connection is unavailable");
     validateModelEndpoint({ provider: row.provider, endpoint: row.endpoint }, endpointOrigins);
     const stored = await secrets.read(row.secretKey);
@@ -185,12 +166,10 @@ export function createModelConnections(
           .select({
             role: modelPreference.scopeKey,
             connectionID: modelPreference.connectionId,
-            version: modelConnection.version,
             modelId: expression<string>`${modelPreference.settings}->>'modelId'`,
             settings: modelPreference.settings,
           })
           .from(modelPreference)
-          .leftJoin(modelConnection, eq(modelConnection.id, modelPreference.connectionId))
           .where(eq(modelPreference.scopeType, "role_connection"));
         const byRole = new Map(rows.map((row) => [row.role, row]));
         return (["planning", "build"] as const).map((role) => {
@@ -200,14 +179,9 @@ export function createModelConnections(
             : null;
           return {
             role,
-            active:
-              activeRow?.connectionID && activeRow.version !== null
-                ? {
-                    connectionID: activeRow.connectionID,
-                    version: activeRow.version,
-                    modelId: activeRow.modelId,
-                  }
-                : null,
+            active: activeRow?.connectionID
+              ? { connectionID: activeRow.connectionID, modelId: activeRow.modelId }
+              : null,
             check: parsedCheck?.success ? parsedCheck.data : null,
           };
         });
@@ -218,7 +192,7 @@ export function createModelConnections(
       signal: AbortSignal,
     ): Promise<ModelProbeResult> {
       const input = modelRoleConnectionInput.parse(value);
-      const { reasoningEffort, connectionVersion } = await database.db.transaction(async (tx) => {
+      const reasoningEffort = await database.db.transaction(async (tx) => {
         await requireSystemManagerIn(tx, userID);
         const selected = await readConnection(tx, input.connectionID);
         if (!selected) throw new CommandError("not-found", "Model connection not found");
@@ -230,13 +204,11 @@ export function createModelConnections(
         const prefs = await readRoleAndDefaultPreferencesIn(tx);
         if (prefs.reduce((sum, row) => sum + row.version, 0) !== input.settingsVersion)
           throw new CommandError("conflict", "Model settings changed concurrently. Try again.");
-        const effort: PlanningReasoning =
-          input.role === "build"
-            ? (input.reasoningEffort ?? (await codingReasoningIn(tx)))
-            : (input.reasoningEffort ?? "medium");
-        return { reasoningEffort: effort, connectionVersion: selected.version };
+        return input.role === "build"
+          ? (input.reasoningEffort ?? (await codingReasoningIn(tx)))
+          : (input.reasoningEffort ?? "medium");
       });
-      const connection = await resolve(input.connectionID, connectionVersion);
+      const connection = await resolve(input.connectionID);
       const [result, discovered] = await Promise.all([
         probe({
           connection,
@@ -257,11 +229,7 @@ export function createModelConnections(
         }),
         discover(connection, signal).catch(() => []),
       ]);
-      const cacheKey = `${input.connectionID}:${connectionVersion}`;
-      if (discovered.length) discoveredCache.set(cacheKey, [...discovered]);
-      const effectiveDiscovered = discovered.length
-        ? discovered
-        : (discoveredCache.get(cacheKey) ?? []);
+      if (discovered.length) discoveredModelsByConnection.set(input.connectionID, [...discovered]);
       if (result.status === "ready") {
         await database.db.transaction(async (tx) => {
           await requireSystemManagerIn(tx, userID);
@@ -272,7 +240,7 @@ export function createModelConnections(
               : input.reasoningEffort
                 ? { reasoningEffort: input.reasoningEffort }
                 : {}),
-            ...(effectiveDiscovered.length ? { discoveredModels: [...effectiveDiscovered] } : {}),
+            ...(discovered.length ? { discoveredModels: [...discovered] } : {}),
             check: { commandID: input.commandID, state: "finished" as const, result },
           };
           await tx
@@ -302,22 +270,41 @@ export function createModelConnections(
     reference: (role: "planning" | "build", db: DbExecutor) =>
       readRoleConnectionReference(db, role),
     list: async (userID: string): Promise<ModelConnectionView[]> => {
-      const rows = await database.db.transaction(async (tx) => {
+      const { rows, bindings } = await database.db.transaction(async (tx) => {
         await requireSystemManagerIn(tx, userID);
-        return tx
-          .select({
-            connectionId: modelConnection.id,
-            version: modelConnection.version,
-            provider: modelConnection.provider,
-            endpoint: modelConnection.endpoint,
-          })
-          .from(modelConnection)
-          .orderBy(asc(modelConnection.id));
+        const [rows, bindings] = await Promise.all([
+          tx
+            .select({
+              connectionId: modelConnection.id,
+              version: modelConnection.version,
+              provider: modelConnection.provider,
+              endpoint: modelConnection.endpoint,
+            })
+            .from(modelConnection)
+            .orderBy(asc(modelConnection.id)),
+          tx
+            .select({
+              connectionId: modelPreference.connectionId,
+              settings: modelPreference.settings,
+            })
+            .from(modelPreference)
+            .where(eq(modelPreference.scopeType, "role_connection")),
+        ]);
+        return { rows, bindings };
       });
+      const persisted = new Map<string, string[]>();
+      for (const b of bindings) {
+        if (!b.connectionId || !Array.isArray(b.settings["discoveredModels"])) continue;
+        const models = (b.settings["discoveredModels"] as unknown[]).filter(
+          (m): m is string => typeof m === "string",
+        );
+        if (models.length) persisted.set(b.connectionId, models);
+      }
       return rows.map((row) =>
         toConnectionView(row.connectionId, {
           ...row,
-          discoveredModels: discoveredCache.get(`${row.connectionId}:${row.version}`),
+          discoveredModels:
+            discoveredModelsByConnection.get(row.connectionId) ?? persisted.get(row.connectionId),
         }),
       );
     },
@@ -332,9 +319,6 @@ export function createModelConnections(
         baseURL: endpoint,
         apiKey: input.apiKey,
       }).catch(() => []);
-      const effectiveDiscovered = discovered.length
-        ? discovered
-        : (discoveredCache.get(`${input.connectionID}:${input.version}`) ?? []);
       const secretKey = `models/${input.connectionID}/${input.commandID}`;
       try {
         await secrets.create(secretKey, {
@@ -343,7 +327,6 @@ export function createModelConnections(
           provider: input.provider,
           endpoint,
           apiKey: input.apiKey,
-          ...(effectiveDiscovered.length ? { discoveredModels: effectiveDiscovered } : {}),
         });
       } catch {
         throw new CommandError(
@@ -406,15 +389,12 @@ export function createModelConnections(
           throw cause;
         }
       });
-      const prefix = `${input.connectionID}:`;
-      for (const key of discoveredCache.keys())
-        if (key.startsWith(prefix)) discoveredCache.delete(key);
-      discoveredCache.set(`${input.connectionID}:${nextVersion}`, [...effectiveDiscovered]);
+      if (discovered.length) discoveredModelsByConnection.set(input.connectionID, [...discovered]);
       return toConnectionView(input.connectionID, {
         version: nextVersion,
         provider: input.provider,
         endpoint,
-        discoveredModels: effectiveDiscovered,
+        discoveredModels: discoveredModelsByConnection.get(input.connectionID),
       });
     },
   };

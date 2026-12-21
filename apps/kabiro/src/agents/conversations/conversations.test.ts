@@ -28,7 +28,6 @@ const conversation: ConversationView = {
   projectId: "owned",
   mode: "plan",
   version: 1,
-  contextId: null,
   entries: [],
 };
 const turnId = crypto.randomUUID();
@@ -41,16 +40,14 @@ const mkStream = (events: ConversationStreamEvent[], close = true) =>
   });
 
 describe("conversation stream, timeline, activity grouping & diagnostics", () => {
-  test("streamConversation accumulates deltas, handles heartbeats/errors/timeouts, and observeConversationStream reconnects", async () => {
+  test("streamConversation delivers answer/progress, handles heartbeats/errors/timeouts, and observeConversationStream reconnects", async () => {
     const answers: string[] = [];
     const res = await streamConversation(
       async () =>
         mkStream([
           { type: "admitted", turnId },
           { type: "heartbeat" },
-          { type: "answer", turnId, text: "Hello" },
-          { type: "answer-delta", turnId, delta: " 👋" },
-          { type: "answer", turnId, text: "Rewritten" },
+          { type: "answer", turnId, text: "Final answer 👋" },
           { type: "complete", conversation },
         ]),
       {},
@@ -58,7 +55,7 @@ describe("conversation stream, timeline, activity grouping & diagnostics", () =>
         if (e.type === "answer") answers.push(e.text);
       },
     );
-    expect([res, answers]).toEqual([conversation, ["Hello", "Hello 👋", "Rewritten"]]);
+    expect([res, answers]).toEqual([conversation, ["Final answer 👋"]]);
 
     expect(
       await streamConversation(
@@ -105,10 +102,11 @@ describe("conversation stream, timeline, activity grouping & diagnostics", () =>
       },
       async () =>
         ++attempts === 1
-          ? mkStream([{ type: "answer", turnId, text: "Part 1" }])
+          ? mkStream([
+              { type: "progress", turnId, progress: { phase: "thinking", completedLookups: 0 } },
+            ])
           : mkStream([
-              { type: "answer", turnId, text: "Part 1" },
-              { type: "answer-delta", turnId, delta: " + 2" },
+              { type: "answer", turnId, text: "Final answer" },
               { type: "complete", conversation },
             ]),
     );
@@ -116,7 +114,7 @@ describe("conversation stream, timeline, activity grouping & diagnostics", () =>
       expect([await done.promise, attempts, obsAnswers]).toEqual([
         conversation,
         2,
-        ["Part 1", "Part 1", "Part 1 + 2"],
+        ["Final answer"],
       ]);
     } finally {
       close();

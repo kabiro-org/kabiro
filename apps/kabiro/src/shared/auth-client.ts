@@ -1,5 +1,4 @@
 import { ssoClient } from "@better-auth/sso/client";
-import { createClientOnlyFn } from "@tanstack/solid-start";
 import { createAuthClient } from "better-auth/client";
 
 const makeAuthClient = () =>
@@ -9,7 +8,7 @@ const makeAuthClient = () =>
 
 let cachedClient: ReturnType<typeof makeAuthClient> | undefined;
 
-export const kabiroIdentityClient = createClientOnlyFn(() => {
+export function kabiroIdentityClient() {
   cachedClient ??= makeAuthClient();
   return cachedClient;
-});
+}

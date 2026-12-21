@@ -90,7 +90,6 @@ test(
             commandID: uid(),
             settingsVersion,
             connectionID,
-            version: 1,
             role,
             modelId,
             confirmInference: true,

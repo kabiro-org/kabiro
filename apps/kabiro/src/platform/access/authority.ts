@@ -1,4 +1,5 @@
 import { and, eq, isNotNull, isNull, or } from "drizzle-orm";
+import type { SelectedFields } from "drizzle-orm/pg-core";
 import type { DbExecutor } from "#db/client";
 import {
   type InvalidationEvent,
@@ -10,29 +11,87 @@ import { type ProjectRole, projectCapabilities } from "#domain/project";
 import { CommandError } from "../../shared/command-error";
 
 type AuthorityDb = Pick<DbExecutor, "select">;
+type AuthRow = {
+  accountID?: string | null;
+  disabledAt: Date | null;
+  administratorSince: Date | null;
+  role: ProjectRole | null;
+  manageProject: boolean | null;
+};
 
-export function resolveProjectCapabilities(
-  hasProject: boolean,
-  role: ProjectRole | null,
-  manageProject: boolean | null,
-  systemManager: boolean,
-) {
-  if (!hasProject || (!role && !systemManager))
+const authFields = {
+  disabledAt: authUser.disabledAt,
+  administratorSince: authUser.administratorSince,
+  role: projectMembership.role,
+  manageProject: projectMembership.manageProject,
+};
+
+function assertProjectAccess(row: AuthRow | undefined, hasProject: boolean) {
+  if (!row || row.accountID === null || row.disabledAt)
+    throw new CommandError("forbidden", "Account access is disabled");
+  const systemManager = Boolean(row.administratorSince);
+  if (!hasProject || (!row.role && !systemManager))
     throw new CommandError("not-found", "Project not found");
-  return projectCapabilities(
-    systemManager ? "system-manager" : (role ?? undefined),
-    manageProject ?? undefined,
-  );
+  return {
+    systemManager,
+    access: projectCapabilities(
+      systemManager ? "system-manager" : (row.role ?? undefined),
+      row.manageProject ?? undefined,
+    ),
+  };
+}
+
+async function loadProjectAccess(sql: AuthorityDb, userID: string, projectID: string) {
+  const [row] = await sql
+    .select({ ...authFields, projectId: project.id })
+    .from(authUser)
+    .leftJoin(project, eq(project.id, projectID))
+    .leftJoin(
+      projectMembership,
+      and(eq(projectMembership.projectId, project.id), eq(projectMembership.userId, authUser.id)),
+    )
+    .where(eq(authUser.id, userID));
+  return assertProjectAccess(row, Boolean(row?.projectId));
+}
+
+export const workspaceAccountQuery = <T extends SelectedFields>(
+  sql: AuthorityDb,
+  userID: string,
+  extra: T,
+) =>
+  sql
+    .select({ ...authFields, accountID: authUser.id, ...extra })
+    .from(workspace)
+    .innerJoin(project, eq(project.id, workspace.projectId))
+    .leftJoin(authUser, eq(authUser.id, userID))
+    .leftJoin(
+      projectMembership,
+      and(eq(projectMembership.projectId, project.id), eq(projectMembership.userId, authUser.id)),
+    );
+
+export function assertWorkspaceAccess<R extends AuthRow & { kind: string; ownerID: string | null }>(
+  row: R | undefined,
+  userID: string,
+  requireDevelop: boolean,
+  notFound = "Workspace not found",
+) {
+  if (!row) throw new CommandError("not-found", notFound);
+  const { access } = assertProjectAccess(row, true);
+  const personal = row.kind === "personal";
+  if ((personal || requireDevelop) && !access.develop)
+    throw new CommandError("forbidden", "Developer access required");
+  if (personal && row.ownerID !== userID)
+    throw new CommandError("not-found", "Workspace not found");
+  return row;
 }
 
 export async function requireActiveAccountIn(sql: AuthorityDb, userID: string) {
-  const [account] = await sql
+  const [a] = await sql
     .select({ disabledAt: authUser.disabledAt, administratorSince: authUser.administratorSince })
     .from(authUser)
     .where(eq(authUser.id, userID));
-  if (!account || account.disabledAt)
-    throw new CommandError("forbidden", "Account access is disabled");
-  return { systemManager: Boolean(account.administratorSince) };
+  if (!a || a.disabledAt) throw new CommandError("forbidden", "Account access is disabled");
+  return { systemManager: Boolean(a.administratorSince) };
 }
 
 export async function requireSystemManagerIn(
@@ -44,56 +103,26 @@ export async function requireSystemManagerIn(
     throw new CommandError("forbidden", message);
 }
 
-export async function projectAccessIn(
-  sql: AuthorityDb,
-  userID: string,
-  projectID: string,
-  _account?: { systemManager: boolean },
-) {
-  const [row] = await sql
-    .select({
-      disabledAt: authUser.disabledAt,
-      administratorSince: authUser.administratorSince,
-      projectId: project.id,
-      role: projectMembership.role,
-      manageProject: projectMembership.manageProject,
-    })
-    .from(authUser)
-    .leftJoin(project, eq(project.id, projectID))
-    .leftJoin(
-      projectMembership,
-      and(eq(projectMembership.projectId, project.id), eq(projectMembership.userId, authUser.id)),
-    )
-    .where(eq(authUser.id, userID));
-  if (!row || row.disabledAt) throw new CommandError("forbidden", "Account access is disabled");
-  return resolveProjectCapabilities(
-    Boolean(row.projectId),
-    row.role,
-    row.manageProject,
-    Boolean(row.administratorSince),
-  );
-}
+export const projectAccessIn = async (sql: AuthorityDb, userID: string, projectID: string) =>
+  (await loadProjectAccess(sql, userID, projectID)).access;
 
 export async function projectAuthorityIn(
   sql: AuthorityDb,
   userID: string,
   projectID: string,
   manage = false,
-  account?: { systemManager: boolean },
 ) {
-  const access = await projectAccessIn(sql, userID, projectID, account);
-  if (manage && !access.manage)
-    throw new CommandError("forbidden", "Project Manager access required");
-  return access.manage;
+  const { manage: canManage } = await projectAccessIn(sql, userID, projectID);
+  if (manage && !canManage) throw new CommandError("forbidden", "Project Manager access required");
+  return canManage;
 }
 
 export async function projectDevelopmentAuthorityIn(
   sql: AuthorityDb,
   userID: string,
   projectID: string,
-  account?: { systemManager: boolean },
 ) {
-  if (!(await projectAccessIn(sql, userID, projectID, account)).develop)
+  if (!(await projectAccessIn(sql, userID, projectID)).develop)
     throw new CommandError("forbidden", "Developer access required");
 }
 
@@ -114,50 +143,20 @@ export async function requireChangeAccessIn(sql: AuthorityDb, userID: string, ch
   return { projectID: row.projectID, access: await projectAccessIn(sql, userID, row.projectID) };
 }
 
-export const requireChangeIn = async (sql: AuthorityDb, userID: string, changeID: string) =>
-  (await requireChangeAccessIn(sql, userID, changeID)).projectID;
-
 export async function requireRuntimeIn(
   sql: AuthorityDb,
   userID: string,
   workspaceID: string,
   channel?: "app" | "ide",
 ) {
-  const [row] = await sql
-    .select({
-      projectID: workspace.projectId,
-      kind: workspace.kind,
-      ownerID: workspace.ownerUserId,
-      accountID: authUser.id,
-      disabledAt: authUser.disabledAt,
-      administratorSince: authUser.administratorSince,
-      role: projectMembership.role,
-      manageProject: projectMembership.manageProject,
-    })
-    .from(workspace)
-    .innerJoin(project, eq(project.id, workspace.projectId))
-    .leftJoin(authUser, eq(authUser.id, userID))
-    .leftJoin(
-      projectMembership,
-      and(eq(projectMembership.projectId, project.id), eq(projectMembership.userId, authUser.id)),
-    )
+  const [row] = await workspaceAccountQuery(sql, userID, {
+    projectID: workspace.projectId,
+    kind: workspace.kind,
+    ownerID: workspace.ownerUserId,
+  })
     .where(eq(workspace.id, workspaceID))
     .limit(1);
-  if (!row) throw new CommandError("not-found", "Runtime not found");
-  if (row.accountID === null || row.disabledAt)
-    throw new CommandError("forbidden", "Account access is disabled");
-  const access = resolveProjectCapabilities(
-    true,
-    row.role,
-    row.manageProject ?? null,
-    Boolean(row.administratorSince),
-  );
-  const isPersonal = row.kind === "personal";
-  if ((isPersonal || channel === "ide") && !access.develop)
-    throw new CommandError("forbidden", "Developer access required");
-  if (isPersonal && row.ownerID !== userID)
-    throw new CommandError("not-found", "Workspace not found");
-  return row.projectID;
+  return assertWorkspaceAccess(row, userID, channel === "ide", "Runtime not found").projectID;
 }
 
 export async function assertUntrashedTicketIn(db: AuthorityDb, ticketId: string): Promise<void> {
@@ -170,13 +169,13 @@ export async function assertUntrashedTicketIn(db: AuthorityDb, ticketId: string)
 }
 
 export async function libraryCapabilitiesIn(db: DbExecutor, userId: string, projectId?: string) {
-  const { systemManager } = await requireActiveAccountIn(db, userId);
-  return {
-    canManageSystem: systemManager,
-    canManageProject: projectId
-      ? await projectAuthorityIn(db, userId, projectId, false, { systemManager })
-      : false,
-  };
+  if (!projectId)
+    return {
+      canManageSystem: (await requireActiveAccountIn(db, userId)).systemManager,
+      canManageProject: false,
+    };
+  const { systemManager, access } = await loadProjectAccess(db, userId, projectId);
+  return { canManageSystem: systemManager, canManageProject: access.manage };
 }
 
 export async function requireSetupReady(db: DbExecutor, projectID: string) {

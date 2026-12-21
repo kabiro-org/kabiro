@@ -237,9 +237,6 @@ export function TicketDocumentHeader(props: {
       ...(props.workspace.current.proposal && !props.draft.proposal()
         ? [{ text: t("tickets.proposalStaleNotice"), status: true }]
         : []),
-      ...(props.workspace.computeWait && !status.buildStatus
-        ? [{ text: t("tickets.buildActivityComputeWait"), status: true }]
-        : []),
     ] as Array<{ id?: string; text: string; actionable?: boolean; status?: boolean }>;
   };
 
@@ -288,16 +285,16 @@ export function TicketDocumentHeader(props: {
         <Show when={props.model.status.recovery}>
           {(r) => <TicketRecoveryAlert recovery={r()} pending={props.workspace.pending} />}
         </Show>
-        <For each={notices()}>
+        <For each={notices()} keyed={(n) => n.id ?? n.text}>
           {(n) => (
             <p
               class={PROGRESS_BANNER}
-              id={n.id}
-              data-actionable={n.actionable ? "true" : undefined}
+              id={n().id}
+              data-actionable={n().actionable ? "true" : undefined}
               role="status"
-              aria-label={n.status ? t("tickets.ticketProgressAria") : undefined}
+              aria-label={n().status ? t("tickets.ticketProgressAria") : undefined}
             >
-              {n.text}
+              {n().text}
             </p>
           )}
         </For>

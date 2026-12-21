@@ -9,9 +9,6 @@ import { VoiceInputButton } from "../../integrations/voice/voice-input";
 import type { DocumentActiveMarks, DocumentFormat, DocumentSlashItem } from "./document-editor";
 import { type EditorRectangle, editorPopoverPosition } from "./document-model";
 
-export const isLinkShortcut = (e: KeyboardEvent): boolean =>
-  (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k";
-
 const BLOCK_BTNS: ReadonlyArray<readonly [DocumentActiveMarks["block"], TranslationKey, string]> = [
   ["paragraph", "tickets.blockParagraph", "T"],
   ["heading-1", "tickets.blockHeading1", "H1"],
@@ -29,41 +26,40 @@ const MARK_BTNS: ReadonlyArray<
 const TOOLBAR_BTN =
   "selection-toolbar-btn h-[var(--editor-format-control-height)] min-h-0 min-w-[var(--editor-format-control-height)] px-1.5 text-xs font-semibold text-ink aria-pressed:bg-accent aria-pressed:text-river-deep";
 
-export function bindEditorPopover(options: {
-  element: HTMLElement;
-  root: HTMLElement;
-  anchor: () => EditorRectangle | undefined;
-  preferBelow: () => boolean;
-  onDismiss: () => void;
-  shouldKeepOpen?: () => boolean;
-}) {
+export function bindEditorPopover(
+  element: HTMLElement,
+  root: HTMLElement,
+  anchor: () => EditorRectangle | undefined,
+  preferBelow: () => boolean,
+  onDismiss: () => void,
+  keepOpen: () => boolean,
+) {
   const place = () => {
-    const anchor = options.anchor();
-    if (!anchor || !options.element.isConnected) return;
-    const [origin, size, preferBelow] = [
-      options.root.getBoundingClientRect(),
-      options.element.getBoundingClientRect(),
-      options.preferBelow(),
+    const rect = anchor();
+    if (!rect || !element.isConnected) return;
+    const [origin, size, below] = [
+      root.getBoundingClientRect(),
+      element.getBoundingClientRect(),
+      preferBelow(),
     ];
     const pos = editorPopoverPosition({
-      anchor,
+      anchor: rect,
       bounds: { left: 8, top: 8, right: window.innerWidth - 8, bottom: window.innerHeight - 8 },
       width: size.width,
       height: size.height,
       gap: 8,
-      preferBelow,
-      align:
-        preferBelow || options.element.classList.contains("is-link-editing") ? "start" : "center",
+      preferBelow: below,
+      align: below || element.classList.contains("is-link-editing") ? "start" : "center",
     });
-    options.element.style.left = `${pos.left - origin.left}px`;
-    options.element.style.top = `${pos.top - origin.top}px`;
-    options.element.setAttribute("data-placement", "floating");
-    options.element.setAttribute("data-positioned", "true");
+    element.style.left = `${pos.left - origin.left}px`;
+    element.style.top = `${pos.top - origin.top}px`;
+    element.setAttribute("data-placement", "floating");
+    element.setAttribute("data-positioned", "true");
   };
   queueMicrotask(place);
   window.addEventListener("resize", place, { passive: true });
-  const unbind = bindSurfaceLayer(options.element, {
-    onDismiss: () => !options.shouldKeepOpen?.() && options.onDismiss(),
+  const unbind = bindSurfaceLayer(element, {
+    onDismiss: () => !keepOpen() && onDismiss(),
     closeOnFocusOut: false,
     autoFocus: false,
   });
@@ -76,42 +72,10 @@ export function bindEditorPopover(options: {
   };
 }
 
-export function handleSlashMenuKeyDown<T>(
-  event: KeyboardEvent,
-  options: {
-    items: readonly T[];
-    activeIndex: number;
-    setActiveIndex: (n: number) => void;
-    onSelect: (item: T) => void;
-    onClose: () => void;
-  },
-): boolean {
-  if (event.isComposing) return false;
-  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-    event.preventDefault();
-    if (options.items.length)
-      options.setActiveIndex(
-        (options.activeIndex + (event.key === "ArrowDown" ? 1 : -1) + options.items.length) %
-          options.items.length,
-      );
-    return true;
-  }
-  if (event.key === "Enter" || event.key === "Escape") {
-    event.preventDefault();
-    if (event.key === "Escape") options.onClose();
-    else {
-      const chosen = options.items[options.activeIndex] ?? options.items[0];
-      if (chosen) options.onSelect(chosen);
-    }
-    return true;
-  }
-  return false;
-}
-
 function DocumentLinkEditor(props: {
   initialHref?: string | null | undefined;
   onInsert(href: string): void;
-  onUnlink?: (() => void) | undefined;
+  onUnlink(): void;
   onCancel(): void;
 }) {
   const [address, setAddress] = createSignal(() => props.initialHref ?? "");
@@ -156,12 +120,12 @@ function DocumentLinkEditor(props: {
         <Button type="submit" variant="primary" size="sm" disabled={!address().trim()}>
           {t(props.initialHref ? "tickets.editorLinkUpdate" : "tickets.editorLinkInsert")}
         </Button>
-        <Show when={props.initialHref && props.onUnlink}>
+        <Show when={props.initialHref}>
           <Button
             variant="icon"
             size="xs"
             aria-label={t("tickets.editorLinkRemove")}
-            onClick={() => props.onUnlink?.()}
+            onClick={props.onUnlink}
           >
             <Icon name="trash" />
           </Button>
@@ -185,21 +149,19 @@ function DocumentLinkEditor(props: {
 }
 
 export function DocumentSelectionToolbar(props: {
-  ref?: ((el: HTMLDivElement) => void) | undefined;
+  ref: (el: HTMLDivElement) => void;
   ariaLabel: string;
   linkEditing: boolean;
   activeMarks?: DocumentActiveMarks | undefined;
-  voiceActive?: boolean | undefined;
-  voiceDisabled?: boolean | undefined;
-  actions: {
-    format(cmd: DocumentFormat): void;
-    startLink(): void;
-    applyLink(href: string): void;
-    unlink(): void;
-    close(): void;
-    voiceState(active: boolean): void;
-    voiceTranscript(transcript: string): void;
-  };
+  voiceActive: boolean;
+  voiceDisabled: boolean;
+  onFormat(cmd: DocumentFormat): void;
+  onStartLink(): void;
+  onApplyLink(href: string): void;
+  onUnlink(): void;
+  onClose(): void;
+  onVoiceState(active: boolean): void;
+  onVoiceTranscript(transcript: string): void;
   extraActions?: JSX.Element | undefined;
 }) {
   const blockType = () => props.activeMarks?.block ?? "paragraph";
@@ -209,8 +171,8 @@ export function DocumentSelectionToolbar(props: {
       class={[
         "selection-toolbar glass-document-popover transition-none absolute z-8 flex min-h-8 max-w-[calc(100%-var(--space-4))] items-center gap-0.5 rounded-sm p-1 text-ink [&:not([data-positioned])]:invisible",
         {
-          "is-link-editing w-[var(--editor-link-width)] p-2": Boolean(props.linkEditing),
-          "is-voice-active": Boolean(props.voiceActive),
+          "is-link-editing w-[var(--editor-link-width)] p-2": props.linkEditing,
+          "is-voice-active": props.voiceActive,
         },
       ]}
       role="toolbar"
@@ -220,7 +182,7 @@ export function DocumentSelectionToolbar(props: {
         if (e.key !== "Escape" || props.voiceActive) return;
         e.preventDefault();
         e.stopPropagation();
-        props.actions.close();
+        props.onClose();
       }}
     >
       <Show
@@ -236,7 +198,7 @@ export function DocumentSelectionToolbar(props: {
                   aria-label={t(labelKey)}
                   title={t(labelKey)}
                   aria-pressed={blockType() === cmd ? "true" : "false"}
-                  onClick={() => props.actions.format(cmd)}
+                  onClick={() => props.onFormat(cmd)}
                 >
                   {text}
                 </Button>
@@ -255,7 +217,7 @@ export function DocumentSelectionToolbar(props: {
                   aria-label={t(labelKey)}
                   title={t(labelKey)}
                   aria-pressed={props.activeMarks?.[cmd] ? "true" : "false"}
-                  onClick={() => props.actions.format(cmd)}
+                  onClick={() => props.onFormat(cmd)}
                 >
                   <Icon name={icon} />
                 </Button>
@@ -268,7 +230,7 @@ export function DocumentSelectionToolbar(props: {
               aria-label={t("tickets.editorFormatLink")}
               title={`${t("tickets.editorFormatLink")} (⌘K)`}
               aria-pressed={props.activeMarks?.linkHref ? "true" : "false"}
-              onClick={() => props.actions.startLink()}
+              onClick={props.onStartLink}
             >
               <Icon name="link" />
             </Button>
@@ -276,8 +238,8 @@ export function DocumentSelectionToolbar(props: {
               <VoiceInputButton
                 compact
                 disabled={props.voiceDisabled}
-                onStateChange={props.actions.voiceState}
-                onTranscript={props.actions.voiceTranscript}
+                onStateChange={props.onVoiceState}
+                onTranscript={props.onVoiceTranscript}
               />
             </span>
             {props.extraActions}
@@ -286,9 +248,9 @@ export function DocumentSelectionToolbar(props: {
       >
         <DocumentLinkEditor
           initialHref={props.activeMarks?.linkHref}
-          onInsert={props.actions.applyLink}
-          onUnlink={props.actions.unlink}
-          onCancel={props.actions.close}
+          onInsert={props.onApplyLink}
+          onUnlink={props.onUnlink}
+          onCancel={props.onClose}
         />
       </Show>
     </div>
@@ -296,7 +258,7 @@ export function DocumentSelectionToolbar(props: {
 }
 
 export function DocumentSlashMenu<T extends DocumentSlashItem>(props: {
-  ref?: ((el: HTMLDivElement) => void) | undefined;
+  ref: (el: HTMLDivElement) => void;
   ariaLabel: string;
   items: readonly T[];
   activeIndex: number;

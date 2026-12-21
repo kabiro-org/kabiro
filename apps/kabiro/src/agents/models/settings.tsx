@@ -21,32 +21,24 @@ import {
   SettingsField,
   SettingsScopeTabs,
 } from "../../app/ui/settings-controls";
-import {
-  getModelConnections,
-  getModelSettings,
-  saveModelConnection,
-  selectModelRole,
-} from "../../platform/server-functions/agents";
+import { rpc } from "../../platform/rpc/client";
 import { plainErrorMessage } from "../../shared/command-error";
 import { createSettingsAction } from "../../shared/settings-action";
 import {
   AUTHORITY_KEYS,
+  availableModelsForRole,
   type Catalogue,
   type ConnectionDraft,
   connectionLabel,
-  connectionOptionsFor,
   describeRoleAccessStatus,
-  formatConnectionSaveError,
   initialRoleDraft,
   type ModelScope,
   modelProbeExplanation,
   modelScopeOptions,
+  REASONING_KEYS,
   type RoleDraftState,
   type RoleSelection,
-  reasoningOptionsFor,
   reasoningSchemaFor,
-  roleModelOptionsFor,
-  type SelectOption,
 } from "./connection-state";
 import { ProjectModelSettings } from "./project-settings";
 
@@ -55,7 +47,7 @@ const SelectField = (p: {
   label: string;
   value: string;
   disabled: boolean;
-  options: SelectOption[];
+  options: { value: string; label: string }[];
   onChange: (v: string) => void;
 }) => (
   <SettingsField for={p.id} label={p.label}>
@@ -142,7 +134,12 @@ function ModelRoleRow(props: {
             label={t("settingsCore.modelsConnectionLabel")}
             value={form.draft.connectionID}
             disabled={props.disabled}
-            options={connectionOptionsFor(props.data)}
+            options={[
+              { value: "", label: t("settingsCore.modelsChooseConnection") },
+              ...props.data.connections
+                .filter((e) => e.configured)
+                .map((e) => ({ value: e.connectionID, label: connectionLabel(e) })),
+            ]}
             onChange={(connectionID) => patch({ connectionID, model: "", custom: false })}
           />
           <SelectField
@@ -150,7 +147,17 @@ function ModelRoleRow(props: {
             label={t("common.model")}
             value={form.draft.custom ? "__custom" : form.draft.model}
             disabled={props.disabled || !conn()}
-            options={roleModelOptionsFor(props.data, props.role, form.draft, conn()?.provider)}
+            options={[
+              { value: "", label: t("settingsCore.modelsChooseModel") },
+              ...availableModelsForRole({
+                data: props.data,
+                role: props.role,
+                model: form.draft.model,
+                provider: conn()?.provider,
+                connectionID: form.draft.connectionID,
+              }).map((id) => ({ value: id, label: id })),
+              { value: "__custom", label: t("settingsCore.modelsOtherModelOption") },
+            ]}
             onChange={(v) => patch({ custom: v === "__custom", model: v === "__custom" ? "" : v })}
           />
           {openai() && (
@@ -159,7 +166,10 @@ function ModelRoleRow(props: {
               label={t("settingsCore.modelsReasoningLabel")}
               value={form.draft.reasoning}
               disabled={props.disabled}
-              options={reasoningOptionsFor(props.role)}
+              options={reasoningSchemaFor(props.role).options.map((value) => ({
+                value,
+                label: t(REASONING_KEYS[value]),
+              }))}
               onChange={(v) => patch({ reasoning: reasoningSchemaFor(props.role).parse(v) })}
             />
           )}
@@ -223,10 +233,9 @@ function SystemModelSettings(props: {
   const sysQ = createAsyncRead<{ data: Catalogue; settings: ModelSettingsView }, "system">({
     scope: () => "system",
     fetch: async (_s, signal) => {
-      const opts = signal ? { signal } : {};
       const [settings, data] = await Promise.all([
-        getModelSettings(opts),
-        getModelConnections(opts).catch((cause) => {
+        rpc.getModelSettings(undefined, signal),
+        rpc.getModelConnections(undefined, signal).catch((cause) => {
           throw cause instanceof Error
             ? cause
             : new Error(t("settingsCore.modelsLoadConnectionsFailed"));
@@ -272,19 +281,18 @@ function SystemModelSettings(props: {
     const abort = new AbortController();
     setProbing({ role, abort });
     try {
-      const res = await selectModelRole({
-        signal: abort.signal,
-        data: {
+      const res = await rpc.selectModelRole(
+        {
           commandID: crypto.randomUUID(),
           settingsVersion: cur.settings.version,
           connectionID: selected.connectionID,
-          version: selected.version,
           role,
           modelId: selection.modelId,
           confirmInference: true as const,
           ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}),
         },
-      });
+        abort.signal,
+      );
       if (!action.disposed()) {
         await sysQ.reload();
         await props.onModelsChanged?.();
@@ -311,19 +319,25 @@ function SystemModelSettings(props: {
     void action
       .run(
         async () => {
-          await saveModelConnection({
-            data: {
-              commandID: crypto.randomUUID(),
-              connectionID: d.target?.connectionID ?? crypto.randomUUID(),
-              version: d.target?.version ?? 0,
-              provider: d.provider,
-              endpoint: d.endpoint.trim() || null,
-              apiKey: d.apiKey,
-            },
+          await rpc.saveModelConnection({
+            commandID: crypto.randomUUID(),
+            connectionID: d.target?.connectionID ?? crypto.randomUUID(),
+            version: d.target?.version ?? 0,
+            provider: d.provider,
+            endpoint: d.endpoint.trim() || null,
+            apiKey: d.apiKey,
           });
           if (!action.disposed()) await sysQ.reload();
         },
-        { notice: "saved", onError: (c) => action.setError(formatConnectionSaveError(c)) },
+        {
+          notice: "saved",
+          onError: (c) =>
+            action.setError(
+              c instanceof Error
+                ? plainErrorMessage(c.message)
+                : t("settingsCore.modelsSaveConnectionFailed"),
+            ),
+        },
       )
       .then((res) => res.ok && !action.disposed() && setDraft(null));
   };

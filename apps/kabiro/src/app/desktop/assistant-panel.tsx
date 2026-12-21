@@ -3,7 +3,7 @@ import { createMemo, createSignal, Show, untrack } from "solid-js";
 import { conversationQuestion } from "../../agents/conversations/conversation-components";
 import type { PersonalCodingSessionSummary } from "../../coding/workspace/contracts";
 import { ticketReference } from "../../planning/projects/contracts";
-import { listPersonalCodingSessions } from "../../platform/server-functions/coding";
+import { rpc } from "../../platform/rpc/client";
 import { createChangeEffect } from "../../shared/change-effect";
 import { t } from "../i18n/client";
 import { browserOnline, createAsyncRead } from "../realtime/reads";
@@ -13,7 +13,7 @@ import { Icon, IconBox } from "../ui/icon";
 import { HEADER_TRIGGER_CHEVRON_CLASS } from "../ui/menu";
 import { WindowChromeBar, WindowControlCluster } from "../ui/workspace-chrome";
 import { AssistantComposer } from "./assistant-composer";
-import { interviewReplyLabel } from "./assistant-presentation";
+import { interviewReplyLabel, resolveChatHeaderIdentity } from "./assistant-presentation";
 import { AssistantThread } from "./assistant-thread";
 import { changeStatusLabel, useDraftText } from "./chat-primitives";
 import {
@@ -25,12 +25,11 @@ import {
   useDesktopShell,
 } from "./desktop-space-state";
 import { latestAgentToolActivity } from "./kabiro-agent-state";
-import { OrchestratorThreadSwitcher } from "./orchestrator-chrome";
+import { type CodingSwitcherSessions, OrchestratorThreadSwitcher } from "./orchestrator-chrome";
 import {
   createPersonalCodingController,
   type PersonalCodingController,
 } from "./personal-coding-state";
-import { type CodingSwitcherSessions, resolveChatHeaderIdentity } from "./window-header";
 
 const targetRef = (tgt: Exclude<ChatTarget, { readonly kind: "orchestrator" }>) =>
   tgt.kind === "ticket" ? ticketReference(tgt.ticketID) : t("desktop.ide");
@@ -49,19 +48,20 @@ function ChatPanelHeader(props: {
   const shell = useDesktopShell();
   const {
     store,
+    selectedProjectID,
     selectedTicketID,
     detail,
     board,
+    panes,
     windowState,
-    workspaceActions,
+    nav,
+    inbox,
     presentation,
     commands,
   } = shell;
   const target = () => store.chatTarget;
   const threadTicketID = () =>
-    target().kind === "ticket"
-      ? (target() as Extract<ChatTarget, { kind: "ticket" }>).ticketID
-      : undefined;
+    target().kind === "ticket" ? (target() as { ticketID: string }).ticketID : undefined;
   const threadTicket = () => {
     const id = threadTicketID();
     return !id
@@ -81,26 +81,28 @@ function ChatPanelHeader(props: {
     );
   const backLabel = () => {
     const cross = store.crossProjectReturn;
-    if (!store.chatHistory.length && cross)
-      return cross.target.kind === "orchestrator"
+    return cross
+      ? cross.target.kind === "orchestrator"
         ? t("desktop.backToProject", { project: cross.projectName })
         : t("desktop.backToProjectTarget", {
             project: cross.projectName,
             target: targetRef(cross.target),
-          });
-    const back = commands.spaceActions.chatBackTarget();
-    return !back || back.kind === "orchestrator"
-      ? t("desktop.backToOrchestrator")
-      : t("desktop.backToTarget", { target: targetRef(back) });
+          })
+      : t("desktop.backToOrchestrator");
   };
   const returnToStageLabel = () => {
     if (!windowState.chatExpanded() || !props.onReturnToStage) return undefined;
-    const tab = windowState.activeWorkspaceTab();
-    const id = tab?.ticketID ?? selectedTicketID();
+    const active = windowState.activeEphemeral();
+    const id =
+      (active?.view === "epic-proposal"
+        ? active.ticketID
+        : active?.view === "ide"
+          ? panes.ide()?.ticketID
+          : undefined) ?? selectedTicketID();
     return t("desktop.backToStage", {
       stage: desktopSpaceLabel(windowState.desktopSpace(), {
         ticketRef: id ? ticketReference(id) : undefined,
-        draftTitle: tab?.view === "ticket-draft" ? tab.label : undefined,
+        draftTitle: active?.view === "ticket-draft" ? active.label : undefined,
       }),
     });
   };
@@ -147,13 +149,23 @@ function ChatPanelHeader(props: {
     });
   };
   const otherAttention = () =>
-    shell.allNeedsYouItems().filter((i) => !(threadTicketID() && i.ticketId === threadTicketID()))
+    inbox.allNeedsYou().filter((i) => !(threadTicketID() && i.ticketId === threadTicketID()))
       .length;
-  const reviewInbox = () =>
-    threadTicketID()
-      ? shell.needsYouItems().find((i) => i.ticketId === threadTicketID() && i.target === "review")
+  const reviewInbox = () => {
+    const pid = selectedProjectID();
+    return threadTicketID()
+      ? inbox
+          .allNeedsYou()
+          .find(
+            (i) =>
+              (!pid || i.projectId === pid) &&
+              i.ticketId === threadTicketID() &&
+              i.target === "review",
+          )
       : undefined;
+  };
   const canNewCoding = () => target().kind === "coding" && props.codingSessions.canCreateSession();
+  const showTicketLink = () => Boolean(!reviewInbox() && threadTicketID() && !isTicketOnStage());
 
   return (
     <WindowChromeBar
@@ -170,7 +182,7 @@ function ChatPanelHeader(props: {
               data-tip-speed="quick"
               onClick={() => {
                 props.onSwitcherOpenChange(false);
-                void commands.spaceActions.goBackChat();
+                void commands.space.goBackChat();
               }}
             >
               <Icon name="arrow-left" />
@@ -230,19 +242,23 @@ function ChatPanelHeader(props: {
               </>
             }
           />
+        </>
+      }
+      actions={
+        <>
           <Show when={reviewInbox()}>
             {(item) => (
               <Button
                 variant="pill"
                 size="xs"
                 class="flex-none border-success/40 bg-success-soft text-success hover:bg-success hover:text-ink-inverse"
-                onClick={() => void shell.openInboxFromHome(item(), false)}
+                onClick={() => void inbox.open(item(), false)}
               >
                 <span>{t("desktop.reviewReadyShort")}</span>
               </Button>
             )}
           </Show>
-          <Show when={threadTicketID() && !isTicketOnStage() ? threadTicketID() : undefined}>
+          <Show when={showTicketLink() ? threadTicketID() : undefined}>
             {(id) => (
               <Button
                 variant="pill"
@@ -251,33 +267,31 @@ function ChatPanelHeader(props: {
                 aria-label={t("desktop.openTicketAria", { ref: ticketReference(id()) })}
                 data-tip={threadTicket()?.title ?? t("common.openTicket")}
                 data-tip-speed="quick"
-                onClick={() => workspaceActions.selectTicket(id())}
+                onClick={() => nav.selectTicket(id())}
               >
                 <span>{t("desktop.ticket")}</span>
                 <Icon name="arrow-up-right" />
               </Button>
             )}
           </Show>
+          <Show when={canNewCoding()}>
+            <Button
+              variant="icon"
+              size="sm"
+              class="chat-header-new-session rounded-pill text-ink-muted hover:text-ink"
+              aria-label={t("desktop.workspaceNewSession")}
+              data-tip={t("desktop.workspaceNewSession")}
+              data-tip-speed="quick"
+              onClick={() => props.codingSessions.onNewSession()}
+            >
+              <Icon name="plus" />
+            </Button>
+          </Show>
         </>
-      }
-      actions={
-        <Show when={canNewCoding()}>
-          <Button
-            variant="icon"
-            size="sm"
-            class="chat-header-new-session rounded-pill text-ink-muted hover:text-ink"
-            aria-label={t("desktop.workspaceNewSession")}
-            data-tip={t("desktop.workspaceNewSession")}
-            data-tip-speed="quick"
-            onClick={() => props.codingSessions.onNewSession()}
-          >
-            <Icon name="plus" />
-          </Button>
-        </Show>
       }
       windowControls={
         <WindowControlCluster
-          hasActions={canNewCoding()}
+          hasActions={Boolean(canNewCoding() || reviewInbox() || showTicketLink())}
           extra={
             <Show
               when={returnToStageLabel()}
@@ -371,40 +385,24 @@ export function AssistantPanel(props: {
   });
 
   const pinnedStatus = createMemo(() => {
-    if (!browserOnline())
-      return {
-        failed: false,
-        offline: true,
-        running: false,
-        ticketRunning: false,
-        text: t("desktop.offlineStatus"),
-      };
+    if (!browserOnline()) return { tone: "offline" as const, text: t("desktop.offlineStatus") };
     const c = activeCoding();
     if (c) {
       if (c.isWorking())
         return {
-          failed: false,
-          running: true,
-          ticketRunning: false,
+          tone: "running" as const,
           text: t("desktop.sessionStateWorking"),
           detail: c.activeToolLabel(),
         };
       return c.view()?.state === "failed"
-        ? {
-            failed: true,
-            running: false,
-            ticketRunning: false,
-            text: t("common.chatActivityFailed"),
-            detail: c.lastError(),
-          }
+        ? { tone: "failed" as const, text: t("common.chatActivityFailed"), detail: c.lastError() }
         : undefined;
     }
     const change = assistantTicketID() ? presentation.threadChange() : undefined;
     if (!change) return undefined;
     if (isRunningProjectChange(change, change.projectId))
       return {
-        failed: false,
-        running: true,
+        tone: "running" as const,
         ticketRunning: true,
         text: changeStatusLabel(change),
         detail: latestAgentToolActivity(agentState.agent().messages),
@@ -412,9 +410,7 @@ export function AssistantPanel(props: {
     return change.state === "failed" ||
       (presentation.agentViewLoaded() && agentState.agent().state === "failed")
       ? {
-          failed: true,
-          running: false,
-          ticketRunning: false,
+          tone: "failed" as const,
           text: t("common.chatActivityFailed"),
           detail: agentState.agent().lastError || change.failure,
         }
@@ -436,31 +432,48 @@ export function AssistantPanel(props: {
       scope: "personal-coding" as const,
       resourceId: workspaceID,
     }),
-    fetch: ({ workspaceID }, signal) =>
-      listPersonalCodingSessions({ data: workspaceID, ...(signal ? { signal } : {}) }),
+    fetch: ({ workspaceID }, signal) => rpc.listPersonalCodingSessions(workspaceID, signal),
     fallbackError: "",
   });
 
   const activateCoding = () =>
     !isCodingTarget() &&
-    void commands.spaceActions.selectChatTarget(
-      { kind: "coding" },
-      { openDock: Boolean(props.split) },
-    );
+    void commands.space.selectChatTarget({ kind: "coding" }, { openDock: Boolean(props.split) });
 
   createChangeEffect(
     () => {
-      const tab = windowState.activeWorkspaceTab();
+      const ide = shell.panes.ide();
       return {
         projectID: shell.selectedProjectID(),
         agentOpen: windowState.agentOpen(),
         space: windowState.desktopSpace(),
+        ideOpen: windowState.hasPane("ide"),
         selectedTicketID: shell.selectedTicketID(),
-        ideIsTicketWorkspace: Boolean(tab?.view === "ide" && (tab.changeID || tab.ticketID)),
+        ideIsTicketWorkspace: Boolean(
+          windowState.workspaceView() === "ide" && (ide?.changeID || ide?.ticketID),
+        ),
       };
     },
     (cur, prev) => {
       if (!prev || prev.projectID !== cur.projectID) return;
+      const currentTarget = untrack(() => store.chatTarget);
+      const hasUnsentDraft = Boolean(
+        untrack(() => (activeCoding()?.draft() ?? threadDraft()).trim()),
+      );
+      const hasActiveStream =
+        Boolean(untrack(conversationState.provisional)) ||
+        untrack(assistantPending) ||
+        Boolean(untrack(activeCoding)?.isWorking());
+      if (
+        currentTarget.kind === "coding" &&
+        !cur.ideOpen &&
+        cur.space !== "my-ide" &&
+        !hasUnsentDraft &&
+        !hasActiveStream
+      ) {
+        void commands.space.selectChatTarget({ kind: "orchestrator" });
+        return;
+      }
       const next = resolveSmartFollowTarget({
         splitChatOpen: Boolean(
           untrack(() => props.split) && cur.agentOpen && !untrack(windowState.chatExpanded),
@@ -469,15 +482,12 @@ export function AssistantPanel(props: {
         selectedTicketID: cur.selectedTicketID,
         ideIsTicketWorkspace: cur.ideIsTicketWorkspace,
         canDevelop: untrack(permissions.canDevelopProject),
-        currentTarget: untrack(() => store.chatTarget),
-        hasUnsentDraft: Boolean(untrack(() => (activeCoding()?.draft() ?? threadDraft()).trim())),
+        currentTarget,
+        hasUnsentDraft,
         hasActiveReply: Boolean(untrack(activeReply)),
-        hasActiveStream:
-          Boolean(untrack(conversationState.provisional)) ||
-          untrack(assistantPending) ||
-          Boolean(untrack(activeCoding)?.isWorking()),
+        hasActiveStream,
       });
-      if (next) void commands.spaceActions.selectChatTarget(next, { recordHistory: false });
+      if (next) void commands.space.selectChatTarget(next);
     },
     { defer: true },
   );
@@ -534,9 +544,9 @@ export function AssistantPanel(props: {
           <div
             class={[
               "pinned-live-status-bar flex flex-none items-center justify-between gap-2 border-b border-line-subtle px-3 py-1.5 text-xs",
-              meta().failed
+              meta().tone === "failed"
                 ? "bg-danger-surface/75 text-danger"
-                : meta().offline
+                : meta().tone === "offline"
                   ? "bg-warning-soft/55 text-warning"
                   : "bg-subpane text-ink",
             ]}
@@ -546,15 +556,17 @@ export function AssistantPanel(props: {
               <span
                 class={[
                   "size-1.5 flex-none rounded-full",
-                  meta().failed
+                  meta().tone === "failed"
                     ? "bg-danger"
-                    : meta().offline
+                    : meta().tone === "offline"
                       ? "bg-warning"
                       : "bg-river-deep animate-pulse motion-reduce:animate-none",
                 ]}
                 aria-hidden="true"
               />
-              <span class={["flex-none font-medium", { "text-shimmer": meta().running }]}>
+              <span
+                class={["flex-none font-medium", { "text-shimmer": meta().tone === "running" }]}
+              >
                 {meta().text}
               </span>
               <Show when={meta().detail}>
@@ -570,7 +582,7 @@ export function AssistantPanel(props: {
                 type="button"
                 class="inline-flex h-5 cursor-pointer items-center gap-0.5 rounded-pill border border-line-subtle bg-subpane px-2 text-[11px] font-medium text-river-deep hover:border-line-accent"
                 onClick={() =>
-                  void commands.spaceActions.openTicketIDE(true, presentation.threadChange()?.id)
+                  void commands.space.openTicketIDE(true, presentation.threadChange()?.id)
                 }
               >
                 <span>{t("desktop.ide")}</span>

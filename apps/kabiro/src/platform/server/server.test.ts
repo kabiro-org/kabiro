@@ -213,7 +213,8 @@ describe("bootstrap, hints, transport, and SSH gateway", () => {
     }
 
     await withTempDir("kabiro-hints-", async (root) => {
-      const res = await createStaticAssets(root, async () => new Response("<!doctype html>"), {
+      await writeFile(resolve(root, "index.html"), "<!doctype html><html><body></body></html>");
+      const res = await createStaticAssets(root, {
         kabiroOrigin: "https://kabiro.example.com",
       })(new Request("https://kabiro.example.com/", { headers: { accept: "text/html" } }));
       expect(res.headers.get("x-frame-options")).toBe("DENY");
@@ -293,7 +294,7 @@ describe("bootstrap, hints, transport, and SSH gateway", () => {
         },
       },
       staticAssets: async () => new Response("ok"),
-      serverFunctionEndpoint: async () => new Response("ok"),
+      rpcEndpoint: async () => new Response("ok"),
     } as never);
     try {
       const res = await fetch(

@@ -4,20 +4,10 @@ import type { SetupInspectionView, SetupTask, SetupTaskView } from "#domain/proj
 import { type TranslationKey, t } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
 import { SettingsCardSkeleton } from "../../app/ui/settings-controls";
-import { EnvironmentEditor } from "../../coding/environments/variable-row";
 import { plainErrorMessage } from "../../shared/command-error";
 import { createSettingsAction } from "../../shared/settings-action";
-import { getEnvironment, saveEnvironment } from "../server-functions/coding";
-import {
-  commitProjectSetup,
-  getSetupInspection,
-  getSetupReadiness,
-  proposeProjectSetup,
-  retrySetupTask,
-  startSetupInspection,
-} from "../server-functions/platform";
+import { rpc } from "../rpc/client";
 
-type SetupProposal = Awaited<ReturnType<typeof proposeProjectSetup>>;
 export type SetupConfigurationState = "loading" | "needs-setup" | "ready";
 
 const TASK_LABELS: Record<SetupTask, TranslationKey> = {
@@ -38,73 +28,18 @@ const STATE_LABELS: Record<SetupTaskView["state"], TranslationKey> = {
 
 const setupRead = <T,>(
   scope: () => string | undefined,
-  fetchFn: (opts: { data: string; signal?: AbortSignal }) => Promise<T>,
+  fetchFn: (projectID: string, signal?: AbortSignal) => Promise<T>,
   errorKey: TranslationKey,
   onSuccess?: () => void,
 ) =>
   createAsyncRead<T>({
     scope,
     readSource: (projectId) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
-    fetch: (projectID, signal) => fetchFn({ data: projectID, ...(signal ? { signal } : {}) }),
+    fetch: (projectID, signal) => fetchFn(projectID, signal),
     fallbackError: t(errorKey),
     formatError: () => t(errorKey),
     ...(onSuccess ? { onSuccess } : {}),
   });
-
-const Spinner = (p: { text: string; boxed?: boolean }) => (
-  <div
-    class={`flex items-center gap-2.5 text-xs text-ink-muted${p.boxed ? " rounded-sm border border-line-subtle bg-subpane px-4 py-3" : ""}`}
-    aria-live="polite"
-  >
-    <span
-      class="size-3.5 flex-none animate-spin rounded-full border border-line-default border-t-river-deep motion-reduce:animate-none"
-      aria-hidden="true"
-    />
-    <span>{p.text}</span>
-  </div>
-);
-
-async function saveEnteredEnvVars(
-  projectID: string,
-  current: SetupProposal,
-  drafts: Record<string, string>,
-) {
-  const combined = new Map<string, string>();
-  for (const h of current.envVars) {
-    const val = (Object.hasOwn(drafts, h.name) ? (drafts[h.name] ?? "") : h.defaultValue).trim();
-    if (val) combined.set(h.name, val);
-  }
-  for (const [k, raw] of Object.entries(drafts)) if (raw.trim()) combined.set(k, raw.trim());
-  const entries = [...combined.entries()].map(([name, value]) => ({ name, value }));
-  if (!entries.length) return;
-  for (const environment of ["development", "main-preview"] as const) {
-    const existing = await getEnvironment({ data: { id: projectID, input: environment } }).catch(
-      () => null,
-    );
-    if (!existing) continue;
-    const names = new Set(existing.variables.map((v) => v.name));
-    const additions = entries.filter((e) => !names.has(e.name));
-    if (!additions.length) continue;
-    await saveEnvironment({
-      data: {
-        projectId: projectID,
-        environment,
-        input: {
-          commandID: crypto.randomUUID(),
-          version: existing.version,
-          variables: [
-            ...existing.variables.map(({ name, runtime, verification }) => ({
-              name,
-              runtime,
-              verification,
-            })),
-            ...additions.map((a) => ({ ...a, runtime: true, verification: true })),
-          ],
-        },
-      },
-    });
-  }
-}
 
 export function SetupConfigurationStatus(props: {
   active?: boolean | undefined;
@@ -112,47 +47,12 @@ export function SetupConfigurationStatus(props: {
   expectInspection?: boolean | undefined;
   children?: ((state: () => SetupConfigurationState) => JSX.Element) | undefined;
 }) {
-  const opts = { fallbackError: t("settingsCore.setupUnavailable") };
-  const [check, commitAction] = [createSettingsAction(opts), createSettingsAction(opts)];
-  const [prUrl, setPrUrl] = createSignal(() => {
-    void props.projectID;
-    return "";
-  });
-  const [envDrafts, setEnvDrafts] = createSignal<Record<string, string>>(() => {
-    void props.projectID;
-    return {};
-  });
-  const activeScope = () =>
-    props.projectID && props.active !== false ? props.projectID : undefined;
+  const check = createSettingsAction({ fallbackError: t("settingsCore.setupUnavailable") });
   const inspection = setupRead<SetupInspectionView | null>(
-    activeScope,
-    getSetupInspection,
+    () => (props.projectID && props.active !== false ? props.projectID : undefined),
+    rpc.getSetupInspection,
     "settingsCore.setupInspectionUnavailable",
   );
-  const proposal = setupRead<SetupProposal | null>(
-    () => (inspection.data()?.state === "failed" ? activeScope() : undefined),
-    proposeProjectSetup,
-    "settingsCore.setupInspectionUnavailable",
-  );
-
-  const applySetup = (mode: "main" | "pr") => {
-    const [projectID, current] = [props.projectID, proposal.data()];
-    if (!current) return;
-    setPrUrl("");
-    void commitAction.run(async () => {
-      await saveEnteredEnvVars(projectID, current, envDrafts());
-      const files = current.files
-        .filter((f) => f.action === "create")
-        .map(({ path, content }) => ({ path, content }));
-      const out = await commitProjectSetup({
-        data: { id: projectID, input: { mode, ...(files.length ? { files } : {}) } },
-      });
-      if (props.projectID !== projectID) return;
-      setEnvDrafts({});
-      if (out.prUrl) setPrUrl(out.prUrl);
-      if (out.inspection) inspection.mutate(out.inspection);
-    });
-  };
 
   const configState = (): SetupConfigurationState => {
     const st = inspection.data()?.state;
@@ -162,121 +62,32 @@ export function SetupConfigurationStatus(props: {
         ? "needs-setup"
         : "loading";
   };
-  const anyError = () =>
-    check.error() || commitAction.error() || inspection.error() || proposal.error();
+  const anyError = () => check.error() || inspection.error();
 
   return (
     <>
       <Show
         when={props.expectInspection && !inspection.data() && !inspection.error() && !check.error()}
       >
-        <Spinner text={t("settingsCore.setupInspectingRepository")} boxed />
+        <div
+          class="flex items-center gap-2.5 rounded-sm border border-line-subtle bg-subpane px-4 py-3 text-xs text-ink-muted"
+          aria-live="polite"
+        >
+          <span
+            class="size-3.5 flex-none animate-spin rounded-full border border-line-default border-t-river-deep motion-reduce:animate-none"
+            aria-hidden="true"
+          />
+          <span>{t("settingsCore.setupInspectingRepository")}</span>
+        </div>
       </Show>
       <Show when={inspection.data()?.state === "failed" || check.error() || inspection.error()}>
         <div class="grid gap-3 border-y border-line-subtle py-4 text-sm">
-          <Show
-            when={!proposal.data() && proposal.loading() && inspection.data()?.state === "failed"}
-          >
-            <Spinner text={t("settingsCore.setupGeneratingProposal")} />
-          </Show>
-          <Show
-            when={
-              proposal.data()?.missingFiles.length ||
-              (!proposal.loading() && inspection.data()?.failure)
-            }
-          >
-            <p class="m-0 text-ink-muted leading-[var(--leading-body)]">
-              {proposal.data()?.missingFiles.length
-                ? t("settingsCore.setupMissingFilesNotice", {
-                    files: proposal.data()?.missingFiles.join(", ") ?? "",
-                  })
-                : plainErrorMessage(inspection.data()?.failure ?? "")}
-            </p>
-          </Show>
-          <Show when={proposal.data()}>
-            {(p) => (
-              <div class="grid gap-3 border-t border-line-subtle pt-3 text-xs">
-                <strong class="text-sm text-ink">{t("settingsCore.setupAutoProposalTitle")}</strong>
-                <dl class="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
-                  <dt class="text-ink-muted">{t("settingsCore.setupAutoProposalStack")}</dt>
-                  <dd class="m-0 font-mono text-ink">{p().stackLabel}</dd>
-                  <Show when={p().apps.length > 0}>
-                    <dt class="text-ink-muted">{t("settingsCore.setupAutoProposalApps")}</dt>
-                    <dd class="m-0 font-mono text-ink">
-                      {p()
-                        .apps.map((a) => `${a.label} (:${a.port})`)
-                        .join(", ")}
-                    </dd>
-                  </Show>
-                </dl>
-                <EnvironmentEditor
-                  mode="setup"
-                  hints={p().envVars}
-                  values={envDrafts()}
-                  disabled={commitAction.busy() || check.busy()}
-                  onChange={(name, value) => setEnvDrafts((prev) => ({ ...prev, [name]: value }))}
-                  onMergeEntries={(entries) =>
-                    setEnvDrafts((prev) => ({
-                      ...prev,
-                      ...Object.fromEntries(entries.map((e) => [e.name, e.value])),
-                    }))
-                  }
-                />
-                <div class="grid divide-y divide-line-subtle border-y border-line-subtle">
-                  <For each={p().files} keyed={(f) => f.path}>
-                    {(file) => (
-                      <details class="bg-transparent py-1.5">
-                        <summary class="cursor-pointer font-mono text-xs text-ink">
-                          {file().path}{" "}
-                          <span class="text-ink-muted">
-                            (
-                            {t(
-                              file().action === "create"
-                                ? "settingsCore.setupFileNew"
-                                : "settingsCore.setupFileKept",
-                            )}
-                            )
-                          </span>
-                        </summary>
-                        <pre class="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] text-ink-muted">
-                          {file().content}
-                        </pre>
-                      </details>
-                    )}
-                  </For>
-                </div>
-                <div class="flex flex-wrap items-center gap-2 pt-1">
-                  <button
-                    class="primary-button"
-                    type="button"
-                    disabled={commitAction.busy() || check.busy()}
-                    onClick={() => applySetup("main")}
-                  >
-                    {t(
-                      commitAction.busy()
-                        ? "settingsCore.setupCommitting"
-                        : "settingsCore.setupCommitMain",
-                    )}
-                  </button>
-                  <button
-                    class="quiet-button"
-                    type="button"
-                    disabled={commitAction.busy() || check.busy()}
-                    onClick={() => applySetup("pr")}
-                  >
-                    {t("settingsCore.setupCommitPr")}
-                  </button>
-                </div>
-              </div>
+          <Show when={inspection.data()?.failure}>
+            {(failure) => (
+              <p class="m-0 text-ink-muted leading-[var(--leading-body)]">
+                {plainErrorMessage(failure())}
+              </p>
             )}
-          </Show>
-          <Show when={prUrl()}>
-            <p class="m-0 text-xs text-ink">
-              {t("settingsCore.setupPrOpened")}{" "}
-              <a class="underline" href={prUrl()} target="_blank" rel="noreferrer">
-                {t("settingsCore.setupOpenPr")} ↗
-              </a>
-            </p>
           </Show>
           <Show when={anyError()}>
             <p class="form-error m-0" role="alert">
@@ -291,7 +102,7 @@ export function SetupConfigurationStatus(props: {
               onClick={() => {
                 const pid = props.projectID;
                 void check.run(async () => {
-                  const next = await startSetupInspection({ data: pid });
+                  const next = await rpc.startSetupInspection(pid);
                   if (props.projectID === pid) inspection.mutate(next);
                 });
               }}
@@ -319,7 +130,7 @@ export function SetupReadiness(props: {
   const [retrying, setRetrying] = createSignal<SetupTask>();
   const readiness = setupRead<SetupTaskView[]>(
     () => (props.projectID && props.active !== false ? props.projectID : undefined),
-    getSetupReadiness,
+    rpc.getSetupReadiness,
     "settingsCore.setupReadinessUnavailable",
     () => retryAction.clearError(),
   );
@@ -332,7 +143,7 @@ export function SetupReadiness(props: {
     setRetrying(task);
     void retryAction
       .run(async () => {
-        const value = await retrySetupTask({ data: { id: pid, input: task } });
+        const value = await rpc.retrySetupTask({ id: pid, input: task });
         if (props.projectID === pid) readiness.mutate(value);
       })
       .finally(() => setRetrying(undefined));
@@ -414,25 +225,6 @@ export function SetupReadiness(props: {
           </button>
         </div>
       </Show>
-    </section>
-  );
-}
-
-export function ProjectSetupSettings(props: {
-  active?: boolean | undefined;
-  projectID: string;
-  canManage: boolean;
-}) {
-  return (
-    <section class="setup-settings grid gap-5" aria-label={t("settingsCore.setupSettingsAria")}>
-      <Show when={props.canManage}>
-        <SetupConfigurationStatus active={props.active} projectID={props.projectID} />
-      </Show>
-      <SetupReadiness
-        active={props.active}
-        projectID={props.projectID}
-        canRetry={props.canManage}
-      />
     </section>
   );
 }

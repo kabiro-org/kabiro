@@ -39,11 +39,13 @@ const toggleId = (el: HTMLElement | null, id: string, add: boolean) => {
 export function SmartTooltipHost() {
   const tooltipId = `kabiro-smart-tooltip-${createUniqueId()}`;
   const [active, setActive] = createSignal<ActiveTooltip | null>(null);
-  let describedEl: HTMLElement | null = null;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let pending: { target: HTMLElement; y?: number | undefined } | null = null;
-  let shownAt = { top: 0, left: 0 };
-  let warmUntil = 0;
+  let [describedEl, timer, pending, shownAt, warmUntil] = [
+    null as HTMLElement | null,
+    undefined as ReturnType<typeof setTimeout> | undefined,
+    null as { target: HTMLElement; y?: number | undefined } | null,
+    { top: 0, left: 0 },
+    0,
+  ];
 
   const describe = (el: HTMLElement | null) => {
     if (describedEl === el) return;
@@ -61,10 +63,6 @@ export function SmartTooltipHost() {
     describe(null);
     warmUntil = keepWarm && active() ? Date.now() + 450 : 0;
     if (active()) setActive(null);
-  };
-  const scheduleHide = () => {
-    clear();
-    if (active()) timer = setTimeout(() => hide(true), 85);
   };
   const showFor = (element: HTMLElement, instant: boolean, y?: number) => {
     clear();
@@ -104,6 +102,10 @@ export function SmartTooltipHost() {
       el.getAttribute("data-tip-speed") === "quick" ? 160 : 520,
     );
   };
+  const scheduleHide = () => {
+    clear();
+    if (active()) timer = setTimeout(() => hide(true), 85);
+  };
 
   onSettled(() => {
     const ac = new AbortController();
@@ -119,16 +121,14 @@ export function SmartTooltipHost() {
     });
     on("pointermove", (e) => {
       if (e.pointerType === "touch") return;
-      if (pending && pending.target.getAttribute("data-tip-anchor") === "pointer") {
+      if (pending?.target.getAttribute("data-tip-anchor") === "pointer") {
         pending.y = e.clientY;
         return;
       }
       const cur = active();
       if (cur?.pointer)
-        setActive((prev) =>
-          prev?.element === cur.element
-            ? { ...prev, anchor: pointerAnchor(cur.element, e.clientY) }
-            : prev,
+        setActive((p) =>
+          p?.element === cur.element ? { ...p, anchor: pointerAnchor(cur.element, e.clientY) } : p,
         );
     });
     on("pointerout", (e) => {
@@ -155,9 +155,8 @@ export function SmartTooltipHost() {
         if (!cur) return void (pending && hide());
         if (e.target instanceof Node && e.target !== document && !e.target.contains(cur.element))
           return;
-        const rect = cur.element.getBoundingClientRect();
-        if (Math.abs(rect.top - shownAt.top) >= 4 || Math.abs(rect.left - shownAt.left) >= 4)
-          hide();
+        const r = cur.element.getBoundingClientRect();
+        if (Math.abs(r.top - shownAt.top) >= 4 || Math.abs(r.left - shownAt.left) >= 4) hide();
       },
       cap,
     );

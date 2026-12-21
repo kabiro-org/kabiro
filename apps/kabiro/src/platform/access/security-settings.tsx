@@ -21,79 +21,73 @@ import {
 } from "../../app/ui/settings-controls";
 import { emptyResponseSchema, protocolRequest } from "../../shared/api-client";
 import { createSettingsAction } from "../../shared/settings-action";
+import { rpc } from "../rpc/client";
 import {
-  addSSHKey,
-  changeOwnPassword,
-  createAccessToken,
-  endOwnSessions,
-  getPasswordChangeState,
-  getSecurityPolicy,
-  listAccessTokens,
-  listSSHKeys,
-  removeSSHKey,
-  revokeAccessToken,
-} from "../server-functions/platform";
-import { ProfileSettings, type UserProfileSnapshot } from "./profile-settings";
+  Btn,
+  FormBar,
+  ListBody,
+  ProfileSettings,
+  type UserProfileSnapshot,
+} from "./profile-settings";
 
 const FIELD_CLS = "gap-1 text-xs font-medium text-ink";
+const PW_FIELDS = [
+  [
+    "password-current",
+    "currentPassword",
+    "settingsCore.passwordCurrentLabel",
+    "current-password",
+    false,
+  ],
+  ["password-newPassword", "newPassword", "settingsCore.passwordNewLabel", "new-password", true],
+  [
+    "password-confirmPassword",
+    "confirmPassword",
+    "settingsCore.passwordConfirmLabel",
+    "new-password",
+    true,
+  ],
+] as const;
 
-const FormBar = (p: {
-  busy: boolean;
-  canSubmit?: boolean;
-  label: string;
-  onCancel: () => void;
-}) => (
-  <div class="flex flex-wrap items-center justify-end gap-2">
-    <button type="button" class="quiet-button" disabled={p.busy} onClick={p.onCancel}>
-      {t("common.cancel")}
-    </button>
-    <button type="submit" class="primary-button" disabled={p.busy || p.canSubmit === false}>
-      {p.label}
-    </button>
-  </div>
-);
-
-function CredentialCard<T extends { id: string }>(props: {
-  userKey: string;
-  copy: readonly [title: string, desc: string, add: string, empty: string];
-  submitLabel: (busy: boolean) => string;
-  errors: readonly [load: string, save: string, remove: string];
-  canSubmit: boolean;
-  load: (opts: { signal?: AbortSignal }) => Promise<T[]>;
+type CredSpec<T extends { id: string }> = {
+  copy: readonly [TranslationKey, TranslationKey, TranslationKey, TranslationKey];
+  submitKey: readonly [idle: TranslationKey, busy: TranslationKey];
+  errors: readonly [TranslationKey, TranslationKey, TranslationKey];
+  canSubmit: () => boolean;
+  load: (signal?: AbortSignal) => Promise<T[]>;
   create: () => Promise<T>;
   remove: (id: string) => Promise<unknown>;
   reset: () => void;
-  banner?: JSX.Element;
+  banner?: () => JSX.Element;
   fields: (busy: () => boolean) => JSX.Element;
   summary: (item: () => T) => JSX.Element;
-}) {
+};
+
+function CredentialCard<T extends { id: string }>(props: { userKey: string; spec: CredSpec<T> }) {
   const [adding, setAdding] = createSignal(false);
   const action = createSettingsAction();
   const query = createAsyncRead<T[], string>({
     scope: () => props.userKey,
-    fetch: (_s, signal) => props.load(signal ? { signal } : {}),
-    fallbackError: props.errors[0],
+    fetch: (_s, signal) => props.spec.load(signal),
+    fallbackError: t(props.spec.errors[0]),
   });
   const items = () => query.data() ?? [];
   const error = () => action.error() || query.error();
 
   return (
     <SettingsCard
-      title={props.copy[0]}
-      description={props.copy[1]}
+      title={t(props.spec.copy[0])}
+      description={t(props.spec.copy[1])}
       actions={
         <Show when={!adding()}>
-          <button
-            type="button"
-            class="quiet-button"
+          <Btn
+            label={t(props.spec.copy[2])}
             disabled={action.busy()}
             onClick={() => {
               action.reset();
               setAdding(true);
             }}
-          >
-            {props.copy[2]}
-          </button>
+          />
         </Show>
       }
     >
@@ -102,85 +96,73 @@ function CredentialCard<T extends { id: string }>(props: {
           <div class="flex flex-wrap items-center gap-3" role="alert">
             <p class="m-0 text-xs text-danger">{error()}</p>
             <Show when={query.error()}>
-              <button
-                type="button"
-                class="quiet-button text-xs"
+              <Btn
+                label={t("common.retry")}
+                cls="quiet-button text-xs"
                 onClick={() => void query.reload()}
-              >
-                {t("common.retry")}
-              </button>
+              />
             </Show>
           </div>
         </Show>
-        {props.banner}
+        {props.spec.banner?.()}
         <Show when={adding()}>
           <form
             class="grid gap-3 rounded-sm border border-line-subtle bg-subpane p-3.5"
             onSubmit={(e) => {
               e.preventDefault();
-              if (!props.canSubmit) return;
+              if (!props.spec.canSubmit()) return;
               void action.run(
                 async () => {
-                  query.mutate([await props.create(), ...items()]);
-                  props.reset();
+                  query.mutate([await props.spec.create(), ...items()]);
+                  props.spec.reset();
                   setAdding(false);
                 },
-                { fallbackError: props.errors[1] },
+                { fallbackError: t(props.spec.errors[1]) },
               );
             }}
           >
-            {props.fields(action.busy)}
+            {props.spec.fields(action.busy)}
             <FormBar
               busy={action.busy()}
-              canSubmit={props.canSubmit}
-              label={props.submitLabel(action.busy())}
+              canSubmit={props.spec.canSubmit()}
+              label={t(action.busy() ? props.spec.submitKey[1] : props.spec.submitKey[0])}
               onCancel={() => {
                 setAdding(false);
-                props.reset();
+                props.spec.reset();
                 action.reset();
               }}
             />
           </form>
         </Show>
-        <Show
-          when={!query.loading() || items().length > 0}
-          fallback={<SettingsCardSkeleton rows={2} label={t("common.loading")} />}
+        <ListBody
+          loading={query.loading()}
+          count={items().length}
+          rows={2}
+          showEmpty={query.data() !== undefined}
+          emptyText={t(props.spec.copy[3])}
         >
-          <Show
-            when={items().length > 0}
-            fallback={
-              <Show when={query.data() !== undefined}>
-                <p class="model-settings-note m-0">{props.copy[3]}</p>
-              </Show>
-            }
-          >
-            <ul class="m-0 grid list-none divide-y divide-line-subtle border-y border-line-subtle p-0">
-              <For each={items()} keyed={(item) => item.id}>
-                {(item) => (
-                  <li class="flex flex-wrap items-center justify-between gap-2 px-2 py-2.5 transition-colors hover:bg-row-hover">
-                    {props.summary(item)}
-                    <button
-                      type="button"
-                      class="quiet-button text-xs"
-                      disabled={action.busy()}
-                      onClick={() =>
-                        void action.run(
-                          async () => {
-                            await props.remove(item().id);
-                            query.mutate(items().filter((entry) => entry.id !== item().id));
-                          },
-                          { fallbackError: props.errors[2] },
-                        )
-                      }
-                    >
-                      {t("common.remove")}
-                    </button>
-                  </li>
-                )}
-              </For>
-            </ul>
-          </Show>
-        </Show>
+          <For each={items()} keyed={(item) => item.id}>
+            {(item) => (
+              <li class="flex flex-wrap items-center justify-between gap-2 px-2 py-2.5 transition-colors hover:bg-row-hover">
+                {props.spec.summary(item)}
+                <Btn
+                  label={t("common.remove")}
+                  cls="quiet-button text-xs"
+                  disabled={action.busy()}
+                  onClick={() =>
+                    void action.run(
+                      async () => {
+                        await props.spec.remove(item().id);
+                        query.mutate(items().filter((entry) => entry.id !== item().id));
+                      },
+                      { fallbackError: t(props.spec.errors[2]) },
+                    )
+                  }
+                />
+              </li>
+            )}
+          </For>
+        </ListBody>
       </div>
     </SettingsCard>
   );
@@ -191,13 +173,7 @@ function PasswordChange() {
   const save = createSettingsAction({ fallbackError: t("settingsCore.passwordChangeFailed") });
   const policyVars = { min: passwordPolicy.minLength, max: passwordPolicy.maxLength };
   const title = () => t("settingsCore.passwordChangeTitle");
-  const pw = (
-    id: string,
-    name: string,
-    labelKey: TranslationKey,
-    ac: "current-password" | "new-password",
-    bounded = false,
-  ) => (
+  const pw = ([id, name, labelKey, ac, bounded]: (typeof PW_FIELDS)[number]) => (
     <SettingsField for={id} label={t(labelKey)}>
       <Input
         id={id}
@@ -219,17 +195,14 @@ function PasswordChange() {
       description={t("settingsCore.passwordChangeHint", policyVars)}
       actions={
         <Show when={!open()}>
-          <button
-            type="button"
-            class="quiet-button"
+          <Btn
+            label={title()}
             disabled={save.busy()}
             onClick={() => {
               save.reset();
               setOpen(true);
             }}
-          >
-            {title()}
-          </button>
+          />
         </Show>
       }
     >
@@ -252,7 +225,7 @@ function PasswordChange() {
             if (refusal) return save.setError(passwordChangeMessage(refusal));
             void save.run(
               async () => {
-                await changeOwnPassword({ data: input });
+                await rpc.changeOwnPassword(input);
                 if (save.disposed()) return;
                 form.reset();
                 setOpen(false);
@@ -268,30 +241,12 @@ function PasswordChange() {
           <p class="m-0 text-xs text-ink-muted">
             {t("settingsCore.passwordChangeDialogSubtitle", policyVars)}
           </p>
-          {pw(
-            "password-current",
-            "currentPassword",
-            "settingsCore.passwordCurrentLabel",
-            "current-password",
-          )}
+          {pw(PW_FIELDS[0])}
           <div class="grid grid-cols-2 gap-3 max-[640px]:grid-cols-1">
-            {pw(
-              "password-newPassword",
-              "newPassword",
-              "settingsCore.passwordNewLabel",
-              "new-password",
-              true,
-            )}
-            {pw(
-              "password-confirmPassword",
-              "confirmPassword",
-              "settingsCore.passwordConfirmLabel",
-              "new-password",
-              true,
-            )}
+            {PW_FIELDS.slice(1).map(pw)}
           </div>
           <Show when={save.error()}>
-            <p role="alert" class="access-error mt-1 mb-0 mx-0 text-danger text-sm">
+            <p role="alert" class="mt-1 mb-0 mx-0 text-danger text-sm">
               {save.error()}
             </p>
           </Show>
@@ -323,10 +278,9 @@ export function SecuritySettings(props: {
   const overview = createAsyncRead({
     scope: userKey,
     fetch: async (_s, signal) => {
-      const opts = signal ? { signal } : {};
       const [policy, pw] = await Promise.all([
-        getSecurityPolicy(opts),
-        getPasswordChangeState(opts),
+        rpc.getSecurityPolicy(undefined, signal),
+        rpc.getPasswordChangeState(undefined, signal),
       ]);
       return { policy, canChangePassword: pw.available };
     },
@@ -347,9 +301,138 @@ export function SecuritySettings(props: {
       { fallbackError },
     );
 
+  const sshSpec: CredSpec<UserSSHKeyView> = {
+    copy: [
+      "settingsCore.sshKeysTitle",
+      "settingsCore.sshKeysDescription",
+      "settingsCore.sshKeysAddToggle",
+      "settingsCore.sshKeysEmpty",
+    ],
+    submitKey: ["settingsCore.sshKeysAddAction", "settingsCore.sshKeysAdding"],
+    errors: [
+      "settingsCore.sshKeysLoadFailed",
+      "settingsCore.sshKeysSaveFailed",
+      "settingsCore.sshKeysRemoveFailed",
+    ],
+    canSubmit: () => Boolean(sshPublicKey().trim()),
+    load: (signal) => rpc.listSSHKeys(undefined, signal),
+    create: () =>
+      rpc.addSSHKey({ title: sshTitle().trim() || undefined, publicKey: sshPublicKey().trim() }),
+    remove: (id) => rpc.removeSSHKey(id),
+    reset: () => {
+      setSshTitle("");
+      setSshPublicKey("");
+    },
+    fields: (busy) => (
+      <>
+        <SettingsField
+          for="ssh-key-title"
+          label={t("settingsCore.sshKeysTitleLabel")}
+          class={FIELD_CLS}
+        >
+          <Input
+            id="ssh-key-title"
+            type="text"
+            maxlength={80}
+            value={sshTitle()}
+            placeholder={t("settingsCore.sshKeysTitlePlaceholder")}
+            disabled={busy()}
+            onValueChange={setSshTitle}
+          />
+        </SettingsField>
+        <SettingsField
+          for="ssh-key-public"
+          label={t("settingsCore.sshKeysPublicKeyLabel")}
+          class={FIELD_CLS}
+        >
+          <Textarea
+            id="ssh-key-public"
+            rows={3}
+            required
+            value={sshPublicKey()}
+            placeholder={t("settingsCore.sshKeysPublicKeyPlaceholder")}
+            disabled={busy()}
+            class="font-mono text-xs"
+            onValueChange={setSshPublicKey}
+          />
+        </SettingsField>
+      </>
+    ),
+    summary: (item) => (
+      <div class="grid min-w-0 gap-0.5">
+        <div class="flex items-center gap-2">
+          <span class="truncate text-sm font-medium text-ink">{item().title}</span>
+          <span class="rounded bg-metadata px-1.5 py-0.5 font-mono text-[11px] text-ink-muted">
+            {item().keyType}
+          </span>
+        </div>
+        <code class="truncate font-mono text-xs text-ink-muted">{item().fingerprint}</code>
+      </div>
+    ),
+  };
+
+  const patSpec: CredSpec<Awaited<ReturnType<typeof rpc.listAccessTokens>>[number]> = {
+    copy: [
+      "settingsCore.patTitle",
+      "settingsCore.patDescription",
+      "settingsCore.patAddToggle",
+      "settingsCore.patEmpty",
+    ],
+    submitKey: ["settingsCore.patCreateBtn", "common.saving"],
+    errors: [
+      "settingsCore.patLoadFailed",
+      "settingsCore.patActionFailed",
+      "settingsCore.patActionFailed",
+    ],
+    canSubmit: () => Boolean(patName().trim()),
+    load: (signal) => rpc.listAccessTokens(undefined, signal),
+    create: async () => {
+      const { token, ...summary } = await rpc.createAccessToken({ name: patName().trim() });
+      setCreatedToken(token);
+      return summary;
+    },
+    remove: (id) => rpc.revokeAccessToken(id),
+    reset: () => setPatName(""),
+    banner: () => (
+      <Show when={createdToken()}>
+        {(raw) => (
+          <div class="grid gap-2 rounded-md border border-line-subtle bg-metadata/40 p-3 text-xs">
+            <p class="m-0 font-medium text-ink">{t("settingsCore.patCreatedOnce")}</p>
+            <code class="break-all rounded-xs bg-code px-2 py-1 font-mono text-[11px] text-ink">
+              {raw()}
+            </code>
+            <div class="flex justify-end">
+              <Btn label={t("common.done")} onClick={() => setCreatedToken(null)} />
+            </div>
+          </div>
+        )}
+      </Show>
+    ),
+    fields: (busy) => (
+      <SettingsField for="pat-name" label={t("settingsCore.patNameLabel")} class={FIELD_CLS}>
+        <Input
+          id="pat-name"
+          type="text"
+          maxlength={120}
+          required
+          value={patName()}
+          placeholder={t("settingsCore.patNamePlaceholder")}
+          disabled={busy()}
+          onValueChange={setPatName}
+        />
+      </SettingsField>
+    ),
+    summary: (item) => (
+      <div class="grid gap-0.5 text-xs">
+        <span class="font-medium text-ink">{item().name}</span>
+        <code class="font-mono text-[11px] text-ink-muted">{item().prefix}…</code>
+      </div>
+    ),
+  };
+
   return (
     <section
-      class="access-settings model-settings-body access-settings-body grid gap-5"
+      class="model-settings-body grid gap-5"
       aria-label={t(
         props.company ? "settingsCore.navCompanySignIn" : "settingsCore.navProfileSecurity",
       )}
@@ -382,9 +465,7 @@ export function SecuritySettings(props: {
       </Show>
       <Show when={!props.company}>
         <Show when={props.profile}>
-          {(profile) => (
-            <ProfileSettings profile={profile()} onProfileSaved={props.onProfileSaved} />
-          )}
+          {(p) => <ProfileSettings profile={p()} onProfileSaved={props.onProfileSaved} />}
         </Show>
         <SettingsCard
           title={t("common.languageLabel")}
@@ -410,178 +491,31 @@ export function SecuritySettings(props: {
         <Show when={overview.data()?.canChangePassword}>
           <PasswordChange />
         </Show>
-        <CredentialCard<UserSSHKeyView>
-          userKey={userKey()}
-          copy={[
-            t("settingsCore.sshKeysTitle"),
-            t("settingsCore.sshKeysDescription"),
-            t("settingsCore.sshKeysAddToggle"),
-            t("settingsCore.sshKeysEmpty"),
-          ]}
-          submitLabel={(b) => t(b ? "settingsCore.sshKeysAdding" : "settingsCore.sshKeysAddAction")}
-          errors={[
-            t("settingsCore.sshKeysLoadFailed"),
-            t("settingsCore.sshKeysSaveFailed"),
-            t("settingsCore.sshKeysRemoveFailed"),
-          ]}
-          canSubmit={Boolean(sshPublicKey().trim())}
-          load={(opts) => listSSHKeys({ ...opts })}
-          create={() =>
-            addSSHKey({
-              data: {
-                title: sshTitle().trim() || undefined,
-                publicKey: sshPublicKey().trim(),
-              },
-            })
-          }
-          remove={(id) => removeSSHKey({ data: id })}
-          reset={() => {
-            setSshTitle("");
-            setSshPublicKey("");
-          }}
-          fields={(busy) => (
-            <>
-              <SettingsField
-                for="ssh-key-title"
-                label={t("settingsCore.sshKeysTitleLabel")}
-                class={FIELD_CLS}
-              >
-                <Input
-                  id="ssh-key-title"
-                  type="text"
-                  maxlength={80}
-                  value={sshTitle()}
-                  placeholder={t("settingsCore.sshKeysTitlePlaceholder")}
-                  disabled={busy()}
-                  onValueChange={setSshTitle}
-                />
-              </SettingsField>
-              <SettingsField
-                for="ssh-key-public"
-                label={t("settingsCore.sshKeysPublicKeyLabel")}
-                class={FIELD_CLS}
-              >
-                <Textarea
-                  id="ssh-key-public"
-                  rows={3}
-                  required
-                  value={sshPublicKey()}
-                  placeholder={t("settingsCore.sshKeysPublicKeyPlaceholder")}
-                  disabled={busy()}
-                  class="font-mono text-xs"
-                  onValueChange={setSshPublicKey}
-                />
-              </SettingsField>
-            </>
-          )}
-          summary={(item) => (
-            <div class="grid min-w-0 gap-0.5">
-              <div class="flex items-center gap-2">
-                <span class="truncate text-sm font-medium text-ink">{item().title}</span>
-                <span class="rounded bg-metadata px-1.5 py-0.5 font-mono text-[11px] text-ink-muted">
-                  {item().keyType}
-                </span>
-              </div>
-              <code class="truncate font-mono text-xs text-ink-muted">{item().fingerprint}</code>
-            </div>
-          )}
-        />
-        <CredentialCard
-          userKey={userKey()}
-          copy={[
-            t("settingsCore.patTitle"),
-            t("settingsCore.patDescription"),
-            t("settingsCore.patAddToggle"),
-            t("settingsCore.patEmpty"),
-          ]}
-          submitLabel={(b) => t(b ? "common.saving" : "settingsCore.patCreateBtn")}
-          errors={[
-            t("settingsCore.patLoadFailed"),
-            t("settingsCore.patActionFailed"),
-            t("settingsCore.patActionFailed"),
-          ]}
-          canSubmit={Boolean(patName().trim())}
-          load={(opts) => listAccessTokens({ ...opts })}
-          create={async () => {
-            const { token, ...summary } = await createAccessToken({
-              data: { name: patName().trim() },
-            });
-            setCreatedToken(token);
-            return summary;
-          }}
-          remove={(id) => revokeAccessToken({ data: id })}
-          reset={() => setPatName("")}
-          banner={
-            <Show when={createdToken()}>
-              {(raw) => (
-                <div class="grid gap-2 rounded-md border border-line-subtle bg-metadata/40 p-3 text-xs">
-                  <p class="m-0 font-medium text-ink">{t("settingsCore.patCreatedOnce")}</p>
-                  <code class="break-all rounded-xs bg-code px-2 py-1 font-mono text-[11px] text-ink">
-                    {raw()}
-                  </code>
-                  <div class="flex justify-end">
-                    <button
-                      type="button"
-                      class="quiet-button"
-                      onClick={() => setCreatedToken(null)}
-                    >
-                      {t("common.done")}
-                    </button>
-                  </div>
-                </div>
-              )}
-            </Show>
-          }
-          fields={(busy) => (
-            <SettingsField for="pat-name" label={t("settingsCore.patNameLabel")} class={FIELD_CLS}>
-              <Input
-                id="pat-name"
-                type="text"
-                maxlength={120}
-                required
-                value={patName()}
-                placeholder={t("settingsCore.patNamePlaceholder")}
-                disabled={busy()}
-                onValueChange={setPatName}
-              />
-            </SettingsField>
-          )}
-          summary={(item) => (
-            <div class="grid gap-0.5 text-xs">
-              <span class="font-medium text-ink">{item().name}</span>
-              <code class="font-mono text-[11px] text-ink-muted">{item().prefix}…</code>
-            </div>
-          )}
-        />
+        <CredentialCard userKey={userKey()} spec={sshSpec} />
+        <CredentialCard userKey={userKey()} spec={patSpec} />
         <SettingsCard
           title={t("settingsCore.securitySessionsTitle")}
           description={t("settingsCore.securitySessionsDescription")}
           footerHint={t("settingsCore.securitySessionsFooterHint")}
           footer={
             <div class="access-confirm flex flex-wrap gap-2 items-center text-sm">
-              <button
-                type="button"
-                class="quiet-button"
+              <Btn
+                label={t("settingsCore.securitySignOutHere")}
                 disabled={sessionAction.busy()}
                 onClick={runSession(
                   () =>
                     protocolRequest(emptyResponseSchema, "/api/auth/sign-out", { method: "POST" }),
                   t("settingsCore.securitySignOutFailed"),
                 )}
-              >
-                {t("settingsCore.securitySignOutHere")}
-              </button>
+              />
               <Show
                 when={confirm()}
                 fallback={
-                  <button
-                    type="button"
-                    class="quiet-button"
+                  <Btn
+                    label={t("settingsCore.securityEndAllSessions")}
                     disabled={sessionAction.busy()}
                     onClick={() => setConfirm(true)}
-                  >
-                    {t("settingsCore.securityEndAllSessions")}
-                  </button>
+                  />
                 }
               >
                 <SettingsConfirmInline
@@ -590,7 +524,7 @@ export function SecuritySettings(props: {
                   disabled={sessionAction.busy()}
                   onCancel={() => setConfirm(false)}
                   onConfirm={runSession(
-                    () => endOwnSessions(),
+                    () => rpc.endOwnSessions(),
                     t("settingsCore.securityEndSessionsFailed"),
                   )}
                 />

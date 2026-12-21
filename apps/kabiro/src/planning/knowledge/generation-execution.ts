@@ -19,7 +19,6 @@ import { recordedModelUsage } from "../../platform/usage/api";
 import type { WikiFailureCode } from "./contracts";
 import {
   type generateWiki,
-  repositoryMap,
   WikiGenerationError,
   type WikiGenerationInput,
   wikiGenerationFailureCode,
@@ -67,7 +66,7 @@ const pageSnapshotsIn = (db: DbExecutor, projectID: string): Promise<WikiPageSna
       title: knowledgePage.title,
       body: knowledgePage.currentBody,
       version: knowledgePage.version,
-      revisionId: knowledgePage.currentRevisionId,
+      revisionId: knowledgePage.id,
       parentId: knowledgePage.parentId,
       state: knowledgePage.state,
       citations: knowledgePage.citations,
@@ -105,7 +104,6 @@ async function updatePublishedPageIn(
     .set({
       title: page.title,
       version: expression`${knowledgePage.version} + 1`,
-      currentRevisionId: crypto.randomUUID(),
       currentBody: merged.body,
       generatedBody: merged.generatedBody,
       sourceCommitSha: input.commitSha,
@@ -159,7 +157,6 @@ async function upsertPublishedPagesIn(db: DbExecutor, input: PublishInput): Prom
         projectId: input.projectID,
         slug: page.slug,
         title: page.title,
-        currentRevisionId: crypto.randomUUID(),
         currentBody: page.body,
         generatedBody: page.body,
         sourceCommitSha: input.commitSha,
@@ -327,7 +324,6 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
               ...cur,
               modelId,
               modelConnectionId: pinned?.connectionID ?? null,
-              modelConnectionVersion: pinned?.version ?? null,
               updatedAt: new Date().toISOString(),
             },
           },
@@ -336,7 +332,7 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
       },
     );
     const connection = ref
-      ? await modelConnections.resolve(ref.connectionID, ref.version)
+      ? await modelConnections.resolve(ref.connectionID)
       : installationPlanningConnection();
     signal.throwIfAborted();
     failureCode = "source";
@@ -352,11 +348,6 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
     )
       throw new Error("Wiki execution no longer owns analysis");
     const bundle = await repository.sourceBundle(generation.projectID, generation.commitSha, pages);
-    const repoMap = repositoryMap(
-      bundle.candidates,
-      bundle.project.actorTemplatePath,
-      bundle.sources,
-    );
     const publishPkg = (out: WikiGenerationOutput, complete: boolean) =>
       publishWikiPackage(database, {
         generationID,
@@ -377,7 +368,6 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
       inventory: bundle.candidates,
       changedPaths: bundle.changedPaths,
       sources: bundle.sources,
-      repositoryMap: repoMap,
       readFiles: bundle.readFiles,
       signal,
       progress: async (progress: WikiGenerationProgress) => {

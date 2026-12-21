@@ -38,6 +38,7 @@ import {
   citationSourceKey,
   classifyExecutionFailure,
   filterVisibleEntries,
+  type LiveTurnState,
   type PlanningKind,
   type ProjectResponseObserver,
   type ProjectTurn,
@@ -293,6 +294,7 @@ async function assembleTurnTools(
 async function tryAdvanceInterviewRound(
   deps: ProjectTurnExecutionDeps,
   owner: ProjectTurn,
+  live: LiveTurnState,
   command: ProjectTurnCommand,
   history: ConversationEntry[],
 ) {
@@ -333,22 +335,22 @@ async function tryAdvanceInterviewRound(
       citations: [],
       inReplyToEntryId: null,
       requirementRevisionId: null,
-      ...(command.contextId ? { contextId: command.contextId } : {}),
     });
   });
-  deps.onOutcome?.(owner.id, "completed", "Answer saved. Next question ready.");
+  live.outcome = { state: "completed", summary: "Answer saved. Next question ready." };
   return true;
 }
 
-async function prepareTurnExecutionContext(deps: ProjectTurnExecutionDeps, owner: ProjectTurn) {
+async function prepareTurnExecutionContext(
+  deps: ProjectTurnExecutionDeps,
+  owner: ProjectTurn,
+  live: LiveTurnState,
+) {
   const { database, modelConnections, skills } = deps;
   const { command, authority } = owner;
   const resolveConn = () =>
     authority.modelConnection
-      ? modelConnections.resolve(
-          authority.modelConnection.connectionID,
-          authority.modelConnection.version,
-        )
+      ? modelConnections.resolve(authority.modelConnection.connectionID)
       : Promise.resolve(undefined);
   const isAnswer = command.kind === "project-answer";
   const [rawHistory, canDevelop, prefetched] = await Promise.all([
@@ -359,7 +361,8 @@ async function prepareTurnExecutionContext(deps: ProjectTurnExecutionDeps, owner
       : Promise.all([resolveConn(), skills.load(authority.skillRevisionIds)]),
   ]);
   const history = filterVisibleEntries(rawHistory, canDevelop);
-  if (isAnswer && (await tryAdvanceInterviewRound(deps, owner, command, history))) return null;
+  if (isAnswer && (await tryAdvanceInterviewRound(deps, owner, live, command, history)))
+    return null;
   const sourceEntry = isAnswer
     ? history.find((e) => e.id === command.questionEntryId)
     : history.find((e) => e.payload["commandId"] === command.commandId);
@@ -385,16 +388,12 @@ async function prepareTurnExecutionContext(deps: ProjectTurnExecutionDeps, owner
       ? readPreviousTechnicalDesign(database, command.ticketId, technicalPlanning.previousDesignId)
       : Promise.resolve(undefined),
   ]);
-  deps.onSkillsLoaded?.(
-    owner.id,
-    loadedSkills.map((s) => ({
-      id: s.id,
-      name: s.content.name,
-      revision: s.revision,
-      digest: s.digest,
-      loaded: true,
-    })),
-  );
+  live.skills = loadedSkills.map((s) => ({
+    id: s.id,
+    name: s.content.name,
+    revision: s.revision,
+    loaded: true,
+  }));
   return {
     canDevelop,
     history,
@@ -429,36 +428,35 @@ const initObservationState = (
 export async function executeProjectTurn(
   deps: ProjectTurnExecutionDeps,
   owner: ProjectTurn,
+  live: LiveTurnState,
   observer?: ProjectResponseObserver,
-  turnAbort?: AbortController,
 ) {
-  const { database, progress, responses } = deps;
+  const { database } = deps;
   if (deps.isClosed()) return;
   const { command, authority } = owner;
 
   let prepared: Awaited<ReturnType<typeof prepareTurnExecutionContext>>;
   try {
-    prepared = await prepareTurnExecutionContext(deps, owner);
+    prepared = await prepareTurnExecutionContext(deps, owner, live);
   } catch (cause) {
-    deps.onOutcome?.(
-      owner.id,
-      "failed",
-      cause instanceof CommandError
-        ? cause.message
-        : "Project Agent unavailable before dispatch. Your input is saved.",
-    );
+    live.outcome = {
+      state: "failed",
+      summary:
+        cause instanceof CommandError
+          ? cause.message
+          : "Project Agent unavailable before dispatch. Your input is saved.",
+    };
     throw cause;
   }
   if (!prepared) return;
 
   const input = prepared.history.find((e) => e.payload["commandId"] === command.commandId);
   if (!input) {
-    deps.onOutcome?.(owner.id, "failed", "The admitted Project input could not be found.");
+    live.outcome = { state: "failed", summary: "The admitted Project input could not be found." };
     throw new Error("Admitted Project input missing");
   }
 
-  const abort = turnAbort ?? new AbortController();
-  responses.add(abort);
+  const abort = live.abort;
   if (deps.isClosed()) abort.abort();
 
   const state = initObservationState(prepared.history, command.ticketId);
@@ -468,79 +466,78 @@ export async function executeProjectTurn(
       await projectDevelopmentAuthorityIn(database.db, command.createdBy, command.projectId);
   };
 
+  live.isDeveloperRestricted = () => Boolean(prepared.technicalPlanning || state.codeRead);
+  const requirementsInterview = prepared.planningKind === "interview";
+  let output: Awaited<ReturnType<typeof generateProjectResponse>>;
   try {
-    deps.setDeveloperRestricted?.(owner.id, () =>
-      Boolean(prepared.technicalPlanning || state.codeRead),
-    );
-    const requirementsInterview = prepared.planningKind === "interview";
-    let output: Awaited<ReturnType<typeof generateProjectResponse>>;
-    try {
-      const assembled = await assembleTurnTools(
-        deps,
-        owner,
-        command,
-        abort.signal,
-        authorizeExecution,
-        state,
-        prepared.technicalPlanning,
-        prepared.canDevelop,
-        requirementsInterview,
-      );
-      const responseLocale = resolveResponseLocale(command, prepared.history);
-      output = await generateProjectResponse({
-        ...(observer ? { answerText: (text: string) => observer.answerText(owner.id, text) } : {}),
-        ...assembled,
-        orchestratorMode:
-          command.ticketId === null && (command.kind !== "project-message" || !command.intent),
-        requirementsInterview,
-        fastInterviewQuestions: requirementsInterview && command.kind === "project-message",
-        ...(prepared.technicalPlanning && { technicalPlanning: prepared.technicalPlanning }),
-        ...(prepared.previousTechnicalDesign && {
-          previousTechnicalDesign: prepared.previousTechnicalDesign,
-        }),
-        ...(responseLocale && { responseLocale }),
-        mode: authority.mode,
-        modelId: authority.modelId,
-        connection: prepared.connection,
-        cacheAffinity: `project:${command.projectId}:conv:${command.conversationId}`,
-        prompt: input.body,
-        inputEntryId: input.id,
-        history: prepared.history,
-        signal: abort.signal,
-        progress: (val) => {
-          progress.set(owner.id, val);
-          observer?.progress?.(owner.id, val);
-          deps.streamRuntime.publishProgress(owner.id, val);
-        },
-        usageSink: recordedModelUsage(database, {
-          id: `turn:${owner.id}`,
-          projectID: command.projectId,
-          userID: command.createdBy,
-          purpose: "requirements",
-          provider: prepared.connection.provider ?? "openai",
-          model: authority.modelId,
-        }),
-        skills: prepared.loadedSkills,
-        requiredSkillRevisionIds: authority.requiredSkillRevisionIds,
-      });
-    } catch (cause) {
-      const classified = classifyExecutionFailure(cause, abort.signal.reason);
-      deps.onOutcome?.(owner.id, classified.status, classified.summary);
-      if (classified.status === "stopped") return;
-      throw classified.errorToThrow;
-    }
-
-    await publishProjectOutput(
+    const assembled = await assembleTurnTools(
       deps,
       owner,
-      output,
+      command,
+      abort.signal,
+      authorizeExecution,
       state,
-      prepared.planningKind,
       prepared.technicalPlanning,
-      prepared.fullPlanningSource,
+      prepared.canDevelop,
+      requirementsInterview,
     );
-  } finally {
-    progress.delete(owner.id);
-    responses.delete(abort);
+    const responseLocale = resolveResponseLocale(command, prepared.history);
+    output = await generateProjectResponse({
+      ...(observer ? { answerText: (text: string) => observer.answerText(owner.id, text) } : {}),
+      ...assembled,
+      orchestratorMode:
+        command.ticketId === null && (command.kind !== "project-message" || !command.intent),
+      requirementsInterview,
+      fastInterviewQuestions: requirementsInterview && command.kind === "project-message",
+      ...(prepared.technicalPlanning && { technicalPlanning: prepared.technicalPlanning }),
+      ...(prepared.previousTechnicalDesign && {
+        previousTechnicalDesign: prepared.previousTechnicalDesign,
+      }),
+      ...(responseLocale && { responseLocale }),
+      mode: authority.mode,
+      modelId: authority.modelId,
+      connection: prepared.connection,
+      cacheAffinity: `project:${command.projectId}:conv:${command.conversationId}`,
+      prompt: input.body,
+      inputEntryId: input.id,
+      history: prepared.history,
+      signal: abort.signal,
+      progress: (val) => {
+        live.progress = val;
+        observer?.progress?.(owner.id, val);
+        for (const listener of [...live.listeners]) {
+          try {
+            listener(val);
+          } catch {}
+        }
+      },
+      usageSink: recordedModelUsage(database, {
+        id: `turn:${owner.id}`,
+        projectID: command.projectId,
+        userID: command.createdBy,
+        purpose: "requirements",
+        provider: prepared.connection.provider ?? "openai",
+        model: authority.modelId,
+      }),
+      skills: prepared.loadedSkills,
+      requiredSkillRevisionIds: authority.requiredSkillRevisionIds,
+    });
+  } catch (cause) {
+    const classified = classifyExecutionFailure(cause, abort.signal.reason);
+    live.outcome = { state: classified.status, summary: classified.summary };
+    if (classified.status === "stopped") return;
+    throw classified.errorToThrow;
   }
+
+  await publishProjectOutput(
+    deps,
+    owner,
+    live,
+    output,
+    state,
+    prepared.planningKind,
+    input.payload,
+    prepared.technicalPlanning,
+    prepared.fullPlanningSource,
+  );
 }

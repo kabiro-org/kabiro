@@ -1,7 +1,1 @@
-import {
-  Toggle as PrimitiveToggle,
-  ToggleGroup as PrimitiveToggleGroup,
-} from "@ui-sdk/solid/toggle";
-
-export const Toggle = PrimitiveToggle;
-export const ToggleGroup = PrimitiveToggleGroup;
+export { Toggle, ToggleGroup } from "@ui-sdk/solid/toggle";

@@ -4,7 +4,6 @@ import { resolve } from "node:path";
 import { parseSystemContract } from "./system-contract";
 import {
   detectRepoDeliveryArtifacts,
-  parseActorTemplateContainers,
   parseSystemJsonSafe,
   type SystemDeliveryArtifact,
   type SystemNodeHealth,
@@ -16,12 +15,9 @@ const topo = (o: Partial<TopoIn> = {}) =>
   synthesizeSystemTopology({
     projectId: "p1",
     projectName: "Shop",
-    hasMonitoringHook: false,
     repoPaths: [],
-    repoFiles: [],
     incidents: [],
     mcps: [],
-    latestRelease: null,
     ...o,
   });
 const nd = (s: ReturnType<typeof topo>, id: string) => s.nodes.find((n) => n.id === id);
@@ -44,75 +40,45 @@ const sysJson = (architecture: Record<string, unknown>) =>
     architecture,
   });
 
-test("starter-app system.json, workspace overlay, OTLP merge, and fallback parsing", () => {
+test("starter-app system.json, OTLP merge, and fallback parsing", () => {
   const starterRoot = resolve(import.meta.dir, "../../../templates/starter-app");
   const rawStarter = readFileSync(resolve(starterRoot, ".kabiro/system.json"), "utf8");
-  for (const c of parseSystemContract(rawStarter).architecture?.components ?? [])
+  const starterContract = parseSystemContract(rawStarter);
+  for (const c of starterContract.architecture?.components ?? [])
     for (const rel of c.paths) expect(existsSync(resolve(starterRoot, rel))).toBe(true);
 
   const starter = topo({
     projectName: "Kabiro Starter",
-    repoPaths: [".kabiro/system.json", ".kabiro/actor-template.json", "src/otel.ts"],
-    repoFiles: [
-      { path: ".kabiro/system.json", content: rawStarter },
-      {
-        path: ".kabiro/actor-template.json",
-        content: JSON.stringify({
-          containers: [
-            { name: "work", image: "reg/work@sha256:aaa", volumeMounts: [{ name: "source" }] },
-            { name: "postgres", image: "reg/postgres@sha256:bbb", volumeMounts: [{ name: "db" }] },
-          ],
-        }),
-      },
-    ],
-    runtime: {
-      stagingState: "ready",
-      apps: [
-        {
-          id: "web",
-          label: "Web app",
-          port: 4300,
-          healthPath: "/health",
-          command: "npm run dev",
-          primary: true,
-          stagingReady: true,
-        },
-      ],
-    },
+    contract: starterContract,
+    repoPaths: [".kabiro/system.json", "src/otel.ts"],
   });
   expect([starter.mode, starter.nodes.map((n) => n.id)]).toEqual([
     "declared",
     ["service:web", "service:auth", "datastore:postgres", "pipeline:otel"],
   ]);
-  expect(nd(starter, "service:web")).toMatchObject({ health: "healthy", source: "declared" });
-  expect(starter.findings.some((f) => f.id === "otel-hook-unconnected")).toBe(true);
+  expect(nd(starter, "service:web")).toMatchObject({ source: "declared" });
 
   const ts = "2026-12-19T12:00:00.000Z";
   const otel = topo({
-    hasMonitoringHook: true,
+    contract: parseSystemJsonSafe(
+      sysJson({
+        summary: "Web + PostgreSQL",
+        components: [
+          webComp({ name: "Web", tech: "Astro", appId: "web", paths: ["src/server.ts"] }),
+          {
+            id: "primary-db",
+            name: "PostgreSQL",
+            kind: "datastore",
+            tier: "data",
+            role: "DB",
+            tech: "PostgreSQL 17",
+            paths: ["src/db/schema.ts"],
+          },
+        ],
+        connections: [{ from: "web", to: "primary-db", label: "SQL", protocol: "TCP" }],
+      }),
+    ),
     repoPaths: [".kabiro/system.json", "wrangler.toml"],
-    repoFiles: [
-      {
-        path: ".kabiro/system.json",
-        content: sysJson({
-          summary: "Web + PostgreSQL",
-          components: [
-            webComp({ name: "Web App", tech: "Astro", appId: "web", paths: ["src/server.ts"] }),
-            {
-              id: "primary-db",
-              name: "PostgreSQL",
-              kind: "datastore",
-              tier: "data",
-              role: "DB",
-              tech: "PostgreSQL 17",
-              paths: ["src/db/schema.ts"],
-            },
-          ],
-          connections: [{ from: "web", to: "primary-db", label: "SQL", protocol: "TCP" }],
-        }),
-      },
-    ],
-    workspaceOverlayPaths: [".kabiro/system.json"],
     observedServices: [
       {
         name: "web",
@@ -148,7 +114,6 @@ test("starter-app system.json, workspace overlay, OTLP merge, and fallback parsi
     ],
   });
   expect(nd(otel, "service:web")).toMatchObject({
-    source: "workspace",
     health: "degraded",
     version: "1.4.2",
     metrics: { runs: 20, errors: 1 },
@@ -160,7 +125,7 @@ test("starter-app system.json, workspace overlay, OTLP merge, and fallback parsi
   expect(otel.edges).toContainEqual(
     expect.objectContaining({ from: "service:web", to: "datastore:primary-db" }),
   );
-  expect([parseSystemJsonSafe("{bad"), parseActorTemplateContainers("{bad")]).toEqual([null, []]);
+  expect(parseSystemJsonSafe("{bad")).toBeNull();
   expect(
     topo({ projectName: "Plain Repo", repoPaths: ["apps/api/index.ts"] }).nodes.map((n) => n.id),
   ).toEqual(["service:plain-repo"]);
@@ -240,7 +205,6 @@ test.each<[string, number, SystemNodeHealth]>([
   ["implementing", 0, "degraded"],
 ])("incident status %s -> openIncidents=%d, health=%s", (status, wantOpen, wantHealth) => {
   const snap = topo({
-    hasMonitoringHook: true,
     incidents: [
       {
         id: `inc-${status}`,

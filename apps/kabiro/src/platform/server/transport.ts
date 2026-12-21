@@ -7,7 +7,6 @@ import {
 } from "../../coding/runtime/hub";
 import { CommandError } from "../../shared/command-error";
 import type { KabiroApplication } from "./application";
-import { compressResponse } from "./compression";
 import { logFailure } from "./failure-log";
 import { json, maximumHTTPRequestBytes, parseKabiroOrigin, resolveTransportRequest } from "./http";
 import { createKabiroProtocols, RUNTIME_ROUTE_RE } from "./protocols";
@@ -227,6 +226,20 @@ function createUpgradeDispatcher(app: KabiroApplication) {
     }
     if (req.request.headers.get("upgrade")?.toLowerCase() !== "websocket") return undefined;
     if (pathname === "/internal/ssh-gateway/stream") return upgradeSSH(req);
+    const browserApp = pathname.match(
+      /^\/internal\/browser-app\/([0-9a-f-]{36})\/([a-z][a-z0-9-]{0,31})(\/.*)?$/,
+    );
+    if (browserApp) {
+      const upgraded = app.substrateBrowsers.socketData(
+        req.request,
+        browserApp[1] as string,
+        browserApp[2] as string,
+        `${browserApp[3] || "/"}${req.url.search}`,
+      );
+      return upgraded
+        ? finish(req, upgraded, new Response("Upgrade failed", { status: 500 }))
+        : new Response("Forbidden", { status: 403 });
+    }
     if (developerIDEEdge.matches(pathname)) return upgradeEditor(req);
     const match = pathname.match(RUNTIME_ROUTE_RE);
     return match ? upgradeApp(req, match) : undefined;
@@ -246,7 +259,7 @@ export function startKabiroTransport(app: KabiroApplication) {
   const counters = { httpRequestsTotal: 0, httpErrorsTotal: 0, activeWebSockets: 0 };
   const tryUpgrade = createUpgradeDispatcher(app);
   const protocolRoutes: ReadonlyArray<readonly [string, (req: Request) => Promise<Response>]> = [
-    ["/_server", app.serverFunctionEndpoint],
+    ["/_rpc", app.rpcEndpoint],
     ["/api", protocols.api],
     ["/runtime", protocols.runtime],
     ["/editor", protocols.editor],
@@ -278,7 +291,7 @@ export function startKabiroTransport(app: KabiroApplication) {
       const { request, url, originApp } = resolveTransportRequest(connectionRequest, parsedOrigin);
       if (BUILD_BROWSER_RE.test(url.pathname)) server.timeout(request, 270);
       const direct = await tryDirect(request, connectionRequest, url);
-      if (direct) return compressResponse(request, direct);
+      if (direct) return direct;
       try {
         const up = await tryUpgrade({ request, connectionRequest, url, server, originApp });
         if (up === true) return undefined;
@@ -297,9 +310,7 @@ export function startKabiroTransport(app: KabiroApplication) {
       );
       const response = await (route ? route[1](request) : app.staticAssets(request));
       if (response.status >= 500) counters.httpErrorsTotal++;
-      return compressResponse(request, response, {
-        streaming: !route || route[0] === "/runtime" || route[0] === "/internal",
-      });
+      return response;
     },
     websocket: {
       maxPayloadLength: 12 << 20,

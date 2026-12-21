@@ -29,11 +29,7 @@ import {
 } from "../../app/ui/library-chrome";
 import { WorkspaceActionBar } from "../../app/ui/workspace-actions";
 import { MarkdownReader } from "../../planning/editor/markdown-reader";
-import {
-  getSkillLibrary,
-  saveSkill,
-  saveSkillChoice,
-} from "../../platform/server-functions/agents";
+import { rpc } from "../../platform/rpc/client";
 import { createSettingsAction } from "../../shared/settings-action";
 import {
   defaultNewSkillContent,
@@ -175,7 +171,7 @@ function SkillEditor(props: {
   projectId?: string | undefined;
   canManageProject: boolean;
   canManageSystem: boolean;
-  onSaved: (saved: { libraryId: string; revisionId: string; scope: SkillScope }) => void;
+  onSaved: (saved: { libraryId: string; revision: number; scope: SkillScope }) => void;
   onCancel: () => void;
 }) {
   const initial = untrack(() => ({
@@ -202,15 +198,12 @@ function SkillEditor(props: {
       );
     const targetScope = scope();
     await saveAction.run(async () => {
-      const saved = await saveSkill({
-        data: {
-          libraryId: initial.libraryId,
-          revisionId: crypto.randomUUID(),
-          expectedRevision: props.draft.entry?.current.revision ?? 0,
-          scope: targetScope,
-          ...(props.projectId ? { projectId: props.projectId } : {}),
-          content: parsed.data,
-        },
+      const saved = await rpc.saveSkill({
+        libraryId: initial.libraryId,
+        expectedRevision: props.draft.entry?.current.revision ?? 0,
+        scope: targetScope,
+        ...(props.projectId ? { projectId: props.projectId } : {}),
+        content: parsed.data,
       });
       props.onSaved({ ...saved, scope: targetScope });
     });
@@ -343,10 +336,7 @@ export function SkillLibrary(props: {
   const query = createAsyncRead<SkillLibraryView, string | null>({
     scope: createMemo(() => (props.active === false ? undefined : (props.projectId ?? null))),
     fetch: (projectId, signal) =>
-      getSkillLibrary({
-        data: projectId ? { projectId } : undefined,
-        ...(signal ? { signal } : {}),
-      }),
+      rpc.getSkillLibrary(projectId ? { projectId } : undefined, signal),
     fallbackError: t("settingsOps.skillsLoadError"),
     onSuccess: (next) => {
       if (!next.canManageProject && !next.canManageSystem) setSelectedScope("personal");
@@ -400,14 +390,12 @@ export function SkillLibrary(props: {
   ) =>
     void mutate(
       () =>
-        saveSkillChoice({
-          data: {
-            libraryId: entry.id,
-            scope: target,
-            ...(props.projectId ? { projectId: props.projectId } : {}),
-            role,
-            state,
-          },
+        rpc.saveSkillChoice({
+          libraryId: entry.id,
+          scope: target,
+          ...(props.projectId ? { projectId: props.projectId } : {}),
+          role,
+          state,
         }),
       t("settingsOps.skillsSavedNotice"),
     );

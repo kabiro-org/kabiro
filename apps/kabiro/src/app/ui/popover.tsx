@@ -1,34 +1,25 @@
 import { bindLayer } from "@ui-sdk/core";
 import {
-  Popover as PrimitivePopover,
-  PopoverClose as PrimitivePopoverClose,
+  Popover,
+  PopoverClose,
+  PopoverTrigger,
   PopoverContent as PrimitivePopoverContent,
-  PopoverTrigger as PrimitivePopoverTrigger,
 } from "@ui-sdk/solid/popover";
 import type { ComponentProps } from "solid-js";
 import { omit } from "solid-js";
 import { FLOATING_SURFACE_CLASS, mergePartClass } from "./client";
 
-export const Popover = PrimitivePopover;
-export const PopoverTrigger = PrimitivePopoverTrigger;
-export const PopoverClose = PrimitivePopoverClose;
+export { Popover, PopoverClose, PopoverTrigger };
 
 const FOCUSABLE = "button:not(:disabled), a[href]";
 const focusNoScroll = (el: HTMLElement | null | undefined) => el?.focus({ preventScroll: true });
-const visibleItems = (container: HTMLElement, selector: string) =>
-  Array.from(container.querySelectorAll<HTMLElement>(selector)).filter(
-    (el) =>
-      !el.hasAttribute("disabled") &&
-      el.getAttribute("aria-disabled") !== "true" &&
-      el.getClientRects().length > 0,
+const visibleItems = (el: HTMLElement, sel: string) =>
+  Array.from(el.querySelectorAll<HTMLElement>(sel)).filter(
+    (n) =>
+      !n.hasAttribute("disabled") &&
+      n.getAttribute("aria-disabled") !== "true" &&
+      n.getClientRects().length > 0,
   );
-const nextIndex = (idx: number, len: number, key: string): number | undefined =>
-  ({
-    Home: 0,
-    End: len - 1,
-    ArrowDown: idx < 0 ? 0 : (idx + 1) % len,
-    ArrowUp: idx < 0 ? len - 1 : (idx - 1 + len) % len,
-  })[key];
 
 export const PopoverContent = (props: ComponentProps<typeof PrimitivePopoverContent>) => (
   <PrimitivePopoverContent
@@ -79,7 +70,12 @@ export function navigatePopoverList(
     return false;
   const idx = !fromInput && event.target instanceof HTMLElement ? items.indexOf(event.target) : -1;
   if (!fromInput && options?.allowFromInput && idx < 0) return false;
-  const next = nextIndex(idx, items.length, event.key);
+  const next = {
+    Home: 0,
+    End: items.length - 1,
+    ArrowDown: idx < 0 ? 0 : (idx + 1) % items.length,
+    ArrowUp: idx < 0 ? items.length - 1 : (idx - 1 + items.length) % items.length,
+  }[event.key];
   if (next === undefined) return false;
   event.preventDefault();
   focusNoScroll(items[next]);
@@ -107,7 +103,9 @@ export function bindSurfaceLayer(
   element.addEventListener(
     "keydown",
     (e) => navigatePopoverList(element, FOCUSABLE, e, { allowFromInput: true }),
-    { signal: ac.signal },
+    {
+      signal: ac.signal,
+    },
   );
   if (options.closeOnFocusOut !== false)
     element.addEventListener(

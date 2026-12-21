@@ -11,7 +11,6 @@ type SyncQuery = Pick<AsyncRead<unknown>, "loading" | "error" | "reload">;
 function resolveSyncText(s: {
   state: string | undefined;
   online: boolean;
-  hidden: boolean;
   waited: boolean;
   errorWaited: boolean;
   partialErrors: boolean;
@@ -19,7 +18,6 @@ function resolveSyncText(s: {
   prog: string;
 }) {
   if (s.state === "needs-auth") return t("settingsOps.syncSessionExpired");
-  if (s.hidden) return "";
   if (!s.online) return t("settingsOps.syncOffline");
   if (s.state === "disconnected") return s.waited ? t("settingsOps.syncInterrupted") : "";
   if (s.state === "error") return s.errorWaited ? t("settingsOps.syncInterrupted") : "";
@@ -35,18 +33,15 @@ export function PlanningSyncStatus(props: {
   const reads = useKabiroReadStatus();
   const [retrying, setRetrying] = createSignal(false);
   const conn = () => reads?.connection();
-  const hidden = () =>
-    conn()?.name === "disconnected" && (conn() as { reason?: string })?.reason === "hidden";
   const partialErrors = () => props.queries.some((q) => Boolean(q.error()));
   const progress = () => {
-    if (hidden()) return "";
     const state = conn()?.name;
     if (state === "connecting" || state === "disconnected") return t("settingsOps.syncConnecting");
     return props.queries.some((q) => q.loading()) ? t("settingsOps.syncLoadingWork") : "";
   };
   const hasError = () => {
     const state = conn()?.name;
-    return state !== "needs-auth" && !hidden() && (state === "error" || partialErrors());
+    return state !== "needs-auth" && (state === "error" || partialErrors());
   };
 
   const progressElapsed = createWaitElapsed(() => (progress() ? "progress" : undefined), 500);
@@ -74,7 +69,6 @@ export function PlanningSyncStatus(props: {
       const text = resolveSyncText({
         state,
         online,
-        hidden: hidden(),
         waited,
         errorWaited,
         partialErrors: partialErrors(),

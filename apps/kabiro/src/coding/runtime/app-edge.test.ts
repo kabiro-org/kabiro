@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import { brotliCompressSync, gzipSync } from "node:zlib";
 import type { ServerWebSocket } from "bun";
 import { appRuntimeOrigin } from "../../shared/runtime-origins";
-import type { WorkspaceTab } from "../../shared/workspace-tabs";
 import type { RuntimeAttempt } from "./contracts";
 import { createRuntimeDemand, runtimeDocumentRequest } from "./demand";
 import {
@@ -13,6 +12,7 @@ import {
 } from "./embedding";
 import { RuntimeHub, type RuntimeSocketData } from "./hub";
 import {
+  type PreviewPaneTarget,
   retryableMainPreview,
   runtimeReconnecting,
   runtimeStateLabel,
@@ -32,16 +32,9 @@ describe("runtime workspace state, demand, origins, and embedding", () => {
     runtimeKind: "personal",
     state: "ready",
   };
-  const ide: WorkspaceTab = {
-    id: "ide:workspace-1",
-    view: "ide",
-    label: "IDE",
-    attemptID: ready.id,
-  };
-  const preview: WorkspaceTab = {
-    ...ide,
+  const preview: PreviewPaneTarget = {
     id: "preview:workspace-1:web",
-    view: "preview",
+    attemptID: ready.id,
     appChannel: "web",
   };
   const url = runtimeWorkspaceURL;
@@ -83,7 +76,10 @@ describe("runtime workspace state, demand, origins, and embedding", () => {
     const formsTab = { ...preview, appChannel: "app-forms" };
     const paused = { ...ready, state: "paused" };
     const reconn = { ...ready, state: "starting", readyAt: "2026-01-01T00:00:00Z" };
-    const stTab: WorkspaceTab = { ...ide, view: "preview", id: "preview:staging" };
+    const stTab: PreviewPaneTarget = {
+      id: "preview:staging",
+      attemptID: ready.id,
+    };
 
     expect([
       url(preview, pid, [], undefined, apps),
@@ -101,18 +97,15 @@ describe("runtime workspace state, demand, origins, and embedding", () => {
     ]);
 
     const denied: Array<Parameters<typeof url>> = [
-      [ide, pid, [], undefined, apps],
       [preview, "other-project", [], undefined, apps],
       [preview, pid, [], undefined, []],
       [formsTab, pid, [{ ...staged, state: "starting" }], undefined, stagedApps],
-      [ide, pid, [ready]],
       [preview, pid, [{ ...ready, id: "replacement" }]],
       [preview, pid, [paused], undefined, [], false],
       [preview, pid, [reconn]],
       [preview, pid, [{ ...ready, state: "starting" }], pURL],
       [preview, pid, [{ ...reconn, state: "stopped" }], pURL],
       [stTab, pid, [ready]],
-      [{ ...ide, view: "trash" }, pid, [ready]],
       [preview, pid, [{ ...ready, workspaceId: undefined }]],
       [
         stTab,

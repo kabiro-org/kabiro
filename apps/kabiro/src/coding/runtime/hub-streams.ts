@@ -7,15 +7,10 @@ import {
   createControlledStream,
   encodeBinaryStreamChunk,
   encodeBinaryWebSocketMessage,
-  filterRuntimeHeaders,
-  MAX_BROWSER_SOCKET_FRAME_BYTES,
-  MAX_BROWSER_SOCKET_QUEUE_BYTES,
-  parseBrowserAppSocketProtocol,
   type RuntimeProcessEvents,
   type RuntimeSocketData,
   runtimeResponseHeaders,
   scopeAppCookies,
-  validateBrowserAppSocketPath,
 } from "./hub-frames";
 
 type WS = ServerWebSocket<RuntimeSocketData>;
@@ -28,7 +23,6 @@ type StreamHost = {
 };
 type StreamBase = { attemptID: string; connector: WS; accessToken?: string | undefined };
 type WsTunnel = StreamBase & {
-  kind: "socket" | "app";
   ready: boolean;
   sendClient?: (mt: 1 | 2, payload: Uint8Array) => void;
   onReady(protocol?: string): void;
@@ -75,7 +69,6 @@ export class RuntimeStreamManager {
   readonly #ws = new Map<string, WsTunnel>();
   readonly #socketIds = new Map<WS, string>();
   readonly #http = new Map<string, HTTPStream>();
-  #appCount = 0;
 
   constructor(channels: StreamHost) {
     this.#channels = channels;
@@ -95,32 +88,19 @@ export class RuntimeStreamManager {
     if (notify) sendStreamClose(e.connector, id);
   }
 
-  #sendChecked(streamId: string, entry: WsTunnel, encoded: string | Uint8Array) {
-    if (this.#ws.get(streamId) !== entry) throw new Error("Browser App WebSocket ended");
-    const len = typeof encoded === "string" ? Buffer.byteLength(encoded) : encoded.byteLength;
-    if (
-      entry.connector.getBufferedAmount() + len > MAX_BROWSER_SOCKET_QUEUE_BYTES ||
-      entry.connector.send(encoded) === 0
-    )
-      throw new Error("Browser App WebSocket send was not confirmed");
-  }
-
   #openWsTunnel(
     attemptID: string,
     channel: string,
     path: string,
     openMeta: Record<string, unknown>,
     buildEntry: (id: string, child: WS) => WsTunnel,
-    checked = false,
   ) {
     const child = this.#channels.connector(attemptID);
     if (!child) return null;
     const streamId = crypto.randomUUID();
     const entry = buildEntry(streamId, child);
     this.#ws.set(streamId, entry);
-    const frame = JSON.stringify({ type: "websocket-open", streamId, channel, path, ...openMeta });
-    if (checked) this.#sendChecked(streamId, entry, frame);
-    else child.send(frame);
+    child.send(JSON.stringify({ type: "websocket-open", streamId, channel, path, ...openMeta }));
     return { streamId, entry, child };
   }
 
@@ -135,7 +115,6 @@ export class RuntimeStreamManager {
       { ...(headers ? { headers } : {}), ...(protocol ? { protocol } : {}) },
       (streamId, child) => {
         const entry: WsTunnel = {
-          kind: "socket",
           attemptID,
           connector: child,
           accessToken,
@@ -168,117 +147,6 @@ export class RuntimeStreamManager {
     if (channel === "terminal" || channel === "ssh") this.#channels.touch(attemptID);
   }
 
-  async openBrowserApp(attemptID: string, channel: string, request: Request, path: string) {
-    request.signal.throwIfAborted();
-    this.#channels.requireBrowserAppChannel(attemptID, channel);
-    if (request.method !== "GET" || this.#appCount >= 32)
-      throw new Error("Browser App WebSocket is not available");
-    validateBrowserAppSocketPath(path);
-    const selected = parseBrowserAppSocketProtocol(request.headers);
-    const ready = Promise.withResolvers<string>();
-    void ready.promise.catch(() => {});
-    let [streamId, settled, bytes] = ["", false, 0];
-    const { stream: messages, controller } = createControlledStream<BrowserAppFrame>(
-      () => this.#closeWs(streamId),
-      {
-        highWaterMark: MAX_BROWSER_SOCKET_QUEUE_BYTES,
-        size: (v) => Math.max(v?.data.byteLength ?? 1, MAX_BROWSER_SOCKET_QUEUE_BYTES / 16),
-      },
-    );
-    const abort = () => this.#closeWs(streamId, "Browser App WebSocket was cancelled");
-    request.signal.addEventListener("abort", abort, { once: true });
-    const readyTimer = setTimeout(
-      () => this.#closeWs(streamId, "Browser App WebSocket was not ready"),
-      25_000,
-    );
-    const finishReady = (proto?: string, err?: Error) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(readyTimer);
-      err ? ready.reject(err) : ready.resolve(proto ?? "");
-    };
-    const opened = this.#openWsTunnel(
-      attemptID,
-      channel,
-      path,
-      {
-        ...filterRuntimeHeaders(request.headers, "browser-app"),
-        ...(selected ? { protocol: selected } : {}),
-      },
-      (id, child) => {
-        streamId = id;
-        this.#appCount++;
-        const entry: WsTunnel = {
-          kind: "app",
-          attemptID,
-          connector: child,
-          ready: false,
-          onReady: (proto) => {
-            if (entry.ready || (proto && proto !== selected))
-              return this.#closeWs(id, "Browser App WebSocket output was not confirmed");
-            entry.ready = true;
-            finishReady(proto);
-          },
-          onMessage: (mt, data) => {
-            if (
-              !entry.ready ||
-              (mt !== 1 && mt !== 2) ||
-              data.byteLength > MAX_BROWSER_SOCKET_FRAME_BYTES ||
-              bytes + data.byteLength > 4 << 20 ||
-              Math.max(1, data.byteLength) > (controller.desiredSize ?? 0)
-            )
-              return this.#closeWs(id, "Browser App WebSocket output exceeds its bound");
-            bytes += data.byteLength;
-            controller.enqueue({ messageType: mt, data });
-          },
-          onClose: (reason) => {
-            this.#appCount = Math.max(0, this.#appCount - 1);
-            request.signal.removeEventListener("abort", abort);
-            if (!entry.ready)
-              finishReady(undefined, new Error(reason ?? "Browser App WebSocket ended"));
-            try {
-              reason ? controller.error(new Error(reason)) : controller.close();
-            } catch {}
-          },
-        };
-        return entry;
-      },
-      true,
-    );
-    if (!opened) {
-      clearTimeout(readyTimer);
-      request.signal.removeEventListener("abort", abort);
-      throw new Error("Browser App WebSocket requires its connected Child");
-    }
-    try {
-      const protocol = await ready.promise;
-      return {
-        protocol,
-        messages,
-        send: async (mt: 1 | 2, data: Uint8Array) => {
-          if ((mt !== 1 && mt !== 2) || data.byteLength > MAX_BROWSER_SOCKET_FRAME_BYTES) {
-            this.#closeWs(streamId, "Browser App WebSocket frame exceeds its bound");
-            throw new Error("Browser App WebSocket frame exceeds its bound");
-          }
-          try {
-            this.#sendChecked(
-              streamId,
-              opened.entry,
-              encodeBinaryWebSocketMessage(streamId, mt, data),
-            );
-          } catch (cause) {
-            this.#closeWs(streamId, "Browser App WebSocket authority ended");
-            throw cause;
-          }
-        },
-        close: () => this.#closeWs(streamId),
-      };
-    } catch (cause) {
-      this.#closeWs(streamId, "Browser App WebSocket was not admitted");
-      throw cause;
-    }
-  }
-
   #closeWsWhere(
     match: (e: WsTunnel) => boolean,
     reason?: string,
@@ -296,13 +164,6 @@ export class RuntimeStreamManager {
   }
   #failHttpWhere(match: (e: HTTPStream) => boolean, message: string) {
     for (const [id, e] of this.#http) if (match(e)) this.#failHTTP(id, e, message);
-  }
-  closeBrowserApps(attemptID: string, reason: string, connector?: WS) {
-    this.#closeWsWhere(
-      (e) =>
-        e.kind === "app" && e.attemptID === attemptID && (!connector || e.connector === connector),
-      reason,
-    );
   }
 
   messageBrowser(socket: WS, raw: string | Uint8Array) {
@@ -561,10 +422,8 @@ export class RuntimeStreamManager {
     const e = this.#ws.get(id);
     if (!e || !this.#matches(socket, e)) return;
     if (msg.type === "websocket-ready") return e.onReady(msg.protocol);
-    const isApp = e.kind === "app";
-    if (msg.type === "stream-close") this.#closeWs(id, isApp ? undefined : msg.error, 1000, isApp);
-    else if (msg.type === "stream-error")
-      this.#closeWs(id, isApp ? "Browser App WebSocket ended" : msg.error, 1011, isApp);
+    if (msg.type === "stream-close") this.#closeWs(id, msg.error, 1000, false);
+    else if (msg.type === "stream-error") this.#closeWs(id, msg.error, 1011, false);
   }
 
   revokeAccess(match: string | ((token: string) => boolean)) {
@@ -591,7 +450,7 @@ export class RuntimeStreamManager {
       this.#channels.processEvents.closeAttempt(attemptID);
     const matches = (e: StreamBase) =>
       e.attemptID === attemptID && (!connector || e.connector === connector);
-    this.#closeWsWhere(matches, message, 1012, (e) => e.kind === "app");
+    this.#closeWsWhere(matches, message, 1012, false);
     this.#failHttpWhere(matches, message);
   }
 

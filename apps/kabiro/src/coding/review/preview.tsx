@@ -1,7 +1,7 @@
 import { createSignal, onSettled, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
-import { createReviewFeedback } from "../../platform/server-functions/coding";
+import { rpc } from "../../platform/rpc/client";
 import { createChangeEffect } from "../../shared/change-effect";
 import { createSettingsAction } from "../../shared/settings-action";
 import { ReviewComposer } from "./feedback-item";
@@ -10,7 +10,7 @@ import {
   calculatePopoverPosition,
   createPreviewCapture,
   type PanelReviewCapture,
-  parsePreviewBridgeMessage,
+  parseReviewBridgeMessage,
 } from "./panel-state";
 
 export function PreviewReview(props: {
@@ -41,10 +41,9 @@ export function PreviewReview(props: {
 
   const commenting = () => mode() !== "idle";
   const hasDraft = () => Boolean(body().trim() || capture());
-  const send = (data: Record<string, unknown>) => {
-    if (props.runtimeOrigin)
-      props.frame()?.contentWindow?.postMessage({ ...data, token }, props.runtimeOrigin);
-  };
+  const send = (data: Record<string, unknown>) =>
+    props.runtimeOrigin &&
+    props.frame()?.contentWindow?.postMessage({ ...data, token }, props.runtimeOrigin);
   const positionPopup = () => {
     const rect = props.frame()?.getBoundingClientRect();
     const pt = capture()?.region ?? { x: 0.5, y: 0.2 };
@@ -68,7 +67,7 @@ export function PreviewReview(props: {
     }, 3_000);
     props.frame()?.focus();
   };
-  const dismissComposer = (clearDraft: boolean) => {
+  const dismiss = (clearDraft: boolean) => {
     if (clearDraft) {
       setBody("");
       setCapture(undefined);
@@ -86,12 +85,12 @@ export function PreviewReview(props: {
       return;
     }
     if (event.data?.token !== token) return;
-    const msg = parsePreviewBridgeMessage(event.data);
+    const msg = parseReviewBridgeMessage(event.data);
     if (!msg) return;
     if (msg.type === "ready") {
       clearTimeout(readiness);
       setError("");
-      setMode((cur) => (cur === "connecting" ? "selecting" : cur));
+      setMode((c) => (c === "connecting" ? "selecting" : c));
     } else if (msg.type === "cancel") {
       stop();
       toggle?.focus({ preventScroll: true });
@@ -106,54 +105,28 @@ export function PreviewReview(props: {
     }
   }
 
-  async function submitFeedback(event: SubmitEvent) {
-    event.preventDefault();
-    const text = body().trim();
-    if (!text || action.busy()) return;
-    const cur = capture();
-    const annotation = cur ? buildFeedbackAnnotation(cur, undefined) : undefined;
-    const res = await action.run(() =>
-      createReviewFeedback({
-        data: {
-          id: props.changeID,
-          input: {
-            commandId: crypto.randomUUID(),
-            kind: "thread",
-            body: text,
-            ...(annotation ? { annotation } : {}),
-          } as Parameters<typeof createReviewFeedback>[0]["data"]["input"],
-        },
-      }),
-    );
-    if (res.ok) {
-      setBody("");
-      setCapture(undefined);
-      setComposerOpen(false);
-      if (commenting() && props.active) start();
-    }
-  }
+  createChangeEffect(
+    () => props.frame(),
+    (frame) => {
+      if (!frame) return;
+      const onLoad = () => commenting() && props.active && start();
+      frame.addEventListener("load", onLoad);
+      return () => frame.removeEventListener("load", onLoad);
+    },
+  );
 
   onSettled(() => {
-    const frame = props.frame();
-    const onLoad = () => {
-      if (commenting() && props.active) start();
-    };
-    const hidden = () => {
-      if (document.visibilityState === "hidden") stop();
-    };
-    frame?.addEventListener("load", onLoad);
+    const hidden = () => document.visibilityState === "hidden" && stop();
     window.addEventListener("message", receive);
     document.addEventListener("visibilitychange", hidden);
     window.addEventListener("resize", positionPopup);
     return () => {
       stop();
-      frame?.removeEventListener("load", onLoad);
       window.removeEventListener("message", receive);
       window.removeEventListener("resize", positionPopup);
       document.removeEventListener("visibilitychange", hidden);
     };
   });
-
   createChangeEffect(
     () => props.active && !props.readOnly,
     (active) => {
@@ -218,7 +191,7 @@ export function PreviewReview(props: {
           <span class="min-w-0 flex-1">{error()}</span>
           <button
             type="button"
-            class="inline-grid size-5 min-h-0 min-w-0 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent p-0 text-danger/80 shadow-none hover:bg-danger-surface hover:text-danger"
+            class="inline-grid size-5 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent p-0 text-danger/80 hover:bg-danger-surface hover:text-danger"
             aria-label={t("common.close")}
             onClick={() => setError("")}
           >
@@ -246,9 +219,32 @@ export function PreviewReview(props: {
             source={capture()?.element ?? capture()?.page}
             error={action.error() || undefined}
             onBody={setBody}
-            onSubmit={(e) => void submitFeedback(e)}
-            onDismiss={() => dismissComposer(false)}
-            onCancel={() => dismissComposer(true)}
+            onDismiss={() => dismiss(false)}
+            onCancel={() => dismiss(true)}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const text = body().trim();
+              if (!text || action.busy()) return;
+              const cur = capture();
+              const annotation = cur ? buildFeedbackAnnotation(cur, undefined) : undefined;
+              const res = await action.run(() =>
+                rpc.createReviewFeedback({
+                  id: props.changeID,
+                  input: {
+                    commandId: crypto.randomUUID(),
+                    kind: "thread",
+                    body: text,
+                    ...(annotation ? { annotation } : {}),
+                  } as Parameters<typeof rpc.createReviewFeedback>[0]["input"],
+                }),
+              );
+              if (res.ok) {
+                setBody("");
+                setCapture(undefined);
+                setComposerOpen(false);
+                if (commenting() && props.active) start();
+              }
+            }}
           />
         </section>
       </Show>

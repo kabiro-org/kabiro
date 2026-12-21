@@ -118,6 +118,7 @@ export function WindowChromeBar(props: {
 export const StudioChrome = (props: {
   windowChrome?: StudioWindowChrome | undefined;
   start: JSX.Element;
+  center?: JSX.Element | undefined;
   actions?: JSX.Element | undefined;
   hasActions?: boolean | undefined;
 }) => (
@@ -126,6 +127,7 @@ export const StudioChrome = (props: {
     onDragStart={props.windowChrome?.onDragStart}
     onContextMenu={props.windowChrome?.onContextMenu}
     start={props.start}
+    center={props.center}
     actions={props.actions}
     windowControls={
       props.windowChrome ? (

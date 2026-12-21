@@ -1,13 +1,11 @@
 import { expect } from "@playwright/test";
 import { CommandError } from "../../apps/kabiro/src/shared/command-error";
-import { developerIDEOrigin } from "../../apps/kabiro/src/shared/runtime-origins";
 import { test } from "../fixtures/browser-test";
-import { mockKabiroFunctions } from "../fixtures/server-functions";
+import { mockKabiroRpc } from "../fixtures/rpc";
 import { createBrowserSession } from "./support/browser-seed";
 import {
   expectReturn,
   installIntervalProbe,
-  mockIDEHtml,
   mockReadyStart,
   mountCodingStore,
   msg,
@@ -232,7 +230,7 @@ test("Personal Coding silently auto-wakes and self-heals after a transient start
   const firstStartObserved = Promise.withResolvers<void>();
   const firstStartGate = Promise.withResolvers<void>();
   const wakingViewObserved = Promise.withResolvers<void>();
-  await mockKabiroFunctions(page, {
+  await mockKabiroRpc(page, {
     runtime: {
       startPersonal: async (_a, id) => {
         expect(id).toBe(projectID);
@@ -288,63 +286,4 @@ test("Personal Coding silently auto-wakes and self-heals after a transient start
   expect(await page.evaluate(() => (window as ProbeWin).__activeCodingIntervals?.size ?? -1)).toBe(
     0,
   );
-});
-
-test("Developer IDE self-heals a dropped kabiro:select-workspace postMessage handshake without manual Retry", async ({
-  page,
-}) => {
-  const { projectId: projectID } = await session.addProject({
-    name: "Developer IDE Handshake",
-    slugPrefix: "ide-handshake",
-  });
-  const workspaceID = crypto.randomUUID();
-  const kabiroOrigin = new URL(page.url()).origin;
-  const editorOrigin = developerIDEOrigin(kabiroOrigin, session.userID, 1);
-  const sourceView = {
-    workspaceID,
-    label: "Personal · IDE Self-Heal",
-    state: "ready" as const,
-    serviceID: "source-test",
-    epoch: 1,
-    failure: null,
-  };
-  await mockReadyStart(page, session.userID, projectID, workspaceID, {
-    sources: {
-      ensurePersonal: async (id) => expectReturn(id, projectID, sourceView),
-      ensure: async (id) => expectReturn(id, workspaceID, sourceView),
-      get: async (id) => expectReturn(id, workspaceID, sourceView),
-      ensureChange: async (id) => expectReturn(id, workspaceID, sourceView),
-    },
-  });
-  let accessRequests = 0;
-  const mockIDEURL = `${editorOrigin}/editor/${session.userID}/1/mock-ide`;
-  const html = (body: string) => ({ status: 200, contentType: "text/html; charset=utf-8", body });
-  await page.route("**/api/developer-ide/access*", async (route) => {
-    accessRequests += 1;
-    const redirect = `<!doctype html><html><head><script>window.location.replace(${JSON.stringify(mockIDEURL)});</script></head><body></body></html>`;
-    await route.fulfill(html(redirect));
-  });
-  await page.route(
-    (url) => url.origin === editorOrigin && url.pathname.endsWith("/mock-ide"),
-    async (route) => route.fulfill(html(mockIDEHtml(kabiroOrigin))),
-  );
-  await page.goto(`/projects/${projectID}`, { waitUntil: "domcontentloaded" });
-  const ideBtn = page
-    .locator("nav.top-dock-center")
-    .getByRole("button", { name: "IDE", exact: true });
-  await expect(ideBtn).toBeEnabled();
-  await ideBtn.click();
-  const idePane = page.getByRole("region", { name: "IDE" });
-  const ideFrame = idePane.locator("iframe");
-  await expect(ideFrame).toBeVisible();
-  const status = idePane.frameLocator("iframe").locator("#mock-ide-status");
-  await expect(status).toBeVisible();
-  const selectCount = async () => Number((await status.getAttribute("data-select-count")) ?? "0");
-  await expect.poll(selectCount).toBeGreaterThanOrEqual(2);
-  await expect(ideFrame).toHaveAttribute("data-workspace-id", workspaceID);
-  await expect(idePane.locator(".runtime-frame-state")).toHaveCount(0);
-  const openingOverlay = idePane.getByText(/Opening your workspace…|Workspace wird geöffnet…/);
-  await expect(openingOverlay).toHaveCount(0);
-  await expect(idePane.getByRole("button", { name: /retry/i })).toHaveCount(0);
-  expect(accessRequests).toBeGreaterThanOrEqual(1);
 });

@@ -4,8 +4,8 @@ import type {
   PersonalCodingMessage,
   PersonalCodingView,
 } from "../../../apps/kabiro/src/coding/workspace/contracts";
-import type { KabiroServices } from "../../../apps/kabiro/src/platform/server-functions/context";
-import { mockKabiroFunctions } from "../../fixtures/server-functions";
+import type { KabiroServices } from "../../../apps/kabiro/src/platform/rpc/server";
+import { mockKabiroRpc } from "../../fixtures/rpc";
 import { type createBrowserSession, unavailableWorkspaceMocks } from "./browser-seed";
 
 export type ProbeWin = Window & {
@@ -54,9 +54,9 @@ export const mockReadyStart = (
   userID: string,
   projectID: string,
   workspaceID: string,
-  workspaces: Parameters<typeof mockKabiroFunctions>[1]["workspaces"] = unavailableCompute,
+  workspaces: Parameters<typeof mockKabiroRpc>[1]["workspaces"] = unavailableCompute,
 ) =>
-  mockKabiroFunctions(page, {
+  mockKabiroRpc(page, {
     runtime: {
       startPersonal: async (_a, id) =>
         expectReturn(id, projectID, readyAttempt(userID, projectID, workspaceID)),
@@ -104,9 +104,6 @@ export async function openIdeCodingPanel(page: Page, projectID: string) {
   await expect(page.locator(".stage-pane-chat")).toBeVisible();
   return page.locator(".agent-panel");
 }
-
-export const mockIDEHtml = (parentOrigin: string) =>
-  `<!doctype html><html><body><div id="mock-ide-status" data-select-count="0">Mock IDE Ready</div><script>const p=${JSON.stringify(parentOrigin)};let n=0;const el=document.getElementById("mock-ide-status");window.addEventListener("message",(e)=>{if(e.origin!==p)return;const d=e.data;if(!d||typeof d!=="object"||d.type!=="kabiro:select-workspace")return;n+=1;if(el){el.dataset.selectCount=String(n);el.textContent="select-workspace:"+n;}if(n>=2)window.parent.postMessage({type:"kabiro:workspace-selected",workspaceID:d.workspaceID},p);});window.parent.postMessage({type:"kabiro:ide-ready"},p);</script></body></html>`;
 
 export const notifyScope = (
   session: Awaited<ReturnType<typeof createBrowserSession>>,
@@ -174,7 +171,7 @@ export async function mountCodingStore(
       ...opts.extra,
     },
   } as unknown as KabiroServices["workspaces"];
-  await mockKabiroFunctions(page, { workspaces });
+  await mockKabiroRpc(page, { workspaces });
   const set = (p: Partial<PersonalCodingView>) => {
     view = { ...view, ...p };
   };

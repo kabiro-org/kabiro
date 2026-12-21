@@ -8,7 +8,6 @@ import {
   nonNegInt,
   posInt,
   resolveScopedChoice,
-  sha256Hex,
   trimmed,
   trimmedOpt,
   utf8Bytes,
@@ -102,7 +101,6 @@ export const skillRevisionInput = z.object({
   id: z.uuid(),
   revision: posInt,
   content: skillContentInput,
-  digest: sha256Hex,
 });
 export type SkillRevision = z.infer<typeof skillRevisionInput>;
 export const skillScopeInput = z.enum(["system", "project", "personal"]);
@@ -133,7 +131,6 @@ export const canEditLibraryEntry = (
 const choiceState = z.enum(["inherit", "enable", "disable", "required"]);
 const librarySaveBase = {
   libraryId: z.uuid(),
-  revisionId: z.uuid(),
   expectedRevision: nonNegInt,
   scope: skillScopeInput,
   projectId: z.uuid().optional(),
@@ -183,7 +180,7 @@ export function librarySkillAssignments(
     if (!choice || choice.state === "disable") return [];
     if (!entry.current.content.roles.includes(role))
       throw new Error("An enabled skill version is unavailable");
-    return [{ revisionId: entry.current.id, required: choice.state === "required" }];
+    return [{ id: entry.id, required: choice.state === "required" }];
   });
   if (assignments.length > 16) throw new Error("At most 16 skills can be enabled per role");
   return assignments;
@@ -276,7 +273,6 @@ const mcpRevision = z.object({
   id: z.uuid(),
   revision: posInt,
   content: mcpDefinition,
-  digest: z.string(),
 });
 export const mcpSaveContent = mcpDefinition.refine((d) => publicMCPHost(d.endpoint), {
   path: ["endpoint"],
@@ -285,7 +281,6 @@ export const mcpSaveContent = mcpDefinition.refine((d) => publicMCPHost(d.endpoi
 export const mcpSaveInput = z.strictObject({ ...librarySaveBase, content: mcpSaveContent });
 export const mcpChoiceInput = z.strictObject({
   ...libraryChoiceBase,
-  revisionId: z.uuid(),
   expectedVersion: nonNegInt,
 });
 
@@ -296,9 +291,7 @@ export type MCPLibraryEntry = LibraryEntryBase & {
   current: z.infer<typeof mcpRevision>;
   connection: {
     id: string;
-    revisionId: string;
     state: "authorizing" | "ready" | "reconnect" | "revoked";
-    version: number;
     tools: z.infer<typeof mcpTool>[];
     allowedTools: string[];
     projectGrants: string[];
@@ -312,20 +305,16 @@ export type MCPLibraryView = LibraryCapabilities & {
 
 export const mcpConnectInput = z.strictObject({
   commandId: z.uuid(),
-  revisionId: z.uuid(),
-  expectedVersion: nonNegInt,
   token: trimmed(16000)
     .refine((v) => !/[\r\n]/.test(v))
     .optional(),
 });
 export const mcpReviewInput = z.strictObject({
-  expectedVersion: nonNegInt,
   tools: z.array(nonEmpty(128)).min(1).max(256),
 });
 export const mcpGrantInput = z.strictObject({
   projectId: z.uuid(),
   enabled: z.boolean(),
-  expectedVersion: nonNegInt,
 });
 
 export type MCPDefinition = z.infer<typeof mcpDefinition>;
@@ -333,7 +322,6 @@ export type MCPTool = z.infer<typeof mcpTool>;
 export type MCPRole = SkillRole;
 export type MCPAssignment = {
   connectionId: string;
-  revisionId: string;
   tools: MCPTool[];
   required: boolean;
 };

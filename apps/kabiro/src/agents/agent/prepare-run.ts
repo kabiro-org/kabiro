@@ -142,7 +142,6 @@ export async function buildKnowledgeContext(db: DbExecutor, projectID: string, q
     : await db
         .select({
           id: knowledgePage.id,
-          revisionId: knowledgePage.currentRevisionId,
           title,
           excerpt: query<string>`CASE WHEN length(${knowledgePage.currentBody})<=1800 THEN ${knowledgePage.currentBody} ELSE left(ts_headline('simple',${knowledgePage.currentBody},${terms},'MaxWords=90, MinWords=20, MaxFragments=2, StartSel="", StopSel=""'),1800) END`,
         })
@@ -180,12 +179,7 @@ async function resolveBuildModel(
     ? await tx
         .select({ provider: modelConnectionTable.provider })
         .from(modelConnectionTable)
-        .where(
-          and(
-            eq(modelConnectionTable.id, modelConnection.connectionID),
-            eq(modelConnectionTable.version, modelConnection.version),
-          ),
-        )
+        .where(eq(modelConnectionTable.id, modelConnection.connectionID))
     : [];
   const provider = conn?.provider ?? process.env["KABIRO_MODEL_PROVIDER"] ?? "openai";
   if (requested && provider !== "openai")

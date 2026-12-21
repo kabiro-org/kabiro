@@ -1,7 +1,7 @@
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
-import { conversationEntry, ticket } from "#db/schema";
+import { ticket } from "#db/schema";
 import {
   type InterviewAnswer,
   type NonTicketConversationSpace,
@@ -36,7 +36,6 @@ import {
 import type { createSkillController } from "../skills/api";
 import { ProjectAgentOutputError } from "./adapter";
 import { ProjectContextLimitError } from "./context";
-import type { ProjectStreamRuntime } from "./response-stream";
 
 export type ProjectAgentDatabase = ReturnType<typeof createDatabase>;
 export type ProjectResponseObserver = {
@@ -60,7 +59,6 @@ type ProjectCommandBase = {
   conversationId: string;
   createdBy: string;
   space?: NonTicketConversationSpace | undefined;
-  contextId?: string | undefined;
   locale?: ResponseLocale | undefined;
 };
 type ProjectMessageCommand = ProjectCommandBase & {
@@ -91,16 +89,19 @@ export type ProjectTurn = {
     requiredSkillRevisionIds: string[];
   };
 };
+export type LiveTurnState = {
+  abort: AbortController;
+  done?: Promise<void>;
+  progress?: ProjectAgentProgress;
+  listeners: Set<(progress: ProjectAgentProgress) => void>;
+  isDeveloperRestricted: () => boolean;
+  skills: TurnObservation["skills"];
+  outcome?: { state: "completed" | "failed" | "stopped"; summary: string };
+};
 export type ProjectTurnExecutionDeps = {
   database: ProjectAgentDatabase;
   modelConnections: ReturnType<typeof createModelConnections>;
   skills: ReturnType<typeof createSkillController>;
-  progress: Map<string, ProjectAgentProgress>;
-  responses: Set<AbortController>;
-  streamRuntime: ProjectStreamRuntime;
-  setDeveloperRestricted?: (turnID: string, check: () => boolean) => void;
-  onSkillsLoaded?: (turnID: string, skills: TurnObservation["skills"]) => void;
-  onOutcome?: (turnID: string, state: "completed" | "failed" | "stopped", summary: string) => void;
   isClosed: () => boolean;
   knowledge?: ProjectKnowledgeTools;
   mcp?: ReturnType<typeof createMCPConnections>;
@@ -154,6 +155,7 @@ export async function persistProjectOutput(
   technical?: { base: TechnicalPlanningBase },
   fullPlanningSource?: string,
   planningKind: PlanningKind = technical ? "technical" : "general",
+  inputPayload?: JsonObject,
 ) {
   const { command, authority } = turn;
   const current = await lockConversation(db, command.conversationId);
@@ -181,7 +183,6 @@ export async function persistProjectOutput(
       citations: output.citations,
       inReplyToEntryId: null,
       requirementRevisionId: null,
-      ...(command.contextId ? { contextId: command.contextId } : {}),
     });
 
   if (output.kind === "technical-design") {
@@ -203,22 +204,11 @@ export async function persistProjectOutput(
     return;
   }
 
-  const [input] = await db
-    .select({ payload: conversationEntry.payload })
-    .from(conversationEntry)
-    .where(
-      and(
-        eq(conversationEntry.conversationId, current.id),
-        eq(sql<string>`${conversationEntry.payload}->>'commandId'`, command.commandId),
-      ),
-    )
-    .orderBy(desc(conversationEntry.ordinal))
-    .limit(1);
   const vis = developerOnly ? { visibility: "developer" } : {};
   if (output.kind === "epic") {
     await append("requirement", output.message, {
       epicProposal: output.proposal,
-      base: input?.payload["ticketContext"] ?? null,
+      base: inputPayload?.["ticketContext"] ?? null,
       ...vis,
     });
     return;
@@ -271,13 +261,13 @@ export async function persistProjectOutput(
       output,
       current.ticketId,
       command.projectId,
-      input?.payload,
+      inputPayload,
     );
     await append("requirement", output.message, {
       ticketId: current.ticketId,
       ticket: proposed,
       requirement: output.requirement,
-      base: input?.payload["ticketContext"] ?? null,
+      base: inputPayload?.["ticketContext"] ?? null,
       ...(fullPlanningSource ? { fullPlanning: true, sourceCommit: fullPlanningSource } : {}),
       ...vis,
     });
@@ -411,11 +401,13 @@ export function classifyExecutionFailure(cause: unknown, abortReason: unknown) {
 }
 
 export async function publishProjectOutput(
-  deps: Pick<ProjectTurnExecutionDeps, "database" | "knowledge" | "onOutcome">,
+  deps: Pick<ProjectTurnExecutionDeps, "database" | "knowledge">,
   owner: ProjectTurn,
+  live: LiveTurnState,
   output: ProjectAgentOutput,
   state: TurnObservationState,
   planningKind: PlanningKind,
+  inputPayload: JsonObject,
   technicalPlanning?: z.infer<typeof technicalPlanningBaseInput>,
   fullPlanningSourceCommit?: string,
 ) {
@@ -449,9 +441,10 @@ export async function publishProjectOutput(
         technicalPlanning ? { base: technicalPlanning } : undefined,
         fullPlanningSourceCommit,
         planningKind,
+        inputPayload,
       ),
     );
-    deps.onOutcome?.(owner.id, "completed", "Project Agent response saved.");
+    live.outcome = { state: "completed", summary: "Project Agent response saved." };
   } catch (cause) {
     const summary =
       cause instanceof ProjectAgentOutputError
@@ -459,7 +452,7 @@ export async function publishProjectOutput(
         : cause instanceof CommandError
           ? cause.message
           : `The Agent response could not be saved during ${step}. Your input is retained.`;
-    deps.onOutcome?.(owner.id, "failed", summary);
+    live.outcome = { state: "failed", summary };
     console.error("Project response publication failed", { turnID: owner.id, step });
     throw cause;
   }
