@@ -1540,7 +1540,6 @@
   "tickets.revisionContentUnavailable": "Inhalt dieser Version ist nicht verfügbar.",
   "tickets.revisionDocAria": "Ausgewählte Konzept-Version",
   "tickets.revisionReadOnly": "Version {{ version }} · Schreibgeschützt",
-  "tickets.revisionSaveNote": "Änderungen werden als neue Version gespeichert. Der laufende Build nutzt weiter das freigegebene Konzept.",
   "tickets.revisionThreadsExcluded": "Notizen und Threads, die auf eine Nachprüfung warten, werden nicht erneut gesendet.",
   "tickets.saveBeforeAction": "Änderungen zuerst speichern",
   "tickets.saveConflictDiscard": "Meine Änderungen verwerfen",

@@ -1540,7 +1540,6 @@
   "tickets.revisionContentUnavailable": "Version content unavailable.",
   "tickets.revisionDocAria": "Selected spec version",
   "tickets.revisionReadOnly": "Version {{ version }} · Read-only",
-  "tickets.revisionSaveNote": "Edits save as a new version. The active build keeps the spec you approved.",
   "tickets.revisionThreadsExcluded": "Notes and threads waiting for a recheck aren't included in this revision.",
   "tickets.saveBeforeAction": "Save your changes first",
   "tickets.saveConflictDiscard": "Discard my changes",

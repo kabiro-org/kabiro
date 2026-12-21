@@ -175,7 +175,8 @@ describe("agent turn classification, projection, OpenCode adapter, follower & sh
           oc(async () => Response.json({ directory: dir, project: { directory: dir } })),
         ),
       ).rejects.toThrow("directory is invalid");
-    expect(buildGoalInstructions(2)).toContain("Kabiro Build goal v1: criteria=2");
+    expect(buildGoalInstructions(2)).toContain("You are Kabiro");
+    expect(buildGoalInstructions(2)).toContain("satisfy 2 acceptance criteria");
     expect(() => buildGoalInstructions(0)).toThrow();
 
     const receipt = {

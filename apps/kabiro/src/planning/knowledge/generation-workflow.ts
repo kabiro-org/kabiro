@@ -594,6 +594,13 @@ function validateTopicDraft(
   return output;
 }
 
+const retryDetail = (cause: unknown) =>
+  cause instanceof WikiGenerationError && cause.issues?.length
+    ? cause.issues.join(" ")
+    : cause instanceof Error
+      ? cause.message
+      : "Respect every declared bound.";
+
 async function askStage<T extends z.ZodType>(
   rt: AskRuntime,
   role: "planner" | "writer",
@@ -610,14 +617,10 @@ async function askStage<T extends z.ZodType>(
 
   for (let attempt = 0; attempt < 2; attempt++) {
     rt.signal.throwIfAborted();
-    const detail =
-      firstCause instanceof WikiGenerationError && firstCause.issues?.length
-        ? firstCause.issues.join(" ")
-        : firstCause instanceof Error
-          ? firstCause.message
-          : "Respect every declared bound.";
     const payload =
-      attempt === 0 ? prompt : { input: prompt, correction: `Previous attempt failed: ${detail}` };
+      attempt === 0
+        ? prompt
+        : { input: prompt, correction: `Previous attempt failed: ${retryDetail(firstCause)}` };
     const usage = createModelUsage(
       rt.usageSink?.(crypto.randomUUID()),
       rt.connection.provider ?? "openai",
@@ -678,9 +681,18 @@ async function askStage<T extends z.ZodType>(
       await usage.finish(failed);
     }
   }
+  const firstIssues =
+    firstCause instanceof WikiGenerationError
+      ? firstCause.issues
+      : firstCause instanceof Error
+        ? [firstCause.message]
+        : undefined;
   throw new WikiGenerationError(
     "structured",
-    "Structured output validation failed for the Wiki result",
+    firstIssues?.length
+      ? `Structured output validation failed for the Wiki result: ${firstIssues.join("; ")}`
+      : "Structured output validation failed for the Wiki result",
+    firstIssues,
   );
 }
 

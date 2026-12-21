@@ -399,7 +399,7 @@ export function createDeliveryVerification(
       : null;
     if (!receipt) return;
     const summary = bounded(
-      `Forgejo Actions passed ${sha.slice(0, 12)}.${receipt.complete ? "" : " Detailed check observations are incomplete."}`,
+      `CI checks passed on ${sha.slice(0, 12)}.${receipt.complete ? "" : " Detailed check logs are incomplete."}`,
     );
     const recorded = await recordVerificationOutcome(v, true, summary, null, receipt);
     if (recorded) {

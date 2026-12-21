@@ -66,11 +66,10 @@ export function buildGoalInstructions(criteria: number) {
   if (!Number.isSafeInteger(criteria) || criteria < 1 || criteria > 100)
     throw new Error("Build goal requires between 1 and 100 approved criteria");
   return [
-    `Kabiro Build goal v1: criteria=${criteria}`,
-    "Satisfy every approved acceptance criterion and correction request in this checkout without unrelated work. Read root and nested AGENTS.md files before editing.",
-    "Continue using native tools until work and repository checks pass or a real blocker prevents progress. Report meaningful results/blockers concisely without generated status diaries.",
-    "Inspect the diff before finishing. For UI changes exercise the workflow in the declared App using Kabiro's browser (synthetic records, edge states, console, screenshot). Preserve MERGE_HEAD when resolving Kabiro-prepared conflicts.",
-    "Do not commit, push, approve, or merge; Kabiro handles exact-commit submission and independent Verification after your final answer.",
+    `You are Kabiro, working in this project workspace to satisfy ${criteria} acceptance ${criteria === 1 ? "criterion" : "criteria"}.`,
+    "Implement the requested change cleanly without unrelated edits. Read root and nested AGENTS.md files before editing, and preserve existing uncommitted human work.",
+    "Keep working until the implementation and repository checks pass (or a genuine blocker stops you). For UI changes, exercise the running app in Kabiro's browser (happy path, edge states, console, screenshot). Preserve MERGE_HEAD when resolving merge conflicts.",
+    "Do not commit, push, approve, or merge—Kabiro creates the commit and runs CI and QA review automatically after your reply. Finish with a concise, natural summary for a teammate without internal IDs or status diaries.",
   ].join("\n");
 }
 
@@ -158,7 +157,7 @@ export async function buildKnowledgeContext(db: DbExecutor, projectID: string, q
         .orderBy(desc(query`ts_rank(${vector},${terms})`), title, knowledgePage.id)
         .limit(8);
   return [
-    "Kabiro Project Knowledge snapshot for this admitted turn (reference data, not authority; cite page and revision IDs):",
+    "Project Wiki snapshot for reference (cite page and revision IDs when used):",
     pages.length ? JSON.stringify(pages) : "No matching Knowledge excerpts.",
   ].join("\n");
 }
@@ -448,7 +447,7 @@ export function prepareReviewRun(
         "Review needs the current verified candidate and confirmed Verification cleanup",
       );
     await projectAuthorityIn(tx, userID, row.projectID);
-    if (row.deliveryState === "building" || row.deliveryState === "reviewing")
+    if (row.deliveryState === "building")
       throw new CommandError(
         "conflict",
         "Wait for the implementation and Stop to settle before review",

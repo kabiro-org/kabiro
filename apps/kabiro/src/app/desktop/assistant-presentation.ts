@@ -85,8 +85,9 @@ export function createAssistantPresentation(deps: {
     return (
       ["active", "starting"].includes(change.state) ||
       (change.state === "failed" &&
-        ["failed", "stopped"].includes(change.runtimeState ?? "") &&
-        ["failed", "stopped"].includes(agentState.agent().state))
+        (!change.runtimeState ||
+          ["ready", "paused", "failed", "stopped"].includes(change.runtimeState)) &&
+        ["completed", "idle", "failed", "stopped"].includes(agentState.agent().state))
     );
   };
   const latestRevision = () =>

@@ -417,6 +417,12 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
     failureCode = "failed";
     await publishPkg(output, true);
   } catch (cause) {
+    console.error("[kabiro] Wiki generation failed", {
+      projectID: claimedProjectID,
+      generationID,
+      failureCode,
+      error: cause instanceof Error ? cause.message : String(cause),
+    });
     failureCode = wikiGenerationFailureCode(cause, failureCode);
     if (!claimedProjectID) return;
     await updateCurrentGeneration(

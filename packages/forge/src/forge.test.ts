@@ -224,11 +224,38 @@ test("mergeFastForward 405 backoff, upsertFiles tree lookup, releases, caches, a
   expect([repoGets, fetches]).toEqual([1, 2]);
 
   const big = `+${"a".repeat(70_000)}`;
-  const prCli = mk(async (u) =>
-    String(u).includes("/99/")
-      ? S(404)
-      : J([{ filename: "b.ts", previous_filename: "a.ts", status: "renamed", patch: big }]),
-  );
+  const prCli = mk(async (u) => {
+    const url = String(u);
+    if (url.includes("/99/")) return S(404);
+    if (url.endsWith("/pulls/8/files?limit=50&page=1"))
+      return J([
+        { filename: "src/web.tsx", status: "modified", additions: 2, deletions: 1 },
+        { filename: "src/old.ts", status: "deleted", additions: 0, deletions: 1 },
+      ]);
+    if (url.endsWith("/pulls/8.diff"))
+      return new Response(
+        [
+          "diff --git a/src/web.tsx b/src/web.tsx",
+          "index 111..222 100644",
+          "--- a/src/web.tsx",
+          "+++ b/src/web.tsx",
+          "@@ -1,2 +1,3 @@",
+          " const a = 1;",
+          "-const b = 2;",
+          "+const b = 3;",
+          "+const c = 4;",
+          "diff --git a/src/old.ts b/src/old.ts",
+          "deleted file mode 100644",
+          "--- a/src/old.ts",
+          "+++ /dev/null",
+          "@@ -1 +0,0 @@",
+          "-export const dead = true;",
+          "",
+        ].join("\n"),
+        { status: 200, headers: { "content-type": "text/plain" } },
+      );
+    return J([{ filename: "b.ts", previous_filename: "a.ts", status: "renamed", patch: big }]);
+  });
   expect(await prCli.listPullRequestFiles(repo, 99)).toBeNull();
   const listed = await prCli.listPullRequestFiles(repo, 7);
   expect([
@@ -236,4 +263,11 @@ test("mergeFastForward 405 backoff, upsertFiles tree lookup, releases, caches, a
     listed?.files[0]?.truncated,
     listed?.files[0]?.patch.length,
   ]).toEqual(["a.ts", true, 64 * 1024]);
+  const fromDiff = await prCli.listPullRequestFiles(repo, 8);
+  expect(fromDiff?.files.map((f) => [f.filename, f.status, f.patch.includes("@@ ")])).toEqual([
+    ["src/web.tsx", "modified", true],
+    ["src/old.ts", "deleted", true],
+  ]);
+  expect(fromDiff?.files[0]?.patch).toContain("+const c = 4;");
+  expect(fromDiff?.files[1]?.patch).toContain("-export const dead = true;");
 });

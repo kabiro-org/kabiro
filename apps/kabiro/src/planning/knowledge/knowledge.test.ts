@@ -263,6 +263,16 @@ test("repository caches, search bounds, and forge binding", async () => {
     "https://git.example.com/kabiro/project.git",
     `https://forge.example/team/app/src/commit/${SHA}/docs/A%20guide.md`,
   ]);
+
+  files = Array.from({ length: 17 }, (_, i) => ({
+    path: `src/f${i}.ts`,
+    sha: `sha-${i}`,
+    size: 16,
+  }));
+  readImpl = async () => "export const x = 1;";
+  const bundle = await repo.sourceBundle("a", "c-16", []);
+  expect((await bundle.readFiles(files.slice(0, 16).map((f) => f.path))).length).toBe(16);
+  await expect(bundle.readFiles(files.map((f) => f.path))).rejects.toThrow("analysis bound");
 });
 
 test.each([

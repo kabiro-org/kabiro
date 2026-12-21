@@ -73,6 +73,7 @@ type PrFileRes = {
 const MAX_TREE = 100_000;
 const MAX_PR_FILES = 100;
 const MAX_PATCH_BYTES = 64 * 1024;
+const MAX_DIFF_BYTES = 4 * 1024 * 1024;
 const SHA_RE = /^[0-9a-f]{40}$/;
 const RETRY_DELAYS = [100, 150, 250, 400, 500] as const;
 const FILE_STATUS: Record<string, PullRequestFileStatus> = {
@@ -116,8 +117,41 @@ function toMirror(v: MirrorRes): RepositoryMirror {
   };
 }
 
-function toPrFile(raw: PrFileRes): PullRequestFile {
-  const patch = typeof raw.patch === "string" ? raw.patch : "";
+function decodeDiffPath(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (typeof parsed === "string") return parsed;
+    } catch {}
+  }
+  return trimmed;
+}
+
+function splitUnifiedDiff(diff: string): Map<string, string> {
+  const patches = new Map<string, string>();
+  for (const section of diff.split(/^diff --git /m).slice(1)) {
+    const hunkStart = section.indexOf("\n@@ ");
+    if (hunkStart === -1) continue;
+    const header = section.slice(0, hunkStart);
+    const plusMatch = /^\+\+\+ (?:b\/)?(.+)$/m.exec(header);
+    const minusMatch = /^--- (?:a\/)?(.+)$/m.exec(header);
+    const rawPath =
+      plusMatch?.[1] && plusMatch[1].trim() !== "/dev/null"
+        ? plusMatch[1]
+        : minusMatch?.[1] && minusMatch[1].trim() !== "/dev/null"
+          ? minusMatch[1]
+          : "";
+    if (!rawPath) continue;
+    const patch = section.slice(hunkStart + 1).replace(/\n$/, "");
+    if (patch) patches.set(decodeDiffPath(rawPath), patch);
+  }
+  return patches;
+}
+
+function toPrFile(raw: PrFileRes, fallbackPatch?: string): PullRequestFile {
+  const patch =
+    typeof raw.patch === "string" && raw.patch.length > 0 ? raw.patch : (fallbackPatch ?? "");
   const truncated = patch.length > MAX_PATCH_BYTES;
   const additions = Math.max(0, Math.trunc(raw.additions ?? 0));
   const deletions = Math.max(0, Math.trunc(raw.deletions ?? 0));
@@ -454,8 +488,30 @@ export function createForgejoClient(
           collected.push(...list);
           if (collected.length > MAX_PR_FILES || list.length < 50) break;
         }
+        const bounded = collected.slice(0, MAX_PR_FILES);
+        let fallbackPatches: Map<string, string> | undefined;
+        if (
+          bounded.some(
+            (f) =>
+              (!f.patch || f.patch.length === 0) &&
+              Math.max(0, Math.trunc(f.additions ?? 0)) +
+                Math.max(0, Math.trunc(f.deletions ?? 0)) >
+                0,
+          )
+        ) {
+          const diffRes = await nullOnNotFound(() =>
+            transport.response(`${repositoryPath(repo)}/pulls/${prNum}.diff`, {
+              headers: { accept: "text/plain" },
+            }),
+          ).catch(() => null);
+          if (diffRes) {
+            const rawDiff = await diffRes.text();
+            if (rawDiff.length > 0 && rawDiff.length <= MAX_DIFF_BYTES)
+              fallbackPatches = splitUnifiedDiff(rawDiff);
+          }
+        }
         return {
-          files: collected.slice(0, MAX_PR_FILES).map(toPrFile),
+          files: bounded.map((f) => toPrFile(f, fallbackPatches?.get(f.filename))),
           truncated: collected.length > MAX_PR_FILES,
         };
       }),

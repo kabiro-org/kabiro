@@ -163,6 +163,11 @@ export function createAgentDispatcher(deps: {
     const parsed = candidateReviewResultInput.safeParse(row?.result);
     const result = parsed.success ? parsed.data : null;
     const nextState = result?.verdict ?? "incomplete";
+    const hasBlockingFindings = Boolean(result?.findings.some((f) => f.severity === "blocking"));
+    const nextDeliveryState =
+      nextState === "passed" || (nextState === "incomplete" && !hasBlockingFindings)
+        ? "ready"
+        : "verifying";
     await database.db.transaction(async (tx) => {
       await tx
         .update(verification)
@@ -177,7 +182,7 @@ export function createAgentDispatcher(deps: {
         await tx
           .update(ticket)
           .set({
-            deliveryState: nextState === "passed" ? "ready" : "verifying",
+            deliveryState: nextDeliveryState,
             deliveryError: null,
             updatedAt: expression`now()`,
           })

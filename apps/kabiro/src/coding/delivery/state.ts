@@ -117,6 +117,18 @@ export type DiagnosisMeta = {
   kind?: DeliveryView["verificationFailureKind"];
   runtimeAttemptId?: string;
   jobs?: Array<{ id?: number; name?: string; stepName?: string; output?: string }>;
+  receipt?: {
+    jobs?: Array<{
+      id?: number;
+      name?: string;
+      status?: VerificationJobView["status"];
+      steps?: Array<{
+        number?: number;
+        name?: string;
+        status?: VerificationJobView["status"];
+      }>;
+    }>;
+  };
 } | null;
 
 export type ReviewResultShape = {
@@ -207,7 +219,11 @@ export function nextDeliveryAction(s: DeliveryState): NextDeliveryAction {
   )
     return { kind: "noop" };
   if (s.activeRun && s.activeRun.kind !== "review") return { kind: "noop" };
-  if (s.latestReview?.state === "incomplete") return { kind: "noop" };
+  if (
+    s.latestReview?.state === "incomplete" &&
+    (s.latestReview.hasBlockingFindings || s.deliveryState === "ready")
+  )
+    return { kind: "noop" };
   return { kind: "verify-and-review" };
 }
 
@@ -264,9 +280,53 @@ export const listReconcilableChanges = (db: DbExecutor) =>
       )
     ORDER BY t.created_at ASC, t.id ASC`);
 
+const JOB_STATUSES = new Set<VerificationJobView["status"]>([
+  "success",
+  "failure",
+  "cancelled",
+  "skipped",
+  "pending",
+  "unknown",
+]);
+const jobStatus = (v: unknown): VerificationJobView["status"] =>
+  typeof v === "string" && JOB_STATUSES.has(v as VerificationJobView["status"])
+    ? (v as VerificationJobView["status"])
+    : "unknown";
+
 export function extractVerificationJobs(
   diagnosis: DiagnosisMeta | null | undefined,
 ): VerificationJobView[] | undefined {
+  const failuresById = new Map<number, { stepName?: string; output?: string }>();
+  for (const raw of diagnosis?.jobs ?? []) {
+    if (typeof raw.id === "number" && raw.id > 0)
+      failuresById.set(raw.id, {
+        ...(raw.stepName ? { stepName: raw.stepName } : {}),
+        ...(raw.output ? { output: raw.output } : {}),
+      });
+  }
+  if (diagnosis?.receipt?.jobs?.length) {
+    const fromReceipt = diagnosis.receipt.jobs.flatMap((raw): VerificationJobView[] => {
+      if (typeof raw.id !== "number" || raw.id <= 0 || typeof raw.name !== "string" || !raw.name)
+        return [];
+      const fail = failuresById.get(raw.id);
+      const steps = (raw.steps ?? []).flatMap((s) =>
+        typeof s.number === "number" && typeof s.name === "string" && s.name.length > 0
+          ? [{ number: s.number, name: s.name, status: jobStatus(s.status) }]
+          : [],
+      );
+      return [
+        {
+          id: raw.id,
+          name: raw.name,
+          status: jobStatus(raw.status),
+          steps,
+          ...(fail?.stepName ? { failedStepName: fail.stepName } : {}),
+          ...(fail?.output ? { failureOutput: fail.output } : {}),
+        },
+      ];
+    });
+    if (fromReceipt.length > 0) return fromReceipt;
+  }
   if (!diagnosis?.jobs?.length) return undefined;
   const diagnosed = diagnosis.jobs.flatMap((raw): VerificationJobView[] =>
     typeof raw.id === "number" && raw.id > 0 && typeof raw.name === "string" && raw.name.length > 0

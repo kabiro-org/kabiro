@@ -310,7 +310,7 @@ export function createKnowledgeRepository(database: KnowledgeDatabase, reader: R
 
     async function readFiles(paths: string[]) {
       const boundErr = "Wiki source read is unavailable or exceeds its analysis bound";
-      if (paths.length > 8) throw new Error(boundErr);
+      if (paths.length > 16) throw new Error(boundErr);
       const missing: RepositoryFile[] = [];
       let [projBytes, projReads] = [bytes, read.size];
       for (const p of new Set(paths)) {

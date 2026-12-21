@@ -319,6 +319,13 @@ test(
           VALUES(${verID},${f.changeID},${revision},1,1,${f.userID},${uid()},'secret-ver-token','ver-job')`;
           const verAttempt = await runtime.startVerification(verID, f.userID);
           expect(verAttempt?.state).toBe("starting");
+          const verActorName = ephemeralActors.get(verID)?.actorName;
+          const verActorsBefore = store.creates.get("Actor") ?? 0;
+          await runtime.startVerification(verID, f.userID);
+          expect([ephemeralActors.get(verID)?.actorName, store.creates.get("Actor") ?? 0]).toEqual([
+            verActorName,
+            verActorsBefore,
+          ]);
           expect(JSON.stringify(ephemeralActors.get(verID)?.spec ?? {})).not.toContain(
             "secret-ver-token",
           );

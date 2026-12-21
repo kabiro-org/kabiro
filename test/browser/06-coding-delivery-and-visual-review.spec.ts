@@ -71,10 +71,26 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
     WHERE id = ${ticketID}`;
   await sql`
     INSERT INTO kabiro.verification (
-      id, ticket_id, commit_sha, pr_number, state, summary, created_by, completed_at,
+      id, ticket_id, commit_sha, pr_number, state, summary, diagnosis, created_by, completed_at,
       review_id, review_state, review_result, review_scenarios
     ) VALUES (
-      ${verificationID}, ${ticketID}, ${headSha}, 7, 'succeeded', 'All 18 checks passed.', ${session.userID}, now(),
+      ${verificationID}, ${ticketID}, ${headSha}, 7, 'succeeded', 'All 18 checks passed.',
+      ${JSON.stringify({
+        receipt: {
+          jobs: [
+            {
+              id: 3,
+              name: "verify",
+              status: "success",
+              steps: [
+                { number: 0, name: "Set up job", status: "success" },
+                { number: 1, name: "Run checkout checks", status: "success" },
+              ],
+            },
+          ],
+        },
+      })}::text::jsonb,
+      ${session.userID}, now(),
       ${reviewID}, 'passed',
       ${JSON.stringify({
         verdict: "passed",
@@ -122,6 +138,30 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
           status: "passed",
           expected: "Shows 400 validation error.",
           observed: "Validation banner shown.",
+        },
+        {
+          id: "keyboard-submit",
+          title: "Keyboard submit keeps button focus intact",
+          category: "boundary",
+          observationKind: "app",
+          startedAt: "2026-12-21T10:00:09Z",
+          mediaStartedMs: 9_000,
+          mediaSessionId: browserSessionID,
+          status: "passed",
+          expected: "Enter submits without losing focus.",
+          observed: "Focus remained on submit button.",
+        },
+        {
+          id: "reload-receipt",
+          title: "Reload preserves saved checkout receipt",
+          category: "normal",
+          observationKind: "app",
+          startedAt: "2026-12-21T10:00:10Z",
+          mediaStartedMs: 10_000,
+          mediaSessionId: browserSessionID,
+          status: "passed",
+          expected: "Reload shows persisted receipt.",
+          observed: "Receipt #42 stayed visible.",
         },
       ])}::text::jsonb
     )`;
@@ -266,6 +306,25 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
   const focusBtn = reviewPanel.getByRole("button", { name: "Toggle focus camera zoom" });
   const cameraViewport = reviewPanel.locator(".review-camera-viewport");
   await expect(focusBtn).toBeEnabled();
+  // Ensure player transport controls never overflow horizontally past the recording container.
+  const overflowCheck = await reviewPanel.evaluate((el) => {
+    const rec = el.querySelector(".review-recording");
+    const transport = el.querySelector(".review-transport");
+    const comment = el.querySelector(".review-comment-fab");
+    if (!rec || !transport || !comment) return null;
+    const rr = rec.getBoundingClientRect();
+    const tr = transport.getBoundingClientRect();
+    const cr = comment.getBoundingClientRect();
+    return {
+      recOverflow: rec.scrollWidth - rec.clientWidth,
+      transportRightDelta: Math.round(tr.right - rr.right),
+      commentRightDelta: Math.round(cr.right - rr.right),
+    };
+  });
+  expect(overflowCheck).not.toBeNull();
+  expect(overflowCheck?.recOverflow ?? 999).toBeLessThanOrEqual(2);
+  expect(overflowCheck?.transportRightDelta ?? 999).toBeLessThanOrEqual(2);
+  expect(overflowCheck?.commentRightDelta ?? 999).toBeLessThanOrEqual(2);
   await expect(focusBtn).toHaveAttribute("aria-pressed", "true");
   await expect(focusBtn).toHaveText("Focus");
   await timeline.fill("2");
@@ -360,11 +419,13 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
   // Test file must stay expanded after posting comment (no SSE reset regression).
   await expect(codePanel.getByText("replays return original receipt")).toBeVisible();
 
-  // Open Checks drawer and verify verification details and verified criteria.
-  await codePanel.getByRole("button", { name: "CI passed" }).click();
+  // Open Checks drawer and verify verification jobs, steps, and verified criteria.
+  await codePanel.getByRole("button", { name: /1 check passed|CI passed/ }).click();
   const checksDrawer = page.getByRole("complementary", { name: "CI checks and verification" });
   await expect(checksDrawer).toBeVisible();
   await expect(checksDrawer.getByText("All 18 checks passed.")).toBeVisible();
+  await checksDrawer.getByRole("button", { name: /verify/ }).click();
+  await expect(checksDrawer.getByText("Run checkout checks")).toBeVisible();
   await codePanel.getByRole("button", { name: "1/1 criteria verified" }).click();
   await expect(
     checksDrawer.getByText("Duplicate checkout requests return the original receipt."),

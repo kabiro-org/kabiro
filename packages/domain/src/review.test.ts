@@ -21,14 +21,17 @@ test("candidate review instructions, tools, calls, refs, and verdict invariants"
     specification: "Run checks.",
   });
   for (const s of [
-    `Successful protected Forgejo Verification ${vid}`,
-    "Inspect the immutable protected workflow",
+    "CI checks have already passed for this commit",
+    "Inspect the workflow file",
     "CI alone",
     "review_scenario and review_scenario_result",
     "no shell",
-    "Group duplicate symptoms",
+    "root cause",
+    "Never mention internal UUIDs",
   ])
     expect(ins).toContain(s);
+  expect(ins).not.toContain(vid);
+  expect(ins).not.toContain("Protected Forgejo Verification");
   expect(ins.split(/\s+/).length).toBeLessThan(500);
 
   const tool = (n: string) => R.candidateReviewToolCatalogue.find((t) => t.name === n);

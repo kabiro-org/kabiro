@@ -69,8 +69,6 @@ async function candidateReviewFixture() {
     verificationID,
     reviewID,
     async activeReview(targetID: string = reviewID) {
-      if (!activeRuns.hasActiveChange(owned.changeID))
-        await sql`UPDATE kabiro.ticket SET delivery_state='verifying', updated_at=now() WHERE id=${owned.changeID} AND delivery_state='reviewing'`;
       const prepared = await prepareReviewRun(
         database,
         owned.changeID,

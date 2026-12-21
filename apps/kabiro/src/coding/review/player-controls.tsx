@@ -130,9 +130,9 @@ export function ReviewPlayerControls(props: {
   };
 
   return (
-    <fieldset class="review-player-controls border-0 m-0 pt-0.5 px-0 pb-0 min-w-0">
+    <fieldset class="review-player-controls border-0 m-0 pt-0.5 px-0 pb-0 w-full min-w-0">
       <legend class="sr-only">{t("workspace.playerControlsLegend")}</legend>
-      <div class="review-transport flex items-center gap-1 min-w-0 @max-[30rem]/review-recording:flex-wrap @max-[30rem]/review-recording:gap-y-1 @max-[30rem]/review-recording:gap-x-1">
+      <div class="review-transport flex items-center gap-1 min-w-0 @max-[34rem]/review-recording:flex-wrap @max-[34rem]/review-recording:gap-y-1 @max-[34rem]/review-recording:gap-x-1">
         <TransportButton
           class="review-play"
           icon={pb().paused ? "play" : "pause"}
@@ -155,7 +155,7 @@ export function ReviewPlayerControls(props: {
             onClick={() => jump(1)}
           />
         </Show>
-        <div class="review-timeline flex-1 min-w-12 relative h-10 mx-2 @max-[30rem]/review-recording:-order-1 @max-[30rem]/review-recording:basis-full @max-[30rem]/review-recording:mx-2">
+        <div class="review-timeline flex-1 min-w-12 relative h-10 mx-2 @max-[34rem]/review-recording:-order-1 @max-[34rem]/review-recording:basis-full @max-[34rem]/review-recording:mx-2">
           <div
             class="review-timeline-track absolute inset-x-0 top-2 h-1 rounded-pill bg-[color-mix(in_srgb,var(--color-ink)_14%,transparent)] pointer-events-none"
             aria-hidden="true"
@@ -232,7 +232,7 @@ export function ReviewPlayerControls(props: {
           </div>
         </div>
         <span
-          class="review-clock ms-1 text-xs whitespace-nowrap tabular-nums @max-[30rem]/review-recording:ms-2 [&>span]:text-ink-muted"
+          class="review-clock ms-1 text-xs whitespace-nowrap tabular-nums @max-[34rem]/review-recording:ms-2 [&>span]:text-ink-muted"
           aria-live="off"
         >
           {reviewTime(pb().time, precise())} <span>/ {reviewTime(pb().duration, precise())}</span>
@@ -312,10 +312,10 @@ export function RecordingScenarioSummary(props: {
 
   return (
     <Show when={props.view.scenarios.length > 0}>
-      <div class="review-chapter-strip-wrap flex flex-col gap-1.5 mt-0.5">
+      <div class="review-chapter-strip-wrap flex flex-col gap-1.5 mt-0.5 min-w-0">
         <fieldset
           ref={stripEl}
-          class="review-chapter-strip flex flex-nowrap items-center gap-1.5 m-0 px-0 py-0.5 border-0 overflow-x-auto [scrollbar-width:thin]"
+          class="review-chapter-strip flex flex-nowrap items-center gap-1.5 m-0 px-0 py-0.5 border-0 w-full min-w-0 max-w-full overflow-x-auto [scrollbar-width:thin]"
           aria-label={t("workspace.recordingChaptersAria")}
         >
           <legend class="sr-only">{t("workspace.recordingChaptersAria")}</legend>

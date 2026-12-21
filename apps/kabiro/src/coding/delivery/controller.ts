@@ -493,6 +493,9 @@ export function createDeliveryController(
     state.latestReview = makeReviewSummary(created[0].id, created[0].state, created[0].result);
   }
 
+  const isReviewReady = (r: NonNullable<DeliveryState["latestReview"]>) =>
+    r.state === "passed" || (r.state === "incomplete" && !r.hasBlockingFindings);
+
   async function ensureCandidateReview(state: DeliveryState): Promise<void> {
     const v = state.verification;
     if (v?.state !== "succeeded" || !(await checks.cleanupConfirmed(v.id))) return;
@@ -505,7 +508,7 @@ export function createDeliveryController(
       review.state = "running";
       return;
     }
-    if (review.state === "passed") {
+    if (isReviewReady(review)) {
       await transitionDeliveryState(state.id, "ready", ["verifying", "reviewing"]);
       if (state.deliveryState === "verifying" || state.deliveryState === "reviewing")
         state.deliveryState = "ready";

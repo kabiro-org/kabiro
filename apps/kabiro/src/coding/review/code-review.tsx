@@ -143,8 +143,15 @@ export function CodeReviewPanel(props: {
   const [searchQuery, setSearchQuery] = createSignal("");
   const [activeFile, setActiveFile] = createSignal<string | undefined>(undefined);
 
-  const diffQuery = createAsyncRead<ChangeCodeDiff, { id: string; sha: string }>({
-    scope: () => (props.changeID ? { id: props.changeID, sha: props.headSha ?? "" } : undefined),
+  const diffQuery = createAsyncRead<ChangeCodeDiff, { id: string; sha: string; pr: number }>({
+    scope: () =>
+      props.changeID
+        ? {
+            id: props.changeID,
+            sha: props.headSha ?? "",
+            pr: props.delivery?.pullRequestNumber ?? 0,
+          }
+        : undefined,
     fetch: (s, signal) => getChangeDiff({ data: s.id, ...(signal ? { signal } : {}) }),
     fallbackError: t("workspace.codeDiffLoadFailed"),
   });

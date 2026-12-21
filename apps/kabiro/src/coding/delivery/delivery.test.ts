@@ -81,6 +81,35 @@ test.each<{
       },
     ],
   },
+  {
+    name: "extracts passed receipt jobs with steps",
+    diagnosis: {
+      receipt: {
+        jobs: [
+          {
+            id: 3,
+            name: "verify",
+            status: "success",
+            steps: [
+              { number: 0, name: "Set up job", status: "success" },
+              { number: 1, name: "Check the starter", status: "success" },
+            ],
+          },
+        ],
+      },
+    },
+    expected: [
+      {
+        id: 3,
+        name: "verify",
+        status: "success",
+        steps: [
+          { number: 0, name: "Set up job", status: "success" },
+          { number: 1, name: "Check the starter", status: "success" },
+        ],
+      },
+    ],
+  },
 ])("extractVerificationJobs: $name", ({ diagnosis, expected }) => {
   expect(extractVerificationJobs(diagnosis)).toEqual(expected);
 });

@@ -347,18 +347,6 @@ export function TicketDocumentHeader(props: {
           </button>
         </div>
       </Show>
-      <Show
-        when={
-          props.workspace.change &&
-          props.implementationRevision?.approvedAt &&
-          canEdit() &&
-          props.draft.editing()
-        }
-      >
-        <p class="ticket-document-revision-note m-0 text-xs text-ink-muted">
-          {t("tickets.revisionSaveNote")}
-        </p>
-      </Show>
     </header>
   );
 }

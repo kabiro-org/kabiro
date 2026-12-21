@@ -16,7 +16,11 @@ import { admitComputeIn, policyIn } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { withRuntimeSingleflight } from "../../shared/singleflight";
 import { resolveRepositoryRevision } from "./git-http";
-import type { createSubstrateLifecycle, WorkspaceActorRow } from "./substrate";
+import {
+  type createSubstrateLifecycle,
+  ephemeralActors,
+  type WorkspaceActorRow,
+} from "./substrate";
 import {
   applyProjectExecutionPolicy,
   freshActorName,
@@ -540,17 +544,21 @@ export function createSubstrateProvisioner(deps: {
           actorTemplatePath: string;
           revision: string;
           ticketID: string | null;
+          actorName: string | null;
+          actorState: string | null;
         }>(
           kind === "verification"
             ? expression`
                 SELECT p.repository_url AS repository, p.actor_template_path AS "actorTemplatePath",
-                  v.commit_sha AS revision, v.ticket_id AS "ticketID"
+                  v.commit_sha AS revision, v.ticket_id AS "ticketID",
+                  v.actor_name AS "actorName", v.actor_state AS "actorState"
                 FROM kabiro.verification v JOIN kabiro.ticket t ON t.id = v.ticket_id JOIN kabiro.project p ON p.id = t.project_id
                 WHERE v.id = ${ownerID} AND t.project_id = ${projectID}
                   AND t.trashed_at IS NULL AND v.state IN ('pending', 'runner-starting', 'running')`
             : expression`
                 SELECT p.repository_url AS repository, p.actor_template_path AS "actorTemplatePath",
-                  r.commit_sha AS revision, NULL AS "ticketID"
+                  r.commit_sha AS revision, NULL AS "ticketID",
+                  r.actor_name AS "actorName", r.actor_state AS "actorState"
                 FROM kabiro.project_release r JOIN kabiro.project p ON p.id = r.project_id
                 WHERE r.id = ${ownerID} AND r.project_id = ${projectID} AND r.state = 'running' AND r.ended_at IS NULL`,
         );
@@ -563,6 +571,10 @@ export function createSubstrateProvisioner(deps: {
           );
         return row;
       });
+      const activeActorName =
+        scope.actorName && (scope.actorState === "starting" || scope.actorState === "ready")
+          ? scope.actorName
+          : ephemeralActors.get(ownerID)?.actorName;
       const prepared = await prepareActorTemplateAndSpec(db, {
         projectID,
         repository: scope.repository,
@@ -582,7 +594,7 @@ export function createSubstrateProvisioner(deps: {
         ticketID: scope.ticketID,
         revision: scope.revision,
         repository: scope.repository,
-        actorName: freshActorName(ownerID),
+        actorName: activeActorName ?? freshActorName(ownerID),
         spec: prepared.spec,
         template: prepared.template,
       });

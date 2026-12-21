@@ -427,7 +427,7 @@ export function RecordingStage(props: {
             isComplete() || props.state.showRecordingComposer || props.view.scenarios.length > 0
           }
         >
-          <div class="review-stage-footer grid gap-2 pt-2">
+          <div class="review-stage-footer grid grid-cols-[minmax(0,1fr)] gap-2 pt-2 min-w-0">
             <Show when={isComplete()}>
               <ReviewPlayerControls
                 view={props.view}
