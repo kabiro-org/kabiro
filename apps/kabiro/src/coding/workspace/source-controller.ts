@@ -9,7 +9,6 @@ import {
 import { readBoundedRequestBody } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import { ensureWorkspaceRecord, type RuntimeHub } from "../runtime/api";
-import { isRuntimeAsleepState, isRuntimeStartingState } from "../runtime/contracts";
 
 const SOURCE_OPERATIONS = new Set(
   "stat list files read write mkdir rename delete search events".split(" "),
@@ -122,8 +121,7 @@ async function buildAdmittedSourceRequest(
 
 export function createWorkspaceSourceController(
   database: ReturnType<typeof createDatabase>,
-  hub: Pick<RuntimeHub, "sourceConnected" | "ready" | "request"> &
-    Partial<Pick<RuntimeHub, "waitForUpdate">>,
+  hub: Pick<RuntimeHub, "sourceConnected" | "ready" | "request">,
   options?: {
     wakeForAccess?(
       workspaceID: string,
@@ -150,7 +148,7 @@ export function createWorkspaceSourceController(
     const ready = Boolean(
       current.attemptReadable && current.attemptID && hub.sourceConnected(current.attemptID),
     );
-    const preparing = isRuntimeStartingState(current.attemptState);
+    const preparing = current.attemptState === "starting";
     const paused =
       !current.attemptID || current.attemptState === "paused" || current.attemptState === "stopped";
     return {
@@ -201,51 +199,54 @@ export function createWorkspaceSourceController(
     return ensure(workspaceID, userID);
   }
 
-  function assertTargetReady(
-    current: AuthorizedWorkspaceRow,
-    resumedAttemptID: string | undefined,
+  const disconnectedError = (
+    state: string | null,
+    resumed: string | undefined,
     mutation: boolean,
-  ): string {
-    const attemptID = resumedAttemptID ?? current.attemptID;
-    if (!attemptID)
-      throw new CommandError(
-        "unavailable",
-        "Native Source is not initialized; compute was not started",
-      );
-    const connected =
-      (resumedAttemptID !== undefined || current.attemptReadable) && hub.sourceConnected(attemptID);
-    if (!mutation) {
-      if (!connected)
-        throw new CommandError("unavailable", "Actor Source is not ready; compute was not started");
-      return attemptID;
-    }
-    if (resumedAttemptID === undefined && isRuntimeAsleepState(current.attemptState))
-      throw new CommandError(
-        "unavailable",
-        "Compute is not resumed. Keep your editor buffer and retry after it settles.",
-      );
-    if (resumedAttemptID && !connected)
-      throw new CommandError(
-        "conflict",
-        "Source resume is unconfirmed or Workspace compute changed. Keep your editor buffer.",
-      );
-    if (!connected)
-      throw new CommandError(
-        "unavailable",
-        "Current files are still connecting. Your editor buffer and writing authority are retained.",
-      );
-    return attemptID;
-  }
+  ) =>
+    new CommandError(
+      resumed && mutation ? "conflict" : "unavailable",
+      !mutation
+        ? "Actor Source is not ready; compute was not started"
+        : !resumed && state === "paused"
+          ? "Compute is not resumed. Keep your editor buffer and retry after it settles."
+          : resumed
+            ? "Source resume is unconfirmed or Workspace compute changed. Keep your editor buffer."
+            : "Current files are still connecting. Your editor buffer and writing authority are retained.",
+    );
 
-  const classifyWakeKind = (current: AuthorizedWorkspaceRow) =>
-    current.attemptState === "paused"
-      ? "paused"
-      : !current.attemptID || current.attemptState === "stopped"
-        ? "stopped"
-        : current.attemptState === "starting" &&
-            (!current.attemptReadable || !hub.sourceConnected(current.attemptID))
-          ? "starting"
-          : "ready";
+  async function wakeWorkspaceSource(
+    current: AuthorizedWorkspaceRow,
+    workspaceID: string,
+    userID: string,
+    mutation: boolean,
+    wakeCompute: boolean,
+    controller: AbortController,
+  ) {
+    if (!wakeCompute)
+      throw new CommandError(
+        "unavailable",
+        current.attemptState === "paused"
+          ? "Workspace compute is paused. Resume compute to synchronize shared editing. Your buffer is retained."
+          : "Workspace compute is stopped. Start compute to access its files.",
+      );
+    if (!options?.wakeForAccess)
+      throw new CommandError(
+        "unavailable",
+        "Resume this Workspace to access its current files. Your editor buffer is retained.",
+      );
+    assertOpen(controller);
+    pendingWakes.add(controller);
+    try {
+      return (
+        (await options.wakeForAccess(workspaceID, userID, controller.signal, mutation, current)) ??
+        current.attemptID ??
+        undefined
+      );
+    } finally {
+      pendingWakes.delete(controller);
+    }
+  }
 
   async function resolveForwardTarget(
     workspaceID: string,
@@ -261,43 +262,27 @@ export function createWorkspaceSourceController(
       { workspaceID, userID },
       { write: mutation, attempt: "latest" },
     );
-    const wakeKind = classifyWakeKind(current);
-    let resumedAttemptID: string | undefined;
-    if (
-      operation !== "events" &&
-      wakeKind !== "ready" &&
-      !(wakeKind === "starting" && (!wakeCompute || !options?.wakeForAccess))
-    ) {
-      if (!wakeCompute)
-        throw new CommandError(
-          "unavailable",
-          wakeKind === "paused"
-            ? "Workspace compute is paused. Resume compute to synchronize shared editing. Your buffer is retained."
-            : "Workspace compute is stopped. Start compute to access its files.",
-        );
-      if (!options?.wakeForAccess)
-        throw new CommandError(
-          "unavailable",
-          "Resume this Workspace to access its current files. Your editor buffer is retained.",
-        );
-      assertOpen(controller);
-      pendingWakes.add(controller);
-      try {
-        const woken = await options.wakeForAccess(
-          workspaceID,
-          userID,
-          controller.signal,
-          mutation,
-          current,
-        );
-        resumedAttemptID = woken ?? current.attemptID ?? undefined;
-      } finally {
-        pendingWakes.delete(controller);
-      }
-      assertOpen(controller);
-    }
-    const attemptID = assertTargetReady(current, resumedAttemptID, mutation);
+    const liveConnected = Boolean(
+      current.attemptID && current.attemptReadable && hub.sourceConnected(current.attemptID),
+    );
+    const needsWake =
+      !current.attemptID ||
+      current.attemptState === "paused" ||
+      current.attemptState === "stopped" ||
+      (current.attemptState === "starting" && wakeCompute && Boolean(options?.wakeForAccess));
+    const resumed =
+      operation !== "events" && !liveConnected && needsWake
+        ? await wakeWorkspaceSource(current, workspaceID, userID, mutation, wakeCompute, controller)
+        : undefined;
     assertOpen(controller);
+    const attemptID = resumed ?? current.attemptID;
+    if (!attemptID)
+      throw new CommandError(
+        "unavailable",
+        "Native Source is not initialized; compute was not started",
+      );
+    if (!((resumed !== undefined || current.attemptReadable) && hub.sourceConnected(attemptID)))
+      throw disconnectedError(current.attemptState, resumed, mutation);
     return { projectID: current.projectID, attemptID };
   }
 

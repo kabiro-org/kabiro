@@ -1,7 +1,6 @@
 export {
   createDefaultModelConnections,
   createModelConnections,
-  createModelService,
   createOpenBaoModelSecrets,
   installationPlanningConnection,
   readRoleConnectionReference,

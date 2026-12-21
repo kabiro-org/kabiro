@@ -1,58 +1,11 @@
 import { z } from "zod";
 
-type PendingRpcEntry<T, Meta = undefined> = {
-  meta: Meta;
-  promise: Promise<T>;
-  resolve(value: T): void;
+type PendingRpc = {
+  promise: Promise<unknown>;
+  resolve(value: unknown): void;
   reject(error: Error): void;
   timer: ReturnType<typeof setTimeout>;
 };
-
-function createPendingRpcMap<T, Meta = undefined>() {
-  const entries = new Map<string, PendingRpcEntry<T, Meta>>();
-  const remove = (id: string, expected?: PendingRpcEntry<T, Meta>) => {
-    const entry = entries.get(id);
-    if (!entry || (expected && entry !== expected)) return undefined;
-    entries.delete(id);
-    clearTimeout(entry.timer);
-    return entry;
-  };
-  return {
-    add(id: string, meta: Meta, timeoutMS: number, timeoutMessage: string) {
-      if (entries.has(id)) throw new Error("Duplicate pending RPC id");
-      const { promise, resolve, reject } = Promise.withResolvers<T>();
-      const entry: PendingRpcEntry<T, Meta> = {
-        meta,
-        promise,
-        resolve,
-        reject,
-        timer: setTimeout(() => {
-          if (remove(id, entry)) reject(new Error(timeoutMessage));
-        }, timeoutMS),
-      };
-      entries.set(id, entry);
-      return entry;
-    },
-    take(id: string) {
-      return remove(id);
-    },
-    cancel(id: string, error?: Error, expected?: PendingRpcEntry<T, Meta>) {
-      const entry = remove(id, expected);
-      if (entry && error) entry.reject(error);
-    },
-    resolve(id: string, value: T) {
-      remove(id)?.resolve(value);
-    },
-    reject(id: string, error: Error) {
-      remove(id)?.reject(error);
-    },
-    failAll(error: Error) {
-      for (const [id, entry] of [...entries]) {
-        if (remove(id, entry)) entry.reject(error);
-      }
-    },
-  };
-}
 
 // Concrete process boundary to the official generated gRPC client. Vendor
 // protobuf types stay here, never in the Workspace/Attempt domain.
@@ -147,7 +100,7 @@ async function readTextStream(stream: unknown, onChunk: (chunk: string) => boole
 
 class PersistentSubstrateBridge {
   readonly #bridge: string;
-  readonly #pending = createPendingRpcMap<unknown>();
+  readonly #pending = new Map<string, PendingRpc>();
   readonly #onClose: () => void;
   #child: ReturnType<typeof Bun.spawn> | null = null;
   #stderr = "";
@@ -156,6 +109,18 @@ class PersistentSubstrateBridge {
   constructor(bridge: string, onClose: () => void) {
     this.#bridge = bridge;
     this.#onClose = onClose;
+  }
+
+  #take(id: string, expected?: PendingRpc) {
+    const entry = this.#pending.get(id);
+    if (!entry || (expected && entry !== expected)) return undefined;
+    this.#pending.delete(id);
+    clearTimeout(entry.timer);
+    return entry;
+  }
+
+  #failAll(error: Error) {
+    for (const [id, entry] of [...this.#pending]) this.#take(id, entry)?.reject(error);
   }
 
   #ensureStarted() {
@@ -175,7 +140,7 @@ class PersistentSubstrateBridge {
     void this.#readStdout(child.stdout);
     void child.exited.then((exit) => {
       if (this.#child === child) this.#child = null;
-      this.#pending.failAll(
+      this.#failAll(
         new Error(
           `Native persistent control bridge exited (${exit}): ${this.#stderr.slice(0, 300)}`,
         ),
@@ -209,7 +174,7 @@ class PersistentSubstrateBridge {
     try {
       frame = JSON.parse(line) as typeof frame;
     } catch {
-      this.#pending.failAll(new Error("Native control bridge emitted an invalid frame"));
+      this.#failAll(new Error("Native control bridge emitted an invalid frame"));
       this.close();
       return;
     }
@@ -221,18 +186,18 @@ class PersistentSubstrateBridge {
           typeof frame.error.code !== "string" ||
           typeof frame.error.message !== "string"))
     ) {
-      this.#pending.failAll(new Error("Native control bridge emitted an unexpected frame"));
+      this.#failAll(new Error("Native control bridge emitted an unexpected frame"));
       this.close();
       return;
     }
     if (typeof frame.id !== "string" || !frame.id) {
       // An ID-less error frame (e.g. a decode error) must not kill unrelated in-flight RPCs.
       if (frame.error) return;
-      this.#pending.failAll(new Error("Native control bridge emitted an unexpected frame"));
+      this.#failAll(new Error("Native control bridge emitted an unexpected frame"));
       this.close();
       return;
     }
-    const entry = this.#pending.take(frame.id);
+    const entry = this.#take(frame.id);
     if (!entry) return;
     if (frame.error) {
       entry.reject(
@@ -269,16 +234,20 @@ class PersistentSubstrateBridge {
       return Promise.reject(new Error("Native control bridge stdin is unavailable"));
     const id = crypto.randomUUID();
     const timeoutMs = clampTimeoutMs(method, options?.timeoutMs);
-    const entry = this.#pending.add(
-      id,
-      undefined,
-      timeoutMs + BRIDGE_TIMEOUT_HEADROOM_MS,
-      `Native control RPC ${method} timed out`,
-    );
+    const { promise, resolve, reject } = Promise.withResolvers<unknown>();
+    const entry: PendingRpc = {
+      promise,
+      resolve,
+      reject,
+      timer: setTimeout(() => {
+        this.#take(id, entry)?.reject(new Error(`Native control RPC ${method} timed out`));
+      }, timeoutMs + BRIDGE_TIMEOUT_HEADROOM_MS),
+    };
+    this.#pending.set(id, entry);
     const onAbort = signal
       ? () => {
           this.#sendCancel(id);
-          this.#pending.cancel(id, abortError(signal, method), entry);
+          this.#take(id, entry)?.reject(abortError(signal, method));
         }
       : undefined;
     if (signal && onAbort) {
@@ -292,7 +261,7 @@ class PersistentSubstrateBridge {
       stdin.write(`${JSON.stringify({ id, timeoutMs, ...connection, method, request })}\n`);
       void stdin.flush();
     } catch (cause) {
-      this.#pending.cancel(id, cause instanceof Error ? cause : new Error(String(cause)), entry);
+      this.#take(id, entry)?.reject(cause instanceof Error ? cause : new Error(String(cause)));
     }
     return entry.promise;
   }
@@ -317,7 +286,7 @@ class PersistentSubstrateBridge {
         void child.exited.finally(() => clearTimeout(killTimer));
       }
     }
-    this.#pending.failAll(new Error("Native control bridge closed"));
+    this.#failAll(new Error("Native control bridge closed"));
   }
 }
 
@@ -409,10 +378,6 @@ type DeleteResourceOptions = SubstrateCallOptions & {
   throwOnError?: boolean | undefined;
 };
 
-type DeleteActorOptions = DeleteResourceOptions & {
-  onObserved?: ((actor: NativeActor) => Promise<void>) | undefined;
-};
-
 export const isNativeActor = (value: unknown): value is NativeActor =>
   typeof value === "object" &&
   value !== null &&
@@ -451,7 +416,7 @@ export type SubstrateControl = {
     mode?: NativeSuspendMode,
     options?: SubstrateCallOptions,
   ): Promise<NativeActor | null>;
-  deleteActor(ref: NativeResourceRef, options?: DeleteActorOptions): Promise<boolean>;
+  deleteActor(ref: NativeResourceRef, options?: DeleteResourceOptions): Promise<boolean>;
   ensureActorEgressPolicy(
     ref: NativeResourceRef,
     rules: NativeEgressRule[],
@@ -512,7 +477,7 @@ async function optimisticDelete<T extends { metadata?: { uid?: unknown; version?
   getMethod: string,
   deleteMethod: string,
   req: Record<string, unknown>,
-  options?: DeleteResourceOptions & { onObserved?: ((existing: T) => Promise<void>) | undefined },
+  options?: DeleteResourceOptions,
 ): Promise<boolean> {
   const rpcOpts =
     options?.signal || options?.timeoutMs !== undefined
@@ -532,10 +497,9 @@ async function optimisticDelete<T extends { metadata?: { uid?: unknown; version?
     }
     const existing = await optionalRPC<T>(call, getMethod, req, rpcOpts);
     if (!existing) return true;
-    await options?.onObserved?.(existing);
     const meta = existing.metadata;
     if (typeof meta?.uid !== "string" || typeof meta?.version !== "string") return false;
-    if (options?.uid && !options.onObserved && meta.uid !== options.uid) return true;
+    if (options?.uid && meta.uid !== options.uid) return true;
     await del(meta.uid, meta.version);
     return true;
   } catch (cause) {

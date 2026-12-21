@@ -20,12 +20,12 @@ import {
 } from "../../agents/agent/triggers";
 import { createVerificationTools } from "../../agents/agent/verification-tools";
 import { createOpenBaoModelSecrets, readRoleConnectionReference } from "../../agents/models/api";
-import { createModelConnections, createModelService } from "../../agents/models/connections";
+import { createModelConnections } from "../../agents/models/connections";
 import { createModelSettingsController } from "../../agents/models/controller";
 import { createModelRelay } from "../../agents/models/relay";
 import { clarifyProjectInput } from "../../agents/orchestrator/api";
 import { createProjectAgentController } from "../../agents/orchestrator/controller";
-import { createConversationService } from "../../agents/orchestrator/service";
+import { projectResponseStream } from "../../agents/orchestrator/response-stream";
 import { createSkillController } from "../../agents/skills/controller";
 import { createBootstrapService, createInitialPlanningReader } from "../../app/bootstrap/service";
 import { createDeliveryController } from "../../coding/delivery/controller";
@@ -40,8 +40,8 @@ import { createReviewMediaRoutes } from "../../coding/review/media-routes";
 import {
   createProjectAppPreviews,
   createRuntimeBootstrapEndpoint,
-  createRuntimeService,
   createSubstrateBrowsers,
+  formatRuntimeAttempt,
 } from "../../coding/runtime/api";
 import { createRuntimeController } from "../../coding/runtime/controller";
 import { createRuntimeDemand } from "../../coding/runtime/demand";
@@ -84,6 +84,7 @@ import { createTicketService } from "../../planning/tickets/service";
 import { createTicketTrashController } from "../../planning/tickets/trash";
 import { CommandError } from "../../shared/command-error";
 import { createForgeAccessReconciliation } from "../access/forge";
+import { projectAuthorityIn, requireSystemManagerIn } from "../access/authority";
 import { createRuntimeAccess } from "../access/runtime";
 import { createAccessRevocation, createAccessService } from "../access/service";
 import { createUserSSHKeys } from "../access/ssh-keys";
@@ -131,7 +132,7 @@ function createWiringRefs() {
   };
 }
 
-export async function createKabiroApplication() {
+async function createKabiroCore() {
   const config = readServerConfig();
   const nativeSetup = configuredSubstrateInstallation();
   if (!nativeSetup) throw new Error("Kabiro requires its Substrate installation configuration");
@@ -514,6 +515,39 @@ export async function createKabiroApplication() {
   const planningService = createPlanningService(database);
   const requireSession = (request: Request) => kabiroAuth.session(request);
   const buildDir = kabiroBuildDirectory();
+  const previews = createProjectAppPreviews(
+    database,
+    forgeClient,
+    (id) => runtimeHub.appChannels(id),
+    (id, ch) => {
+      const p = runtimeHub.processes(id).find((c) => c.name === ch);
+      return p
+        ? { state: p.state, ...(p.exitCode === undefined ? {} : { exitCode: p.exitCode }) }
+        : undefined;
+    },
+  );
+  const requireConversation = <T>(value: T | null): T => {
+    if (!value)
+      throw new CommandError(
+        "unavailable",
+        "Conversation response is unconfirmed. Refresh its saved history before retrying.",
+      );
+    return value;
+  };
+  const streamConversation = async (
+    userId: string,
+    projectId: string,
+    signal: AbortSignal,
+    run: (
+      observer: Parameters<typeof projectAgentController.observe>[0]["observer"],
+    ) => Promise<Awaited<ReturnType<typeof projectAgentController.get>> | null>,
+  ) => {
+    await projectAuthorityIn(database.db, userId, projectId);
+    return projectResponseStream(
+      async (observer) => requireConversation(await run(observer)),
+      signal,
+    );
+  };
   const contextDeps = {
     session: requireSession,
     services: {
@@ -529,32 +563,101 @@ export async function createKabiroApplication() {
       planning: planningService,
       releases: releaseController,
       delivery: deliveryController,
-      runtime: createRuntimeService({
-        database,
-        delivery: deliveryController,
-        runtime: runtimeController,
-        previews: createProjectAppPreviews(
-          database,
-          forgeClient,
-          (id) => runtimeHub.appChannels(id),
-          (id, ch) => {
-            const p = runtimeHub.processes(id).find((c) => c.name === ch);
-            return p
-              ? { state: p.state, ...(p.exitCode === undefined ? {} : { exitCode: p.exitCode }) }
-              : undefined;
-          },
-        ),
-      }),
+      runtime: {
+        startPersonal: async (userID: string, projectID: string) =>
+          formatRuntimeAttempt(await runtimeController.start(projectID, userID)),
+        ensureStaging: async (userID: string, projectID: string) =>
+          formatRuntimeAttempt(await runtimeController.ensureStaging(projectID, userID)),
+        startTicket: (userID: string, ticketID: string) =>
+          runtimeController.startTicket(userID, ticketID),
+        async projectLifecycle(userID: string, projectID: string) {
+          await projectAuthorityIn(database.db, userID, projectID);
+          const [changes, attempts, previewList] = await Promise.all([
+            deliveryController.listLifecycle(projectID),
+            runtimeController.list(projectID, userID),
+            previews(projectID, userID),
+          ]);
+          return {
+            changes,
+            attempts: attempts.map(formatRuntimeAttempt),
+            previews: previewList,
+          };
+        },
+      },
       agent: createAgentService({ database, controller: agentController }),
-      conversations: createConversationService({ database, controller: projectAgentController }),
+      conversations: {
+        get: (
+          userId: string,
+          projectId: string,
+          input: { ticketId?: string | undefined; space?: "project" | "system" | undefined },
+        ) => projectAgentController.get(projectId, input.ticketId, userId, input.space),
+        message: (
+          userId: string,
+          projectId: string,
+          input: Omit<
+            Parameters<typeof projectAgentController.message>[0],
+            "projectId" | "userId" | "observer"
+          >,
+          signal: AbortSignal,
+        ) =>
+          streamConversation(userId, projectId, signal, (observer) =>
+            projectAgentController.message({ ...input, projectId, userId, observer }),
+          ),
+        observe: (
+          userId: string,
+          projectId: string,
+          input: Omit<
+            Parameters<typeof projectAgentController.observe>[0],
+            "projectId" | "userId" | "observer" | "signal"
+          >,
+          signal: AbortSignal,
+        ) =>
+          streamConversation(userId, projectId, signal, (observer) =>
+            projectAgentController.observe({ ...input, projectId, userId, observer, signal }),
+          ),
+        answer: async (
+          userId: string,
+          projectId: string,
+          input: Omit<Parameters<typeof projectAgentController.answer>[0], "projectId" | "userId">,
+        ) =>
+          requireConversation(await projectAgentController.answer({ ...input, projectId, userId })),
+        confirmEpic: (
+          userId: string,
+          projectId: string,
+          entryId: string,
+          input: Parameters<typeof projectAgentController.confirmEpic>[3],
+        ) => projectAgentController.confirmEpic(projectId, entryId, userId, input),
+        stop: async (
+          userId: string,
+          projectId: string,
+          input: Omit<Parameters<typeof projectAgentController.stop>[0], "projectId" | "userId">,
+        ) =>
+          requireConversation(await projectAgentController.stop({ ...input, projectId, userId })),
+      },
       systemTopology: systemTopologyController,
       tickets: ticketService,
       usage: createUsagePolicy(database),
-      models: createModelService({
-        database,
-        settings: modelSettings,
-        connections: modelConnections,
-      }),
+      models: {
+        get: async (userID: string) => {
+          await requireSystemManagerIn(database.db, userID);
+          return modelSettings.get();
+        },
+        inherited: (userID: string, projectID: string) =>
+          modelSettings.getInherited(projectID, userID),
+        setProject: (
+          userID: string,
+          projectID: string,
+          input: Parameters<typeof modelSettings.setProject>[2],
+        ) => modelSettings.setProject(projectID, userID, input),
+        setPersonal: (
+          userID: string,
+          projectID: string,
+          input: Parameters<typeof modelSettings.setPersonal>[2],
+        ) => modelSettings.setPersonal(projectID, userID, input),
+        catalogue: (userID: string) => modelConnections.catalogue(userID),
+        saveConnection: modelConnections.save,
+        selectRole: modelConnections.selectRole,
+      },
       environments: environmentController,
       access: createAccessService({
         database,
@@ -691,11 +794,7 @@ export async function createKabiroApplication() {
         },
       },
     }),
-    rpcEndpoint: createRpcEndpoint({
-      origin: kabiroOrigin,
-      ...contextDeps,
-      procedures: kabiroProcedures,
-    }),
+    services: contextDeps.services,
     staticAssets: createStaticAssets(resolve(buildDir, "client"), { kabiroOrigin }),
     voiceRoutes: createVoiceRoutes({ config: config.voiceTranscription }),
     database,
@@ -707,6 +806,21 @@ export async function createKabiroApplication() {
     startupID: config.startupID,
     forgeConfig: { apiURL, token, owner, publicURL: publicOrigin },
     ...(config.helmRelease ? { helmRelease: config.helmRelease } : {}),
+  };
+}
+
+export type KabiroServices = Awaited<ReturnType<typeof createKabiroCore>>["services"];
+
+export async function createKabiroApplication() {
+  const core = await createKabiroCore();
+  return {
+    ...core,
+    rpcEndpoint: createRpcEndpoint({
+      origin: core.kabiroOrigin,
+      session: core.requireSession,
+      services: core.services,
+      procedures: kabiroProcedures,
+    }),
   };
 }
 export type KabiroApplication = Awaited<ReturnType<typeof createKabiroApplication>>;

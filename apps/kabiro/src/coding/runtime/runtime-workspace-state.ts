@@ -1,10 +1,5 @@
 import { t } from "../../app/i18n/client";
-import {
-  type AppPreview,
-  isRuntimeAsleepState,
-  isRuntimeStartingState,
-  type RuntimeAttempt,
-} from "./contracts";
+import type { AppPreview, RuntimeAttempt } from "./contracts";
 
 export type PreviewPaneTarget = {
   readonly id?: string | undefined;
@@ -88,7 +83,7 @@ export function runtimeWorkspaceURL(
     Boolean(
       state &&
         (state === "ready" ||
-          isRuntimeAsleepState(state) ||
+          state === "paused" ||
           (runtimeReconnecting(attempt) && attachedURL === url)),
     );
   if (target.appChannel && projection && isAvailable(attempt?.state ?? projection.state))
@@ -139,7 +134,7 @@ const failedPreviewStatus = (input: PreviewStatusInput, processCause: string | u
   const { attempt, app } = input;
   const fallbackCause = attempt?.failure
     ? boundedCause(attempt.failure)
-    : isRuntimeStartingState(attempt?.state)
+    : attempt?.state === "starting"
       ? t("workspace.previewStillStarting")
       : input.unreachable
         ? t("workspace.previewNoAnswer", {
@@ -165,12 +160,12 @@ export function previewStatus(input: PreviewStatusInput): {
   const { attempt, app } = input;
   const processCause = appProcessCause(app?.process);
   if (input.phase === "failed") return failedPreviewStatus(input, processCause);
-  if (isRuntimeStartingState(attempt?.state))
+  if (attempt?.state === "starting")
     return {
       headline: t("workspace.previewStartingHeadline"),
       detail: t("workspace.previewStartingDetail"),
     };
-  if (isRuntimeAsleepState(attempt?.state))
+  if (attempt?.state === "paused")
     return {
       headline: t("workspace.previewResumingHeadline"),
       detail: t("workspace.previewStartingDetail"),

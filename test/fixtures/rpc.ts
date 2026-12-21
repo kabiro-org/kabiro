@@ -17,7 +17,14 @@ import {
 } from "../../apps/kabiro/src/shared/command-error";
 
 type RpcResult<T> = { ok: true; value: T } | { ok: false; status: number; message: string };
-type ServiceDoubles = { [K in keyof KabiroServices]?: Partial<KabiroServices[K]> };
+type DeepPartial<T> = {
+  [K in keyof T]?: T[K] extends (...args: never[]) => unknown
+    ? T[K]
+    : T[K] extends object
+      ? DeepPartial<T[K]>
+      : T[K];
+};
+type ServiceDoubles = DeepPartial<KabiroServices>;
 type RpcOutput<N extends KabiroProcedureName> = ProcedureResult<KabiroProcedures[N]>;
 type RpcInput<N extends KabiroProcedureName> = ProcedureInput<KabiroProcedures[N]>;
 

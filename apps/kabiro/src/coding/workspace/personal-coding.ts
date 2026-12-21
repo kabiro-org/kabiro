@@ -32,7 +32,6 @@ import { resolveAuthorizedWorkspaceIn } from "../../platform/access/workspace";
 import { createRecordedOpenCodeUsage } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import type { RuntimeHub } from "../runtime/api";
-import { isRuntimeStartingState } from "../runtime/contracts";
 import type {
   PersonalCodingDirtyFile,
   PersonalCodingFormField,
@@ -83,7 +82,7 @@ export const sessionPermissionsForMode = (mode: "build" | "plan") =>
     : [{ action: "*", resource: "*", effect: "allow" as const }];
 
 export const offlineWorkspaceState = (state: string | null) =>
-  isRuntimeStartingState(state) || state === "ready"
+  state === "starting" || state === "ready"
     ? ("waking" as const)
     : state === "failed"
       ? ("failed" as const)

@@ -19,11 +19,9 @@ import {
 } from "../../platform/access/workspace";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
-import type { createDeliveryController } from "../delivery/controller";
 import type { RuntimeAttempt, RuntimeAttemptView } from "./contracts";
 import { waitForRuntimeCondition } from "./demand";
 import type { RuntimeHub } from "./hub";
-import type { createProjectAppPreviews } from "./previews";
 import { createSubstrateLifecycle } from "./substrate";
 import {
   configuredSubstrateInstallation,
@@ -383,6 +381,23 @@ export function createRuntimeController(
       const observed = await provisioner.resumeForSource(attemptID, userID);
       return getRuntimeAttempt(database, async () => observed, attemptID);
     },
+    async startTicket(userID: string, ticketID: string) {
+      const [row] = await database.client<{ projectID: string; workspaceID: string | null }[]>`
+        SELECT t.project_id AS "projectID", w.id AS "workspaceID"
+        FROM kabiro.ticket t LEFT JOIN kabiro.workspace w ON w.ticket_id = t.id AND w.kind = 'ticket'
+        WHERE t.id = ${ticketID}`;
+      if (!row) throw new CommandError("not-found", "Ticket not found");
+      if (!row.workspaceID || activeRuns.byTicket(ticketID)) {
+        await projectDevelopmentAuthorityIn(database.db, userID, row.projectID);
+        throw new CommandError(
+          "conflict",
+          row.workspaceID
+            ? "Coding agent is working on this Ticket. Stop Coding before editing."
+            : "Prepare workspace source before starting compute",
+        );
+      }
+      return formatRuntimeAttempt(await this.startPersisted(ticketID, userID));
+    },
     async startWorkspace(userID: string, input: { workspaceID?: string; projectID?: string }) {
       if (input.workspaceID) {
         const access = await workspaceWriteAuthorityIn(database.db, input.workspaceID, userID);
@@ -470,7 +485,7 @@ export function createRuntimeController(
   };
 }
 
-const formatAttempt = (row: Record<string, unknown> | null): RuntimeAttempt => {
+export const formatRuntimeAttempt = (row: Record<string, unknown> | null): RuntimeAttempt => {
   if (!row)
     throw new CommandError(
       "unavailable",
@@ -482,48 +497,3 @@ const formatAttempt = (row: Record<string, unknown> | null): RuntimeAttempt => {
       .map(([k, v]) => [k, v instanceof Date ? v.toISOString() : v]),
   ) as RuntimeAttempt;
 };
-
-export function createRuntimeService(options: {
-  database: Database;
-  delivery: Pick<ReturnType<typeof createDeliveryController>, "listLifecycle">;
-  runtime: Pick<
-    ReturnType<typeof createRuntimeController>,
-    "list" | "ensureStaging" | "start" | "startPersisted"
-  >;
-  previews: ReturnType<typeof createProjectAppPreviews>;
-}) {
-  const { delivery, runtime, previews, database } = options;
-  const db = database.db;
-  return {
-    startPersonal: async (userID: string, projectID: string) =>
-      formatAttempt(await runtime.start(projectID, userID)),
-    ensureStaging: async (userID: string, projectID: string) =>
-      formatAttempt(await runtime.ensureStaging(projectID, userID)),
-    async startTicket(userID: string, ticketID: string) {
-      const [row] = await database.client<{ projectID: string; workspaceID: string | null }[]>`
-        SELECT t.project_id AS "projectID", w.id AS "workspaceID"
-        FROM kabiro.ticket t LEFT JOIN kabiro.workspace w ON w.ticket_id = t.id AND w.kind = 'ticket'
-        WHERE t.id = ${ticketID}`;
-      if (!row) throw new CommandError("not-found", "Ticket not found");
-      if (!row.workspaceID || activeRuns.byTicket(ticketID)) {
-        await projectDevelopmentAuthorityIn(db, userID, row.projectID);
-        throw new CommandError(
-          "conflict",
-          row.workspaceID
-            ? "Coding agent is working on this Ticket. Stop Coding before editing."
-            : "Prepare workspace source before starting compute",
-        );
-      }
-      return formatAttempt(await runtime.startPersisted(ticketID, userID));
-    },
-    async projectLifecycle(userID: string, projectID: string) {
-      await projectAuthorityIn(db, userID, projectID);
-      const [changes, attempts, previewList] = await Promise.all([
-        delivery.listLifecycle(projectID),
-        runtime.list(projectID, userID),
-        previews(projectID, userID),
-      ]);
-      return { changes, attempts: attempts.map(formatAttempt), previews: previewList };
-    },
-  };
-}

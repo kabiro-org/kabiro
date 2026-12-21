@@ -79,7 +79,3 @@ export type RuntimeAttemptView = {
     version?: string;
   };
 };
-
-export const isRuntimeStartingState = (state: string | null | undefined) => state === "starting";
-
-export const isRuntimeAsleepState = (state: string | null | undefined) => state === "paused";

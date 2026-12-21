@@ -1,31 +1,8 @@
 import { z } from "zod";
-import type { createAgentService } from "../../agents/agent/service";
-import type { createModelService } from "../../agents/models/api";
-import type { createConversationService } from "../../agents/orchestrator/service";
-import type { createSkillController } from "../../agents/skills/api";
 import type { Bootstrap, BootstrapRouteContext } from "../../app/bootstrap/contracts";
-import type { createBootstrapService } from "../../app/bootstrap/service";
-import type { createDeliveryController } from "../../coding/delivery/controller";
-import type { createEnvironmentController } from "../../coding/environments/controller";
-import type { createReleaseController } from "../../coding/releases/controller";
-import type { createVisualReviewController } from "../../coding/review/controller";
-import type { createRuntimeService } from "../../coding/runtime/api";
-import type { createSystemTopologyController } from "../../coding/system-topology/controller";
-import type { createPersonalCoding } from "../../coding/workspace/personal-coding";
-import type { createWorkspaceSourceController } from "../../coding/workspace/source-controller";
-import type { createWorkspaceSSHGateway } from "../../coding/workspace/ssh-gateway";
-import type { createMCPConnections } from "../../integrations/mcp/connections";
-import type { createMonitoringController } from "../../integrations/monitoring/controller";
-import type { createRepositoryMirrorController } from "../../integrations/repository-mirrors/controller";
-import type { createAttachmentStore } from "../../planning/attachments/store";
-import type { createPlanningService } from "../../planning/board/service";
-import type { createInboxService } from "../../planning/inbox/service";
-import type { createKnowledgeController } from "../../planning/knowledge/controller";
-import type { createTicketService } from "../../planning/tickets/service";
 import { APIRequestError } from "../../shared/api-client";
 import { CommandError, plainErrorMessage } from "../../shared/command-error";
-import type { createAccessService } from "../access/service";
-import type { createUserSSHKeys } from "../access/ssh-keys";
+import type { KabiroServices } from "../server/application";
 import { logFailure } from "../server/failure-log";
 import {
   classifyCommandFailure,
@@ -33,63 +10,8 @@ import {
   readBoundedRequestBody,
   requireKabiroOrigin,
 } from "../server/http";
-import type { createProjectSetupController } from "../setup/controller";
-import type { createSetupInspection } from "../setup/inspection";
-import type { createSetupReadiness } from "../setup/readiness";
-import type { createUsagePolicy } from "../usage/policy";
 
-type Svc<F extends (...args: never[]) => unknown> = ReturnType<F>;
-type SvcPick<F extends (...args: never[]) => unknown, K extends keyof ReturnType<F>> = Pick<
-  ReturnType<F>,
-  K
->;
-
-export type KabiroServices = {
-  repositoryMirrors: Svc<typeof createRepositoryMirrorController>;
-  inbox: Svc<typeof createInboxService>;
-  planning: Svc<typeof createPlanningService>;
-  releases: Svc<typeof createReleaseController>;
-  usage: Svc<typeof createUsagePolicy>;
-  models: Svc<typeof createModelService>;
-  environments: SvcPick<typeof createEnvironmentController, "get" | "save">;
-  access: Svc<typeof createAccessService>;
-  bootstrap: Svc<typeof createBootstrapService>;
-  setup: {
-    controller: Svc<typeof createProjectSetupController>;
-    inspection: Svc<typeof createSetupInspection>;
-    readiness: SvcPick<typeof createSetupReadiness, "status" | "retryTask">;
-  };
-  skills: Svc<typeof createSkillController>;
-  mcp: SvcPick<typeof createMCPConnections, "library" | "connect">;
-  monitoring: SvcPick<typeof createMonitoringController, "view" | "save" | "change">;
-  review: SvcPick<typeof createVisualReviewController, "get" | "create" | "update"> & {
-    send(
-      userID: string,
-      changeID: string,
-      input: Parameters<Svc<typeof createVisualReviewController>["dispatch"]>[2],
-    ): ReturnType<Svc<typeof createVisualReviewController>["dispatch"]>;
-  };
-  attachments: SvcPick<typeof createAttachmentStore, "begin">;
-  workspaces: {
-    sources: SvcPick<
-      typeof createWorkspaceSourceController,
-      "get" | "ensure" | "ensurePersonal" | "ensureChange"
-    >;
-    personalCoding: Svc<typeof createPersonalCoding>;
-  };
-  knowledge: Svc<typeof createKnowledgeController>;
-  tickets: Svc<typeof createTicketService>;
-  delivery: SvcPick<
-    typeof createDeliveryController,
-    "view" | "diff" | "approveView" | "retryStepView"
-  >;
-  runtime: Svc<typeof createRuntimeService>;
-  agent: Svc<typeof createAgentService>;
-  conversations: Svc<typeof createConversationService>;
-  systemTopology: Svc<typeof createSystemTopologyController>;
-  sshKeys: Svc<typeof createUserSSHKeys>;
-  sshGateway: Svc<typeof createWorkspaceSSHGateway>;
-};
+export type { KabiroServices };
 
 export type KabiroRpcContext = KabiroServices & {
   actorID: string;

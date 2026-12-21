@@ -19,12 +19,7 @@ import { requireSystemManagerIn } from "../../platform/access/authority";
 import { createTypedOpenBaoStore, type OpenBaoOptions } from "../../platform/secrets/openbao";
 import { recordedModelUsage } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
-import {
-  codingReasoningIn,
-  type createModelSettingsController,
-  readModelEnv,
-  readRoleAndDefaultPreferencesIn,
-} from "./controller";
+import { codingReasoningIn, readModelEnv, readRoleAndDefaultPreferencesIn } from "./controller";
 import type { ResolvedModelConnection } from "./inference-contracts";
 import {
   discoveredModelsByConnection,
@@ -397,6 +392,14 @@ export function createModelConnections(
         discoveredModels: discoveredModelsByConnection.get(input.connectionID),
       });
     },
+    async catalogue(userID: string) {
+      const [providers, connectionList, roleList] = await Promise.all([
+        providerCatalogue(),
+        this.list(userID),
+        this.roles(userID),
+      ]);
+      return { providers, connections: connectionList, roles: roleList };
+    },
   };
 }
 
@@ -409,48 +412,3 @@ export const createDefaultModelConnections = (
     createOpenBaoModelSecrets(),
     options?.allowedOrigins ? [...options.allowedOrigins] : readModelEnv().allowedOrigins,
   );
-
-export function createModelService({
-  database,
-  settings,
-  connections,
-}: {
-  database: ReturnType<typeof createDatabase>;
-  settings: Pick<
-    ReturnType<typeof createModelSettingsController>,
-    "get" | "set" | "getInherited" | "setProject" | "setPersonal"
-  >;
-  connections: Pick<
-    ReturnType<typeof createModelConnections>,
-    "list" | "roles" | "save" | "selectRole"
-  >;
-}) {
-  return {
-    get: async (userID: string) => {
-      await requireSystemManagerIn(database.db, userID);
-      return settings.get();
-    },
-    set: (userID: string, input: Parameters<typeof settings.set>[0]) => settings.set(input, userID),
-    inherited: (userID: string, projectID: string) => settings.getInherited(projectID, userID),
-    setProject: (
-      userID: string,
-      projectID: string,
-      input: Parameters<typeof settings.setProject>[2],
-    ) => settings.setProject(projectID, userID, input),
-    setPersonal: (
-      userID: string,
-      projectID: string,
-      input: Parameters<typeof settings.setPersonal>[2],
-    ) => settings.setPersonal(projectID, userID, input),
-    catalogue: async (userID: string) => {
-      const [providers, connectionList, roles] = await Promise.all([
-        providerCatalogue(),
-        connections.list(userID),
-        connections.roles(userID),
-      ]);
-      return { providers, connections: connectionList, roles };
-    },
-    saveConnection: connections.save,
-    selectRole: connections.selectRole,
-  };
-}
