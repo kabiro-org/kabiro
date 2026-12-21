@@ -545,7 +545,6 @@ function TicketDocument(props: TicketWorkspaceProps) {
                       changeID={props.change?.id ?? ""}
                       userID={props.userID ?? ""}
                       canDevelop={props.canDevelop}
-                      hideRevisionAction
                       readOnly={["delivering", "delivered", "cancelled"].includes(
                         props.change?.state ?? "",
                       )}
@@ -565,7 +564,6 @@ function TicketDocument(props: TicketWorkspaceProps) {
                         projectID={props.projectID}
                         changeID={change().id}
                         headSha={change().headSha}
-                        active={props.active && activeTab() === "code"}
                         chatSplitOpen={props.chatSplitOpen}
                         readOnly={["delivering", "delivered", "cancelled"].includes(change().state)}
                         delivery={props.delivery}

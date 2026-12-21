@@ -1,10 +1,8 @@
 import { and, eq, sql as expression } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
-import { type TicketDeliveryState, ticket, type WorkspaceState, workspace } from "#db/schema";
-import type { TurnObservation } from "#domain/conversation";
+import { ticket, workspace } from "#db/schema";
 import type { createRuntimeController } from "../../coding/runtime/api";
 import type { RuntimeAttemptView } from "../../coding/runtime/contracts";
-import type { createRecordedOpenCodeUsage } from "../../platform/usage/api";
 import {
   CommandError,
   plainErrorMessage,
@@ -12,9 +10,6 @@ import {
   unreachableMessage,
 } from "../../shared/command-error";
 import type { ActiveRun } from "../active-runs";
-import type { createBuildBrowserController } from "./browser-controller";
-import { connectOpenCodeBrowser, type createOpenCodeClient } from "./opencode-adapter";
-import type { createSessionArchives } from "./session-archive";
 
 export type Database = ReturnType<typeof createDatabase>;
 export type RuntimeController = {
@@ -23,13 +18,10 @@ export type RuntimeController = {
   processAction?: ReturnType<typeof createRuntimeController>["processAction"];
 };
 export type BuildIntent = {
-  turnID: string;
-  changeID: string;
   sessionID: string;
   promptID: string;
   bootstrap: boolean;
   title: string;
-  criteria: number;
   text: string;
   userText: string | null;
   skillManifest: { digest: string; files: Array<{ path: string; body: string }> };
@@ -37,36 +29,7 @@ export type BuildIntent = {
   isReview: boolean;
 };
 export type PreparedRun = { run: ActiveRun; intent: BuildIntent };
-export type PromptRecord = {
-  commandID: string;
-  sessionID: string;
-  promptID: string;
-  bootstrap: boolean;
-  text: string | null;
-  at: number;
-};
-export type TicketWorkspaceRow = {
-  changeID: string;
-  projectID: string;
-  ticketTitle: string;
-  branchName: string | null;
-  baseSHA: string | null;
-  headSHA: string | null;
-  deliveryState: TicketDeliveryState | null;
-  deliveryError: string | null;
-  trashedAt: Date | null;
-  workspaceID: string | null;
-  workspaceState: WorkspaceState | null;
-  declaredApps: string[];
-  sessionID: string | null;
-};
-export type AgentBrowser = ReturnType<typeof createBuildBrowserController>;
-export type AgentUsageJournal = ReturnType<typeof createRecordedOpenCodeUsage>;
-export type AgentSessionArchives = ReturnType<typeof createSessionArchives>;
-export type AgentCandidates = {
-  commitRun(run: ActiveRun, workspaceID: string): Promise<{ committed: boolean; summary?: string }>;
-  onCommitted(listener: (changeID: string) => void): () => void;
-};
+export type TicketWorkspaceRow = NonNullable<Awaited<ReturnType<typeof readTicketWorkspace>>>;
 export type AgentActivity = {
   isClosed(): boolean;
   signal: AbortSignal;
@@ -82,7 +45,7 @@ export async function readTicketWorkspace(
   database: Database,
   ticketID: string,
   db: DbExecutor = database.db,
-): Promise<TicketWorkspaceRow | null> {
+) {
   const [row] = await db
     .select({
       changeID: ticket.id,
@@ -141,59 +104,26 @@ export function classifyAgentTurn(
   return { state: "pending" as const };
 }
 
-export async function prepareOpenCodeTurnSession(params: {
-  client: ReturnType<typeof createOpenCodeClient>;
-  intent: BuildIntent;
-  browser: AgentBrowser | undefined;
-  turnID: string;
-  isReview: boolean;
-  afterConfirm?: () => Promise<void>;
-}): Promise<void> {
-  const { client, intent, browser, turnID, isReview } = params;
-  await Promise.all([
-    ...(isReview
-      ? [
-          client.session.instructions.entry.put({
-            sessionID: intent.sessionID,
-            key: "kabiro-review-policy",
-            value: intent.text,
-          }),
-        ]
-      : []),
-    (async () => {
-      const grant = await browser?.prepare(turnID);
-      if (grant) await connectOpenCodeBrowser(client, grant.runtimeEndpoint, grant.runtimeBearer);
-    })(),
-    params.afterConfirm?.(),
-  ]);
-}
-
-export const projectFailureNotice = (turn: Pick<TurnObservation, "state" | "summary">) =>
-  turn.state === "stopped"
-    ? "This response was stopped. Your input is saved; no request was resent."
-    : `${turn.summary ?? "The assistant could not finish this response. Your input is saved."} No request was resent. Send a new message when you are ready to continue.`;
-
 export const bounded = (value: string, limit: number) =>
   value.length <= limit ? value : `${value.slice(0, limit - 1)}…`;
 
 export function readableError(value: unknown, context?: "tool" | "browser") {
   const fallback = "The agent stopped unexpectedly. Your work is safe. Retry to continue.";
+  const obj = value && typeof value === "object" ? (value as Record<string, unknown>) : null;
+  const data =
+    obj?.["data"] && typeof obj["data"] === "object"
+      ? (obj["data"] as Record<string, unknown>)
+      : null;
   const raw =
     value instanceof Error
       ? value.message
-      : value && typeof value === "object"
-        ? "message" in value && typeof value.message === "string"
-          ? value.message
-          : "data" in value &&
-              value.data &&
-              typeof value.data === "object" &&
-              "message" in value.data &&
-              typeof value.data.message === "string"
-            ? value.data.message
-            : fallback
-        : typeof value === "string"
-          ? value
-          : fallback;
+      : typeof obj?.["message"] === "string"
+        ? obj["message"]
+        : typeof data?.["message"] === "string"
+          ? data["message"]
+          : typeof value === "string"
+            ? value
+            : fallback;
   const failure = plainFailureMessage(raw);
   if (!context || raw.startsWith("Kabiro Coding allowance paused subsequent inference."))
     return failure;

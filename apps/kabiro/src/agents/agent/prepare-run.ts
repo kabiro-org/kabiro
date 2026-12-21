@@ -33,16 +33,8 @@ import { createSkillController, nativeInputSkills, nativeSkillManifest } from ".
 import type { BuildIntent, Database, PreparedRun } from "./controller-types";
 
 export type BuildRunInput =
-  | {
-      kind: "change-start";
-      commandId: string;
-      codingReasoning?: CodingReasoning;
-    }
-  | {
-      kind: "change-prompt" | "change-repair";
-      commandId: string;
-      text: string;
-    };
+  | { kind: "change-start"; commandId: string; codingReasoning?: CodingReasoning }
+  | { kind: "change-prompt" | "change-repair"; commandId: string; text: string };
 
 export type BuildRunOptions = {
   model:
@@ -85,50 +77,23 @@ const formatTechnicalDesign = (
       })
     : null;
 
-function makePreparedRun(params: {
-  runID: string;
-  commandId: string;
-  kind: ActiveRun["kind"];
-  projectId: string;
-  ticketId: string;
-  conversationId: string | null;
-  userId: string;
-  modelId: string;
-  modelConnection?: ModelConnectionReference | undefined;
-  codingReasoning?: CodingReasoning | undefined;
-  skillRevisionIds?: string[];
-  sessionID: string;
-  runExtra?: Partial<ActiveRun>;
-  intent: Omit<BuildIntent, "turnID" | "changeID" | "sessionID" | "promptID">;
-}): PreparedRun {
-  const promptID = `msg_kabiro_${params.runID.replaceAll("-", "")}`;
+function makePreparedRun(
+  run: Omit<ActiveRun, "promptId" | "abort" | "startedAt" | "changeId"> & {
+    ticketId: string;
+    sessionId: string;
+  },
+  intent: Omit<BuildIntent, "sessionID" | "promptID">,
+): PreparedRun {
+  const promptId = `msg_kabiro_${run.id.replaceAll("-", "")}`;
   return {
     run: {
-      id: params.runID,
-      commandId: params.commandId,
-      kind: params.kind,
-      projectId: params.projectId,
-      ticketId: params.ticketId,
-      conversationId: params.conversationId,
-      changeId: params.ticketId,
-      userId: params.userId,
-      modelId: params.modelId,
-      ...(params.modelConnection ? { modelConnection: params.modelConnection } : {}),
-      ...(params.codingReasoning ? { codingReasoning: params.codingReasoning } : {}),
-      skillRevisionIds: params.skillRevisionIds ?? [],
-      sessionId: params.sessionID,
-      promptId: promptID,
+      ...run,
+      changeId: run.ticketId,
+      promptId,
       abort: new AbortController(),
       startedAt: Date.now(),
-      ...params.runExtra,
     },
-    intent: {
-      turnID: params.runID,
-      changeID: params.ticketId,
-      sessionID: params.sessionID,
-      promptID,
-      ...params.intent,
-    },
+    intent: { sessionID: run.sessionId, promptID: promptId, ...intent },
   };
 }
 
@@ -173,7 +138,7 @@ async function resolveBuildModel(
       ? options.model
       : options.model(tx, { projectID, userID, personal: true }),
     options.resolveConnection?.(tx),
-    requested ? Promise.resolve(requested) : codingReasoningIn(tx),
+    requested ?? codingReasoningIn(tx),
   ]);
   const [conn] = modelConnection
     ? await tx
@@ -194,11 +159,11 @@ async function resolveBuildModel(
   };
 }
 
-async function loadBuildTicket(
+async function loadAuthorizedBuildTicket(
   tx: DbExecutor,
   ticketID: string,
   userID: string,
-  needsDev: boolean,
+  requireDev: boolean,
 ) {
   const techDesign = alias(ticketRevision, "tech_design");
   const [row] = await tx
@@ -231,11 +196,9 @@ async function loadBuildTicket(
     row.deliveryState === "delivering"
   )
     throw new CommandError("conflict", BUILD_REQUIRED);
-
-  await (needsDev
+  await (requireDev
     ? projectDevelopmentAuthorityIn(tx, userID, row.projectID)
     : projectAuthorityIn(tx, userID, row.projectID));
-
   const [latestReq] = await tx
     .select({ id: ticketRevision.id, canonicalContent: ticketRevision.canonicalContent })
     .from(ticketRevision)
@@ -243,26 +206,10 @@ async function loadBuildTicket(
     .orderBy(desc(ticketRevision.ordinal))
     .limit(1);
   if (!latestReq || latestReq.id !== row.reqId) throw new CommandError("conflict", BUILD_REQUIRED);
-
-  await ensureConversationIn(tx, row.projectID, ticketID, userID);
-  const [conversation] = await tx
-    .select({ id: ticketConversation.id, mode: ticketConversation.mode })
-    .from(ticketConversation)
-    .where(eq(ticketConversation.ticketId, ticketID))
-    .limit(1);
-  if (conversation && conversation.mode !== "build")
-    throw new CommandError("conflict", "Build mode is required");
+  const conversation = await ensureConversationIn(tx, row.projectID, ticketID, userID);
+  if (conversation.mode !== "build") throw new CommandError("conflict", "Build mode is required");
   await requireDeliveredPrerequisites(tx, row.projectID, ticketID);
-
-  return {
-    row,
-    latestReq,
-    conversation,
-    existingSession:
-      row.opencodeSessionId && !row.opencodeSessionId.startsWith("ses_kabiro_review_")
-        ? row.opencodeSessionId
-        : null,
-  };
+  return { row, latestReq, conversation };
 }
 
 export async function prepareBuildRunIn(
@@ -287,12 +234,17 @@ export async function prepareBuildRunIn(
     throw new CommandError("conflict", "The Change Agent already owns active Build work");
 
   const requestedReasoning = input.kind === "change-start" ? input.codingReasoning : undefined;
-  const { row, latestReq, conversation, existingSession } = await loadBuildTicket(
+  const { row, latestReq, conversation } = await loadAuthorizedBuildTicket(
     tx,
     ticketID,
     userID,
     Boolean(requestedReasoning),
   );
+
+  const existingSession =
+    row.opencodeSessionId && !row.opencodeSessionId.startsWith("ses_kabiro_review_")
+      ? row.opencodeSessionId
+      : null;
   const skills = createSkillController(database);
   const [{ modelID, modelConnection, codingReasoning }, assigned] = await Promise.all([
     resolveBuildModel(tx, row.projectID, userID, requestedReasoning, options),
@@ -316,10 +268,9 @@ export async function prepareBuildRunIn(
   ]);
 
   const isBootstrap = isStart || !existingSession;
-  const includeFull = isBootstrap || input.kind === "change-repair";
   const td = formatTechnicalDesign(row.tdContent, row.tdMeta);
   const basePrompt = (
-    includeFull
+    isBootstrap || input.kind === "change-repair"
       ? [
           userPrompt,
           ...(td ? ["Approved technical design:", td] : []),
@@ -334,31 +285,32 @@ export async function prepareBuildRunIn(
     .filter(Boolean)
     .join("\n\n");
 
-  return makePreparedRun({
-    runID,
-    commandId: input.commandId,
-    kind: input.kind === "change-repair" ? "repair" : "build",
-    projectId: row.projectID,
-    ticketId: ticketID,
-    conversationId: conversation?.id ?? null,
-    userId: userID,
-    modelId: modelID,
-    modelConnection,
-    codingReasoning,
-    skillRevisionIds: assigned.revisionIds,
-    sessionID: existingSession ?? `ses_kabiro_${ticketID.replaceAll("-", "")}`,
-    runExtra: isStart ? {} : { promptText: input.text },
-    intent: {
+  return makePreparedRun(
+    {
+      id: runID,
+      commandId: input.commandId,
+      kind: input.kind === "change-repair" ? "repair" : "build",
+      projectId: row.projectID,
+      ticketId: ticketID,
+      conversationId: conversation.id,
+      userId: userID,
+      modelId: modelID,
+      ...(modelConnection && { modelConnection }),
+      ...(codingReasoning && { codingReasoning }),
+      skillRevisionIds: assigned.revisionIds,
+      sessionId: existingSession ?? `ses_kabiro_${ticketID.replaceAll("-", "")}`,
+      ...(!isStart && { promptText: input.text }),
+    },
+    {
       bootstrap: isBootstrap,
       title: row.title,
-      criteria: spec.acceptanceCriteria.length,
       text: basePrompt,
       userText: isStart ? null : input.text,
       skillManifest: nativeSkillManifest(admittedSkills),
       skills: nativeInputSkills(userPrompt, admittedSkills, assigned.requiredRevisionIds),
       isReview: false,
     },
-  });
+  );
 }
 
 export const prepareBuildRun = (
@@ -496,33 +448,33 @@ export function prepareReviewRun(
       buildBrowserInstructions(runID),
     ].join("\n\n");
 
-    return makePreparedRun({
-      runID,
-      commandId: reviewID,
-      kind: "review",
-      projectId: row.projectID,
-      ticketId: ticketID,
-      conversationId: row.conversationID ?? null,
-      userId: userID,
-      modelId,
-      modelConnection,
-      sessionID: `ses_kabiro_review_${reviewID.replaceAll("-", "")}`,
-      runExtra: {
+    return makePreparedRun(
+      {
+        id: runID,
+        commandId: reviewID,
+        kind: "review",
+        projectId: row.projectID,
+        ticketId: ticketID,
+        conversationId: row.conversationID ?? null,
+        userId: userID,
+        modelId,
+        ...(modelConnection && { modelConnection }),
+        skillRevisionIds: [],
+        sessionId: `ses_kabiro_review_${reviewID.replaceAll("-", "")}`,
         reviewId: reviewID,
         verificationId: row.verificationID,
         commitSha: row.commitSHA,
         baseSha: row.baseSHA,
       },
-      intent: {
+      {
         bootstrap: true,
         title: `Review: ${row.title}`.slice(0, 200),
-        criteria: 0,
         text,
         userText: null,
         skillManifest: { digest: "", files: [] },
         skills: [],
         isReview: true,
       },
-    });
+    );
   });
 }

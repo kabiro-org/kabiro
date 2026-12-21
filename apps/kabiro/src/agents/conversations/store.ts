@@ -82,7 +82,7 @@ const conversationScopeWhere = (
           eq(ticketConversation.space, space),
         ),
   );
-const notifyConversationInvalidation = (
+const notifyConv = (
   db: DbExecutor,
   row: { projectId: string; ticketId: string | null; createdBy: string },
   audience?: string,
@@ -95,29 +95,6 @@ const notifyConversationInvalidation = (
       audience: audience ?? (row.ticketId === null ? row.createdBy : "shared"),
     }),
   );
-
-const loadConversationMeta = async (db: DbExecutor, conversationID: string) =>
-  (
-    await db
-      .select({
-        id: ticketConversation.id,
-        projectId: ticketConversation.projectId,
-        ticketId: ticketConversation.ticketId,
-        createdBy: ticketConversation.createdBy,
-      })
-      .from(ticketConversation)
-      .where(eq(ticketConversation.id, conversationID))
-  )[0];
-
-async function retryOrdinalInsert<T>(
-  attemptInsert: () => Promise<T | undefined>,
-): Promise<T | undefined> {
-  for (let attempt = 0; attempt < 8; attempt++) {
-    const inserted = await attemptInsert();
-    if (inserted) return inserted;
-  }
-  return undefined;
-}
 
 export async function ensureConversationIn(
   db: DbExecutor,
@@ -168,7 +145,7 @@ export async function ensureConversationIn(
     .onConflictDoNothing()
     .returning(conversationFields);
   if (created) {
-    await notifyConversationInvalidation(db, { ...created, createdBy: userID });
+    await notifyConv(db, { ...created, createdBy: userID });
     return created;
   }
   const [raced] = await selectOne();
@@ -176,20 +153,75 @@ export async function ensureConversationIn(
   return raced;
 }
 
+async function syncEntrySideEffects(
+  db: DbExecutor,
+  conversationID: string,
+  conv: { projectId: string; ticketId: string | null; createdBy: string },
+  entry: Omit<ConversationEntry, "id" | "ordinal" | "createdAt"> & { createdBy?: string },
+  createdId: string,
+  devOnly: boolean,
+) {
+  await bindAttachmentReferencesIn(db, {
+    projectId: conv.projectId,
+    actorId: entry.createdBy ?? conv.createdBy,
+    content: entry.body,
+    shared: conv.ticketId !== null,
+  });
+  const mentions = mentionedPeople(entry.body).filter((uid) => uid !== entry.createdBy);
+  if (mentions.length)
+    await upsertInboxItemsIn(db, {
+      userIds: mentions,
+      itemKey: `conversation-mention:${conversationID}:main`,
+      kind: "conversation-mention",
+      eventId: createdId,
+      projectId: conv.projectId,
+      ticketId: conv.ticketId,
+      title: "Mentioned you in conversation",
+      preview: entry.body,
+      target: "conversation",
+      targetId: conversationID,
+      needsAction: false,
+    });
+  if (entry.kind === "question")
+    await upsertInboxItemsIn(db, {
+      userIds: [conv.createdBy],
+      itemKey: `question:${createdId}`,
+      kind: "question",
+      eventId: createdId,
+      projectId: conv.projectId,
+      ticketId: conv.ticketId,
+      title: "Answer the Agent’s question",
+      preview: entry.body,
+      target: "conversation",
+      targetId: conversationID,
+      needsAction: true,
+    });
+  else if (entry.kind === "answer" && entry.inReplyToEntryId)
+    await resolveInboxItemsIn(db, { itemKey: `question:${entry.inReplyToEntryId}` });
+  const audience = conv.ticketId === null ? conv.createdBy : devOnly ? "developer" : "shared";
+  await notifyConv(db, conv, audience);
+}
+
 export async function appendConversationEntry(
   db: DbExecutor,
   conversationID: string,
-  entry: Omit<ConversationEntry, "id" | "ordinal" | "createdAt"> & {
-    createdBy?: string;
-  },
+  entry: Omit<ConversationEntry, "id" | "ordinal" | "createdAt"> & { createdBy?: string },
 ): Promise<ConversationEntry> {
-  const conv = await loadConversationMeta(db, conversationID);
+  const [conv] = await db
+    .select({
+      projectId: ticketConversation.projectId,
+      ticketId: ticketConversation.ticketId,
+      createdBy: ticketConversation.createdBy,
+    })
+    .from(ticketConversation)
+    .where(eq(ticketConversation.id, conversationID));
   const ordinal = db
     .select({ next: sql<number>`COALESCE(MAX(${conversationEntry.ordinal}), 0) + 1` })
     .from(conversationEntry)
     .where(eq(conversationEntry.conversationId, conversationID));
   const devOnly = entry.payload?.["visibility"] === "developer";
-  const created = await retryOrdinalInsert(async () => {
+  let created: typeof conversationEntry.$inferSelect | undefined;
+  for (let attempt = 0; attempt < 8 && !created; attempt++) {
     const [row] = await db
       .insert(conversationEntry)
       .values({
@@ -211,62 +243,11 @@ export async function appendConversationEntry(
         target: [conversationEntry.conversationId, conversationEntry.ordinal],
       })
       .returning(entryFields);
-    return row;
-  });
-  if (!created) throw new Error("Conversation Entry could not be created");
-  if (conv) {
-    await bindAttachmentReferencesIn(db, {
-      projectId: conv.projectId,
-      actorId: entry.createdBy ?? conv.createdBy,
-      content: entry.body,
-      shared: conv.ticketId !== null,
-    });
-    const mentionRecipients = mentionedPeople(entry.body).filter((uid) => uid !== entry.createdBy);
-    if (mentionRecipients.length)
-      await upsertInboxItemsIn(db, {
-        userIds: mentionRecipients,
-        itemKey: `conversation-mention:${conversationID}:main`,
-        kind: "conversation-mention",
-        eventId: created.id,
-        projectId: conv.projectId,
-        ticketId: conv.ticketId,
-        title: "Mentioned you in conversation",
-        preview: entry.body,
-        target: "conversation",
-        targetId: conversationID,
-        needsAction: false,
-      });
-    if (entry.kind === "question")
-      await upsertInboxItemsIn(db, {
-        userIds: [conv.createdBy],
-        itemKey: `question:${created.id}`,
-        kind: "question",
-        eventId: created.id,
-        projectId: conv.projectId,
-        ticketId: conv.ticketId,
-        title: "Answer the Agent’s question",
-        preview: entry.body,
-        target: "conversation",
-        targetId: conversationID,
-        needsAction: true,
-      });
-    else if (entry.kind === "answer" && entry.inReplyToEntryId)
-      await resolveInboxItemsIn(db, { itemKey: `question:${entry.inReplyToEntryId}` });
-    const audience = conv.ticketId === null ? conv.createdBy : devOnly ? "developer" : "shared";
-    await notifyConversationInvalidation(db, conv, audience);
+    created = row as typeof conversationEntry.$inferSelect | undefined;
   }
+  if (!created) throw new Error("Conversation Entry could not be created");
+  if (conv) await syncEntrySideEffects(db, conversationID, conv, entry, created.id, devOnly);
   return { ...created, createdAt: created.createdAt.toISOString() };
-}
-
-export async function lockConversation(
-  db: DbExecutor,
-  conversationID: string,
-): Promise<ConversationRow | undefined> {
-  const [row] = await db
-    .select(conversationFields)
-    .from(ticketConversation)
-    .where(eq(ticketConversation.id, conversationID));
-  return row;
 }
 
 export const findConversation = async (
@@ -284,16 +265,16 @@ export const findConversation = async (
       .limit(1)
   )[0];
 
-export async function readConversation(
-  database: Database,
+export const readConversation = async (
+  db: DbExecutor,
   conversationID: string,
-): Promise<ConversationRow | undefined> {
-  const [row] = await database.db
-    .select(conversationFields)
-    .from(ticketConversation)
-    .where(eq(ticketConversation.id, conversationID));
-  return row;
-}
+): Promise<ConversationRow | undefined> =>
+  (
+    await db
+      .select(conversationFields)
+      .from(ticketConversation)
+      .where(eq(ticketConversation.id, conversationID))
+  )[0];
 
 export async function readConversationEntries(
   database: Database,
@@ -309,13 +290,12 @@ export async function readConversationEntries(
         THEN ${conversationEntry.payload}
         ELSE ${conversationEntry.payload} - 'projectContext' - 'ticketContext'
       END`;
-  const limit = options?.limit ?? 200;
   const rows = await database.db
     .select({ ...entryFields, payload: payloadExpr })
     .from(conversationEntry)
     .where(eq(conversationEntry.conversationId, conversationID))
     .orderBy(sql`${conversationEntry.ordinal} DESC`)
-    .limit(limit);
+    .limit(options?.limit ?? 200);
   return rows.toReversed().map((row) => ({ ...row, createdAt: row.createdAt.toISOString() }));
 }
 
@@ -393,7 +373,7 @@ export async function broadcastWorkerGateIn(
     summary: cleanDetail ?? title,
   };
   for (const conv of conversations) {
-    const existing = await db
+    const [existing] = await db
       .select({ id: conversationEntry.id })
       .from(conversationEntry)
       .where(
@@ -406,7 +386,7 @@ export async function broadcastWorkerGateIn(
         ),
       )
       .limit(1);
-    if (existing.length) continue;
+    if (existing) continue;
     await appendConversationEntry(db, conv.id, {
       kind: "agent-message",
       actor: "project-agent",

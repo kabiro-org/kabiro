@@ -16,9 +16,9 @@ import {
   runtimeBuildBrowserToken,
   substrateKabiroURL,
 } from "#domain/runtime";
-import { SubstrateRPCError } from "../../coding/runtime/substrate-control";
 import { createReviewMedia, maximumRecordingBytes } from "../../coding/review/media";
 import type { createSubstrateBrowsers } from "../../coding/runtime/api";
+import { SubstrateRPCError } from "../../coding/runtime/substrate-control";
 import { reportFailure } from "../../platform/server/failure-log";
 import { ComputeCapacityError } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
@@ -56,6 +56,8 @@ const MAX_RECORDING_CUES = 256;
 const LIVE_RECORDING_STATES: Array<"intended" | "recording"> = ["intended", "recording"];
 const REOPENABLE_PARENT =
   /^browser (?:session|execution authority ended|control connection ended|tool exceeded)/;
+const RECORDING_UNAVAILABLE =
+  "QA recording unavailable. App observations and review results are separate.";
 const browserSessionIdForTurn = (turnID: string) =>
   deterministicUuid(`kabiro-browser-v1:${turnID}`);
 const recordingManifestInput = z.object({
@@ -84,28 +86,20 @@ function recordCue(
   if (cues.length >= MAX_RECORDING_CUES) return;
   const tMs =
     result.recordingTimeMs ?? Math.max(0, Math.round(Date.now() - session.recordingStartedAtMs));
+  const navigated = result.page && previousPage && result.page !== previousPage;
   if (call.name === "browser_click" || call.name === "browser_fill") {
     cues.push({
       tMs,
       kind: call.name === "browser_click" ? "click" : "fill",
-      ...(result.region ? { region: result.region } : {}),
+      ...(result.region && { region: result.region }),
     });
-    if (
-      call.name === "browser_click" &&
-      result.page &&
-      previousPage &&
-      result.page !== previousPage &&
-      cues.length < MAX_RECORDING_CUES
-    )
-      cues.push({ tMs: tMs + 120, kind: "navigate", label: result.page.slice(0, 80) });
-    return;
-  }
-  if (call.name === "browser_open") {
+    if (call.name === "browser_click" && navigated && cues.length < MAX_RECORDING_CUES)
+      cues.push({ tMs: tMs + 120, kind: "navigate", label: (result.page as string).slice(0, 80) });
+  } else if (call.name === "browser_open") {
     cues.push({ tMs, kind: "navigate", label: (call.arguments.path ?? "/").slice(0, 80) });
-    return;
+  } else if (navigated) {
+    cues.push({ tMs, kind: "navigate", label: (result.page as string).slice(0, 80) });
   }
-  if (result.page && previousPage && result.page !== previousPage)
-    cues.push({ tMs, kind: "navigate", label: result.page.slice(0, 80) });
 }
 
 const buildOperationPayload = (
@@ -138,6 +132,19 @@ export function classifyBrowserFailure(cause: unknown): string | null {
   return null;
 }
 
+const browserToolErrorResult = (
+  content: z.output<typeof workerResultInput>["content"],
+): BuildBrowserResult => ({
+  isError: true,
+  content: [
+    ...content.filter((item) => item.type === "text").slice(0, 15),
+    {
+      type: "text",
+      text: "Inspect a fresh browser_snapshot before issuing another UI action. The existing browser remains available for observation, but no successful inspection is claimed by this error. Do not repeat navigation or replay an unconfirmed mutation.",
+    },
+  ],
+});
+
 function parseWorkerResult(data: string | undefined) {
   if (!data) throw new CommandError("conflict", "Browser result unavailable");
   const parsed = workerResultInput.safeParse(JSON.parse(data));
@@ -145,6 +152,25 @@ function parseWorkerResult(data: string | undefined) {
     throw new CommandError("conflict", "Browser returned an invalid observation schema");
   return parsed.data;
 }
+
+const makeSession = (
+  id: string,
+  turnID: string,
+  changeID: string,
+  attemptID: string,
+  agentSessionID: string,
+  state: "active" | "closed" = "active",
+): BrowserSession => ({
+  id,
+  ordinal: 1,
+  turnID,
+  changeID,
+  attemptID,
+  generation: 1,
+  agentSessionID,
+  ownerID: turnID,
+  state,
+});
 
 export function createBuildBrowserController(
   database: ReturnType<typeof createDatabase>,
@@ -162,19 +188,7 @@ export function createBuildBrowserController(
     }
   };
 
-  async function interruptRecordings(
-    target:
-      | { kind: "recording"; id: string }
-      | { kind: "session"; sessionID: string }
-      | { kind: "turn"; turnID: string },
-    reason: string,
-  ) {
-    const scopeFilter =
-      target.kind === "recording"
-        ? eq(reviewMedia.id, target.id)
-        : target.kind === "session"
-          ? eq(reviewMedia.browserSessionId, target.sessionID)
-          : eq(reviewMedia.browserSessionId, browserSessionIdForTurn(target.turnID));
+  async function interruptRecordings(scopeFilter: ReturnType<typeof eq>, reason: string) {
     const interrupted = await database.db
       .update(reviewMedia)
       .set({ state: "unavailable", reason })
@@ -230,11 +244,7 @@ export function createBuildBrowserController(
       }
     } catch (cause) {
       reportFailure("browser.recording-start")(cause);
-      if (id)
-        await interruptRecordings(
-          { kind: "recording", id },
-          "QA recording unavailable. App observations and review results are separate.",
-        );
+      if (id) await interruptRecordings(eq(reviewMedia.id, id), RECORDING_UNAVAILABLE);
     }
   }
 
@@ -275,10 +285,7 @@ export function createBuildBrowserController(
       );
     } catch (cause) {
       reportFailure("browser.recording-finish")(cause);
-      await interruptRecordings(
-        { kind: "recording", id: recording.id },
-        "QA recording unavailable. App observations and review results are separate.",
-      );
+      await interruptRecordings(eq(reviewMedia.id, recording.id), RECORDING_UNAVAILABLE);
     }
   }
 
@@ -290,7 +297,7 @@ export function createBuildBrowserController(
     if (!active) return;
     active.state = "closed";
     await interruptRecordings(
-      { kind: "session", sessionID: id },
+      eq(reviewMedia.browserSessionId, id),
       "Recording interrupted. App observations and QA results are retained separately.",
     );
     await native.close(active).then(
@@ -330,16 +337,7 @@ export function createBuildBrowserController(
     const result = parseWorkerResult(output.data);
     if (result.isError) {
       obsAbort.abort();
-      return {
-        isError: true,
-        content: [
-          ...result.content.filter((item) => item.type === "text").slice(0, 15),
-          {
-            type: "text",
-            text: "Inspect a fresh browser_snapshot before issuing another UI action. The existing browser remains available for observation, but no successful inspection is claimed by this error. Do not repeat navigation or replay an unconfirmed mutation.",
-          },
-        ],
-      };
+      return browserToolErrorResult(result.content);
     }
 
     const previousPage = session.pagePath;
@@ -387,7 +385,7 @@ export function createBuildBrowserController(
           structuredContent: {
             ...ctx,
             changeId: session.changeID,
-            ...(session.pagePath ? { page: session.pagePath } : {}),
+            ...(session.pagePath && { page: session.pagePath }),
           },
         });
       }
@@ -416,17 +414,7 @@ export function createBuildBrowserController(
         .limit(1);
       if (!ws)
         throw new CommandError("conflict", "Browser requires the current admitted Build execution");
-      const session: BrowserSession = {
-        id,
-        ordinal: 1,
-        turnID,
-        changeID: run.changeId,
-        attemptID: ws.id,
-        generation: 1,
-        agentSessionID: run.sessionId,
-        ownerID: turnID,
-        state: "active",
-      };
+      const session = makeSession(id, turnID, run.changeId, ws.id, run.sessionId);
       sessions.set(id, session);
       return {
         sessionID: session.id,
@@ -451,10 +439,7 @@ export function createBuildBrowserController(
         !run?.changeId ||
         !run.sessionId ||
         run.attemptId !== attemptID ||
-        activeRuns.byChange(run.changeId)?.id !== turnID
-      )
-        return null;
-      if (
+        activeRuns.byChange(run.changeId)?.id !== turnID ||
         !timingSafeEqualString(
           authorization,
           `Bearer ${runtimeBuildBrowserToken(secret, attemptID, 1)}`,
@@ -476,17 +461,7 @@ export function createBuildBrowserController(
       const existing = sessions.get(id);
       if (existing) return { session: existing };
       const state: "active" | "closed" = closed.has(id) ? "closed" : "active";
-      const session: BrowserSession = {
-        id,
-        ordinal: 1,
-        turnID: run.id,
-        changeID: run.changeId,
-        attemptID,
-        generation: 1,
-        agentSessionID: run.sessionId,
-        ownerID: run.id,
-        state,
-      };
+      const session = makeSession(id, run.id, run.changeId, attemptID, run.sessionId, state);
       if (state === "active") sessions.set(id, session);
       return { session };
     },
@@ -494,28 +469,25 @@ export function createBuildBrowserController(
     async finishTurnRecording(turnID: string, signal?: AbortSignal) {
       try {
         const active = sessions.get(browserSessionIdForTurn(turnID));
-        if (active && active.state === "active") await finishRecording(active, signal);
-      } catch {
-        // Media failure must not change the QA verdict or block exact cleanup.
-      }
+        if (active?.state === "active") await finishRecording(active, signal);
+      } catch {}
     },
     async closeTurn(turnID: string) {
-      markClosed(browserSessionIdForTurn(turnID));
+      const sid = browserSessionIdForTurn(turnID);
+      markClosed(sid);
       await interruptRecordings(
-        { kind: "turn", turnID },
+        eq(reviewMedia.browserSessionId, sid),
         "Recording interrupted. No App actions were repeated.",
       );
       await closeMatching((s) => s.turnID === turnID);
     },
-    closeChange: async (changeID: string) => {
-      await closeMatching((s) => s.changeID === changeID);
-    },
+    closeChange: async (changeID: string) =>
+      void (await closeMatching((s) => s.changeID === changeID)),
     reconcileCleanup: () => closeMatching((s) => s.state === "closed"),
-    recover: async (attemptID?: string) => {
-      await closeMatching((s) =>
+    recover: async (attemptID?: string) =>
+      void (await closeMatching((s) =>
         attemptID === undefined ? true : s.attemptID === attemptID && s.state === "closed",
-      );
-    },
+      )),
     close: cleanupWatch.close,
   };
 }

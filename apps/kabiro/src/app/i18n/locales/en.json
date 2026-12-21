@@ -884,7 +884,6 @@
   "settingsCore.settingsNavigationAria": "Settings navigation",
   "settingsCore.setupAccessTokenHint": "required for private repositories",
   "settingsCore.setupAccessTokenLabel": "Access token",
-  "settingsCore.setupAutoProposalEnvHints": "Environment variables from .env.example",
   "settingsCore.setupGitUrlLabel": "Git URL",
   "settingsCore.setupImportNote": "The original repository is not synchronized. The temporary token is protected and removed after import.",
   "settingsCore.setupImportProject": "Import project",

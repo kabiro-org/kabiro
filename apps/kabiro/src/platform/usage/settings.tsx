@@ -251,24 +251,24 @@ export function UsageSettings(props: {
                   aria-label={t("settingsCore.usageComputeTier")}
                   class="grid grid-cols-1 @min-[520px]/workspace:grid-cols-3 gap-2 border-0 p-0 m-0"
                 >
-                  <For each={TIERS}>
-                    {([tier, labelKey, specKey, descKey]) => (
+                  <For each={TIERS} keyed={([tier]) => tier}>
+                    {(entry) => (
                       <button
                         type="button"
                         class={`flex flex-col items-start gap-1 p-3.5 rounded-sm border text-left transition-[background-color,border-color] duration-[var(--duration-fast)] ease-standard cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 ${
-                          form.draft.computeTier === tier
+                          form.draft.computeTier === entry()[0]
                             ? "border-line-accent bg-accent text-ink"
                             : "border-line-subtle bg-subpane hover:border-line-strong hover:bg-row-hover"
                         }`}
-                        aria-pressed={form.draft.computeTier === tier ? "true" : "false"}
+                        aria-pressed={form.draft.computeTier === entry()[0] ? "true" : "false"}
                         disabled={disabled()}
-                        onClick={() => form.patch({ computeTier: tier })}
+                        onClick={() => form.patch({ computeTier: entry()[0] })}
                       >
-                        <strong class="text-sm text-ink">{t(labelKey)}</strong>
+                        <strong class="text-sm text-ink">{t(entry()[1])}</strong>
                         <span class="text-xs font-medium tabular-nums text-river-deep">
-                          {t(specKey)}
+                          {t(entry()[2])}
                         </span>
-                        <span class="text-xs text-ink-muted">{t(descKey)}</span>
+                        <span class="text-xs text-ink-muted">{t(entry()[3])}</span>
                       </button>
                     )}
                   </For>
@@ -278,20 +278,22 @@ export function UsageSettings(props: {
                     {t("settingsCore.usageFieldSandboxes")}
                   </span>
                   <div class="flex flex-wrap gap-1.5">
-                    <For each={SANDBOX_PRESETS}>
+                    <For each={SANDBOX_PRESETS} keyed={(preset) => String(preset)}>
                       {(preset) => (
                         <button
                           type="button"
                           class={`inline-flex h-8 px-3 min-h-0 items-center rounded-pill border text-xs font-medium tabular-nums transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 ${
-                            form.draft.sandboxes === preset
+                            form.draft.sandboxes === preset()
                               ? "border-line-accent bg-accent text-river-deep"
                               : "border-line-subtle bg-transparent text-ink-muted hover:text-ink hover:border-line-strong"
                           }`}
-                          aria-pressed={form.draft.sandboxes === preset ? "true" : "false"}
+                          aria-pressed={form.draft.sandboxes === preset() ? "true" : "false"}
                           disabled={disabled()}
-                          onClick={() => form.patch({ sandboxes: preset })}
+                          onClick={() => form.patch({ sandboxes: preset() })}
                         >
-                          {preset === null ? t("settingsCore.usageCapUnlimited") : String(preset)}
+                          {preset() === null
+                            ? t("settingsCore.usageCapUnlimited")
+                            : String(preset())}
                         </button>
                       )}
                     </For>

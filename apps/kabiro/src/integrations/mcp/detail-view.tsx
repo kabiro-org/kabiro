@@ -61,56 +61,13 @@ export function MCPDetailView(props: {
         id: props.item.id,
         input: {
           commandId: crypto.randomUUID(),
-          ...(rev.content.authentication === "bearer" ? { token: token() } : {}),
+          ...(rev.content.authentication === "bearer" && { token: token() }),
         },
       });
       setToken("");
       setToolsOv(null);
       setAuthUrl(res.authorizationUrl ?? undefined);
     }, "Connected. Finish sign-in if prompted.");
-  };
-
-  const toggleGrant = () => {
-    const cur = conn();
-    if (!cur || !props.projectId) return;
-    void props.mutate(
-      () =>
-        rpc.grantMCPProject({
-          id: props.item.id,
-          input: {
-            projectId: props.projectId as string,
-            enabled: !hasGrant(),
-          },
-        }),
-      "Project connection access updated.",
-    );
-  };
-
-  const saveRoleChoice = (role: MCPRole, state: string) =>
-    void props.mutate(
-      () =>
-        rpc.saveMCPChoice({
-          libraryId: props.item.id,
-          scope: props.scope,
-          role,
-          state: state as MCPChoice["state"],
-          expectedVersion: ownChoice(role)?.version ?? 0,
-          ...(props.scope !== "system" && props.projectId ? { projectId: props.projectId } : {}),
-        }),
-      "MCP choice saved for new work.",
-    );
-
-  const saveTools = () => {
-    const cur = conn();
-    if (cur)
-      void props.mutate(
-        () =>
-          rpc.reviewMCPAccess({
-            id: props.item.id,
-            input: { tools: allowed() },
-          }),
-        "Enabled tools updated.",
-      );
   };
 
   return (
@@ -140,17 +97,17 @@ export function MCPDetailView(props: {
           {latest().content.endpoint}
         </p>
         <Show when={props.item.editable} fallback={<p>{t("settingsOps.mcpAskManagerHelp")}</p>}>
-          {latest().content.authentication === "bearer" && (
+          <Show when={latest().content.authentication === "bearer"}>
             <label>
               {t("settingsOps.mcpReadOnlyTokenLabel")}
               <Input type="password" autocomplete="off" value={token()} onValueChange={setToken} />
             </label>
-          )}
+          </Show>
           <div class={MCP_ACTIONS_CLASS}>
             <button type="button" class="primary-button" disabled={props.busy} onClick={connect}>
               {t(conn() ? "settingsOps.mcpReconnectBtn" : "settingsOps.mcpConnectBtn")}
             </button>
-            {conn() && conn()?.state !== "revoked" && (
+            <Show when={conn() && conn()?.state !== "revoked"}>
               <button
                 type="button"
                 class="quiet-button"
@@ -164,13 +121,23 @@ export function MCPDetailView(props: {
               >
                 {t("settingsOps.mcpDisconnectBtn")}
               </button>
-            )}
-            {props.item.scope === "system" && conn() && props.projectId && (
+            </Show>
+            <Show when={props.item.scope === "system" && conn() && props.projectId}>
               <button
                 type="button"
                 class="quiet-button"
                 disabled={props.busy || (!isReady() && !hasGrant())}
-                onClick={toggleGrant}
+                onClick={() => {
+                  if (!conn() || !props.projectId) return;
+                  void props.mutate(
+                    () =>
+                      rpc.grantMCPProject({
+                        id: props.item.id,
+                        input: { projectId: props.projectId as string, enabled: !hasGrant() },
+                      }),
+                    "Project connection access updated.",
+                  );
+                }}
               >
                 {t(
                   hasGrant()
@@ -178,7 +145,7 @@ export function MCPDetailView(props: {
                     : "settingsOps.mcpGrantProjectAccess",
                 )}
               </button>
-            )}
+            </Show>
           </div>
           <Show when={conn()?.state === "authorizing" ? authUrl() : undefined}>
             {(url) => (
@@ -199,7 +166,9 @@ export function MCPDetailView(props: {
               </p>
             )}
           </Show>
-          {conn()?.state === "authorizing" && <p>{t("settingsOps.mcpFinishSignInHint")}</p>}
+          <Show when={conn()?.state === "authorizing"}>
+            <p>{t("settingsOps.mcpFinishSignInHint")}</p>
+          </Show>
         </Show>
       </section>
 
@@ -208,31 +177,45 @@ export function MCPDetailView(props: {
         aria-label={t("settingsOps.mcpAvailabilityAria")}
       >
         <h4>{libraryAvailabilityHeading(props.scope, props.projectName)}</h4>
-        {!props.projectId && props.scope !== "system" && (
+        <Show when={!props.projectId && props.scope !== "system"}>
           <p>{t("settingsOps.mcpSelectProjectHint")}</p>
-        )}
-        <For each={latest().content.roles}>
+        </Show>
+        <For each={latest().content.roles} keyed={(role) => role}>
           {(role) => {
-            const eff = () => resolveScopedChoice(props.choices, props.item.id, role);
+            const eff = () => resolveScopedChoice(props.choices, props.item.id, role());
             const locked = () => eff()?.state === "required" && eff()?.scope !== props.scope;
             const blocked = () => !isReady() || needsGrant();
             return (
               <LibraryAvailabilitySelect
-                label={t("settingsOps.mcpRoleChoiceLabel", { role: localizedLibraryRole(role) })}
+                label={t("settingsOps.mcpRoleChoiceLabel", { role: localizedLibraryRole(role()) })}
                 ariaLabel={t("settingsOps.skillsChoiceAria", {
                   name: latest().content.name,
-                  role: localizedLibraryRole(role),
+                  role: localizedLibraryRole(role()),
                 })}
                 disabled={props.busy || locked() || (!props.projectId && props.scope !== "system")}
-                value={ownChoice(role)?.state ?? "inherit"}
+                value={ownChoice(role())?.state ?? "inherit"}
                 options={libraryChoiceOptions(
                   props.scope,
                   t("settingsOps.mcpOptionInherit"),
                   blocked(),
                 )}
-                onChange={(v) => saveRoleChoice(role, v)}
+                onChange={(v) =>
+                  void props.mutate(
+                    () =>
+                      rpc.saveMCPChoice({
+                        libraryId: props.item.id,
+                        scope: props.scope,
+                        role: role(),
+                        state: v as MCPChoice["state"],
+                        expectedVersion: ownChoice(role())?.version ?? 0,
+                        ...(props.scope !== "system" &&
+                          props.projectId && { projectId: props.projectId }),
+                      }),
+                    "MCP choice saved for new work.",
+                  )
+                }
                 below={
-                  blocked() && (
+                  <Show when={blocked()}>
                     <small>
                       {t(
                         !isReady()
@@ -240,7 +223,7 @@ export function MCPDetailView(props: {
                           : "settingsOps.mcpActivationNeedProjectGrant",
                       )}
                     </small>
-                  )
+                  </Show>
                 }
               />
             );
@@ -248,7 +231,7 @@ export function MCPDetailView(props: {
         </For>
       </section>
 
-      {props.item.editable && isReady() && Boolean(conn()?.tools.length) && (
+      <Show when={props.item.editable && isReady() && Boolean(conn()?.tools.length)}>
         <details class="mcp-tool-review mx-auto mt-5 w-full max-w-[65ch]">
           <summary class="cursor-pointer py-2 text-sm font-medium tabular-nums text-ink">
             {t("settingsOps.mcpToolsTitle")} ({allowed().length}/{conn()?.tools.length})
@@ -269,9 +252,9 @@ export function MCPDetailView(props: {
                   />
                   <span class="min-w-0 flex-1">
                     <span class="font-mono text-xs">{tool().name}</span>
-                    {tool().description && (
-                      <small class="block text-ink-muted">{tool().description}</small>
-                    )}
+                    <Show when={tool().description}>
+                      {(desc) => <small class="block text-ink-muted">{desc()}</small>}
+                    </Show>
                   </span>
                 </label>
               )}
@@ -280,13 +263,19 @@ export function MCPDetailView(props: {
               type="button"
               class="quiet-button justify-self-start"
               disabled={props.busy || !allowed().length}
-              onClick={saveTools}
+              onClick={() => {
+                if (conn())
+                  void props.mutate(
+                    () => rpc.reviewMCPAccess({ id: props.item.id, input: { tools: allowed() } }),
+                    "Enabled tools updated.",
+                  );
+              }}
             >
               {t("settingsOps.mcpSaveToolsBtn")}
             </button>
           </div>
         </details>
-      )}
+      </Show>
     </LibraryDetailShell>
   );
 }

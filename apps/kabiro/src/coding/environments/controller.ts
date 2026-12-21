@@ -3,7 +3,6 @@ import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import { project } from "#db/schema";
 import {
-  type EnvironmentManifest,
   type EnvironmentSettingsView,
   type EnvironmentWriteInput,
   environmentManifest,
@@ -16,20 +15,13 @@ import { projectAccessIn, projectAuthorityIn } from "../../platform/access/autho
 import { CommandError } from "../../shared/command-error";
 import { type EnvironmentSecrets, emptyEnvironment } from "./openbao";
 
-type SettingsRow = { version: number; manifest: EnvironmentManifest; secretKey: string | null };
+const CONFLICT = "Environment settings changed. Reload before saving.";
 
 export function createEnvironmentController(
   database: ReturnType<typeof createDatabase>,
   secrets: EnvironmentSecrets,
 ) {
-  const conflict = () =>
-    new CommandError("conflict", "Environment settings changed. Reload before saving.");
-
-  async function current(
-    db: DbExecutor,
-    projectID: string,
-    environment: ProjectEnvironment,
-  ): Promise<SettingsRow> {
+  async function current(db: DbExecutor, projectID: string, environment: ProjectEnvironment) {
     const [row] = await db
       .select({ environments: project.environments })
       .from(project)
@@ -78,7 +70,7 @@ export function createEnvironmentController(
           );
         return current(tx, projectID, environment);
       });
-      if (active.version !== input.version) throw conflict();
+      if (active.version !== input.version) throw new CommandError("conflict", CONFLICT);
       const previous = active.secretKey ? await secrets.read(active.secretKey) : undefined;
       if (active.secretKey && !previous)
         throw new CommandError("unavailable", "The current environment values are unavailable.");
@@ -100,7 +92,7 @@ export function createEnvironmentController(
       });
       const manifest = environmentMetadata(bundle);
       const nextVersion = input.version + 1;
-      const updated = await database.db.transaction(async (tx) => {
+      const saved = await database.db.transaction(async (tx) => {
         await projectAuthorityIn(tx, userID, projectID, true);
         const entry = {
           version: nextVersion,
@@ -109,7 +101,7 @@ export function createEnvironmentController(
           updatedBy: userID,
           updatedAt: new Date().toISOString(),
         };
-        const [saved] = await tx
+        const [hit] = await tx
           .update(project)
           .set({
             environments: expression`jsonb_set(COALESCE(${project.environments}, '{}'::jsonb), ARRAY[${environment}::text], ${JSON.stringify(entry)}::text::jsonb, true)`,
@@ -121,7 +113,7 @@ export function createEnvironmentController(
             ),
           )
           .returning({ id: project.id });
-        if (saved)
+        if (hit)
           await notifyInvalidation(tx, [
             {
               projectId: projectID,
@@ -130,9 +122,9 @@ export function createEnvironmentController(
               audience: "shared",
             },
           ]);
-        return Boolean(saved);
+        return Boolean(hit);
       });
-      if (!updated) throw conflict();
+      if (!saved) throw new CommandError("conflict", CONFLICT);
       return {
         ...manifest,
         environment,

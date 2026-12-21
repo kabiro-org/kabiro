@@ -1,5 +1,15 @@
 import type { JSX } from "@solidjs/web";
-import { createStore, createUniqueId, For, Repeat, Show, snapshot, untrack } from "solid-js";
+import {
+  children,
+  createStore,
+  createUniqueId,
+  For,
+  Repeat,
+  Show,
+  snapshot,
+  untrack,
+} from "solid-js";
+import { createChangeEffect } from "../../shared/change-effect";
 import { CopyButton } from "./feedback";
 import { Input } from "./input";
 import { Toggle, ToggleGroup } from "./tabs";
@@ -16,41 +26,70 @@ export function createSettingsDraftStore<Draft extends object, Source, Scope = u
 }) {
   const readScope = () => (options.scope ? options.scope() : (undefined as Scope));
   const initialSource = untrack(options.source);
-  let lastScope: Scope | undefined = untrack(readScope);
-  let lastScopeKey = scopeKey(lastScope);
-  let syncedScopeKey: string | undefined = initialSource !== undefined ? lastScopeKey : undefined;
+  const initialScopeKey = scopeKey(untrack(readScope));
 
-  const [store, setStore] = createStore<{ baseline: Source | undefined; draft: Draft }>(
-    (draft) => {
+  const [store, setStore] = createStore<{
+    baseline: Source | undefined;
+    draft: Draft;
+    scopeKey: string;
+    syncedScopeKey: string | undefined;
+  }>(
+    (state) => {
       const [currentScope, next] = [readScope(), options.source()];
       const nextKey = scopeKey(currentScope);
-      if (options.scope && nextKey !== lastScopeKey) {
-        const previous = lastScope;
-        [lastScope, lastScopeKey, syncedScopeKey] = [
-          currentScope,
-          nextKey,
-          next !== undefined ? nextKey : undefined,
-        ];
-        options.onScopeChange?.(currentScope, previous);
-        return { baseline: next, draft: options.toDraft(next) };
+      if (options.scope && nextKey !== state.scopeKey) {
+        return {
+          baseline: next,
+          draft: options.toDraft(next),
+          scopeKey: nextKey,
+          syncedScopeKey: next !== undefined ? nextKey : undefined,
+        };
       }
-      const sameActive = syncedScopeKey === nextKey;
+      const sameActive = state.syncedScopeKey === nextKey;
       if (next === undefined) {
         if (sameActive) return;
-        syncedScopeKey = undefined;
-        return { baseline: undefined, draft: options.toDraft(undefined) };
+        return {
+          baseline: undefined,
+          draft: options.toDraft(undefined),
+          scopeKey: nextKey,
+          syncedScopeKey: undefined,
+        };
       }
       if (
         sameActive &&
         options.isDirty &&
-        untrack(() => options.isDirty?.(draft.draft, draft.baseline))
+        untrack(() => options.isDirty?.(state.draft, state.baseline))
       )
         return;
-      syncedScopeKey = nextKey;
-      return { baseline: next, draft: options.toDraft(next) };
+      return {
+        baseline: next,
+        draft: options.toDraft(next),
+        scopeKey: nextKey,
+        syncedScopeKey: nextKey,
+      };
     },
-    { baseline: initialSource, draft: options.toDraft(initialSource) },
+    {
+      baseline: initialSource,
+      draft: options.toDraft(initialSource),
+      scopeKey: initialScopeKey,
+      syncedScopeKey: initialSource !== undefined ? initialScopeKey : undefined,
+    },
   );
+
+  if (options.scope && options.onScopeChange) {
+    const scopeGetter = options.scope;
+    const onScopeChange = options.onScopeChange;
+    createChangeEffect(
+      () => {
+        const value = scopeGetter();
+        return { key: scopeKey(value), value };
+      },
+      (next, previous) => {
+        if (previous && next.key !== previous.key) onScopeChange(next.value, previous.value);
+      },
+      { defer: true },
+    );
+  }
 
   return {
     get draft() {
@@ -64,10 +103,12 @@ export function createSettingsDraftStore<Draft extends object, Source, Scope = u
         Object.assign(s.draft, partial);
       }),
     sync(next: Source | undefined, targetScope: Scope = untrack(readScope)) {
-      syncedScopeKey = next !== undefined ? scopeKey(targetScope) : undefined;
+      const targetKey = scopeKey(targetScope);
       setStore((s) => {
         s.baseline = next;
         s.draft = options.toDraft(next);
+        s.scopeKey = targetKey;
+        s.syncedScopeKey = next !== undefined ? targetKey : undefined;
       });
     },
     snapshot: () => snapshot(store.draft) as Draft,
@@ -147,44 +188,49 @@ export const SettingsCard = (props: {
   class?: string | undefined;
   ariaLabel?: string | undefined;
   children: JSX.Element;
-}) => (
-  <section class={[CARD_SHELL, props.class]} aria-label={props.ariaLabel}>
-    <Show when={props.title || props.description || props.actions}>
-      <header class="settings-card-header flex min-w-0 flex-wrap items-start justify-between gap-x-4 gap-y-2 pb-3">
-        <div class="settings-card-heading grid min-w-0 flex-[1_1_16rem] gap-0.5">
-          <Show when={props.title}>
-            <h3 class="m-0 font-sans text-md font-semibold leading-[var(--leading-label)] tracking-[-0.015em] text-ink">
-              {props.title}
-            </h3>
-          </Show>
-          <Show when={props.description}>
-            <p class="m-0 text-xs leading-[var(--leading-body)] text-ink-muted">
-              {props.description}
-            </p>
-          </Show>
-        </div>
-        <Show when={props.actions}>
-          <div class="settings-card-actions flex flex-none flex-wrap items-center justify-end gap-2">
-            {props.actions}
+}) => {
+  const actions = children(() => props.actions);
+  const footer = children(() => props.footer);
+  const footerHint = children(() => props.footerHint);
+  return (
+    <section class={[CARD_SHELL, props.class]} aria-label={props.ariaLabel}>
+      <Show when={props.title || props.description || actions()}>
+        <header class="settings-card-header flex min-w-0 flex-wrap items-start justify-between gap-x-4 gap-y-2 pb-3">
+          <div class="settings-card-heading grid min-w-0 flex-[1_1_16rem] gap-0.5">
+            <Show when={props.title}>
+              <h3 class="m-0 font-sans text-md font-semibold leading-[var(--leading-label)] tracking-[-0.015em] text-ink">
+                {props.title}
+              </h3>
+            </Show>
+            <Show when={props.description}>
+              <p class="m-0 text-xs leading-[var(--leading-body)] text-ink-muted">
+                {props.description}
+              </p>
+            </Show>
           </div>
-        </Show>
-      </header>
-    </Show>
-    <div class="settings-card-body grid min-w-0 gap-3 py-0 empty:hidden">{props.children}</div>
-    <Show when={props.footer || props.footerHint}>
-      <footer class="settings-card-footer mt-3 flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-line-subtle pt-3 [.settings-card-body:has(>.settings-rows:last-child)+&]:mt-0 [.settings-card-body:has(>.settings-rows:last-child)+&]:border-t-0">
-        <div class="settings-card-footer-hint min-w-0 flex-[1_1_14rem] text-xs leading-[var(--leading-body)] text-ink-muted">
-          {props.footerHint}
-        </div>
-        <Show when={props.footer}>
-          <div class="settings-card-footer-actions flex flex-none flex-wrap items-center justify-end gap-2">
-            {props.footer}
+          <Show when={actions()}>
+            <div class="settings-card-actions flex flex-none flex-wrap items-center justify-end gap-2">
+              {actions()}
+            </div>
+          </Show>
+        </header>
+      </Show>
+      <div class="settings-card-body grid min-w-0 gap-3 py-0 empty:hidden">{props.children}</div>
+      <Show when={footer() || footerHint()}>
+        <footer class="settings-card-footer mt-3 flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-line-subtle pt-3 [.settings-card-body:has(>.settings-rows:last-child)+&]:mt-0 [.settings-card-body:has(>.settings-rows:last-child)+&]:border-t-0">
+          <div class="settings-card-footer-hint min-w-0 flex-[1_1_14rem] text-xs leading-[var(--leading-body)] text-ink-muted">
+            {footerHint()}
           </div>
-        </Show>
-      </footer>
-    </Show>
-  </section>
-);
+          <Show when={footer()}>
+            <div class="settings-card-footer-actions flex flex-none flex-wrap items-center justify-end gap-2">
+              {footer()}
+            </div>
+          </Show>
+        </footer>
+      </Show>
+    </section>
+  );
+};
 
 export const SettingsCardSkeleton = (props: {
   rows?: number;

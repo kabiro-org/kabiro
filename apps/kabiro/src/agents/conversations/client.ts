@@ -21,23 +21,23 @@ const parseEvent = (
     : { success: false };
 };
 
-function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(signal.reason);
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(signal.reason);
-    signal.addEventListener("abort", onAbort, { once: true });
-    promise.then(
-      (v) => {
-        signal.removeEventListener("abort", onAbort);
-        resolve(v);
-      },
-      (e) => {
-        signal.removeEventListener("abort", onAbort);
-        reject(e);
-      },
-    );
-  });
-}
+const raceAbort = <T>(promise: Promise<T>, signal: AbortSignal): Promise<T> =>
+  signal.aborted
+    ? Promise.reject(signal.reason)
+    : new Promise<T>((resolve, reject) => {
+        const onAbort = () => reject(signal.reason);
+        signal.addEventListener("abort", onAbort, { once: true });
+        promise.then(
+          (v) => {
+            signal.removeEventListener("abort", onAbort);
+            resolve(v);
+          },
+          (e) => {
+            signal.removeEventListener("abort", onAbort);
+            reject(e);
+          },
+        );
+      });
 
 export async function readEventStream<T, R = void>(options: {
   open: (signal: AbortSignal) => Promise<ReadableStream<T>>;
@@ -137,25 +137,6 @@ export function observeReconnectingStream(
   return close;
 }
 
-function makeEventHandler<R>(h: {
-  onFrame?: () => void;
-  onEvent?: (e: ConversationStreamEvent) => void;
-  onProgress?: (turnId: string, progress: ProjectAgentProgress) => void;
-  onAnswer?: (turnId: string, text: string) => void;
-  onComplete: (c: ConversationView) => { stop: true; result: R };
-  onError: (msg: string) => { stop: true; result: R } | never;
-}): (e: ConversationStreamEvent) => { stop: true; result: R } | undefined {
-  return (e) => {
-    h.onFrame?.();
-    if (e.type === "heartbeat") return undefined;
-    if (e.type === "error") return h.onError(e.error);
-    if (e.type === "answer") h.onAnswer?.(e.turnId, e.text);
-    else if (e.type === "progress") h.onProgress?.(e.turnId, e.progress);
-    h.onEvent?.(e);
-    return e.type === "complete" ? h.onComplete(e.conversation) : undefined;
-  };
-}
-
 export const streamConversation = (
   open: (signal: AbortSignal) => Promise<ReadableStream<ConversationStreamEvent>>,
   options: { signal?: AbortSignal | undefined; idleTimeoutMs?: number | undefined },
@@ -170,18 +151,17 @@ export const streamConversation = (
     disconnectMessage:
       "The response stream disconnected. Your saved message will not be sent again.",
     parse: parseEvent,
-    onInvalidFrame: () => {
+    onInvalidFrame() {
       throw new Error(
         "Kabiro returned an invalid response stream. Your saved message will not be sent again.",
       );
     },
-    onEvent: makeEventHandler({
-      onEvent: observe,
-      onComplete: (conversation) => ({ stop: true, result: conversation }),
-      onError: (msg) => {
-        throw new Error(msg);
-      },
-    }),
+    onEvent(e) {
+      if (e.type === "heartbeat") return undefined;
+      if (e.type === "error") throw new Error(e.error);
+      observe(e);
+      return e.type === "complete" ? { stop: true, result: e.conversation } : undefined;
+    },
   });
 
 export function observeConversationStream(
@@ -189,7 +169,7 @@ export function observeConversationStream(
     signal: AbortSignal;
     reconnectDelayMs?: number | undefined;
     onProgress?(turnId: string, progress: ProjectAgentProgress): void;
-    onAnswer(turnId: string, text: string): void;
+    onAnswer?(turnId: string, text: string): void;
     onComplete(conversation: ConversationView): void;
     onError?(message: string): void;
   },
@@ -207,23 +187,17 @@ export function observeConversationStream(
           terminal = true;
           options.onError?.("Kabiro returned an invalid response stream.");
         },
-        onEvent: makeEventHandler({
-          onFrame: () => {
-            receivedValidFrame = true;
-          },
-          onProgress: (id, p) => options.onProgress?.(id, p),
-          onAnswer: (id, t) => options.onAnswer(id, t),
-          onComplete: (c) => {
-            options.onComplete(c);
-            terminal = true;
-            return { stop: true, result: undefined };
-          },
-          onError: (m) => {
-            options.onError?.(m);
-            terminal = true;
-            return { stop: true, result: undefined };
-          },
-        }),
+        onEvent(e) {
+          receivedValidFrame = true;
+          if (e.type === "heartbeat") return undefined;
+          if (e.type === "answer") return void options.onAnswer?.(e.turnId, e.text);
+          if (e.type === "progress") return void options.onProgress?.(e.turnId, e.progress);
+          if (e.type === "complete") options.onComplete(e.conversation);
+          else if (e.type === "error") options.onError?.(e.error);
+          else return undefined;
+          terminal = true;
+          return { stop: true, result: undefined };
+        },
       });
     } catch (cause) {
       if (!signal.aborted && cause instanceof CommandError) {
@@ -403,11 +377,11 @@ export function epicProposalProblem(proposal: EpicProposal, fallback: string | u
       !m.requirement.summary.trim() ||
       !m.requirement.acceptanceCriteria.some((c) => c.trim()),
   );
-  const member = proposal.members[idx];
-  if (!member) return fallback ?? "Review the proposed work.";
-  const part = !member.title.trim()
+  const m = proposal.members[idx];
+  if (!m) return fallback ?? "Review the proposed work.";
+  const part = !m.title.trim()
     ? "a title"
-    : !member.requirement.summary.trim()
+    : !m.requirement.summary.trim()
       ? "an outcome"
       : "at least one acceptance criterion";
   return `Proposed Ticket ${idx + 1} needs ${part}.`;

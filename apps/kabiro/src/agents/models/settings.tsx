@@ -160,7 +160,7 @@ function ModelRoleRow(props: {
             ]}
             onChange={(v) => patch({ custom: v === "__custom", model: v === "__custom" ? "" : v })}
           />
-          {openai() && (
+          <Show when={openai()}>
             <SelectField
               id={`${props.role}-reasoning`}
               label={t("settingsCore.modelsReasoningLabel")}
@@ -172,9 +172,9 @@ function ModelRoleRow(props: {
               }))}
               onChange={(v) => patch({ reasoning: reasoningSchemaFor(props.role).parse(v) })}
             />
-          )}
+          </Show>
         </div>
-        {form.draft.custom && (
+        <Show when={form.draft.custom}>
           <SettingsField
             for={`${props.role}-custom-model`}
             label={t("settingsCore.modelsCustomModelLabel")}
@@ -189,13 +189,13 @@ function ModelRoleRow(props: {
               onValueChange={(model) => patch({ model })}
             />
           </SettingsField>
-        )}
+        </Show>
         <footer class="flex items-center justify-end gap-2">
-          {props.checking && (
+          <Show when={props.checking}>
             <button type="button" class="quiet-button" onClick={() => props.onStop()}>
               {t("settingsCore.modelsStopCheck")}
             </button>
-          )}
+          </Show>
           <button
             type="submit"
             class={primary() ? "primary-button" : "quiet-button text-xs!"}
@@ -351,24 +351,24 @@ function SystemModelSettings(props: {
         <Show
           when={sysQ.data()}
           fallback={
-            !error() && (
+            <Show when={!error()}>
               <SettingsCardSkeleton rows={3} hasFooter label={t("settingsCore.modelsLoading")} />
-            )
+            </Show>
           }
         >
           {(cur) => (
             <>
               <div class="model-defaults grid divide-y divide-line-subtle border-y border-line-subtle bg-transparent">
-                <For each={modelRoles}>
+                <For each={modelRoles} keyed={(role) => role}>
                   {(role) => (
                     <ModelRoleRow
-                      role={role}
+                      role={role()}
                       reloadSeq={reloadSeq()}
                       data={cur().data}
                       settings={cur().settings}
                       disabled={disabled()}
-                      checking={probing()?.role === role}
-                      onSave={(sel) => selectRole(role, sel)}
+                      checking={probing()?.role === role()}
+                      onSave={(sel) => selectRole(role(), sel)}
                       onStop={() => probing()?.abort.abort()}
                     />
                   )}
@@ -379,13 +379,12 @@ function SystemModelSettings(props: {
                 description={t("settingsCore.modelsApiConnectionsDescription")}
                 class="model-credentials pt-0"
                 footerHint={
-                  !draft() &&
-                  action.notice() && (
+                  <Show when={!draft() && action.notice()}>
                     <span role="status">{t("settingsCore.modelsConnectionSavedNotice")}</span>
-                  )
+                  </Show>
                 }
                 footer={
-                  !draft() && (
+                  <Show when={!draft()}>
                     <button
                       type="button"
                       class="quiet-button"
@@ -394,7 +393,7 @@ function SystemModelSettings(props: {
                     >
                       {t("settingsCore.modelsAddConnection")}
                     </button>
-                  )
+                  </Show>
                 }
               >
                 <div class="settings-rows">
@@ -402,11 +401,11 @@ function SystemModelSettings(props: {
                     each={cur().data.connections.filter((e) => e.configured)}
                     keyed={(e) => e.connectionID}
                     fallback={
-                      !draft() && (
+                      <Show when={!draft()}>
                         <p class="m-0 px-4 py-3 text-xs text-ink-muted">
                           {t("settingsCore.modelsNoConnections")}
                         </p>
-                      )
+                      </Show>
                     }
                   >
                     {(entry) => (
@@ -482,11 +481,13 @@ function SystemModelSettings(props: {
                           onValueChange={(endpoint) => patch({ endpoint })}
                         />
                       </SettingsField>
-                      {error() && (
-                        <p role="alert" class="m-0 text-sm text-danger">
-                          {error()}
-                        </p>
-                      )}
+                      <Show when={error()}>
+                        {(msg) => (
+                          <p role="alert" class="m-0 text-sm text-danger">
+                            {msg()}
+                          </p>
+                        )}
+                      </Show>
                       <footer class="flex justify-end gap-2 border-t border-line-subtle pt-2">
                         <button
                           type="button"
@@ -552,14 +553,14 @@ export function ModelSettings(props: {
     <section class="settings-configuration" aria-label={t("settingsCore.modelsAgentSettingsAria")}>
       <div class="mx-auto w-full max-w-[calc(var(--settings-canvas-max,52rem)+2*var(--settings-canvas-inline,calc(var(--space-6)+var(--space-1))))] px-[var(--settings-canvas-inline,calc(var(--space-6)+var(--space-1)))] pt-1">
         <div class="settings-scope-bar mb-0!">
-          {scopes().length > 1 && (
+          <Show when={scopes().length > 1}>
             <SettingsScopeTabs
               label={t("settingsCore.modelsScopeLabel")}
               options={scopes()}
               value={selectedScope()}
               onChange={setSelectedScope}
             />
-          )}
+          </Show>
           <div class="settings-scope-bar-controls">
             <SettingsAuthorityBadge
               label={t(AUTHORITY_KEYS[selectedScope()])}

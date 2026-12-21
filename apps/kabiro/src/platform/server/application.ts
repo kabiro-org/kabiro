@@ -286,9 +286,7 @@ export async function createKabiroApplication() {
     runtime: runtimeController,
     forge: forgeClient,
     publication: createForgejoReleases({ apiURL, token, ...(adminToken ? { adminToken } : {}) }),
-    apiURL,
     publicURL: publicOrigin,
-    owner,
   });
   const observeRecoveredRuntimes = await runtimeController.recover();
 

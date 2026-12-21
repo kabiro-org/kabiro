@@ -36,8 +36,9 @@ export const resolveLocalePreference = (
 ): SupportedLocale => (preference === "system" ? systemLocale : preference);
 
 function readSystemLocale(): SupportedLocale {
-  if (typeof navigator === "undefined") return "en";
-  const candidates = navigator.languages?.length ? navigator.languages : [navigator.language];
+  const nav = globalThis.navigator;
+  if (!nav) return "en";
+  const candidates = nav.languages?.length ? nav.languages : [nav.language];
   for (const c of candidates) {
     const base = (c ?? "").trim().toLowerCase().split(/[-_]/)[0];
     if (base === "de" || base === "en") return base;
@@ -47,8 +48,7 @@ function readSystemLocale(): SupportedLocale {
 
 function readStoredLocalePreference(): LocalePreference {
   try {
-    const raw =
-      typeof window !== "undefined" ? window.localStorage.getItem(LOCALE_STORAGE_KEY) : null;
+    const raw = globalThis.localStorage?.getItem(LOCALE_STORAGE_KEY) ?? null;
     return isLocalePreference(raw) ? raw : "system";
   } catch {
     return "system";
@@ -56,10 +56,11 @@ function readStoredLocalePreference(): LocalePreference {
 }
 
 function applyLocaleToDocument(resolved: SupportedLocale, preference: LocalePreference): void {
-  if (typeof document === "undefined") return;
-  document.documentElement.lang = resolved;
-  document.documentElement.dataset["locale"] = resolved;
-  document.documentElement.dataset["localePreference"] = preference;
+  const root = globalThis.document?.documentElement;
+  if (!root) return;
+  root.lang = resolved;
+  root.dataset["locale"] = resolved;
+  root.dataset["localePreference"] = preference;
 }
 
 type LocaleSignals = {
@@ -89,7 +90,6 @@ function syncDictionaryFor(resolved: SupportedLocale): Promise<void> {
 }
 
 export function attachSystemLocaleListener(): () => void {
-  if (typeof window === "undefined") return () => {};
   const signals = getLocaleSignals();
   const syncSystem = () => {
     const nextSystem = readSystemLocale();
@@ -104,11 +104,9 @@ export function attachSystemLocaleListener(): () => void {
   return () => window.removeEventListener("languagechange", syncSystem);
 }
 
-export const localePreference = (): LocalePreference =>
-  typeof window === "undefined" && !localeSignals ? "system" : getLocaleSignals().preference[0]();
+export const localePreference = (): LocalePreference => getLocaleSignals().preference[0]();
 
 export function resolvedLocale(): SupportedLocale {
-  if (typeof window === "undefined" && !localeSignals) return "en";
   const s = getLocaleSignals();
   return resolveLocalePreference(s.preference[0](), s.system[0]());
 }
@@ -117,10 +115,8 @@ export function setLocalePreference(preference: LocalePreference): Promise<void>
   const signals = getLocaleSignals();
   signals.preference[1](preference);
   try {
-    if (typeof window !== "undefined") {
-      if (preference === "system") window.localStorage.removeItem(LOCALE_STORAGE_KEY);
-      else window.localStorage.setItem(LOCALE_STORAGE_KEY, preference);
-    }
+    if (preference === "system") globalThis.localStorage?.removeItem(LOCALE_STORAGE_KEY);
+    else globalThis.localStorage?.setItem(LOCALE_STORAGE_KEY, preference);
   } catch {
     /* Ignore storage failures. */
   }
@@ -135,8 +131,7 @@ const createFallbackTranslator = <
   resolve: TResolver,
 ) =>
   translator(
-    () =>
-      typeof window === "undefined" && !localeSignals ? enFlat : getLocaleSignals().dictionary[0](),
+    () => getLocaleSignals().dictionary[0](),
     resolve,
     (path, ...args) => {
       const fallback = enFlat[path];

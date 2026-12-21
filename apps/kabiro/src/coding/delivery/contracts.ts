@@ -5,17 +5,14 @@ import { optionalEnum, optionalString } from "#domain/schema-primitives";
 const nullishOptional = <T extends z.ZodType>(schema: T) =>
   z.preprocess((v) => (v == null ? undefined : v), schema.optional()).optional();
 
-const verificationStepViewSchema = z.object({
-  number: z.number().int().nonnegative(),
-  name: z.string(),
-  status: z.enum(["success", "failure", "cancelled", "skipped", "pending", "unknown"]),
-});
-
+const jobStatusEnum = z.enum(["success", "failure", "cancelled", "skipped", "pending", "unknown"]);
 const verificationJobViewSchema = z.object({
   id: z.number().int().positive(),
   name: z.string(),
-  status: z.enum(["success", "failure", "cancelled", "skipped", "pending", "unknown"]),
-  steps: z.array(verificationStepViewSchema),
+  status: jobStatusEnum,
+  steps: z.array(
+    z.object({ number: z.number().int().nonnegative(), name: z.string(), status: jobStatusEnum }),
+  ),
   failedStepName: optionalString,
   failureOutput: optionalString,
 });

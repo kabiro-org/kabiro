@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, Show, untrack } from "solid-js";
 import type { RequirementContent } from "#domain/requirement";
-import type { CandidateReviewResult, ReviewFeedback } from "#domain/review";
+import type { CandidateReviewResult } from "#domain/review";
 import { t } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
@@ -28,13 +28,11 @@ export function CodeReviewPanel(props: {
   projectID?: string | undefined;
   changeID: string;
   headSha?: string | null | undefined;
-  active?: boolean | undefined;
   chatSplitOpen?: boolean | undefined;
   readOnly: boolean;
   delivery?: ChangeGuideDelivery | undefined;
   requirement?: RequirementContent | undefined;
   findings?: CandidateReviewResult["findings"] | undefined;
-  feedback?: readonly ReviewFeedback[] | undefined;
   activeChecksDrawer?: CodeChecksDrawerTab | null | undefined;
   onToggleChecksDrawer?: ((tab: CodeChecksDrawerTab) => void) | undefined;
   onOpenReview?: (() => void) | undefined;
@@ -54,23 +52,20 @@ export function CodeReviewPanel(props: {
     fallbackError: t("workspace.codeDiffLoadFailed"),
   });
   const review = useReviewFeedback({
-    changeID: () => (props.feedback ? "" : props.changeID),
+    changeID: () => props.changeID,
     projectID: () => props.projectID,
     active: () => false,
     readOnly: () => props.readOnly,
   });
 
-  const data = () => diffQuery.data();
+  const data = diffQuery.data;
   const findingsByPath = createMemo(() => {
     const map = new Map<string, ReviewFinding[]>();
     for (const f of props.findings ?? []) if (f.path) pushGrouped(map, f.path, f);
     return map;
   });
-  const openFilesKey = createMemo(
-    () => `${props.changeID}:${data()?.headSha ?? ""}:${Boolean(data()?.files.length)}`,
-  );
   const [openFiles, setOpenFiles] = createSignal<Set<string>>(() => {
-    openFilesKey();
+    void `${props.changeID}:${data()?.headSha ?? ""}:${Boolean(data()?.files.length)}`;
     return untrack(() => {
       const files = data()?.files ?? [];
       if (!files.length) return new Set<string>();
@@ -97,7 +92,7 @@ export function CodeReviewPanel(props: {
   });
   const commentsByPath = createMemo(() => {
     const map = new Map<string, PostedCodeComment[]>();
-    for (const item of props.feedback ?? review.feedback()) {
+    for (const item of review.feedback()) {
       const m = CODE_COMMENT_PREFIX.exec(item.messages[0]?.body ?? "");
       if (m?.[1] && m[3])
         pushGrouped(map, m[1], {
@@ -162,7 +157,7 @@ export function CodeReviewPanel(props: {
                 )
               }
             >
-              {allExpanded() ? t("workspace.codeCollapseAll") : t("workspace.codeExpandAll")}
+              {t(allExpanded() ? "workspace.codeCollapseAll" : "workspace.codeExpandAll")}
             </button>
           </Show>
         }
@@ -287,9 +282,11 @@ export function CodeReviewPanel(props: {
               when={visibleFiles().length > 0}
               fallback={
                 <p class="m-0 py-4 text-xs text-ink-muted">
-                  {diff().files.length > 0
-                    ? t("workspace.codeFilterNoMatches")
-                    : t("workspace.codeDiffEmpty")}
+                  {t(
+                    diff().files.length > 0
+                      ? "workspace.codeFilterNoMatches"
+                      : "workspace.codeDiffEmpty",
+                  )}
                 </p>
               }
             >

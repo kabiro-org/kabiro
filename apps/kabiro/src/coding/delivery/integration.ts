@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { sql as expression } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
 import { substrateRepositoryCloneURL } from "#domain/runtime";
+import { formatUuidV5 } from "#domain/schema-primitives";
 import { activeRuns } from "../../agents/active-runs";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError, plainErrorMessage } from "../../shared/command-error";
@@ -11,17 +12,6 @@ import {
   RuntimeParentOperationError,
 } from "../runtime/api";
 import { type AgentController, activeDeliverySql, type Database, notifyIf } from "./state";
-
-function deterministicIntegrationOperationId(ticketID: string, headSHA: string, base: string) {
-  const bytes = createHash("sha256")
-    .update(`kabiro:integration:${ticketID}:${headSHA}:${base}`)
-    .digest()
-    .subarray(0, 16);
-  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x50;
-  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
-  const h = bytes.toString("hex");
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
-}
 
 export function createChangeIntegration(
   database: Database,
@@ -36,10 +26,8 @@ export function createChangeIntegration(
     database.db.transaction(async (tx) => {
       if (activeRuns.hasActiveChange(ticketID)) return false;
       const [row] = await tx.execute<{ available: boolean }>(expression`
-        SELECT (${activeDeliverySql()}) AS available
-        FROM kabiro.ticket WHERE id=${ticketID}`);
-      if (!row?.available) return false;
-      return Boolean(await notifyIf(tx, await update(tx), ticketID));
+        SELECT (${activeDeliverySql()}) AS available FROM kabiro.ticket WHERE id=${ticketID}`);
+      return row?.available ? Boolean(await notifyIf(tx, await update(tx), ticketID)) : false;
     });
 
   async function ensureReadyRuntime(ticketID: string, userID: string, headSHA: string) {
@@ -61,10 +49,8 @@ export function createChangeIntegration(
       return null;
     }
     const [ready] = await database.db.execute<{ id: string; nativeIntent: unknown }>(expression`
-      SELECT id, spec AS "nativeIntent"
-      FROM kabiro.workspace
-      WHERE ticket_id=${ticketID} AND kind='ticket' AND state='ready'
-      LIMIT 1`);
+      SELECT id, spec AS "nativeIntent" FROM kabiro.workspace
+      WHERE ticket_id=${ticketID} AND kind='ticket' AND state='ready' LIMIT 1`);
     return ready ?? null;
   }
 
@@ -93,9 +79,10 @@ export function createChangeIntegration(
       const ready = await ensureReadyRuntime(ticketID, row.userID, headSHA);
       if (!ready) return false;
 
-      const operationId = deterministicIntegrationOperationId(ticketID, headSHA, base);
+      const operationId = formatUuidV5(
+        createHash("sha256").update(`kabiro:integration:${ticketID}:${headSHA}:${base}`).digest(),
+      );
       try {
-        const repositoryURL = substrateRepositoryCloneURL(row.repository, ready.nativeIntent);
         const integratedSHA = await prepareAndPushChangeCommit(
           (attemptID, op) => hub.parentOperation(attemptID, op),
           {
@@ -108,7 +95,7 @@ export function createChangeIntegration(
             authorName: "Kabiro",
             authorEmail: "kabiro@localhost",
             branch: row.branch,
-            repositoryURL,
+            repositoryURL: substrateRepositoryCloneURL(row.repository, ready.nativeIntent),
             binding: ready.nativeIntent,
             missingCommitError: "Integrated commit was not confirmed.",
             unconfirmedPushError: "Integrated remote commit was not confirmed.",
@@ -130,8 +117,7 @@ export function createChangeIntegration(
         ).slice(0, 2000);
         const recorded = await updateActiveTicket(ticketID, (tx) =>
           tx.execute<{ id: string }>(expression`
-            UPDATE kabiro.ticket
-            SET delivery_error=${message}, updated_at=now()
+            UPDATE kabiro.ticket SET delivery_error=${message}, updated_at=now()
             WHERE id=${ticketID} AND head_sha=${headSHA} RETURNING id`),
         );
         if (recorded && conflict)

@@ -884,7 +884,6 @@
   "settingsCore.settingsNavigationAria": "Einstellungsnavigation",
   "settingsCore.setupAccessTokenHint": "für private Repositories erforderlich",
   "settingsCore.setupAccessTokenLabel": "Access-Token",
-  "settingsCore.setupAutoProposalEnvHints": "Umgebungsvariablen aus .env.example",
   "settingsCore.setupGitUrlLabel": "Git-URL",
   "settingsCore.setupImportNote": "Das ursprüngliche Repository wird nicht synchronisiert. Das temporäre Token wird geschützt gespeichert und nach dem Import entfernt.",
   "settingsCore.setupImportProject": "Projekt importieren",

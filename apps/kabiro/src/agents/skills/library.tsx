@@ -122,18 +122,18 @@ function SkillDetail(props: {
           <Show when={props.scope !== "system" && !props.projectId}>
             <p class="mt-2 text-ink-muted">{t("settingsOps.skillsSelectProjectHint")}</p>
           </Show>
-          <For each={roles()}>
+          <For each={roles()} keyed={(role) => role}>
             {(role) => {
               const st = () =>
-                skillAvailability(props.entry, props.view.choices, props.scope, role);
+                skillAvailability(props.entry, props.view.choices, props.scope, role());
               const inheritedOn = () =>
                 Boolean(st().inherited && st().inherited?.state !== "disable");
               return (
                 <LibraryAvailabilitySelect
-                  label={localizedLibraryRole(role)}
+                  label={localizedLibraryRole(role())}
                   ariaLabel={t("settingsOps.skillsChoiceAria", {
                     name: rev().content.name,
-                    role: localizedLibraryRole(role),
+                    role: localizedLibraryRole(role()),
                   })}
                   value={st().locked ? "inherit" : (st().own?.state ?? "inherit")}
                   disabled={
@@ -148,7 +148,7 @@ function SkillDetail(props: {
                     ),
                   )}
                   onChange={(v) =>
-                    props.onChoose(props.entry, props.scope, role, v as SkillChoiceState)
+                    props.onChoose(props.entry, props.scope, role(), v as SkillChoiceState)
                   }
                 />
               );

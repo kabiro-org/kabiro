@@ -81,7 +81,7 @@ test("receipts, diagnosis, log tailing, paging, and sanitization", async () => {
   ] satisfies Opts[])
     expect((await fx(o).client.observeVerification(repo, 7, sha)).complete).toBe(false);
 
-  const basic = await fx().client.diagnoseVerification(repo, 7, sha);
+  const basic = await fx().client.diagnoseVerification(repo, 7);
   expect([
     basic.kind,
     basic.jobs[0]?.stepName,
@@ -90,7 +90,7 @@ test("receipts, diagnosis, log tailing, paging, and sanitization", async () => {
   ]).toEqual(["check-failed", "bun run test", true, false]);
 
   const longLog = `${"2026-10-31T02:25:24Z ✔ ok Größe\n".repeat(400)}AssertionError: snapshot missing\nAPI_KEY=${sec}\n`;
-  const long = await fx({ log: longLog }).client.diagnoseVerification(repo, 7, sha);
+  const long = await fx({ log: longLog }).client.diagnoseVerification(repo, 7);
   const lo = long.jobs[0]?.output ?? "";
   expect([
     long.kind,
@@ -106,9 +106,9 @@ test("receipts, diagnosis, log tailing, paging, and sanitization", async () => {
     [{ logMissing: true }, "unavailable"],
     [{ pending: true }, "pending"],
   ] as const)
-    expect((await fx(o).client.diagnoseVerification(repo, 7, sha)).kind).toBe(kind);
+    expect((await fx(o).client.diagnoseVerification(repo, 7)).kind).toBe(kind);
 
-  const req = { runID: 7, commit: sha, jobID: 8, attempt: 2, step: 1, offset: 0 };
+  const req = { jobID: 8, attempt: 2, step: 1, offset: 0 };
   expect(
     await fx({
       pageRange: { body: "next", range: "bytes 4096-4099/9000" },
@@ -141,7 +141,7 @@ test("receipts, diagnosis, log tailing, paging, and sanitization", async () => {
       },
     }),
   );
-  expect((await fx({ logResponse: errRes }).client.diagnoseVerification(repo, 7, sha)).kind).toBe(
+  expect((await fx({ logResponse: errRes }).client.diagnoseVerification(repo, 7)).kind).toBe(
     "unavailable",
   );
 });

@@ -14,19 +14,21 @@ import { forgeRepositoryFromURL } from "#forge/repository";
 import { CommandError } from "../../shared/command-error";
 import { activeRuns } from "../active-runs";
 
-type ReviewForgeClient = ReturnType<typeof createForgejoClient>;
 type Inventory = Array<{ path: string; sha: string; size: number }>;
 type ScenarioRow = Record<string, unknown>;
-type ReviewScope = {
+type StaticMeta = {
+  verificationID: string;
+  repositoryURL: string;
+  criteria: number;
+  previousSHA: string | null;
+};
+type ReviewScope = StaticMeta & {
   id: string;
   ticketID: string;
   commitSHA: string;
   baseSHA: string;
-  repositoryURL: string;
-  criteria: number;
   result: unknown;
   scenarios: ScenarioRow[];
-  previousSHA: string | null;
 };
 type ReviewCall = ReturnType<typeof candidateReviewCallInput.parse>;
 
@@ -64,13 +66,8 @@ function applyScenarioCall(
     return [
       ...rows,
       {
-        id: a.id,
+        ...a,
         ordinal: rows.length + 1,
-        title: a.title,
-        category: a.category,
-        observationKind: a.observationKind,
-        criterion: a.criterion,
-        expected: a.expected,
         state: "active",
         status: null,
         observed: null,
@@ -101,8 +98,9 @@ function applyScenarioCall(
 
 export function createCandidateReviewController(
   database: ReturnType<typeof createDatabase>,
-  forge?: ReviewForgeClient,
+  forge?: ReturnType<typeof createForgejoClient>,
 ) {
+  const metaCache = new Map<string, StaticMeta>();
   const reqForge = () => {
     if (!forge) throw new CommandError("unavailable", "Review repository reader is not configured");
     return forge;
@@ -112,15 +110,16 @@ export function createCandidateReviewController(
       scope.repositoryURL,
       () => new Error("Review repository is not the configured Project forge"),
     );
-  const revSha = (scope: ReviewScope, rev: string) => {
-    if (rev === "candidate") return scope.commitSHA;
-    if (rev === "base") return scope.baseSHA;
-    const sha = rev === "previous" ? scope.previousSHA : rev;
-    if (!sha) throw new CommandError("conflict", "This review has no previous candidate");
-    return sha;
-  };
   const listRev = async (scope: ReviewScope, rev: string) => {
-    const sha = revSha(scope, rev);
+    const sha =
+      rev === "candidate"
+        ? scope.commitSHA
+        : rev === "base"
+          ? scope.baseSHA
+          : rev === "previous"
+            ? scope.previousSHA
+            : rev;
+    if (!sha) throw new CommandError("conflict", "This review has no previous candidate");
     const files: Inventory = await reqForge().listFiles(repoOf(scope), sha);
     return { sha, files, byPath: new Map(files.map((f) => [f.path, f])) };
   };
@@ -168,8 +167,10 @@ export function createCandidateReviewController(
       .filter((f) => f.path.startsWith(pathPrefix))
       .sort((a, b) => a.path.localeCompare(b.path));
     const slice = files.slice(offset, offset + 10);
-    const matches: Array<{ path: string; line: number; text: string }> = [];
-    const skipped: string[] = [];
+    const [matches, skipped]: [Array<{ path: string; line: number; text: string }>, string[]] = [
+      [],
+      [],
+    ];
     for (let i = 0; i < slice.length && matches.length < 100; i++) {
       const f = slice[i];
       if (!f) break;
@@ -251,10 +252,7 @@ export function createCandidateReviewController(
     };
   }
 
-  const authorized = <T>(
-    turnID: string,
-    use: (tx: DbExecutor, scope: ReviewScope) => Promise<T>,
-  ) => {
+  function requireActiveReview(turnID: string) {
     const run = activeRuns.get(turnID);
     if (
       run?.kind !== "review" ||
@@ -266,59 +264,92 @@ export function createCandidateReviewController(
       activeRuns.byChange(run.ticketId)?.id !== turnID
     )
       throw new CommandError("conflict", "Independent review authority changed");
-    const { ticketId, reviewId, commitSha, baseSha } = run;
-    return database.db.transaction(async (tx) => {
-      const [row] = await tx
-        .select({
-          verificationID: verification.id,
-          result: verification.reviewResult,
-          scenarios: verification.reviewScenarios,
-          repositoryURL: project.repositoryUrl,
-          criteria: query<number>`jsonb_array_length(${ticketRevision.canonicalContent}::jsonb->'acceptanceCriteria')`,
-        })
-        .from(verification)
-        .innerJoin(ticket, eq(ticket.id, verification.ticketId))
-        .innerJoin(project, eq(project.id, ticket.projectId))
-        .innerJoin(
-          ticketRevision,
-          and(
-            eq(ticketRevision.id, ticket.approvedRequirementRevisionId),
-            eq(ticketRevision.kind, "requirement"),
-          ),
-        )
-        .where(
-          and(
-            eq(verification.reviewId, reviewId),
-            eq(verification.ticketId, ticketId),
-            inArray(verification.reviewState, ["pending", "running"]),
-          ),
-        )
-        .limit(1);
-      if (!row) throw new CommandError("conflict", "Independent review authority changed");
-      const [prev] = await tx
-        .select({ commitSha: verification.commitSha })
-        .from(verification)
-        .where(
-          and(
-            eq(verification.ticketId, ticketId),
-            ne(verification.id, row.verificationID),
-            inArray(verification.reviewState, ["passed", "changes-requested"]),
-          ),
-        )
-        .orderBy(desc(verification.createdAt))
-        .limit(1);
-      return use(tx, {
-        id: reviewId,
-        ticketID: ticketId,
-        commitSHA: commitSha,
-        baseSHA: baseSha,
-        repositoryURL: row.repositoryURL,
-        criteria: Number(row.criteria),
-        result: row.result,
-        scenarios: asRows(row.scenarios),
+    return {
+      ticketId: run.ticketId,
+      reviewId: run.reviewId,
+      commitSha: run.commitSha,
+      baseSha: run.baseSha,
+    };
+  }
+
+  async function loadScopeIn(
+    db: DbExecutor,
+    run: ReturnType<typeof requireActiveReview>,
+  ): Promise<ReviewScope> {
+    const activeWhere = and(
+      eq(verification.reviewId, run.reviewId),
+      eq(verification.ticketId, run.ticketId),
+      inArray(verification.reviewState, ["pending", "running"]),
+    );
+    let meta = metaCache.get(run.reviewId);
+    const [row] = await db
+      .select({
+        verificationID: verification.id,
+        result: verification.reviewResult,
+        scenarios: verification.reviewScenarios,
+      })
+      .from(verification)
+      .where(activeWhere)
+      .limit(1);
+    if (!row) throw new CommandError("conflict", "Independent review authority changed");
+    if (!meta) {
+      const [[staticRow], [prev]] = await Promise.all([
+        db
+          .select({
+            repositoryURL: project.repositoryUrl,
+            criteria: query<number>`jsonb_array_length(${ticketRevision.canonicalContent}::jsonb->'acceptanceCriteria')`,
+          })
+          .from(ticket)
+          .innerJoin(project, eq(project.id, ticket.projectId))
+          .innerJoin(
+            ticketRevision,
+            and(
+              eq(ticketRevision.id, ticket.approvedRequirementRevisionId),
+              eq(ticketRevision.kind, "requirement"),
+            ),
+          )
+          .where(eq(ticket.id, run.ticketId))
+          .limit(1),
+        db
+          .select({ commitSha: verification.commitSha })
+          .from(verification)
+          .where(
+            and(
+              eq(verification.ticketId, run.ticketId),
+              ne(verification.id, row.verificationID),
+              inArray(verification.reviewState, ["passed", "changes-requested"]),
+            ),
+          )
+          .orderBy(desc(verification.createdAt))
+          .limit(1),
+      ]);
+      if (!staticRow) throw new CommandError("conflict", "Independent review authority changed");
+      meta = {
+        verificationID: row.verificationID,
+        repositoryURL: staticRow.repositoryURL,
+        criteria: Number(staticRow.criteria),
         previousSHA: prev?.commitSha ?? null,
-      });
-    });
+      };
+      if (metaCache.size >= 64) metaCache.delete(metaCache.keys().next().value as string);
+      metaCache.set(run.reviewId, meta);
+    }
+    return {
+      ...meta,
+      id: run.reviewId,
+      ticketID: run.ticketId,
+      commitSHA: run.commitSha,
+      baseSHA: run.baseSha,
+      result: row.result,
+      scenarios: asRows(row.scenarios),
+    };
+  }
+
+  const authorized = <T>(
+    turnID: string,
+    use: (tx: DbExecutor, scope: ReviewScope) => Promise<T>,
+  ) => {
+    const run = requireActiveReview(turnID);
+    return database.db.transaction(async (tx) => use(tx, await loadScopeIn(tx, run)));
   };
 
   async function saveReportIn(tx: DbExecutor, scope: ReviewScope, result: CandidateReviewResult) {
@@ -408,7 +439,7 @@ export function createCandidateReviewController(
           "Review report recorded. End with a brief ordinary summary. Kabiro still requires native settlement, exact checks and human Delivery approval.",
         );
       }
-      const scope = await authorized(turnID, async (_tx, c) => c);
+      const scope = await loadScopeIn(database.db, requireActiveReview(turnID));
       if (scope.result) throw new CommandError("conflict", "Review report is already recorded");
       return formatText(await runSourceTool(scope, call));
     },

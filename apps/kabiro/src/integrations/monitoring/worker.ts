@@ -7,9 +7,9 @@ import { insertInitialTicketIn } from "#db/ticket-authoring";
 import { createRequirementRevision } from "#domain/digests";
 import { broadcastWorkerGateIn, ensureConversationIn } from "../../agents/conversations/api";
 import {
-  createModelConnections,
+  createDefaultModelConnections,
+  type createModelConnections,
   createModelSettingsController,
-  createOpenBaoModelSecrets,
   installationPlanningConnection,
 } from "../../agents/models/api";
 import { knownModelRejection } from "../../agents/models/execution-policy";
@@ -31,7 +31,6 @@ import {
   monitoringAuthorityIn,
 } from "./authority";
 
-type Database = ReturnType<typeof createDatabase>;
 type Incident = {
   id: string;
   projectId: string;
@@ -57,7 +56,7 @@ function classifyFailure(cause: unknown): string {
 }
 
 export function createMonitoringWorker(
-  database: Database,
+  database: ReturnType<typeof createDatabase>,
   input: {
     mcp: ReturnType<typeof createMCPConnections>;
     code: Pick<ReturnType<typeof createKnowledgeController>, "codePaths" | "code">;
@@ -72,14 +71,10 @@ export function createMonitoringWorker(
   const skills = createSkillController(database);
   const connections =
     input.modelConnections ??
-    createModelConnections(
-      database,
-      createOpenBaoModelSecrets(),
-      input.modelAllowedOrigins ? [...input.modelAllowedOrigins] : [],
-    );
-
-  const running = new Map<string, AbortController>();
-  const pending = new Set<Promise<void>>();
+    createDefaultModelConnections(database, {
+      ...(input.modelAllowedOrigins && { allowedOrigins: input.modelAllowedOrigins }),
+    });
+  const running = new Map<string, { abort: AbortController; done: Promise<void> }>();
   let [closed, sweeping] = [false, false];
   let closing: Promise<void> | undefined;
 
@@ -105,12 +100,8 @@ export function createMonitoringWorker(
           SELECT id, project_id AS "projectId", title, reference, coalesce(context, '') AS context
           FROM kabiro.monitoring_incident
           WHERE project_id = ${projectId} AND state = 'queued'
-            AND NOT EXISTS (
-              SELECT 1 FROM kabiro.monitoring_incident
-              WHERE project_id = ${projectId} AND state = 'diagnosing'
-            )
-          ORDER BY received_at ASC, id ASC
-          LIMIT 1`);
+            AND NOT EXISTS (SELECT 1 FROM kabiro.monitoring_incident WHERE project_id = ${projectId} AND state = 'diagnosing')
+          ORDER BY received_at ASC, id ASC LIMIT 1`);
         if (!candidate) return null;
         const authority = await monitoringAuthorityIn(database, db, candidate.id);
         const [claimed] = await db
@@ -121,11 +112,11 @@ export function createMonitoringWorker(
           )
           .returning({ id: monitoringIncident.id });
         if (!claimed) return null;
-        const sharedScope = { projectID: projectId, userID: authority.userId, personal: false };
+        const scope = { projectID: projectId, userID: authority.userId, personal: false };
         const [modelId, reference, assigned, codeAccess, projectContext] = await Promise.all([
-          models.resolve("planning", db, sharedScope),
+          models.resolve("planning", db, scope),
           connections.reference("planning", db),
-          skills.resolveAssignment("planning", db, sharedScope),
+          skills.resolveAssignment("planning", db, scope),
           hasProjectDevelopmentAuthorityIn(db, authority.userId, projectId),
           admittedProjectContext(db, projectId, null),
         ]);
@@ -150,7 +141,7 @@ export function createMonitoringWorker(
 
   async function persistOutcome(incident: Incident, userId: string, result: InputClarification) {
     await database.db.transaction(async (db) => {
-      const diagnosingWhere = and(
+      const diagnosing = and(
         eq(monitoringIncident.id, incident.id),
         eq(monitoringIncident.state, "diagnosing"),
       );
@@ -159,7 +150,7 @@ export function createMonitoringWorker(
         const [updated] = await db
           .update(monitoringIncident)
           .set({ state: result.outcome, reason: result.explanation })
-          .where(diagnosingWhere)
+          .where(diagnosing)
           .returning({ id: monitoringIncident.id });
         if (!updated)
           throw new CommandError("conflict", "Monitoring result lost execution ownership");
@@ -195,7 +186,7 @@ export function createMonitoringWorker(
       const [updated] = await db
         .update(monitoringIncident)
         .set({ state: "prepared", ticketId, reason: null })
-        .where(diagnosingWhere)
+        .where(diagnosing)
         .returning({ id: monitoringIncident.id });
       if (!updated)
         throw new CommandError("conflict", "Monitoring result lost execution ownership");
@@ -219,17 +210,16 @@ export function createMonitoringWorker(
     });
   }
 
-  async function runProject(projectId: string) {
-    if (closed || running.has(projectId)) return;
-    const controller = new AbortController();
-    running.set(projectId, controller);
-    try {
+  function project(projectId: string): Promise<void> {
+    if (closed || running.has(projectId)) return Promise.resolve();
+    const abort = new AbortController();
+    const done = (async () => {
       while (!closed) {
         const admitted = await claimNextIncident(projectId);
         if (!admitted) break;
         if (admitted === "blocked") continue;
         const { incident, authority } = admitted;
-        const runSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(600_000)]);
+        const runSignal = AbortSignal.any([abort.signal, AbortSignal.timeout(600_000)]);
         try {
           if (!input.prepare)
             throw new CommandError(
@@ -268,17 +258,9 @@ export function createMonitoringWorker(
           await settleFailure(incident.id, classifyFailure(cause));
         }
       }
-    } finally {
-      running.delete(projectId);
-    }
-  }
-
-  function project(projectId: string): Promise<void> {
-    if (closed) return Promise.resolve();
-    const task = runProject(projectId);
-    pending.add(task);
-    void task.finally(() => pending.delete(task));
-    return task;
+    })().finally(() => running.delete(projectId));
+    running.set(projectId, { abort, done });
+    return done;
   }
 
   async function sweep(expireAll = false): Promise<boolean> {
@@ -314,10 +296,8 @@ export function createMonitoringWorker(
       const projects = await database.db.execute<{ id: string }>(query`
         SELECT DISTINCT q.project_id AS id FROM kabiro.monitoring_incident q
         WHERE q.state = 'queued' AND NOT EXISTS (
-          SELECT 1 FROM kabiro.monitoring_incident d
-          WHERE d.project_id = q.project_id AND d.state = 'diagnosing'
-        )
-        ORDER BY q.project_id ASC LIMIT 50`);
+          SELECT 1 FROM kabiro.monitoring_incident d WHERE d.project_id = q.project_id AND d.state = 'diagnosing'
+        ) ORDER BY q.project_id ASC LIMIT 50`);
       for (const row of projects)
         void project(row.id).catch(reportFailure("Monitoring project sweep"));
       return expired.length > 0 || projects.length > 0 || running.size > 0;
@@ -332,8 +312,8 @@ export function createMonitoringWorker(
     recover: async () => void (await sweep(true)),
     close() {
       closed = true;
-      for (const controller of running.values()) controller.abort();
-      closing ??= Promise.allSettled([...pending]).then(() => {});
+      for (const item of running.values()) item.abort.abort();
+      closing ??= Promise.allSettled([...running.values()].map((i) => i.done)).then(() => {});
       return closing;
     },
   };

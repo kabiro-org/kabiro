@@ -64,7 +64,7 @@ describe("conversation stream, timeline, activity grouping & diagnostics", () =>
             async (obs) => {
               obs.admitted(turnId);
               await Bun.sleep(100);
-              obs.answerText(turnId, "Alive");
+              obs.answerText?.(turnId, "Alive");
               return conversation;
             },
             signal,

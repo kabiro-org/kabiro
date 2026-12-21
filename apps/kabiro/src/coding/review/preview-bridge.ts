@@ -1,11 +1,8 @@
-let cachedBridge: { readonly prefix: string; readonly suffix: string } | undefined;
+let cachedBridge: string | undefined;
 
 export function previewBridge(origin: string) {
-  cachedBridge ??= {
-    prefix: `(${installPreviewBridge.toString()})(`,
-    suffix: ")",
-  };
-  return `${cachedBridge.prefix}${JSON.stringify(origin)}${cachedBridge.suffix}`;
+  cachedBridge ??= `(${installPreviewBridge.toString()})(`;
+  return `${cachedBridge}${JSON.stringify(origin)})`;
 }
 
 function installPreviewBridge(kabiroOrigin: string) {
@@ -97,7 +94,14 @@ function installPreviewBridge(kabiroOrigin: string) {
 
   const send = (data: Record<string, unknown>) =>
     parent.postMessage({ ...data, token, documentId }, kabiroOrigin);
-
+  const reportLocation = () =>
+    parent.postMessage(
+      {
+        type: "kabiro-preview-location",
+        path: `${location.pathname}${location.search ?? ""}${location.hash ?? ""}`,
+      },
+      kabiroOrigin,
+    );
   const reportUse = () => {
     const now = Date.now();
     if (document.hidden || !scriptSource || now - lastActivityAt < 15_000) return;
@@ -115,19 +119,8 @@ function installPreviewBridge(kabiroOrigin: string) {
   for (const name of ["pointerdown", "wheel", "keydown"] as const)
     document.addEventListener(
       name,
-      (e) => {
-        if (e.isTrusted) reportUse();
-      },
+      (e) => void (e.isTrusted && reportUse()),
       name === "keydown" ? undefined : { passive: true },
-    );
-
-  const reportLocation = () =>
-    parent.postMessage(
-      {
-        type: "kabiro-preview-location",
-        path: `${location.pathname}${location.search ?? ""}${location.hash ?? ""}`,
-      },
-      kabiroOrigin,
     );
 
   if (typeof history !== "undefined") {

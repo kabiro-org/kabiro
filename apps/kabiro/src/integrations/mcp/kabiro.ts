@@ -179,6 +179,8 @@ export function createKabiroTools(input: KabiroMCPInput): Record<string, ModelTo
     fn: (db: DbExecutor) => Promise<TurnActionResult<O>>,
     forbidden?: string,
   ) => commitTurnNotice(database, turn, key, signal, fn, forbidden);
+  const commitValue = <O>(key: string, entry: TurnActionResult<O>, forbidden?: string) =>
+    commit(key, async () => entry, forbidden);
   const def = <T extends z.ZodType>(
     description: string,
     inputSchema: T,
@@ -223,7 +225,7 @@ export function createKabiroTools(input: KabiroMCPInput): Record<string, ModelTo
           worker: {
             changeId: row.id,
             state: row.deliveryState ?? "building",
-            ...(developer ? { branchName: row.branchName, baseSha: row.baseSha } : {}),
+            ...(developer && { branchName: row.branchName, baseSha: row.baseSha }),
             failure: row.deliveryError,
             createdAt: row.createdAt,
             latestTurn: liveRun
@@ -237,7 +239,7 @@ export function createKabiroTools(input: KabiroMCPInput): Record<string, ModelTo
             latestVerification: lv
               ? {
                   state: lv.state,
-                  ...(developer ? { commitSha: lv.commitSha } : {}),
+                  ...(developer && { commitSha: lv.commitSha }),
                   completedAt: lv.completedAt?.toISOString() ?? null,
                 }
               : null,
@@ -299,26 +301,21 @@ export function createKabiroTools(input: KabiroMCPInput): Record<string, ModelTo
         parentId: z.uuid().nullable().optional(),
       }),
       async (args) => {
-        const created = await planning.createEpic(userId, {
+        const c = await planning.createEpic(userId, {
           id: deterministicUuid(`kabiro-epic:${turn.id}:${args.key}`),
           projectId: pid,
           parentId: args.parentId ?? null,
           title: args.title,
           description: args.description,
         });
-        return commit(
+        return commitValue(
           args.key,
-          async () => ({
+          {
             kind: "create-epic",
-            outcome: {
-              id: created.id,
-              projectId: created.projectId,
-              title: created.title,
-              parentId: created.parentId,
-            },
-            body: `Created Epic **${escMd(created.title)}**.[^1]`,
-            citations: cite("epic", created.id, created.title),
-          }),
+            outcome: { id: c.id, projectId: c.projectId, title: c.title, parentId: c.parentId },
+            body: `Created Epic **${escMd(c.title)}**.[^1]`,
+            citations: cite("epic", c.id, c.title),
+          },
           "Epic creation requires an active personal Project chat.",
         );
       },
@@ -338,16 +335,16 @@ export function createKabiroTools(input: KabiroMCPInput): Record<string, ModelTo
           expectedVersion: target.version,
         });
         input.observedTicket?.(target.id);
-        return commit(
+        return commitValue(
           args.key,
-          async () => ({
+          {
             kind: "assign-epic",
             outcome: { ticketId: target.id, title: target.title, epicId: args.epicId, epicTitle },
             body: epicTitle
               ? `Assigned **${escMd(target.title)}** to Epic **${escMd(epicTitle)}**.[^1]`
               : `Removed **${escMd(target.title)}** from its Epic.[^1]`,
             citations: cite("ticket", target.id, target.title),
-          }),
+          },
           "Epic assignment requires an active personal Project chat.",
         );
       },
@@ -364,7 +361,9 @@ export function createKabiroTools(input: KabiroMCPInput): Record<string, ModelTo
         })
         .refine(
           (v) => v.title !== undefined || v.description !== undefined || v.stage !== undefined,
-          { message: "Provide at least one field to update (title, description, or stage)." },
+          {
+            message: "Provide at least one field to update (title, description, or stage).",
+          },
         ),
       async (args) => {
         const outcome = await commit(
@@ -427,19 +426,20 @@ export function createKabiroTools(input: KabiroMCPInput): Record<string, ModelTo
         commit(
           args.key,
           async (db) => {
-            if (args.target === "ticket") {
-              if (!args.id) throw new CommandError("invalid", "Opening a Ticket requires its id.");
-              await loadTicket(db, pid, args.id);
-            } else if (args.target === "epic") {
-              if (!args.id) throw new CommandError("invalid", "Opening an Epic requires its id.");
-              await loadEpic(db, pid, args.id);
+            if (args.target === "ticket" || args.target === "epic") {
+              if (!args.id)
+                throw new CommandError(
+                  "invalid",
+                  `Opening ${args.target === "ticket" ? "a Ticket" : "an Epic"} requires its id.`,
+                );
+              await (args.target === "ticket" ? loadTicket : loadEpic)(db, pid, args.id);
             }
             return {
               kind: "open-view",
               outcome: {
                 target: args.target,
-                ...(args.id ? { id: args.id } : {}),
-                ...(args.split !== undefined ? { split: args.split } : {}),
+                ...(args.id && { id: args.id }),
+                ...(args.split !== undefined && { split: args.split }),
               },
               body: `Opening ${args.target}.`,
               citations: [],
@@ -470,7 +470,7 @@ export function createKabiroTools(input: KabiroMCPInput): Record<string, ModelTo
         await requireDev("Developer access is required to steer a build Worker.");
         const commandId = deterministicUuid(`kabiro-route:${turn.id}:${parsed.key}`);
         await coordinator.promptWorker(target.id, parsed.instruction, userId, commandId);
-        return commit(parsed.key, async () => ({
+        return commitValue(parsed.key, {
           kind: "route-to-worker",
           outcome: {
             routedTo: "build-worker",
@@ -481,7 +481,7 @@ export function createKabiroTools(input: KabiroMCPInput): Record<string, ModelTo
           },
           body: `Forwarded instruction to **${escMd(target.title)}** worker.[^1]`,
           citations: cite("ticket", target.id, target.title),
-        }));
+        });
       }
       return commit(parsed.key, async (db) => {
         const conv = await ensureConversationIn(db, pid, target.id, userId);
@@ -518,12 +518,12 @@ export function createKabiroTools(input: KabiroMCPInput): Record<string, ModelTo
         throw new CommandError("not-found", "No active Coding Worker found for that Ticket.");
       input.observedTicket?.(target.id);
       await coordinator.stopWorker(target.id);
-      return commit(parsed.key, async () => ({
+      return commitValue(parsed.key, {
         kind: "stop-worker",
         outcome: { stopped: true, ticketId: target.id, title: target.title, changeId: target.id },
         body: `Requested stop for **${escMd(target.title)}** worker.[^1]`,
         citations: cite("ticket", target.id, target.title),
-      }));
+      });
     },
   );
   return tools;

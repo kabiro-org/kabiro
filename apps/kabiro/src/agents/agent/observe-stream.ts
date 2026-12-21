@@ -1,17 +1,6 @@
 import { observeReconnectingStream, readEventStream } from "../conversations/client";
 import type { ActivityEvent, AgentView } from "./contracts";
 
-function parseActivityEvent(
-  value: unknown,
-): { success: true; data: ActivityEvent<AgentView> } | { success: false } {
-  if (!value || typeof value !== "object") return { success: false };
-  const record = value as Record<string, unknown>;
-  if (record["type"] === "heartbeat") return { success: true, data: { type: "heartbeat" } };
-  if (record["type"] === "snapshot" && record["view"] && typeof record["view"] === "object")
-    return { success: true, data: value as ActivityEvent<AgentView> };
-  return { success: false };
-}
-
 export type Observation = {
   signal: AbortSignal;
   snapshot(view: AgentView): void;
@@ -21,18 +10,24 @@ export type Observation = {
   random?: () => number;
 };
 
-export function observeAgentStream(
+export const observeAgentStream = (
   options: Observation,
   open: (signal: AbortSignal) => Promise<ReadableStream<ActivityEvent<AgentView>>>,
-) {
-  return observeReconnectingStream({ ...options, jitterFloor: 0.5 }, async (signal) => {
+) =>
+  observeReconnectingStream({ ...options, jitterFloor: 0.5 }, async (signal) => {
     let receivedValidFrame = false;
     try {
       await readEventStream<ActivityEvent<AgentView>, void>({
         open,
         signal,
         disconnectMessage: "Build observation disconnected",
-        parse: parseActivityEvent,
+        parse(v) {
+          const r = v && typeof v === "object" ? (v as Record<string, unknown>) : null;
+          if (r?.["type"] === "heartbeat") return { success: true, data: { type: "heartbeat" } };
+          if (r?.["type"] === "snapshot" && r["view"] && typeof r["view"] === "object")
+            return { success: true, data: v as ActivityEvent<AgentView> };
+          return { success: false };
+        },
         onInvalidFrame() {
           throw new Error("Build observation received an invalid event");
         },
@@ -47,4 +42,3 @@ export function observeAgentStream(
     }
     return { terminal: false, receivedValidFrame };
   });
-}

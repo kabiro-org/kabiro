@@ -1,4 +1,5 @@
-import { createMemo, createSignal, For, Show, untrack } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { type Accessor, createMemo, createSignal, For, Show, untrack } from "solid-js";
 import { type ReleaseSettingsView, releaseVersion } from "#domain/project";
 import { formatDate, type TranslationKey, t, tRich } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
@@ -23,18 +24,15 @@ type ConfirmSpec = {
   body: string;
   cancel: string;
   confirm: string;
-  onConfirm: () => void;
+  onConfirm(): void;
 };
-type CredentialModal = { username: string; token: string | null; revealed: boolean };
 
-const BTN = "justify-self-start min-h-9 cursor-pointer";
 const NOTE = "release-note m-0 max-w-[72ch] text-ink-muted font-normal";
 const ERR =
   "release-error m-0 max-w-[72ch] text-[color-mix(in_srgb,var(--color-danger)_70%,var(--color-ink))]";
 const DL =
   "release-facts grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-y-2 gap-x-4 m-0 max-[760px]:grid-cols-[minmax(0,1fr)] max-[760px]:gap-1";
 const DT = "text-ink-muted! font-sans! text-sm! font-normal! normal-case! tracking-normal!";
-const DD = "m-0 min-w-0 wrap-anywhere";
 const LINK = "text-inherit decoration-1 underline-offset-[0.2em] hover:decoration-2";
 const PANEL = "grid gap-3 rounded-sm border border-line-subtle bg-subpane p-4 min-w-0";
 const ACTIONS = "release-actions flex flex-wrap items-center gap-y-2 gap-x-3 min-w-0";
@@ -67,80 +65,52 @@ const copyRow = (value: string, label: string, display = value) => (
       label={t("common.copy")}
       accessibleLabel={t("settingsOps.releaseCopyLabelAria", { label })}
       iconOnly
-      class={`quiet-button ${BTN} ms-auto flex-none`}
+      class="quiet-button ms-auto min-h-9 flex-none cursor-pointer"
     />
   </div>
 );
 
-const RelBtn = (p: {
-  variant?: "primary" | "quiet" | "danger";
-  type?: "button" | "submit";
-  disabled?: boolean;
-  expanded?: boolean;
-  ariaLabel?: string;
-  onClick?: () => void;
-  label: string;
-}) => (
-  <Button
-    variant={p.variant ?? "quiet"}
-    size="md"
-    type={p.type ?? "button"}
-    class={BTN}
-    {...(p.disabled !== undefined ? { disabled: p.disabled } : {})}
-    {...(p.expanded !== undefined ? { "aria-expanded": p.expanded ? "true" : "false" } : {})}
-    {...(p.ariaLabel !== undefined ? { "aria-label": p.ariaLabel } : {})}
-    {...(p.onClick ? { onClick: p.onClick } : {})}
-  >
-    {p.label}
-  </Button>
+const factRow = (label: TranslationKey, content: JSX.Element) => (
+  <>
+    <dt class={DT}>{t(label)}</dt>
+    <dd class="m-0 min-w-0 wrap-anywhere">{content}</dd>
+  </>
 );
 
-function renderArtifacts(data: ReleaseSettingsView, rel: Release) {
-  const refBase = data.registryURL.replace(/^https?:\/\//, "");
-  return (
-    <For each={rel.artifacts} keyed={(a) => `${a.kind}:${a.name}:${a.digest}`}>
-      {(a) => (
-        <div class="grid min-w-0 gap-2">
-          <strong>
-            {t(ARTIFACT_KEYS[a().kind])} · {a().name}
-          </strong>
-          {copyRow(
-            a().kind === "file"
-              ? `${data.registryURL}/api/packages/${data.packageOwner}/generic/${a().name}/${rel.version}/${a().filename}`
-              : `${refBase}/${data.packageOwner}/${a().name}@${a().digest}`,
-            t("settingsOps.releaseRefArtifactReference", { name: a().name }),
-          )}
-          {a().kind === "file" &&
-            copyRow(a().digest, t("settingsOps.releaseRefArtifactChecksum", { name: a().name }))}
-        </div>
-      )}
-    </For>
-  );
-}
+const extLink = (url: string | null, label: TranslationKey) =>
+  url ? (
+    <a href={url} target="_blank" rel="noreferrer" class={LINK}>
+      {t(label)}
+    </a>
+  ) : null;
 
 export function ReleaseSettings(props: {
   projectID: string;
   active: boolean;
   refreshTick?: number | undefined;
 }) {
-  const resetText = () => {
-    void props.projectID;
-    return "";
-  };
-  const resetModal = () => {
+  const onProject =
+    <T,>(initial: T) =>
+    () => {
+      void props.projectID;
+      return initial;
+    };
+  const onActive = () => {
     void props.projectID;
     void props.active;
     return undefined;
   };
-  const [version, setVersion] = createSignal(resetText);
-  const [notes, setNotes] = createSignal(resetText);
-  const [name, setName] = createSignal(resetText);
-  const [scope, setScope] = createSignal<"git" | "packages">("git");
-  const [publishOpen, setPublishOpen] = createSignal(false);
-  const [createOpen, setCreateOpen] = createSignal(false);
-  const [expandedID, setExpandedID] = createSignal<string | undefined>();
-  const [confirm, setConfirm] = createSignal<ConfirmSpec | undefined>(resetModal);
-  const [credential, setCredential] = createSignal<CredentialModal | undefined>(resetModal);
+  const [version, setVersion] = createSignal(onProject(""));
+  const [notes, setNotes] = createSignal(onProject(""));
+  const [name, setName] = createSignal(onProject(""));
+  const [scope, setScope] = createSignal<"git" | "packages">(onProject<"git" | "packages">("git"));
+  const [publishOpen, setPublishOpen] = createSignal(onProject(false));
+  const [createOpen, setCreateOpen] = createSignal(onProject(false));
+  const [expandedID, setExpandedID] = createSignal<string | undefined>(onProject(undefined));
+  const [confirm, setConfirm] = createSignal<ConfirmSpec | undefined>(onActive);
+  const [credential, setCredential] = createSignal<
+    { username: string; token: string | null; revealed: boolean } | undefined
+  >(onActive);
   const action = createSettingsAction({
     fallbackError: t("common.unexpectedError"),
     scope: () => `${props.projectID}:${props.active}`,
@@ -179,9 +149,18 @@ export function ReleaseSettings(props: {
       { isCurrent, notice: (msg) => msg },
     );
   };
-  const ask = (spec: Omit<ConfirmSpec, "onConfirm">, execute: () => Promise<string | undefined>) =>
+  const ask = (
+    title: string,
+    body: string,
+    cancel: string,
+    confirmLabel: string,
+    execute: () => Promise<string | undefined>,
+  ) =>
     setConfirm({
-      ...spec,
+      title,
+      body,
+      cancel,
+      confirm: confirmLabel,
       onConfirm: () =>
         run(async () => {
           const msg = await execute();
@@ -213,16 +192,14 @@ export function ReleaseSettings(props: {
     );
   });
 
-  const requestPublish = (commitSHA: string) => {
-    if (!untrack(() => Boolean(publishReady() && version() && !versionErr()))) return;
+  const submitPublish = (commitSHA: string | null) => {
+    if (!commitSHA || !untrack(() => Boolean(publishReady() && version() && !versionErr()))) return;
     const [ver, relNotes, commandID] = [version(), notes(), crypto.randomUUID()];
     ask(
-      {
-        title: t("settingsOps.releaseConfirmPublishTitle", { version: ver }),
-        body: t("settingsOps.releaseConfirmPublishWarning"),
-        cancel: t("settingsOps.releaseEditVersionBtn"),
-        confirm: t("settingsOps.releasePublishVersionBtn", { version: ver }),
-      },
+      t("settingsOps.releaseConfirmPublishTitle", { version: ver }),
+      t("settingsOps.releaseConfirmPublishWarning"),
+      t("settingsOps.releaseEditVersionBtn"),
+      t("settingsOps.releasePublishVersionBtn", { version: ver }),
       async () => {
         await rpc.publishProjectRelease({
           id: props.projectID,
@@ -235,26 +212,83 @@ export function ReleaseSettings(props: {
       },
     );
   };
-
+  const endRelease = (id: string) =>
+    ask(
+      t("settingsOps.releaseEndAttemptTitle"),
+      t("settingsOps.releaseEndAttemptWarning"),
+      t("settingsOps.releaseKeepAttemptBtn"),
+      t("settingsOps.releaseConfirmEndAttemptBtn"),
+      async () => {
+        await rpc.endProjectPublication({ projectId: props.projectID, id });
+        return undefined;
+      },
+    );
+  const rotateGrant = (id: string, grantName: string) => {
+    const commandID = crypto.randomUUID();
+    ask(
+      t("settingsOps.releaseRotateConfirmTitle", { name: grantName }),
+      t("settingsOps.releaseRotateConfirmDesc"),
+      t("settingsOps.releaseKeepCredentialBtn"),
+      t("settingsOps.releaseConfirmRotationBtn"),
+      async () => {
+        const res = await rpc.rotateReleaseAccess({
+          projectId: props.projectID,
+          id,
+          input: commandID,
+        });
+        setCredential({ ...res, revealed: false });
+        return undefined;
+      },
+    );
+  };
+  const revokeGrant = (id: string, grantName: string) =>
+    ask(
+      t("settingsOps.releaseRevokeConfirmTitle", { name: grantName }),
+      t("settingsOps.releaseRevokeConfirmDesc"),
+      t("common.keepAccess"),
+      t("settingsOps.releaseConfirmRevocationBtn"),
+      async () => {
+        await rpc.revokeReleaseAccess({ projectId: props.projectID, id });
+        return undefined;
+      },
+    );
   const retryAlert = (message: string) => (
     <div class="flex flex-wrap items-center gap-3" role="alert">
       <p class={ERR}>{message}</p>
-      <RelBtn onClick={() => void releases.reload()} label={t("common.retry")} />
+      <Button variant="quiet" size="md" onClick={() => void releases.reload()}>
+        {t("common.retry")}
+      </Button>
+    </div>
+  );
+  const formFooter = (
+    onCancel: () => void,
+    submitLabel: TranslationKey,
+    submitDisabled: boolean,
+  ) => (
+    <div class="control-actions">
+      <Button variant="quiet" size="md" disabled={action.busy()} onClick={onCancel}>
+        {t("common.cancel")}
+      </Button>
+      <Button type="submit" variant="primary" size="md" disabled={submitDisabled}>
+        {t(submitLabel)}
+      </Button>
     </div>
   );
 
-  const renderPublishCard = (data: () => ReleaseSettingsView) => (
+  const renderPublishCard = (data: Accessor<ReleaseSettingsView>) => (
     <SettingsCard
       title={t("settingsOps.releaseCurrentTitle")}
       actions={
         data().canPublish && (
-          <RelBtn
+          <Button
             variant={publishOpen() ? "quiet" : "primary"}
+            size="md"
             disabled={action.busy()}
-            expanded={publishOpen()}
+            aria-expanded={publishOpen() ? "true" : "false"}
             onClick={() => setPublishOpen((o) => !o)}
-            label={t(publishOpen() ? "common.cancel" : "settingsOps.releasePublishBtn")}
-          />
+          >
+            {t(publishOpen() ? "common.cancel" : "settingsOps.releasePublishBtn")}
+          </Button>
         )
       }
     >
@@ -264,17 +298,17 @@ export function ReleaseSettings(props: {
         })}
       </p>
       <dl class={DL}>
-        <dt class={DT}>{t("settingsOps.releaseFactFromStaging")}</dt>
-        <dd class={DD}>
+        {factRow(
+          "settingsOps.releaseFactFromStaging",
           <Show
             when={data().candidateSHA}
             fallback={<p class="m-0 max-w-[72ch]">{t("settingsOps.releaseNoCandidate")}</p>}
           >
             {(sha) => copyRow(sha(), t("settingsOps.releaseRefDeliveredCommit"))}
-          </Show>
-        </dd>
-        <dt class={DT}>{t("settingsOps.releaseFactPublishes")}</dt>
-        <dd class={DD}>
+          </Show>,
+        )}
+        {factRow(
+          "settingsOps.releaseFactPublishes",
           <Show
             when={data().contract}
             fallback={<span>{t("settingsOps.releasePublishesSourceOnly")}</span>}
@@ -306,8 +340,8 @@ export function ReleaseSettings(props: {
                 </For>
               </span>
             )}
-          </Show>
-        </dd>
+          </Show>,
+        )}
       </dl>
       {data().configurationError && (
         <p role="alert" class={ERR}>
@@ -323,7 +357,7 @@ export function ReleaseSettings(props: {
           class={PANEL}
           onSubmit={(e) => {
             e.preventDefault();
-            if (data().candidateSHA) requestPublish(data().candidateSHA as string);
+            submitPublish(data().candidateSHA);
           }}
         >
           <fieldset class="m-0 grid min-w-0 gap-3 border-0 p-0" disabled={action.busy()}>
@@ -381,27 +415,20 @@ export function ReleaseSettings(props: {
           {!version() && publishReady() && (
             <p class={NOTE}>{t("settingsOps.releaseVersionHint")}</p>
           )}
-          <div class="control-actions">
-            <RelBtn
-              disabled={action.busy()}
-              onClick={() => setPublishOpen(false)}
-              label={t("common.cancel")}
-            />
-            <RelBtn
-              type="submit"
-              variant="primary"
-              disabled={action.busy() || !publishReady() || !version() || Boolean(versionErr())}
-              label={t("settingsOps.releaseReviewPublishBtn")}
-            />
-          </div>
+          {formFooter(
+            () => setPublishOpen(false),
+            "settingsOps.releaseReviewPublishBtn",
+            action.busy() || !publishReady() || !version() || Boolean(versionErr()),
+          )}
         </form>
       </Show>
     </SettingsCard>
   );
 
-  const renderReleaseRow = (data: ReleaseSettingsView, rel: () => Release) => {
+  const renderReleaseRow = (data: Accessor<ReleaseSettingsView>, rel: Accessor<Release>) => {
     const open = () => expandedID() === rel().id;
     const ts = () => rel().publishedAt ?? rel().createdAt;
+    const refBase = () => data().registryURL.replace(/^https?:\/\//, "");
     return (
       <li class="release-history-row grid min-w-0 gap-3 border-b border-line-subtle py-3">
         <div class="flex min-w-0 flex-wrap items-center justify-between gap-3">
@@ -417,12 +444,15 @@ export function ReleaseSettings(props: {
               {formatDate(ts(), { day: "numeric", month: "short", year: "numeric" })}
             </time>
           </div>
-          <RelBtn
-            expanded={open()}
-            ariaLabel={t("settingsOps.releaseRowDetailsAria", { version: rel().version })}
+          <Button
+            variant="quiet"
+            size="md"
+            aria-expanded={open() ? "true" : "false"}
+            aria-label={t("settingsOps.releaseRowDetailsAria", { version: rel().version })}
             onClick={() => setExpandedID(open() ? undefined : rel().id)}
-            label={t("settingsOps.details")}
-          />
+          >
+            {t("settingsOps.details")}
+          </Button>
         </div>
         <Show when={open()}>
           <div class="grid min-w-0 gap-3 rounded-sm border border-line-subtle bg-subpane p-3.5">
@@ -435,26 +465,34 @@ export function ReleaseSettings(props: {
               {rel().notes || t("settingsOps.releaseNoNotes")}
             </p>
             {rel().failure && <p class={ERR}>{plainErrorMessage(rel().failure as string)}</p>}
-            {renderArtifacts(data, rel())}
+            <For each={rel().artifacts} keyed={(a) => `${a.kind}:${a.name}:${a.digest}`}>
+              {(a) => (
+                <div class="grid min-w-0 gap-2">
+                  <strong>
+                    {t(ARTIFACT_KEYS[a().kind])} · {a().name}
+                  </strong>
+                  {copyRow(
+                    a().kind === "file"
+                      ? `${data().registryURL}/api/packages/${data().packageOwner}/generic/${a().name}/${rel().version}/${a().filename}`
+                      : `${refBase()}/${data().packageOwner}/${a().name}@${a().digest}`,
+                    t("settingsOps.releaseRefArtifactReference", { name: a().name }),
+                  )}
+                  {a().kind === "file" &&
+                    copyRow(
+                      a().digest,
+                      t("settingsOps.releaseRefArtifactChecksum", { name: a().name }),
+                    )}
+                </div>
+              )}
+            </For>
             <div class={ACTIONS}>
-              <Show when={rel().releaseURL}>
-                {(url) => (
-                  <a href={url()} target="_blank" rel="noreferrer" class={LINK}>
-                    {t("settingsOps.releaseOpenInGit")}
-                  </a>
-                )}
-              </Show>
-              <Show when={rel().runURL}>
-                {(url) => (
-                  <a href={url()} target="_blank" rel="noreferrer" class={LINK}>
-                    {t("settingsOps.releaseViewBuildLog")}
-                  </a>
-                )}
-              </Show>
-              <Show when={!["published", "failed"].includes(rel().state) && data.canPublish}>
-                <RelBtn
+              {extLink(rel().releaseURL, "settingsOps.releaseOpenInGit")}
+              {extLink(rel().runURL, "settingsOps.releaseViewBuildLog")}
+              <Show when={!["published", "failed"].includes(rel().state) && data().canPublish}>
+                <Button
+                  variant="quiet"
+                  size="md"
                   disabled={action.busy()}
-                  label={t("settingsOps.releaseCheckOutcomeBtn")}
                   onClick={() =>
                     run(async () => {
                       await rpc.reconcileProjectRelease({
@@ -464,29 +502,17 @@ export function ReleaseSettings(props: {
                       return t("settingsOps.releaseOutcomeChecked");
                     })
                   }
-                />
-                <RelBtn
+                >
+                  {t("settingsOps.releaseCheckOutcomeBtn")}
+                </Button>
+                <Button
                   variant="danger"
+                  size="md"
                   disabled={action.busy()}
-                  label={t("settingsOps.releaseEndAttemptBtn")}
-                  onClick={() =>
-                    ask(
-                      {
-                        title: t("settingsOps.releaseEndAttemptTitle"),
-                        body: t("settingsOps.releaseEndAttemptWarning"),
-                        cancel: t("settingsOps.releaseKeepAttemptBtn"),
-                        confirm: t("settingsOps.releaseConfirmEndAttemptBtn"),
-                      },
-                      async () => {
-                        await rpc.endProjectPublication({
-                          projectId: props.projectID,
-                          id: rel().id,
-                        });
-                        return undefined;
-                      },
-                    )
-                  }
-                />
+                  onClick={() => endRelease(rel().id)}
+                >
+                  {t("settingsOps.releaseEndAttemptBtn")}
+                </Button>
               </Show>
             </div>
           </div>
@@ -495,29 +521,34 @@ export function ReleaseSettings(props: {
     );
   };
 
-  const renderAccessCard = (data: () => ReleaseSettingsView) => (
+  const renderAccessCard = (data: Accessor<ReleaseSettingsView>) => (
     <SettingsCard
       title={t("settingsOps.releaseExternalAccessTitle")}
       description={t("settingsOps.releaseExternalAccessDesc")}
       actions={
-        <RelBtn
+        <Button
+          variant="quiet"
+          size="md"
           disabled={action.busy() || !data().configured}
-          expanded={createOpen()}
+          aria-expanded={createOpen() ? "true" : "false"}
           onClick={() => setCreateOpen((o) => !o)}
-          label={t(createOpen() ? "common.cancel" : "settingsOps.releaseAddReadAccessBtn")}
-        />
+        >
+          {t(createOpen() ? "common.cancel" : "settingsOps.releaseAddReadAccessBtn")}
+        </Button>
       }
     >
       <dl class={DL}>
-        <dt class={DT}>{t("settingsOps.releaseFactRepository")}</dt>
-        <dd class={DD}>{copyRow(data().repositoryURL, t("settingsOps.releaseRefRepoUrl"))}</dd>
-        <dt class={DT}>{t("settingsOps.releaseFactRegistry")}</dt>
-        <dd class={DD}>
-          {copyRow(
+        {factRow(
+          "settingsOps.releaseFactRepository",
+          copyRow(data().repositoryURL, t("settingsOps.releaseRefRepoUrl")),
+        )}
+        {factRow(
+          "settingsOps.releaseFactRegistry",
+          copyRow(
             `${data().registryURL}/${data().packageOwner}`,
             t("settingsOps.releaseRefRegistryUrl"),
-          )}
-        </dd>
+          ),
+        )}
       </dl>
       {!data().configured && (
         <p class={NOTE}>{t("settingsOps.releaseMachineAccessUnconfigured")}</p>
@@ -577,19 +608,11 @@ export function ReleaseSettings(props: {
               )}
             </p>
           </fieldset>
-          <div class="control-actions">
-            <RelBtn
-              disabled={action.busy()}
-              onClick={() => setCreateOpen(false)}
-              label={t("common.cancel")}
-            />
-            <RelBtn
-              type="submit"
-              variant="primary"
-              disabled={action.busy() || !data().configured || !name().trim()}
-              label={t("settingsOps.releaseCreateAccessTitle")}
-            />
-          </div>
+          {formFooter(
+            () => setCreateOpen(false),
+            "settingsOps.releaseCreateAccessTitle",
+            action.busy() || !data().configured || !name().trim(),
+          )}
         </form>
       </Show>
       <Show
@@ -612,56 +635,24 @@ export function ReleaseSettings(props: {
                   </p>
                 </div>
                 <div class={ACTIONS}>
-                  <RelBtn
+                  <Button
+                    variant="quiet"
+                    size="md"
                     disabled={action.busy()}
-                    ariaLabel={t("settingsOps.releaseRotateGrantAria", { name: grant().name })}
-                    label={t("settingsOps.releaseRotateBtn")}
-                    onClick={() => {
-                      const [id, grantName, commandID] = [
-                        grant().id,
-                        grant().name,
-                        crypto.randomUUID(),
-                      ];
-                      ask(
-                        {
-                          title: t("settingsOps.releaseRotateConfirmTitle", { name: grantName }),
-                          body: t("settingsOps.releaseRotateConfirmDesc"),
-                          cancel: t("settingsOps.releaseKeepCredentialBtn"),
-                          confirm: t("settingsOps.releaseConfirmRotationBtn"),
-                        },
-                        async () => {
-                          const res = await rpc.rotateReleaseAccess({
-                            projectId: props.projectID,
-                            id,
-                            input: commandID,
-                          });
-                          setCredential({ ...res, revealed: false });
-                          return undefined;
-                        },
-                      );
-                    }}
-                  />
-                  <RelBtn
+                    aria-label={t("settingsOps.releaseRotateGrantAria", { name: grant().name })}
+                    onClick={() => rotateGrant(grant().id, grant().name)}
+                  >
+                    {t("settingsOps.releaseRotateBtn")}
+                  </Button>
+                  <Button
                     variant="danger"
+                    size="md"
                     disabled={action.busy()}
-                    ariaLabel={t("settingsOps.releaseRevokeGrantAria", { name: grant().name })}
-                    label={t("settingsOps.releaseRevokeBtn")}
-                    onClick={() => {
-                      const [id, grantName] = [grant().id, grant().name];
-                      ask(
-                        {
-                          title: t("settingsOps.releaseRevokeConfirmTitle", { name: grantName }),
-                          body: t("settingsOps.releaseRevokeConfirmDesc"),
-                          cancel: t("common.keepAccess"),
-                          confirm: t("settingsOps.releaseConfirmRevocationBtn"),
-                        },
-                        async () => {
-                          await rpc.revokeReleaseAccess({ projectId: props.projectID, id });
-                          return undefined;
-                        },
-                      );
-                    }}
-                  />
+                    aria-label={t("settingsOps.releaseRevokeGrantAria", { name: grant().name })}
+                    onClick={() => revokeGrant(grant().id, grant().name)}
+                  >
+                    {t("settingsOps.releaseRevokeBtn")}
+                  </Button>
                 </div>
               </li>
             )}
@@ -707,7 +698,7 @@ export function ReleaseSettings(props: {
               >
                 <ul class="release-list m-0 grid list-none p-0">
                   <For each={data().releases} keyed={(r) => r.id}>
-                    {(rel) => renderReleaseRow(data(), rel)}
+                    {(rel) => renderReleaseRow(data, rel)}
                   </For>
                 </ul>
               </Show>
@@ -719,28 +710,26 @@ export function ReleaseSettings(props: {
               closeDisabled={action.busy()}
               onClose={() => setConfirm(undefined)}
               footer={
-                <Show when={confirm()}>
-                  {(spec) => (
-                    <>
-                      <Button
-                        variant="quiet"
-                        size="md"
-                        disabled={action.busy()}
-                        onClick={() => setConfirm(undefined)}
-                      >
-                        {spec().cancel}
-                      </Button>
-                      <Button
-                        variant="danger"
-                        size="md"
-                        disabled={action.busy()}
-                        onClick={() => spec().onConfirm()}
-                      >
-                        {spec().confirm}
-                      </Button>
-                    </>
-                  )}
-                </Show>
+                confirm() && (
+                  <>
+                    <Button
+                      variant="quiet"
+                      size="md"
+                      disabled={action.busy()}
+                      onClick={() => setConfirm(undefined)}
+                    >
+                      {confirm()?.cancel}
+                    </Button>
+                    <Button
+                      variant="danger"
+                      size="md"
+                      disabled={action.busy()}
+                      onClick={() => confirm()?.onConfirm()}
+                    >
+                      {confirm()?.confirm}
+                    </Button>
+                  </>
+                )
               }
             >
               <p class="m-0 max-w-[72ch]">{confirm()?.body ?? ""}</p>

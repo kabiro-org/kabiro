@@ -87,7 +87,6 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
     if (!editable() || !current || !dirty()) return;
     const startScope = untrack(queryScope);
     const isCurrent = () => !saveAction.disposed() && untrack(queryScope) === startScope;
-    const env = environment();
     const input: EnvironmentWrite = {
       commandID: crypto.randomUUID(),
       version: current.version,
@@ -97,7 +96,7 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
       async () => {
         const saved = await rpc.saveEnvironment({
           projectId: props.projectID,
-          environment: env,
+          environment: environment(),
           input,
         });
         if (isCurrent()) {
@@ -107,18 +106,7 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
         }
         return saved;
       },
-      {
-        isCurrent,
-        notice: t("settingsCore.envSaveNotice"),
-        onError: () => {
-          void rpc
-            .getEnvironment({ id: props.projectID, input: env })
-            .then((latest) => {
-              if (isCurrent()) query.mutate(latest);
-            })
-            .catch(() => undefined);
-        },
-      },
+      { isCurrent, notice: t("settingsCore.envSaveNotice"), onError: () => void query.reload() },
     );
   }
 
@@ -132,9 +120,9 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
           <h2 class="environment-wide-title m-0 text-xl font-semibold tracking-[var(--tracking-tight)] max-[760px]:in-[.environment-heading:has(.settings-navigation-title)]:hidden">
             {t("settingsCore.navEnvironments")}
           </h2>
-          <Show when={navigation()}>
+          {navigation() && (
             <div class="workspace-action-leading hidden max-[760px]:flex">{navigation()}</div>
-          </Show>
+          )}
         </div>
         <div class="workspace-heading-meta environment-header-meta mt-2 mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-line-subtle pb-3">
           <SettingsScopeTabs
@@ -149,7 +137,7 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
               next !== environment() && dirty() ? setPendingSwitch(next) : setEnvironment(next)
             }
           />
-          <Show when={Boolean(view())}>
+          {view() && (
             <SettingsAuthorityBadge
               label={t(view()?.canManage ? "settingsCore.envAuthorityManager" : "common.viewOnly")}
               tone={view()?.canManage ? "project" : "readonly"}
@@ -159,51 +147,48 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
                   : "settingsCore.envAuthorityViewOnlyDetail",
               )}
             />
-          </Show>
+          )}
         </div>
       </header>
       <Show
         when={view()}
         fallback={
-          <Show
-            when={query.loading() || (!query.error() && Boolean(props.projectID))}
-            fallback={
-              <div class="grid gap-3">
-                <p role="status" class="m-0 text-sm text-ink-muted">
-                  {t("settingsCore.envUnavailable")}
-                </p>
-                <Show when={error()}>
-                  <button
-                    type="button"
-                    class="quiet-button justify-self-start"
-                    disabled={busy()}
-                    onClick={() => {
-                      saveAction.reset();
-                      void query.reload();
-                    }}
-                  >
-                    {t("common.retryLoading")}
-                  </button>
-                </Show>
-              </div>
-            }
-          >
+          query.loading() || (!query.error() && Boolean(props.projectID)) ? (
             <SettingsCardSkeleton
               rows={3}
               showHeader={false}
               label={t("settingsCore.envLoading")}
             />
-          </Show>
+          ) : (
+            <div class="grid gap-3">
+              <p role="status" class="m-0 text-sm text-ink-muted">
+                {t("settingsCore.envUnavailable")}
+              </p>
+              {error() && (
+                <button
+                  type="button"
+                  class="quiet-button justify-self-start"
+                  disabled={busy()}
+                  onClick={() => {
+                    saveAction.reset();
+                    void query.reload();
+                  }}
+                >
+                  {t("common.retryLoading")}
+                </button>
+              )}
+            </div>
+          )
         }
       >
         {(current) => (
           <>
-            <Show when={!current().canManage}>
+            {!current().canManage && (
               <p class="model-settings-note my-2!">{t("settingsCore.envReadOnlyNotice")}</p>
-            </Show>
-            <Show when={!current().storeConfigured}>
+            )}
+            {!current().storeConfigured && (
               <p role="status">{t("settingsCore.envStoreNotConfigured")}</p>
-            </Show>
+            )}
             <search
               class="environment-toolbar mb-3"
               aria-label={t("settingsCore.envFilterSearchAria")}
@@ -222,7 +207,6 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
             </search>
             <form class="grid gap-3" onSubmit={(event) => void save(event)}>
               <EnvironmentEditor
-                mode="settings"
                 environment={environment()}
                 current={current()}
                 totalCount={form.draft.variables.length}
@@ -253,9 +237,7 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
                     return false;
                   }
                 }}
-                onOpenEdit={(i) => {
-                  if (editable() && form.draft.variables[i]) setEditingIndex(i);
-                }}
+                onOpenEdit={(i) => editable() && form.draft.variables[i] && setEditingIndex(i)}
                 onRemove={(i) => {
                   if (!editable()) return;
                   setEditingIndex(undefined);
@@ -290,14 +272,12 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
           </>
         )}
       </Show>
-      <Show when={error()}>
+      {error() && (
         <p role="alert" class="model-settings-error">
           {error()}
         </p>
-      </Show>
-      <Show when={saveAction.notice()}>
-        <p role="status">{saveAction.notice()}</p>
-      </Show>
+      )}
+      {saveAction.notice() && <p role="status">{saveAction.notice()}</p>}
       <SettingsDialog
         open={Boolean(pendingSwitch())}
         title={t("settingsCore.envConfirmSwitchTitle")}

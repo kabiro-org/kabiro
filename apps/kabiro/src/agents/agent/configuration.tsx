@@ -7,24 +7,6 @@ import { createAsyncRead } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
 import { rpc } from "../../platform/rpc/client";
 
-function resolveTurnNotice(
-  turn: Pick<TurnObservation, "id" | "state" | "summary">,
-): { id: string; message: string; tone: "neutral" | "danger" } | undefined {
-  if (!["failed", "stopped"].includes(turn.state)) return undefined;
-  const summary = turn.summary?.trim();
-  if (summary && /^The Ticket changed\b/i.test(summary)) {
-    return { id: turn.id, message: t("workspace.agentTurnStaleTicketNotice"), tone: "neutral" };
-  }
-  if (turn.state === "stopped") {
-    return { id: turn.id, message: t("workspace.agentTurnStoppedNotice"), tone: "neutral" };
-  }
-  return {
-    id: turn.id,
-    message: summary || t("workspace.agentTurnFailedNotice"),
-    tone: "danger",
-  };
-}
-
 export function AgentBlockers(props: {
   projectID: string | undefined;
   mode: ConversationMode;
@@ -32,57 +14,61 @@ export function AgentBlockers(props: {
   settingsOpen: boolean;
   onSettings: (opener: HTMLElement) => void;
 }) {
-  const activeProjectID = () => (!props.settingsOpen ? props.projectID : undefined);
-
+  const scope = () => (!props.settingsOpen ? props.projectID : undefined);
   const modelsQuery = createAsyncRead<InheritedModelSettingsView, string>({
-    scope: activeProjectID,
-    fetch: (projectID, signal) => rpc.getProjectModels(projectID, signal),
+    scope,
+    fetch: (id, signal) => rpc.getProjectModels(id, signal),
     fallbackError: t("workspace.agentConfigCheckError"),
   });
-
   const skillsQuery = createAsyncRead<SkillLibraryView, string>({
-    scope: activeProjectID,
-    fetch: (projectID, signal) =>
-      rpc.getSkillLibrary({ projectId: projectID, summaryOnly: true }, signal),
+    scope,
+    fetch: (id, signal) => rpc.getSkillLibrary({ projectId: id, summaryOnly: true }, signal),
     fallbackError: t("workspace.agentConfigCheckError"),
   });
-
   const error = () =>
     modelsQuery.error() || skillsQuery.error() ? t("workspace.agentConfigCheckError") : "";
-  const role = () => (props.mode === "build" ? "build" : "planning");
-  const retainedBuild = () => props.mode === "build" && props.turn?.engine === "opencode";
-  const defaults = () => {
-    const models = modelsQuery.data();
-    const skills = skillsQuery.data();
-    if (!models || !skills) return undefined;
-    let skillsAvailable = true;
-    try {
-      librarySkillAssignments(skills.entries, skills.choices, role());
-    } catch {
-      skillsAvailable = false;
-    }
-    return {
-      model: models.effective[role()],
-      skillsAvailable,
-      providerConfigured: models.system.connection.configured,
-    };
-  };
   const blocked = () => {
-    const value = defaults();
-    if (!value) return undefined;
-    if (!value.providerConfigured) return t("workspace.agentProviderNotConfigured");
-    if (!retainedBuild() && !value.model.available)
-      return t("workspace.agentDefaultModelNotPermitted");
-    if (!retainedBuild() && !value.skillsAvailable)
+    const [models, skills] = [modelsQuery.data(), skillsQuery.data()];
+    if (!models || !skills) return undefined;
+    if (!models.system.connection.configured) return t("workspace.agentProviderNotConfigured");
+    if (props.mode === "build" && props.turn?.engine === "opencode") return undefined;
+    const role = props.mode === "build" ? "build" : "planning";
+    if (!models.effective[role].available) return t("workspace.agentDefaultModelNotPermitted");
+    try {
+      librarySkillAssignments(skills.entries, skills.choices, role);
+    } catch {
       return t("workspace.agentAssignedSkillUnavailable");
+    }
     return undefined;
   };
   const [dismissedTurnID, setDismissedTurnID] = createSignal<string>();
   const turnFailure = () => {
-    if (blocked() || props.turn?.engine !== "native") return undefined;
-    const notice = resolveTurnNotice(props.turn);
-    if (!notice || notice.id === dismissedTurnID()) return undefined;
-    return notice;
+    const turn = props.turn;
+    if (
+      blocked() ||
+      turn?.engine !== "native" ||
+      (turn.state !== "failed" && turn.state !== "stopped") ||
+      turn.id === dismissedTurnID()
+    )
+      return undefined;
+    const summary = turn.summary?.trim();
+    if (summary && /^The Ticket changed\b/i.test(summary))
+      return {
+        id: turn.id,
+        message: t("workspace.agentTurnStaleTicketNotice"),
+        tone: "neutral" as const,
+      };
+    if (turn.state === "stopped")
+      return {
+        id: turn.id,
+        message: t("workspace.agentTurnStoppedNotice"),
+        tone: "neutral" as const,
+      };
+    return {
+      id: turn.id,
+      message: summary || t("workspace.agentTurnFailedNotice"),
+      tone: "danger" as const,
+    };
   };
 
   return (

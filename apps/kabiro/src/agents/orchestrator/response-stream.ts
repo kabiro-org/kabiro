@@ -64,39 +64,35 @@ export function createHeartbeatStream<T>(
 }
 
 // Disconnecting the browser detaches this observer, not the admitted paid work.
-export function projectResponseStream(
+export const projectResponseStream = (
   run: (observer: ProjectResponseObserver) => Promise<ConversationView>,
   signal: AbortSignal,
   options?: { heartbeatMs?: number },
-) {
-  return createHeartbeatStream<ConversationStreamEvent>(signal, {
-    ...(options?.heartbeatMs !== undefined ? { heartbeatMs: options.heartbeatMs } : {}),
+) =>
+  createHeartbeatStream<ConversationStreamEvent>(signal, {
+    ...(options?.heartbeatMs !== undefined && { heartbeatMs: options.heartbeatMs }),
     heartbeat: { type: "heartbeat" },
     start(stream) {
       const send = (event: ConversationStreamEvent) => {
         if (!stream.isClosed())
           stream.emit(event, event.type === "complete" || event.type === "error");
       };
-      void (async () => {
-        try {
-          const conversation = await run({
-            admitted: (turnId) => send({ type: "admitted", turnId }),
-            progress: (turnId, progress) => send({ type: "progress", turnId, progress }),
-            answerText: (turnId, text) => send({ type: "answer", turnId, text }),
-          });
-          send({ type: "complete", conversation });
-        } catch (cause) {
-          send({
-            type: "error",
-            error:
-              cause instanceof CommandError
-                ? cause.message
-                : "The Project Agent could not finish its response.",
-          });
-        } finally {
-          stream.close();
-        }
-      })();
+      void run({
+        admitted: (turnId) => send({ type: "admitted", turnId }),
+        progress: (turnId, progress) => send({ type: "progress", turnId, progress }),
+        answerText: (turnId, text) => send({ type: "answer", turnId, text }),
+      })
+        .then(
+          (conversation) => send({ type: "complete", conversation }),
+          (cause) =>
+            send({
+              type: "error",
+              error:
+                cause instanceof CommandError
+                  ? cause.message
+                  : "The Project Agent could not finish its response.",
+            }),
+        )
+        .finally(() => stream.close());
     },
   });
-}

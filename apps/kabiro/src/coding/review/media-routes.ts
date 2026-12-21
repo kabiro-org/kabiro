@@ -3,15 +3,19 @@ import { json, readBoundedRequestBody } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import type { createReviewMedia } from "./media";
 
+const ROUTE_RE = /^\/api\/changes\/([0-9a-f-]{36})\/review\/(stills|media\/([0-9a-f-]{36}))$/;
+
 async function parseStillUpload(request: Request) {
   const body = await readBoundedRequestBody(request, { maxBytes: 2_162_688, timeoutMs: 5_000 });
-  if (!body.ok) {
-    if (body.reason === "too-large")
-      throw new CommandError("conflict", "Review request exceeds its size limit");
-    if (body.reason === "timeout")
-      throw new CommandError("conflict", "Review upload timed out. No correction was started.");
-    throw new CommandError("conflict", "Review request body is required");
-  }
+  if (!body.ok)
+    throw new CommandError(
+      "conflict",
+      body.reason === "too-large"
+        ? "Review request exceeds its size limit"
+        : body.reason === "timeout"
+          ? "Review upload timed out. No correction was started."
+          : "Review request body is required",
+    );
   const form = await new Response(body.bytes, {
     headers: { "content-type": request.headers.get("content-type") ?? "" },
   }).formData();
@@ -35,9 +39,7 @@ export function createReviewMediaRoutes(
   media: Pick<ReturnType<typeof createReviewMedia>, "read" | "still">,
 ) {
   return async (request: Request, userID: string): Promise<Response | undefined> => {
-    const route = new URL(request.url).pathname.match(
-      /^\/api\/changes\/([0-9a-f-]{36})\/review\/(stills|media\/([0-9a-f-]{36}))$/,
-    );
+    const route = ROUTE_RE.exec(new URL(request.url).pathname);
     if (!route?.[1]) return undefined;
     const changeID = z.uuid().parse(route[1]);
     if (route[3] && request.method === "GET")

@@ -61,18 +61,12 @@ export function createReviewMedia(
     bytes: number,
     signal?: AbortSignal,
   ) {
-    let intent: { state: string; kind: string };
     try {
-      intent = await requireStageIntent(id, bytes);
-    } catch (cause) {
-      await body.cancel().catch(() => {});
-      throw cause;
-    }
-    if (intent.state === "complete") {
-      await body.cancel().catch(() => {});
-      return { id, bytes };
-    }
-    try {
+      const intent = await requireStageIntent(id, bytes);
+      if (intent.state === "complete") {
+        await body.cancel().catch(() => {});
+        return { id, bytes };
+      }
       const [targetKey, mediaType] = [await key(id), mediaContentType(intent.kind)];
       if (objects.putStream)
         await objects.putStream(targetKey, body, {
@@ -86,11 +80,11 @@ export function createReviewMedia(
           new Uint8Array(await new Response(body).arrayBuffer()),
           mediaType,
         );
+      return { id, bytes };
     } catch (cause) {
       await body.cancel().catch(() => {});
       throw cause;
     }
-    return { id, bytes };
   }
 
   async function complete(
@@ -153,15 +147,14 @@ export function createReviewMedia(
       }
       if (!commitSHA)
         throw new CommandError("conflict", "Original review context is no longer available");
-      const sourceContext = {
-        ...input,
-        ...(input.source === "preview"
+      const sourceContext =
+        input.source === "preview"
           ? {
+              ...input,
               checkoutState: "unverified",
               commitMeaning: "runtime-attempt-basis-not-a-clean-checkout-proof",
             }
-          : {}),
-      };
+          : input;
       await objects.put(await key(id), data, mediaContentType("still"));
       await database.db.transaction(async (tx) => {
         const [inserted] = await tx.execute<{ id: string }>(expression`

@@ -5,8 +5,11 @@ import type { DbExecutor } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import { knowledgePage } from "#db/schema";
 import { knowledgeEditInput, movePageOrder } from "#domain/knowledge";
-import { canDevelopIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
-import { projectAuthorityIn } from "../../platform/access/authority";
+import {
+  canDevelopIn,
+  projectAuthorityIn,
+  projectDevelopmentAuthorityIn,
+} from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { moveKnowledgePageInput } from "../board/contracts";
 import type { KnowledgeSearchResult } from "./contracts";
@@ -234,7 +237,7 @@ export function createKnowledgePages(database: KnowledgeDatabase, repository: Kn
       const develop = await canDevelopIn(database.db, userID, projectID);
       const text = query.trim();
       if (!text) return [];
-      const vector = expression`to_tsvector('simple',${knowledgePage.title}||' '||${knowledgePage.currentBody})`;
+      const vector = expression`kabiro.research_vector(${knowledgePage.title}, ${knowledgePage.currentBody})`;
       const rank = expression<number>`ts_rank(${vector},plainto_tsquery('simple',${text}))`.as(
         "rank",
       );

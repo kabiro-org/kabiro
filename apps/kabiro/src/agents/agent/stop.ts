@@ -6,22 +6,14 @@ import type { RuntimeHub } from "../../coding/runtime/api";
 import { createRecordedOpenCodeUsage } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { type ActiveRun, activeRuns } from "../active-runs";
-import {
-  cancelQueuedOpenCodeInput,
-  createAttemptOpenCodeClient,
-  interruptOpenCodeSession,
-} from "./opencode-adapter";
+import { createAttemptOpenCodeClient, interruptOpenCodeSession } from "./opencode-adapter";
 import { buildTurnObservation, changeOutcomeScope } from "./turn-observation";
 
 type Database = ReturnType<typeof createDatabase>;
-type StopOrigin = "user" | "authority-loss";
 
 export async function requireStoppedAgentInputsIn(db: DbExecutor, workspaceID: string) {
   const [ws] = await db
-    .select({
-      ticketId: workspace.ticketId,
-      deliveryState: ticket.deliveryState,
-    })
+    .select({ ticketId: workspace.ticketId, deliveryState: ticket.deliveryState })
     .from(workspace)
     .innerJoin(ticket, eq(ticket.id, workspace.ticketId))
     .where(and(eq(workspace.id, workspaceID), eq(workspace.kind, "ticket")))
@@ -40,15 +32,15 @@ export async function requireStoppedAgentInputsIn(db: DbExecutor, workspaceID: s
 
 export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
   const usage = createRecordedOpenCodeUsage(database);
-
   return {
-    async persist(ticketID: string, origin: StopOrigin = "user"): Promise<ActiveRun | undefined> {
+    async persist(
+      ticketID: string,
+      origin: "user" | "authority-loss" = "user",
+    ): Promise<ActiveRun | undefined> {
       const summary =
         origin === "user"
           ? "Stopped by the user"
-          : origin === "authority-loss"
-            ? "Stopped because execution authority could not be renewed"
-            : "Execution stopped";
+          : "Stopped because execution authority could not be renewed";
       const run = activeRuns.byChange(ticketID);
       if (run) {
         run.abort.abort();
@@ -59,16 +51,12 @@ export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
       }
       const updated = await database.db
         .update(ticket)
-        .set({
-          deliveryState: "failed",
-          deliveryError: null,
-          updatedAt: query`now()`,
-        })
+        .set({ deliveryState: "failed", deliveryError: null, updatedAt: query`now()` })
         .where(
           and(eq(ticket.id, ticketID), inArray(ticket.deliveryState, ["building", "reviewing"])),
         )
         .returning({ id: ticket.id });
-      if (updated.length > 0 || run) await notifyChangeById(database.db, ticketID);
+      if (updated.length || run) await notifyChangeById(database.db, ticketID);
       return run;
     },
 
@@ -94,8 +82,13 @@ export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
         const client = createAttemptOpenCodeClient(hub, attemptID);
         try {
           const res = await interruptOpenCodeSession(client, sessionID);
-          if (res !== "absent" && stoppedRun?.promptId)
-            await cancelQueuedOpenCodeInput(client, sessionID, stoppedRun.promptId).catch(() => {});
+          if (res !== "absent" && stoppedRun?.promptId) {
+            const inbox = await client.session.inbox.list({ sessionID }).catch(() => []);
+            if (inbox.some((i) => i.id === stoppedRun.promptId))
+              await client.session.inbox
+                .cancel({ sessionID, inboxID: stoppedRun.promptId })
+                .catch(() => {});
+          }
           if (stoppedRun && res !== "absent")
             await usage.drain(stoppedRun.id, client, sessionID).catch(() => {});
         } catch {}
@@ -132,7 +125,7 @@ export async function waitForBuildSandbox(
       );
     if (current.runtimeState === "ready")
       return { runtimeAttemptID: attemptID, runtimeState: "ready" as const };
-    if (["failed", "stopped"].includes(current.runtimeState ?? ""))
+    if (current.runtimeState === "failed" || current.runtimeState === "stopped")
       throw new Error("Ticket Sandbox failed before OpenCode became ready");
     await waitOnce();
   }
@@ -142,7 +135,7 @@ export async function waitForBuildSandbox(
 export type CodingRuntimeShutdown = (attemptID: string) => Promise<void>;
 
 export function createCodingRuntimeShutdown(
-  database: ReturnType<typeof createDatabase>,
+  database: Database,
   hub: RuntimeHub,
   usage: Pick<
     ReturnType<typeof createRecordedOpenCodeUsage>,
@@ -152,8 +145,7 @@ export function createCodingRuntimeShutdown(
   return async (attemptID) => {
     if (hub.connected(attemptID)) {
       try {
-        await usage.drainAttempt(attemptID, createAttemptOpenCodeClient(hub, attemptID));
-        return;
+        return await usage.drainAttempt(attemptID, createAttemptOpenCodeClient(hub, attemptID));
       } catch {}
     }
     await usage.markUnavailable(attemptID);

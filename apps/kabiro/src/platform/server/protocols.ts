@@ -78,18 +78,14 @@ async function handleDeveloperIdeAccess(
 }
 
 async function handleRuntimeAccess(
-  services: KabiroApplication & {
-    requireRuntime?: (uid: string, aid: string, ch?: "app" | "ide") => Promise<string>;
-  },
+  services: KabiroApplication,
   session: AuthSession,
   url: URL,
 ): Promise<Response> {
   const path = url.searchParams.get("path");
   const [, attemptID, route, previewChannel] = path?.match(RUNTIME_ACCESS_RE) ?? [];
   if (!path || !attemptID || !route) return json({ error: "Runtime path is invalid" }, 400);
-  const projectID = services.requireRuntime
-    ? await services.requireRuntime(session.user.id, attemptID, "app")
-    : await requireRuntimeIn(services.database.db, session.user.id, attemptID, "app");
+  const projectID = await requireRuntimeIn(services.database.db, session.user.id, attemptID, "app");
   if (!(await services.demandRuntime(attemptID, session.user.id)))
     return json({ error: "Runtime is not ready" }, 409);
   if (previewChannel && !services.runtimeHub.hasAppChannel(attemptID, previewChannel))
@@ -242,10 +238,7 @@ export function createInternalProtocol(services: KabiroApplication) {
 
 function createRuntimeProtocol(services: KabiroApplication) {
   const { demandRuntime, kabiroOrigin, runtimeAccess, runtimeHub, runtimeReady } = services;
-  const hubReady = (id: string) =>
-    typeof runtimeHub.ready === "function" &&
-    runtimeHub.ready(id) &&
-    (typeof runtimeHub.use !== "function" || runtimeHub.use(id));
+  const hubReady = (id: string) => runtimeHub.ready(id) && runtimeHub.use(id);
   const appAccessRequired = (req: Request, url: URL) => {
     if (
       runtimeDocumentRequest(req) &&
@@ -277,8 +270,7 @@ function createRuntimeProtocol(services: KabiroApplication) {
   ) {
     if (request.method === "GET" && t.suffix === "/__kabiro/review-bridge.js")
       return previewBridgeResponse(kabiroOrigin);
-    if (typeof runtimeAccess.has === "function" && !runtimeAccess.has(t.token))
-      throw new CommandError("forbidden", "Runtime access revoked");
+    if (!runtimeAccess.has(t.token)) throw new CommandError("forbidden", "Runtime access revoked");
     const res = await runtimeHub.request(
       t.id,
       t.ch,

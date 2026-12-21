@@ -43,8 +43,12 @@ function unwrap(e: ts.Expression): ts.Expression {
   return c;
 }
 
-function collectImports(sf: ts.SourceFile, mod: string | RegExp, keep?: (n: string) => boolean) {
-  const [named, ns] = [new Set<string>(), new Set<string>()];
+function collectNamedImports(
+  sf: ts.SourceFile,
+  mod: string | RegExp,
+  keep?: (n: string) => boolean,
+) {
+  const named = new Set<string>();
   for (const s of sf.statements) {
     if (
       !ts.isImportDeclaration(s) ||
@@ -56,14 +60,12 @@ function collectImports(sf: ts.SourceFile, mod: string | RegExp, keep?: (n: stri
     const b = (typeof mod === "string" ? sp === mod : mod.test(sp))
       ? s.importClause?.namedBindings
       : undefined;
-    if (!b) continue;
-    if (ts.isNamespaceImport(b)) ns.add(b.name.text);
-    else if (ts.isNamedImports(b))
+    if (b && ts.isNamedImports(b))
       for (const el of b.elements)
         if (!el.isTypeOnly && (!keep || keep((el.propertyName ?? el.name).text)))
           named.add(el.name.text);
   }
-  return { named, ns };
+  return named;
 }
 
 function directReturns(fn: ts.ArrowFunction | ts.FunctionExpression) {
@@ -129,19 +131,15 @@ const hasJsx = (fn: ts.FunctionDeclaration | ts.ArrowFunction | ts.FunctionExpre
 export function checkFileAst(file: string, src: string, browser: boolean, v: string[]): void {
   const isTsx = file.endsWith(".tsx");
   const isAppRpc = /^apps\/kabiro\/src\/platform\/rpc\/procedures(?:-[^/]+)?\.ts$/.test(file);
-  const isSf = file.startsWith("templates/starter-app/src/server-functions/");
   const checkPoll = browser && src.includes("while") && /fetch|\brpc\./.test(src);
   const checkMut =
     /^apps\/kabiro\/src\/.*\/controller[^/]*\.ts$/.test(file) && /new (?:Set|Map)/.test(src);
   if (
     !isTsx &&
     !isAppRpc &&
-    !isSf &&
     !checkPoll &&
     !checkMut &&
-    !/createEffect|createSignal|createStore|createContext|onSettled|\/_server|\/_rpc|createServerFn/.test(
-      src,
-    )
+    !/createEffect|createSignal|createStore|createContext|onSettled|\/_rpc/.test(src)
   )
     return;
 
@@ -150,16 +148,10 @@ export function checkFileAst(file: string, src: string, browser: boolean, v: str
     v.push(`${m}: ${file}:${lineOf(sf, n)}`);
   };
 
-  const factories = isSf
-    ? new Set([
-        "createServerFn",
-        ...collectImports(sf, "@tanstack/solid-start", (n) => n === "createServerFn").named,
-      ])
-    : new Set<string>();
   const publicRpcFns = isAppRpc
     ? new Set([
         "publicProcedure",
-        ...collectImports(sf, /^\.\/server$/, (n) => n === "publicProcedure").named,
+        ...collectNamedImports(sf, /^\.\/server$/, (n) => n === "publicProcedure"),
       ])
     : new Set<string>();
   const muts = new Map<string, { kind: string; bad: boolean; node: ts.VariableDeclaration }>();
@@ -167,7 +159,6 @@ export function checkFileAst(file: string, src: string, browser: boolean, v: str
   for (const st of sf.statements) {
     if (!ts.isVariableStatement(st)) continue;
     const isConst = Boolean(st.declarationList.flags & ts.NodeFlags.Const);
-    const isExp = Boolean(ts.getModifiers(st)?.some((m) => m.kind === SK.ExportKeyword));
     for (const d of st.declarationList.declarations) {
       if (!d.initializer) continue;
       const init = unwrap(d.initializer);
@@ -181,82 +172,23 @@ export function checkFileAst(file: string, src: string, browser: boolean, v: str
         if (k)
           muts.set(d.name.text, { kind: k, bad: !isConst || !init.arguments?.length, node: d });
       }
-      if (isSf && isExp && ts.isIdentifier(d.name)) {
-        let cur = init;
-        let [found, hasVal] = [false, false];
-        const vArgs: ts.Expression[] = [];
-        while (ts.isCallExpression(cur)) {
-          if (isId(cur.expression) && factories.has(cur.expression.text)) {
-            found = true;
-            break;
-          }
-          if (!isProp(cur.expression)) break;
-          const m = cur.expression.name.text;
-          const a0 = cur.arguments[0] ? unwrap(cur.arguments[0]) : undefined;
-          if (m === "validator" || m === "inputValidator") {
-            hasVal = true;
-            if (a0) vArgs.push(a0);
-          }
-          cur = unwrap(cur.expression.expression);
-        }
-        if (!found || !ts.isCallExpression(cur)) continue;
-        const name = d.name.text;
-        const a0 = cur.arguments[0] ? unwrap(cur.arguments[0]) : undefined;
-        if (a0 && ts.isObjectLiteralExpression(a0))
-          for (const p of a0.properties)
-            if (
-              ts.isPropertyAssignment(p) &&
-              isId(p.name, "strict") &&
-              hasDesc(p.initializer, (n) => n.kind === SK.FalseKeyword)
-            )
-              push(`server fn ${name} disables strict serialization`, p);
-        if (!hasVal) push(`server fn ${name} missing .validator(...)`, d);
-        else
-          for (const a of vArgs)
-            if (
-              isFn(a) &&
-              a.parameters.length === 1 &&
-              isId(a.parameters[0]?.name) &&
-              isId(directReturns(a).single, a.parameters[0].name.text)
-            )
-              push(`server fn ${name} identity .validator`, d);
-      }
     }
   }
 
   const checkReads =
-    isTsx &&
-    /create(?:Change)?Effect/.test(src) &&
-    /platform\/rpc\/client|server-functions\//.test(src);
-  const { named: sfReads, ns: sfNs } = checkReads
-    ? collectImports(sf, /(?:^|\/)server-functions\/[^/]+$/, (n) => /^(?:get|list)[A-Z]/.test(n))
-    : { named: new Set<string>(), ns: new Set<string>() };
+    isTsx && /create(?:Change)?Effect/.test(src) && /platform\/rpc\/client/.test(src);
   const rpcNames = checkReads
-    ? collectImports(sf, /(?:^|\/)platform\/rpc\/client$/, (n) => n === "rpc").named
+    ? collectNamedImports(sf, /(?:^|\/)platform\/rpc\/client$/, (n) => n === "rpc")
     : new Set<string>();
   const readRef = (e: ts.Expression): string | null => {
     const u = unwrap(e);
-    if (ts.isIdentifier(u) && sfReads.has(u.text)) return u.text;
     return isProp(u) &&
       isId(u.expression) &&
-      (sfNs.has(u.expression.text) || rpcNames.has(u.expression.text)) &&
+      rpcNames.has(u.expression.text) &&
       /^(?:get|list)[A-Z]/.test(u.name.text)
       ? `${u.expression.text}.${u.name.text}`
       : null;
   };
-  if (checkReads && (sfReads.size || sfNs.size))
-    walkAst(sf, (n) => {
-      if (
-        ts.isVariableDeclaration(n) &&
-        isId(n.name) &&
-        n.initializer &&
-        ts.isCallExpression(n.initializer) &&
-        isId(n.initializer.expression, "useServerFn") &&
-        n.initializer.arguments[0] &&
-        readRef(n.initializer.arguments[0])
-      )
-        sfReads.add(n.name.text);
-    });
 
   const checkProps = (
     fn: ts.FunctionDeclaration | ts.ArrowFunction | ts.FunctionExpression,
@@ -266,15 +198,12 @@ export function checkFileAst(file: string, src: string, browser: boolean, v: str
     if (p0 && ts.isObjectBindingPattern(p0.name) && hasJsx(fn))
       push(`props destructuring in <${name}> breaks Solid 2.0 reactivity`, p0);
   };
-  const isSrvLit = (c: ts.Node) =>
+  const isRpcLit = (c: ts.Node) =>
     (ts.isStringLiteralLike(c) ||
       ts.isTemplateHead(c) ||
       ts.isTemplateMiddle(c) ||
       ts.isTemplateTail(c)) &&
-    (c.text.includes("/_server/") ||
-      c.text === "/_server" ||
-      c.text.includes("/_rpc/") ||
-      c.text === "/_rpc");
+    (c.text.includes("/_rpc/") || c.text === "/_rpc");
 
   const walk = (n: ts.Node, inEffect: boolean): void => {
     if (checkPoll && (ts.isWhileStatement(n) || ts.isDoStatement(n))) {
@@ -312,7 +241,8 @@ export function checkFileAst(file: string, src: string, browser: boolean, v: str
         !(ts.isPropertyAssignment(n.parent) && isId(n.parent.name, "getBootstrap"))
       )
         push("publicProcedure() only allowed for getBootstrap", n);
-      if (isId(n.expression, "createEffect") && n.arguments.length >= 2) {
+      if (isId(n.expression, "createEffect")) {
+        if (n.arguments.length < 2) push("Solid 1.x single-arg createEffect forbidden", n);
         const [comp, eff] = n.arguments;
         if (comp && isFn(comp)) {
           const { exprs, single } = directReturns(comp);
@@ -346,19 +276,14 @@ export function checkFileAst(file: string, src: string, browser: boolean, v: str
         if (isFn(a0)) {
           const ret = directReturns(a0).single;
           if (ret && isFn(ret)) push("cleanup-only onSettled forbidden (use onCleanup)", n);
-          if (
-            file.startsWith("templates/starter-app/") &&
-            hasDesc(a0, (c) => ts.isCallExpression(c) && isProp(c.expression, "subscribe"))
-          )
-            push("onSettled(() => *.subscribe(...)) forbidden", n);
         }
       } else if (
         file !== "apps/kabiro/src/platform/rpc/client.ts" &&
         netCall(n) === "fetch" &&
         n.arguments[0] &&
-        hasDesc(n.arguments[0], isSrvLit, isFnB)
+        hasDesc(n.arguments[0], isRpcLit, isFnB)
       ) {
-        push('raw fetch("/_rpc/..." or "/_server/...") forbidden', n);
+        push('raw fetch("/_rpc/...") forbidden', n);
       }
 
       if (checkReads) {
@@ -372,7 +297,7 @@ export function checkFileAst(file: string, src: string, browser: boolean, v: str
         if (inEffect) {
           const direct = readRef(n.expression);
           if (direct) {
-            push(`direct RPC/server fn ${direct}() in createEffect forbidden`, n);
+            push(`direct RPC ${direct}() in createEffect forbidden`, n);
             return;
           }
         }

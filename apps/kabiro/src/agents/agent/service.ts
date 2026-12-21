@@ -10,21 +10,17 @@ import type { createAgentController } from "./controller";
 import { navigationMessages } from "./message-projection";
 import { createActivityWake } from "./opencode-adapter";
 
-type ActivityStreamOptions<T, A> = {
-  signal: AbortSignal;
-  authorize?(): Promise<A>;
-  read(auth: A): Promise<T>;
-  subscribe(notify: () => void): Promise<() => void>;
-  reconcileMS?: number;
-  coalesceMS?: number;
-};
-
 async function pumpActivity<T, A>(
-  options: ActivityStreamOptions<T, A>,
+  options: {
+    authorize?(): Promise<A>;
+    read(auth: A): Promise<T>;
+    subscribe(notify: () => void): Promise<() => void>;
+    reconcileMS?: number;
+    coalesceMS?: number;
+  },
   signal: AbortSignal,
   wake: ReturnType<typeof createActivityWake>,
-  onSnapshot: (s: T) => void,
-  onHeartbeat: () => void,
+  onTick: (snapshot: T | null) => void,
   close: (error?: unknown) => void,
 ) {
   let detach: (() => void) | undefined;
@@ -32,16 +28,13 @@ async function pumpActivity<T, A>(
     const auth = (options.authorize ? await options.authorize() : undefined) as A;
     if (signal.aborted) return;
     detach = await options.subscribe(wake.notify);
-    let readNeeded = true;
-    while (!signal.aborted) {
+    for (let readNeeded = true; !signal.aborted; ) {
       const revision = wake.revision();
       if (readNeeded) {
         const snapshot = await options.read(auth);
         if (signal.aborted) break;
-        onSnapshot(snapshot);
-      } else {
-        onHeartbeat();
-      }
+        onTick(snapshot);
+      } else onTick(null);
       await wake.wait(revision, options.reconcileMS ?? 15_000);
       readNeeded = wake.revision() !== revision;
       if (readNeeded && !signal.aborted) await waitAbortable(signal, options.coalesceMS ?? 100);
@@ -57,7 +50,14 @@ async function pumpActivity<T, A>(
 }
 
 // The browser observes an admitted Build. Detaching never interrupts or repeats it.
-export function agentActivityStream<T, A = void>(options: ActivityStreamOptions<T, A>) {
+export function agentActivityStream<T, A = void>(options: {
+  signal: AbortSignal;
+  authorize?(): Promise<A>;
+  read(auth: A): Promise<T>;
+  subscribe(notify: () => void): Promise<() => void>;
+  reconcileMS?: number;
+  coalesceMS?: number;
+}) {
   const controller = new AbortController();
   const signal = AbortSignal.any([options.signal, controller.signal]);
   return createHeartbeatStream<ActivityEvent<T>>(signal, {
@@ -77,16 +77,12 @@ export function agentActivityStream<T, A = void>(options: ActivityStreamOptions<
         if (!hasLatest) {
           if (!pendingHeartbeat) return;
           pendingHeartbeat = false;
-          stream.emit({ type: "heartbeat" });
-          return;
+          return stream.emit({ type: "heartbeat" });
         }
         const next = latest as T;
         [latest, hasLatest, pendingHeartbeat] = [undefined, false, false];
         const encoded = JSON.stringify(next);
-        if (encoded === lastEncoded) {
-          stream.emit({ type: "heartbeat" });
-          return;
-        }
+        if (encoded === lastEncoded) return stream.emit({ type: "heartbeat" });
         lastEncoded = encoded;
         stream.emit({ type: "snapshot", view: next });
       };
@@ -100,14 +96,11 @@ export function agentActivityStream<T, A = void>(options: ActivityStreamOptions<
         signal,
         wake,
         (snapshot) => {
-          [latest, hasLatest] = [snapshot, true];
+          if (snapshot !== null) [latest, hasLatest] = [snapshot, true];
+          else if (!hasLatest) pendingHeartbeat = true;
           flush();
         },
-        () => {
-          if (!hasLatest) pendingHeartbeat = true;
-          flush();
-        },
-        (error) => stream.close(error),
+        (err) => stream.close(err),
       );
     },
   });

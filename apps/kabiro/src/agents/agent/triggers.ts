@@ -1,7 +1,7 @@
 import { and, desc, eq, isNull } from "drizzle-orm";
-import { z } from "zod";
 import { ticket } from "#db/schema";
 import { deterministicUuid } from "#domain/digests";
+import { asRecord } from "#domain/schema-primitives";
 import { broadcastWorkerGateIn } from "../conversations/api";
 import type { Database } from "./controller-types";
 
@@ -20,47 +20,18 @@ const FEEDBACK_EVENTS = new Set([
   "pull_request_comment",
   "issue_comment",
 ]);
-const forgeEventSchema = z.object({
-  action: z.string().optional(),
-  sender: z
-    .object({
-      login: z.string().optional(),
-      username: z.string().optional(),
-      type: z.string().optional(),
-    })
-    .optional(),
-  pull_request: z
-    .object({
-      number: z.number().int().positive(),
-      merged: z.boolean().optional(),
-      head: z.object({ ref: z.string().max(300) }).optional(),
-    })
-    .optional(),
-  issue: z
-    .object({ number: z.number().int().positive(), pull_request: z.unknown().optional() })
-    .optional(),
-  review: z
-    .object({
-      id: z.union([z.number(), z.string()]).optional(),
-      content: z.string().optional(),
-      body: z.string().optional(),
-      type: z.string().optional(),
-    })
-    .optional(),
-  comment: z
-    .object({ id: z.union([z.number(), z.string()]).optional(), body: z.string().optional() })
-    .optional(),
-});
+const str = (r: Record<string, unknown> | null, k: string) =>
+  typeof r?.[k] === "string" ? (r[k] as string) : undefined;
+const posInt = (r: Record<string, unknown> | null, k: string) =>
+  typeof r?.[k] === "number" && Number.isInteger(r[k]) && (r[k] as number) > 0
+    ? (r[k] as number)
+    : undefined;
 
-function isBotOrSelf(
-  sender: z.infer<typeof forgeEventSchema>["sender"],
-  forgeOwner: string,
-): boolean {
-  if (!sender) return false;
-  if (sender.type?.toLowerCase() === "bot") return true;
-  const login = (sender.login ?? sender.username ?? "").trim().toLowerCase();
+const isIgnoredSender = (sender: Record<string, unknown> | null, forgeOwner: string) => {
+  if (str(sender, "type")?.toLowerCase() === "bot") return true;
+  const login = (str(sender, "login") ?? str(sender, "username") ?? "").trim().toLowerCase();
   return Boolean(login) && (login === forgeOwner.trim().toLowerCase() || login.endsWith("[bot]"));
-}
+};
 
 export function createOrchestratorTriggerRouter(deps: {
   database: Database;
@@ -98,17 +69,18 @@ export function createOrchestratorTriggerRouter(deps: {
     return { disposition: "broadcast" as const };
   };
 
-  async function dispatchOutcome(
+  async function routeEvent(
     projectID: string,
     event: string,
     dedupeKey: string,
     prNumber: number | undefined,
     author: string,
-    data: z.infer<typeof forgeEventSchema>,
+    merged: boolean,
+    body: string,
     subscribed: NonNullable<Awaited<ReturnType<typeof lookupTicket>>>,
   ): Promise<{ disposition: "routed" | "broadcast" | "ignored" }> {
     const prLabel = prNumber ?? "";
-    if (event === "pull_request" && data.action === "closed" && data.pull_request?.merged)
+    if (merged)
       return broadcastGate({
         projectId: projectID,
         ticketId: subscribed.ticketId,
@@ -124,13 +96,12 @@ export function createOrchestratorTriggerRouter(deps: {
         gateKey: `forge-approved:${subscribed.ticketId}:${dedupeKey}`,
         summary: `PR #${prLabel} approved by ${author} — ready to deliver.`.trim(),
       });
-    const body = (data.review?.content ?? data.review?.body ?? data.comment?.body ?? "").trim();
     if (!FEEDBACK_EVENTS.has(event) || !body) return { disposition: "ignored" };
-    const isActive =
+    if (
       subscribed.branchName !== null &&
       subscribed.deliveryState !== "delivered" &&
-      subscribed.deliveryState !== "delivering";
-    if (isActive) {
+      subscribed.deliveryState !== "delivering"
+    ) {
       const kind =
         event === "pull_request_review_rejected" ? "requested changes on" : "commented on";
       try {
@@ -159,33 +130,48 @@ export function createOrchestratorTriggerRouter(deps: {
       deliveryID: string;
       payload: unknown;
     }): Promise<{ disposition: "routed" | "broadcast" | "ignored" }> {
-      const parsed = forgeEventSchema.safeParse(input.payload);
-      if (!parsed.success) return { disposition: "ignored" };
-      const data = parsed.data;
+      const data = asRecord(input.payload);
+      if (!data) return { disposition: "ignored" };
+      const [sender, pr, issue, review, comment] = [
+        asRecord(data["sender"]),
+        asRecord(data["pull_request"]),
+        asRecord(data["issue"]),
+        asRecord(data["review"]),
+        asRecord(data["comment"]),
+      ];
+      const action = str(data, "action");
       if (
-        isBotOrSelf(data.sender, deps.forgeOwner) ||
-        (input.event === "issue_comment" && !data.issue?.pull_request) ||
-        data.action === "deleted"
+        isIgnoredSender(sender, deps.forgeOwner) ||
+        (input.event === "issue_comment" && issue?.["pull_request"] === undefined) ||
+        action === "deleted"
       )
         return { disposition: "ignored" };
-      const prNumber = data.pull_request?.number ?? data.issue?.number;
-      const headRef = data.pull_request?.head?.ref;
+      const author = (str(sender, "login") ?? str(sender, "username") ?? "").trim() || "reviewer";
+
+      const prNumber = posInt(pr, "number") ?? posInt(issue, "number");
+      const headRef = str(asRecord(pr?.["head"]), "ref");
       const subscribed =
-        (headRef
-          ? await lookupTicket(input.projectID, eq(ticket.branchName, headRef))
-          : undefined) ??
+        (headRef &&
+          headRef.length <= 300 &&
+          (await lookupTicket(input.projectID, eq(ticket.branchName, headRef)))) ||
         (prNumber !== undefined
           ? await lookupTicket(input.projectID, eq(ticket.prNumber, prNumber))
           : undefined);
       if (!subscribed) return { disposition: "ignored" };
-      return dispatchOutcome(
+
+      const rawId = review?.["id"] ?? comment?.["id"];
+      const eventId =
+        typeof rawId === "string" || typeof rawId === "number"
+          ? String(rawId)
+          : (action ?? "event");
+      return routeEvent(
         input.projectID,
         input.event,
-        input.deliveryID.trim() ||
-          `${input.event}:${prNumber ?? subscribed.ticketId}:${data.review?.id ?? data.comment?.id ?? data.action ?? "event"}`,
+        input.deliveryID.trim() || `${input.event}:${prNumber ?? subscribed.ticketId}:${eventId}`,
         prNumber,
-        (data.sender?.login ?? data.sender?.username ?? "reviewer").trim(),
-        data,
+        author,
+        input.event === "pull_request" && action === "closed" && pr?.["merged"] === true,
+        (str(review, "content") ?? str(review, "body") ?? str(comment, "body") ?? "").trim(),
         subscribed,
       );
     },

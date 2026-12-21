@@ -6,7 +6,6 @@ export {
   type ConversationRow,
   ensureConversationIn,
   findConversation,
-  lockConversation,
   readConversation,
   readConversationEntries,
   shortTicketRef,

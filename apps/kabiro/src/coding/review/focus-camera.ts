@@ -1,43 +1,23 @@
 import type { ReviewCue } from "#domain/review";
 
-type CameraPose = {
-  readonly scale: number;
-  readonly tx: number;
-  readonly ty: number;
-};
-
-type FocusRipple = {
-  readonly x: number;
-  readonly y: number;
-  readonly progress: number;
-};
-
-type FocusCameraFrame = {
-  readonly pose: CameraPose;
-  readonly ripple: FocusRipple | null;
-};
+type CameraPose = { readonly scale: number; readonly tx: number; readonly ty: number };
+type FocusRipple = { readonly x: number; readonly y: number; readonly progress: number };
+type FocusCameraFrame = { readonly pose: CameraPose; readonly ripple: FocusRipple | null };
 
 export const IDENTITY_POSE: CameraPose = { scale: 1, tx: 0, ty: 0 };
 
-const LEAD_IN_MS = 450;
-const HOLD_MS = 1800;
-const RELAX_MS = 650;
-const RIPPLE_MS = 550;
-const MIN_ZOOM = 1.25;
-const MAX_ZOOM = 2.0;
-const MAX_REGION_SPAN = 0.78;
+const [LEAD_IN_MS, HOLD_MS, RELAX_MS, RIPPLE_MS] = [450, 1800, 650, 550];
+const [MIN_ZOOM, MAX_ZOOM, MAX_REGION_SPAN] = [1.25, 2.0, 0.78];
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const smoothstep = (u: number) => {
   const t = clamp(u, 0, 1);
   return t * t * (3 - 2 * t);
 };
-
 const clampPose = (scale: number, tx: number, ty: number): CameraPose => {
   const s = Math.max(1, scale);
   return { scale: s, tx: clamp(tx, 1 - s, 0), ty: clamp(ty, 1 - s, 0) };
 };
-
 const blendPose = (from: CameraPose, to: CameraPose, u: number): CameraPose => {
   const t = clamp(u, 0, 1);
   return clampPose(
@@ -51,8 +31,11 @@ export function poseForRegion(region: NonNullable<ReviewCue["region"]>): CameraP
   const span = Math.max(region.width, region.height);
   if (span >= MAX_REGION_SPAN) return IDENTITY_POSE;
   const scale = clamp(0.65 / Math.max(span, 0.05), MIN_ZOOM, MAX_ZOOM);
-  const [cx, cy] = [region.x + region.width / 2, region.y + region.height / 2];
-  return clampPose(scale, 0.5 - cx * scale, 0.5 - cy * scale);
+  return clampPose(
+    scale,
+    0.5 - (region.x + region.width / 2) * scale,
+    0.5 - (region.y + region.height / 2) * scale,
+  );
 }
 
 export const hasFocusCues = (cues: readonly ReviewCue[] | undefined): boolean =>
@@ -60,10 +43,16 @@ export const hasFocusCues = (cues: readonly ReviewCue[] | undefined): boolean =>
     cues?.some((c) => c.region && Math.max(c.region.width, c.region.height) < MAX_REGION_SPAN),
   );
 
+export const prepareFocusCues = (cues: readonly ReviewCue[] | undefined): readonly ReviewCue[] =>
+  cues
+    ? cues
+        .filter((c) => Boolean(c.region) || c.kind === "navigate")
+        .toSorted((a, b) => a.tMs - b.tMs)
+    : [];
+
 function cuePoseAt(cue: ReviewCue | undefined, tMs: number, reducedMotion: boolean): CameraPose {
   if (!cue?.region) return IDENTITY_POSE;
-  const target = poseForRegion(cue.region);
-  const dt = tMs - cue.tMs;
+  const [target, dt] = [poseForRegion(cue.region), tMs - cue.tMs];
   if (dt < -LEAD_IN_MS || dt >= HOLD_MS + RELAX_MS) return IDENTITY_POSE;
   if (dt < 0)
     return reducedMotion
@@ -75,32 +64,13 @@ function cuePoseAt(cue: ReviewCue | undefined, tMs: number, reducedMotion: boole
     : blendPose(target, IDENTITY_POSE, smoothstep((dt - HOLD_MS) / RELAX_MS));
 }
 
-export const prepareFocusCues = (cues: readonly ReviewCue[] | undefined): readonly ReviewCue[] =>
-  cues
-    ? cues
-        .filter((c) => Boolean(c.region) || c.kind === "navigate")
-        .toSorted((a, b) => a.tMs - b.tMs)
-    : [];
-
-function findActiveCues(
-  sorted: readonly ReviewCue[],
-  tMs: number,
-): [ReviewCue | undefined, ReviewCue | undefined] {
+function activeCuePair(sorted: readonly ReviewCue[], tMs: number) {
   let idx = -1;
   for (let i = 0; i < sorted.length; i++) {
     const c = sorted[i];
     if (c && tMs >= (c.region ? c.tMs - LEAD_IN_MS : c.tMs)) idx = i;
   }
-  return idx < 0 ? [undefined, undefined] : [sorted[idx], sorted[idx - 1]];
-}
-
-function clickRipple(cur: ReviewCue, dt: number, reducedMotion: boolean): FocusRipple | null {
-  if (reducedMotion || cur.kind !== "click" || !cur.region || dt < 0 || dt > RIPPLE_MS) return null;
-  return {
-    x: cur.region.x + cur.region.width / 2,
-    y: cur.region.y + cur.region.height / 2,
-    progress: dt / RIPPLE_MS,
-  };
+  return idx < 0 ? ([undefined, undefined] as const) : ([sorted[idx], sorted[idx - 1]] as const);
 }
 
 export function evaluateFocusCamera(
@@ -111,27 +81,40 @@ export function evaluateFocusCamera(
   prepared = false,
 ): FocusCameraFrame {
   if (!enabled || !cues?.length) return { pose: IDENTITY_POSE, ripple: null };
-  const [cur, prev] = findActiveCues(prepared ? cues : prepareFocusCues(cues), tMs);
+  const [cur, prev] = activeCuePair(prepared ? cues : prepareFocusCues(cues), tMs);
   if (!cur) return { pose: IDENTITY_POSE, ripple: null };
   const dt = tMs - cur.tMs;
   if (!cur.region) {
     if (reducedMotion || dt >= RELAX_MS) return { pose: IDENTITY_POSE, ripple: null };
-    const from = cuePoseAt(prev, cur.tMs, false);
-    return { pose: blendPose(from, IDENTITY_POSE, smoothstep(dt / RELAX_MS)), ripple: null };
+    return {
+      pose: blendPose(cuePoseAt(prev, cur.tMs, false), IDENTITY_POSE, smoothstep(dt / RELAX_MS)),
+      ripple: null,
+    };
   }
   const target = poseForRegion(cur.region);
-  let pose: CameraPose = IDENTITY_POSE;
-  if (dt < 0) {
-    const from = cuePoseAt(prev, cur.tMs - LEAD_IN_MS, reducedMotion);
-    pose = reducedMotion
-      ? target
-      : blendPose(from, target, smoothstep((dt + LEAD_IN_MS) / LEAD_IN_MS));
-  } else if (dt <= HOLD_MS) {
-    pose = target;
-  } else if (dt < HOLD_MS + RELAX_MS && !reducedMotion) {
-    pose = blendPose(target, IDENTITY_POSE, smoothstep((dt - HOLD_MS) / RELAX_MS));
-  }
-  return { pose, ripple: clickRipple(cur, dt, reducedMotion) };
+  const pose =
+    dt < 0
+      ? reducedMotion
+        ? target
+        : blendPose(
+            cuePoseAt(prev, cur.tMs - LEAD_IN_MS, false),
+            target,
+            smoothstep((dt + LEAD_IN_MS) / LEAD_IN_MS),
+          )
+      : dt <= HOLD_MS
+        ? target
+        : dt < HOLD_MS + RELAX_MS && !reducedMotion
+          ? blendPose(target, IDENTITY_POSE, smoothstep((dt - HOLD_MS) / RELAX_MS))
+          : IDENTITY_POSE;
+  const ripple =
+    !reducedMotion && cur.kind === "click" && dt >= 0 && dt <= RIPPLE_MS
+      ? {
+          x: cur.region.x + cur.region.width / 2,
+          y: cur.region.y + cur.region.height / 2,
+          progress: dt / RIPPLE_MS,
+        }
+      : null;
+  return { pose, ripple };
 }
 
 export const projectFocusPoint = (pose: CameraPose, x: number, y: number) => ({

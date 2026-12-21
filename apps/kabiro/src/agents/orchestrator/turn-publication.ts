@@ -25,7 +25,7 @@ import {
   broadcastWorkerGateIn,
   type Citation,
   type ConversationEntry,
-  lockConversation,
+  readConversation,
 } from "../conversations/api";
 import type { createModelConnections } from "../models/api";
 import {
@@ -41,7 +41,7 @@ export type ProjectAgentDatabase = ReturnType<typeof createDatabase>;
 export type ProjectResponseObserver = {
   admitted(turnId: string): void;
   progress?(turnId: string, progress: ProjectAgentProgress): void;
-  answerText(turnId: string, text: string): void;
+  answerText?(turnId: string, text: string): void;
 };
 export type WorkerCoordinator = {
   promptWorker(changeID: string, text: string, userID: string, commandID: string): Promise<unknown>;
@@ -90,8 +90,6 @@ export type ProjectTurn = {
   };
 };
 export type LiveTurnState = {
-  abort: AbortController;
-  done?: Promise<void>;
   progress?: ProjectAgentProgress;
   listeners: Set<(progress: ProjectAgentProgress) => void>;
   isDeveloperRestricted: () => boolean;
@@ -158,7 +156,7 @@ export async function persistProjectOutput(
   inputPayload?: JsonObject,
 ) {
   const { command, authority } = turn;
-  const current = await lockConversation(db, command.conversationId);
+  const current = await readConversation(db, command.conversationId);
   if (
     !current ||
     current.mode !== authority.mode ||
@@ -197,62 +195,44 @@ export async function persistProjectOutput(
       citations: output.citations,
       turnID: turn.id,
     });
-    await append("agent-message", output.message, {
+    return void (await append("agent-message", output.message, {
       visibility: "developer",
       technicalDesignRevisionId: turn.id,
-    });
-    return;
+    }));
   }
 
   const vis = developerOnly ? { visibility: "developer" } : {};
-  if (output.kind === "epic") {
-    await append("requirement", output.message, {
+  if (output.kind === "epic")
+    return void (await append("requirement", output.message, {
       epicProposal: output.proposal,
       base: inputPayload?.["ticketContext"] ?? null,
       ...vis,
-    });
-    return;
-  }
+    }));
 
-  const notifyReply = (entryId: string, prompt: string) =>
-    current.ticketId
-      ? broadcastWorkerGateIn(db, {
-          projectId: command.projectId,
-          ticketId: current.ticketId,
-          gate: "needs-reply",
-          gateKey: `needs-reply:${current.ticketId}:${entryId}`,
-          summary: prompt,
-        })
-      : undefined;
-  const qMeta: JsonObject = {
-    planningKind,
-    ...(technical ? { technicalBase: technical.base } : {}),
-    ...(fullPlanningSource ? { fullPlanningSource } : {}),
-  };
-
-  if (output.kind === "round") {
-    const q = output.questions[0];
+  if (output.kind === "round" || output.kind === "question") {
+    const q = output.kind === "round" ? output.questions[0] : output.question;
     if (!q) throw new Error("An Interview Round needs a question");
     const created = await append("question", q.prompt, {
       ...vis,
-      ...qMeta,
+      planningKind,
+      ...(technical && { technicalBase: technical.base }),
+      ...(fullPlanningSource && { fullPlanningSource }),
       message: output.message,
       question: q,
-      roundId: command.commandId,
-      roundQuestions: output.questions,
-      roundIndex: 0,
+      ...(output.kind === "round" && {
+        roundId: command.commandId,
+        roundQuestions: output.questions,
+        roundIndex: 0,
+      }),
     });
-    await notifyReply(created.id, q.prompt);
-    return;
-  }
-  if (output.kind === "question") {
-    const created = await append("question", output.question.prompt, {
-      message: output.message,
-      question: output.question,
-      ...qMeta,
-      ...vis,
-    });
-    await notifyReply(created.id, output.question.prompt);
+    if (current.ticketId)
+      await broadcastWorkerGateIn(db, {
+        projectId: command.projectId,
+        ticketId: current.ticketId,
+        gate: "needs-reply",
+        gateKey: `needs-reply:${current.ticketId}:${created.id}`,
+        summary: q.prompt,
+      });
     return;
   }
   if (output.kind === "requirement") {
@@ -263,15 +243,14 @@ export async function persistProjectOutput(
       command.projectId,
       inputPayload,
     );
-    await append("requirement", output.message, {
+    return void (await append("requirement", output.message, {
       ticketId: current.ticketId,
       ticket: proposed,
       requirement: output.requirement,
       base: inputPayload?.["ticketContext"] ?? null,
-      ...(fullPlanningSource ? { fullPlanning: true, sourceCommit: fullPlanningSource } : {}),
+      ...(fullPlanningSource && { fullPlanning: true, sourceCommit: fullPlanningSource }),
       ...vis,
-    });
-    return;
+    }));
   }
   await append("agent-message", output.message, vis);
 }
@@ -446,13 +425,15 @@ export async function publishProjectOutput(
     );
     live.outcome = { state: "completed", summary: "Project Agent response saved." };
   } catch (cause) {
-    const summary =
-      cause instanceof ProjectAgentOutputError
-        ? `${cause.retainedMessage} Step: ${step}.`
-        : cause instanceof CommandError
-          ? cause.message
-          : `The Agent response could not be saved during ${step}. Your input is retained.`;
-    live.outcome = { state: "failed", summary };
+    live.outcome = {
+      state: "failed",
+      summary:
+        cause instanceof ProjectAgentOutputError
+          ? `${cause.retainedMessage} Step: ${step}.`
+          : cause instanceof CommandError
+            ? cause.message
+            : `The Agent response could not be saved during ${step}. Your input is retained.`,
+    };
     console.error("Project response publication failed", { turnID: owner.id, step });
     throw cause;
   }

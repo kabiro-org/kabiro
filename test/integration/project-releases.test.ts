@@ -69,9 +69,7 @@ test(
               runtime: { startPublication: async () => {}, stop: async () => {} },
               forge: {} as Forge,
               publication: { configuredAccess: false } as Pub,
-              apiURL: "https://forge.example/api/v1/",
               publicURL: "https://forge.example",
-              owner: "kabiro",
               ...over,
             });
           const setAttempt = (

@@ -79,28 +79,24 @@ export function createVerificationTools(
         () => new CommandError("forbidden", "Verification repository changed."),
       );
       if (!forge) throw new CommandError("unavailable", "Forge client is not configured");
-      let result: unknown;
-      try {
-        result = {
+      const result = await forge
+        .readVerificationLog(repository, {
+          jobID: args.jobId,
+          attempt: args.attempt,
+          step: args.step,
+          offset: args.offset,
+        })
+        .then((log) => ({
           available: true,
           verificationId: current.id,
           commit: current.commit,
-          ...(await forge.readVerificationLog(repository, {
-            runID: Number(current.runID),
-            commit: current.commit,
-            jobID: args.jobId,
-            attempt: args.attempt,
-            step: args.step,
-            offset: args.offset,
-          })),
-        };
-      } catch {
-        result = {
+          ...log,
+        }))
+        .catch(() => ({
           available: false,
           reason:
             "The exact failed-step log is unavailable or its attempt changed. No action was replayed.",
-        };
-      }
+        }));
       return { content: [{ type: "text", text: JSON.stringify(result) }] };
     },
   };

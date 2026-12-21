@@ -3,18 +3,13 @@ import type { ObservedOtelEdge, ObservedOtelService } from "#domain/system-topol
 import { type MonitoringSignal, monitoringDigest, redactSensitiveText } from "./payload";
 
 export { redactSensitiveText as redactOtelText } from "./payload";
-export type OtelServiceTopologyDelta = {
-  services: ObservedOtelService[];
-  edges: ObservedOtelEdge[];
-};
+
+type ObservedService = Omit<ObservedOtelService, "avgDurationMs">;
+type ObservedEdge = Omit<ObservedOtelEdge, "avgDurationMs">;
+export type OtelServiceTopologyDelta = { services: ObservedService[]; edges: ObservedEdge[] };
 
 type Raw = Record<string, unknown>;
-type SpanItem = {
-  span: Raw;
-  svc: string | null;
-  version: string | undefined;
-  env: string | undefined;
-};
+type SpanItem = { span: Raw; svc: string | null; version?: string; env?: string };
 
 const [MAX_SVCS, MAX_EDGES, TTL_MS] = [64, 128, 14 * 24 * 60 * 60 * 1000];
 const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
@@ -24,6 +19,7 @@ const edgeKey = (from: string, kind: string, to: string) =>
   `${from.toLowerCase()}->${kind}:${to.toLowerCase()}`;
 const firstAttr = (a: Record<string, string>, ...keys: string[]) =>
   keys.map((k) => a[k]).find(Boolean) ?? null;
+const strField = (r: Raw, k: string) => (typeof r[k] === "string" ? r[k].trim() : "");
 
 function readAttrs(entries: unknown): Record<string, string> {
   const out: Record<string, string> = {};
@@ -88,7 +84,6 @@ export function mergeObservedOtelTopology(
         environment: s.environment ?? p.environment,
         runs: Math.min(100_000, p.runs + s.runs),
         errors: Math.min(100_000, p.errors + s.errors),
-        avgDurationMs: 0,
       }),
     ),
     edges: mergeList(
@@ -103,7 +98,6 @@ export function mergeObservedOtelTopology(
         label: e.label ?? p.label,
         count: Math.min(100_000, p.count + e.count),
         errors: Math.min(100_000, p.errors + e.errors),
-        avgDurationMs: 0,
       }),
     ),
   };
@@ -122,15 +116,14 @@ function collectSpans(payload: unknown) {
     const version = firstAttr(res, "service.version") ?? undefined;
     const env =
       firstAttr(res, "deployment.environment.name", "deployment.environment") ?? undefined;
-    const spans = arr(rs["scopeSpans"])
+    for (const span of arr(rs["scopeSpans"])
       .slice(0, 40)
       .flatMap((ss) => arr(asRecord(ss)?.["spans"]).slice(0, 200))
-      .map(asRecord);
-    for (const span of spans) {
+      .map(asRecord)) {
       if (!span) continue;
-      const sid = typeof span["spanId"] === "string" ? span["spanId"].trim() : "";
+      const sid = strField(span, "spanId");
       if (sid && svc) spanService.set(sid, svc);
-      items.push({ span, svc, version, env });
+      items.push({ span, svc, ...(version && { version }), ...(env && { env }) });
     }
   }
   return { items, spanService };
@@ -142,13 +135,10 @@ function errorSignal(
   events: Raw[],
   status: Raw | null,
 ): MonitoringSignal {
-  const name =
-    (typeof item.span["name"] === "string" && item.span["name"].trim().slice(0, 200)) ||
-    "otel.span";
-  const traceId =
-    typeof item.span["traceId"] === "string" ? item.span["traceId"].trim().slice(0, 64) : "";
+  const name = strField(item.span, "name").slice(0, 200) || "otel.span";
+  const traceId = strField(item.span, "traceId").slice(0, 64);
   const rawErr =
-    (typeof status?.["message"] === "string" && status["message"].trim()) ||
+    (status && strField(status, "message")) ||
     events
       .filter((e) => e["name"] === "exception")
       .map((e) => firstAttr(readAttrs(e["attributes"]), "exception.message", "exception.type"))
@@ -172,20 +162,20 @@ function errorSignal(
     reference: null,
     context: JSON.stringify({
       source: "opentelemetry",
-      ...(traceId ? { traceId } : {}),
+      ...(traceId && { traceId }),
       service,
-      ...(item.version ? { version: item.version } : {}),
-      ...(item.env ? { environment: item.env } : {}),
+      ...(item.version && { version: item.version }),
+      ...(item.env && { environment: item.env }),
       span: name,
-      ...(route ? { route } : {}),
-      ...(errMsg ? { error: errMsg } : {}),
+      ...(route && { route }),
+      ...(errMsg && { error: errMsg }),
     }).slice(0, 8_000),
     ignored: false,
   };
 }
 
 function recordEdge(
-  edges: Map<string, ObservedOtelEdge>,
+  edges: Map<string, ObservedEdge>,
   fromService: string,
   toTarget: string,
   targetKind: "service" | "datastore",
@@ -204,7 +194,6 @@ function recordEdge(
     label,
     count: 0,
     errors: 0,
-    avgDurationMs: 0,
     lastSeenAt,
   };
   prev.count++;
@@ -218,26 +207,23 @@ function observeSpanService(
   isErr: boolean,
   nowIso: string,
   spanService: Map<string, string>,
-  services: Map<string, ObservedOtelService>,
-  edges: Map<string, ObservedOtelEdge>,
+  services: Map<string, ObservedService>,
+  edges: Map<string, ObservedEdge>,
   seen: Set<string>,
 ) {
   const { svc, version, env } = item;
-  const parentId =
-    typeof item.span["parentSpanId"] === "string" ? item.span["parentSpanId"].trim() : "";
+  const parentId = strField(item.span, "parentSpanId");
   const parentSvc = parentId ? (spanService.get(parentId) ?? null) : null;
-  const traceId =
-    typeof item.span["traceId"] === "string" ? item.span["traceId"].trim().slice(0, 64) : "";
+  const traceId = strField(item.span, "traceId").slice(0, 64);
   const sk = svcKey(svc, env);
   if (!parentSvc || parentSvc !== svc || !seen.has(`${traceId}\0${sk}`)) {
     seen.add(`${traceId}\0${sk}`);
     const cur = services.get(sk) ?? {
       name: svc,
-      ...(version ? { version } : {}),
-      ...(env ? { environment: env } : {}),
+      ...(version && { version }),
+      ...(env && { environment: env }),
       runs: 0,
       errors: 0,
-      avgDurationMs: 0,
       lastSeenAt: nowIso,
     };
     cur.runs++;
@@ -263,12 +249,11 @@ export function parseOtlpTraces(payload: unknown): {
   const { items, spanService } = collectSpans(payload);
   const nowIso = new Date(Math.floor(Date.now() / 60_000) * 60_000).toISOString();
   const [services, edges, seen, signals] = [
-    new Map<string, ObservedOtelService>(),
-    new Map<string, ObservedOtelEdge>(),
+    new Map<string, ObservedService>(),
+    new Map<string, ObservedEdge>(),
     new Set<string>(),
     [] as MonitoringSignal[],
   ];
-
   for (const item of items) {
     const attrs = readAttrs(item.span["attributes"]);
     const status = asRecord(item.span["status"]);
@@ -294,7 +279,6 @@ export function parseOtlpTraces(payload: unknown): {
         seen,
       );
   }
-
   return {
     signals,
     serviceTelemetry: {

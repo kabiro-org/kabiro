@@ -98,7 +98,6 @@ async function resolveVerificationJobHandle(
   const handle = await forge.verificationJobHandle(
     forgeRepositoryFromURL(row.repository),
     Number(row.runID),
-    row.commit,
   );
   const [saved] = await database.client<{ handle: string | null }[]>`
     UPDATE kabiro.verification SET runner_job_handle = COALESCE(runner_job_handle, ${handle})

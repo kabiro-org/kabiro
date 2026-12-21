@@ -27,19 +27,19 @@ export const CODE_STATUS_BADGE: Record<
   deleted: { short: "D", cls: "text-danger" },
   renamed: { short: "R", cls: "text-ink-muted" },
 };
-const LINE_STYLE: Record<DiffLine["kind"], { row: string; markerCls: string; marker: string }> = {
-  add: {
-    row: "bg-[color-mix(in_srgb,var(--color-success)_10%,transparent)] text-ink",
-    markerCls: "text-success",
-    marker: "+",
-  },
-  del: {
-    row: "bg-[color-mix(in_srgb,var(--color-danger)_9%,transparent)] text-ink-soft",
-    markerCls: "text-danger",
-    marker: "-",
-  },
-  context: { row: "text-ink", markerCls: "text-ink-faint/50", marker: " " },
-  meta: { row: "text-ink-faint italic", markerCls: "text-ink-faint", marker: "" },
+const LINE_STYLE: Record<DiffLine["kind"], readonly [string, string, string]> = {
+  add: [
+    "bg-[color-mix(in_srgb,var(--color-success)_10%,transparent)] text-ink",
+    "text-success",
+    "+",
+  ],
+  del: [
+    "bg-[color-mix(in_srgb,var(--color-danger)_9%,transparent)] text-ink-soft",
+    "text-danger",
+    "-",
+  ],
+  context: ["text-ink", "text-ink-faint/50", " "],
+  meta: ["text-ink-faint italic", "text-ink-faint", ""],
 };
 const CARD_CLS =
   "grid gap-1 rounded-md bg-[color-mix(in_srgb,var(--color-ink)_3.5%,transparent)] px-3 py-2 font-sans text-xs";
@@ -373,7 +373,7 @@ export function CodeDiffFileBlock(props: {
                       return (
                         <>
                           <div
-                            class={`group/line grid grid-cols-[2.25rem_2.25rem_1.25rem_minmax(0,1fr)] items-stretch ${style().row}`}
+                            class={`group/line grid grid-cols-[2.25rem_2.25rem_1.25rem_minmax(0,1fr)] items-stretch ${style()[0]}`}
                           >
                             <span class="select-none px-1.5 text-end text-[10.5px] tabular-nums text-ink-faint/70">
                               {line().oldLine ?? ""}
@@ -408,10 +408,10 @@ export function CodeDiffFileBlock(props: {
                               </Show>
                             </span>
                             <span
-                              class={`select-none text-center font-semibold ${style().markerCls}`}
+                              class={`select-none text-center font-semibold ${style()[1]}`}
                               aria-hidden="true"
                             >
-                              {style().marker}
+                              {style()[2]}
                             </span>
                             <Show
                               when={line().html}

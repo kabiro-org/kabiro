@@ -159,53 +159,6 @@ async function ingestIncidentSignals(
   return { accepted, duplicates, ignored };
 }
 
-async function upsertHookIn(
-  db: DbExecutor,
-  params: {
-    id: string;
-    projectId: string;
-    expectedVersion: number;
-    existing: boolean;
-    secretDigest: string;
-    fields: {
-      name: string;
-      enabled: boolean;
-      delegatedBy: string;
-      instructions: string | null;
-      sourceAssignments: Awaited<ReturnType<typeof inputAssignmentsIn>>;
-    };
-  },
-) {
-  if (params.existing) {
-    const [updated] = await db
-      .update(monitoringHook)
-      .set({ ...params.fields, version: query<number>`${monitoringHook.version}+1` })
-      .where(
-        and(
-          eq(monitoringHook.id, params.id),
-          eq(monitoringHook.projectId, params.projectId),
-          eq(monitoringHook.version, params.expectedVersion),
-        ),
-      )
-      .returning({ id: monitoringHook.id });
-    if (!updated) throw new CommandError("conflict", "Webhook changed. Reload before saving");
-    return;
-  }
-  try {
-    await db.insert(monitoringHook).values({
-      ...params.fields,
-      id: params.id,
-      projectId: params.projectId,
-      version: 1,
-      secretDigest: params.secretDigest,
-    });
-  } catch (cause) {
-    if (isUniqueViolation(cause))
-      throw new CommandError("conflict", "Webhook changed. Reload before saving");
-    throw cause;
-  }
-}
-
 export function createMonitoringController(
   database: ReturnType<typeof createDatabase>,
   signingKey: string,
@@ -213,7 +166,7 @@ export function createMonitoringController(
   wake: (projectId: string) => void,
   options?: MonitoringControllerOptions,
 ) {
-  const monitoringHookLocks = createKeyedQueue();
+  const hookLocks = createKeyedQueue();
   const rateLimiter = options?.rateLimiter ?? createMonitoringRateLimiter();
   const authorityIn = (db: DbExecutor, incidentId: string) =>
     monitoringAuthorityIn(database, db, incidentId);
@@ -245,15 +198,15 @@ export function createMonitoringController(
     return preview;
   }
 
-  async function requireHookAuth(
+  const requireHookAuth = async (
     id: string,
     presented: string,
     preauthenticated?: AuthenticatedHookPreview,
-  ) {
+  ) => {
     const auth = preauthenticated ?? (await authenticate(id, presented));
     if (!auth) throw new CommandError("not-found", "Webhook not found");
     return auth;
-  }
+  };
 
   return {
     authorityIn,
@@ -317,26 +270,48 @@ export function createMonitoringController(
           throw new CommandError("not-found", "Webhook not found");
         if ((old?.version ?? 0) !== input.expectedVersion)
           throw new CommandError("conflict", "Webhook changed. Reload before saving");
-        await upsertHookIn(db, {
-          id: input.id,
-          projectId,
-          expectedVersion: input.expectedVersion,
-          existing: Boolean(old),
-          secretDigest: monitoringDigest(hookKey(input.id, input.commandId)),
-          fields: {
-            name: input.name,
-            enabled: input.enabled,
-            delegatedBy: userId,
-            instructions: input.instructions,
-            sourceAssignments: await inputAssignmentsIn(
-              database,
-              db,
-              input.connectionIds,
+        const fields = {
+          name: input.name,
+          enabled: input.enabled,
+          delegatedBy: userId,
+          instructions: input.instructions,
+          sourceAssignments: await inputAssignmentsIn(
+            database,
+            db,
+            input.connectionIds,
+            projectId,
+            userId,
+          ),
+        };
+        if (old) {
+          const [updated] = await db
+            .update(monitoringHook)
+            .set({ ...fields, version: query<number>`${monitoringHook.version}+1` })
+            .where(
+              and(
+                eq(monitoringHook.id, input.id),
+                eq(monitoringHook.projectId, projectId),
+                eq(monitoringHook.version, input.expectedVersion),
+              ),
+            )
+            .returning({ id: monitoringHook.id });
+          if (!updated) throw new CommandError("conflict", "Webhook changed. Reload before saving");
+        } else {
+          await db
+            .insert(monitoringHook)
+            .values({
+              ...fields,
+              id: input.id,
               projectId,
-              userId,
-            ),
-          },
-        });
+              version: 1,
+              secretDigest: monitoringDigest(hookKey(input.id, input.commandId)),
+            })
+            .catch((cause) => {
+              if (isUniqueViolation(cause))
+                throw new CommandError("conflict", "Webhook changed. Reload before saving");
+              throw cause;
+            });
+        }
         await notifyInvalidation(db, monitoringScopes(projectId, ["inbox", "system", "inputs"]));
         return { url: old ? null : hookUrl(input.id, input.commandId) };
       });
@@ -357,9 +332,9 @@ export function createMonitoringController(
           .set({
             enabled: false,
             version: query<number>`${monitoringHook.version}+1`,
-            ...(action === "rotate"
-              ? { secretDigest: monitoringDigest(hookKey(id, input.commandId)) }
-              : {}),
+            ...(action === "rotate" && {
+              secretDigest: monitoringDigest(hookKey(id, input.commandId)),
+            }),
           })
           .where(
             and(
@@ -391,7 +366,7 @@ export function createMonitoringController(
       const auth = await requireHookAuth(id, presented, preauthenticated);
       if (!rateLimiter.consume(id))
         return { projectId: auth.projectId, limited: true, accepted: 0, duplicates: 0, ignored: 0 };
-      const result = await monitoringHookLocks.run(id, () =>
+      const result = await hookLocks.run(id, () =>
         database.db.transaction(async (db) => ({
           projectId: auth.projectId,
           limited: false,
@@ -417,7 +392,7 @@ export function createMonitoringController(
           servicesObserved: 0,
         };
       const parsed = parseOtlpTraces(rawPayload);
-      const outcome = await monitoringHookLocks.run(preview.projectId, () =>
+      const outcome = await hookLocks.run(preview.projectId, () =>
         database.db.transaction(async (db) => {
           const incidentCounts = await ingestIncidentSignals(
             db,
@@ -432,13 +407,15 @@ export function createMonitoringController(
               .from(project)
               .where(eq(project.id, preview.projectId))
               .limit(1);
-            const merged = mergeObservedOtelTopology(
-              (existing?.otelTopology ?? undefined) as OtelServiceTopologyDelta | undefined,
-              parsed.serviceTelemetry,
-            );
             await db
               .update(project)
-              .set({ otelTopology: merged, updatedAt: new Date() })
+              .set({
+                otelTopology: mergeObservedOtelTopology(
+                  (existing?.otelTopology ?? undefined) as OtelServiceTopologyDelta | undefined,
+                  parsed.serviceTelemetry,
+                ),
+                updatedAt: new Date(),
+              })
               .where(eq(project.id, preview.projectId));
             await notifyInvalidation(db, monitoringScopes(preview.projectId, ["system", "inputs"]));
           }

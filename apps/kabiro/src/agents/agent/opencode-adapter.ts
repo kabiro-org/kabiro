@@ -11,12 +11,6 @@ type AgentTransport = (request: Request, path: string) => Promise<Response>;
 type OpenCodeClient = ReturnType<typeof createOpenCodeClient>;
 type OpenCodePermission = { action: string; resource: string; effect: "allow" | "deny" | "ask" };
 
-export type OpenCodeAdmission = {
-  readonly id: string;
-  readonly sessionID: string;
-  readonly state: "queued" | "promoted";
-};
-
 const nativeDirectory = z
   .string()
   .refine(
@@ -28,16 +22,18 @@ const nativeDirectory = z
       !/[\0\r\n]/.test(v),
     "OpenCode workspace directory is invalid",
   );
-const timeout5s = () => ({ signal: AbortSignal.timeout(5_000) });
+const t5 = () => ({ signal: AbortSignal.timeout(5_000) });
 const activeSessionsSchema = z.record(z.string(), z.object({ type: z.literal("running") }));
 
 export async function readOpenCodeWorkspace(
   client: OpenCodeClient,
   signal: AbortSignal = AbortSignal.timeout(5_000),
 ) {
-  const context = await client.location.get(undefined, { signal });
-  const directory = nativeDirectory.parse(context.directory);
-  const checkoutDirectory = nativeDirectory.parse(context.project.directory);
+  const ctx = await client.location.get(undefined, { signal });
+  const [directory, checkoutDirectory] = [
+    nativeDirectory.parse(ctx.directory),
+    nativeDirectory.parse(ctx.project.directory),
+  ];
   if (directory !== checkoutDirectory && !directory.startsWith(`${checkoutDirectory}/`))
     throw new Error("OpenCode workspace is outside its native checkout");
   return { location: { directory }, checkoutDirectory };
@@ -55,8 +51,7 @@ export async function readOpenCodeInputMessages(
 ) {
   const data: Awaited<ReturnType<typeof client.message.list>>["data"][number][] = [];
   const [seen, cursors] = [new Set<string>(), new Set<string>()];
-  let cursor: string | undefined;
-  for (;;) {
+  for (let cursor: string | undefined; ; ) {
     signal.throwIfAborted();
     const page = await client.message.list(
       { sessionID, limit: 100, ...(cursor ? { cursor } : { order: "desc" as const }) },
@@ -75,52 +70,19 @@ export async function readOpenCodeInputMessages(
   }
 }
 
-export async function promptRecordedOpenCodeInput(
-  client: OpenCodeClient,
-  input: {
-    readonly sessionID: string;
-    readonly promptID: string;
-    readonly text: string;
-    readonly bootstrap: boolean;
-    readonly skills?: readonly { id: string }[];
-  },
-  resume: boolean,
-): Promise<OpenCodeAdmission> {
-  const admitted = await client.session.prompt({
-    sessionID: input.sessionID,
-    id: input.promptID,
-    text: input.text,
-    ...(input.skills?.length ? { skills: input.skills } : {}),
-    ...(input.bootstrap ? { metadata: { kabiroBootstrap: true } } : {}),
-    delivery: "queue",
-    resume,
-  });
-  if (!admitted?.id) throw new Error("OpenCode returned an invalid durable admission");
-  const receipt: OpenCodeAdmission = {
-    id: admitted.id,
-    sessionID: input.sessionID,
-    state: "queued",
-  };
-  if (resume) return receipt;
-  const inbox = await client.session.inbox.list({ sessionID: input.sessionID });
-  return inbox.some((item) => item.id === input.promptID)
-    ? receipt
-    : { ...receipt, state: "promoted" };
-}
-
 export async function observeOpenCodeWork(client: OpenCodeClient, root: string) {
-  const session = await client.session.get({ sessionID: root }, timeout5s());
+  const session = await client.session.get({ sessionID: root }, t5());
   const location = { directory: nativeDirectory.parse(session.location.directory) };
   const [tree, rawShells, rawActive] = await Promise.all([
     listOpenCodeSessionTree(client, root),
-    client.shell.list({ location }, timeout5s()),
-    client.session.active(timeout5s()),
+    client.shell.list({ location }, t5()),
+    client.session.active(t5()),
   ]);
   const sessionIDs = new Set(tree);
   const shells = rawShells.data.filter((s) => s.status === "running");
   const active = activeSessionsSchema.parse(rawActive);
   const shellSid = (s: (typeof shells)[number]) =>
-    typeof s.metadata?.["sessionID"] === "string" && s.metadata["sessionID"].length > 0
+    typeof s.metadata?.["sessionID"] === "string" && s.metadata["sessionID"]
       ? s.metadata["sessionID"]
       : null;
   const ownedShells = shells.filter((s) => {
@@ -141,28 +103,27 @@ export async function observeOpenCodeWork(client: OpenCodeClient, root: string) 
 
 export async function interruptOpenCodeSession(client: OpenCodeClient, sessionID: string) {
   try {
-    const result = await client.session.interrupt({ sessionID }, timeout5s());
+    const result = await client.session.interrupt({ sessionID }, t5());
     const work = await observeOpenCodeWork(client, sessionID);
     const children = work.sessionIDs.toReversed().filter((child) => child !== sessionID);
     await Promise.all([
       runBounded(children, 4, async (child) => {
-        await client.session.interrupt({ sessionID: child }, timeout5s());
-        const inbox = await client.session.inbox.list({ sessionID: child }, timeout5s());
+        await client.session.interrupt({ sessionID: child }, t5());
+        const inbox = await client.session.inbox.list({ sessionID: child }, t5());
         await Promise.all(
-          inbox.map((input) =>
-            client.session.inbox.cancel({ sessionID: child, inboxID: input.id }, timeout5s()),
-          ),
+          inbox.map((i) => client.session.inbox.cancel({ sessionID: child, inboxID: i.id }, t5())),
         );
       }),
-      runBounded(work.shells, 4, (shell) =>
-        client.shell.remove({ id: shell.id, location: work.location }, timeout5s()),
+      runBounded(work.shells, 4, (s) =>
+        client.shell.remove({ id: s.id, location: work.location }, t5()),
       ),
     ]);
     if (work.shells.length || work.sessionIDs.length > 1)
-      await client.session.interrupt({ sessionID }, timeout5s());
+      await client.session.interrupt({ sessionID }, t5());
     if (work.unknownShell) return "unconfirmed";
-    if (result.interrupted) return "interrupted";
-    return (await observeOpenCodeWork(client, sessionID)).running ? "unconfirmed" : "interrupted";
+    return result.interrupted || !(await observeOpenCodeWork(client, sessionID)).running
+      ? "interrupted"
+      : "unconfirmed";
   } catch (cause) {
     if (
       typeof cause === "object" &&
@@ -175,16 +136,6 @@ export async function interruptOpenCodeSession(client: OpenCodeClient, sessionID
       return "absent";
     throw cause;
   }
-}
-
-export async function cancelQueuedOpenCodeInput(
-  client: OpenCodeClient,
-  sessionID: string,
-  promptID: string,
-) {
-  const inbox = await client.session.inbox.list({ sessionID });
-  if (inbox.some((item) => item.id === promptID))
-    await client.session.inbox.cancel({ sessionID, inboxID: promptID });
 }
 
 export async function ensureOpenCodeSession(
@@ -220,76 +171,54 @@ export async function ensureOpenCodeSession(
   }
 }
 
-export function createOpenCodeClient(transport: AgentTransport) {
-  return OpenCode.make({
+export const createOpenCodeClient = (transport: AgentTransport) =>
+  OpenCode.make({
     baseUrl: "http://opencode.runtime",
     fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const request = input instanceof Request && !init ? input : new Request(input, init);
-      const url = new URL(request.url);
-      return transport(request, `${url.pathname}${url.search}`);
+      const req = input instanceof Request && !init ? input : new Request(input, init);
+      const url = new URL(req.url);
+      return transport(req, `${url.pathname}${url.search}`);
     }) as typeof fetch,
   });
-}
 
 export const createAttemptOpenCodeClient = (hub: Pick<RuntimeHub, "request">, attemptID: string) =>
-  createOpenCodeClient((request, path) => hub.request(attemptID, "agent", request, path));
+  createOpenCodeClient((req, path) => hub.request(attemptID, "agent", req, path));
 
 export async function awaitOpenCodeModel(
   client: OpenCodeClient,
-  options: {
-    modelID: string;
-    timeoutMS?: number | undefined;
-    probeTimeoutMS?: number | undefined;
-    checkServerInfo?: boolean | undefined;
-    providerID?: string | undefined;
-    signal?: AbortSignal | undefined;
-    authorized?: (() => Promise<boolean>) | undefined;
-    unauthorizedMessage?: string | undefined;
-    timeoutMessage?: string | undefined;
-  },
-): Promise<{ location: { directory: string }; checkoutDirectory: string }> {
-  const deadline = Date.now() + (options.timeoutMS ?? 60_000);
-  const probeTimeoutMS = options.probeTimeoutMS ?? 2_000;
-  let delayMS = 100;
-  while (Date.now() < deadline) {
-    options.signal?.throwIfAborted();
-    if (options.authorized && !(await options.authorized()))
+  modelID: string,
+  signal: AbortSignal,
+  authorized: () => boolean,
+) {
+  const deadline = Date.now() + 60_000;
+  for (let delay = 100; Date.now() < deadline; delay = Math.min(delay * 2, 500)) {
+    signal.throwIfAborted();
+    if (!authorized())
       throw new CommandError(
         "conflict",
-        options.unauthorizedMessage ??
-          "Implementation startup was stopped or its authority changed",
+        "Implementation startup was stopped or its authority changed",
       );
     try {
-      const probeSignal = options.signal
-        ? AbortSignal.any([options.signal, AbortSignal.timeout(probeTimeoutMS)])
-        : AbortSignal.timeout(probeTimeoutMS);
+      const probe = AbortSignal.any([signal, AbortSignal.timeout(2_000)]);
       const [models, workspace] = await Promise.all([
-        client.model.list(undefined, { signal: probeSignal }),
-        readOpenCodeWorkspace(client, probeSignal),
-        ...(options.checkServerInfo ? [client.server.info({ signal: probeSignal })] : []),
+        client.model.list(undefined, { signal: probe }),
+        readOpenCodeWorkspace(client, probe),
+        client.server.info({ signal: probe }),
       ]);
-      if (
-        models.data.some(
-          (m) =>
-            (!options.providerID || m.providerID === options.providerID) &&
-            m.id === options.modelID,
-        )
-      ) {
-        if (options.authorized && !(await options.authorized()))
+      if (models.data.some((m) => m.providerID === "kabiro" && m.id === modelID)) {
+        if (!authorized())
           throw new CommandError("conflict", "Build authority changed during startup");
         return workspace;
       }
     } catch (cause) {
       if (cause instanceof CommandError) throw cause;
-      options.signal?.throwIfAborted();
+      signal.throwIfAborted();
     }
-    await Bun.sleep(delayMS);
-    delayMS = Math.min(delayMS * 2, 500);
+    await Bun.sleep(delay);
   }
   throw new CommandError(
     "unavailable",
-    options.timeoutMessage ??
-      "OpenCode and the configured Kabiro model did not become ready. The IDE remains available.",
+    "OpenCode and the configured Kabiro model did not become ready. The IDE remains available.",
   );
 }
 
@@ -313,12 +242,8 @@ export async function connectOpenCodeBrowser(
     },
     { signal: AbortSignal.timeout(30_000) },
   );
-  const servers = await client.mcp.list(undefined, timeout5s());
-  if (
-    !servers.data.some(
-      (entry) => entry.name === "kabiro_browser" && entry.status.status === "connected",
-    )
-  )
+  const servers = await client.mcp.list(undefined, t5());
+  if (!servers.data.some((e) => e.name === "kabiro_browser" && e.status.status === "connected"))
     throw new Error("The native Kabiro browser tools did not connect before Build dispatch");
 }
 
@@ -346,34 +271,27 @@ export function createOpenCodeEvents(client: (attemptID: string) => OpenCodeClie
         const controller = new AbortController();
         const listeners = new Set<(type: string) => void>();
         const emit = (type: string) => {
-          for (const listener of listeners) {
-            if (closed || controller.signal.aborted) break;
-            listener(type);
-          }
+          for (const l of listeners) if (!closed && !controller.signal.aborted) l(type);
         };
-        const done = (async () => {
-          let failures = 0;
-          while (!controller.signal.aborted) {
-            try {
-              for await (const event of client(attemptID).event.subscribe({
-                signal: controller.signal,
-              })) {
-                if (controller.signal.aborted) break;
-                failures = 0;
-                emit(event.type);
-              }
-            } catch {
-              /* reconnect on live stream drop */
-            }
-            if (controller.signal.aborted) break;
-            emit("kabiro.disconnected");
-            await waitAbortable(controller.signal, Math.min(5_000, 250 * 2 ** failures++));
-          }
-        })();
         const owned: EventSource = {
           controller,
           listeners,
-          done: done.finally(() => draining.delete(owned)),
+          done: (async () => {
+            for (let failures = 0; !controller.signal.aborted; ) {
+              try {
+                for await (const event of client(attemptID).event.subscribe({
+                  signal: controller.signal,
+                })) {
+                  if (controller.signal.aborted) break;
+                  failures = 0;
+                  emit(event.type);
+                }
+              } catch {}
+              if (controller.signal.aborted) break;
+              emit("kabiro.disconnected");
+              await waitAbortable(controller.signal, Math.min(5_000, 250 * 2 ** failures++));
+            }
+          })().finally(() => draining.delete(owned)),
         };
         source = owned;
         active.set(attemptID, source);
@@ -387,8 +305,8 @@ export function createOpenCodeEvents(client: (attemptID: string) => OpenCodeClie
     },
     async shutdown() {
       closed = true;
-      for (const [attemptID, source] of active) drain(attemptID, source);
-      await Promise.all([...draining].map((source) => source.done));
+      for (const [id, src] of active) drain(id, src);
+      await Promise.all([...draining].map((s) => s.done));
     },
   };
 }

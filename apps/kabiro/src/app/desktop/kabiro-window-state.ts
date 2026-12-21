@@ -57,7 +57,7 @@ export const desktopBackgrounds = (
 }));
 
 const applyBackground = (key: DesktopBackgroundKey, projectID?: string) => {
-  if (typeof document !== "undefined") document.documentElement.dataset["background"] = key;
+  document.documentElement.dataset["background"] = key;
   try {
     localStorage.setItem("kabiro:bg:last", key);
     if (projectID) localStorage.setItem(`kabiro:bg:project:${projectID}`, key);
@@ -265,22 +265,18 @@ export function createKabiroWindowState(deps: {
   const desktopBackgroundKey = () =>
     deps.selectedProject()?.desktopBackgroundKey ??
     readCachedDesktopBackground(
-      deps.selectedProjectID() ??
-        (typeof window !== "undefined"
-          ? parseProjectIDFromPath(window.location.pathname)
-          : undefined),
+      deps.selectedProjectID() ?? parseProjectIDFromPath(window.location.pathname),
     ) ??
     defaultDesktopBackgroundKey;
 
   const syncBackground = (project?: DesktopProject) => {
     const key = project?.desktopBackgroundKey ?? untrack(desktopBackgroundKey);
-    if (typeof document !== "undefined") document.documentElement.dataset["background"] = key;
+    document.documentElement.dataset["background"] = key;
     if (project?.desktopBackgroundKey) applyBackground(project.desktopBackgroundKey, project.id);
   };
 
   onSettled(() => {
     syncBackground(untrack(deps.selectedProject));
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
     const query = window.matchMedia("(max-width: 760px)");
     const update = () => {
       setActiveMenu("none");

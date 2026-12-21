@@ -59,6 +59,8 @@ export async function admittedTicketContext(
   return ticketContext.parse(row);
 }
 
+const RUNNING_STATES = new Set(["building", "verifying", "reviewing", "delivering"]);
+
 export async function admittedProjectContext(
   db: DbExecutor,
   projectID: string,
@@ -88,7 +90,7 @@ export async function admittedProjectContext(
         .orderBy(knowledgePage.sortOrder, knowledgePage.id)
         .limit(8),
     ]);
-    return { project, relationships, ...(wikiPages.length ? { wikiIndex: wikiPages } : {}) };
+    return { project, relationships, ...(wikiPages.length && { wikiIndex: wikiPages }) };
   }
 
   const latestReview = db
@@ -155,47 +157,40 @@ export async function admittedProjectContext(
     relationships: [],
     projectPulse: {
       runningWorkers: enriched
-        .filter(
-          (row) =>
-            row.deliveryState === "building" ||
-            row.deliveryState === "verifying" ||
-            row.deliveryState === "reviewing" ||
-            row.deliveryState === "delivering" ||
-            row.turnState === "running",
-        )
+        .filter((r) => RUNNING_STATES.has(r.deliveryState ?? "") || r.turnState === "running")
         .slice(0, 8)
-        .map((row) => ({
-          ticketId: row.ticketId,
-          ref: shortTicketRef(row.ticketId),
-          title: row.title.slice(0, 120),
-          changeId: row.ticketId,
-          changeState: row.deliveryState,
-          turnState: row.turnState,
+        .map((r) => ({
+          ticketId: r.ticketId,
+          ref: shortTicketRef(r.ticketId),
+          title: r.title.slice(0, 120),
+          changeId: r.ticketId,
+          changeState: r.deliveryState,
+          turnState: r.turnState,
         })),
       needsYou: enriched
         .filter(
-          (row) =>
-            row.reviewState === "passed" ||
-            row.deliveryState === "ready" ||
-            row.deliveryState === "failed" ||
-            row.turnState === "failed",
+          (r) =>
+            r.reviewState === "passed" ||
+            r.deliveryState === "ready" ||
+            r.deliveryState === "failed" ||
+            r.turnState === "failed",
         )
         .slice(0, 8)
-        .map((row) => ({
-          ticketId: row.ticketId,
-          ref: shortTicketRef(row.ticketId),
-          title: row.title.slice(0, 120),
+        .map((r) => ({
+          ticketId: r.ticketId,
+          ref: shortTicketRef(r.ticketId),
+          title: r.title.slice(0, 120),
           gate:
-            row.reviewState === "passed" || row.deliveryState === "ready"
+            r.reviewState === "passed" || r.deliveryState === "ready"
               ? ("ready-for-review" as const)
               : ("blocked" as const),
-          summary: (row.deliveryError ?? row.turnSummary)?.slice(0, 160) ?? null,
+          summary: (r.deliveryError ?? r.turnSummary)?.slice(0, 160) ?? null,
         })),
-      openTickets: openTickets.slice(0, 12).map((row) => ({
-        id: row.id,
-        ref: shortTicketRef(row.id),
-        title: row.title.slice(0, 120),
-        state: row.state,
+      openTickets: openTickets.slice(0, 12).map((r) => ({
+        id: r.id,
+        ref: shortTicketRef(r.id),
+        title: r.title.slice(0, 120),
+        state: r.state,
       })),
     },
   };

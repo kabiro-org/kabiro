@@ -81,15 +81,15 @@ function extractTool(part: Record<string, unknown>): ExtractedTool | null {
   const created = asRecord(part["time"])?.["created"];
   const metadata = asRecord(st?.["metadata"]);
   return {
-    ...(id ? { id } : {}),
+    ...(id && { id }),
     name,
     status: asStr(st?.["status"]) ?? "completed",
     hasState: Boolean(st),
-    ...(st?.["input"] !== undefined ? { input: st["input"] } : {}),
-    ...(Array.isArray(st?.["content"]) ? { content: st["content"] } : {}),
-    ...(metadata ? { metadata } : {}),
-    ...(st?.["error"] !== undefined ? { error: st["error"] } : {}),
-    ...(typeof created === "number" ? { createdAt: created } : {}),
+    ...(st?.["input"] !== undefined && { input: st["input"] }),
+    ...(Array.isArray(st?.["content"]) && { content: st["content"] }),
+    ...(metadata && { metadata }),
+    ...(st?.["error"] !== undefined && { error: st["error"] }),
+    ...(typeof created === "number" && { createdAt: created }),
   };
 }
 
@@ -98,15 +98,12 @@ export function extractOpenCodeMessageContent(item: RawOpenCodeMessage) {
   if (role !== "user" && role !== "assistant") return null;
   const textParts =
     role === "user" && typeof item.text === "string" && item.text.trim() ? [item.text] : [];
-  const reasoningParts: string[] = [];
   const tools: ExtractedTool[] = [];
   const blocks: Array<{ type: "text"; text: string } | { type: "tool"; tool: ExtractedTool }> = [];
   for (const part of item.content ?? item.parts ?? []) {
     if (part["type"] === "text" && typeof part["text"] === "string") {
       textParts.push(part["text"]);
       blocks.push({ type: "text", text: part["text"] });
-    } else if (part["type"] === "reasoning" && typeof part["text"] === "string") {
-      reasoningParts.push(part["text"]);
     } else if (part["type"] === "tool") {
       const tool = extractTool(part);
       if (tool) {
@@ -118,7 +115,6 @@ export function extractOpenCodeMessageContent(item: RawOpenCodeMessage) {
   return {
     role,
     textParts,
-    reasoningParts,
     tools,
     blocks,
     errorText: item.error?.data?.message ?? item.error?.message ?? "",
@@ -153,9 +149,10 @@ export function activityNavigation(
   const diff = asStr(asRecord(metadata)?.["diff"]);
   return {
     path,
-    ...(diff
-      ? { diff: diff.slice(0, 64_000), ...(diff.length > 64_000 ? { truncated: true } : {}) }
-      : {}),
+    ...(diff && {
+      diff: diff.slice(0, 64_000),
+      ...(diff.length > 64_000 && { truncated: true }),
+    }),
   };
 }
 
@@ -239,8 +236,12 @@ function projectToolPart(
   ordinal: number,
   checkoutDirectory?: string,
 ): AgentProjectedMessage[] {
-  if (!tool.hasState || tool.createdAt === undefined) return [];
-  if (!ACTIVITY_STATUSES.has(tool.status as ActivityStatus)) return [];
+  if (
+    !tool.hasState ||
+    tool.createdAt === undefined ||
+    !ACTIVITY_STATUSES.has(tool.status as ActivityStatus)
+  )
+    return [];
   const status = tool.status as ActivityStatus;
   const browserAction = tool.name.startsWith("kabiro_browser_browser_")
     ? tool.name.slice(23)
@@ -273,9 +274,9 @@ function projectToolPart(
       activity: {
         name: browserAction ? "browser" : tool.name,
         status,
-        ...(detail ? { detail: detail.text } : {}),
-        ...(summary.length > 500 || detail?.truncated ? { truncated: true } : {}),
-        ...(nav ? { navigation: nav } : {}),
+        ...(detail && { detail: detail.text }),
+        ...((summary.length > 500 || detail?.truncated) && { truncated: true }),
+        ...(nav && { navigation: nav }),
       },
     },
   ];
@@ -305,10 +306,8 @@ function projectSingle(
         activity: {
           name: "shell",
           status,
-          ...(detail ? { detail: bounded(detail, 4_000) } : {}),
-          ...(item.command.length > 500 || (detail?.length ?? 0) > 4_000
-            ? { truncated: true }
-            : {}),
+          ...(detail && { detail: bounded(detail, 4_000) }),
+          ...((item.command.length > 500 || (detail?.length ?? 0) > 4_000) && { truncated: true }),
         },
       },
     ];
@@ -317,7 +316,7 @@ function projectSingle(
   if (!ex) return [];
   if (ex.role === "user") {
     if (typeof item.text !== "string") return [];
-    const admitted = admittedInputs?.get(item.id);
+    const admitted = admittedInputs?.get(item.id) ?? asStr(item.metadata?.["kabiroUserText"]);
     if (
       admitted === null ||
       (admitted === undefined && item.metadata?.["kabiroBootstrap"] === true)
@@ -337,7 +336,7 @@ function projectSingle(
               role: "assistant",
               text: bounded(b.text, 8_000),
               at: created,
-              ...(b.text.length > 8_000 ? { truncated: true } : {}),
+              ...(b.text.length > 8_000 && { truncated: true }),
             },
           ]
         : []

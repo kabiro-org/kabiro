@@ -1,15 +1,20 @@
 import { and, eq, inArray, sql as query } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
-import { libraryItem, monitoringHook, monitoringIncident } from "#db/schema";
+import { getLibraryItemIn } from "#db/library-item";
+import { monitoringHook, monitoringIncident } from "#db/schema";
 import { defaultInputInstructions } from "#domain/monitoring";
 import { resolveScopedChoice } from "#domain/schema-primitives";
 import type { MCPAssignment } from "#domain/skills-and-mcp";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
-import { createMCPLibrary, filterAllowedTools } from "../mcp/library-service";
+import {
+  createMCPLibrary,
+  filterAllowedTools,
+  parseCurrentMCPDefinition,
+  toMCPConnection,
+} from "../mcp/library-service";
 
 type Database = ReturnType<typeof createDatabase>;
-type MCPLibrary = ReturnType<typeof createMCPLibrary>;
 export type MonitoringAuthority = {
   id: string;
   projectId: string;
@@ -37,51 +42,41 @@ export const hasProjectDevelopmentAuthorityIn = (
     },
   );
 
-async function resolveShared(
-  library: MCPLibrary,
-  db: DbExecutor,
-  connectionId: string,
-  projectId: string,
-  userId: string,
-  required = true,
-): Promise<MCPAssignment> {
-  const [[entry], connection] = await Promise.all([
-    db
-      .select({ scope: libraryItem.scope })
-      .from(libraryItem)
-      .where(and(eq(libraryItem.id, connectionId), eq(libraryItem.kind, "mcp"))),
-    library.connectionIn(db, connectionId).catch(() => null),
-  ]);
-  if (!entry || entry.scope === "personal")
-    throw new CommandError(
-      "conflict",
-      "Inputs use Project or Kabiro connections, never personal credentials",
-    );
-  if (!connection) throw new CommandError("not-found", "MCP connection not found");
-  const [, revision] = await Promise.all([
-    library.usableIn(db, connection, projectId, userId),
-    library.definitionIn(db, connection.id),
-  ]);
-  if (!revision.content.roles.includes("planning") || !revision.content.roles.includes("build"))
-    throw new CommandError("conflict", "Enable this source for both planning and Build work");
-  const tools = filterAllowedTools(connection.tools, connection.allowedTools);
-  if (!tools.length) throw new CommandError("conflict", "Enable at least one source tool first");
-  return { connectionId, tools, required };
-}
-
-const resolveRetained = (
+async function resolveSharedAssignments(
   database: Database,
   db: DbExecutor,
-  retained: readonly MCPAssignment[],
+  specs: ReadonlyArray<{ connectionId: string; required: boolean }>,
   projectId: string,
   userId: string,
-) => {
-  if (!retained.length) return Promise.resolve<MCPAssignment[]>([]);
+  skipOptional = false,
+): Promise<MCPAssignment[]> {
+  if (!specs.length) return [];
   const lib = createMCPLibrary(database);
-  return Promise.all(
-    retained.map((a) => resolveShared(lib, db, a.connectionId, projectId, userId, a.required)),
-  );
-};
+  const out: MCPAssignment[] = [];
+  for (const { connectionId, required } of specs) {
+    try {
+      const row = await getLibraryItemIn(db, "mcp", connectionId);
+      if (!row || row.scope === "personal")
+        throw new CommandError(
+          "conflict",
+          "Inputs use Project or Kabiro connections, never personal credentials",
+        );
+      const conn = toMCPConnection(row);
+      const def = parseCurrentMCPDefinition(row);
+      if (!def) throw new CommandError("not-found", "MCP definition not found");
+      await lib.usableIn(db, conn, projectId, userId, row);
+      if (!def.content.roles.includes("planning") || !def.content.roles.includes("build"))
+        throw new CommandError("conflict", "Enable this source for both planning and Build work");
+      const tools = filterAllowedTools(conn.tools, conn.allowedTools);
+      if (!tools.length)
+        throw new CommandError("conflict", "Enable at least one source tool first");
+      out.push({ connectionId, tools, required });
+    } catch (cause) {
+      if (!skipOptional || !(cause instanceof CommandError) || required) throw cause;
+    }
+  }
+  return out;
+}
 
 export async function inputAssignmentsIn(
   database: Database,
@@ -90,24 +85,23 @@ export async function inputAssignmentsIn(
   projectId: string,
   userId: string,
 ) {
-  const lib = createMCPLibrary(database);
   if (ids.length)
-    return Promise.all(ids.map((id) => resolveShared(lib, db, id, projectId, userId, true)));
-  const view = await lib.viewIn(db, userId, projectId);
-  const assignments: MCPAssignment[] = [];
-  for (const entry of view.entries) {
-    if (entry.scope === "personal") continue;
+    return resolveSharedAssignments(
+      database,
+      db,
+      ids.map((connectionId) => ({ connectionId, required: true })),
+      projectId,
+      userId,
+    );
+  const view = await createMCPLibrary(database).viewIn(db, userId, projectId);
+  const specs = view.entries.flatMap((entry) => {
+    if (entry.scope === "personal") return [];
     const choice = resolveScopedChoice(view.choices, entry.id, "planning", false);
-    if (!choice || choice.state === "disable") continue;
-    try {
-      assignments.push(
-        await resolveShared(lib, db, entry.id, projectId, userId, choice.state === "required"),
-      );
-    } catch (cause) {
-      if (!(cause instanceof CommandError) || choice.state === "required") throw cause;
-    }
-  }
-  return assignments;
+    return choice && choice.state !== "disable"
+      ? [{ connectionId: entry.id, required: choice.state === "required" }]
+      : [];
+  });
+  return resolveSharedAssignments(database, db, specs, projectId, userId, true);
 }
 
 export async function monitoringAuthorityIn(
@@ -138,7 +132,7 @@ export async function monitoringAuthorityIn(
   if (!row.hookId || row.hookProjectId !== row.projectId || !row.hookEnabled || !row.userId)
     throw new CommandError("conflict", "Monitoring delegation changed or was disabled");
   await manageMonitoringIn(db, row.userId, row.projectId);
-  const assignments = await resolveRetained(
+  const assignments = await resolveSharedAssignments(
     database,
     db,
     retainedInputAssignments(row),

@@ -56,13 +56,13 @@ const activeTicketWhere = (projectID: string, source?: Source) =>
     source ? sql<boolean>`${source}='ticket'` : undefined,
   );
 
-export function ticketRelationshipsIn(
+export const ticketRelationshipsIn = (
   db: DbExecutor,
   projectID: string,
   ticketID: string,
   excludeCancelled = true,
-) {
-  return db
+) =>
+  db
     .select({
       source: sql<string>`'epic'::text`.as("source"),
       id: epic.id,
@@ -105,7 +105,6 @@ export function ticketRelationshipsIn(
         ),
     )
     .limit(40);
-}
 
 export async function searchResearch(
   database: Database,
@@ -126,13 +125,19 @@ export async function searchResearch(
       })
       .from(sql`(SELECT 1) AS input_seed`),
   );
-  const ticketScope = activeTicketWhere(projectID, source);
   const ticketBody = sql<string>`${ticket.description} || ' ' || coalesce(${ticket.currentContent}, '')`;
   const [ticketVec, epicVec, kbVec] = [
     sql`kabiro.research_vector(${ticket.title}, ${ticketBody})`,
     sql`kabiro.research_vector(${epic.title},${epic.description})`,
     sql`kabiro.research_vector(${knowledgePage.title},${knowledgePage.currentBody})`,
   ];
+  const match = (
+    vec: ReturnType<typeof sql>,
+    titleCol: typeof ticket.title | typeof epic.title | typeof knowledgePage.title,
+    idCol: typeof ticket.id | typeof epic.id | typeof knowledgePage.id,
+    extra?: ReturnType<typeof sql>,
+  ) =>
+    sql<boolean>`(${vec} @@ ${input.q} OR lower(${titleCol}) % ${input.text} OR lower(${titleCol})=${input.text} OR ${idCol}::text=${input.text}${extra ? sql` OR ${extra}` : sql``})`;
   const candidates = db.$with("candidates").as(
     db
       .select({
@@ -147,8 +152,13 @@ export async function searchResearch(
       .crossJoin(input)
       .where(
         and(
-          ticketScope,
-          sql<boolean>`(${ticketVec} @@ ${input.q} OR lower(${ticket.title}) % ${input.text} OR lower(${ticket.title})=${input.text} OR 'tck-'||left(replace(${ticket.id}::text,'-',''),6)=${input.text} OR ${ticket.id}::text=${input.text})`,
+          activeTicketWhere(projectID, source),
+          match(
+            ticketVec,
+            ticket.title,
+            ticket.id,
+            sql`'tck-'||left(replace(${ticket.id}::text,'-',''),6)=${input.text}`,
+          ),
         ),
       )
       .unionAll(
@@ -167,7 +177,7 @@ export async function searchResearch(
             and(
               eq(epic.projectId, projectID),
               source ? sql<boolean>`${source}='epic'` : undefined,
-              sql<boolean>`(${epicVec} @@ ${input.q} OR lower(${epic.title}) % ${input.text} OR lower(${epic.title})=${input.text} OR ${epic.id}::text=${input.text})`,
+              match(epicVec, epic.title, epic.id),
             ),
           ),
       )
@@ -188,7 +198,7 @@ export async function searchResearch(
               eq(knowledgePage.projectId, projectID),
               eq(knowledgePage.state, "active"),
               source ? sql<boolean>`${source}='knowledge'` : undefined,
-              sql<boolean>`(${kbVec} @@ ${input.q} OR lower(${knowledgePage.title}) % ${input.text} OR lower(${knowledgePage.title})=${input.text} OR ${knowledgePage.id}::text=${input.text})`,
+              match(kbVec, knowledgePage.title, knowledgePage.id),
             ),
           ),
       ),
@@ -265,7 +275,7 @@ export async function readResearch(
   const relations =
     source === "ticket"
       ? (await ticketRelationshipsIn(db, projectID, id, true)).map(
-          ({ title, version: _v, ...r }) => ({
+          ({ title, version: _, ...r }) => ({
             ...r,
             label: title,
           }),

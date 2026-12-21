@@ -107,7 +107,7 @@ export function ProjectModelSettings(props: { projectID: string; management: boo
                 </span>
               }
               footer={
-                canEdit() && (
+                <Show when={canEdit()}>
                   <button
                     type="submit"
                     class="primary-button"
@@ -115,48 +115,50 @@ export function ProjectModelSettings(props: { projectID: string; management: boo
                   >
                     {t(action.busy() ? "common.saving" : "settingsCore.modelsSaveButton")}
                   </button>
-                )
+                </Show>
               }
             >
               <div class="settings-rows">
-                <For each={modelRoles}>
+                <For each={modelRoles} keyed={(role) => role}>
                   {(role) => (
                     <section
                       class="settings-row model-role-row"
-                      aria-label={t("settingsCore.modelsRoleConfigAria", { role: roleLabel(role) })}
+                      aria-label={t("settingsCore.modelsRoleConfigAria", {
+                        role: roleLabel(role()),
+                      })}
                     >
                       <div class="settings-row-copy">
-                        <label for={`${role}-project-model`}>
-                          <strong>{roleLabel(role)}</strong>
+                        <label for={`${role()}-project-model`}>
+                          <strong>{roleLabel(role())}</strong>
                         </label>
                         <span class="text-xs text-ink-muted">
                           {
-                            (props.management ? cur().projectEffective : cur().effective)[role]
+                            (props.management ? cur().projectEffective : cur().effective)[role()]
                               .modelId
                           }
                         </span>
                       </div>
                       <div class="settings-row-control flex items-center gap-2">
                         <ChoiceSelect
-                          id={`${role}-project-model`}
-                          value={sel(role) ?? ""}
+                          id={`${role()}-project-model`}
+                          value={sel(role()) ?? ""}
                           disabled={action.busy() || !canEdit()}
                           options={[
                             { value: "", label: t("settingsCore.modelsUseInheritedDefault") },
                             ...cur().system.models.map((id) => ({ value: id, label: id })),
                           ]}
-                          onChange={(v) => select(role, v || null)}
+                          onChange={(v) => select(role(), v || null)}
                         />
-                        {canEdit() && (
+                        <Show when={canEdit()}>
                           <button
                             type="button"
                             class="quiet-button"
-                            disabled={action.busy() || sel(role) == null}
-                            onClick={() => select(role, null)}
+                            disabled={action.busy() || sel(role()) == null}
+                            onClick={() => select(role(), null)}
                           >
                             {t("common.reset")}
                           </button>
-                        )}
+                        </Show>
                       </div>
                     </section>
                   )}

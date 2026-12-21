@@ -17,9 +17,9 @@ const STANDARD_UNAVAILABLE_REASONS = new Set([
   "Recording interrupted. No App actions were repeated.",
   "Recording interrupted. Review results are separate.",
 ]);
-const REVIEW_PLAYBACK_SPEEDS = [0.75, 1, 1.5, 2] as const;
-export type ReviewPlaybackSpeed = (typeof REVIEW_PLAYBACK_SPEEDS)[number];
-const SPEED_STORAGE_KEY = "kabiro.review.speed.v1";
+const SPEEDS = [0.75, 1, 1.5, 2] as const;
+export type ReviewPlaybackSpeed = (typeof SPEEDS)[number];
+const SPEED_KEY = "kabiro.review.speed.v1";
 
 const readyInput = z.object({ documentId: z.uuid(), page: z.string().startsWith("/").max(4096) });
 const selectionInput = z.object({
@@ -67,22 +67,17 @@ export function reviewTime(seconds: number, precise = false) {
   const safe = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
   const value = Math.floor(safe);
   const hours = Math.floor(value / 3600);
-  const time = `${String(Math.floor(value / 60) % 60).padStart(hours ? 2 : 1, "0")}:${String(value % 60).padStart(2, "0")}`;
-  const clock = hours ? `${hours}:${time}` : time;
+  const clock = `${hours ? `${hours}:` : ""}${String(Math.floor(value / 60) % 60).padStart(hours ? 2 : 1, "0")}:${String(value % 60).padStart(2, "0")}`;
   return precise ? `${clock}.${Math.floor(safe * 10) % 10}` : clock;
 }
 
 export const nextPlaybackSpeed = (current: ReviewPlaybackSpeed): ReviewPlaybackSpeed =>
-  REVIEW_PLAYBACK_SPEEDS[
-    (REVIEW_PLAYBACK_SPEEDS.indexOf(current) + 1) % REVIEW_PLAYBACK_SPEEDS.length
-  ] ?? 1;
+  SPEEDS[(SPEEDS.indexOf(current) + 1) % SPEEDS.length] ?? 1;
 
 export function readPlaybackSpeed(): ReviewPlaybackSpeed {
   try {
-    const speed = Number(window.localStorage.getItem(SPEED_STORAGE_KEY));
-    return REVIEW_PLAYBACK_SPEEDS.includes(speed as ReviewPlaybackSpeed)
-      ? (speed as ReviewPlaybackSpeed)
-      : 1;
+    const speed = Number(window.localStorage.getItem(SPEED_KEY));
+    return SPEEDS.includes(speed as ReviewPlaybackSpeed) ? (speed as ReviewPlaybackSpeed) : 1;
   } catch {
     return 1;
   }
@@ -90,7 +85,7 @@ export function readPlaybackSpeed(): ReviewPlaybackSpeed {
 
 export function writePlaybackSpeed(speed: ReviewPlaybackSpeed): void {
   try {
-    window.localStorage.setItem(SPEED_STORAGE_KEY, String(speed));
+    window.localStorage.setItem(SPEED_KEY, String(speed));
   } catch {}
 }
 
@@ -121,8 +116,7 @@ export function resolveInitialPlayheadSeconds(scenarios: VisualReview["scenarios
   const timed = timedScenarios(scenarios);
   const firstFailed = timed.find((s) => s.status === "failed");
   if (firstFailed) return firstFailed.startedMs / 1000;
-  const first = timed[0];
-  return first && first.startedMs > 1000 ? first.startedMs / 1000 : 0;
+  return timed[0] && timed[0].startedMs > 1000 ? timed[0].startedMs / 1000 : 0;
 }
 
 export type ReviewStagePresentation = "video" | "live-progress" | "preview" | "collapsed";
@@ -236,11 +230,11 @@ export type ReviewBridgeEvent =
 export function parseReviewBridgeMessage(raw: unknown): ReviewBridgeEvent | null {
   if (!raw || typeof raw !== "object" || !("type" in raw)) return null;
   const d = raw as Record<string, unknown>;
+  if (d["type"] === "kabiro-review-cancel") return { type: "cancel" };
   if (d["type"] === "kabiro-review-ready") {
     const p = readyInput.safeParse(d);
     return p.success ? { type: "ready", documentId: p.data.documentId, page: p.data.page } : null;
   }
-  if (d["type"] === "kabiro-review-cancel") return { type: "cancel" };
   if (d["type"] === "kabiro-review-selection") {
     const p = selectionInput.safeParse(d);
     return p.success ? { type: "selection", payload: p.data } : null;
@@ -278,32 +272,23 @@ type DiffHunk = {
 const HUNK_HEADER_RE = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@ ?(.*)$/;
 const PREAMBLE_RE =
   /^(?:diff --git |index |--- |\+\+\+ |new file mode|deleted file mode|rename |similarity )/;
-const EXTENSION_LANGUAGE: Readonly<Record<string, string>> = {
-  ts: "typescript",
-  tsx: "typescript",
-  mts: "typescript",
-  cts: "typescript",
-  js: "javascript",
-  jsx: "javascript",
-  mjs: "javascript",
-  cjs: "javascript",
-  json: "json",
-  jsonc: "json",
-  sh: "bash",
-  bash: "bash",
-  zsh: "bash",
-  css: "css",
-  scss: "css",
-  html: "html",
-  htm: "html",
-  xml: "xml",
-  svg: "xml",
-  py: "python",
-  go: "go",
-  sql: "sql",
-  yml: "yaml",
-  yaml: "yaml",
-};
+const EXTENSION_LANGUAGE = new Map<string, string>(
+  (
+    [
+      ["typescript", ["ts", "tsx", "mts", "cts"]],
+      ["javascript", ["js", "jsx", "mjs", "cjs"]],
+      ["json", ["json", "jsonc"]],
+      ["bash", ["sh", "bash", "zsh"]],
+      ["css", ["css", "scss"]],
+      ["html", ["html", "htm"]],
+      ["xml", ["xml", "svg"]],
+      ["yaml", ["yml", "yaml"]],
+      ["python", ["py"]],
+      ["go", ["go"]],
+      ["sql", ["sql"]],
+    ] as const
+  ).flatMap(([lang, exts]) => exts.map((ext) => [ext, lang] as const)),
+);
 
 export function parseUnifiedPatch(patch: string): DiffHunk[] {
   if (!patch.trim()) return [];
@@ -355,6 +340,6 @@ export function codeLanguageForPath(filename: string): string | undefined {
   const base = filename.slice(filename.lastIndexOf("/") + 1);
   const dot = base.lastIndexOf(".");
   return dot >= 0 && dot < base.length - 1
-    ? EXTENSION_LANGUAGE[base.slice(dot + 1).toLowerCase()]
+    ? EXTENSION_LANGUAGE.get(base.slice(dot + 1).toLowerCase())
     : undefined;
 }

@@ -1,4 +1,4 @@
-import { and, asc, eq, ne, sql as query } from "drizzle-orm";
+import { and, asc, eq, getTableColumns, ne, sql as query } from "drizzle-orm";
 import type { z } from "zod";
 import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
@@ -32,17 +32,7 @@ export const notifyReleaseInvalidation = (db: DbExecutor, projectID: string) =>
 export const readProjectReleaseGrants = async (db: DbExecutor, projectID: string) =>
   (
     await db
-      .select({
-        id: projectReleaseGrant.id,
-        projectId: projectReleaseGrant.projectId,
-        name: projectReleaseGrant.name,
-        scope: projectReleaseGrant.scope,
-        username: projectReleaseGrant.username,
-        secretKey: projectReleaseGrant.secretKey,
-        releaseId: projectReleaseGrant.releaseId,
-        createdAt: projectReleaseGrant.createdAt,
-        updatedAt: projectReleaseGrant.updatedAt,
-      })
+      .select(getTableColumns(projectReleaseGrant))
       .from(projectReleaseGrant)
       .where(eq(projectReleaseGrant.projectId, projectID))
       .orderBy(asc(projectReleaseGrant.createdAt), asc(projectReleaseGrant.id))
@@ -62,9 +52,7 @@ export type ReleaseControllerOptions = {
   };
   forge: ReturnType<typeof createForgejoClient>;
   publication: ReturnType<typeof createForgejoReleases>;
-  apiURL: string;
   publicURL: string;
-  owner: string;
 };
 
 const releaseLocks = createKeyedQueue();
@@ -94,41 +82,6 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
     if (!caps.develop) throw new CommandError("forbidden", "Developer access required");
   }
 
-  async function saveActiveGrant(
-    projectID: string,
-    fields: {
-      id: string;
-      name: string;
-      scope: "git" | "packages" | "publish";
-      username: string;
-      secretKey: string;
-      releaseId: string | null;
-      createdAt?: string;
-    },
-  ) {
-    const { createdAt, ...base } = fields;
-    try {
-      await database.db.transaction(async (tx) => {
-        await tx
-          .insert(projectReleaseGrant)
-          .values({
-            ...base,
-            projectId: projectID,
-            ...(createdAt ? { createdAt: new Date(createdAt) } : {}),
-          })
-          .onConflictDoUpdate({
-            target: projectReleaseGrant.id,
-            set: { ...base, updatedAt: query`now()` },
-          });
-        await notifyInvalidation(tx, { projectId: projectID, scope: "releases" });
-      });
-    } catch (cause) {
-      if (isUniqueViolation(cause))
-        throw new CommandError("conflict", "Active release access grant already exists");
-      throw cause;
-    }
-  }
-
   async function revoke(projectID: string, id: string) {
     const [ctx] = await database.client<{ repositoryURL: string; username: string }[]>`
       SELECT p.repository_url AS "repositoryURL", g.username FROM kabiro.project_release_grant g
@@ -148,22 +101,64 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
     return true;
   }
 
-  async function resolveBaseCred(
-    secretKey: string,
-    username: string,
-    persistToken: boolean,
+  async function upsertGrant(
+    projectID: string,
+    row: Omit<typeof projectReleaseGrant.$inferInsert, "projectId" | "createdAt">,
+    createdAt?: string,
+  ) {
+    try {
+      await database.db.transaction(async (tx) => {
+        await tx
+          .insert(projectReleaseGrant)
+          .values({
+            ...row,
+            projectId: projectID,
+            ...(createdAt ? { createdAt: new Date(createdAt) } : {}),
+          })
+          .onConflictDoUpdate({
+            target: projectReleaseGrant.id,
+            set: { ...row, updatedAt: query`now()` },
+          });
+        await notifyInvalidation(tx, { projectId: projectID, scope: "releases" });
+      });
+    } catch (cause) {
+      if (isUniqueViolation(cause))
+        throw new CommandError("conflict", "Active release access grant already exists");
+      throw cause;
+    }
+  }
+
+  async function ensureToken(
+    p: {
+      repo: ForgeRepository;
+      grantID: string;
+      scope: "git" | "packages" | "publish";
+      username: string;
+      secretKey: string;
+      persistToken?: boolean;
+    },
+    owner: string,
     existing: ReleaseCredential | undefined,
-  ): Promise<ReleaseCredential> {
+  ): Promise<{ username: string; token: string }> {
+    if (existing?.token) return { username: existing.username, token: existing.token };
     if (!secrets.configured)
       throw new CommandError("unavailable", "Release credential store is unavailable");
     const password = existing?.password ?? crypto.randomUUID() + crypto.randomUUID();
-    if (persistToken) return { username: existing?.username ?? username, password };
-    const saved = await secrets
-      .create(secretKey, { username, password })
-      .then(() => ({ username, password }))
-      .catch(() => secrets.read(secretKey));
-    if (!saved) throw new CommandError("unavailable", "Machine credential outcome is unconfirmed");
-    return saved;
+    const base = p.persistToken
+      ? { username: existing?.username ?? p.username, password }
+      : await secrets
+          .create(p.secretKey, { username: p.username, password })
+          .then(() => ({ username: p.username, password }))
+          .catch(() => secrets.read(p.secretKey));
+    if (!base) throw new CommandError("unavailable", "Machine credential outcome is unconfirmed");
+    await publication.ensureMachine(base.username, base.password);
+    if (p.scope === "git") await publication.gitGrant(p.repo, base.username);
+    else await publication.packageGrant(owner, base.username, p.scope === "publish");
+    const token = (
+      await publication.issueToken(p.repo, base.username, base.password, p.scope, p.grantID)
+    ).sha1;
+    if (p.persistToken) await secrets.create(p.secretKey, { ...base, token });
+    return { username: base.username, token };
   }
 
   async function provisionMachineGrant(p: {
@@ -182,33 +177,20 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
     const owner = releasePackageOwner(p.projectID);
     const existing = p.persistToken ? await secrets.read(p.secretKey) : undefined;
     try {
-      let [username, token] = [existing?.username ?? p.username, existing?.token];
-      if (!token) {
-        const base = await resolveBaseCred(
-          p.secretKey,
-          p.username,
-          Boolean(p.persistToken),
-          existing,
-        );
-        username = base.username;
-        await publication.ensureMachine(base.username, base.password);
-        if (p.scope === "git") await publication.gitGrant(p.repo, base.username);
-        else await publication.packageGrant(owner, base.username, p.scope === "publish");
-        token = (
-          await publication.issueToken(p.repo, base.username, base.password, p.scope, p.grantID)
-        ).sha1;
-        if (p.persistToken) await secrets.create(p.secretKey, { ...base, token });
-      }
-      await saveActiveGrant(p.projectID, {
-        id: p.grantID,
-        name: p.name,
-        scope: p.scope,
-        username,
-        secretKey: p.secretKey,
-        releaseId: p.releaseId,
-        ...(p.createdAt ? { createdAt: p.createdAt } : {}),
-      });
-      return { username, token };
+      const issued = await ensureToken(p, owner, existing);
+      await upsertGrant(
+        p.projectID,
+        {
+          id: p.grantID,
+          name: p.name,
+          scope: p.scope,
+          username: issued.username,
+          secretKey: p.secretKey,
+          releaseId: p.releaseId,
+        },
+        p.createdAt,
+      );
+      return issued;
     } catch (cause) {
       if (p.rollbackOnError !== false)
         await publication

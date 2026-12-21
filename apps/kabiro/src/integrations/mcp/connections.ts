@@ -35,6 +35,7 @@ import {
   mcpInvalidationReturning,
   notifyMCPItemInvalidation,
   parseCurrentMCPDefinition,
+  toMCPConnection,
 } from "./library-service";
 
 export { publicMCPAddress };
@@ -108,7 +109,7 @@ function createRemoteMCP(
   const deadline = () => AbortSignal.any([cancel, AbortSignal.timeout(30_000)]);
   const client = new Client({ name: "Kabiro", version: "1.0.0" });
   const transport = new StreamableHTTPClientTransport(new URL(endpoint), {
-    ...(authentication ? { authProvider: authentication } : {}),
+    ...(authentication && { authProvider: authentication }),
     fetch: (input, init) => {
       const s = init?.signal ? AbortSignal.any([init.signal, cancel]) : cancel;
       s.throwIfAborted();
@@ -125,7 +126,7 @@ function createRemoteMCP(
   return {
     client,
     transport,
-    connect: async () => {
+    connect: () => {
       cancel.throwIfAborted();
       return client.connect(transport, { signal: deadline() });
     },
@@ -135,11 +136,8 @@ function createRemoteMCP(
     },
     async tools(): Promise<MCPTool[]> {
       cancel.throwIfAborted();
-      const tools: MCPTool[] = [];
-      const seen = new Set<string>();
-      const catDeadline = deadline();
-      let cursor: string | undefined;
-      for (let pages = 1; ; pages++) {
+      const [tools, seen, catDeadline] = [[] as MCPTool[], new Set<string>(), deadline()];
+      for (let cursor: string | undefined, pages = 1; ; pages++) {
         if (pages > 16) throw new Error("MCP catalogue pagination exceeds its limit");
         const page = await client.listTools(cursor ? { cursor } : undefined, {
           signal: catDeadline,
@@ -177,8 +175,7 @@ export function createMCPConnections(
     ...baseLibrary,
     disconnect: async (id, userId) => {
       const res = await baseLibrary.disconnect(id, userId);
-      if (secrets.configured && secrets.delete)
-        await secrets.delete(mcpSecretKey(id)).catch(() => {});
+      if (secrets.configured) await secrets.delete?.(mcpSecretKey(id)).catch(() => {});
       return res;
     },
   };
@@ -232,7 +229,7 @@ export function createMCPConnections(
       data = { ...data, ...p };
       await persistMaterial(id, data);
     };
-    const needReconnect = () => {
+    const needReconnect = (): never => {
       throw new CommandError("conflict", "Reconnect this MCP connection in Settings");
     };
     const provider: OAuthClientProvider = {
@@ -276,12 +273,14 @@ export function createMCPConnections(
             );
           }
         }
-        const nextTokens =
-          tokens.scope === undefined && data.tokens?.scope
-            ? { ...tokens, scope: data.tokens.scope }
-            : tokens;
         const { verifier: _, ...rest } = data;
-        data = { ...rest, tokens: nextTokens };
+        data = {
+          ...rest,
+          tokens:
+            tokens.scope === undefined && data.tokens?.scope
+              ? { ...tokens, scope: data.tokens.scope }
+              : tokens,
+        };
         await persistMaterial(id, data, refreshing && !state);
       },
       redirectToAuthorization: (url) => {
@@ -369,16 +368,12 @@ export function createMCPConnections(
     await updateMCPItemIn(
       database.db,
       id,
-      {
-        connectionState: "ready",
-        tools,
-        allowedTools: tools.map((t) => t.name),
-      },
+      { connectionState: "ready", tools, allowedTools: tools.map((t) => t.name) },
       eq(libraryItem.connectionState, "authorizing"),
     );
   }
 
-  function createOAuthFlow(id: string, userId: string) {
+  function startOAuthFlow(id: string, userId: string) {
     const state = randomBytes(32).toString("base64url");
     const digest = hashState(state);
     const t = now();
@@ -397,8 +392,8 @@ export function createMCPConnections(
 
   async function runConnect(id: string, userId: string, input: z.output<typeof mcpConnectInput>) {
     const auth = await database.db.transaction(async (db) => {
-      await library.authorizeIn(db, id, userId);
-      const rev = await library.definitionIn(db, id);
+      const rev = parseCurrentMCPDefinition(await library.authorizeIn(db, id, userId));
+      if (!rev) throw new CommandError("not-found", "MCP definition not found");
       if (rev.content.authentication === "bearer" && !input.token)
         throw new CommandError("conflict", "Enter the read-only access token");
       if (rev.content.authentication !== "bearer" && input.token)
@@ -418,7 +413,7 @@ export function createMCPConnections(
     let flowDigest: string | undefined;
     try {
       if (input.token) await persistMaterial(id, { bearer: input.token });
-      const started = auth === "oauth" ? createOAuthFlow(id, userId) : undefined;
+      const started = auth === "oauth" ? startOAuthFlow(id, userId) : undefined;
       flowDigest = started?.digest;
       client = await openRemote(id, started?.state, undefined, started?.flow);
       try {
@@ -442,9 +437,17 @@ export function createMCPConnections(
   return {
     library,
     resolveAssignment: async (assignment: MCPAssignment, projectId: string, userId: string) => {
-      const conn = await library.connectionIn(database.db, assignment.connectionId);
-      await library.usableIn(database.db, conn, projectId, userId);
-      return { name: (await library.definitionIn(database.db, conn.id)).content.name };
+      const row = await getLibraryItemIn(database.db, "mcp", assignment.connectionId);
+      await library.usableIn(
+        database.db,
+        toMCPConnection(row),
+        projectId,
+        userId,
+        row ?? undefined,
+      );
+      const def = row && parseCurrentMCPDefinition(row);
+      if (!def) throw new CommandError("not-found", "MCP definition not found");
+      return { name: def.content.name };
     },
     connect: (id: string, userId: string, value: unknown) => {
       const input = mcpConnectInput.parse(value);
@@ -509,11 +512,20 @@ export function createMCPConnections(
       signal.throwIfAborted();
       const callSignal = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
       let remote: Awaited<ReturnType<typeof openRemote>> | undefined;
-      let result: Awaited<ReturnType<Awaited<ReturnType<typeof openRemote>>["client"]["callTool"]>>;
       try {
         remote = await openRemote(assignment.connectionId, undefined, callSignal);
         await remote.connect();
-        result = await remote.client.callTool({ name, arguments: args }, { signal: callSignal });
+        const result = await remote.client.callTool(
+          { name, arguments: args },
+          { signal: callSignal },
+        );
+        const text = result.content
+          .filter((p) => p.type === "text")
+          .map((p) => p.text)
+          .join("\n");
+        if (Buffer.byteLength(text) > 64000)
+          throw new CommandError("conflict", "MCP result exceeds the context limit");
+        return { content: text, isError: result.isError === true };
       } catch (cause) {
         if (cause instanceof CommandError) throw cause;
         throw new CommandError(
@@ -523,13 +535,6 @@ export function createMCPConnections(
       } finally {
         if (remote) void remote.close().catch(() => {});
       }
-      const text = result.content
-        .filter((p) => p.type === "text")
-        .map((p) => p.text)
-        .join("\n");
-      if (Buffer.byteLength(text) > 64000)
-        throw new CommandError("conflict", "MCP result exceeds the context limit");
-      return { content: text, isError: result.isError === true };
     },
   };
 }

@@ -46,8 +46,7 @@ export async function clarifyProjectInput(input: {
   authorize(): Promise<void>;
   usage: ModelUsageSink;
 }) {
-  const consulted = new Set<string>();
-  const observed = new Set<string>();
+  const [consulted, observed] = [new Set<string>(), new Set<string>()];
   await input.authorize();
   const library = createMCPLibrary(input.database);
   const revisions = await Promise.all(
@@ -122,23 +121,21 @@ export async function clarifyProjectInput(input: {
         observed.add(`${source}:${id}`);
         return res;
       },
-      ...(input.skillAssignment.codeAccess
-        ? {
-            code: {
-              projectID: input.projectId,
-              authorize: input.authorize,
-              paths: (q: string) => input.code.codePaths(input.projectId, q, input.userId),
-              read: async (value: Parameters<typeof input.code.code>[1]) => {
-                const res = await input.code.code(input.projectId, value, input.userId);
-                observed.add(`code:${res.commitSha}:${res.path}`);
-                return res;
-              },
-            },
-          }
-        : {}),
+      ...(input.skillAssignment.codeAccess && {
+        code: {
+          projectID: input.projectId,
+          authorize: input.authorize,
+          paths: (q: string) => input.code.codePaths(input.projectId, q, input.userId),
+          read: async (value: Parameters<typeof input.code.code>[1]) => {
+            const res = await input.code.code(input.projectId, value, input.userId);
+            observed.add(`code:${res.commitSha}:${res.path}`);
+            return res;
+          },
+        },
+      }),
     },
   });
-  if (remainingTools().length || result.kind !== "requirement") {
+  if (remainingTools().length || result.kind !== "requirement")
     return inputClarification.parse({
       outcome: "insufficient-context",
       explanation: remainingTools().length
@@ -148,15 +145,13 @@ export async function clarifyProjectInput(input: {
       requirements: null,
       code: [],
     });
-  }
   const validated = filterObservedCitations(result.citations, {
     projectID: input.projectId,
     allowCode: input.skillAssignment.codeAccess,
     observedSources: observed,
   });
-  if (validated.length !== result.citations.length) {
+  if (validated.length !== result.citations.length)
     throw new CommandError("conflict", "Input clarification cited an unobserved Project source");
-  }
   return inputClarification.parse({
     outcome: "ticket",
     title: result.ticket.title,

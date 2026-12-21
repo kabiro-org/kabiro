@@ -7,8 +7,6 @@ import { type AgentProjectedMessage, projectMessages } from "./message-projectio
 import type { createOpenCodeClient } from "./opencode-adapter";
 
 type Client = ReturnType<typeof createOpenCodeClient>;
-type Database = ReturnType<typeof createDatabase>;
-
 export type CurrentTranscript = {
   changeID: string;
   turnID?: string | undefined;
@@ -56,7 +54,10 @@ export async function listOpenCodeSessionMessages(
   };
 }
 
-export function createSessionArchives(database: Database, client: (attemptID: string) => Client) {
+export function createSessionArchives(
+  database: ReturnType<typeof createDatabase>,
+  client: (attemptID: string) => Client,
+) {
   return {
     async retainedMessages(target: CurrentTranscript) {
       const [row] = await database.db
@@ -83,20 +84,20 @@ export function createSessionArchives(database: Database, client: (attemptID: st
           target.promptInputs ?? new Map(),
           { timeoutMS: 5_000 },
         );
-        const transcript: Record<string, unknown> = {
-          sessionID: target.sessionID,
-          runtimeAttemptID: target.runtimeAttemptID,
-          ...(target.turnID ? { turnID: target.turnID } : {}),
-          messages: messages.slice(-MAX_RETAINED_MESSAGES),
-          messagesAvailable: true,
-        };
         await database.db
           .update(ticket)
-          .set({ codingTranscript: transcript, updatedAt: sql<Date>`now()` })
+          .set({
+            codingTranscript: {
+              sessionID: target.sessionID,
+              runtimeAttemptID: target.runtimeAttemptID,
+              ...(target.turnID && { turnID: target.turnID }),
+              messages: messages.slice(-MAX_RETAINED_MESSAGES),
+              messagesAvailable: true,
+            },
+            updatedAt: sql<Date>`now()`,
+          })
           .where(eq(ticket.id, target.changeID));
-      } catch {
-        // Best-effort offline transcript projection; live OpenCode SQLite remains authoritative.
-      }
+      } catch {}
     },
   };
 }

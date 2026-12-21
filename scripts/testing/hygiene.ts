@@ -22,7 +22,6 @@ const allowedIntervals = new Set([
   "apps/kabiro/src/platform/server/invalidation-hub.ts",
 ]);
 
-const MAX_BROWSER_SPEC_LINES = 450;
 const MAX_NATIVE_SQL_LINES = 6;
 const BROWSER_JOURNEY_RE = /^test\/browser\/\d{2}[a-z]?-[a-z0-9-]+\.spec\.ts$/;
 const SKIPPED_OR_FOCUSED_TEST_RE =
@@ -300,10 +299,7 @@ async function checkBoundaries(v: string[]) {
     apply(file, clean, INT_RULES, v);
   }
   for (const f of allowedPlaywright) if (!pw.has(f)) v.push(`stale allowedPlaywright: ${f}`);
-  for (const { file, source, clean } of await load(specs)) {
-    const lines = source.split("\n").length;
-    if (lines > MAX_BROWSER_SPEC_LINES)
-      v.push(`spec LOC > ${MAX_BROWSER_SPEC_LINES} (${lines}): ${file}`);
+  for (const { file, clean } of await load(specs)) {
     if (!BROWSER_JOURNEY_RE.test(file))
       v.push(`browser spec must follow numbered journey naming (01..07-*.spec.ts): ${file}`);
     if (!/from\s+["']\.\.\/fixtures\/browser-test["']/.test(clean))

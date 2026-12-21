@@ -7,7 +7,6 @@ import type { AuthenticatedHookPreview, createMonitoringController } from "./con
 import { monitoringSignals } from "./payload";
 
 const gunzipAsync = promisify(gunzip);
-
 type MonitoringController = ReturnType<typeof createMonitoringController>;
 
 const response = (value: unknown, status: number, headers?: HeadersInit) =>
@@ -81,7 +80,7 @@ async function dispatchPayload(
     : response({ accepted: res.accepted, duplicates: res.duplicates, ignored: res.ignored }, 202);
 }
 
-function validateHeaders(request: Request) {
+function checkRequestHeaders(request: Request): boolean | Response {
   const ct = request.headers.get("content-type")?.split(";")[0]?.trim() ?? "";
   if (!/^application\/(?:[a-z0-9.-]+\+)?json$/i.test(ct))
     return response({ error: "Send application/json" }, 415);
@@ -91,13 +90,13 @@ function validateHeaders(request: Request) {
   return enc === "gzip";
 }
 
-function mapIntakeError(cause: unknown): Response {
+const mapError = (cause: unknown) => {
   if (cause instanceof SyntaxError || cause instanceof TypeError)
     return response({ error: "Send a valid JSON payload" }, 400);
   if (cause instanceof CommandError)
     return response({ error: cause.message }, cause.code === "not-found" ? 404 : 409);
   throw cause;
-}
+};
 
 export function createMonitoringRoutes(controller: MonitoringController) {
   return {
@@ -117,13 +116,13 @@ export function createMonitoringRoutes(controller: MonitoringController) {
       const auth = await controller.authenticate(hookId, credential);
       if (!auth) return response({ error: "Webhook not found" }, 404);
       if (request.method !== "POST") return response({ error: "Use POST" }, 405, { allow: "POST" });
-      const gzip = validateHeaders(request);
+      const gzip = checkRequestHeaders(request);
       if (gzip instanceof Response) return gzip;
       try {
         const payload = await readPayloadBody(request, otlp ? 512 * 1024 : 128 * 1024, gzip);
         return await dispatchPayload(controller, hookId, credential, Boolean(otlp), payload, auth);
       } catch (cause) {
-        return mapIntakeError(cause);
+        return mapError(cause);
       }
     },
   };

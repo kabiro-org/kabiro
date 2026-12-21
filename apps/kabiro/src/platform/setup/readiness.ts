@@ -101,14 +101,9 @@ export function createSetupReadiness(input: {
   wiki(projectID: string, userID: string, automatic: boolean): Promise<string>;
   preview(projectID: string, userID: string): Promise<string>;
   validateActorTemplate?(projectID: string): Promise<void>;
-  requireProject?(userID: string, projectID: string, manage?: boolean): Promise<unknown>;
 }) {
   const { db } = input.database;
   const liveSteps = new Map<string, Partial<Record<SetupTask, LiveStep>>>();
-  const requireProject = (userID: string, projectID: string, manage = false) =>
-    input.requireProject
-      ? input.requireProject(userID, projectID, manage)
-      : projectAuthorityIn(db, userID, projectID, manage);
 
   const setLive = (projectID: string, name: SetupTask, step: LiveStep | undefined) => {
     const map = liveSteps.get(projectID) ?? {};
@@ -138,7 +133,7 @@ export function createSetupReadiness(input: {
   }
 
   async function status(projectID: string, userID: string): Promise<SetupTaskView[]> {
-    await requireProject(userID, projectID);
+    await projectAuthorityIn(db, userID, projectID);
     const row = await loadRow(projectID);
     if (!row || row.configurationReady === null) return [];
     const live = liveSteps.get(projectID);
@@ -246,7 +241,7 @@ export function createSetupReadiness(input: {
     starter: boolean,
     retryTask?: SetupTask,
   ): Promise<void> {
-    await requireProject(userID, projectID, true);
+    await projectAuthorityIn(db, userID, projectID, true);
     const before = await loadRow(projectID);
     if (!before) return;
     if (before.configurationReady === null || (starter && !before.configurationReady)) {
@@ -313,7 +308,7 @@ export function createSetupReadiness(input: {
   }
 
   async function retry(projectID: string, userID: string, name: SetupTask, starter: boolean) {
-    await requireProject(userID, projectID, true);
+    await projectAuthorityIn(db, userID, projectID, true);
     const observed = (await status(projectID, userID)).find((r) => r.task === name);
     if (observed?.state === "failed") setLive(projectID, name, { state: "pending" });
     await ensureProjectReady(projectID, userID, starter, name);
@@ -325,7 +320,7 @@ export function createSetupReadiness(input: {
     start: ensureProjectReady,
     retry,
     async retryTask(userID: string, projectID: string, task: SetupTask) {
-      await requireProject(userID, projectID);
+      await projectAuthorityIn(db, userID, projectID);
       const [intent] = await db
         .select({ kind: project.repositoryKind })
         .from(project)

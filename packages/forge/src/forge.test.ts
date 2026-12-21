@@ -53,8 +53,8 @@ test("files, action runs, job handles, branches, errors, protection, and mirrors
     status,
   });
   const exact = mk(async () => J([job("h1")]));
-  expect(await exact.verificationJobHandle(repo, 4, sha)).toBe("h1");
-  await expect(mk(async () => J([])).verificationJobHandle(repo, 4, sha)).rejects.toThrow();
+  expect(await exact.verificationJobHandle(repo, 4)).toBe("h1");
+  await expect(mk(async () => J([])).verificationJobHandle(repo, 4)).rejects.toThrow();
 
   const bn = "kabiro/change-a";
   expect(await mk(async () => J(br(bn))).ensureBranch(repo, bn, sha)).toEqual({

@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { agentTodoItemSchema } from "./contracts";
-import { classifyAgentTurn, projectFailureNotice, readableError } from "./controller-types";
+import { classifyAgentTurn, readableError } from "./controller-types";
 import { createAgentFollower, firstChangedLine } from "./follow-agent";
 import {
   activityNavigation,
@@ -85,8 +84,7 @@ describe("agent turn classification, projection, path/error invariants & paginat
     expect([
       readableError(new Error("HTTP 429 Too Many Requests")).includes("limiting"),
       readableError(new Error("401 sk-private")).includes("sk-private"),
-      projectFailureNotice({ state: "stopped", summary: null }).includes("stopped"),
-    ]).toEqual([true, false, true]);
+    ]).toEqual([true, false]);
 
     const todos = extractOpenCodeTodos({
       data: [
@@ -109,12 +107,7 @@ describe("agent turn classification, projection, path/error invariants & paginat
         },
       ],
     });
-    expect(
-      agentTodoItemSchema
-        .array()
-        .parse(todos)
-        .map((t) => t.status),
-    ).toEqual(["completed", "in_progress", "cancelled"]);
+    expect(todos.map((t) => t.status)).toEqual(["completed", "in_progress", "cancelled"]);
 
     const follower = createAgentFollower();
     const edit = (

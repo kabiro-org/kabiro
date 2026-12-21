@@ -66,8 +66,8 @@ export function MonitoringSettings(props: {
     fallbackError: "Sources could not load.",
   });
   const reset = () => {
-    props.project?.id;
-    props.active;
+    void props.project?.id;
+    void props.active;
     return null;
   };
   const [draft, setDraft] = createSignal<MonitoringDraft | null>(reset);
@@ -81,8 +81,8 @@ export function MonitoringSettings(props: {
     scope: () => `${props.project?.id ?? ""}:${props.active}`,
   });
 
-  const load = async (id = untrack(scope)) => {
-    if (id) await inputs.reload();
+  const reload = () => {
+    if (untrack(scope)) void inputs.reload();
   };
   const sources = () => mcpSources.data()?.entries ?? [];
   const available = () =>
@@ -123,20 +123,20 @@ export function MonitoringSettings(props: {
     projectId: string,
     notice: string,
     rotated: boolean,
-    fn: () => Promise<{ url?: string | null | undefined }>,
+    fn: () => Promise<{ url?: string | null }>,
   ) {
     if (action.busy() || projectId !== props.project?.id) return;
     const isCurrent = () => projectId === props.project?.id;
     await action.run(
       async () => {
         const value = await fn().catch(async (cause) => {
-          if (isCurrent()) await load();
+          if (isCurrent()) await inputs.reload();
           throw cause;
         });
         if (!isCurrent()) return undefined;
         setDraft(null);
         setSecret(value.url ? { url: value.url, rotated, revealed: false } : null);
-        await load();
+        await inputs.reload();
         return notice;
       },
       { isCurrent, notice: (msg) => msg },
@@ -224,7 +224,7 @@ export function MonitoringSettings(props: {
                 type="button"
                 class="workspace-action mt-2"
                 disabled={action.busy()}
-                onClick={() => void load()}
+                onClick={reload}
               >
                 {t("settingsOps.monitoringRetryLoading")}
               </button>

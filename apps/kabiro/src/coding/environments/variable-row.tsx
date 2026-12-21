@@ -1,9 +1,5 @@
 import { createSignal, For, Show } from "solid-js";
-import {
-  type EnvironmentSettingsView,
-  type ProjectEnvironment,
-  parseEnvironmentPaste,
-} from "#domain/project";
+import type { EnvironmentSettingsView, ProjectEnvironment } from "#domain/project";
 import { t } from "../../app/i18n/client";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Icon } from "../../app/ui/icon";
@@ -11,15 +7,10 @@ import { Input, Textarea } from "../../app/ui/input";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../../app/ui/menu";
 import { type EnvironmentVariable, grantLabel, grants, isVariableChanged } from "./settings-state";
 
-const ENV_PROTECTED_TEXTAREA =
-  "environment-protected-value h-auto min-h-[var(--editor-format-control-height)] data-[masked=true]:[-webkit-text-security:disc]";
-const ENV_CHECK_LABEL =
-  "control-check environment-check flex items-center gap-2 text-xs min-w-0 max-[600px]:min-h-11 pointer-coarse:min-h-11";
 const ENV_EMPTY =
   "environment-empty grid justify-items-start gap-2 px-5 py-6 text-sm max-[600px]:px-4";
 const LIST_FRAME =
   "environment-variable-list p-0 m-0 min-w-0 border-y border-line-subtle bg-transparent [&>.environment-variable+.environment-variable]:border-t [&>.environment-variable+.environment-variable]:border-line-subtle";
-const SECRET_RE = /(?:^|_)(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|AUTH|CREDENTIAL|PRIVATE)(?:_|$)/i;
 const focusOnMount = (el: HTMLElement) =>
   queueMicrotask(() => {
     if (el.isConnected) el.focus();
@@ -106,7 +97,7 @@ function ProtectedValueField(props: {
         {props.label}
         <Textarea
           rows={2}
-          class={ENV_PROTECTED_TEXTAREA}
+          class="environment-protected-value h-auto min-h-[var(--editor-format-control-height)] data-[masked=true]:[-webkit-text-security:disc]"
           data-masked={shown() ? "false" : "true"}
           aria-label={t("settingsCore.envValueForAria", { name: props.name })}
           autocomplete="off"
@@ -116,7 +107,7 @@ function ProtectedValueField(props: {
           onValueChange={props.onInput}
         />
       </label>
-      <label class={ENV_CHECK_LABEL}>
+      <label class="control-check environment-check flex min-w-0 items-center gap-2 text-xs max-[600px]:min-h-11 pointer-coarse:min-h-11">
         <Checkbox checked={shown()} onCheckedChange={(c) => setShown(c === true)} />
         {t("settingsCore.envShowValue")}
       </label>
@@ -124,119 +115,22 @@ function ProtectedValueField(props: {
   );
 }
 
-export type SetupEnvEntry = { name: string; defaultValue: string; secretLike: boolean };
-export type EnvironmentEditorProps =
-  | {
-      mode: "settings";
-      environment: ProjectEnvironment;
-      current: EnvironmentSettingsView;
-      totalCount: number;
-      visibleVariables: Array<{ variable: EnvironmentVariable; index: number }>;
-      editingIndex: number | undefined;
-      canEditDraft: boolean;
-      variableAccessID: string;
-      onQuickAdd(name: string, value: string): void;
-      onPasteEnv(text: string): boolean;
-      onOpenEdit(index: number): void;
-      onRemove(index: number): void;
-      onChangeVariable(index: number, patch: Partial<EnvironmentVariable>): void;
-      onDoneEditing(): void;
-      onClearSearch(): void;
-    }
-  | {
-      mode: "setup";
-      hints: readonly SetupEnvEntry[];
-      values: Readonly<Record<string, string>>;
-      disabled?: boolean | undefined;
-      onChange(name: string, value: string): void;
-      onMergeEntries(entries: readonly { name: string; value: string }[]): void;
-    };
-
-export function EnvironmentEditor(props: EnvironmentEditorProps) {
-  if (props.mode === "setup") {
-    const [extraNames, setExtraNames] = createSignal<string[]>([]);
-    const [revealed, setRevealed] = createSignal<Record<string, boolean>>({});
-    const rows = () => {
-      const map = new Map<string, SetupEnvEntry>();
-      for (const h of props.hints) if (!map.has(h.name)) map.set(h.name, h);
-      for (const n of extraNames())
-        if (!map.has(n)) map.set(n, { name: n, defaultValue: "", secretLike: SECRET_RE.test(n) });
-      return [...map.values()];
-    };
-    const valueFor = (e: SetupEnvEntry) =>
-      Object.hasOwn(props.values, e.name) ? (props.values[e.name] ?? "") : e.defaultValue;
-    const applyEntries = (entries: readonly { name: string; value: string }[]) => {
-      if (!entries.length) return;
-      const hintNames = new Set(props.hints.map((h) => h.name));
-      const added = entries.map((e) => e.name).filter((n) => !hintNames.has(n));
-      if (added.length) setExtraNames((prev) => [...new Set([...prev, ...added])]);
-      props.onMergeEntries(entries);
-    };
-    return (
-      <div class="grid gap-2">
-        <span class="text-xs text-ink-muted">
-          {t("settingsCore.setupAutoProposalEnvHints")} ({rows().length} ·{" "}
-          {rows().filter((r) => valueFor(r).trim().length > 0).length} filled)
-        </span>
-        <fieldset class={LIST_FRAME} aria-label={t("settingsCore.envVariablesListAria")}>
-          <QuickAddBar
-            disabled={Boolean(props.disabled)}
-            onQuickAdd={(name, value) => applyEntries([{ name, value }])}
-            onPasteEnv={(text) => {
-              try {
-                const p = parseEnvironmentPaste(text);
-                if (!p.length) return false;
-                applyEntries(p);
-                return true;
-              } catch {
-                return false;
-              }
-            }}
-          />
-          <Show when={rows().length > 0}>
-            <div class="max-h-60 divide-y divide-line-subtle overflow-auto">
-              <For each={rows()} keyed={(e) => e.name}>
-                {(entry) => {
-                  const isShown = () => Boolean(revealed()[entry().name]);
-                  return (
-                    <div class="grid grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)_auto] items-center gap-2 px-4 py-2 text-xs">
-                      <span class="truncate font-mono text-ink" title={entry().name}>
-                        {entry().name}
-                      </span>
-                      <Input
-                        type={entry().secretLike && !isShown() ? "password" : "text"}
-                        autocomplete="off"
-                        spellcheck={false}
-                        disabled={props.disabled}
-                        aria-label={t("settingsCore.envValueForAria", { name: entry().name })}
-                        placeholder={
-                          entry().secretLike ? "••••••••" : t("settingsCore.envValueLabel")
-                        }
-                        value={valueFor(entry())}
-                        onValueChange={(val) => props.onChange(entry().name, val)}
-                      />
-                      <Show when={entry().secretLike} fallback={<span class="w-10" />}>
-                        <button
-                          type="button"
-                          class="quiet-button px-2 py-1 text-[11px]"
-                          onClick={() =>
-                            setRevealed((p) => ({ ...p, [entry().name]: !p[entry().name] }))
-                          }
-                        >
-                          {isShown() ? "Hide" : "Show"}
-                        </button>
-                      </Show>
-                    </div>
-                  );
-                }}
-              </For>
-            </div>
-          </Show>
-        </fieldset>
-      </div>
-    );
-  }
-
+export function EnvironmentEditor(props: {
+  environment: ProjectEnvironment;
+  current: EnvironmentSettingsView;
+  totalCount: number;
+  visibleVariables: Array<{ variable: EnvironmentVariable; index: number }>;
+  editingIndex: number | undefined;
+  canEditDraft: boolean;
+  variableAccessID: string;
+  onQuickAdd(name: string, value: string): void;
+  onPasteEnv(text: string): boolean;
+  onOpenEdit(index: number): void;
+  onRemove(index: number): void;
+  onChangeVariable(index: number, patch: Partial<EnvironmentVariable>): void;
+  onDoneEditing(): void;
+  onClearSearch(): void;
+}) {
   return (
     <fieldset class={LIST_FRAME} aria-label={t("settingsCore.envVariablesListAria")}>
       <Show when={props.current.canManage}>
@@ -251,6 +145,7 @@ export function EnvironmentEditor(props: EnvironmentEditorProps) {
           const isEditing = () => props.editingIndex === entry().index && props.current.canManage;
           const saved = () => props.current.variables.some((i) => i.name === entry().variable.name);
           const displayName = () => entry().variable.name || t("settingsCore.envNewVariable");
+          const lowerName = () => entry().variable.name || t("settingsCore.envNewVariableLower");
           return (
             <div class="environment-variable">
               <article
@@ -300,9 +195,7 @@ export function EnvironmentEditor(props: EnvironmentEditorProps) {
                     <Menu>
                       <MenuTrigger
                         class="bare-icon environment-actions-trigger justify-self-end hover:not-disabled:bg-chrome-hover max-[1100px]:col-[3] max-[1100px]:row-[1/3] max-[600px]:col-[2] max-[600px]:row-[1/4]"
-                        aria-label={t("common.actionsForNamed", {
-                          name: entry().variable.name || t("settingsCore.envNewVariableLower"),
-                        })}
+                        aria-label={t("common.actionsForNamed", { name: lowerName() })}
                         disabled={!props.canEditDraft}
                       >
                         <Icon name="more" />
@@ -363,7 +256,7 @@ export function EnvironmentEditor(props: EnvironmentEditorProps) {
                         label={t(
                           saved() ? "settingsCore.envReplaceValue" : "settingsCore.envValueLabel",
                         )}
-                        name={entry().variable.name || t("settingsCore.envNewVariableLower")}
+                        name={lowerName()}
                         placeholder={t(
                           saved()
                             ? "settingsCore.envReplaceValuePlaceholder"

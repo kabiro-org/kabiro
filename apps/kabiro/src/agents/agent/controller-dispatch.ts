@@ -4,19 +4,16 @@ import { ticket, verification } from "#db/schema";
 import { candidateReviewPermissions, candidateReviewResultInput } from "#domain/review";
 import { nativeLifecycleWindowMS } from "#domain/runtime";
 import { type RuntimeHub, readWorkspaceGitStatus } from "../../coding/runtime/api";
+import type { createRecordedOpenCodeUsage } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { type ActiveRun, activeRuns } from "../active-runs";
-import type { MonitorResult } from "./controller-monitor";
+import type { createBuildBrowserController } from "./browser-controller";
+import { observeAgentRun } from "./controller-monitor";
 import {
   type AgentActivity,
-  type AgentBrowser,
-  type AgentCandidates,
-  type AgentSessionArchives,
-  type AgentUsageJournal,
   type BuildIntent,
   bounded,
   type Database,
-  prepareOpenCodeTurnSession,
   type RuntimeController,
   readableError,
   requireActiveTicketWorkspace,
@@ -24,9 +21,10 @@ import {
 } from "./controller-types";
 import {
   awaitOpenCodeModel,
+  connectOpenCodeBrowser,
   createAttemptOpenCodeClient,
-  promptRecordedOpenCodeInput,
 } from "./opencode-adapter";
+import type { createSessionArchives } from "./session-archive";
 import { waitForBuildSandbox } from "./stop";
 import { buildTurnObservation, changeOutcomeScope } from "./turn-observation";
 
@@ -34,32 +32,13 @@ export function createAgentDispatcher(deps: {
   database: Database;
   hub: RuntimeHub;
   runtime: RuntimeController;
-  browser: AgentBrowser | undefined;
-  usageJournal: AgentUsageJournal;
-  archives: AgentSessionArchives;
-  candidates: AgentCandidates;
+  browser: ReturnType<typeof createBuildBrowserController> | undefined;
+  usageJournal: ReturnType<typeof createRecordedOpenCodeUsage>;
+  archives: ReturnType<typeof createSessionArchives>;
+  commitRun(run: ActiveRun, workspaceID: string): Promise<{ committed: boolean; summary?: string }>;
   activity: AgentActivity;
-  promptInputsFor(changeID: string, sessionID: string): Map<string, string | null>;
-  observeRun(params: {
-    run: ActiveRun;
-    intent: BuildIntent;
-    client: ReturnType<typeof createAttemptOpenCodeClient>;
-    workspaceID: string;
-    signal: AbortSignal;
-  }): Promise<MonitorResult>;
 }) {
-  const {
-    database,
-    hub,
-    runtime,
-    browser,
-    usageJournal,
-    archives,
-    candidates,
-    activity,
-    promptInputsFor,
-    observeRun,
-  } = deps;
+  const { database, hub, runtime, browser, usageJournal, archives, commitRun, activity } = deps;
 
   async function prepareReviewApps(
     workspaceID: string,
@@ -72,8 +51,7 @@ export function createAgentDispatcher(deps: {
     if (apps.length !== advertised.length || apps.some((a) => !advertised.includes(a)))
       throw new CommandError("unavailable", "Review declared Apps are not connected");
     if (!apps.length) return;
-    const runAction = runtime.processAction;
-    if (!runAction)
+    if (!runtime.processAction)
       throw new CommandError("unavailable", "Review App preparation is not configured");
     if (!current.branchName)
       throw new CommandError("conflict", "Review App needs an active branch");
@@ -87,68 +65,12 @@ export function createAgentDispatcher(deps: {
     const actionSignal = AbortSignal.any([signal, AbortSignal.timeout(nativeLifecycleWindowMS)]);
     await Promise.all(
       apps.map((app) =>
-        runAction(workspaceID, app, "restart", { waitForReady: true, signal: actionSignal }),
+        runtime.processAction?.(workspaceID, app, "restart", {
+          waitForReady: true,
+          signal: actionSignal,
+        }),
       ),
     );
-  }
-
-  async function ensureReadyWorkspace(
-    run: ActiveRun,
-    ticketID: string,
-    signal: AbortSignal,
-  ): Promise<{ workspaceID: string; current: TicketWorkspaceRow }> {
-    let current = await requireActiveTicketWorkspace(database, ticketID);
-    if (!current.workspaceID || current.workspaceState !== "ready") {
-      await runtime.startPersisted(ticketID, run.userId);
-      current = await requireActiveTicketWorkspace(database, ticketID);
-    }
-    signal.throwIfAborted();
-    if (!current.workspaceID) throw new Error("Ticket Sandbox was not created");
-    const workspaceID = current.workspaceID;
-    await waitForBuildSandbox(
-      workspaceID,
-      async () => {
-        const c = await requireActiveTicketWorkspace(database, ticketID);
-        return {
-          active: activeRuns.get(run.id) !== undefined,
-          runtimeAttemptID: c.workspaceID,
-          runtimeState: c.workspaceState,
-        };
-      },
-      () => activity.isClosed() || signal.aborted,
-      { hub, signal },
-    );
-    return { workspaceID, current };
-  }
-
-  async function bootstrapSession(
-    client: ReturnType<typeof createAttemptOpenCodeClient>,
-    run: ActiveRun,
-    intent: BuildIntent,
-    location: { directory: string },
-  ) {
-    if (!intent.bootstrap) return;
-    const permissions = [
-      ...(intent.isReview
-        ? candidateReviewPermissions
-        : [
-            { action: "*", resource: "*", effect: "allow" as const },
-            { action: "skill", resource: "*", effect: "deny" as const },
-            ...run.skillRevisionIds.map((id) => ({
-              action: "skill",
-              resource: `kabiro-${id}`,
-              effect: "allow" as const,
-            })),
-          ]),
-      { action: "question", resource: "*", effect: "deny" as const },
-    ];
-    await client.session.create({
-      id: intent.sessionID,
-      title: intent.title,
-      location,
-      model: { providerID: "kabiro", id: run.modelId },
-      permissions,
-    });
   }
 
   async function settleReviewSuccess(run: ActiveRun, signal: AbortSignal) {
@@ -163,9 +85,9 @@ export function createAgentDispatcher(deps: {
     const parsed = candidateReviewResultInput.safeParse(row?.result);
     const result = parsed.success ? parsed.data : null;
     const nextState = result?.verdict ?? "incomplete";
-    const hasBlockingFindings = Boolean(result?.findings.some((f) => f.severity === "blocking"));
     const nextDeliveryState =
-      nextState === "passed" || (nextState === "incomplete" && !hasBlockingFindings)
+      nextState === "passed" ||
+      (nextState === "incomplete" && !result?.findings.some((f) => f.severity === "blocking"))
         ? "ready"
         : "verifying";
     await database.db.transaction(async (tx) => {
@@ -197,16 +119,15 @@ export function createAgentDispatcher(deps: {
     );
   }
 
-  async function failRun(run: ActiveRun, intent: BuildIntent, cause: unknown) {
+  async function failRun(run: ActiveRun, ticketID: string, isReview: boolean, cause: unknown) {
     if (activity.isClosed() || activeRuns.get(run.id) !== run) return;
-    const ticketID = intent.changeID;
     const summary = bounded(readableError(cause), 2_000);
     await database.db.transaction(async (tx) => {
       await tx
         .update(ticket)
         .set({ deliveryState: "failed", deliveryError: summary, updatedAt: expression`now()` })
         .where(eq(ticket.id, ticketID));
-      if (intent.isReview && run.reviewId)
+      if (isReview && run.reviewId)
         await tx
           .update(verification)
           .set({ reviewState: "incomplete", updatedAt: expression`now()` })
@@ -224,6 +145,21 @@ export function createAgentDispatcher(deps: {
     });
   }
 
+  const buildPermissions = (run: ActiveRun, isReview: boolean) => [
+    ...(isReview
+      ? candidateReviewPermissions
+      : [
+          { action: "*", resource: "*", effect: "allow" as const },
+          { action: "skill", resource: "*", effect: "deny" as const },
+          ...run.skillRevisionIds.map((id) => ({
+            action: "skill",
+            resource: `kabiro-${id}`,
+            effect: "allow" as const,
+          })),
+        ]),
+    { action: "question", resource: "*", effect: "deny" as const },
+  ];
+
   async function dispatchPrompt(
     run: ActiveRun,
     intent: BuildIntent,
@@ -233,14 +169,12 @@ export function createAgentDispatcher(deps: {
   ) {
     const client = createAttemptOpenCodeClient(hub, workspaceID);
     const [{ location }] = await Promise.all([
-      awaitOpenCodeModel(client, {
-        modelID: run.modelId,
-        providerID: "kabiro",
-        checkServerInfo: true,
+      awaitOpenCodeModel(
+        client,
+        run.modelId,
         signal,
-        authorized: async () =>
-          !activity.isClosed() && !signal.aborted && activeRuns.get(run.id) === run,
-      }),
+        () => !activity.isClosed() && !signal.aborted && activeRuns.get(run.id) === run,
+      ),
       !intent.isReview && intent.skillManifest.files.length
         ? hub.parentOperation(workspaceID, {
             operationId: `${workspaceID}-skills-${intent.skillManifest.digest}`,
@@ -259,41 +193,86 @@ export function createAgentDispatcher(deps: {
             and(eq(verification.reviewId, run.reviewId), eq(verification.reviewState, "pending")),
           );
     }
-    await bootstrapSession(client, run, intent, location);
-    await prepareOpenCodeTurnSession({
-      client,
-      intent,
-      browser,
-      turnID: run.id,
-      isReview: intent.isReview,
-      afterConfirm: async () => {
-        await Promise.all([
-          ...(intent.bootstrap
-            ? [client.session.switchAgent({ sessionID: intent.sessionID, agent: "build" })]
-            : []),
-          usageJournal
-            .preparePersonal({
-              operationID: `turn:${run.id}`,
-              projectID: run.projectId,
-              userID: run.userId,
-              purpose: "coding",
-              modelID: run.modelId,
-              ...(run.modelConnection ? { modelConnection: run.modelConnection } : {}),
-            })
-            .catch(() => {}),
-        ]);
-      },
+    if (intent.bootstrap)
+      await client.session.create({
+        id: intent.sessionID,
+        title: intent.title,
+        location,
+        model: { providerID: "kabiro", id: run.modelId },
+        permissions: buildPermissions(run, intent.isReview),
+      });
+    await Promise.all([
+      ...(intent.isReview
+        ? [
+            client.session.instructions.entry.put({
+              sessionID: intent.sessionID,
+              key: "kabiro-review-policy",
+              value: intent.text,
+            }),
+          ]
+        : []),
+      (async () => {
+        const grant = await browser?.prepare(run.id);
+        if (grant) await connectOpenCodeBrowser(client, grant.runtimeEndpoint, grant.runtimeBearer);
+      })(),
+      ...(intent.bootstrap
+        ? [client.session.switchAgent({ sessionID: intent.sessionID, agent: "build" })]
+        : []),
+      usageJournal
+        .preparePersonal({
+          operationID: `turn:${run.id}`,
+          projectID: run.projectId,
+          userID: run.userId,
+          purpose: "coding",
+          modelID: run.modelId,
+          ...(run.modelConnection && { modelConnection: run.modelConnection }),
+        })
+        .catch(() => {}),
+    ]);
+    const metadata = intent.bootstrap
+      ? { kabiroBootstrap: true }
+      : intent.userText
+        ? { kabiroUserText: intent.userText }
+        : undefined;
+    const admitted = await client.session.prompt({
+      sessionID: intent.sessionID,
+      id: intent.promptID,
+      text: intent.text,
+      ...(intent.skills.length && { skills: intent.skills }),
+      ...(metadata && { metadata }),
+      delivery: "queue",
+      resume: true,
     });
-    await promptRecordedOpenCodeInput(client, intent, true);
+    if (!admitted?.id) throw new Error("OpenCode returned an invalid durable admission");
     return client;
   }
 
   return {
     async execute(run: ActiveRun, intent: BuildIntent): Promise<void> {
-      const ticketID = intent.changeID;
+      const ticketID = run.changeId as string;
       const signal = AbortSignal.any([activity.signal, run.abort.signal]);
       try {
-        const { workspaceID, current } = await ensureReadyWorkspace(run, ticketID, signal);
+        let current = await requireActiveTicketWorkspace(database, ticketID);
+        if (!current.workspaceID || current.workspaceState !== "ready") {
+          await runtime.startPersisted(ticketID, run.userId);
+          current = await requireActiveTicketWorkspace(database, ticketID);
+        }
+        signal.throwIfAborted();
+        if (!current.workspaceID) throw new Error("Ticket Sandbox was not created");
+        const workspaceID = current.workspaceID;
+        await waitForBuildSandbox(
+          workspaceID,
+          async () => {
+            const c = await requireActiveTicketWorkspace(database, ticketID);
+            return {
+              active: activeRuns.get(run.id) !== undefined,
+              runtimeAttemptID: c.workspaceID,
+              runtimeState: c.workspaceState,
+            };
+          },
+          () => activity.isClosed() || signal.aborted,
+          { hub, signal },
+        );
         run.attemptId = workspaceID;
         await database.db
           .update(ticket)
@@ -310,17 +289,18 @@ export function createAgentDispatcher(deps: {
         const client = await dispatchPrompt(run, intent, workspaceID, current, signal);
         activity.notifyActivity(ticketID);
 
-        const result = await observeRun({ run, intent, client, workspaceID, signal });
+        const result = await observeAgentRun(
+          { database, hub, usageJournal, activity },
+          { run, intent, client, workspaceID, signal },
+        );
         if (result.state === "stopped" || activity.isClosed() || activeRuns.get(run.id) !== run)
           return;
         await usageJournal.settle(run.id).catch(() => {});
-        if (result.state === "failed") {
-          await failRun(run, intent, result.error);
-          return;
-        }
+        if (result.state === "failed")
+          return void (await failRun(run, ticketID, intent.isReview, result.error));
         const summary = intent.isReview
           ? await settleReviewSuccess(run, signal)
-          : ((await candidates.commitRun(run, workspaceID)).summary ??
+          : ((await commitRun(run, workspaceID)).summary ??
             "OpenCode ended this Build turn. Source submission and independent Verification are separate steps; Delivery still requires approval.");
         activeRuns.finish(run.id, {
           scope: changeOutcomeScope(ticketID),
@@ -332,13 +312,13 @@ export function createAgentDispatcher(deps: {
             turnID: run.id,
             runtimeAttemptID: workspaceID,
             sessionID: intent.sessionID,
-            promptInputs: promptInputsFor(ticketID, intent.sessionID),
+            promptInputs: new Map([[intent.promptID, intent.bootstrap ? null : intent.userText]]),
           }),
         );
       } catch (cause) {
         if (!signal.aborted && activeRuns.get(run.id) === run) {
           await usageJournal.settle(run.id).catch(() => {});
-          await failRun(run, intent, cause);
+          await failRun(run, ticketID, intent.isReview, cause);
         }
       } finally {
         await browser?.closeTurn(run.id);

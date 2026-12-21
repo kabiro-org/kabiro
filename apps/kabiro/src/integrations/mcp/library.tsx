@@ -115,7 +115,7 @@ export function MCPLibrary(props: {
         libraryId,
         expectedRevision: cur.entry?.current.revision ?? 0,
         scope: cur.scope,
-        ...(cur.scope === "project" && cur.projectId ? { projectId: cur.projectId } : {}),
+        ...(cur.scope === "project" && cur.projectId && { projectId: cur.projectId }),
         content: parsed.data,
       });
       setDraft(null);
@@ -148,9 +148,9 @@ export function MCPLibrary(props: {
         prev ?? {
           content: content ?? defaultMCPContent(),
           scope: item?.scope ?? scope(),
-          ...(props.projectId ? { projectId: props.projectId } : {}),
-          ...(props.projectName ? { projectName: props.projectName } : {}),
-          ...(item ? { entry: item } : {}),
+          ...(props.projectId && { projectId: props.projectId }),
+          ...(props.projectName && { projectName: props.projectName }),
+          ...(item && { entry: item }),
         },
     );
     setEditorOpen(true);
@@ -228,13 +228,13 @@ export function MCPLibrary(props: {
                 )}
               </h3>
               <p>{t("settingsOps.mcpEditorDefaultDesc")}</p>
-              {cur().scope === "project" && cur().projectId !== props.projectId && (
+              <Show when={cur().scope === "project" && cur().projectId !== props.projectId}>
                 <p>
                   {t("settingsOps.mcpEditorDraftWrongProject", {
                     project: cur().projectName ?? t("settingsOps.mcpEditorOriginalProject"),
                   })}
                 </p>
-              )}
+              </Show>
               <label>
                 {t("common.name")}
                 <Input
@@ -337,7 +337,9 @@ export function MCPLibrary(props: {
             class="mcp-recommendations has-[>h3]:mt-6 [&>h3+.skill-gallery]:mt-4"
             aria-label={t("settingsOps.mcpRecommendationsAria")}
           >
-            {entries().length > 0 && <h3>{t("settingsOps.mcpRecommendedHeading")}</h3>}
+            <Show when={entries().length > 0}>
+              <h3>{t("settingsOps.mcpRecommendedHeading")}</h3>
+            </Show>
             <div class={LIBRARY_GALLERY_CLASS.mcp}>
               <For each={recommendedMCPs} keyed={(s) => s.endpoint}>
                 {(s) => (

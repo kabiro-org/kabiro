@@ -114,7 +114,6 @@ export function PreviewReview(props: {
       return () => frame.removeEventListener("load", onLoad);
     },
   );
-
   onSettled(() => {
     const hidden = () => document.visibilityState === "hidden" && stop();
     window.addEventListener("message", receive);
@@ -129,9 +128,7 @@ export function PreviewReview(props: {
   });
   createChangeEffect(
     () => props.active && !props.readOnly,
-    (active) => {
-      if (!active) stop();
-    },
+    (active) => void (!active && stop()),
   );
 
   return (
@@ -213,8 +210,7 @@ export function PreviewReview(props: {
             variant="popover"
             attachmentScopeKey={`feedback:${props.changeID}:preview`}
             body={body()}
-            busy={action.busy()}
-            locked={Boolean(props.readOnly)}
+            busy={action.busy() || Boolean(props.readOnly)}
             active={props.active}
             source={capture()?.element ?? capture()?.page}
             error={action.error() || undefined}

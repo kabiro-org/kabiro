@@ -28,7 +28,6 @@ const stillResponseSchema = z.object({ id: z.uuid(), page: z.string().optional()
 
 export function useReviewFeedback(options: {
   changeID: () => string;
-  attemptID?: () => string | undefined;
   projectID?: () => string | undefined;
   active?: () => boolean;
   readOnly?: () => boolean;
@@ -44,37 +43,19 @@ export function useReviewFeedback(options: {
     scopeKey();
     return {};
   });
-  const query = createAsyncRead<
-    VisualReview,
-    { readonly changeID: string; readonly attemptID?: string | undefined }
-  >({
-    scope: () => {
-      const [changeID, attemptID] = [options.changeID(), options.attemptID?.()];
-      return changeID ? { changeID, ...(attemptID ? { attemptID } : {}) } : undefined;
-    },
-    readSource: ({ changeID }) => {
+  const query = createAsyncRead<VisualReview, string>({
+    scope: () => options.changeID() || undefined,
+    readSource: (changeID) => {
       const projectId = options.projectID?.();
       return projectId && options.active?.() !== false
         ? { projectId, scope: "review", resourceId: changeID }
         : null;
     },
-    fetch: ({ changeID }, signal) => rpc.getVisualReview(changeID, signal),
+    fetch: (changeID, signal) => rpc.getVisualReview(changeID, signal),
     fallbackError: t("workspace.reviewLoadFailed"),
     shouldRefresh: () => !action.busy(),
-    onError: () => {
-      if (!action.error()) action.setError(t("workspace.reviewLoadFailed"));
-    },
+    onError: () => void (!action.error() && action.setError(t("workspace.reviewLoadFailed"))),
   });
-  const loadState = createMemo(() => {
-    const cur = query.data();
-    return cur
-      ? ({ kind: "loaded", view: cur } as const)
-      : query.error()
-        ? ({ kind: "failed" } as const)
-        : ({ kind: "loading" } as const);
-  });
-  const view = () =>
-    loadState().kind === "loaded" ? (loadState() as { view: VisualReview }).view : undefined;
   const reload = async () => {
     await query.reload();
     if (query.error()) throw new Error(query.error());
@@ -114,15 +95,13 @@ export function useReviewFeedback(options: {
   return {
     query,
     action,
-    loadState,
-    view,
-    feedback: () => view()?.feedback ?? [],
-    readOnly: () => Boolean(options.readOnly?.() || view()?.readOnly),
+    view: query.data,
+    feedback: () => query.data()?.feedback ?? [],
+    readOnly: () => Boolean(options.readOnly?.() || query.data()?.readOnly),
     sendingRevision,
     replies,
     setReply: (id: string, value: string) => setReplies((prev) => ({ ...prev, [id]: value })),
-    reload,
-    async forceReload() {
+    forceReload: async () => {
       action.clearError();
       await reload().catch(() => action.setError(t("workspace.reviewLoadFailed")));
     },
@@ -169,32 +148,28 @@ export function useReviewFeedback(options: {
       act: "reply" | "resolve" | "reopen",
       reply?: string,
     ) =>
-      runMutation("update", () =>
-        rpc
-          .updateReviewFeedback({
-            id: options.changeID(),
-            input: {
-              commandId: crypto.randomUUID(),
-              feedbackId: item.id,
-              expectedVersion: item.version,
-              action: act,
-              ...(reply ? { body: reply } : {}),
-            },
-          })
-          .then(() => undefined),
-      ),
+      runMutation("update", async () => {
+        await rpc.updateReviewFeedback({
+          id: options.changeID(),
+          input: {
+            commandId: crypto.randomUUID(),
+            feedbackId: item.id,
+            expectedVersion: item.version,
+            action: act,
+            ...(reply ? { body: reply } : {}),
+          },
+        });
+      }),
     sendRevision: (pending: readonly Pick<ReviewFeedback, "id" | "version">[]) =>
-      runMutation("send", () =>
-        rpc
-          .sendReviewRevision({
-            id: options.changeID(),
-            input: {
-              commandId: crypto.randomUUID(),
-              feedback: pending.map((i) => ({ id: i.id, version: i.version })),
-            },
-          })
-          .then(() => undefined),
-      ),
+      runMutation("send", async () => {
+        await rpc.sendReviewRevision({
+          id: options.changeID(),
+          input: {
+            commandId: crypto.randomUUID(),
+            feedback: pending.map((i) => ({ id: i.id, version: i.version })),
+          },
+        });
+      }),
   };
 }
 
@@ -221,7 +196,6 @@ export function ReviewComposer(props: {
   attachmentScopeKey?: string | undefined;
   body: string;
   busy: boolean;
-  locked?: boolean | undefined;
   active: boolean;
   placeholder?: string | undefined;
   inputLabel?: string | undefined;
@@ -243,7 +217,7 @@ export function ReviewComposer(props: {
   const variant = () => props.variant ?? "popover";
   const isInline = () => variant() === "inline";
   const isPlain = () => variant() === "plain";
-  const disabled = () => Boolean(props.busy || props.locked);
+  const withAttachments = () => !isPlain() && Boolean(props.attachmentScopeKey);
   const label = () => props.inputLabel ?? t("workspace.reviewComposerCommentLabel");
   const autoResize = () => {
     if (!input) return;
@@ -251,12 +225,46 @@ export function ReviewComposer(props: {
     input.style.height = `${Math.min(140, Math.max(32, input.scrollHeight))}px`;
   };
   createChangeEffect(
-    () => [props.active, props.locked] as const,
-    ([active, locked]) => {
+    () => [props.active, props.busy] as const,
+    ([active, busy]) => {
       if (!input?.isConnected) return;
-      if (active && !locked) input.focus({ preventScroll: true });
+      if (active && !busy) input.focus({ preventScroll: true });
       autoResize();
     },
+  );
+
+  const renderField = () => (
+    <Textarea
+      ref={(el) => {
+        input = el;
+        if (withAttachments()) {
+          unbindMentions?.();
+          unbindMentions = bindMentions?.(el);
+        }
+      }}
+      rows={1}
+      maxlength={withAttachments() ? 2000 : undefined}
+      class={
+        withAttachments()
+          ? "m-0 block max-h-[7.5rem] min-h-8 w-full resize-none rounded-xs border-0 bg-transparent px-1.5 py-1 font-sans text-sm leading-[1.4] text-ink shadow-none focus:outline-none"
+          : "block min-h-8 w-full flex-1 resize-none border-0 bg-transparent px-1 py-1 font-sans text-xs leading-[1.5] text-ink shadow-none outline-none placeholder:text-ink-faint"
+      }
+      aria-label={label()}
+      value={withAttachments() ? attachmentText(props.body) : props.body}
+      disabled={props.busy}
+      placeholder={
+        props.placeholder ??
+        t(
+          isInline()
+            ? "workspace.reviewComposerGeneralPlaceholder"
+            : "workspace.reviewComposerCommentPlaceholder",
+        )
+      }
+      onValueChange={(next) => {
+        props.onBody(withAttachments() && input ? replaceAttachmentText(props.body, input) : next);
+        autoResize();
+      }}
+    />
   );
 
   const closeBtn = () =>
@@ -266,7 +274,7 @@ export function ReviewComposer(props: {
         class="bare-icon review-composer-close size-6 flex-none"
         aria-label={t("workspace.reviewComposerCancelAria")}
         title={t("common.cancel")}
-        disabled={disabled()}
+        disabled={props.busy}
         onClick={() => props.onCancel?.()}
       >
         <Icon name="close" />
@@ -279,7 +287,7 @@ export function ReviewComposer(props: {
       aria-label={t("workspace.reviewComposerAria")}
       onSubmit={(e) => props.onSubmit(e)}
       onKeyDown={(e) => {
-        if (disabled()) return;
+        if (props.busy) return;
         const onEscape = props.onDismiss ?? (isInline() ? undefined : props.onCancel);
         if (e.key === "Escape" && onEscape) {
           e.preventDefault();
@@ -306,61 +314,18 @@ export function ReviewComposer(props: {
       </Show>
       <div class="review-composer-row flex min-w-0 items-center gap-1.5 [&>.attachment-composer]:min-w-0 [&>.attachment-composer]:flex-auto [&_.attachment-insert]:flex [&_.attachment-insert]:flex-wrap [&_.attachment-insert]:items-center [&_.attachment-insert]:gap-1 [&_.attachment-text-entry]:min-w-0 [&_.attachment-text-entry]:flex-[1_1_12rem] [&_.attachment-toolbar]:m-0 [&_.attachment-toolbar]:border-0 [&_.attachment-toolbar]:p-0">
         <Show
-          when={!isPlain() && props.attachmentScopeKey}
-          fallback={
-            <Textarea
-              ref={(el) => {
-                input = el;
-              }}
-              rows={1}
-              class="block min-h-8 w-full flex-1 resize-none border-0 bg-transparent px-1 py-1 font-sans text-xs leading-[1.5] text-ink shadow-none outline-none placeholder:text-ink-faint"
-              aria-label={label()}
-              placeholder={props.placeholder ?? t("workspace.reviewComposerCommentPlaceholder")}
-              value={props.body}
-              disabled={disabled()}
-              onValueChange={(next) => {
-                props.onBody(next);
-                autoResize();
-              }}
-            />
-          }
+          when={withAttachments() ? props.attachmentScopeKey : undefined}
+          fallback={renderField()}
         >
           {(scopeKey) => (
             <TextareaAttachments
-              disabled={disabled()}
+              disabled={props.busy}
               scopeKey={scopeKey()}
               privacy="feedback"
               content={props.body}
               onContentChange={props.onBody}
             >
-              <label class="review-composer-field m-0 block w-full">
-                <span class="sr-only">{label()}</span>
-                <Textarea
-                  ref={(el) => {
-                    input = el;
-                    unbindMentions?.();
-                    unbindMentions = bindMentions?.(el);
-                  }}
-                  class="m-0 block max-h-[7.5rem] min-h-8 w-full resize-none rounded-xs border-0 bg-transparent px-1.5 py-1 font-sans text-sm leading-[1.4] text-ink shadow-none focus:outline-none"
-                  rows={1}
-                  aria-label={label()}
-                  value={attachmentText(props.body)}
-                  maxlength={2000}
-                  disabled={disabled()}
-                  placeholder={
-                    props.placeholder ??
-                    t(
-                      isInline()
-                        ? "workspace.reviewComposerGeneralPlaceholder"
-                        : "workspace.reviewComposerCommentPlaceholder",
-                    )
-                  }
-                  onValueChange={() => {
-                    if (input) props.onBody(replaceAttachmentText(props.body, input));
-                    autoResize();
-                  }}
-                />
-              </label>
+              <div class="review-composer-field m-0 block w-full">{renderField()}</div>
             </TextareaAttachments>
           )}
         </Show>
@@ -376,7 +341,7 @@ export function ReviewComposer(props: {
             )
           }
           title={props.submitLabel ?? t("workspace.reviewComposerPostTitle")}
-          disabled={disabled() || !props.body.trim()}
+          disabled={props.busy || !props.body.trim()}
         >
           {props.busy ? "…" : (props.submitLabel ?? t("workspace.reviewComposerPost"))}
         </button>
@@ -424,7 +389,6 @@ export function FeedbackItem(props: {
   canResolve: boolean;
   readOnly: boolean;
   previous: boolean;
-  pinLabel?: string | undefined;
   reply: string;
   onReply(value: string): void;
   canSeek: boolean;
@@ -481,19 +445,19 @@ export function FeedbackItem(props: {
             { time: fmtTime(props.item.createdAt), sha: shortSha() },
           )}
         />
-        <Show when={props.item.kind === "thread" && status()}>
+        {props.item.kind === "thread" && status() && (
           <span
             class={`review-thread-state is-${props.item.state} ms-auto inline-flex items-center rounded-pill bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] px-2 py-0.5 text-[11px] font-medium ${props.item.state === "implemented" ? "text-ink" : "text-ink-muted"}`}
           >
             {status()}
           </span>
-        </Show>
+        )}
       </header>
       <div class="review-message-content ms-[calc(var(--space-6)+var(--space-2))] mt-1">
         <Show when={ann()}>
           {(cur) => (
             <div class="review-source relative flex flex-wrap items-baseline gap-x-3 text-xs text-river-deep">
-              <Show when={props.canSeek}>
+              {props.canSeek && (
                 <button
                   type="button"
                   class="review-text-action review-seek inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-xs border-0 bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-ink hover:bg-[color-mix(in_srgb,var(--color-ink)_10%,transparent)] [&>svg]:size-2.5"
@@ -505,23 +469,21 @@ export function FeedbackItem(props: {
                   <Icon name="play" />
                   {timeLabel()}
                 </button>
-              </Show>
+              )}
               <Popover open={contextOpen()} onOpenChange={setContextOpen}>
                 <PopoverTrigger
                   class={`${TEXT_ACTION} review-context-trigger max-w-full text-xs`}
                   aria-label={props.canSeek ? t("workspace.feedbackViewSavedFrameAria") : undefined}
                   title={t("workspace.feedbackContextSaved")}
                 >
-                  <Show when={cur().mediaId}>
-                    {(mediaID) => (
-                      <img
-                        class="review-context-thumbnail h-6 w-8 rounded-xs bg-subpane object-cover"
-                        src={props.mediaURL(mediaID())}
-                        alt=""
-                        loading="lazy"
-                      />
-                    )}
-                  </Show>
+                  {cur().mediaId && (
+                    <img
+                      class="review-context-thumbnail h-6 w-8 rounded-xs bg-subpane object-cover"
+                      src={props.mediaURL(cur().mediaId as string)}
+                      alt=""
+                      loading="lazy"
+                    />
+                  )}
                   <Show
                     when={!props.canSeek}
                     fallback={<span class="sr-only">{t("workspace.feedbackSavedQaFrame")}</span>}
@@ -599,7 +561,7 @@ export function FeedbackItem(props: {
         </Show>
         <MarkdownBlock body={props.item.messages[0]?.body ?? ""} class={MESSAGE_BODY} />
         <Show when={props.item.messages.length > 1}>
-          <div class="review-replies my-2 border-s border-line-subtle ps-3 grid gap-2">
+          <div class="review-replies my-2 grid gap-2 border-s border-line-subtle ps-3">
             <For each={props.item.messages.slice(1)} keyed={(m) => m.id}>
               {(m: Accessor<ReviewFeedback["messages"][number]>) => (
                 <div class="review-message">

@@ -22,9 +22,7 @@ export const resolveThemePreference = (
 ): ResolvedTheme => (preference === "system" ? (systemPrefersDark ? "dark" : "light") : preference);
 
 export function readStoredThemePreference(
-  storage: Pick<Storage, "getItem"> | undefined = typeof window !== "undefined"
-    ? window.localStorage
-    : undefined,
+  storage: Pick<Storage, "getItem"> | undefined = globalThis.localStorage,
 ): ThemePreference {
   try {
     const raw = storage?.getItem(THEME_STORAGE_KEY);
@@ -36,9 +34,7 @@ export function readStoredThemePreference(
 
 export function writeStoredThemePreference(
   preference: ThemePreference,
-  storage: Pick<Storage, "setItem" | "removeItem"> | undefined = typeof window !== "undefined"
-    ? window.localStorage
-    : undefined,
+  storage: Pick<Storage, "setItem" | "removeItem"> | undefined = globalThis.localStorage,
 ): void {
   try {
     if (preference === "system") storage?.removeItem(THEME_STORAGE_KEY);
@@ -47,15 +43,13 @@ export function writeStoredThemePreference(
 }
 
 const readSystemPrefersDark = () =>
-  typeof window !== "undefined" &&
-  typeof window.matchMedia === "function" &&
-  window.matchMedia("(prefers-color-scheme: dark)").matches;
+  globalThis.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
 
 let themeSwitchFrame: number | undefined;
 function applyThemeToDocument(
   resolved: ResolvedTheme,
   preference: ThemePreference,
-  doc = typeof document !== "undefined" ? document : undefined,
+  doc: Document | undefined = globalThis.document,
 ): void {
   if (!doc) return;
   const root = doc.documentElement;
@@ -95,7 +89,6 @@ const getThemeSignals = (): ThemeSignals =>
   ));
 
 export function attachSystemThemeListener(): () => void {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return () => {};
   const signals = getThemeSignals();
   const query = window.matchMedia("(prefers-color-scheme: dark)");
   const sync = (matches: boolean) => {
@@ -109,11 +102,9 @@ export function attachSystemThemeListener(): () => void {
   return () => query.removeEventListener("change", onChange);
 }
 
-export const themePreference = (): ThemePreference =>
-  typeof window === "undefined" && !themeSignals ? "system" : getThemeSignals().preference[0]();
+export const themePreference = (): ThemePreference => getThemeSignals().preference[0]();
 
 export function resolvedTheme(): ResolvedTheme {
-  if (typeof window === "undefined" && !themeSignals) return "light";
   const s = getThemeSignals();
   return resolveThemePreference(s.preference[0](), s.systemDark[0]());
 }
@@ -143,10 +134,7 @@ function clearGlassVars(el: HTMLElement | null) {
     el.style.removeProperty(prop);
 }
 
-export function attachGlassMotionListener(
-  doc = typeof document !== "undefined" ? document : undefined,
-): () => void {
-  if (typeof window === "undefined" || !doc) return () => {};
+export function attachGlassMotionListener(doc: Document = document): () => void {
   const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
   const finePointer = window.matchMedia?.("(hover: hover) and (pointer: fine)");
   let [activeLift, activeSheen, pending, frameID]: [

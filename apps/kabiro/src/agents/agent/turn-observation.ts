@@ -1,6 +1,3 @@
-import { and, inArray, sql } from "drizzle-orm";
-import type { createDatabase } from "#db/client";
-import { libraryItem } from "#db/schema";
 import type { AgentTurnState, TurnObservation } from "#domain/conversation";
 import { type ActiveRun, activeRuns } from "../active-runs";
 
@@ -10,7 +7,6 @@ export function buildTurnObservation(
   run: ActiveRun,
   state: AgentTurnState,
   summary?: string | null,
-  skills: TurnObservation["skills"] = [],
 ): TurnObservation {
   const isBuild = run.kind !== "plan";
   return {
@@ -23,50 +19,26 @@ export function buildTurnObservation(
     ...(run.kind === "review" ? { purpose: "review" as const } : {}),
     modelId: run.modelId,
     ...(isBuild && run.codingReasoning ? { codingReasoning: run.codingReasoning } : {}),
-    skills,
+    skills: [],
   };
 }
 
-export async function readTurnObservation(
-  database: ReturnType<typeof createDatabase>,
-  target: { changeID: string; turnID?: string } | { conversationID: string; contextID?: string },
-): Promise<TurnObservation | undefined> {
-  const isChange = "changeID" in target;
-  const scope = isChange
-    ? changeOutcomeScope(target.changeID)
-    : `conversation:${target.conversationID}`;
-  const run = isChange
-    ? target.turnID
-      ? activeRuns.get(target.turnID)?.changeId === target.changeID
-        ? activeRuns.get(target.turnID)
-        : undefined
-      : activeRuns.byChange(target.changeID)
-    : activeRuns.byConversation(target.conversationID);
+export function readTurnObservation(target: {
+  changeID: string;
+  turnID?: string;
+}): TurnObservation | undefined {
+  const run = target.turnID
+    ? activeRuns.get(target.turnID)?.changeId === target.changeID
+      ? activeRuns.get(target.turnID)
+      : undefined
+    : activeRuns.byChange(target.changeID);
   if (!run) {
-    const outcome = activeRuns.lastOutcome(scope);
-    return outcome && (!isChange || !target.turnID || outcome.id === target.turnID)
-      ? outcome
-      : undefined;
+    const outcome = activeRuns.lastOutcome(changeOutcomeScope(target.changeID));
+    return outcome && (!target.turnID || outcome.id === target.turnID) ? outcome : undefined;
   }
-  const skillRows = run.skillRevisionIds.length
-    ? await database.db
-        .select({
-          id: libraryItem.id,
-          name: sql<string>`${libraryItem.currentContent}->>'name'`,
-          revision: libraryItem.latestRevision,
-        })
-        .from(libraryItem)
-        .where(and(eqSkill, inArray(libraryItem.id, run.skillRevisionIds)))
-    : [];
-  const skills = skillRows.map((s) => ({
-    id: s.id,
-    name: s.name,
-    revision: s.revision,
-    loaded: false,
-  }));
-  const state: AgentTurnState =
-    run.kind === "plan" || (run.sessionId && run.promptId) ? "running" : "dispatching";
-  return buildTurnObservation(run, state, null, skills);
+  return buildTurnObservation(
+    run,
+    run.kind === "plan" || (run.sessionId && run.promptId) ? "running" : "dispatching",
+    null,
+  );
 }
-
-const eqSkill = sql`${libraryItem.kind} = 'skill'`;
