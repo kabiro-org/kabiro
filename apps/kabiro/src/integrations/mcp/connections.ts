@@ -35,7 +35,6 @@ import {
   mcpInvalidationReturning,
   notifyMCPItemInvalidation,
   parseCurrentMCPDefinition,
-  toMCPConnection,
 } from "./library-service";
 
 export { publicMCPAddress };
@@ -436,19 +435,6 @@ export function createMCPConnections(
 
   return {
     library,
-    resolveAssignment: async (assignment: MCPAssignment, projectId: string, userId: string) => {
-      const row = await getLibraryItemIn(database.db, "mcp", assignment.connectionId);
-      await library.usableIn(
-        database.db,
-        toMCPConnection(row),
-        projectId,
-        userId,
-        row ?? undefined,
-      );
-      const def = row && parseCurrentMCPDefinition(row);
-      if (!def) throw new CommandError("not-found", "MCP definition not found");
-      return { name: def.content.name };
-    },
     connect: (id: string, userId: string, value: unknown) => {
       const input = mcpConnectInput.parse(value);
       return serialize(id, () => runConnect(id, userId, input));

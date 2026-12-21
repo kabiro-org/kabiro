@@ -71,17 +71,23 @@ const toolError = (cause: unknown): BuildBrowserResult => ({
   ],
 });
 
+const groupSchemaCache = new WeakMap<object, Map<string, z.ZodType>>();
+
 function groupTools<T>(
   descriptors: readonly { name: string; description: string }[],
   schema: z.ZodType<T> & { options?: readonly ToolOption[]; shape?: ToolOption["shape"] },
   run: (data: T) => Promise<BuildBrowserResult>,
 ): RegisteredTool[] {
-  const byName = new Map(
-    (schema.options ?? (schema.shape ? [schema as unknown as ToolOption] : [])).map((o) => [
-      o.shape.name.value,
-      o.shape.arguments,
-    ]),
-  );
+  let byName = groupSchemaCache.get(schema);
+  if (!byName) {
+    byName = new Map(
+      (schema.options ?? (schema.shape ? [schema as unknown as ToolOption] : [])).map((o) => [
+        o.shape.name.value,
+        o.shape.arguments,
+      ]),
+    );
+    groupSchemaCache.set(schema, byName);
+  }
   return descriptors.map(({ name, description }) => ({
     name,
     description,

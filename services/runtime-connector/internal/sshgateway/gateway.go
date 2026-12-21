@@ -191,6 +191,26 @@ func (g *Gateway) authorizePublicKey(ctx context.Context, username string, key s
 	return &parsed, nil
 }
 
+func (g *Gateway) revokeStreamToken(token string) {
+	if strings.TrimSpace(token) == "" {
+		return
+	}
+	reqCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodDelete, g.cfg.AuthorizeURL, nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set(GatewaySecretHeader, g.cfg.Secret)
+	req.Header.Set(StreamTokenHeader, token)
+	resp, err := g.httpClient.Do(req)
+	if err != nil {
+		return
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+	_ = resp.Body.Close()
+}
+
 func (g *Gateway) dialChannel(ctx context.Context, token, subPath string, query url.Values) (*websocket.Conn, error) {
 	u, err := url.Parse(g.cfg.StreamURL)
 	if err != nil {
@@ -229,14 +249,19 @@ func (g *Gateway) handleConn(ctx context.Context, raw net.Conn, releaseHandshake
 	defer func() { _ = serverConn.Close() }()
 	_ = raw.SetDeadline(time.Time{})
 	token := serverConn.Permissions.Extensions["streamToken"]
+	var connWG sync.WaitGroup
+	defer func() {
+		connWG.Wait()
+		g.revokeStreamToken(token)
+	}()
 
 	go ssh.DiscardRequests(globalReqs)
 	for nc := range newChannels {
 		switch nc.ChannelType() {
 		case "session":
-			g.wg.Go(func() { g.serveSession(ctx, token, nc) })
+			connWG.Go(func() { g.serveSession(ctx, token, nc) })
 		case "direct-tcpip":
-			g.wg.Go(func() { g.serveDirectTCPIP(ctx, token, nc) })
+			connWG.Go(func() { g.serveDirectTCPIP(ctx, token, nc) })
 		default:
 			_ = nc.Reject(ssh.UnknownChannelType, "unsupported channel type")
 		}

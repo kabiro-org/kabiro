@@ -167,14 +167,21 @@ func (m *Manager) Cancel(id string) (protocol.CommandView, error) {
 	return snapshotCommand(cmd, protocol.CommandRead{}), nil
 }
 
+func (m *Manager) commandMessage(view protocol.CommandView, count int) (protocol.Message, bool) {
+	view.Stdout, view.Stderr = nil, nil
+	data, err := json.Marshal(view)
+	if err != nil {
+		return protocol.Message{}, false
+	}
+	return protocol.Message{Type: "command-state", Data: string(data), CommandCount: &count}, true
+}
+
 func (m *Manager) publish(view protocol.CommandView) {
 	if m.send == nil {
 		return
 	}
-	count := m.ActiveCount()
-	view.Stdout, view.Stderr = nil, nil
-	if data, err := json.Marshal(view); err == nil {
-		_ = m.send(protocol.Message{Type: "command-state", Data: string(data), CommandCount: &count})
+	if msg, ok := m.commandMessage(view, m.ActiveCount()); ok {
+		_ = m.send(msg)
 	}
 }
 
@@ -190,15 +197,21 @@ func (m *Manager) activeCountLocked() int {
 
 func (m *Manager) ActiveCount() int { m.mutex.Lock(); defer m.mutex.Unlock(); return m.activeCountLocked() }
 
-func (m *Manager) Reconnect() {
+func (m *Manager) Replay(emit func(protocol.Message)) {
+	if emit == nil {
+		return
+	}
 	m.mutex.Lock()
+	count := m.activeCountLocked()
 	views := make([]protocol.CommandView, 0, len(m.commands))
 	for _, c := range m.commands {
 		views = append(views, snapshotCommand(c, protocol.CommandRead{}))
 	}
 	m.mutex.Unlock()
 	for _, v := range views {
-		m.publish(v)
+		if msg, ok := m.commandMessage(v, count); ok {
+			emit(msg)
+		}
 	}
 }
 

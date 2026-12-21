@@ -105,7 +105,12 @@ type AttemptRecord = {
   commandCount?: number;
   processes: Map<string, RuntimeProcessSnapshot>;
   appChannels: Set<string>;
-  activity?: { lastUse: number; terminalsIdle: boolean; terminalObservedAt: number };
+  activity?: {
+    lastUse: number;
+    lastTimerReset?: number;
+    terminalsIdle: boolean;
+    terminalObservedAt: number;
+  };
   idleTimer?: Timer;
   awakeHTTP: number;
   updateWaiters: Set<() => void>;
@@ -282,9 +287,23 @@ export class RuntimeHub {
   #touch(id: string) {
     const r = this.#attempts.get(id);
     if (!r) return;
-    r.activity ??= { lastUse: this.#now(), terminalsIdle: false, terminalObservedAt: 0 };
-    r.activity.lastUse = this.#now();
+    const now = this.#now();
+    r.activity ??= { lastUse: now, terminalsIdle: false, terminalObservedAt: 0 };
+    r.activity.lastUse = now;
+    r.activity.lastTimerReset = now;
     this.#scheduleIdleCheck(id);
+  }
+
+  #touchThrottled(id: string) {
+    const r = this.#attempts.get(id);
+    if (!r) return;
+    const now = this.#now();
+    r.activity ??= { lastUse: now, terminalsIdle: false, terminalObservedAt: 0 };
+    r.activity.lastUse = now;
+    if (!r.idleTimer || now - (r.activity.lastTimerReset ?? 0) >= 5_000) {
+      r.activity.lastTimerReset = now;
+      this.#scheduleIdleCheck(id);
+    }
   }
 
   #scheduleIdleCheck(id: string) {
@@ -503,12 +522,16 @@ export class RuntimeHub {
   #handleEvent(id: string, r: AttemptRecord, msg: ConnectorMessage) {
     switch (msg.type) {
       case "hello": {
+        const reconnecting = r.processes.size > 0;
+        for (const proc of r.processes.values()) proc.output = "";
         r.connected = true;
         r.appChannels = new Set(
           (msg.channels ?? [])
             .filter((c) => c.kind === "app" && isAppProcessName(c.name))
             .map((c) => c.name as string),
         );
+        if (reconnecting)
+          this.#emitProcess(id, { type: "snapshot", processes: this.processes(id) });
         this.#touch(id);
         this.#emitConnectivity(id, "connected");
         this.#notifyUpdate(id);
@@ -532,7 +555,7 @@ export class RuntimeHub {
         if (!a) return;
         const { terminalCount: count, terminalBusy: busy } = msg;
         const idle =
-          isBoundedInt(count, 8) && isBoundedInt(busy, count) && count === 0 && busy === 0;
+          isBoundedInt(count, 128) && isBoundedInt(busy, count) && count === 0 && busy === 0;
         const now = this.#now();
         if (!idle || !a.terminalsIdle) a.lastUse = now;
         a.terminalsIdle = idle;
@@ -849,6 +872,8 @@ export class RuntimeHub {
     });
     upstream.addEventListener("message", (ev) => {
       if (entry.closed) return;
+      if (socket.data.channel === "terminal" || socket.data.channel === "ssh")
+        this.#touchThrottled(entry.attemptID);
       try {
         if (typeof ev.data === "string") socket.sendText(ev.data);
         else if (ev.data instanceof ArrayBuffer) socket.sendBinary(new Uint8Array(ev.data));
@@ -856,15 +881,28 @@ export class RuntimeHub {
         upstream.close();
       }
     });
-    const finish = () => {
+    const safeCloseCode = (code: number) =>
+      code === 1000 ||
+      (code >= 3000 && code <= 4999) ||
+      (code >= 1001 && code <= 1003) ||
+      (code >= 1007 && code <= 1011)
+        ? code
+        : 1011;
+    const finish = (code: number, reason?: string) => {
+      if (entry.closed) return;
       entry.closed = true;
       this.#sockets.delete(socket);
       try {
-        socket.close(1000);
+        socket.close(code, reason || undefined);
       } catch {}
     };
-    upstream.addEventListener("close", finish);
-    upstream.addEventListener("error", finish);
+    upstream.addEventListener("close", (ev) => finish(safeCloseCode(ev.code), ev.reason));
+    upstream.addEventListener("error", () => {
+      try {
+        upstream.close();
+      } catch {}
+      finish(1011, "Runtime WebSocket error");
+    });
   }
 
   open(socket: WS) {
@@ -914,6 +952,8 @@ export class RuntimeHub {
   message(socket: WS, data: string | Buffer) {
     const entry = this.#sockets.get(socket);
     if (!entry || entry.closed) return;
+    if (socket.data.channel === "terminal" || socket.data.channel === "ssh")
+      this.#touchThrottled(entry.attemptID);
     const frame = typeof data === "string" ? data : new Uint8Array(data);
     if (entry.upstream?.readyState === WebSocket.OPEN) {
       entry.upstream.send(frame);

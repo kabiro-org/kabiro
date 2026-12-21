@@ -194,12 +194,15 @@ test(
         await lib.review(libId, mgr, [read.name]);
         const asgn: MCPAssignment = {
           connectionId: libId,
+          name: "Shared",
           tools: [read],
           required: true,
         };
-        await expect(conns.resolveAssignment(asgn, projectID, author)).rejects.toThrow(
-          "not been granted",
-        );
+        const checkUsable = () =>
+          database.db.transaction(async (tx) =>
+            lib.usableIn(tx, await lib.connectionIn(tx, libId), projectID, author),
+          );
+        await expect(checkUsable()).rejects.toThrow("not been granted");
         await lib.grant(libId, projectID, mgr, true);
         expect(
           await conns.call(
@@ -242,10 +245,10 @@ test(
         expect((await database.db.transaction((tx) => lib.connectionIn(tx, libId))).state).toBe(
           "reconnect",
         );
-        await expect(conns.resolveAssignment(asgn, projectID, author)).rejects.toThrow("Reconnect");
+        await expect(checkUsable()).rejects.toThrow("Reconnect");
         await lib.disconnect(libId, mgr);
         expect(stored.size).toBe(0);
-        await expect(conns.resolveAssignment(asgn, projectID, author)).rejects.toThrow("Reconnect");
+        await expect(checkUsable()).rejects.toThrow("Reconnect");
 
         // 3. OAuth PKCE, session-bound callbacks, refresh rotation, scope safety.
         const oid = uid();
@@ -378,7 +381,7 @@ test(
         await oconns.library.review(oid, mgr, [otool.name]);
         const oread = () =>
           oconns.call(
-            { connectionId: oid, tools: [otool], required: true },
+            { connectionId: oid, name: "OAuth", tools: [otool], required: true },
             "read_issue",
             { id: "7" },
             async () => {},

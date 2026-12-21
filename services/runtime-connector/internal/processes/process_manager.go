@@ -430,10 +430,18 @@ func (m *Manager) StopAll() {
 }
 
 func (m *Manager) Connect(emit func(protocol.Message)) {
+	m.mutex.Lock()
+	m.emit = emit
+	m.mutex.Unlock()
+	if emit != nil {
+		m.Replay(emit)
+	}
+}
+
+// Replay sends the current state and buffered output of every managed process
+// to emit only, without modifying the manager's live broadcast callback.
+func (m *Manager) Replay(emit func(protocol.Message)) {
 	if emit == nil {
-		m.mutex.Lock()
-		m.emit = nil
-		m.mutex.Unlock()
 		return
 	}
 	m.mutex.Lock()
@@ -454,14 +462,15 @@ func (m *Manager) Connect(emit func(protocol.Message)) {
 		}
 	}()
 	m.mutex.Lock()
-	m.emit = emit
+	states := make([]protocol.Message, len(procs))
 	replays := make([][]byte, len(procs))
 	for i, p := range procs {
+		states[i] = m.stateMessageLocked(p)
 		replays[i] = slices.Clone(p.recent.Data)
 	}
 	m.mutex.Unlock()
 	for i, p := range procs {
-		m.emitState(p.spec.Name)
+		emit(states[i])
 		if len(replays[i]) > 0 {
 			_, _ = protocol.WriteChunks(replays[i], processOutputMaxChunk, func(chunk []byte) error {
 				emit(protocol.Message{Type: "process-output", Process: p.spec.Name, Data: base64.StdEncoding.EncodeToString(chunk)})
@@ -471,14 +480,8 @@ func (m *Manager) Connect(emit func(protocol.Message)) {
 	}
 }
 
-func (m *Manager) emitState(name string) {
-	m.mutex.Lock()
-	p, emit := m.processes[name], m.emit
-	if p == nil {
-		m.mutex.Unlock()
-		return
-	}
-	msg := protocol.Message{Type: "process-state", Process: name, ProcessLabel: p.spec.Label, ProcessState: p.state}
+func (m *Manager) stateMessageLocked(p *managedProcess) protocol.Message {
+	msg := protocol.Message{Type: "process-state", Process: p.spec.Name, ProcessLabel: p.spec.Label, ProcessState: p.state}
 	if !p.startedAt.IsZero() {
 		msg.StartedAt = p.startedAt.Format(time.RFC3339Nano)
 	}
@@ -486,6 +489,17 @@ func (m *Manager) emitState(name string) {
 		code := *p.exitCode
 		msg.ExitCode = &code
 	}
+	return msg
+}
+
+func (m *Manager) emitState(name string) {
+	m.mutex.Lock()
+	p, emit := m.processes[name], m.emit
+	if p == nil {
+		m.mutex.Unlock()
+		return
+	}
+	msg := m.stateMessageLocked(p)
 	m.mutex.Unlock()
 	if emit != nil {
 		emit(msg)

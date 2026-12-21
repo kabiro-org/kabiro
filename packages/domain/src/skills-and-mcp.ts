@@ -322,6 +322,7 @@ export type MCPTool = z.infer<typeof mcpTool>;
 export type MCPRole = SkillRole;
 export type MCPAssignment = {
   connectionId: string;
+  name: string;
   tools: MCPTool[];
   required: boolean;
 };

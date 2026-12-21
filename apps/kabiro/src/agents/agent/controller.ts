@@ -868,6 +868,8 @@ export function createAgentController(
     input: BuildRunInput,
   ) => {
     if (closed) throw new Error("Agent controller is closed");
+    if (activeRuns.byChange(changeID))
+      throw new CommandError("conflict", "The Change Agent already owns active Build work");
     const { run, intent } = await prepareBuildRunIn(
       database,
       tx,
@@ -880,10 +882,15 @@ export function createAgentController(
       .update(ticket)
       .set({ deliveryState: "building", deliveryError: null, updatedAt: query`now()` })
       .where(eq(ticket.id, changeID));
-    if (!activeRuns.start(run))
-      throw new CommandError("conflict", "The Change Agent already owns active Build work");
-    pendingIntents.set(run.id, intent);
-    return run.id;
+    return {
+      turnId: run.id,
+      commit: () => {
+        if (closed) return;
+        if (!activeRuns.start(run))
+          throw new CommandError("conflict", "The Change Agent already owns active Build work");
+        pendingIntents.set(run.id, intent);
+      },
+    };
   };
   const startIn = (commandId: string, codingReasoning?: CodingReasoning): BuildRunInput => ({
     kind: "change-start",
@@ -962,10 +969,14 @@ export function createAgentController(
       userID: string,
       commandId: string,
       codingReasoning?: CodingReasoning,
-    ) => ({
-      turn: { id: await stageBuildIn(tx, changeID, userID, startIn(commandId, codingReasoning)) },
-      replayed: false,
-    }),
+    ) => {
+      const staged = await stageBuildIn(tx, changeID, userID, startIn(commandId, codingReasoning));
+      return {
+        turn: { id: staged.turnId },
+        commit: staged.commit,
+        replayed: false,
+      };
+    },
     prompt: (changeID: string, text: string, userID: string, commandId: string, repair = false) =>
       directBuild(changeID, userID, {
         kind: repair ? "change-repair" : "change-prompt",

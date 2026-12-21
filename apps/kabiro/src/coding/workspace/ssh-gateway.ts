@@ -76,6 +76,7 @@ export function createWorkspaceSSHGateway(services: {
   runtimeHub: {
     ready: (attemptID: string) => boolean;
     sourceConnected: (attemptID: string) => boolean;
+    revokeAccess?: (token: string) => void;
   };
   runtimeController: Parameters<typeof createEnsureWorkspaceReady>[2];
   runtimeAccess: {
@@ -217,6 +218,18 @@ export function createWorkspaceSSHGateway(services: {
         path: `${subPath}${search}`,
         accessToken: entry.accessToken,
       };
+    },
+    revoke(request: Request): Response {
+      prune();
+      if (!validSecret(request)) return json({ error: "Forbidden" }, 403);
+      const token = request.headers.get(STREAM_TOKEN_HEADER) ?? "";
+      const entry = pending.get(token);
+      if (entry) {
+        pending.delete(token);
+        services.runtimeAccess.revoke?.(entry.accessToken);
+        services.runtimeHub.revokeAccess?.(entry.accessToken);
+      }
+      return new Response(null, { status: 204 });
     },
     async startProcess(options: {
       httpPort: number;

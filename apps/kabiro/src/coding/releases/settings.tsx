@@ -134,8 +134,8 @@ export function ReleaseSettings(props: {
   });
 
   const run = (execute: () => Promise<string | undefined>) => {
-    const startScope = untrack(queryScope);
-    const isCurrent = () => !action.disposed() && untrack(queryScope) === startScope;
+    const startProject = props.projectID;
+    const isCurrent = () => !action.disposed() && props.active && props.projectID === startProject;
     void action.run(
       async () => {
         try {
@@ -710,26 +710,28 @@ export function ReleaseSettings(props: {
               closeDisabled={action.busy()}
               onClose={() => setConfirm(undefined)}
               footer={
-                confirm() && (
-                  <>
-                    <Button
-                      variant="quiet"
-                      size="md"
-                      disabled={action.busy()}
-                      onClick={() => setConfirm(undefined)}
-                    >
-                      {confirm()?.cancel}
-                    </Button>
-                    <Button
-                      variant="danger"
-                      size="md"
-                      disabled={action.busy()}
-                      onClick={() => confirm()?.onConfirm()}
-                    >
-                      {confirm()?.confirm}
-                    </Button>
-                  </>
-                )
+                <Show when={confirm()}>
+                  {(spec) => (
+                    <>
+                      <Button
+                        variant="quiet"
+                        size="md"
+                        disabled={action.busy()}
+                        onClick={() => setConfirm(undefined)}
+                      >
+                        {spec().cancel}
+                      </Button>
+                      <Button
+                        variant="danger"
+                        size="md"
+                        disabled={action.busy()}
+                        onClick={() => spec().onConfirm()}
+                      >
+                        {spec().confirm}
+                      </Button>
+                    </>
+                  )}
+                </Show>
               }
             >
               <p class="m-0 max-w-[72ch]">{confirm()?.body ?? ""}</p>

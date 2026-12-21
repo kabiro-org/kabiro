@@ -79,6 +79,8 @@ func (s *actorServer) serveSSHExec(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close()
+	s.notifySSHActivity(1)
+	defer s.notifySSHActivity(-1)
 	conn.SetReadLimit(actorMaxSSHMessage)
 	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 	mt, raw, err := conn.ReadMessage()
@@ -333,6 +335,8 @@ func (s *actorServer) serveSSHTCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer wsConn.Close()
+	s.notifySSHActivity(1)
+	defer s.notifySSHActivity(-1)
 	wsConn.SetReadLimit(actorMaxSSHMessage)
 	var writeMu sync.Mutex
 	var wg sync.WaitGroup

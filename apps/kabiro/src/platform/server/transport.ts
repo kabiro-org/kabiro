@@ -263,6 +263,11 @@ export function startKabiroTransport(app: KabiroApplication) {
         ? workspaceSSHGateway.authorize(req)
         : json({ error: "Workspace SSH gateway is unavailable" }, 404);
     }
+    if (url.pathname === "/internal/ssh-gateway/authorize" && req.method === "DELETE") {
+      return workspaceSSHGateway
+        ? workspaceSSHGateway.revoke(req)
+        : json({ error: "Workspace SSH gateway is unavailable" }, 404);
+    }
     return undefined;
   };
 

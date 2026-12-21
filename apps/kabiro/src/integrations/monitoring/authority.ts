@@ -70,7 +70,7 @@ async function resolveSharedAssignments(
       const tools = filterAllowedTools(conn.tools, conn.allowedTools);
       if (!tools.length)
         throw new CommandError("conflict", "Enable at least one source tool first");
-      out.push({ connectionId, tools, required });
+      out.push({ connectionId, name: def.content.name, tools, required });
     } catch (cause) {
       if (!skipOptional || !(cause instanceof CommandError) || required) throw cause;
     }

@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { Show } from "solid-js";
+import { children, Show } from "solid-js";
 import { t } from "../i18n/client";
 import {
   Dialog,
@@ -21,6 +21,7 @@ export function SettingsDialog(props: {
   children: JSX.Element;
   footer?: JSX.Element | undefined;
 }) {
+  const footer = children(() => props.footer);
   return (
     <Dialog
       open={props.open}
@@ -58,9 +59,9 @@ export function SettingsDialog(props: {
           <div class="settings-dialog-body grid min-h-0 flex-auto gap-4 overflow-y-auto overscroll-contain p-5 text-sm leading-[var(--leading-body)] max-[600px]:px-4 [&_form]:grid [&_form]:min-w-0 [&_form]:gap-4">
             {props.children}
           </div>
-          <Show when={props.footer}>
+          <Show when={footer()}>
             <footer class="settings-dialog-footer flex flex-none flex-wrap items-center justify-end gap-2 border-t border-line-subtle bg-subpane px-5 py-4 max-[600px]:px-4">
-              {props.footer}
+              {footer()}
             </footer>
           </Show>
         </Show>

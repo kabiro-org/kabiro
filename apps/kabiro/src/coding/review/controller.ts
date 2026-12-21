@@ -499,10 +499,14 @@ export function createVisualReviewController(
       ticketID: string,
       userID: string,
       raw: unknown,
-      admit: (tx: DbExecutor, text: string, commandID: string) => Promise<string>,
+      admit: (
+        tx: DbExecutor,
+        text: string,
+        commandID: string,
+      ) => Promise<string | { turnId: string; commit: () => void }>,
     ) {
       const input = dispatchPayloadInput.parse(raw);
-      return database.db.transaction(async (tx) => {
+      const committed = await database.db.transaction(async (tx) => {
         await reviewChangeIn(tx, ticketID, userID, true);
         const pending = pendingReviewThreads(await feedbackIn(tx, ticketID));
         if (!pending.length)
@@ -519,11 +523,15 @@ export function createVisualReviewController(
             }),
           ),
         ].join("\n\n");
-        const turnId = await admit(tx, text, input.commandId);
-        const run = activeRuns.get(turnId);
-        if (run) run.feedbackBatch = pending.map((i) => ({ id: i.id, version: i.version }));
-        return { turnId };
+        const admitted = await admit(tx, text, input.commandId);
+        return { admitted, pending };
       });
+      const turnId =
+        typeof committed.admitted === "string" ? committed.admitted : committed.admitted.turnId;
+      if (typeof committed.admitted !== "string") committed.admitted.commit();
+      const run = activeRuns.get(turnId);
+      if (run) run.feedbackBatch = committed.pending.map((i) => ({ id: i.id, version: i.version }));
+      return { turnId };
     },
   };
 }

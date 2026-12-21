@@ -279,7 +279,11 @@ export function createDeliveryController(
     ticketID: string,
     userID: string,
     impl: ImplementationAdmission,
-  ): Promise<{ changeID: string; defaultBranch?: { name: string; headSha: string } }> {
+  ): Promise<{
+    changeID: string;
+    defaultBranch?: { name: string; headSha: string };
+    commit?: () => void;
+  }> {
     if (!impl)
       throw new CommandError(
         "invalid",
@@ -309,8 +313,14 @@ export function createDeliveryController(
       const locked = await readCommissionableTicket(tx, ticketID);
       await ensureImplementationApprovalIn(tx, ticketID, locked.projectID, userID, impl);
       if (isActiveImpl(locked)) {
-        await impl.admitBuild(tx, ticketID);
-        return { changeID: ticketID, ...(defaultBranch ? { defaultBranch } : {}) };
+        const admitted = (await impl.admitBuild(tx, ticketID)) as
+          | { commit?: () => void }
+          | undefined;
+        return {
+          changeID: ticketID,
+          ...(defaultBranch ? { defaultBranch } : {}),
+          ...(admitted?.commit ? { commit: admitted.commit } : {}),
+        };
       }
       if (
         !defaultBranch ||
@@ -347,8 +357,12 @@ export function createDeliveryController(
           conversation: true,
         }),
       ]);
-      await impl.admitBuild(tx, ticketID);
-      return { changeID: ticketID, defaultBranch };
+      const admitted = (await impl.admitBuild(tx, ticketID)) as { commit?: () => void } | undefined;
+      return {
+        changeID: ticketID,
+        defaultBranch,
+        ...(admitted?.commit ? { commit: admitted.commit } : {}),
+      };
     });
   }
 
@@ -608,7 +622,12 @@ export function createDeliveryController(
       userID: string,
       implementation: ImplementationAdmission,
     ): Promise<TicketDeliverySummary | null> {
-      const { changeID, defaultBranch } = await commissionChange(ticketID, userID, implementation);
+      const { changeID, defaultBranch, commit } = await commissionChange(
+        ticketID,
+        userID,
+        implementation,
+      );
+      commit?.();
       const res = await activateBranch(changeID, defaultBranch);
       if (res === "retry" && !reconciler.isClosed()) reconciler.watch.retry(changeID);
       const view = await api.getLifecycle(changeID);

@@ -326,8 +326,9 @@ export function createMCPLibrary(database: MCPDatabase) {
           await usableIn(db, full, projectId, userId, row);
           assignments.push({
             connectionId: full.id,
-            required: choice.state === "required",
+            name: def.content.name,
             tools: filterAllowedTools(full.tools, full.allowedTools),
+            required: choice.state === "required",
           });
         }
         return assignments.sort((a, b) => a.connectionId.localeCompare(b.connectionId));

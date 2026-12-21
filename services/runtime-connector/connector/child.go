@@ -77,6 +77,7 @@ type actorServer struct {
 	lazyReady  map[string]bool
 	sshExecSem chan struct{}
 	sshTCPSem  chan struct{}
+	sshActive  atomic.Int32
 
 	subMu sync.Mutex
 	subs  map[chan protocol.Message]struct{}
@@ -110,6 +111,40 @@ func newActorServer(ctx context.Context, a protocol.Assignment, token string) *a
 		s.languages = language.NewManager(ctx, a)
 	}
 	return s
+}
+
+func (s *actorServer) terminalObservation() (protocol.Message, bool) {
+	sshCount := int(s.sshActive.Load())
+	if s.terminals == nil && sshCount == 0 {
+		return protocol.Message{}, false
+	}
+	var msg protocol.Message
+	if s.terminals != nil {
+		msg = s.terminals.Observation()
+	} else {
+		zero := 0
+		msg = protocol.Message{Type: "terminal-state", TerminalCount: &zero, TerminalBusy: &zero}
+	}
+	if sshCount > 0 {
+		count := sshCount
+		busy := sshCount
+		if msg.TerminalCount != nil {
+			count += *msg.TerminalCount
+		}
+		if msg.TerminalBusy != nil {
+			busy += *msg.TerminalBusy
+		}
+		msg.TerminalCount = &count
+		msg.TerminalBusy = &busy
+	}
+	return msg, true
+}
+
+func (s *actorServer) notifySSHActivity(delta int32) {
+	s.sshActive.Add(delta)
+	if msg, ok := s.terminalObservation(); ok {
+		s.broadcast(msg)
+	}
 }
 
 func (s *actorServer) broadcast(msg protocol.Message) {
@@ -283,10 +318,14 @@ func (s *actorServer) serveEvents(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.procs.Connect(s.broadcast)
-	s.commands.Reconnect()
-	if s.terminals != nil {
-		_ = writeSSE(s.terminals.Observation())
+	s.procs.Replay(func(m protocol.Message) {
+		_ = writeSSE(m)
+	})
+	s.commands.Replay(func(m protocol.Message) {
+		_ = writeSSE(m)
+	})
+	if msg, ok := s.terminalObservation(); ok {
+		_ = writeSSE(msg)
 	}
 
 	ticker := time.NewTicker(15 * time.Second)
@@ -302,8 +341,8 @@ func (s *actorServer) serveEvents(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case <-ticker.C:
-			if s.terminals != nil {
-				_ = writeSSE(s.terminals.Observation())
+			if msg, ok := s.terminalObservation(); ok {
+				_ = writeSSE(msg)
 			}
 			if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
 				return
