@@ -142,8 +142,8 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
           },
           {
             tMs: 8_000,
-            kind: "diff",
-            label: "Validation alert",
+            kind: "fill",
+            label: "Idempotency key",
             region: { x: 0.3, y: 0.35, width: 0.4, height: 0.1 },
           },
         ],
@@ -197,6 +197,14 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
     },
   });
 
+  await page.route(/\/api\/changes\/[^/]+\/review\/stills$/, async (route) => {
+    await route.fulfill({
+      status: 201,
+      contentType: "application/json",
+      body: JSON.stringify({ id: crypto.randomUUID(), page: "/checkout" }),
+    });
+  });
+
   await page.route(/\/api\/changes\/[^/]+\/review\/media\/[^/]+/, async (route) => {
     const range = route.request().headers()["range"];
     const total = SAMPLE_QA_WEBM.length;
@@ -238,6 +246,66 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
   await expect(
     reviewPanel.getByRole("button", { name: /Reject missing idempotency key/ }),
   ).toBeVisible();
+
+  // Verify Focus camera activates zoom on a cue with real region and toggles cleanly to Full.
+  const timeline = reviewPanel.getByRole("slider", { name: "QA timeline" });
+  const focusBtn = reviewPanel.getByRole("button", { name: "Toggle focus camera zoom" });
+  const cameraViewport = reviewPanel.locator(".review-camera-viewport");
+  await expect(focusBtn).toBeEnabled();
+  await expect(focusBtn).toHaveAttribute("aria-pressed", "true");
+  await expect(focusBtn).toHaveText("Focus");
+  await timeline.fill("2");
+  await expect(cameraViewport).toHaveAttribute("data-camera-mode", "focus");
+  await expect
+    .poll(async () => Number(await cameraViewport.getAttribute("data-camera-scale")))
+    .toBeGreaterThan(1.2);
+  await expect(cameraViewport).toHaveCSS("transform", /^matrix\(/);
+
+  await focusBtn.click();
+  await expect(focusBtn).toHaveAttribute("aria-pressed", "false");
+  await expect(focusBtn).toHaveText("Full");
+  await expect(cameraViewport).toHaveAttribute("data-camera-mode", "full");
+  await expect(cameraViewport).toHaveAttribute("data-camera-scale", "1.000");
+  await expect(cameraViewport).toHaveCSS("transform", "none");
+
+  await focusBtn.click();
+  await expect(focusBtn).toHaveAttribute("aria-pressed", "true");
+  await expect(focusBtn).toHaveText("Focus");
+  await expect
+    .poll(async () => Number(await cameraViewport.getAttribute("data-camera-scale")))
+    .toBeGreaterThan(1.2);
+
+  // Pin a frame comment while zoomed in and verify screen -> frame coordinate unprojection + popover placement.
+  await reviewPanel.getByRole("button", { name: "Comment", exact: true }).click();
+  const markOverlay = reviewPanel.getByRole("button", {
+    name: "Choose a point on the paused QA frame",
+  });
+  await expect(markOverlay).toBeVisible();
+  const overlayBox = await markOverlay.boundingBox();
+  expect(overlayBox).not.toBeNull();
+  await markOverlay.click({
+    position: {
+      x: Math.round((overlayBox?.width ?? 400) * 0.25),
+      y: Math.round((overlayBox?.height ?? 225) * 0.25),
+    },
+  });
+  const floatingComposer = reviewPanel.locator(".review-composer-placement.is-floating");
+  await expect(floatingComposer).toBeVisible();
+  const popoverBox = await floatingComposer.boundingBox();
+  const stageBox = await reviewPanel.locator(".review-stage-shell").boundingBox();
+  expect(popoverBox && stageBox && popoverBox.x >= stageBox.x).toBe(true);
+  await floatingComposer.getByRole("textbox").fill("Pinned while zoomed in.");
+  await floatingComposer.getByRole("button", { name: "Post comment", exact: true }).click();
+  await expect(reviewPanel.getByText("Pinned while zoomed in.")).toBeVisible();
+  const pinnedRows = await sql<
+    Array<{ annotation: { region?: { x: number; y: number } } | null }>
+  >`
+    SELECT annotation FROM kabiro.review_feedback WHERE ticket_id = ${ticketID}`;
+  const pinnedRegion = pinnedRows.find((r) => r.annotation?.region)?.annotation?.region;
+  expect(pinnedRegion).toBeDefined();
+  // At t=2s (cue region x=0.45,y=0.55,w=0.14,h=0.06 -> scale=2, tx=-0.54, ty=-0.66), screen (0.25,0.25) unprojects to (0.395,0.455).
+  expect(pinnedRegion?.x).toBeCloseTo(0.395, 1);
+  expect(pinnedRegion?.y).toBeCloseTo(0.455, 1);
 
   // Cycle playback speed.
   const speedBtn = reviewPanel.getByRole("button", { name: /Playback speed/i });

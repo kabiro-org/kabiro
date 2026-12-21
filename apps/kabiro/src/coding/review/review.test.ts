@@ -1,5 +1,15 @@
 import { describe, expect, test } from "bun:test";
+import type { ReviewCue } from "#domain/review";
 import { loadLocaleDictionary, setLocalePreference, t } from "../../app/i18n/client";
+import {
+  evaluateFocusCamera,
+  focusTransformStyle,
+  hasFocusCues,
+  IDENTITY_POSE,
+  poseForRegion,
+  projectFocusPoint,
+  unprojectFocusPoint,
+} from "./focus-camera";
 import { createReviewMediaRoutes } from "./media-routes";
 import * as PS from "./panel-state";
 import { createBridgeSession, previewBridge } from "./preview-bridge";
@@ -435,5 +445,56 @@ describe("parseUnifiedPatch, formatCodeCommentBody & codeLanguageForPath", () =>
     ["Makefile", undefined],
   ] as const)("codeLanguageForPath(%s) -> %s", (path, expected) => {
     expect(PS.codeLanguageForPath(path)).toBe(expected);
+  });
+});
+
+describe("focus review camera", () => {
+  const cues: ReviewCue[] = [
+    {
+      tMs: 2_000,
+      kind: "click",
+      region: { x: 0.45, y: 0.55, width: 0.14, height: 0.06 },
+    },
+    {
+      tMs: 7_000,
+      kind: "fill",
+      region: { x: 0.02, y: 0.02, width: 0.2, height: 0.08 },
+    },
+    { tMs: 8_000, kind: "navigate", label: "/done" },
+  ];
+
+  test.each([
+    ["before lead-in stays wide", 1_000, true, false, 1, false],
+    ["mid lead-in ramps smoothly", 1_775, true, false, 1.5, false],
+    ["on click cue holds zoom with ripple", 2_100, true, false, 2, true],
+    ["reduced motion holds zoom without ripple", 2_100, true, true, 2, false],
+    ["idle span relaxes back to full frame", 5_000, true, false, 1, false],
+    ["edge region stays clamped within viewport", 7_100, true, false, 2, false],
+    ["navigate cue relaxes back to wide view", 8_700, true, false, 1, false],
+    ["full mode disables zoom and ripple", 2_100, false, false, 1, false],
+  ] as const)("%s (tMs=%d)", (_label, tMs, enabled, reducedMotion, expectedScale, expectRipple) => {
+    const frame = evaluateFocusCamera(cues, tMs, enabled, reducedMotion);
+    expect(frame.pose.scale).toBeCloseTo(expectedScale, 2);
+    expect(frame.pose.tx).toBeLessThanOrEqual(0);
+    expect(frame.pose.tx).toBeGreaterThanOrEqual(1 - frame.pose.scale - 1e-9);
+    expect(frame.pose.ty).toBeLessThanOrEqual(0);
+    expect(frame.pose.ty).toBeGreaterThanOrEqual(1 - frame.pose.scale - 1e-9);
+    expect(Boolean(frame.ripple)).toBe(expectRipple);
+  });
+
+  test("unprojects and projects coordinates accurately when zoomed in and skips oversized regions", () => {
+    expect(hasFocusCues(cues)).toBe(true);
+    expect(hasFocusCues([{ tMs: 100, kind: "navigate", label: "/" }])).toBe(false);
+    expect(poseForRegion({ x: 0.05, y: 0.05, width: 0.9, height: 0.8 })).toEqual(IDENTITY_POSE);
+    expect(focusTransformStyle(IDENTITY_POSE)).toBe("none");
+
+    const zoomed = evaluateFocusCamera(cues, 2_100, true, false).pose;
+    expect(focusTransformStyle(zoomed)).toMatch(
+      /^translate\(-[\d.]+%, -[\d.]+%\) scale\(2\.0000\)$/,
+    );
+    const screen = projectFocusPoint(zoomed, 0.52, 0.58);
+    const roundTrip = unprojectFocusPoint(zoomed, screen.x, screen.y);
+    expect(roundTrip.x).toBeCloseTo(0.52, 5);
+    expect(roundTrip.y).toBeCloseTo(0.58, 5);
   });
 });

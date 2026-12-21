@@ -95,6 +95,11 @@ export function ReviewPlayerControls(props: {
     ready: boolean;
     speed: ReviewPlaybackSpeed;
   };
+  focus: {
+    available: boolean;
+    enabled: boolean;
+    onToggle(): void;
+  };
   comment: {
     enabled: boolean;
     disabled: boolean;
@@ -232,6 +237,19 @@ export function ReviewPlayerControls(props: {
         >
           {reviewTime(pb().time, precise())} <span>/ {reviewTime(pb().duration, precise())}</span>
         </span>
+        <Show when={props.focus.available}>
+          <button
+            type="button"
+            class={`review-focus-toggle ms-0.5 ${TRANSPORT_PILL}`}
+            aria-label={t("workspace.playerFocusToggleAria")}
+            aria-pressed={props.focus.enabled ? "true" : "false"}
+            title={t("workspace.playerFocusToggleAria")}
+            disabled={!pb().ready}
+            onClick={() => props.focus.onToggle()}
+          >
+            {t(props.focus.enabled ? "workspace.playerFocusMode" : "workspace.playerFullMode")}
+          </button>
+        </Show>
         <button
           type="button"
           class={`review-speed-toggle ms-0.5 tabular-nums ${TRANSPORT_PILL}`}

@@ -508,15 +508,15 @@ export function ReviewPanel(props: {
                                 position: p.position,
                                 capture,
                               })),
-                            onSelectFramePoint: (x, y, rect) =>
+                            onSelectFramePoint: (x, y, rect, screenPoint) =>
                               setComposerPhase((p) => ({
                                 kind: "open",
                                 position: calculatePopoverPosition(
                                   stageShell?.getBoundingClientRect() ??
                                     surface?.getBoundingClientRect(),
                                   rect,
-                                  x,
-                                  y,
+                                  screenPoint?.x ?? x,
+                                  screenPoint?.y ?? y,
                                 ),
                                 capture: p.capture
                                   ? { ...p.capture, region: { x, y, width: 0.001, height: 0.001 } }

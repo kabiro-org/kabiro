@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"image/jpeg"
+	"math"
 	"net/url"
 	"regexp"
 	"strings"
@@ -50,9 +51,17 @@ type browserMCPReply struct {
 	Error  json.RawMessage `json:"error"`
 }
 
+type browserRegion struct {
+	X      float64 `json:"x"`
+	Y      float64 `json:"y"`
+	Width  float64 `json:"width"`
+	Height float64 `json:"height"`
+}
+
 type browserToolDispatch struct {
-	Name, App, PagePath string
-	Arguments           map[string]any
+	Name, App, PagePath, Selector string
+	Width, Height                 int
+	Arguments                     map[string]any
 }
 
 func decodeBrowserRuntimeRequest(msg protocol.Message, a protocol.Assignment, checkLease bool) (RuntimeRequest, error) {
@@ -100,6 +109,11 @@ func browserObservedPage(raw json.RawMessage, app string) string {
 			Data struct {
 				URL string `json:"url"`
 			} `json:"data"`
+			Response struct {
+				Data struct {
+					URL string `json:"url"`
+				} `json:"data"`
+			} `json:"response"`
 		} `json:"structuredContent"`
 	}
 	if json.Unmarshal(raw, &result) != nil {
@@ -108,6 +122,9 @@ func browserObservedPage(raw json.RawMessage, app string) string {
 	addr := result.Structured.URL
 	if addr == "" {
 		addr = result.Structured.Data.URL
+	}
+	if addr == "" {
+		addr = result.Structured.Response.Data.URL
 	}
 	parsed, err := url.Parse(addr)
 	if err != nil || parsed.Scheme != "http" || parsed.Host != app+".kabiro.invalid" || parsed.User != nil {
@@ -165,16 +182,16 @@ func resolveBrowserTool(channels []protocol.Channel, pageOpened bool, call ToolC
 		if ref == "" {
 			return browserToolDispatch{}, denied
 		}
-		return browserToolDispatch{Name: "agent_browser_click", Arguments: map[string]any{"selector": ref}}, nil
+		return browserToolDispatch{Name: "agent_browser_click", Selector: ref, Arguments: map[string]any{"selector": ref}}, nil
 	case "browser_fill":
 		if ref == "" {
 			return browserToolDispatch{}, denied
 		}
-		return browserToolDispatch{Name: "agent_browser_fill", Arguments: map[string]any{"selector": ref, "text": args.Value}}, nil
+		return browserToolDispatch{Name: "agent_browser_fill", Selector: ref, Arguments: map[string]any{"selector": ref, "text": args.Value}}, nil
 	case "browser_wait":
 		return browserToolDispatch{Name: "agent_browser_wait_for_text", Arguments: map[string]any{"text": args.Text}}, nil
 	case "browser_resize":
-		return browserToolDispatch{Name: "agent_browser_set_viewport", Arguments: map[string]any{"width": args.Width, "height": args.Height}}, nil
+		return browserToolDispatch{Name: "agent_browser_set_viewport", Width: args.Width, Height: args.Height, Arguments: map[string]any{"width": args.Width, "height": args.Height}}, nil
 	case "browser_press_key":
 		return browserToolDispatch{Name: "agent_browser_press", Arguments: map[string]any{"key": args.Key}}, nil
 	default:
@@ -187,6 +204,71 @@ type browserMCPContent struct {
 	Content         []browserMCPItem `json:"content"`
 	Page            string           `json:"page,omitempty"`
 	RecordingTimeMS *int64           `json:"recordingTimeMs,omitempty"`
+	Region          *browserRegion   `json:"region,omitempty"`
+}
+
+func normalizeElementRegion(raw json.RawMessage, viewportW, viewportH int) *browserRegion {
+	if viewportW <= 0 || viewportH <= 0 {
+		return nil
+	}
+	type rawBox struct {
+		X      float64 `json:"x"`
+		Y      float64 `json:"y"`
+		Width  float64 `json:"width"`
+		Height float64 `json:"height"`
+	}
+	type boxContainer struct {
+		rawBox
+		Box *rawBox `json:"box"`
+	}
+	var env struct {
+		IsError    bool `json:"isError"`
+		Structured struct {
+			boxContainer
+			Data     *boxContainer `json:"data"`
+			Response struct {
+				Data *boxContainer `json:"data"`
+			} `json:"response"`
+		} `json:"structuredContent"`
+	}
+	if json.Unmarshal(raw, &env) != nil || env.IsError {
+		return nil
+	}
+	pick := func(c *boxContainer) *rawBox {
+		if c == nil {
+			return nil
+		}
+		if c.Box != nil && c.Box.Width > 0 && c.Box.Height > 0 {
+			return c.Box
+		}
+		if c.Width > 0 && c.Height > 0 {
+			return &c.rawBox
+		}
+		return nil
+	}
+	var b *rawBox
+	for _, cand := range []*boxContainer{env.Structured.Response.Data, env.Structured.Data, &env.Structured.boxContainer} {
+		if b = pick(cand); b != nil {
+			break
+		}
+	}
+	if b == nil || math.IsNaN(b.X) || math.IsNaN(b.Y) || math.IsNaN(b.Width) || math.IsNaN(b.Height) ||
+		math.IsInf(b.X, 0) || math.IsInf(b.Y, 0) || math.IsInf(b.Width, 0) || math.IsInf(b.Height, 0) {
+		return nil
+	}
+	vw, vh := float64(viewportW), float64(viewportH)
+	x1, y1 := max(0.0, min(vw, b.X)), max(0.0, min(vh, b.Y))
+	x2, y2 := max(0.0, min(vw, b.X+b.Width)), max(0.0, min(vh, b.Y+b.Height))
+	if x2 <= x1 || y2 <= y1 {
+		return nil
+	}
+	round4 := func(v float64) float64 { return math.Round(v*10000) / 10000 }
+	nx, ny := round4(x1/vw), round4(y1/vh)
+	nw, nh := min(round4((x2-x1)/vw), round4(1-nx)), min(round4((y2-y1)/vh), round4(1-ny))
+	if nw <= 0 || nh <= 0 {
+		return nil
+	}
+	return &browserRegion{X: nx, Y: ny, Width: nw, Height: nh}
 }
 
 type browserMCPItem struct {
@@ -202,7 +284,7 @@ func boundBrowserResult(name string, raw []byte) (browserMCPContent, error) {
 	if len(raw) > 3<<20 || json.Unmarshal(raw, &result) != nil || len(result.Content) == 0 || len(result.Content) > 16 {
 		return browserMCPContent{}, invalid
 	}
-	result.Page, result.RecordingTimeMS = "", nil
+	result.Page, result.RecordingTimeMS, result.Region = "", nil, nil
 	remaining, images := 32<<10, 0
 	if name == "browser_console" {
 		remaining = 8 << 10

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { codingReasoningInput } from "./models";
+import { reviewRegion } from "./review";
 import {
   buildToolCatalogue,
   isoTimestamp,
@@ -88,6 +89,7 @@ export const buildBrowserResultInput = z.strictObject({
       observedAt: isoTimestamp,
       recordingTimeMs: nonNegInt.optional(),
       page: nonEmpty(2_048).optional(),
+      region: reviewRegion.optional(),
     })
     .optional(),
   content: z

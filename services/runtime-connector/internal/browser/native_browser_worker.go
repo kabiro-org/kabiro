@@ -26,10 +26,12 @@ const (
 	browserProxyAddr      = "127.0.0.1:3128"
 	agentBrowserBinary    = "/usr/local/bin/agent-browser"
 	browserMCPVersion     = "0.45.1"
-	browserMCPProfiles    = "core,debug,mobile"
+	browserMCPProfiles    = "all"
 	browserRecordingFile  = "kabiro-review.webm"
 	browserRecordingLimit = 96 << 20
 	recordingFPS          = 15
+	defaultViewportWidth  = 1280
+	defaultViewportHeight = 720
 )
 
 var commonChromeFlags = []string{
@@ -95,6 +97,8 @@ type nativeBrowserWorker struct {
 	sequence         int
 	pageOpened       bool
 	app, pagePath    string
+	viewportWidth    int
+	viewportHeight   int
 	closed           atomic.Bool
 	recordingStarted time.Time
 	recordingEnded   time.Time
@@ -228,6 +232,26 @@ func (w *nativeBrowserWorker) start() error {
 	return nil
 }
 
+func (w *nativeBrowserWorker) viewportSize() (int, int) {
+	vw, vh := w.viewportWidth, w.viewportHeight
+	if vw <= 0 || vh <= 0 {
+		return defaultViewportWidth, defaultViewportHeight
+	}
+	return vw, vh
+}
+
+func (w *nativeBrowserWorker) captureElementRegion(ctx context.Context, selector string) *browserRegion {
+	raw, err := w.rpc(ctx, "tools/call", map[string]any{
+		"name":      "agent_browser_get_box",
+		"arguments": map[string]any{"selector": selector},
+	})
+	if err != nil {
+		return nil
+	}
+	vw, vh := w.viewportSize()
+	return normalizeElementRegion(raw, vw, vh)
+}
+
 func (w *nativeBrowserWorker) call(scope RuntimeRequest) (string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -257,6 +281,10 @@ func (w *nativeBrowserWorker) call(scope RuntimeRequest) (string, error) {
 		return "", err
 	}
 	startPos := w.activeRecordingPosMS()
+	var region *browserRegion
+	if startPos != nil && dispatch.Selector != "" && scope.Call.Name == "browser_click" {
+		region = w.captureElementRegion(bounded, dispatch.Selector)
+	}
 	raw, err := w.rpc(bounded, "tools/call", map[string]any{"name": dispatch.Name, "arguments": dispatch.Arguments})
 	if err != nil {
 		w.abort()
@@ -278,13 +306,19 @@ func (w *nativeBrowserWorker) call(scope RuntimeRequest) (string, error) {
 		encoded, err := json.Marshal(result)
 		return string(encoded), err
 	}
+	if startPos != nil && dispatch.Selector != "" && scope.Call.Name == "browser_fill" {
+		region = w.captureElementRegion(bounded, dispatch.Selector)
+	}
 	if scope.Call.Name == "browser_open" {
 		w.pageOpened, w.app, w.pagePath = true, dispatch.App, dispatch.PagePath
+	}
+	if scope.Call.Name == "browser_resize" && dispatch.Width > 0 && dispatch.Height > 0 {
+		w.viewportWidth, w.viewportHeight = dispatch.Width, dispatch.Height
 	}
 	if page := browserObservedPage(raw, w.app); page != "" {
 		w.pagePath = page
 	}
-	result.Page, result.RecordingTimeMS = w.pagePath, startPos
+	result.Page, result.RecordingTimeMS, result.Region = w.pagePath, startPos, region
 	if result.RecordingTimeMS == nil {
 		result.RecordingTimeMS = w.activeRecordingPosMS()
 	}

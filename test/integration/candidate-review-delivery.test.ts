@@ -548,13 +548,23 @@ describe("Candidate review, visual review, integration, delivery & verification 
         });
 
         const recActions: string[] = [];
+        const clickRegion = { x: 0.42, y: 0.55, width: 0.14, height: 0.06 };
+        const fillRegion = { x: 0.25, y: 0.3, width: 0.32, height: 0.05 };
         f.hub.parentOperation = async (_a, op) => {
           recActions.push(op.action);
           const scope = JSON.parse(String(op["data"]));
-          if (op.action === "browser-call")
+          if (op.action === "browser-call") {
+            const callName = scope.call?.name as string | undefined;
             return {
               data: JSON.stringify({
                 content: [{ type: "text", text: "App" }],
+                ...(callName === "browser_click"
+                  ? { recordingTimeMs: 420, region: clickRegion, page: "/submitted" }
+                  : callName === "browser_fill"
+                    ? { recordingTimeMs: 850, region: fillRegion }
+                    : callName === "browser_open" && scope.call?.arguments?.path === "/checkout"
+                      ? { recordingTimeMs: 1200, page: "/checkout" }
+                      : {}),
                 structuredContent: {
                   sessionId: scope.sessionId,
                   turnId: scope.turnId,
@@ -567,10 +577,13 @@ describe("Candidate review, visual review, integration, delivery & verification 
                 },
               }),
             };
+          }
           if (op.action === "browser-recording-start")
-            return { data: JSON.stringify({ startedAt: new Date().toISOString() }) };
+            return {
+              data: JSON.stringify({ startedAt: new Date(Date.now() + 1_000).toISOString() }),
+            };
           if (op.action === "browser-recording-finish")
-            return { data: JSON.stringify({ bytes: webmHeader.length, durationMs: 1000 }) };
+            return { data: JSON.stringify({ bytes: webmHeader.length, durationMs: 1500 }) };
           if (op.action === "browser-recording-download")
             return { data: webmHeader.toString("base64") };
           return {};
@@ -582,11 +595,26 @@ describe("Candidate review, visual review, integration, delivery & verification 
           "auth",
         );
         await browser.call(auth.session, { name: "browser_open", arguments: { app: "app" } });
+        await browser.call(auth.session, { name: "browser_click", arguments: { uid: "@e2" } });
+        await browser.call(auth.session, {
+          name: "browser_fill",
+          arguments: { uid: "@e3", value: "demo" },
+        });
+        await browser.call(auth.session, {
+          name: "browser_open",
+          arguments: { app: "app", path: "/checkout" },
+        });
         await browser.finishTurnRecording(turn.id);
         await browser.closeTurn(turn.id);
         expect(recActions).toEqual(
           expect.arrayContaining(["browser-recording-start", "browser-recording-finish"]),
         );
+        expect((await visual.get(f.changeID, f.userID)).cues).toEqual([
+          { tMs: 420, kind: "click", region: clickRegion },
+          { tMs: 540, kind: "navigate", label: "/submitted" },
+          { tMs: 850, kind: "fill", region: fillRegion },
+          { tMs: 1200, kind: "navigate", label: "/checkout" },
+        ]);
 
         // 3. Repair turn binds verification_read strictly to exact failed job + bootstrap/promotion retries.
         await sql`UPDATE kabiro.verification SET review_state='incomplete', updated_at=now() WHERE review_id=${f.reviewID}`;

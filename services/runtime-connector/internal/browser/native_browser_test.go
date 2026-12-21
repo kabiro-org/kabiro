@@ -173,6 +173,53 @@ func TestNativeBrowserGatewayWorkerRecordingAndTools(t *testing.T) {
 	enc, _ := json.Marshal(map[string]any{"content": []any{map[string]string{"type": "text", "text": strings.Repeat("ä", 20000)}}})
 	bCon, err := boundBrowserResult("browser_console", enc)
 	testutil.Check(t, err == nil && len(bCon.Content[0].Text) <= 8<<10 && utf8.ValidString(bCon.Content[0].Text), "trunc")
+
+	// Element bounding box capture: skipped when not recording, active during recording.
+	bw, bwb, bin := unitWorker(t, true)
+	bsc := bwb.Scope
+	bsc.ExpiresAt = time.Now().Add(20 * time.Second)
+	bw.responses <- browserMCPReply{ID: 1, Result: json.RawMessage(`{"content":[{"type":"text","text":"Clicked"}]}`)}
+	bsc.Call = ToolCall{Name: "browser_click", Arguments: json.RawMessage(`{"uid":"@e4"}`)}
+	noRecResp := bw.handle(context.Background(), unitOp(bwb, bsc, "browser-call"))
+	var noRecRes browserMCPContent
+	testutil.Check(t, noRecResp.Error == "" && json.Unmarshal([]byte(noRecResp.Data), &noRecRes) == nil &&
+		noRecRes.Region == nil && !strings.Contains(bin.String(), "agent_browser_get_box"), noRecRes)
+
+	// Start recording: click captures box before clicking; fill captures box after fill scrolls into view.
+	bw.recordingStarted = time.Now().Add(-time.Second)
+	bw.responses <- browserMCPReply{ID: 2, Result: json.RawMessage(`{"content":[{"type":"text","text":"box"}],"structuredContent":{"response":{"success":true,"data":{"x":640,"y":360,"width":128,"height":72}}}}`)}
+	bw.responses <- browserMCPReply{ID: 3, Result: json.RawMessage(`{"content":[{"type":"text","text":"Clicked"}]}`)}
+	bsc.Call = ToolCall{Name: "browser_click", Arguments: json.RawMessage(`{"uid":"@e4"}`)}
+	clickResp := bw.handle(context.Background(), unitOp(bwb, bsc, "browser-call"))
+	var clickRes browserMCPContent
+	testutil.Check(t, clickResp.Error == "" && json.Unmarshal([]byte(clickResp.Data), &clickRes) == nil &&
+		clickRes.Region != nil && *clickRes.Region == (browserRegion{X: 0.5, Y: 0.5, Width: 0.1, Height: 0.1}) &&
+		strings.Contains(bin.String(), "agent_browser_get_box"), clickRes)
+
+	// Resize viewport and fill an element partially outside the viewport; fill runs before get_box and clips to [0..1].
+	bw.responses <- browserMCPReply{ID: 4, Result: json.RawMessage(`{"content":[{"type":"text","text":"Resized"}]}`)}
+	bsc.Call = ToolCall{Name: "browser_resize", Arguments: json.RawMessage(`{"width":400,"height":500}`)}
+	resizeResp := bw.handle(context.Background(), unitOp(bwb, bsc, "browser-call"))
+	testutil.Check(t, resizeResp.Error == "", resizeResp)
+
+	bin.Reset()
+	bw.responses <- browserMCPReply{ID: 5, Result: json.RawMessage(`{"content":[{"type":"text","text":"Filled"}]}`)}
+	bw.responses <- browserMCPReply{ID: 6, Result: json.RawMessage(`{"content":[{"type":"text","text":"box"}],"structuredContent":{"response":{"success":true,"data":{"x":-20,"y":400,"width":120,"height":150}}}}`)}
+	bsc.Call = ToolCall{Name: "browser_fill", Arguments: json.RawMessage(`{"uid":"e7","value":"hello"}`)}
+	fillResp := bw.handle(context.Background(), unitOp(bwb, bsc, "browser-call"))
+	var fillRes browserMCPContent
+	fillSent := bin.String()
+	testutil.Check(t, fillResp.Error == "" && json.Unmarshal([]byte(fillResp.Data), &fillRes) == nil &&
+		fillRes.Region != nil && *fillRes.Region == (browserRegion{X: 0, Y: 0.8, Width: 0.25, Height: 0.2}) &&
+		strings.Index(fillSent, "agent_browser_fill") < strings.Index(fillSent, "agent_browser_get_box"), fillRes)
+
+	// If get_box returns an error, click still succeeds with nil Region.
+	bw.responses <- browserMCPReply{ID: 7, Result: json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"no box"}]}`)}
+	bw.responses <- browserMCPReply{ID: 8, Result: json.RawMessage(`{"content":[{"type":"text","text":"Clicked"}]}`)}
+	bsc.Call = ToolCall{Name: "browser_click", Arguments: json.RawMessage(`{"uid":"@e9"}`)}
+	fallbackResp := bw.handle(context.Background(), unitOp(bwb, bsc, "browser-call"))
+	var fallbackRes browserMCPContent
+	testutil.Check(t, fallbackResp.Error == "" && json.Unmarshal([]byte(fallbackResp.Data), &fallbackRes) == nil && fallbackRes.Region == nil, fallbackRes)
 }
 
 func TestNativeBrowserPeerRelayProxyAndBinary(t *testing.T) {

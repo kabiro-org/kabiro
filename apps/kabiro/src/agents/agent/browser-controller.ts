@@ -10,6 +10,7 @@ import {
   buildBrowserResultInput,
 } from "#domain/agent-execution";
 import { deterministicUuid } from "#domain/digests";
+import { type ReviewCue, reviewRegion } from "#domain/review";
 import {
   RuntimeParentOperationError,
   runtimeBuildBrowserToken,
@@ -46,9 +47,12 @@ type BrowserSession = {
   state: "active" | "closed";
   app?: string;
   pagePath?: string;
+  recordingStartedAtMs?: number;
+  cues?: ReviewCue[];
 };
 type BrowserAction = "browser-call" | "browser-recording-start" | "browser-recording-finish";
 
+const MAX_RECORDING_CUES = 256;
 const LIVE_RECORDING_STATES: Array<"intended" | "recording"> = ["intended", "recording"];
 const REOPENABLE_PARENT =
   /^browser (?:session|execution authority ended|control connection ended|tool exceeded)/;
@@ -64,8 +68,45 @@ const workerResultInput = z.strictObject({
   content: buildBrowserResultInput.shape.content,
   page: z.string().min(1).max(2_048).optional(),
   recordingTimeMs: z.number().int().nonnegative().optional(),
+  region: reviewRegion.optional(),
   structuredContent: buildBrowserResultInput.shape.structuredContent,
 });
+
+function recordCue(
+  session: BrowserSession,
+  call: BuildBrowserCall,
+  result: z.output<typeof workerResultInput>,
+  previousPage: string | undefined,
+) {
+  if (session.recordingStartedAtMs === undefined) return;
+  if (!session.cues) session.cues = [];
+  const cues = session.cues;
+  if (cues.length >= MAX_RECORDING_CUES) return;
+  const tMs =
+    result.recordingTimeMs ?? Math.max(0, Math.round(Date.now() - session.recordingStartedAtMs));
+  if (call.name === "browser_click" || call.name === "browser_fill") {
+    cues.push({
+      tMs,
+      kind: call.name === "browser_click" ? "click" : "fill",
+      ...(result.region ? { region: result.region } : {}),
+    });
+    if (
+      call.name === "browser_click" &&
+      result.page &&
+      previousPage &&
+      result.page !== previousPage &&
+      cues.length < MAX_RECORDING_CUES
+    )
+      cues.push({ tMs: tMs + 120, kind: "navigate", label: result.page.slice(0, 80) });
+    return;
+  }
+  if (call.name === "browser_open") {
+    cues.push({ tMs, kind: "navigate", label: (call.arguments.path ?? "/").slice(0, 80) });
+    return;
+  }
+  if (result.page && previousPage && result.page !== previousPage)
+    cues.push({ tMs, kind: "navigate", label: result.page.slice(0, 80) });
+}
 
 const buildOperationPayload = (
   session: BrowserSession,
@@ -175,7 +216,11 @@ export function createBuildBrowserController(
         .set({ state: "recording", createdAt: query`${started.startedAt}::timestamptz` })
         .where(and(eq(reviewMedia.id, id), eq(reviewMedia.state, "intended")))
         .returning({ ticketId: reviewMedia.ticketId });
-      if (recording) await notifyChangeById(database.db, recording.ticketId);
+      if (recording) {
+        session.recordingStartedAtMs = Date.parse(started.startedAt);
+        session.cues ??= [];
+        await notifyChangeById(database.db, recording.ticketId);
+      }
     } catch (cause) {
       reportFailure("browser.recording-start")(cause);
       if (id)
@@ -219,7 +264,7 @@ export function createBuildBrowserController(
       );
       signal?.throwIfAborted();
       await database.db.transaction((tx) =>
-        media.complete(proof, manifest.durationMs, tx, manifest.note),
+        media.complete(proof, manifest.durationMs, tx, manifest.note, session.cues),
       );
     } catch (cause) {
       reportFailure("browser.recording-finish")(cause);
@@ -290,9 +335,11 @@ export function createBuildBrowserController(
       };
     }
 
+    const previousPage = session.pagePath;
     if (call.name === "browser_open")
       [session.app, session.pagePath] = [call.arguments.app, call.arguments.path ?? "/"];
     if (result.page) session.pagePath = result.page;
+    recordCue(session, call, result, previousPage);
     const baseContext = inspectPromise ? await inspectPromise : result.structuredContent;
     if (!baseContext)
       throw new CommandError("conflict", "Browser returned an invalid observation schema");
@@ -303,6 +350,7 @@ export function createBuildBrowserController(
         changeId: session.changeID,
         ...(session.pagePath && { page: session.pagePath }),
         ...(result.recordingTimeMs !== undefined && { recordingTimeMs: result.recordingTimeMs }),
+        ...(result.region && { region: result.region }),
       },
     });
     if (call.name === "browser_open") await beginRecording(session);

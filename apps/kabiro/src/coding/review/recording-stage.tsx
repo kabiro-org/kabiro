@@ -3,6 +3,13 @@ import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { ReviewFeedback, VisualReview } from "#domain/review";
 import { t } from "../../app/i18n/client";
 import {
+  evaluateFocusCamera,
+  focusTransformStyle,
+  hasFocusCues,
+  projectFocusPoint,
+  unprojectFocusPoint,
+} from "./focus-camera";
+import {
   nextPlaybackSpeed,
   type PanelReviewCapture,
   type RecordingMediaState,
@@ -100,7 +107,12 @@ export function RecordingStage(props: {
     onSelectedScenario(id: string): void;
     onOpenComposer(): void;
     onCapturedFrame(capture: PanelReviewCapture): void;
-    onSelectFramePoint(x: number, y: number, rect: DOMRect): void;
+    onSelectFramePoint(
+      x: number,
+      y: number,
+      rect: DOMRect,
+      screenPoint?: { x: number; y: number },
+    ): void;
     onFocusFeedback(item: ReviewFeedback): void;
     onError(message: string): void;
     onStageReady(handle: RecordingStageHandle | undefined): void;
@@ -118,6 +130,11 @@ export function RecordingStage(props: {
     };
   });
   const [speed, setSpeed] = createSignal<ReviewPlaybackSpeed>(readPlaybackSpeed());
+  const [focusMode, setFocusMode] = createSignal(true);
+  const [cameraTimeMs, setCameraTimeMs] = createSignal(() => {
+    recordingIdentity();
+    return 0;
+  });
   let video: HTMLVideoElement | undefined;
   let commentButton: HTMLButtonElement | undefined;
 
@@ -129,11 +146,35 @@ export function RecordingStage(props: {
     const s = media();
     return s.kind === "ready" ? s.paused : true;
   };
+  const focusAvailable = createMemo(() => hasFocusCues(props.view.cues));
+  const reducedMotion = () =>
+    typeof window !== "undefined" &&
+    Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
+  const camera = createMemo(() =>
+    evaluateFocusCamera(
+      props.view.cues,
+      cameraTimeMs(),
+      focusAvailable() && focusMode(),
+      reducedMotion(),
+    ),
+  );
+
+  onSettled(() => {
+    if (paused() || !focusAvailable() || !focusMode() || reducedMotion()) return;
+    let frame = 0;
+    const tick = () => {
+      if (video) setCameraTimeMs(video.currentTime * 1000);
+      frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  });
 
   const syncPlayhead = () => {
     if (!video) return;
     const cur = video.currentTime ?? 0;
     setMedia((prev) => ({ ...prev, playhead: cur }));
+    setCameraTimeMs(cur * 1000);
     const sel = props.view.scenarios.find((s) => s.id === props.state.selectedScenario);
     if (video.paused && shouldPreservePausedScenario(sel, cur)) return;
     props.actions.onSelectedScenario(scenarioAt(props.view.scenarios, cur)?.id ?? "");
@@ -144,6 +185,7 @@ export function RecordingStage(props: {
     const target = Math.max(0, Math.min(media().duration, seconds));
     video.currentTime = target;
     setMedia((prev) => ({ ...prev, playhead: target }));
+    setCameraTimeMs(target * 1000);
     props.actions.onSelectedScenario(
       scenarioID ?? scenarioAt(props.view.scenarios, target)?.id ?? "",
     );
@@ -215,74 +257,104 @@ export function RecordingStage(props: {
               </div>
             }
           >
-            <video
-              ref={video}
-              class="block w-full h-auto bg-transparent rounded-sm"
-              preload="metadata"
-              playsinline
-              muted
-              src={recordingIdentity() ? props.mediaURL(recordingIdentity() as string) : undefined}
-              aria-label={t("workspace.recordingTitle")}
-              tabindex="0"
-              onClick={togglePlayback}
-              onKeyDown={(e) =>
-                handlePlayerKeyDown(e, {
-                  currentSeconds: () => media().playhead,
-                  togglePlayback,
-                  seek,
-                  toggleFullscreen: props.actions.onRequestStageFullscreen,
-                })
-              }
-              onPlay={() => {
-                if (video) video.playbackRate = speed();
-                setPaused(false);
+            <div
+              class="review-camera-viewport relative w-full will-change-transform"
+              data-camera-mode={focusAvailable() && focusMode() ? "focus" : "full"}
+              data-camera-scale={camera().pose.scale.toFixed(3)}
+              style={{
+                "transform-origin": "0 0",
+                transform: focusTransformStyle(camera().pose),
               }}
-              onPause={() => setPaused(true)}
-              onEnded={() => setPaused(true)}
-              onLoadedMetadata={() => {
-                const m = readVideoMetrics(video, props.view.recording);
-                setMedia((prev) => ({
-                  ...prev,
-                  duration: m.duration,
-                  ratio: m.ratio ?? prev.ratio,
-                }));
-              }}
-              onLoadedData={() => {
-                const m = readVideoMetrics(video, props.view.recording);
-                if (video) {
-                  video.playbackRate = speed();
-                  if (video.currentTime === 0) {
-                    const initialSec = resolveInitialPlayheadSeconds(props.view.scenarios);
-                    if (initialSec > 0 && initialSec < m.duration) video.currentTime = initialSec;
-                  }
-                }
-                const init = video?.currentTime ?? 0;
-                if (!props.state.selectedScenario) {
-                  const s = scenarioAt(props.view.scenarios, init);
-                  if (s) props.actions.onSelectedScenario(s.id);
-                }
-                setMedia((prev) => ({
-                  kind: "ready",
-                  paused: prev.kind === "ready" ? prev.paused : true,
-                  playhead: init,
-                  duration: m.duration,
-                  ratio: m.ratio ?? prev.ratio,
-                }));
-              }}
-              onSeeked={syncPlayhead}
-              onError={() =>
-                setMedia((prev) => ({
-                  kind: "failed",
-                  playhead: prev.playhead,
-                  duration: prev.duration,
-                  ratio: prev.ratio,
-                }))
-              }
-              onTimeUpdate={syncPlayhead}
             >
-              <track kind="captions" />
-              {t("workspace.recordingUnsupported")}
-            </video>
+              <video
+                ref={video}
+                class="block w-full h-auto bg-transparent rounded-sm"
+                preload="metadata"
+                playsinline
+                muted
+                src={
+                  recordingIdentity() ? props.mediaURL(recordingIdentity() as string) : undefined
+                }
+                aria-label={t("workspace.recordingTitle")}
+                tabindex="0"
+                onClick={togglePlayback}
+                onKeyDown={(e) =>
+                  handlePlayerKeyDown(e, {
+                    currentSeconds: () => media().playhead,
+                    togglePlayback,
+                    seek,
+                    toggleFullscreen: props.actions.onRequestStageFullscreen,
+                  })
+                }
+                onPlay={() => {
+                  if (video) video.playbackRate = speed();
+                  setPaused(false);
+                }}
+                onPause={() => setPaused(true)}
+                onEnded={() => setPaused(true)}
+                onLoadedMetadata={() => {
+                  const m = readVideoMetrics(video, props.view.recording);
+                  setMedia((prev) => ({
+                    ...prev,
+                    duration: m.duration,
+                    ratio: m.ratio ?? prev.ratio,
+                  }));
+                }}
+                onLoadedData={() => {
+                  const m = readVideoMetrics(video, props.view.recording);
+                  if (video) {
+                    video.playbackRate = speed();
+                    if (video.currentTime === 0) {
+                      const initialSec = resolveInitialPlayheadSeconds(props.view.scenarios);
+                      if (initialSec > 0 && initialSec < m.duration) video.currentTime = initialSec;
+                    }
+                  }
+                  const init = video?.currentTime ?? 0;
+                  setCameraTimeMs(init * 1000);
+                  if (!props.state.selectedScenario) {
+                    const s = scenarioAt(props.view.scenarios, init);
+                    if (s) props.actions.onSelectedScenario(s.id);
+                  }
+                  setMedia((prev) => ({
+                    kind: "ready",
+                    paused: prev.kind === "ready" ? prev.paused : true,
+                    playhead: init,
+                    duration: m.duration,
+                    ratio: m.ratio ?? prev.ratio,
+                  }));
+                }}
+                onSeeked={syncPlayhead}
+                onError={() =>
+                  setMedia((prev) => ({
+                    kind: "failed",
+                    playhead: prev.playhead,
+                    duration: prev.duration,
+                    ratio: prev.ratio,
+                  }))
+                }
+                onTimeUpdate={syncPlayhead}
+              >
+                <track kind="captions" />
+                {t("workspace.recordingUnsupported")}
+              </video>
+            </div>
+            <Show when={camera().ripple}>
+              {(ripple) => {
+                const pt = () => projectFocusPoint(camera().pose, ripple().x, ripple().y);
+                return (
+                  <span
+                    class="review-camera-ripple pointer-events-none absolute z-[1] size-9 rounded-pill border-2 border-river-deep bg-[color-mix(in_srgb,var(--color-river-deep)_18%,transparent)]"
+                    aria-hidden="true"
+                    style={{
+                      left: `${pt().x * 100}%`,
+                      top: `${pt().y * 100}%`,
+                      opacity: String(Math.max(0, 1 - ripple().progress)),
+                      transform: `translate(-50%, -50%) scale(${(0.55 + ripple().progress * 1.15).toFixed(3)})`,
+                    }}
+                  />
+                );
+              }}
+            </Show>
             <Show when={!props.state.markingVideo}>
               <For each={props.view.feedback} keyed={(item) => item.id}>
                 {(item, index) => {
@@ -296,25 +368,29 @@ export function RecordingStage(props: {
                   };
                   return (
                     <Show when={point()}>
-                      {(region) => (
-                        <button
-                          type="button"
-                          class="review-video-pin absolute z-[2] grid place-items-center min-w-8 min-h-8 aspect-square p-1 border-2 border-ink-inverse rounded-[50%_50%_50%_3px] shadow-none text-ink-inverse bg-river-deep font-sans text-xs font-medium tabular-nums leading-none -translate-x-1/2 -translate-y-1/2"
-                          aria-label={t("workspace.recordingOpenFeedbackAria", {
-                            index: index() + 1,
-                          })}
-                          data-tip={t("workspace.recordingOpenFeedbackAria", {
-                            index: index() + 1,
-                          })}
-                          style={{
-                            left: `${region().x * 100}%`,
-                            top: `${region().y * 100}%`,
-                          }}
-                          onClick={() => props.actions.onFocusFeedback(item())}
-                        >
-                          {index() + 1}
-                        </button>
-                      )}
+                      {(region) => {
+                        const screen = () =>
+                          projectFocusPoint(camera().pose, region().x, region().y);
+                        return (
+                          <button
+                            type="button"
+                            class="review-video-pin absolute z-[2] grid place-items-center min-w-8 min-h-8 aspect-square p-1 border-2 border-ink-inverse rounded-[50%_50%_50%_3px] shadow-none text-ink-inverse bg-river-deep font-sans text-xs font-medium tabular-nums leading-none -translate-x-1/2 -translate-y-1/2"
+                            aria-label={t("workspace.recordingOpenFeedbackAria", {
+                              index: index() + 1,
+                            })}
+                            data-tip={t("workspace.recordingOpenFeedbackAria", {
+                              index: index() + 1,
+                            })}
+                            style={{
+                              left: `${screen().x * 100}%`,
+                              top: `${screen().y * 100}%`,
+                            }}
+                            onClick={() => props.actions.onFocusFeedback(item())}
+                          >
+                            {index() + 1}
+                          </button>
+                        );
+                      }}
                     </Show>
                   );
                 }}
@@ -331,11 +407,13 @@ export function RecordingStage(props: {
                 const rect = event.currentTarget.getBoundingClientRect();
                 const clamp = (c: number, start: number, size: number) =>
                   event.detail === 0 ? 0.5 : Math.max(0, Math.min(0.999, (c - start) / size));
-                props.actions.onSelectFramePoint(
-                  clamp(event.clientX, rect.x, rect.width),
-                  clamp(event.clientY, rect.y, rect.height),
-                  rect,
-                );
+                const sx = clamp(event.clientX, rect.x, rect.width);
+                const sy = clamp(event.clientY, rect.y, rect.height);
+                const framePoint = unprojectFocusPoint(camera().pose, sx, sy);
+                props.actions.onSelectFramePoint(framePoint.x, framePoint.y, rect, {
+                  x: sx,
+                  y: sy,
+                });
               }}
             >
               <span class="absolute top-3 start-3 max-w-[calc(100%-var(--space-6))] bg-popover text-ink px-3 py-1.5 rounded-sm border border-line-subtle shadow-float text-xs font-medium">
@@ -359,6 +437,11 @@ export function RecordingStage(props: {
                   paused: paused(),
                   ready: media().duration > 0 && !videoFailed(),
                   speed: speed(),
+                }}
+                focus={{
+                  available: focusAvailable(),
+                  enabled: focusMode(),
+                  onToggle: () => setFocusMode((v) => !v),
                 }}
                 comment={{
                   enabled: !props.state.readOnly,
