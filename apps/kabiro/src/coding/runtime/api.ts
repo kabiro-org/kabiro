@@ -1,5 +1,5 @@
 export { type createRuntimeController, createRuntimeService } from "./controller";
-export { ensureAttemptReady, waitForRuntimeCondition } from "./demand";
+export { ensureAttemptReady } from "./demand";
 export { scopeRuntimeEmbedding } from "./embedding";
 export {
   NO_CHANGES_TO_COMMIT,
@@ -14,10 +14,6 @@ export {
 } from "./hub";
 export { createProjectAppPreviews } from "./previews";
 export { authorizeRuntimeSourceIn } from "./substrate";
-export {
-  createRuntimeBootstrapEndpoint,
-  parseActorAuthHeaders,
-  resolveActorEnvironmentEntryIn,
-} from "./substrate-bootstrap";
+export { createRuntimeBootstrapEndpoint } from "./substrate-bootstrap";
 export { createSubstrateBrowsers } from "./substrate-browser";
 export { ensureWorkspaceRecord } from "./substrate-provision";

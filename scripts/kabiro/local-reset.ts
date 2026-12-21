@@ -1,7 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SUBSTRATE_CONTROL_DEFAULTS as CTRL } from "#runtime-kubernetes/substrate-control";
+import { SUBSTRATE_CONTROL_DEFAULTS as CTRL } from "../../apps/kabiro/src/coding/runtime/substrate-control";
 import {
   localBaseURL as baseURL,
   elapsedSeconds,

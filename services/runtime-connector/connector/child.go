@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"kabiro.dev/services/runtime-connector/internal/commands"
@@ -26,16 +27,20 @@ type childManagers struct {
 }
 
 type childRuntime struct {
-	ctx          context.Context
-	mu           sync.RWMutex
-	assignment   protocol.Assignment
-	control      *control.Connection
-	managers     childManagers
-	httpClient   *http.Client
-	streams      map[string]streamSink
-	httpCancels  map[string]context.CancelFunc
-	lazyStarting map[string]*lazyStartWaiter
-	streamLock   sync.Mutex
+	ctx           context.Context
+	cancel        context.CancelFunc
+	mu            sync.RWMutex
+	assignment    protocol.Assignment
+	control       *control.Connection
+	managers      childManagers
+	channelsReady atomic.Bool
+	httpClient    *http.Client
+	streams       map[string]streamSink
+	httpCancels   map[string]context.CancelFunc
+	sourceBodies  map[string]*sourceBodyReader
+	lazyStarting  map[string]*lazyStartWaiter
+	streamLock    sync.Mutex
+	gitWriteMu    sync.Mutex
 }
 
 func (rt *childRuntime) snapshot() (protocol.Assignment, *control.Connection, childManagers) {
@@ -53,63 +58,92 @@ func (rt *childRuntime) setControl(ctrl *control.Connection) {
 
 func (rt *childRuntime) helloMessage() protocol.Message {
 	cur, _, mgrs := rt.snapshot()
-	msg := protocol.Message{Type: "hello", Role: "child", AttemptID: cur.RuntimeAttemptID, Generation: cur.Generation, Channels: cur.Channels}
-	if mgrs.terminals != nil {
-		obs := mgrs.terminals.Observation()
-		msg.TerminalCount, msg.TerminalBusy, msg.TerminalRevision = obs.TerminalCount, obs.TerminalBusy, obs.TerminalRevision
+	var channels []protocol.Channel
+	if cur.NativeSource() != nil {
+		channels = append(channels, protocol.Channel{Name: "source", Kind: "source"})
 	}
-	if mgrs.commands != nil {
-		n := mgrs.commands.ActiveCount()
-		msg.CommandCount = &n
+	if rt.channelsReady.Load() {
+		channels = append(channels, cur.Channels...)
+	}
+	msg := protocol.Message{
+		Type: "hello", AttemptID: cur.RuntimeAttemptID, Generation: cur.Generation, Channels: channels,
+	}
+	if rt.channelsReady.Load() {
+		if mgrs.terminals != nil {
+			obs := mgrs.terminals.Observation()
+			msg.TerminalCount, msg.TerminalBusy, msg.TerminalRevision = obs.TerminalCount, obs.TerminalBusy, obs.TerminalRevision
+		}
+		if mgrs.commands != nil {
+			n := mgrs.commands.ActiveCount()
+			msg.CommandCount = &n
+		}
 	}
 	return msg
 }
 
-func runChild(ctx context.Context, assignment protocol.Assignment, token string) error {
-	ctx, cancelChild := context.WithCancel(ctx)
-	defer cancelChild()
+func runConnector(ctx context.Context, assignment protocol.Assignment, token string, prep *nativeProjectPreparation, ready *atomic.Bool) error {
+	ctx, cancelConn := context.WithCancel(ctx)
+	defer cancelConn()
 	if token == "" {
 		return errors.New("Kabiro connector token is required")
 	}
+	hasSource := assignment.NativeSource() != nil
 	procs := processes.NewManager(ctx, assignment)
 	defer procs.StopAll()
-	startErrCh := make(chan error, 1)
-	go func() { startErrCh <- procs.StartAll() }()
-	var backoff control.Backoff
-	ctrl, _ := dialChildControl(ctx, assignment, token, &backoff, nil)
-	processErr := <-startErrCh
-	if ctrl == nil {
-		return nil
-	}
-	fail := func(err error) error {
-		if ctrl != nil {
-			_ = ctrl.Write(protocol.Message{Type: "status", Phase: "failed", Error: err.Error()})
-			_ = ctrl.Close()
-		}
-		return err
-	}
-	if !procs.Development() {
-		procs.Connect(ctrl)
-		defer procs.Connect(nil)
-	}
-	if processErr != nil {
-		return fail(processErr)
-	}
-	if err := waitForChannels(ctx, assignment, procs); err != nil {
-		return fail(err)
-	}
-	procs.Supervise()
+
 	rt := &childRuntime{
-		ctx: ctx, assignment: assignment,
+		ctx: ctx, cancel: cancelConn, assignment: assignment,
 		httpClient: &http.Client{
 			Transport:     &http.Transport{ResponseHeaderTimeout: 120 * time.Second, MaxIdleConns: 128, MaxIdleConnsPerHost: 64},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 		streams: map[string]streamSink{}, managers: childManagers{processes: procs},
 	}
+	rt.applyAssignmentManagers(ctx, assignment)
+
+	startupErrCh := make(chan error, 1)
+	go func() {
+		if err := runPreparation(ctx, assignment, prep); err != nil {
+			startupErrCh <- err
+			return
+		}
+		if err := procs.StartAll(); err != nil {
+			startupErrCh <- err
+			return
+		}
+		if err := waitForChannels(ctx, assignment, procs); err != nil {
+			startupErrCh <- err
+			return
+		}
+		procs.Supervise()
+		rt.channelsReady.Store(true)
+		startupErrCh <- nil
+	}()
+
+	var backoff control.Backoff
+	ctrl, _ := dialControl(ctx, assignment, token, &backoff, nil)
+	if !hasSource {
+		if err := <-startupErrCh; err != nil {
+			if ctrl != nil {
+				_ = ctrl.Write(protocol.Message{Type: "status", Phase: "failed", Error: err.Error()})
+				_ = ctrl.Close()
+			}
+			rt.stopManagers()
+			return err
+		}
+		startupErrCh = nil
+	}
+	if ctrl == nil {
+		rt.stopManagers()
+		return nil
+	}
+
 	watchDone := make(chan struct{})
 	defer func() {
-		cancelChild()
+		if ready != nil {
+			ready.Store(false)
+		}
+		cancelConn()
 		rt.setControl(nil)
 		if ctrl != nil {
 			_ = ctrl.Close()
@@ -117,7 +151,6 @@ func runChild(ctx context.Context, assignment protocol.Assignment, token string)
 		<-watchDone
 		rt.stopManagers()
 	}()
-	rt.applyAssignmentManagers(ctx, assignment)
 	go func() {
 		defer close(watchDone)
 		ticker := time.NewTicker(5 * time.Second)
@@ -127,77 +160,105 @@ func runChild(ctx context.Context, assignment protocol.Assignment, token string)
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if _, _, m := rt.snapshot(); m.terminals != nil {
-					m.terminals.Publish()
+				if rt.channelsReady.Load() {
+					if _, _, m := rt.snapshot(); m.terminals != nil {
+						m.terminals.Publish()
+					}
 				}
 			}
 		}
 	}()
+
 	quickDisconnects := 0
 	for {
 		attemptStarted := time.Now()
 		_, _, mgrs := rt.snapshot()
-		if mgrs.languages != nil {
+		if rt.channelsReady.Load() && mgrs.languages != nil {
 			mgrs.languages.Reconnect()
 		}
 		rt.setControl(ctrl)
 		if err := ctrl.Write(rt.helloMessage()); err != nil {
 			ctrl.Close()
 		} else {
-			procs.Connect(ctrl)
-			if mgrs.commands != nil {
-				mgrs.commands.Reconnect()
+			if ready != nil {
+				ready.Store(true)
+			}
+			if rt.channelsReady.Load() {
+				procs.Connect(ctrl)
+				if mgrs.commands != nil {
+					mgrs.commands.Reconnect()
+				}
 			}
 			readErrors := make(chan error, 1)
 			go func() { readErrors <- rt.readLoop(ctx, ctrl) }()
-			detach := func(closeCtrl bool) {
+			detach := func() {
+				if ready != nil {
+					ready.Store(false)
+				}
 				procs.Connect(nil)
 				rt.setControl(nil)
 				rt.disconnectStreams()
-				if closeCtrl {
-					_ = ctrl.Close()
+				_ = ctrl.Close()
+			}
+			disconnected := false
+			for !disconnected {
+				select {
+				case <-ctx.Done():
+					detach()
+					return nil
+				case err := <-startupErrCh:
+					startupErrCh = nil
+					if err != nil {
+						_ = ctrl.Write(protocol.Message{Type: "status", Phase: "failed", Error: err.Error()})
+						if !hasSource {
+							detach()
+							return err
+						}
+					} else {
+						if err := ctrl.Write(rt.helloMessage()); err != nil {
+							detach()
+							disconnected = true
+							continue
+						}
+						procs.Connect(ctrl)
+						if mgrs.commands != nil {
+							mgrs.commands.Reconnect()
+						}
+					}
+				case err := <-procs.Fatal():
+					_ = ctrl.Write(protocol.Message{Type: "status", Phase: "failed", Error: err.Error()})
+					if !hasSource {
+						detach()
+						return err
+					}
+				case err := <-readErrors:
+					_ = err
+					detach()
+					disconnected = true
 				}
 			}
-			select {
-			case <-ctx.Done():
-				detach(true)
-				return nil
-			case err := <-procs.Fatal():
-				detach(false)
-				return fail(err)
-			case err := <-readErrors:
-				_ = err
-				detach(true)
-			}
+		}
+		if ctx.Err() != nil {
+			return nil
 		}
 		if time.Since(attemptStarted) < 100*time.Millisecond {
 			quickDisconnects++
 		} else {
 			quickDisconnects = 0
 		}
-		var pause <-chan time.Time
 		if quickDisconnects > 1 {
-			pause = time.After(50 * time.Millisecond)
-		}
-		select {
-		case <-ctx.Done():
-			return nil
-		case err := <-procs.Fatal():
-			return err
-		case <-pause:
-		default:
-			if pause != nil {
-				select {
-				case <-ctx.Done():
-					return nil
-				case err := <-procs.Fatal():
-					return err
-				case <-pause:
-				}
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(50 * time.Millisecond):
 			}
 		}
+		var fatal <-chan error
+		if !hasSource {
+			fatal = procs.Fatal()
+		}
 		var err error
-		ctrl, err = dialChildControl(ctx, assignment, token, &backoff, procs.Fatal())
+		ctrl, err = dialControl(ctx, assignment, token, &backoff, fatal)
 		if ctrl == nil {
 			return err
 		}
@@ -257,9 +318,9 @@ func (rt *childRuntime) applyAssignmentManagers(ctx context.Context, assignment 
 	rt.mu.Unlock()
 }
 
-func dialChildControl(ctx context.Context, assignment protocol.Assignment, token string, backoff *control.Backoff, fatal <-chan error) (*control.Connection, error) {
+func dialControl(ctx context.Context, assignment protocol.Assignment, token string, backoff *control.Backoff, fatal <-chan error) (*control.Connection, error) {
 	for {
-		if ctrl, err := control.Dial(ctx, assignment, "child", token); err == nil {
+		if ctrl, err := control.Dial(ctx, assignment, token); err == nil {
 			backoff.Reset()
 			return ctrl, nil
 		}
@@ -283,8 +344,18 @@ func (rt *childRuntime) readLoop(ctx context.Context, ctrl *control.Connection) 
 			return fmt.Errorf("read Kabiro control message: %w", err)
 		}
 		switch msg.Type {
+		case "stop":
+			_ = ctrl.Write(protocol.Message{Type: "status", Phase: "stopping"})
+			if rt.cancel != nil {
+				rt.cancel()
+			}
+			return nil
 		case "http-request":
 			rt.startHTTPRequest(ctx, msg)
+		case "stream-data":
+			rt.writeSourceBody(msg.StreamID, msg.RawData)
+		case "stream-end":
+			rt.endSourceBody(msg.StreamID)
 		case "websocket-open":
 			go rt.openWebSocket(ctx, msg)
 		case "websocket-message":

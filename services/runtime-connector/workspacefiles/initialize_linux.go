@@ -8,8 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"golang.org/x/sys/unix"
-
 	"kabiro.dev/services/runtime-connector/internal/gitops"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
@@ -29,13 +27,9 @@ type partialCloneUnsupportedError struct{}
 func (*partialCloneUnsupportedError) Error() string { return "source checkout preparation failed" }
 
 func initGit(ctx context.Context, dir string, args ...string) (string, error) {
-	return initGitAs(ctx, dir, -1, -1, args...)
-}
-
-func initGitAs(ctx context.Context, dir string, uid, gid int, args ...string) (string, error) {
 	out, err := gitops.Run(ctx, gitops.RunOptions{
 		Workspace: dir, Config: []string{"-c", "core.logAllRefUpdates=false"},
-		ExtraEnv: []string{"HOME=/tmp"}, UID: uid, GID: gid, SplitStderr: true,
+		ExtraEnv: []string{"HOME=/tmp"}, SplitStderr: true,
 	}, args...)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -52,43 +46,43 @@ func initGitAs(ctx context.Context, dir string, uid, gid int, args ...string) (s
 	return out, nil
 }
 
-func hasCommitAs(ctx context.Context, checkout string, uid, gid int, rev string) bool {
-	_, err := initGitAs(ctx, checkout, uid, gid, "cat-file", "-e", rev+"^{commit}")
+func hasCommit(ctx context.Context, checkout, rev string) bool {
+	_, err := initGit(ctx, checkout, "cat-file", "-e", rev+"^{commit}")
 	return err == nil
 }
 
-func ensureRevisionPresentAs(ctx context.Context, checkout, branch, rev string, uid, gid int) error {
-	if hasCommitAs(ctx, checkout, uid, gid, rev) {
+func ensureRevisionPresent(ctx context.Context, checkout, branch, rev string) error {
+	if hasCommit(ctx, checkout, rev) {
 		return nil
 	}
 	defer os.Remove(filepath.Join(checkout, ".git", "FETCH_HEAD"))
-	_, _ = initGitAs(ctx, checkout, uid, gid, "fetch", "--no-write-fetch-head", "origin", rev)
+	_, _ = initGit(ctx, checkout, "fetch", "--no-write-fetch-head", "origin", rev)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if hasCommitAs(ctx, checkout, uid, gid, rev) {
+	if hasCommit(ctx, checkout, rev) {
 		return nil
 	}
 	if branch == "" {
-		if _, err := initGitAs(ctx, checkout, uid, gid, "config", "--local", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"); err != nil {
+		if _, err := initGit(ctx, checkout, "config", "--local", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"); err != nil {
 			return errors.New("source origin configuration failed")
 		}
 	}
-	if _, err := initGitAs(ctx, checkout, uid, gid, "fetch", "--no-write-fetch-head", "origin"); err != nil {
+	if _, err := initGit(ctx, checkout, "fetch", "--no-write-fetch-head", "origin"); err != nil {
 		return err
 	}
-	if hasCommitAs(ctx, checkout, uid, gid, rev) {
+	if hasCommit(ctx, checkout, rev) {
 		return nil
 	}
 	if _, err := os.Lstat(filepath.Join(checkout, ".git", "shallow")); err == nil {
-		_, err = initGitAs(ctx, checkout, uid, gid, "fetch", "--no-write-fetch-head", "--unshallow", "origin")
+		_, err = initGit(ctx, checkout, "fetch", "--no-write-fetch-head", "--unshallow", "origin")
 		return err
 	}
 	return nil
 }
 
-func checkoutAndVerifyAs(ctx context.Context, checkout string, in Initialization, uid, gid int) error {
-	if err := ensureRevisionPresentAs(ctx, checkout, in.Branch, in.Revision, uid, gid); err != nil {
+func checkoutAndVerify(ctx context.Context, checkout string, in Initialization) error {
+	if err := ensureRevisionPresent(ctx, checkout, in.Branch, in.Revision); err != nil {
 		return err
 	}
 	args := []string{"checkout"}
@@ -97,32 +91,8 @@ func checkoutAndVerifyAs(ctx context.Context, checkout string, in Initialization
 	} else {
 		args = append(args, "--detach", in.Revision)
 	}
-	if _, err := initGitAs(ctx, checkout, uid, gid, args...); err != nil {
+	if _, err := initGit(ctx, checkout, args...); err != nil {
 		return errors.New("source revision checkout failed")
-	}
-	return nil
-}
-
-func chownCheckout(ctx context.Context, checkout string, uid, gid int) error {
-	if uid >= 0 && gid >= 0 && os.Geteuid() == uid && os.Getegid() == gid {
-		var st unix.Stat_t
-		if unix.Lstat(checkout, &st) == nil && st.Uid == uint32(uid) && st.Gid == uint32(gid) {
-			return nil
-		}
-	}
-	if err := filepath.WalkDir(checkout, func(name string, _ os.DirEntry, wErr error) error {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if wErr != nil {
-			return wErr
-		}
-		return os.Lchown(name, uid, gid)
-	}); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return errors.New("source checkout ownership could not be prepared")
 	}
 	return nil
 }
@@ -135,31 +105,14 @@ func preparedCheckout(ctx context.Context, dir, projectID string) bool {
 	return err == nil && id == projectID
 }
 
-func ValidateActorSourceIdentity(parent string) error {
-	identity, err := os.ReadFile("/run/ate/identity/uid")
-	if os.Getpid() != 1 || os.Geteuid() != 0 || os.Getegid() != 0 ||
-		parent != "/var/lib/kabiro/source" || err != nil ||
-		!protocol.UUIDPattern.MatchString(strings.TrimSpace(string(identity))) {
-		return errors.New("Actor Source requires the trusted native controller PID1 and its durable parent")
-	}
-	return nil
-}
-
-func InitializeActor(ctx context.Context, parent string, in Initialization) error {
-	if err := ValidateActorSourceIdentity(parent); err != nil {
-		return err
-	}
-	return initialize(ctx, parent, in, 1000, 1000)
-}
-
-func validateInitialization(ctx context.Context, p string, in Initialization, invalidMsg string) error {
+func validateInitialization(ctx context.Context, p string, in Initialization) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	if !filepath.IsAbs(p) || filepath.Clean(p) != p || !sourceIdentity.MatchString(in.WorkspaceID) ||
 		!sourceIdentity.MatchString(in.ProjectID) || !protocol.ValidCommitSHA(in.Revision) ||
 		!protocol.ValidRepositoryURL(in.RepositoryURL) || !protocol.ValidRepositoryURL(in.OriginURL) {
-		return errors.New(invalidMsg)
+		return errors.New("invalid source initialization identity")
 	}
 	if in.Branch != "" && !gitops.ValidGitBranchName(in.Branch) {
 		return errors.New("invalid personal source branch")
@@ -167,8 +120,8 @@ func validateInitialization(ctx context.Context, p string, in Initialization, in
 	return nil
 }
 
-func initialize(ctx context.Context, parent string, in Initialization, uid, gid int) error {
-	if err := validateInitialization(ctx, parent, in, "invalid source initialization identity"); err != nil {
+func InitializeActor(ctx context.Context, parent string, in Initialization) error {
+	if err := validateInitialization(ctx, parent, in); err != nil {
 		return err
 	}
 	if err := os.Mkdir(parent, 0755); err != nil && !os.IsExist(err) {
@@ -203,26 +156,6 @@ func initialize(ctx context.Context, parent string, in Initialization, uid, gid 
 	if os.RemoveAll(checkout) != nil {
 		return errors.New("partial source initialization could not be removed")
 	}
-	cloneAsTarget := os.Geteuid() == 0 && uid >= 0 && gid >= 0 && !strings.HasPrefix(in.RepositoryURL, "file://")
-	cloneUID, cloneGID := -1, -1
-	if cloneAsTarget {
-		if os.Chmod(staging, 0711) != nil {
-			return errors.New("source initialization staging is unavailable")
-		}
-		cloneUID, cloneGID = uid, gid
-	}
-	prepareDir := func() error {
-		if !cloneAsTarget {
-			return nil
-		}
-		if err := os.Mkdir(checkout, 0755); err != nil && !os.IsExist(err) {
-			return errors.New("source checkout directory could not be created")
-		}
-		if os.Chown(checkout, uid, gid) != nil {
-			return errors.New("source checkout ownership could not be prepared")
-		}
-		return nil
-	}
 	cloneArgs := func(partial bool) []string {
 		args := []string{"clone", "--no-checkout", "--no-hardlinks", "--single-branch", "-c", "kabiro.repositoryIdentity=" + in.ProjectID}
 		if in.Shallow {
@@ -236,42 +169,32 @@ func initialize(ctx context.Context, parent string, in Initialization, uid, gid 
 		return append(args, "--", in.RepositoryURL, checkout)
 	}
 	usePartial := !in.Shallow && !strings.HasPrefix(in.RepositoryURL, "file://")
-	if err := prepareDir(); err != nil {
-		return err
-	}
-	_, err := initGitAs(ctx, "", cloneUID, cloneGID, cloneArgs(usePartial)...)
+	_, err := initGit(ctx, "", cloneArgs(usePartial)...)
 	var partialErr *partialCloneUnsupportedError
 	if usePartial && errors.As(err, &partialErr) {
 		if os.RemoveAll(checkout) != nil {
 			return errors.New("partial source initialization could not be removed")
 		}
-		if err = prepareDir(); err == nil {
-			_, err = initGitAs(ctx, "", cloneUID, cloneGID, cloneArgs(false)...)
-		}
+		_, err = initGit(ctx, "", cloneArgs(false)...)
 	}
 	if err != nil {
 		return err
 	}
-	if err := checkoutAndVerifyAs(ctx, checkout, in, cloneUID, cloneGID); err != nil {
+	if err := checkoutAndVerify(ctx, checkout, in); err != nil {
 		return err
 	}
 	if in.Branch != "" {
-		if _, err := initGitAs(ctx, checkout, cloneUID, cloneGID, "branch", "--set-upstream-to=origin/"+in.Branch, in.Branch); err != nil {
+		if _, err := initGit(ctx, checkout, "branch", "--set-upstream-to=origin/"+in.Branch, in.Branch); err != nil {
 			return errors.New("personal source upstream is unavailable")
 		}
 	}
 	if in.OriginURL != in.RepositoryURL {
-		if _, err := initGitAs(ctx, checkout, cloneUID, cloneGID, "remote", "set-url", "origin", in.OriginURL); err != nil {
+		if _, err := initGit(ctx, checkout, "remote", "set-url", "origin", in.OriginURL); err != nil {
 			return errors.New("source origin configuration failed")
 		}
 	}
 	if head, err := initGit(ctx, checkout, "rev-parse", "HEAD"); err != nil || head != in.Revision {
 		return errors.New("prepared source revision differs")
-	}
-	if !cloneAsTarget {
-		if err := chownCheckout(ctx, checkout, uid, gid); err != nil {
-			return err
-		}
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()

@@ -70,10 +70,15 @@ func TestProcessLifecycleSupervisionDiagnosticsAndOutput(t *testing.T) {
 	testutil.WaitUntil(t, 8*time.Second, 100*time.Millisecond, func() bool { b, _ := os.ReadFile(marker); return strings.Count(string(b), "start") >= 2 }, "restart")
 	mgr.StopAll()
 
+	mgr.mutex.Lock()
 	p := mgr.processes["app"]
 	p.state, p.generation, p.restarts = "failed", 99, maximumAppRestarts
+	mgr.mutex.Unlock()
 	mgr.restartAfterFailure("app", 99, time.Second)
-	testutil.Check(t, p.restarts == maximumAppRestarts+1 && strings.Contains(string(p.recent.Data), "Kabiro stopped restarting"), "exhausted")
+	mgr.mutex.Lock()
+	exhausted := p.restarts == maximumAppRestarts+1 && strings.Contains(string(p.recent.Data), "Kabiro stopped restarting")
+	mgr.mutex.Unlock()
+	testutil.Check(t, exhausted, "exhausted")
 
 	// Startup failure diagnostics & secret redaction + AutoStart:false + Connect replay & burst ordering.
 	c1 := 1
@@ -115,7 +120,7 @@ func TestProcessLifecycleSupervisionDiagnosticsAndOutput(t *testing.T) {
 		}
 	})
 	ao.ControlURL = testutil.WSURL(srv)
-	ctrl, err := control.Dial(t.Context(), ao, "child", "tok")
+	ctrl, err := control.Dial(t.Context(), ao, "tok")
 	testutil.Must(t, err)
 	defer ctrl.Close()
 	mo.Connect(ctrl)

@@ -122,7 +122,7 @@ async function buildAdmittedSourceRequest(
 
 export function createWorkspaceSourceController(
   database: ReturnType<typeof createDatabase>,
-  hub: Pick<RuntimeHub, "sourceConnected" | "parentConnected" | "ready" | "request"> &
+  hub: Pick<RuntimeHub, "sourceConnected" | "ready" | "request"> &
     Partial<Pick<RuntimeHub, "waitForUpdate">>,
   options?: {
     wakeForAccess?(

@@ -19,8 +19,7 @@
     "#db/*": "./packages/db/src/*.ts",
     "#db/schema": "./packages/db/src/schema.ts",
     "#domain/*": "./packages/domain/src/*.ts",
-    "#forge/*": "./packages/forge/src/*.ts",
-    "#runtime-kubernetes/*": "./packages/runtime-kubernetes/src/*.ts"
+    "#forge/*": "./packages/forge/src/*.ts"
   },
   "scripts": {
     "dev": "vite --config apps/kabiro/vite.config.ts",

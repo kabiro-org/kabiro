@@ -5,18 +5,18 @@ import { isAbsolute, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { hashConnectorToken } from "#domain/runtime";
-import {
-  createPersistentSubstrateControl,
-  nativeRuntime,
-  SubstrateRPCError,
-} from "#runtime-kubernetes/substrate-control";
-import { createRuntimeEnvironmentByActorEndpoint } from "../../apps/kabiro/src/coding/environments/runtime";
+import { createRuntimeBootstrapEndpoint } from "../../apps/kabiro/src/coding/runtime/api";
 import { runtimeSourceCapability } from "../../apps/kabiro/src/coding/runtime/git-http";
 import { RuntimeHub, type RuntimeSocketData } from "../../apps/kabiro/src/coding/runtime/hub";
 import {
   substrateActorSelector,
   substrateTemplateSHA256,
 } from "../../apps/kabiro/src/coding/runtime/substrate";
+import {
+  createPersistentSubstrateControl,
+  nativeRuntime,
+  SubstrateRPCError,
+} from "../../apps/kabiro/src/coding/runtime/substrate-control";
 import { createInternalProtocol } from "../../apps/kabiro/src/platform/server/protocols";
 import { readRepositoryFileAtRevision, startLocalForgeGitServer } from "../fixtures/file-git";
 import { uid, withOwnedResource } from "../fixtures/integration-helpers";
@@ -165,7 +165,7 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
               database: f.database,
               kabiroOrigin,
               forgeConfig: localForge.forgeConfig,
-              runtimeEnvironmentByActorEndpoint: createRuntimeEnvironmentByActorEndpoint(
+              runtimeBootstrapEndpoint: createRuntimeBootstrapEndpoint(
                 f.database,
                 {
                   configured: false,
@@ -173,11 +173,11 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
                   create: async () => {
                     throw Error("No credentials");
                   },
+                  renew: async () => {},
                 },
                 secret,
-                { sourceConnected: (id) => f.hub.sourceConnected(id) },
               ),
-            } as Parameters<typeof createInternalProtocol>[0]);
+            } as unknown as Parameters<typeof createInternalProtocol>[0]);
             server = Bun.serve<RuntimeSocketData>({
               hostname: "0.0.0.0",
               port: live.kabiroListenPort ?? live.kabiroPort,
@@ -186,7 +186,7 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
                 const path = new URL(request.url).pathname;
                 if (
                   path.startsWith("/internal/runtime-source/") ||
-                  path.startsWith("/internal/runtime-environment/")
+                  path === "/internal/runtime-bootstrap"
                 )
                   return internal(request);
                 if (path !== "/internal/runtime-connect")
@@ -203,8 +203,8 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
               websocket: {
                 open(socket) {
                   if (socket.data.kind === "connector") {
-                    roles.add(socket.data.role);
-                    connections.push({ role: socket.data.role, id: uid() });
+                    roles.add("connector");
+                    connections.push({ role: "connector", id: uid() });
                   }
                   f.hub.open(socket);
                 },
@@ -302,11 +302,11 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
               await expect(rpc("DeleteActor", { actor: actorRef, options })).rejects.toBeInstanceOf(
                 SubstrateRPCError,
               );
-            await pollUntil(async () => roles.size >= 2, 60_000);
-            expect([[...roles].sort(), f.hub.sourceConnected(f.attemptID)]).toEqual([
-              ["child", "parent"],
-              true,
-            ]);
+            await pollUntil(
+              async () => roles.size >= 1 && f.hub.sourceConnected(f.attemptID),
+              60_000,
+            );
+            expect([[...roles], f.hub.sourceConnected(f.attemptID)]).toEqual([["connector"], true]);
 
             const cmdSchema = z.object({
               id: z.uuid(),
@@ -381,10 +381,7 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
 
             await exec.resume(f.userID);
             expect((await exec.get()).actorUID).toBe(originalUID);
-            const reconnected = () =>
-              ["parent", "child"].every(
-                (role) => connections.filter((conn) => conn.role === role).length >= 2,
-              );
+            const reconnected = () => connections.length >= 2;
             await pollUntil(async () => reconnected(), 30_000);
             expect(reconnected()).toBe(true);
             const afterRootFS = await workCommand(
@@ -401,7 +398,7 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
               `${live.directory}/native-result.json`,
               JSON.stringify(
                 {
-                  passed: roles.size === 2,
+                  passed: roles.size === 1,
                   attemptID: f.attemptID,
                   originalUID,
                   templateSHA256,

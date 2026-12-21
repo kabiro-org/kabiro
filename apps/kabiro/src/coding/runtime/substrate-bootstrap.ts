@@ -3,18 +3,17 @@ import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
 import type { WorkspaceSpec } from "#db/schema";
 import type { ModelProvider } from "#domain/models";
+import type { EnvironmentBundle, ProjectEnvironment } from "#domain/project";
 import {
   runtimeBuildBrowserToken,
-  runtimeConnectorTokens,
+  runtimeConnectorToken,
   runtimeModelToken,
-  runtimeProjectParentBootstrapToken,
+  runtimeProjectEntryToken,
   runtimePublicationToken,
   substrateKabiroURL,
   substrateRepositoryCloneURL,
 } from "#domain/runtime";
 import { systemContract } from "#domain/system-contract";
-import { runtimeAgentProcess, runtimeVerificationProcess } from "#runtime-kubernetes/agent-process";
-import { substrateProjectSource } from "#runtime-kubernetes/substrate-project-template";
 import { activeRuns, timingSafeEqualString } from "../../agents/active-runs";
 import {
   codingReasoningIn,
@@ -23,7 +22,10 @@ import {
 } from "../../agents/models/api";
 import { json } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
+import { type EnvironmentSecrets, emptyEnvironment } from "../environments/openbao";
+import { runtimeAgentProcess, runtimeVerificationProcess } from "./agent-process";
 import { ephemeralActors } from "./substrate";
+import { isForbiddenTransportVar, substrateProjectSource } from "./substrate-project-template";
 import {
   buildDeclaredAppAssignment,
   buildRuntimeSourceURL,
@@ -53,8 +55,9 @@ type WorkloadResult = {
 
 const uuidSchema = z.uuid();
 const containerNameSchema = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/);
+const noStore = { "cache-control": "no-store" } as const;
 const noStoreText = (body: string, status: number) =>
-  new Response(body, { status, headers: { "cache-control": "no-store" } });
+  new Response(body, { status, headers: noStore });
 const AGENT_CHANNEL: SubstrateAssignmentChannel = {
   name: "agent",
   kind: "agent",
@@ -62,10 +65,9 @@ const AGENT_CHANNEL: SubstrateAssignmentChannel = {
   healthPath: "/api/info",
 };
 
-export function parseActorAuthHeaders(
+function parseActorAuthHeaders(
   request: Request,
-  expectedToken: (projectID: string, container?: string) => string,
-  requireContainer = false,
+  expectedToken: (projectID: string, container: string) => string,
 ): { projectID: string; actorUID: string; container: string } | null {
   if (request.method !== "GET") return null;
   const token = request.headers.get("authorization")?.match(/^Bearer ([A-Za-z0-9_-]+)$/)?.[1];
@@ -76,17 +78,37 @@ export function parseActorAuthHeaders(
     !token ||
     !uuidSchema.safeParse(projectID).success ||
     !uuidSchema.safeParse(actorUID).success ||
-    (requireContainer && !containerNameSchema.safeParse(container).success)
+    !containerNameSchema.safeParse(container).success
   )
     return null;
   try {
-    const expected = expectedToken(projectID, requireContainer ? container : undefined);
+    const expected = expectedToken(projectID, container);
     return expected && timingSafeEqualString(token, expected)
       ? { projectID, actorUID, container }
       : null;
   } catch {
     return null;
   }
+}
+
+async function loadSelectedBundle(
+  secrets: EnvironmentSecrets,
+  verification: boolean,
+  payload: Record<string, unknown>,
+  signal: AbortSignal,
+): Promise<{ version: number; selected: EnvironmentBundle } | null> {
+  const secretKey = typeof payload["secretKey"] === "string" ? payload["secretKey"] : null;
+  const rawEnv = payload["environment"];
+  const env: ProjectEnvironment | null =
+    rawEnv === "development" || rawEnv === "main-preview" ? rawEnv : null;
+  const version = Number(payload["version"]);
+  const filter = (b: EnvironmentBundle): EnvironmentBundle => ({
+    variables: b.variables.filter((v) => v.runtime && (!verification || v.verification)),
+  });
+  if (!secretKey) return { version, selected: filter(emptyEnvironment) };
+  if (!env) return null;
+  const stored = await secrets.read(secretKey, signal);
+  return stored ? { version, selected: filter(stored.bundle) } : null;
 }
 
 async function workspaceAgentConfigIn(tx: DbExecutor, row: ActorAssignmentRecord, secret: string) {
@@ -220,7 +242,6 @@ async function resolveActorRecordIn(
   tx: DbExecutor,
   projectID: string,
   actorUID: string,
-  requireEnv: boolean,
 ): Promise<ActorAssignmentRecord | null> {
   const [ws] = await tx.execute<ActorAssignmentRecord>(expression`
     SELECT w.id, w.project_id AS "projectID", w.kind, w.ticket_id AS "ticketID",
@@ -230,11 +251,11 @@ async function resolveActorRecordIn(
       AND w.actor_uid = ${actorUID}
       AND w.state IN ('starting', 'ready')
       AND w.spec IS NOT NULL
-      AND (${!requireEnv} OR NULLIF(w.spec->'environment', 'null'::jsonb) IS NOT NULL)
+      AND NULLIF(w.spec->'environment', 'null'::jsonb) IS NOT NULL
     LIMIT 1`);
   if (ws) return ws;
   const ephemeral = ephemeralActors.findByActorUID(projectID, actorUID);
-  if (!ephemeral || (requireEnv && !ephemeral.spec.environment)) return null;
+  if (!ephemeral?.spec.environment) return null;
   return {
     id: ephemeral.id,
     projectID: ephemeral.projectID,
@@ -247,19 +268,15 @@ async function resolveActorRecordIn(
   };
 }
 
-async function buildActorAssignmentIn(
+async function resolveActorBootstrapIn(
   tx: DbExecutor,
   secret: string,
-  input: { projectID: string; actorUID: string; role: "parent" | "container"; container?: string },
+  projectID: string,
+  actorUID: string,
+  container: string,
 ) {
-  const row = await resolveActorRecordIn(
-    tx,
-    input.projectID,
-    input.actorUID,
-    input.role === "container",
-  );
-  if (!row?.spec || (input.role === "container" && !row.spec.environment))
-    return { ok: false as const, status: 404 as const };
+  const row = await resolveActorRecordIn(tx, projectID, actorUID);
+  if (!row?.spec?.environment) return { ok: false as const, status: 404 as const };
   if (!row.spec.connectorURL)
     throw new CommandError("forbidden", "Native runtime configuration is missing");
   const rawTpl = row.spec.projectTemplate;
@@ -276,37 +293,46 @@ async function buildActorAssignmentIn(
   } catch {
     throw new CommandError("forbidden", "Native Project ActorTemplate is invalid");
   }
-  if (input.role === "container" && !template.containers.some((e) => e.name === input.container))
+  if (!template.containers.some((e) => e.name === container))
     return { ok: false as const, status: 403 as const };
   const baseAssignment = {
     version: 1 as const,
     runtimeAttemptId: row.id,
     generation: 1,
     controlUrl: row.spec.connectorURL,
-    environmentVersion: Number(row.spec.environment?.version ?? 0),
+    environmentVersion: Number(row.spec.environment.version ?? 0),
   };
-  if (input.role === "container" && input.container !== "work")
-    return { ok: true as const, row, assignment: baseAssignment };
+  if (container !== "work")
+    return {
+      ok: true as const,
+      verification: row.kind === "verification",
+      environmentPayload: row.spec.environment,
+      assignment: baseAssignment,
+    };
   const workload = await buildWorkloadIn(tx, secret, row);
   const repositoryURL = buildRuntimeSourceURL(row.spec.connectorURL, row.id);
   return {
     ok: true as const,
-    row,
-    workload,
-    repositoryURL,
-    tokens: runtimeConnectorTokens(secret, row.id, 1),
+    verification: row.kind === "verification",
+    environmentPayload: row.spec.environment,
+    token: runtimeConnectorToken(secret, row.id, 1),
+    source: {
+      workspaceId: workload.sourceWorkspaceID,
+      projectId: row.projectID,
+      revision: row.revision,
+      ...(workload.branch !== undefined ? { branch: workload.branch } : {}),
+      repositoryUrl: repositoryURL,
+      originUrl: repositoryURL,
+      ...(row.kind === "staging" || row.kind === "verification" ? { shallow: true } : {}),
+    },
     assignment: {
       ...baseAssignment,
-      workspaceFolder:
-        input.role === "parent"
-          ? "/var/lib/kabiro/source/project"
-          : `${substrateProjectSource(template)}/project`,
+      workspaceFolder: `${substrateProjectSource(template)}/project`,
       repositoryUrl: repositoryURL,
       repositoryIdentity: row.projectID,
       revision: row.revision,
       actorTemplatePath: rawTpl.path,
-      connectorStateDir:
-        input.role === "parent" ? "/var/lib/kabiro/control" : "/tmp/kabiro-connector",
+      connectorStateDir: "/tmp/kabiro-connector",
       channels: workload.channels,
       processes: workload.processes.map((p) => {
         const env = p.env
@@ -326,77 +352,46 @@ async function buildActorAssignmentIn(
   };
 }
 
-export async function resolveActorEnvironmentEntryIn(
-  tx: DbExecutor,
+export function createRuntimeBootstrapEndpoint(
+  database: Database,
+  secrets: EnvironmentSecrets,
   secret: string,
-  projectID: string,
-  actorUID: string,
-  container: string,
 ) {
-  const built = await buildActorAssignmentIn(tx, secret, {
-    projectID,
-    actorUID,
-    role: "container",
-    container,
-  });
-  if (!built.ok) return built;
-  const { row } = built;
-  if (!row.spec.environment) return { ok: false as const, status: 403 as const };
-  return {
-    ok: true as const,
-    attemptID: row.id,
-    projectID: row.projectID,
-    generation: 1,
-    verification: row.kind === "verification",
-    environmentPayload: row.spec.environment,
-    assignment: built.assignment,
-    ...(built.tokens ? { childToken: built.tokens.child } : {}),
-  };
-}
-
-export function createRuntimeBootstrapEndpoint(database: Database, secret: string) {
   return async (request: Request): Promise<Response> => {
-    const auth = parseActorAuthHeaders(request, (pid) =>
-      runtimeProjectParentBootstrapToken(secret, pid),
+    const auth = parseActorAuthHeaders(request, (pid, container) =>
+      runtimeProjectEntryToken(secret, pid, container),
     );
     if (!auth) return noStoreText("Unauthorized", 401);
-    return database.db
-      .transaction(async (tx) => {
-        const built = await buildActorAssignmentIn(tx, secret, {
-          projectID: auth.projectID,
-          actorUID: auth.actorUID,
-          role: "parent",
-        });
-        if (!built.ok) return noStoreText("Not found", built.status);
-        const { row, workload, repositoryURL, tokens, assignment } = built;
-        if (!tokens || !workload) return noStoreText("Not found", 403);
-        return json(
-          {
-            attemptId: row.id,
-            generation: 1,
-            parentToken: tokens.parent,
-            assignment,
-            source: {
-              workspaceId: workload.sourceWorkspaceID,
-              projectId: row.projectID,
-              revision: row.revision,
-              ...(workload.branch !== undefined ? { branch: workload.branch } : {}),
-              repositoryUrl: repositoryURL,
-              originUrl: repositoryURL,
-              ...(row.kind === "staging" || row.kind === "verification" ? { shallow: true } : {}),
-            },
-          },
-          200,
-          { "cache-control": "no-store" },
-        );
-      })
-      .catch((cause) =>
-        cause instanceof CommandError &&
-        ["forbidden", "not-found", "conflict", "invalid"].includes(cause.code)
-          ? noStoreText("Forbidden", 403)
-          : json({ error: "Runtime bootstrap is unavailable" }, 503, {
-              "cache-control": "no-store",
-            }),
+    try {
+      const entry = await database.db.transaction((tx) =>
+        resolveActorBootstrapIn(tx, secret, auth.projectID, auth.actorUID, auth.container),
       );
+      if (!entry.ok)
+        return noStoreText(entry.status === 404 ? "Not found" : "Forbidden", entry.status);
+      const resolved = await loadSelectedBundle(
+        secrets,
+        entry.verification,
+        entry.environmentPayload,
+        AbortSignal.timeout(5_000),
+      );
+      if (!resolved) return json({ error: "Runtime bootstrap is unavailable" }, 503, noStore);
+      if (resolved.selected.variables.some((v) => isForbiddenTransportVar(v.name)))
+        return noStoreText("Forbidden", 403);
+      return json(
+        {
+          environment: { version: resolved.version, bundle: resolved.selected },
+          assignment: entry.assignment,
+          ...(entry.token ? { token: entry.token } : {}),
+          ...(entry.source ? { source: entry.source } : {}),
+        },
+        200,
+        noStore,
+      );
+    } catch (cause) {
+      return cause instanceof CommandError &&
+        ["forbidden", "not-found", "conflict", "invalid"].includes(cause.code)
+        ? noStoreText("Forbidden", 403)
+        : json({ error: "Runtime bootstrap is unavailable" }, 503, noStore);
+    }
   };
 }

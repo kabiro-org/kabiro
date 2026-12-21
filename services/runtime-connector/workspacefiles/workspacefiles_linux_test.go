@@ -170,11 +170,10 @@ func TestSourceCASConfinementHTTPWatchSearchAndInit(t *testing.T) {
 		shallow           bool
 	}{{tipRev, "main", "v3", false}, {firstRev, "", "v0", false}, {sideRev, "", "side", false}, {tipRev, "", "v3", true}} {
 		p := t.TempDir()
-		testutil.Must(t, initialize(ctx, p, Initialization{WorkspaceID: "ws-t", ProjectID: "proj", Revision: tc.rev, RepositoryURL: "file://" + repo, OriginURL: "https://forge.kabiro.invalid/h.git", Branch: tc.branch, Shallow: tc.shallow}, os.Geteuid(), os.Getegid()))
+		testutil.Must(t, InitializeActor(ctx, p, Initialization{WorkspaceID: "ws-t", ProjectID: "proj", Revision: tc.rev, RepositoryURL: "file://" + repo, OriginURL: "https://forge.kabiro.invalid/h.git", Branch: tc.branch, Shallow: tc.shallow}))
 		c, _ := os.ReadFile(filepath.Join(p, "project", "source.txt"))
 		testutil.Check(t, string(c) == tc.want, tc)
 	}
-	testutil.Check(t, ValidateActorSourceIdentity(t.TempDir()) != nil, "validate identity")
 
 	// Unprivileged watch survives unreadable sibling.
 	if os.Geteuid() != 0 {

@@ -1,15 +1,17 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { runtimeConnectorTokens, runtimeProjectEntryTokenV2 } from "#domain/runtime";
-import type { SubstrateBrowserRelay } from "#runtime-kubernetes/substrate-browser-client";
-import { createSubstrateControl } from "#runtime-kubernetes/substrate-control";
+import { runtimeConnectorToken, runtimeProjectEntryToken } from "#domain/runtime";
 import { type ActiveRun, activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import { createBuildBrowserController } from "../../apps/kabiro/src/agents/agent/browser-controller";
 import { createEnvironmentController } from "../../apps/kabiro/src/coding/environments/controller";
 import type { StoredEnvironment } from "../../apps/kabiro/src/coding/environments/openbao";
-import { createRuntimeEnvironmentByActorEndpoint } from "../../apps/kabiro/src/coding/environments/runtime";
-import { createSubstrateBrowsers } from "../../apps/kabiro/src/coding/runtime/api";
+import {
+  createRuntimeBootstrapEndpoint,
+  createSubstrateBrowsers,
+} from "../../apps/kabiro/src/coding/runtime/api";
 import { substrateActorSelector } from "../../apps/kabiro/src/coding/runtime/substrate";
+import type { SubstrateBrowserRelay } from "../../apps/kabiro/src/coding/runtime/substrate-browser-relay";
 import { substrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-config";
+import { createSubstrateControl } from "../../apps/kabiro/src/coding/runtime/substrate-control";
 import { activeSandboxesIn } from "../../apps/kabiro/src/platform/usage/policy";
 import {
   applyEnv,
@@ -49,7 +51,7 @@ test(
       async (f) => {
         const sql = f.database.client;
         const stored = new Map<string, StoredEnvironment>();
-        let [reads, connected] = [0, false];
+        let reads = 0;
         const secrets = createMemorySecrets(stored, {
           onRead: () => {
             reads++;
@@ -100,12 +102,10 @@ test(
         VALUES(${workspaceID},${f.projectID},'personal',${f.userID},'main',${sha("a")},'starting',${`proj-${f.projectID.replaceAll("-", "")}`},${`runtime-${workspaceID.replaceAll("-", "")}`},${actorUID},${spec}::text::jsonb,${f.userID})
         ON CONFLICT (id) DO UPDATE SET state='starting', actor_uid=EXCLUDED.actor_uid, spec=EXCLUDED.spec, updated_at=now()`;
 
-        const endpoint = createRuntimeEnvironmentByActorEndpoint(f.database, secrets, secret, {
-          sourceConnected: (id) => id === workspaceID && connected,
-        });
+        const endpoint = createRuntimeBootstrapEndpoint(f.database, secrets, secret);
         const call = (overrides: Record<string, string | null> = {}, method = "GET") => {
           const headers = new Headers({
-            authorization: `Bearer ${runtimeProjectEntryTokenV2(secret, f.projectID, "work")}`,
+            authorization: `Bearer ${runtimeProjectEntryToken(secret, f.projectID, "work")}`,
             "X-Kabiro-Project-ID": f.projectID,
             "X-Kabiro-Runtime-Actor-UID": actorUID,
             "X-Kabiro-Runtime-Container": "work",
@@ -114,25 +114,23 @@ test(
             if (v === null) headers.delete(k);
             else headers.set(k, v);
           return endpoint(
-            new Request("https://kabiro.test/internal/runtime-environment/by-actor", {
+            new Request("https://kabiro.test/internal/runtime-bootstrap", {
               method,
               headers,
             }),
           );
         };
 
-        expect([(await call()).status, reads]).toEqual([409, 0]);
-        connected = true;
         const ok = await call();
         expect([ok.status, ok.headers.get("cache-control")]).toEqual([200, "no-store"]);
         const expected = { version: 1, bundle: { variables: variables.filter((v) => v.runtime) } };
         expect((await ok.json()).environment).toEqual(expected);
 
         const before = reads;
-        const tokens = runtimeConnectorTokens(secret, workspaceID, 1);
+        const token = runtimeConnectorToken(secret, workspaceID, 1);
         for (const over of [
           { authorization: null },
-          { authorization: `Bearer ${tokens.parent}` },
+          { authorization: `Bearer ${token}` },
           { "X-Kabiro-Runtime-Container": "database" },
         ])
           expect((await call(over)).status).toBe(401);
@@ -141,7 +139,7 @@ test(
           (
             await call({
               "X-Kabiro-Runtime-Container": "not-admitted",
-              authorization: `Bearer ${runtimeProjectEntryTokenV2(secret, f.projectID, "not-admitted")}`,
+              authorization: `Bearer ${runtimeProjectEntryToken(secret, f.projectID, "not-admitted")}`,
             })
           ).status,
         ).toBe(403);
@@ -161,14 +159,6 @@ test(
         stored.delete(key);
         expect((await call()).status).toBe(503);
         stored.set(key, orig);
-        const origRead = secrets.read;
-        secrets.read = async (k) => {
-          connected = false;
-          return origRead(k);
-        };
-        expect((await call()).status).toBe(409);
-        secrets.read = origRead;
-        connected = true;
 
         await sql`UPDATE kabiro.workspace SET state='stopped' WHERE id=${workspaceID}`;
         expect((await call()).status).toBe(404);

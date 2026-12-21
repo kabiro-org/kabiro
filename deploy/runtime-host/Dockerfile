@@ -95,7 +95,6 @@ COPY --from=opencode-server /opt/kabiro/opencode/server /opt/kabiro/opencode/ser
 COPY --from=bun-tool /opt/kabiro/opencode/glibc/bun /opt/kabiro/opencode/glibc/bun
 COPY --from=bun-tool /opt/kabiro/opencode/musl/bun /opt/kabiro/opencode/musl/bun
 COPY --from=verification-tool /usr/local/bin/forgejo-runner /usr/local/bin/forgejo-runner
-USER 0:0
 RUN test -x /usr/local/bin/kabiro-runtime-connector \
   && test -x /usr/bin/git
-ENTRYPOINT ["/usr/local/bin/kabiro-runtime-connector", "native-parent"]
+ENTRYPOINT ["/usr/local/bin/kabiro-runtime-connector"]

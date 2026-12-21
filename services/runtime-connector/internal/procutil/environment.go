@@ -37,12 +37,10 @@ const (
 	ControlReadQueueLimit           = 8
 	ControlReconnectMin             = 50 * time.Millisecond
 	ControlReconnectMax             = 1 * time.Second
-	ParentOperationQueueLimit       = 8
 
-	ProjectTrustDirectory    = "/run/kabiro-public"
-	ProjectTrustFile         = "/run/kabiro-public/trust.pem"
+	RuntimeTrustDir          = "/tmp/kabiro-trust"
+	RuntimeTrustFile         = "/tmp/kabiro-trust/trust.pem"
 	BootstrapTrustProjection = "/run/ate/egress-trust-bundle/trust-bundle.pem"
-	BootstrapStateDirectory  = "/var/lib/kabiro/control"
 	BootstrapTrustLimit      = 2 << 20
 )
 

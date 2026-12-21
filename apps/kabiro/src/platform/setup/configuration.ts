@@ -6,7 +6,7 @@ import { detectRepoDeliveryArtifacts, type SystemDeliveryArtifact } from "#domai
 import {
   parseSubstrateProjectTemplate,
   SubstrateProjectTemplateError,
-} from "#runtime-kubernetes/substrate-project-template";
+} from "../../coding/runtime/substrate-project-template";
 import imagePins from "../../../../../deploy/helm/kabiro/image-pins.json";
 
 export const requiredConfiguration = [

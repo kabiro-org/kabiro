@@ -131,26 +131,10 @@ export const hashConnectorToken = (token: string) =>
 export const runtimePublicationToken = (secret: string, publicationID: string) =>
   hmacToken(secret, `kabiro-publication:${publicationID}`);
 
-export const runtimeConnectorTokens = (secret: string, attemptID: string, generation: number) => ({
-  parent: hmacToken(
-    secret,
-    `kabiro-runtime-connector-v1:${attemptID}:${generation}:parent`,
-    generation,
-  ),
-  child: hmacToken(
-    secret,
-    `kabiro-runtime-connector-v1:${attemptID}:${generation}:child`,
-    generation,
-  ),
-});
+export const runtimeConnectorToken = (secret: string, attemptID: string, generation: number) =>
+  hmacToken(secret, `kabiro-runtime-connector-v1:${attemptID}:${generation}`, generation);
 
-export function runtimeProjectParentBootstrapToken(secret: string, projectID: string) {
-  if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(projectID))
-    throw new Error("Invalid native Project identity");
-  return hmacToken(secret, `kabiro-project-parent-v2:${projectID}`);
-}
-
-export function runtimeProjectEntryTokenV2(secret: string, projectID: string, container: string) {
+export function runtimeProjectEntryToken(secret: string, projectID: string, container: string) {
   if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(projectID))
     throw new Error("Invalid native Project identity");
   if (!/^[a-z][a-z0-9-]{0,62}$/.test(container))

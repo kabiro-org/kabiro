@@ -1,12 +1,12 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import example from "../../../test/fixtures/native-project/actor-template.json";
+import example from "../../../../../test/fixtures/native-project/actor-template.json";
 import {
   closePersistentSubstrateBridges,
   createPersistentSubstrateControl,
   createSubstrateControl,
+  nativeRuntimeArchitecture,
   SubstrateRPCError,
 } from "./substrate-control";
-import { nativeRuntimeArchitecture } from "./substrate-profile";
 import {
   parseSubstrateProjectTemplate,
   substrateProjectSource,

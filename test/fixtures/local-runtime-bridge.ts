@@ -2,19 +2,18 @@ import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { runtimeConnectorTokens } from "#domain/runtime";
 import {
   decodeBinarySocketFrame,
   encodeBinarySocketFrame,
   encodeBinaryStreamFrame,
-} from "#runtime-kubernetes/frame-transport";
+} from "../../apps/kabiro/src/coding/runtime/frame-transport";
 
 export const LOCAL_RUNTIME_BRIDGE_PATH = fileURLToPath(import.meta.url);
-const [rawBase, rawRoot, rawSecret, seedRepo] = process.argv.slice(2);
-const [kabiroBase, workRoot, signingSecret] = [rawBase ?? "", rawRoot ?? "", rawSecret ?? ""];
+const [rawBase, rawRoot, _rawSecret, seedRepo] = process.argv.slice(2);
+const [kabiroBase, workRoot] = [rawBase ?? "", rawRoot ?? ""];
 
 type Meta = { name: string; uid: string; version: string; createTime: string; atespace?: string };
-type Template = { meta: Meta; projectId: string; bootstrapToken: string };
+type Template = { meta: Meta; projectId: string; entryToken: string };
 type Actor = { meta: Meta; templateKey: string; state: string; sockets: WebSocket[] };
 
 const atespaces = new Map<string, { metadata: Meta }>();
@@ -281,64 +280,60 @@ async function handleWorkspaceGit(dir: string, rawData: string) {
 async function connectActor(actor: Actor) {
   const tpl = templates.get(actor.templateKey);
   if (!tpl) return;
-  type Boot = { attemptId: string; generation: number; parentToken: string };
+  type Boot = {
+    assignment: { runtimeAttemptId: string; generation: number };
+    token: string;
+  };
   let boot: Boot | null = null;
   for (let i = 0; i < 40 && !boot; i++) {
     const res = await fetch(`${kabiroBase}/internal/runtime-bootstrap`, {
       headers: {
-        authorization: `Bearer ${tpl.bootstrapToken}`,
+        authorization: `Bearer ${tpl.entryToken}`,
         "X-Kabiro-Project-ID": tpl.projectId,
         "X-Kabiro-Runtime-Actor-UID": actor.meta.uid,
+        "X-Kabiro-Runtime-Container": "work",
       },
     }).catch(() => null);
     if (res?.ok) boot = (await res.json()) as Boot;
     else await Bun.sleep(50);
   }
   if (!boot) return;
-  const resolvedBoot: Boot = boot;
-  const dir = join(workRoot, resolvedBoot.attemptId);
+  const { runtimeAttemptId: attemptId, generation } = boot.assignment;
+  const dir = join(workRoot, attemptId);
   await initWorktree(dir);
 
-  const tokens = runtimeConnectorTokens(
-    signingSecret,
-    resolvedBoot.attemptId,
-    resolvedBoot.generation,
-  );
   const wsURL = `${kabiroBase.replace(/^http/, "ws")}/internal/runtime-connect`;
-  const openSocket = (role: "parent" | "child", token: string) => {
-    const ws = new WebSocket(wsURL, {
-      protocols: ["kabiro-runtime-connector-v1"],
-      headers: {
-        authorization: `Bearer ${token}`,
-        "x-kabiro-connector-role": role,
-        "x-kabiro-runtime-attempt": resolvedBoot.attemptId,
-        "x-kabiro-runtime-generation": String(resolvedBoot.generation),
-        "x-kabiro-runtime-actor-uid": actor.meta.uid,
-      },
-    } as never);
-    actor.sockets.push(ws);
-    return ws;
-  };
-  const [parent, child] = [
-    openSocket("parent", resolvedBoot.parentToken),
-    openSocket("child", tokens.child),
-  ];
+  const ws = new WebSocket(wsURL, {
+    protocols: ["kabiro-runtime-connector-v1"],
+    headers: {
+      authorization: `Bearer ${boot.token}`,
+      "x-kabiro-runtime-attempt": attemptId,
+      "x-kabiro-runtime-generation": String(generation),
+      "x-kabiro-runtime-actor-uid": actor.meta.uid,
+    },
+  } as never);
+  actor.sockets.push(ws);
   const pendingBodies = new Map<
     string,
     { path: string; headers: Record<string, string> | undefined; chunks: Uint8Array[] }
   >();
   const termBuffers = new Map<string, string>();
 
-  parent.addEventListener("open", () =>
-    parent.send(
+  ws.addEventListener("open", () =>
+    ws.send(
       JSON.stringify({
         type: "hello",
-        role: "parent",
-        channels: [{ name: "source", kind: "source" }],
+        terminalCount: 0,
+        commandCount: 0,
+        channels: [
+          { name: "source", kind: "source" },
+          { name: "ide", kind: "ide" },
+          { name: "agent", kind: "agent" },
+        ],
       }),
     ),
   );
-  parent.addEventListener("message", (ev) => {
+  ws.addEventListener("message", (ev) => {
     if (typeof ev.data !== "string") {
       const raw =
         ev.data instanceof ArrayBuffer
@@ -346,11 +341,30 @@ async function connectActor(actor: Actor) {
           : ArrayBuffer.isView(ev.data)
             ? new Uint8Array(ev.data.buffer, ev.data.byteOffset, ev.data.byteLength)
             : null;
-      const idLen = raw && raw.byteLength >= 2 && raw[0] === 0x01 ? (raw[1] ?? 0) : 0;
-      if (raw && idLen > 0 && 2 + idLen <= raw.byteLength)
-        pendingBodies
-          .get(new TextDecoder().decode(raw.subarray(2, 2 + idLen)))
-          ?.chunks.push(raw.subarray(2 + idLen));
+      if (!raw) return;
+      if (raw[0] === 0x01) {
+        const idLen = raw.byteLength >= 2 ? (raw[1] ?? 0) : 0;
+        if (idLen > 0 && 2 + idLen <= raw.byteLength)
+          pendingBodies
+            .get(new TextDecoder().decode(raw.subarray(2, 2 + idLen)))
+            ?.chunks.push(raw.subarray(2 + idLen));
+        return;
+      }
+      const bin = decodeBinarySocketFrame(raw, 0x02);
+      if (!bin) return;
+      const acc = (termBuffers.get(bin.id) ?? "") + Buffer.from(bin.payload).toString("utf8");
+      const nl = acc.search(/[\r\n]/);
+      if (nl === -1) return void termBuffers.set(bin.id, acc);
+      const line = acc.slice(0, nl).trim();
+      termBuffers.set(bin.id, acc.slice(nl + 1));
+      if (!line) return;
+      const p = Bun.spawn(["sh", "-c", line], { cwd: dir, stdout: "pipe", stderr: "pipe" });
+      void Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]).then(
+        ([o, e]) => {
+          const reply = `${o}${e}`.replaceAll("\n", "\r\n");
+          if (reply) ws.send(encodeBinarySocketFrame(0x02, bin.id, 2, Buffer.from(reply, "utf8")));
+        },
+      );
       return;
     }
     const msg = JSON.parse(ev.data) as Record<string, unknown>;
@@ -368,7 +382,7 @@ async function connectActor(actor: Actor) {
         });
       else
         void handleSourceHttp(
-          parent,
+          ws,
           streamId,
           String(msg["path"] ?? ""),
           Buffer.from(String(msg["data"] ?? ""), "base64"),
@@ -379,13 +393,13 @@ async function connectActor(actor: Actor) {
       const p = pendingBodies.get(streamId);
       if (p) {
         pendingBodies.delete(streamId);
-        void handleSourceHttp(parent, streamId, p.path, Buffer.concat(p.chunks), p.headers, dir);
+        void handleSourceHttp(ws, streamId, p.path, Buffer.concat(p.chunks), p.headers, dir);
       }
     } else if (msg["type"] === "stream-close") pendingBodies.delete(streamId);
     else if (msg["type"] === "operation-request" && msg["action"] === "workspace-git") {
       void handleWorkspaceGit(dir, String(msg["data"] ?? "{}")).then(
         (data) =>
-          parent.send(
+          ws.send(
             JSON.stringify({
               type: "operation-response",
               operationId: msg["operationId"],
@@ -394,7 +408,7 @@ async function connectActor(actor: Actor) {
             }),
           ),
         (err) =>
-          parent.send(
+          ws.send(
             JSON.stringify({
               type: "operation-response",
               operationId: msg["operationId"],
@@ -403,55 +417,14 @@ async function connectActor(actor: Actor) {
             }),
           ),
       );
-    }
-  });
-
-  child.addEventListener("open", () =>
-    child.send(
-      JSON.stringify({
-        type: "hello",
-        role: "child",
-        terminalCount: 0,
-        commandCount: 0,
-        channels: [{ name: "agent", kind: "agent" }],
-      }),
-    ),
-  );
-  child.addEventListener("message", (ev) => {
-    if (typeof ev.data !== "string") {
-      const bin = decodeBinarySocketFrame(
-        ev.data instanceof ArrayBuffer
-          ? new Uint8Array(ev.data)
-          : new Uint8Array(ev.data as Buffer),
-        0x02,
-      );
-      if (!bin) return;
-      const acc = (termBuffers.get(bin.id) ?? "") + Buffer.from(bin.payload).toString("utf8");
-      const nl = acc.search(/[\r\n]/);
-      if (nl === -1) return void termBuffers.set(bin.id, acc);
-      const line = acc.slice(0, nl).trim();
-      termBuffers.set(bin.id, acc.slice(nl + 1));
-      if (!line) return;
-      const p = Bun.spawn(["sh", "-c", line], { cwd: dir, stdout: "pipe", stderr: "pipe" });
-      void Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]).then(
-        ([o, e]) => {
-          const reply = `${o}${e}`.replaceAll("\n", "\r\n");
-          if (reply)
-            child.send(encodeBinarySocketFrame(0x02, bin.id, 2, Buffer.from(reply, "utf8")));
-        },
-      );
-      return;
-    }
-    const msg = JSON.parse(ev.data) as Record<string, unknown>;
-    if (msg["type"] === "websocket-open") {
-      const streamId = String(msg["streamId"]);
-      child.send(JSON.stringify({ type: "websocket-ready", streamId }));
+    } else if (msg["type"] === "websocket-open") {
+      ws.send(JSON.stringify({ type: "websocket-ready", streamId }));
       if (msg["channel"] === "terminal")
-        child.send(
+        ws.send(
           encodeBinarySocketFrame(0x02, streamId, 2, Buffer.from("kabiro-workspace$ ", "utf8")),
         );
     } else if (msg["type"] === "http-request")
-      sendHttp(child, String(msg["streamId"]), 200, JSON.stringify({ ok: true }));
+      sendHttp(ws, streamId, 200, JSON.stringify({ ok: true }));
   });
 }
 
@@ -488,19 +461,19 @@ function handleRpc(method: string, req: Record<string, unknown>) {
   if (method === "CreateActorTemplate") {
     const tpl = req["actorTemplate"] as {
       metadata: { atespace: string; name: string };
-      containers?: Array<{ env?: Array<{ name: string; value: string }> }>;
+      containers?: Array<{ name?: string; env?: Array<{ name: string; value: string }> }>;
     };
     const envVal = tpl.containers
-      ?.flatMap((c) => c.env ?? [])
-      .find((e) => e.name === "KABIRO_SUBSTRATE_BOOTSTRAP")?.value;
+      ?.find((c) => c.name === "work")
+      ?.env?.find((e) => e.name === "KABIRO_NATIVE_PROJECT")?.value;
     const parsed = envVal
-      ? (JSON.parse(envVal) as { projectId?: string; bootstrapToken?: string })
+      ? (JSON.parse(envVal) as { projectId?: string; entryToken?: string })
       : {};
     const meta: Meta = { ...tpl.metadata, uid: crypto.randomUUID(), version: "1", createTime: now };
     templates.set(keyOf(tpl.metadata), {
       meta,
       projectId: parsed.projectId ?? "",
-      bootstrapToken: parsed.bootstrapToken ?? "",
+      entryToken: parsed.entryToken ?? "",
     });
     return { metadata: meta };
   }
@@ -564,7 +537,7 @@ function handleRpc(method: string, req: Record<string, unknown>) {
 }
 
 if (import.meta.main) {
-  if (!kabiroBase || !workRoot || !signingSecret) {
+  if (!kabiroBase || !workRoot) {
     console.error(
       "usage: bun local-runtime-bridge.ts <kabiroBase> <workRoot> <signingSecret> [seedRepo]",
     );

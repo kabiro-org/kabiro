@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { resolveActorEgressRules } from "#domain/runtime";
-import { createSubstrateControl, SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
+import { createSubstrateControl, SubstrateRPCError } from "./substrate-control";
 import {
   nativeProjectBootstrap,
   nativeProjectDefinition,

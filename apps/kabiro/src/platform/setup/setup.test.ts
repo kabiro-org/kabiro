@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { createDatabase } from "#db/client";
-import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
+import { parseSubstrateProjectTemplate } from "../../coding/runtime/substrate-project-template";
 import {
   configurationPath,
   proposeRepositorySetup,

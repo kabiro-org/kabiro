@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { substrateRepositoryCloneURL } from "#domain/runtime";
-import { nativeRuntimeArchitecture } from "#runtime-kubernetes/substrate-profile";
+import { nativeRuntimeArchitecture } from "../../apps/kabiro/src/coding/runtime/substrate-control";
 import {
   applyActorEdgeConfiguration,
   substrateInstallationConfiguration,

@@ -6,14 +6,14 @@ import { z } from "zod";
 import { createDatabase } from "#db/client";
 import { personalWorkspaceIdentity } from "#domain/digests";
 import { runtimeIdentity } from "#domain/runtime";
+import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-config";
 import {
   createPersistentSubstrateControl,
   nativeRuntime,
+  nativeRuntimeArchitecture,
   SubstrateRPCError,
-} from "#runtime-kubernetes/substrate-control";
-import { nativeRuntimeArchitecture } from "#runtime-kubernetes/substrate-profile";
-import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
-import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-config";
+} from "../../apps/kabiro/src/coding/runtime/substrate-control";
+import { parseSubstrateProjectTemplate } from "../../apps/kabiro/src/coding/runtime/substrate-project-template";
 import { createKabiroApplication } from "../../apps/kabiro/src/platform/server/application";
 import { startKabiroLifecycle } from "../../apps/kabiro/src/platform/server/lifecycle";
 import { startKabiroTransport } from "../../apps/kabiro/src/platform/server/transport";

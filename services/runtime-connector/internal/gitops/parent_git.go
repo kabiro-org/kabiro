@@ -7,9 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
-	"syscall"
 
 	"kabiro.dev/services/runtime-connector/internal/procutil"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
@@ -33,8 +31,6 @@ type RunOptions struct {
 	Config      []string
 	Env         []string
 	ExtraEnv    []string
-	UID, GID    int
-	DevUser     bool
 	MaxBytes    int
 	MaxBytesErr error
 	SplitStderr bool
@@ -42,19 +38,13 @@ type RunOptions struct {
 	NoTrim      bool
 }
 
-func hardenedGitEnv(droppingToNonRoot bool, extra ...string) []string {
+func hardenedGitEnv(extra ...string) []string {
 	env := []string{
 		"HOME=/nonexistent", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_ATTR_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=file:http:https",
 	}
-	privateTrust := filepath.Join(procutil.BootstrapStateDirectory, "trust.pem")
 	for _, name := range gitEnvironmentAllowlist {
 		if val, ok := os.LookupEnv(name); ok {
-			if droppingToNonRoot && (name == "GIT_SSL_CAINFO" || name == "SSL_CERT_FILE") && val == privateTrust {
-				if _, err := os.Stat(procutil.ProjectTrustFile); err == nil {
-					val = procutil.ProjectTrustFile
-				}
-			}
 			env = append(env, name+"="+val)
 		}
 	}
@@ -62,10 +52,6 @@ func hardenedGitEnv(droppingToNonRoot bool, extra ...string) []string {
 }
 
 func Command(ctx context.Context, opts RunOptions, args ...string) *exec.Cmd {
-	uid, gid := opts.UID, opts.GID
-	if opts.DevUser {
-		uid, gid = 1000, 1000
-	}
 	base := append([]string{}, hardenedGitConfig...)
 	if opts.Workspace != "" {
 		base = append(base, "-c", "safe.directory="+opts.Workspace)
@@ -75,17 +61,10 @@ func Command(ctx context.Context, opts RunOptions, args ...string) *exec.Cmd {
 		base = append(base, "-C", opts.Workspace)
 	}
 	cmd := procutil.OwnedCommand(ctx, "git", append(base, args...)...)
-	dropping := os.Geteuid() == 0 && uid > 0 && gid > 0
-	if dropping {
-		if cmd.SysProcAttr == nil {
-			cmd.SysProcAttr = &syscall.SysProcAttr{}
-		}
-		cmd.SysProcAttr.Credential = &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: []uint32{}}
-	}
 	if opts.Env != nil {
 		cmd.Env = opts.Env
 	} else {
-		cmd.Env = hardenedGitEnv(dropping, opts.ExtraEnv...)
+		cmd.Env = hardenedGitEnv(opts.ExtraEnv...)
 	}
 	return cmd
 }
@@ -133,7 +112,7 @@ func Run(ctx context.Context, opts RunOptions, args ...string) (string, error) {
 }
 
 func GitOutput(ctx context.Context, workspace string, args ...string) (string, error) {
-	return Run(ctx, RunOptions{Workspace: workspace, DevUser: true}, args...)
+	return Run(ctx, RunOptions{Workspace: workspace}, args...)
 }
 
 func commitArgs(authorName, authorEmail, message, operationID string) []string {
@@ -273,7 +252,7 @@ func PushCommit(ctx context.Context, workspace string, msg protocol.Message) (st
 		}
 		return "", pushErr
 	}
-	if Command(ctx, RunOptions{Workspace: workspace, DevUser: true}, "merge-base", "--is-ancestor", msg.ExpectedSHA, msg.CommitSHA).Run() != nil {
+	if Command(ctx, RunOptions{Workspace: workspace}, "merge-base", "--is-ancestor", msg.ExpectedSHA, msg.CommitSHA).Run() != nil {
 		return observeRemote(nil)
 	}
 	out, pushErr := runRemote("push", "--porcelain", "--force-with-lease="+ref+":"+msg.ExpectedSHA, "--", dest, msg.CommitSHA+":"+ref)

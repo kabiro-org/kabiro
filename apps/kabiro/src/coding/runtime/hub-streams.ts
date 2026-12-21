@@ -21,7 +21,7 @@ import {
 type WS = ServerWebSocket<RuntimeSocketData>;
 type StreamHost = {
   readonly processEvents: RuntimeProcessEvents;
-  connector(id: string, role: "parent" | "child"): WS | undefined;
+  connector(id: string): WS | undefined;
   sourceConnected(id: string): boolean;
   touch(id: string): void;
   requireBrowserAppChannel(id: string, ch: string): void;
@@ -81,12 +81,11 @@ export class RuntimeStreamManager {
     this.#channels = channels;
   }
 
-  #matches = (s: WS, e: StreamBase, role?: "child") =>
+  #matches = (s: WS, e: StreamBase) =>
     s.data.kind === "connector" &&
-    (!role || s.data.role === role) &&
     e.connector === s &&
     e.attemptID === s.data.attemptID &&
-    this.#channels.connector(s.data.attemptID, role ?? s.data.role) === s;
+    this.#channels.connector(s.data.attemptID) === s;
 
   #closeWs(id: string, reason?: string, code?: number, notify = true) {
     const e = this.#ws.get(id);
@@ -114,7 +113,7 @@ export class RuntimeStreamManager {
     buildEntry: (id: string, child: WS) => WsTunnel,
     checked = false,
   ) {
-    const child = this.#channels.connector(attemptID, "child");
+    const child = this.#channels.connector(attemptID);
     if (!child) return null;
     const streamId = crypto.randomUUID();
     const entry = buildEntry(streamId, child);
@@ -315,8 +314,7 @@ export class RuntimeStreamManager {
       this.#channels.touch(socket.data.attemptID);
     const id = this.#socketIds.get(socket);
     const e = id ? this.#ws.get(id) : undefined;
-    if (!e?.sendClient || this.#channels.connector(socket.data.attemptID, "child") !== e.connector)
-      return;
+    if (!e?.sendClient || this.#channels.connector(socket.data.attemptID) !== e.connector) return;
     e.sendClient(
       typeof raw === "string" ? 1 : 2,
       typeof raw === "string" ? Buffer.from(raw, "utf8") : raw,
@@ -332,7 +330,7 @@ export class RuntimeStreamManager {
         id,
         undefined,
         undefined,
-        Boolean(this.#channels.connector(socket.data.attemptID, "child")),
+        Boolean(this.#channels.connector(socket.data.attemptID)),
       );
   }
 
@@ -399,7 +397,7 @@ export class RuntimeStreamManager {
     accessToken?: string,
     appCookies?: () => { appPath?: string; originScopedCookies?: boolean },
   ) {
-    const child = this.#channels.connector(attemptID, channel === "source" ? "parent" : "child");
+    const child = this.#channels.connector(attemptID);
     if (!child)
       return new Response("Runtime is not ready", {
         status: 503,
@@ -541,7 +539,7 @@ export class RuntimeStreamManager {
       return;
     }
     const e = this.#ws.get(id);
-    if (e && this.#matches(socket, e, "child")) e.onMessage(frame.messageType, frame.payload);
+    if (e && this.#matches(socket, e)) e.onMessage(frame.messageType, frame.payload);
   }
 
   handleStreamMessage(socket: WS, msg: ConnectorMessage) {
@@ -561,7 +559,7 @@ export class RuntimeStreamManager {
       return;
     }
     const e = this.#ws.get(id);
-    if (!e || !this.#matches(socket, e, "child")) return;
+    if (!e || !this.#matches(socket, e)) return;
     if (msg.type === "websocket-ready") return e.onReady(msg.protocol);
     const isApp = e.kind === "app";
     if (msg.type === "stream-close") this.#closeWs(id, isApp ? undefined : msg.error, 1000, isApp);
@@ -589,7 +587,7 @@ export class RuntimeStreamManager {
     [...this.#http.values()].some((e) => e.attemptID === id && e.keepsAwake);
 
   failAttemptStreams(attemptID: string, message: string, connector?: WS) {
-    if (!connector || (connector.data.kind === "connector" && connector.data.role === "child"))
+    if (!connector || connector.data.kind === "connector")
       this.#channels.processEvents.closeAttempt(attemptID);
     const matches = (e: StreamBase) =>
       e.attemptID === attemptID && (!connector || e.connector === connector);

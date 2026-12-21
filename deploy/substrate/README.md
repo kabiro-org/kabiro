@@ -9,7 +9,7 @@ Kabiro runs all Project Workspaces, Coding turns, Verification, Previews, and is
 
 - **Kabiro** owns product authority, approvals, execution intent, Workspace locks, and writer ownership.
 - **Substrate** owns ActorTemplates, Actor lifecycle, sandbox isolation, egress policy, and durable snapshots.
-- **Kabiro Runtime Connector** (`services/runtime-connector`) runs inside each Actor as `native-parent` / `child`, bridging Source, terminals, and declared App previews over authenticated WebSockets.
+- **Kabiro Runtime Connector** (`services/runtime-connector`) runs inside each Actor's `work` container as `native-project`, bridging Source, terminals, Git, and declared App previews over a single authenticated WebSocket.
 - **Substrate Control Bridge** (`services/substrate-control`) multiplexes gRPC calls to the Substrate API over a persistent stdio daemon.
 
 After first Source admission, the native Actor remains the canonical Source owner:

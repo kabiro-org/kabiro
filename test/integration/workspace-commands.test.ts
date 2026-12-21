@@ -59,46 +59,54 @@ test(
         await sql`UPDATE kabiro.workspace SET actor_uid=${actor.metadata.uid}::uuid WHERE id=${f.attemptID}`;
         await runtime.start(f.projectID, f.userID);
         const native = new Map<string, Record<string, unknown>>();
-        const ws = (role: "parent" | "child", send: (v: string) => number) =>
-          makeRuntimeSocket(
-            { kind: "connector", role, attemptID: f.attemptID, generation: 1 },
-            (v) => send(String(v)),
-          );
-        const child = ws("child", (value) => {
-          const req = JSON.parse(value) as { operationId: string; action: string; data: string };
-          const input = JSON.parse(req.data) as Record<string, unknown>;
-          const id = String(input["id"]);
-          if (req.action === "command-start")
-            native.set(id, {
-              id,
-              digest: input["digest"] ?? "0".repeat(64),
-              state: "running",
-              pid: 123,
-              startedAt: new Date().toISOString(),
-              stdoutFrom: 0,
-              stderrFrom: 0,
-              stdoutNext: 0,
-              stderrNext: 0,
-              outputLost: false,
-            });
-          queueMicrotask(() =>
-            f.hub.message(
-              child,
-              JSON.stringify({
-                type: "operation-response",
-                operationId: req.operationId,
-                action: req.action,
-                data: JSON.stringify(native.get(id)),
-              }),
-            ),
-          );
-          return 1;
-        });
-        f.hub.open(ws("parent", () => 1));
-        f.hub.open(child);
+        const conn = makeRuntimeSocket(
+          { kind: "connector", attemptID: f.attemptID, generation: 1 },
+          (v) => {
+            const req = JSON.parse(String(v)) as {
+              operationId: string;
+              action: string;
+              data: string;
+            };
+            const input = JSON.parse(req.data) as Record<string, unknown>;
+            const id = String(input["id"]);
+            if (req.action === "command-start")
+              native.set(id, {
+                id,
+                digest: input["digest"] ?? "0".repeat(64),
+                state: "running",
+                pid: 123,
+                startedAt: new Date().toISOString(),
+                stdoutFrom: 0,
+                stderrFrom: 0,
+                stdoutNext: 0,
+                stderrNext: 0,
+                outputLost: false,
+              });
+            queueMicrotask(() =>
+              f.hub.message(
+                conn,
+                JSON.stringify({
+                  type: "operation-response",
+                  operationId: req.operationId,
+                  action: req.action,
+                  data: JSON.stringify(native.get(id)),
+                }),
+              ),
+            );
+            return 1;
+          },
+        );
+        f.hub.open(conn);
         f.hub.message(
-          child,
-          JSON.stringify({ type: "hello", role: "child", channels: [], commandCount: 0 }),
+          conn,
+          JSON.stringify({
+            type: "hello",
+            channels: [
+              { name: "source", kind: "source" },
+              { name: "ide", kind: "ide" },
+            ],
+            commandCount: 0,
+          }),
         );
         await sql`UPDATE kabiro.workspace SET state='ready', ready_at=now() WHERE id=${f.attemptID}`;
 
@@ -121,7 +129,7 @@ test(
             stdoutNext: 11,
           });
           f.hub.message(
-            child,
+            conn,
             JSON.stringify({ type: "command-state", commandCount: 0, data: JSON.stringify(snap) }),
           );
           expect(

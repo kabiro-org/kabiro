@@ -1,7 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { z } from "zod";
-import { nativeRuntimeArchitecture } from "#runtime-kubernetes/substrate-profile";
+import { nativeRuntimeArchitecture } from "../../coding/runtime/substrate-control";
 
 const platform = z.enum(["linux/amd64", "linux/arm64"]);
 const pinned = z.string().regex(/^[a-zA-Z0-9._:/-]+@sha256:[a-f0-9]{64}$/);

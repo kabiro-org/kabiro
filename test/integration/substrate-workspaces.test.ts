@@ -3,10 +3,9 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   hashConnectorToken,
-  runtimeConnectorTokens,
-  runtimeProjectParentBootstrapToken,
+  runtimeConnectorToken,
+  runtimeProjectEntryToken,
 } from "#domain/runtime";
-import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { runtimeAttemptSchema } from "../../apps/kabiro/src/coding/runtime/contracts";
 import {
   authorizeRuntimeSourceIn,
@@ -14,6 +13,7 @@ import {
   substrateStagingOwner,
 } from "../../apps/kabiro/src/coding/runtime/substrate";
 import { createRuntimeBootstrapEndpoint } from "../../apps/kabiro/src/coding/runtime/substrate-bootstrap";
+import { SubstrateRPCError } from "../../apps/kabiro/src/coding/runtime/substrate-control";
 import { substrateBootstrapCA } from "../../apps/kabiro/src/coding/runtime/substrate-template";
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/coding/workspace/source-controller";
 import { appRuntimeOrigin } from "../../apps/kabiro/src/shared/runtime-origins";
@@ -123,25 +123,37 @@ test(
       const [row] = await f.database.client<
         { uid: string }[]
       >`SELECT actor_uid AS uid FROM kabiro.workspace WHERE id=${started.id}`;
-      const endpoint = createRuntimeBootstrapEndpoint(f.database, secret);
+      const endpoint = createRuntimeBootstrapEndpoint(
+        f.database,
+        {
+          configured: false,
+          read: async () => undefined,
+          create: async () => {
+            throw new Error("No credentials");
+          },
+          renew: async () => {},
+        },
+        secret,
+      );
       const res = await endpoint(
         new Request("https://kabiro.test/internal/runtime-bootstrap", {
           headers: {
-            authorization: `Bearer ${runtimeProjectParentBootstrapToken(secret, f.projectID)}`,
+            authorization: `Bearer ${runtimeProjectEntryToken(secret, f.projectID, "work")}`,
             "X-Kabiro-Project-ID": f.projectID,
             "X-Kabiro-Runtime-Actor-UID": row?.uid ?? "",
+            "X-Kabiro-Runtime-Container": "work",
           },
         }),
       );
       expect(res.status).toBe(200);
       const body = (await res.json()) as {
-        attemptId: string;
         assignment: {
+          runtimeAttemptId: string;
           channels: Array<{ name: string }>;
           processes: Array<{ name: string; env?: Record<string, string> }>;
         };
       };
-      expect(body.attemptId).toBe(started.id);
+      expect(body.assignment.runtimeAttemptId).toBe(started.id);
       expect(body.assignment.channels.map((c) => c.name)).toEqual(["ide", "app", "agent"]);
       expect(
         body.assignment.processes.find((p) => p.name === "app")?.env?.["KABIRO_APP_ORIGINS"],
@@ -160,10 +172,9 @@ test(
 
       // Connector token/UID authorization + personal Source RBAC.
       const headers = {
-        authorization: `Bearer ${runtimeConnectorTokens(secret, started.id, 1).parent}`,
+        authorization: `Bearer ${runtimeConnectorToken(secret, started.id, 1)}`,
         "x-kabiro-runtime-attempt": started.id,
         "x-kabiro-runtime-generation": "1",
-        "x-kabiro-connector-role": "parent",
         "x-kabiro-runtime-actor-uid": row?.uid ?? "",
       };
       const connReq = () =>
@@ -177,16 +188,22 @@ test(
       f.hub.request = async () => Response.json({ confirmed: true });
       const source = createWorkspaceSourceController(f.database, f.hub);
       try {
-        for (const role of ["parent", "child"] as const) {
-          const sock = makeRuntimeSocket({
-            kind: "connector",
-            role,
-            attemptID: started.id,
-            generation: 1,
-          });
-          f.hub.open(sock);
-          f.hub.message(sock, JSON.stringify({ type: "hello", role, channels: [] }));
-        }
+        const sock = makeRuntimeSocket({
+          kind: "connector",
+          attemptID: started.id,
+          generation: 1,
+        });
+        f.hub.open(sock);
+        f.hub.message(
+          sock,
+          JSON.stringify({
+            type: "hello",
+            channels: [
+              { name: "source", kind: "source" },
+              { name: "ide", kind: "ide" },
+            ],
+          }),
+        );
         await runtime.status(started.id, "ready");
         const writeReq = () =>
           new Request("https://kabiro.test/source/write", {

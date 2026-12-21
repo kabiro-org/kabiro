@@ -253,9 +253,12 @@ func (rt *childRuntime) writeWebSocket(msg protocol.Message) {
 
 func (rt *childRuntime) closeStream(id string) {
 	rt.streamLock.Lock()
-	sink, cancel := rt.streams[id], rt.httpCancels[id]
+	sink, cancel, body := rt.streams[id], rt.httpCancels[id], rt.sourceBodies[id]
 	delete(rt.streams, id)
 	rt.streamLock.Unlock()
+	if body != nil {
+		body.Close(errors.New("source stream closed"))
+	}
 	if cancel != nil {
 		cancel()
 	}
@@ -266,9 +269,15 @@ func (rt *childRuntime) closeStream(id string) {
 
 func (rt *childRuntime) disconnectStreams() {
 	rt.streamLock.Lock()
-	streams, cancels := rt.streams, slices.Collect(maps.Values(rt.httpCancels))
+	streams, cancels, bodies := rt.streams, slices.Collect(maps.Values(rt.httpCancels)), slices.Collect(maps.Values(rt.sourceBodies))
 	rt.streams = map[string]streamSink{}
 	rt.streamLock.Unlock()
+	disconnectErr := errors.New("control disconnected")
+	for _, body := range bodies {
+		if body != nil {
+			body.Close(disconnectErr)
+		}
+	}
 	for _, cancel := range cancels {
 		if cancel != nil {
 			cancel()
@@ -300,11 +309,24 @@ func runDecodedOperation[T any](raw string, fn func(T) (protocol.CommandView, er
 }
 
 func (rt *childRuntime) handleOperation(msg protocol.Message) {
+	assignment, _, mgrs := rt.snapshot()
+	switch msg.Action {
+	case "workspace-git", "skills-install", "git-prepare-commit", "git-prepare-integration", "git-push", "browser-inspection":
+		if !isReadOnlySourceOperation(msg) {
+			rt.gitWriteMu.Lock()
+			defer rt.gitWriteMu.Unlock()
+		}
+		opCtx := rt.ctx
+		if opCtx == nil {
+			opCtx = context.Background()
+		}
+		_ = rt.send(handleSourceOperation(opCtx, assignment, msg))
+		return
+	}
 	resp := protocol.Message{
 		Type: "operation-response", OperationID: msg.OperationID,
 		Action: msg.Action, Process: msg.Process, TerminalID: msg.TerminalID,
 	}
-	_, _, mgrs := rt.snapshot()
 	dev := mgrs.processes != nil && mgrs.processes.Development()
 	switch {
 	case msg.OperationID == "":
@@ -341,7 +363,7 @@ func (rt *childRuntime) handleOperation(msg protocol.Message) {
 		}
 		resp.Error = protocol.ErrorText(err)
 	default:
-		resp.Error = "unsupported child operation"
+		resp.Error = "unsupported operation"
 	}
 	_ = rt.send(resp)
 }

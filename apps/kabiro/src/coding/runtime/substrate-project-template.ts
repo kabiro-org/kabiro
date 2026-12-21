@@ -21,18 +21,14 @@ const argumentsList = z
   .min(1)
   .max(64);
 export const SUBSTRATE_RESERVED_NAMES = new Set([
-  "kabiro-control",
   "kabiro-tools",
   "kabiro-trust",
   "kabiro-identity",
-  "kabiro-state",
-  "kabiro-public",
   "kabiro-skills",
 ]);
 const RESERVED_PATHS = [
   "/opt/kabiro",
   "/opt/kabiro-tools",
-  "/run/kabiro-public",
   "/run/kabiro-skills",
   "/run/ate",
   "/proc",

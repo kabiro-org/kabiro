@@ -31,14 +31,9 @@ type Frame = Record<string, unknown> & {
 };
 type WS = ServerWebSocket<RuntimeSocketData>;
 
-const connSock = (
-  role: "parent" | "child",
-  attemptID = "attempt",
-  sink?: Frame[],
-  onClose?: (code?: number) => void,
-) =>
+const connSock = (attemptID = "attempt", sink?: Frame[], onClose?: (code?: number) => void) =>
   ({
-    data: { kind: "connector", role, attemptID, generation: 1 },
+    data: { kind: "connector", attemptID, generation: 1 },
     close: (code?: number) => onClose?.(code),
     send: (raw: string | Buffer | Uint8Array) => {
       if (typeof raw === "string") sink?.push(JSON.parse(raw));
@@ -77,8 +72,7 @@ const browserSock = (
 function createHub(
   opts: {
     onStatus?: (id: string, phase: string) => Promise<void>;
-    p?: boolean;
-    c?: boolean;
+    open?: boolean;
     actor?: string;
   } = {},
 ) {
@@ -91,36 +85,25 @@ function createHub(
       }),
     () => now,
   );
-  const sent = { parent: [] as Frame[], child: [] as Frame[] };
-  const [parent, child] = [
-    connSock("parent", "attempt", sent.parent),
-    connSock("child", "attempt", sent.child),
-  ];
-  if (opts.actor !== undefined) hub.allow("attempt", 1, "parent", "child", opts.actor || undefined);
-  if (opts.p) hub.open(parent);
-  if (opts.c) hub.open(child);
+  const sent: Frame[] = [];
+  const sock = connSock("attempt", sent);
+  if (opts.actor !== undefined) hub.allow("attempt", 1, "tok", opts.actor || undefined);
+  if (opts.open) hub.open(sock);
   const msg = (s: WS, p: Record<string, unknown>) => hub.message(s, JSON.stringify(p));
   return {
     hub,
-    parent,
-    child,
+    sock,
     sent,
     phases,
     msg,
     setNow: (v: number) => {
       now = v;
     },
-    helloP: (src = false, s = parent) =>
-      msg(s, {
-        type: "hello",
-        role: "parent",
-        channels: src ? [{ name: "source", kind: "source" }] : [],
-      }),
-    helloC: (
+    hello: (
       channels: Array<{ name: string; kind: string; target?: string }> = [],
       extra: Record<string, unknown> = {},
-      s = child,
-    ) => msg(s, { type: "hello", role: "child", channels, ...extra }),
+      s = sock,
+    ) => msg(s, { type: "hello", channels, ...extra }),
     status: (s: WS, phase: string, error?: string) =>
       msg(s, { type: "status", phase, ...(error ? { error } : {}) }),
     proc: (s: WS, process: string, processState: string, extra: Record<string, unknown> = {}) =>
@@ -131,7 +114,7 @@ function createHub(
         new Uint8Array([0x04, process.length, ...Buffer.from(process), ...Buffer.from(text)]),
       ),
     term: (c: number, rev: number, busy = c, cmd = 0) =>
-      msg(child, {
+      msg(sock, {
         type: "terminal-state",
         terminalCount: c,
         terminalBusy: busy,
@@ -150,8 +133,7 @@ function createHub(
     },
     replyOp: (s: WS, operationId: unknown, action?: unknown, extra: Record<string, unknown> = {}) =>
       msg(s, { type: "operation-response", operationId, ...(action ? { action } : {}), ...extra }),
-    lastId: (role: "parent" | "child" = "child") =>
-      sent[role].findLast((v) => v.type === "http-request")?.streamId,
+    lastId: () => sent.findLast((v) => v.type === "http-request")?.streamId,
   };
 }
 
@@ -159,8 +141,7 @@ test("connector authorization, lifecycle, superseding, and status error handling
   const { hub } = createHub({ actor: "actor-1" });
   const mkReq = (ov: Record<string, string | null> = {}) => {
     const h = new Headers({
-      authorization: "Bearer tok-parent",
-      "x-kabiro-connector-role": "parent",
+      authorization: "Bearer raw-tok",
       "x-kabiro-runtime-attempt": "attempt",
       "x-kabiro-runtime-generation": "1",
       "x-kabiro-runtime-actor-uid": "actor-1",
@@ -170,22 +151,14 @@ test("connector authorization, lifecycle, superseding, and status error handling
       else h.set(k, v);
     return R("https://kabiro.test/internal/runtime-connect", { headers: h });
   };
-  const hash = (t: string) => t.replace(/^tok-/, "");
+  const hash = (t: string) => t.replace(/^raw-/, "");
   expect(hub.authorize(mkReq(), hash)).toEqual({
     kind: "connector",
-    role: "parent",
     attemptID: "attempt",
     generation: 1,
   });
-  expect(
-    hub.authorize(
-      mkReq({ authorization: "Bearer tok-child", "x-kabiro-connector-role": "child" }),
-      hash,
-    ),
-  ).toMatchObject({ role: "child" });
   for (const bad of [
     { authorization: "Bearer wrong" },
-    { "x-kabiro-connector-role": "unknown" },
     { "x-kabiro-runtime-generation": "2" },
     { "x-kabiro-runtime-actor-uid": "actor-2" },
     { "x-kabiro-runtime-attempt": null },
@@ -195,31 +168,32 @@ test("connector authorization, lifecycle, superseding, and status error handling
   const events: Array<[string, string]> = [];
   const f = createHub({ actor: "actor-1" });
   f.hub.onConnectivityChange((id, ev) => events.push([id, ev]));
-  f.hub.open(f.parent);
-  f.helloP(true);
+  f.hub.open(f.sock);
+  f.hello([{ name: "source", kind: "source" }]);
   expect([f.hub.sourceConnected("attempt"), f.hub.ready("attempt")]).toEqual([true, false]);
-  f.hub.open(f.child);
-  f.helloC([{ name: "app", kind: "app", target: "http://127.0.0.1:3000" }]);
+  f.hello([
+    { name: "source", kind: "source" },
+    { name: "app", kind: "app", target: "http://127.0.0.1:3000" },
+  ]);
   expect([f.hub.ready("attempt"), f.hub.appChannels("attempt")]).toEqual([true, ["app"]]);
   await Bun.sleep(10);
   expect(events).toEqual([
-    ["attempt", "source-ready"],
     ["attempt", "connected"],
+    ["attempt", "source-ready"],
     ["attempt", "ready"],
   ]);
-  f.status(f.parent, "failed", "setup failed");
+  f.status(f.sock, "failed", "setup failed");
   expect([f.hub.sourceConnected("attempt"), f.hub.ready("attempt")]).toEqual([true, false]);
   let closedOld = 0;
-  f.hub.open(connSock("parent", "attempt", [], () => closedOld++));
-  f.hub.open(connSock("parent", "attempt"));
+  f.hub.open(connSock("attempt", [], () => closedOld++));
+  f.hub.open(connSock("attempt"));
   expect(closedOld).toBe(1);
   f.hub.revoke("attempt");
 
   const errSpy = spyOn(console, "error").mockImplementation(() => {});
   let calls = 0;
   const fe = createHub({
-    p: true,
-    c: true,
+    open: true,
     actor: "a1",
     onStatus: async () => {
       calls++;
@@ -227,8 +201,7 @@ test("connector authorization, lifecycle, superseding, and status error handling
     },
   });
   try {
-    fe.helloP();
-    fe.helloC();
+    fe.hello([{ name: "ide", kind: "ide" }]);
     await Bun.sleep(30);
     expect([calls, errSpy.mock.calls.length]).toEqual([1, 1]);
   } finally {
@@ -239,14 +212,13 @@ test("connector authorization, lifecycle, superseding, and status error handling
 
 test("process snapshots, output truncation, direct SSE events, and onAppRunning", async () => {
   const started: Array<[string, string]> = [];
-  const f = createHub({ p: true, c: true, actor: "a1" });
+  const f = createHub({ open: true, actor: "a1" });
   f.hub.onAppRunning((id, app) => started.push([id, app]));
-  f.helloP();
-  f.helloC([{ name: "app", kind: "app" }]);
-  f.proc(f.child, "app", "running", { processLabel: "Web", startedAt: "2026-11-20T00:00:00Z" });
-  f.proc(f.child, "app", "running");
-  f.out(f.child, "app", "x".repeat(20_000));
-  f.out(f.child, "app", "y".repeat(20_000));
+  f.hello([{ name: "app", kind: "app" }]);
+  f.proc(f.sock, "app", "running", { processLabel: "Web", startedAt: "2026-11-20T00:00:00Z" });
+  f.proc(f.sock, "app", "running");
+  f.out(f.sock, "app", "x".repeat(20_000));
+  f.out(f.sock, "app", "y".repeat(20_000));
   expect(started).toEqual([["attempt", "app"]]);
   expect(
     f.hub.processes("attempt").find((p) => p.name === "app")?.output.length,
@@ -256,14 +228,14 @@ test("process snapshots, output truncation, direct SSE events, and onAppRunning"
   const reader = sse.body?.getReader();
   if (!reader) throw new Error("Missing SSE body");
   expect(dec((await reader.read()).value)).toContain("event: snapshot");
-  f.out(f.child, "app", "listening on :3000\n");
+  f.out(f.sock, "app", "listening on :3000\n");
   const d1 = dec((await reader.read()).value);
   expect([
     d1.includes("event: output"),
     d1.includes('"chunk":"listening on :3000\\n"'),
     d1.length < 128,
   ]).toEqual([true, true, true]);
-  f.proc(f.child, "app", "stopped", { exitCode: 0 });
+  f.proc(f.sock, "app", "stopped", { exitCode: 0 });
   const d2 = dec((await reader.read()).value);
   expect([
     d2.includes("event: state"),
@@ -277,14 +249,19 @@ test("process snapshots, output truncation, direct SSE events, and onAppRunning"
 });
 
 test("HTTP binary streaming, cookie scoping, abort, Browser App sockets, operations, and idle bounds", async () => {
-  const f = createHub({ p: true, c: true, actor: "a1" });
-  f.helloP(true);
-  f.helloC([{ name: "app", kind: "app", target: "http://127.0.0.1:3000" }], {
-    terminalCount: 0,
-    terminalBusy: 0,
-    terminalRevision: 1,
-    commandCount: 0,
-  });
+  const f = createHub({ open: true, actor: "a1" });
+  f.hello(
+    [
+      { name: "source", kind: "source" },
+      { name: "app", kind: "app", target: "http://127.0.0.1:3000" },
+    ],
+    {
+      terminalCount: 0,
+      terminalBusy: 0,
+      terminalRevision: 1,
+      commandCount: 0,
+    },
+  );
 
   const srcP = f.hub.request(
     "attempt",
@@ -293,10 +270,10 @@ test("HTTP binary streaming, cookie scoping, abort, Browser App sockets, operati
     "/v1/stat",
   );
   await Bun.sleep(1);
-  const srcId = f.lastId("parent");
-  f.replyHTTP(f.parent, srcId, 200, { headers: { "content-type": "application/json" } }, false);
+  const srcId = f.lastId();
+  f.replyHTTP(f.sock, srcId, 200, { headers: { "content-type": "application/json" } }, false);
   f.hub.message(
-    f.parent,
+    f.sock,
     new Uint8Array([
       0x01,
       String(srcId).length,
@@ -304,7 +281,7 @@ test("HTTP binary streaming, cookie scoping, abort, Browser App sockets, operati
       ...Buffer.from('{"ok":true}'),
     ]),
   );
-  f.msg(f.parent, { type: "stream-end", streamId: srcId });
+  f.msg(f.sock, { type: "stream-end", streamId: srcId });
   expect(await (await srcP).json()).toEqual({ ok: true });
 
   const appP = f.hub.request(
@@ -314,7 +291,7 @@ test("HTTP binary streaming, cookie scoping, abort, Browser App sockets, operati
     "/login",
     "acc-1",
   );
-  f.replyHTTP(f.child, f.lastId("child"), 200, {
+  f.replyHTTP(f.sock, f.lastId(), 200, {
     cookies: ["session=ok; Path=/; HttpOnly", "kabiro_runtime_access=evil; Path=/"],
   });
   expect((await appP).headers.getSetCookie()).toEqual([
@@ -339,15 +316,15 @@ test("HTTP binary streaming, cookie scoping, abort, Browser App sockets, operati
     }),
     "/assets/vendor.js",
   );
-  const bundleId = f.lastId("child");
+  const bundleId = f.lastId();
   expect(f.hub.attended("attempt")).toBe(true);
-  f.replyHTTP(f.child, bundleId, 200, { headers: { "content-type": "text/javascript" } }, false);
+  f.replyHTTP(f.sock, bundleId, 200, { headers: { "content-type": "text/javascript" } }, false);
   const hdr = new Uint8Array([0x01, String(bundleId).length, ...Buffer.from(String(bundleId))]);
   const chunkFrame = new Uint8Array(hdr.byteLength + (64 << 10));
   chunkFrame.set(hdr, 0);
   chunkFrame.fill(0x61, hdr.byteLength);
-  for (let i = 0; i < 32; i++) f.hub.message(f.child, chunkFrame);
-  f.msg(f.child, { type: "stream-end", streamId: bundleId });
+  for (let i = 0; i < 32; i++) f.hub.message(f.sock, chunkFrame);
+  f.msg(f.sock, { type: "stream-end", streamId: bundleId });
   expect((await (await bundleP).arrayBuffer()).byteLength).toBe(2 << 20);
 
   const bHttp = f.hub.requestBrowserApp(
@@ -358,12 +335,12 @@ test("HTTP binary streaming, cookie scoping, abort, Browser App sockets, operati
     }),
     "/api",
   );
-  const sentHttp = f.sent.child.at(-1);
+  const sentHttp = f.sent.at(-1);
   expect([sentHttp?.appAuthorization, sentHttp?.headers?.["x-kabiro-drop"]]).toEqual([
     "Bearer isolated-app",
     undefined,
   ]);
-  f.replyHTTP(f.child, sentHttp?.streamId, 200);
+  f.replyHTTP(f.sock, sentHttp?.streamId, 200);
   expect((await bHttp).status).toBe(200);
 
   const openP = f.hub.openBrowserAppSocket(
@@ -372,12 +349,12 @@ test("HTTP binary streaming, cookie scoping, abort, Browser App sockets, operati
     R("https://app.test/ws", { headers: { "sec-websocket-protocol": "chat" } }),
     "/ws",
   );
-  const sid = String(f.sent.child.at(-1)?.streamId);
-  f.msg(f.child, { type: "websocket-ready", streamId: sid, protocol: "chat" });
+  const sid = String(f.sent.at(-1)?.streamId);
+  f.msg(f.sock, { type: "websocket-ready", streamId: sid, protocol: "chat" });
   const sock = await openP;
   await sock.send(1, Buffer.from("ping"));
-  expect(f.sent.child.at(-1)).toMatchObject({ type: "websocket-message", data: b64("ping") });
-  f.hub.message(f.child, encodeBinaryWebSocketMessage(sid, 1, Buffer.from("pong")));
+  expect(f.sent.at(-1)).toMatchObject({ type: "websocket-message", data: b64("ping") });
+  f.hub.message(f.sock, encodeBinaryWebSocketMessage(sid, 1, Buffer.from("pong")));
   const reader = sock.messages.getReader();
   expect(dec((await reader.read()).value?.data)).toBe("pong");
   sock.close();
@@ -387,11 +364,11 @@ test("HTTP binary streaming, cookie scoping, abort, Browser App sockets, operati
   await expect(
     f.hub.parentOperation("attempt", { operationId: "op-1", action: "different" }),
   ).rejects.toThrow("conflicting");
-  f.replyOp(f.parent, "op-1", "git-push", { commitSha: "abc", remoteSha: "def", data: "ok" });
+  f.replyOp(f.sock, "op-1", "git-push", { commitSha: "abc", remoteSha: "def", data: "ok" });
   expect(await p1).toEqual({ commitSHA: "abc", remoteSHA: "def", data: "ok" });
 
   const cErr = f.hub.childRequest("attempt", { operationId: "cop-1", action: "exec" });
-  f.replyOp(f.child, "cop-1", undefined, { error: "failed" });
+  f.replyOp(f.sock, "cop-1", undefined, { error: "failed" });
   await expect(cErr).rejects.toThrow("failed");
 
   expect(f.hub.isIdle("attempt", 10_000, 5_000)).toBe(false);
@@ -405,7 +382,7 @@ test("HTTP binary streaming, cookie scoping, abort, Browser App sockets, operati
   const bs = browserSock("terminal", { accessToken: "t1" }, rx);
   f.hub.open(bs);
   f.hub.message(bs, "ls\n");
-  f.msg(f.child, { type: "websocket-ready", streamId: String(f.sent.child.at(-1)?.streamId) });
+  f.msg(f.sock, { type: "websocket-ready", streamId: String(f.sent.at(-1)?.streamId) });
   expect([rx[0]?.includes("terminal-ready"), f.hub.attended("attempt")]).toEqual([true, true]);
   f.hub.close(bs);
   expect([f.hub.attended("attempt"), f.hub.use("attempt")]).toEqual([false, true]);

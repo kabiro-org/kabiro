@@ -33,13 +33,13 @@ describe("native Actor & Browser template rendering", () => {
     );
     expect(substrateTemplateSHA256(t1)).toBe(substrateTemplateSHA256(t2));
     expect(t1.metadata.name).toMatch(/^tpl-[a-f0-9]{16}$/);
-    expect(t1.containers.map((c) => c.name)).toEqual(["kabiro-control", "work", "database"]);
+    expect(t1.containers.map((c) => c.name)).toEqual(["work", "database"]);
     expect(t1.containers[0]?.wakeupProbe).toEqual({
       httpGet: { path: "/readyz", port: 18081 },
       timeoutSeconds: 300,
     });
-    expect(t1.containers[1]?.volumeMounts.some((m) => m.name === "kabiro-skills")).toBe(true);
-    expect(t1.containers[2]?.volumeMounts.some((m) => m.name === "kabiro-skills")).toBe(false);
+    expect(t1.containers[0]?.volumeMounts.some((m) => m.name === "kabiro-skills")).toBe(true);
+    expect(t1.containers[1]?.volumeMounts.some((m) => m.name === "kabiro-skills")).toBe(false);
     expect(t1.resources).toEqual({
       limits: { cpuMillicores: "1000", memoryBytes: String(1536 * 1024 ** 2) },
     });
@@ -57,7 +57,7 @@ describe("native Actor & Browser template rendering", () => {
     ).toThrow(/entry token/);
 
     const badVol = structuredClone(nativeProjectDefinition);
-    badVol.volumes.push({ name: "kabiro-state", durableDir: {} });
+    badVol.volumes.push({ name: "kabiro-skills", durableDir: {} });
     expect(() =>
       renderSubstrateTemplate("proj-1", baseCfg, nativeProjectBootstrap(), badVol),
     ).toThrow(/Kabiro control/);

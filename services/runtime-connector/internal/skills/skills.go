@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	ControlDirectory = "/var/lib/kabiro/skills"
+	ControlDirectory = "/run/kabiro-skills"
 	nativeSkillsRoot = ControlDirectory + "/admitted"
 )
 

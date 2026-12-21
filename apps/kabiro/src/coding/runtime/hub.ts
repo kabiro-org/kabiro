@@ -1,5 +1,5 @@
 import type { ServerWebSocket } from "bun";
-import { createPendingRpcMap } from "#runtime-kubernetes/frame-transport";
+import { createPendingRpcMap } from "./frame-transport";
 import {
   appRuntimeHeaders,
   type ConnectorAuthority,
@@ -28,19 +28,17 @@ export {
 
 type RuntimeConnectivityEvent = "connected" | "ready" | "source-ready" | "disconnected";
 type AttemptPhase = "connecting" | "source-ready" | "ready";
-type Role = "parent" | "child";
 type WS = ServerWebSocket<RuntimeSocketData>;
 type OpMeta = { attemptID: string; connector: WS; action: string };
 type AttemptRecord = {
   phase: AttemptPhase;
-  parent?: WS;
-  child?: WS;
-  childReady: boolean;
-  sourceParent: boolean;
+  connector?: WS;
+  sourceReady: boolean;
+  channelsReady: boolean;
   authority?: ConnectorAuthority;
   commandCount?: number;
-  disconnectTimers: Partial<Record<Role, Timer>>;
-  terminalObs: Partial<Record<Role, ConnectorAuthority | undefined>>;
+  disconnectTimer?: Timer;
+  terminalObs?: ConnectorAuthority | undefined;
   processes: Map<string, RuntimeProcessSnapshot>;
   appChannels: Set<string>;
   activity?: { lastUse: number; terminalsIdle: boolean; terminalObservedAt: number };
@@ -63,8 +61,7 @@ export class RuntimeHub {
     | { idleMS: number; quietMS: number; onIdle: (id: string) => Promise<boolean> }
     | undefined;
   readonly #attempts = new Map<string, AttemptRecord>();
-  readonly #pendingParent = createPendingRpcMap<ParentOperationResult, OpMeta>();
-  readonly #pendingChild = createPendingRpcMap<string | undefined, OpMeta>();
+  readonly #pendingOps = createPendingRpcMap<ParentOperationResult, OpMeta>();
   readonly #onStatus: (id: string, phase: string, error?: string) => Promise<void>;
   readonly #now: () => number;
   readonly #streams: RuntimeStreamManager;
@@ -78,7 +75,7 @@ export class RuntimeHub {
     this.#now = now;
     this.#streams = new RuntimeStreamManager({
       processEvents: this.processEvents,
-      connector: (id, role) => this.#attempts.get(id)?.[role],
+      connector: (id) => this.#attempts.get(id)?.connector,
       sourceConnected: (id) => this.sourceConnected(id),
       touch: (id) => this.#touch(id),
       requireBrowserAppChannel: (id, ch) => this.#requireBrowserAppChannel(id, ch),
@@ -92,10 +89,8 @@ export class RuntimeHub {
     if (!r) {
       r = {
         phase: "connecting",
-        childReady: false,
-        sourceParent: false,
-        disconnectTimers: {},
-        terminalObs: {},
+        sourceReady: false,
+        channelsReady: false,
         processes: new Map(),
         appChannels: new Set(),
         updateWaiters: new Set(),
@@ -106,12 +101,12 @@ export class RuntimeHub {
   }
 
   #syncPhase(r: AttemptRecord): AttemptPhase {
-    const parentLive = Boolean(r.parent && !this.#terminal.has(r.parent));
-    const childLive = Boolean(r.child && r.childReady && !this.#terminal.has(r.child));
+    const conn = r.connector;
+    const live = Boolean(conn && !this.#terminal.has(conn));
     r.phase =
-      parentLive && childLive
+      live && r.channelsReady
         ? "ready"
-        : r.parent && r.sourceParent && (parentLive || this.#failedSource.has(r.parent))
+        : conn && r.sourceReady && (live || this.#failedSource.has(conn))
           ? "source-ready"
           : "connecting";
     return r.phase;
@@ -119,15 +114,7 @@ export class RuntimeHub {
 
   #prune(id: string) {
     const r = this.#attempts.get(id);
-    if (
-      r &&
-      !r.parent &&
-      !r.child &&
-      !r.authority &&
-      !r.disconnectTimers.parent &&
-      !r.disconnectTimers.child &&
-      !r.updateWaiters.size
-    )
+    if (r && !r.connector && !r.authority && !r.disconnectTimer && !r.updateWaiters.size)
       this.#attempts.delete(id);
   }
 
@@ -188,20 +175,23 @@ export class RuntimeHub {
 
   #requireBrowserAppChannel(id: string, ch: string) {
     const r = this.#attempts.get(id);
-    if (!r?.child || !r.childReady || this.#terminal.has(r.child) || !r.appChannels.has(ch))
+    if (
+      !r?.connector ||
+      !r.channelsReady ||
+      this.#terminal.has(r.connector) ||
+      !r.appChannels.has(ch)
+    )
       throw new Error("Browser request requires a current declared App channel");
   }
 
-  connected = (id: string) =>
-    Boolean(this.#attempts.get(id)?.parent && this.#attempts.get(id)?.child);
-  hasConnectedAttempts = () => [...this.#attempts.values()].some((r) => r.parent && r.child);
-  parentConnected = (id: string) => Boolean(this.#attempts.get(id)?.parent);
+  connected = (id: string) => Boolean(this.#attempts.get(id)?.connector);
+  hasConnectedAttempts = () => [...this.#attempts.values()].some((r) => Boolean(r.connector));
   sourceConnected = (id: string) => {
     const r = this.#attempts.get(id);
     return Boolean(
-      r?.parent &&
-        r.sourceParent &&
-        (!this.#terminal.has(r.parent) || this.#failedSource.has(r.parent)),
+      r?.connector &&
+        r.sourceReady &&
+        (!this.#terminal.has(r.connector) || this.#failedSource.has(r.connector)),
     );
   };
   ready = (id: string) => this.#attempts.get(id)?.phase === "ready";
@@ -259,22 +249,14 @@ export class RuntimeHub {
       } catch {}
   }
 
-  #emitReadyIfReady(socket: WS, id: string) {
-    if (!this.ready(id)) return false;
-    this.#notifyWaiters(id);
-    this.#observeStatus(socket, "ready");
-    this.#emitConnectivity(id, "ready");
-    return true;
-  }
-
   #observeStatus(producer: WS, phase: string, error?: string) {
     if (producer.data.kind !== "connector") return;
-    const { attemptID: id, role } = producer.data;
+    const { attemptID: id } = producer.data;
     const r = this.#attempts.get(id);
     if (!r) return;
     const terminal = phase === "stopped" || phase === "failed";
-    if (r.authority && r.terminalObs[role] === r.authority && !terminal) return;
-    if (terminal) r.terminalObs[role] = r.authority;
+    if (r.authority && r.terminalObs === r.authority && !terminal) return;
+    if (terminal) r.terminalObs = r.authority;
     void Promise.resolve()
       .then(() => this.#onStatus(id, phase, error))
       .catch(() =>
@@ -286,10 +268,9 @@ export class RuntimeHub {
       });
   }
 
-  allow(id: string, generation: number, parentHash: string, childHash: string, actorUID?: string) {
+  allow(id: string, generation: number, tokenHash: string, actorUID?: string) {
     this.#attempt(id).authority = {
-      parentHash,
-      childHash,
+      tokenHash,
       generation,
       ...(actorUID ? { actorUID } : {}),
     };
@@ -297,15 +278,9 @@ export class RuntimeHub {
 
   authorize(req: Request, hashToken: (token: string) => string): RuntimeSocketData | null {
     const auth = req.headers.get("authorization");
-    const role = req.headers.get("x-kabiro-connector-role");
     const attemptID = req.headers.get("x-kabiro-runtime-attempt");
     const generation = Number(req.headers.get("x-kabiro-runtime-generation"));
-    if (
-      !auth?.startsWith("Bearer ") ||
-      (role !== "parent" && role !== "child") ||
-      !attemptID ||
-      !Number.isSafeInteger(generation)
-    )
+    if (!auth?.startsWith("Bearer ") || !attemptID || !Number.isSafeInteger(generation))
       return null;
     const exp = this.#attempts.get(attemptID)?.authority;
     if (
@@ -313,26 +288,25 @@ export class RuntimeHub {
       exp.generation !== generation ||
       (exp.actorUID !== undefined &&
         req.headers.get("x-kabiro-runtime-actor-uid") !== exp.actorUID) ||
-      (role === "parent" ? exp.parentHash : exp.childHash) !== hashToken(auth.slice(7))
+      exp.tokenHash !== hashToken(auth.slice(7))
     )
       return null;
-    return { kind: "connector", role, attemptID, generation };
+    return { kind: "connector", attemptID, generation };
   }
 
   open(socket: WS) {
     if (socket.data.kind === "browser") return this.#streams.openBrowser(socket);
-    const { attemptID: id, role } = socket.data;
+    const { attemptID: id } = socket.data;
     const r = this.#attempt(id);
-    const [wasConnected, existing] = [this.connected(id), r[role]];
+    const [wasConnected, existing] = [this.connected(id), r.connector];
     r.phase = "connecting";
-    if (role === "parent") {
-      r.sourceParent = false;
-      this.#failedSource.delete(socket);
-    } else r.childReady = false;
-    r[role] = socket;
+    r.sourceReady = false;
+    r.channelsReady = false;
+    this.#failedSource.delete(socket);
+    r.connector = socket;
     this.#syncPhase(r);
     if (existing && existing !== socket) {
-      if (role === "parent") this.#failedSource.delete(existing);
+      this.#failedSource.delete(existing);
       this.#failAttempt(id, "Runtime channel superseded", existing);
       try {
         existing.close(1000, "Connector superseded");
@@ -347,13 +321,12 @@ export class RuntimeHub {
 
   message(socket: WS, raw: string | Uint8Array) {
     if (socket.data.kind === "browser") return this.#streams.messageBrowser(socket, raw);
-    if (this.#attempts.get(socket.data.attemptID)?.[socket.data.role] !== socket) return;
+    if (this.#attempts.get(socket.data.attemptID)?.connector !== socket) return;
     if (typeof raw !== "string") {
       const bin = decodeBinaryFrame(raw);
       if (bin) {
         if (bin.type === "process-output") {
-          if (socket.data.role === "child")
-            this.#appendProcessOutput(socket.data.attemptID, bin.process, bin.payload);
+          this.#appendProcessOutput(socket.data.attemptID, bin.process, bin.payload);
           return;
         }
         return this.#streams.handleBinaryFrame(socket, bin);
@@ -381,43 +354,43 @@ export class RuntimeHub {
       this.#streams.closeBrowser(socket);
       return this.#scheduleIdleCheck(id);
     }
-    const { attemptID: id, role } = socket.data;
+    const { attemptID: id } = socket.data;
     const r = this.#attempts.get(id);
-    if (!r || r[role] !== socket) return;
-    const wasConnected = this.connected(id);
-    delete r[role];
+    if (!r || r.connector !== socket) return;
+    delete r.connector;
     this.#clearIdleTimer(r);
-    if (role === "parent") r.sourceParent = false;
-    else r.childReady = false;
+    r.sourceReady = false;
+    r.channelsReady = false;
     this.#syncPhase(r);
     this.#failAttempt(id, "Runtime channel disconnected", socket);
-    if (wasConnected && !this.connected(id)) this.#emitConnectivity(id, "disconnected");
+    this.#emitConnectivity(id, "disconnected");
     if (this.#terminal.has(socket)) return this.#prune(id);
-    this.#observeStatus(socket, "reconnecting", `${role} connector reconnecting`);
-    this.#clearDisconnect(id, role);
+    this.#observeStatus(socket, "reconnecting", "connector reconnecting");
+    this.#clearDisconnect(id);
     const timer = setTimeout(() => {
       if (this.#attempts.get(id) !== r) return;
-      delete r.disconnectTimers[role];
-      if (!r[role])
-        this.#observeStatus(socket, "disconnected", `${role} connector did not reconnect`);
+      delete r.disconnectTimer;
+      if (!r.connector) this.#observeStatus(socket, "disconnected", "connector did not reconnect");
       this.#prune(id);
     }, 15_000);
     timer.unref?.();
-    r.disconnectTimers[role] = timer;
+    r.disconnectTimer = timer;
   }
 
-  #clearDisconnect(id: string, role: Role) {
+  #clearDisconnect(id: string) {
     const r = this.#attempts.get(id);
-    if (!r?.disconnectTimers[role]) return;
-    clearTimeout(r.disconnectTimers[role]);
-    delete r.disconnectTimers[role];
+    if (!r?.disconnectTimer) return;
+    clearTimeout(r.disconnectTimer);
+    delete r.disconnectTimer;
   }
 
-  #handleChildHello(socket: WS, id: string, msg: ConnectorMessage) {
-    const r = this.#attempt(id);
-    const alreadyReady = r.childReady;
-    r.childReady = true;
-    this.#syncPhase(r);
+  #syncReadyChannels(
+    id: string,
+    r: AttemptRecord,
+    channels: NonNullable<ConnectorMessage["channels"]>,
+    msg: ConnectorMessage,
+    alreadyReady: boolean,
+  ) {
     if (!alreadyReady) {
       if (r.activity) r.activity.terminalsIdle = false;
       this.#observeTerminals(id, msg);
@@ -427,16 +400,39 @@ export class RuntimeHub {
         this.#observeTerminals(id, msg);
       if (isBoundedInt(msg.commandCount, 8)) r.commandCount = msg.commandCount;
     }
-    this.#clearDisconnect(id, "child");
     r.appChannels.clear();
-    for (const ch of msg.channels ?? [])
+    for (const ch of channels)
       if (ch.kind === "app" && isAppProcessName(ch.name)) r.appChannels.add(ch.name);
     if (!alreadyReady) r.processes.clear();
     else
       for (const name of [...r.processes.keys()])
         if (!r.appChannels.has(name)) r.processes.delete(name);
     this.processEvents.snapshot(id);
-    this.#emitReadyIfReady(socket, id);
+  }
+
+  #handleHello(socket: WS, id: string, msg: ConnectorMessage) {
+    const r = this.#attempt(id);
+    const channels = msg.channels ?? [];
+    const hadSource = r.sourceReady;
+    const alreadyReady = r.channelsReady;
+    r.sourceReady = channels.some((c) => c.name === "source" && c.kind === "source");
+    r.channelsReady = channels.some((c) => c.kind !== "source");
+    this.#syncPhase(r);
+    this.#clearDisconnect(id);
+    if (r.channelsReady) {
+      this.#syncReadyChannels(id, r, channels, msg, alreadyReady);
+      if (this.ready(id)) {
+        this.#notifyWaiters(id);
+        this.#observeStatus(socket, "ready");
+        this.#emitConnectivity(id, "ready");
+        return;
+      }
+    }
+    if (r.sourceReady && !hadSource) {
+      this.#observeStatus(socket, "source-ready");
+      this.#emitConnectivity(id, "source-ready");
+    }
+    this.#notifyWaiters(id);
   }
 
   #appendProcessOutput(id: string, name: string, payload: Uint8Array) {
@@ -470,22 +466,28 @@ export class RuntimeHub {
     this.processEvents.state(id, proc);
   }
 
-  #handleStatusMsg(socket: WS, id: string, role: Role, msg: ConnectorMessage) {
-    if (msg.phase === "stopped" || msg.phase === "failed") {
+  #handleStatus(socket: WS, id: string, phase: string, error?: string) {
+    if (phase === "stopped" || phase === "failed") {
       const r = this.#attempts.get(id);
       this.#terminal.add(socket);
-      if (role === "parent" && msg.phase === "failed" && r?.parent === socket && r.sourceParent)
+      if (phase === "failed" && r?.connector === socket && r.sourceReady)
         this.#failedSource.add(socket);
       else this.#failedSource.delete(socket);
       if (r) this.#syncPhase(r);
     }
-    if (role === "parent") this.#clearDisconnect(id, "parent");
-    this.#observeStatus(socket, msg.phase as string, msg.error);
+    this.#clearDisconnect(id);
+    this.#observeStatus(socket, phase, error);
   }
 
-  #handleChildLifecycle(socket: WS, id: string, msg: ConnectorMessage): boolean {
-    if (msg.type === "hello" && msg.role === "child") {
-      this.#handleChildHello(socket, id, msg);
+  #handleLifecycle(socket: WS, msg: ConnectorMessage): boolean {
+    if (socket.data.kind !== "connector") return false;
+    const { attemptID: id } = socket.data;
+    if (msg.type === "status" && msg.phase) {
+      this.#handleStatus(socket, id, msg.phase, msg.error);
+      return true;
+    }
+    if (msg.type === "hello") {
+      this.#handleHello(socket, id, msg);
       return true;
     }
     if (
@@ -511,46 +513,17 @@ export class RuntimeHub {
     return false;
   }
 
-  #handleLifecycle(socket: WS, msg: ConnectorMessage): boolean {
-    if (socket.data.kind !== "connector") return false;
-    const { attemptID: id, role } = socket.data;
-    if (msg.type === "status" && msg.phase) {
-      this.#handleStatusMsg(socket, id, role, msg);
-      return true;
-    }
-    if (role === "child" && this.#handleChildLifecycle(socket, id, msg)) return true;
-    if (role !== "parent" || msg.type !== "hello" || msg.role !== "parent") return false;
-    const r = this.#attempt(id);
-    r.sourceParent = Boolean(msg.channels?.some((c) => c.name === "source" && c.kind === "source"));
-    this.#syncPhase(r);
-    this.#clearDisconnect(id, "parent");
-    if (!this.#emitReadyIfReady(socket, id) && r.sourceParent) {
-      this.#observeStatus(socket, "source-ready");
-      this.#emitConnectivity(id, "source-ready");
-    }
-    this.#notifyWaiters(id);
-    return true;
-  }
-
   #handleOpResponse(socket: WS, msg: ConnectorMessage): boolean {
     if (socket.data.kind !== "connector" || msg.type !== "operation-response" || !msg.operationId)
       return false;
-    const { attemptID, role } = socket.data;
-    if (role === "child") {
-      const p = this.#pendingChild.take(
-        msg.operationId,
-        (e) => e.meta.attemptID === attemptID && e.meta.connector === socket,
-      );
-      if (p) msg.error ? p.reject(new Error(msg.error)) : p.resolve(msg.data);
-      return true;
-    }
-    const p = this.#pendingParent.take(
+    const { attemptID } = socket.data;
+    const p = this.#pendingOps.take(
       msg.operationId,
       (e) =>
         e.meta.attemptID === attemptID &&
         e.meta.connector === socket &&
-        this.#attempts.get(attemptID)?.parent === socket &&
-        e.meta.action === msg.action,
+        this.#attempts.get(attemptID)?.connector === socket &&
+        (!msg.action || e.meta.action === msg.action),
     );
     if (!p) return true;
     if (msg.error) p.reject(new RuntimeParentOperationError(p.meta.action, msg.error));
@@ -563,48 +536,39 @@ export class RuntimeHub {
     return true;
   }
 
-  #dispatch<T>(
-    role: Role,
+  #dispatch(
     attemptID: string,
     payload: Record<string, string | number>,
-    pendingMap: ReturnType<typeof createPendingRpcMap<T, OpMeta>>,
     timeoutMS: number,
-  ): Promise<T> {
-    const isParent = role === "parent";
-    const connector = this.#attempts.get(attemptID)?.[role];
-    if (!connector) return Promise.reject(new Error(`Runtime ${role} is not ready`));
-    if (isParent && this.#terminal.has(connector))
-      return Promise.reject(new Error("Runtime parent is in a terminal state"));
+  ): Promise<ParentOperationResult> {
+    const connector = this.#attempts.get(attemptID)?.connector;
+    if (!connector) return Promise.reject(new Error("Runtime connector is not ready"));
+    if (this.#terminal.has(connector) && !this.#failedSource.has(connector))
+      return Promise.reject(new Error("Runtime connector is in a terminal state"));
     const opID = payload["operationId"];
     if (typeof opID !== "string" || !opID)
       return Promise.reject(new Error("Operation identity is required"));
     const action = String(payload["action"] ?? "");
-    const existing = pendingMap.get(opID);
+    const existing = this.#pendingOps.get(opID);
     if (existing) {
       if (existing.meta.attemptID !== attemptID || existing.meta.action !== action)
-        return Promise.reject(
-          new Error(
-            isParent
-              ? "Runtime parent operation identity has conflicting input"
-              : "Runtime child operation identity already has different input",
-          ),
-        );
+        return Promise.reject(new Error("Runtime operation identity has conflicting input"));
       return existing.promise;
     }
-    const target = pendingMap.add(
+    const target = this.#pendingOps.add(
       opID,
       { attemptID, connector, action },
       timeoutMS,
-      `Runtime ${role} operation timed out`,
+      "Runtime operation timed out",
     );
     try {
       if (connector.send(JSON.stringify({ ...payload, type: "operation-request" })) === 0)
-        throw new Error(`Runtime ${role} operation could not be sent`);
+        throw new Error("Runtime operation could not be sent");
       this.#touch(attemptID);
     } catch (cause) {
-      pendingMap.cancel(
+      this.#pendingOps.cancel(
         opID,
-        cause instanceof Error ? cause : new Error(`Runtime ${role} send failed`),
+        cause instanceof Error ? cause : new Error("Runtime operation send failed"),
         target,
       );
     }
@@ -614,14 +578,14 @@ export class RuntimeHub {
   parentOperation = (
     id: string,
     op: Record<string, string | number> & { operationId: string; action: string },
-  ) => this.#dispatch("parent", id, { ...op }, this.#pendingParent, 60_000);
+  ) => this.#dispatch(id, { ...op }, 60_000);
   async childOperation(id: string, op: Record<string, string>, timeoutMS = 20_000) {
-    if (op["operationId"] && this.#pendingChild.has(op["operationId"]))
-      throw new Error("Runtime child operation is already pending");
+    if (op["operationId"] && this.#pendingOps.has(op["operationId"]))
+      throw new Error("Runtime operation is already pending");
     await this.childRequest(id, op, timeoutMS);
   }
   childRequest = (id: string, op: Record<string, string>, timeoutMS = 20_000) =>
-    this.#dispatch("child", id, { ...op }, this.#pendingChild, timeoutMS);
+    this.#dispatch(id, { ...op }, timeoutMS).then((r) => r.data);
   openBrowserAppSocket = (...args: Parameters<RuntimeStreamManager["openBrowserApp"]>) =>
     this.#streams.openBrowserApp(...args);
 
@@ -680,11 +644,11 @@ export class RuntimeHub {
     const r = this.#attempts.get(id);
     if (r) delete r.authority;
     this.#streams.closeBrowserApps(id, "Browser App WebSocket authority ended");
-    if (!r?.parent) {
+    if (!r?.connector) {
       this.#prune(id);
       return false;
     }
-    return r.parent.send(JSON.stringify({ type: "stop" })) !== 0;
+    return r.connector.send(JSON.stringify({ type: "stop" })) !== 0;
   }
 
   revokeAccess(match: string | ((token: string) => boolean)) {
@@ -697,13 +661,11 @@ export class RuntimeHub {
     if (r) {
       this.#attempts.delete(id);
       this.#clearIdleTimer(r);
-      for (const role of ["parent", "child"] as const)
-        if (r.disconnectTimers[role]) clearTimeout(r.disconnectTimers[role]);
-      const wasConnected = Boolean(r.parent && r.child);
+      if (r.disconnectTimer) clearTimeout(r.disconnectTimer);
+      const wasConnected = Boolean(r.connector);
       for (const wake of [...r.updateWaiters]) wake();
       r.updateWaiters.clear();
-      r.parent?.close(1000, "Runtime stopped");
-      r.child?.close(1000, "Runtime stopped");
+      r.connector?.close(1000, "Runtime stopped");
       if (wasConnected) this.#emitConnectivity(id, "disconnected");
     }
     this.#failAttempt(id, "Runtime stopped");
@@ -726,9 +688,7 @@ export class RuntimeHub {
       this.#now() - a.lastUse < (this.attended(id) ? idleMS : Math.min(quietMS, idleMS)) ||
       !this.connected(id) ||
       this.#streams.hasAwakeHTTP(id) ||
-      [this.#pendingParent, this.#pendingChild].some((m) =>
-        [...m.values()].some((op) => op.meta.attemptID === id),
-      )
+      [...this.#pendingOps.values()].some((op) => op.meta.attemptID === id)
     );
   }
 
@@ -759,9 +719,9 @@ export class RuntimeHub {
   #failAttempt(attemptID: string, message: string, connector?: WS) {
     this.#streams.failAttemptStreams(attemptID, message, connector);
     const error = new Error(message);
-    const match = (e: { meta: OpMeta }) =>
-      e.meta.attemptID === attemptID && (!connector || e.meta.connector === connector);
-    this.#pendingParent.failAll(error, match);
-    this.#pendingChild.failAll(error, match);
+    this.#pendingOps.failAll(
+      error,
+      (e) => e.meta.attemptID === attemptID && (!connector || e.meta.connector === connector),
+    );
   }
 }

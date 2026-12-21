@@ -10,13 +10,12 @@ import (
 	"strings"
 	"testing"
 
-	"kabiro.dev/services/runtime-connector/internal/procutil"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 	"kabiro.dev/services/runtime-connector/internal/testutil"
 )
 
 func TestNativeSkillsAdmissionAtomicityAndIdempotency(t *testing.T) {
-	a := protocol.Assignment{RuntimeAttemptID: "skills", Generation: 1, WorkspaceFolder: "/var/lib/kabiro/source/project", ConnectorStateDir: procutil.BootstrapStateDirectory, Channels: []protocol.Channel{{Name: "agent", Kind: "agent"}}}
+	a := protocol.Assignment{RuntimeAttemptID: "skills", Generation: 1, WorkspaceFolder: "/workspace/project", Channels: []protocol.Channel{{Name: "agent", Kind: "agent"}}}
 	validEmpty, _ := json.Marshal(skillManifest{Digest: strings.Repeat("a", 64), Files: []skillFileSpec{}})
 	noAgent := a
 	noAgent.Channels = []protocol.Channel{{Kind: "ide"}}

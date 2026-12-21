@@ -4,7 +4,7 @@ import {
   encodeBinarySocketFrame,
   encodeBinaryStreamFrame,
   validateLocalAppPath,
-} from "#runtime-kubernetes/frame-transport";
+} from "./frame-transport";
 import { kabiroRequestURL } from "../../platform/server/http";
 
 export { RuntimeParentOperationError } from "#domain/runtime";
@@ -155,7 +155,6 @@ export function decodeBinaryFrame(raw: Uint8Array): BinaryConnectorFrame | null 
 export type RuntimeSocketData =
   | {
       readonly kind: "connector";
-      readonly role: "parent" | "child";
       readonly attemptID: string;
       readonly generation: number;
     }
@@ -200,8 +199,7 @@ export type ConnectorMessage = {
 export type ParentOperationResult = { commitSHA?: string; remoteSHA?: string; data?: string };
 export type BrowserAppFrame = { messageType: 1 | 2; data: Uint8Array };
 export type ConnectorAuthority = {
-  parentHash: string;
-  childHash: string;
+  tokenHash: string;
   generation: number;
   actorUID?: string;
 };

@@ -13,11 +13,8 @@ import {
   type SubstrateBrowserOperation,
   SubstrateBrowserOperationError,
   substrateBrowserInstallationSchema,
-} from "#runtime-kubernetes/substrate-browser-client";
-import {
-  SUBSTRATE_CONTROL_DEFAULTS,
-  type SubstrateControl,
-} from "#runtime-kubernetes/substrate-control";
+} from "./substrate-browser-relay";
+import { SUBSTRATE_CONTROL_DEFAULTS, type SubstrateControl } from "./substrate-control";
 import { reportFailure } from "../../platform/server/failure-log";
 import { admitComputeIn, policyIn } from "../../platform/usage/api";
 import { withRuntimeSingleflight } from "../../shared/singleflight";

@@ -1,6 +1,6 @@
 import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import { nativeRuntimeArchitecture } from "#runtime-kubernetes/substrate-profile";
+import { nativeRuntimeArchitecture } from "../../apps/kabiro/src/coding/runtime/substrate-control";
 import { starterFiles } from "../../apps/kabiro/src/platform/setup/starter";
 import { applyEnv } from "./integration-helpers";
 import { ownedTestDatabase, resolveTestPostgres } from "./postgres-server";

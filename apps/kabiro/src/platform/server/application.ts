@@ -34,7 +34,6 @@ import { createDeliveryController } from "../../coding/delivery/controller";
 import { createChangeIntegration } from "../../coding/delivery/integration";
 import { createEnvironmentController } from "../../coding/environments/controller";
 import { createOpenBaoEnvironmentSecrets } from "../../coding/environments/openbao";
-import { createRuntimeEnvironmentByActorEndpoint } from "../../coding/environments/runtime";
 import { createReleaseSecrets } from "../../coding/releases/access-grants";
 import { createReleaseController } from "../../coding/releases/controller";
 import { createVisualReviewController } from "../../coding/review/controller";
@@ -629,12 +628,10 @@ export async function createKabiroApplication() {
     environmentSecrets,
     mcpOAuthCallback: createMCPOAuthCallback(mcpConnections),
     runtimeHub,
-    runtimeBootstrapEndpoint: createRuntimeBootstrapEndpoint(database, runtimeSecret),
-    runtimeEnvironmentByActorEndpoint: createRuntimeEnvironmentByActorEndpoint(
+    runtimeBootstrapEndpoint: createRuntimeBootstrapEndpoint(
       database,
       environmentSecrets,
       runtimeSecret,
-      runtimeHub,
     ),
     relayModel: createModelRelay(
       database,

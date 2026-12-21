@@ -14,7 +14,7 @@ import {
   createBrowserHttpObserver,
   type SubstrateBrowserConfiguration,
   SubstrateBrowserOperationError,
-} from "./substrate-browser-client";
+} from "./substrate-browser-relay";
 
 const uuid = () => crypto.randomUUID();
 const b64 = (v: string | Buffer) => Buffer.from(v).toString("base64");

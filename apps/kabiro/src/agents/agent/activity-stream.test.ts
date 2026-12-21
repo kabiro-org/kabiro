@@ -1,7 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { buildBrowserResultInput, verificationToolCatalogue } from "#domain/agent-execution";
 import { RuntimeParentOperationError } from "#domain/runtime";
-import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
+import { SubstrateRPCError } from "../../coding/runtime/substrate-control";
 import { ComputeCapacityError } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { classifyBrowserFailure } from "./browser-controller";

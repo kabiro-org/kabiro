@@ -111,7 +111,7 @@ func startCollectorControl(t *testing.T, buf int) (*ctrlpkg.Connection, chan pro
 			msgs <- m
 		}
 	}))
-	ctrl, err := ctrlpkg.Dial(t.Context(), a, "child", "owned-test")
+	ctrl, err := ctrlpkg.Dial(t.Context(), a, "owned-test")
 	must(t, err)
 	t.Cleanup(func() { ctrl.Close() })
 	return ctrl, msgs
@@ -122,18 +122,12 @@ func commitRepository(t *testing.T) (string, protocol.Message) {
 	ws, err := os.MkdirTemp("", "kabiro-commit-")
 	must(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(ws) })
-	if os.Geteuid() == 0 {
-		must(t, os.Chown(ws, 1000, 1000))
-	}
 	git := func(args ...string) string { out, e := gitops.GitOutput(context.Background(), ws, args...); must(t, e); return out }
 	for _, args := range [][]string{{"init", "--initial-branch=main"}, {"config", "user.name", "F"}, {"config", "user.email", "f@kabiro.local"}, {"config", "commit.gpgsign", "false"}} {
 		git(args...)
 	}
 	p := filepath.Join(ws, "app.txt")
 	must(t, os.WriteFile(p, []byte("base\n"), 0600))
-	if os.Geteuid() == 0 {
-		must(t, os.Chown(p, 1000, 1000))
-	}
 	git("add", "-A")
 	git("commit", "-m", "Base")
 	return ws, protocol.Message{OperationID: "owned-op", ExpectedSHA: git("rev-parse", "HEAD"), CommitMessage: "Impl", AuthorName: "Kabiro", AuthorEmail: "kabiro@localhost", Branch: "kabiro/change"}
@@ -195,7 +189,7 @@ func TestChildReadinessForwardingStreamsAndTerminals(t *testing.T) {
 	a.Processes = []protocol.Process{{Name: "agent", Command: []string{"/kabiro-missing"}, Env: map[string]string{"OPENCODE_PASSWORD": "pw"}}}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- runChild(ctx, a, "dev-tok") }()
+	go func() { done <- runConnector(ctx, a, "dev-tok", nil, nil) }()
 	t.Cleanup(func() { cancel(); testutil.AwaitErr(t, done, 5*time.Second, "stop") })
 	p := <-peers
 	p.send(t, protocol.Message{Type: "http-request", StreamID: "ag", Channel: "agent", Method: "GET", Path: "/api/info"})
@@ -306,25 +300,64 @@ func TestNativeProjectParentOpsAndBrowserInspection(t *testing.T) {
 			w.WriteHeader(409)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(runtimeEnvironmentByActorResponse{
+		_ = json.NewEncoder(w).Encode(runtimeBootstrapResponse{
 			Environment: procutil.RuntimeEnvironment{Version: envVer, Bundle: procutil.EnvironmentBundle{Variables: []procutil.EnvironmentVariable{{Name: "APP_ENV", Value: "preview", Runtime: true}}}},
-			Assignment:  wa, ChildToken: "dyn-tok",
+			Assignment:  wa, Token: "dyn-tok", Source: json.RawMessage(`{"workspaceId":"ws-1"}`),
 		})
 	}))
 	defer v2Srv.Close()
 	workEntry.ControlURL = strings.Replace(v2Srv.URL, "https://", "wss://", 1)
-	got, err := readNativeProjectEnvironmentByActor(t.Context(), workEntry, actorUID, v2Srv.Client())
-	check(t, err == nil && calls.Load() == 2 && got.ChildToken == "dyn-tok" && runPreparation(t.Context(), protocol.Assignment{WorkspaceFolder: t.TempDir()}, workEntry.Preparation) == nil, err)
+	got, err := fetchRuntimeBootstrap(t.Context(), workEntry, actorUID, v2Srv.Client())
+	check(t, err == nil && calls.Load() == 2 && got.Token == "dyn-tok" && runPreparation(t.Context(), protocol.Assignment{WorkspaceFolder: t.TempDir()}, workEntry.Preparation) == nil, err)
 
 	ws, msg := commitRepository(t)
 	must(t, os.WriteFile(filepath.Join(ws, "app.txt"), []byte("impl\n"), 0600))
 	first, err := gitops.PrepareCommit(context.Background(), ws, msg)
 	must(t, err)
 	msg.Action = "git-prepare-commit"
-	r := handleParentOperation(context.Background(), protocol.Assignment{WorkspaceFolder: ws}, msg)
+	r := handleSourceOperation(context.Background(), protocol.Assignment{WorkspaceFolder: ws}, msg)
 	a, scope, bMsg := browserInspectionFixture(t)
 	obs, appName, err2 := browser.DecodeInspectionRequest(bMsg, a)
 	a.WorkspaceFolder = ws
 	ctxDirty, err3 := readBrowserCheckoutContext(t.Context(), a, scope, "web")
 	check(t, r.Error == "" && r.CommitSHA == first && err2 == nil && appName == "web" && obs.SessionID == scope.SessionID && err3 == nil && ctxDirty.HeadCommit == first, r)
+
+	// Unified connector serves source HTTP stream (including streaming body) + stop on the single WebSocket.
+	srcCancelled := make(chan struct{})
+	var gotBody string
+	srv, peers := startHelloPeerServer(t)
+	sa := testutil.ValidAssignment()
+	sa.WorkspaceFolder, sa.ControlURL = ws, testutil.WSURL(srv)
+	sa.Channels = []protocol.Channel{{Name: "ide", Kind: "ide"}}
+	sa.SetNativeSource(func(c context.Context, req protocol.SourceRequest, w http.ResponseWriter) {
+		if req.Method == http.MethodPost {
+			b, _ := io.ReadAll(req.Body)
+			gotBody = string(b)
+			w.WriteHeader(200)
+			_, _ = w.Write([]byte("saved"))
+			return
+		}
+		w.WriteHeader(200)
+		w.(http.Flusher).Flush()
+		<-c.Done()
+		close(srcCancelled)
+	})
+	sCtx, sCancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer sCancel()
+	sDone := make(chan error, 1)
+	go func() { sDone <- runConnector(sCtx, sa, "single-tok", nil, nil) }()
+	peer := <-peers
+	peer.send(t, protocol.Message{Type: "http-request", StreamID: "src-w", Channel: "source", Method: "POST", Path: "/v1/workspaces/owned/write", BodyStream: true})
+	binChunk, _ := protocol.EncodeBinaryFrame(protocol.BinaryOpStreamData, 0, "src-w", []byte("hello-stream"))
+	must(t, peer.conn.WriteMessage(websocket.BinaryMessage, binChunk))
+	peer.send(t, protocol.Message{Type: "stream-end", StreamID: "src-w"})
+	wRes := readHTTPMessages(t, peer.msgs, "src-w")
+	check(t, wRes.status == 200 && wRes.body == "saved" && gotBody == "hello-stream", wRes, gotBody)
+	peer.send(t, protocol.Message{Type: "http-request", StreamID: "src-ev", Channel: "source", Method: "GET", Path: "/v1/workspaces/owned/events"})
+	check(t, peer.waitMsg(t, func(m protocol.Message) bool { return m.StreamID == "src-ev" }).Status == 200, "watch")
+	peer.send(t, protocol.Message{Type: "stream-close", StreamID: "src-ev"})
+	awaitSig(t, srcCancelled, 2*time.Second, "src-cancel")
+	peer.send(t, protocol.Message{Type: "stop"})
+	peer.waitMsg(t, func(m protocol.Message) bool { return m.Type == "status" && m.Phase == "stopping" })
+	testutil.AwaitErr(t, sDone, 5*time.Second, "stop")
 }

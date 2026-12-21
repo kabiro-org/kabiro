@@ -22,22 +22,7 @@ func ownedTempDir(t *testing.T, prefix string) string {
 	dir, err := os.MkdirTemp("", prefix)
 	testutil.Must(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	if os.Geteuid() == 0 {
-		testutil.Must(t, os.Chown(dir, 1000, 1000))
-	}
 	return dir
-}
-
-func chownRootTree(t *testing.T, dir string) {
-	t.Helper()
-	if os.Geteuid() == 0 {
-		testutil.Must(t, filepath.WalkDir(dir, func(p string, _ os.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			return os.Lchown(p, 0, 0)
-		}))
-	}
 }
 
 func commitGit(t *testing.T, ws string, args ...string) string {
@@ -51,9 +36,6 @@ func commitFile(t *testing.T, ws, name, text string) {
 	t.Helper()
 	p := filepath.Join(ws, name)
 	testutil.Must(t, os.WriteFile(p, []byte(text), 0600))
-	if os.Geteuid() == 0 {
-		testutil.Must(t, os.Chown(p, 1000, 1000))
-	}
 }
 
 func commitChange(t *testing.T, ws, name, text, msg string) string {
@@ -88,7 +70,6 @@ func integrationFixture(t *testing.T, conflict bool) (string, protocol.Message) 
 	remote := ownedTempDir(t, "kabiro-int-")
 	commitGit(t, remote, "init", "--bare")
 	commitGit(t, ws, "push", remote, msg.MergeParentSHA+":refs/heads/main")
-	chownRootTree(t, remote)
 	msg.RepositoryURL, msg.Action = "file://"+remote, "git-prepare-integration"
 	commitGit(t, ws, "checkout", msg.Branch)
 	return ws, msg
@@ -153,14 +134,13 @@ func TestPersonalAndParentGitSecurityLifecycleAndIntegration(t *testing.T) {
 	// Env scrubbing, branch validation, commit/push recovery, integration & cancellation.
 	t.Setenv("KABIRO_CONNECTOR_TOKEN", "secret")
 	t.Setenv("GIT_DIR", "/evil")
-	joined := strings.Join(hardenedGitEnv(false), "\n")
+	joined := strings.Join(hardenedGitEnv(), "\n")
 	testutil.Check(t, !strings.Contains(joined, "secret") && !strings.Contains(joined, "GIT_DIR=") && ValidGitBranchName("feat/ok_1.0") && !ValidGitBranchName("a..b"), "env/branch")
 
 	pws, pmsg := commitRepository(t)
 	premote := ownedTempDir(t, "kabiro-push-")
 	commitGit(t, premote, "init", "--bare")
 	commitGit(t, pws, "push", premote, "HEAD:refs/heads/"+pmsg.Branch)
-	chownRootTree(t, premote)
 	pmsg.RepositoryURL = "file://" + premote
 	commitFile(t, pws, "app.txt", "impl\n")
 	sha, err := PrepareCommit(context.Background(), pws, pmsg)

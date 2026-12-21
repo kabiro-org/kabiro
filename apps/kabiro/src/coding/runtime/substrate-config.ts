@@ -12,8 +12,8 @@ import {
   SUBSTRATE_CONTROL_DEFAULTS,
   type SubstrateControl,
   substrateConnection,
-} from "#runtime-kubernetes/substrate-control";
-import { substrateDigestImageSchema } from "#runtime-kubernetes/substrate-project-template";
+} from "./substrate-control";
+import { substrateDigestImageSchema } from "./substrate-project-template";
 import { withRuntimeSingleflight } from "../../shared/singleflight";
 
 const inFlightOperations = new Set<Promise<unknown>>();

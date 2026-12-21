@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
+import { parseSubstrateProjectTemplate } from "../../apps/kabiro/src/coding/runtime/substrate-project-template";
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-config";
 import type { renderSubstrateTemplate } from "../../apps/kabiro/src/coding/runtime/substrate-template";
 import template from "./native-project/actor-template.json";
@@ -17,7 +17,6 @@ export const nativeProjectBootstrap = (input: Partial<Bootstrap> = {}): Bootstra
   version: 2,
   projectId: "owned-project",
   controlUrl: "wss://kabiro.test/internal/runtime-connect",
-  bootstrapToken: "owned-parent-bootstrap-v2",
   kabiroCA: "-----BEGIN CERTIFICATE-----\nowned-public-ca\n-----END CERTIFICATE-----\n",
   entryTokens: { work: "owned-work-entry-v2", database: "owned-database-entry-v2" },
   ...input,

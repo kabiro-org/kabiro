@@ -1,10 +1,12 @@
 package connector
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -12,15 +14,17 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
 
-	"kabiro.dev/services/runtime-connector/internal/control"
 	"kabiro.dev/services/runtime-connector/internal/procutil"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/skills"
+	"kabiro.dev/services/runtime-connector/workspacefiles"
 )
 
 func newControlHTTPClient(tlsConfig *tls.Config) *http.Client {
@@ -43,33 +47,10 @@ func readNativeActorUID() (string, error) {
 	return uid, nil
 }
 
-func nativeProjectTrust() ([]byte, error) {
-	content, err := os.ReadFile(procutil.ProjectTrustFile)
-	if err != nil || !procutil.ValidCertificates(content) {
-		return nil, errors.New("native Project public trust is unavailable")
-	}
-	return content, nil
-}
-
-func waitForNativeProjectTrust(ctx context.Context, readTrust func() ([]byte, error)) ([]byte, error) {
-	for delay := 5 * time.Millisecond; ; delay = min(delay*2, 50*time.Millisecond) {
-		if bundle, err := readTrust(); err == nil {
-			return bundle, nil
-		}
-		select {
-		case <-ctx.Done():
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				return nil, errors.New("native Project trust preparation is unconfirmed")
-			}
-			return nil, ctx.Err()
-		case <-time.After(delay):
-		}
-	}
-}
-
-func applyNativeProjectEnvironment(environment procutil.RuntimeEnvironment) (map[string]string, error) {
+func applyNativeProjectEnvironment(trustFile string, environment procutil.RuntimeEnvironment) (map[string]string, error) {
 	values := map[string]string{
-		"SSL_CERT_FILE": procutil.ProjectTrustFile, "GIT_SSL_CAINFO": procutil.ProjectTrustFile, "NODE_EXTRA_CA_CERTS": procutil.ProjectTrustFile,
+		"SSL_CERT_FILE": trustFile, "GIT_SSL_CAINFO": trustFile,
+		"NODE_EXTRA_CA_CERTS": trustFile, "KABIRO_CONNECTOR_CA_FILE": trustFile,
 	}
 	for _, v := range environment.Bundle.Variables {
 		values[v.Name] = v.Value
@@ -89,10 +70,16 @@ func applyNativeProjectEnvironment(environment procutil.RuntimeEnvironment) (map
 	return values, nil
 }
 
-func dropNativeProjectToNonRoot(container string, command []string) error {
+func dropNativeProjectToNonRoot(entry nativeProject) error {
 	uid, gid := 1000, 1000
-	if container != "work" {
-		candidates, joined := []string{container}, strings.ToLower(strings.Join(command, " "))
+	if entry.Container == "work" {
+		for _, dir := range []string{filepath.Dir(entry.WorkspaceFolder), skills.ControlDirectory} {
+			if info, err := os.Lstat(dir); err == nil && info.IsDir() {
+				_ = os.Chown(dir, uid, gid)
+			}
+		}
+	} else {
+		candidates, joined := []string{entry.Container}, strings.ToLower(strings.Join(entry.Command, " "))
 		for _, pair := range []struct {
 			needle string
 			users  []string
@@ -140,16 +127,24 @@ func dropNativeProjectToNonRoot(container string, command []string) error {
 	return nil
 }
 
-func reportPreChildFailure(ctx context.Context, assignment protocol.Assignment, childToken string, cause error) {
-	if childToken == "" || assignment.ControlURL == "" {
-		return
+func startReadyzListener(ctx context.Context, addr string, ready *atomic.Bool) (*http.Server, error) {
+	if addr == "" {
+		addr = ":18081"
 	}
-	rCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	if conn, err := control.Dial(rCtx, assignment, "child", childToken); err == nil {
-		defer conn.Close()
-		_ = conn.Write(protocol.Message{Type: "status", Phase: "failed", Error: cause.Error()})
+	server := &http.Server{Addr: addr, ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/readyz" || !ready.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})}
+	listener, err := net.Listen("tcp4", server.Addr)
+	if err != nil {
+		return nil, errors.New("native readiness listener is unavailable")
 	}
+	go func() { _ = server.Serve(listener) }()
+	context.AfterFunc(ctx, func() { _ = server.Close() })
+	return server, nil
 }
 
 func RunSubstrateProject(ctx context.Context) error {
@@ -165,7 +160,7 @@ func RunSubstrateProject(ctx context.Context) error {
 		return err
 	}
 	if os.Geteuid() == 0 {
-		if err := dropNativeProjectToNonRoot(entry.Container, entry.Command); err != nil {
+		if err := dropNativeProjectToNonRoot(entry); err != nil {
 			return errors.New("native Project could not drop to non-root user")
 		}
 	}
@@ -185,31 +180,26 @@ func RunSubstrateProject(ctx context.Context) error {
 	if err != nil {
 		return errors.New("native Project Actor identity is unavailable")
 	}
-	trustCtx, cancelTrust := context.WithTimeout(ctx, 120*time.Second)
-	bundle, err := waitForNativeProjectTrust(trustCtx, nativeProjectTrust)
-	cancelTrust()
+	nativeBundle, err := os.ReadFile(procutil.BootstrapTrustProjection)
+	if err != nil {
+		return errors.New("native trust projection is unavailable")
+	}
+	trustFile, trustBytes, err := procutil.PrepareBootstrapTrustBundle(procutil.RuntimeTrustDir, nativeBundle, entry.KabiroCA)
 	if err != nil {
 		return err
 	}
 	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(bundle) {
+	if !roots.AppendCertsFromPEM(trustBytes) {
 		return errors.New("native Project serving trust is invalid")
 	}
 	client := newControlHTTPClient(&tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots})
 	reqCtx, cancelReq := context.WithTimeout(ctx, 3*time.Minute)
-	resp, err := readNativeProjectEnvironmentByActor(reqCtx, entry, actorUID, client)
+	resp, err := fetchRuntimeBootstrap(reqCtx, entry, actorUID, client)
 	cancelReq()
 	if err != nil {
 		return err
 	}
-	checkoutRoot := resp.Assignment.CheckoutFolder
-	if checkoutRoot == "" {
-		checkoutRoot = resp.Assignment.WorkspaceFolder
-	}
-	if entry.Container == "work" && filepath.Base(checkoutRoot) != "project" {
-		return errors.New("native Work checkout does not match the Source mount")
-	}
-	values, err := applyNativeProjectEnvironment(resp.Environment)
+	values, err := applyNativeProjectEnvironment(trustFile, resp.Environment)
 	if err != nil {
 		return err
 	}
@@ -221,16 +211,42 @@ func RunSubstrateProject(ctx context.Context) error {
 		return syscall.Exec(p, entry.Command, os.Environ())
 	}
 	if os.Geteuid() != 1000 || os.Getegid() != 1000 {
-		err := errors.New("native Work image must use the Source development UID/GID 1000")
-		reportPreChildFailure(ctx, resp.Assignment, resp.ChildToken, err)
-		return err
+		return errors.New("native Work image must use the Source development UID/GID 1000")
+	}
+	if filepath.Base(resp.Assignment.WorkspaceFolder) != "project" {
+		return errors.New("native Work checkout does not match the Source mount")
+	}
+	sourceInit, err := protocol.DecodeStrictJSON[workspacefiles.Initialization](bytes.NewReader(resp.Source))
+	if err != nil {
+		return errors.New("native Source initialization is invalid")
 	}
 	procutil.StartPID1ZombieReaper(ctx)
-	resp.Assignment.RuntimeEnvironment = values
-	resp.Assignment.SetNativeActorUID(actorUID)
-	if err := runPreparation(ctx, resp.Assignment, entry.Preparation); err != nil {
-		reportPreChildFailure(ctx, resp.Assignment, resp.ChildToken, err)
+	initCtx, cancelInit := context.WithTimeout(ctx, 120*time.Second)
+	err = workspacefiles.InitializeActor(initCtx, filepath.Dir(resp.Assignment.WorkspaceFolder), sourceInit)
+	cancelInit()
+	if err != nil {
 		return err
 	}
-	return runChild(ctx, resp.Assignment, resp.ChildToken)
+	src, err := workspacefiles.Open(resp.Assignment.WorkspaceFolder)
+	if err != nil {
+		return errors.New("native canonical Source is unavailable")
+	}
+	defer func() { _ = src.Close() }()
+	svc, err := workspacefiles.NewService(src, sourceInit.WorkspaceID)
+	if err != nil {
+		return err
+	}
+	defer svc.Revoke()
+
+	resp.Assignment.RuntimeEnvironment = values
+	resp.Assignment.SetNativeActorUID(actorUID)
+	resp.Assignment.SetNativeSource(svc.Handle)
+
+	var ready atomic.Bool
+	readyz, err := startReadyzListener(ctx, ":18081", &ready)
+	if err != nil {
+		return err
+	}
+	defer readyz.Close()
+	return runConnector(ctx, resp.Assignment, resp.Token, entry.Preparation, &ready)
 }

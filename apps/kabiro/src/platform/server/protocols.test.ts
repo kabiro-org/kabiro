@@ -6,7 +6,7 @@ import { defineRelations } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import type postgres from "postgres";
 import * as dbSchema from "#db/schema";
-import { encodeBinaryStreamFrame } from "#runtime-kubernetes/frame-transport";
+import { encodeBinaryStreamFrame } from "../../coding/runtime/frame-transport";
 import { withEnv, withTempDir } from "../../../../../test/fixtures/integration-helpers";
 import { runtimeSourceCapability } from "../../coding/runtime/git-http";
 import { RuntimeHub, type RuntimeSocketData } from "../../coding/runtime/hub";
@@ -315,13 +315,11 @@ describe("runtime-origin routing, grants, internal & health protocols", () => {
   test("internal protocol maps CommandError, validates runtime source capability, and health checks startup marker", async () => {
     const failing = createInternalProtocol({
       kabiroOrigin: "https://kabiro.test",
-      runtimeEnvironmentByActorEndpoint: async () => {
+      runtimeBootstrapEndpoint: async () => {
         throw new CommandError("unavailable", "Down");
       },
     } as unknown as Parameters<typeof createInternalProtocol>[0]);
-    const errRes = await failing(
-      new Request("https://kabiro.test/internal/runtime-environment/by-actor"),
-    );
+    const errRes = await failing(new Request("https://kabiro.test/internal/runtime-bootstrap"));
     expect([errRes.status, await errRes.json()]).toEqual([
       503,
       { error: "Down", code: "unavailable" },

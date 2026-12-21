@@ -7,22 +7,9 @@ import { kabiroSigningSecret } from "#auth/signing-secret";
 import type { createDatabase } from "#db/client";
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
 import { canonicalRequirementContent } from "#domain/requirement";
-import {
-  runtimeConnectorTokens,
-  runtimeProjectEntryTokenV2,
-  runtimeProjectParentBootstrapToken,
-} from "#domain/runtime";
+import { runtimeConnectorToken, runtimeProjectEntryToken } from "#domain/runtime";
 import { type SystemContract, systemContract } from "#domain/system-contract";
 import { createForgejoClient } from "#forge/forge";
-import {
-  createSubstrateControl,
-  type NativeActor,
-  type NativeRuntime,
-  type SubstrateCall,
-  type SubstrateConnection,
-  SubstrateRPCError,
-} from "#runtime-kubernetes/substrate-control";
-import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import { createCodingRuntimeShutdown } from "../../apps/kabiro/src/agents/agent/stop";
 import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
@@ -33,6 +20,15 @@ import {
   substrateTemplateSHA256,
 } from "../../apps/kabiro/src/coding/runtime/substrate";
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-config";
+import {
+  createSubstrateControl,
+  type NativeActor,
+  type NativeRuntime,
+  type SubstrateCall,
+  type SubstrateConnection,
+  SubstrateRPCError,
+} from "../../apps/kabiro/src/coding/runtime/substrate-control";
+import { parseSubstrateProjectTemplate } from "../../apps/kabiro/src/coding/runtime/substrate-project-template";
 import { createSubstrateProvisioner } from "../../apps/kabiro/src/coding/runtime/substrate-provision";
 import {
   type ProjectConfigurationReader,
@@ -446,12 +442,11 @@ export function nativeAdapterTemplate(
   const boot = nativeProjectBootstrap({
     projectId: input.projectID,
     controlUrl: input.connectorURL,
-    bootstrapToken: runtimeProjectParentBootstrapToken(input.secret, input.projectID),
     kabiroCA: input.kabiroCA,
     entryTokens: Object.fromEntries(
       proj.containers.map(({ name }) => [
         name,
-        runtimeProjectEntryTokenV2(input.secret, input.projectID, name),
+        runtimeProjectEntryToken(input.secret, input.projectID, name),
       ]),
     ),
   });
@@ -723,8 +718,8 @@ export async function nativeJobsFixture(
     startPublication: (id: string, userID: string) =>
       track(provisioner.startPublication(projectID, id, userID)),
     stop: async (attemptID: string) => void (await lifecycle.stop(attemptID)),
-    tokens: (attemptID: string, generation: number) =>
-      runtimeConnectorTokens(secret, attemptID, generation),
+    token: (attemptID: string, generation: number) =>
+      runtimeConnectorToken(secret, attemptID, generation),
     async close() {
       for (const id of attempts) hub.revoke(id);
       await rm(directory, { recursive: true, force: true });
@@ -760,7 +755,7 @@ export const makeSubstrateRuntime = (
   });
 
 export const makeRuntimeSocket = (
-  data: Record<string, unknown>,
+  data: RuntimeSocketData,
   send: (raw: string | Buffer | Uint8Array) => number = () => 1,
 ) =>
   ({

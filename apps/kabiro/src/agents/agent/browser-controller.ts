@@ -15,7 +15,7 @@ import {
   runtimeBuildBrowserToken,
   substrateKabiroURL,
 } from "#domain/runtime";
-import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
+import { SubstrateRPCError } from "../../coding/runtime/substrate-control";
 import { createReviewMedia, maximumRecordingBytes } from "../../coding/review/api";
 import type { createSubstrateBrowsers } from "../../coding/runtime/api";
 import { reportFailure } from "../../platform/server/failure-log";

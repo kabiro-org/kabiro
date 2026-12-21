@@ -165,7 +165,6 @@ export function createInternalProtocol(services: KabiroApplication) {
     relayModel,
     releaseController,
     runtimeBootstrapEndpoint,
-    runtimeEnvironmentByActorEndpoint,
   } = services;
   const routes: ReadonlyArray<
     readonly [RegExp, (req: Request, m: RegExpMatchArray) => Promise<Response>]
@@ -220,8 +219,6 @@ export function createInternalProtocol(services: KabiroApplication) {
 
   return wrapProtocolHandler(kabiroOrigin, async (request, { pathname }) => {
     if (pathname === "/internal/runtime-bootstrap") return runtimeBootstrapEndpoint(request);
-    if (pathname === "/internal/runtime-environment/by-actor")
-      return runtimeEnvironmentByActorEndpoint(request);
     for (const [pattern, handler] of routes) {
       const m = pathname.match(pattern);
       if (m) return handler(request, m);

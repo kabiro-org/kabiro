@@ -33,7 +33,7 @@ func dialWSFixture(t *testing.T, peerFn func(*websocket.Conn)) *Connection {
 	a.ControlURL = testutil.WSURL(srv)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	t.Cleanup(cancel)
-	conn, err := Dial(ctx, a, "parent", "owned-bootstrap-capability")
+	conn, err := Dial(ctx, a, "owned-bootstrap-capability")
 	testutil.Must(t, err)
 	t.Cleanup(func() { conn.Close() })
 	return conn
@@ -59,7 +59,7 @@ func TestControlTransportQueueHeartbeatsAndBinary(t *testing.T) {
 		close(sent)
 		drainWS(ws)
 	})
-	testutil.Must(t, c.Write(protocol.Message{Type: "hello", Role: "parent"}))
+	testutil.Must(t, c.Write(protocol.Message{Type: "hello"}))
 	testutil.AwaitSig(t, sent, 5*time.Second, "burst")
 	testutil.WaitUntil(t, time.Second, time.Millisecond, func() bool { return len(c.incoming) == procutil.ControlReadQueueLimit }, "bound")
 	for i := range total {
@@ -75,7 +75,7 @@ func TestControlTransportQueueHeartbeatsAndBinary(t *testing.T) {
 			_ = ws.WriteJSON(protocol.Message{Type: "stop"})
 		}
 	})
-	testutil.Must(t, cEOF.Write(protocol.Message{Type: "hello", Role: "parent"}))
+	testutil.Must(t, cEOF.Write(protocol.Message{Type: "hello"}))
 	testutil.AwaitSig(t, cEOF.readerDone, 5*time.Second, "eof")
 	var m1, extra protocol.Message
 	testutil.Check(t, cEOF.Read(&m1) == nil && m1.Type == "stop" && cEOF.Read(&extra) != nil && errors.Is(cEOF.Write(protocol.Message{Type: "status"}), net.ErrClosed), "eof")
@@ -138,7 +138,7 @@ func TestControlProxySubprocess(t *testing.T) {
 	a.ControlURL = os.Getenv("KABIRO_PROXY_CONTROL_URL")
 	dial := func(wantOK bool) {
 		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-		c, err := Dial(ctx, a, "parent", "scoped-cap")
+		c, err := Dial(ctx, a, "scoped-cap")
 		cancel()
 		if c != nil {
 			c.Close()

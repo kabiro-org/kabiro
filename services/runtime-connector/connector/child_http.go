@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -17,11 +18,135 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
+const maxSourceBodyChunks = 1088
+
+type sourceBodyReader struct {
+	ch     chan []byte
+	done   chan struct{}
+	mu     sync.Mutex
+	closed bool
+	err    error
+	cur    []byte
+}
+
+func (r *sourceBodyReader) Push(chunk []byte) bool {
+	if len(chunk) == 0 {
+		return true
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return false
+	}
+	select {
+	case r.ch <- append([]byte(nil), chunk...):
+		return true
+	default:
+		r.closed, r.err = true, errors.New("source stream queue overflow")
+		close(r.done)
+		close(r.ch)
+		return false
+	}
+}
+
+func (r *sourceBodyReader) Close(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.closed {
+		r.closed, r.err = true, err
+		if err != nil {
+			close(r.done)
+		}
+		close(r.ch)
+	} else if err != nil && r.err == nil {
+		r.err = err
+		close(r.done)
+	}
+}
+
+func (r *sourceBodyReader) Read(p []byte) (int, error) {
+	for len(r.cur) == 0 {
+		select {
+		case <-r.done:
+			r.mu.Lock()
+			err := r.err
+			r.mu.Unlock()
+			if err != nil {
+				return 0, err
+			}
+			return 0, io.EOF
+		case chunk, ok := <-r.ch:
+			if !ok {
+				r.mu.Lock()
+				err := r.err
+				r.mu.Unlock()
+				if err != nil {
+					return 0, err
+				}
+				return 0, io.EOF
+			}
+			r.cur = chunk
+		}
+	}
+	n := copy(p, r.cur)
+	r.cur = r.cur[n:]
+	return n, nil
+}
+
+type sourceResponseWriter struct {
+	rt              *childRuntime
+	streamID        string
+	header          http.Header
+	ctx             context.Context
+	started, failed bool
+}
+
+func (w *sourceResponseWriter) Header() http.Header { return w.header }
+func (w *sourceResponseWriter) Flush()              { w.WriteHeader(http.StatusOK) }
+func (w *sourceResponseWriter) WriteHeader(status int) {
+	if !w.started {
+		w.started = true
+		w.failed = w.rt.send(protocol.Message{Type: "http-response", StreamID: w.streamID, Status: status, Headers: protocol.FlattenHeaders(w.header)}) != nil
+	}
+}
+func (w *sourceResponseWriter) Write(data []byte) (int, error) {
+	w.WriteHeader(http.StatusOK)
+	return protocol.WriteChunks(data, 32<<10, func(chunk []byte) error {
+		if w.failed || w.ctx.Err() != nil || w.rt.sendBinary(protocol.BinaryOpStreamData, 0, w.streamID, chunk) != nil {
+			w.failed = true
+			return errors.New("Source stream closed")
+		}
+		return nil
+	})
+}
+
+func (rt *childRuntime) writeSourceBody(id string, chunk []byte) {
+	rt.streamLock.Lock()
+	body, cancel := rt.sourceBodies[id], rt.httpCancels[id]
+	rt.streamLock.Unlock()
+	if body != nil && len(chunk) > 0 && !body.Push(chunk) && cancel != nil {
+		cancel()
+	}
+}
+
+func (rt *childRuntime) endSourceBody(id string) {
+	rt.streamLock.Lock()
+	body := rt.sourceBodies[id]
+	rt.streamLock.Unlock()
+	if body != nil {
+		body.Close(nil)
+	}
+}
+
 func (rt *childRuntime) startHTTPRequest(ctx context.Context, msg protocol.Message) {
 	if msg.StreamID == "" {
 		return
 	}
 	reqCtx, cancel := context.WithCancel(ctx)
+	var bodyStream *sourceBodyReader
+	if msg.Channel == "source" && msg.BodyStream {
+		bodyStream = &sourceBodyReader{ch: make(chan []byte, maxSourceBodyChunks), done: make(chan struct{})}
+	}
 	rt.streamLock.Lock()
 	if rt.httpCancels == nil {
 		rt.httpCancels = map[string]context.CancelFunc{}
@@ -33,16 +158,61 @@ func (rt *childRuntime) startHTTPRequest(ctx context.Context, msg protocol.Messa
 		return
 	}
 	rt.httpCancels[msg.StreamID] = cancel
+	if bodyStream != nil {
+		if rt.sourceBodies == nil {
+			rt.sourceBodies = map[string]*sourceBodyReader{}
+		}
+		rt.sourceBodies[msg.StreamID] = bodyStream
+	}
 	rt.streamLock.Unlock()
 	go func() {
 		defer func() {
 			cancel()
+			if bodyStream != nil {
+				bodyStream.Close(nil)
+			}
 			rt.streamLock.Lock()
 			delete(rt.httpCancels, msg.StreamID)
+			delete(rt.sourceBodies, msg.StreamID)
 			rt.streamLock.Unlock()
 		}()
+		if msg.Channel == "source" {
+			rt.handleSourceRequest(reqCtx, msg, bodyStream)
+			return
+		}
 		rt.handleHTTPRequest(reqCtx, msg)
 	}()
+}
+
+func (rt *childRuntime) handleSourceRequest(ctx context.Context, msg protocol.Message, streamBody *sourceBodyReader) {
+	assignment, _, _ := rt.snapshot()
+	handler := assignment.NativeSource()
+	parsed, err := url.ParseRequestURI(msg.Path)
+	if handler == nil || len(msg.StreamID) > 64 || err != nil || parsed.IsAbs() ||
+		parsed.Host != "" || parsed.RawQuery != "" || parsed.Fragment != "" ||
+		!strings.HasPrefix(parsed.Path, "/v1/workspaces/") || (msg.Method != http.MethodPost && msg.Method != http.MethodGet) {
+		rt.sendError(msg.StreamID, "Source request is unavailable")
+		return
+	}
+	var bodyReader io.Reader
+	if streamBody != nil {
+		bodyReader = streamBody
+		stopWatch := context.AfterFunc(ctx, func() { streamBody.Close(ctx.Err()) })
+		defer stopWatch()
+	} else {
+		body, bErr := msg.PayloadBytes()
+		if bErr != nil || len(body) > 4<<20 {
+			rt.sendError(msg.StreamID, "Source request is unavailable")
+			return
+		}
+		bodyReader = bytes.NewReader(body)
+	}
+	w := &sourceResponseWriter{rt: rt, streamID: msg.StreamID, header: http.Header{}, ctx: ctx}
+	handler(ctx, protocol.SourceRequest{Method: msg.Method, Path: parsed.Path, Headers: msg.Headers, Body: bodyReader}, w)
+	w.WriteHeader(http.StatusOK)
+	if !w.failed {
+		_ = rt.send(protocol.Message{Type: "stream-end", StreamID: msg.StreamID})
+	}
 }
 
 func (rt *childRuntime) handleHTTPRequest(ctx context.Context, msg protocol.Message) {

@@ -2,7 +2,7 @@ import { ai, tool } from "@opencode/ai";
 import { z } from "zod";
 import type { ModelProbeResult } from "#domain/models";
 import { unknownCounters } from "#domain/usage";
-import { openCodeModelConfiguration } from "#runtime-kubernetes/agent-process";
+import { openCodeModelConfiguration } from "../../coding/runtime/agent-process";
 import type { ModelProbeInput } from "./inference-contracts";
 import { createNativeModel, createProviderModel } from "./native";
 

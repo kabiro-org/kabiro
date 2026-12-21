@@ -2,6 +2,7 @@ package connector
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -14,7 +15,7 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/skills"
 )
 
-func handleParentOperation(ctx context.Context, a protocol.Assignment, msg protocol.Message) protocol.Message {
+func handleSourceOperation(ctx context.Context, a protocol.Assignment, msg protocol.Message) protocol.Message {
 	resp := protocol.Message{Type: "operation-response", OperationID: msg.OperationID, Action: msg.Action}
 	if msg.OperationID == "" {
 		resp.Error = "operation identity is required"
@@ -30,11 +31,39 @@ func handleParentOperation(ctx context.Context, a protocol.Assignment, msg proto
 		resp.CommitSHA, err = gitops.PrepareCommit(ctx, a.WorkspaceFolder, msg)
 	case "git-push":
 		resp.RemoteSHA, err = gitops.PushCommit(ctx, a.WorkspaceFolder, msg)
+	case "browser-inspection":
+		resp.Data, err = handleBrowserInspection(ctx, a, msg)
 	default:
-		err = errors.New("unsupported parent operation")
+		err = errors.New("unsupported operation")
 	}
 	resp.Error = protocol.ErrorText(err)
 	return resp
+}
+
+func isReadOnlySourceOperation(msg protocol.Message) bool {
+	if msg.Action == "browser-inspection" {
+		return true
+	}
+	if msg.Action != "workspace-git" || len(msg.Data) == 0 {
+		return false
+	}
+	var probe struct{ Action string }
+	return json.Unmarshal([]byte(msg.Data), &probe) == nil && (probe.Action == "status" || probe.Action == "diff" || probe.Action == "show")
+}
+
+func handleBrowserInspection(ctx context.Context, a protocol.Assignment, msg protocol.Message) (string, error) {
+	scope, app, err := browser.DecodeInspectionRequest(msg, a)
+	if err != nil {
+		return "", err
+	}
+	bounded, cancel := context.WithDeadline(ctx, scope.ExpiresAt)
+	defer cancel()
+	inspection, err := readBrowserCheckoutContext(bounded, a, scope, app)
+	if err != nil {
+		return "", err
+	}
+	data, err := json.Marshal(inspection)
+	return string(data), err
 }
 
 func readBrowserCheckoutContext(ctx context.Context, a protocol.Assignment, scope browser.RuntimeRequest, app string) (*browser.InspectionContext, error) {

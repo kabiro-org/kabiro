@@ -69,7 +69,7 @@ func personalGitOptions(workspace string, discardErr bool) (RunOptions, error) {
 	return RunOptions{
 		Workspace: workspace, Config: []string{"-c", "protocol.file.allow=never", "--git-dir=" + metadata, "--work-tree=" + workspace},
 		ExtraEnv: []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp", "GIT_REFLOG_ACTION=kabiro-personal-git"},
-		DevUser:  true, MaxBytes: 256 << 10, MaxBytesErr: errPersonalGitTooLarge, DiscardErr: discardErr, NoTrim: true,
+		MaxBytes: 256 << 10, MaxBytesErr: errPersonalGitTooLarge, DiscardErr: discardErr, NoTrim: true,
 	}, nil
 }
 

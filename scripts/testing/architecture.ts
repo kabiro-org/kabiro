@@ -16,7 +16,7 @@ const nodeLibs = new Set(builtinModules.map((n) => n.replace(/^node:/, "")));
 const serverLibsRe =
   /^(?:postgres|drizzle-orm|@opencode\/|@modelcontextprotocol\/(?:server|client)|@napi-rs\/canvas|mammoth|pdfjs-dist|@tanstack\/solid-start\/server(?:-entry)?|@solidjs\/web\/server-functions\/server|@types\/node)(?:\/|$)|^bun$|^(?:better-auth|@better-auth\/[^/]+)(?:$|\/(?!client(?:\.|\/|$)|dist\/client(?:\.|\/|$)))|^@tanstack\/solid-start\/.*\/server(?:\.|\/|$)/;
 const serverImpl =
-  /^(?:packages\/(?:db|auth|forge|runtime-kubernetes)\/|apps\/kabiro\/src\/(?:platform\/(?:secrets|storage|installation|server)\/|(?:server|start-server)(?:\.|$)|platform\/server-functions\/(?:context|entry|endpoint)(?:\.|$)|[^/]+\/[^/]+\/(?:(?:[^/]*-)?(?:controller|service|store|secrets|openbao|native|integration|hub|routes)|(?:controller|hub)-[^/]+)(?:\.|\/|$))|templates\/starter-app\/src\/(?:(?:services\.server|auth|server|dev|otel)\.[cm]?ts$|db\/))/;
+  /^(?:packages\/(?:db|auth|forge)\/|apps\/kabiro\/src\/(?:platform\/(?:secrets|storage|installation|server)\/|(?:server|start-server)(?:\.|$)|platform\/server-functions\/(?:context|entry|endpoint)(?:\.|$)|[^/]+\/[^/]+\/(?:(?:[^/]*-)?(?:controller|service|store|secrets|openbao|native|integration|hub|routes)|(?:controller|hub)-[^/]+)(?:\.|\/|$))|templates\/starter-app\/src\/(?:(?:services\.server|auth|server|dev|otel)\.[cm]?ts$|db\/))/;
 const genTrees = new Map([
   [
     "apps/kabiro/src/routeTree.gen.ts",

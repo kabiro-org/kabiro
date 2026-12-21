@@ -119,15 +119,14 @@ test("runtimeIdentity and scoped capability tokens", () => {
     ["attemptID"],
   ]);
   expect(RT.hashConnectorToken("short-lived-token")).toMatch(/^[0-9a-f]{64}$/);
-  const conn = RT.runtimeConnectorTokens(sec, att, 2);
+  const conn = RT.runtimeConnectorToken(sec, att, 2);
   const mod = RT.runtimeModelToken(sec, att, 2);
   const br = RT.runtimeBuildBrowserToken(sec, att, 2);
-  const pBoot = RT.runtimeProjectParentBootstrapToken(sec, pid);
-  const pWork = RT.runtimeProjectEntryTokenV2(sec, pid, "work");
-  const pDb = RT.runtimeProjectEntryTokenV2(sec, pid, "database");
-  expect(new Set([conn.parent, conn.child, mod, br, pBoot, pWork, pDb]).size).toBe(7);
-  expect(pBoot).toMatch(/^[A-Za-z0-9_-]{43}$/);
-  expect(() => RT.runtimeProjectParentBootstrapToken("", pid)).toThrow("secret");
-  expect(() => RT.runtimeProjectParentBootstrapToken(sec, "BAD_PROJECT")).toThrow("Project");
-  expect(() => RT.runtimeProjectEntryTokenV2(sec, pid, "BAD_CONTAINER")).toThrow("container");
+  const pWork = RT.runtimeProjectEntryToken(sec, pid, "work");
+  const pDb = RT.runtimeProjectEntryToken(sec, pid, "database");
+  expect(new Set([conn, mod, br, pWork, pDb]).size).toBe(5);
+  expect(pWork).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  expect(() => RT.runtimeProjectEntryToken("", pid, "work")).toThrow("secret");
+  expect(() => RT.runtimeProjectEntryToken(sec, "BAD_PROJECT", "work")).toThrow("Project");
+  expect(() => RT.runtimeProjectEntryToken(sec, pid, "BAD_CONTAINER")).toThrow("container");
 });

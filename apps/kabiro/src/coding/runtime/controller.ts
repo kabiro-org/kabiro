@@ -5,7 +5,7 @@ import { nativeLifecycleWindowMS } from "#domain/runtime";
 import { parseSystemContract, SystemContractError } from "#domain/system-contract";
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
-import type { SubstrateControl } from "#runtime-kubernetes/substrate-control";
+import type { SubstrateControl } from "./substrate-control";
 import { activeRuns } from "../../agents/active-runs";
 import { createChangeAgentStop, createCodingRuntimeShutdown } from "../../agents/agent/api";
 import {

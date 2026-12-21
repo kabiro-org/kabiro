@@ -43,10 +43,10 @@ const (
 	wallClockJumpThreshold     = 2 * time.Second
 )
 
-func Dial(ctx context.Context, a protocol.Assignment, role, token string) (*Connection, error) {
+func Dial(ctx context.Context, a protocol.Assignment, token string) (*Connection, error) {
 	headers := http.Header{
 		"Authorization": {"Bearer " + token}, "X-Kabiro-Runtime-Attempt": {a.RuntimeAttemptID},
-		"X-Kabiro-Runtime-Generation": {fmt.Sprint(a.Generation)}, "X-Kabiro-Connector-Role": {role},
+		"X-Kabiro-Runtime-Generation": {fmt.Sprint(a.Generation)},
 	}
 	if uid := cmp.Or(a.NativeActorUID(), os.Getenv("KABIRO_SUBSTRATE_ACTOR_UID")); uid != "" {
 		headers.Set("X-Kabiro-Runtime-Actor-UID", uid)

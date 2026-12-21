@@ -5,14 +5,14 @@ import type { WorkspaceKind, WorkspaceSpec, WorkspaceState } from "#db/schema";
 import {
   hashConnectorToken,
   resolveActorEgressRules,
-  runtimeConnectorTokens,
+  runtimeConnectorToken,
 } from "#domain/runtime";
 import {
   isNativeActor,
   isSubstrateRPCError,
   type NativeActor,
   type SubstrateControl,
-} from "#runtime-kubernetes/substrate-control";
+} from "./substrate-control";
 import { activeRuns } from "../../agents/active-runs";
 import {
   type CodingRuntimeShutdown,
@@ -163,8 +163,7 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
     if ((await db.execute<{ id: string }>(query)).length) await notifyRuntimeAttemptById(db, id);
   };
   const allow = (id: string, uid: string) => {
-    const t = runtimeConnectorTokens(secret, id, 1);
-    hub.allow(id, 1, hashConnectorToken(t.parent), hashConnectorToken(t.child), uid);
+    hub.allow(id, 1, hashConnectorToken(runtimeConnectorToken(secret, id, 1)), uid);
   };
   const ensureEgress = (
     ref: { atespace: string; name: string },

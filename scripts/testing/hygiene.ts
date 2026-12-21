@@ -72,7 +72,7 @@ const PROD_RULES: readonly Rule[] = [
   [
     /\bconst\s+native(?:Actor|Snapshot|Tag)\s*=\s*z\./,
     "Zod forbidden over internal mTLS",
-    (f) => f === "packages/runtime-kubernetes/src/substrate-control.ts",
+    (f) => f === "apps/kabiro/src/coding/runtime/substrate-control.ts",
   ],
   [
     /\b(?:conversation_context|browser_session|review_feedback_message|candidate_review)\b/,

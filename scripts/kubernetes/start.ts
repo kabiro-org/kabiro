@@ -2,7 +2,7 @@ import { chmod, mkdir, readdir, readFile, realpath, rm, writeFile } from "node:f
 import { resolve } from "node:path";
 import { z } from "zod";
 import { runMigrations } from "#db/migrate";
-import { nativeRuntimeArchitecture } from "#runtime-kubernetes/substrate-profile";
+import { nativeRuntimeArchitecture } from "../../apps/kabiro/src/coding/runtime/substrate-control";
 import { runtimeArtifactEnvironment, runtimeArtifactsSchema } from "../kabiro/artifacts";
 import {
   requireNativeForgeOrigin,

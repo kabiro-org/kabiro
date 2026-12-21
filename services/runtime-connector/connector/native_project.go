@@ -3,6 +3,7 @@ package connector
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -33,10 +34,11 @@ type nativeProject struct {
 	Command         []string                  `json:"command,omitempty"`
 }
 
-type runtimeEnvironmentByActorResponse struct {
+type runtimeBootstrapResponse struct {
 	Environment procutil.RuntimeEnvironment `json:"environment"`
 	Assignment  protocol.Assignment         `json:"assignment"`
-	ChildToken  string                      `json:"childToken,omitempty"`
+	Token       string                      `json:"token,omitempty"`
+	Source      json.RawMessage             `json:"source,omitempty"`
 }
 
 type tailWriter func([]byte) (int, error)
@@ -161,32 +163,32 @@ func fetchControlJSON[T any](ctx context.Context, client *http.Client, controlUR
 	}
 }
 
-func readNativeProjectEnvironmentByActor(ctx context.Context, entry nativeProject, actorUID string, client *http.Client) (runtimeEnvironmentByActorResponse, error) {
-	res, err := fetchControlJSON[runtimeEnvironmentByActorResponse](ctx, client, entry.ControlURL, "/internal/runtime-environment/by-actor", map[string]string{
+func fetchRuntimeBootstrap(ctx context.Context, entry nativeProject, actorUID string, client *http.Client) (runtimeBootstrapResponse, error) {
+	res, err := fetchControlJSON[runtimeBootstrapResponse](ctx, client, entry.ControlURL, "/internal/runtime-bootstrap", map[string]string{
 		"Authorization": "Bearer " + entry.EntryToken, "X-Kabiro-Project-ID": entry.ProjectID,
 		"X-Kabiro-Runtime-Actor-UID": actorUID, "X-Kabiro-Runtime-Container": entry.Container,
-	}, "native Project environment")
+	}, "native bootstrap")
 	if err != nil {
-		return runtimeEnvironmentByActorResponse{}, err
+		return runtimeBootstrapResponse{}, err
 	}
 	expected := res.Environment.Version
 	if res.Assignment.EnvironmentVersion != nil {
 		expected = *res.Assignment.EnvironmentVersion
 	}
 	if res.Environment.Validate(expected) != nil {
-		return runtimeEnvironmentByActorResponse{}, errors.New("native Project environment is invalid")
+		return runtimeBootstrapResponse{}, errors.New("native Project environment is invalid")
 	}
 	for _, v := range res.Environment.Bundle.Variables {
 		if !v.Runtime || !nativeProjectVariable(v.Name) {
-			return runtimeEnvironmentByActorResponse{}, errors.New("native Project received non-runtime authority")
+			return runtimeBootstrapResponse{}, errors.New("native Project received non-runtime authority")
 		}
 	}
 	if entry.Container == "work" {
-		if res.Assignment.Validate() != nil || res.ChildToken == "" {
-			return runtimeEnvironmentByActorResponse{}, errors.New("native Work assignment is invalid")
+		if res.Assignment.Validate() != nil || res.Token == "" || len(res.Source) == 0 {
+			return runtimeBootstrapResponse{}, errors.New("native Work assignment is invalid")
 		}
-	} else if res.ChildToken != "" {
-		return runtimeEnvironmentByActorResponse{}, errors.New("native service received unsupported execution authority")
+	} else if res.Token != "" || len(res.Source) != 0 {
+		return runtimeBootstrapResponse{}, errors.New("native service received unsupported execution authority")
 	}
 	return res, nil
 }

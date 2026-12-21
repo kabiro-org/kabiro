@@ -1,10 +1,19 @@
 import { createHash, createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
-import { runtimeProjectEntryTokenV2, runtimeProjectParentBootstrapToken } from "#domain/runtime";
+import { runtimeProjectEntryToken } from "#domain/runtime";
 import { canonicalJSON } from "#domain/schema-primitives";
 import type { SystemContract } from "#domain/system-contract";
-import { substrateBrowserConfigSchema } from "#runtime-kubernetes/substrate-browser-client";
+import { CommandError } from "../../shared/command-error";
+import { appRuntimeOrigin } from "../../shared/runtime-origins";
+import { runtimeSourceCapability } from "./git-http";
+import { substrateBrowserConfigSchema } from "./substrate-browser-relay";
+import {
+  projectAtespaceName,
+  substrateBrowserResources,
+  substrateResourceReservation,
+  substrateResources,
+} from "./substrate-config";
 import {
   parseSubstrateProjectTemplate,
   pathsOverlap,
@@ -13,16 +22,7 @@ import {
   SubstrateProjectTemplateError,
   substrateDigestImageSchema,
   substrateProjectSource,
-} from "#runtime-kubernetes/substrate-project-template";
-import { CommandError } from "../../shared/command-error";
-import { appRuntimeOrigin } from "../../shared/runtime-origins";
-import { runtimeSourceCapability } from "./git-http";
-import {
-  projectAtespaceName,
-  substrateBrowserResources,
-  substrateResourceReservation,
-  substrateResources,
-} from "./substrate-config";
+} from "./substrate-project-template";
 
 export function substrateTemplateSHA256(value: unknown) {
   const { metadata: _m, status: _s, ...spec } = z.record(z.string(), z.unknown()).parse(value);
@@ -66,20 +66,19 @@ export function substrateBootstrapCA(kabiroCAFile?: string) {
       : `${kabiroCA.trimEnd()}\n${regCA}\n`;
 }
 
-const [TOOLS_PATH, PUBLIC_TRUST_PATH, SKILLS_PATH] = [
+const [TOOLS_PATH, SKILLS_PATH, RUNTIME_TRUST_FILE] = [
   "/opt/kabiro-tools",
-  "/run/kabiro-public",
   "/run/kabiro-skills",
+  "/tmp/kabiro-trust/trust.pem",
 ];
 const NATIVE_MOUNTS = [
-  { name: "kabiro-public", mountPath: PUBLIC_TRUST_PATH },
   { name: "kabiro-trust", mountPath: "/run/ate/egress-trust-bundle" },
   { name: "kabiro-identity", mountPath: "/run/ate/identity" },
 ];
 const TRANSPORT_ENV = [
   ...["SSL_CERT_FILE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS"].map((name) => ({
     name,
-    value: `${PUBLIC_TRUST_PATH}/trust.pem`,
+    value: RUNTIME_TRUST_FILE,
   })),
   { name: "NODE_USE_ENV_PROXY", value: "1" },
 ];
@@ -96,7 +95,6 @@ export function renderSubstrateTemplate(
     version: 2;
     projectId: string;
     controlUrl: string;
-    bootstrapToken: string;
     kabiroCA: string;
     entryTokens: Record<string, string>;
   },
@@ -105,7 +103,7 @@ export function renderSubstrateTemplate(
 ) {
   const project = structuredClone(projectTemplate);
   if (project.volumes.some((v) => SUBSTRATE_RESERVED_NAMES.has(v.name)))
-    throw new Error("Kabiro state and public trust volumes belong to Kabiro control");
+    throw new Error("Kabiro tools and Skills volumes belong to Kabiro control");
   const sourceVol = project.volumes.find((v) => v.name === "source");
   if (!sourceVol || !("durableDir" in sourceVol))
     throw new Error("Project source volume must be a durable directory");
@@ -115,10 +113,10 @@ export function renderSubstrateTemplate(
     if (!entryToken) throw new Error(`Native Project entry token is missing: ${c.name}`);
     if (
       volumeMounts?.some(({ mountPath }) =>
-        [TOOLS_PATH, PUBLIC_TRUST_PATH, SKILLS_PATH].some((p) => pathsOverlap(mountPath, p)),
+        [TOOLS_PATH, SKILLS_PATH].some((p) => pathsOverlap(mountPath, p)),
       )
     )
-      throw new Error("Project volumes must not overlap Kabiro tools, public trust or Skills");
+      throw new Error("Project volumes must not overlap Kabiro tools or Skills");
     const work = c.name === "work";
     const argv = [...(command ?? []), ...(args ?? [])];
     return {
@@ -145,7 +143,10 @@ export function renderSubstrateTemplate(
         },
         ...structuredClone(TRANSPORT_ENV),
       ],
-      securityContext: capDropAll(work ? ["SETUID", "SETGID"] : ["CHOWN", "SETUID", "SETGID"]),
+      securityContext: capDropAll(["CHOWN", "SETUID", "SETGID"]),
+      ...(work
+        ? { wakeupProbe: { httpGet: { path: "/readyz", port: 18081 }, timeoutSeconds: 300 } }
+        : {}),
       volumeMounts: [
         ...(volumeMounts ?? []),
         { name: "kabiro-tools", mountPath: TOOLS_PATH },
@@ -155,43 +156,7 @@ export function renderSubstrateTemplate(
     };
   });
   const spec = {
-    containers: [
-      {
-        name: "kabiro-control",
-        image: config.workloadImage,
-        command: ["/usr/local/bin/kabiro-runtime-connector", "native-parent"],
-        env: [
-          {
-            name: "KABIRO_SUBSTRATE_BOOTSTRAP",
-            value: JSON.stringify({
-              version: 2,
-              projectId: bootstrap.projectId,
-              controlUrl: bootstrap.controlUrl,
-              bootstrapToken: bootstrap.bootstrapToken,
-              kabiroCA: bootstrap.kabiroCA,
-              workspaceFolder: "/var/lib/kabiro/source/project",
-              connectorStateDir: "/var/lib/kabiro/control",
-            }),
-          },
-        ],
-        securityContext: capDropAll([
-          "CHOWN",
-          "SETUID",
-          "SETGID",
-          "DAC_OVERRIDE",
-          "FOWNER",
-          "KILL",
-        ]),
-        volumeMounts: [
-          { name: "source", mountPath: "/var/lib/kabiro/source" },
-          { name: "kabiro-state", mountPath: "/var/lib/kabiro/control" },
-          { name: "kabiro-skills", mountPath: "/var/lib/kabiro/skills" },
-          ...structuredClone(NATIVE_MOUNTS),
-        ],
-        wakeupProbe: { httpGet: { path: "/readyz", port: 18081 }, timeoutSeconds: 300 },
-      },
-      ...containers,
-    ],
+    containers,
     resources: actorResourceLimits(substrateResourceReservation(config)),
     snapshotConfig: {
       preferredFidelity: project.snapshotConfig?.preferredFidelity ?? "SNAPSHOT_FIDELITY_MEMORY",
@@ -201,8 +166,6 @@ export function renderSubstrateTemplate(
     },
     volumes: [
       ...project.volumes,
-      { name: "kabiro-state", durableDir: {} },
-      { name: "kabiro-public", durableDir: {} },
       { name: "kabiro-skills", durableDir: {} },
       { name: "kabiro-tools", image: { reference: config.workloadImage } },
       {
@@ -250,12 +213,11 @@ export const renderBoundSubstrateTemplate = (o: {
       version: 2,
       projectId: o.projectID,
       controlUrl: o.config.connectorURL,
-      bootstrapToken: runtimeProjectParentBootstrapToken(o.secret, o.projectID),
       kabiroCA: substrateBootstrapCA(o.config.kabiroCAFile),
       entryTokens: Object.fromEntries(
         o.nativeProject.containers.map(({ name }) => [
           name,
-          runtimeProjectEntryTokenV2(o.secret, o.projectID, name),
+          runtimeProjectEntryToken(o.secret, o.projectID, name),
         ]),
       ),
     },
