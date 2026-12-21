@@ -43,7 +43,7 @@ RUN ln -s kabiro-browser-tools /usr/local/bin/kabiro-native-browser \
   && ln -s /usr/bin/ffmpeg /usr/local/bin/ffmpeg \
   && /usr/local/bin/agent-browser --version \
   && /opt/kabiro/chromium --version \
-  && test "$(/opt/kabiro/chromium --version | awk '{print $2}' | cut -d . -f 1)" -ge 149
+  && test "$(/opt/kabiro/chromium --version | awk '{print $NF}' | cut -d . -f 1)" -ge 149
 USER 0:0
 WORKDIR /tmp
 ENTRYPOINT ["/usr/local/bin/kabiro-native-browser"]
