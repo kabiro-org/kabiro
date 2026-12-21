@@ -91,7 +91,11 @@ export type TicketWorkspaceProps = {
     input: TicketDraft,
     ticketID: string,
   ): Promise<TicketDocumentSave | undefined>;
-  clarificationAction: { label: string; status: boolean; working?: boolean | undefined };
+  clarificationAction: {
+    code: "working" | "continue" | "further" | "ask";
+    status: boolean;
+    working?: boolean | undefined;
+  };
   awaitingAnswer?: boolean;
   onFollowUp(): void;
   onOpenTicket(id: string): void;

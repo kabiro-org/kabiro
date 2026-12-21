@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { SourceCitation } from "#domain/conversation";
 import type { RequirementContent, TechnicalDesignContent } from "#domain/requirement";
 import type { PlanningTicket } from "../board/contracts";
+import { readLocalDraft } from "../local-draft";
 
 export type RequirementProposal = {
   id: string;
@@ -29,17 +30,11 @@ const personalTicketDraftSchema = z.object({
 });
 export type PersonalTicketDraft = z.infer<typeof personalTicketDraftSchema>;
 
-export function readPersonalTicketDraft(key: string): PersonalTicketDraft {
-  try {
-    const parsed = personalTicketDraftSchema.safeParse(
-      JSON.parse(localStorage.getItem(key) ?? "null"),
-    );
-    if (parsed.success) return parsed.data;
-  } catch {
-    /* A new local draft remains usable without browser storage. */
-  }
-  return { id: crypto.randomUUID(), title: "", description: "" };
-}
+export const readPersonalTicketDraft = (key: string): PersonalTicketDraft =>
+  readLocalDraft(key, (raw) => {
+    const parsed = personalTicketDraftSchema.safeParse(raw);
+    return parsed.success ? parsed.data : undefined;
+  }) ?? { id: crypto.randomUUID(), title: "", description: "" };
 
 export type Ticket = Pick<
   PlanningTicket,

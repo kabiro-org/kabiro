@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { ClarificationActionCode } from "#domain/conversation";
 import { ticketBoardStatusCode } from "#domain/interface";
 import { type TechnicalDesignContent, technicalDesignContentInput } from "#domain/requirement";
 import type { AgentTodoItem } from "../../agents/agent/contracts";
@@ -28,11 +29,11 @@ const PRIMARY_PRIORITY = [
   "follow-up",
   "implement",
 ] as const;
-const CLARIFICATION_KEYS: Readonly<Record<string, TranslationKey>> = {
-  "Ask AI to clarify": "tickets.actionAskAiToClarify",
-  "Clarify further with AI": "tickets.actionClarifyFurtherWithAi",
-  "Continue clarification": "tickets.actionContinueClarification",
-  "Clarification in progress": "tickets.actionClarificationInProgress",
+const CLARIFICATION_KEYS: Readonly<Record<ClarificationActionCode, TranslationKey>> = {
+  ask: "tickets.actionAskAiToClarify",
+  further: "tickets.actionClarifyFurtherWithAi",
+  continue: "tickets.actionContinueClarification",
+  working: "tickets.actionClarificationInProgress",
 };
 const STAGE_LABELS: Readonly<Partial<Record<TicketPhaseStage, TranslationKey>>> = {
   ideas: "common.ideas",
@@ -43,8 +44,7 @@ const STAGE_LABELS: Readonly<Partial<Record<TicketPhaseStage, TranslationKey>>> 
   delivered: "common.published",
 };
 
-const localizeClarification = (label: string) =>
-  CLARIFICATION_KEYS[label] ? t(CLARIFICATION_KEYS[label]) : label;
+const localizeClarification = (code: ClarificationActionCode) => t(CLARIFICATION_KEYS[code]);
 const msgOr = (raw: string | null | undefined, key: TranslationKey) =>
   raw ? plainFailureMessage(raw) : t(key);
 const hasCommittedCandidate = (c: TicketWorkspaceProps["change"]) =>
@@ -467,7 +467,7 @@ function buildInterviewAction(
     id: "interview",
     label: continueTechnical
       ? t("tickets.actionContinueTechnicalPlanning")
-      : localizeClarification(ws.clarificationAction.label),
+      : localizeClarification(ws.clarificationAction.code),
     title: dirty
       ? t("tickets.saveBeforeAction")
       : continueTechnical
@@ -705,7 +705,7 @@ function resolveStatus(
   });
   const clarificationStatus =
     p.canInterview && ws.clarificationAction.status && !planningActive && !sparse
-      ? localizeClarification(ws.clarificationAction.label)
+      ? localizeClarification(ws.clarificationAction.code)
       : undefined;
   const buildStatus = resolveBuildStatus(ws, p);
   const recovery = buildStatus ? undefined : resolveRecovery(ws, p);

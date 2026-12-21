@@ -89,12 +89,12 @@ test("conversation messages, interviews, clarification, epics, and attachments",
     CV.clarificationAction({ question: false, working: false, open: false, started: false }),
     CV.clarificationAction(cIn),
     CV.clarificationAction({ ...cIn, open: true }).status,
-    CV.clarificationAction({ ...cIn, working: true }).label,
+    CV.clarificationAction({ ...cIn, working: true }).code,
   ]).toEqual([
-    { label: "Ask AI to clarify", status: false },
-    { label: "Continue clarification", status: false },
+    { code: "ask", status: false },
+    { code: "continue", status: false },
     true,
-    "Clarification in progress",
+    "working",
   ]);
   let reads = 0;
   const entries = Array.from({ length: 1000 }, (_, i) => ({

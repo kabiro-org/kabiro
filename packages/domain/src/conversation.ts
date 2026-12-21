@@ -359,17 +359,19 @@ export function unansweredClarification<T extends ClarificationEntry>(entries: r
   return entries.find((e) => e.kind === "question" && !answered.has(e.id) && e.ordinal >= latest);
 }
 
+export type ClarificationActionCode = "working" | "continue" | "further" | "ask";
+
 export const clarificationAction = (i: {
   question: boolean;
   working: boolean;
   open: boolean;
   started: boolean;
-}) =>
+}): { code: ClarificationActionCode; status: boolean } =>
   i.working
-    ? { label: "Clarification in progress", status: i.open }
+    ? { code: "working", status: i.open }
     : i.question
-      ? { label: "Continue clarification", status: i.open }
-      : { label: i.started ? "Clarify further with AI" : "Ask AI to clarify", status: false };
+      ? { code: "continue", status: i.open }
+      : { code: i.started ? "further" : "ask", status: false };
 
 export const researchSource = z.enum(["knowledge", "ticket", "epic"]);
 export const projectSearchInput = z.strictObject({

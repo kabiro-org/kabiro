@@ -40,6 +40,26 @@ export const writeLocalDraft = (key: string, value: unknown, onError?: () => voi
 };
 export const removeLocalDraft = (key: string): void =>
   tryStorage(() => localStorage.removeItem(key), undefined);
+
+export function createLocalDraft<T>(
+  storageKey: () => string,
+  parse: (raw: unknown) => T | undefined,
+  initial: () => T,
+) {
+  const [value, setValue] = createSignal<T>(() =>
+    untrack(() => readLocalDraft(storageKey(), parse) ?? initial()),
+  );
+  return {
+    value,
+    set(next: T, onError?: () => void) {
+      setValue(() => next);
+      writeLocalDraft(storageKey(), next, onError);
+    },
+    clear() {
+      removeLocalDraft(storageKey());
+    },
+  };
+}
 export const readSessionText = (key: string): string | null =>
   tryStorage(() => sessionStorage.getItem(key), null);
 export const writeSessionText = (key: string, value: string): void =>

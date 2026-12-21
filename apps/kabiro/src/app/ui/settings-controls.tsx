@@ -10,6 +10,7 @@ import {
   untrack,
 } from "solid-js";
 import { createChangeEffect } from "../../shared/change-effect";
+import { Button } from "./button";
 import { CopyButton } from "./feedback";
 import { Input } from "./input";
 import { Toggle, ToggleGroup } from "./tabs";
@@ -269,14 +270,15 @@ export const SettingsErrorBanner = (props: {
           {msg()}
         </p>
         <Show when={props.onRetry && props.retryLabel}>
-          <button
-            type="button"
-            class="quiet-button mt-2"
-            disabled={props.disabled}
+          <Button
+            variant="quiet"
+            size="md"
+            class="mt-2"
+            disabled={Boolean(props.disabled)}
             onClick={() => props.onRetry?.()}
           >
             {props.retryLabel}
-          </button>
+          </Button>
         </Show>
       </div>
     )}
@@ -311,22 +313,22 @@ export const SettingsConfirmInline = (props: {
 }) => (
   <div class="access-confirm flex flex-wrap items-center gap-2 text-sm">
     <Show when={props.prompt}>{(text) => <span>{text()}</span>}</Show>
-    <button
-      type="button"
-      class="quiet-button"
-      disabled={props.disabled}
+    <Button
+      variant="quiet"
+      size="md"
+      disabled={Boolean(props.disabled)}
       onClick={() => props.onCancel()}
     >
       {props.cancelLabel}
-    </button>
-    <button
-      type="button"
-      class="danger-button"
-      disabled={props.disabled}
+    </Button>
+    <Button
+      variant="danger"
+      size="md"
+      disabled={Boolean(props.disabled)}
       onClick={() => props.onConfirm()}
     >
       {props.confirmLabel}
-    </button>
+    </Button>
   </div>
 );
 
@@ -362,14 +364,14 @@ export const SecretRevealField = (props: {
     <>
       <Show when={props.onToggleReveal}>
         {(toggle) => (
-          <button
-            type="button"
-            class="quiet-button h-9 px-3 text-xs"
+          <Button
+            variant="quiet"
+            class="h-9 px-3 text-xs"
             aria-pressed={props.revealed ? "true" : "false"}
             onClick={() => toggle()()}
           >
             {props.revealed ? props.hideLabel : props.revealLabel}
-          </button>
+          </Button>
         )}
       </Show>
       <CopyButton

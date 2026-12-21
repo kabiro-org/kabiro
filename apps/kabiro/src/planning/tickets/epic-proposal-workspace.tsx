@@ -16,7 +16,7 @@ import {
   localizedDocumentBlocks,
 } from "../editor/client";
 import { DocumentEditor, DocumentTitle } from "../editor/markdown-editor";
-import { readLocalDraft, removeLocalDraft, writeLocalDraft } from "../local-draft";
+import { createLocalDraft } from "../local-draft";
 import { formatRequirementMarkdown, parseRequirementMarkdown } from "./ticket-workspace-draft";
 
 const LABEL = "epic-proposal-label mt-4 mb-0 text-xs text-ink-muted";
@@ -49,28 +49,28 @@ function wouldCycle(members: EpicProposal["members"], fromKey: string, candidate
 }
 
 function EpicProposalBody(props: EpicProposalWorkspaceProps) {
-  const initial = untrack(
-    () =>
-      readLocalDraft(props.storageKey, (raw) => {
-        const saved = epicProposalInput.safeParse(raw);
-        return saved.success ? saved.data : undefined;
-      }) ?? props.initial,
+  const local = createLocalDraft(
+    () => props.storageKey,
+    (raw) => {
+      const saved = epicProposalInput.safeParse(raw);
+      return saved.success ? saved.data : undefined;
+    },
+    () => props.initial,
   );
-  const [proposal, setProposal] = createSignal(initial);
+  const proposal = local.value;
   const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal("");
   const [reqDrafts, setReqDrafts] = createSignal<Record<string, string>>(
     Object.fromEntries(
-      initial.members.map((i) => [i.key, formatRequirementMarkdown(i.requirement)]),
+      untrack(proposal).members.map((i) => [i.key, formatRequirementMarkdown(i.requirement)]),
     ),
   );
   let outcomeEditor: DocumentEditorHandle | undefined;
   const memberEditors = new Map<string, DocumentEditorHandle>();
   const locked = () => props.pending || saving();
   const update = (next: EpicProposal) => {
-    setProposal(next);
+    local.set(next);
     setError("");
-    writeLocalDraft(props.storageKey, next);
   };
   const member = (key: string, patch: Partial<EpicProposal["members"][number]>) =>
     update({
@@ -86,7 +86,7 @@ function EpicProposalBody(props: EpicProposalWorkspaceProps) {
     setSaving(true);
     setError("");
     try {
-      if (await props.onConfirm(parsed.data)) removeLocalDraft(props.storageKey);
+      if (await props.onConfirm(parsed.data)) local.clear();
     } finally {
       setSaving(false);
     }

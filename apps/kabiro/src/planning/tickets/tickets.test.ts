@@ -48,7 +48,7 @@ const makeWs = (over: Partial<TicketWorkspaceProps> = {}): TicketWorkspaceProps 
       onRemove: noop,
     },
     drafts: new Map(),
-    clarificationAction: { label: "Ask AI to clarify", status: false },
+    clarificationAction: { code: "ask", status: false },
     implementationAvailable: true,
     canDevelop: true,
     onSaveDocument: async () => undefined,
