@@ -45,38 +45,9 @@ class UnmockedProcedureError extends Error {
   }
 }
 
-const SERVICE_KEYS: ReadonlyArray<keyof KabiroServices> = [
-  "repositoryMirrors",
-  "inbox",
-  "planning",
-  "releases",
-  "usage",
-  "models",
-  "environments",
-  "access",
-  "bootstrap",
-  "setup",
-  "skills",
-  "mcp",
-  "monitoring",
-  "review",
-  "attachments",
-  "workspaces",
-  "knowledge",
-  "tickets",
-  "delivery",
-  "runtime",
-  "agent",
-  "conversations",
-  "systemTopology",
-  "sshKeys",
-  "sshGateway",
-];
-
 function createFallbackServicesProxy(
   target: Record<string, unknown>,
   onUnmocked: () => void,
-  topLevel = false,
 ): Record<string, unknown> {
   const missingProxy = (): unknown =>
     new Proxy(
@@ -91,10 +62,7 @@ function createFallbackServicesProxy(
         },
       },
     );
-  const base: Record<string, unknown> = topLevel
-    ? { ...Object.fromEntries(SERVICE_KEYS.map((k) => [k, undefined])), ...target }
-    : target;
-  return new Proxy(base, {
+  return new Proxy(target, {
     get(obj, prop, receiver) {
       if (typeof prop !== "string" || prop === "then") return undefined;
       if (!(prop in obj) || obj[prop] === undefined) return missingProxy();
@@ -120,13 +88,9 @@ export async function mockKabiroRpc(page: Page, services: ServiceDoubles) {
     if (!name || !Object.hasOwn(kabiroProcedures, name)) return route.fallback();
     const body = input.postDataBuffer();
     let unmocked = false;
-    const proxiedServices = createFallbackServicesProxy(
-      services as Record<string, unknown>,
-      () => {
-        unmocked = true;
-      },
-      true,
-    ) as unknown as KabiroServices;
+    const proxiedServices = createFallbackServicesProxy(services as Record<string, unknown>, () => {
+      unmocked = true;
+    }) as unknown as KabiroServices;
     const endpoint = kabiroRpcEndpoint({
       origin: target.origin,
       services: proxiedServices,

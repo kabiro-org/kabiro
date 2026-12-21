@@ -375,7 +375,6 @@ export function createDeveloperIDEEdge(
         }
         if (!ok) revokeGrant(token);
       }
-      runtime.sweep();
       return swept || requests.size > 0;
     },
   };

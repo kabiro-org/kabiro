@@ -6,7 +6,7 @@ import {
   ticketInvalidationEvents,
 } from "#db/invalidation";
 import { project, ticketConversation, ticket as ticketTable, workspace } from "#db/schema";
-import { changeIdentity } from "#domain/change";
+import { changeIdentity } from "#domain/digests";
 import type { CodingReasoning } from "#domain/models";
 import { isCompleteRequirement } from "#domain/requirement";
 import { candidateReviewResultInput } from "#domain/review";

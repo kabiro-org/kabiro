@@ -1,5 +1,4 @@
 import { createMemo, createSignal, Show } from "solid-js";
-import { workspacePresence } from "#domain/interface";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { createWaitElapsed, waitLabel } from "../../app/ui/wait-elapsed";
@@ -87,7 +86,16 @@ function MountedRuntimePreview(
       return t("workspace.runtimeMainPreviewFailed");
     if (a && isStartingPreview(a))
       return previewStatus({ attempt: a, app: app(), waited: waited(), phase: "loading" }).headline;
-    if (a) return workspacePresence({ runtimeState: a.state });
+    if (a)
+      return (
+        {
+          stopped: "Workspace stopped",
+          paused: "Workspace paused",
+          failed: "Workspace failed",
+          starting: "Workspace starting",
+          ready: "Workspace ready",
+        }[a.state] ?? "Workspace starts with implementation"
+      );
     return t(
       props.pending ? "workspace.runtimeOpeningWorkspace" : "workspace.runtimeStartingPreview",
     );

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { implementationInput } from "#domain/change";
+import { implementationInput } from "#domain/ticket";
 import { attachmentInput } from "#domain/conversation";
 import { knowledgeEditInput } from "#domain/knowledge";
 import {

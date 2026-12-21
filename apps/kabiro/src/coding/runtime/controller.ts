@@ -21,7 +21,7 @@ import {
 } from "../../platform/access/workspace";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
-import type { RuntimeAttempt, RuntimeAttemptView } from "./contracts";
+import type { RuntimeAttempt } from "./contracts";
 import { waitForRuntimeCondition } from "./demand";
 import type { RuntimeHub } from "./hub";
 import { createSubstrateLifecycle } from "./substrate";
@@ -149,23 +149,40 @@ function createStatusObserver(
   };
 }
 
+const normalizeAttempt = (row: Record<string, unknown>): RuntimeAttempt =>
+  Object.fromEntries(
+    Object.entries(row)
+      .filter(([, v]) => v != null)
+      .map(([k, v]) => [k, v instanceof Date ? v.toISOString() : v]),
+  ) as RuntimeAttempt;
+
+const requireAttempt = (row: RuntimeAttempt | null): RuntimeAttempt => {
+  if (!row)
+    throw new CommandError(
+      "unavailable",
+      "Runtime response is unconfirmed. Observe this same runtime before retrying.",
+    );
+  return row;
+};
+
 async function getRuntimeAttempt<Native extends { state: string }>(
   database: Database,
   observeNative: (attemptID: string) => Promise<Native>,
   attemptID: string,
-) {
+): Promise<RuntimeAttempt | null> {
   const sql = database.client;
   const [attempt] = await sql<
-    Omit<RuntimeAttemptView, "native">[]
+    Record<string, unknown>[]
   >`${INVENTORY_SELECT(sql)} WHERE w.id = ${attemptID}`;
   if (!attempt) return null;
-  const observation = await observeNative(attempt.id);
-  if (observation.state !== "ACTOR_STATE_CRASHED") return { ...attempt, native: observation };
+  const observation = await observeNative(attempt["id"] as string);
+  if (observation.state !== "ACTOR_STATE_CRASHED")
+    return normalizeAttempt({ ...attempt, native: observation });
   const [recorded] = await sql<
-    { state: RuntimeAttemptView["state"]; failure: string | null; updatedAt: string }[]
-  >`SELECT state, failure, updated_at AS "updatedAt" FROM kabiro.workspace WHERE id = ${attempt.id}`;
+    { state: string; failure: string | null; updatedAt: string }[]
+  >`SELECT state, failure, updated_at AS "updatedAt" FROM kabiro.workspace WHERE id = ${attempt["id"] as string}`;
   if (!recorded) throw new Error("Recorded runtime outcome is unavailable");
-  return { ...attempt, ...recorded, native: observation };
+  return normalizeAttempt({ ...attempt, ...recorded, native: observation });
 }
 
 async function readProcessOutput(database: Database, hub: RuntimeHub, attemptID: string) {
@@ -408,7 +425,7 @@ export function createRuntimeController(
             : "Prepare workspace source before starting compute",
         );
       }
-      return formatRuntimeAttempt(await this.startPersisted(ticketID, userID));
+      return requireAttempt(await this.startPersisted(ticketID, userID));
     },
     async startWorkspace(userID: string, input: { workspaceID?: string; projectID?: string }) {
       if (input.workspaceID) {
@@ -454,10 +471,10 @@ export function createRuntimeController(
       return recordedAttempt(attemptID);
     },
     get: recordedAttempt,
-    async list(projectID: string | undefined, userID: string) {
+    async list(projectID: string | undefined, userID: string): Promise<RuntimeAttempt[]> {
       const sql = database.client;
-      return [
-        ...(await sql<Omit<RuntimeAttemptView, "native">[]>`
+      return (
+        await sql<Record<string, unknown>[]>`
         ${INVENTORY_SELECT(sql)}
         WHERE w.kind IN ('personal', 'ticket', 'staging')
           AND ${projectID === undefined ? sql`TRUE` : sql`w.project_id = ${projectID}`}
@@ -469,8 +486,8 @@ export function createRuntimeController(
               ? sql``
               : sql`AND (w.state NOT IN ('stopped', 'failed') OR p.staging_workspace_id = w.id OR w.kind IN ('personal', 'ticket'))`
           }
-        ORDER BY w.created_at DESC`),
-      ];
+        ORDER BY w.created_at DESC`
+      ).map(normalizeAttempt);
     },
     processOutput: (attemptID: string) => readProcessOutput(database, hub, attemptID),
     processAction: (
@@ -496,16 +513,3 @@ export function createRuntimeController(
     status: createStatusObserver(database, hub, (id) => lifecycle.recoverAttempt(id)),
   };
 }
-
-export const formatRuntimeAttempt = (row: Record<string, unknown> | null): RuntimeAttempt => {
-  if (!row)
-    throw new CommandError(
-      "unavailable",
-      "Runtime response is unconfirmed. Observe this same runtime before retrying.",
-    );
-  return Object.fromEntries(
-    Object.entries(row)
-      .filter(([, v]) => v != null)
-      .map(([k, v]) => [k, v instanceof Date ? v.toISOString() : v]),
-  ) as RuntimeAttempt;
-};

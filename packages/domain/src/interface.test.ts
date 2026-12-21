@@ -50,29 +50,7 @@ test.each<[BoardIn, ReturnType<typeof I.ticketBoardStage>, string]>([
   expect([I.ticketBoardStage(inp), I.ticketBoardStatus(inp)]).toEqual([stage, label]);
 });
 
-test("workspacePresence, epic hierarchy grouping, and delivery blocker invariants", () => {
-  for (const [inp, want] of [
-    [{ runtimeState: "ready", connectionInterrupted: true }, "Workspace reconnecting"],
-    [
-      { changeState: "cancelled", runtimeState: "starting", connectionInterrupted: true },
-      "Change cancelled",
-    ],
-    [
-      { changeState: "active", runtimeState: "stopped", implementationState: "working" },
-      "Workspace stopped",
-    ],
-    [
-      { changeState: "active", runtimeState: "ready", implementationState: "working" },
-      "Implementation running",
-    ],
-    [{ changeState: "active", implementationState: "working" }, "Workspace status unavailable"],
-    [
-      { changeState: "delivered", runtimeState: "ready", implementationState: "working" },
-      "Delivered",
-    ],
-  ] as const)
-    expect(I.workspacePresence(inp)).toBe(want);
-
+test("epic hierarchy grouping and delivery blocker invariants", () => {
   const ep = [
     { id: "r", title: "R", parentId: null },
     { id: "o", title: "O", parentId: "r" },

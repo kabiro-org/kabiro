@@ -4,7 +4,6 @@ import {
   clarificationAction,
   unansweredClarification,
 } from "#domain/conversation";
-import { assistantContext } from "#domain/interface";
 import type { AgentMessage } from "../../agents/agent/contracts";
 import {
   conversationTimeline,
@@ -54,7 +53,9 @@ export function createAssistantPresentation(deps: {
       ? "plan"
       : conversation()?.mode === "build"
         ? "build"
-        : assistantContext({ ticketChangeId: threadChange()?.id });
+        : threadChange()?.id
+          ? "build"
+          : "plan";
 
   const interviewAnswers = createMemo(() => {
     const answers = new Map<string, { summary: string; selectedOptionIds: readonly string[] }>();

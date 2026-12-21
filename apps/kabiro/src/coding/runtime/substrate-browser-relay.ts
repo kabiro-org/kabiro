@@ -39,30 +39,24 @@ export const substrateBrowserInstallationSchema = z.strictObject({
 });
 export type SubstrateBrowserInstallation = z.infer<typeof substrateBrowserInstallationSchema>;
 
-export const substrateBrowserConfigSchema = z.strictObject({
-  routerURL: routerURLSchema,
-  caFile: z.string().startsWith("/"),
-  credentialFile: z.string().startsWith("/"),
-  atespace: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
-  actorName: z.string().regex(/^browser-[a-f0-9]{32}$/),
-  actorUID: z.uuid(),
-  runtimeAttemptId: z.uuid(),
-  generation: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
-  scope: z.strictObject({
-    sessionId: z.uuid(),
-    turnId: z.uuid(),
-    agentSessionId: z.string().startsWith("ses").max(200),
-    ownerId: z
-      .string()
-      .regex(/^(?:[a-f0-9]{64}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i),
-  }),
-  token: z.string().regex(/^[a-f0-9]{64}$/),
-  apps: z
-    .array(z.string().regex(/^[a-z][a-z0-9-]{0,31}$/))
-    .min(1)
-    .max(8),
-});
-export type SubstrateBrowserConfiguration = z.infer<typeof substrateBrowserConfigSchema>;
+export type SubstrateBrowserConfiguration = {
+  routerURL: string;
+  caFile: string;
+  credentialFile: string;
+  atespace: string;
+  actorName: string;
+  actorUID: string;
+  runtimeAttemptId: string;
+  generation: number;
+  scope: {
+    sessionId: string;
+    turnId: string;
+    agentSessionId: string;
+    ownerId: string;
+  };
+  token: string;
+  apps: string[];
+};
 
 export type SubstrateBrowserOperation = {
   operationId: string;
@@ -124,13 +118,6 @@ export function createBrowserHttpObserver() {
   };
 }
 
-const operationResponseSchema = z.object({
-  operationId: z.string(),
-  action: z.string(),
-  data: z.string().optional(),
-  error: z.string().optional(),
-});
-
 async function readBoundedBytes(stream: ReadableStream<Uint8Array>, maxBytes: number) {
   const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
@@ -149,10 +136,9 @@ async function readBoundedBytes(stream: ReadableStream<Uint8Array>, maxBytes: nu
 }
 
 export async function connectSubstrateBrowser(
-  rawConfig: SubstrateBrowserConfiguration,
+  config: SubstrateBrowserConfiguration,
   signal?: AbortSignal,
 ) {
-  const config = substrateBrowserConfigSchema.parse(rawConfig);
   const [ca, credential] = await Promise.all([
     readFile(config.caFile),
     readFile(config.credentialFile),
@@ -211,7 +197,12 @@ export async function connectSubstrateBrowser(
       });
       if (!response.ok)
         throw new Error("Native Browser operation was not confirmed; do not replay it");
-      const parsed = operationResponseSchema.parse(await response.json());
+      const parsed = (await response.json()) as {
+        operationId?: string;
+        action?: string;
+        data?: string;
+        error?: string;
+      };
       if (parsed.operationId !== operation.operationId || parsed.action !== operation.action)
         throw new Error("Native Browser response is invalid; do not replay unknown operations");
       if (parsed.error) throw new RuntimeParentOperationError(parsed.action, parsed.error);

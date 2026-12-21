@@ -1,4 +1,4 @@
-export { type createRuntimeController, formatRuntimeAttempt } from "./controller";
+export type { createRuntimeController } from "./controller";
 export { ensureAttemptReady } from "./demand";
 export { scopeRuntimeEmbedding } from "./embedding";
 export {

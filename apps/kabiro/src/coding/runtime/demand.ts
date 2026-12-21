@@ -110,7 +110,7 @@ export async function ensureAttemptReady(options: {
 
 export function createRuntimeDemand(
   runtime: {
-    get(attemptID: string): Promise<{ state: string; failure: string | null } | null>;
+    get(attemptID: string): Promise<{ state: string; failure?: string | null | undefined } | null>;
     resumeForApp(attemptID: string, userID: string): Promise<unknown>;
   },
   hub: {
@@ -121,7 +121,10 @@ export function createRuntimeDemand(
   sleepFn?: (ms: number) => Promise<unknown>,
   now = () => performance.now(),
 ) {
-  const inflight = new Map<string, Promise<{ state: string; failure: string | null } | null>>();
+  const inflight = new Map<
+    string,
+    Promise<{ state: string; failure?: string | null | undefined } | null>
+  >();
   const getAttempt = (id: string) => {
     const existing = inflight.get(id);
     if (existing) return existing;

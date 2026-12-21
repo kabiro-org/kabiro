@@ -1,6 +1,5 @@
 import { desc, eq, sql as query } from "drizzle-orm";
 import { z } from "zod";
-import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import type { createDatabase } from "#db/client";
 import {
   changeInvalidationEvents,
@@ -248,13 +247,6 @@ async function persistShippedRecord(database: Database, record: ShippedWorkspace
       createdBy: record.userID,
       createdAt: now,
     });
-    for (const content of [description, record.canonicalSpec])
-      await bindAttachmentReferencesIn(tx, {
-        projectId: record.projectID,
-        actorId: record.userID,
-        content,
-        shared: true,
-      });
     await tx
       .update(ticket)
       .set({

@@ -13,7 +13,7 @@ import {
   RuntimeParentOperationError,
   readWorkspaceGitStatus,
 } from "../../coding/runtime/api";
-import type { RuntimeAttemptView } from "../../coding/runtime/contracts";
+import type { RuntimeAttempt } from "../../coding/runtime/contracts";
 import { reportFailure } from "../../platform/server/failure-log";
 import { createRecordedOpenCodeUsage } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
@@ -56,8 +56,8 @@ import { buildTurnObservation, changeOutcomeScope, readTurnObservation } from ".
 
 export type Database = ReturnType<typeof createDatabase>;
 export type RuntimeController = {
-  startPersisted(changeID: string, userID: string): Promise<RuntimeAttemptView | null>;
-  get?(attemptID: string): Promise<RuntimeAttemptView | null>;
+  startPersisted(changeID: string, userID: string): Promise<RuntimeAttempt | null>;
+  get?(attemptID: string): Promise<RuntimeAttempt | null>;
   processAction?: ReturnType<typeof createRuntimeController>["processAction"];
 };
 export type BuildIntent = {

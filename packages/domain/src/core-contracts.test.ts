@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { changeIdentity, implementationInput } from "./change";
+import { changeIdentity } from "./digests";
+import { implementationInput } from "./ticket";
 import { parseSystemContract, SystemContractError } from "./system-contract";
 
 test("changeIdentity, implementationInput reasoning guard, and System Contract security", () => {

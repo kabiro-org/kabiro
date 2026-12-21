@@ -5,7 +5,7 @@ import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/cli
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import { authUser, ticketRevision, ticket as ticketTable } from "#db/schema";
 import { appendTicketAuthoringIn, insertInitialTicketIn } from "#db/ticket-authoring";
-import type { implementationInput } from "#domain/change";
+import type { implementationInput } from "#domain/ticket";
 import { attachmentIDs, type SourceCitation, sourceCitationInput } from "#domain/conversation";
 import {
   canonicalRequirementContent,

@@ -6,19 +6,13 @@ import type { SystemContract } from "#domain/system-contract";
 import { CommandError } from "../../shared/command-error";
 import { appRuntimeOrigin } from "../../shared/runtime-origins";
 import { runtimeSourceCapability } from "./git-http";
-import { substrateBrowserConfigSchema } from "./substrate-browser-relay";
-import {
-  substrateBrowserResources,
-  substrateResourceReservation,
-  substrateResources,
-} from "./substrate-config";
+import { substrateBrowserResources, substrateResourceReservation } from "./substrate-config";
 import {
   parseSubstrateProjectTemplate,
   pathsOverlap,
   SUBSTRATE_RESERVED_NAMES,
   type SubstrateProjectTemplate,
   SubstrateProjectTemplateError,
-  substrateDigestImageSchema,
   substrateProjectSource,
 } from "./substrate-project-template";
 
@@ -194,33 +188,30 @@ export function renderSubstrateTemplate(
   };
 }
 
-const browserInput = z.strictObject({
-  atespace: substrateBrowserConfigSchema.shape.atespace,
-  actorName: substrateBrowserConfigSchema.shape.actorName.optional(),
-  image: substrateDigestImageSchema,
-  workerSelector: z.record(z.string(), z.string()).refine((v) => Object.keys(v).length > 0),
-  resources: substrateResources.optional(),
-  runtimeAttemptId: substrateBrowserConfigSchema.shape.runtimeAttemptId,
-  generation: substrateBrowserConfigSchema.shape.generation,
-  ...substrateBrowserConfigSchema.shape.scope.shape,
-  token: substrateBrowserConfigSchema.shape.token,
-  appProxyUrl: z.url(),
-  kabiroCA: z.string().optional(),
-  apps: z
-    .array(
-      z.strictObject({
-        name: substrateBrowserConfigSchema.shape.apps.element,
-        kind: z.literal("app"),
-        target: z.url(),
-        healthPath: z.string().optional(),
-      }),
-    )
-    .min(1)
-    .max(8),
-});
-
-export function renderSubstrateBrowserTemplate(input: z.infer<typeof browserInput>) {
-  const v = browserInput.parse(input);
+export function renderSubstrateBrowserTemplate(v: {
+  atespace: string;
+  actorName?: string | undefined;
+  image: string;
+  workerSelector: Record<string, string>;
+  resources?: { cpuMilli: number; memoryMiB: number } | undefined;
+  runtimeAttemptId: string;
+  generation: number;
+  sessionId: string;
+  turnId: string;
+  agentSessionId: string;
+  ownerId: string;
+  token: string;
+  appProxyUrl: string;
+  kabiroCA?: string | undefined;
+  apps: ReadonlyArray<{
+    name: string;
+    kind: "app";
+    target: string;
+    healthPath?: string | undefined;
+  }>;
+}) {
+  if (!/@sha256:[a-f0-9]{64}$/.test(v.image) || !v.apps.length || v.apps.length > 8)
+    throw new Error("Native Browser requires a digest-pinned image and unique declared local Apps");
   const [names, ports] = [new Set<string>(), new Set<string>()];
   for (const app of v.apps) {
     const t = new URL(app.target);

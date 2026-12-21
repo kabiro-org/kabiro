@@ -161,7 +161,7 @@ export function createDeveloperIDERuntime(
         ...source,
         attemptID: started.id,
         attemptState: started.state,
-        attemptFailure: started.failure,
+        attemptFailure: started.failure ?? null,
       }),
       202,
     );
@@ -234,6 +234,5 @@ export function createDeveloperIDERuntime(
       };
     },
     revokeEditor: (editorToken: string) => access.revokeOwner(editorToken),
-    sweep: () => {},
   };
 }

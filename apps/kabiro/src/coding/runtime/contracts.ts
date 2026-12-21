@@ -55,27 +55,3 @@ export type RuntimeDockTarget = {
   appChannel?: string;
   workspaceId?: string;
 };
-
-export type RuntimeAttemptView = {
-  id: string;
-  projectId: string;
-  changeId: string | null;
-  workspaceId: string | null;
-  workspaceKind: "personal" | "ticket" | null;
-  ownerUserId: string | null;
-  generation?: string;
-  revision: string;
-  runtimeKind: "personal" | "ticket" | "staging" | "verification" | "publication" | null;
-  currentStaging?: boolean;
-  state: string;
-  failure: string | null;
-  createdAt: string;
-  updatedAt: string;
-  readyAt?: string | null;
-  native?: {
-    engine: "substrate";
-    actorUID?: string;
-    state: string;
-    version?: string;
-  };
-};

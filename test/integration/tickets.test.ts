@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createPlanningTicketIn, insertInitialTicketIn } from "#db/ticket-authoring";
-import { changeIdentity } from "#domain/change";
+import { changeIdentity } from "#domain/digests";
 import { canonicalRequirementContent } from "#domain/requirement";
 import { mentionText } from "#domain/ticket";
 import { appendConversationEntry } from "../../apps/kabiro/src/agents/conversations/store";

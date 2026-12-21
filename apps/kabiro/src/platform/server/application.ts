@@ -41,7 +41,6 @@ import {
   createProjectAppPreviews,
   createRuntimeBootstrapEndpoint,
   createSubstrateBrowsers,
-  formatRuntimeAttempt,
 } from "../../coding/runtime/api";
 import { createRuntimeController } from "../../coding/runtime/controller";
 import { createRuntimeDemand } from "../../coding/runtime/demand";
@@ -564,10 +563,24 @@ async function createKabiroCore() {
       releases: releaseController,
       delivery: deliveryController,
       runtime: {
-        startPersonal: async (userID: string, projectID: string) =>
-          formatRuntimeAttempt(await runtimeController.start(projectID, userID)),
-        ensureStaging: async (userID: string, projectID: string) =>
-          formatRuntimeAttempt(await runtimeController.ensureStaging(projectID, userID)),
+        startPersonal: async (userID: string, projectID: string) => {
+          const attempt = await runtimeController.start(projectID, userID);
+          if (!attempt)
+            throw new CommandError(
+              "unavailable",
+              "Runtime response is unconfirmed. Observe this same runtime before retrying.",
+            );
+          return attempt;
+        },
+        ensureStaging: async (userID: string, projectID: string) => {
+          const attempt = await runtimeController.ensureStaging(projectID, userID);
+          if (!attempt)
+            throw new CommandError(
+              "unavailable",
+              "Runtime response is unconfirmed. Observe this same runtime before retrying.",
+            );
+          return attempt;
+        },
         startTicket: (userID: string, ticketID: string) =>
           runtimeController.startTicket(userID, ticketID),
         async projectLifecycle(userID: string, projectID: string) {
@@ -577,11 +590,7 @@ async function createKabiroCore() {
             runtimeController.list(projectID, userID),
             previews(projectID, userID),
           ]);
-          return {
-            changes,
-            attempts: attempts.map(formatRuntimeAttempt),
-            previews: previewList,
-          };
+          return { changes, attempts, previews: previewList };
         },
       },
       agent: createAgentService({ database, controller: agentController }),

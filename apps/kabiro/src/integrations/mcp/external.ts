@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { KabiroAuth } from "#auth/server";
 import type { createDatabase } from "#db/client";
 import { ticket, ticketConversation, workspace } from "#db/schema";
-import { implementationInput } from "#domain/change";
+import { implementationInput } from "#domain/ticket";
 import { publishRelease } from "#domain/project";
 import {
   DEFAULT_NATIVE_WORKSPACE_FOLDER,

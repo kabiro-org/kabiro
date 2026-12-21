@@ -1,7 +1,3 @@
-export const assistantContext = (input: {
-  ticketChangeId: string | undefined;
-}): "plan" | "build" => (input.ticketChangeId ? "build" : "plan");
-
 export const desktopBackgroundKeys = [
   "seaport-at-sunrise",
   "the-harvesters",
@@ -174,36 +170,4 @@ export function deliveryBlocker(
   if (own.deliveryState === "delivered") return undefined;
   const blocking = changes.find((c) => c.id !== own.id && c.deliveryState === "delivering");
   return blocking ? { ticketId: blocking.id, reason: "in-progress" } : undefined;
-}
-
-const PRESENCE_LABELS: Record<string, string> = {
-  delivered: "Delivered",
-  cancelled: "Change cancelled",
-  cancelling: "Change cancelling",
-  delivering: "Delivery in progress",
-  stopped: "Workspace stopped",
-  paused: "Workspace paused",
-};
-
-export function workspacePresence(i: {
-  changeState?: string | undefined;
-  runtimeState?: string | undefined;
-  implementationState?: string | undefined;
-  connectionInterrupted?: boolean | undefined;
-}): string {
-  const label =
-    (i.changeState && PRESENCE_LABELS[i.changeState]) ||
-    (i.runtimeState === "failed"
-      ? "Workspace failed"
-      : i.runtimeState && PRESENCE_LABELS[i.runtimeState]);
-  if (label) return label;
-  if (i.connectionInterrupted && (i.runtimeState === "starting" || i.runtimeState === "ready"))
-    return "Workspace reconnecting";
-  if (i.runtimeState === "starting" || i.changeState === "starting") return "Workspace starting";
-  if (i.runtimeState === "ready")
-    return i.implementationState === "working" ? "Implementation running" : "Workspace ready";
-  if (i.changeState === "failed") return "Change failed";
-  return i.implementationState && i.implementationState !== "idle"
-    ? "Workspace status unavailable"
-    : "Workspace starts with implementation";
 }
