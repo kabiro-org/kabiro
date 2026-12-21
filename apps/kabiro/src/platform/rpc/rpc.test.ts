@@ -212,4 +212,14 @@ describe("RPC endpoint", () => {
       fetchSpy.mockRestore();
     }
   });
+
+  test("rejects non-JSON return values at compile time", () => {
+    void (() => {
+      // @ts-expect-error Date is not JSON-safe
+      procedure(noInput, async () => ({ at: new Date() }));
+      // @ts-expect-error bigint is not JSON-safe
+      publicProcedure(noInput, () => ({ count: 1n }));
+    });
+    expect(true).toBe(true);
+  });
 });

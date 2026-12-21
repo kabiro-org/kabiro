@@ -99,8 +99,8 @@ export function procedure<TIn, TOut, TRes>(
     kabiro: KabiroRpcContext,
     actor: string,
     data: TOut,
-  ) => TRes & (Promise<JsonSafe<Awaited<TRes>>> | JsonSafe<Awaited<TRes>>),
-): RpcProcedure<TIn, TOut, TRes, "call"> {
+  ) => Promise<TRes & NoInfer<JsonSafe<TRes>>> | (TRes & NoInfer<JsonSafe<TRes>>),
+): RpcProcedure<TIn, TOut, Promise<TRes> | TRes, "call"> {
   return {
     kind: "call",
     auth: "required",
@@ -114,8 +114,8 @@ export function publicProcedure<TIn, TOut, TRes>(
   run: (
     kabiro: KabiroRpcContext,
     data: TOut,
-  ) => TRes & (Promise<JsonSafe<Awaited<TRes>>> | JsonSafe<Awaited<TRes>>),
-): RpcProcedure<TIn, TOut, TRes, "call"> {
+  ) => Promise<TRes & NoInfer<JsonSafe<TRes>>> | (TRes & NoInfer<JsonSafe<TRes>>),
+): RpcProcedure<TIn, TOut, Promise<TRes> | TRes, "call"> {
   return { kind: "call", auth: "none", validate, run };
 }
 

@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"compress/flate"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,7 +31,10 @@ const (
 
 var (
 	terminalIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
-	wsUpgrader        = websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	wsUpgrader = websocket.Upgrader{
+		CheckOrigin:       func(*http.Request) bool { return true },
+		EnableCompression: true,
+	}
 )
 
 type TerminalControl struct {
@@ -217,6 +221,7 @@ func (m *Manager) ServeWebSocket(w http.ResponseWriter, r *http.Request, id stri
 		return
 	}
 	conn.SetReadLimit(protocol.MaxMessageBytes)
+	_ = conn.SetCompressionLevel(flate.BestSpeed)
 	att := &terminalAttachment{conn: conn}
 	m.mutex.Lock()
 	if m.sessions[id] != s {

@@ -62,7 +62,9 @@ http:
           - text/javascript
           - application/javascript
           - application/json
+          - application/x-ndjson
           - application/xml
+          - application/wasm
           - image/svg+xml
   routers:
     kabiro:

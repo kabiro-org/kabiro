@@ -332,6 +332,77 @@ describe("pinned Theia Workspace provider", () => {
     rawProvider.dispose();
     fx.provider.dispose();
   });
+
+  test("raw file LRU uses 304 Not Modified, serves watcher-synced reads at 0 RTT, and invalidates per path", async () => {
+    const owned = stubSourceEvents(1);
+    const requests: Array<{ path: string; inm: string | null }> = [];
+    const versions = new Map([
+      ["a.ts", { v: "v1", body: "alpha-1" }],
+      ["b.ts", { v: "v1", body: "beta-1" }],
+    ]);
+    const client = new KabiroSourceClient(
+      new URL("http://owned.invalid/editor/"),
+      async (_input, init) => {
+        const h = new Headers(init?.headers);
+        const p = decodeURIComponent(h.get("x-kabiro-source-path") ?? "");
+        const inm = h.get("if-none-match");
+        requests.push({ path: p, inm });
+        const cur = versions.get(p);
+        if (!cur) return Response.json({ error: "not found" }, { status: 404 });
+        if (inm === `"${cur.v}"`) return new Response(null, { status: 304 });
+        return new Response(cur.body, { headers: { "x-kabiro-source-version": cur.v } });
+      },
+    );
+    let stop: (() => void) | undefined;
+    try {
+      // Without watcher: first read is 200, subsequent read after coalesce window sends If-None-Match -> 304.
+      expect(new TextDecoder().decode((await client.readRaw("workspace-a", "a.ts")).content)).toBe(
+        "alpha-1",
+      );
+      client.cache.invalidate("workspace-a");
+      expect(new TextDecoder().decode((await client.readRaw("workspace-a", "a.ts")).content)).toBe(
+        "alpha-1",
+      );
+      expect(requests).toEqual([
+        { path: "a.ts", inm: null },
+        { path: "a.ts", inm: '"v1"' },
+      ]);
+
+      // Start watcher & receive initial resync -> synced workspace serves cached files at 0 RTT.
+      stop = client.watch(
+        "workspace-a",
+        () => {},
+        () => {},
+      );
+      owned.events[0]?.onmessage?.({ data: JSON.stringify({ kind: "resync", path: "" }) });
+      // After resync, entry is marked stale once -> conditional 304 revalidates and marks fresh.
+      await client.readRaw("workspace-a", "a.ts");
+      await client.readRaw("workspace-a", "b.ts");
+      const countBeforeHit = requests.length;
+      expect(new TextDecoder().decode((await client.readRaw("workspace-a", "a.ts")).content)).toBe(
+        "alpha-1",
+      );
+      expect(new TextDecoder().decode((await client.readRaw("workspace-a", "b.ts")).content)).toBe(
+        "beta-1",
+      );
+      expect(requests.length).toBe(countBeforeHit);
+
+      // Targeted update invalidates only a.ts; b.ts remains a 0-RTT cache hit.
+      versions.set("a.ts", { v: "v2", body: "alpha-2" });
+      owned.events[0]?.onmessage?.({ data: JSON.stringify({ kind: "updated", path: "a.ts" }) });
+      expect(new TextDecoder().decode((await client.readRaw("workspace-a", "b.ts")).content)).toBe(
+        "beta-1",
+      );
+      expect(requests.length).toBe(countBeforeHit);
+      expect(new TextDecoder().decode((await client.readRaw("workspace-a", "a.ts")).content)).toBe(
+        "alpha-2",
+      );
+      expect(requests.at(-1)).toEqual({ path: "a.ts", inm: null });
+    } finally {
+      stop?.();
+      owned.restore();
+    }
+  });
 });
 
 describe("workspace source location and search", () => {

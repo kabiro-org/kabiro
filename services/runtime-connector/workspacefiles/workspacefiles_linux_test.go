@@ -2,9 +2,11 @@ package workspacefiles
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -136,6 +138,15 @@ func TestSourceCASConfinementHTTPWatchSearchAndInit(t *testing.T) {
 	big := bytes.Repeat([]byte{0x89, 0x50, 0x4e, 0x47}, 1<<16)
 	testutil.Must(t, json.NewDecoder(req("workspace-a", "write", map[string]string{"x-kabiro-source-raw": "1", "x-kabiro-source-path": url.PathEscape("app.ts")}, big, 200).Body).Decode(&savedF))
 	rRead := req("workspace-a", "read", map[string]string{"x-kabiro-source-raw": "1", "x-kabiro-source-path": "app.ts"}, nil, 200)
+	testutil.Check(t, rRead.Header().Get("Content-Type") == "text/plain; charset=utf-8", "text ct")
+	rGzip := req("workspace-a", "read", map[string]string{"x-kabiro-source-raw": "1", "x-kabiro-source-path": "app.ts", "accept-encoding": "gzip"}, nil, 200)
+	testutil.Check(t, rGzip.Header().Get("Content-Encoding") == "gzip" && rGzip.Body.Len() < len(big)/4, "gzip ratio")
+	gzr, gErr := gzip.NewReader(bytes.NewReader(rGzip.Body.Bytes()))
+	testutil.Must(t, gErr)
+	unpacked, uErr := io.ReadAll(gzr)
+	testutil.Must(t, uErr)
+	_ = gzr.Close()
+	testutil.Check(t, bytes.Equal(unpacked, big), "gzip roundtrip")
 	req("workspace-a", "read", map[string]string{"x-kabiro-source-raw": "1", "x-kabiro-source-path": "app.ts", "if-none-match": `"` + savedF.Version + `"`}, nil, 304)
 	req("workspace-b", "read", map[string]string{"x-kabiro-source-raw": "1", "x-kabiro-source-path": "app.ts"}, nil, 404)
 	req("workspace-a", "mkdir", nil, []byte(`{"path":"src"}`), 200)

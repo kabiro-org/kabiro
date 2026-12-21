@@ -2,6 +2,7 @@ package language
 
 import (
 	"bufio"
+	"compress/flate"
 	"context"
 	"encoding/json"
 	"errors"
@@ -170,7 +171,10 @@ type languageSession struct {
 	stopOnce          sync.Once
 }
 
-var wsUpgrader = websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+var wsUpgrader = websocket.Upgrader{
+	CheckOrigin:       func(*http.Request) bool { return true },
+	EnableCompression: true,
+}
 
 type Manager struct {
 	ctx        context.Context
@@ -236,6 +240,7 @@ func (m *Manager) ServeWebSocket(w http.ResponseWriter, r *http.Request, lang, w
 		return
 	}
 	conn.SetReadLimit(maxLanguageBytes)
+	_ = conn.SetCompressionLevel(flate.BestSpeed)
 	m.mutex.Lock()
 	if m.stopping || m.ctx.Err() != nil {
 		m.mutex.Unlock()

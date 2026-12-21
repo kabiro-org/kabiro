@@ -2,12 +2,14 @@ package workspacefiles
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -18,6 +20,39 @@ import (
 
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
+
+var binarySourceExts = map[string]bool{
+	".png": true, ".jpg": true, ".jpeg": true, ".webp": true, ".gif": true, ".avif": true,
+	".ico": true, ".wasm": true, ".zip": true, ".gz": true, ".br": true, ".zst": true,
+	".tgz": true, ".bz2": true, ".xz": true, ".pdf": true, ".mp4": true, ".webm": true,
+	".mov": true, ".mp3": true, ".ogg": true, ".woff": true, ".woff2": true, ".ttf": true,
+	".otf": true, ".eot": true,
+}
+
+func isCompressibleSourcePath(rawPath string) bool {
+	return !binarySourceExts[strings.ToLower(path.Ext(rawPath))]
+}
+
+func acceptsGzip(header string) bool {
+	for part := range strings.SplitSeq(strings.ToLower(header), ",") {
+		name, params, _ := strings.Cut(strings.TrimSpace(part), ";")
+		if strings.TrimSpace(name) != "gzip" {
+			continue
+		}
+		if params == "" {
+			return true
+		}
+		for param := range strings.SplitSeq(params, ";") {
+			k, v, ok := strings.Cut(strings.TrimSpace(param), "=")
+			if ok && strings.TrimSpace(k) == "q" {
+				q, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+				return err == nil && q > 0
+			}
+		}
+		return true
+	}
+	return false
+}
 
 type Service struct {
 	source      *Source
@@ -88,7 +123,25 @@ func (s *Service) handleRaw(op string, r *http.Request, w http.ResponseWriter) {
 			}
 		}
 	}
-	w.Header().Set("Content-Type", "application/octet-stream")
+	compressible := isCompressibleSourcePath(rawPath)
+	if compressible {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Vary", "Accept-Encoding")
+	} else {
+		w.Header().Set("Content-Type", "application/octet-stream")
+	}
+	if compressible && meta.Size >= 1024 && acceptsGzip(r.Header.Get("Accept-Encoding")) {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.WriteHeader(http.StatusOK)
+		gz, err := gzip.NewWriterLevel(w, gzip.BestSpeed)
+		if err != nil {
+			_, _ = io.CopyN(w, f, meta.Size)
+			return
+		}
+		_, _ = io.CopyN(gz, f, meta.Size)
+		_ = gz.Close()
+		return
+	}
 	w.Header().Set("Content-Length", strconv.FormatInt(meta.Size, 10))
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.CopyN(w, f, meta.Size)
@@ -166,7 +219,21 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(value)
+	encoded, mErr := json.Marshal(value)
+	if mErr != nil {
+		return
+	}
+	if len(encoded) >= 1024 && acceptsGzip(r.Header.Get("Accept-Encoding")) {
+		w.Header().Set("Vary", "Accept-Encoding")
+		w.Header().Set("Content-Encoding", "gzip")
+		if gz, gErr := gzip.NewWriterLevel(w, gzip.BestSpeed); gErr == nil {
+			_, _ = gz.Write(encoded)
+			_ = gz.Close()
+			return
+		}
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(encoded)))
+	_, _ = w.Write(encoded)
 }
 
 func sourceError(w http.ResponseWriter, status int, msg string) {

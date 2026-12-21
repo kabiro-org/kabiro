@@ -12,22 +12,36 @@ const COMPRESSIBLE = new Set(['.js', '.css', '.wasm', '.svg', '.map', '.ttf', '.
 const TEXT = new Set(['.js', '.css', '.svg', '.map', '.json']);
 const KEEP = new Set(['index.html', 'extensions.json']);
 
-const eagerStartupImportsPlugin = () => {
+const eagerStartupImportsPlugin = (workerFile) => {
     const target = path.resolve('src-gen/frontend/index.js');
     return {
         name: 'kabiro-eager-startup-imports',
         setup(build) {
             build.onLoad({ filter: /src-gen[\\/]frontend[\\/]index\.js$/ }, async (args) => {
                 if (path.resolve(args.path) !== target) return undefined;
-                const source = await fs.readFile(args.path, 'utf8');
-                return {
-                    contents: source.replace(/\bimport\((['"][^'"]+['"])\)/g, 'Promise.resolve(require($1))'),
-                    loader: 'js',
-                };
+                let source = await fs.readFile(args.path, 'utf8');
+                source = source.replace(/\bimport\((['"][^'"]+['"])\)/g, 'Promise.resolve(require($1))');
+                if (workerFile) {
+                    source = source.replace(/(['"])\.\/editor\.worker\.js\1/g, `$1./${workerFile}$1`);
+                }
+                return { contents: source, loader: 'js' };
             });
         },
     };
 };
+
+// Kabiro disables the local browser OPFS filesystem in kabiro-ide-frontend-module.ts;
+// stub opfs-worker so its ~109 KB worker code is not shipped in the main IDE bundle.
+const stubOpfsWorkerPlugin = () => ({
+    name: 'kabiro-stub-opfs-worker',
+    setup(build) {
+        build.onResolve({ filter: /^opfs-worker$/ }, () => ({ path: 'opfs-worker', namespace: 'kabiro-stub' }));
+        build.onLoad({ filter: /.*/, namespace: 'kabiro-stub' }, () => ({
+            contents: 'export class OPFSFileSystem {} export const WatchEventType = {};',
+            loader: 'js',
+        }));
+    },
+});
 
 async function updateIndexHtml(outdir, outputs) {
     const indexPath = path.join(outdir, 'index.html');
@@ -84,6 +98,20 @@ await Promise.all(
         .map((e) => fs.rm(path.join(outdir, e.name), { force: true })),
 );
 
+const auxResult = await esbuild.build({
+    ...browserOptions,
+    entryPoints: auxEntries,
+    metafile: true,
+    entryNames: '[name]-[hash]',
+    assetNames: '[name]-[hash]',
+    publicPath: './',
+    loader,
+    plugins: basePlugins,
+});
+const workerEntry = Object.keys(auxResult.metafile?.outputs ?? {}).find((f) =>
+    /^editor\.worker(?:-[A-Z0-9]{8})?\.js$/i.test(path.basename(f)),
+);
+
 const mainResult = await esbuild.build({
     ...browserOptions,
     entryPoints: { bundle: mainEntry },
@@ -95,17 +123,12 @@ const mainResult = await esbuild.build({
     assetNames: '[name]-[hash]',
     publicPath: './',
     loader,
-    plugins: [eagerStartupImportsPlugin(), ...basePlugins.filter((p) => p?.name !== 'plugin:copy')],
+    plugins: [
+        eagerStartupImportsPlugin(workerEntry ? path.basename(workerEntry) : undefined),
+        stubOpfsWorkerPlugin(),
+        ...basePlugins.filter((p) => p?.name !== 'plugin:copy'),
+    ],
 });
 await updateIndexHtml(outdir, mainResult.metafile?.outputs);
-
-await esbuild.build({
-    ...browserOptions,
-    entryPoints: auxEntries,
-    assetNames: '[name]-[hash]',
-    publicPath: './',
-    loader,
-    plugins: basePlugins,
-});
 
 if (compression) await compressAssets(outdir);

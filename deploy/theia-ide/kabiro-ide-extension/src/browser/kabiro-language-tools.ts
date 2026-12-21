@@ -47,7 +47,8 @@ interface Peer {
   readonly language: conn.KabiroLanguage;
   readonly connection: conn.LanguageConnection;
   readonly socket: WebSocket;
-  readonly buffers: Map<M, monaco.IDisposable>;
+  readonly buffers: Map<M, { dispose(): void; flush(): void }>;
+  incrementalSync: boolean;
   ready: boolean;
 }
 
@@ -109,6 +110,7 @@ export class KabiroLanguageTools implements browser.FrontendApplicationContribut
     ) => {
       const p = this.#peerFor(m);
       if (!p) return undefined;
+      p.buffers.get(m)?.flush();
       const res = await conn.languageRequest<L | null>(
         p.connection,
         p.socket,
@@ -265,6 +267,7 @@ export class KabiroLanguageTools implements browser.FrontendApplicationContribut
       socket,
       connection,
       buffers: new Map(),
+      incrementalSync: false,
       ready: false,
     };
     this.#peers.set(language, peer);
@@ -291,12 +294,15 @@ export class KabiroLanguageTools implements browser.FrontendApplicationContribut
     socket.onclose = () => window.clearTimeout(deadline);
     socket.onopen = () => {
       void (async () => {
-        await connection.sendRequest<lsp.InitializeResult>("initialize", {
+        const init = await connection.sendRequest<lsp.InitializeResult>("initialize", {
           processId: null,
           rootUri: `${workspaceScheme}://${workspaceID}/`,
           capabilities: CAPS,
         });
         if (!this.#isLive(peer)) return;
+        const sync = init?.capabilities?.textDocumentSync;
+        const syncKind = typeof sync === "number" ? sync : sync?.change;
+        peer.incrementalSync = syncKind === 2;
         await connection.sendNotification("initialized", {});
         window.clearTimeout(deadline);
         peer.ready = true;
@@ -321,16 +327,50 @@ export class KabiroLanguageTools implements browser.FrontendApplicationContribut
       },
     });
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const changes = model.onDidChangeContent(() => {
-      clearTimeout(timer);
-      timer = setTimeout(() => {
+    let pending: lsp.TextDocumentContentChangeEvent[] = [];
+    let [pendingChars, forceFull] = [0, false];
+    const flush = () => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
         timer = undefined;
-        if (!model.isDisposed() && this.#isLive(peer))
-          send("textDocument/didChange", {
-            textDocument: { uri, version: model.getVersionId() },
-            contentChanges: [{ text: model.getValue() }],
+      }
+      if ((!pending.length && !forceFull) || model.isDisposed() || !this.#isLive(peer)) {
+        pending = [];
+        [pendingChars, forceFull] = [0, false];
+        return;
+      }
+      const contentChanges =
+        peer.incrementalSync && !forceFull ? pending : [{ text: model.getValue() }];
+      pending = [];
+      [pendingChars, forceFull] = [0, false];
+      send("textDocument/didChange", {
+        textDocument: { uri, version: model.getVersionId() },
+        contentChanges,
+      });
+    };
+    const changes = model.onDidChangeContent((event) => {
+      if (!peer.incrementalSync || forceFull) {
+        forceFull = true;
+      } else {
+        for (const c of event.changes) {
+          pendingChars += c.text.length;
+          pending.push({
+            range: {
+              start: { line: c.range.startLineNumber - 1, character: c.range.startColumn - 1 },
+              end: { line: c.range.endLineNumber - 1, character: c.range.endColumn - 1 },
+            },
+            rangeLength: c.rangeLength,
+            text: c.text,
           });
-      }, 180);
+        }
+        if (pending.length > 64 || pendingChars >= model.getValueLength()) {
+          pending = [];
+          pendingChars = 0;
+          forceFull = true;
+        }
+      }
+      clearTimeout(timer);
+      timer = setTimeout(flush, 180);
     });
     const close = model.onWillDispose(() => {
       clearTimeout(timer);
@@ -340,6 +380,7 @@ export class KabiroLanguageTools implements browser.FrontendApplicationContribut
       send("textDocument/didClose", { textDocument: { uri } });
     });
     peer.buffers.set(model, {
+      flush,
       dispose() {
         clearTimeout(timer);
         changes.dispose();

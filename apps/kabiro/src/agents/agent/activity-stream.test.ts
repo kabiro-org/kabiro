@@ -6,7 +6,12 @@ import { ComputeCapacityError } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { classifyBrowserFailure } from "./browser-controller";
 import { browserMcpResult } from "./browser-endpoint";
-import type { ActivityEvent, AgentView } from "./contracts";
+import {
+  type ActivityEvent,
+  type AgentView,
+  applyAgentViewPatch,
+  diffAgentView,
+} from "./contracts";
 import { observeAgentStream } from "./observe-stream";
 import { agentActivityStream } from "./service";
 
@@ -82,6 +87,79 @@ test("agentActivityStream delivers snapshots, heartbeats, cancellation, single-p
     ]);
   } finally {
     await slow.reader.cancel();
+  }
+});
+
+test("diffAgentView/applyAgentViewPatch stream compact deltas through observeAgentStream", async () => {
+  const firstMsg = { id: "m1", role: "user" as const, text: "build feature", at: 1 };
+  const base: AgentView = {
+    state: "working",
+    runtimeState: "ready",
+    lastError: "temp",
+    messages: [firstMsg, { id: "m2", role: "assistant", text: "step 1", at: 2 }],
+    messagesAvailable: true,
+    sessionAvailable: true,
+    runtimeConnected: true,
+  };
+  const next: AgentView = {
+    ...base,
+    state: "idle",
+    lastError: undefined,
+    commitSHA: "a".repeat(40),
+    messages: [
+      firstMsg,
+      { id: "m2", role: "assistant", text: "step 1 + step 2", at: 2 },
+      { id: "m3", role: "assistant", text: "done", at: 3 },
+    ],
+  };
+  expect(diffAgentView(base, base)).toBeNull();
+  const patch = diffAgentView(base, next);
+  expect(patch).toEqual({
+    state: "idle",
+    lastError: null,
+    commitSHA: "a".repeat(40),
+    messagesFrom: 1,
+    messages: next.messages.slice(1),
+  });
+  expect(patch && applyAgentViewPatch(base, patch)).toEqual(next);
+
+  const views: AgentView[] = [];
+  const abort = new AbortController();
+  const done = Promise.withResolvers<void>();
+  let [cur, notify] = [base, () => {}];
+  const stop = observeAgentStream(
+    {
+      signal: abort.signal,
+      snapshot(v) {
+        views.push(v);
+        if (views.length === 1) {
+          cur = next;
+          notify();
+        } else if (views.length === 2) {
+          abort.abort();
+          done.resolve();
+        }
+      },
+      disconnected() {},
+    },
+    async (signal) =>
+      agentActivityStream({
+        signal,
+        read: async () => cur,
+        subscribe: async (fn) => {
+          notify = fn;
+          return () => {};
+        },
+        diff: diffAgentView,
+        reconcileMS: 60_000,
+        coalesceMS: 0,
+      }),
+  );
+  try {
+    await done.promise;
+    expect(views).toEqual([base, next]);
+  } finally {
+    stop();
   }
 });
 

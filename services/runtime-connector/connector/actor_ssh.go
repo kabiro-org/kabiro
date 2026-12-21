@@ -1,6 +1,7 @@
 package connector
 
 import (
+	"compress/flate"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -64,6 +65,7 @@ func (s *actorServer) serveSSHExec(w http.ResponseWriter, r *http.Request) {
 	s.notifySSHActivity(1)
 	defer s.notifySSHActivity(-1)
 	conn.SetReadLimit(actorMaxSSHMessage)
+	_ = conn.SetCompressionLevel(flate.BestSpeed)
 	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 	mt, raw, err := conn.ReadMessage()
 	if err != nil || mt != websocket.TextMessage {
@@ -320,6 +322,7 @@ func (s *actorServer) serveSSHTCP(w http.ResponseWriter, r *http.Request) {
 	s.notifySSHActivity(1)
 	defer s.notifySSHActivity(-1)
 	wsConn.SetReadLimit(actorMaxSSHMessage)
+	_ = wsConn.SetCompressionLevel(flate.BestSpeed)
 	var writeMu sync.Mutex
 	var wg sync.WaitGroup
 	wg.Go(func() {

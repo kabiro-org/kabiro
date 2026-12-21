@@ -1,5 +1,5 @@
 import { observeReconnectingStream, readEventStream } from "../conversations/client";
-import type { ActivityEvent, AgentView } from "./contracts";
+import { type ActivityEvent, type AgentView, applyAgentViewPatch } from "./contracts";
 
 export type Observation = {
   signal: AbortSignal;
@@ -16,6 +16,7 @@ export const observeAgentStream = (
 ) =>
   observeReconnectingStream({ ...options, jitterFloor: 0.5 }, async (signal) => {
     let receivedValidFrame = false;
+    let current: AgentView | undefined;
     try {
       await readEventStream<ActivityEvent<AgentView>, void>({
         open,
@@ -26,6 +27,8 @@ export const observeAgentStream = (
           if (r?.["type"] === "heartbeat") return { success: true, data: { type: "heartbeat" } };
           if (r?.["type"] === "snapshot" && r["view"] && typeof r["view"] === "object")
             return { success: true, data: v as ActivityEvent<AgentView> };
+          if (r?.["type"] === "patch" && r["patch"] && typeof r["patch"] === "object")
+            return { success: true, data: v as ActivityEvent<AgentView> };
           return { success: false };
         },
         onInvalidFrame() {
@@ -33,7 +36,14 @@ export const observeAgentStream = (
         },
         onEvent(event) {
           receivedValidFrame = true;
-          if (event.type === "snapshot") options.snapshot(event.view);
+          if (event.type === "snapshot") {
+            current = event.view;
+            options.snapshot(current);
+          } else if (event.type === "patch") {
+            if (!current) throw new Error("Build observation received patch before snapshot");
+            current = applyAgentViewPatch(current, event.patch);
+            options.snapshot(current);
+          }
           return undefined;
         },
       });

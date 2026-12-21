@@ -94,6 +94,86 @@ describe("SSE invalidation hub & routing", () => {
     }
   });
 
+  test("replays missed authorized events via Last-Event-ID and requests resync only on gaps", async () => {
+    const [pA, pB, alice] = [uid(), uid(), uid()];
+    let onNotify: ((p: string) => void) | undefined;
+    const hub = createReadInvalidationHub(
+      {
+        client: {
+          async listen(_ch, notify, listen) {
+            onNotify = notify;
+            listen?.();
+            return { async unlisten() {} };
+          },
+        },
+      },
+      { loadAuthority: async () => auth([[pA, "developer"]]) },
+    );
+    await hub.start();
+    const readInitial = async (lastEventId?: string) => {
+      const ac = new AbortController();
+      const res = await hub.handleRoute(
+        new Request("http://kabiro.invalid/api/events/invalidation", {
+          ...(lastEventId ? { headers: { "last-event-id": lastEventId } } : {}),
+          signal: ac.signal,
+        }),
+        alice,
+      );
+      expect(res?.status).toBe(200);
+      const reader = res?.body?.getReader();
+      let text = "";
+      while (reader) {
+        const chunk = await Promise.race([
+          reader.read(),
+          Bun.sleep(30).then(() => ({ done: true, value: undefined })),
+        ]);
+        if (chunk.value) text += new TextDecoder().decode(chunk.value);
+        if (chunk.done || text.includes("event: resync") || text.includes("event: ready")) {
+          if (text.includes("event: ready") && !text.includes("event: resync")) {
+            const extra = await Promise.race([
+              reader.read(),
+              Bun.sleep(15).then(() => ({ done: true, value: undefined })),
+            ]);
+            if (extra.value) text += new TextDecoder().decode(extra.value);
+          }
+          break;
+        }
+      }
+      ac.abort();
+      await reader?.cancel().catch(() => {});
+      return text;
+    };
+    try {
+      const first = await readInitial();
+      const firstId = /id: (\d+)/.exec(first)?.[1];
+      expect(firstId).toBe("1");
+
+      // Reconnect with zero missed events -> replayed=true, no resync.
+      const clean = await readInitial(firstId);
+      expect(clean).toContain('"replayed":true');
+      expect(clean).not.toContain("event: resync");
+
+      // Missed events: one for pA (authorized), one for pB (unauthorized) -> replays only pA.
+      onNotify?.(
+        JSON.stringify({ projectId: pA, scope: "planning", resourceId: pA, audience: "shared" }),
+      );
+      onNotify?.(
+        JSON.stringify({ projectId: pB, scope: "planning", resourceId: pB, audience: "shared" }),
+      );
+      const replayed = await readInitial(firstId);
+      expect(replayed).toContain(pA);
+      expect(replayed).not.toContain(pB);
+      expect(replayed).toContain('"replayed":true');
+      expect(replayed).not.toContain("event: resync");
+
+      // Stale/future Last-Event-ID -> emits resync gap.
+      const gap = await readInitial("9999");
+      expect(gap).toContain("event: resync");
+    } finally {
+      await hub.close();
+    }
+  });
+
   test.each([
     [100, 0, 375, 1_000],
     [2_000, 0.5, 2_000, 4_000],

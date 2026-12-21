@@ -6,7 +6,7 @@ import {
   type AuthorizedWorkspaceRow,
   resolveAuthorizedWorkspaceIn,
 } from "../../platform/access/workspace";
-import { json, readBoundedJSON } from "../../platform/server/http";
+import { json, readBoundedJSON, readBoundedRequestBody } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import type { createRuntimeController, RuntimeHub, RuntimeSocketData } from "../runtime/api";
 import type { DeveloperIDEGrant } from "./developer-ide-edge";
@@ -21,6 +21,7 @@ const showSchema = z.strictObject({
   path: z.string().min(1).max(4096),
   ref: z.string().min(1).max(128).optional(),
 });
+const statusSchema = z.strictObject({ skipEnrich: z.boolean().optional() });
 const pauseBodySchema = z.strictObject({ requestID: z.uuid().optional() });
 
 export function createDeveloperIDERuntime(
@@ -111,9 +112,46 @@ export function createDeveloperIDERuntime(
       : { ok: false as const, response: json({ error: parsed.error }, parsed.status) };
   };
 
+  const readGitStatusOptions = async (
+    req: Request,
+  ): Promise<{ ok: true; skipEnrich: boolean } | { ok: false; response: Response }> => {
+    if (req.body === null || req.headers.get("content-length") === "0")
+      return { ok: true, skipEnrich: false };
+    const raw = await readBoundedRequestBody(req, { maxBytes: 4096, timeoutMs: 15_000 });
+    if (!raw.ok)
+      return raw.reason === "missing"
+        ? { ok: true, skipEnrich: false }
+        : {
+            ok: false,
+            response: json(
+              {
+                error:
+                  raw.reason === "too-large"
+                    ? "Request body is too large."
+                    : "Request body timed out.",
+              },
+              raw.reason === "too-large" ? 413 : 408,
+            ),
+          };
+    if (raw.bytes.byteLength === 0) return { ok: true, skipEnrich: false };
+    try {
+      const parsed = statusSchema.parse(JSON.parse(new TextDecoder().decode(raw.bytes)));
+      return { ok: true, skipEnrich: parsed.skipEnrich === true };
+    } catch (cause) {
+      if (cause instanceof z.ZodError) throw cause;
+      return { ok: false, response: json({ error: "Invalid JSON request body." }, 400) };
+    }
+  };
+
   async function handleGit(wsID: string, action: string, req: Request, userID: string) {
     if (req.method !== "POST") return new Response(null, { status: 405 });
-    if (action === "status") return json(await git.read(wsID, userID));
+    if (action === "status") {
+      const opts = await readGitStatusOptions(req);
+      if (!opts.ok) return opts.response;
+      return json(
+        await git.read(wsID, userID, undefined, opts.skipEnrich ? { skipEnrich: true } : undefined),
+      );
+    }
     const body = await readBody(req);
     if (!body.ok) return body.response;
     if (action === "diff") {
