@@ -342,7 +342,9 @@ func (g *Gateway) serveSession(ctx context.Context, token string, nc ssh.NewChan
 					}
 				}
 				if rErr != nil {
-					sendText(sshExecControl{Type: "eof"})
+					if !open.PTY {
+						sendText(sshExecControl{Type: "eof"})
+					}
 					return
 				}
 			}

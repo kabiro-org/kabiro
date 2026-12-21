@@ -92,12 +92,12 @@ export const pageSnapshot = (page: {
   id: string;
   version: number;
   title: string;
-  currentRevision?: { readonly body: string } | undefined;
+  body: string;
 }): PageSnapshot => ({
   id: page.id,
   version: page.version,
   title: page.title,
-  body: withoutRepeatedTitle(page.currentRevision?.body ?? "", page.title),
+  body: withoutRepeatedTitle(page.body, page.title),
 });
 
 export const draftFrom = (base: PageSnapshot): KnowledgeDraft => ({

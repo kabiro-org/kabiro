@@ -92,7 +92,6 @@ test("technical revisions, full Planning confirmation, Implement freeze, and Int
           const prod = await svc.save(o.userID, tid1, {
             commandId: uid(),
             expectedVersion: 1,
-            expectedDocumentId: null,
             requirementRevisionId: null,
             title: "Export invoices",
             description: "",
@@ -101,7 +100,6 @@ test("technical revisions, full Planning confirmation, Implement freeze, and Int
           const id = uid();
           const base = {
             requirementRevisionId: must(prod.requirementRevisionId),
-            documentId: prod.id,
             previousDesignId: null,
             sourceCommit: commitSha,
           };
@@ -153,7 +151,6 @@ test("technical revisions, full Planning confirmation, Implement freeze, and Int
           await svc.save(o.userID, tid1, {
             commandId: uid(),
             expectedVersion: prod.ticketVersion,
-            expectedDocumentId: prod.id,
             requirementRevisionId: prod.requirementRevisionId,
             title: "Export invoices",
             description: "",
@@ -197,7 +194,6 @@ test("technical revisions, full Planning confirmation, Implement freeze, and Int
           const confirmInput = {
             commandId: uid(),
             expectedVersion: 1,
-            expectedDocumentId: null,
             requirementRevisionId: null,
             proposalEntryId: proposal.id,
             title: "Export invoices",

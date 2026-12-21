@@ -123,7 +123,11 @@ export function createWorkspaceSSHGateway(services: {
     pending.set(streamToken, entry);
     if (pending.size > 512) {
       const oldest = pending.keys().next().value;
-      if (oldest !== undefined) pending.delete(oldest);
+      if (oldest !== undefined) {
+        const evicted = pending.get(oldest);
+        pending.delete(oldest);
+        if (evicted) services.runtimeAccess.revoke?.(evicted.accessToken);
+      }
     }
   };
   const validSecret = (req: Request) =>

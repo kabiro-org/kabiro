@@ -668,6 +668,8 @@ export async function createKabiroApplication() {
       monitoring: monitoringController,
       releases: releaseController,
       tickets: ticketService,
+      delivery: deliveryController,
+      review: visualReview,
       setup: {
         readiness: (uid: string, pid: string) => setupReadiness.status(pid, uid),
         scanAdoption: scanRepositoryAdoption,

@@ -13,6 +13,7 @@ import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { CommandError } from "../../shared/command-error";
 import { activeRuns } from "../active-runs";
+import { truncateUtf8 } from "./message-projection";
 
 type Inventory = Array<{ path: string; sha: string; size: number }>;
 type ScenarioRow = Record<string, unknown>;
@@ -33,23 +34,21 @@ type ReviewScope = StaticMeta & {
 type ReviewCall = ReturnType<typeof candidateReviewCallInput.parse>;
 
 const MAX_FILE_BYTES = 1_048_576;
+const AUTH_CHANGED = "Independent review authority changed";
 const asRows = (v: unknown): ScenarioRow[] => (Array.isArray(v) ? (v as ScenarioRow[]) : []);
 
-function formatText(value: unknown): BuildBrowserResult {
-  const text = typeof value === "string" ? value : JSON.stringify(value);
-  const bytes = Buffer.from(text);
-  if (bytes.length <= 32_000) return { content: [{ type: "text", text }] };
-  let end = 32_000;
-  while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end--;
-  return {
-    content: [
-      {
-        type: "text",
-        text: `${bytes.subarray(0, end).toString()}\n[Truncated. Read a smaller line range.]`,
-      },
-    ],
-  };
-}
+const formatText = (value: unknown): BuildBrowserResult => ({
+  content: [
+    {
+      type: "text",
+      text: truncateUtf8(
+        typeof value === "string" ? value : JSON.stringify(value),
+        32_000,
+        "\n[Truncated. Read a smaller line range.]",
+      ),
+    },
+  ],
+});
 
 function applyScenarioCall(
   rows: ScenarioRow[],
@@ -111,14 +110,12 @@ export function createCandidateReviewController(
       () => new Error("Review repository is not the configured Project forge"),
     );
   const listRev = async (scope: ReviewScope, rev: string) => {
-    const sha =
-      rev === "candidate"
-        ? scope.commitSHA
-        : rev === "base"
-          ? scope.baseSHA
-          : rev === "previous"
-            ? scope.previousSHA
-            : rev;
+    const map: Record<string, string | null> = {
+      candidate: scope.commitSHA,
+      base: scope.baseSHA,
+      previous: scope.previousSHA,
+    };
+    const sha = rev in map ? map[rev] : rev;
     if (!sha) throw new CommandError("conflict", "This review has no previous candidate");
     const files: Inventory = await reqForge().listFiles(repoOf(scope), sha);
     return { sha, files, byPath: new Map(files.map((f) => [f.path, f])) };
@@ -158,11 +155,15 @@ export function createCandidateReviewController(
 
   async function searchSource(
     scope: ReviewScope,
-    args: Extract<ReviewCall, { name: "review_search" }>["arguments"],
+    {
+      revision,
+      pathPrefix,
+      offset,
+      startLine,
+      query: q,
+    }: Extract<ReviewCall, { name: "review_search" }>["arguments"],
   ) {
-    const { revision, pathPrefix, offset, startLine, query: q } = args;
-    const rev = await listRev(scope, revision);
-    const repo = repoOf(scope);
+    const [rev, repo] = [await listRev(scope, revision), repoOf(scope)];
     const files = rev.files
       .filter((f) => f.path.startsWith(pathPrefix))
       .sort((a, b) => a.path.localeCompare(b.path));
@@ -263,7 +264,7 @@ export function createCandidateReviewController(
       !run.baseSha ||
       activeRuns.byChange(run.ticketId)?.id !== turnID
     )
-      throw new CommandError("conflict", "Independent review authority changed");
+      throw new CommandError("conflict", AUTH_CHANGED);
     return {
       ticketId: run.ticketId,
       reviewId: run.reviewId,
@@ -276,12 +277,6 @@ export function createCandidateReviewController(
     db: DbExecutor,
     run: ReturnType<typeof requireActiveReview>,
   ): Promise<ReviewScope> {
-    const activeWhere = and(
-      eq(verification.reviewId, run.reviewId),
-      eq(verification.ticketId, run.ticketId),
-      inArray(verification.reviewState, ["pending", "running"]),
-    );
-    let meta = metaCache.get(run.reviewId);
     const [row] = await db
       .select({
         verificationID: verification.id,
@@ -289,9 +284,16 @@ export function createCandidateReviewController(
         scenarios: verification.reviewScenarios,
       })
       .from(verification)
-      .where(activeWhere)
+      .where(
+        and(
+          eq(verification.reviewId, run.reviewId),
+          eq(verification.ticketId, run.ticketId),
+          inArray(verification.reviewState, ["pending", "running"]),
+        ),
+      )
       .limit(1);
-    if (!row) throw new CommandError("conflict", "Independent review authority changed");
+    if (!row) throw new CommandError("conflict", AUTH_CHANGED);
+    let meta = metaCache.get(run.reviewId);
     if (!meta) {
       const [[staticRow], [prev]] = await Promise.all([
         db
@@ -323,7 +325,7 @@ export function createCandidateReviewController(
           .orderBy(desc(verification.createdAt))
           .limit(1),
       ]);
-      if (!staticRow) throw new CommandError("conflict", "Independent review authority changed");
+      if (!staticRow) throw new CommandError("conflict", AUTH_CHANGED);
       meta = {
         verificationID: row.verificationID,
         repositoryURL: staticRow.repositoryURL,
@@ -377,7 +379,6 @@ export function createCandidateReviewController(
   return {
     tools: async (turnID: string) =>
       activeRuns.get(turnID)?.kind === "review" ? candidateReviewToolCatalogue : [],
-
     async observeBrowser(turnID: string, _call: BuildBrowserCall, result: BuildBrowserResult) {
       const run = activeRuns.get(turnID);
       if (run?.kind !== "review" || !run.commitSha || result.isError) return;
@@ -409,7 +410,6 @@ export function createCandidateReviewController(
           .where(eq(verification.reviewId, current.id));
       });
     },
-
     async call(turnID: string, raw: unknown): Promise<BuildBrowserResult> {
       const call = candidateReviewCallInput.parse(raw);
       if (call.name === "review_scenario" || call.name === "review_scenario_result") {

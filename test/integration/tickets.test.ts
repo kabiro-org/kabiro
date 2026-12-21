@@ -76,7 +76,6 @@ test(
         const partial = await tickets.save(owned.userID, ticketID, {
           commandId: uid(),
           expectedVersion: 1,
-          expectedDocumentId: null,
           requirementRevisionId: null,
           title: "Inline",
           description: "Intent.",
@@ -86,7 +85,6 @@ test(
         const complete = await tickets.save(owned.userID, ticketID, {
           commandId: uid(),
           expectedVersion: 2,
-          expectedDocumentId: partial.id,
           requirementRevisionId: null,
           title: "Inline",
           description: "Intent.",
@@ -97,7 +95,6 @@ test(
         await expect(
           tickets.followUp(owned.userID, ticketID, {
             commandId: uid(),
-            expectedDocumentId: complete.id,
             requirementRevisionId: revID,
           }),
         ).rejects.toThrow("delivered Ticket");

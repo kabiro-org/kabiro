@@ -47,7 +47,6 @@ export async function editKnowledgeIn(
       version: page.version,
       title: page.title,
       body: page.body,
-      revisionId: pageID,
     };
   if (page.version !== input.expectedVersion)
     throw new CommandError("conflict", "Wiki Page changed. Reload it before saving.");
@@ -75,7 +74,6 @@ export async function editKnowledgeIn(
     version: page.version + 1,
     title: input.title,
     body: input.body,
-    revisionId: pageID,
   };
 }
 

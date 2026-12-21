@@ -16,7 +16,6 @@ const ticketContext = z
   .object({
     id: z.uuid(),
     version: z.number().int().positive(),
-    documentId: z.uuid().nullable(),
     title: z.string().max(200),
     description: z.string().max(10000),
     revisionId: z.uuid().nullable(),
@@ -44,7 +43,6 @@ export async function admittedTicketContext(
     .select({
       id: ticket.id,
       version: expression<number>`${ticket.version}::integer`,
-      documentId: revision.id,
       title: expression<string>`left(${ticket.title},200)`,
       description: expression<string>`left(${ticket.description},10000)`,
       revisionId: revision.id,

@@ -16,7 +16,6 @@ test("wiki generation citation/organization/cycle guards, merge conflicts, and p
     title: "Guide",
     body: "Human.",
     version: 1,
-    revisionId: null,
     parentId: null,
     state: "active",
     citations: [],

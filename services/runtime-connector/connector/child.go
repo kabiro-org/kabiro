@@ -79,6 +79,7 @@ type actorServer struct {
 	gitWriteMu sync.Mutex
 	lazyMu     sync.Mutex
 	lazyFlight map[string]chan struct{}
+	lazyReady  map[string]bool
 	sshExecSem chan struct{}
 	sshTCPSem  chan struct{}
 
@@ -98,6 +99,7 @@ func newActorServer(ctx context.Context, a protocol.Assignment, token string) *a
 		assignment: a,
 		token:      token,
 		lazyFlight: map[string]chan struct{}{},
+		lazyReady:  map[string]bool{},
 		sshExecSem: make(chan struct{}, actorMaxSSHSessions),
 		sshTCPSem:  make(chan struct{}, actorMaxSSHTCPConns),
 		subs:       map[chan protocol.Message]struct{}{},
@@ -116,6 +118,11 @@ func newActorServer(ctx context.Context, a protocol.Assignment, token string) *a
 }
 
 func (s *actorServer) broadcast(msg protocol.Message) {
+	if msg.Type == "process-state" && msg.Process != "" && msg.ProcessState != "running" {
+		s.lazyMu.Lock()
+		delete(s.lazyReady, msg.Process)
+		s.lazyMu.Unlock()
+	}
 	isOutput := msg.Type == "process-output"
 	s.subMu.Lock()
 	for ch := range s.subs {
@@ -367,6 +374,10 @@ func (s *actorServer) ensureLazyChannel(ctx context.Context, ch protocol.Channel
 		return nil
 	}
 	s.lazyMu.Lock()
+	if s.lazyReady[ch.Name] {
+		s.lazyMu.Unlock()
+		return nil
+	}
 	if wait := s.lazyFlight[ch.Name]; wait != nil {
 		s.lazyMu.Unlock()
 		select {
@@ -374,21 +385,32 @@ func (s *actorServer) ensureLazyChannel(ctx context.Context, ch protocol.Channel
 		case <-ctx.Done():
 			return ctx.Err()
 		}
-		return probeChannelReady(ctx, ch, 2*time.Second)
+		s.lazyMu.Lock()
+		ready := s.lazyReady[ch.Name]
+		s.lazyMu.Unlock()
+		if ready {
+			return nil
+		}
+		return s.probeChannelReady(ctx, ch, 2*time.Second)
 	}
 	done := make(chan struct{})
 	s.lazyFlight[ch.Name] = done
 	s.lazyMu.Unlock()
+	var probeErr error
 	defer func() {
 		s.lazyMu.Lock()
+		if probeErr == nil {
+			s.lazyReady[ch.Name] = true
+		}
 		delete(s.lazyFlight, ch.Name)
 		close(done)
 		s.lazyMu.Unlock()
 	}()
-	if err := s.procs.EnsureRunning(ch.Name); err != nil {
-		return err
+	if probeErr = s.procs.EnsureRunning(ch.Name); probeErr != nil {
+		return probeErr
 	}
-	return probeChannelReady(ctx, ch, 45*time.Second)
+	probeErr = s.probeChannelReady(ctx, ch, 45*time.Second)
+	return probeErr
 }
 
 func (s *actorServer) serveChannel(w http.ResponseWriter, r *http.Request) {
@@ -418,6 +440,8 @@ func (s *actorServer) serveChannel(w http.ResponseWriter, r *http.Request) {
 		appAuth = r.Header.Get("X-Kabiro-App-Authorization")
 	}
 	fwdHost := r.Header.Get("X-Forwarded-Host")
+	fwdProto := r.Header.Get("X-Forwarded-Proto")
+	fwdPrefix := r.Header.Get("X-Forwarded-Prefix")
 	rp := &httputil.ReverseProxy{
 		Transport:     localTransport,
 		FlushInterval: -1,
@@ -429,8 +453,15 @@ func (s *actorServer) serveChannel(w http.ResponseWriter, r *http.Request) {
 			pr.Out.URL.RawQuery = r.URL.RawQuery
 			if fwdHost != "" && !strings.ContainsAny(fwdHost, " \t\r\n/\\@") {
 				pr.Out.Host = fwdHost
+				pr.Out.Header.Set("X-Forwarded-Host", fwdHost)
 			} else {
 				pr.Out.Host = target.Host
+			}
+			if fwdProto == "http" || fwdProto == "https" {
+				pr.Out.Header.Set("X-Forwarded-Proto", fwdProto)
+			}
+			if fwdPrefix != "" && !strings.ContainsAny(fwdPrefix, "\r\n\x00") {
+				pr.Out.Header.Set("X-Forwarded-Prefix", fwdPrefix)
 			}
 			stripInternalHeaders(pr.Out.Header)
 			if ch.Name == "agent" {
@@ -539,7 +570,7 @@ func (s *actorServer) executeOperation(ctx context.Context, msg protocol.Message
 			Type:        "operation-response",
 			OperationID: msg.OperationID,
 			Action:      msg.Action,
-			Error:       protocol.ErrorText(s.procs.Action(msg.Action, msg.Process)),
+			Error:       protocol.ErrorText(s.procs.Action(msg.Process, msg.Action)),
 		}
 	case "terminal-close":
 		if s.terminals == nil {
@@ -811,7 +842,14 @@ func (s *actorServer) serveSSHExec(w http.ResponseWriter, r *http.Request) {
 		}
 	})
 	go func() {
-		defer stdin.Close()
+		stdinClosed := false
+		closeStdin := func() {
+			if !stdinClosed {
+				stdinClosed = true
+				_ = stdin.Close()
+			}
+		}
+		defer closeStdin()
 		for {
 			mt, data, rErr := conn.ReadMessage()
 			if rErr != nil {
@@ -821,11 +859,11 @@ func (s *actorServer) serveSSHExec(w http.ResponseWriter, r *http.Request) {
 			if mt == websocket.TextMessage {
 				var ctrl sshExecControl
 				if json.Unmarshal(data, &ctrl) == nil && ctrl.Type == "eof" {
-					return
+					closeStdin()
 				}
-			} else if mt == websocket.BinaryMessage {
+			} else if mt == websocket.BinaryMessage && !stdinClosed {
 				if _, wErr := stdin.Write(data); wErr != nil {
-					return
+					closeStdin()
 				}
 			}
 		}
@@ -938,7 +976,7 @@ func (s *actorServer) serveSSHTCP(w http.ResponseWriter, r *http.Request) {
 	wg.Wait()
 }
 
-func probeChannelReady(ctx context.Context, ch protocol.Channel, timeout time.Duration) error {
+func (s *actorServer) probeChannelReady(ctx context.Context, ch protocol.Channel, timeout time.Duration) error {
 	u, err := url.Parse(ch.Target)
 	if err != nil || u.Host == "" {
 		return errors.New("invalid target")
@@ -953,6 +991,9 @@ func probeChannelReady(ctx context.Context, ch protocol.Channel, timeout time.Du
 			hp.Path = ch.HealthPath
 			req, rErr := http.NewRequestWithContext(ctx, http.MethodGet, hp.String(), nil)
 			if rErr == nil {
+				if ch.Name == "agent" || ch.Kind == "agent" {
+					s.authorizeAgentHeader(req.Header)
+				}
 				resp, dErr := localHealthClient.Do(req)
 				if dErr == nil {
 					_ = resp.Body.Close()
@@ -1000,7 +1041,13 @@ func notifyKabiroReady(ctx context.Context, controlURL, token, attemptID, actorU
 			}
 		}
 	}
-	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{TLSClientConfig: tlsCfg}}
+	tr := &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: tlsCfg}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{
+		Timeout:       10 * time.Second,
+		Transport:     tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	payload, _ := json.Marshal(map[string]string{
 		"runtimeAttemptId": attemptID,
 		"actorUid":         actorUID,
@@ -1093,7 +1140,7 @@ func runConnector(ctx context.Context, a protocol.Assignment, token string, list
 		srv.setPhase("failed", err.Error())
 		return err
 	}
-	if err := waitChannelsReady(ctx, a, srv.procs); err != nil {
+	if err := srv.waitChannelsReady(ctx); err != nil {
 		srv.setPhase("failed", err.Error())
 		return err
 	}
@@ -1119,7 +1166,8 @@ func runConnector(ctx context.Context, a protocol.Assignment, token string, list
 	}
 }
 
-func waitChannelsReady(ctx context.Context, a protocol.Assignment, procs *processes.Manager) error {
+func (s *actorServer) waitChannelsReady(ctx context.Context) error {
+	a, procs := s.assignment, s.procs
 	// Dev workspaces (IDE) NEVER block Source/IDE or crash PID 1 on broken user App health.
 	if slices.ContainsFunc(a.Channels, func(c protocol.Channel) bool { return c.Kind == "ide" }) {
 		return nil
@@ -1137,7 +1185,7 @@ func waitChannelsReady(ctx context.Context, a protocol.Assignment, procs *proces
 			if slices.ContainsFunc(a.Processes, func(p protocol.Process) bool { return p.Name == ch.Name && !p.ShouldAutoStart() }) {
 				continue
 			}
-			if probeChannelReady(ctx, ch, 250*time.Millisecond) != nil {
+			if s.probeChannelReady(ctx, ch, 250*time.Millisecond) != nil {
 				allReady = false
 				break
 			}

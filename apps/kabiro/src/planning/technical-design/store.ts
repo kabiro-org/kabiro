@@ -113,7 +113,6 @@ export async function saveTechnicalDesignIn(
     savedTicket.admitted ||
     savedTicket.trashed ||
     revision?.id !== input.base.requirementRevisionId ||
-    (revision?.id ?? null) !== input.base.documentId ||
     (savedTicket.currentContent != null && !isCompleteRequirement(savedTicket.currentContent)) ||
     (previous?.id ?? null) !== input.base.previousDesignId
   )

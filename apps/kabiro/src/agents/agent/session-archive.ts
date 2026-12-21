@@ -15,16 +15,15 @@ export type CurrentTranscript = {
   promptInputs?: ReadonlyMap<string, string | null> | undefined;
 };
 
-const MAX_RETAINED_MESSAGES = 100;
+const MAX_RETAINED = 100;
 
 export function parseRetainedMessages(raw: unknown): AgentProjectedMessage[] {
-  const envelope = asRecord(raw);
   const list = Array.isArray(raw)
     ? raw
-    : Array.isArray(envelope?.["messages"])
-      ? envelope["messages"]
+    : Array.isArray(asRecord(raw)?.["messages"])
+      ? (asRecord(raw)?.["messages"] as unknown[])
       : [];
-  return list.slice(-MAX_RETAINED_MESSAGES).flatMap((item) => {
+  return list.slice(-MAX_RETAINED).flatMap((item) => {
     const parsed = agentMessageSchema.safeParse(item);
     return parsed.success ? [parsed.data as AgentProjectedMessage] : [];
   });
@@ -40,7 +39,7 @@ export async function listOpenCodeSessionMessages(
   },
 ) {
   const page = await client.message.list(
-    { sessionID, limit: MAX_RETAINED_MESSAGES },
+    { sessionID, limit: MAX_RETAINED },
     { signal: AbortSignal.timeout(options?.timeoutMS ?? 2_000) },
   );
   const checkoutDirectory =
@@ -75,7 +74,6 @@ export function createSessionArchives(
         return undefined;
       return { messages: parseRetainedMessages(rec), messagesAvailable: true };
     },
-
     async snapshotTurn(target: CurrentTranscript) {
       try {
         const { messages } = await listOpenCodeSessionMessages(
@@ -91,7 +89,7 @@ export function createSessionArchives(
               sessionID: target.sessionID,
               runtimeAttemptID: target.runtimeAttemptID,
               ...(target.turnID && { turnID: target.turnID }),
-              messages: messages.slice(-MAX_RETAINED_MESSAGES),
+              messages: messages.slice(-MAX_RETAINED),
               messagesAvailable: true,
             },
             updatedAt: sql<Date>`now()`,

@@ -33,7 +33,6 @@ test("a newer background read cannot discard the exact autosave acknowledgement"
   const writes: Array<{
     commandId: string;
     expectedVersion: number;
-    expectedDocumentId: string | null;
     requirementRevisionId: string | null;
   }> = [];
   let saved = false;
@@ -95,7 +94,6 @@ test("a newer background read cannot discard the exact autosave acknowledgement"
     const first = fixtureValue(writes[0], "writes[0]");
     expect(writes[1]).toMatchObject({
       expectedVersion: first.expectedVersion + 1,
-      expectedDocumentId: first.commandId,
     });
     releasePoll.resolve();
     await expect

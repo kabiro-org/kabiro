@@ -150,6 +150,9 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
       actorName: row.actorName,
     });
   };
+  const maybeConnect = (id: string, actor: NativeActor) => {
+    if (actor.status.state !== "ACTOR_STATE_CRASHED") hub.connect(id);
+  };
   const allowAndConnect = (
     row: Pick<WorkspaceActorRow, "id" | "atespace" | "actorName">,
     uid: string,
@@ -363,7 +366,7 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
     }
     const observed = res ? await remember(db, row, res) : await observe(db, row);
     await recordCrash(db, row, observed);
-    hub.connect(row.id);
+    maybeConnect(row.id, observed);
     return observed;
   }
 

@@ -147,6 +147,51 @@ func TestActorServerHTTPChannelsSourceSSEOperationsAndTerminal(t *testing.T) {
 	opResp.Body.Close()
 	testutil.Check(t, opResp.StatusCode == 200 && opRes.Error == "", opRes)
 
+	// 7. Process actions (process-start/stop/restart) & authenticated agent HealthPath probe.
+	agentSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u, p, ok := r.BasicAuth()
+		if !ok || u != "opencode" || p != "agent-secret" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = io.WriteString(w, "agent-ok")
+	}))
+	defer agentSrv.Close()
+	a2 := testutil.ValidAssignment()
+	a2.WorkspaceFolder = wsDir
+	a2.Channels = []protocol.Channel{
+		{Name: "agent", Kind: "agent", Target: agentSrv.URL, HealthPath: "/api/info"},
+		{Name: "app", Kind: "app", Target: appSrv.URL},
+	}
+	autoFalse := false
+	a2.Processes = []protocol.Process{
+		{Name: "agent", Command: []string{"sleep", "30"}, AutoStart: &autoFalse, Env: map[string]string{"OPENCODE_PASSWORD": "agent-secret"}},
+		{Name: "app", Command: []string{"sleep", "30"}, AutoStart: &autoFalse},
+	}
+	h2, cleanup2 := NewActorHandler(ctx, a2, tok)
+	defer cleanup2()
+	srv2 := httptest.NewServer(h2)
+	defer srv2.Close()
+	authReq2 := func(method, path string, body io.Reader) *http.Request {
+		r, _ := http.NewRequestWithContext(ctx, method, srv2.URL+path, body)
+		r.Header.Set("Authorization", "Bearer "+tok)
+		r.Header.Set("X-Kabiro-Attempt-ID", a2.RuntimeAttemptID)
+		return r
+	}
+	agResp, err := http.DefaultClient.Do(authReq2("GET", "/channel/agent/session", nil))
+	testutil.Must(t, err)
+	agBody, _ := io.ReadAll(agResp.Body)
+	agResp.Body.Close()
+	testutil.Check(t, agResp.StatusCode == 200 && string(agBody) == "agent-ok", agResp.StatusCode, string(agBody))
+
+	psPayload, _ := json.Marshal(protocol.Message{Type: "operation-request", OperationID: "op-2", Action: "process-start", Process: "app"})
+	psResp, err := http.DefaultClient.Do(authReq2("POST", "/operation", bytes.NewReader(psPayload)))
+	testutil.Must(t, err)
+	var psRes protocol.Message
+	testutil.Must(t, json.NewDecoder(psResp.Body).Decode(&psRes))
+	psResp.Body.Close()
+	testutil.Check(t, psResp.StatusCode == 200 && psRes.Error == "", psRes)
+
 	_, badNP := decodeNativeProject(`{"version":99}`)
 	testutil.Check(t, badNP != nil, "invalid native project rejected")
 }

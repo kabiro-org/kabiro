@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { classifyAgentTurn, readableError } from "./controller-types";
+import { classifyAgentTurn } from "./controller";
 import { createAgentFollower, firstChangedLine } from "./follow-agent";
 import {
   activityNavigation,
   extractOpenCodeTodos,
   navigationMessages,
   projectMessages,
+  readableError,
 } from "./message-projection";
 import {
   createOpenCodeClient,

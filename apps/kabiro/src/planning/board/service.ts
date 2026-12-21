@@ -406,7 +406,7 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
         async (db) =>
           (
             await db
-              .select({ ...knowledgeOutlineFields, currentBody: knowledgePage.currentBody })
+              .select({ ...knowledgeOutlineFields, body: knowledgePage.currentBody })
               .from(knowledgePage)
               .where(
                 and(
@@ -418,20 +418,7 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
               .limit(1)
           )[0] ?? null,
       );
-      if (!row) return null;
-      const { currentBody, ...outlineRow } = row;
-      const outline = withMs(outlineRow);
-      return {
-        ...outline,
-        currentRevision: {
-          id: row.id,
-          pageId: row.id,
-          ordinal: row.version,
-          title: row.title,
-          body: currentBody,
-          createdAt: row.updatedAt.getTime(),
-        },
-      };
+      return row ? withMs(row) : null;
     },
 
     setProjectBackground(

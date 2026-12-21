@@ -33,10 +33,7 @@ export async function requireStoppedAgentInputsIn(db: DbExecutor, workspaceID: s
 export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
   const usage = createRecordedOpenCodeUsage(database);
   return {
-    async persist(
-      ticketID: string,
-      origin: "user" | "authority-loss" = "user",
-    ): Promise<ActiveRun | undefined> {
+    async persist(ticketID: string, origin: "user" | "authority-loss" = "user") {
       const summary =
         origin === "user"
           ? "Stopped by the user"
@@ -106,28 +103,21 @@ export async function waitForBuildSandbox(
     runtimeState: string | null;
   }>,
   closed: () => boolean,
-  wait:
-    | (() => Promise<unknown>)
-    | { hub: Pick<RuntimeHub, "waitForUpdate">; signal?: AbortSignal; timeoutMS?: number } = () =>
-    Bun.sleep(1_000),
+  hub: Pick<RuntimeHub, "waitForUpdate">,
+  signal?: AbortSignal,
 ) {
-  const waitOnce =
-    typeof wait === "function"
-      ? wait
-      : () => wait.hub.waitForUpdate(attemptID, wait.timeoutMS ?? 1_000, wait.signal);
   while (!closed()) {
-    const current = await observe();
-    if (!current.active) throw new CommandError("conflict", "Implementation startup was stopped");
-    if (current.runtimeAttemptID !== attemptID)
+    const cur = await observe();
+    if (!cur.active) throw new CommandError("conflict", "Implementation startup was stopped");
+    if (cur.runtimeAttemptID !== attemptID)
       throw new CommandError(
         "conflict",
         "The recorded Sandbox generation changed before Build dispatch",
       );
-    if (current.runtimeState === "ready")
-      return { runtimeAttemptID: attemptID, runtimeState: "ready" as const };
-    if (current.runtimeState === "failed" || current.runtimeState === "stopped")
+    if (cur.runtimeState === "ready") return;
+    if (cur.runtimeState === "failed" || cur.runtimeState === "stopped")
       throw new Error("Ticket Sandbox failed before OpenCode became ready");
-    await waitOnce();
+    await hub.waitForUpdate(attemptID, 1_000, signal);
   }
   throw new CommandError("conflict", "Implementation startup was stopped");
 }

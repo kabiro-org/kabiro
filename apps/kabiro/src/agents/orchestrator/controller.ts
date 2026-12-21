@@ -199,7 +199,6 @@ async function resolveTechnicalPlanningBase(
   return technicalPlanningBaseInput.parse({
     requestId: turnID,
     requirementRevisionId: ticketContext.revisionId,
-    documentId: ticketContext.documentId,
     previousDesignId: latest?.id ?? null,
     sourceCommit,
   });

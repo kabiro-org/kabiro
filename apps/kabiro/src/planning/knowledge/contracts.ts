@@ -29,7 +29,6 @@ export const knowledgeSaveSchema = z.object({
   version: z.number().int().positive(),
   title: z.string(),
   body: z.string(),
-  revisionId: z.uuid().nullable(),
 });
 
 export type KnowledgeSave = z.infer<typeof knowledgeSaveSchema>;

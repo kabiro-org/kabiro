@@ -8,7 +8,7 @@ export type RequirementProposal = {
   ticket: { title: string; description: string };
   requirement: RequirementContent;
   fullPlanning?: boolean | undefined;
-  base: { version: number; documentId: string | null; revisionId: string | null };
+  base: { version: number; revisionId: string | null };
 };
 
 export type TicketDraft = {
@@ -16,7 +16,6 @@ export type TicketDraft = {
   description: string;
   requirement: RequirementContent;
   expectedVersion?: number;
-  expectedDocumentId?: string | null;
   requirementRevisionId?: string | null;
   proposalEntryId?: string | undefined;
 };

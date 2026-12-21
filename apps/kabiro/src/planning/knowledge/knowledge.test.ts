@@ -41,7 +41,7 @@ test("drafts, code-read, repositoryMap, progress, localization, failure codes, a
       id: "p",
       version: 2,
       title: "Guide",
-      currentRevision: { body: "# Guide\n\nB." },
+      body: "# Guide\n\nB.",
     }).body,
     defaultExpandedKeys([
       { id: "r", parentId: null },

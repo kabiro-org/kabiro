@@ -30,7 +30,7 @@ import { type ActiveRun, activeRuns } from "../active-runs";
 import { ensureConversationIn } from "../conversations/api";
 import { codingReasoningIn } from "../models/api";
 import { createSkillController, nativeInputSkills, nativeSkillManifest } from "../skills/api";
-import type { BuildIntent, Database, PreparedRun } from "./controller-types";
+import type { BuildIntent, Database, PreparedRun } from "./controller";
 
 export type BuildRunInput =
   | { kind: "change-start"; commandId: string; codingReasoning?: CodingReasoning }
@@ -41,7 +41,7 @@ export type BuildRunOptions = {
     | string
     | ((
         tx: DbExecutor,
-        context: { projectID: string; userID: string; personal?: boolean },
+        ctx: { projectID: string; userID: string; personal?: boolean },
       ) => Promise<string>);
   resolveConnection?: (tx: DbExecutor) => Promise<ModelConnectionReference | undefined>;
 };
@@ -53,6 +53,12 @@ const specSchema = z.object({
 const BUILD_REQUIRED = "Build requires an active Change and the latest approved Requirements";
 const PRESERVE_NOTICE =
   "Preserve existing human edits in this checkout. Inspect the diff before editing; do not discard unrelated work.";
+const techDesign = alias(ticketRevision, "tech_design");
+const techDesignJoin = () =>
+  and(
+    eq(techDesign.id, ticket.approvedTechnicalDesignRevisionId),
+    eq(techDesign.kind, "technical_design"),
+  );
 
 export function buildGoalInstructions(criteria: number) {
   if (!Number.isSafeInteger(criteria) || criteria < 1 || criteria > 100)
@@ -102,9 +108,8 @@ export async function buildKnowledgeContext(db: DbExecutor, projectID: string, q
   const title = query<string>`left(${knowledgePage.title},200)`;
   const vector = query`to_tsvector('simple',${knowledgePage.title}||' '||${knowledgePage.currentBody})`;
   const terms = query`to_tsquery('simple',${text})`;
-  const pages = !text
-    ? []
-    : await db
+  const pages = text
+    ? await db
         .select({
           id: knowledgePage.id,
           title,
@@ -119,11 +124,9 @@ export async function buildKnowledgeContext(db: DbExecutor, projectID: string, q
           ),
         )
         .orderBy(desc(query`ts_rank(${vector},${terms})`), title, knowledgePage.id)
-        .limit(8);
-  return [
-    "Project Wiki snapshot for reference (cite page and revision IDs when used):",
-    pages.length ? JSON.stringify(pages) : "No matching Knowledge excerpts.",
-  ].join("\n");
+        .limit(8)
+    : [];
+  return `Project Wiki snapshot for reference (cite page and revision IDs when used):\n${pages.length ? JSON.stringify(pages) : "No matching Knowledge excerpts."}`;
 }
 
 async function resolveBuildModel(
@@ -165,7 +168,6 @@ async function loadAuthorizedBuildTicket(
   userID: string,
   requireDev: boolean,
 ) {
-  const techDesign = alias(ticketRevision, "tech_design");
   const [row] = await tx
     .select({
       projectID: ticket.projectId,
@@ -179,13 +181,7 @@ async function loadAuthorizedBuildTicket(
       tdMeta: techDesign.meta,
     })
     .from(ticket)
-    .leftJoin(
-      techDesign,
-      and(
-        eq(techDesign.id, ticket.approvedTechnicalDesignRevisionId),
-        eq(techDesign.kind, "technical_design"),
-      ),
-    )
+    .leftJoin(techDesign, techDesignJoin())
     .where(eq(ticket.id, ticketID))
     .limit(1);
   if (
@@ -196,16 +192,18 @@ async function loadAuthorizedBuildTicket(
     row.deliveryState === "delivering"
   )
     throw new CommandError("conflict", BUILD_REQUIRED);
-  await (requireDev
-    ? projectDevelopmentAuthorityIn(tx, userID, row.projectID)
-    : projectAuthorityIn(tx, userID, row.projectID));
+  await (requireDev ? projectDevelopmentAuthorityIn : projectAuthorityIn)(
+    tx,
+    userID,
+    row.projectID,
+  );
   const [latestReq] = await tx
     .select({ id: ticketRevision.id, canonicalContent: ticketRevision.canonicalContent })
     .from(ticketRevision)
     .where(and(eq(ticketRevision.ticketId, ticketID), eq(ticketRevision.kind, "requirement")))
     .orderBy(desc(ticketRevision.ordinal))
     .limit(1);
-  if (!latestReq || latestReq.id !== row.reqId) throw new CommandError("conflict", BUILD_REQUIRED);
+  if (latestReq?.id !== row.reqId) throw new CommandError("conflict", BUILD_REQUIRED);
   const conversation = await ensureConversationIn(tx, row.projectID, ticketID, userID);
   if (conversation.mode !== "build") throw new CommandError("conflict", "Build mode is required");
   await requireDeliveredPrerequisites(tx, row.projectID, ticketID);
@@ -240,7 +238,6 @@ export async function prepareBuildRunIn(
     userID,
     Boolean(requestedReasoning),
   );
-
   const existingSession =
     row.opencodeSessionId && !row.opencodeSessionId.startsWith("ses_kabiro_review_")
       ? row.opencodeSessionId
@@ -252,9 +249,10 @@ export async function prepareBuildRunIn(
   ]);
   const runID = crypto.randomUUID();
   const isStart = input.kind === "change-start";
-  const userPrompt = isStart
-    ? `Implement the approved ticket: ${row.title}\n\n${row.description}\n\nApproved specification:\n${latestReq.canonicalContent}\n\nWork only in the current checkout. Run local checks. Do not commit or push.`
-    : input.text;
+  const userText = input.kind === "change-start" ? null : input.text;
+  const userPrompt =
+    userText ??
+    `Implement the approved ticket: ${row.title}\n\n${row.description}\n\nApproved specification:\n${latestReq.canonicalContent}\n\nWork only in the current checkout. Run local checks. Do not commit or push.`;
   const spec = specSchema.parse(JSON.parse(latestReq.canonicalContent));
   const [admittedSkills, knowledge] = await Promise.all([
     skills.load(assigned.revisionIds, tx),
@@ -266,10 +264,9 @@ export async function prepareBuildRunIn(
         : userPrompt,
     ),
   ]);
-
   const isBootstrap = isStart || !existingSession;
   const td = formatTechnicalDesign(row.tdContent, row.tdMeta);
-  const basePrompt = (
+  const text = (
     isBootstrap || input.kind === "change-repair"
       ? [
           userPrompt,
@@ -299,13 +296,13 @@ export async function prepareBuildRunIn(
       ...(codingReasoning && { codingReasoning }),
       skillRevisionIds: assigned.revisionIds,
       sessionId: existingSession ?? `ses_kabiro_${ticketID.replaceAll("-", "")}`,
-      ...(!isStart && { promptText: input.text }),
+      ...(userText !== null && { promptText: userText }),
     },
     {
       bootstrap: isBootstrap,
       title: row.title,
-      text: basePrompt,
-      userText: isStart ? null : input.text,
+      text,
+      userText,
       skillManifest: nativeSkillManifest(admittedSkills),
       skills: nativeInputSkills(userPrompt, admittedSkills, assigned.requiredRevisionIds),
       isReview: false,
@@ -331,17 +328,12 @@ export function prepareReviewRun(
   userID: string,
   resolveModel: (
     tx: DbExecutor,
-    context: { projectID: string; userID: string },
+    ctx: { projectID: string; userID: string },
   ) => Promise<{ modelId: string; modelConnection?: ModelConnectionReference }>,
 ): Promise<PreparedRun> {
   return database.db.transaction(async (tx) => {
-    if (activeRuns.hasActiveChange(ticketID))
-      throw new CommandError(
-        "conflict",
-        "Wait for the implementation and Stop to settle before review",
-      );
-
-    const techDesign = alias(ticketRevision, "tech_design");
+    const busyMsg = "Wait for the implementation and Stop to settle before review";
+    if (activeRuns.hasActiveChange(ticketID)) throw new CommandError("conflict", busyMsg);
     const [row] = await tx
       .select({
         projectID: ticket.projectId,
@@ -367,13 +359,7 @@ export function prepareReviewRun(
         verification,
         and(eq(verification.ticketId, ticket.id), eq(verification.reviewId, reviewID)),
       )
-      .leftJoin(
-        techDesign,
-        and(
-          eq(techDesign.id, ticket.approvedTechnicalDesignRevisionId),
-          eq(techDesign.kind, "technical_design"),
-        ),
-      )
+      .leftJoin(techDesign, techDesignJoin())
       .leftJoin(ticketConversation, eq(ticketConversation.ticketId, ticket.id))
       .where(
         and(
@@ -386,18 +372,13 @@ export function prepareReviewRun(
         ),
       )
       .limit(1);
-
     if (!row?.baseSHA)
       throw new CommandError(
         "conflict",
         "Review needs the current verified candidate and confirmed Verification cleanup",
       );
     await projectAuthorityIn(tx, userID, row.projectID);
-    if (row.deliveryState === "building")
-      throw new CommandError(
-        "conflict",
-        "Wait for the implementation and Stop to settle before review",
-      );
+    if (row.deliveryState === "building") throw new CommandError("conflict", busyMsg);
 
     const [[prev], { modelId, modelConnection }] = await Promise.all([
       tx

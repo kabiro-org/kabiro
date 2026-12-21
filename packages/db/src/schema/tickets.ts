@@ -25,7 +25,6 @@ export type TicketDeliveryState =
   "building" | "verifying" | "reviewing" | "ready" | "delivering" | "delivered" | "failed";
 
 export type TicketFollowUpSource = {
-  documentId: string | null;
   revisionId: string;
 };
 

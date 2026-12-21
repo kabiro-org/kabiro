@@ -161,7 +161,7 @@ test(
         expect([
           outline.length,
           JSON.stringify(outline).includes("Updated body"),
-          (await planning.getKnowledgePage(user, project, pageId))?.currentRevision?.body,
+          (await planning.getKnowledgePage(user, project, pageId))?.body,
         ]).toEqual([1, false, "Updated body"]);
 
         const workspaceId = uid();

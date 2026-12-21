@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import type { ServerWebSocket } from "bun";
 import { timingSafeEqualString } from "../../agents/active-runs";
@@ -147,13 +148,19 @@ function assertSafeChannelAndPath(channel: string, rawPath: string): string {
   const normalized = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
   if (/[\r\n\0\\]/.test(normalized)) throw new Error("Invalid runtime path");
   const [pathOnly] = normalized.split(/[?#]/, 1);
-  let decoded = pathOnly ?? "/";
-  try {
-    decoded = decodeURIComponent(decoded);
-  } catch {
-    throw new Error("Invalid runtime path encoding");
+  let cur = pathOnly ?? "/";
+  for (let i = 0; i < 2; i++) {
+    if (/[\r\n\0\\]/.test(cur) || /(?:^|\/)\.\.(?:\/|$)/.test(cur))
+      throw new Error("Runtime path traversal rejected");
+    try {
+      const next = decodeURIComponent(cur);
+      if (next === cur) break;
+      cur = next;
+    } catch {
+      throw new Error("Invalid runtime path encoding");
+    }
   }
-  if (/[\r\n\0\\]/.test(decoded) || /(?:^|\/)\.\.(?:\/|$)/.test(decoded))
+  if (/[\r\n\0\\]/.test(cur) || /(?:^|\/)\.\.(?:\/|$)/.test(cur))
     throw new Error("Runtime path traversal rejected");
   return normalized;
 }
@@ -387,6 +394,7 @@ export class RuntimeHub {
   #localLoopbackAllowed() {
     return Boolean(
       !process.env["KABIRO_SUBSTRATE_ROUTER_URL"] &&
+        !existsSync(SUBSTRATE_CONTROL_DEFAULTS.routerCredentialFile) &&
         (process.env["KABIRO_ALLOW_LOOPBACK_ACTORS"] === "1" || process.env["NODE_ENV"] === "test"),
     );
   }
@@ -1018,6 +1026,12 @@ export class RuntimeHub {
 
   open(socket: WS) {
     const { attemptID, channel, path, headers, protocol, accessToken } = socket.data;
+    if (!this.#attempts.get(attemptID)?.connected) {
+      try {
+        socket.close(1011, "Runtime is not connected");
+      } catch {}
+      return;
+    }
     const entry: SocketEntry = {
       upstream: null,
       closed: false,

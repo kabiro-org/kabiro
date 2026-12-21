@@ -33,79 +33,112 @@ import {
   MessageCopy,
 } from "./conversation-message-parts";
 
-const ACTIVITY_NOTE_CLS =
+const ROW_CLS =
+  "grid w-full grid-cols-[12px_minmax(0,1fr)_auto] items-center gap-1.5 min-h-6 max-[760px]:min-h-10 pointer-coarse:min-h-10 py-0.5 px-1.5 rounded-xs cursor-pointer hover:bg-card-hover/60 focus-visible:outline-2 focus-visible:outline-river-deep focus-visible:outline-offset-1 [&>svg]:size-3 [&>svg]:-rotate-90";
+const NOTE_CLS =
   "activity-truncation mt-2 mb-0 mx-0 text-ink-muted text-xs leading-[var(--leading-body)]";
-const ACTIVITY_PRE_CLS =
+const PRE_CLS =
   "max-h-60 overflow-auto text-ink font-mono text-sm leading-[var(--leading-body)] whitespace-pre-wrap [overflow-wrap:anywhere]";
-const ACTIVITY_NAV_CLS =
+const NAV_CLS =
   "quiet-button p-1 border-transparent rounded-xs bg-transparent shadow-none text-xs translate-none hover:not-disabled:bg-accent max-[760px]:min-h-11 pointer-coarse:min-h-11";
-const INTERVIEW_OPTIONS_CLS =
-  "interview-options grid min-w-0 -mx-3 mt-1 mb-0 p-0 border-0 border-t border-line-subtle/80 divide-y divide-line-subtle/75 gap-0 [&>label]:grid [&>label]:grid-cols-[auto_minmax(0,1fr)] [&>label]:items-start [&>label]:gap-2 [&>label]:py-2 [&>label]:px-3 [&>label]:border-0 [&>label]:rounded-none [&>label]:bg-transparent [&>label]:cursor-pointer [&>label]:transition-colors [&>label]:duration-[var(--duration-fast)] [&>label:hover]:bg-river-soft/45 [&>label]:font-[inherit] [&>label]:tracking-normal [&>label]:normal-case max-[760px]:[&>label]:min-w-11 max-[760px]:[&>label]:min-h-11 pointer-coarse:[&>label]:min-w-11 pointer-coarse:[&>label]:min-h-11 [&_input]:size-[0.9rem] [&_input]:mt-0.5 [&_input]:mb-0 [&_input]:mx-0 [&_input]:p-0 [&_input]:accent-river-deep [&>label>span]:grid [&>label>span]:gap-0.5 [&>label>span]:text-sm [&_strong]:text-sm [&_strong]:font-medium [&_small]:text-ink-muted [&_small]:font-sans [&_small]:text-xs [&_small]:font-normal [&_small]:leading-[1.4] [&_small]:tracking-normal [&_small]:normal-case";
+const OPTION_TEXT_CLS =
+  "[&_strong]:text-sm [&_strong]:font-medium [&_small]:text-ink-muted [&_small]:font-sans [&_small]:text-xs [&_small]:font-normal [&_small]:leading-[1.4] [&_small]:tracking-normal [&_small]:normal-case";
+const INTERVIEW_OPTIONS_CLS = `interview-options grid min-w-0 -mx-3 mt-1 mb-0 p-0 border-0 border-t border-line-subtle/80 divide-y divide-line-subtle/75 gap-0 [&>label]:grid [&>label]:grid-cols-[auto_minmax(0,1fr)] [&>label]:items-start [&>label]:gap-2 [&>label]:py-2 [&>label]:px-3 [&>label]:border-0 [&>label]:rounded-none [&>label]:bg-transparent [&>label]:cursor-pointer [&>label]:transition-colors [&>label]:duration-[var(--duration-fast)] [&>label:hover]:bg-river-soft/45 [&>label]:font-[inherit] [&>label]:tracking-normal [&>label]:normal-case max-[760px]:[&>label]:min-w-11 max-[760px]:[&>label]:min-h-11 pointer-coarse:[&>label]:min-w-11 pointer-coarse:[&>label]:min-h-11 [&_input]:size-[0.9rem] [&_input]:mt-0.5 [&_input]:mb-0 [&_input]:mx-0 [&_input]:p-0 [&_input]:accent-river-deep [&>label>span]:grid [&>label>span]:gap-0.5 [&>label>span]:text-sm ${OPTION_TEXT_CLS}`;
 const CARD_BASE =
   "agent-message assistant group/msg relative min-w-0 shrink-0 grid box-border max-w-[90%] self-start first:mt-0 px-3 text-ink animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none";
-const CTA_PILL_CLS =
-  "inline-flex cursor-pointer items-center gap-1 rounded-pill px-2.5 py-1 font-sans text-xs font-semibold leading-[1.3] transition-[background-color,color,border-color] duration-[var(--duration-fast)] ease-standard max-[760px]:min-h-10 pointer-coarse:min-h-10";
+const PANEL_CLS = `${CARD_BASE} w-[90%] gap-1.5 py-2.5 border border-line-subtle rounded-[14px_14px_14px_4px] bg-subpane transition-[border-color] duration-[var(--duration-fast)] ease-standard hover:border-line-default`;
+const CTA_BASE =
+  "inline-flex cursor-pointer items-center gap-1 rounded-pill px-2.5 py-1 font-sans text-xs font-semibold leading-[1.3] transition-[background-color,color,border-color] duration-[var(--duration-fast)] ease-standard max-[760px]:min-h-10 pointer-coarse:min-h-10 border";
+const CTA_ACCENT =
+  "border-line-accent bg-accent text-river-deep hover:not-disabled:bg-river-deep hover:not-disabled:text-ink-inverse";
+const CTA_MUTED =
+  "border-line-subtle bg-transparent text-ink hover:border-line-accent hover:bg-accent hover:text-river-deep";
 const COLLAPSIBLE_ERROR_TOOLS = new Set(["glob", "grep", "read", "list", "search"]);
+const PULSE_CLS =
+  "bg-river-deep shadow-[var(--shadow-accent-ring)] animate-[activity-pulse_var(--duration-activity)_var(--ease-standard)_infinite] motion-reduce:animate-none";
+const INDICATOR_CLS: Record<string, string> = {
+  completed: "bg-success shadow-[var(--shadow-success-ring)]",
+  running: PULSE_CLS,
+  streaming: PULSE_CLS,
+  error: "bg-danger",
+};
+const STATUS_KEY = {
+  completed: "common.done",
+  error: "common.chatActivityFailed",
+  pending: "common.chatActivityQueued",
+  running: "common.chatActivityRunning",
+  streaming: "common.chatActivityRunning",
+} as const;
+const GATE_META = {
+  "ready-for-review": [
+    "bg-success shadow-[var(--shadow-success-ring)]",
+    "common.chatGateReadyForReview",
+    "common.chatGateActionReview",
+    true,
+  ],
+  "needs-reply": ["bg-warning", "common.chatGateNeedsReply", "common.chatGateActionReply", true],
+  blocked: ["bg-danger", "common.chatGateBlocked", "common.openTicket", false],
+  delivered: ["bg-success", "common.chatGateDelivered", "common.openTicket", false],
+} as const;
 
-const indicatorClass = (s: string | undefined) =>
-  s === "completed"
-    ? "bg-success shadow-[var(--shadow-success-ring)]"
-    : s === "running" || s === "streaming"
-      ? "bg-river-deep shadow-[var(--shadow-accent-ring)] animate-[activity-pulse_var(--duration-activity)_var(--ease-standard)_infinite] motion-reduce:animate-none"
-      : s === "error"
-        ? "bg-danger"
-        : "bg-ink-faint";
+type WorkerBroadcastGate = keyof typeof GATE_META;
+type QuickAnswer = { selectedOptionIds: string[]; customText: string };
+type CardProps = {
+  entry: ConversationEntry;
+  grouped?: boolean | undefined;
+  answered: boolean;
+  answerSummary: string | undefined;
+  selectedOptionIds?: readonly string[] | undefined;
+  requirementApproved: boolean;
+  requirementCurrent: boolean;
+  canAnswer: boolean;
+  pending: boolean;
+  answerStorageKey: string;
+  onAnswer(event: SubmitEvent, question: InterviewQuestion): void;
+  onQuickAnswer?: ((question: InterviewQuestion, answer: QuickAnswer) => void) | undefined;
+  onResume(): void;
+  requirementVisible: boolean;
+  createdTicketId?: string | undefined;
+  onReviewRequirements(): void;
+  resolveTicketTitle?: ((ticketId: string) => string | undefined) | undefined;
+  onOpenBroadcast?: ((ticketId: string, gate: WorkerBroadcastGate) => void) | undefined;
+  onCitation(citation: ConversationEntry["citations"][number]): void;
+};
 
-const statusLabel = (
-  status: string | undefined,
-  state: NonNullable<AgentMessage["activity"]>["status"],
-) =>
-  t(
-    status === "interrupted"
-      ? "common.chatActivityInterrupted"
-      : state === "completed"
-        ? "common.done"
-        : state === "error"
-          ? "common.chatActivityFailed"
-          : state === "pending"
-            ? "common.chatActivityQueued"
-            : "common.chatActivityRunning",
-  );
+const trimStr = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 
 export function conversationQuestion(entry: ConversationEntry): InterviewQuestion | undefined {
   const parsed = interviewQuestionInput.safeParse(entry.payload["question"]);
   return parsed.success ? parsed.data : undefined;
 }
 
-const CtaArrow = (p: { label: string }) => (
-  <>
+const CtaButton = (p: {
+  label: string;
+  class?: string;
+  accent?: boolean | undefined;
+  disabled?: boolean | undefined;
+  onClick: () => void;
+}) => (
+  <button
+    type="button"
+    class={[p.class, CTA_BASE, p.accent ? CTA_ACCENT : CTA_MUTED]}
+    disabled={p.disabled}
+    onClick={p.onClick}
+  >
     <span>{p.label}</span>
     <span aria-hidden="true">→</span>
-  </>
+  </button>
 );
 
-const FooterTime = (p: { time: string; fallback?: boolean }) => (
-  <Show when={p.time} fallback={p.fallback ? <span /> : undefined}>
-    {(time) => <time class="font-sans text-[10px] tabular-nums text-ink-faint/80">{time()}</time>}
-  </Show>
-);
-
-const OptionLabel = (p: {
-  label: string;
-  description?: string;
-  smallCls?: string;
-  strongCls?: string;
-}) => (
+const OptionLabel = (p: { label: string; description?: string }) => (
   <>
-    <strong class={p.strongCls}>
+    <strong>
       <InlineCodeText text={p.label} />
     </strong>
     <Show when={p.description}>
-      {(d) => (
-        <small class={p.smallCls}>
-          <InlineCodeText text={d()} />
-        </small>
-      )}
+      <small>
+        <InlineCodeText text={p.description ?? ""} />
+      </small>
     </Show>
   </>
 );
@@ -142,7 +175,11 @@ export function ChangeAgentMessage(props: {
             onOpenChange={(o) => props.onActivityToggle?.(o)}
           >
             <CollapsibleTrigger
-              class={`agent-activity-heading grid w-full grid-cols-[12px_minmax(0,1fr)_auto] items-center gap-1.5 min-h-6 max-[760px]:min-h-10 pointer-coarse:min-h-10 py-0.5 px-1.5 rounded-xs cursor-pointer leading-[1.25] hover:bg-card-hover/60 [&>svg]:size-3 [&>svg]:text-ink-faint [&>svg]:-rotate-90 group-data-[open]/activity:[&>svg]:rotate-0 focus-visible:outline-2 focus-visible:outline-river-deep focus-visible:outline-offset-1 ${status() === "error" ? "bg-danger-surface" : ""}`}
+              class={[
+                "agent-activity-heading leading-[1.25] [&>svg]:text-ink-faint group-data-[open]/activity:[&>svg]:rotate-0",
+                ROW_CLS,
+                status() === "error" && "bg-danger-surface",
+              ]}
             >
               <Icon name="chevron" />
               <span class="activity-name sr-only">{activity().name}</span>
@@ -156,16 +193,20 @@ export function ChangeAgentMessage(props: {
                 <span
                   class={[
                     "activity-indicator size-[6px] flex-none rounded-full",
-                    indicatorClass(status()),
+                    INDICATOR_CLS[status() ?? ""] ?? "bg-ink-faint",
                   ]}
                   aria-hidden="true"
                 />
-                {statusLabel(status(), activity().status)}
+                {t(
+                  status() === "interrupted"
+                    ? "common.chatActivityInterrupted"
+                    : STATUS_KEY[activity().status],
+                )}
               </span>
             </CollapsibleTrigger>
             <CollapsiblePanel class="agent-activity-content mt-0.5 mb-1 ml-3 py-1.5 px-2.5 rounded-xs border border-line-subtle bg-code/80">
               <Show when={status() === "interrupted"}>
-                <p class={ACTIVITY_NOTE_CLS} role="note">
+                <p class={NOTE_CLS} role="note">
                   {t("common.chatActivityInterruptedNote")}
                 </p>
               </Show>
@@ -173,7 +214,7 @@ export function ChangeAgentMessage(props: {
                 <div class="agent-activity-navigation flex flex-wrap gap-y-1 gap-x-3 mb-1.5">
                   <button
                     type="button"
-                    class={ACTIVITY_NAV_CLS}
+                    class={NAV_CLS}
                     onClick={() => props.onNavigate?.(props.message, "file")}
                   >
                     {t("common.chatOpenFileInIde")}
@@ -181,7 +222,7 @@ export function ChangeAgentMessage(props: {
                   <Show when={activity().navigation?.diff}>
                     <button
                       type="button"
-                      class={ACTIVITY_NAV_CLS}
+                      class={NAV_CLS}
                       onClick={() => props.onNavigate?.(props.message, "diff")}
                     >
                       {t("common.chatOpenRecordedDiff")}
@@ -189,16 +230,12 @@ export function ChangeAgentMessage(props: {
                   </Show>
                 </div>
               </Show>
-              <pre class={["activity-command-full m-0", ACTIVITY_PRE_CLS]}>
-                {props.message.text}
-              </pre>
+              <pre class={["activity-command-full m-0", PRE_CLS]}>{props.message.text}</pre>
               <Show when={activity().detail}>
-                {(d) => (
-                  <pre class={["activity-output mt-1.5 mb-0 mx-0", ACTIVITY_PRE_CLS]}>{d()}</pre>
-                )}
+                <pre class={["activity-output mt-1.5 mb-0 mx-0", PRE_CLS]}>{activity().detail}</pre>
               </Show>
               <Show when={activity().truncated}>
-                <p class={ACTIVITY_NOTE_CLS} role="note">
+                <p class={NOTE_CLS} role="note">
                   {t("common.chatActivityTruncatedNote")}
                 </p>
               </Show>
@@ -237,7 +274,10 @@ export function ChangeAgentActivityGroup(props: {
       <Show when={props.messages.length > 1}>
         <button
           type="button"
-          class="activity-group-toggle grid grid-cols-[12px_minmax(0,1fr)_auto] items-center gap-1.5 w-full min-h-6 max-[760px]:min-h-10 pointer-coarse:min-h-10 py-0.5 px-1.5 border-0 rounded-xs text-ink-faint bg-transparent text-left font-[inherit] text-[11.5px] cursor-pointer transition-[background-color,color] duration-[var(--duration-fast)] ease-standard hover:bg-card-hover/60 hover:text-ink-muted focus-visible:outline-2 focus-visible:outline-river-deep focus-visible:outline-offset-1 [&>svg]:flex-none [&>svg]:size-3 [&>svg]:-rotate-90 aria-expanded:[&>svg]:rotate-0"
+          class={[
+            "activity-group-toggle border-0 text-ink-faint bg-transparent text-left font-[inherit] text-[11.5px] transition-[background-color,color] duration-[var(--duration-fast)] ease-standard hover:text-ink-muted [&>svg]:flex-none aria-expanded:[&>svg]:rotate-0",
+            ROW_CLS,
+          ]}
           aria-expanded={expanded() ? "true" : "false"}
           aria-controls={contentID()}
           onClick={() => setExpanded((v) => !v)}
@@ -265,8 +305,7 @@ export function ChangeAgentActivityGroup(props: {
                 onActivityToggle={(open) =>
                   setOpened((prev) => {
                     const next = new Set(prev);
-                    if (open) next.add(m().id);
-                    else next.delete(m().id);
+                    open ? next.add(m().id) : next.delete(m().id);
                     return next;
                   })
                 }
@@ -279,22 +318,20 @@ export function ChangeAgentActivityGroup(props: {
   );
 }
 
-function InterviewAnswerForm(props: {
-  question: InterviewQuestion;
+function MultiSelectForm(props: {
+  options: ReturnType<typeof interviewOptions>["options"];
+  customIds: readonly string[];
   pending: boolean;
   storageKey: string;
-  onSubmit(event: SubmitEvent): void;
-  onQuickAnswer?:
-    | ((answer: { selectedOptionIds: string[]; customText: string }) => void)
-    | undefined;
+  onSubmit(ev: SubmitEvent): void;
+  onQuickAnswer?: ((a: QuickAnswer) => void) | undefined;
 }) {
-  const choices = createMemo(() => interviewOptions(props.question));
   const [selected, setSelected] = createSignal<string[]>(
     untrack(() => {
       try {
         return interviewAnswerInput
           .parse(JSON.parse(localStorage.getItem(props.storageKey) ?? "null"))
-          .selectedOptionIds.filter((id) => !choices().customOptionIds.includes(id));
+          .selectedOptionIds.filter((id) => !props.customIds.includes(id));
       } catch {
         return [];
       }
@@ -310,214 +347,134 @@ function InterviewAnswerForm(props: {
       );
     } catch {}
   };
-
   return (
-    <Switch>
-      <Match when={props.question.type === "free-text"}>{null}</Match>
-      <Match when={props.question.type === "single-select" ? props.onQuickAnswer : undefined}>
-        {(quick) => (
-          <div class="interview-quick-choices -mx-3 -mb-2 mt-1 border-t border-line-subtle/80">
-            <fieldset
-              class="interview-choice-chips flex flex-col divide-y divide-line-subtle/75 m-0 p-0 border-0"
-              aria-label={t("common.chatAnswerOptionsAria")}
-            >
-              <For each={choices().options} keyed={(o) => o.id}>
-                {(o) => (
-                  <button
-                    type="button"
-                    class="interview-choice-chip flex items-center justify-between gap-2 w-full py-2 px-3 max-[760px]:min-h-11 pointer-coarse:min-h-11 border-0 rounded-none bg-transparent text-ink text-left cursor-pointer transition-colors duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-river-soft/55 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus last:rounded-b-[14px]"
-                    disabled={props.pending}
-                    onClick={() => quick()({ selectedOptionIds: [o().id], customText: "" })}
-                  >
-                    <span class="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <OptionLabel
-                        label={o().label}
-                        description={o().description}
-                        strongCls="text-sm font-medium text-ink"
-                        smallCls="text-xs text-ink-muted font-normal normal-case tracking-normal leading-[1.4]"
-                      />
-                    </span>
-                    <span class="flex-none text-xs text-river-deep/70" aria-hidden="true">
-                      →
-                    </span>
-                  </button>
-                )}
-              </For>
-            </fieldset>
-          </div>
-        )}
-      </Match>
-      <Match when={props.question.type === "multi-select"}>
-        <form
-          class="interview-poll-form grid gap-2"
-          onSubmit={(ev) => {
-            ev.preventDefault();
-            if (selected().length > 0 && props.onQuickAnswer)
-              props.onQuickAnswer({ selectedOptionIds: selected(), customText: "" });
-            else props.onSubmit(ev);
-          }}
+    <form
+      class="interview-poll-form grid gap-2"
+      onSubmit={(ev) => {
+        ev.preventDefault();
+        if (selected().length > 0 && props.onQuickAnswer)
+          props.onQuickAnswer({ selectedOptionIds: selected(), customText: "" });
+        else props.onSubmit(ev);
+      }}
+    >
+      <fieldset class={INTERVIEW_OPTIONS_CLS} aria-label={t("common.chatAnswerOptionsAria")}>
+        <For each={props.options} keyed={(o) => o.id}>
+          {(o) => (
+            <label>
+              <Checkbox
+                name="option"
+                value={o().id}
+                checked={selected().includes(o().id)}
+                onCheckedChange={(c) => choose(o().id, c === true)}
+              />
+              <span>
+                <OptionLabel label={o().label} description={o().description} />
+              </span>
+            </label>
+          )}
+        </For>
+      </fieldset>
+      <div class="interview-answer-actions flex flex-wrap items-center gap-2">
+        <button
+          type="submit"
+          class="agent-control primary ms-auto inline-flex h-8 items-center justify-center gap-1.5 px-2 border border-transparent rounded-xs text-ink-inverse bg-river-deep text-sm max-[760px]:min-w-11 max-[760px]:min-h-11 pointer-coarse:min-w-11 pointer-coarse:min-h-11"
+          disabled={props.pending || selected().length === 0}
         >
-          <fieldset class={INTERVIEW_OPTIONS_CLS} aria-label={t("common.chatAnswerOptionsAria")}>
-            <For each={choices().options} keyed={(o) => o.id}>
-              {(o) => (
-                <label>
-                  <Checkbox
-                    name="option"
-                    value={o().id}
-                    checked={selected().includes(o().id)}
-                    onCheckedChange={(c) => choose(o().id, c === true)}
-                  />
-                  <span>
-                    <OptionLabel label={o().label} description={o().description} />
-                  </span>
-                </label>
-              )}
-            </For>
-          </fieldset>
-          <div class="interview-answer-actions flex flex-wrap items-center gap-2">
-            <button
-              type="submit"
-              class="agent-control primary ms-auto inline-flex h-8 items-center justify-center gap-1.5 px-2 border border-transparent rounded-xs text-ink-inverse bg-river-deep text-sm max-[760px]:min-w-11 max-[760px]:min-h-11 pointer-coarse:min-w-11 pointer-coarse:min-h-11"
-              disabled={props.pending || selected().length === 0}
-            >
-              {t("common.chatSendAnswer")}
-            </button>
-          </div>
-        </form>
-      </Match>
-    </Switch>
+          {t("common.chatSendAnswer")}
+        </button>
+      </div>
+    </form>
   );
 }
 
-const trimStr = (v: unknown) => (typeof v === "string" ? v.trim() : "");
-
-function parseProposalPreview(entry: ConversationEntry) {
-  const body = entry.body.trim();
-  const ep = asRecord(entry.payload["epicProposal"]);
-  const epicObj = asRecord(ep?.["epic"]);
-  const epicTitle = trimStr(epicObj?.["title"]);
-  if (epicTitle) {
-    const summary = trimStr(epicObj?.["description"]);
-    const members = Array.isArray(ep?.["members"]) ? ep["members"] : [];
-    return {
-      badge: t("common.chatEpicProposal"),
-      title: epicTitle,
-      summary: summary || body,
-      memberCount: members.length,
-      showBodyNote: Boolean(body && summary && body !== summary),
-    };
-  }
-  const req = asRecord(entry.payload["requirement"]);
-  const summary = trimStr(req?.["summary"]);
-  if (!summary) return undefined;
-  const tktTitle = trimStr(asRecord(entry.payload["ticket"])?.["title"]);
-  return {
-    badge: t("common.chatSpecProposal"),
-    title: tktTitle || t("common.chatProposedSpecification"),
-    summary,
-    memberCount: undefined,
-    showBodyNote: Boolean(body && body !== summary),
-  };
-}
-
-export type WorkerBroadcastGate = "needs-reply" | "ready-for-review" | "blocked" | "delivered";
-
-const WORKER_GATE_META: Record<
-  WorkerBroadcastGate,
-  {
-    readonly dot: string;
-    readonly labelKey:
-      | "common.chatGateReadyForReview"
-      | "common.chatGateNeedsReply"
-      | "common.chatGateBlocked"
-      | "common.chatGateDelivered";
-    readonly actionKey:
-      | "common.chatGateActionReview"
-      | "common.chatGateActionReply"
-      | "common.openTicket";
-    readonly emphasis: boolean;
-  }
-> = {
-  "ready-for-review": {
-    dot: "bg-success shadow-[var(--shadow-success-ring)]",
-    labelKey: "common.chatGateReadyForReview",
-    actionKey: "common.chatGateActionReview",
-    emphasis: true,
-  },
-  "needs-reply": {
-    dot: "bg-warning",
-    labelKey: "common.chatGateNeedsReply",
-    actionKey: "common.chatGateActionReply",
-    emphasis: true,
-  },
-  blocked: {
-    dot: "bg-danger",
-    labelKey: "common.chatGateBlocked",
-    actionKey: "common.openTicket",
-    emphasis: false,
-  },
-  delivered: {
-    dot: "bg-success",
-    labelKey: "common.chatGateDelivered",
-    actionKey: "common.openTicket",
-    emphasis: false,
-  },
-};
-
-function parseWorkerBroadcast(
-  entry: ConversationEntry,
-  resolveTitle?: (ticketId: string) => string | undefined,
-) {
-  const wb = asRecord(entry.payload["workerBroadcast"]);
-  const ticketId = trimStr(wb?.["ticketId"]);
-  const gate = wb?.["gate"];
-  if (!ticketId || typeof gate !== "string" || !(gate in WORKER_GATE_META)) return undefined;
-  const rawBody = entry.body.trim();
-  const sep = rawBody.indexOf(": ");
+function parseBroadcast(props: CardProps) {
+  const wb = asRecord(props.entry.payload["workerBroadcast"]);
+  const [ticketId, gate] = [trimStr(wb?.["ticketId"]), wb?.["gate"]];
+  if (!ticketId || typeof gate !== "string" || !(gate in GATE_META)) return undefined;
+  const raw = props.entry.body.trim();
+  const sep = raw.indexOf(": ");
   const title =
-    resolveTitle?.(ticketId)?.trim() ||
-    (sep > 0 ? rawBody.slice(0, sep).trim() : rawBody) ||
+    props.resolveTicketTitle?.(ticketId)?.trim() ||
+    (sep > 0 ? raw.slice(0, sep).trim() : raw) ||
     ticketReference(ticketId);
-  const summary = trimStr(wb?.["summary"]) || (sep > 0 ? rawBody.slice(sep + 2).trim() : "");
+  const summary = trimStr(wb?.["summary"]) || (sep > 0 ? raw.slice(sep + 2).trim() : "");
+  const [dot, labelKey, actionKey, accent] = GATE_META[gate as WorkerBroadcastGate];
+  const open = props.onOpenBroadcast;
   return {
-    ticketId,
+    proposal: false,
+    epic: false,
     gate: gate as WorkerBroadcastGate,
-    ref: ticketReference(ticketId),
+    dot,
+    badge: t(labelKey),
+    tag: ticketReference(ticketId),
     title,
     summary: summary && summary.toLowerCase() !== title.toLowerCase() ? summary : undefined,
+    noteHTML: "",
+    bodyHTML: "",
+    cta: open && {
+      cls: "worker-broadcast-cta",
+      accent,
+      disabled: false,
+      label: t(actionKey),
+      onClick: () => open(ticketId, gate as WorkerBroadcastGate),
+    },
   };
 }
 
-export function ConversationEntryCard(props: {
-  entry: ConversationEntry;
-  grouped?: boolean | undefined;
-  answered: boolean;
-  answerSummary: string | undefined;
-  selectedOptionIds?: readonly string[] | undefined;
-  requirementApproved: boolean;
-  requirementCurrent: boolean;
-  canAnswer: boolean;
-  pending: boolean;
-  answerStorageKey: string;
-  onAnswer(event: SubmitEvent, question: InterviewQuestion): void;
-  onQuickAnswer?:
-    | ((
-        question: InterviewQuestion,
-        answer: { selectedOptionIds: string[]; customText: string },
-      ) => void)
-    | undefined;
-  onResume(): void;
-  requirementVisible: boolean;
-  createdTicketId?: string | undefined;
-  onReviewRequirements(): void;
-  resolveTicketTitle?: ((ticketId: string) => string | undefined) | undefined;
-  onOpenBroadcast?: ((ticketId: string, gate: WorkerBroadcastGate) => void) | undefined;
-  onCitation(citation: ConversationEntry["citations"][number]): void;
-}) {
+function parseProposal(props: CardProps) {
+  if (props.entry.kind !== "requirement") return undefined;
+  const body = props.entry.body.trim();
+  const ep = asRecord(props.entry.payload["epicProposal"]);
+  const epic = asRecord(ep?.["epic"]);
+  const epicTitle = trimStr(epic?.["title"]);
+  const desc = epicTitle
+    ? trimStr(epic?.["description"])
+    : trimStr(asRecord(props.entry.payload["requirement"])?.["summary"]);
+  const summary = epicTitle ? desc || body : desc || undefined;
+  const showNote = Boolean(body && desc && body !== desc);
+  const html = showNote || !summary ? markdownHTML(props.entry.body) : undefined;
+  const count = epicTitle && Array.isArray(ep?.["members"]) ? ep["members"].length : 0;
+  const ctaKey = ep
+    ? "common.chatReviewEpic"
+    : props.createdTicketId || props.entry.payload["ticketId"]
+      ? "common.chatOpenSpec"
+      : "common.chatReviewCreateTicket";
+  return {
+    proposal: true,
+    epic: Boolean(ep),
+    gate: undefined,
+    dot: "",
+    badge: t(ep ? "common.chatEpicProposal" : "common.chatSpecProposal"),
+    tag: count
+      ? `· ${formatPlural(count, { one: "common.ticketCountOne", other: "common.ticketCountOther" })}`
+      : undefined,
+    title:
+      epicTitle ||
+      (desc
+        ? trimStr(asRecord(props.entry.payload["ticket"])?.["title"]) ||
+          t("common.chatProposedSpecification")
+        : undefined),
+    summary,
+    noteHTML: showNote ? (html ?? "") : "",
+    bodyHTML: !summary ? (html ?? "") : "",
+    cta:
+      ep || !props.requirementVisible
+        ? {
+            cls: "spec-proposal-cta",
+            accent: true,
+            disabled: props.pending,
+            label: t(ctaKey),
+            onClick: () => props.onReviewRequirements(),
+          }
+        : undefined,
+  };
+}
+
+export function ConversationEntryCard(props: CardProps) {
   const question = createMemo(() =>
     props.entry.kind === "question" ? conversationQuestion(props.entry) : undefined,
   );
-  const broadcast = createMemo(() => parseWorkerBroadcast(props.entry, props.resolveTicketTitle));
+  const panel = createMemo(() => parseBroadcast(props) ?? parseProposal(props));
   const actionCitation = createMemo(() =>
     props.entry.payload["kabiroAction"]
       ? props.entry.citations.find((c) => c.source === "ticket" || c.source === "epic")
@@ -536,15 +493,11 @@ export function ConversationEntryCard(props: {
             <Show when={actionCitation()}>
               {(cit) => (
                 <div class="mt-1.5 flex items-center justify-end border-t border-line-subtle/75 pt-1.5">
-                  <button
-                    type="button"
-                    class="inline-flex cursor-pointer items-center gap-1 rounded-pill border border-line-subtle bg-subpane px-2.5 py-0.5 text-xs font-medium text-ink transition-colors hover:border-line-accent hover:bg-accent hover:text-river-deep"
+                  <CtaButton
+                    class="bg-subpane py-0.5 font-medium"
+                    label={cit().source === "ticket" ? t("common.openTicket") : cit().label}
                     onClick={() => props.onCitation(cit())}
-                  >
-                    <CtaArrow
-                      label={cit().source === "ticket" ? t("common.openTicket") : cit().label}
-                    />
-                  </button>
+                  />
                 </div>
               )}
             </Show>
@@ -552,72 +505,131 @@ export function ConversationEntryCard(props: {
         />
       }
     >
-      <Match when={broadcast()}>
-        {(b) => {
-          const meta = () => WORKER_GATE_META[b().gate];
-          return (
+      <Match when={panel()}>
+        {(c) => (
+          <>
+            <Show when={c().noteHTML}>
+              <article
+                class={[ASSISTANT_BUBBLE_BASE, props.grouped ? "is-grouped mt-0.5" : "mt-2.5"]}
+                tabindex="-1"
+                title={clock() || undefined}
+              >
+                <div
+                  class={["spec-proposal-commentary", MARKDOWN_BODY_CLASS]}
+                  innerHTML={c().noteHTML}
+                />
+              </article>
+            </Show>
             <article
               class={[
-                CARD_BASE,
-                "conversation-broadcast worker-broadcast-card gap-1.5 w-[90%] py-2.5 border border-line-subtle rounded-[14px_14px_14px_4px] bg-subpane transition-[border-color] duration-[var(--duration-fast)] ease-standard hover:border-line-default",
-                props.grouped ? "is-grouped mt-1" : "mt-2.5",
+                PANEL_CLS,
+                c().proposal
+                  ? "conversation-requirement spec-proposal-card"
+                  : "conversation-broadcast worker-broadcast-card",
+                { "is-epic": c().epic },
+                props.grouped || c().noteHTML ? "is-grouped mt-1" : "mt-2.5",
               ]}
               id={`conversation-entry-${props.entry.id}`}
-              data-gate={b().gate}
+              data-gate={c().gate}
               tabindex="-1"
               title={clock() || undefined}
             >
-              <header class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                <span class="inline-flex items-center gap-1.5 text-[11px] font-medium leading-[1.2] text-ink-muted">
-                  <span
-                    class={["size-1.5 flex-none rounded-full", meta().dot]}
-                    aria-hidden="true"
-                  />
-                  <span>{t(meta().labelKey)}</span>
+              <Show when={c().proposal}>
+                <MessageCopy text={props.entry.body} scope={props.entry.id} />
+              </Show>
+              <header class="spec-proposal-top flex flex-wrap items-center gap-y-0.5 gap-x-2">
+                <span
+                  class={[
+                    "inline-flex items-center gap-1.5 font-sans text-[11px] font-medium leading-[1.2] whitespace-nowrap [&>svg]:size-3 [&>svg]:flex-none",
+                    c().proposal ? "spec-proposal-badge text-river-deep" : "text-ink-muted",
+                  ]}
+                  data-kind={c().proposal ? (c().epic ? "epic" : "spec") : undefined}
+                >
+                  <Show
+                    when={c().proposal}
+                    fallback={
+                      <span
+                        class={["size-1.5 flex-none rounded-full", c().dot]}
+                        aria-hidden="true"
+                      />
+                    }
+                  >
+                    <Icon name={c().epic ? "epic" : "ticket"} />
+                  </Show>
+                  <span>{c().badge}</span>
                 </span>
-                <span class="font-mono text-[10.5px] font-semibold text-river-deep">{b().ref}</span>
-              </header>
-              <div class="grid gap-0.5">
-                <strong class="text-sm font-semibold leading-[1.35] text-ink [overflow-wrap:anywhere]">
-                  {b().title}
-                </strong>
-                <Show when={b().summary}>
-                  {(summary) => (
-                    <p class="m-0 text-xs leading-[1.45] text-ink-muted [overflow-wrap:anywhere]">
-                      {summary()}
-                    </p>
-                  )}
+                <Show when={c().tag}>
+                  <span
+                    class={
+                      c().proposal
+                        ? "spec-proposal-count text-ink-faint font-sans text-[11px] font-medium whitespace-nowrap"
+                        : "font-mono text-[10.5px] font-semibold text-river-deep"
+                    }
+                  >
+                    {c().tag}
+                  </span>
                 </Show>
-              </div>
-              <footer class="flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle/80 pt-1.5">
-                <FooterTime time={clock()} fallback />
-                <Show when={props.onOpenBroadcast}>
-                  {(open) => (
-                    <button
-                      type="button"
-                      class={[
-                        "worker-broadcast-cta",
-                        CTA_PILL_CLS,
-                        meta().emphasis
-                          ? "border border-line-accent bg-accent text-river-deep hover:bg-river-deep hover:text-ink-inverse"
-                          : "border border-line-subtle bg-transparent text-ink hover:border-line-accent hover:bg-accent hover:text-river-deep",
-                      ]}
-                      onClick={() => open()(b().ticketId, b().gate)}
-                    >
-                      <CtaArrow label={t(meta().actionKey)} />
-                    </button>
+                <Show when={c().title}>
+                  <h3 class="spec-proposal-title flex-[1_1_100%] mt-0.5 mb-0 mx-0 text-ink font-sans text-sm font-semibold leading-[1.35] [overflow-wrap:anywhere]">
+                    {c().title}
+                  </h3>
+                </Show>
+              </header>
+              <Show
+                when={c().summary}
+                fallback={
+                  <Show when={c().bodyHTML}>
+                    <div class={MARKDOWN_BODY_CLASS} innerHTML={c().bodyHTML} />
+                  </Show>
+                }
+              >
+                <p class="spec-proposal-summary m-0 text-ink-muted text-xs leading-[1.5] [overflow-wrap:anywhere] line-clamp-3">
+                  <InlineCodeText text={c().summary ?? ""} />
+                </p>
+              </Show>
+              <footer class="spec-proposal-footer flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle/80 pt-1.5">
+                <div class="spec-proposal-meta flex flex-wrap items-center gap-2">
+                  <Show when={c().proposal && props.requirementApproved}>
+                    <span class="approved inline-flex items-center py-0.5 px-2 rounded-pill text-success bg-success-soft font-sans text-[11px] font-semibold leading-[1.3]">
+                      {t("common.chatApproved")}
+                    </span>
+                  </Show>
+                  <Show
+                    when={
+                      c().proposal && props.entry.requirementRevisionId && !props.requirementCurrent
+                    }
+                  >
+                    <small class="spec-proposal-superseded text-ink-faint font-sans text-[11px] font-medium tracking-normal normal-case">
+                      {t("common.chatSupersededRevision")}
+                    </small>
+                  </Show>
+                  <Show when={clock()} fallback={!c().proposal ? <span /> : undefined}>
+                    <time class="font-sans text-[10px] tabular-nums text-ink-faint/80">
+                      {clock()}
+                    </time>
+                  </Show>
+                </div>
+                <Show when={c().cta}>
+                  {(cta) => (
+                    <CtaButton
+                      class={cta().cls}
+                      accent={cta().accent}
+                      disabled={cta().disabled}
+                      label={cta().label}
+                      onClick={cta().onClick}
+                    />
                   )}
                 </Show>
               </footer>
             </article>
-          );
-        }}
+          </>
+        )}
       </Match>
       <Match when={question()}>
         {(q) => {
           const choices = createMemo(() => interviewOptions(q()));
           const msgHTML = createMemo(() => {
-            const m = String(props.entry.payload["message"] ?? "").trim();
+            const m = trimStr(props.entry.payload["message"]);
             return m ? markdownHTML(m, false, conversationCitationRefs(props.entry.citations)) : "";
           });
           const selectedIds = createMemo(() => new Set(props.selectedOptionIds ?? []));
@@ -626,87 +638,122 @@ export function ConversationEntryCard(props: {
               <article
                 class={[
                   CARD_BASE,
-                  "conversation-question gap-1.5 mt-2.5 py-2 rounded-[16px_16px_16px_4px]",
+                  "conversation-question gap-1.5 mt-2.5 py-2 border rounded-[16px_16px_16px_4px] bg-subpane",
                   props.answered
-                    ? "is-answered w-fit border border-[color-mix(in_srgb,var(--line-subtle)_85%,var(--glass-border))] bg-[color-mix(in_srgb,var(--material-card)_70%,transparent)] [&>p]:m-0 [&>p]:text-ink-muted [&>p]:text-sm [&>p]:leading-[var(--leading-body)] [&>strong]:text-sm [&>strong]:font-semibold [&>strong]:leading-[1.45]"
-                    : "w-[90%] border border-[color-mix(in_srgb,var(--line-accent)_75%,var(--line-subtle))] bg-[color-mix(in_srgb,var(--material-card)_86%,transparent)]",
+                    ? "is-answered w-fit border-line-subtle [&>p]:m-0 [&>p]:text-ink-muted [&>p]:text-sm [&>p]:leading-[var(--leading-body)] [&>strong]:text-sm [&>strong]:font-semibold [&>strong]:leading-[1.45]"
+                    : "w-[90%] border-line-accent",
                 ]}
                 id={`conversation-entry-${props.entry.id}`}
                 tabindex="-1"
                 title={clock() || undefined}
               >
                 <Show when={msgHTML()}>
-                  {(html) => (
-                    /* biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: Parsed citation buttons handle keyboard activation; container delegates clicks. */
-                    <div
-                      class={[MARKDOWN_BODY_CLASS, "text-ink-muted"]}
-                      innerHTML={html()}
-                      onClick={(ev) =>
-                        delegateCitationClick(ev, props.entry.citations, props.onCitation)
-                      }
-                    />
-                  )}
+                  {/* biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: Parsed citation buttons handle keyboard activation; container delegates clicks. */}
+                  <div
+                    class={[MARKDOWN_BODY_CLASS, "text-ink-muted"]}
+                    innerHTML={msgHTML()}
+                    onClick={(ev) =>
+                      delegateCitationClick(ev, props.entry.citations, props.onCitation)
+                    }
+                  />
                 </Show>
                 <strong>
                   <InlineCodeText text={props.entry.body} />
                 </strong>
-                <Show
-                  when={props.answered}
+                <Switch
                   fallback={
-                    <Show
-                      when={props.canAnswer}
-                      fallback={
-                        <button type="button" class="quiet-button" onClick={() => props.onResume()}>
-                          {t("common.chatContinueClarification")}
-                        </button>
-                      }
-                    >
-                      <InterviewAnswerForm
-                        question={q()}
-                        pending={props.pending}
-                        storageKey={props.answerStorageKey}
-                        onSubmit={(ev) => props.onAnswer(ev, q())}
-                        onQuickAnswer={
-                          props.onQuickAnswer ? (a) => props.onQuickAnswer?.(q(), a) : undefined
-                        }
-                      />
-                    </Show>
+                    <button type="button" class="quiet-button" onClick={() => props.onResume()}>
+                      {t("common.chatContinueClarification")}
+                    </button>
                   }
                 >
-                  <Show when={choices().options.length > 0}>
-                    <ul
-                      class="interview-poll-frozen grid gap-1 mt-0.5 mb-0 mx-0 p-0 list-none"
-                      aria-label={t("common.chatAnsweredOptionsAria")}
-                    >
-                      <For each={choices().options} keyed={(o) => o.id}>
-                        {(o) => {
-                          const chosen = () => selectedIds().has(o().id);
-                          return (
+                  <Match when={props.answered}>
+                    <Show when={choices().options.length > 0}>
+                      <ul
+                        class="interview-poll-frozen grid gap-1 mt-0.5 mb-0 mx-0 p-0 list-none"
+                        aria-label={t("common.chatAnsweredOptionsAria")}
+                      >
+                        <For each={choices().options} keyed={(o) => o.id}>
+                          {(o) => (
                             <li
                               class={[
                                 "interview-poll-frozen-item flex items-baseline gap-1.5 text-xs",
-                                chosen() ? "is-chosen text-ink font-medium" : "text-ink-faint",
+                                selectedIds().has(o().id)
+                                  ? "is-chosen text-ink font-medium"
+                                  : "text-ink-faint",
                               ]}
                             >
                               <span
                                 class="interview-poll-check flex-none text-river-deep text-xs"
                                 aria-hidden="true"
                               >
-                                {chosen() ? "✓" : "○"}
+                                {selectedIds().has(o().id) ? "✓" : "○"}
                               </span>
                               <span>
                                 <InlineCodeText text={o().label} />
                               </span>
                             </li>
-                          );
-                        }}
-                      </For>
-                    </ul>
-                  </Show>
-                  <Show when={clock()}>
-                    {(time) => <time class={BUBBLE_TIME_CLASS}>{time()}</time>}
-                  </Show>
-                </Show>
+                          )}
+                        </For>
+                      </ul>
+                    </Show>
+                    <Show when={clock()}>
+                      <time class={BUBBLE_TIME_CLASS}>{clock()}</time>
+                    </Show>
+                  </Match>
+                  <Match
+                    when={
+                      props.canAnswer && q().type === "single-select"
+                        ? props.onQuickAnswer
+                        : undefined
+                    }
+                  >
+                    {(quick) => (
+                      <div class="interview-quick-choices -mx-3 -mb-2 mt-1 border-t border-line-subtle/80">
+                        <fieldset
+                          class={`interview-choice-chips flex flex-col divide-y divide-line-subtle/75 m-0 p-0 border-0 ${OPTION_TEXT_CLS}`}
+                          aria-label={t("common.chatAnswerOptionsAria")}
+                        >
+                          <For each={choices().options} keyed={(o) => o.id}>
+                            {(o) => (
+                              <button
+                                type="button"
+                                class="interview-choice-chip flex items-center justify-between gap-2 w-full py-2 px-3 max-[760px]:min-h-11 pointer-coarse:min-h-11 border-0 rounded-none bg-transparent text-ink text-left cursor-pointer transition-colors duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-river-soft/55 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus last:rounded-b-[14px]"
+                                disabled={props.pending}
+                                onClick={() =>
+                                  quick()(q(), { selectedOptionIds: [o().id], customText: "" })
+                                }
+                              >
+                                <span class="flex min-w-0 flex-1 flex-col gap-0.5">
+                                  <OptionLabel label={o().label} description={o().description} />
+                                </span>
+                                <span
+                                  class="flex-none text-xs text-river-deep/70"
+                                  aria-hidden="true"
+                                >
+                                  →
+                                </span>
+                              </button>
+                            )}
+                          </For>
+                        </fieldset>
+                      </div>
+                    )}
+                  </Match>
+                  <Match when={props.canAnswer && q().type === "multi-select"}>
+                    <MultiSelectForm
+                      options={choices().options}
+                      customIds={choices().customOptionIds}
+                      pending={props.pending}
+                      storageKey={props.answerStorageKey}
+                      onSubmit={(ev) => props.onAnswer(ev, q())}
+                      onQuickAnswer={
+                        props.onQuickAnswer ? (a) => props.onQuickAnswer?.(q(), a) : undefined
+                      }
+                    />
+                  </Match>
+                  <Match when={props.canAnswer && q().type === "free-text"}>{null}</Match>
+                </Switch>
                 <MessageCopy
                   text={[String(props.entry.payload["message"] ?? ""), props.entry.body]
                     .filter(Boolean)
@@ -714,134 +761,20 @@ export function ConversationEntryCard(props: {
                   scope={props.entry.id}
                 />
               </article>
-              <Show when={props.answered ? props.answerSummary : undefined}>
-                {(summary) => (
-                  <ChatMessageBubble
-                    sender="user"
-                    text={summary()}
-                    id={`conversation-entry-${props.entry.id}-answer`}
-                    copyScope={`${props.entry.id}:answer`}
-                    actorLabel={t("common.chatYourAnswer")}
-                    articleClass="is-poll-answer mt-1.5"
-                    showTime={false}
-                  />
-                )}
+              <Show when={props.answered && props.answerSummary}>
+                <ChatMessageBubble
+                  sender="user"
+                  text={props.answerSummary ?? ""}
+                  id={`conversation-entry-${props.entry.id}-answer`}
+                  copyScope={`${props.entry.id}:answer`}
+                  actorLabel={t("common.chatYourAnswer")}
+                  articleClass="is-poll-answer mt-1.5"
+                  showTime={false}
+                />
               </Show>
             </>
           );
         }}
-      </Match>
-      <Match when={props.entry.kind === "requirement"}>
-        {(() => {
-          const preview = createMemo(() => parseProposalPreview(props.entry));
-          const isEpic = () => Boolean(props.entry.payload["epicProposal"]);
-          const bodyHTML = createMemo(() => markdownHTML(props.entry.body));
-          return (
-            <>
-              <Show when={preview()?.showBodyNote}>
-                <article
-                  class={[ASSISTANT_BUBBLE_BASE, props.grouped ? "is-grouped mt-0.5" : "mt-2.5"]}
-                  tabindex="-1"
-                  title={clock() || undefined}
-                >
-                  <div
-                    class={["spec-proposal-commentary", MARKDOWN_BODY_CLASS]}
-                    innerHTML={bodyHTML()}
-                  />
-                </article>
-              </Show>
-              <article
-                class={[
-                  CARD_BASE,
-                  "conversation-requirement spec-proposal-card gap-2 w-[90%] py-2.5 border border-[color-mix(in_srgb,var(--line-subtle)_90%,var(--glass-border))] rounded-[14px_14px_14px_4px] bg-[color-mix(in_srgb,var(--material-card)_86%,transparent)] transition-[border-color] duration-[var(--duration-fast)] ease-standard hover:border-line-default",
-                  { "is-epic": isEpic() },
-                  props.grouped || preview()?.showBodyNote ? "is-grouped mt-1" : "mt-2.5",
-                ]}
-                id={`conversation-entry-${props.entry.id}`}
-                tabindex="-1"
-                title={clock() || undefined}
-              >
-                <MessageCopy text={props.entry.body} scope={props.entry.id} />
-                <header class="spec-proposal-top flex flex-wrap items-center gap-y-0.5 gap-x-2">
-                  <span
-                    class="spec-proposal-badge inline-flex items-center gap-1 text-river-deep font-sans text-[11px] font-medium leading-[1.2] whitespace-nowrap [&>svg]:size-3 [&>svg]:flex-none"
-                    data-kind={isEpic() ? "epic" : "spec"}
-                  >
-                    <Icon name={isEpic() ? "epic" : "ticket"} />
-                    <span>
-                      {preview()?.badge ??
-                        t(isEpic() ? "common.chatEpicProposal" : "common.chatSpecProposal")}
-                    </span>
-                  </span>
-                  <Show when={preview()?.memberCount}>
-                    {(c) => (
-                      <span class="spec-proposal-count text-ink-faint font-sans text-[11px] font-medium leading-[1.3] whitespace-nowrap">
-                        ·{" "}
-                        {formatPlural(c(), {
-                          one: "common.ticketCountOne",
-                          other: "common.ticketCountOther",
-                        })}
-                      </span>
-                    )}
-                  </Show>
-                  <Show when={preview()?.title}>
-                    {(title) => (
-                      <h3 class="spec-proposal-title flex-[1_1_100%] mt-0.5 mb-0 mx-0 text-ink font-sans text-sm font-semibold leading-[1.35] [overflow-wrap:anywhere]">
-                        {title()}
-                      </h3>
-                    )}
-                  </Show>
-                </header>
-                <Show
-                  when={preview()?.summary}
-                  fallback={<div class={MARKDOWN_BODY_CLASS} innerHTML={bodyHTML()} />}
-                >
-                  {(s) => (
-                    <p class="spec-proposal-summary m-0 text-ink-muted text-sm leading-[1.55] [overflow-wrap:anywhere] line-clamp-3">
-                      <InlineCodeText text={s()} />
-                    </p>
-                  )}
-                </Show>
-                <footer class="spec-proposal-footer flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-line-subtle/80">
-                  <div class="spec-proposal-meta flex flex-wrap items-center gap-2">
-                    <Show when={props.requirementApproved}>
-                      <span class="approved justify-self-start inline-flex items-center py-0.5 px-2 rounded-pill text-success bg-success-soft font-sans text-[11px] font-semibold leading-[1.3]">
-                        {t("common.chatApproved")}
-                      </span>
-                    </Show>
-                    <Show when={props.entry.requirementRevisionId && !props.requirementCurrent}>
-                      <small class="spec-proposal-superseded text-ink-faint font-sans text-[11px] font-medium leading-[1.3] tracking-normal normal-case">
-                        {t("common.chatSupersededRevision")}
-                      </small>
-                    </Show>
-                    <FooterTime time={clock()} />
-                  </div>
-                  <Show when={isEpic() || !props.requirementVisible}>
-                    <button
-                      type="button"
-                      class={[
-                        "spec-proposal-cta border border-line-accent bg-accent text-river-deep hover:not-disabled:bg-river-deep hover:not-disabled:text-ink-inverse",
-                        CTA_PILL_CLS,
-                      ]}
-                      disabled={props.pending}
-                      onClick={() => props.onReviewRequirements()}
-                    >
-                      <CtaArrow
-                        label={t(
-                          isEpic()
-                            ? "common.chatReviewEpic"
-                            : props.createdTicketId || props.entry.payload["ticketId"]
-                              ? "common.chatOpenSpec"
-                              : "common.chatReviewCreateTicket",
-                        )}
-                      />
-                    </button>
-                  </Show>
-                </footer>
-              </article>
-            </>
-          );
-        })()}
       </Match>
     </Switch>
   );

@@ -29,7 +29,6 @@ export function isCompleteRequirement(raw: string): boolean {
 export const ticketDocumentInput = z.strictObject({
   commandId: z.uuid(),
   expectedVersion: posInt,
-  expectedDocumentId: z.uuid().nullable(),
   requirementRevisionId: z.uuid().nullable(),
   title: trimmed(200),
   description: z.string().max(10_000),
@@ -46,7 +45,6 @@ export type TicketDocumentInput = z.infer<typeof ticketDocumentInput>;
 
 export const ticketFollowUpInput = z.strictObject({
   commandId: z.uuid(),
-  expectedDocumentId: z.uuid().nullable(),
   requirementRevisionId: z.uuid(),
 });
 export type TicketFollowUpInput = z.infer<typeof ticketFollowUpInput>;
@@ -117,7 +115,6 @@ export type TechnicalDesignContent = z.infer<typeof technicalDesignContentInput>
 export const technicalPlanningBaseInput = z.strictObject({
   requestId: z.uuid().optional(),
   requirementRevisionId: z.uuid(),
-  documentId: z.uuid().nullable(),
   previousDesignId: z.uuid().nullable(),
   sourceCommit: sha1Hex,
 });

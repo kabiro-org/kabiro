@@ -369,7 +369,7 @@ export function WorkspaceDocument(props: {
                 <h3 class="m-0 mb-1.5 text-sm font-semibold">{t("knowledge.wikiSavedPage")}</h3>
                 <pre class="overflow-auto [font:inherit] whitespace-pre-wrap">
                   {withoutRepeatedTitle(
-                    props.workspace.selectedPage?.currentRevision?.body ?? "",
+                    props.workspace.selectedPage?.body ?? "",
                     props.workspace.selectedPage?.title ?? "",
                   )}
                 </pre>

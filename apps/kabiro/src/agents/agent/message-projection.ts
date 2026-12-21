@@ -1,6 +1,55 @@
+import {
+  plainErrorMessage,
+  plainFailureMessage,
+  unreachableMessage,
+} from "../../shared/command-error";
 import { asRecord } from "../models/inference-contracts";
 import type { AgentTodoItem } from "./contracts";
-import { bounded, readableError } from "./controller-types";
+
+export function truncateUtf8(text: string, maxBytes: number, notice: string) {
+  const bytes = Buffer.from(text);
+  if (bytes.length <= maxBytes) return text;
+  let end = maxBytes - Buffer.byteLength(notice);
+  while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end--;
+  return bytes.subarray(0, end).toString() + notice;
+}
+
+export const bounded = (value: string, limit: number) =>
+  value.length <= limit ? value : `${value.slice(0, limit - 1)}…`;
+
+export function readableError(value: unknown, context?: "tool" | "browser") {
+  const obj = value && typeof value === "object" ? (value as Record<string, unknown>) : null;
+  const data =
+    obj?.["data"] && typeof obj["data"] === "object"
+      ? (obj["data"] as Record<string, unknown>)
+      : null;
+  const raw =
+    value instanceof Error
+      ? value.message
+      : typeof obj?.["message"] === "string"
+        ? obj["message"]
+        : typeof data?.["message"] === "string"
+          ? data["message"]
+          : typeof value === "string"
+            ? value
+            : "The agent stopped unexpectedly. Your work is safe. Retry to continue.";
+  const failure = plainFailureMessage(raw);
+  if (!context || raw.startsWith("Kabiro Coding allowance paused subsequent inference."))
+    return failure;
+  const plain = plainErrorMessage(raw);
+  if (
+    failure !== plain ||
+    plain === unreachableMessage ||
+    (plain === raw &&
+      /\bmcp\b.*(?:connect|transport)|\bconnection (?:closed|failed|failure)\b|\bnot connected\b/i.test(
+        raw,
+      ))
+  )
+    return context === "browser"
+      ? "Kabiro could not confirm the browser tool result. Check the browser connection and inspect the App before another UI action. Do not replay an unconfirmed UI mutation."
+      : "Kabiro could not confirm the tool result. Check the tool connection and its current state before another action.";
+  return plain;
+}
 
 type ActivityNavigation = { path: string; diff?: string; truncated?: boolean };
 type ActivityStatus = "pending" | "streaming" | "running" | "completed" | "error";
@@ -77,9 +126,11 @@ function extractTool(part: Record<string, unknown>): ExtractedTool | null {
   const name = asStr(part["name"]) ?? asStr(part["tool"]);
   if (!name) return null;
   const st = asRecord(part["state"]);
-  const id = asStr(part["id"]);
-  const created = asRecord(part["time"])?.["created"];
-  const metadata = asRecord(st?.["metadata"]);
+  const [id, created, metadata] = [
+    asStr(part["id"]),
+    asRecord(part["time"])?.["created"],
+    asRecord(st?.["metadata"]),
+  ];
   return {
     ...(id && { id }),
     name,
@@ -96,8 +147,7 @@ function extractTool(part: Record<string, unknown>): ExtractedTool | null {
 export function extractOpenCodeMessageContent(item: RawOpenCodeMessage) {
   const role = item.type ?? item.role;
   if (role !== "user" && role !== "assistant") return null;
-  const textParts =
-    role === "user" && typeof item.text === "string" && item.text.trim() ? [item.text] : [];
+  const textParts = role === "user" && item.text?.trim() ? [item.text] : [];
   const tools: ExtractedTool[] = [];
   const blocks: Array<{ type: "text"; text: string } | { type: "tool"; tool: ExtractedTool }> = [];
   for (const part of item.content ?? item.parts ?? []) {
@@ -140,7 +190,8 @@ export function activityNavigation(
     path.length > 1000 ||
     path.startsWith("/") ||
     path.includes("://") ||
-    [...path].some((c) => c === "\\" || c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127) ||
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: reject control chars & backslashes in workspace paths
+    /[\\\x00-\x1f\x7f]/.test(path) ||
     path
       .split("/")
       .some((p) => !p || p === "." || p === ".." || p === ".git" || p.startsWith(".kabiro-save-"))
@@ -149,10 +200,7 @@ export function activityNavigation(
   const diff = asStr(asRecord(metadata)?.["diff"]);
   return {
     path,
-    ...(diff && {
-      diff: diff.slice(0, 64_000),
-      ...(diff.length > 64_000 && { truncated: true }),
-    }),
+    ...(diff && { diff: diff.slice(0, 64_000), ...(diff.length > 64_000 && { truncated: true }) }),
   };
 }
 
@@ -230,6 +278,28 @@ function toolSummary(name: string, input: unknown) {
   return name.replaceAll("_", " ");
 }
 
+const makeToolMsg = (
+  id: string,
+  name: string,
+  status: ActivityStatus,
+  summary: string,
+  at: number,
+  detail?: { text: string; truncated: boolean } | null,
+  navigation?: ActivityNavigation,
+): AgentProjectedMessage => ({
+  id,
+  role: "tool",
+  text: bounded(summary, 500),
+  at,
+  activity: {
+    name,
+    status,
+    ...(detail && { detail: detail.text }),
+    ...((summary.length > 500 || detail?.truncated) && { truncated: true }),
+    ...(navigation && { navigation }),
+  },
+});
+
 function projectToolPart(
   messageID: string,
   tool: ExtractedTool,
@@ -260,25 +330,18 @@ function projectToolPart(
     : errText
       ? { text: bounded(errText, 1_000), truncated: errText.length > 1_000 }
       : null;
-  const summary = toolSummary(browserAction ?? tool.name, input);
-  const nav =
-    status === "completed"
-      ? activityNavigation(tool.name, input, tool.metadata, checkoutDirectory)
-      : undefined;
   return [
-    {
-      id: `${messageID}:tool:${tool.id ?? ordinal}`,
-      role: "tool",
-      text: bounded(summary, 500),
-      at: tool.createdAt,
-      activity: {
-        name: browserAction ? "browser" : tool.name,
-        status,
-        ...(detail && { detail: detail.text }),
-        ...((summary.length > 500 || detail?.truncated) && { truncated: true }),
-        ...(nav && { navigation: nav }),
-      },
-    },
+    makeToolMsg(
+      `${messageID}:tool:${tool.id ?? ordinal}`,
+      browserAction ? "browser" : tool.name,
+      status,
+      toolSummary(browserAction ?? tool.name, input),
+      tool.createdAt,
+      detail,
+      status === "completed"
+        ? activityNavigation(tool.name, input, tool.metadata, checkoutDirectory)
+        : undefined,
+    ),
   ];
 }
 
@@ -298,18 +361,14 @@ function projectSingle(
           : "error";
     const detail = item.output?.output?.trim();
     return [
-      {
-        id: item.id,
-        role: "tool",
-        text: bounded(item.command, 500),
-        at: created,
-        activity: {
-          name: "shell",
-          status,
-          ...(detail && { detail: bounded(detail, 4_000) }),
-          ...((item.command.length > 500 || (detail?.length ?? 0) > 4_000) && { truncated: true }),
-        },
-      },
+      makeToolMsg(
+        item.id,
+        "shell",
+        status,
+        item.command,
+        created,
+        detail ? { text: bounded(detail, 4_000), truncated: detail.length > 4_000 } : null,
+      ),
     ];
   }
   const ex = extractOpenCodeMessageContent(item);

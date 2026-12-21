@@ -280,7 +280,6 @@ async function checkFollowUpReplayIn(
   if (!existing?.followUpSource) return null;
   if (
     existing.sourceID !== ticketID ||
-    existing.followUpSource.documentId !== input.expectedDocumentId ||
     existing.followUpSource.revisionId !== input.requirementRevisionId ||
     existing.userID !== userID
   )
@@ -500,7 +499,6 @@ export function createTicketService(options: {
             requirementRevisionId,
             sourceCommit: previous.sourceCommit,
             previousDesignId: input.expectedRevisionId,
-            documentId: latestRequirement?.id ?? null,
           },
         }),
       );
@@ -628,7 +626,6 @@ export function createTicketService(options: {
           epicId: ticket.epicID,
           sourceTicketId: ticketID,
           followUpSource: {
-            documentId: input.expectedDocumentId,
             revisionId: input.requirementRevisionId,
           },
           title: `Follow-up: ${ticket.title}`.slice(0, 200),

@@ -24,6 +24,7 @@ import { activeRuns } from "../active-runs";
 import { projectResearchTools } from "../orchestrator/research-service";
 import type { createBuildBrowserController } from "./browser-controller";
 import type { createCandidateReviewController } from "./candidate-review";
+import { truncateUtf8 } from "./message-projection";
 import type { createVerificationTools } from "./verification-tools";
 
 export function browserMcpResult(result: BuildBrowserResult): BuildBrowserResult {
@@ -32,10 +33,6 @@ export function browserMcpResult(result: BuildBrowserResult): BuildBrowserResult
     `Kabiro observation: ${JSON.stringify(result.structuredContent)}`,
     ...result.content.flatMap((p) => (p.type === "text" ? [p.text] : [])),
   ].join("\n");
-  const notice = "\n[Kabiro truncated this App observation]";
-  const bytes = Buffer.from(text);
-  let end = 32_768 - Buffer.byteLength(notice);
-  while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end--;
   const images = result.content.filter((p) => p.type === "image");
   if (images.length > 1) throw new Error("Browser observation contains too many images");
   return {
@@ -43,7 +40,7 @@ export function browserMcpResult(result: BuildBrowserResult): BuildBrowserResult
     content: [
       {
         type: "text",
-        text: bytes.length > 32_768 ? bytes.subarray(0, end).toString() + notice : text,
+        text: truncateUtf8(text, 32_768, "\n[Kabiro truncated this App observation]"),
       },
       ...images,
     ],
@@ -124,7 +121,7 @@ export function createBuildBrowserEndpoint(
           {
             description: tool.description,
             inputSchema: tool.inputSchema,
-            ...(tool.readOnly ? { annotations: { readOnlyHint: true } } : {}),
+            ...(tool.readOnly && { annotations: { readOnlyHint: true } }),
           },
           async (args) => (await tool.execute((args ?? {}) as Record<string, unknown>)) as never,
         );
@@ -150,7 +147,7 @@ export function createBuildBrowserEndpoint(
 
     const turnID = authorized.session.turnID;
     const run = activeRuns.get(turnID);
-    const authorizeSource = async () => request.signal.throwIfAborted();
+    const authorize = async () => request.signal.throwIfAborted();
     const [reviewTools, feedbackTools, verificationTools, sourceTools] = await Promise.all([
       review?.tools(turnID) ?? [],
       feedback?.tools(turnID) ?? [],
@@ -161,13 +158,13 @@ export function createBuildBrowserEndpoint(
             run.projectId,
             run.userId,
             "build",
-            authorizeSource,
+            authorize,
             request.signal,
           ).then((external): MCPSourceTool[] => [
             ...projectResearchTools(sources.database, {
               projectID: run.projectId,
               userID: run.userId,
-              authorize: authorizeSource,
+              authorize,
               signal: request.signal,
               ...(attachments && {
                 discoveredAttachments: async (ids) => {
@@ -211,8 +208,8 @@ export function createBuildBrowserEndpoint(
           inputSchema: compileSourceToolSchema(tool),
           readOnly: true,
           execute: async (args) => {
-            const result = await tool.run(args);
-            return { content: [{ type: "text", text: result.content }], isError: result.isError };
+            const { content, isError } = await tool.run(args);
+            return { content: [{ type: "text", text: content }], isError };
           },
         }),
       ),

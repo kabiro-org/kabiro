@@ -22,7 +22,6 @@ export { parseRequirementMarkdown };
 type Fields = { title: string; description: string; body: string };
 type Base = {
   expectedVersion: number;
-  expectedDocumentId: string | null;
   requirementRevisionId: string | null;
 };
 
@@ -45,7 +44,6 @@ const parseBody = (md: string) =>
   parseRequirementMarkdown(md, { includeStandaloneCheckboxes: false });
 const savedBase = (s: TicketDocumentSave): Base => ({
   expectedVersion: s.ticketVersion,
-  expectedDocumentId: s.id,
   requirementRevisionId: s.requirementRevisionId,
 });
 
@@ -73,7 +71,6 @@ export function createTicketDraft({ props: p }: { props: TicketWorkspaceProps })
   };
   const liveBase = (): Base => ({
     expectedVersion: p.current.ticket.version,
-    expectedDocumentId: currentDocument()?.id ?? null,
     requirementRevisionId: p.latestRevision?.id ?? null,
   });
   const sourceFields = createMemo<Fields>(() => {
@@ -103,7 +100,6 @@ export function createTicketDraft({ props: p }: { props: TicketWorkspaceProps })
   let pinnedBase: Base | undefined = retained
     ? {
         expectedVersion: retained.expectedVersion ?? untrack(liveBase).expectedVersion,
-        expectedDocumentId: retained.expectedDocumentId ?? null,
         requirementRevisionId: retained.requirementRevisionId ?? null,
       }
     : undefined;
@@ -317,7 +313,6 @@ export function createTicketDraft({ props: p }: { props: TicketWorkspaceProps })
       const valid = ticketDocumentInput.safeParse({
         commandId: crypto.randomUUID(),
         expectedVersion: prop?.base.version,
-        expectedDocumentId: prop?.base.documentId,
         requirementRevisionId: prop?.base.revisionId,
         ...submitted,
       }).success;

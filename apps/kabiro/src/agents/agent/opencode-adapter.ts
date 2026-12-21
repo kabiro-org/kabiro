@@ -22,7 +22,7 @@ const nativeDirectory = z
       !/[\0\r\n]/.test(v),
     "OpenCode workspace directory is invalid",
   );
-const t5 = () => ({ signal: AbortSignal.timeout(5_000) });
+const t = (ms = 5_000) => ({ signal: AbortSignal.timeout(ms) });
 const activeSessionsSchema = z.record(z.string(), z.object({ type: z.literal("running") }));
 
 export async function readOpenCodeWorkspace(
@@ -41,7 +41,7 @@ export async function readOpenCodeWorkspace(
 
 export const isOpenCodeObservationTransportError = (error: unknown) =>
   (error instanceof ClientError && error.reason === "Transport") ||
-  (error instanceof DOMException && ["AbortError", "TimeoutError"].includes(error.name));
+  (error instanceof DOMException && (error.name === "AbortError" || error.name === "TimeoutError"));
 
 export async function readOpenCodeInputMessages(
   client: OpenCodeClient,
@@ -71,12 +71,12 @@ export async function readOpenCodeInputMessages(
 }
 
 export async function observeOpenCodeWork(client: OpenCodeClient, root: string) {
-  const session = await client.session.get({ sessionID: root }, t5());
+  const session = await client.session.get({ sessionID: root }, t());
   const location = { directory: nativeDirectory.parse(session.location.directory) };
   const [tree, rawShells, rawActive] = await Promise.all([
     listOpenCodeSessionTree(client, root),
-    client.shell.list({ location }, t5()),
-    client.session.active(t5()),
+    client.shell.list({ location }, t()),
+    client.session.active(t()),
   ]);
   const sessionIDs = new Set(tree);
   const shells = rawShells.data.filter((s) => s.status === "running");
@@ -103,23 +103,23 @@ export async function observeOpenCodeWork(client: OpenCodeClient, root: string) 
 
 export async function interruptOpenCodeSession(client: OpenCodeClient, sessionID: string) {
   try {
-    const result = await client.session.interrupt({ sessionID }, t5());
+    const result = await client.session.interrupt({ sessionID }, t());
     const work = await observeOpenCodeWork(client, sessionID);
     const children = work.sessionIDs.toReversed().filter((child) => child !== sessionID);
     await Promise.all([
       runBounded(children, 4, async (child) => {
-        await client.session.interrupt({ sessionID: child }, t5());
-        const inbox = await client.session.inbox.list({ sessionID: child }, t5());
+        await client.session.interrupt({ sessionID: child }, t());
+        const inbox = await client.session.inbox.list({ sessionID: child }, t());
         await Promise.all(
-          inbox.map((i) => client.session.inbox.cancel({ sessionID: child, inboxID: i.id }, t5())),
+          inbox.map((i) => client.session.inbox.cancel({ sessionID: child, inboxID: i.id }, t())),
         );
       }),
       runBounded(work.shells, 4, (s) =>
-        client.shell.remove({ id: s.id, location: work.location }, t5()),
+        client.shell.remove({ id: s.id, location: work.location }, t()),
       ),
     ]);
     if (work.shells.length || work.sessionIDs.length > 1)
-      await client.session.interrupt({ sessionID }, t5());
+      await client.session.interrupt({ sessionID }, t());
     if (work.unknownShell) return "unconfirmed";
     return result.interrupted || !(await observeOpenCodeWork(client, sessionID)).running
       ? "interrupted"
@@ -149,13 +149,10 @@ export async function ensureOpenCodeSession(
   },
 ) {
   try {
-    await client.session.get(
-      { sessionID: options.sessionID },
-      { signal: AbortSignal.timeout(4_000) },
-    );
+    await client.session.get({ sessionID: options.sessionID }, t(4_000));
     await client.session.update(
       { sessionID: options.sessionID, permissions: options.permissions },
-      { signal: AbortSignal.timeout(4_000) },
+      t(4_000),
     );
   } catch {
     await client.session.create(
@@ -166,7 +163,7 @@ export async function ensureOpenCodeSession(
         model: { providerID: "kabiro", id: options.modelID },
         permissions: options.permissions,
       },
-      { signal: AbortSignal.timeout(8_000) },
+      t(8_000),
     );
   }
 }
@@ -240,73 +237,70 @@ export async function connectOpenCodeBrowser(
         timeout: { startup: 10_000, catalog: 10_000, execution: 245_000 },
       },
     },
-    { signal: AbortSignal.timeout(30_000) },
+    t(30_000),
   );
-  const servers = await client.mcp.list(undefined, t5());
+  const servers = await client.mcp.list(undefined, t());
   if (!servers.data.some((e) => e.name === "kabiro_browser" && e.status.status === "connected"))
     throw new Error("The native Kabiro browser tools did not connect before Build dispatch");
 }
 
-type EventSource = {
-  controller: AbortController;
-  listeners: Set<(type: string) => void>;
-  done: Promise<void>;
-};
-
 export function createOpenCodeEvents(client: (attemptID: string) => OpenCodeClient) {
   let closed = false;
-  const [active, draining] = [new Map<string, EventSource>(), new Set<EventSource>()];
-  const drain = (attemptID: string, source: EventSource) => {
-    if (active.get(attemptID) !== source) return;
+  const active = new Map<
+    string,
+    { controller: AbortController; listeners: Set<(t: string) => void> }
+  >();
+  const done = new Set<Promise<void>>();
+  const stopSource = (
+    attemptID: string,
+    src: { controller: AbortController; listeners: Set<(t: string) => void> },
+  ) => {
+    if (active.get(attemptID) !== src) return;
     active.delete(attemptID);
-    draining.add(source);
-    source.listeners.clear();
-    source.controller.abort();
+    src.listeners.clear();
+    src.controller.abort();
   };
   return {
     subscribe(attemptID: string, notify: (type: string) => void) {
       if (closed) return () => {};
-      let source = active.get(attemptID);
-      if (!source) {
+      let src = active.get(attemptID);
+      if (!src) {
         const controller = new AbortController();
         const listeners = new Set<(type: string) => void>();
         const emit = (type: string) => {
           for (const l of listeners) if (!closed && !controller.signal.aborted) l(type);
         };
-        const owned: EventSource = {
-          controller,
-          listeners,
-          done: (async () => {
-            for (let failures = 0; !controller.signal.aborted; ) {
-              try {
-                for await (const event of client(attemptID).event.subscribe({
-                  signal: controller.signal,
-                })) {
-                  if (controller.signal.aborted) break;
-                  failures = 0;
-                  emit(event.type);
-                }
-              } catch {}
-              if (controller.signal.aborted) break;
-              emit("kabiro.disconnected");
-              await waitAbortable(controller.signal, Math.min(5_000, 250 * 2 ** failures++));
-            }
-          })().finally(() => draining.delete(owned)),
-        };
-        source = owned;
-        active.set(attemptID, source);
+        const loop = (async () => {
+          for (let failures = 0; !controller.signal.aborted; ) {
+            try {
+              for await (const ev of client(attemptID).event.subscribe({
+                signal: controller.signal,
+              })) {
+                if (controller.signal.aborted) break;
+                failures = 0;
+                emit(ev.type);
+              }
+            } catch {}
+            if (controller.signal.aborted) break;
+            emit("kabiro.disconnected");
+            await waitAbortable(controller.signal, Math.min(5_000, 250 * 2 ** failures++));
+          }
+        })().finally(() => done.delete(loop));
+        done.add(loop);
+        src = { controller, listeners };
+        active.set(attemptID, src);
       }
-      source.listeners.add(notify);
-      const owned = source;
+      const owned = src;
+      owned.listeners.add(notify);
       return () => {
         owned.listeners.delete(notify);
-        if (!owned.listeners.size) drain(attemptID, owned);
+        if (!owned.listeners.size) stopSource(attemptID, owned);
       };
     },
     async shutdown() {
       closed = true;
-      for (const [id, src] of active) drain(id, src);
-      await Promise.all([...draining].map((s) => s.done));
+      for (const [id, src] of active) stopSource(id, src);
+      await Promise.all([...done]);
     },
   };
 }

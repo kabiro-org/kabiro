@@ -47,7 +47,6 @@ export type WikiPageSnapshot = {
   title: string;
   body: string;
   version: number;
-  revisionId: string | null;
   parentId: string | null;
   state: string;
   citations: Array<{ path: string; commitSha: string }>;

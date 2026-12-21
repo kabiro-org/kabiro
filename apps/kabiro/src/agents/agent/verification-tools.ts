@@ -39,11 +39,10 @@ export function createVerificationTools(
           "forbidden",
           "Verification evidence no longer owns this correction.",
         );
-      const [current] = await database.db
+      const [cur] = await database.db
         .select({
           id: verification.id,
           commit: verification.commitSha,
-          runID: verification.actionRunId,
           diagnosis: verification.diagnosis,
           repository: project.repositoryUrl,
         })
@@ -58,14 +57,14 @@ export function createVerificationTools(
             isNotNull(verification.actionRunId),
           ),
         );
-      if (!current)
+      if (!cur)
         throw new CommandError(
           "not-found",
           "No failed Verification is admitted for this correction.",
         );
-      const diagnosis = verificationDiagnosisInput.parse(current.diagnosis);
+      const diagnosis = verificationDiagnosisInput.parse(cur.diagnosis);
       if (
-        current.id !== args.verificationId ||
+        cur.id !== args.verificationId ||
         !diagnosis.jobs.some(
           (j) => j.id === args.jobId && j.attempt === args.attempt && j.step === args.step,
         )
@@ -74,24 +73,19 @@ export function createVerificationTools(
           "forbidden",
           "Read only the exact failed jobs admitted for this correction.",
         );
-      const repository = forgeRepositoryFromURL(
-        current.repository,
+      const repo = forgeRepositoryFromURL(
+        cur.repository,
         () => new CommandError("forbidden", "Verification repository changed."),
       );
       if (!forge) throw new CommandError("unavailable", "Forge client is not configured");
       const result = await forge
-        .readVerificationLog(repository, {
+        .readVerificationLog(repo, {
           jobID: args.jobId,
           attempt: args.attempt,
           step: args.step,
           offset: args.offset,
         })
-        .then((log) => ({
-          available: true,
-          verificationId: current.id,
-          commit: current.commit,
-          ...log,
-        }))
+        .then((log) => ({ available: true, verificationId: cur.id, commit: cur.commit, ...log }))
         .catch(() => ({
           available: false,
           reason:

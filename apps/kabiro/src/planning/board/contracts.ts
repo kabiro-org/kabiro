@@ -98,16 +98,7 @@ export interface PlanningKnowledgePageOutline {
 }
 
 export interface PlanningKnowledgePage extends PlanningKnowledgePageOutline {
-  currentRevision?:
-    | {
-        id: string;
-        pageId: string;
-        ordinal: number;
-        title: string;
-        body: string;
-        createdAt: number;
-      }
-    | undefined;
+  body: string;
 }
 
 export interface PlanningProjectsSnapshot {

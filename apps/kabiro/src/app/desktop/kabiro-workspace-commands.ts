@@ -421,21 +421,13 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
     async saveTicketDocument(input: TicketDraft, ticketID: string) {
       const owned = detail()?.ticket.id === ticketID ? detail() : undefined;
       const expectedVersion = input.expectedVersion ?? owned?.ticket.version;
-      if (
-        expectedVersion === undefined ||
-        (!owned &&
-          (input.expectedDocumentId === undefined || input.requirementRevisionId === undefined))
-      )
+      if (expectedVersion === undefined || (!owned && input.requirementRevisionId === undefined))
         return undefined;
       const res = await mutate(
         async () => {
           const saved = await rpc.saveTicketDocument(
             cmd(ticketID, {
               expectedVersion,
-              expectedDocumentId:
-                input.expectedDocumentId === undefined
-                  ? (owned?.documentRevisions[0]?.id ?? null)
-                  : input.expectedDocumentId,
               requirementRevisionId:
                 input.requirementRevisionId === undefined
                   ? (presentation.latestRevision()?.id ?? null)
@@ -461,7 +453,6 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
         const saved = await rpc.saveTicketDocument(
           cmd(current.ticket.id, {
             expectedVersion: proposal.base.version,
-            expectedDocumentId: proposal.base.documentId,
             requirementRevisionId: proposal.base.revisionId,
             proposalEntryId: proposal.id,
             title: draft.title,
@@ -522,7 +513,6 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
         const res = await rpc.createTicketFollowUp(
           cmd(current.ticket.id, {
             requirementRevisionId: revision.id,
-            expectedDocumentId: current.documentRevisions[0]?.id ?? null,
           }),
         );
         if (same()) nav.selectTicket(res.ticketId);

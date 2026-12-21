@@ -66,7 +66,6 @@ const pageSnapshotsIn = (db: DbExecutor, projectID: string): Promise<WikiPageSna
       title: knowledgePage.title,
       body: knowledgePage.currentBody,
       version: knowledgePage.version,
-      revisionId: knowledgePage.id,
       parentId: knowledgePage.parentId,
       state: knowledgePage.state,
       citations: knowledgePage.citations,
