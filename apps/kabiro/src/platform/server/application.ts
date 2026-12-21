@@ -25,7 +25,6 @@ import { createModelSettingsController } from "../../agents/models/controller";
 import { createModelRelay } from "../../agents/models/relay";
 import { clarifyProjectInput } from "../../agents/orchestrator/api";
 import { createProjectAgentController } from "../../agents/orchestrator/controller";
-import { projectResponseStream } from "../../agents/orchestrator/response-stream";
 import { createSkillController } from "../../agents/skills/controller";
 import { createBootstrapService, createInitialPlanningReader } from "../../app/bootstrap/service";
 import { createDeliveryController } from "../../coding/delivery/controller";
@@ -83,7 +82,7 @@ import { createTicketService } from "../../planning/tickets/service";
 import { createTicketTrashController } from "../../planning/tickets/trash";
 import { CommandError } from "../../shared/command-error";
 import { createForgeAccessReconciliation } from "../access/forge";
-import { projectAuthorityIn, requireSystemManagerIn } from "../access/authority";
+import { projectAuthorityIn } from "../access/authority";
 import { createRuntimeAccess } from "../access/runtime";
 import { createAccessRevocation, createAccessService } from "../access/service";
 import { createUserSSHKeys } from "../access/ssh-keys";
@@ -525,28 +524,6 @@ async function createKabiroCore() {
         : undefined;
     },
   );
-  const requireConversation = <T>(value: T | null): T => {
-    if (!value)
-      throw new CommandError(
-        "unavailable",
-        "Conversation response is unconfirmed. Refresh its saved history before retrying.",
-      );
-    return value;
-  };
-  const streamConversation = async (
-    userId: string,
-    projectId: string,
-    signal: AbortSignal,
-    run: (
-      observer: Parameters<typeof projectAgentController.observe>[0]["observer"],
-    ) => Promise<Awaited<ReturnType<typeof projectAgentController.get>> | null>,
-  ) => {
-    await projectAuthorityIn(database.db, userId, projectId);
-    return projectResponseStream(
-      async (observer) => requireConversation(await run(observer)),
-      signal,
-    );
-  };
   const contextDeps = {
     session: requireSession,
     services: {
@@ -562,111 +539,23 @@ async function createKabiroCore() {
       planning: planningService,
       releases: releaseController,
       delivery: deliveryController,
-      runtime: {
-        startPersonal: async (userID: string, projectID: string) => {
-          const attempt = await runtimeController.start(projectID, userID);
-          if (!attempt)
-            throw new CommandError(
-              "unavailable",
-              "Runtime response is unconfirmed. Observe this same runtime before retrying.",
-            );
-          return attempt;
-        },
-        ensureStaging: async (userID: string, projectID: string) => {
-          const attempt = await runtimeController.ensureStaging(projectID, userID);
-          if (!attempt)
-            throw new CommandError(
-              "unavailable",
-              "Runtime response is unconfirmed. Observe this same runtime before retrying.",
-            );
-          return attempt;
-        },
-        startTicket: (userID: string, ticketID: string) =>
-          runtimeController.startTicket(userID, ticketID),
-        async projectLifecycle(userID: string, projectID: string) {
-          await projectAuthorityIn(database.db, userID, projectID);
-          const [changes, attempts, previewList] = await Promise.all([
-            deliveryController.listLifecycle(projectID),
-            runtimeController.list(projectID, userID),
-            previews(projectID, userID),
-          ]);
-          return { changes, attempts, previews: previewList };
-        },
+      runtime: runtimeController,
+      async projectLifecycle(userID: string, projectID: string) {
+        await projectAuthorityIn(database.db, userID, projectID);
+        const [changes, attempts, previewList] = await Promise.all([
+          deliveryController.listLifecycle(projectID),
+          runtimeController.list(projectID, userID),
+          previews(projectID, userID),
+        ]);
+        return { changes, attempts, previews: previewList };
       },
       agent: createAgentService({ database, controller: agentController }),
-      conversations: {
-        get: (
-          userId: string,
-          projectId: string,
-          input: { ticketId?: string | undefined; space?: "project" | "system" | undefined },
-        ) => projectAgentController.get(projectId, input.ticketId, userId, input.space),
-        message: (
-          userId: string,
-          projectId: string,
-          input: Omit<
-            Parameters<typeof projectAgentController.message>[0],
-            "projectId" | "userId" | "observer"
-          >,
-          signal: AbortSignal,
-        ) =>
-          streamConversation(userId, projectId, signal, (observer) =>
-            projectAgentController.message({ ...input, projectId, userId, observer }),
-          ),
-        observe: (
-          userId: string,
-          projectId: string,
-          input: Omit<
-            Parameters<typeof projectAgentController.observe>[0],
-            "projectId" | "userId" | "observer" | "signal"
-          >,
-          signal: AbortSignal,
-        ) =>
-          streamConversation(userId, projectId, signal, (observer) =>
-            projectAgentController.observe({ ...input, projectId, userId, observer, signal }),
-          ),
-        answer: async (
-          userId: string,
-          projectId: string,
-          input: Omit<Parameters<typeof projectAgentController.answer>[0], "projectId" | "userId">,
-        ) =>
-          requireConversation(await projectAgentController.answer({ ...input, projectId, userId })),
-        confirmEpic: (
-          userId: string,
-          projectId: string,
-          entryId: string,
-          input: Parameters<typeof projectAgentController.confirmEpic>[3],
-        ) => projectAgentController.confirmEpic(projectId, entryId, userId, input),
-        stop: async (
-          userId: string,
-          projectId: string,
-          input: Omit<Parameters<typeof projectAgentController.stop>[0], "projectId" | "userId">,
-        ) =>
-          requireConversation(await projectAgentController.stop({ ...input, projectId, userId })),
-      },
+      conversations: projectAgentController,
       systemTopology: systemTopologyController,
       tickets: ticketService,
       usage: createUsagePolicy(database),
-      models: {
-        get: async (userID: string) => {
-          await requireSystemManagerIn(database.db, userID);
-          return modelSettings.get();
-        },
-        inherited: (userID: string, projectID: string) =>
-          modelSettings.getInherited(projectID, userID),
-        setProject: (
-          userID: string,
-          projectID: string,
-          input: Parameters<typeof modelSettings.setProject>[2],
-        ) => modelSettings.setProject(projectID, userID, input),
-        setPersonal: (
-          userID: string,
-          projectID: string,
-          input: Parameters<typeof modelSettings.setPersonal>[2],
-        ) => modelSettings.setPersonal(projectID, userID, input),
-        catalogue: (userID: string) => modelConnections.catalogue(userID),
-        saveConnection: modelConnections.save,
-        selectRole: modelConnections.selectRole,
-      },
+      modelSettings,
+      modelConnections,
       environments: environmentController,
       access: createAccessService({
         database,

@@ -232,7 +232,7 @@ test("Personal Coding silently auto-wakes and self-heals after a transient start
   const wakingViewObserved = Promise.withResolvers<void>();
   await mockKabiroRpc(page, {
     runtime: {
-      startPersonal: async (_a, id) => {
+      start: async (id) => {
         expect(id).toBe(projectID);
         startCalls += 1;
         if (startCalls === 1) {

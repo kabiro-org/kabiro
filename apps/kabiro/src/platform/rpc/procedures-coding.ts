@@ -90,10 +90,10 @@ export const codingProcedures = {
   ),
 
   // Runtime
-  startPersonalWorkspace: p(id, (k, a, d) => k.runtime.startPersonal(a, d)),
+  startPersonalWorkspace: p(id, (k, a, d) => k.runtime.start(d, a)),
   startTicketWorkspace: p(id, (k, a, d) => k.runtime.startTicket(a, d)),
-  getProjectLifecycle: p(id, (k, a, d) => k.runtime.projectLifecycle(a, d)),
-  ensureStaging: p(id, (k, a, d) => k.runtime.ensureStaging(a, d)),
+  getProjectLifecycle: p(id, (k, a, d) => k.projectLifecycle(a, d)),
+  ensureStaging: p(id, (k, a, d) => k.runtime.ensureStaging(d, a)),
 
   // Workspaces & Personal Coding
   getWorkspaceSource: p(id, (k, a, d) => k.workspaces.sources.get(d, a)),

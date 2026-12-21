@@ -28,13 +28,15 @@ test.describe("Model settings", () => {
     await page.setViewportSize({ width: 1280, height: 720 });
     const models = ["kabiro-planning-model", "kabiro-coding-model"];
     await mockKabiroRpc(page, {
-      models: {
-        get: async () =>
+      modelSettings: {
+        getForManager: async () =>
           makeModelView({
             source: "environment",
             models,
             connection: { configured: false, host: null, buildProvider: "openai" },
           }),
+      },
+      modelConnections: {
         catalogue: async () =>
           makeCatalogue({
             roles: [
@@ -121,7 +123,7 @@ test.describe("Model settings", () => {
     const connectionID = crypto.randomUUID();
     const writes: unknown[] = [];
     await mockKabiroRpc(page, {
-      models: {
+      modelConnections: {
         catalogue: async () =>
           makeCatalogue({
             models: ["plan", "gpt-6.1-sol"],
@@ -160,7 +162,9 @@ test.describe("Model settings", () => {
           version++;
           return readyRoleCheck(value.modelId, false);
         },
-        get: async () =>
+      },
+      modelSettings: {
+        getForManager: async () =>
           makeModelView({
             version,
             models: ["plan", "gpt-6.1-sol"],
@@ -204,12 +208,14 @@ test.describe("Model settings", () => {
     const writes: Array<{ commandID: string }> = [];
     let roleCalls = 0;
     await mockKabiroRpc(page, {
-      models: {
-        get: async () =>
+      modelSettings: {
+        getForManager: async () =>
           makeModelView({
             models: ["sdk-shared", "sdk-fallback"],
             connection: { configured: true, host: "proxy.example", buildProvider: "openai" },
           }),
+      },
+      modelConnections: {
         catalogue: async () =>
           makeCatalogue({
             models: ["sdk-shared", "sdk-fallback"],
@@ -225,7 +231,7 @@ test.describe("Model settings", () => {
           roleCalls++;
           throw new Error("This connection-only test must never probe");
         },
-        saveConnection: async (_actor, value) => {
+        save: async (_actor, value) => {
           writes.push(value);
           if (writes.length === 1)
             throw new CommandError("conflict", "Model endpoint must use HTTPS");

@@ -351,8 +351,10 @@ export function createRuntimeController(
       selectedWorkspaceID?: string,
       recordStart?: (tx: DbExecutor, workspaceID: string) => Promise<void>,
     ) =>
-      recordedAttempt(
-        await provisioner.startWorkspace({ projectID, userID, selectedWorkspaceID, recordStart }),
+      requireAttempt(
+        await recordedAttempt(
+          await provisioner.startWorkspace({ projectID, userID, selectedWorkspaceID, recordStart }),
+        ),
       ),
     startPersisted: (ticketID: string, userID: string, startOptions?: { sourceOnly?: boolean }) =>
       startInProject(
@@ -370,7 +372,9 @@ export function createRuntimeController(
       ),
     async ensureStaging(projectID: string, userID: string) {
       await requireSetupReady(database.db, projectID);
-      return recordedAttempt(await provisioner.startStaging(projectID, userID));
+      return requireAttempt(
+        await recordedAttempt(await provisioner.startStaging(projectID, userID)),
+      );
     },
     async startVerification(verificationID: string, userID: string) {
       const [row] = await database.client<{ projectID: string }[]>`

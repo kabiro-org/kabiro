@@ -325,6 +325,10 @@ export function createModelSettingsController(
 
   return {
     get,
+    async getForManager(userID: string): Promise<ModelSettingsView> {
+      await requireSystemManagerIn(database.db, userID);
+      return get();
+    },
     getInherited: (projectID: string, userID: string) =>
       database.db.transaction((tx) => inherited(tx, projectID, userID)),
     async resolve(

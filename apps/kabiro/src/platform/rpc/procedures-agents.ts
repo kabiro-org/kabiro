@@ -51,35 +51,39 @@ export const agentsProcedures = {
   ),
 
   // Conversations
-  getConversation: p(convIn, (k, a, d) => k.conversations.get(a, d.projectId, d.input)),
+  getConversation: p(convIn, (k, a, d) =>
+    k.conversations.get(d.projectId, d.input.ticketId, a, d.input.space),
+  ),
   sendConversationMessage: stream(idWith(conversationMessageInput), (k, a, d) =>
-    k.conversations.message(a, d.id, d.input, k.signal),
+    k.conversations.streamMessage(a, d.id, d.input, k.signal),
   ),
   answerConversationQuestion: p(idWith(interviewAnswerCommandInput), (k, a, d) =>
-    k.conversations.answer(a, d.id, d.input),
+    k.conversations.answer({ ...d.input, projectId: d.id, userId: a }),
   ),
   confirmEpicProposal: p(twoIdsWith(confirmEpicProposalInput), (k, a, d) =>
-    k.conversations.confirmEpic(a, d.projectId, d.id, d.input),
+    k.conversations.confirmEpic(d.projectId, d.id, a, d.input),
   ),
   observeConversationTurn: stream(idWith(conversationObserveInput), (k, a, d) =>
-    k.conversations.observe(a, d.id, d.input, k.signal),
+    k.conversations.streamObserve(a, d.id, d.input, k.signal),
   ),
   stopConversationTurn: p(idWith(conversationObserveInput), (k, a, d) =>
-    k.conversations.stop(a, d.id, d.input),
+    k.conversations.stop({ ...d.input, projectId: d.id, userId: a }),
   ),
 
   // Models
-  getModelSettings: p(empty, (k, a) => k.models.get(a)),
-  getProjectModels: p(id, (k, a, d) => k.models.inherited(a, d)),
+  getModelSettings: p(empty, (k, a) => k.modelSettings.getForManager(a)),
+  getProjectModels: p(id, (k, a, d) => k.modelSettings.getInherited(d, a)),
   saveProjectModels: p(idWith(projectModelInput), (k, a, d) =>
-    k.models.setProject(a, d.id, d.input),
+    k.modelSettings.setProject(d.id, a, d.input),
   ),
   savePersonalModels: p(idWith(personalModelInput), (k, a, d) =>
-    k.models.setPersonal(a, d.id, d.input),
+    k.modelSettings.setPersonal(d.id, a, d.input),
   ),
-  getModelConnections: p(empty, (k, a) => k.models.catalogue(a)),
-  saveModelConnection: p(v(modelConnectionWrite), (k, a, d) => k.models.saveConnection(a, d)),
-  selectModelRole: p(v(modelRoleConnectionInput), (k, a, d) => k.models.selectRole(a, d, k.signal)),
+  getModelConnections: p(empty, (k, a) => k.modelConnections.catalogue(a)),
+  saveModelConnection: p(v(modelConnectionWrite), (k, a, d) => k.modelConnections.save(a, d)),
+  selectModelRole: p(v(modelRoleConnectionInput), (k, a, d) =>
+    k.modelConnections.selectRole(a, d, k.signal),
+  ),
 
   // Skills
   getSkillLibrary: p(skillLibIn, (k, a, d) => k.skills.getLibrary(a, d?.projectId, d?.summaryOnly)),

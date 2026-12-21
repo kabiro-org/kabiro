@@ -58,7 +58,7 @@ export const mockReadyStart = (
 ) =>
   mockKabiroRpc(page, {
     runtime: {
-      startPersonal: async (_a, id) =>
+      start: async (id) =>
         expectReturn(id, projectID, readyAttempt(userID, projectID, workspaceID)),
     },
     workspaces,

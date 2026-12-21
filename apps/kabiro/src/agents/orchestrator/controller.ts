@@ -41,6 +41,7 @@ import {
 import { createSkillController } from "../skills/api";
 import type { ConversationView } from "./contracts";
 import { createEpicConfirmation } from "./epic-confirmation";
+import { projectResponseStream } from "./response-stream";
 import { admittedProjectContext, admittedTicketContext } from "./ticket-context";
 import { executeProjectTurn } from "./turn-execution";
 import {
@@ -674,6 +675,27 @@ export function createProjectAgentController(
       : undefined;
   }
 
+  const requireConversation = (value: ConversationView | null): ConversationView => {
+    if (!value)
+      throw new CommandError(
+        "unavailable",
+        "Conversation response is unconfirmed. Refresh its saved history before retrying.",
+      );
+    return value;
+  };
+  const streamConversation = async (
+    userId: string,
+    projectId: string,
+    signal: AbortSignal,
+    run: (observer: ProjectResponseObserver) => Promise<ConversationView | null>,
+  ) => {
+    await projectAuthorityIn(database.db, userId, projectId);
+    return projectResponseStream(
+      async (observer) => requireConversation(await run(observer)),
+      signal,
+    );
+  };
+
   return {
     shutdown() {
       closed = true;
@@ -748,21 +770,34 @@ export function createProjectAgentController(
         input.observer,
       );
     },
-    answer: (input: ProjectAnswerInput) =>
-      admitRespondAndView(
-        {
-          kind: "project-answer",
-          commandId: input.commandId,
-          projectId: input.projectId,
-          ticketId: input.ticketId ?? null,
-          createdBy: input.userId,
-          questionEntryId: input.questionEntryId,
-          answer: input.answer,
-          ...(input.space && { space: input.space }),
-          ...(input.locale && { locale: input.locale }),
-        },
-        input.userId,
-      ),
+    streamMessage(
+      userId: string,
+      projectId: string,
+      input: Omit<ProjectMessageInput, "projectId" | "userId" | "observer">,
+      signal: AbortSignal,
+    ) {
+      return streamConversation(userId, projectId, signal, (observer) =>
+        this.message({ ...input, projectId, userId, observer }),
+      );
+    },
+    async answer(input: ProjectAnswerInput) {
+      return requireConversation(
+        await admitRespondAndView(
+          {
+            kind: "project-answer",
+            commandId: input.commandId,
+            projectId: input.projectId,
+            ticketId: input.ticketId ?? null,
+            createdBy: input.userId,
+            questionEntryId: input.questionEntryId,
+            answer: input.answer,
+            ...(input.space && { space: input.space }),
+            ...(input.locale && { locale: input.locale }),
+          },
+          input.userId,
+        ),
+      );
+    },
     async observe(input: ProjectObserveInput) {
       const { root, run } = await resolveTurnScope(input);
       if (run) {
@@ -783,6 +818,16 @@ export function createProjectAgentController(
       }
       return view(await readConversation(database.db, root.id), input.userId);
     },
+    streamObserve(
+      userId: string,
+      projectId: string,
+      input: Omit<ProjectObserveInput, "projectId" | "userId" | "observer" | "signal">,
+      signal: AbortSignal,
+    ) {
+      return streamConversation(userId, projectId, signal, (observer) =>
+        this.observe({ ...input, projectId, userId, observer, signal }),
+      );
+    },
     async stop(input: ProjectTurnScopeInput) {
       const { root, run } = await resolveTurnScope(input);
       if (run) {
@@ -791,7 +836,9 @@ export function createProjectAgentController(
         run.abort.abort(new ProjectTurnStoppedError());
         if (run.done) await waitForTurn(run.done, AbortSignal.timeout(5_000));
       }
-      return view(await readConversation(database.db, root.id), input.userId);
+      return requireConversation(
+        await view(await readConversation(database.db, root.id), input.userId),
+      );
     },
   };
 }
