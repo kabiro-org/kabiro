@@ -7,8 +7,7 @@ const cOk = (name: string, a: unknown) =>
   R.candidateReviewCallInput.safeParse({ name, arguments: a }).success;
 const rOk = (v: unknown) => R.candidateReviewResultInput.safeParse(v).success;
 const aOk = (annotation: unknown) =>
-  R.feedbackCreateInput.safeParse({ commandId: uid(), kind: "comment", body: "x", annotation })
-    .success;
+  R.feedbackCreateInput.safeParse({ kind: "comment", body: "x", annotation }).success;
 
 test("candidate review permission allowlist, path/ref injection rejection, and verdict invariants", () => {
   expect(R.candidateReviewPermissions[0]).toEqual({ action: "*", resource: "*", effect: "deny" });

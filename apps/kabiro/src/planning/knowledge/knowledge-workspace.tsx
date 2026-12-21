@@ -12,9 +12,9 @@ import type { VoiceInputHandle } from "../../integrations/voice/voice-input";
 import { rpc } from "../../platform/rpc/client";
 import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
-import { createAutosave, type DocumentSavePhase, removeLocalDraft } from "../document-draft";
+import { createAutosave, type DocumentSavePhase } from "../document-draft";
 import type { DocumentEditor as DocumentEditorHandle } from "../editor/client";
-import { writeLocalDraft } from "../local-draft";
+import { removeLocalDraft, writeLocalDraft } from "../local-draft";
 import type {
   KnowledgeGeneration,
   KnowledgePage,

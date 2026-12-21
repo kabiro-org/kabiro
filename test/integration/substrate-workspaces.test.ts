@@ -277,8 +277,8 @@ test(
         },
         async () => {
           await sql`UPDATE kabiro.project SET repository_url=${repoURL} WHERE id=${f.projectID}`;
-          await sql`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,notes,state,run_id,runner_uuid,runner_token,job_handle,created_by)
-          VALUES(${pubID},${f.projectID},${uid()},'1.2.3',${revision},'Fixture','running',1,${uid()},'secret-pub-token','pub-job',${f.userID})`;
+          await sql`INSERT INTO kabiro.project_release(id,project_id,version,commit_sha,notes,state,run_id,runner_uuid,runner_token,job_handle,created_by)
+          VALUES(${pubID},${f.projectID},'1.2.3',${revision},'Fixture','running',1,${uid()},'secret-pub-token','pub-job',${f.userID})`;
           await expect(runtime.startPublication(pubID, f.userID)).rejects.toThrow("TLS");
           process.env["KABIRO_FORGEJO_PUBLIC_URL"] = "https://git.native.test";
           const pubAttempt = await runtime.startPublication(pubID, f.userID);

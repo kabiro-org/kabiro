@@ -74,7 +74,6 @@ import {
 } from "./verification";
 
 export type ImplementationAdmission = {
-  commandID: string;
   revisionID: string;
   technicalDesignRevisionID?: string;
   codingReasoning?: CodingReasoning;
@@ -291,10 +290,7 @@ export function createDeliveryController(
     commit?: () => void;
   }> {
     if (!impl)
-      throw new CommandError(
-        "invalid",
-        "Use Implement with an exact saved Requirement Revision and command identity.",
-      );
+      throw new CommandError("invalid", "Use Implement with an exact saved Requirement Revision.");
     const meta = await readCommissionableTicket(db, ticketID);
     await projectAuthorityIn(db, userID, meta.projectID);
     let defaultBranch: { name: string; headSha: string } | undefined;
@@ -737,13 +733,11 @@ export function createDeliveryController(
       });
       return getDeliveryView(database, ticketID);
     },
-    async retryStep(ticketID: string, userID: string, commandID: string, step: RetryStepInput) {
+    async retryStep(ticketID: string, userID: string, step: RetryStepInput) {
       const resolved: RetryDeliveryStep = step.kind === "review" ? { ...step, agent } : step;
-      const admitted = await retryDeliveryStep(database, ticketID, userID, commandID, resolved);
-      if (step.kind === "resume-checks" || (admitted && step.kind !== "review"))
-        await reconcile(ticketID);
-      else if (admitted && step.kind === "review" && !reconciler.isClosed())
-        reconciler.watch.schedule(ticketID, 5_000);
+      await retryDeliveryStep(database, ticketID, userID, resolved);
+      if (step.kind !== "review") await reconcile(ticketID);
+      else if (!reconciler.isClosed()) reconciler.watch.schedule(ticketID, 5_000);
       return getDeliveryView(database, ticketID);
     },
     async stopForTrash(ticketID: string) {
@@ -799,9 +793,8 @@ export function createDeliveryController(
     retryStepView: async (
       userID: string,
       ticketID: string,
-      commandID: string,
       step: RetryStepInput,
-    ): Promise<DeliveryView> => requireView(await api.retryStep(ticketID, userID, commandID, step)),
+    ): Promise<DeliveryView> => requireView(await api.retryStep(ticketID, userID, step)),
     reconcile,
   };
   return api;

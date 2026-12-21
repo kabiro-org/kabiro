@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { and, asc, count, desc, eq, inArray, sql as query } from "drizzle-orm";
 import type { z } from "zod";
 import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/client";
@@ -161,7 +161,7 @@ async function ingestIncidentSignals(
 
 export function createMonitoringController(
   database: ReturnType<typeof createDatabase>,
-  signingKey: string,
+  _signingKey: string,
   origin: string,
   wake: (projectId: string) => void,
   options?: MonitoringControllerOptions,
@@ -170,12 +170,8 @@ export function createMonitoringController(
   const rateLimiter = options?.rateLimiter ?? createMonitoringRateLimiter();
   const authorityIn = (db: DbExecutor, incidentId: string) =>
     monitoringAuthorityIn(database, db, incidentId);
-  const hookKey = (id: string, commandId: string) =>
-    createHmac("sha256", signingKey)
-      .update(`kabiro-monitoring-key-v1:${id}:${commandId}`)
-      .digest("base64url");
-  const hookUrl = (id: string, commandId: string) =>
-    `${origin}/hooks/inputs/${id}/${hookKey(id, commandId)}`;
+  const newHookKey = () => randomBytes(32).toString("base64url");
+  const hookUrl = (id: string, key: string) => `${origin}/hooks/inputs/${id}/${key}`;
 
   async function authenticate(
     id: string,
@@ -283,6 +279,7 @@ export function createMonitoringController(
             userId,
           ),
         };
+        let createdKey: string | null = null;
         if (old) {
           const [updated] = await db
             .update(monitoringHook)
@@ -297,6 +294,7 @@ export function createMonitoringController(
             .returning({ id: monitoringHook.id });
           if (!updated) throw new CommandError("conflict", "Webhook changed. Reload before saving");
         } else {
+          createdKey = newHookKey();
           await db
             .insert(monitoringHook)
             .values({
@@ -304,7 +302,7 @@ export function createMonitoringController(
               id: input.id,
               projectId,
               version: 1,
-              secretDigest: monitoringDigest(hookKey(input.id, input.commandId)),
+              secretDigest: monitoringDigest(createdKey),
             })
             .catch((cause) => {
               if (isUniqueViolation(cause))
@@ -313,7 +311,7 @@ export function createMonitoringController(
             });
         }
         await notifyInvalidation(db, monitoringScopes(projectId, ["inbox", "system", "inputs"]));
-        return { url: old ? null : hookUrl(input.id, input.commandId) };
+        return { url: createdKey ? hookUrl(input.id, createdKey) : null };
       });
     },
 
@@ -327,13 +325,14 @@ export function createMonitoringController(
       const input = monitoringChange.parse(value);
       return database.db.transaction(async (db) => {
         await projectAuthorityIn(db, userId, projectId, true);
+        const rotatedKey = action === "rotate" ? newHookKey() : null;
         const [updated] = await db
           .update(monitoringHook)
           .set({
             enabled: false,
             version: query<number>`${monitoringHook.version}+1`,
-            ...(action === "rotate" && {
-              secretDigest: monitoringDigest(hookKey(id, input.commandId)),
+            ...(rotatedKey && {
+              secretDigest: monitoringDigest(rotatedKey),
             }),
           })
           .where(
@@ -353,7 +352,7 @@ export function createMonitoringController(
           throw new CommandError("conflict", "Webhook changed. Reload before changing it");
         }
         await notifyInvalidation(db, monitoringScopes(projectId, ["inbox", "system", "inputs"]));
-        return { url: action === "rotate" ? hookUrl(id, input.commandId) : null };
+        return { url: rotatedKey ? hookUrl(id, rotatedKey) : null };
       });
     },
 

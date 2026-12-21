@@ -22,7 +22,6 @@ export const projectRelease = kabiroSchema.table(
     projectId: uuid("project_id")
       .notNull()
       .references(() => project.id, { onDelete: "cascade" }),
-    commandId: uuid("command_id").notNull(),
     version: text("version").notNull(),
     commitSha: text("commit_sha").notNull(),
     contract: jsonb("contract"),
@@ -51,7 +50,6 @@ export const projectRelease = kabiroSchema.table(
       .where(sql`${t.state} = 'running'::text AND ${t.endedAt} IS NULL`),
     index("project_release_project_published_idx").on(t.projectId, t.publishedAt, t.id),
     unique("project_release_project_id_version_key").on(t.projectId, t.version),
-    unique("project_release_command_id_key").on(t.commandId),
   ],
 );
 

@@ -268,25 +268,15 @@ export type RetryDeliveryStep =
 async function retryReviewIn(
   tx: DbExecutor,
   ticketID: string,
-  commandID: string,
+  reviewID: string,
   previousReviewID: string,
 ) {
-  const [existing] = await tx
-    .select({ ticketID: verification.ticketId })
-    .from(verification)
-    .where(eq(verification.reviewId, commandID))
-    .limit(1);
-  if (existing) {
-    if (existing.ticketID !== ticketID)
-      throw new CommandError("conflict", "Retry command ID belongs to another change");
-    return false;
-  }
   if (activeRuns.hasActiveChange(ticketID))
     throw new CommandError("conflict", "Wait for active work to finish before retrying review");
   const [updated] = await tx
     .update(verification)
     .set({
-      reviewId: commandID,
+      reviewId: reviewID,
       reviewState: "pending",
       reviewResult: null,
       reviewScenarios: [],
@@ -299,19 +289,18 @@ async function retryReviewIn(
     .update(ticketTable)
     .set({ deliveryState: "reviewing", deliveryError: null, updatedAt: query`now()` })
     .where(and(eq(ticketTable.id, ticketID), preDeliveryWhere()));
-  return true;
 }
 
 export async function retryDeliveryStep(
   database: Database,
   ticketID: string,
   userID: string,
-  commandID: string,
   step: RetryDeliveryStep,
-): Promise<boolean> {
+): Promise<void> {
   if (step.kind === "review" && !step.agent.review)
     throw new CommandError("unavailable", "Independent candidate review is not configured");
-  const admitted = await database.db.transaction(async (tx) => {
+  const reviewID = step.kind === "review" ? crypto.randomUUID() : "";
+  await database.db.transaction(async (tx) => {
     const [locked] = await tx
       .select({
         projectID: ticketTable.projectId,
@@ -381,13 +370,11 @@ export async function retryDeliveryStep(
           "conflict",
           "Resume checks only after a candidate commit is present",
         );
-    } else if (!(await retryReviewIn(tx, ticketID, commandID, step.previousReviewID))) {
-      return false;
+    } else {
+      await retryReviewIn(tx, ticketID, reviewID, step.previousReviewID);
     }
     await notifyChangeById(tx, ticketID);
-    return true;
   });
-  if (admitted && step.kind === "review" && step.agent.review)
-    await step.agent.review(ticketID, commandID, userID);
-  return admitted;
+  if (step.kind === "review" && step.agent.review)
+    await step.agent.review(ticketID, reviewID, userID);
 }

@@ -270,7 +270,6 @@ export function RepositoryMirrorSettings(props: {
                                             rpc.removeRepositoryMirror({
                                               id: selectedID(),
                                               input: {
-                                                commandID: crypto.randomUUID(),
                                                 remoteName: m().remoteName,
                                                 targetURL: m().targetURL,
                                               },
@@ -299,7 +298,6 @@ export function RepositoryMirrorSettings(props: {
                                   rpc.createRepositoryMirror({
                                     id: selectedID(),
                                     input: {
-                                      commandID: crypto.randomUUID(),
                                       targetURL: cur.target,
                                       username: cur.username,
                                       token: cur.token,

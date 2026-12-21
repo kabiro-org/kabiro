@@ -784,7 +784,6 @@ export async function seedMcpSource(
     userId,
   );
   await conns.connect(id, userId, {
-    commandId: uid(),
     ...(opts.token && { token: opts.token }),
   });
   const full = await database.db.transaction((tx) => conns.library.connectionIn(tx, id));

@@ -33,8 +33,9 @@ import { createSkillController, nativeInputSkills, nativeSkillManifest } from ".
 import type { BuildIntent, Database, PreparedRun } from "./controller";
 
 export type BuildRunInput =
-  | { kind: "change-start"; commandId: string; codingReasoning?: CodingReasoning }
-  | { kind: "change-prompt" | "change-repair"; commandId: string; text: string };
+  | { kind: "change-start"; codingReasoning?: CodingReasoning }
+  | { kind: "change-prompt"; commandId: string; text: string }
+  | { kind: "change-repair"; commandId?: string; text: string };
 
 export type BuildRunOptions = {
   model:
@@ -220,11 +221,14 @@ export async function prepareBuildRunIn(
 ): Promise<PreparedRun> {
   if (input.kind === "change-start")
     changeAgentStartInput.parse({
-      commandId: input.commandId,
       codingReasoning: input.codingReasoning,
     });
+  else if (input.kind === "change-repair")
+    changeAgentRepairInput.parse({
+      text: input.text,
+    });
   else
-    (input.kind === "change-repair" ? changeAgentRepairInput : changeAgentPromptInput).parse({
+    changeAgentPromptInput.parse({
       commandId: input.commandId,
       text: input.text,
     });
@@ -285,7 +289,7 @@ export async function prepareBuildRunIn(
   return makePreparedRun(
     {
       id: runID,
-      commandId: input.commandId,
+      commandId: input.kind === "change-start" ? runID : (input.commandId ?? runID),
       kind: input.kind === "change-repair" ? "repair" : "build",
       projectId: row.projectID,
       ticketId: ticketID,

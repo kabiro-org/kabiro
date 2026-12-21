@@ -83,7 +83,6 @@ export const epicProposalInput = z
   });
 export type EpicProposal = z.infer<typeof epicProposalInput>;
 export const confirmEpicProposalInput = z.strictObject({
-  commandId: z.uuid(),
   proposal: epicProposalInput,
 });
 

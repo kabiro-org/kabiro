@@ -96,7 +96,7 @@ test(
 
       const turn = await admit();
       let mcp = toolsFor(turn);
-      await database.client`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,notes,state,published_at,created_by) VALUES(${uid()},${projectID},${uid()},'1.2.3',${sha("a")},'R','published','2026-11-19T12:00:00Z'::timestamptz,${author})`;
+      await database.client`INSERT INTO kabiro.project_release(id,project_id,version,commit_sha,notes,state,published_at,created_by) VALUES(${uid()},${projectID},'1.2.3',${sha("a")},'R','published','2026-11-19T12:00:00Z'::timestamptz,${author})`;
       expect(await runOk(mcp, "readProjectReleases")).toMatchObject({
         lastPublishedVersion: "1.2.3",
       });
@@ -353,9 +353,7 @@ test(
           mgr,
         );
         const startFlow = async () => {
-          const res = await oconns.connect(oid, mgr, {
-            commandId: uid(),
-          });
+          const res = await oconns.connect(oid, mgr, {});
           const redirect = new URL(must(res.authorizationUrl ?? undefined, "authorizationUrl"));
           challenge = must(redirect.searchParams.get("code_challenge") ?? undefined, "challenge");
           return new URLSearchParams({
@@ -543,7 +541,7 @@ test(
           f.database,
           f.changeID,
           f.userID,
-          { kind: "change-start", commandId: uid() },
+          { kind: "change-start" },
           { model: buildModelID },
         );
         first.run.attemptId = f.attemptID;

@@ -83,8 +83,8 @@ export function createEnvironmentController(
           "A new variable needs a value. Existing values remain masked.",
         );
       }
-      const secretKey = `projects/${projectID}/${environment}/${input.commandID}`;
-      await secrets.create(secretKey, { commandID: input.commandID, bundle }).catch(() => {
+      const secretKey = `projects/${projectID}/${environment}/${crypto.randomUUID()}`;
+      await secrets.create(secretKey, { bundle }).catch(() => {
         throw new CommandError(
           "unavailable",
           "Could not save environment values. Existing settings remain active.",

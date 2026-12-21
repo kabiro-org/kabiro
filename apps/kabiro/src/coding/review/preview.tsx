@@ -230,7 +230,6 @@ export function PreviewReview(props: {
                 rpc.createReviewFeedback({
                   id: props.changeID,
                   input: {
-                    commandId: crypto.randomUUID(),
                     kind: "thread",
                     body: text,
                     ...(annotation ? { annotation } : {}),

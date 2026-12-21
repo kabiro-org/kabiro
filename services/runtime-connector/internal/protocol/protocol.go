@@ -62,7 +62,6 @@ type Message struct {
 	TerminalCount    *int      `json:"terminalCount,omitempty"`
 	TerminalBusy     *int      `json:"terminalBusy,omitempty"`
 	TerminalRevision *uint64   `json:"terminalRevision,omitempty"`
-	CommandCount     *int      `json:"commandCount,omitempty"`
 	Channels         []Channel `json:"channels,omitempty"`
 	Data             string    `json:"data,omitempty"`
 	Error            string    `json:"error,omitempty"`
@@ -77,37 +76,6 @@ type Message struct {
 	CommitMessage    string    `json:"commitMessage,omitempty"`
 	AuthorName       string    `json:"authorName,omitempty"`
 	AuthorEmail      string    `json:"authorEmail,omitempty"`
-}
-
-type CommandRequest struct {
-	ID      string            `json:"id"`
-	Digest  string            `json:"digest"`
-	Command string            `json:"command"`
-	Cwd     string            `json:"cwd,omitempty"`
-	Env     map[string]string `json:"env,omitempty"`
-}
-
-type CommandRead struct {
-	ID     string `json:"id"`
-	Stdout uint64 `json:"stdout,omitempty"`
-	Stderr uint64 `json:"stderr,omitempty"`
-}
-
-type CommandView struct {
-	ID          string `json:"id"`
-	Digest      string `json:"digest"`
-	State       string `json:"state"`
-	PID         int    `json:"pid,omitempty"`
-	StartedAt   string `json:"startedAt,omitempty"`
-	CompletedAt string `json:"completedAt,omitempty"`
-	ExitCode    *int   `json:"exitCode,omitempty"`
-	Stdout      []byte `json:"stdout,omitempty"`
-	Stderr      []byte `json:"stderr,omitempty"`
-	StdoutFrom  uint64 `json:"stdoutFrom"`
-	StderrFrom  uint64 `json:"stderrFrom"`
-	StdoutNext  uint64 `json:"stdoutNext"`
-	StderrNext  uint64 `json:"stderrNext"`
-	OutputLost  bool   `json:"outputLost"`
 }
 
 type SSHExecOpen struct {

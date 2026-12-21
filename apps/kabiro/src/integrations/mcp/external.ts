@@ -4,8 +4,8 @@ import { z } from "zod";
 import type { KabiroAuth } from "#auth/server";
 import type { createDatabase } from "#db/client";
 import { ticket, ticketConversation, workspace } from "#db/schema";
-import { implementationInput } from "#domain/ticket";
 import { publishRelease } from "#domain/project";
+import { implementationInput } from "#domain/ticket";
 import {
   DEFAULT_NATIVE_WORKSPACE_FOLDER,
   workspaceLocalIDEURL,
@@ -21,7 +21,6 @@ import type { createReleaseController } from "../../coding/releases/controller";
 import type { createVisualReviewController } from "../../coding/review/controller";
 import type { createRuntimeController, RuntimeHub } from "../../coding/runtime/api";
 import {
-  type createWorkspaceCommands,
   type createWorkspaceSourceController,
   type createWorkspaceSubmission,
   resolvePublicSSHConfig,
@@ -42,7 +41,6 @@ export type ExternalMCPServices = {
   kabiroAuth: KabiroAuth;
   kabiroOrigin: string;
   workspaceSources?: ReturnType<typeof createWorkspaceSourceController>;
-  workspaceCommands?: ReturnType<typeof createWorkspaceCommands>;
   workspaceSubmission?: ReturnType<typeof createWorkspaceSubmission>;
   runtimeController: ReturnType<typeof createRuntimeController>;
   runtimeHub: RuntimeHub;
@@ -83,7 +81,7 @@ const str = (max: number) => z.string().trim().min(1).max(max).optional();
 const lim = (d = 50, max = 100) => z.number().int().positive().max(max).default(d);
 const WS_READ = new Set(["list", "open", "ssh"]);
 const INSTRUCTIONS =
-  "Kabiro is a Software Factory owning Projects, Tickets & Requirements, Wiki, Substrate Workspaces, System Topology, Verification, Review, and immutable Releases. Start with projects({ action: 'overview', projectID }) for a 1-call snapshot of active Tickets, Wiki, Workspaces, Releases, and Incidents. For coding and interactive shells inside a Workspace, use native OpenSSH via workspace({ action: 'ssh', workspaceID }) — or workspace({ action: 'exec' | 'execRead' | 'execCancel' }) for headless commands. To adopt an existing repository onto Kabiro (ActorTemplate, Verification, GitOps IaC/CI), use setup({ action: 'scan', projectID }) and setup({ action: 'validate', files }). Respect Kabiro authority: never invent credentials, author production IaC and CI/CD workflows cleanly in Git (GitOps handover), and keep requirement drafts explicit.";
+  "Kabiro is a Software Factory owning Projects, Tickets & Requirements, Wiki, Substrate Workspaces, System Topology, Verification, Review, and immutable Releases. Start with projects({ action: 'overview', projectID }) for a 1-call snapshot of active Tickets, Wiki, Workspaces, Releases, and Incidents. For coding and interactive shells inside a Workspace, use native OpenSSH via workspace({ action: 'ssh', workspaceID }). To adopt an existing repository onto Kabiro (ActorTemplate, Verification, GitOps IaC/CI), use setup({ action: 'scan', projectID }) and setup({ action: 'validate', files }). Respect Kabiro authority: never invent credentials, author production IaC and CI/CD workflows cleanly in Git (GitOps handover), and keep requirement drafts explicit.";
 
 const ticketSchema = z.strictObject({
   action: z.enum(["list", "get", "create", "saveRequirements", "implement"]),
@@ -99,30 +97,13 @@ const ticketSchema = z.strictObject({
   requirementRevisionId: id.nullable().optional(),
   technicalDesignRevisionId: idOpt,
   codingReasoning: implementationInput.shape.codingReasoning,
-  commandId: idOpt,
   limit: lim(),
 });
 const workspaceSchema = z.strictObject({
-  action: z.enum([
-    "list",
-    "open",
-    "start",
-    "pause",
-    "resume",
-    "ssh",
-    "exec",
-    "execRead",
-    "execCancel",
-  ]),
+  action: z.enum(["list", "open", "start", "pause", "resume", "ssh"]),
   projectID: idOpt,
   changeID: idOpt,
   workspaceID: idOpt,
-  requestID: idOpt,
-  commandID: idOpt,
-  command: z.string().min(1).max(8_000).optional(),
-  cwd: z.string().max(1_024).optional(),
-  stdoutOffset: z.number().int().nonnegative().optional(),
-  stderrOffset: z.number().int().nonnegative().optional(),
   limit: lim(),
 });
 
@@ -153,7 +134,6 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
   const member = (u: string, p: string) => projectAccessIn(db(), u, p);
   const dev = (u: string, p: string) => projectDevelopmentAuthorityIn(db(), u, p);
   const ticketsSvc = () => svc(services.tickets, "Ticket");
-  const cmdsSvc = () => svc(services.workspaceCommands, "Workspace command execution");
 
   const listTickets = async (u: string, p: string, limit: number, state?: string) => {
     const b = await planning.getProjectBoard(u, p, { activeLimit: limit, historyLimit: limit });
@@ -227,7 +207,6 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
       const cur = await loadActiveTicket(c.userID, tid);
       const latestId = cur.documentRevisions[0]?.id ?? null;
       return ticketsSvc().save(c.userID, tid, {
-        commandId: i.commandId ?? crypto.randomUUID(),
         expectedVersion: i.expectedVersion ?? cur.ticket.version,
         requirementRevisionId: def(i.requirementRevisionId, latestId),
         title: i.title ?? cur.ticket.title,
@@ -244,7 +223,6 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
     },
     implement: (i, c) =>
       ticketsSvc().implement(c.userID, reqField(i.ticketID, "ticketID"), {
-        commandId: i.commandId ?? crypto.randomUUID(),
         revisionId: reqField(i.requirementRevisionId, "requirementRevisionId"),
         ...(i.technicalDesignRevisionId && {
           technicalDesignRevisionId: i.technicalDesignRevisionId,
@@ -322,21 +300,6 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
     resume: startWorkspace,
     pause: (i, c) =>
       runtimeController.pauseWorkspace(c.userID, reqField(i.workspaceID, "workspaceID")),
-    exec: (i, c) =>
-      cmdsSvc().start(c.userID, {
-        requestID: i.requestID ?? crypto.randomUUID(),
-        workspaceID: reqField(i.workspaceID, "workspaceID"),
-        command: reqField(i.command, "command"),
-        ...(i.cwd && { cwd: i.cwd }),
-        env: {},
-      }),
-    execRead: (i, c) =>
-      cmdsSvc().read(c.userID, {
-        commandID: reqField(i.commandID, "commandID"),
-        stdout: i.stdoutOffset ?? 0,
-        stderr: i.stderrOffset ?? 0,
-      }),
-    execCancel: (i, c) => cmdsSvc().cancel(c.userID, reqField(i.commandID, "commandID")),
   };
 
   const listProjectWorkspaces = (pid: string, userID: string) =>
@@ -602,7 +565,7 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
       );
       reg(
         "workspace",
-        "Manage Substrate Workspaces (list, open, start/resume, pause, SSH coordinates, or bounded headless commands).",
+        "Manage Substrate Workspaces (list, open, start/resume, pause, or SSH coordinates).",
         workspaceSchema,
         false,
         (i) => {

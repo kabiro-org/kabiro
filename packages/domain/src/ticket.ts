@@ -59,7 +59,6 @@ export const updateEpicInput = z
   );
 
 export const implementationInput = z.strictObject({
-  commandId: z.uuid(),
   revisionId: z.uuid(),
   technicalDesignRevisionId: z.uuid().optional(),
   codingReasoning: codingReasoningInput.optional(),

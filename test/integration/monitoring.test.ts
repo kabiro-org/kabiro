@@ -102,7 +102,6 @@ describe("monitoring", () => {
             await expect(
               f.controller.save(f.projectId, f.userId, {
                 id: uid(),
-                commandId: uid(),
                 expectedVersion: 0,
                 name: "Private",
                 enabled: true,
@@ -302,7 +301,6 @@ describe("monitoring", () => {
               )[0]?.state,
             ).toBe("blocked");
             await f.controller.change(f.projectId, f.hookId, f.userId, "rotate", {
-              commandId: uid(),
               expectedVersion: 1,
             });
             expect((await postJson(f.routes, f.url, alert))?.status).toBe(404);

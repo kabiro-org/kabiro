@@ -176,6 +176,14 @@ export function createTicketDraft({ props: p }: { props: TicketWorkspaceProps })
     retainDraft(undefined, true);
   }
 
+  const resetLocalDraft = (phase: "idle" | "saved", clearBase: boolean) => {
+    if (clearBase) pinnedBase = undefined;
+    p.drafts.delete(ownerID);
+    lastFields = undefined;
+    setValue(undefined);
+    autosave.setPhase(phase);
+  };
+
   function applySaved(saved: TicketDocumentSave, submitted: ReturnType<typeof snapshot>) {
     pinnedBase = savedBase(saved);
     if (JSON.stringify(submitted) !== JSON.stringify(snapshot())) {
@@ -183,10 +191,7 @@ export function createTicketDraft({ props: p }: { props: TicketWorkspaceProps })
       retainDraft(undefined, true);
       return true;
     }
-    p.drafts.delete(ownerID);
-    lastFields = undefined;
-    setValue(undefined);
-    autosave.setPhase("saved");
+    resetLocalDraft("saved", false);
     return false;
   }
 
@@ -238,11 +243,7 @@ export function createTicketDraft({ props: p }: { props: TicketWorkspaceProps })
       lastProposalID = id;
       if (p.drafts.get(ownerID)?.proposalEntryId === id || (untrack(autosave.editing) && !id))
         return;
-      pinnedBase = undefined;
-      lastFields = undefined;
-      setValue(undefined);
-      autosave.setPhase("idle");
-      p.drafts.delete(ownerID);
+      resetLocalDraft("idle", true);
     },
     { defer: true },
   );
@@ -297,13 +298,7 @@ export function createTicketDraft({ props: p }: { props: TicketWorkspaceProps })
       retainDraft();
       queueMicrotask(() => void saveChanges());
     },
-    useSavedVersion: () => {
-      p.drafts.delete(ownerID);
-      pinnedBase = undefined;
-      lastFields = undefined;
-      setValue(undefined);
-      autosave.setPhase("idle");
-    },
+    useSavedVersion: () => resetLocalDraft("idle", true),
     beginEditing: () => autosave.markDirty(),
     saveChanges,
     confirmProposal: async () => {
@@ -311,7 +306,6 @@ export function createTicketDraft({ props: p }: { props: TicketWorkspaceProps })
       autosave.cancel();
       const [prop, submitted] = [proposal(), snapshot()];
       const valid = ticketDocumentInput.safeParse({
-        commandId: crypto.randomUUID(),
         expectedVersion: prop?.base.version,
         requirementRevisionId: prop?.base.revisionId,
         ...submitted,

@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import * as P from "./project";
 
-const uid = () => crypto.randomUUID();
 const ok = (s: { safeParse(v: unknown): { success: boolean } }, v: unknown) =>
   s.safeParse(v).success;
 
@@ -17,7 +16,7 @@ test("project capability matrix, secret masking/retention, paste/import URL secu
   for (const v of "latest v1.2.3 1.2 01.2.3 1.2.3-beta ../../1.0.0".split(" "))
     expect(ok(P.releaseVersion, v)).toBe(false);
   expect([
-    ok(P.externalAccessInput, { commandID: uid(), name: "Reader", scope: "write" }),
+    ok(P.externalAccessInput, { name: "Reader", scope: "write" }),
     ok(P.releaseContract, { schemaVersion: 1, images: ["web"], chart: "web" }),
     ok(P.releaseContract, { schemaVersion: 1, images: ["https://foreign/image"] }),
   ]).toEqual([false, false, false]);
@@ -31,7 +30,6 @@ test("project capability matrix, secret masking/retention, paste/import URL secu
   ).toBe(false);
 
   const ret = P.environmentWrite.parse({
-    commandID: uid(),
     version: 1,
     variables: [{ name: "API_KEY", runtime: true, verification: false }],
   });

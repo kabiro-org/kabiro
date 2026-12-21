@@ -24,7 +24,6 @@ import {
   idAndInput as idWith,
   procedure as p,
   twoIdsInput as twoIds,
-  twoIdsAndInput as twoIdsWith,
   schemaInput as v,
 } from "./server";
 
@@ -65,13 +64,13 @@ export const codingProcedures = {
   getChangeDiff: p(id, (k, a, d) => k.delivery.diff(a, d)),
   approveDelivery: p(id, (k, a, d) => k.delivery.approveView(a, d)),
   retryCandidateReview: p(idWith(candidateReviewRetryInput), (k, a, d) =>
-    k.delivery.retryStepView(a, d.id, d.input.commandId, {
+    k.delivery.retryStepView(a, d.id, {
       kind: "review",
       previousReviewID: d.input.reviewId,
     }),
   ),
   resumeVerification: p(idWith(verificationResumeInput), (k, a, { id: cid, input: i }) =>
-    k.delivery.retryStepView(a, cid, i.commandId, {
+    k.delivery.retryStepView(a, cid, {
       kind: "bootstrap",
       verificationID: i.verificationId,
     }),
@@ -146,9 +145,7 @@ export const codingProcedures = {
     k.releases.createAccess(a, d.id, d.input),
   ),
   revokeReleaseAccess: p(twoIds, (k, a, d) => k.releases.revokeAccess(a, d.projectId, d.id)),
-  rotateReleaseAccess: p(twoIdsWith(z.uuid()), (k, a, d) =>
-    k.releases.rotateAccess(a, d.projectId, d.id, d.input),
-  ),
+  rotateReleaseAccess: p(twoIds, (k, a, d) => k.releases.rotateAccess(a, d.projectId, d.id)),
   endProjectPublication: p(twoIds, (k, a, d) => k.releases.end(a, d.projectId, d.id)),
   getProjectSystemTopology: p(topologyIn, (k, a, d) =>
     k.systemTopology.snapshot(a, d.projectId, d.options),

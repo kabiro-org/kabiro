@@ -7,6 +7,7 @@ import { authUser, reviewFeedback, reviewMedia, ticket, verification, workspace 
 import type { BuildBrowserResult } from "#domain/agent-execution";
 import {
   feedbackCreateInput,
+  feedbackDispatchInput,
   feedbackToolCallInput,
   feedbackToolCatalogue,
   feedbackUpdateInput,
@@ -26,7 +27,6 @@ type FeedbackAnnotation = NonNullable<z.output<typeof feedbackCreateInput>["anno
 type Scenario = VisualReview["scenarios"][number];
 
 const EDITABLE_STATES = new Set(["building", "verifying", "reviewing", "ready"]);
-const dispatchPayloadInput = z.object({ commandId: z.uuid() });
 
 async function feedbackIn(db: DbExecutor, ticketID: string): Promise<ReviewFeedback[]> {
   const rows = await db
@@ -505,7 +505,7 @@ export function createVisualReviewController(
         commandID: string,
       ) => Promise<string | { turnId: string; commit: () => void; rollback?: () => void }>,
     ) {
-      const input = dispatchPayloadInput.parse(raw);
+      feedbackDispatchInput.parse(raw);
       let rollback: (() => void) | undefined;
       let committed: {
         admitted: string | { turnId: string; commit: () => void; rollback?: () => void };
@@ -529,7 +529,7 @@ export function createVisualReviewController(
               }),
             ),
           ].join("\n\n");
-          const admitted = await admit(tx, text, input.commandId);
+          const admitted = await admit(tx, text, crypto.randomUUID());
           if (typeof admitted !== "string") rollback = admitted.rollback;
           return { admitted, pending };
         });

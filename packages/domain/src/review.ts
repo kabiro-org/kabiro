@@ -11,11 +11,9 @@ import {
 } from "./schema-primitives";
 
 export const candidateReviewRetryInput = z.strictObject({
-  commandId: z.uuid(),
   reviewId: z.uuid(),
 });
 export const verificationResumeInput = z.strictObject({
-  commandId: z.uuid(),
   verificationId: z.uuid(),
   runtimeAttemptId: z.uuid(),
 });
@@ -226,20 +224,17 @@ const annotationInput = z.discriminatedUnion("source", [
 ]);
 
 export const feedbackCreateInput = z.strictObject({
-  commandId: z.uuid(),
   kind: z.enum(["comment", "thread"]),
   body: trimmed(2_000),
   annotation: annotationInput.optional(),
 });
 export const feedbackUpdateInput = z.strictObject({
-  commandId: z.uuid(),
   feedbackId: z.uuid(),
   expectedVersion: posInt,
   action: z.enum(["reply", "resolve", "reopen"]),
   body: trimmed(2_000).optional(),
 });
 export const feedbackDispatchInput = z.strictObject({
-  commandId: z.uuid(),
   feedback: z.array(z.strictObject({ id: z.uuid(), version: posInt })).min(1),
 });
 

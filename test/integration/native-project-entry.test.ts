@@ -69,7 +69,6 @@ test(
           { name: "POSTGRES_PASSWORD", value: "owned-db-pass", runtime: true, verification: true },
         ];
         await environments.save(f.projectID, f.userID, "development", {
-          commandID: uid(),
           version: 0,
           variables,
         });
@@ -145,7 +144,6 @@ test(
         expect(reads).toBe(before);
 
         await environments.save(f.projectID, f.userID, "development", {
-          commandID: uid(),
           version: 1,
           variables: [
             { name: "HTTP_PROXY", value: "never-admit", runtime: true, verification: true },

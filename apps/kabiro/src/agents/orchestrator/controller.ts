@@ -714,7 +714,7 @@ export function createProjectAgentController(
     admitTechnicalIn: (
       tx: DbExecutor,
       input: {
-        commandID: string;
+        commandID?: string;
         projectID: string;
         ticketID: string;
         userID: string;
@@ -723,7 +723,7 @@ export function createProjectAgentController(
     ) =>
       recordTurnIn(tx, {
         kind: "project-message",
-        commandId: input.commandID,
+        commandId: input.commandID ?? crypto.randomUUID(),
         projectId: input.projectID,
         ticketId: input.ticketID,
         createdBy: input.userID,

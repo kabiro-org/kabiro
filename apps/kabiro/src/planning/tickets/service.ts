@@ -1,18 +1,4 @@
-import {
-  and,
-  asc,
-  desc,
-  eq,
-  exists,
-  gt,
-  inArray,
-  isNotNull,
-  isNull,
-  ne,
-  not,
-  or,
-  sql,
-} from "drizzle-orm";
+import { and, asc, desc, eq, exists, gt, inArray, isNull, ne, not, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
@@ -27,7 +13,6 @@ import {
   ticket as ticketTable,
 } from "#db/schema";
 import { appendTicketAuthoringIn, insertInitialTicketIn } from "#db/ticket-authoring";
-import type { implementationInput } from "#domain/ticket";
 import { attachmentIDs, type SourceCitation, sourceCitationInput } from "#domain/conversation";
 import {
   canonicalRequirementContent,
@@ -39,6 +24,7 @@ import {
   type TicketDocumentInput,
   type TicketFollowUpInput,
 } from "#domain/requirement";
+import type { implementationInput } from "#domain/ticket";
 import type { createAgentController } from "../../agents/agent/api";
 import type { createProjectAgentController } from "../../agents/orchestrator/api";
 import type { createDeliveryController } from "../../coding/delivery/controller";
@@ -252,7 +238,7 @@ async function writeDocumentSaveIn(
     (changed || Boolean(input.proposalEntryId));
   let revisionID = ticket.approvedRevisionID;
   if (isNewReq && canonical !== null) {
-    revisionID = input.commandId;
+    revisionID = crypto.randomUUID();
     await appendTicketAuthoringIn(db, {
       projectId: ticket.projectID,
       ticketId: ticketID,
@@ -261,7 +247,7 @@ async function writeDocumentSaveIn(
       description: input.description,
       canonicalContent: canonical,
       revision: {
-        id: input.commandId,
+        id: revisionID,
         kind: "requirement",
         ordinal: (latest?.ordinal ?? 0) + 1,
         authorKind: input.proposalEntryId ? "ai" : "human",
@@ -306,30 +292,6 @@ async function writeDocumentSaveIn(
     throw new CommandError("conflict", "The document changed elsewhere. Your draft is retained.");
   await notifyTicketIn(db, updated.projectId, ticketID);
   return revisionID;
-}
-
-async function checkFollowUpReplayIn(
-  tx: DbExecutor,
-  ticketID: string,
-  userID: string,
-  input: TicketFollowUpInput,
-) {
-  const [existing] = await tx
-    .select({
-      sourceID: ticketTable.sourceTicketId,
-      followUpSource: ticketTable.followUpSource,
-      userID: ticketTable.createdBy,
-    })
-    .from(ticketTable)
-    .where(and(eq(ticketTable.id, input.commandId), isNotNull(ticketTable.followUpSource)));
-  if (!existing?.followUpSource) return null;
-  if (
-    existing.sourceID !== ticketID ||
-    existing.followUpSource.revisionId !== input.requirementRevisionId ||
-    existing.userID !== userID
-  )
-    throw new CommandError("conflict", "This follow-up command belongs to different work");
-  return { ticketId: input.commandId };
 }
 
 export function createTicketService(options: {
@@ -572,9 +534,8 @@ export function createTicketService(options: {
       const requirementRevisionId = latestRequirement?.id ?? previous?.requirementRevisionId;
       if (!previous || !requirementRevisionId)
         throw new CommandError("conflict", "The technical design is unavailable.");
-      await db.transaction((tx) =>
+      const id = await db.transaction((tx) =>
         saveTechnicalDesignIn(tx, {
-          id: input.commandId,
           ticketID,
           userID,
           content: input.content,
@@ -586,7 +547,7 @@ export function createTicketService(options: {
           },
         }),
       );
-      return { id: input.commandId };
+      return { id };
     },
 
     async save(userID: string, ticketID: string, input: TicketDocumentInput) {
@@ -648,23 +609,27 @@ export function createTicketService(options: {
             canonical,
             complete.success,
           );
+          const saveID = crypto.randomUUID();
           if (planning.fullPlanningSource && revisionID && options.continuePlanning)
             admittedTurn = await options.continuePlanning(tx, {
-              commandID: input.commandId,
+              commandID: saveID,
               projectID: ticket.projectID,
               ticketID,
               userID,
               sourceCommit: planning.fullPlanningSource,
             });
           return {
-            id: input.commandId,
+            id: saveID,
             ticketVersion: ticket.version + 1,
             requirementRevisionId: revisionID ?? input.requirementRevisionId,
           };
         });
       } catch (cause) {
         if (isUniqueViolation(cause))
-          throw new CommandError("conflict", "This save command belongs to another document");
+          throw new CommandError(
+            "conflict",
+            "The document changed elsewhere. Your draft is retained.",
+          );
         throw cause;
       }
       if (admittedTurn && !admittedTurn.replayed) options.planning?.dispatchTurn(admittedTurn.turn);
@@ -687,10 +652,6 @@ export function createTicketService(options: {
           .where(and(eq(ticketTable.id, ticketID), isNull(ticketTable.trashedAt)));
         if (!ticket) throw new CommandError("not-found", "Ticket not found");
         await projectAuthorityIn(tx, userID, ticket.projectID);
-        const replay = await checkFollowUpReplayIn(tx, ticketID, userID, input);
-        if (replay) return replay;
-        if (input.commandId === ticketID)
-          throw new CommandError("conflict", "This follow-up command belongs to different work");
         if (
           ticket.deliveryState !== "delivered" ||
           ticket.approvedRequirementRevisionId !== input.requirementRevisionId
@@ -703,15 +664,13 @@ export function createTicketService(options: {
           ticket.currentContent,
         );
         if (!canonical) throw new CommandError("conflict", "Requirements are unavailable");
+        const followUpID = crypto.randomUUID();
         const hasComplete = isCompleteRequirement(canonical);
         await insertInitialTicketIn(tx, {
-          id: input.commandId,
+          id: followUpID,
           projectId: ticket.projectID,
           epicId: ticket.epicID,
           sourceTicketId: ticketID,
-          followUpSource: {
-            revisionId: input.requirementRevisionId,
-          },
           title: `Follow-up: ${ticket.title}`.slice(0, 200),
           description: ticket.description,
           state: hasComplete ? "ready" : "inbox",
@@ -724,8 +683,8 @@ export function createTicketService(options: {
           await tx
             .update(ticketTable)
             .set({ currentContent: canonical })
-            .where(eq(ticketTable.id, input.commandId));
-        return { ticketId: input.commandId };
+            .where(eq(ticketTable.id, followUpID));
+        return { ticketId: followUpID };
       }),
 
     trash: (userID: string, ticketID: string) => {
@@ -742,16 +701,15 @@ export function createTicketService(options: {
       if (input.codingReasoning) await requireTicketDevelopment(userID, ticketID);
       const agent = options.agent;
       const summary = await options.delivery.start(ticketID, userID, {
-        commandID: input.commandId,
         revisionID: input.revisionId,
         ...(input.technicalDesignRevisionId
           ? { technicalDesignRevisionID: input.technicalDesignRevisionId }
           : {}),
         ...(input.codingReasoning ? { codingReasoning: input.codingReasoning } : {}),
         admitBuild: (tx, changeID) =>
-          agent.admitStartIn(tx, changeID, userID, input.commandId, input.codingReasoning),
+          agent.admitStartIn(tx, changeID, userID, input.codingReasoning),
       });
-      return { id: summary?.id ?? input.commandId };
+      return { id: summary?.id ?? ticketID };
     },
   };
 }

@@ -12,13 +12,14 @@ import {
   trimmed,
 } from "./schema-primitives";
 
-const changeAgentBase = { commandId: z.uuid() };
 export const changeAgentStartInput = z.strictObject({
-  ...changeAgentBase,
   codingReasoning: codingReasoningInput.optional(),
 });
-export const changeAgentPromptInput = z.strictObject({ ...changeAgentBase, text: trimmed(8_000) });
-export const changeAgentRepairInput = z.strictObject({ ...changeAgentBase, text: trimmed(20_000) });
+export const changeAgentPromptInput = z.strictObject({
+  commandId: z.uuid(),
+  text: trimmed(8_000),
+});
+export const changeAgentRepairInput = z.strictObject({ text: trimmed(20_000) });
 
 const uid = z.string().regex(/^@?e[0-9]{1,8}$/);
 const appName = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);

@@ -446,10 +446,9 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
             setCreated(undefined);
             mutation.clearError();
           },
-          async create(fields: ProjectSetupFields, token: string | undefined, commandID: string) {
+          async create(fields: ProjectSetupFields, token: string | undefined) {
             const result = await mutation.run(async () => {
               const next = await rpc.createSetupProject({
-                commandID,
                 name: fields.name,
                 slug: fields.slug,
                 kind: fields.kind,

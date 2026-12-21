@@ -2,6 +2,8 @@ package connector
 
 import (
 	"bytes"
+	"compress/flate"
+	"compress/gzip"
 	"context"
 	"crypto/subtle"
 	"crypto/tls"
@@ -24,7 +26,6 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"kabiro.dev/services/runtime-connector/internal/commands"
 	"kabiro.dev/services/runtime-connector/internal/language"
 	"kabiro.dev/services/runtime-connector/internal/processes"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
@@ -43,7 +44,10 @@ const (
 )
 
 var (
-	actorWSUpgrader = websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	actorWSUpgrader = websocket.Upgrader{
+		CheckOrigin:       func(*http.Request) bool { return true },
+		EnableCompression: true,
+	}
 	localTransport  = &http.Transport{
 		Proxy:                 nil,
 		DialContext:           (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
@@ -67,7 +71,6 @@ type actorServer struct {
 	procs      *processes.Manager
 	terminals  *terminal.Manager
 	languages  *language.Manager
-	commands   *commands.Manager
 	ready      atomic.Bool
 	readyPhase atomic.Value
 	readyErr   atomic.Value
@@ -106,7 +109,6 @@ func newActorServer(ctx context.Context, a protocol.Assignment, token string) *a
 	emit := s.broadcast
 	s.procs = processes.NewManager(ctx, a)
 	s.procs.Connect(emit)
-	s.commands = commands.NewManager(ctx, a, func(m protocol.Message) error { emit(m); return nil })
 	if ch, ok := a.Channel("ide"); ok && ch.Kind == "ide" {
 		s.terminals = terminal.NewManager(ctx, a, func(protocol.Message) { s.publishTerminalState() })
 		s.languages = language.NewManager(ctx, a)
@@ -208,7 +210,6 @@ func (s *actorServer) close() {
 	if s.languages != nil {
 		s.languages.CloseAll()
 	}
-	s.commands.Close()
 }
 
 func (s *actorServer) authorized(r *http.Request) bool {
@@ -332,11 +333,6 @@ func (s *actorServer) serveEvents(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for _, m := range procMsgs {
-		if writeSSE(m) != nil {
-			return
-		}
-	}
-	for _, m := range s.commands.Snapshot() {
 		if writeSSE(m) != nil {
 			return
 		}
@@ -534,7 +530,7 @@ func (s *actorServer) proxyChannelWS(w http.ResponseWriter, r *http.Request, ch 
 	if protos := websocket.Subprotocols(r); len(protos) > 0 {
 		headers.Set("Sec-WebSocket-Protocol", strings.Join(protos, ", "))
 	}
-	dialer := websocket.Dialer{HandshakeTimeout: 10 * time.Second}
+	dialer := websocket.Dialer{HandshakeTimeout: 10 * time.Second, EnableCompression: true}
 	upConn, resp, err := dialer.DialContext(r.Context(), u.String(), headers)
 	if resp != nil && resp.Body != nil {
 		_ = resp.Body.Close()
@@ -544,7 +540,11 @@ func (s *actorServer) proxyChannelWS(w http.ResponseWriter, r *http.Request, ch 
 		return
 	}
 	defer upConn.Close()
-	up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	_ = upConn.SetCompressionLevel(flate.BestSpeed)
+	up := websocket.Upgrader{
+		CheckOrigin:       func(*http.Request) bool { return true },
+		EnableCompression: true,
+	}
 	if sp := upConn.Subprotocol(); sp != "" {
 		up.Subprotocols = []string{sp}
 	}
@@ -553,6 +553,7 @@ func (s *actorServer) proxyChannelWS(w http.ResponseWriter, r *http.Request, ch 
 		return
 	}
 	defer downConn.Close()
+	_ = downConn.SetCompressionLevel(flate.BestSpeed)
 	upConn.SetReadLimit(actorMaxWSMessage)
 	downConn.SetReadLimit(actorMaxWSMessage)
 	pipeWS(downConn, upConn)
@@ -587,7 +588,20 @@ func (s *actorServer) serveOperation(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := s.executeOperation(r.Context(), msg)
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(resp)
+	encoded, err := json.Marshal(resp)
+	if err != nil {
+		return
+	}
+	if len(encoded) >= 1024 && strings.Contains(strings.ToLower(r.Header.Get("Accept-Encoding")), "gzip") {
+		w.Header().Set("Vary", "Accept-Encoding")
+		w.Header().Set("Content-Encoding", "gzip")
+		if gz, gErr := gzip.NewWriterLevel(w, gzip.BestSpeed); gErr == nil {
+			_, _ = gz.Write(encoded)
+			_ = gz.Close()
+			return
+		}
+	}
+	_, _ = w.Write(encoded)
 }
 
 func (s *actorServer) executeOperation(ctx context.Context, msg protocol.Message) protocol.Message {
@@ -610,44 +624,10 @@ func (s *actorServer) executeOperation(ctx context.Context, msg protocol.Message
 			return protocol.Message{Type: "operation-response", OperationID: msg.OperationID, Action: msg.Action, Error: "terminal unavailable"}
 		}
 		return protocol.Message{Type: "operation-response", OperationID: msg.OperationID, Action: msg.Action, Error: protocol.ErrorText(s.terminals.Close(msg.TerminalID))}
-	case "command-start":
-		return s.handleCommandOp(msg, func() (protocol.CommandView, error) {
-			var in protocol.CommandRequest
-			if err := json.Unmarshal([]byte(msg.Data), &in); err != nil {
-				return protocol.CommandView{}, err
-			}
-			return s.commands.Start(in)
-		})
-	case "command-read":
-		return s.handleCommandOp(msg, func() (protocol.CommandView, error) {
-			var in protocol.CommandRead
-			if err := json.Unmarshal([]byte(msg.Data), &in); err != nil {
-				return protocol.CommandView{}, err
-			}
-			return s.commands.Read(in)
-		})
-	case "command-cancel":
-		return s.handleCommandOp(msg, func() (protocol.CommandView, error) {
-			var in protocol.CommandRead
-			if err := json.Unmarshal([]byte(msg.Data), &in); err != nil {
-				return protocol.CommandView{}, err
-			}
-			return s.commands.Cancel(in.ID)
-		})
 	default:
 		return protocol.Message{Type: "operation-response", OperationID: msg.OperationID, Action: msg.Action, Error: "unsupported operation"}
 	}
 }
-
-func (s *actorServer) handleCommandOp(msg protocol.Message, fn func() (protocol.CommandView, error)) protocol.Message {
-	view, err := fn()
-	if err != nil {
-		return protocol.Message{Type: "operation-response", OperationID: msg.OperationID, Action: msg.Action, Error: err.Error()}
-	}
-	raw, _ := json.Marshal(view)
-	return protocol.Message{Type: "operation-response", OperationID: msg.OperationID, Action: msg.Action, Data: string(raw)}
-}
-
 
 func (s *actorServer) probeChannelReady(ctx context.Context, ch protocol.Channel, timeout time.Duration) error {
 	u, err := url.Parse(ch.Target)

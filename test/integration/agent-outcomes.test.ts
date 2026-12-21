@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { canonicalRequirementContent } from "#domain/requirement";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
-import { prepareBuildRun } from "../../apps/kabiro/src/agents/agent/prepare-run";
 import { createOpenCodeClient } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
+import { prepareBuildRun } from "../../apps/kabiro/src/agents/agent/prepare-run";
 import { createSessionArchives } from "../../apps/kabiro/src/agents/agent/session-archive";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
 import { RuntimeParentOperationError } from "../../apps/kabiro/src/coding/runtime/hub";
@@ -75,11 +75,10 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
           eventually(check, Boolean, "Assertion did not become true", 5_000);
 
         // 1. Bootstrap admission & live-run concurrency fence.
-        const cmd = uid();
-        const first = await prepare({ kind: "change-start", commandId: cmd });
+        const first = await prepare({ kind: "change-start" });
         expect(first.intent.text).toContain("Preserve complete approved");
         activeRuns.start(first.run);
-        await expect(prepare({ kind: "change-start", commandId: uid() })).rejects.toMatchObject({
+        await expect(prepare({ kind: "change-start" })).rejects.toMatchObject({
           code: "conflict",
         });
         activeRuns.finish(first.run.id);
@@ -152,7 +151,6 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
         try {
           const offline = await prepare({
             kind: "change-repair",
-            commandId: uid(),
             text: "Offline repair",
           });
           offline.run.attemptId = owned.attemptID;

@@ -322,7 +322,6 @@ CREATE TABLE "kabiro"."project_membership" (
 CREATE TABLE "kabiro"."project_release" (
 	"id" uuid PRIMARY KEY,
 	"project_id" uuid NOT NULL,
-	"command_id" uuid NOT NULL CONSTRAINT "project_release_command_id_key" UNIQUE,
 	"version" text NOT NULL,
 	"commit_sha" text NOT NULL,
 	"contract" jsonb,
@@ -423,7 +422,6 @@ CREATE TABLE "kabiro"."ticket" (
 	"requirement_approved_by" uuid,
 	"requirement_approved_at" timestamp with time zone,
 	"follower_overrides" jsonb DEFAULT '{}' NOT NULL,
-	"follow_up_source" jsonb,
 	"branch_name" text,
 	"base_sha" text,
 	"head_sha" text,

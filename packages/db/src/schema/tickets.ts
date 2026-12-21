@@ -24,10 +24,6 @@ import { project } from "./projects";
 export type TicketDeliveryState =
   "building" | "verifying" | "reviewing" | "ready" | "delivering" | "delivered" | "failed";
 
-export type TicketFollowUpSource = {
-  revisionId: string;
-};
-
 export const epic = kabiroSchema.table(
   "epic",
   {
@@ -139,7 +135,6 @@ export const ticket = kabiroSchema.table(
       .$type<Record<string, boolean>>()
       .default({})
       .notNull(),
-    followUpSource: jsonb("follow_up_source").$type<TicketFollowUpSource | null>(),
     branchName: text("branch_name"),
     baseSha: text("base_sha"),
     headSha: text("head_sha"),

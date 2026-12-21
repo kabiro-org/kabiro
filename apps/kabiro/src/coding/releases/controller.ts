@@ -436,21 +436,6 @@ export function createReleaseController(options: ReleaseControllerOptions) {
       const cmd = publishRelease.parse(input);
       return grants.runProjectLock(projectID, async () => {
         await authorize(database.db, userID, projectID);
-        const [prev] = await database.db
-          .select(getTableColumns(projectRelease))
-          .from(projectRelease)
-          .where(eq(projectRelease.commandId, cmd.commandID));
-        if (prev) {
-          if (
-            prev.projectId !== projectID ||
-            prev.createdBy !== userID ||
-            prev.commitSha !== cmd.commitSHA ||
-            prev.version !== cmd.version ||
-            prev.notes !== cmd.notes
-          )
-            throw new CommandError("conflict", "Release command identity was already used");
-          return { id: prev.id };
-        }
         const ctx = await project(projectID);
         const head = await forge.getDefaultBranch(ctx.repository);
         if ((await candidate(projectID)) !== cmd.commitSHA || head.headSha !== cmd.commitSHA)
@@ -468,7 +453,6 @@ export function createReleaseController(options: ReleaseControllerOptions) {
             await tx.insert(projectRelease).values({
               id,
               projectId: projectID,
-              commandId: cmd.commandID,
               version: cmd.version,
               commitSha: cmd.commitSHA,
               contract,

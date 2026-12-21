@@ -112,36 +112,34 @@ test(
               },
             }),
           });
-          const pub = { commandID: uid(), version: "1.2.3", commitSHA: shaA, notes: "" };
+          const pub = { version: "1.2.3", commitSHA: shaA, notes: "" };
           await expect(ctl.publish(viewerID, projectID, pub)).rejects.toThrow("Developer");
-          await expect(
-            ctl.publish(userID, projectID, { ...pub, commandID: uid() }),
-          ).rejects.toThrow("Staging");
+          await expect(ctl.publish(userID, projectID, pub)).rejects.toThrow("Staging");
 
-          await sql`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,notes,created_by) VALUES(${releaseID},${projectID},${releaseID},'1.2.3',${shaA},'n',${userID})`;
+          await sql`INSERT INTO kabiro.project_release(id,project_id,version,commit_sha,notes,created_by) VALUES(${releaseID},${projectID},'1.2.3',${shaA},'n',${userID})`;
           await setAttempt(releaseID, "running");
           await ctl.reconcile(userID, projectID, releaseID);
           await ctl.recover();
           expect((await ctl.view(userID, projectID)).releases[0]?.state).toBe("published");
 
-          const [readID, rotID] = [uid(), uid()];
-          const readIn = { commandID: readID, name: "Reader", scope: "git" as const };
-          expect([
-            (await ctl.createAccess(userID, projectID, readIn)).token,
-            (await ctl.createAccess(userID, projectID, readIn)).token,
-          ]).toEqual(["tok-1", null]);
-          await expect(ctl.revokeAccess(userID, otherProjectID, readID)).rejects.toThrow(
+          const created = await ctl.createAccess(userID, projectID, {
+            name: "Reader",
+            scope: "git",
+          });
+          expect(created.token).toBe("tok-1");
+          await expect(ctl.revokeAccess(userID, otherProjectID, created.id)).rejects.toThrow(
             "not found",
           );
-          expect((await ctl.rotateAccess(userID, projectID, readID, rotID)).token).toBe("tok-2");
-          await ctl.revokeAccess(userID, projectID, rotID);
+          const rotated = await ctl.rotateAccess(userID, projectID, created.id);
+          expect(rotated.token).toBe("tok-2");
+          await ctl.revokeAccess(userID, projectID, rotated.id);
           expect([(await ctl.view(userID, projectID)).access, removed.length]).toEqual([[], 2]);
 
           // 2. Credential vending, Actor cleanup recovery, Staging parity gate, and history cap/isolation.
           const [pubID, signingKey] = [uid(), kabiroSigningSecret()];
           let [revoked, cleanupReady] = [0, false];
-          await sql`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,contract,notes,state,created_by)
-          VALUES(${pubID},${projectID},${pubID},'1.2.4',${shaA},${JSON.stringify(releaseContract.parse({ schemaVersion: 1, images: ["web"] }))}::text::jsonb,'f','running',${userID})`;
+          await sql`INSERT INTO kabiro.project_release(id,project_id,version,commit_sha,contract,notes,state,created_by)
+          VALUES(${pubID},${projectID},'1.2.4',${shaA},${JSON.stringify(releaseContract.parse({ schemaVersion: 1, images: ["web"] }))}::text::jsonb,'f','running',${userID})`;
           await setAttempt(pubID, "running", {
             runId: 71,
             runnerUuid: uid(),
@@ -204,7 +202,7 @@ test(
             expect(execution.calls.filter((c) => c.method === "DeleteActor").length).toBe(1);
 
             const sha2 = sha("b");
-            const cmd = { commandID: uid(), commitSHA: sha2, version: "2.0.0", notes: "Frozen" };
+            const cmd = { commitSHA: sha2, version: "2.0.0", notes: "Frozen" };
             const contract = releaseContract.parse({
               schemaVersion: 1,
               files: [{ name: "c", filename: "c.txt" }],
@@ -239,8 +237,8 @@ test(
             await expect(adm.publish(userID, projectID, cmd)).rejects.toThrow("Staging");
             await sql`UPDATE kabiro.ticket SET merge_sha=${sha2}, delivery_state='delivered', delivered_at=now(), state='done' WHERE id=${tkID}`;
             const accepted = await adm.publish(userID, projectID, cmd);
-            expect(await adm.publish(userID, projectID, cmd)).toEqual(accepted);
-            await expect(adm.publish(userID, otherProjectID, cmd)).rejects.toThrow("identity");
+            expect(accepted.id).toBeTruthy();
+            await expect(adm.publish(userID, projectID, cmd)).rejects.toThrow("version exists");
           } finally {
             await execution.close();
           }

@@ -52,7 +52,7 @@ async function candidateReviewFixture() {
     database,
     owned.changeID,
     owned.userID,
-    { kind: "change-start", commandId: uid() },
+    { kind: "change-start" },
     { model: buildModelID },
   );
   const [commit, verificationID, reviewID] = [sha("d"), uid(), uid()];
@@ -228,15 +228,20 @@ describe("Candidate review, visual review, integration, delivery & verification 
         );
         try {
           await sql`UPDATE kabiro.ticket SET delivery_state='failed' WHERE id=${f.changeID}`;
-          await ctl.retryStepView(f.userID, f.changeID, uid(), { kind: "resume-checks" });
+          await ctl.retryStepView(f.userID, f.changeID, { kind: "resume-checks" });
           await completeReview(f, reviewResult("incomplete"));
-          const retryCmd = uid();
-          for (let i = 0; i < 2; i++)
-            await ctl.retryStepView(f.userID, f.changeID, retryCmd, {
+          const retried = await ctl.retryStepView(f.userID, f.changeID, {
+            kind: "review",
+            previousReviewID: f.reviewID,
+          });
+          const retryReviewID = fixtureValue(retried.reviewId, "retryReviewID");
+          expect(reviews).toContain(retryReviewID);
+          await expect(
+            ctl.retryStepView(f.userID, f.changeID, {
               kind: "review",
               previousReviewID: f.reviewID,
-            });
-          expect(reviews).toContain(retryCmd);
+            }),
+          ).rejects.toThrow("newer candidate review");
           await completeReview(
             f,
             reviewResult("changes-requested", [
@@ -249,7 +254,7 @@ describe("Candidate review, visual review, integration, delivery & verification 
                 reproduction: "handler('')",
               },
             ]),
-            retryCmd,
+            retryReviewID,
           );
           await expect(ctl.approve(f.changeID, f.userID)).rejects.toThrow("not eligible");
           await ctl.reconcile(f.changeID);
@@ -277,7 +282,7 @@ describe("Candidate review, visual review, integration, delivery & verification 
           expect(await integration.reconcile(f.changeID, main)).toBe(true);
           expect(actions).toEqual(["git-prepare-integration", "git-push"]);
           await expect(
-            prepareReviewRun(f.database, f.changeID, retryCmd, f.userID, async () => ({
+            prepareReviewRun(f.database, f.changeID, retryReviewID, f.userID, async () => ({
               modelId: buildModelID,
             })),
           ).rejects.toThrow("current verified candidate");
@@ -311,13 +316,11 @@ describe("Candidate review, visual review, integration, delivery & verification 
 
           const human = createVisualReviewController(f.database);
           const thread = await human.create(f.changeID, f.userID, {
-            commandId: uid(),
             kind: "thread",
             body: "Check empty state.",
           });
           await expect(ctl.approve(f.changeID, f.userID)).rejects.toThrow("open review Threads");
           await human.update(f.changeID, f.userID, {
-            commandId: uid(),
             feedbackId: fixtureValue(thread.feedbackId, "feedbackId"),
             expectedVersion: 1,
             action: "resolve",
@@ -401,7 +404,7 @@ describe("Candidate review, visual review, integration, delivery & verification 
           outcome.parse(
             await native("createReviewFeedback", {
               id: f.changeID,
-              input: { commandId: uid(), kind: "thread", body: "The empty state loses the form." },
+              input: { kind: "thread", body: "The empty state loses the form." },
             }),
           ).feedbackId,
           "feedbackId",
@@ -412,7 +415,6 @@ describe("Candidate review, visual review, integration, delivery & verification 
         await native("updateReviewFeedback", {
           id: f.changeID,
           input: {
-            commandId: uid(),
             feedbackId,
             expectedVersion: 1,
             action: "reply",
@@ -422,14 +424,14 @@ describe("Candidate review, visual review, integration, delivery & verification 
         await expect(
           native("updateReviewFeedback", {
             id: f.changeID,
-            input: { commandId: uid(), feedbackId, expectedVersion: 1, action: "resolve" },
+            input: { feedbackId, expectedVersion: 1, action: "resolve" },
           }),
         ).rejects.toThrow("Reload");
         const revTurnId = fixtureValue(
           outcome.parse(
             await native("sendReviewRevision", {
               id: f.changeID,
-              input: { commandId: uid(), feedback: [{ id: feedbackId, version: 2 }] },
+              input: { feedback: [{ id: feedbackId, version: 2 }] },
             }),
           ).turnId,
           "turnId",
@@ -445,7 +447,7 @@ describe("Candidate review, visual review, integration, delivery & verification 
         await visual.call(revTurnId, { name: "feedback_implemented", arguments: { feedbackId } });
         await native("updateReviewFeedback", {
           id: f.changeID,
-          input: { commandId: uid(), feedbackId, expectedVersion: 3, action: "resolve" },
+          input: { feedbackId, expectedVersion: 3, action: "resolve" },
         });
         expect((await visual.get(f.changeID, f.userID)).feedback[0]?.state).toBe("resolved");
         activeRuns.finish(revTurnId);
@@ -680,12 +682,10 @@ describe("Candidate review, visual review, integration, delivery & verification 
           const attemptID = await nativeJobs.startVerification(verID, f.userID);
           await nativeJobs.stop(attemptID);
           await sql`UPDATE kabiro.verification SET state='failed',completed_at=now(),diagnosis=${JSON.stringify({ kind: "execution-failed", runtimeAttemptId: attemptID, summary: "no space", jobs: [] })}::text::jsonb WHERE id=${verID}`;
-          expect(
-            await retryDeliveryStep(f.database, f.changeID, f.userID, uid(), {
-              kind: "bootstrap",
-              verificationID: verID,
-            }),
-          ).toBe(true);
+          await retryDeliveryStep(f.database, f.changeID, f.userID, {
+            kind: "bootstrap",
+            verificationID: verID,
+          });
           await sql`UPDATE kabiro.verification SET runner_uuid=${uid()}, runner_token='tok-2' WHERE id=${verID}`;
           expect(await nativeJobs.startVerification(verID, f.userID)).toBe(verID);
         } finally {

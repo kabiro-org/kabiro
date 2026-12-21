@@ -300,7 +300,6 @@ export type MCPLibraryView = LibraryCapabilities & {
 };
 
 export const mcpConnectInput = z.strictObject({
-  commandId: z.uuid(),
   token: trimmed(16000)
     .refine((v) => !/[\r\n]/.test(v))
     .optional(),

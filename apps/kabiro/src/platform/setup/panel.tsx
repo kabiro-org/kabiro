@@ -30,11 +30,7 @@ type ProjectSetupInteraction = {
   show: (next: boolean) => void;
   open: () => void;
   clear: () => void;
-  create: (
-    fields: ProjectSetupFields,
-    token: string | undefined,
-    commandID: string,
-  ) => Promise<boolean>;
+  create: (fields: ProjectSetupFields, token: string | undefined) => Promise<boolean>;
 };
 
 export function ProjectSetupPanel(props: {
@@ -46,7 +42,6 @@ export function ProjectSetupPanel(props: {
 }) {
   const [fields, setFields] = createSignal<ProjectSetupFields>(emptyFields());
   let tokenInput: HTMLInputElement | undefined;
-  let cmdId: string | undefined;
 
   const clearToken = (drop = false) => {
     if (tokenInput) tokenInput.value = "";
@@ -54,14 +49,12 @@ export function ProjectSetupPanel(props: {
   };
   const update = (change: Partial<ProjectSetupFields>) => {
     if (props.setup.pending()) return;
-    cmdId = undefined;
     props.setup.setError("");
     if (change.kind && change.kind !== "import") clearToken(true);
     setFields((cur) => ({ ...cur, ...change }));
   };
   const reset = () => {
     clearToken(true);
-    cmdId = undefined;
     setFields(emptyFields());
     props.setup.clear();
   };
@@ -84,13 +77,9 @@ export function ProjectSetupPanel(props: {
             class="setup-form grid gap-4"
             onSubmit={async (e) => {
               e.preventDefault();
-              cmdId ??= crypto.randomUUID();
               const cur = fields();
               const tok = cur.kind === "import" ? tokenInput?.value || undefined : undefined;
-              if (await props.setup.create(cur, tok, cmdId)) {
-                cmdId = undefined;
-                clearToken();
-              }
+              if (await props.setup.create(cur, tok)) clearToken();
             }}
           >
             <fieldset

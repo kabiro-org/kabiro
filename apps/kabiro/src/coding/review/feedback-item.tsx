@@ -136,7 +136,6 @@ export function useReviewFeedback(options: {
         await rpc.createReviewFeedback({
           id: changeID,
           input: {
-            commandId: crypto.randomUUID(),
             kind: input.kind ?? "thread",
             body: input.body,
             ...(annotation ? { annotation } : {}),
@@ -152,7 +151,6 @@ export function useReviewFeedback(options: {
         await rpc.updateReviewFeedback({
           id: options.changeID(),
           input: {
-            commandId: crypto.randomUUID(),
             feedbackId: item.id,
             expectedVersion: item.version,
             action: act,
@@ -165,7 +163,6 @@ export function useReviewFeedback(options: {
         await rpc.sendReviewRevision({
           id: options.changeID(),
           input: {
-            commandId: crypto.randomUUID(),
             feedback: pending.map((i) => ({ id: i.id, version: i.version })),
           },
         });

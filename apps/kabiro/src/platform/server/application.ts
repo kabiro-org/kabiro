@@ -47,7 +47,6 @@ import { RuntimeHub } from "../../coding/runtime/hub";
 import { createIdleCompute } from "../../coding/runtime/idle";
 import { configuredSubstrateInstallation } from "../../coding/runtime/substrate-config";
 import { createSystemTopologyController } from "../../coding/system-topology/controller";
-import { createWorkspaceCommands } from "../../coding/workspace/commands";
 import { createEnsureWorkspaceReady } from "../../coding/workspace/compute-access";
 import { createDeveloperIDEEdge } from "../../coding/workspace/developer-ide-edge";
 import { createDeveloperIDERuntime } from "../../coding/workspace/developer-ide-runtime";
@@ -81,8 +80,8 @@ import { createProjectIn } from "../../planning/projects/creation";
 import { createTicketService } from "../../planning/tickets/service";
 import { createTicketTrashController } from "../../planning/tickets/trash";
 import { CommandError } from "../../shared/command-error";
-import { createForgeAccessReconciliation } from "../access/forge";
 import { projectAuthorityIn } from "../access/authority";
+import { createForgeAccessReconciliation } from "../access/forge";
 import { createRuntimeAccess } from "../access/runtime";
 import { createAccessRevocation, createAccessService } from "../access/service";
 import { createUserSSHKeys } from "../access/ssh-keys";
@@ -257,12 +256,6 @@ async function createKabiroCore() {
     stopRuntime: (aid) => runtimeController.stop(aid),
     stopAgent: (cid) => refs.stopCoding(cid, true),
   });
-  const workspaceCommands = createWorkspaceCommands(
-    database,
-    runtimeHub,
-    runtimeController,
-    ensureWorkspaceReady,
-  );
   const workspaceSubmission = createWorkspaceSubmission(
     database,
     runtimeHub,
@@ -632,7 +625,6 @@ async function createKabiroCore() {
     ),
     runtimeAccess,
     workspaceSources,
-    workspaceCommands,
     workspaceSubmission,
     workspaceSSHGateway,
     releaseController,
@@ -662,7 +654,6 @@ async function createKabiroCore() {
       kabiroAuth,
       kabiroOrigin,
       workspaceSources,
-      workspaceCommands,
       runtimeController,
       workspaceSubmission,
       runtimeHub,

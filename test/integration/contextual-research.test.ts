@@ -176,10 +176,9 @@ test(
         origin,
       );
       const confirm = createEpicConfirmation(db);
-      const input = { commandId: uid(), proposal };
+      const input = { proposal };
       await expect(
         confirm(o.projectID, entryID, o.userID, {
-          ...input,
           proposal: {
             ...proposal,
             members: proposal.members.map((m) => ({
@@ -189,11 +188,11 @@ test(
           },
         }),
       ).rejects.toThrow("cannot cycle");
-      const [a, b] = await Promise.all([
+      const race = await Promise.allSettled([
         confirm(o.projectID, entryID, o.userID, input),
         confirm(o.projectID, entryID, o.userID, input),
       ]);
-      expect(a).toEqual(b);
+      expect(race.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
       const otherID = await seedUser(sql, { name: "Peer", email: `${uid()}@test.local` });
       await seedMember(sql, o.projectID, otherID, { role: "developer", updatedBy: o.userID });
       const personalEntry = await seedProposal(
@@ -211,7 +210,7 @@ test(
         null,
       );
       await expect(
-        confirm(o.projectID, personalEntry, otherID, { commandId: uid(), proposal }),
+        confirm(o.projectID, personalEntry, otherID, { proposal }),
       ).rejects.toMatchObject({ code: "not-found" });
 
       // 4. Code reads cache blobs, block secrets, and enforce developer role.

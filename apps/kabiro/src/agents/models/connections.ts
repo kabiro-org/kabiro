@@ -30,7 +30,6 @@ import {
 import { probeModel } from "./probe";
 
 export type StoredModelConnection = Omit<ModelConnectionMetadata, "discoveredModels"> & {
-  commandID: string;
   connectionID: string;
   apiKey: string;
 };
@@ -214,7 +213,7 @@ export function createModelConnections(
             ? { reasoningEffort: reasoningEffort as CodingReasoning }
             : {}),
           usageSink: recordedModelUsage(database, {
-            id: `probe:${input.commandID}`,
+            id: `probe:${crypto.randomUUID()}`,
             projectID: null,
             userID,
             provider: connection.provider ?? "openai",
@@ -236,7 +235,7 @@ export function createModelConnections(
                 ? { reasoningEffort: input.reasoningEffort }
                 : {}),
             ...(discovered.length ? { discoveredModels: [...discovered] } : {}),
-            check: { commandID: input.commandID, state: "finished" as const, result },
+            check: { state: "finished" as const, result },
           };
           await tx
             .insert(modelPreference)
@@ -314,10 +313,9 @@ export function createModelConnections(
         baseURL: endpoint,
         apiKey: input.apiKey,
       }).catch(() => []);
-      const secretKey = `models/${input.connectionID}/${input.commandID}`;
+      const secretKey = `models/${input.connectionID}/${crypto.randomUUID()}`;
       try {
         await secrets.create(secretKey, {
-          commandID: input.commandID,
           connectionID: input.connectionID,
           provider: input.provider,
           endpoint,

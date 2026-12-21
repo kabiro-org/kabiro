@@ -159,13 +159,13 @@ test("conversation messages, interviews, clarification, epics, and attachments",
 test("change agent input validation", () => {
   const cid = uid();
   expect([
-    ok(changeAgentStartInput, {}),
-    changeAgentStartInput.parse({ commandId: cid }),
-    changeAgentStartInput.parse({ commandId: cid, codingReasoning: "high" }).codingReasoning,
+    ok(changeAgentStartInput, { commandId: cid }),
+    changeAgentStartInput.parse({}),
+    changeAgentStartInput.parse({ codingReasoning: "high" }).codingReasoning,
     changeAgentPromptInput.parse({ commandId: cid, text: "  Build this  " }).text,
-  ]).toEqual([false, { commandId: cid }, "high", "Build this"]);
+  ]).toEqual([false, {}, "high", "Build this"]);
   for (const codingReasoning of ["none", "low", "invalid"])
-    expect(ok(changeAgentStartInput, { commandId: cid, codingReasoning })).toBe(false);
+    expect(ok(changeAgentStartInput, { codingReasoning })).toBe(false);
   for (const b of [
     { commandId: cid, text: "C", codingReasoning: "high" },
     { commandId: cid, text: "x".repeat(8_001) },

@@ -31,7 +31,6 @@ test("a newer background read cannot discard the exact autosave acknowledgement"
     PromiseWithResolvers<void>,
   ];
   const writes: Array<{
-    commandId: string;
     expectedVersion: number;
     requirementRevisionId: string | null;
   }> = [];

@@ -1,7 +1,6 @@
 import { createSignal, onCleanup, untrack } from "solid-js";
-import { createAutosaveTimer, removeLocalDraft } from "./local-draft";
+import { createAutosaveTimer } from "./local-draft";
 
-export { removeLocalDraft };
 export type DocumentSavePhase = "idle" | "dirty" | "saving" | "saved" | "conflict" | "failed";
 
 export function createAutosave<T = unknown>(
@@ -52,9 +51,6 @@ export function createAutosave<T = unknown>(
             ? { phase: "saving", error: "", wasEditing: true }
             : { phase: "dirty", error },
       );
-    },
-    markSaving(wasEditing = untrack(editing)) {
-      setStatus({ phase: "saving", error: "", wasEditing });
     },
     async run(key: string, payload: T, task: (wasEditing: boolean) => Promise<void>) {
       if (inFlight.has(key)) return;

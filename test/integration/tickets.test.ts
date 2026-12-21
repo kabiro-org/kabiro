@@ -74,7 +74,6 @@ test(
           state: "inbox",
         });
         const partial = await tickets.save(owned.userID, ticketID, {
-          commandId: uid(),
           expectedVersion: 1,
           requirementRevisionId: null,
           title: "Inline",
@@ -83,7 +82,6 @@ test(
         });
         expect(partial.requirementRevisionId).toBeNull();
         const complete = await tickets.save(owned.userID, ticketID, {
-          commandId: uid(),
           expectedVersion: 2,
           requirementRevisionId: null,
           title: "Inline",
@@ -94,7 +92,6 @@ test(
         if (!revID) throw new Error("Expected revision");
         await expect(
           tickets.followUp(owned.userID, ticketID, {
-            commandId: uid(),
             requirementRevisionId: revID,
           }),
         ).rejects.toThrow("delivered Ticket");

@@ -212,7 +212,7 @@ test(
         database,
         f.changeID,
         f.userID,
-        { kind: "change-start", commandId: uid() },
+        { kind: "change-start" },
         { model: buildModelID },
       );
       const [commit, reviewID] = [h.sha("d"), uid()];
@@ -245,7 +245,7 @@ test(
         return inp;
       };
       const comment = (kind: "comment" | "thread", body: string) =>
-        review.create(f.changeID, f.userID, { commandId: uid(), kind, body });
+        review.create(f.changeID, f.userID, { kind, body });
 
       try {
         const current = await up("current.txt", enc("Owned exact evidence"));
@@ -290,7 +290,7 @@ test(
         const corr = await review.dispatch(
           f.changeID,
           f.userID,
-          { commandId: uid(), feedback: fb },
+          { feedback: fb },
           async (tx, text, commandId) => {
             const prepared = await prepareBuildRunIn(
               database,

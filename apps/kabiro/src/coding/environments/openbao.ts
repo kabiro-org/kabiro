@@ -6,7 +6,6 @@ import {
 } from "../../platform/secrets/openbao";
 
 export type StoredEnvironment = {
-  commandID: string;
   fingerprint?: string | undefined;
   bundle: EnvironmentBundle;
 };

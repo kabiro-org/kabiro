@@ -194,7 +194,7 @@ export function ReleaseSettings(props: {
 
   const submitPublish = (commitSHA: string | null) => {
     if (!commitSHA || !untrack(() => Boolean(publishReady() && version() && !versionErr()))) return;
-    const [ver, relNotes, commandID] = [version(), notes(), crypto.randomUUID()];
+    const [ver, relNotes] = [version(), notes()];
     ask(
       t("settingsOps.releaseConfirmPublishTitle", { version: ver }),
       t("settingsOps.releaseConfirmPublishWarning"),
@@ -203,7 +203,7 @@ export function ReleaseSettings(props: {
       async () => {
         await rpc.publishProjectRelease({
           id: props.projectID,
-          input: { version: ver, commitSHA, notes: relNotes, commandID },
+          input: { version: ver, commitSHA, notes: relNotes },
         });
         setVersion("");
         setNotes("");
@@ -224,7 +224,6 @@ export function ReleaseSettings(props: {
       },
     );
   const rotateGrant = (id: string, grantName: string) => {
-    const commandID = crypto.randomUUID();
     ask(
       t("settingsOps.releaseRotateConfirmTitle", { name: grantName }),
       t("settingsOps.releaseRotateConfirmDesc"),
@@ -234,7 +233,6 @@ export function ReleaseSettings(props: {
         const res = await rpc.rotateReleaseAccess({
           projectId: props.projectID,
           id,
-          input: commandID,
         });
         setCredential({ ...res, revealed: false });
         return undefined;
@@ -562,7 +560,7 @@ export function ReleaseSettings(props: {
             run(async () => {
               const res = await rpc.createReleaseAccess({
                 id: props.projectID,
-                input: { commandID: crypto.randomUUID(), name: name(), scope: scope() },
+                input: { name: name(), scope: scope() },
               });
               setCredential({ ...res, revealed: false });
               setName("");

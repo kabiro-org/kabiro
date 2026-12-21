@@ -35,7 +35,6 @@ const (
 )
 
 var (
-	CommandIDPattern              = protocol.UUIDPattern
 	blockedProtectedPrefixes      = []string{"LD_", "DYLD_", "KABIRO_", "KUBERNETES_", "OPENCODE_"}
 	blockedProtectedNames         = []string{"PATH", "HOME", "SHELL", "USER", "IFS", "ENV", "BASH_ENV", "CDPATH", "ENV_SUPATH"}
 	blockedLanguageLoaderPrefixes = []string{"LD_", "DYLD_", "BUN_INSPECT", "BUN_CONFIG"}

@@ -443,24 +443,21 @@ export function createAgentController(
   };
 
   async function pollOnce(
-    run: ActiveRun,
     intent: BuildIntent,
     client: ReturnType<typeof createAttemptOpenCodeClient>,
     signal: AbortSignal,
   ): Promise<MonitorResult | "continue" | "running" | "inactive"> {
     const work = await observeOpenCodeWork(client, intent.sessionID);
     const orphaned = !work.sessionsRunning && !work.unknownShell && work.shells.length > 0;
-    const [, messages] = await Promise.all([
-      usageJournal.drain(run.id, client, intent.sessionID, work.sessionIDs).catch(() => {}),
+    const messages =
       !work.running || orphaned
-        ? readOpenCodeInputMessages(
+        ? await readOpenCodeInputMessages(
             client,
             intent.sessionID,
             intent.promptID,
             AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
           )
-        : null,
-    ]);
+        : null;
     if (!messages) return work.running ? "running" : "inactive";
     const outcome = classifyAgentTurn(messages.data, intent.promptID, false);
     if (!work.running) {
@@ -511,7 +508,7 @@ export function createAgentController(
     const state = { lastObservedAt: performance.now(), inactive: 0 };
     const stepOnce = async () => {
       try {
-        const step = await pollOnce(run, intent, client, signal);
+        const step = await pollOnce(intent, client, signal);
         state.lastObservedAt = performance.now();
         if (step === "continue" || typeof step === "object") return step;
         state.inactive = step === "running" ? 0 : state.inactive + 1;
@@ -908,9 +905,8 @@ export function createAgentController(
       },
     };
   };
-  const startIn = (commandId: string, codingReasoning?: CodingReasoning): BuildRunInput => ({
+  const startIn = (codingReasoning?: CodingReasoning): BuildRunInput => ({
     kind: "change-start",
-    commandId,
     ...(codingReasoning && { codingReasoning }),
   });
   const directBuild = (changeID: string, userID: string, input: BuildRunInput) =>
@@ -974,20 +970,15 @@ export function createAgentController(
       }
       return launched;
     },
-    start: (
-      changeID: string,
-      userID: string,
-      commandId: string,
-      codingReasoning?: CodingReasoning,
-    ) => directBuild(changeID, userID, startIn(commandId, codingReasoning)),
+    start: (changeID: string, userID: string, codingReasoning?: CodingReasoning) =>
+      directBuild(changeID, userID, startIn(codingReasoning)),
     admitStartIn: async (
       tx: DbExecutor,
       changeID: string,
       userID: string,
-      commandId: string,
       codingReasoning?: CodingReasoning,
     ) => {
-      const staged = await stageBuildIn(tx, changeID, userID, startIn(commandId, codingReasoning));
+      const staged = await stageBuildIn(tx, changeID, userID, startIn(codingReasoning));
       return {
         turn: { id: staged.turnId },
         commit: staged.commit,

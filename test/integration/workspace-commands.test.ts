@@ -9,7 +9,6 @@ import {
   type RuntimeHub,
   RuntimeParentOperationError,
 } from "../../apps/kabiro/src/coding/runtime/hub";
-import { createWorkspaceCommands } from "../../apps/kabiro/src/coding/workspace/commands";
 import { createDeveloperIDEEdge } from "../../apps/kabiro/src/coding/workspace/developer-ide-edge";
 import { createDeveloperIDERuntime } from "../../apps/kabiro/src/coding/workspace/developer-ide-runtime";
 import {
@@ -40,12 +39,11 @@ const noCompute = async (): Promise<never> => {
 };
 
 test(
-  "Workspace shell commands, IDE edge grants, pause route, and SSH SSO identity policy",
+  "Workspace IDE edge grants, pause route, and SSH SSO identity policy",
   () =>
     withOwnedResource(substrateFixture, (f) =>
       withTempDir("kabiro-ide-int-", async (bundleDir) => {
         const sql = f.database.client;
-        const guest = await seedDeveloper(sql, f.projectID, f.userID, { name: "Guest" });
         const actor = await f.createdActor();
         const store = createMockSubstrateStore(f.config.runtime, { onCreateActor: () => actor });
         const b = store.bucket(f.atespace);
@@ -55,8 +53,6 @@ test(
         const runtime = await f.controller(store.call);
         await sql`UPDATE kabiro.workspace SET actor_uid=${actor.metadata.uid}::uuid WHERE id=${f.attemptID}`;
         await runtime.start(f.projectID, f.userID);
-        const native = new Map<string, Record<string, unknown>>();
-        let pushEvent: ((m: unknown) => void) | undefined;
         const fakeActor = Bun.serve({
           port: 0,
           hostname: "127.0.0.1",
@@ -67,47 +63,20 @@ test(
               return new Response(
                 new ReadableStream({
                   start(c) {
-                    pushEvent = (m) => c.enqueue(enc.encode(`data: ${JSON.stringify(m)}\n\n`));
-                    pushEvent({
+                    const send = (m: unknown) =>
+                      c.enqueue(enc.encode(`data: ${JSON.stringify(m)}\n\n`));
+                    send({
                       type: "hello",
                       channels: [
                         { name: "source", kind: "source" },
                         { name: "ide", kind: "ide" },
                       ],
                     });
-                    pushEvent({ type: "status", phase: "ready" });
+                    send({ type: "status", phase: "ready" });
                   },
                 }),
                 { headers: { "content-type": "text/event-stream" } },
               );
-            }
-            if (u.pathname === "/operation" && req.method === "POST") {
-              const m = (await req.json()) as {
-                operationId: string;
-                action: string;
-                data: string;
-              };
-              const input = JSON.parse(m.data) as Record<string, unknown>;
-              const id = String(input["id"]);
-              if (m.action === "command-start")
-                native.set(id, {
-                  id,
-                  digest: input["digest"] ?? "0".repeat(64),
-                  state: "running",
-                  pid: 123,
-                  startedAt: new Date().toISOString(),
-                  stdoutFrom: 0,
-                  stderrFrom: 0,
-                  stdoutNext: 0,
-                  stderrNext: 0,
-                  outputLost: false,
-                });
-              return Response.json({
-                type: "operation-response",
-                operationId: m.operationId,
-                action: m.action,
-                data: JSON.stringify(native.get(id)),
-              });
             }
             return new Response("not found", { status: 404 });
           },
@@ -125,38 +94,8 @@ test(
         for (let i = 0; i < 20 && !f.hub.ready(f.attemptID); i++) await Bun.sleep(10);
         await sql`UPDATE kabiro.workspace SET state='ready', ready_at=now() WHERE id=${f.attemptID}`;
 
-        const commands = createWorkspaceCommands(f.database, f.hub, runtime);
         const sources = createWorkspaceSourceController(f.database, f.hub);
         try {
-          const id = uid();
-          expect(
-            await commands.start(f.userID, {
-              requestID: id,
-              workspaceID: f.workspaceID,
-              command: "printf hello",
-              env: {},
-            }),
-          ).toMatchObject({ commandID: id, state: "running", pid: 123 });
-          const snap = Object.assign(native.get(id) ?? {}, {
-            state: "exited",
-            exitCode: 0,
-            stdout: Buffer.from("hello world").toString("base64"),
-            stdoutNext: 11,
-          });
-          pushEvent?.({ type: "command-state", commandCount: 0, data: JSON.stringify(snap) });
-          await Bun.sleep(20);
-          expect(
-            await commands.read(f.userID, { commandID: id, stdout: 0, stderr: 0 }),
-          ).toMatchObject({ state: "exited", exitCode: 0, stdout: "hello world" });
-          await expect(
-            commands.start(guest, {
-              requestID: uid(),
-              workspaceID: f.workspaceID,
-              command: "whoami",
-              env: {},
-            }),
-          ).rejects.toThrow("Workspace not found");
-
           await writeFile(
             join(bundleDir, "index.html"),
             "<html><head></head><body>ok</body></html>",
@@ -279,7 +218,6 @@ test(
           }
         } finally {
           await fakeActor.stop(true);
-          await commands.close();
           await sources.close();
         }
       }),

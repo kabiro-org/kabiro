@@ -113,12 +113,10 @@ func (w *BoundedWriter) String() string  { w.mu.Lock(); defer w.mu.Unlock(); ret
 func (w *BoundedWriter) Truncated() bool { w.mu.Lock(); defer w.mu.Unlock(); return w.truncated }
 
 type TailBuffer struct {
-	Data  []byte
-	Total uint64
+	Data []byte
 }
 
 func (t *TailBuffer) Append(data []byte, maxBytes int) {
-	t.Total += uint64(len(data))
 	if maxBytes <= 0 {
 		t.Data = nil
 		return
@@ -132,15 +130,4 @@ func (t *TailBuffer) Append(data []byte, maxBytes int) {
 		copy(t.Data, t.Data[excess:])
 		t.Data = t.Data[:maxBytes]
 	}
-}
-
-func (t *TailBuffer) Read(cursor, maxChunk uint64) (chunk []byte, from, next uint64, lost bool) {
-	start := t.Total - uint64(len(t.Data))
-	lost = cursor < start
-	cursor = min(max(cursor, start), t.Total)
-	end := t.Total
-	if maxChunk > 0 {
-		end = min(end, cursor+maxChunk)
-	}
-	return append([]byte(nil), t.Data[cursor-start:end-start]...), cursor, end, lost
 }

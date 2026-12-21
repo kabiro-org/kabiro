@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/client";
 import { project } from "#db/schema";
@@ -8,7 +7,6 @@ import {
   projectImportURL,
   projectSetupCreate,
 } from "#domain/project";
-import { formatUuidV5 } from "#domain/schema-primitives";
 import { type createForgejoClient, ForgeConflictError } from "#forge/forge";
 import { CommandError } from "../../shared/command-error";
 import { commitProjectRegistrationIn, requireSystemManagerIn } from "../access/authority";
@@ -29,9 +27,6 @@ export type SetupCreateProjectIn = (
     createdBy: string;
   },
 ) => Promise<unknown>;
-
-const deterministicUUID = (scope: string, userID: string, commandID: string) =>
-  formatUuidV5(createHash("sha256").update(`${scope}:${userID}:${commandID}`).digest());
 
 function formatSetupFailure(error: unknown, kind: "starter" | "import"): string {
   if (error instanceof CommandError) return error.message;
@@ -80,17 +75,6 @@ export function createProjectSetupController(options: {
   onCreated(projectID: string, userID: string): Promise<void>;
 }) {
   const { db } = options.database;
-  const selectCommitted = (target: Pick<Database["db"], "select">, projectID: string) =>
-    target
-      .select({
-        id: project.id,
-        name: project.name,
-        slug: project.slug,
-        kind: project.repositoryKind,
-      })
-      .from(project)
-      .where(eq(project.id, projectID))
-      .limit(1);
   const toView = (
     row: { id: string; name: string; slug: string; kind: string | null },
     fallback: "starter" | "import",
@@ -179,10 +163,8 @@ export function createProjectSetupController(options: {
           "Access tokens are only used when importing a repository.",
         );
 
-      const setupID = deterministicUUID("project-setup-id", userID, value.commandID);
-      const projectID = deterministicUUID("project-setup-project", userID, value.commandID);
-      const [replayed] = await selectCommitted(db, projectID);
-      if (replayed) return toView(replayed, value.kind);
+      const setupID = crypto.randomUUID();
+      const projectID = crypto.randomUUID();
       await assertSlugAvailable(value.slug);
 
       try {
@@ -190,10 +172,8 @@ export function createProjectSetupController(options: {
           { setupID, slug: value.slug, kind: value.kind, sourceURL },
           value.importToken,
         );
-        const committed = await db.transaction(async (tx) => {
+        await db.transaction(async (tx) => {
           await requireSystemManagerIn(tx, userID);
-          const [existing] = await selectCommitted(tx, projectID);
-          if (existing) return existing;
           const repositoryUrl = new URL(
             `${encodeURIComponent(options.forgeOwner)}/${encodeURIComponent(value.slug)}`,
             `${options.forgeOrigin}/`,
@@ -220,20 +200,14 @@ export function createProjectSetupController(options: {
               },
             },
           );
-          return undefined;
         });
-        if (committed) return toView(committed, value.kind);
         await options.onCreated(projectID, userID);
         return toView(
           { id: projectID, name: value.name, slug: value.slug, kind: value.kind },
           value.kind,
         );
       } catch (error) {
-        if (isUniqueViolation(error)) {
-          const [existing] = await selectCommitted(db, projectID);
-          if (existing) return toView(existing, value.kind);
-          await assertSlugAvailable(value.slug);
-        }
+        if (isUniqueViolation(error)) await assertSlugAvailable(value.slug);
         logFailure("Project setup failed", error, {
           userId: userID,
           projectId: projectID,

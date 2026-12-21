@@ -74,7 +74,6 @@ export async function monitoringFixture(
     const source = await addSource("project");
     const saved = await controller.save(projectId, userId, {
       id: hookId,
-      commandId: uid(),
       expectedVersion: 0,
       name: "Owned Autofix",
       connectionIds: [source.id],

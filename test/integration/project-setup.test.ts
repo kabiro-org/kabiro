@@ -39,7 +39,7 @@ test(
           admin: true,
         });
 
-        // 1. Starter project creation & commandID replay.
+        // 1. Starter project creation & duplicate slug rejection.
         await withTempDir("kabiro-setup-test-", async (dir) => {
           const configPath = join(dir, "native.json");
           await writeFile(
@@ -93,16 +93,13 @@ test(
               },
             });
             const req = {
-              commandID: uid(),
               name: "Demo App",
               slug: "demo-app",
               kind: "starter" as const,
             };
             const created = await controller.create(adminID, req);
-            expect([created.projectID, (await controller.create(adminID, req)).projectID]).toEqual([
-              createdProjectID,
-              created.projectID,
-            ]);
+            expect(created.projectID).toBe(createdProjectID);
+            await expect(controller.create(adminID, req)).rejects.toThrow("slug already exists");
           } finally {
             cleanupCatalog();
           }
@@ -188,7 +185,6 @@ test(
           updatedBy: adminID,
         });
         const envInput = {
-          commandID: uid(),
           version: 0,
           variables: [
             { name: "API_KEY", value: "secret-runtime-value", runtime: true, verification: false },
@@ -212,12 +208,10 @@ test(
           environments.save(projectID, adminID, "development", {
             ...envInput,
             version: 1,
-            commandID: uid(),
           }),
           environments.save(projectID, adminID, "development", {
             ...envInput,
             version: 1,
-            commandID: uid(),
           }),
         ]);
         expect(race.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);

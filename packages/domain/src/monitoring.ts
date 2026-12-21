@@ -15,7 +15,6 @@ export const defaultInputInstructions =
   "Understand incoming requests for this Project. Consult the connected sources and relevant Project knowledge, check existing Tickets, and prepare a clear Ticket with grounded requirements and testable acceptance criteria. Do not invent missing context or start implementation.";
 
 export const monitoringSave = z.strictObject({
-  commandId: z.uuid(),
   id: z.uuid(),
   expectedVersion: nonNegInt,
   name: trimmed(100),
@@ -28,7 +27,7 @@ export const monitoringSave = z.strictObject({
   enabled: z.boolean(),
 });
 
-export const monitoringChange = z.strictObject({ commandId: z.uuid(), expectedVersion: posInt });
+export const monitoringChange = z.strictObject({ expectedVersion: posInt });
 
 export type MonitoringView = {
   canManage: boolean;

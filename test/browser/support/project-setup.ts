@@ -37,21 +37,18 @@ export function nativePreparationReadiness(): SetupTaskView[] {
     ...readyTasks.map((task) => ({
       task,
       state: "ready" as const,
-      commandID: crypto.randomUUID(),
       operationID: null,
       failure: null,
     })),
     {
       task: "wiki",
       state: "running",
-      commandID: crypto.randomUUID(),
       operationID: crypto.randomUUID(),
       failure: null,
     },
     {
       task: "main-preview",
       state: "failed",
-      commandID: crypto.randomUUID(),
       operationID: null,
       failure: "Project preparation failed. Check the saved commands, then retry Main Preview.",
     },

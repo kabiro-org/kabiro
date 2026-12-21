@@ -59,7 +59,7 @@ export async function technicalPlanningOutstandingIn(
 export async function saveTechnicalDesignIn(
   db: DbExecutor,
   input: {
-    id: string;
+    id?: string;
     ticketID: string;
     userID: string;
     base: TechnicalPlanningBase;
@@ -67,7 +67,8 @@ export async function saveTechnicalDesignIn(
     citations: z.infer<typeof sourceCitationInput>[];
     turnID?: string;
   },
-) {
+): Promise<string> {
+  const id = input.id ?? crypto.randomUUID();
   const [savedTicket] = await db
     .select({
       projectID: ticket.projectId,
@@ -86,11 +87,6 @@ export async function saveTechnicalDesignIn(
       "conflict",
       "Shorten the technical design before saving. Your draft is retained.",
     );
-  const [replay] = await db
-    .select({ id: ticketRevision.id })
-    .from(ticketRevision)
-    .where(eq(ticketRevision.id, input.id));
-  if (replay) return;
   const latestRows = await db
     .selectDistinctOn([ticketRevision.kind], {
       kind: ticketRevision.kind,
@@ -132,7 +128,7 @@ export async function saveTechnicalDesignIn(
     );
   }
   await db.insert(ticketRevision).values({
-    id: input.id,
+    id,
     ticketId: input.ticketID,
     kind: "technical_design",
     requirementRevisionId: input.base.requirementRevisionId,
@@ -152,4 +148,5 @@ export async function saveTechnicalDesignIn(
       conversation: true,
     }),
   );
+  return id;
 }

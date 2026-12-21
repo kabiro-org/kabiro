@@ -441,7 +441,7 @@ export function createChatCommands(deps: {
             change.id,
             await rpc.startCoding({
               id: change.id,
-              input: { commandId: crypto.randomUUID() },
+              input: {},
             }),
           );
           await reads.refreshLifecycleState();

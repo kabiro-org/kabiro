@@ -55,7 +55,6 @@ test(
       });
       const connectionID = uid();
       const base = {
-        commandID: uid(),
         connectionID,
         version: 0,
         provider: "openai" as const,
@@ -68,16 +67,12 @@ test(
         [1, true, false],
       );
       discovered = [];
-      const next = { ...base, version: 1, commandID: uid(), apiKey: "secret-2" };
-      const race = await Promise.allSettled([
-        ctrl.save(manager, next),
-        ctrl.save(manager, { ...next, commandID: uid() }),
-      ]);
+      const next = { ...base, version: 1, apiKey: "secret-2" };
+      const race = await Promise.allSettled([ctrl.save(manager, next), ctrl.save(manager, next)]);
       expect(race.map((v) => v.status).sort()).toEqual(["fulfilled", "rejected"]);
       await expect(
         ctrl.save(manager, {
           ...next,
-          commandID: uid(),
           version: 2,
           endpoint: "https://bad.test/v1",
         }),
@@ -87,7 +82,6 @@ test(
         ctrl.selectRole(
           manager,
           {
-            commandID: uid(),
             settingsVersion,
             connectionID,
             role,
@@ -139,7 +133,7 @@ test(
         db,
         owned.changeID,
         owned.userID,
-        { kind: "change-start", commandId: uid() },
+        { kind: "change-start" },
         buildOpts,
       );
       expect(prepared.run.modelId).toBe("personal-model");
@@ -161,7 +155,7 @@ test(
                 db,
                 owned.changeID,
                 owned.userID,
-                { kind: "change-start", commandId: uid() },
+                { kind: "change-start" },
                 buildOpts,
               ),
             ).rejects.toThrow("already owns active Build work");

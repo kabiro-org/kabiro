@@ -213,33 +213,20 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
   ) {
     if (!secrets.configured || !publication.configuredAccess)
       throw new CommandError("unavailable", "Machine access is unavailable");
-    const [existing] = await database.db
-      .select({ username: projectReleaseGrant.username })
-      .from(projectReleaseGrant)
-      .where(
-        and(
-          eq(projectReleaseGrant.projectId, projectID),
-          eq(projectReleaseGrant.id, cmd.commandID),
-        ),
-      )
-      .limit(1);
-    if (existing) {
-      if (replacesID) await revoke(projectID, replacesID);
-      return { id: cmd.commandID, username: existing.username, token: null };
-    }
+    const grantID = crypto.randomUUID();
     const { repository: repo } = await project(projectID);
     const created = await provisionMachineGrant({
       projectID,
       repo,
-      grantID: cmd.commandID,
+      grantID,
       name: cmd.name,
       scope: cmd.scope,
-      username: `fr-${cmd.commandID.replaceAll("-", "")}`,
-      secretKey: `release-access/${projectID}/${cmd.commandID}`,
+      username: `fr-${grantID.replaceAll("-", "")}`,
+      secretKey: `release-access/${projectID}/${grantID}`,
       releaseId: null,
     });
     if (replacesID) await revoke(projectID, replacesID);
-    return { id: cmd.commandID, ...created };
+    return { id: grantID, ...created };
   }
 
   const requireExternal = async (projectID: string, id: string) => {
@@ -286,13 +273,12 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
       withManageLock(userID, projectID, () =>
         createAccessGrant(projectID, externalAccessInput.parse(input), replacesID),
       ),
-    rotateAccess: (userID: string, projectID: string, id: string, commandID: string) =>
+    rotateAccess: (userID: string, projectID: string, id: string) =>
       withManageLock(userID, projectID, async () => {
         const prev = await requireExternal(projectID, id);
         return createAccessGrant(
           projectID,
           externalAccessInput.parse({
-            commandID,
             name: prev.name,
             scope: prev.scope as "git" | "packages",
           }),

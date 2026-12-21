@@ -106,7 +106,6 @@ export function MonitoringSettings(props: {
     if (!props.project || !inputs.data()?.canManage || action.busy()) return;
     action.reset();
     setDraft({
-      commandId: crypto.randomUUID(),
       id: hook?.id ?? crypto.randomUUID(),
       expectedVersion: hook?.version ?? 0,
       name: hook?.name ?? "",
@@ -116,8 +115,7 @@ export function MonitoringSettings(props: {
     });
   };
   const patchDraft = (patch: Partial<MonitoringDraft>) => {
-    if (editable())
-      setDraft((c) => (c ? { ...c, ...patch, commandId: crypto.randomUUID() } : null));
+    if (editable()) setDraft((c) => (c ? { ...c, ...patch } : null));
   };
 
   async function runOp(
@@ -150,7 +148,7 @@ export function MonitoringSettings(props: {
     const data = {
       projectId: project.id,
       id: hook.id,
-      input: { commandId: crypto.randomUUID(), expectedVersion: hook.version },
+      input: { expectedVersion: hook.version },
     };
     void runOp(
       project.id,

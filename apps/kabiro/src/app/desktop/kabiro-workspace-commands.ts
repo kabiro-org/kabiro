@@ -41,10 +41,6 @@ export type KabiroWorkspaceCommandsDependencies = {
   personalDraftKey: () => string;
 };
 
-const cmd = <T extends object>(id: string, input: T) => ({
-  id,
-  input: { commandId: crypto.randomUUID(), ...input },
-});
 const tryStorage = (fn: () => void) => {
   try {
     fn();
@@ -425,8 +421,9 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
         return undefined;
       const res = await mutate(
         async () => {
-          const saved = await rpc.saveTicketDocument(
-            cmd(ticketID, {
+          const saved = await rpc.saveTicketDocument({
+            id: ticketID,
+            input: {
               expectedVersion,
               requirementRevisionId:
                 input.requirementRevisionId === undefined
@@ -435,8 +432,8 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
               title: input.title,
               description: input.description,
               requirement: input.requirement,
-            }),
-          );
+            },
+          });
           if (selectedTicketID() === ticketID)
             void reads.refreshTicketDetail(ticketID).catch(() => undefined);
           return saved;
@@ -450,16 +447,17 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
       const [current, proposal] = [detail(), detail()?.proposal];
       if (current?.ticket.id !== ticketID || !proposal) return undefined;
       const res = await mutate(async () => {
-        const saved = await rpc.saveTicketDocument(
-          cmd(current.ticket.id, {
+        const saved = await rpc.saveTicketDocument({
+          id: current.ticket.id,
+          input: {
             expectedVersion: proposal.base.version,
             requirementRevisionId: proposal.base.revisionId,
             proposalEntryId: proposal.id,
             title: draft.title,
             description: draft.description,
             requirement: draft.requirement,
-          }),
-        );
+          },
+        });
         await reads.refreshTicketDetail(current.ticket.id).catch(() => undefined);
         if (proposal.fullPlanning) {
           windowState.setAgentOpen(true);
@@ -474,9 +472,10 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
       const current = detail();
       if (!current || !permissions.canDevelopProject()) return false;
       const res = await mutate(async () => {
-        await rpc.saveTicketTechnicalDesign(
-          cmd(current.ticket.id, { expectedRevisionId: revisionID, content }),
-        );
+        await rpc.saveTicketTechnicalDesign({
+          id: current.ticket.id,
+          input: { expectedRevisionId: revisionID, content },
+        });
         await reads.refreshTicketDetail(current.ticket.id);
       });
       if (!res.ok && error()) throw new Error(error());
@@ -490,7 +489,7 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
           const value = await rpc.confirmEpicProposal({
             projectId: projectID,
             id: entryID,
-            input: { commandId: crypto.randomUUID(), proposal },
+            input: { proposal },
           });
           if (selectedProjectID() !== projectID) return;
           planning.setSelectedEpicID(value.epicId);
@@ -510,11 +509,10 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
       if (!current || !revision) return;
       const same = () => selectedProjectID() === pid && selectedTicketID() === current.ticket.id;
       await mutate(async () => {
-        const res = await rpc.createTicketFollowUp(
-          cmd(current.ticket.id, {
-            requirementRevisionId: revision.id,
-          }),
-        );
+        const res = await rpc.createTicketFollowUp({
+          id: current.ticket.id,
+          input: { requirementRevisionId: revision.id },
+        });
         if (same()) nav.selectTicket(res.ticketId);
       });
     },
@@ -536,12 +534,13 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
       if (!tk || !projectID) return;
       await mutate(async () => {
         const techID = detail()?.technicalDesigns?.[0]?.id;
-        await rpc.implementTicket(
-          cmd(tk.id, {
+        await rpc.implementTicket({
+          id: tk.id,
+          input: {
             revisionId: revisionID,
             ...(techID ? { technicalDesignRevisionId: techID } : {}),
-          }),
-        );
+          },
+        });
         await Promise.all([
           reads.refreshLifecycleState(),
           reads.refreshTicketDetail(tk.id).catch(() => undefined),
@@ -553,14 +552,15 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
     approveDelivery: (id: string) => void runDelivery(id, () => rpc.approveDelivery(id), true),
     retryReview: async (id: string) => {
       const reviewId = deliveryFor(id)?.reviewId;
-      if (reviewId) await runDelivery(id, () => rpc.retryCandidateReview(cmd(id, { reviewId })));
+      if (reviewId)
+        await runDelivery(id, () => rpc.retryCandidateReview({ id, input: { reviewId } }));
     },
     resumeChecks: async (id: string) => {
       const t0 = deliveryFor(id);
       const [verificationId, runtimeAttemptId] = [t0?.verificationId, t0?.checksRetryAttemptId];
       if (verificationId && runtimeAttemptId)
         await runDelivery(id, () =>
-          rpc.resumeVerification(cmd(id, { verificationId, runtimeAttemptId })),
+          rpc.resumeVerification({ id, input: { verificationId, runtimeAttemptId } }),
         );
     },
   };

@@ -75,7 +75,7 @@ function observeTask(
     state: StepState,
     failure: string | null = null,
     operationID: string | null = live?.operationId ?? null,
-  ): SetupTaskView => ({ task, state, commandID: "", operationID, failure });
+  ): SetupTaskView => ({ task, state, operationID, failure });
 
   if (task === "configuration") return mk(row.configurationReady ? "ready" : "pending");
   const flag = READY_COLUMN[task];
@@ -208,14 +208,13 @@ export function createSetupReadiness(input: {
           return;
         }
         if ((await input.environments.get(projectID, userID, environment)).version > 0) return;
-        const commandID = crypto.randomUUID();
+        const seed = crypto.randomUUID();
         const derive = (field: string) =>
           createHmac("sha256", input.signingKey)
-            .update(`starter:${projectID}:${environment}:${commandID}:${field}`)
+            .update(`starter:${projectID}:${environment}:${seed}:${field}`)
             .digest("hex");
         const pw = derive("postgres");
         await input.environments.save(projectID, userID, environment, {
-          commandID,
           version: 0,
           variables: (
             [

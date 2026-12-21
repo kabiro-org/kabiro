@@ -1,5 +1,5 @@
-import { closePersistentSubstrateBridges } from "../../coding/runtime/substrate-control";
 import { drainNativeOperations } from "../../coding/runtime/substrate-config";
+import { closePersistentSubstrateBridges } from "../../coding/runtime/substrate-control";
 import { createUsageJournal } from "../usage/journal";
 import type { KabiroApplication } from "./application";
 import { logFailure } from "./failure-log";
@@ -78,7 +78,6 @@ export function startKabiroLifecycle(app: KabiroApplication) {
       await Promise.all([
         drainNativeOperations(100_000),
         Promise.all([...running]),
-        app.workspaceCommands.close(),
         app.workspaceSSHGateway.close(),
         app.workspaceSubmission.close(),
         app.monitoringWorker.close(),

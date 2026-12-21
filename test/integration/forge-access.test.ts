@@ -128,7 +128,6 @@ test(
         const mirrors: RepositoryMirror[] = [];
         const targetURL = "https://github.com/team/backup.git";
         const mirrorIn = {
-          commandID: uid(),
           targetURL,
           username: "git-user",
           token: "private-mirror-token",
@@ -183,7 +182,6 @@ test(
         expect(
           (
             await mirrorCtl.remove(actor, mirrorProj, {
-              commandID: uid(),
               remoteName: "remote_mirror_1",
               targetURL,
             })

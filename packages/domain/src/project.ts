@@ -55,7 +55,6 @@ type EnvironmentManifest = z.output<typeof environmentManifest>;
 
 export const environmentWrite = z
   .strictObject({
-    commandID: z.uuid(),
     version: nonNegInt.max(Number.MAX_SAFE_INTEGER - 1),
     variables: z
       .array(variableMetadata.extend({ value: secretValue.optional() }).strict())
@@ -155,7 +154,6 @@ export const releaseContract = z
   });
 
 export const publishRelease = z.strictObject({
-  commandID: z.uuid(),
   commitSHA: sha1Hex,
   version: releaseVersion,
   notes: trimmedOpt(10_000),
@@ -168,7 +166,6 @@ export const releaseArtifact = z.strictObject({
 });
 export type ReleaseArtifact = z.output<typeof releaseArtifact>;
 export const externalAccessInput = z.strictObject({
-  commandID: z.uuid(),
   name: trimmed(100),
   scope: z.enum(["git", "packages"]),
 });
@@ -224,14 +221,12 @@ export const releasePackageOwner = (projectID: string) =>
   `frp-${z.uuid().parse(projectID).replaceAll("-", "")}`;
 
 export const repositoryMirrorCreate = z.strictObject({
-  commandID: z.uuid(),
   targetURL: trimmed(2048),
   username: trimmed(200).regex(/^[^\s:@/\\]+$/),
   token: nonEmpty(4096).regex(/^[^\r\n\0]+$/),
   confirmOverwrite: z.literal(true),
 });
 export const repositoryMirrorRemove = z.strictObject({
-  commandID: z.uuid(),
   remoteName: z.string().regex(/^[a-zA-Z0-9_-]{1,200}$/),
   targetURL: nonEmpty(2048),
 });
@@ -269,7 +264,6 @@ export const projectSetupCreate = z.strictObject({
     .trim()
     .regex(/^[a-z][a-z0-9-]{1,62}$/, "Use 2-63 lowercase letters, numbers, or hyphens."),
   kind: z.enum(["starter", "import"]),
-  commandID: z.uuid(),
   sourceURL: sourceURLSchema.default(""),
   importToken: nonEmpty(8192)
     .refine((v) => !unsafeChars(v))
@@ -301,7 +295,6 @@ export type SetupTask = z.output<typeof setupTask>;
 export type SetupTaskView = {
   task: SetupTask;
   state: "pending" | "running" | "ready" | "failed";
-  commandID: string;
   operationID: string | null;
   failure: string | null;
 };

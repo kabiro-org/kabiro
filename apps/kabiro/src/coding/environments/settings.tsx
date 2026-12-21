@@ -89,7 +89,6 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
     const startScope = untrack(queryScope);
     const isCurrent = () => !saveAction.disposed() && untrack(queryScope) === startScope;
     const input: EnvironmentWrite = {
-      commandID: crypto.randomUUID(),
       version: current.version,
       variables: form.snapshot().variables,
     };

@@ -285,7 +285,6 @@ function SystemModelSettings(props: {
     try {
       const res = await rpc.selectModelRole(
         {
-          commandID: crypto.randomUUID(),
           settingsVersion: cur.settings.version,
           connectionID: selected.connectionID,
           role,
@@ -322,7 +321,6 @@ function SystemModelSettings(props: {
       .run(
         async () => {
           await rpc.saveModelConnection({
-            commandID: crypto.randomUUID(),
             connectionID: d.target?.connectionID ?? crypto.randomUUID(),
             version: d.target?.version ?? 0,
             provider: d.provider,

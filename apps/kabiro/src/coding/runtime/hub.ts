@@ -68,7 +68,6 @@ type ConnectorMessage = {
   exitCode?: number;
   terminalCount?: number;
   terminalBusy?: number;
-  commandCount?: number;
   channels?: Array<{ name?: string; kind?: string }>;
   data?: string;
   error?: string;
@@ -91,7 +90,6 @@ type AttemptRecord = {
   authority?: AttemptAuthority;
   listenURL?: string;
   sseAbort?: AbortController;
-  commandCount?: number;
   processes: Map<string, RuntimeProcessSnapshot>;
   appChannels: Set<string>;
   activity?: {
@@ -153,7 +151,6 @@ export class RuntimeHub {
     string,
     Set<{ send: (ev: RuntimeProcessEvent) => void; close: () => void; accessToken: string }>
   >();
-  readonly #cmdListeners = new Set<(id: string, data: string) => void>();
   readonly #connListeners = new Set<(id: string, ev: RuntimeConnectivityEvent) => void>();
   readonly #sockets = new Map<WS, SocketEntry>();
   readonly #onStatus: (id: string, phase: string, error?: string) => Promise<void>;
@@ -549,10 +546,6 @@ export class RuntimeHub {
         this.#scheduleIdleCheck(id);
         return;
       }
-      case "command-state": {
-        if (isBoundedInt(msg.commandCount, 64)) r.commandCount = msg.commandCount;
-        if (typeof msg.data === "string") for (const l of this.#cmdListeners) l(id, msg.data);
-      }
     }
   }
 
@@ -591,7 +584,6 @@ export class RuntimeHub {
     return !(
       !r?.connected ||
       !a?.terminalsIdle ||
-      (r.commandCount ?? 0) !== 0 ||
       this.#now() - a.terminalObservedAt > 20_000 ||
       this.#now() - a.lastUse < (this.attended(id) ? idleMS : Math.min(quietMS, idleMS)) ||
       r.awakeHTTP > 0
@@ -679,11 +671,6 @@ export class RuntimeHub {
       });
     },
   };
-
-  onCommandState(listener: (id: string, data: string) => void) {
-    this.#cmdListeners.add(listener);
-    return () => void this.#cmdListeners.delete(listener);
-  }
 
   onConnectivityChange(listener: (id: string, ev: RuntimeConnectivityEvent) => void) {
     this.#connListeners.add(listener);

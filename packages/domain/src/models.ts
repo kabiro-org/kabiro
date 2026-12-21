@@ -62,7 +62,6 @@ export type ModelConnectionMetadata = z.output<typeof modelConnectionMetadata>;
 export const modelConnectionWrite = z.strictObject({
   provider: modelProvider,
   endpoint: z.string().max(500).nullable(),
-  commandID: z.uuid(),
   connectionID: z.uuid(),
   version: safeNonNegInt,
   apiKey: trimmed(4096).refine((k) => !/[\r\n\0]/.test(k)),
@@ -109,7 +108,6 @@ export type ModelRole = (typeof modelRoles)[number];
 export const modelRoleConnectionInput = z
   .strictObject({
     connectionID: z.uuid(),
-    commandID: z.uuid(),
     settingsVersion: nonNegInt,
     role: z.enum(modelRoles),
     modelId: modelIdInput,
@@ -122,7 +120,6 @@ export const modelRoleConnectionInput = z
   );
 
 export const modelRoleConnectionCheck = z.object({
-  commandID: z.uuid(),
   state: z.literal("finished"),
   result: modelProbeResult.nullable(),
 });

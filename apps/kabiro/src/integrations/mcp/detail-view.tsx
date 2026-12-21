@@ -61,7 +61,6 @@ export function MCPDetailView(props: {
       const res = await rpc.connectMCP({
         id: props.item.id,
         input: {
-          commandId: crypto.randomUUID(),
           ...(rev.content.authentication === "bearer" && { token: token() }),
         },
       });

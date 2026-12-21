@@ -90,7 +90,6 @@ test("technical revisions, full Planning confirmation, Implement freeze, and Int
             state: "ready",
           });
           const prod = await svc.save(o.userID, tid1, {
-            commandId: uid(),
             expectedVersion: 1,
             requirementRevisionId: null,
             title: "Export invoices",
@@ -119,19 +118,14 @@ test("technical revisions, full Planning confirmation, Implement freeze, and Int
               },
             ],
           };
-          for (let i = 0; i < 2; i++)
-            await db.db.transaction((tx) => saveTechnicalDesignIn(tx, input));
-          const editID = uid();
+          await db.db.transaction((tx) => saveTechnicalDesignIn(tx, input));
           const edited = { ...planningDesign, risks: [...planningDesign.risks, "Updated risk."] };
-          expect(
-            await svc.saveTechnicalDesign(o.userID, tid1, {
-              commandId: editID,
-              expectedRevisionId: id,
-              content: edited,
-            }),
-          ).toEqual({ id: editID });
+          const savedEdit = await svc.saveTechnicalDesign(o.userID, tid1, {
+            expectedRevisionId: id,
+            content: edited,
+          });
           expect((await svc.detail(o.userID, tid1)).technicalDesigns?.map((d) => d.id)).toEqual([
-            editID,
+            savedEdit.id,
           ]);
 
           await db.client`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${o.projectID} AND user_id=${o.userID}`;
@@ -141,7 +135,6 @@ test("technical revisions, full Planning confirmation, Implement freeze, and Int
           });
           await expect(
             svc.saveTechnicalDesign(o.userID, tid1, {
-              commandId: uid(),
               expectedRevisionId: id,
               content: planningDesign,
             }),
@@ -149,7 +142,6 @@ test("technical revisions, full Planning confirmation, Implement freeze, and Int
 
           await db.client`UPDATE kabiro.project_membership SET role='developer' WHERE project_id=${o.projectID} AND user_id=${o.userID}`;
           await svc.save(o.userID, tid1, {
-            commandId: uid(),
             expectedVersion: prod.ticketVersion,
             requirementRevisionId: prod.requirementRevisionId,
             title: "Export invoices",
@@ -192,7 +184,6 @@ test("technical revisions, full Planning confirmation, Implement freeze, and Int
             continuePlanning: (sql, inp) => ctrl.admitTechnicalIn(sql, inp),
           });
           const confirmInput = {
-            commandId: uid(),
             expectedVersion: 1,
             requirementRevisionId: null,
             proposalEntryId: proposal.id,
@@ -206,7 +197,7 @@ test("technical revisions, full Planning confirmation, Implement freeze, and Int
           });
           const [entry] = await db.client<
             { payload: Record<string, unknown> }[]
-          >`SELECT payload FROM kabiro.conversation_entry WHERE payload->>'commandId'=${confirmInput.commandId}`;
+          >`SELECT payload FROM kabiro.conversation_entry WHERE payload->>'commandId'=${confirmed.id}`;
           const design2ID = uid();
           await db.db.transaction((tx) =>
             saveTechnicalDesignIn(tx, {
@@ -250,10 +241,8 @@ test("technical revisions, full Planning confirmation, Implement freeze, and Int
                   }),
                 },
               );
-              const startCmd = uid();
               let prepared: Awaited<ReturnType<typeof prepareBuildRunIn>> | undefined;
               const startIn = {
-                commandID: startCmd,
                 revisionID: must(confirmed.requirementRevisionId),
                 technicalDesignRevisionID: design2ID,
                 admitBuild: async (
@@ -265,7 +254,7 @@ test("technical revisions, full Planning confirmation, Implement freeze, and Int
                     sql,
                     changeID,
                     o.userID,
-                    { kind: "change-start", commandId: startCmd },
+                    { kind: "change-start" },
                     { model: "owned-coding-model" },
                   );
                 },
