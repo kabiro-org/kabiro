@@ -9,10 +9,7 @@ import {
 import { authUser, projectMembership } from "#db/schema";
 import { json } from "./http";
 
-const KEEPALIVE_MS = 25_000;
-const MAX_SSE_PER_USER = 16;
-const MAX_SSE_TOTAL = 1024;
-const REPLAY_BUFFER_SIZE = 256;
+const [KEEPALIVE_MS, MAX_SSE_PER_USER, MAX_SSE_TOTAL] = [25_000, 16, 1024];
 export const SYSTEM_SCOPE_PROJECT_ID = SYSTEM_PROJECT_ID;
 
 export type ReadInvalidationEvent = {
@@ -21,58 +18,49 @@ export type ReadInvalidationEvent = {
   readonly resourceId: string;
 };
 type ReadNotification = ReadInvalidationEvent & { readonly audience: string };
-type RawPayload = { readonly kind: "auth"; readonly userId: string } | ReadNotification;
-
 export type UserAuthority = {
   readonly active: boolean;
   readonly systemManager: boolean;
   readonly projects: ReadonlyMap<string, "developer" | "product-contributor">;
 };
-type ListenClient = {
-  readonly listen: (
-    channel: string,
-    onNotify: (payload: string) => void,
-    onListen?: () => void,
-  ) => Promise<Pick<postgres.ListenMeta, "unlisten">>;
-};
 export type ReadInvalidationHubDatabase =
   | ReturnType<typeof createDatabase>
-  | { readonly client: ListenClient; readonly db?: ReturnType<typeof createDatabase>["db"] };
-export type ReadInvalidationHubOptions = {
-  readonly loadAuthority?: (userID: string) => Promise<UserAuthority>;
-};
+  | {
+      readonly client: {
+        readonly listen: (
+          channel: string,
+          onNotify: (payload: string) => void,
+          onListen?: () => void,
+        ) => Promise<Pick<postgres.ListenMeta, "unlisten">>;
+      };
+      readonly db?: ReturnType<typeof createDatabase>["db"];
+    };
 type Subscriber = {
   readonly userID: string;
   readonly authority: UserAuthority;
-  sendInvalidate(payload: ReadInvalidationEvent, seq: number): void;
+  send(chunk: string): void;
   close(): void;
 };
 
-const sse = (id: number, event: string, data: string) =>
-  `id: ${id}\nevent: ${event}\ndata: ${data}\n\n`;
-const toEvent = (n: ReadNotification): ReadInvalidationEvent => ({
-  projectId: n.projectId,
-  scope: n.scope,
-  resourceId: n.resourceId,
-});
-
-function isAuthorized(userID: string, authority: UserAuthority, event: ReadNotification): boolean {
-  if (!authority.active) return false;
-  if (event.projectId === SYSTEM_SCOPE_PROJECT_ID)
-    return event.audience === "shared" || event.audience === userID;
-  if (event.scope === "projects" && event.audience === userID) return true;
-  const role = authority.projects.get(event.projectId);
-  if (!authority.systemManager && role === undefined) return false;
-  if (event.audience === "shared") return true;
-  if (event.audience === "developer") return authority.systemManager || role === "developer";
-  return event.audience === userID;
+function isAuthorized(userID: string, auth: UserAuthority, e: ReadNotification): boolean {
+  if (!auth.active) return false;
+  if (e.projectId === SYSTEM_SCOPE_PROJECT_ID)
+    return e.audience === "shared" || e.audience === userID;
+  if (e.scope === "projects" && e.audience === userID) return true;
+  const role = auth.projects.get(e.projectId);
+  if (!auth.systemManager && role === undefined) return false;
+  return e.audience === "shared"
+    ? true
+    : e.audience === "developer"
+      ? auth.systemManager || role === "developer"
+      : e.audience === userID;
 }
 
 async function loadUserAuthority(
   db: ReturnType<typeof createDatabase>["db"],
   userID: string,
 ): Promise<UserAuthority> {
-  const [[access], memberships] = await Promise.all([
+  const [[access], rows] = await Promise.all([
     db
       .select({ disabledAt: authUser.disabledAt, administratorSince: authUser.administratorSince })
       .from(authUser)
@@ -86,11 +74,13 @@ async function loadUserAuthority(
   return {
     active,
     systemManager: active && Boolean(access?.administratorSince),
-    projects: new Map(memberships.map((r) => [r.projectId, r.role])),
+    projects: new Map(rows.map((r) => [r.projectId, r.role])),
   };
 }
 
-function parsePayload(raw: string): RawPayload | undefined {
+function parseNotification(
+  raw: string,
+): { readonly kind: "auth"; readonly userId: string } | ReadNotification | undefined {
   try {
     const d = JSON.parse(raw) as Record<string, unknown>;
     if (!d || typeof d !== "object") return undefined;
@@ -104,13 +94,12 @@ function parsePayload(raw: string): RawPayload | undefined {
 
 export function createReadInvalidationHub(
   database: ReadInvalidationHubDatabase,
-  options: ReadInvalidationHubOptions = {},
+  options: { readonly loadAuthority?: (userID: string) => Promise<UserAuthority> } = {},
 ) {
   const subscribers = new Map<string, Set<Subscriber>>();
-  const replayBuffer: Array<{ seq: number; event: ReadNotification }> = [];
   let listenMeta: Pick<postgres.ListenMeta, "unlisten"> | undefined;
   let starting: Promise<void> | undefined;
-  let [listening, closed, eventSeq, totalSubscribers] = [false, false, 0, 0];
+  let [listening, closed, totalSubscribers] = [false, false, 0];
 
   const gate = (userID: string) =>
     closed
@@ -119,30 +108,25 @@ export function createReadInvalidationHub(
           (subscribers.get(userID)?.size ?? 0) >= MAX_SSE_PER_USER
         ? json({ error: "Too many active event streams" }, 429)
         : undefined;
-
   const closeAll = () => {
     for (const set of [...subscribers.values()]) for (const sub of [...set]) sub.close();
   };
 
   function handleNotification(raw: string) {
     if (closed) return;
-    const parsed = parsePayload(raw);
-    if (!parsed) return;
-    if ("kind" in parsed) {
-      for (const sub of [...(subscribers.get(parsed.userId) ?? [])]) sub.close();
+    const ev = parseNotification(raw);
+    if (!ev) return;
+    if ("kind" in ev) {
+      for (const sub of [...(subscribers.get(ev.userId) ?? [])]) sub.close();
       return;
     }
-    const seq = ++eventSeq;
-    replayBuffer.push({ seq, event: parsed });
-    if (replayBuffer.length > REPLAY_BUFFER_SIZE) replayBuffer.shift();
-    const payload = toEvent(parsed);
+    const frame = `event: invalidate\ndata: ${JSON.stringify({ projectId: ev.projectId, scope: ev.scope, resourceId: ev.resourceId })}\n\n`;
     const targets =
-      parsed.audience !== "shared" && parsed.audience !== "developer"
-        ? [subscribers.get(parsed.audience)].filter((s): s is Set<Subscriber> => Boolean(s))
+      ev.audience !== "shared" && ev.audience !== "developer"
+        ? [subscribers.get(ev.audience)].filter((s): s is Set<Subscriber> => Boolean(s))
         : subscribers.values();
     for (const set of targets)
-      for (const sub of [...set])
-        if (isAuthorized(sub.userID, sub.authority, parsed)) sub.sendInvalidate(payload, seq);
+      for (const sub of [...set]) if (isAuthorized(sub.userID, sub.authority, ev)) sub.send(frame);
   }
 
   function ensureStarted(): Promise<void> {
@@ -153,11 +137,7 @@ export function createReadInvalidationHub(
       listenMeta = await database.client.listen(INVALIDATION_CHANNEL, handleNotification, () => {
         if (closed) return;
         listening = true;
-        if (connectedOnce) {
-          ++eventSeq;
-          replayBuffer.length = 0;
-          closeAll();
-        }
+        if (connectedOnce) closeAll();
         connectedOnce = true;
       });
       if (closed) {
@@ -190,30 +170,12 @@ export function createReadInvalidationHub(
     if (post) return post;
     if (!authority.active) return json({ error: "Account access is disabled" }, 403);
 
-    const trimmed = request.headers.get("last-event-id")?.trim();
-    const parsedId = trimmed ? Number(trimmed) : NaN;
-    const oldest = replayBuffer[0];
-    const resync = Boolean(
-      trimmed &&
-        (!Number.isSafeInteger(parsedId) ||
-          parsedId <= 0 ||
-          parsedId > eventSeq ||
-          (parsedId < eventSeq && (!oldest || parsedId < oldest.seq - 1))),
-    );
-    const replay =
-      !trimmed || resync || parsedId === eventSeq
-        ? []
-        : replayBuffer
-            .filter((e) => e.seq > parsedId && isAuthorized(userID, authority, e.event))
-            .map((e) => ({ seq: e.seq, payload: toEvent(e.event) }));
-
     const encoder = new TextEncoder();
     let cleanup: (() => void) | undefined;
     const stream = new ReadableStream<Uint8Array>(
       {
         start(controller) {
-          let ended = false;
-          let managed: Subscriber | undefined;
+          let [ended, managed] = [false, undefined as Subscriber | undefined];
           const finish = () => {
             if (ended) return;
             ended = true;
@@ -240,33 +202,18 @@ export function createReadInvalidationHub(
           keepalive.unref?.();
           cleanup = finish;
           if (request.signal.aborted) return finish();
-          managed = {
-            userID,
-            authority,
-            sendInvalidate: (payload, seq) =>
-              !ended && enqueue(sse(seq, "invalidate", JSON.stringify(payload))),
-            close: finish,
-          };
+          managed = { userID, authority, send: (chunk) => !ended && enqueue(chunk), close: finish };
           const set = subscribers.get(userID) ?? new Set<Subscriber>();
           set.add(managed);
           totalSubscribers += 1;
           subscribers.set(userID, set);
           request.signal.addEventListener("abort", finish, { once: true });
-          eventSeq ||= 1;
-          if (resync) {
-            enqueue(sse(eventSeq, "ready", "{}"));
-            enqueue(sse(eventSeq, "resync", '{"reason":"connect"}'));
-          } else {
-            for (const item of replay)
-              enqueue(sse(item.seq, "invalidate", JSON.stringify(item.payload)));
-            enqueue(sse(eventSeq, "ready", "{}"));
-          }
+          enqueue("event: ready\ndata: {}\n\n");
         },
         cancel: () => cleanup?.(),
       },
       { highWaterMark: 64 },
     );
-
     return new Response(stream, {
       status: 200,
       headers: {

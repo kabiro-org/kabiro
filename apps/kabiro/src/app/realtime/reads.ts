@@ -57,92 +57,6 @@ type Observer = {
   flushHidden(): void;
 };
 
-export type PreloadTakeResult<T> =
-  { readonly value: T } | { readonly promise: Promise<T>; readonly controller: AbortController };
-
-type PreloadEntry = {
-  readonly expiresAt: number;
-  readonly value?: unknown;
-  readonly promise?: Promise<unknown>;
-  readonly controller?: AbortController;
-};
-
-export interface PreloadStore {
-  seed<T>(key: string, value: T, freshMs?: number): void;
-  has(key: string): boolean;
-  preload<T>(
-    key: string,
-    run: (signal: AbortSignal) => Promise<T>,
-    freshMs?: number,
-  ): Promise<void>;
-  takeSync<T>(key: string | undefined): T | undefined;
-  take<T>(key: string | undefined): PreloadTakeResult<T> | undefined;
-  clear(): void;
-}
-
-export function createPreloadStore(): PreloadStore {
-  const items = new Map<string, PreloadEntry>();
-  const drop = (k: string) => {
-    items.get(k)?.controller?.abort();
-    items.delete(k);
-  };
-  const put = (k: string, entry: PreloadEntry) => {
-    drop(k);
-    while (items.size >= 16) drop(items.keys().next().value as string);
-    items.set(k, entry);
-  };
-  const fresh = (k: string) => {
-    const e = items.get(k);
-    if (!e) return undefined;
-    if (Date.now() <= e.expiresAt) return e;
-    drop(k);
-    return undefined;
-  };
-
-  return {
-    seed: (k, value, ms = 10_000) => put(k, { value, expiresAt: Date.now() + ms }),
-    has: (k) => Boolean(fresh(k)),
-    preload(k, run, ms = 10_000) {
-      if (typeof window === "undefined" || fresh(k)) return Promise.resolve();
-      const controller = new AbortController();
-      const promise = run(controller.signal).then(
-        (value) => {
-          if (items.get(k)?.controller === controller)
-            items.set(k, { value, expiresAt: Date.now() + ms });
-          return value;
-        },
-        (cause) => {
-          if (items.get(k)?.controller === controller) items.delete(k);
-          throw cause;
-        },
-      );
-      put(k, { promise, controller, expiresAt: Date.now() + ms });
-      return promise.then(
-        () => undefined,
-        () => undefined,
-      );
-    },
-    takeSync<T>(k: string | undefined): T | undefined {
-      const e = k ? fresh(k) : undefined;
-      if (!k || !e || e.promise) return undefined;
-      items.delete(k);
-      return e.value as T;
-    },
-    take<T>(k: string | undefined): PreloadTakeResult<T> | undefined {
-      const e = k ? fresh(k) : undefined;
-      if (!k || !e) return undefined;
-      items.delete(k);
-      return e.promise && e.controller
-        ? { promise: e.promise as Promise<T>, controller: e.controller }
-        : { value: e.value as T };
-    },
-    clear() {
-      for (const e of items.values()) e.controller?.abort();
-      items.clear();
-    },
-  };
-}
-
 export type KabiroReadsContextValue = {
   subscribe(
     source: Accessor<ReadSource>,
@@ -152,7 +66,6 @@ export type KabiroReadsContextValue = {
   retry(): void;
   connection: Accessor<ReadConnectionState>;
   online: Accessor<boolean>;
-  preloads: PreloadStore;
   markNeedsAuth(): void;
   reconnectNow(): void;
 };
@@ -180,21 +93,34 @@ const isOnline = () => typeof navigator === "undefined" || navigator.onLine !== 
 export const browserOnline: Accessor<boolean> = () =>
   useContext(KabiroReads)?.online() ?? isOnline();
 
-const parseJson = (raw: unknown): Record<string, unknown> | undefined => {
+const parseInvalidation = (raw: unknown): InvalidationPayload | undefined => {
   if (typeof raw !== "string") return undefined;
   try {
-    const p: unknown = JSON.parse(raw);
-    return p && typeof p === "object" ? (p as Record<string, unknown>) : undefined;
-  } catch {
-    return undefined;
-  }
+    const p = JSON.parse(raw) as Record<string, unknown> | null;
+    if (
+      p &&
+      typeof p["projectId"] === "string" &&
+      typeof p["scope"] === "string" &&
+      typeof p["resourceId"] === "string"
+    )
+      return { projectId: p["projectId"], scope: p["scope"], resourceId: p["resourceId"] };
+  } catch {}
+  return undefined;
 };
 
-export function createKabiroReadsContext(options: {
-  userId?: string | Accessor<string | undefined>;
-  preloads?: PreloadStore;
-}): KabiroReadsContextValue {
-  const preloads = options.preloads ?? createPreloadStore();
+const probeSessionIdentity = (signal: AbortSignal) =>
+  fetch("/api/auth/get-session", { credentials: "same-origin", signal })
+    .then(async (r) => {
+      if (r.status === 401 || r.status === 403) return "unauth";
+      if (!r.ok) return undefined;
+      const b = (await r.json()) as { user?: { id?: unknown } | null } | null;
+      return !b?.user ? "unauth" : typeof b.user.id === "string" ? b.user.id : "";
+    })
+    .catch(() => undefined);
+
+export function createKabiroReadsContext(
+  options: { userId?: string | Accessor<string | undefined> } = {},
+): KabiroReadsContextValue {
   const [connection, setConnection] = createSignal<ReadConnectionState>({ name: "connecting" });
   const [online, setOnline] = createSignal(isOnline());
   const observers = new Set<Observer>();
@@ -209,7 +135,6 @@ export function createKabiroReadsContext(options: {
   const markNeedsAuth = () => {
     needsAuth = true;
     authId = undefined;
-    preloads.clear();
     stopStream?.();
     setConnection({ name: "needs-auth" });
   };
@@ -234,6 +159,20 @@ export function createKabiroReadsContext(options: {
         stream = undefined;
       }
     };
+    const handleProbeResult = (probe: AbortController, res: string | undefined) => {
+      if (authProbe === probe) authProbe = undefined;
+      if (!active() || probe.signal.aborted) return;
+      if (res === "unauth") return markNeedsAuth();
+      if (res) {
+        if (authId !== undefined && authId !== res) resyncAll();
+        authId = res;
+      }
+      setConnection({ name: "error", reason: "stream-closed" });
+      if (document.hidden || !isOnline()) return;
+      const next = nextReconnectDelayMs(delayMs);
+      delayMs = next.nextBaseMs;
+      timer = setTimeout(connect, next.delayMs);
+    };
 
     const connect = () => {
       if (!active() || typeof EventSource === "undefined") return;
@@ -241,57 +180,21 @@ export function createKabiroReadsContext(options: {
       setConnection({ name: "connecting" });
       const cur = new EventSource("/api/events/invalidation", { withCredentials: true });
       stream = cur;
-      let [sawId, skipConnectResync] = [false, false];
 
-      cur.addEventListener("ready", (ev) => {
+      cur.addEventListener("ready", () => {
         if (!active(cur)) return;
         delayMs = RECONNECT_MIN_MS;
         setConnection({ name: "connected" });
-        const needsResync = everConnected && !sawId;
-        if ((ev as MessageEvent).lastEventId) sawId = true;
-        skipConnectResync = needsResync;
+        const reconnect = everConnected;
         everConnected = true;
-        if (needsResync) resyncAll();
+        if (reconnect) resyncAll();
       });
-      cur.addEventListener("resync", (ev) => {
-        if (!active(cur)) return;
-        if ((ev as MessageEvent).lastEventId) sawId = true;
-        const skip =
-          skipConnectResync && parseJson((ev as MessageEvent).data)?.["reason"] === "connect";
-        skipConnectResync = false;
-        if (!skip) resyncAll();
-      });
+      cur.addEventListener("resync", () => active(cur) && resyncAll());
       cur.addEventListener("invalidate", (ev) => {
-        if (!active(cur) || !(ev instanceof MessageEvent)) return;
-        if (ev.lastEventId) sawId = true;
-        const p = parseJson(ev.data);
-        if (
-          !p ||
-          typeof p["projectId"] !== "string" ||
-          typeof p["scope"] !== "string" ||
-          typeof p["resourceId"] !== "string"
-        )
-          return;
-        const payload = {
-          projectId: p["projectId"],
-          scope: p["scope"],
-          resourceId: p["resourceId"],
-        };
-        for (const obs of observers) if (obs.matches(payload)) obs.invalidate();
+        const payload =
+          active(cur) && ev instanceof MessageEvent ? parseInvalidation(ev.data) : undefined;
+        if (payload) for (const obs of observers) if (obs.matches(payload)) obs.invalidate();
       });
-      const scheduleRetry = () => {
-        if (document.hidden || !isOnline()) return;
-        const next = nextReconnectDelayMs(delayMs);
-        delayMs = next.nextBaseMs;
-        timer = setTimeout(connect, next.delayMs);
-      };
-      const applyAuthIdentity = (res: string) => {
-        if (authId !== undefined && authId !== res) {
-          preloads.clear();
-          resyncAll();
-        }
-        authId = res;
-      };
       cur.addEventListener("error", () => {
         if (!active(cur)) return;
         if (cur.readyState !== EventSource.CLOSED)
@@ -304,22 +207,7 @@ export function createKabiroReadsContext(options: {
         if (!isOnline()) return setConnection({ name: "disconnected", reason: "offline" });
         const probe = new AbortController();
         authProbe = probe;
-        void fetch("/api/auth/get-session", { credentials: "same-origin", signal: probe.signal })
-          .then(async (r) => {
-            if (r.status === 401 || r.status === 403) return "unauth";
-            if (!r.ok) return undefined;
-            const b = (await r.json()) as { user?: { id?: unknown } | null } | null;
-            return !b?.user ? "unauth" : typeof b.user.id === "string" ? b.user.id : "";
-          })
-          .catch(() => undefined)
-          .then((res) => {
-            if (authProbe === probe) authProbe = undefined;
-            if (!active() || probe.signal.aborted) return;
-            if (res === "unauth") return markNeedsAuth();
-            if (res) applyAuthIdentity(res);
-            setConnection({ name: "error", reason: "stream-closed" });
-            scheduleRetry();
-          });
+        void probeSessionIdentity(probe.signal).then((res) => handleProbeResult(probe, res));
       });
     };
 
@@ -396,7 +284,6 @@ export function createKabiroReadsContext(options: {
     },
     connection,
     online,
-    preloads,
     markNeedsAuth,
     reconnectNow() {
       if (needsAuth) return;
@@ -407,35 +294,6 @@ export function createKabiroReadsContext(options: {
 }
 
 export const useKabiroReadStatus = () => useContext(KabiroReads);
-export const usePreloadStore = () => useContext(KabiroReads)?.preloads;
-
-export type PlanningQueryError = { readonly message: string; readonly retry?: () => void };
-export interface PlanningQueryResult<T> {
-  readonly data: Accessor<T>;
-  readonly loading: Accessor<boolean>;
-  readonly error: Accessor<PlanningQueryError | undefined>;
-  readonly retry: () => void;
-}
-
-export function toPlanningResult<TData, TResult>(
-  query: Pick<AsyncRead<TData>, "data" | "loading" | "error" | "reload">,
-  active: Accessor<boolean>,
-  select: (value: TData) => TResult,
-): PlanningQueryResult<TResult | undefined> {
-  const retry = () => void query.reload();
-  return {
-    data: () => {
-      const v = query.data();
-      return v !== undefined ? select(v) : undefined;
-    },
-    loading: () => !active() || query.loading() || (query.data() === undefined && !query.error()),
-    error: () => {
-      const msg = active() ? query.error() : "";
-      return msg ? { message: msg, retry } : undefined;
-    },
-    retry,
-  };
-}
 
 export const createKeyedListProjection = <T extends { readonly id: string }>(
   source: Accessor<readonly T[]>,
@@ -449,7 +307,7 @@ export type AsyncReadOptions<T, Scope = string> = {
   formatError?: (cause: unknown) => string;
   onSuccess?: (value: T, scope: Scope) => void;
   onError?: (cause: unknown, scope: Scope) => void;
-  preloadKey?: (scope: Scope) => string | undefined;
+  initialData?: (scope: Scope) => T | undefined;
   shouldRefresh?: () => boolean;
 };
 
@@ -482,7 +340,7 @@ export function createAsyncRead<T, Scope = string>(
   const owner = useKabiroReadStatus();
   const stableScope = createMemo(options.scope, { equals: shallowEqual });
   const isNeedsAuth = createMemo(() => owner?.connection().name === "needs-auth");
-  let [disposed, targetEpoch, fetchSeq, handledSeq, bypassPreload] = [false, 0, 0, 0, false];
+  let [disposed, targetEpoch, fetchSeq, handledSeq, initialConsumed] = [false, 0, 0, 0, false];
   onCleanup(() => {
     disposed = true;
   });
@@ -493,14 +351,15 @@ export function createAsyncRead<T, Scope = string>(
   );
   const empty: ReadSnap<T, Scope> = { scope: undefined, value: undefined, error: "" };
   const initTarget = untrack(targetState);
-  const initSeed =
-    initTarget.scope !== undefined && options.preloadKey
-      ? owner?.preloads.takeSync<T>(options.preloadKey(initTarget.scope))
+  const initValue =
+    initTarget.scope !== undefined && options.initialData
+      ? untrack(() => options.initialData?.(initTarget.scope as Scope))
       : undefined;
-  let skipInit = initSeed !== undefined;
+  if (initValue !== undefined) initialConsumed = true;
+  let skipInit = initValue !== undefined;
   const initSnap: ReadSnap<T, Scope> =
-    initSeed !== undefined
-      ? { scope: initTarget.scope, value: initSeed, error: "", seq: ++fetchSeq }
+    initValue !== undefined
+      ? { scope: initTarget.scope, value: initValue, error: "", seq: ++fetchSeq }
       : empty;
   const [override, setOverride] = createSignal<{ epoch: number; value: T | undefined }>();
 
@@ -517,8 +376,7 @@ export function createAsyncRead<T, Scope = string>(
   const resource = createDeferred<ReadSnap<T, Scope>>(
     (prev = initSnap) => {
       const { scope: target, epoch } = targetState();
-      const [ov, usePreload] = [override(), !bypassPreload];
-      bypassPreload = false;
+      const ov = override();
       if (target === undefined) return empty;
       if (ov && ov.epoch === epoch) return { scope: target, value: ov.value, error: "" };
       if (skipInit && shallowEqual(target, initTarget.scope)) {
@@ -526,17 +384,18 @@ export function createAsyncRead<T, Scope = string>(
         return initSnap;
       }
       skipInit = false;
+      if (!initialConsumed && options.initialData) {
+        const seeded = untrack(() => options.initialData?.(target));
+        initialConsumed = true;
+        if (seeded !== undefined)
+          return { scope: target, value: seeded, error: "", seq: ++fetchSeq };
+      }
 
-      const key = usePreload ? untrack(() => options.preloadKey?.(target)) : undefined;
-      const handoff = key ? owner?.preloads.take<T>(key) : undefined;
-      if (handoff && "value" in handoff)
-        return { scope: target, value: handoff.value, error: "", seq: ++fetchSeq };
-
-      const controller = handoff ? handoff.controller : new AbortController();
+      const controller = new AbortController();
       onCleanup(() => controller.abort());
       let work: Promise<T>;
       try {
-        work = handoff ? handoff.promise : untrack(() => options.fetch(target, controller.signal));
+        work = untrack(() => options.fetch(target, controller.signal));
       } catch (cause) {
         return errSnap(target, prev, cause);
       }
@@ -562,7 +421,7 @@ export function createAsyncRead<T, Scope = string>(
   );
 
   const runReload = action(function* () {
-    bypassPreload = true;
+    initialConsumed = true;
     setOverride(undefined);
     affects(resource);
     yield refresh(resource);
@@ -576,7 +435,7 @@ export function createAsyncRead<T, Scope = string>(
       },
       () => {
         if (disposed || untrack(targetState).scope === undefined) return;
-        bypassPreload = true;
+        initialConsumed = true;
         setOverride(undefined);
         void refresh(resource);
       },

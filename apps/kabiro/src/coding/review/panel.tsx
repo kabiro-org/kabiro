@@ -13,7 +13,7 @@ import {
 import { pendingReviewThreads, type ReviewFeedback, type VisualReview } from "#domain/review";
 import { formatPlural, t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
-import { TicketActionBar } from "../../app/ui/ticket-action-bar";
+import { useAttachmentPending, WorkspaceActionBar } from "../../app/ui/workspace-actions";
 import { createChangeEffect } from "../../shared/change-effect";
 import { FeedbackItem, ReviewComposer, useReviewFeedback } from "./feedback-item";
 import {
@@ -68,6 +68,7 @@ export function ReviewPanel(props: {
   livePreview?: (() => JSX.Element) | undefined;
   onActions?(actions: Accessor<ReviewActions | undefined> | undefined): void;
 }) {
+  const uploading = useAttachmentPending();
   const viewKey = createMemo(() => `${props.userID}:${props.changeID}`);
   const changeKey = createMemo(() => props.changeID);
   const review = useReviewFeedback({
@@ -333,7 +334,29 @@ export function ReviewPanel(props: {
           </Show>
         </div>
         <Show when={!props.onActions}>
-          <TicketActionBar actions={headerActions()} />
+          <WorkspaceActionBar class="ticket-header-actions" label={t("tickets.ticketActions")}>
+            <For
+              each={[
+                ...headerActions().filter((a) => a.primary),
+                ...headerActions().filter((a) => !a.primary),
+              ]}
+              keyed={(a) => a.id}
+            >
+              {(action) => (
+                <Button
+                  variant={action().primary ? "primary" : "quiet"}
+                  size="sm"
+                  class="workspace-action ticket-header-action rounded-pill"
+                  data-primary={action().primary ? "true" : undefined}
+                  disabled={action().disabled || uploading()}
+                  title={uploading() ? t("tickets.waitFilePreparation") : action().title}
+                  onClick={() => action().run()}
+                >
+                  {action().label}
+                </Button>
+              )}
+            </For>
+          </WorkspaceActionBar>
         </Show>
       </header>
       <Show when={review.action.error()}>

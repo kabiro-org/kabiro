@@ -2,48 +2,19 @@ import { type Accessor, createSignal, onCleanup } from "solid-js";
 import type { NonTicketConversationSpace, ProjectAgentProgress } from "#domain/conversation";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
 import { isActiveTurnState } from "../../planning/tickets/client";
-import { queryKeys } from "../realtime/query-keys";
 
-export function createConversationSelection(
-  _userID: Accessor<string> | string,
-  projectID: Accessor<string | undefined>,
-  ticketID: Accessor<string | undefined>,
-  space?: Accessor<NonTicketConversationSpace>,
-) {
-  const [readyKey, setReadyKey] = createSignal<string | undefined>(undefined);
-  const scope = () => {
-    const pid = projectID() ?? "none";
-    const tid = ticketID();
-    if (tid) return `${pid}:${tid}`;
-    const s = space?.() ?? "project";
-    return `${pid}:${s === "project" ? "none" : `space:${s}`}`;
-  };
-  const key = () => `assistant:${scope()}:original`;
-  return {
-    scope,
-    key,
-    selected: (): string | undefined => undefined,
-    isReady: () => readyKey() === key(),
-    setReadyKey,
-    setSelections: (
-      _next: Record<string, string> | ((prev: Record<string, string>) => Record<string, string>),
-    ) => {},
-  };
-}
+export const conversationScopeKey = (
+  projectID: string | undefined,
+  ticketID: string | undefined,
+  space: NonTicketConversationSpace = "project",
+) =>
+  `assistant:${projectID ?? "none"}:${ticketID ?? (space === "project" ? "none" : `space:${space}`)}:original`;
 
 type ProvisionalUserMessage = {
   readonly commandId: string;
   readonly text: string;
   readonly createdAt: string;
   readonly state: "sending" | "failed";
-};
-
-const conversationKeyFor = (v: ConversationView): string => {
-  const space: NonTicketConversationSpace = v.ticketId ? "project" : (v.space ?? "project");
-  const scope = v.ticketId
-    ? `${v.projectId}:${v.ticketId}`
-    : `${v.projectId}:${space === "project" ? "none" : `space:${space}`}`;
-  return queryKeys.conversation(`assistant:${scope}:${v.contextId ?? "original"}`);
 };
 
 const persistedCommandIds = (entries: ConversationView["entries"]) =>
@@ -56,17 +27,11 @@ const persistedCommandIds = (entries: ConversationView["entries"]) =>
   );
 
 export function createConversationState(input: {
-  projectID: Accessor<string | undefined>;
-  ticketID: Accessor<string | undefined>;
-  space?: Accessor<NonTicketConversationSpace>;
-  selection: Pick<
-    ReturnType<typeof createConversationSelection>,
-    "selected" | "scope" | "key" | "setSelections" | "setReadyKey"
-  >;
+  scopeKey: Accessor<string>;
+  current: Accessor<ConversationView | undefined>;
+  setCurrent: (value: ConversationView | undefined) => void;
   onEntry(entry: ConversationView["entries"][number]): void;
-  onReady?: () => void;
 }) {
-  const [views, setViews] = createSignal<Record<string, ConversationView | null>>({});
   const [answers, setAnswers] = createSignal<Record<string, { turnId: string; text: string }>>({});
   const [progressByScope, setProgressByScope] = createSignal<
     Record<string, { turnId: string; progress: ProjectAgentProgress }>
@@ -80,35 +45,8 @@ export function createConversationState(input: {
   let rafId: number | undefined;
   let disposed = false;
 
-  const setCached = (key: string, value: ConversationView | null) =>
-    setViews((prev) => {
-      if (prev[key] === value) return prev;
-      const entries = Object.entries(prev).filter(([k]) => k !== key);
-      if (entries.length >= 8) entries.splice(0, entries.length - 7);
-      entries.push([key, value]);
-      return Object.fromEntries(entries);
-    });
-
-  const current = (): ConversationView | undefined => {
-    if (disposed) return undefined;
-    const v = views()[queryKeys.conversation(input.selection.key())];
-    const expectedTicket = input.ticketID();
-    return v &&
-      v.projectId === input.projectID() &&
-      (v.ticketId ?? undefined) === expectedTicket &&
-      (v.space ?? "project") === (expectedTicket ? "project" : (input.space?.() ?? "project")) &&
-      (!input.selection.selected() || (v.contextId ?? "original") === input.selection.selected())
-      ? v
-      : undefined;
-  };
-  const replace = (value: ConversationView | undefined) =>
-    !disposed &&
-    setCached(
-      value ? conversationKeyFor(value) : queryKeys.conversation(input.selection.key()),
-      value ?? null,
-    );
   const isSettled = (turnId: string) => {
-    const turn = current()?.turn;
+    const turn = input.current()?.turn;
     return turn?.id === turnId && !isActiveTurnState(turn.state);
   };
   const deleteIfTurn = <T extends { turnId: string }>(
@@ -165,28 +103,26 @@ export function createConversationState(input: {
       return changed ? next : prev;
     });
   };
+  const onPublished = (value: ConversationView | undefined) => {
+    if (disposed || !value) return;
+    if (value.turn && !isActiveTurnState(value.turn.state)) clearSettled(value.turn.id);
+    if (!value.entries.length) return;
+    pruneUsers(value.entries);
+    for (const entry of value.entries) input.onEntry(entry);
+  };
 
   return {
-    current,
-    replace,
+    scopeKey: input.scopeKey,
+    current: () => (disposed ? undefined : input.current()),
+    replace: (value: ConversationView | undefined) => !disposed && input.setCurrent(value),
+    onPublished,
     publish(value: ConversationView | undefined) {
       if (disposed) return;
-      replace(value);
-      if (value?.turn && !isActiveTurnState(value.turn.state)) clearSettled(value.turn.id);
-      if (value?.entries.length) pruneUsers(value.entries);
-      if (value && !input.selection.selected())
-        input.selection.setSelections((prev) => ({
-          ...prev,
-          [input.selection.scope()]: value.contextId ?? "original",
-        }));
-      const readyKey = `assistant:${input.selection.scope()}:${value?.contextId ?? input.selection.selected() ?? "original"}`;
-      setCached(queryKeys.conversation(readyKey), value ?? null);
-      input.selection.setReadyKey(readyKey);
-      input.onReady?.();
-      for (const entry of value?.entries ?? []) input.onEntry(entry);
+      input.setCurrent(value);
+      onPublished(value);
     },
     provisional() {
-      const answer = disposed ? undefined : answers()[input.selection.key()];
+      const answer = disposed ? undefined : answers()[input.scopeKey()];
       return answer?.text && !isSettled(answer.turnId) ? answer : undefined;
     },
     publishProvisional(scope: string, turnId: string, text: string) {
@@ -209,7 +145,7 @@ export function createConversationState(input: {
       deleteIfTurn(setProgressByScope, scope, turnId);
     },
     liveProgress(): ProjectAgentProgress | undefined {
-      const entry = disposed ? undefined : progressByScope()[input.selection.key()];
+      const entry = disposed ? undefined : progressByScope()[input.scopeKey()];
       return entry && !isSettled(entry.turnId) ? entry.progress : undefined;
     },
     publishProgress: (scope: string, turnId: string, progress: ProjectAgentProgress) =>
@@ -223,9 +159,9 @@ export function createConversationState(input: {
       return undefined;
     },
     provisionalUserMessages(): readonly ProvisionalUserMessage[] {
-      const list = disposed ? undefined : provisionalUsers()[input.selection.key()];
+      const list = disposed ? undefined : provisionalUsers()[input.scopeKey()];
       if (!list?.length) return [];
-      const entries = current()?.entries;
+      const entries = input.current()?.entries;
       const persisted = entries?.length ? persistedCommandIds(entries) : undefined;
       return persisted?.size ? list.filter((m) => !persisted.has(m.commandId)) : list;
     },

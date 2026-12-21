@@ -12,7 +12,7 @@ import { MentionSupport } from "../../planning/inbox/mentions";
 import { ticketReference } from "../../planning/projects/contracts";
 import { createChangeEffect } from "../../shared/change-effect";
 import type { BootstrapAttachmentLimits } from "../bootstrap/contracts";
-import { type TranslationKey, t } from "../i18n/client";
+import { t } from "../i18n/client";
 import { PlanningSyncStatus } from "../realtime/sync-status";
 import { hasOpenDialog, selectNewInboxNotifications } from "../ui/client";
 import { definePanel } from "../ui/feedback";
@@ -33,18 +33,6 @@ const ProjectSetupPanel = definePanel(
   async () => (await import("../../platform/setup/panel")).ProjectSetupPanel,
 );
 
-const INBOX_TEXT_KEYS: Record<string, TranslationKey> = {
-  "Confirm proposed requirements": "common.inboxConfirmRequirements",
-  "Answer the Agent’s question": "common.inboxAnswerQuestion",
-  "Review the technical design": "common.inboxReviewDesign",
-  "Technical planning is complete. Review the design before approving implementation.":
-    "common.inboxReviewDesignPreview",
-};
-const localizeInbox = (v: string) => {
-  const key = INBOX_TEXT_KEYS[v.trim()];
-  return key ? t(key) : v.trim();
-};
-
 function showInboxToast(
   item: InboxItem,
   pid: string | undefined,
@@ -54,10 +42,10 @@ function showInboxToast(
   const ref = item.ticketId ? ticketReference(item.ticketId) : undefined;
   const badge =
     pid && item.projectId !== pid ? (ref ? `${item.projectName} · ${ref}` : item.projectName) : ref;
-  (isReview ? notify.success : notify.info)(localizeInbox(item.title) || item.ticketTitle.trim(), {
+  (isReview ? notify.success : notify.info)(item.title.trim() || item.ticketTitle.trim(), {
     id: `kabiro:inbox:${item.id}`,
     description:
-      localizeInbox(item.preview) ||
+      item.preview.trim() ||
       t(isReview ? "desktop.notificationReadyForReview" : "desktop.notificationNeedsInput"),
     duration: 8_000,
     dismissible: true,
@@ -125,7 +113,7 @@ export function KabiroDesktopShell(props: {
     attempts,
     board,
     planning,
-    trashTickets,
+    trashQuery,
     projectSetup,
     setupVisible,
     windowState,
@@ -133,7 +121,7 @@ export function KabiroDesktopShell(props: {
     knowledge,
     workspaceActions,
     reads,
-    conversationSelection,
+    conversationScopeKey,
     presentation,
     commands: { spaceActions },
   } = shell;
@@ -144,12 +132,12 @@ export function KabiroDesktopShell(props: {
   const syncQueries = () => {
     const view = windowState.hasPane("document") ? windowState.workspaceView() : undefined;
     return [
-      planning.projects,
-      ...(store.selectedProjectID ? [planning.tickets] : []),
+      planning.projectsQuery,
+      ...(store.selectedProjectID ? [planning.boardQuery] : []),
       ...(view === "knowledge"
-        ? [knowledge.pages, ...(knowledge.selectedPageID() ? [knowledge.page] : [])]
+        ? [knowledge.outlineQuery, ...(knowledge.selectedPageID() ? [knowledge.pageQuery] : [])]
         : []),
-      ...(view === "trash" ? [trashTickets] : []),
+      ...(view === "trash" ? [trashQuery] : []),
     ];
   };
 
@@ -260,7 +248,7 @@ export function KabiroDesktopShell(props: {
   return (
     <AttachmentProvider
       projectId={store.selectedProjectID}
-      scopeKey={`${store.selectedProjectID ?? "none"}:${store.selectedTicketID ?? "none"}:${conversationSelection.key()}:${knowledge.selectedPageID() ?? ""}:${windowState.activeWorkspaceTab()?.id ?? ""}`}
+      scopeKey={`${store.selectedProjectID ?? "none"}:${store.selectedTicketID ?? "none"}:${conversationScopeKey()}:${knowledge.selectedPageID() ?? ""}:${windowState.activeWorkspaceTab()?.id ?? ""}`}
       limits={props.attachmentLimits}
     >
       <MentionSupport

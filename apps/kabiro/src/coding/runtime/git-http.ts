@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import { z } from "zod";
 import { kabiroSigningSecret } from "#auth/signing-secret";
+import { substrateKabiroURL } from "#domain/runtime";
 import { personalGitStatus } from "#domain/workspace";
 import { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
@@ -14,6 +15,39 @@ export const runtimeSourceCapability = (attemptID: string) =>
   createHmac("sha256", kabiroSigningSecret()).update(`runtime-source:${attemptID}`).digest("hex");
 export const validRuntimeSourceCapability = (attemptID: string, candidate: string) =>
   timingSafeEqualString(candidate, runtimeSourceCapability(attemptID));
+
+export type ScopedGitGrant =
+  | {
+      kind: "personal";
+      workspaceID: string;
+      attemptID: string;
+      userID: string;
+      repository: string;
+      allowPush: boolean;
+    }
+  | {
+      kind: "ticket";
+      workspaceID: string;
+      attemptID: string;
+      repository: string;
+      allowPush: boolean;
+    };
+
+const activeGitGrants = new Map<string, ScopedGitGrant>();
+
+export const hasRuntimeGitGrant = (id: string) => activeGitGrants.has(id);
+export const getRuntimeGitGrant = (id: string) => activeGitGrants.get(id);
+export const registerRuntimeGitGrant = (id: string, grant: ScopedGitGrant) => {
+  activeGitGrants.set(id, grant);
+};
+export const releaseRuntimeGitGrant = (id: string) => {
+  activeGitGrants.delete(id);
+};
+export const scopedGitProxyURL = (grantID: string, binding: unknown) =>
+  substrateKabiroURL(
+    `/internal/personal-git/${grantID}/${runtimeSourceCapability(`personal-git:${grantID}`)}`,
+    binding,
+  );
 
 type RuntimeForgeConfig = { apiURL: string; token: string; owner: string; publicURL?: string };
 
@@ -135,8 +169,7 @@ export async function prepareAndPushChangeCommit(
     authorEmail: string;
     branch: string;
     repositoryURL: string;
-    username: string;
-    password: string;
+    binding: unknown;
     missingCommitError?: string | undefined;
     unconfirmedPushError?: string | undefined;
     beforePush?: ((commitSHA: string) => Promise<"push" | "already-pushed">) | undefined;
@@ -145,6 +178,8 @@ export async function prepareAndPushChangeCommit(
       | undefined;
   },
 ): Promise<string> {
+  const grantID = crypto.randomUUID();
+  const proxyURL = scopedGitProxyURL(grantID, input.binding);
   const common = {
     operationId: input.operationId,
     commitMessage: input.commitMessage,
@@ -152,33 +187,40 @@ export async function prepareAndPushChangeCommit(
     authorEmail: input.authorEmail,
     ...(input.mergeParentSha !== undefined ? { mergeParentSha: input.mergeParentSha } : {}),
   };
-  const remote = {
-    repositoryURL: input.repositoryURL,
-    branch: input.branch,
-    username: input.username,
-    password: input.password,
-  };
-  const prepared = await transport(input.attemptID, {
-    ...common,
-    action: input.prepareAction,
-    expectedSha: input.expectedPrepareSha,
-    ...(input.prepareAction === "git-prepare-integration" ? { commitSha: "", ...remote } : {}),
+  const remote = { repositoryURL: proxyURL, branch: input.branch };
+  registerRuntimeGitGrant(grantID, {
+    kind: "ticket",
+    workspaceID: input.attemptID,
+    attemptID: input.attemptID,
+    repository: input.repositoryURL,
+    allowPush: true,
   });
-  if (!prepared.commitSHA)
-    throw new Error(input.missingCommitError ?? "Runtime returned no commit identity");
-  const commitSHA = commitShaSchema.parse(prepared.commitSHA);
-  if (input.beforePush && (await input.beforePush(commitSHA)) === "already-pushed")
+  try {
+    const prepared = await transport(input.attemptID, {
+      ...common,
+      action: input.prepareAction,
+      expectedSha: input.expectedPrepareSha,
+      ...(input.prepareAction === "git-prepare-integration" ? { commitSha: "", ...remote } : {}),
+    });
+    if (!prepared.commitSHA)
+      throw new Error(input.missingCommitError ?? "Runtime returned no commit identity");
+    const commitSHA = commitShaSchema.parse(prepared.commitSHA);
+    if (input.beforePush && (await input.beforePush(commitSHA)) === "already-pushed")
+      return commitSHA;
+    const pushed = await transport(input.attemptID, {
+      ...common,
+      ...remote,
+      action: "git-push",
+      expectedSha: input.expectedPushSha ?? input.expectedPrepareSha,
+      commitSha: commitSHA,
+    });
+    const confirmed = input.confirmRemote
+      ? await input.confirmRemote(commitSHA, pushed.remoteSHA)
+      : pushed.remoteSHA === commitSHA;
+    if (!confirmed)
+      throw new Error(input.unconfirmedPushError ?? "Remote commit was not confirmed");
     return commitSHA;
-  const pushed = await transport(input.attemptID, {
-    ...common,
-    ...remote,
-    action: "git-push",
-    expectedSha: input.expectedPushSha ?? input.expectedPrepareSha,
-    commitSha: commitSHA,
-  });
-  const confirmed = input.confirmRemote
-    ? await input.confirmRemote(commitSHA, pushed.remoteSHA)
-    : pushed.remoteSHA === commitSHA;
-  if (!confirmed) throw new Error(input.unconfirmedPushError ?? "Remote commit was not confirmed");
-  return commitSHA;
+  } finally {
+    releaseRuntimeGitGrant(grantID);
+  }
 }

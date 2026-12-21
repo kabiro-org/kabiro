@@ -20,11 +20,11 @@ import {
   createAccessService,
 } from "../../apps/kabiro/src/platform/access/service";
 import { oidcProviderFixture } from "../fixtures/auth-providers";
-import { fixture } from "../fixtures/change-agent-turns";
 import {
   seedDeveloper,
   seedMember,
   seedProjectGraph,
+  seedTicketWorkspace,
   seedUser,
   uid,
   withEnv,
@@ -154,84 +154,79 @@ test(
 
       // 3. Cross-project isolation, personal preview privacy, and runtime grant revocation.
       const [owned, other] = [
-        await fixture(undefined, undefined, database),
-        await fixture(undefined, undefined, database),
+        await seedTicketWorkspace(database),
+        await seedTicketWorkspace(database),
       ];
-      try {
-        const scopedID = await seedDeveloper(sql, owned.projectID, owned.userID, {
-          name: "Scoped",
-        });
-        expect(
-          (await createPlanningService(database).listProjects(scopedID)).projects.map((p) => p.id),
-        ).toEqual([owned.projectID]);
-        await expect(searchResearch(database, other.projectID, scopedID, "q")).rejects.toThrow(
-          "Project not found",
-        );
+      const scopedID = await seedDeveloper(sql, owned.projectID, owned.userID, {
+        name: "Scoped",
+      });
+      expect(
+        (await createPlanningService(database).listProjects(scopedID)).projects.map((p) => p.id),
+      ).toEqual([owned.projectID]);
+      await expect(searchResearch(database, other.projectID, scopedID, "q")).rejects.toThrow(
+        "Project not found",
+      );
 
-        const sessID = uid();
-        await sql`INSERT INTO auth.session(id,token,user_id,login_method,expires_at) VALUES(${sessID},${uid()},${scopedID},'password',now()+interval '1 hour')`;
-        const grants = createRuntimeAccess(database, () => {});
-        const baseGrant = {
-          attemptID: owned.attemptID,
-          userID: scopedID,
-          sessionID: sessID,
-          expires: Date.now() + 60_000,
-          mode: "top-level" as const,
-        };
-        const [ideTok, appTok] = [
-          await grants.issue({ ...baseGrant, channel: "ide" }),
-          await grants.issue({ ...baseGrant, channel: "app" }),
-        ];
-        await sql`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${owned.projectID} AND user_id=${scopedID}`;
-        await grants.revokeMember(owned.projectID, scopedID);
-        expect([grants.has(ideTok), grants.has(appTok)]).toEqual([false, false]);
-        await expect(grants.issue({ ...baseGrant, channel: "ide" })).rejects.toThrow(
-          "Runtime access required",
-        );
-        await expect(grants.issue({ ...baseGrant, channel: "app" })).resolves.toBeString();
+      const sessID = uid();
+      await sql`INSERT INTO auth.session(id,token,user_id,login_method,expires_at) VALUES(${sessID},${uid()},${scopedID},'password',now()+interval '1 hour')`;
+      const grants = createRuntimeAccess(database, () => {});
+      const baseGrant = {
+        attemptID: owned.attemptID,
+        userID: scopedID,
+        sessionID: sessID,
+        expires: Date.now() + 60_000,
+        mode: "top-level" as const,
+      };
+      const [ideTok, appTok] = [
+        await grants.issue({ ...baseGrant, channel: "ide" }),
+        await grants.issue({ ...baseGrant, channel: "app" }),
+      ];
+      await sql`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${owned.projectID} AND user_id=${scopedID}`;
+      await grants.revokeMember(owned.projectID, scopedID);
+      expect([grants.has(ideTok), grants.has(appTok)]).toEqual([false, false]);
+      await expect(grants.issue({ ...baseGrant, channel: "ide" })).rejects.toThrow(
+        "Runtime access required",
+      );
+      await expect(grants.issue({ ...baseGrant, channel: "app" })).resolves.toBeString();
 
-        // Personal workspace previews stay private to their owner.
-        const ws = personalWorkspaceIdentity(owned.projectID, owned.userID).workspaceID;
-        const spec = JSON.stringify({
-          connectorURL: "wss://owned-preview.kabiro.invalid/internal/runtime-connect",
-          egressHosts: [],
-          workerSelector: {},
-          environment: { environment: "development", version: 0, secretKey: null },
-        });
-        await sql`INSERT INTO kabiro.workspace(id,project_id,kind,owner_user_id,branch,revision,state,atespace,actor_name,spec,created_by)
+      // Personal workspace previews stay private to their owner.
+      const ws = personalWorkspaceIdentity(owned.projectID, owned.userID).workspaceID;
+      const spec = JSON.stringify({
+        connectorURL: "wss://owned-preview.kabiro.invalid/internal/runtime-connect",
+        egressHosts: [],
+        workerSelector: {},
+        environment: { environment: "development", version: 0, secretKey: null },
+      });
+      await sql`INSERT INTO kabiro.workspace(id,project_id,kind,owner_user_id,branch,revision,state,atespace,actor_name,spec,created_by)
           VALUES(${ws},${owned.projectID},'personal',${owned.userID},'main',${"a".repeat(40)},'ready',${`proj-${owned.projectID.replaceAll("-", "")}`},${`runtime-${ws.replaceAll("-", "")}`},${spec}::text::jsonb,${owned.userID})`;
-        const collab = await seedDeveloper(sql, owned.projectID, owned.userID, { name: "Collab" });
-        await expect(requireRuntimeIn(database.db, collab, ws, "app")).rejects.toThrow(
-          "Workspace not found",
-        );
-        const noForge = {
-          getFile: async () => {
-            throw new Error("no forge");
-          },
-          getDefaultBranchCached: async () => {
-            throw new Error("no forge");
-          },
-          getBranch: async () => null,
-        };
-        const previews = createProjectAppPreviews(database, noForge, (id) =>
-          id === ws ? ["app"] : [],
-        );
-        expect([
-          await previews(owned.projectID, collab),
-          (await previews(owned.projectID, owned.userID)).length,
-        ]).toEqual([[], 1]);
+      const collab = await seedDeveloper(sql, owned.projectID, owned.userID, { name: "Collab" });
+      await expect(requireRuntimeIn(database.db, collab, ws, "app")).rejects.toThrow(
+        "Workspace not found",
+      );
+      const noForge = {
+        getFile: async () => {
+          throw new Error("no forge");
+        },
+        getDefaultBranchCached: async () => {
+          throw new Error("no forge");
+        },
+        getBranch: async () => null,
+      };
+      const previews = createProjectAppPreviews(database, noForge, (id) =>
+        id === ws ? ["app"] : [],
+      );
+      expect([
+        await previews(owned.projectID, collab),
+        (await previews(owned.projectID, owned.userID)).length,
+      ]).toEqual([[], 1]);
 
-        await database.db.delete(projectMembership).where(eq(projectMembership.userId, scopedID));
-        await database.db
-          .update(authUser)
-          .set({ administratorSince: new Date() })
-          .where(eq(authUser.id, scopedID));
-        expect(await canDevelopIn(database.db, scopedID, owned.projectID)).toBe(true);
-        await seedMember(sql, owned.projectID, scopedID);
-      } finally {
-        other.restoreEnvironment();
-        owned.restoreEnvironment();
-      }
+      await database.db.delete(projectMembership).where(eq(projectMembership.userId, scopedID));
+      await database.db
+        .update(authUser)
+        .set({ administratorSince: new Date() })
+        .where(eq(authUser.id, scopedID));
+      expect(await canDevelopIn(database.db, scopedID, owned.projectID)).toBe(true);
+      await seedMember(sql, owned.projectID, scopedID);
     }),
   60_000,
 );

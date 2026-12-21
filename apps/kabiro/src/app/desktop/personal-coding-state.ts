@@ -12,6 +12,7 @@ import {
 } from "../../platform/server-functions/coding";
 import { plainErrorMessage } from "../../shared/command-error";
 import { createAsyncRead } from "../realtime/reads";
+import { useDraftText } from "./chat-primitives";
 import type { DesktopShellContextValue } from "./desktop-space-state";
 import type { CodingComposerMode } from "./window-header";
 
@@ -38,7 +39,7 @@ export function createPersonalCodingController(
   shell: DesktopShellContextValue,
   active: () => boolean,
 ) {
-  const { permissions, store, studio, personalWorkspaceID: wsID } = shell;
+  const { permissions, store, studio, personalWorkspaceID: wsID, userID } = shell;
   const projectID = () => store.selectedProjectID;
   const scopeKey = createMemo(() => `${wsID() ?? ""}:${active() ? "1" : "0"}`);
 
@@ -50,25 +51,13 @@ export function createPersonalCodingController(
     scopeKey();
     return emptyUi();
   }, emptyUi());
-  const patchUi = (partial: Partial<ScopeUi>) => {
+  const patchUi = (partial: Partial<ScopeUi>) =>
     setUi((s) => {
       Object.assign(s, partial);
     });
-  };
   const [mode, setMode] = createSignal<CodingComposerMode>("build");
-  const [drafts, setDrafts] = createSignal<Record<string, string>>({});
   const [busyAction, setBusyAction] = createSignal<BusyAction>("idle");
-
-  const projectDraftKey = () => (projectID() ? `project:${projectID()}` : "none");
-  const draft = () => {
-    const [map, ws] = [drafts(), wsID()];
-    return (ws && ws in map ? map[ws] : map[projectDraftKey()]) ?? "";
-  };
-  const setDraft = (v: string) =>
-    setDrafts((prev) => {
-      const [ws, pKey] = [wsID(), projectDraftKey()];
-      return ws ? { ...prev, [ws]: v, [pKey]: v } : { ...prev, [pKey]: v };
-    });
+  const [draft, setDraft] = useDraftText(() => `${userID}:coding:project:${projectID() ?? "none"}`);
 
   let [wakeCount, lastWakeProj, lastWokenWs] = [
     0,
@@ -142,9 +131,6 @@ export function createPersonalCodingController(
     }
   }
 
-  const isWorking = () => view()?.state === "working" || busyAction() === "sending";
-  const isAvailable = () => Boolean(view()?.available);
-
   return {
     view,
     ui,
@@ -161,8 +147,8 @@ export function createPersonalCodingController(
     }),
     lastError: error,
     composerError: () => (view()?.state === "failed" ? "" : error()),
-    isWorking,
-    isAvailable,
+    isWorking: () => view()?.state === "working" || busyAction() === "sending",
+    isAvailable: () => Boolean(view()?.available),
     sendPrompt: (
       item: { text: string; mode: CodingComposerMode; delivery?: "steer" | "queue" | undefined },
       onFail?: () => void,

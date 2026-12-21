@@ -13,11 +13,10 @@ import {
   MenuTrigger,
 } from "../../app/ui/menu";
 import { navigatePopoverList, Popover, PopoverContent, PopoverTrigger } from "../../app/ui/popover";
-import { localizeTicketActionLabel, type TicketHeaderAction } from "../../app/ui/ticket-action-bar";
 import { plainErrorMessage, plainFailureMessage } from "../../shared/command-error";
-import { forgejoSsoURL } from "../../shared/source-review";
-import type { Epic } from "../projects/contracts";
-import type { TicketDependencyPickerProps } from "./ticket-workspace-types";
+import { forgejoSsoURL, sourceReviewURL } from "../../shared/source-review";
+import type { TicketHeaderAction } from "./ticket-section-state";
+import type { TicketWorkspaceProps } from "./ticket-workspace-types";
 
 const PICKER_OPT =
   "flex min-h-[var(--control-height)] w-full min-w-0 items-center justify-between gap-2 rounded-menu-item border-0 bg-transparent px-3 py-1.5 text-left text-ink hover:not-disabled:bg-accent aria-pressed:bg-accent aria-pressed:font-medium aria-pressed:text-river-deep disabled:opacity-45";
@@ -32,6 +31,29 @@ export const matchesSearchTerms = (text: string, query: string): boolean => {
     .split(/\s+/)
     .every((term) => lower.includes(term));
 };
+
+const PickerRow = (props: {
+  label: string;
+  selected?: boolean | undefined;
+  ariaDisabled?: boolean | undefined;
+  disabled?: boolean | undefined;
+  onClick(): void;
+}) => (
+  <button
+    type="button"
+    class={PICKER_OPT}
+    data-popover-option
+    aria-pressed={props.selected === undefined ? undefined : props.selected ? "true" : "false"}
+    aria-disabled={props.ariaDisabled ? "true" : undefined}
+    disabled={props.disabled}
+    onClick={() => props.onClick()}
+  >
+    <span class="min-w-0 flex-1 truncate">{props.label}</span>
+    <Show when={props.selected}>
+      <Icon name="check" />
+    </Show>
+  </button>
+);
 
 export function SearchablePopoverPicker<T extends { readonly id: string }>(props: {
   query: string;
@@ -85,42 +107,25 @@ export function SearchablePopoverPicker<T extends { readonly id: string }>(props
       <div class="ticket-picker-options grid max-h-[min(18rem,40vh)] gap-0.5 overflow-y-auto">
         <Show when={!props.query.trim() ? props.emptyOption : undefined}>
           {(opt) => (
-            <button
-              type="button"
-              class={PICKER_OPT}
-              data-popover-option
-              aria-pressed={opt().selected ? "true" : "false"}
-              aria-disabled={opt().ariaDisabled ? "true" : undefined}
+            <PickerRow
+              label={opt().label}
+              selected={opt().selected}
+              ariaDisabled={opt().ariaDisabled}
               disabled={opt().disabled}
               onClick={() => opt().onSelect()}
-            >
-              <span class="min-w-0 flex-1 truncate">{opt().label}</span>
-              <Show when={opt().selected}>
-                <Icon name="check" />
-              </Show>
-            </button>
+            />
           )}
         </Show>
         <For each={props.items} keyed={(item) => item.id}>
-          {(item) => {
-            const selected = () => props.isSelected?.(item()) ?? false;
-            return (
-              <button
-                type="button"
-                class={PICKER_OPT}
-                data-popover-option
-                aria-pressed={props.isSelected ? (selected() ? "true" : "false") : undefined}
-                aria-disabled={props.ariaDisabled ? "true" : undefined}
-                disabled={props.isDisabled?.(item())}
-                onClick={() => props.onSelect(item())}
-              >
-                <span class="min-w-0 flex-1 truncate">{props.itemLabel(item())}</span>
-                <Show when={selected()}>
-                  <Icon name="check" />
-                </Show>
-              </button>
-            );
-          }}
+          {(item) => (
+            <PickerRow
+              label={props.itemLabel(item())}
+              selected={props.isSelected ? props.isSelected(item()) : undefined}
+              ariaDisabled={props.ariaDisabled}
+              disabled={props.isDisabled?.(item())}
+              onClick={() => props.onSelect(item())}
+            />
+          )}
         </For>
         <Show when={!props.items.length}>
           <p class="ticket-picker-empty m-0 px-3 py-2 text-xs text-ink-muted" role="status">
@@ -134,25 +139,12 @@ export function SearchablePopoverPicker<T extends { readonly id: string }>(props
 }
 
 export function TicketSecondaryActions(props: {
-  epics: readonly Epic[];
-  epicID: string | null | undefined;
-  pending: boolean;
-  canDevelop?: boolean | undefined;
-  pullRequestUrl: string | undefined;
-  failure: string | undefined;
-  onAssignEpic(id: string | null): void;
-  dependencies: TicketDependencyPickerProps;
-  trashed: boolean;
-  onTrash(): void;
+  workspace: TicketWorkspaceProps;
+  compactActions?: readonly TicketHeaderAction[];
+  requestDetails?: JSX.Element;
   historyAvailable: boolean;
   historyOpen: boolean;
   onHistory(): void;
-  converted: boolean;
-  requestDetails?: JSX.Element;
-  people?: JSX.Element;
-  reviewSourceURL?: string | undefined;
-  onConnectLocalAgent?: (() => void) | undefined;
-  compactActions?: readonly TicketHeaderAction[];
 }) {
   const [menuOpen, setMenuOpen] = createSignal(false);
   const [picker, setPicker] = createSignal<"epic" | "dependency">();
@@ -161,25 +153,31 @@ export function TicketSecondaryActions(props: {
   const [depError, setDepError] = createSignal("");
   let pickerEl: HTMLElement | undefined;
 
+  const ws = () => props.workspace;
+  const converted = () => Boolean(ws().current.ticket.convertedToEpicId);
+  const trashed = () => Boolean(ws().current.ticket.trashedAt);
+  const pending = () => ws().pending || Boolean(ws().dependencies.pending);
+  const isEpic = () => picker() === "epic";
+  const closePicker = () => setPicker(undefined);
   const openPicker = (kind: "epic" | "dependency") => {
     setMenuOpen(false);
     setQuery("");
     setDepError("");
     setPicker(kind);
   };
-  const closePicker = () => setPicker(undefined);
-  const isEpic = () => picker() === "epic";
   const gitURL = () =>
-    props.canDevelop && !props.converted
-      ? forgejoSsoURL(props.reviewSourceURL ?? props.pullRequestUrl)
+    ws().canDevelop && !converted()
+      ? forgejoSsoURL(
+          sourceReviewURL(ws().delivery?.pullRequestUrl) ?? ws().delivery?.pullRequestUrl,
+        )
       : undefined;
 
   async function addDependency(id: string) {
-    if (addingDep() || props.pending || props.trashed || props.dependencies.admitted) return;
+    if (addingDep() || pending() || trashed() || ws().dependencies.admitted) return;
     setAddingDep(true);
     setDepError("");
     try {
-      if (await props.dependencies.onAdd(id)) return closePicker();
+      if (await ws().dependencies.onAdd(id)) return closePicker();
       setDepError(t("knowledge.inboxChangeNotSaved"));
     } catch (cause) {
       setDepError(
@@ -194,7 +192,7 @@ export function TicketSecondaryActions(props: {
 
   return (
     <div class="ticket-secondary-actions relative flex items-center gap-1">
-      {props.people}
+      {ws().people}
       <Menu open={menuOpen()} onOpenChange={setMenuOpen}>
         <MenuTrigger
           class="workspace-action workspace-menu-trigger"
@@ -217,14 +215,14 @@ export function TicketSecondaryActions(props: {
                 title={a().title}
                 onSelect={() => a().run()}
               >
-                {localizeTicketActionLabel(a().label)}
+                {a().label}
               </MenuItem>
             )}
           </For>
-          <Show when={!props.converted}>
+          <Show when={!converted()}>
             <MenuItem
               value="epic"
-              disabled={props.pending || props.trashed}
+              disabled={pending() || trashed()}
               onSelect={() => openPicker("epic")}
             >
               <MenuItemIcon>
@@ -234,14 +232,12 @@ export function TicketSecondaryActions(props: {
             </MenuItem>
             <Show
               when={
-                !props.dependencies.admitted &&
-                !props.trashed &&
-                props.dependencies.candidates.length > 0
+                !ws().dependencies.admitted && !trashed() && ws().dependencies.candidates.length > 0
               }
             >
               <MenuItem
                 value="dependency"
-                disabled={props.pending}
+                disabled={pending()}
                 onSelect={() => openPicker("dependency")}
               >
                 <MenuItemIcon>
@@ -275,7 +271,7 @@ export function TicketSecondaryActions(props: {
               </CollapsiblePanel>
             </Collapsible>
           </Show>
-          <Show when={!props.converted && props.failure}>
+          <Show when={!converted() && ws().change?.failure}>
             <Collapsible class="min-w-0">
               <CollapsibleTrigger class={DISCLOSURE}>
                 <Icon name="info" />
@@ -283,17 +279,13 @@ export function TicketSecondaryActions(props: {
               </CollapsibleTrigger>
               <CollapsiblePanel>
                 <div class="ticket-diagnostics px-3 py-1.5 text-xs text-ink-muted [&_p]:m-0 [&_p]:[overflow-wrap:anywhere]">
-                  <p>{plainFailureMessage(props.failure ?? "")}</p>
+                  <p>{plainFailureMessage(ws().change?.failure ?? "")}</p>
                 </div>
               </CollapsiblePanel>
             </Collapsible>
           </Show>
-          <Show
-            when={
-              props.canDevelop && props.onConnectLocalAgent && !props.trashed && !props.converted
-            }
-          >
-            <MenuItem value="local-agent" onSelect={() => props.onConnectLocalAgent?.()}>
+          <Show when={ws().canDevelop && ws().onOpenLocalConnect && !trashed() && !converted()}>
+            <MenuItem value="local-agent" onSelect={() => ws().onOpenLocalConnect?.()}>
               <MenuItemIcon>
                 <Icon name="agent" />
               </MenuItemIcon>
@@ -308,13 +300,13 @@ export function TicketSecondaryActions(props: {
               </a>
             )}
           </Show>
-          <Show when={!props.converted && !props.trashed}>
+          <Show when={!converted() && !trashed()}>
             <MenuSeparator />
             <MenuItem
               value="trash"
               data-danger="true"
-              disabled={props.pending}
-              onSelect={() => props.onTrash()}
+              disabled={pending()}
+              onSelect={() => ws().onTrash()}
             >
               <MenuItemIcon>
                 <Icon name="trash" />
@@ -352,28 +344,26 @@ export function TicketSecondaryActions(props: {
                 isEpic()
                   ? {
                       label: t("tickets.noEpic"),
-                      selected: !props.epicID,
-                      disabled: props.pending || props.trashed,
+                      selected: !ws().current.ticket.epicId,
+                      disabled: pending() || trashed(),
                       onSelect: () => {
-                        if (props.epicID) props.onAssignEpic(null);
+                        if (ws().current.ticket.epicId) ws().onAssignEpic(null);
                         closePicker();
                       },
                     }
                   : undefined
               }
-              items={(isEpic() ? props.epics : props.dependencies.candidates).filter((c) =>
+              items={(isEpic() ? ws().epics : ws().dependencies.candidates).filter((c) =>
                 matchesSearchTerms(c.title, query()),
               )}
               itemLabel={(c) => c.title}
-              isSelected={isEpic() ? (c) => props.epicID === c.id : undefined}
+              isSelected={isEpic() ? (c) => ws().current.ticket.epicId === c.id : undefined}
               isDisabled={() =>
-                props.pending ||
-                props.trashed ||
-                (!isEpic() && (addingDep() || props.dependencies.admitted))
+                pending() || trashed() || (!isEpic() && (addingDep() || ws().dependencies.admitted))
               }
               onSelect={(c) => {
                 if (isEpic()) {
-                  if (c.id !== props.epicID) props.onAssignEpic(c.id);
+                  if (c.id !== ws().current.ticket.epicId) ws().onAssignEpic(c.id);
                   closePicker();
                 } else void addDependency(c.id);
               }}

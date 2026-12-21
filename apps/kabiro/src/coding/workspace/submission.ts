@@ -122,8 +122,7 @@ export function createWorkspaceSubmission(
               authorEmail: saved.authorEmail,
               branch: saved.branch,
               repositoryURL: saved.cloneURL,
-              username: credentials.username,
-              password: credentials.password,
+              binding: saved.nativeIntent,
               beforePush: async (shaValue) => {
                 const remoteHead = (await forge.getBranch(repository, saved.branch))?.headSha;
                 if (remoteHead === shaValue) return "already-pushed";

@@ -12,11 +12,20 @@ import type { IconName } from "../ui/icon";
 import type { ThemePreference } from "../ui/theme";
 import type { StudioWindowChrome } from "../ui/workspace-chrome";
 import type { DesktopContext } from "./kabiro";
-import type { ComposerRequest, PendingInterviewAnswerState } from "./kabiro-workspace-commands";
 import type { DockDragPayload, OpenTicketPill } from "./top-dock";
 
-export type { ComposerRequest };
-
+export type ComposerRequest = {
+  readonly text?: string | undefined;
+  readonly replace?: boolean | undefined;
+  readonly focus: boolean;
+  readonly seq: number;
+};
+type PendingInterviewAnswerState = {
+  key: string;
+  questionID: string;
+  text: string;
+  selectedOptionIds?: readonly string[] | undefined;
+};
 export type DesktopSpaceKind =
   | "board"
   | "system"
@@ -92,10 +101,7 @@ export type LayoutOptions = {
   workspaceVisible?: boolean | undefined;
   narrowPane?: "primary" | "secondary" | undefined;
 };
-export type OpenSlotMode =
-  | "solo"
-  | "stage"
-  | { readonly beside: SplitPaneSlot | null; readonly left?: SplitPaneSlot | undefined };
+export type OpenSlotMode = "solo" | "stage" | { readonly beside: SplitPaneSlot | null };
 
 export type DesktopShellContextValue = DesktopContext;
 export const DesktopShellContext = createContext<DesktopShellContextValue>();
@@ -250,10 +256,9 @@ export function openLayout(
     };
   }
   if (!mode.beside || mode.beside === slot) return openLayout(state, slot, "solo", options);
-  const [left, right] = mode.left === mode.beside ? [mode.beside, slot] : [slot, mode.beside];
-  return right === "chat"
-    ? { workspaceVisible, primary: "chat", secondary: left, narrowPane }
-    : { workspaceVisible, primary: left, secondary: right, narrowPane };
+  return mode.beside === "chat"
+    ? { workspaceVisible, primary: "chat", secondary: slot, narrowPane }
+    : { workspaceVisible, primary: slot, secondary: mode.beside, narrowPane };
 }
 
 export const swapPanes = (state: DesktopLayoutState): DesktopLayoutState =>
@@ -314,11 +319,14 @@ export function closePane(
   };
 }
 
-function soloRatio(primary: SplitPaneSlot, space: DesktopSpaceKind): number {
-  if (primary === "chat") return 50;
-  if (space === "ticket") return 58;
-  return space === "my-ide" || space === "live-app" ? 54 : 50;
-}
+const soloRatio = (primary: SplitPaneSlot, space: DesktopSpaceKind) =>
+  primary === "chat"
+    ? 50
+    : space === "ticket"
+      ? 58
+      : space === "my-ide" || space === "live-app"
+        ? 54
+        : 50;
 
 function defaultSplitRatio(
   primary: SplitPaneSlot,
@@ -424,9 +432,9 @@ export function planSplitDrop(layout: SplitLayout, slot: SplitPaneSlot, side: "l
   if (!layout.split) {
     const cur = layout.primary;
     if (!cur || cur === slot) return { companion: null, desiredLeft: slot, desiredRight: null };
-    if (cur === "chat")
-      return { companion: "chat" as const, desiredLeft: "chat" as const, desiredRight: slot };
-    return placeSplit(slot, cur, side);
+    return cur === "chat"
+      ? { companion: "chat" as const, desiredLeft: "chat" as const, desiredRight: slot }
+      : placeSplit(slot, cur, side);
   }
   if (layout.primary === "chat" && slot === layout.secondary)
     return {
@@ -584,7 +592,7 @@ export const DESKTOP_SPACES: readonly SpaceDesc[] = [
     drag: { kind: "wiki" },
     isActive: (s) => s.windowState.desktopSpace() === "wiki",
     isAvailable: hasProject,
-    open: (s, b) => void s.commands.openWikiSpace(b),
+    open: (s, b) => s.commands.openWikiSpace(b),
   },
   {
     id: "ide",

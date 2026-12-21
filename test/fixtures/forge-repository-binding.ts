@@ -1,4 +1,3 @@
-import type { createDatabase } from "#db/client";
 import { applyEnv } from "./integration-helpers";
 
 export const forgeBinding = {
@@ -29,8 +28,7 @@ export function forgeRepositoryBindingMatrix(binding = forgeBinding) {
     `https://foreign.native.test/${binding.owner}/repo.git`,
     `${wrongPort.origin}/${binding.owner}/repo.git`,
     ...origins.flatMap((origin) => {
-      const url = `${origin}/${binding.owner}/repo.git`;
-      const authority = origin.split("://")[1];
+      const [url, authority] = [`${origin}/${binding.owner}/repo.git`, origin.split("://")[1]];
       return [
         origin,
         `${origin}/foreign/repo.git`,
@@ -64,60 +62,3 @@ export const useForgeBindingEnvironment = (binding = forgeBinding) =>
     KABIRO_FORGEJO_OWNER: binding.owner,
     KABIRO_FORGEJO_TOKEN: "owned-binding-test-token",
   });
-
-const encode = new TextEncoder();
-const rawRows = (rows: unknown[][]) =>
-  Object.assign(
-    rows.map((r) =>
-      r.map((v) =>
-        v == null
-          ? null
-          : encode.encode(
-              typeof v === "string" ? v : v instanceof Date ? v.toISOString() : JSON.stringify(v),
-            ),
-      ),
-    ),
-    {
-      columns: (rows[0] ?? []).map((v, i) => ({
-        name: `c${i}`,
-        type: v instanceof Date ? 1184 : typeof v === "string" || v == null ? 25 : 3802,
-        parser:
-          typeof v === "string" || v instanceof Date || v == null
-            ? undefined
-            : (s: string) => JSON.parse(s),
-      })),
-    },
-  );
-
-// Replace only database I/O; controllers still execute authority & Drizzle mapping.
-export function forgeBindingDatabase(
-  raw: (text: string, parameters: unknown[]) => unknown[],
-  typed: (text: string, parameters: unknown[]) => unknown[][] = (text) => {
-    throw new Error(`Unexpected typed binding query: ${text}`);
-  },
-) {
-  const statements: Array<{ text: string; parameters: unknown[] }> = [];
-  const client = Object.assign(
-    (strings: TemplateStringsArray, ...parameters: unknown[]) => {
-      const text = strings.join("?").replace(/\s+/g, " ").trim();
-      statements.push({ text, parameters });
-      return Promise.resolve(raw(text, parameters));
-    },
-    {
-      unsafe(text: string, parameters: unknown[]) {
-        statements.push({ text, parameters });
-        const rows = typed(text, parameters);
-        return { values: async () => rows, raw: async () => rawRows(rows) };
-      },
-      begin: async <T>(work: (sql: unknown) => Promise<T>) => work(client),
-      json: (value: unknown) => value,
-    },
-  );
-  const database = {
-    client,
-    coordination() {
-      throw new Error("Unexpected binding coordination connection");
-    },
-  } as unknown as ReturnType<typeof createDatabase>;
-  return { database, statements };
-}

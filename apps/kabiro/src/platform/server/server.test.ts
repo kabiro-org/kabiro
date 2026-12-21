@@ -1,14 +1,14 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { withTempDir } from "../../../../../test/fixtures/integration-helpers";
 import { createWorkspaceSSHGateway } from "../../coding/workspace/ssh-gateway";
 import { CommandError } from "../../shared/command-error";
+import { createWiringRefs } from "./application";
 import { readServerConfig } from "./config";
 import { startKabiroLifecycle } from "./lifecycle";
-import { createPageHint, createStaticAssets } from "./static-assets";
+import { createStaticAssets } from "./static-assets";
 import { startKabiroTransport, stopKabiroServers } from "./transport";
-import { createWiringRefs } from "./wiring-runtime";
 
 function makeLifecycleApp(overrides: Record<string, unknown> = {}) {
   const calls: string[] = [];
@@ -213,9 +213,6 @@ describe("bootstrap, hints, transport, and SSH gateway", () => {
     }
 
     await withTempDir("kabiro-hints-", async (root) => {
-      await mkdir(`${root}/assets`);
-      await writeFile(`${root}/assets/inter-latin-wght-normal-Q1w2E3r4.woff2`, "x");
-      expect(createPageHint(root)).toContain("/assets/inter-latin-wght-normal-Q1w2E3r4.woff2");
       const res = await createStaticAssets(root, async () => new Response("<!doctype html>"), {
         kabiroOrigin: "https://kabiro.example.com",
       })(new Request("https://kabiro.example.com/", { headers: { accept: "text/html" } }));

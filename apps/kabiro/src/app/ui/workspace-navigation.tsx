@@ -24,23 +24,16 @@ export function createWorkspaceNavigation(options: {
   onCleanup(() => detachLayer?.());
 
   onSettled(() => {
-    const root = options.root();
     const query = matchMedia(`(max-width: ${options.breakpoint}px)`);
-    const measure = () => {
-      const width = root?.clientWidth ?? 0;
+    const update = () => {
+      const width = options.root()?.clientWidth ?? 0;
       const isCompact = width > 0 ? width <= options.breakpoint : query.matches;
       setCompact(isCompact);
       if (!isCompact) close();
     };
-    const observer =
-      root && typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : undefined;
-    if (root) observer?.observe(root);
-    query.addEventListener("change", measure);
-    measure();
-    return () => {
-      observer?.disconnect();
-      query.removeEventListener("change", measure);
-    };
+    query.addEventListener("change", update);
+    update();
+    return () => query.removeEventListener("change", update);
   });
 
   return {
@@ -49,32 +42,10 @@ export function createWorkspaceNavigation(options: {
     close,
     toggle(element: HTMLButtonElement) {
       opener = element;
-      if (open() || !compact() || !(options.active?.() ?? true)) return close();
+      const panel = options.panel();
+      if (open() || !compact() || !(options.active?.() ?? true) || !panel) return close();
       setOpen(true);
-      const [panel, root] = [options.panel(), options.root()];
-      if (!panel || !root) return;
-      const position = () => {
-        const [bounds, anchor] = [root.getBoundingClientRect(), element.getBoundingClientRect()];
-        const top = anchor.bottom - bounds.top + 4;
-        panel.style.setProperty("--navigation-menu-top", `${top}px`);
-        panel.style.setProperty(
-          "--navigation-menu-left",
-          `${Math.max(8, Math.min(anchor.left - bounds.left, bounds.width - panel.offsetWidth - 8))}px`,
-        );
-        panel.style.setProperty(
-          "--navigation-menu-height",
-          `${Math.max(44, Math.min(bounds.bottom, innerHeight) - bounds.top - top - 8)}px`,
-        );
-      };
-      position();
-      const ac = new AbortController();
-      window.addEventListener("resize", position, { signal: ac.signal });
-      window.addEventListener("scroll", position, { capture: true, signal: ac.signal });
-      const dispose = bindSurfaceLayer(panel, { opener: element, onDismiss: () => close() });
-      detachLayer = () => {
-        ac.abort();
-        dispose();
-      };
+      detachLayer = bindSurfaceLayer(panel, { opener: element, onDismiss: () => close() });
     },
   };
 }

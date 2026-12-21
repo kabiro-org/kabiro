@@ -11,23 +11,25 @@ import {
   searchResearch,
 } from "../../apps/kabiro/src/agents/orchestrator/research-service";
 import { createKnowledgeController } from "../../apps/kabiro/src/planning/knowledge/controller";
-import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import {
   seedKnowledgePage,
   seedMember,
+  seedTicketWorkspace,
   seedUser,
   sha,
   uid,
   withEnv,
-  withOwnedResource,
+  withTestDb,
 } from "../fixtures/integration-helpers";
 import { fixtureValue } from "../fixtures/value";
+
+const buildModelID = process.env["KABIRO_AGENT_MODEL_ID"] ?? "kabiro-coding-model";
 
 test(
   "indexed research, code reads, Epic confirmation, and Build Knowledge freezing enforce roles & scope",
   () =>
-    withOwnedResource(fixture, async (o) => {
-      const db = o.database;
+    withTestDb(async (db) => {
+      const o = await seedTicketWorkspace(db);
       const sql = db.client;
       const seedProposal = async (payload: Record<string, unknown>, ticketId: string | null) => {
         const [convID, entryID] = [uid(), uid()];

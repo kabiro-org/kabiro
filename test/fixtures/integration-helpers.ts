@@ -3,7 +3,9 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type postgres from "postgres";
+import { ticketWorkspaceIdentity } from "#domain/digests";
 import type { DesktopBackgroundKey } from "#domain/interface";
+import { canonicalRequirementContent } from "#domain/requirement";
 import type { TicketState } from "#domain/ticket";
 import type {
   createReadInvalidationHub,
@@ -23,9 +25,9 @@ type MemberOpts = {
 };
 type UserOpts = { id?: string; name?: string; email?: string; admin?: boolean; disabled?: boolean };
 type ServeOpts = { hostname?: string; idleTimeout?: number };
-
 type SqlExecutor = postgres.Sql | postgres.TransactionSql | postgres.ReservedSql;
 type TestHost = Awaited<ReturnType<typeof kabiroProcess>>;
+
 export type TestDb = ReturnType<TestHost["connect"]>;
 export type SeedTicketInput = {
   id?: string;
@@ -102,7 +104,7 @@ export async function initGitRepo(repo: string, files: Record<string, string>): 
   return (await Bun.$`git -C ${repo} rev-parse HEAD`.text()).trim();
 }
 
-export function spawnText(
+export const spawnText = (
   cmd: string[],
   opts: {
     stdin?: string;
@@ -110,14 +112,13 @@ export function spawnText(
     cwd?: string;
     stderr?: "pipe" | "ignore";
   } = {},
-) {
-  return runProcess(cmd, {
+) =>
+  runProcess(cmd, {
     ...(opts.stdin !== undefined && { input: opts.stdin }),
     ...(opts.env && { env: opts.env }),
     ...(opts.cwd && { cwd: opts.cwd }),
     ...(opts.stderr && { stderr: opts.stderr }),
   });
-}
 
 export async function approveTicketRequirement(
   sql: SqlExecutor,
@@ -152,10 +153,8 @@ export async function subscribeInvalidationSse(
   let buf = "";
   void (async () => {
     try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += dec.decode(value, { stream: true });
+      for (let r = await reader.read(); !r.done; r = await reader.read()) {
+        buf += dec.decode(r.value, { stream: true });
         for (let sep = buf.indexOf("\n\n"); sep >= 0; sep = buf.indexOf("\n\n")) {
           const lines = buf.slice(0, sep).split("\n");
           buf = buf.slice(sep + 2);
@@ -165,6 +164,7 @@ export async function subscribeInvalidationSse(
         }
       }
     } catch {
+      /* SSE stream closed or aborted */
     } finally {
       onClose?.();
     }
@@ -173,19 +173,6 @@ export async function subscribeInvalidationSse(
     ctrl.abort();
     void reader.cancel().catch(() => {});
   };
-}
-
-export async function waitForInvalidation(
-  events: ReadInvalidationEvent[],
-  predicate: (event: ReadInvalidationEvent) => boolean,
-  timeoutMs = 3_000,
-) {
-  for (const deadline = Date.now() + timeoutMs; Date.now() < deadline; ) {
-    const found = events.find(predicate);
-    if (found) return found;
-    await Bun.sleep(20);
-  }
-  return undefined;
 }
 
 export const withOwnedResource = async <R extends Disposable, T>(
@@ -315,6 +302,72 @@ export async function seedTicket(
   await sql`INSERT INTO kabiro.ticket(id, project_id, title, description, state, created_by, epic_id, trashed_at)
     VALUES(${id}, ${projectId}, ${opts.title ?? `Fixture Ticket ${id.slice(0, 8)}`}, ${opts.description ?? ""}, ${opts.state ?? "inbox"}, ${createdBy}, ${opts.epicId ?? null}, ${opts.trashedAt ?? null})`;
   return id;
+}
+
+export async function seedTicketWorkspace(
+  database: TestDb,
+  opts: {
+    canonical?: string;
+    baseSHA?: string;
+    repositoryUrl?: string;
+    withAdmin?: boolean;
+  } = {},
+) {
+  const [userID, projectID, ticketID, revisionID] = [uid(), uid(), uid(), uid()];
+  const workspaceID = ticketWorkspaceIdentity(ticketID).workspaceID;
+  const suffix = projectID.replaceAll("-", "").slice(0, 12);
+  const [sessionID, branch, baseSHA] = [
+    `ses_owned_${suffix}`,
+    `kabiro/change-${suffix}`,
+    opts.baseSHA ?? sha("a"),
+  ];
+  const canonical =
+    opts.canonical ??
+    canonicalRequirementContent({
+      summary: "Owned Build regression",
+      acceptanceCriteria: ["A bounded local check passes"],
+      nonGoals: [],
+    });
+  await database.client.begin(async (sql) => {
+    if (opts.withAdmin)
+      await seedUser(sql, {
+        name: "Owned fixture administrator",
+        email: `fixture-admin-${uid()}@kabiro.local`,
+        admin: true,
+      });
+    await seedProjectGraph(sql, {
+      userId: userID,
+      userName: "Owned Build Admission",
+      email: `build-turn-${suffix}@kabiro.local`,
+      projectId: projectID,
+      projectSlug: `build-turn-${suffix}`,
+      projectName: "Owned Build Admission",
+      repositoryUrl:
+        opts.repositoryUrl ?? "https://owned-build.kabiro.invalid/owned/owned-build.git",
+      membership: { role: "developer", manageProject: false },
+      ticket: { id: ticketID, title: "Owned Build regression" },
+    });
+    await approveTicketRequirement(sql, ticketID, userID, canonical, 1, revisionID);
+    await sql`UPDATE kabiro.ticket
+      SET branch_name=${branch}, base_sha=${baseSHA}, opencode_session_id=${sessionID},
+          delivery_state='ready', updated_at=now()
+      WHERE id=${ticketID}`;
+    const spec =
+      '{"connectorURL":"wss://owned-build.kabiro.invalid/internal/runtime-connect","egressHosts":[],"workerSelector":{},"environment":{"environment":"development","version":0,"secretKey":null}}';
+    await sql`INSERT INTO kabiro.workspace(id, project_id, kind, ticket_id, branch, revision, state, ready_at, atespace, actor_name, spec, created_by)
+      VALUES (${workspaceID}, ${projectID}, 'ticket', ${ticketID}, ${branch}, ${baseSHA}, 'ready', now(), ${`proj-${projectID.replaceAll("-", "")}`}, ${`runtime-${workspaceID.replaceAll("-", "")}`}, ${spec}::text::jsonb, ${userID})`;
+  });
+  return {
+    database,
+    userID,
+    projectID,
+    ticketID,
+    revisionID,
+    changeID: ticketID,
+    workspaceID,
+    attemptID: workspaceID,
+    sessionID,
+  };
 }
 
 export async function signInCookie(
@@ -453,12 +506,22 @@ export async function admitTestTurn(
     import("../../apps/kabiro/src/agents/active-runs"),
     import("../../apps/kabiro/src/agents/conversations/store"),
   ]);
-  const ticketId = opts.ticketId ?? null;
-  const conversation = await db.db.transaction((tx) =>
-    ensureConversationIn(tx, opts.projectId, ticketId ?? undefined, opts.userId),
-  );
-  const commandId = uid();
-  const turnId = uid();
+  const [ticketId, commandId, turnId] = [opts.ticketId ?? null, uid(), uid()];
+  const conversation = await db.db.transaction(async (tx) => {
+    const conv = await ensureConversationIn(tx, opts.projectId, ticketId ?? undefined, opts.userId);
+    await appendConversationEntry(tx, conv.id, {
+      kind: "user-message",
+      actor: "user",
+      mode: "plan",
+      body: opts.text,
+      payload: { commandId, turnId },
+      citations: [],
+      inReplyToEntryId: null,
+      requirementRevisionId: null,
+      createdBy: opts.userId,
+    });
+    return conv;
+  });
   const command = {
     kind: "project-message" as const,
     commandId,
@@ -469,19 +532,6 @@ export async function admitTestTurn(
     text: opts.text,
     ...(opts.intent && { intent: opts.intent }),
   };
-  await db.db.transaction(async (tx) => {
-    await appendConversationEntry(tx, conversation.id, {
-      kind: "user-message",
-      actor: "user",
-      mode: "plan",
-      body: command.text,
-      payload: { commandId, turnId },
-      citations: [],
-      inReplyToEntryId: null,
-      requirementRevisionId: null,
-      createdBy: opts.userId,
-    });
-  });
   const run: import("../../apps/kabiro/src/agents/active-runs").ActiveRun = {
     id: turnId,
     commandId,
@@ -608,34 +658,6 @@ export async function seedVerification(
   await sql`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,pr_number,action_run_id,state,summary,created_by,completed_at,runner_uuid,runner_token,runner_job_handle)
     VALUES(${id},${ticketId},${commitSha},${opts.pullRequestNumber ?? 1},${opts.actionRunId ?? 1},${state},${opts.summary ?? null},${createdBy},${state === "succeeded" || state === "failed" ? sql`now()` : null},${opts.runnerUuid ?? null},${opts.runnerToken ?? null},${opts.runnerJobHandle ?? null})`;
   return id;
-}
-
-export async function seedApprovalAndMerge(
-  sql: SqlExecutor,
-  opts: {
-    changeID: string;
-    verificationID?: string;
-    commitSha: string;
-    baseSha?: string;
-    userID: string;
-    candidateReviewID?: string | null;
-    mergeState: "pending" | "succeeded";
-    changeState?: "delivering" | "delivered";
-    stagingPromotion?: string;
-  },
-): Promise<string> {
-  const approvalID = uid();
-  const deliveryState =
-    opts.changeState ?? (opts.mergeState === "succeeded" ? "delivered" : "delivering");
-  await sql`UPDATE kabiro.ticket
-    SET delivery_state = ${deliveryState},
-        pr_number = COALESCE(pr_number, 1),
-        merge_sha = CASE WHEN ${opts.mergeState} = 'succeeded' THEN ${opts.commitSha}::text ELSE NULL::text END,
-        delivered_at = CASE WHEN ${deliveryState} = 'delivered' THEN now() ELSE delivered_at END,
-        state = CASE WHEN ${deliveryState} = 'delivered' THEN 'done' ELSE state END,
-        updated_at = now()
-    WHERE id = ${opts.changeID}`;
-  return approvalID;
 }
 
 export async function createNativeServerCaller(

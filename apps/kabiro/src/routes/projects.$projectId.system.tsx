@@ -2,7 +2,7 @@ import { createFileRoute } from "@tanstack/solid-router";
 import { useDesktopShell, useStudioWindowChrome } from "../app/desktop/desktop-space-state";
 import { t } from "../app/i18n/client";
 import { systemSearchSchema } from "../app/navigation/params";
-import { preloadSystemStudioRoute, routeHead } from "../app/navigation/route-helpers";
+import { routeHead } from "../app/navigation/route-helpers";
 import { definePanel } from "../app/ui/feedback";
 
 const SystemStudioWorkspace = definePanel(
@@ -70,6 +70,5 @@ export const Route = createFileRoute("/projects/$projectId/system")({
   staticData: { view: "system" },
   validateSearch: (search) => systemSearchSchema.parse(search),
   head: () => routeHead("System"),
-  loader: ({ context, params }) => preloadSystemStudioRoute(context, params.projectId),
   component: SystemRouteView,
 });

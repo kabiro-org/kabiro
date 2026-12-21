@@ -1,7 +1,6 @@
 import { expect } from "bun:test";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { libraryChoice } from "#db/schema";
-import { ticketWorkspaceIdentity } from "#domain/digests";
 import { canonicalRequirementContent } from "#domain/requirement";
 import { NIL_UUID } from "#domain/skills-and-mcp";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
@@ -10,15 +9,7 @@ import { changeOutcomeScope } from "../../apps/kabiro/src/agents/agent/turn-obse
 import { createSkillController } from "../../apps/kabiro/src/agents/skills/controller";
 import { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
 import upstream from "../../upstream.json";
-import {
-  applyEnv,
-  approveTicketRequirement,
-  openOwnedDatabase,
-  seedProjectGraph,
-  seedUser,
-  uid,
-} from "./integration-helpers";
-import { recordRuntimeEnvironmentIntent } from "./substrate";
+import { applyEnv, openOwnedDatabase, seedTicketWorkspace, uid } from "./integration-helpers";
 import { fixtureValue } from "./value";
 
 export const buildModelID = process.env["KABIRO_AGENT_MODEL_ID"] ?? "kabiro-coding-model";
@@ -46,6 +37,13 @@ export async function disableStarterSkillsIn(
   if (rows.length) await db.insert(libraryChoice).values(rows).onConflictDoNothing();
 }
 
+type PromptBody = {
+  id: string;
+  text: string;
+  skills?: { id: string }[];
+  metadata?: Record<string, unknown>;
+};
+
 export async function fixture(
   canonical = canonicalRequirementContent({
     summary: "Owned Build regression",
@@ -57,54 +55,25 @@ export async function fixture(
 ) {
   const ownedDb = externalDatabase ? undefined : await openOwnedDatabase();
   const database = externalDatabase ?? fixtureValue(ownedDb, "ownedDb").database;
-  const [userID, projectID, ticketID, revisionID] = [uid(), uid(), uid(), uid()];
-  const changeID = ticketID;
-  const workspaceID = ticketWorkspaceIdentity(ticketID).workspaceID;
-  const attemptID = workspaceID;
-  const suffix = projectID.replaceAll("-", "").slice(0, 12);
-  const sessionID = `ses_owned_${suffix}`;
   const restoreEnvironment = applyEnv({
     KABIRO_FORGEJO_API_URL: "https://owned-build.kabiro.invalid/api/v1/",
     KABIRO_FORGEJO_PUBLIC_URL: "https://owned-build.kabiro.invalid",
   });
-  await database.client
-    .begin(async (sql) => {
-      if (ownedDb)
-        await seedUser(sql, {
-          name: "Owned fixture administrator",
-          email: `fixture-admin-${uid()}@kabiro.local`,
-          admin: true,
-        });
-      await seedProjectGraph(sql, {
-        userId: userID,
-        userName: "Owned Build Admission",
-        email: `build-turn-${suffix}@kabiro.local`,
-        projectId: projectID,
-        projectSlug: `build-turn-${suffix}`,
-        projectName: "Owned Build Admission",
-        repositoryUrl: "https://owned-build.kabiro.invalid/owned/owned-build.git",
-        membership: { role: "developer", manageProject: false },
-        ticket: { id: ticketID, title: "Owned Build regression" },
-      });
-      await approveTicketRequirement(sql, ticketID, userID, canonical, 1, revisionID);
-      const branch = `kabiro/change-${suffix}`;
-      await sql`UPDATE kabiro.ticket
-        SET branch_name=${branch}, base_sha=${baseSHA}, opencode_session_id=${sessionID},
-            delivery_state='ready', updated_at=now()
-        WHERE id=${ticketID}`;
-      await sql`INSERT INTO kabiro.workspace(id, project_id, kind, ticket_id, branch, revision, state, atespace, actor_name, spec, created_by)
-        VALUES (${workspaceID}, ${projectID}, 'ticket', ${ticketID}, ${branch}, ${baseSHA}, 'starting', ${`proj-${projectID.replaceAll("-", "")}`}, ${`runtime-${attemptID.replaceAll("-", "")}`}, '{"connectorURL":"wss://owned-build.kabiro.invalid/internal/runtime-connect","egressHosts":[],"workerSelector":{}}'::jsonb, ${userID})`;
-      await recordRuntimeEnvironmentIntent(sql, attemptID);
-      await sql`UPDATE kabiro.workspace SET state='ready', ready_at=now() WHERE id=${attemptID}`;
-    })
-    .catch(async (cause: unknown) => {
-      try {
-        if (ownedDb) await ownedDb.dispose();
-      } finally {
-        restoreEnvironment();
-      }
-      throw cause;
-    });
+  const seeded = await seedTicketWorkspace(database, {
+    canonical,
+    baseSHA,
+    withAdmin: Boolean(ownedDb),
+  }).catch(async (cause: unknown) => {
+    try {
+      if (ownedDb) await ownedDb.dispose();
+    } finally {
+      restoreEnvironment();
+    }
+    throw cause;
+  });
+  const { userID, projectID, ticketID, revisionID, changeID, workspaceID, attemptID, sessionID } =
+    seeded;
+  const suffix = projectID.replaceAll("-", "").slice(0, 12);
   if (ownedDb)
     await database.db.transaction((tx) => disableStarterSkillsIn(tx, userID, projectID, database));
 
@@ -120,22 +89,21 @@ export async function fixture(
     checks: [{ command: "owned-fixture-check", passed: true }],
     remaining: [],
   })}\n\`\`\``;
-  const [commitCalls, payloads] = [[] as string[], [] as unknown[]];
-  const cancelledInputs = new Set<string>();
+  const [commitCalls, payloads, cancelledInputs] = [
+    [] as string[],
+    [] as PromptBody[],
+    new Set<string>(),
+  ];
   let installedSkills: string[] = [];
   const nativeInstructions = new Map<string, unknown>();
   const nativeSessions = new Set([sessionID]);
   const hub = new RuntimeHub(async () => {});
   const noContent = () => new Response(null, { status: 204 });
-  const inboxEntry = (
-    body: {
-      id: string;
-      text: string;
-      skills?: { id: string }[];
-      metadata?: Record<string, unknown>;
-    },
-    path: string,
-  ) => ({
+  const sse = (event: unknown) =>
+    new Response(`data: ${JSON.stringify(event)}\n\n`, {
+      headers: { "content-type": "text/event-stream" },
+    });
+  const inboxEntry = (body: PromptBody, path: string) => ({
     id: body.id,
     sessionID: path.split("/").at(-2),
     type: "user",
@@ -164,7 +132,6 @@ export async function fixture(
           canonical: "/workspace/project",
         },
       });
-    if (path === "/api/mcp") return Response.json({ data: [] });
     if (path === "/api/skill")
       return Response.json({
         data: installedSkills.map((id) => ({
@@ -185,17 +152,15 @@ export async function fixture(
       else if (request.method === "DELETE") nativeInstructions.delete(key);
       return noContent();
     }
-    if (request.method === "PUT" && path.startsWith("/api/experimental/mcp/")) return noContent();
+    if (
+      (request.method === "PUT" && path.startsWith("/api/experimental/mcp/")) ||
+      path.endsWith("/agent")
+    )
+      return noContent();
     if (path === "/api/event")
-      return new Response(
-        `data: ${JSON.stringify({ id: `evt_${uid()}`, type: "server.connected", data: {} })}\n\n`,
-        { headers: { "content-type": "text/event-stream" } },
-      );
+      return sse({ id: `evt_${uid()}`, type: "server.connected", data: {} });
     if (path.endsWith("/log"))
-      return new Response(
-        `data: ${JSON.stringify({ type: "log.synced", aggregateID: path.split("/").at(-2), seq: 1 })}\n\n`,
-        { headers: { "content-type": "text/event-stream" } },
-      );
+      return sse({ type: "log.synced", aggregateID: path.split("/").at(-2), seq: 1 });
     if (path === "/api/session") {
       if (request.method !== "POST") return Response.json({ data: [], cursor: {} });
       const body = await request.json();
@@ -206,10 +171,9 @@ export async function fixture(
       interruptRequests++;
       return Response.json({ interrupted: true });
     }
-    if (path.endsWith("/agent")) return noContent();
     if (path.endsWith("/prompt")) {
       acceptedPrompts++;
-      const body = (await request.json()) as Parameters<typeof inboxEntry>[0];
+      const body = (await request.json()) as PromptBody;
       payloads.push(body);
       requested.resolve();
       await release.promise;
@@ -223,24 +187,22 @@ export async function fixture(
       return noContent();
     }
     if (path.endsWith("/inbox")) {
-      const body = (payloads.length > payloadStart ? payloads.at(-1) : undefined) as
-        | Parameters<typeof inboxEntry>[0]
-        | undefined;
+      const body = payloads.length > payloadStart ? payloads.at(-1) : undefined;
       return Response.json({
         data: !finished && body && !cancelledInputs.has(body.id) ? [inboxEntry(body, path)] : [],
       });
     }
     const nativeID = path.match(/^\/api\/session\/([^/]+)$/)?.[1];
-    if (nativeID && nativeSessions.has(nativeID)) {
-      if (request.method === "PATCH") return noContent();
-      return Response.json({
-        data: {
-          id: nativeID,
-          location: { directory: "/workspace/project" },
-          model: { providerID: "kabiro", id: buildModelID },
-        },
-      });
-    }
+    if (nativeID && nativeSessions.has(nativeID))
+      return request.method === "PATCH"
+        ? noContent()
+        : Response.json({
+            data: {
+              id: nativeID,
+              location: { directory: "/workspace/project" },
+              model: { providerID: "kabiro", id: buildModelID },
+            },
+          });
     if (path.endsWith("/active")) return Response.json({ data: {} });
     if (path.endsWith("/message")) {
       if (!finished)
@@ -254,7 +216,7 @@ export async function fixture(
             },
           ],
         });
-      const prompt = payloads.at(-1) as { id: string; text: string } | undefined;
+      const prompt = payloads.at(-1);
       return Response.json({
         data: [
           {
@@ -342,9 +304,9 @@ export async function fixture(
           summary: null as string | null,
         };
       const last = activeRuns.lastOutcome(changeOutcomeScope(changeID));
-      if (last && last.commandId === commandID)
-        return { id: last.id, state: last.state, summary: last.summary ?? null };
-      return undefined;
+      return last && last.commandId === commandID
+        ? { id: last.id, state: last.state, summary: last.summary ?? null }
+        : undefined;
     },
     async dispose() {
       release.resolve();

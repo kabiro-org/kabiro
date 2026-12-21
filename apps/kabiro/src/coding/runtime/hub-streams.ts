@@ -56,55 +56,6 @@ const sendStreamClose = (connector: WS, streamId: string) => {
   } catch {}
 };
 
-async function streamBinaryRequestBody(opts: {
-  body: ReadableStream<Uint8Array>;
-  connector: WS;
-  streamId: string;
-  maxBytes: number;
-  signal: AbortSignal;
-  isActive: () => boolean;
-  onProgress: () => void;
-  onTooLarge: () => void;
-  onError: (message: string) => void;
-}) {
-  const stillActive = () => !opts.signal.aborted && opts.isActive();
-  const reader = opts.body.getReader();
-  let sent = 0;
-  try {
-    for (;;) {
-      if (!stillActive()) return;
-      const { done, value } = await reader.read();
-      if (done) break;
-      sent += value.byteLength;
-      if (sent > opts.maxBytes) return opts.onTooLarge();
-      for (let off = 0; off < value.byteLength; off += 32 << 10) {
-        if (!stillActive()) return;
-        if (
-          opts.connector.send(
-            encodeBinaryStreamChunk(
-              opts.streamId,
-              value.subarray(off, Math.min(value.byteLength, off + (32 << 10))),
-            ),
-          ) === 0
-        )
-          throw new Error("Connector stream send failed");
-      }
-      opts.onProgress();
-    }
-    if (
-      stillActive() &&
-      opts.connector.send(JSON.stringify({ type: "stream-end", streamId: opts.streamId })) === 0
-    )
-      throw new Error("Connector stream send failed");
-  } catch (cause) {
-    if (stillActive())
-      opts.onError(cause instanceof Error ? cause.message : "Connector stream send failed");
-  } finally {
-    await reader.cancel().catch(() => {});
-    reader.releaseLock();
-  }
-}
-
 async function readRuntimeHttpBody(request: Request, channel: string): Promise<Buffer | Response> {
   const bounded = await readBoundedRequestBody(request, {
     maxBytes: channel === "source" ? 4 << 20 : 1 << 20,
@@ -227,7 +178,7 @@ export class RuntimeStreamManager {
     const selected = parseBrowserAppSocketProtocol(request.headers);
     const ready = Promise.withResolvers<string>();
     void ready.promise.catch(() => {});
-    let streamId = "";
+    let [streamId, settled, bytes] = ["", false, 0];
     const { stream: messages, controller } = createControlledStream<BrowserAppFrame>(
       () => this.#closeWs(streamId),
       {
@@ -241,7 +192,6 @@ export class RuntimeStreamManager {
       () => this.#closeWs(streamId, "Browser App WebSocket was not ready"),
       25_000,
     );
-    let [settled, bytes] = [false, 0];
     const finishReady = (proto?: string, err?: Error) => {
       if (settled) return;
       settled = true;
@@ -386,6 +336,60 @@ export class RuntimeStreamManager {
       );
   }
 
+  #sendChunks(connector: WS, streamId: string, value: Uint8Array, stillActive: () => boolean) {
+    for (let off = 0; off < value.byteLength; off += 32 << 10) {
+      if (!stillActive()) return;
+      const chunk = value.subarray(off, Math.min(value.byteLength, off + (32 << 10)));
+      if (connector.send(encodeBinaryStreamChunk(streamId, chunk)) === 0)
+        throw new Error("Connector stream send failed");
+    }
+  }
+
+  async #uploadSourceBody(
+    body: ReadableStream<Uint8Array>,
+    connector: WS,
+    streamId: string,
+    entry: HTTPStream,
+    signal: AbortSignal,
+    resolve: (res: Response) => void,
+  ) {
+    const stillActive = () => !signal.aborted && this.#http.get(streamId) === entry;
+    const reader = body.getReader();
+    let sent = 0;
+    try {
+      for (;;) {
+        if (!stillActive()) return;
+        const { done, value } = await reader.read();
+        if (done) break;
+        sent += value.byteLength;
+        if (sent > 32 << 20) {
+          if (entry.streaming)
+            return this.#failHTTP(streamId, entry, "Source file exceeds the size limit");
+          this.#releaseHTTP(streamId, entry);
+          sendStreamClose(connector, streamId);
+          return resolve(
+            Response.json({ error: "Source file exceeds the size limit" }, { status: 413 }),
+          );
+        }
+        this.#sendChunks(connector, streamId, value, stillActive);
+        entry.lastActivityAt = Date.now();
+      }
+      if (stillActive() && connector.send(JSON.stringify({ type: "stream-end", streamId })) === 0)
+        throw new Error("Connector stream send failed");
+    } catch (cause) {
+      if (stillActive())
+        this.#failHTTP(
+          streamId,
+          entry,
+          cause instanceof Error ? cause.message : "Connector stream send failed",
+        );
+    } finally {
+      entry.uploading = false;
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+  }
+
   async requestHTTP(
     attemptID: string,
     channel: string,
@@ -507,36 +511,8 @@ export class RuntimeStreamManager {
       });
       if (child.send(frame) === 0) throw new Error("Connector send failed");
       if (keepsAwake) this.#channels.touch(attemptID);
-      if (isStreamingSourceWrite && request.body) {
-        void streamBinaryRequestBody({
-          body: request.body,
-          connector: child,
-          streamId,
-          maxBytes: 32 << 20,
-          signal: request.signal,
-          isActive: () => this.#http.get(streamId) === entry,
-          onProgress: () => {
-            entry.lastActivityAt = Date.now();
-          },
-          onTooLarge: () => {
-            const p = this.#http.get(streamId);
-            if (!p) return;
-            if (p.streaming)
-              return this.#failHTTP(streamId, p, "Source file exceeds the size limit");
-            this.#releaseHTTP(streamId, p);
-            sendStreamClose(child, streamId);
-            resolve(
-              Response.json({ error: "Source file exceeds the size limit" }, { status: 413 }),
-            );
-          },
-          onError: (m) => {
-            const p = this.#http.get(streamId);
-            if (p) this.#failHTTP(streamId, p, m);
-          },
-        }).finally(() => {
-          entry.uploading = false;
-        });
-      }
+      if (isStreamingSourceWrite && request.body)
+        void this.#uploadSourceBody(request.body, child, streamId, entry, request.signal, resolve);
     } catch (cause) {
       const p = this.#http.get(streamId);
       if (p)
@@ -568,14 +544,6 @@ export class RuntimeStreamManager {
     if (e && this.#matches(socket, e, "child")) e.onMessage(frame.messageType, frame.payload);
   }
 
-  #handleWsMessage(id: string, e: WsTunnel, msg: ConnectorMessage) {
-    if (msg.type === "websocket-ready") return e.onReady(msg.protocol);
-    const isApp = e.kind === "app";
-    if (msg.type === "stream-close") this.#closeWs(id, isApp ? undefined : msg.error, 1000, isApp);
-    else if (msg.type === "stream-error")
-      this.#closeWs(id, isApp ? "Browser App WebSocket ended" : msg.error, 1011, isApp);
-  }
-
   handleStreamMessage(socket: WS, msg: ConnectorMessage) {
     if (socket.data.kind !== "connector" || !msg.streamId) return;
     const id = msg.streamId;
@@ -593,7 +561,12 @@ export class RuntimeStreamManager {
       return;
     }
     const e = this.#ws.get(id);
-    if (e && this.#matches(socket, e, "child")) this.#handleWsMessage(id, e, msg);
+    if (!e || !this.#matches(socket, e, "child")) return;
+    if (msg.type === "websocket-ready") return e.onReady(msg.protocol);
+    const isApp = e.kind === "app";
+    if (msg.type === "stream-close") this.#closeWs(id, isApp ? undefined : msg.error, 1000, isApp);
+    else if (msg.type === "stream-error")
+      this.#closeWs(id, isApp ? "Browser App WebSocket ended" : msg.error, 1011, isApp);
   }
 
   revokeAccess(match: string | ((token: string) => boolean)) {

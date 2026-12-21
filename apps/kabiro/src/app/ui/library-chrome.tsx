@@ -17,9 +17,9 @@ import {
 } from "./settings-controls";
 import { WorkspaceActionBar } from "./workspace-actions";
 
-const PANE_SCROLL_BASE =
+const PANE_SCROLL =
   "min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-1 [scrollbar-color:var(--line-strong)_transparent] [scrollbar-width:thin] [&[hidden]]:hidden!";
-export const LIBRARY_SCREEN_CLASS = `skill-editor-screen ${PANE_SCROLL_BASE}`;
+export const LIBRARY_SCREEN_CLASS = `skill-editor-screen ${PANE_SCROLL}`;
 export const LIBRARY_GALLERY_CLASS = {
   skills: `skill-gallery ${GALLERY_GRID_CLASS.skills}`,
   mcp: `skill-gallery mcp-gallery ${GALLERY_GRID_CLASS.mcp}`,
@@ -85,24 +85,24 @@ export const libraryScopeOptions = (opts: {
     : []),
 ];
 
-const LibraryCoverImg = (props: { variant: "skill" | "mcp"; src: string; lazy?: boolean }) => (
+const coverImg = (variant: "skill" | "mcp", src: string, lazy?: boolean) => (
   <img
     class={[
-      props.variant === "mcp"
+      variant === "mcp"
         ? "mcp-cover aspect-[3/2] rounded-sm"
         : "skill-cover aspect-[3/4] rounded-xs",
       "block h-auto w-full object-cover shadow-[0_5px_12px_color-mix(in_srgb,var(--color-ink)_13%,transparent)]",
     ]}
-    src={props.src}
-    width={props.variant === "mcp" ? "768" : "384"}
+    src={src}
+    width={variant === "mcp" ? "768" : "384"}
     height="512"
     alt=""
-    loading={props.lazy ? "lazy" : undefined}
+    loading={lazy ? "lazy" : undefined}
     decoding="async"
   />
 );
 
-export const LibraryFilterSelect = (props: {
+type SelectProps = {
   label: string;
   ariaLabel?: string | undefined;
   value: string;
@@ -111,7 +111,9 @@ export const LibraryFilterSelect = (props: {
   onChange: (value: string) => void;
   class?: string | undefined;
   below?: JSX.Element | undefined;
-}) => (
+};
+
+export const LibraryFilterSelect = (props: SelectProps) => (
   <div class={props.class ? `grid gap-1 ${props.class}` : "grid gap-1"}>
     <span class="text-sm font-medium">{props.label}</span>
     <ChoiceSelect
@@ -123,6 +125,12 @@ export const LibraryFilterSelect = (props: {
       onChange={props.onChange}
     />
     {props.below}
+  </div>
+);
+
+export const LibraryAvailabilitySelect = (props: SelectProps & { ariaLabel: string }) => (
+  <div class="skill-choice mt-3 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 [&>small]:text-xs [&>small]:text-ink-muted">
+    <LibraryFilterSelect class="col-span-full" {...props} />
   </div>
 );
 
@@ -270,7 +278,7 @@ export const LibraryCoverCard = (props: {
       disabled={props.disabled}
       onClick={() => props.onClick()}
     >
-      <LibraryCoverImg variant={props.variant} src={props.src} lazy />
+      {coverImg(props.variant, props.src, true)}
       <span class="skill-tile-caption mt-2 block">
         <span class="skill-tile-title block text-md font-semibold leading-[var(--leading-label)] group-hover:text-river-deep group-hover:underline group-hover:underline-offset-[3px]">
           {props.title}
@@ -337,7 +345,7 @@ export const LibraryDetailShell = (props: {
           : "skill-detail-heading mb-6 grid grid-cols-[150px_minmax(0,1fr)] items-center gap-6 @max-[440px]/skill-library:grid-cols-[90px_minmax(0,1fr)]"
       }
     >
-      <LibraryCoverImg variant={props.variant} src={props.coverSrc} />
+      {coverImg(props.variant, props.coverSrc)}
       <div class="skill-detail-introduction [&>p]:mt-3 [&>p]:max-w-[48ch] [&>p]:text-md">
         <div class="workspace-heading">
           <h3
@@ -367,20 +375,6 @@ export const LibraryDetailShell = (props: {
     </header>
     {props.children}
   </section>
-);
-
-export const LibraryAvailabilitySelect = (props: {
-  label: string;
-  ariaLabel: string;
-  value: string;
-  disabled?: boolean | undefined;
-  options: Array<{ value: string; label: string; disabled?: boolean }>;
-  onChange: (value: string) => void;
-  below?: JSX.Element | undefined;
-}) => (
-  <div class="skill-choice mt-3 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 [&>small]:text-xs [&>small]:text-ink-muted">
-    <LibraryFilterSelect class="col-span-full" {...props} />
-  </div>
 );
 
 export function LibraryBrowserShell(props: {
@@ -450,7 +444,7 @@ export function LibraryBrowserShell(props: {
         </Show>
       </Show>
       <div class="skill-library-layout flex min-h-0 flex-1 flex-col">
-        <div class={`skill-gallery-scroll ${PANE_SCROLL_BASE}`} hidden={props.detailOpen}>
+        <div class={`skill-gallery-scroll ${PANE_SCROLL}`} hidden={props.detailOpen}>
           <Show when={props.loaded} fallback={<SettingsGallerySkeleton variant={props.variant} />}>
             <section
               class={LIBRARY_GALLERY_CLASS[props.variant]}

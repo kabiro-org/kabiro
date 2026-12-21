@@ -1,20 +1,7 @@
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import { acceptsEncoding, negotiateEncoding } from "./compression";
 import { parseKabiroOrigin } from "./http";
-
-export function createPageHint(clientDirectory: string) {
-  try {
-    const font = readdirSync(resolve(clientDirectory, "assets")).find((f) =>
-      /^inter-latin-wght-normal-[\w-]{8,}\.woff2$/.test(f),
-    );
-    return font
-      ? `</assets/${font}>; rel=preload; as=font; type="font/woff2"; crossorigin`
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 const HTML_HEADERS: ReadonlyArray<readonly [string, string]> = [
   ["cache-control", "no-store, no-transform"],
@@ -25,60 +12,25 @@ const HTML_HEADERS: ReadonlyArray<readonly [string, string]> = [
   ["content-security-policy", "frame-ancestors 'none'; base-uri 'self'; object-src 'none'"],
 ];
 
-type FileVariant = { path: string; size: number; mtimeMs: number };
-type StaticMeta = { raw: FileVariant; br: FileVariant | null; gz: FileVariant | null };
-const staticMetaCache = new Map<string, StaticMeta>();
-
-function statVariant(path: string): FileVariant | null {
-  if (!existsSync(path)) return null;
-  try {
-    const s = statSync(path);
-    return s.isFile() ? { path, size: s.size, mtimeMs: s.mtimeMs } : null;
-  } catch {
-    return null;
-  }
-}
-
-function statStaticMeta(fullPath: string, cacheable: boolean): StaticMeta | undefined {
-  if (cacheable) {
-    const hit = staticMetaCache.get(fullPath);
-    if (hit) return hit;
-  }
-  const raw = statVariant(fullPath);
-  if (!raw) return undefined;
-  const meta: StaticMeta = {
-    raw,
-    br: statVariant(`${fullPath}.br`),
-    gz: statVariant(`${fullPath}.gz`),
-  };
-  if (cacheable) {
-    if (staticMetaCache.size >= 512) {
-      const oldest = staticMetaCache.keys().next().value;
-      if (oldest !== undefined) staticMetaCache.delete(oldest);
-    }
-    staticMetaCache.set(fullPath, meta);
-  }
-  return meta;
-}
+const statFile = (path: string) => {
+  const s = statSync(path, { throwIfNoEntry: false });
+  return s?.isFile() ? { path, size: s.size, mtimeMs: s.mtimeMs } : undefined;
+};
 
 function serveFile(fullPath: string, urlPath: string, request: Request): Response | undefined {
+  const raw = statFile(fullPath);
+  if (!raw) return undefined;
   const immutable = /\/assets\/[^/]+-[\w-]{8,}\.[a-z0-9]+$/i.test(fullPath);
   const artwork = /^\/(?:art|font-licenses)\//.test(urlPath) || urlPath === "/favicon.svg";
-  const meta = statStaticMeta(fullPath, immutable || artwork);
-  if (!meta) return undefined;
   const ae = request.headers.has("range") ? null : request.headers.get("accept-encoding");
-  const encoding =
-    negotiateEncoding(ae, false) === "br" && meta.br
-      ? "br"
-      : acceptsEncoding(ae, "gzip") && meta.gz
-        ? "gzip"
-        : "identity";
-  const served =
-    encoding === "br"
-      ? (meta.br as FileVariant)
-      : encoding === "gzip"
-        ? (meta.gz as FileVariant)
-        : meta.raw;
+  const br = negotiateEncoding(ae, false) === "br" ? statFile(`${fullPath}.br`) : undefined;
+  const gz = !br && acceptsEncoding(ae, "gzip") ? statFile(`${fullPath}.gz`) : undefined;
+  const [encoding, served] = br
+    ? (["br", br] as const)
+    : gz
+      ? (["gzip", gz] as const)
+      : (["identity", raw] as const);
+
   const headers = new Headers({
     "content-type": Bun.file(fullPath).type || "application/octet-stream",
     "cache-control": immutable
@@ -104,7 +56,7 @@ function serveFile(fullPath: string, urlPath: string, request: Request): Respons
 export function createStaticAssets(
   directory: string,
   renderPage: (request: Request) => Promise<Response>,
-  securityHeaders?: { kabiroOrigin: string; pageHint?: string | undefined },
+  securityHeaders?: { kabiroOrigin: string },
 ) {
   const root = resolve(directory);
   let isHttps = false;
@@ -120,7 +72,6 @@ export function createStaticAssets(
         for (const [k, v] of HTML_HEADERS) headers.set(k, v);
         if (isHttps)
           headers.set("strict-transport-security", "max-age=31536000; includeSubDomains");
-        if (securityHeaders.pageHint) headers.append("link", securityHeaders.pageHint);
         return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
       }
     : renderPage;

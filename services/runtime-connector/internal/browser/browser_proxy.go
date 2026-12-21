@@ -1,16 +1,15 @@
 package browser
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
-	"net/http/httputil"
 	"net/url"
 	"slices"
 	"strconv"
@@ -37,18 +36,10 @@ type browserAppRoute struct {
 	target, dial url.URL
 }
 
-type browserProxyContextKey struct{}
-type browserProxyRequestState struct {
-	route    browserAppRoute
-	original url.URL
-	request  *http.Request
-}
-
 type browserAppProxy struct {
-	authority    context.Context
-	routes       map[string]browserAppRoute
-	transport    http.RoundTripper
-	reverseProxy *httputil.ReverseProxy
+	authority context.Context
+	routes    map[string]browserAppRoute
+	transport http.RoundTripper
 }
 
 func newBrowserAppProxy(authority context.Context, channels []protocol.Channel, transport http.RoundTripper) (*browserAppProxy, error) {
@@ -84,55 +75,6 @@ func newBrowserAppProxy(authority context.Context, channels []protocol.Channel, 
 	}
 	if apps == 0 || apps > browserMaxApps {
 		return nil, fmt.Errorf("browser requires between one and %d declared Apps", browserMaxApps)
-	}
-	proxy.reverseProxy = &httputil.ReverseProxy{
-		Transport: proxy.transport,
-		Rewrite: func(r *httputil.ProxyRequest) {
-			state := r.In.Context().Value(browserProxyContextKey{}).(browserProxyRequestState)
-			r.SetURL(&state.route.dial)
-			r.Out.Host = state.route.target.Host
-			r.Out.Header.Del("Proxy-Authorization")
-			r.Out.Header.Del("Proxy-Connection")
-			if origin, err := url.Parse(r.In.Header.Get("Origin")); err == nil {
-				if originRoute, ok := proxy.route(origin); ok {
-					r.Out.Header.Set("Origin", browserOrigin(&originRoute.target))
-				}
-			}
-		},
-		ModifyResponse: func(resp *http.Response) error {
-			if proxy.authority.Err() != nil {
-				return errBrowserAuthorityEnded
-			}
-			state := resp.Request.Context().Value(browserProxyContextKey{}).(browserProxyRequestState)
-			if orig := state.request.Header.Get("Origin"); orig != "" && resp.Header.Get("Access-Control-Allow-Origin") == resp.Request.Header.Get("Origin") {
-				resp.Header.Set("Access-Control-Allow-Origin", orig)
-			}
-			if loc := resp.Header.Get("Location"); loc != "" && resp.StatusCode >= 300 && resp.StatusCode < 400 {
-				redirect, err := url.Parse(loc)
-				if err != nil {
-					return errBrowserTargetDenied
-				}
-				redirect = state.original.ResolveReference(redirect)
-				redirectRoute, ok := proxy.route(redirect)
-				if !ok {
-					return errBrowserTargetDenied
-				}
-				canonical, _ := url.Parse(redirectRoute.origin)
-				redirect.Host = canonical.Host
-				resp.Header.Set("Location", redirect.String())
-			}
-			return nil
-		},
-		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
-			switch {
-			case proxy.authority.Err() != nil || errors.Is(err, errBrowserAuthorityEnded):
-				http.Error(w, errBrowserAuthorityEnded.Error(), http.StatusGone)
-			case errors.Is(err, errBrowserTargetDenied):
-				http.Error(w, errBrowserTargetDenied.Error(), http.StatusForbidden)
-			default:
-				http.Error(w, "declared App unavailable", http.StatusServiceUnavailable)
-			}
-		},
 	}
 	return proxy, nil
 }
@@ -177,17 +119,22 @@ func (proxy *browserAppProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, errBrowserTargetDenied.Error(), http.StatusForbidden)
 		return
 	}
+	if peer, ok := proxy.transport.(*nativeBrowserPeer); ok && websocket.IsWebSocketUpgrade(r) {
+		peer.serveAppSocket(w, r, route.app)
+		return
+	}
 	ctx, cancel := context.WithCancel(r.Context())
-	originalBody := r.Body
 	stop := context.AfterFunc(proxy.authority, func() {
 		cancel()
-		if originalBody != nil {
-			originalBody.Close()
+		if r.Body != nil {
+			r.Body.Close()
 		}
 	})
 	defer func() { stop(); cancel() }()
+	var body []byte
 	if r.Body != nil {
-		body, err := io.ReadAll(io.LimitReader(r.Body, maxBrowserRequestBytes+1))
+		var err error
+		body, err = io.ReadAll(io.LimitReader(r.Body, maxBrowserRequestBytes+1))
 		r.Body.Close()
 		if len(body) > maxBrowserRequestBytes {
 			http.Error(w, "browser request exceeds 1 MiB", http.StatusRequestEntityTooLarge)
@@ -201,10 +148,59 @@ func (proxy *browserAppProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 			}
 			return
 		}
-		r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
 	}
-	state := browserProxyRequestState{route: route, original: *r.URL, request: r}
-	proxy.reverseProxy.ServeHTTP(w, r.WithContext(context.WithValue(ctx, browserProxyContextKey{}, state)))
+	outURL := *r.URL
+	outURL.Scheme, outURL.Host = route.dial.Scheme, route.dial.Host
+	outReq, err := http.NewRequestWithContext(ctx, r.Method, outURL.String(), bytes.NewReader(body))
+	if err != nil {
+		http.Error(w, "declared App unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	outReq.Host, outReq.ContentLength = route.target.Host, int64(len(body))
+	outReq.Header = r.Header.Clone()
+	outReq.Header.Del("Proxy-Authorization")
+	outReq.Header.Del("Proxy-Connection")
+	if origin, err := url.Parse(r.Header.Get("Origin")); err == nil {
+		if originRoute, ok := proxy.route(origin); ok {
+			outReq.Header.Set("Origin", browserOrigin(&originRoute.target))
+		}
+	}
+	resp, err := proxy.transport.RoundTrip(outReq)
+	if err != nil {
+		if proxy.authority.Err() != nil {
+			http.Error(w, errBrowserAuthorityEnded.Error(), http.StatusGone)
+		} else {
+			http.Error(w, "declared App unavailable", http.StatusServiceUnavailable)
+		}
+		return
+	}
+	defer resp.Body.Close()
+	if proxy.authority.Err() != nil {
+		http.Error(w, errBrowserAuthorityEnded.Error(), http.StatusGone)
+		return
+	}
+	if orig := r.Header.Get("Origin"); orig != "" && resp.Header.Get("Access-Control-Allow-Origin") == outReq.Header.Get("Origin") {
+		resp.Header.Set("Access-Control-Allow-Origin", orig)
+	}
+	if loc := resp.Header.Get("Location"); loc != "" && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		redirect, rErr := url.Parse(loc)
+		if rErr != nil {
+			http.Error(w, errBrowserTargetDenied.Error(), http.StatusForbidden)
+			return
+		}
+		redirect = r.URL.ResolveReference(redirect)
+		redirectRoute, ok := proxy.route(redirect)
+		if !ok {
+			http.Error(w, errBrowserTargetDenied.Error(), http.StatusForbidden)
+			return
+		}
+		canonical, _ := url.Parse(redirectRoute.origin)
+		redirect.Host = canonical.Host
+		resp.Header.Set("Location", redirect.String())
+	}
+	maps.Copy(w.Header(), resp.Header)
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
 }
 
 func (proxy *browserAppProxy) close() {
@@ -213,26 +209,11 @@ func (proxy *browserAppProxy) close() {
 	}
 }
 
-type nativeBrowserUpgradeWriter struct {
-	conn   net.Conn
-	header http.Header
-}
-
-func (w *nativeBrowserUpgradeWriter) Header() http.Header       { return w.header }
-func (w *nativeBrowserUpgradeWriter) WriteHeader(int)           {}
-func (w *nativeBrowserUpgradeWriter) Write([]byte) (int, error) { return 0, errors.New("upgrade failed") }
-func (w *nativeBrowserUpgradeWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	return w.conn, bufio.NewReadWriter(bufio.NewReader(w.conn), bufio.NewWriter(w.conn)), nil
-}
-
 func (peer *nativeBrowserPeer) RoundTrip(r *http.Request) (*http.Response, error) {
 	app := peer.routes[browserOrigin(r.URL)]
 	if app == "" || r.URL.Scheme != "http" || r.URL.User != nil ||
-		r.Method == http.MethodConnect || (r.Header.Get("Upgrade") != "" && !websocket.IsWebSocketUpgrade(r)) {
+		r.Method == http.MethodConnect || r.Header.Get("Upgrade") != "" {
 		return nil, errors.New("native Browser request is not a supported declared App request")
-	}
-	if websocket.IsWebSocketUpgrade(r) {
-		return peer.openAppSocket(r, app)
 	}
 	var body []byte
 	if r.Body != nil {
@@ -250,8 +231,8 @@ func (peer *nativeBrowserPeer) RoundTrip(r *http.Request) (*http.Response, error
 	if err != nil {
 		return nil, err
 	}
-	first := pending.waitFirst(r.Context(), peer.ctx)
-	if r.Context().Err() != nil || peer.ctx.Err() != nil || first.Type != "app-head" || first.Status < 200 || first.Status > 599 {
+	first, ok, _ := pending.next(r.Context(), peer.ctx)
+	if !ok || first.Type != "app-head" || first.Status < 200 || first.Status > 599 {
 		release()
 		return nil, errors.New("native Browser App response is invalid")
 	}
@@ -267,70 +248,64 @@ func (peer *nativeBrowserPeer) RoundTrip(r *http.Request) (*http.Response, error
 	}, nil
 }
 
-func (peer *nativeBrowserPeer) openAppSocket(r *http.Request, app string) (*http.Response, error) {
+func (peer *nativeBrowserPeer) serveAppSocket(w http.ResponseWriter, r *http.Request, app string) {
 	protocols := websocket.Subprotocols(r)
 	key, err := base64.StdEncoding.DecodeString(r.Header.Get("Sec-WebSocket-Key"))
 	if r.Method != http.MethodGet || r.Header.Get("Sec-WebSocket-Version") != "13" ||
 		err != nil || len(key) != 16 || r.ContentLength > 0 || len(protocols) > 16 {
-		return nil, errors.New("native Browser App WebSocket handshake is invalid")
+		http.Error(w, "native Browser App WebSocket handshake is invalid", http.StatusBadRequest)
+		return
 	}
+	headers := r.Header.Clone()
+	headers.Del("Proxy-Authorization")
+	headers.Del("Proxy-Connection")
 	pending, release, err := peer.request(r.Context(), nativeBrowserFrame{
-		Type: "app-socket-open", App: app, Path: r.URL.RequestURI(), Headers: r.Header.Clone(),
+		Type: "app-socket-open", App: app, Path: r.URL.RequestURI(), Headers: headers,
 	})
 	if err != nil {
-		return nil, err
+		http.Error(w, "declared App unavailable", http.StatusServiceUnavailable)
+		return
 	}
-	first := pending.waitFirst(r.Context(), peer.ctx)
-	if r.Context().Err() != nil || peer.ctx.Err() != nil || first.Type != "app-socket-ready" ||
+	defer release()
+	first, ok, _ := pending.next(r.Context(), peer.ctx)
+	if !ok || first.Type != "app-socket-ready" ||
 		(first.Protocol != "" && !slices.Contains(protocols, first.Protocol)) {
-		release()
-		return nil, errors.New("native Browser App WebSocket was not confirmed")
+		http.Error(w, "declared App unavailable", http.StatusServiceUnavailable)
+		return
 	}
-	client, server := net.Pipe()
-	closePipe := func() { client.Close(); server.Close() }
-	stopReq, stopPeer := context.AfterFunc(r.Context(), closePipe), context.AfterFunc(peer.ctx, closePipe)
-	go func() {
-		defer func() { release(); closePipe(); stopReq(); stopPeer() }()
-		upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
-		if first.Protocol != "" {
-			upgrader.Subprotocols = []string{first.Protocol}
-		}
-		conn, err := upgrader.Upgrade(&nativeBrowserUpgradeWriter{server, http.Header{}}, r, nil)
-		if err != nil {
-			return
-		}
-		defer conn.Close()
-		conn.SetReadLimit(64 << 10)
-		done := make(chan struct{})
-		go func() {
-			defer func() { conn.Close(); close(done) }()
-			for {
-				frame, ok, _ := pending.next(r.Context(), peer.ctx)
-				if !ok || r.Context().Err() != nil || peer.ctx.Err() != nil || pending.lastErr() != nil {
-					return
-				}
-				_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-				if conn.WriteMessage(frame.MessageType, frame.RawData) != nil {
-					return
-				}
-			}
-		}()
-		for {
-			kind, data, err := conn.ReadMessage()
-			if err != nil || r.Context().Err() != nil || peer.ctx.Err() != nil ||
-				peer.sendContext(r.Context(), nativeBrowserFrame{Type: "app-socket-message", ID: first.ID, Scope: &peer.scope, MessageType: kind, RawData: data}) != nil {
-				break
-			}
-		}
-		pending.end(context.Canceled)
-		conn.Close()
-		<-done
-	}()
-	resp, err := http.ReadResponse(bufio.NewReader(client), r)
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	if first.Protocol != "" {
+		upgrader.Subprotocols = []string{first.Protocol}
+	}
+	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
-		client.Close()
-		return nil, errors.New("native Browser App WebSocket handshake failed")
+		return
 	}
-	resp.Body, resp.ContentLength = client, 0
-	return resp, nil
+	defer conn.Close()
+	defer context.AfterFunc(peer.ctx, func() { _ = conn.Close() })()
+	conn.SetReadLimit(64 << 10)
+	done := make(chan struct{})
+	go func() {
+		defer func() { conn.Close(); close(done) }()
+		for {
+			frame, ok, _ := pending.next(r.Context(), peer.ctx)
+			if !ok || pending.lastErr() != nil {
+				return
+			}
+			_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			if conn.WriteMessage(frame.MessageType, frame.RawData) != nil {
+				return
+			}
+		}
+	}()
+	for {
+		kind, data, err := conn.ReadMessage()
+		if err != nil || r.Context().Err() != nil || peer.ctx.Err() != nil ||
+			peer.sendContext(r.Context(), nativeBrowserFrame{Type: "app-socket-message", ID: first.ID, MessageType: kind, RawData: data}) != nil {
+			break
+		}
+	}
+	pending.end(context.Canceled)
+	conn.Close()
+	<-done
 }

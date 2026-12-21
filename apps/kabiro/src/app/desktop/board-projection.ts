@@ -16,26 +16,23 @@ import type { TicketDetail } from "./kabiro-workspace-state";
 
 export function createBoardProjection(deps: {
   changes: Accessor<TicketDeliverySummary[]>;
-  dependencies: ReturnType<typeof createProjectPlanning>["dependencies"];
   attempts: Accessor<RuntimeAttempt[]>;
-  projects: ReturnType<typeof createProjectPlanning>["projects"];
   selectedProjectID: Accessor<string | undefined>;
-  tickets: ReturnType<typeof createProjectPlanning>["tickets"];
-  ticketLimit: ReturnType<typeof createProjectPlanning>["ticketLimit"];
-  history: ReturnType<typeof createProjectPlanning>["history"];
-  historyLimit: ReturnType<typeof createProjectPlanning>["historyLimit"];
-  prerequisiteTickets: ReturnType<typeof createProjectPlanning>["prerequisiteTickets"];
-  trashTickets: { data: Accessor<readonly Ticket[] | undefined> };
+  planning: ReturnType<typeof createProjectPlanning>;
+  trashTickets: Accessor<readonly Ticket[] | undefined>;
   detail: Accessor<TicketDetail | undefined>;
-  epics: ReturnType<typeof createProjectPlanning>["epics"];
   boardHistoryOpen: Accessor<boolean>;
 }) {
+  const { planning } = deps;
   const activeTicketsStore = createKeyedListProjection<Ticket>(
-    () => (deps.tickets.data() as Ticket[] | undefined)?.slice(0, deps.ticketLimit()) ?? [],
+    () => (planning.tickets() as Ticket[] | undefined)?.slice(0, planning.ticketLimit()) ?? [],
   );
   const retainedTicketsStore = createKeyedListProjection<Ticket>(
-    () => (deps.history.data() as Ticket[] | undefined)?.slice(0, deps.historyLimit()) ?? [],
+    () => (planning.history() as Ticket[] | undefined)?.slice(0, planning.historyLimit()) ?? [],
   );
+  const projectsStore = createKeyedListProjection(() => planning.projects() ?? []);
+  const epicsStore = createKeyedListProjection(() => planning.epics() ?? []);
+
   const ticketList = createMemo(() => {
     const selected = deps.detail()?.ticket;
     return [
@@ -43,8 +40,8 @@ export function createBoardProjection(deps: {
         [
           ...activeTicketsStore,
           ...retainedTicketsStore,
-          ...((deps.prerequisiteTickets.data() as Ticket[] | undefined) ?? []),
-          ...((deps.trashTickets.data() as Ticket[] | undefined) ?? []),
+          ...((planning.prerequisiteTickets() as Ticket[] | undefined) ?? []),
+          ...((deps.trashTickets() as Ticket[] | undefined) ?? []),
           ...(selected ? [selected] : []),
         ].map((tk) => [tk.id, tk]),
       ).values(),
@@ -59,10 +56,9 @@ export function createBoardProjection(deps: {
   const prerequisitesByTicket = createMemo(() => {
     const byId = ticketIndex().byID;
     const result = new Map<string, PrerequisiteView[]>();
-    for (const edge of deps.dependencies.data() ?? []) {
+    for (const edge of planning.dependencies() ?? []) {
       const ticket = byId.get(edge.prerequisiteId);
       if (!ticket) continue;
-      const change = changeFor(ticket.id);
       const list = result.get(edge.ticketId) ?? [];
       list.push({
         id: ticket.id,
@@ -70,7 +66,7 @@ export function createBoardProjection(deps: {
         state: ticket.state,
         delivered: prerequisiteIsDelivered({
           ticketState: ticket.state,
-          deliveryState: change?.deliveryState,
+          deliveryState: changeFor(ticket.id)?.deliveryState,
         }),
       });
       result.set(edge.ticketId, list);
@@ -93,11 +89,9 @@ export function createBoardProjection(deps: {
   const scopedTickets = createMemo(() => [...activeTicketsStore, ...retainedTicketsStore]);
   const boardHasMore = () =>
     deps.boardHistoryOpen()
-      ? (deps.history.data()?.length ?? 0) > deps.historyLimit()
-      : (deps.tickets.data()?.length ?? 0) > deps.ticketLimit();
-  const boardPageLoading = () => (deps.boardHistoryOpen() ? deps.history : deps.tickets).loading();
-  const projectsStore = createKeyedListProjection(() => deps.projects.data() ?? []);
-  const epicsStore = createKeyedListProjection(() => deps.epics.data() ?? []);
+      ? (planning.history()?.length ?? 0) > planning.historyLimit()
+      : (planning.tickets()?.length ?? 0) > planning.ticketLimit();
+  const boardPageLoading = () => planning.boardQuery.loading();
 
   return {
     selectedProject: createMemo(() => projectsStore.find((p) => p.id === deps.selectedProjectID())),
@@ -117,7 +111,7 @@ export function createBoardProjection(deps: {
     epicList: () => epicsStore,
     prerequisitesFor,
     dependencyCandidates(ticketID: string) {
-      const edges = deps.dependencies.data() ?? [];
+      const edges = planning.dependencies() ?? [];
       const linked = new Set(
         edges.filter((e) => e.ticketId === ticketID).map((e) => e.prerequisiteId),
       );

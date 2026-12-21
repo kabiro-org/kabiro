@@ -23,7 +23,7 @@ import {
   withEnv,
   withTestDb,
 } from "../fixtures/integration-helpers";
-import { nativeJobsFixture } from "../fixtures/native-jobs";
+import { nativeJobsFixture } from "../fixtures/substrate";
 
 type Forge = ReturnType<typeof createForgejoClient>;
 type Pub = ReturnType<typeof createForgejoReleases>;
@@ -221,7 +221,7 @@ test(
               JSON.stringify({ summary: "Delivered" }),
             );
             await sql`UPDATE kabiro.ticket SET branch_name=${`kabiro/change-${tkID.replaceAll("-", "").slice(0, 12)}`}, base_sha=${sha2}, delivery_state='ready' WHERE id=${tkID}`;
-            const staging = await execution.startStaging(userID, undefined, sha2);
+            const staging = await execution.startStaging(userID, { revision: sha2 });
             await sql`UPDATE kabiro.workspace SET state='ready' WHERE id=${staging}`;
             const adm = makeCtl({
               forge: {

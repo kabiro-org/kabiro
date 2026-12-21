@@ -7,37 +7,26 @@ const set = (s: string) => new Set(s.split(" "));
 const selfContained = set(
   "native-project-entry.test.ts substrate-adapter.native.test.ts substrate-workspaces.test.ts workspace-commands.test.ts",
 );
-const noSharedDb = new Set<string>();
-const noAppBuild = new Set<string>();
 export const heavyUnitFiles = set("scripts/kubernetes/chart.test.ts");
 export const laneExceptionSets = [
   { name: "selfContainedIntegrationExceptions", suffix: "", entries: selfContained },
-  { name: "noSharedDatabaseExceptions", suffix: "", entries: noSharedDb },
-  { name: "noApplicationBuildExceptions", suffix: "", entries: noAppBuild },
 ] as const;
 
 const isSelfContained = (n: string) => n.endsWith("-baseline.test.ts") || selfContained.has(n);
 const needsDb = (p: string) => {
   const n = basename(p);
   return (
-    !isSelfContained(n) &&
-    !/^(?:server-function-|substrate-adapter|substrate-workspace)/.test(n) &&
-    !noSharedDb.has(n)
+    !isSelfContained(n) && !/^(?:server-function-|substrate-adapter|substrate-workspace)/.test(n)
   );
 };
-const needsBuild = (p: string) => !isSelfContained(basename(p)) && !noAppBuild.has(basename(p));
+const needsBuild = (p: string) => !isSelfContained(basename(p));
 
 function parseArgs(args: string[]) {
   const flags = args.filter((a) => a.startsWith("--shard="));
   if (flags.length > 1) throw new Error("Select one test shard");
   for (const f of flags) {
     const m = /^--shard=([1-9]\d*)\/([1-9]\d*)$/.exec(f);
-    if (
-      !m ||
-      !Number.isSafeInteger(Number(m[1])) ||
-      !Number.isSafeInteger(Number(m[2])) ||
-      Number(m[1]) > Number(m[2])
-    )
+    if (!m || Number(m[1]) > Number(m[2]) || !Number.isSafeInteger(Number(m[2])))
       throw new Error("Use --shard=INDEX/TOTAL with 1 <= INDEX <= TOTAL");
   }
   return { flags, filters: args.filter((s) => s !== "--list" && !s.startsWith("--shard=")) };
@@ -73,10 +62,7 @@ async function runParallel(
   signal: AbortSignal,
 ) {
   const which = Bun.spawnSync(["mise", "which", "bun"], { env });
-  const bun =
-    which.exitCode === 0 && which.stdout.toString().trim()
-      ? which.stdout.toString().trim()
-      : process.execPath;
+  const bun = (which.exitCode === 0 && which.stdout.toString().trim()) || process.execPath;
   const jobs = planBatches(lane, selected);
   const rawW = lane === "controllers" ? env["KABIRO_CONTROLLER_WORKERS"]?.trim() : undefined;
   if (rawW && (!/^[1-9]\d*$/.test(rawW) || !Number.isSafeInteger(Number(rawW))))
@@ -95,8 +81,7 @@ async function runParallel(
       while (!signal.aborted) {
         const files = jobs[next++];
         if (!files) return;
-        const t0 = performance.now();
-        const names = files.map((f) => basename(f)).join(", ");
+        const [t0, names] = [performance.now(), files.map((f) => basename(f)).join(", ")];
         const cmd = [
           bun,
           "--no-env-file",

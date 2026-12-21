@@ -78,7 +78,6 @@ export function createSubstrateBrowsers(
   const connections = new Map<
     string,
     {
-      scope: BrowserExecutionScope;
       actorName: string;
       apps: BrowserAppSpec[];
       observer: BrowserHttpObserver;
@@ -100,7 +99,7 @@ export function createSubstrateBrowsers(
   async function closeNativeSession(
     attemptID: string,
     sessionId: string,
-    opts?: { throwOnIncomplete?: boolean },
+    throwOnIncomplete = false,
   ) {
     closedSessionIDs.add(sessionId);
     const provisioned = provisionedActors.get(sessionId);
@@ -114,7 +113,7 @@ export function createSubstrateBrowsers(
     if (completed) {
       provisionedActors.delete(sessionId);
       await notifyRuntimeAttemptById(database.db, attemptID);
-    } else if (opts?.throwOnIncomplete)
+    } else if (throwOnIncomplete)
       throw new Error("Native Browser resource deletion did not complete");
   }
 
@@ -137,14 +136,6 @@ export function createSubstrateBrowsers(
       throw new Error("Native Browser requires its confirmed Workspace Actor");
     if (!apps.every((app) => hub.hasAppChannel(scope.attemptID, app.name)))
       throw new Error("Native Browser requires the current declared App channels");
-    const parent = {
-      ...a,
-      actorSelector:
-        a.spec?.workerSelector ??
-        installation.workerSelector ??
-        substrateActorSelector(secret, scope.attemptID),
-      apps,
-    };
     const { effective } = await policyIn(tx, a.projectID);
     const resources: ComputeSize =
       effective.computeTier !== "small"
@@ -159,7 +150,16 @@ export function createSubstrateBrowsers(
       connected: false,
     });
     await notifyRuntimeAttemptById(tx, scope.attemptID);
-    return { atespace: a.atespace, actorName, resources, parent };
+    return {
+      atespace: a.atespace,
+      actorName,
+      resources,
+      apps,
+      actorSelector:
+        a.spec?.workerSelector ??
+        installation.workerSelector ??
+        substrateActorSelector(secret, scope.attemptID),
+    };
   }
 
   const requireLive = (scope: BrowserExecutionScope, action: string) => {
@@ -178,7 +178,7 @@ export function createSubstrateBrowsers(
         if (connections.has(scope.id)) return;
         signal?.throwIfAborted();
         const e = process.env;
-        const selected = substrateBrowserInstallationSchema.parse(
+        const { image, ...transport } = substrateBrowserInstallationSchema.parse(
           options.browser ?? {
             image: e["KABIRO_BROWSER_TOOLS_IMAGE"] ?? installation.router?.browserImage,
             routerURL:
@@ -195,27 +195,27 @@ export function createSubstrateBrowsers(
               SUBSTRATE_CONTROL_DEFAULTS.routerCredentialFile,
           },
         );
-        const prepared = await database.db.transaction((tx) => prepareSessionBinding(tx, scope));
+        const { atespace, actorName, resources, apps, actorSelector } =
+          await database.db.transaction((tx) => prepareSessionBinding(tx, scope));
         try {
-          const { image, ...transport } = selected;
-          const { atespace, actorName, resources, parent } = prepared;
-          const observer = createBrowserHttpObserver(parent.apps);
+          const observer = createBrowserHttpObserver(apps);
+          const sessionToken = token(scope.id);
           const actor = await ensureAndResumeActor({
             control,
             ref: { atespace, name: actorName },
-            workerSelector: parent.actorSelector,
+            workerSelector: actorSelector,
             signal,
             template: renderSubstrateBrowserTemplate({
               atespace,
               actorName,
               image,
-              workerSelector: parent.actorSelector,
+              workerSelector: actorSelector,
               resources,
               runtimeAttemptId: scope.attemptID,
               generation: scope.generation,
               ...wireScope(scope),
-              token: token(scope.id),
-              apps: parent.apps,
+              token: sessionToken,
+              apps,
             }),
           });
           const tracked = provisionedActors.get(scope.id);
@@ -229,17 +229,17 @@ export function createSubstrateBrowsers(
               runtimeAttemptId: scope.attemptID,
               generation: scope.generation,
               scope: wireScope(scope),
-              token: token(scope.id),
-              apps: parent.apps.map((app) => app.name),
+              token: sessionToken,
+              apps: apps.map((app) => app.name),
             },
             {
               async openAppSocket(app, req, path) {
-                assertDeclaredApp(parent.apps, app);
+                assertDeclaredApp(apps, app);
                 req.signal.throwIfAborted();
                 return hub.openBrowserAppSocket(scope.attemptID, app, req, path);
               },
               async requestApp(app, req, path) {
-                assertDeclaredApp(parent.apps, app);
+                assertDeclaredApp(apps, app);
                 req.signal.throwIfAborted();
                 const res = await hub.requestBrowserApp(scope.attemptID, app, req, path);
                 observer.observe(app, req, path, res);
@@ -248,13 +248,7 @@ export function createSubstrateBrowsers(
             },
             signal,
           );
-          connections.set(scope.id, {
-            scope: { ...scope },
-            actorName,
-            apps: parent.apps,
-            observer,
-            client,
-          });
+          connections.set(scope.id, { actorName, apps, observer, client });
         } catch (cause) {
           if (provisionedActors.has(scope.id))
             await closeNativeSession(scope.attemptID, scope.id).catch(
@@ -315,9 +309,7 @@ export function createSubstrateBrowsers(
     close(scope: BrowserExecutionScope) {
       connections.get(scope.id)?.client.close();
       connections.delete(scope.id);
-      return locked(scope.id, () =>
-        closeNativeSession(scope.attemptID, scope.id, { throwOnIncomplete: true }),
-      );
+      return locked(scope.id, () => closeNativeSession(scope.attemptID, scope.id, true));
     },
   };
 }

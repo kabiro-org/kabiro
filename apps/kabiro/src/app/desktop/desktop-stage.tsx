@@ -61,7 +61,7 @@ function DocumentWindowPanels() {
     store,
     personalDrafts,
     planning,
-    trashTickets,
+    trashQuery,
     workspaces,
     windowState,
     pending,
@@ -151,15 +151,16 @@ function DocumentWindowPanels() {
       <Match when={windowState.workspaceView() === "trash"}>
         <TrashPanel
           tickets={
-            (trashTickets.data() as Ticket[] | undefined)?.slice(0, planning.trashLimit()) ?? []
+            (trashQuery.data()?.tickets as Ticket[] | undefined)?.slice(0, planning.trashLimit()) ??
+            []
           }
-          loading={trashTickets.loading()}
-          error={trashTickets.error()?.message}
-          onRetry={() => trashTickets.retry()}
+          loading={trashQuery.loading()}
+          error={trashQuery.error() || undefined}
+          onRetry={() => void trashQuery.reload()}
           pending={pending()}
           onOpen={workspaceActions.selectTicket}
           onRestore={(id) => void ticketCommands.ticketTrashCommand(id, "restore")}
-          hasMore={(trashTickets.data()?.length ?? 0) > planning.trashLimit()}
+          hasMore={(trashQuery.data()?.tickets.length ?? 0) > planning.trashLimit()}
           onShowMore={() => planning.setTrashLimit((l) => l + 50)}
         />
       </Match>
@@ -262,7 +263,7 @@ export function DesktopStage() {
         ? windowState.openSolo("ide")
         : space() === "ticket" && presentation.selectedChange() && permissions.canDevelopProject()
           ? void spaceActions.openTicketIDE(false)
-          : void spaceActions.openPersonalIDE(false, null);
+          : void spaceActions.openPersonalIDE(false);
     if (slot === "preview")
       return space() === "live-app"
         ? windowState.openSolo("preview")
@@ -270,7 +271,7 @@ export function DesktopStage() {
             presentation.selectedChange() &&
             runtimeNavigation.ticketPreviewTarget(presentation.selectedChange()?.id)
           ? void spaceActions.openTicketPreview(false, { solo: true })
-          : void spaceActions.openLiveApp(false, null);
+          : void spaceActions.openLiveApp(false, { solo: true });
     windowState.openSolo("document");
   }
 
@@ -334,37 +335,40 @@ export function DesktopStage() {
     const drop = async (
       slot: SplitPaneSlot,
       alreadyVisible: boolean,
-      open: (c: SplitPaneSlot | null, l: SplitPaneSlot) => void | Promise<void>,
+      open: () => void | Promise<void>,
     ) => {
       if (alreadyVisible && positionExistingPane(slot, side)) return;
       const plan = planSplitDrop(before, slot, side);
-      await open(plan.companion, plan.desiredLeft);
+      await open();
       windowState.openBeside(plan.desiredLeft, plan.desiredRight);
     };
     switch (payload.kind) {
       case "orchestrator":
-        return drop("chat", true, (c) => spaceActions.openOrchestrator(true, { companion: c }));
+        return drop("chat", true, () => spaceActions.openOrchestrator(true));
       case "ide":
-        return drop("ide", true, (c, l) => spaceActions.openPersonalIDE(true, c, l));
+        return drop("ide", true, () => spaceActions.openPersonalIDE(false));
       case "preview":
-        return drop("preview", true, (c, l) => spaceActions.openLiveApp(true, c, l));
+        return drop("preview", true, () => spaceActions.openLiveApp(false));
       case "system":
-        return drop("document", space() === "system", (c, l) =>
-          shell.openSystemSpace(true, c, undefined, l),
-        );
+        return drop("document", space() === "system", () => shell.openSystemSpace(false));
       case "wiki":
-        return drop("document", space() === "wiki", (c, l) => openWikiSpace(true, c, l));
+        return drop("document", space() === "wiki", () => openWikiSpace(false));
       case "ticket":
         return drop(
           "document",
           space() === "ticket" && windowState.activeWorkspaceTab()?.ticketID === payload.ticketID,
-          (c, l) => shell.openTicketBeside(payload.ticketID, c, l),
+          () => workspaceActions.selectTicket(payload.ticketID),
         );
       case "draft":
         return drop(
           "document",
           space() === "ticket-draft" && windowState.activeWorkspaceTab()?.id === payload.tabID,
-          (c, l) => shell.openDraftBeside(payload.tabID, c, l),
+          () => {
+            const tab = shell.workspaces
+              .tabs()
+              .find((c) => c.view === "ticket-draft" && c.id === payload.tabID);
+            if (tab) workspaceActions.activateWorkspaceTab(tab);
+          },
         );
     }
   }

@@ -4,18 +4,13 @@ import type { TicketDocumentRevision } from "./contracts";
 import { formatTechnicalDesignHTML } from "./technical-design-html";
 import * as state from "./ticket-section-state";
 import {
-  canShowReviewFeedback,
-  createTicketWorkspaceActions,
-  selectPrimaryHeaderActionId,
-} from "./ticket-workspace-actions";
-import {
   createTicketDraft,
   formatRequirementMarkdown,
   parseRequirementMarkdown,
 } from "./ticket-workspace-draft";
 import type { TicketWorkspaceProps } from "./ticket-workspace-types";
 
-const [noop, falsy, undef, SHA] = [() => {}, () => false, () => undefined, "a".repeat(40)];
+const [noop, SHA] = [() => {}, "a".repeat(40)];
 const NOOPS = Object.fromEntries(
   "onAssignEpic,onInterview,onFullPlanning,onTechnicalPlanning,onFollowUp,onOpenTicket,onOpenEpic,onTrash,onRestore,onImplement,onStopImplementation,onOpenIDE,onOpenPreview,onApproveDelivery,onRetryReview,onResumeChecks"
     .split(",")
@@ -54,7 +49,7 @@ const makeWs = (over: Partial<TicketWorkspaceProps> = {}): TicketWorkspaceProps 
       onRemove: noop,
     },
     drafts: new Map(),
-    clarificationAction: { label: "Clarify", status: false },
+    clarificationAction: { label: "Ask AI to clarify", status: false },
     implementationAvailable: true,
     canDevelop: true,
     onSaveDocument: async () => undefined,
@@ -63,10 +58,11 @@ const makeWs = (over: Partial<TicketWorkspaceProps> = {}): TicketWorkspaceProps 
     ...over,
   }) as TicketWorkspaceProps;
 
-const statusOf = (over: Partial<state.DeriveTicketViewInput> = {}) =>
-  state.deriveTicketViewState({
+const modelOf = (over: Partial<state.DeriveTicketModelInput> = {}) =>
+  state.deriveTicketModel({
     workspace: makeWs(),
-    hasProposal: false,
+    proposal: undefined,
+    currentDocument: undefined,
     editing: false,
     hasChanges: false,
     saving: false,
@@ -74,49 +70,26 @@ const statusOf = (over: Partial<state.DeriveTicketViewInput> = {}) =>
     savedDocument: false,
     technical: undefined,
     technicalDirty: false,
-    incompleteReason: "Incomplete",
-    visibleDisabledReason: undefined,
+    openReviewThreads: undefined,
+    reviewActions: undefined,
+    onConfirmProposal: async () => {},
     ...over,
-  }).status;
-
-const withActions = (
-  props: TicketWorkspaceProps,
-  extra: Partial<Parameters<typeof createTicketWorkspaceActions>[0]> = {},
-  fn?: (a: ReturnType<typeof createTicketWorkspaceActions>) => void,
-) =>
-  createRoot((dispose) => {
-    fn?.(
-      createTicketWorkspaceActions({
-        props,
-        proposal: undef,
-        currentDocument: undef,
-        hasChanges: falsy,
-        saving: falsy,
-        technical: undef,
-        technicalDirty: falsy,
-        openReviewThreads: undef,
-        reviewActions: undef,
-        onConfirmProposal: async () => {},
-        ...extra,
-      }),
-    );
-    dispose();
   });
 
-test("ticket actions, status, recovery, markdown, stages, and drafts", () => {
+test("ticket model, actions, status, recovery, markdown, stages, and drafts", () => {
   const ids = ["restore", "confirm", "revision", "deliver", "follow-up", "implement"];
   let pool = ["epic", "interview", ...ids].reverse().map((id) => ({ id }));
   for (const id of ids) {
     expect(
-      selectPrimaryHeaderActionId(pool, { ticketState: "ready", continueTechnical: false }),
+      state.selectPrimaryHeaderActionId(pool, { ticketState: "ready", continueTechnical: false }),
     ).toBe(id);
     pool = pool.filter((a) => a.id !== id);
   }
   expect([
-    selectPrimaryHeaderActionId(pool, { ticketState: "ready", continueTechnical: true }),
-    canShowReviewFeedback({ change: ch({ headSha: SHA }) }),
-    canShowReviewFeedback({ change: ch() }),
-    canShowReviewFeedback({ change: ch(), delivery: { openReviewThreads: 1 } }),
+    state.selectPrimaryHeaderActionId(pool, { ticketState: "ready", continueTechnical: true }),
+    state.canShowReviewFeedback({ change: ch({ headSha: SHA }) }),
+    state.canShowReviewFeedback({ change: ch() }),
+    state.canShowReviewFeedback({ change: ch(), delivery: { openReviewThreads: 1 } }),
   ]).toEqual(["interview", true, false, true]);
 
   for (const [over, exp, canDeliver, primary] of [
@@ -132,44 +105,41 @@ test("ticket actions, status, recovery, markdown, stages, and drafts", () => {
       true,
       "deliver",
     ],
-  ] as Array<[Partial<TicketWorkspaceProps>, string[], boolean, string]>)
-    withActions(makeWs(over), {}, (a) => {
-      const all = [a.chromePrimaryAction()?.id, ...a.secondaryMenuActions().map((x) => x.id)];
-      expect([
-        exp.every((id) => all.includes(id)),
-        a.canDeliver(),
-        a.chromePrimaryAction()?.id,
-      ]).toEqual([true, canDeliver, primary]);
-    });
+  ] as Array<[Partial<TicketWorkspaceProps>, string[], boolean, string]>) {
+    const m = modelOf({ workspace: makeWs(over) });
+    const all = [m.chromePrimaryAction?.id, ...m.secondaryMenuActions.map((x) => x.id)];
+    expect([exp.every((id) => all.includes(id)), m.canDeliver, m.chromePrimaryAction?.id]).toEqual([
+      true,
+      canDeliver,
+      primary,
+    ]);
+  }
 
-  withActions(
-    makeWs({
+  const revM = modelOf({
+    workspace: makeWs({
       change: ch({ headSha: SHA }),
       delivery: { verificationState: "succeeded", reviewState: "passed", openReviewThreads: 2 },
     }),
-    {
-      openReviewThreads: () => 2,
-      reviewActions: () => ({
-        revision: { count: 2, disabled: false, sending: false, request: noop },
-        reload: noop,
-      }),
+    openReviewThreads: 2,
+    reviewActions: {
+      revision: { count: 2, disabled: false, sending: false, request: noop },
+      reload: noop,
     },
-    (a) =>
-      expect([a.chromeUtilityActions().map((x) => x.id), a.chromePrimaryAction()?.id]).toEqual([
-        ["ide"],
-        "revision",
-      ]),
-  );
-  withActions(
-    makeWs({
+  });
+  expect([revM.chromeUtilityActions.map((x) => x.id), revM.chromePrimaryAction?.id]).toEqual([
+    ["ide"],
+    "revision",
+  ]);
+
+  const waitM = modelOf({
+    workspace: makeWs({
       canDevelop: false,
       change: ch({ headSha: SHA }),
       delivery: { verificationState: "succeeded", reviewState: "passed", openReviewThreads: 0 },
     }),
-    { openReviewThreads: () => 0 },
-    (a) =>
-      expect([a.chromePrimaryAction(), a.waitingForDeveloperPublish()]).toEqual([undefined, true]),
-  );
+    openReviewThreads: 0,
+  });
+  expect([waitM.chromePrimaryAction, waitM.waitingForDeveloperPublish]).toEqual([undefined, true]);
 
   const html = formatTechnicalDesignHTML("Handler[^1] `[^2]` <script>x</script>", [
     {
@@ -201,8 +171,15 @@ test("ticket actions, status, recovery, markdown, stages, and drafts", () => {
     ...over,
   });
   expect([
-    statusOf({ hasProposal: true, editing: true, hasChanges: true }).saveFeedback,
-    statusOf({ saving: true }).saveFeedback,
+    modelOf({
+      proposal: {
+        base: { version: 1, title: "T", description: "D" },
+        content: { summary: "", acceptanceCriteria: [], nonGoals: [] },
+      } as never,
+      editing: true,
+      hasChanges: true,
+    }).status.saveFeedback,
+    modelOf({ saving: true }).status.saveFeedback,
     state.resolveTicketSaveError({
       editorError: "X",
       conflict: true,
@@ -276,5 +253,7 @@ test("ticket actions, status, recovery, markdown, stages, and drafts", () => {
       { change: ch(), delivery: { verificationState: "failed", verificationSummary: "Fail" } },
     ],
   ] as Array<[string, Partial<TicketWorkspaceProps>]>)
-    expect<string | undefined>(statusOf({ workspace: makeWs(over) }).recovery?.kind).toBe(kind);
+    expect<string | undefined>(modelOf({ workspace: makeWs(over) }).status.recovery?.kind).toBe(
+      kind,
+    );
 });

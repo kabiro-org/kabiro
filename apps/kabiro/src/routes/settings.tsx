@@ -5,11 +5,7 @@ import {
   type SettingsRouteScope,
   settingsSearchSchema,
 } from "../app/navigation/params";
-import {
-  preloadSettingsRoute,
-  type RoutePreloadContext,
-  routeHead,
-} from "../app/navigation/route-helpers";
+import { routeHead } from "../app/navigation/route-helpers";
 import { definePanel } from "../app/ui/feedback";
 
 const SettingsWorkspace = definePanel(
@@ -20,7 +16,6 @@ export const settingsRouteConfig = {
   staticData: { view: "settings" as const },
   validateSearch: (search: Record<string, unknown>) => settingsSearchSchema.parse(search),
   head: () => routeHead("Settings"),
-  loader: ({ context }: { context: RoutePreloadContext }) => preloadSettingsRoute(context),
 };
 
 export function SettingsRouteView(props: {
@@ -41,7 +36,7 @@ export function SettingsRouteView(props: {
   } = useDesktopShell();
   const project = () => {
     const found = props.projectId
-      ? planning.projects.data()?.find((p) => p.id === props.projectId)
+      ? planning.projects()?.find((p) => p.id === props.projectId)
       : undefined;
     return found ? { id: found.id, name: found.name } : undefined;
   };

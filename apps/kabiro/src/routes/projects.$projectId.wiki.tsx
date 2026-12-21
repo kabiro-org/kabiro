@@ -1,19 +1,13 @@
 import { createFileRoute, Outlet } from "@tanstack/solid-router";
-import { onCleanup } from "solid-js";
 import { useDesktopShell, useStudioWindowChrome } from "../app/desktop/desktop-space-state";
 import { t } from "../app/i18n/client";
-import {
-  preloadWikiOutlineRoute,
-  preloadWikiPage,
-  routeHead,
-} from "../app/navigation/route-helpers";
-import {
-  optimisticMoveKnowledgePage,
-  updateKnowledgePageIcon as updateKnowledgePageIconOptimistic,
-} from "../app/realtime/planning-queries";
-import { usePreloadStore } from "../app/realtime/reads";
+import { routeHead } from "../app/navigation/route-helpers";
 import { definePanel } from "../app/ui/feedback";
-import { getKnowledgeSources } from "../platform/server-functions/planning";
+import {
+  getKnowledgeSources,
+  movePlanningKnowledgePage,
+  setPlanningKnowledgePageIcon,
+} from "../platform/server-functions/planning";
 
 const KnowledgeWorkspace = definePanel(
   async () => (await import("../planning/knowledge/knowledge-workspace")).KnowledgeWorkspace,
@@ -32,9 +26,6 @@ function WikiRouteView() {
     commands: { projectCommands, spaceActions },
   } = useDesktopShell();
   const windowChrome = useStudioWindowChrome();
-  const preloads = usePreloadStore();
-  let prefetchTimer: ReturnType<typeof setTimeout> | undefined;
-  onCleanup(() => clearTimeout(prefetchTimer));
 
   return (
     <div class="knowledge-tab-panel col-span-full flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
@@ -46,9 +37,9 @@ function WikiRouteView() {
         canDevelop={permissions.canDevelopProject()}
         onOpenIDE={() => void spaceActions.openPersonalIDE(false)}
         drafts={knowledge.drafts}
-        pages={knowledge.pages.data() ?? []}
+        pages={knowledge.pages() ?? []}
         loading={knowledge.loading()}
-        selectedPage={knowledge.page.data()}
+        selectedPage={knowledge.page()}
         documents={knowledge.documents()}
         openDocument={knowledge.document()}
         generation={knowledge.generation()}
@@ -56,43 +47,34 @@ function WikiRouteView() {
         searchQuery={knowledge.query()}
         pending={pending()}
         onSelectPage={urlSync.selectKnowledgePage}
-        onPrefetchPage={(pageId) => {
-          clearTimeout(prefetchTimer);
-          const [projectId, userId] = [params().projectId, bootstrap.session.user.id];
-          if (!preloads) return;
-          prefetchTimer = setTimeout(() => {
-            prefetchTimer = undefined;
-            preloadWikiPage(preloads, userId, projectId, pageId);
-          }, 80);
-        }}
         onOpenDocument={(path) => void urlSync.openDocument(path)}
         onLoadDocuments={knowledge.loadDocuments}
-        onGenerate={() => {
-          void mutate(knowledge.generate);
-        }}
+        onGenerate={() => void mutate(knowledge.generate)}
         onSearch={(q) => knowledge.search(q)}
         onSavePage={knowledge.save}
         onSources={async (pageID) => (await getKnowledgeSources({ data: pageID })).citations}
         onArchive={() => void urlSync.archiveKnowledgePage()}
         onMove={async (input) => {
-          const page = (knowledge.pages.data() ?? []).find((e) => e.id === input.pageId);
+          const page = (knowledge.pages() ?? []).find((e) => e.id === input.pageId);
           const projectId = params().projectId;
           if (!page || !projectId) throw new Error(t("desktop.wikiPageNotFound"));
-          await optimisticMoveKnowledgePage(knowledge.outlineQuery, knowledge.pageQuery, {
-            ...input,
-            projectId,
-            expectedVersion: page.version,
+          await movePlanningKnowledgePage({
+            data: { ...input, projectId, expectedVersion: page.version },
           });
+          await Promise.all([knowledge.outlineQuery.reload(), knowledge.pageQuery.reload()]);
         }}
         onIcon={async (icon) => {
-          const page = knowledge.page.data();
+          const page = knowledge.page();
           if (!page) throw new Error(t("desktop.wikiPageNotFound"));
-          await updateKnowledgePageIconOptimistic(knowledge.outlineQuery, knowledge.pageQuery, {
-            projectId: page.projectId,
-            pageId: page.id,
-            expectedVersion: page.version,
-            icon,
+          await setPlanningKnowledgePageIcon({
+            data: {
+              projectId: page.projectId,
+              pageId: page.id,
+              expectedVersion: page.version,
+              icon,
+            },
           });
+          await Promise.all([knowledge.outlineQuery.reload(), knowledge.pageQuery.reload()]);
         }}
         onCreateTicketFromSelection={(text, pageTitle) => {
           const firstLine = (
@@ -122,6 +104,5 @@ function WikiRouteView() {
 export const Route = createFileRoute("/projects/$projectId/wiki")({
   staticData: { view: "knowledge" },
   head: () => routeHead("Wiki"),
-  loader: ({ context, params }) => preloadWikiOutlineRoute(context, params.projectId),
   component: WikiRouteView,
 });

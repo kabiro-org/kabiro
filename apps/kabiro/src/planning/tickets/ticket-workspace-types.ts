@@ -15,7 +15,7 @@ import type {
   TicketDraft,
 } from "./contracts";
 
-export type TicketDependencyPickerProps = {
+type TicketDependencyPickerProps = {
   candidates: readonly { id: string; title: string }[];
   admitted: boolean;
   onAdd(ticketId: string): Promise<boolean>;

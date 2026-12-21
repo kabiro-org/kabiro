@@ -1,16 +1,11 @@
 import { createStickToBottom } from "@ui-sdk/core";
-import { createMemo, createSignal, onCleanup, untrack } from "solid-js";
+import { createMemo, createSignal, untrack } from "solid-js";
 import { deliveryBlocker } from "#domain/interface";
 import type { AgentView } from "../../agents/agent/contracts";
 import { createAgentFollower } from "../../agents/agent/follow-agent";
 import type { TicketDeliverySummary } from "../../coding/delivery/contracts";
 import { runtimeStateLabel } from "../../coding/runtime/client";
 import type { AppPreview, RuntimeAttempt, RuntimeDockTarget } from "../../coding/runtime/contracts";
-import {
-  readAttachmentContent,
-  restoreAttachmentContent,
-} from "../../planning/attachments/composer";
-import { readSessionText, removeSessionText, writeSessionText } from "../../planning/local-draft";
 import { ticketReference } from "../../planning/projects/contracts";
 import { createChangeEffect } from "../../shared/change-effect";
 import { type TranslationKey, t } from "../i18n/client";
@@ -242,7 +237,7 @@ export function createKabiroAgentState(deps: { core: DesktopCore; sessionUserID:
     clarificationOrigins,
     board,
     windowState,
-    conversationSelection,
+    conversationScopeKey,
     permissions,
     ticketDetailQuery,
   } = deps.core;
@@ -251,18 +246,6 @@ export function createKabiroAgentState(deps: { core: DesktopCore; sessionUserID:
   const [agentActivityRevision, setAgentActivityRevision] = createSignal(0);
   const [agentReadFence, agentFollower] = [createAgentReadFence(), createAgentFollower()];
   let lastSnapshot: AgentSnapshot | undefined;
-
-  const drafts = new Map<string, string>();
-  const writeMessageDraft = (scope: string, content: string) => {
-    const key = `chat-draft:${userID}:${scope}`;
-    if (content) {
-      drafts.set(scope, content);
-      writeSessionText(key, content);
-    } else {
-      drafts.delete(scope);
-      removeSessionText(key);
-    }
-  };
 
   function publishAgentView(
     changeID: string,
@@ -374,7 +357,7 @@ export function createKabiroAgentState(deps: { core: DesktopCore; sessionUserID:
 
   createChangeEffect(ticketDetailQuery.data, (detail) => {
     if (!detail) return;
-    const key = untrack(conversationSelection.key);
+    const key = untrack(conversationScopeKey);
     if (!clarificationOrigins.has(key) || detail.ticket.id !== untrack(assistantTicketID)) return;
     const proposal = detail.proposal?.id;
     if (
@@ -393,37 +376,11 @@ export function createKabiroAgentState(deps: { core: DesktopCore; sessionUserID:
     observedAgentChangeID,
     agentReadFence,
     agentActivityRevision,
-    restoreMessageDraft(
-      el: HTMLTextAreaElement,
-      scopeAccessor: () => string,
-      onValue?: (next: string) => void,
-    ) {
-      const key = untrack(scopeAccessor);
-      const retain = () => writeMessageDraft(key, readAttachmentContent(el));
-      const restored = drafts.get(key) ?? readSessionText(`chat-draft:${userID}:${key}`) ?? "";
-      restoreAttachmentContent(el, restored);
-      onValue?.(restored);
-      resizeComposer(el);
-      el.addEventListener("input", retain);
-      onCleanup(() => {
-        retain();
-        el.removeEventListener("input", retain);
-      });
-    },
-    clearMessageDraft: (scope: string) => writeMessageDraft(scope, ""),
-    agentCommandScope(
+    agentCommandScope: (
       kind: string,
       identity: string | null | undefined = assistantTicketID(),
       projectID = store.selectedProjectID,
-    ) {
-      const ctx = conversationSelection.selected();
-      return JSON.stringify([
-        projectID,
-        kind,
-        identity ?? null,
-        ...(ctx && ctx !== "original" ? [ctx] : []),
-      ]);
-    },
+    ) => `${userID}:${JSON.stringify([projectID, kind, identity ?? null])}`,
     publishAgentView,
     resetAgentView() {
       agentReadFence.commandPublished();

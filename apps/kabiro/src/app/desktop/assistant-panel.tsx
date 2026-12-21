@@ -1,25 +1,30 @@
 import { formatShortcut } from "@ui-sdk/solid/shortcuts";
-import { createSignal, Show, untrack } from "solid-js";
+import { createMemo, createSignal, Show, untrack } from "solid-js";
+import { conversationQuestion } from "../../agents/conversations/conversation-components";
 import type { PersonalCodingSessionSummary } from "../../coding/workspace/contracts";
 import { ticketReference } from "../../planning/projects/contracts";
 import { listPersonalCodingSessions } from "../../platform/server-functions/coding";
 import { createChangeEffect } from "../../shared/change-effect";
 import { t } from "../i18n/client";
-import { createAsyncRead } from "../realtime/reads";
+import { browserOnline, createAsyncRead } from "../realtime/reads";
 import { Button } from "../ui/button";
 import { NotificationBadge } from "../ui/feedback";
 import { Icon, IconBox } from "../ui/icon";
 import { HEADER_TRIGGER_CHEVRON_CLASS } from "../ui/menu";
 import { WindowChromeBar, WindowControlCluster } from "../ui/workspace-chrome";
 import { AssistantComposer } from "./assistant-composer";
+import { interviewReplyLabel } from "./assistant-presentation";
 import { AssistantThread } from "./assistant-thread";
-import { createChatSessionAdapter } from "./chat-session-adapter";
+import { changeStatusLabel, useDraftText } from "./chat-primitives";
 import {
   type ChatTarget,
   desktopSpaceLabel,
+  type InterviewReplyTarget,
+  isRunningProjectChange,
   resolveSmartFollowTarget,
   useDesktopShell,
 } from "./desktop-space-state";
+import { latestAgentToolActivity } from "./kabiro-agent-state";
 import { OrchestratorThreadSwitcher } from "./orchestrator-chrome";
 import {
   createPersonalCodingController,
@@ -323,6 +328,7 @@ export function AssistantPanel(props: {
     windowState,
     personalWorkspaceID,
     conversationState,
+    agentState,
     assistantPending,
     presentation,
     commands,
@@ -332,7 +338,79 @@ export function AssistantPanel(props: {
   const showPersonalCoding = () => isCodingTarget() && permissions.canDevelopProject();
   const coding = createPersonalCodingController(shell, showPersonalCoding);
   const activeCoding = () => (showPersonalCoding() ? coding : undefined);
-  const chatSession = createChatSessionAdapter({ shell, coding: activeCoding });
+
+  const isBuild = () => !activeCoding() && presentation.conversationMode() === "build";
+  const threadScope = () =>
+    agentState.agentCommandScope(
+      isBuild() ? "change-prompt" : "project-message",
+      isBuild() ? presentation.threadChange()?.id : undefined,
+    );
+  const [threadDraft, setThreadDraft] = useDraftText(threadScope);
+
+  const activeReply = createMemo<InterviewReplyTarget | undefined>(() => {
+    if (activeCoding() || isBuild() || !presentation.pendingInterview()) return undefined;
+    const entry = presentation.currentInterviewQuestion();
+    const question = entry ? conversationQuestion(entry) : undefined;
+    return entry && question
+      ? {
+          entryID: entry.id,
+          question,
+          selectedOptionIds: [],
+          label: interviewReplyLabel(assistantTicketID()),
+        }
+      : undefined;
+  });
+
+  const pinnedStatus = createMemo(() => {
+    if (!browserOnline())
+      return {
+        failed: false,
+        offline: true,
+        running: false,
+        ticketRunning: false,
+        text: t("desktop.offlineStatus"),
+      };
+    const c = activeCoding();
+    if (c) {
+      if (c.isWorking())
+        return {
+          failed: false,
+          running: true,
+          ticketRunning: false,
+          text: t("desktop.sessionStateWorking"),
+          detail: c.activeToolLabel(),
+        };
+      return c.view()?.state === "failed"
+        ? {
+            failed: true,
+            running: false,
+            ticketRunning: false,
+            text: t("common.chatActivityFailed"),
+            detail: c.lastError(),
+          }
+        : undefined;
+    }
+    const change = assistantTicketID() ? presentation.threadChange() : undefined;
+    if (!change) return undefined;
+    if (isRunningProjectChange(change, change.projectId))
+      return {
+        failed: false,
+        running: true,
+        ticketRunning: true,
+        text: changeStatusLabel(change),
+        detail: latestAgentToolActivity(agentState.agent().messages),
+      };
+    return change.state === "failed" ||
+      (presentation.agentViewLoaded() && agentState.agent().state === "failed")
+      ? {
+          failed: true,
+          running: false,
+          ticketRunning: false,
+          text: t("common.chatActivityFailed"),
+          detail: agentState.agent().lastError || change.failure,
+        }
+      : undefined;
+  });
 
   const allSessionsQuery = createAsyncRead<
     PersonalCodingSessionSummary[],
@@ -361,15 +439,6 @@ export function AssistantPanel(props: {
       { openDock: Boolean(props.split) },
     );
 
-  let prevFollow:
-    | {
-        projectID: string | undefined;
-        agentOpen: boolean;
-        space: ReturnType<typeof windowState.desktopSpace>;
-        selectedTicketID: string | undefined;
-        ideIsTicketWorkspace: boolean;
-      }
-    | undefined;
   createChangeEffect(
     () => {
       const tab = windowState.activeWorkspaceTab();
@@ -381,18 +450,8 @@ export function AssistantPanel(props: {
         ideIsTicketWorkspace: Boolean(tab?.view === "ide" && (tab.changeID || tab.ticketID)),
       };
     },
-    (cur) => {
-      const prev = prevFollow;
-      prevFollow = cur;
-      if (
-        !prev ||
-        prev.projectID !== cur.projectID ||
-        (prev.agentOpen === cur.agentOpen &&
-          prev.space === cur.space &&
-          prev.selectedTicketID === cur.selectedTicketID &&
-          prev.ideIsTicketWorkspace === cur.ideIsTicketWorkspace)
-      )
-        return;
+    (cur, prev) => {
+      if (!prev || prev.projectID !== cur.projectID) return;
       const next = resolveSmartFollowTarget({
         splitChatOpen: Boolean(
           untrack(() => props.split) && cur.agentOpen && !untrack(windowState.chatExpanded),
@@ -402,8 +461,8 @@ export function AssistantPanel(props: {
         ideIsTicketWorkspace: cur.ideIsTicketWorkspace,
         canDevelop: untrack(permissions.canDevelopProject),
         currentTarget: untrack(() => store.chatTarget),
-        hasUnsentDraft: untrack(chatSession.hasUnsentDraft),
-        hasActiveReply: Boolean(untrack(chatSession.activeReply)),
+        hasUnsentDraft: Boolean(untrack(() => (activeCoding()?.draft() ?? threadDraft()).trim())),
+        hasActiveReply: Boolean(untrack(activeReply)),
         hasActiveStream:
           Boolean(untrack(conversationState.provisional)) ||
           untrack(assistantPending) ||
@@ -411,6 +470,7 @@ export function AssistantPanel(props: {
       });
       if (next) void commands.spaceActions.selectChatTarget(next, { recordHistory: false });
     },
+    { defer: true },
   );
 
   const codingSessions: CodingSwitcherSessions = {
@@ -460,7 +520,7 @@ export function AssistantPanel(props: {
               : windowState.closeChat()
         }
       />
-      <Show when={chatSession.pinnedStatus()}>
+      <Show when={pinnedStatus()}>
         {(meta) => (
           <div
             class={[
@@ -517,8 +577,14 @@ export function AssistantPanel(props: {
           !props.split ? "w-full max-w-[52rem] mx-auto px-3 py-0 @max-[520px]:p-0" : "p-0",
         ]}
       >
-        <AssistantThread session={chatSession} />
-        <AssistantComposer session={chatSession} />
+        <AssistantThread coding={activeCoding()} />
+        <AssistantComposer
+          coding={activeCoding()}
+          scope={threadScope()}
+          draft={threadDraft()}
+          setDraft={setThreadDraft}
+          activeReply={activeReply()}
+        />
       </div>
     </section>
   );

@@ -54,10 +54,6 @@ type Functions =
 type FunctionName = {
   [K in keyof Functions]: Functions[K] extends (...args: never[]) => unknown ? K : never;
 }[keyof Functions];
-type BufferedFunctionName = Exclude<
-  FunctionName,
-  "getAgentActivity" | "sendConversationMessage" | "observeConversationTurn"
->;
 type FunctionResult<N extends FunctionName> = TestServerResult<Awaited<ReturnType<Functions[N]>>>;
 type FunctionInput<N extends FunctionName> = Parameters<Functions[N]>[0] extends
   | { data?: infer D }
@@ -65,11 +61,6 @@ type FunctionInput<N extends FunctionName> = Parameters<Functions[N]>[0] extends
   ? D
   : undefined;
 
-const STREAMING = new Set([
-  "getAgentActivity",
-  "sendConversationMessage",
-  "observeConversationTurn",
-]);
 const FIXTURE_SESSION = async () => ({
   user: { id: "owned-browser-fixture" },
   session: { id: "owned-browser-session" },
@@ -94,11 +85,7 @@ function serviceFunctionsMap(): Record<string, Record<string, string>> {
     map[s][f] ??= m;
   };
   for (const file of readdirSync(sfDir).sort()) {
-    if (
-      !file.endsWith(".ts") ||
-      file.endsWith(".test.ts") ||
-      /(?:context|entry|endpoint|result)\.ts$/.test(file)
-    )
+    if (!file.endsWith(".ts") || /(?:context|entry|endpoint|result|\.test)\.ts$/.test(file))
       continue;
     for (const block of readFileSync(resolve(sfDir, file), "utf8").split(
       /(?=^export const \w+\s*=\s*createServerFn\b)/m,
@@ -137,7 +124,9 @@ function functionName(url: URL, manifest: LoadedEntry): string | undefined {
     const name =
       typeof dev.export === "string" ? dev.export.replace(/_createServerFn_handler$/, "") : "";
     if (manifest.byName.has(name)) return name;
-  } catch {}
+  } catch {
+    /* non-base64url compiled function id */
+  }
   return undefined;
 }
 
@@ -188,78 +177,17 @@ function controlledFunctionNames(services: ServiceDoubles) {
   );
 }
 
-export async function mockKabiroFunctions(
-  page: Page,
-  services: ServiceDoubles,
-  dropResponse?: (name: string) => boolean,
-) {
+export async function mockKabiroFunctions(page: Page, services: ServiceDoubles) {
   const [names, loaded] = [controlledFunctionNames(services), await loadCompiledEntry()];
-  const makeOpts = (origin: string) => ({
-    origin,
-    services: services as KabiroServices,
-    session: FIXTURE_SESSION,
-  });
-  let network: ReturnType<typeof Bun.serve> | undefined;
-  let networkOrigin: string | undefined;
-  let opening: Promise<ReturnType<typeof Bun.serve>> | undefined;
-  page.once("close", () => void network?.stop(true));
-
-  const openStreamServer = (origin: string) => {
-    if (networkOrigin && networkOrigin !== origin)
-      throw new Error("Owned stream fixture changed browser origin");
-    networkOrigin = origin;
-    if (network) return Promise.resolve(network);
-    opening ??= (async () => {
-      const endpoint = await compiledKabiroEndpoint(makeOpts(origin));
-      const cors = {
-        "access-control-allow-origin": origin,
-        "access-control-allow-credentials": "true",
-        "access-control-allow-private-network": "true",
-        "access-control-allow-methods": "POST, OPTIONS",
-        "access-control-allow-headers":
-          "content-type, x-server-function-format, x-server-function-id",
-      };
-      network = Bun.serve({
-        hostname: "127.0.0.1",
-        port: 0,
-        idleTimeout: 180,
-        async fetch(request) {
-          if (request.method === "OPTIONS")
-            return new Response(null, { status: 204, headers: cors });
-          const name = functionName(new URL(request.url), loaded);
-          if (!name || !names.has(name)) return new Response(null, { status: 404, headers: cors });
-          const res = await endpoint(request);
-          if (dropResponse?.(name)) {
-            await res.body?.cancel().catch(() => {});
-            return new Response(null, { status: 502, headers: cors });
-          }
-          const headers = new Headers(res.headers);
-          for (const [k, v] of Object.entries(cors)) headers.set(k, v);
-          return new Response(res.body, { status: res.status, headers });
-        },
-      });
-      if (page.isClosed()) await network.stop(true);
-      return network;
-    })();
-    return opening;
-  };
-
   const handler = async (route: Route) => {
     const input = route.request();
     const target = new URL(input.url());
     const name = functionName(target, loaded);
     if (!name || !names.has(name)) return route.fallback();
-    if (STREAMING.has(name)) {
-      const server = await openStreamServer(target.origin);
-      const headers = await input.allHeaders();
-      delete headers["host"];
-      return route.continue({
-        url: new URL(target.pathname, server.url).href,
-        headers: { ...headers, origin: target.origin },
-      });
-    }
     const endpoint = createServerFunctionEndpoint({
-      ...makeOpts(target.origin),
+      origin: target.origin,
+      services: services as KabiroServices,
+      session: FIXTURE_SESSION,
       handle: async (req, opts) => loaded.entry.default.fetch(req, opts),
     });
     const body = input.postDataBuffer();
@@ -273,7 +201,6 @@ export async function mockKabiroFunctions(
         body: body ? new Uint8Array(body).buffer : null,
       }),
     );
-    if (dropResponse?.(name)) return route.abort("failed");
     await route.fulfill({
       status: response.status,
       headers: Object.fromEntries(response.headers),
@@ -283,21 +210,14 @@ export async function mockKabiroFunctions(
   await page.route("**/_server/**", handler);
   return async () => {
     await page.unroute("**/_server/**", handler);
-    await network?.stop(true);
   };
 }
 
-const requireSession = async <T extends { session: unknown }>(
-  result: Promise<TestServerResult<T>>,
-  label: string,
-) => {
-  const value = await serverCall(result);
-  if (!value.session) throw new Error(`Owned ${label} fixture requires an authenticated session`);
+export async function browserBootstrap(page: Page) {
+  const value = await serverCall(browserFunction(page, "getBootstrap", undefined));
+  if (!value.session) throw new Error("Owned browser fixture requires an authenticated session");
   return { ...value, session: value.session };
-};
-
-export const browserBootstrap = (page: Page) =>
-  requireSession(browserFunction(page, "getBootstrap", undefined), "browser");
+}
 
 export async function kabiroFunctionRequest(
   base: string,
@@ -336,7 +256,7 @@ export async function callKabiroFunction<N extends FunctionName>(
   return result;
 }
 
-export async function browserFunction<N extends BufferedFunctionName>(
+export async function browserFunction<N extends FunctionName>(
   page: Page,
   name: N,
   data?: FunctionInput<N>,

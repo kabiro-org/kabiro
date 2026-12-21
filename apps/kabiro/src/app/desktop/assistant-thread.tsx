@@ -22,7 +22,6 @@ import {
   ChatWorkingBubble,
   changeStatusLabel,
 } from "./chat-primitives";
-import type { ChatSessionAdapter } from "./chat-session-adapter";
 import {
   type DesktopShellContextValue,
   isRunningProjectChange,
@@ -115,7 +114,7 @@ function openCitation(
     return;
   }
   shell.urlSync.selectKnowledgePage(c.id);
-  void shell.knowledge.open(false);
+  shell.knowledge.open(false);
 }
 
 function PersonalCodingMessages(props: { c: PersonalCodingController }) {
@@ -227,7 +226,7 @@ function PersonalCodingMessages(props: { c: PersonalCodingController }) {
   );
 }
 
-export function AssistantThread(props: { session: ChatSessionAdapter }) {
+export function AssistantThread(props: { coding: PersonalCodingController | undefined }) {
   const shell = useDesktopShell();
   const {
     bootstrap,
@@ -236,7 +235,9 @@ export function AssistantThread(props: { session: ChatSessionAdapter }) {
     detail,
     board,
     windowState,
+    conversationScopeKey,
     conversationState,
+    requestComposer,
     agentState,
     presentation,
     assistantContextLoading,
@@ -244,6 +245,7 @@ export function AssistantThread(props: { session: ChatSessionAdapter }) {
     commands,
   } = shell;
 
+  const isBuild = () => !props.coding && presentation.conversationMode() === "build";
   const navigateActivity = () =>
     permissions.canDevelopProject()
       ? (
@@ -266,13 +268,8 @@ export function AssistantThread(props: { session: ChatSessionAdapter }) {
     });
   });
 
-  const threadWorking = () => {
-    if (assistantPending() && !conversationState.provisional()) return true;
-    const change = assistantTicketID() ? presentation.threadChange() : undefined;
-    return Boolean(change && isRunningProjectChange(change, change.projectId));
-  };
   const workingLabel = () => {
-    if (assistantPending()) {
+    if (assistantPending() && !conversationState.provisional()) {
       const p = conversationState.liveProgress() ?? conversationState.current()?.turn?.progress;
       if (!p) return t("desktop.progressPreparing");
       const label = t(PROGRESS_LABELS[p.phase]);
@@ -280,13 +277,15 @@ export function AssistantThread(props: { session: ChatSessionAdapter }) {
         ? t("desktop.progressWithLookups", { label, count: p.completedLookups })
         : label;
     }
-    const change = presentation.threadChange();
-    return change ? changeStatusLabel(change, false) : t("desktop.codingAgentWorking");
+    const change = assistantTicketID() ? presentation.threadChange() : undefined;
+    return change && isRunningProjectChange(change, change.projectId)
+      ? changeStatusLabel(change)
+      : undefined;
   };
   const emptyMessage = () =>
     assistantContextLoading()
       ? t("desktop.loadingConversation")
-      : presentation.conversationMode() === "build"
+      : isBuild()
         ? !presentation.agentViewLoaded()
           ? t("desktop.loadingImplementation")
           : presentation.threadChange()
@@ -295,12 +294,14 @@ export function AssistantThread(props: { session: ChatSessionAdapter }) {
         : t(assistantTicketID() ? "desktop.emptyTicketChat" : "desktop.emptyProjectChat");
 
   return (
-    <ChatScrollViewport {...props.session.viewport()}>
+    <ChatScrollViewport
+      resetKey={props.coding?.sessionKey() ?? conversationScopeKey()}
+      ariaLive={props.coding ? undefined : "polite"}
+      class={props.coding ? undefined : "scroll-auto"}
+    >
       <Show
-        when={!props.session.coding()}
-        fallback={
-          <Show when={props.session.coding()}>{(c) => <PersonalCodingMessages c={c()} />}</Show>
-        }
+        when={!props.coding}
+        fallback={<Show when={props.coding}>{(c) => <PersonalCodingMessages c={c()} />}</Show>}
       >
         <For each={threadItems()} keyed={(e) => e.item.id}>
           {(entryItem) => {
@@ -423,8 +424,10 @@ export function AssistantThread(props: { session: ChatSessionAdapter }) {
             />
           )}
         </Show>
-        <Show when={threadWorking()}>
-          <ChatWorkingBubble label={workingLabel()} ariaLabel={t("desktop.assistantWorkingAria")} />
+        <Show when={workingLabel()}>
+          {(label) => (
+            <ChatWorkingBubble label={label()} ariaLabel={t("desktop.assistantWorkingAria")} />
+          )}
         </Show>
         <Show
           when={
@@ -446,9 +449,9 @@ export function AssistantThread(props: { session: ChatSessionAdapter }) {
           >
             <div class="flex flex-1 flex-col items-center justify-center gap-3">
               <ChatEmptyState
-                icon={assistantTicketID() || props.session.isBuild() ? "ticket" : "agent"}
+                icon={assistantTicketID() || isBuild() ? "ticket" : "agent"}
                 title={
-                  !assistantTicketID() && !props.session.isBuild()
+                  !assistantTicketID() && !isBuild()
                     ? t("desktop.projectWelcomeHeading", {
                         project: board.selectedProject()?.name || t("desktop.projectAssistant"),
                       })
@@ -456,7 +459,7 @@ export function AssistantThread(props: { session: ChatSessionAdapter }) {
                 }
                 body={emptyMessage()}
               />
-              <Show when={!assistantTicketID() && !props.session.isBuild()}>
+              <Show when={!assistantTicketID() && !isBuild()}>
                 <div class="flex flex-wrap items-center justify-center gap-1.5 px-4">
                   {(
                     [
@@ -469,11 +472,7 @@ export function AssistantThread(props: { session: ChatSessionAdapter }) {
                       type="button"
                       class="quiet-button text-xs"
                       onClick={() =>
-                        commands.composerRequests.requestComposer({
-                          text: t(promptKey),
-                          replace: true,
-                          focus: true,
-                        })
+                        requestComposer({ text: t(promptKey), replace: true, focus: true })
                       }
                     >
                       {t(labelKey)}

@@ -2,7 +2,6 @@ import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { workspace } from "#db/schema";
-import { substrateKabiroURL } from "#domain/runtime";
 import { personalGitStatus } from "#domain/workspace";
 import {
   resolveAuthorizedWorkspaceIn,
@@ -11,11 +10,14 @@ import {
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import { createKeyedQueue } from "../../shared/singleflight";
+import { type RuntimeHub, RuntimeParentOperationError } from "../runtime/api";
 import {
-  type RuntimeHub,
-  RuntimeParentOperationError,
-  runtimeSourceCapability,
-} from "../runtime/api";
+  getRuntimeGitGrant,
+  hasRuntimeGitGrant,
+  registerRuntimeGitGrant,
+  releaseRuntimeGitGrant,
+  scopedGitProxyURL,
+} from "../runtime/git-http";
 
 const sha = z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/);
 const workspaceGitStatus = personalGitStatus.extend({
@@ -46,15 +48,6 @@ type Source = {
   authorEmail: string;
   binding: unknown;
 };
-type ActiveRemoteCommand = {
-  workspaceID: string;
-  attemptID: string;
-  userID: string;
-  repository: string;
-  allowPush: boolean;
-};
-
-const activeRemoteCommands = new Map<string, ActiveRemoteCommand>();
 const PERSONAL_ONLY = new Set(["fetch", "pull", "push", "branch-create", "branch-switch"]);
 const REMOTE_ACTIONS = new Set(["fetch", "pull", "push"]);
 const MUTATION_ACTIONS = new Set([
@@ -76,7 +69,7 @@ export async function personalGitRepository(
   commandID: string,
   workspaceID?: string,
 ) {
-  const active = activeRemoteCommands.get(commandID);
+  const active = getRuntimeGitGrant(commandID);
   if (!active || (workspaceID && active.workspaceID !== workspaceID)) return null;
   const [record] = await database.db
     .select({ id: workspace.id })
@@ -84,12 +77,13 @@ export async function personalGitRepository(
     .where(
       and(
         eq(workspace.id, active.workspaceID),
-        eq(workspace.kind, "personal"),
+        eq(workspace.kind, active.kind),
         eq(workspace.state, "ready"),
       ),
     );
   if (!record) return null;
-  await workspaceAuthorityIn(database.db, active.workspaceID, active.userID);
+  if (active.kind === "personal")
+    await workspaceAuthorityIn(database.db, active.workspaceID, active.userID);
   return { repository: active.repository, allowPush: active.allowPush };
 }
 
@@ -230,14 +224,7 @@ export function createPersonalGit(
           ...rest,
           ...(message ? { message } : {}),
           ...(paths?.length ? { paths } : {}),
-          ...(isRemote
-            ? {
-                repository: substrateKabiroURL(
-                  `/internal/personal-git/${commandID}/${runtimeSourceCapability(`personal-git:${commandID}`)}`,
-                  saved.binding,
-                ),
-              }
-            : {}),
+          ...(isRemote ? { repository: scopedGitProxyURL(commandID, saved.binding) } : {}),
         };
         return enrich(JSON.parse((await invoke(saved, commandID, payload)).data ?? "null"), saved);
       };
@@ -256,9 +243,10 @@ export function createPersonalGit(
           );
         const isRemote = REMOTE_ACTIONS.has(action);
         if (isRemote) {
-          if (activeRemoteCommands.has(input.commandID))
+          if (hasRuntimeGitGrant(input.commandID))
             throw new CommandError("conflict", "Git command ID is already in use");
-          activeRemoteCommands.set(input.commandID, {
+          registerRuntimeGitGrant(input.commandID, {
+            kind: "personal",
             workspaceID,
             attemptID: saved.attemptID,
             userID,
@@ -271,7 +259,7 @@ export function createPersonalGit(
         } catch (cause) {
           return mapMutationError(cause);
         } finally {
-          if (isRemote) activeRemoteCommands.delete(input.commandID);
+          if (isRemote) releaseRuntimeGitGrant(input.commandID);
         }
       });
     },

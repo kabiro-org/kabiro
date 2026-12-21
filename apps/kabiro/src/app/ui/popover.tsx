@@ -15,6 +15,20 @@ export const PopoverClose = PrimitivePopoverClose;
 
 const FOCUSABLE = "button:not(:disabled), a[href]";
 const focusNoScroll = (el: HTMLElement | null | undefined) => el?.focus({ preventScroll: true });
+const visibleItems = (container: HTMLElement, selector: string) =>
+  Array.from(container.querySelectorAll<HTMLElement>(selector)).filter(
+    (el) =>
+      !el.hasAttribute("disabled") &&
+      el.getAttribute("aria-disabled") !== "true" &&
+      el.getClientRects().length > 0,
+  );
+const nextIndex = (idx: number, len: number, key: string): number | undefined =>
+  ({
+    Home: 0,
+    End: len - 1,
+    ArrowDown: idx < 0 ? 0 : (idx + 1) % len,
+    ArrowUp: idx < 0 ? len - 1 : (idx - 1 + len) % len,
+  })[key];
 
 export const PopoverContent = (props: ComponentProps<typeof PrimitivePopoverContent>) => (
   <PrimitivePopoverContent
@@ -28,22 +42,6 @@ export const PopoverContent = (props: ComponentProps<typeof PrimitivePopoverCont
   />
 );
 
-const visibleItems = (container: HTMLElement, selector: string) =>
-  Array.from(container.querySelectorAll<HTMLElement>(selector)).filter(
-    (el) =>
-      !el.hasAttribute("disabled") &&
-      el.getAttribute("aria-disabled") !== "true" &&
-      el.getClientRects().length > 0,
-  );
-
-function nextItemIndex(idx: number, len: number, key: string): number | undefined {
-  if (key === "Home") return 0;
-  if (key === "End") return len - 1;
-  if (key === "ArrowDown") return idx < 0 ? 0 : (idx + 1) % len;
-  if (key === "ArrowUp") return idx < 0 ? len - 1 : (idx - 1 + len) % len;
-  return undefined;
-}
-
 export function navigatePopoverList(
   container: HTMLElement | undefined,
   selector: string,
@@ -54,8 +52,7 @@ export function navigatePopoverList(
     selectFirstOnEnter?: boolean;
   },
 ): boolean {
-  if (!container) return false;
-  const items = visibleItems(container, selector);
+  const items = container ? visibleItems(container, selector) : [];
   if (!items.length) return false;
   const fromInput = event.target instanceof HTMLInputElement;
   if (fromInput && options?.selectFirstOnEnter && event.key === "Enter") {
@@ -63,7 +60,6 @@ export function navigatePopoverList(
     items[0]?.click();
     return true;
   }
-  if (fromInput && event.target === options?.searchInput && event.key === "ArrowUp") return false;
   if (
     !fromInput &&
     event.key === "ArrowUp" &&
@@ -76,12 +72,14 @@ export function navigatePopoverList(
   }
   if (
     fromInput &&
-    (!options?.allowFromInput || (event.key !== "ArrowDown" && event.key !== "ArrowUp"))
+    ((event.target === options?.searchInput && event.key === "ArrowUp") ||
+      !options?.allowFromInput ||
+      (event.key !== "ArrowDown" && event.key !== "ArrowUp"))
   )
     return false;
   const idx = !fromInput && event.target instanceof HTMLElement ? items.indexOf(event.target) : -1;
   if (!fromInput && options?.allowFromInput && idx < 0) return false;
-  const next = nextItemIndex(idx, items.length, event.key);
+  const next = nextIndex(idx, items.length, event.key);
   if (next === undefined) return false;
   event.preventDefault();
   focusNoScroll(items[next]);

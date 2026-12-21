@@ -20,21 +20,21 @@ import { createWorkspaceSSHGateway } from "../../apps/kabiro/src/coding/workspac
 import { createWorkspaceSubmission } from "../../apps/kabiro/src/coding/workspace/submission";
 import { createRuntimeAccess } from "../../apps/kabiro/src/platform/access/runtime";
 import { createUserSSHKeys } from "../../apps/kabiro/src/platform/access/ssh-keys";
-import { fixture } from "../fixtures/change-agent-turns";
 import {
   seedDeveloper,
   seedMember,
+  seedTicketWorkspace,
   seedUser,
   sha,
   uid,
   withEnv,
   withOwnedResource,
   withTempDir,
+  withTestDb,
 } from "../fixtures/integration-helpers";
 import {
+  createMockSubstrateStore,
   makeRuntimeSocket,
-  recordUncreatedWorkspaceAttempt,
-  startSubstrateFixtureWorkspace,
   substrateFixture,
 } from "../fixtures/substrate";
 
@@ -49,7 +49,15 @@ test(
       withTempDir("kabiro-ide-int-", async (bundleDir) => {
         const sql = f.database.client;
         const guest = await seedDeveloper(sql, f.projectID, f.userID, { name: "Guest" });
-        const runtime = await startSubstrateFixtureWorkspace(f);
+        const actor = await f.createdActor();
+        const store = createMockSubstrateStore(f.config.runtime, { onCreateActor: () => actor });
+        const b = store.bucket(f.atespace);
+        b.set("Atespace", structuredClone(f.space));
+        b.set(`ActorTemplate:${f.template.metadata.name}`, structuredClone(f.template));
+        b.set(`Actor:${actor.metadata.name}`, structuredClone(actor));
+        const runtime = await f.controller(store.call);
+        await sql`UPDATE kabiro.workspace SET actor_uid=${actor.metadata.uid}::uuid WHERE id=${f.attemptID}`;
+        await runtime.start(f.projectID, f.userID);
         const native = new Map<string, Record<string, unknown>>();
         const ws = (role: "parent" | "child", send: (v: string) => number) =>
           makeRuntimeSocket(
@@ -260,125 +268,132 @@ test(
 test(
   "shared workspace submission and personal Git enforce branch protection, idempotency, origin rules, and authority",
   () =>
-    withEnv({ KABIRO_INTERNAL_URL: "http://kabiro-internal.release.svc:3000" }, () =>
-      withOwnedResource(fixture, async (f) => {
-        const sql = f.database.client;
-        const peer = await seedDeveloper(sql, f.projectID, f.userID, { name: "Peer" });
-        const [baseSHA, commit, next] = [sha("a"), sha("d"), sha("b")];
-        let [remote, connected, controlWriter, rejectNext] = [baseSHA, true, false, true];
-        const calls: string[] = [];
-        const service = createWorkspaceSubmission(
-          f.database,
-          {
-            connected: () => connected,
-            parentOperation: async (_attemptID, input) => {
-              calls.push(String(input.action));
-              if (rejectNext && input.action === "git-prepare-commit")
-                throw Error("workspace has no changes to commit");
-              if (input.action === "git-push") {
-                if (!controlWriter) throw new Error("protected branch denies Kabiro push: 403");
-                remote = commit;
-                return { remoteSHA: commit };
-              }
-              return { commitSHA: commit };
+    withEnv(
+      {
+        KABIRO_INTERNAL_URL: "http://kabiro-internal.release.svc:3000",
+        KABIRO_FORGEJO_API_URL: "https://owned-build.kabiro.invalid/api/v1/",
+        KABIRO_FORGEJO_PUBLIC_URL: "https://owned-build.kabiro.invalid",
+      },
+      () =>
+        withTestDb(async (database) => {
+          const f = await seedTicketWorkspace(database);
+          const sql = database.client;
+          const peer = await seedDeveloper(sql, f.projectID, f.userID, { name: "Peer" });
+          const [baseSHA, commit, next] = [sha("a"), sha("d"), sha("b")];
+          let [remote, connected, controlWriter, rejectNext] = [baseSHA, true, false, true];
+          const calls: string[] = [];
+          const service = createWorkspaceSubmission(
+            f.database,
+            {
+              connected: () => connected,
+              parentOperation: async (_attemptID, input) => {
+                calls.push(String(input.action));
+                if (rejectNext && input.action === "git-prepare-commit")
+                  throw Error("workspace has no changes to commit");
+                if (input.action === "git-push") {
+                  if (!controlWriter) throw new Error("protected branch denies Kabiro push: 403");
+                  remote = commit;
+                  return { remoteSHA: commit };
+                }
+                return { commitSHA: commit };
+              },
             },
-          },
-          { getBranch: async () => ({ name: "branch", headSha: remote }) },
-          { username: "kabiro-control", password: "fixture-not-retained" },
-          {
-            protect: async () => {
-              controlWriter = true;
-              calls.push("control-writer-confirmed");
+            { getBranch: async () => ({ name: "branch", headSha: remote }) },
+            { username: "kabiro-control", password: "fixture-not-retained" },
+            {
+              protect: async () => {
+                controlWriter = true;
+                calls.push("control-writer-confirmed");
+              },
             },
-          },
-        );
-        const submitInput = (message = "Submit") => ({
-          requestID: uid(),
-          workspaceID: f.workspaceID,
-          expectedHead: baseSHA,
-          expectedRemoteHead: baseSHA,
-          message,
-        });
-        try {
-          await expect(service.submit(f.userID, submitInput())).rejects.toMatchObject({
-            code: "conflict",
-            status: 409,
-          });
-          await withEnv({ KABIRO_FORGEJO_PUBLIC_URL: "http://owned-build.kabiro.invalid" }, () =>
-            expect(service.submit(f.userID, submitInput())).rejects.toThrow("Native Git"),
           );
-          rejectNext = false;
-          calls.length = 0;
-          const req = submitInput("Submit reviewed shared source");
-          const result = await service.submit(peer, req);
-          expect(result).toMatchObject({
-            state: "succeeded",
-            commitSHA: commit,
-            submittedBy: peer,
+          const submitInput = (message = "Submit") => ({
+            requestID: uid(),
+            workspaceID: f.workspaceID,
+            expectedHead: baseSHA,
+            expectedRemoteHead: baseSHA,
+            message,
           });
-          connected = false;
-          expect(await service.submit(peer, req)).toEqual(result);
-          expect(calls).toEqual(["git-prepare-commit", "control-writer-confirmed", "git-push"]);
-        } finally {
-          await service.close();
-        }
+          try {
+            await expect(service.submit(f.userID, submitInput())).rejects.toMatchObject({
+              code: "conflict",
+              status: 409,
+            });
+            await withEnv({ KABIRO_FORGEJO_PUBLIC_URL: "http://owned-build.kabiro.invalid" }, () =>
+              expect(service.submit(f.userID, submitInput())).rejects.toThrow("Native Git"),
+            );
+            rejectNext = false;
+            calls.length = 0;
+            const req = submitInput("Submit reviewed shared source");
+            const result = await service.submit(peer, req);
+            expect(result).toMatchObject({
+              state: "succeeded",
+              commitSHA: commit,
+              submittedBy: peer,
+            });
+            connected = false;
+            expect(await service.submit(peer, req)).toEqual(result);
+            expect(calls).toEqual(["git-prepare-commit", "control-writer-confirmed", "git-push"]);
+          } finally {
+            await service.close();
+          }
 
-        const workspaceID = personalWorkspaceIdentity(f.projectID, f.userID).workspaceID;
-        await sql`INSERT INTO kabiro.workspace(id,project_id,kind,owner_user_id,branch,revision,state,atespace,actor_name,created_by) VALUES(${workspaceID},${f.projectID},'personal',${f.userID},'main',${baseSHA},'stopped',${`proj-${f.projectID.replaceAll("-", "")}`},${`runtime-${workspaceID.replaceAll("-", "")}`},${f.userID})`;
-        const attemptID = await recordUncreatedWorkspaceAttempt(f.database, {
-          workspaceID,
-          generation: 1,
-          createdBy: f.userID,
-          connectorURL: "wss://owned-build.kabiro.invalid/internal/runtime-connect",
-        });
-        let [mode, remoteHead] = ["ok" as "ok" | "rejected", baseSHA];
-        const hub: Pick<RuntimeHub, "connected" | "parentOperation"> = {
-          connected: (id) => id === attemptID || id === f.attemptID,
-          async parentOperation(_id, operation) {
-            const input = JSON.parse(String(operation["data"])) as { action: string };
-            if (input.action === "fetch" || input.action === "push")
-              expect(await personalGitRepository(f.database, operation.operationId)).toEqual({
-                repository: "https://owned-build.kabiro.invalid/owned/owned-build.git",
-                allowPush: input.action === "push",
-              });
-            if (mode === "rejected")
-              throw new RuntimeParentOperationError("workspace-git", "Commit changes first");
-            if (input.action === "diff") return { data: JSON.stringify({ diff: "+hello\n" }) };
-            if (input.action === "commit") remoteHead = next;
-            return { data: JSON.stringify({ head: remoteHead, branch: "main", files: [] }) };
-          },
-        };
-        const git = createPersonalGit(f.database, hub);
-        await expect(git.read(workspaceID, peer)).rejects.toThrow("Workspace not found");
-        await expect(
-          git.mutate(f.workspaceID, f.userID, "fetch", { commandID: uid(), expectedHead: baseSHA }),
-        ).rejects.toThrow("personal Workspaces");
-        expect(await git.diff(workspaceID, f.userID, "README.md")).toEqual({ diff: "+hello\n" });
-        expect(
-          (
-            await git.mutate(workspaceID, f.userID, "commit", {
+          const workspaceID = personalWorkspaceIdentity(f.projectID, f.userID).workspaceID;
+          const personalSpec =
+            '{"connectorURL":"wss://owned-build.kabiro.invalid/internal/runtime-connect","egressHosts":[],"workerSelector":{},"environment":{"environment":"development","version":0,"secretKey":null}}';
+          await sql`INSERT INTO kabiro.workspace(id,project_id,kind,owner_user_id,branch,revision,state,ready_at,atespace,actor_name,spec,created_by) VALUES(${workspaceID},${f.projectID},'personal',${f.userID},'main',${baseSHA},'ready',now(),${`proj-${f.projectID.replaceAll("-", "")}`},${`runtime-${workspaceID.replaceAll("-", "")}`},${personalSpec}::text::jsonb,${f.userID})`;
+          const attemptID = workspaceID;
+          let [mode, remoteHead] = ["ok" as "ok" | "rejected", baseSHA];
+          const hub: Pick<RuntimeHub, "connected" | "parentOperation"> = {
+            connected: (id) => id === attemptID || id === f.attemptID,
+            async parentOperation(_id, operation) {
+              const input = JSON.parse(String(operation["data"])) as { action: string };
+              if (input.action === "fetch" || input.action === "push")
+                expect(await personalGitRepository(f.database, operation.operationId)).toEqual({
+                  repository: "https://owned-build.kabiro.invalid/owned/owned-build.git",
+                  allowPush: input.action === "push",
+                });
+              if (mode === "rejected")
+                throw new RuntimeParentOperationError("workspace-git", "Commit changes first");
+              if (input.action === "diff") return { data: JSON.stringify({ diff: "+hello\n" }) };
+              if (input.action === "commit") remoteHead = next;
+              return { data: JSON.stringify({ head: remoteHead, branch: "main", files: [] }) };
+            },
+          };
+          const git = createPersonalGit(f.database, hub);
+          await expect(git.read(workspaceID, peer)).rejects.toThrow("Workspace not found");
+          await expect(
+            git.mutate(f.workspaceID, f.userID, "fetch", {
               commandID: uid(),
               expectedHead: baseSHA,
-              message: "Personal",
-            })
-          ).head,
-        ).toBe(next);
-        const fetchID = uid();
-        await git.mutate(workspaceID, f.userID, "fetch", {
-          commandID: fetchID,
-          expectedHead: next,
-        });
-        expect(await personalGitRepository(f.database, fetchID)).toBeNull();
-        mode = "rejected";
-        await expect(
-          git.mutate(workspaceID, f.userID, "pull", { commandID: uid(), expectedHead: next }),
-        ).rejects.toThrow("Commit changes first");
-        mode = "ok";
-        await sql`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
-        await expect(
-          git.mutate(workspaceID, f.userID, "fetch", { commandID: uid(), expectedHead: next }),
-        ).rejects.toThrow("Developer access required");
-      }),
+            }),
+          ).rejects.toThrow("personal Workspaces");
+          expect(await git.diff(workspaceID, f.userID, "README.md")).toEqual({ diff: "+hello\n" });
+          expect(
+            (
+              await git.mutate(workspaceID, f.userID, "commit", {
+                commandID: uid(),
+                expectedHead: baseSHA,
+                message: "Personal",
+              })
+            ).head,
+          ).toBe(next);
+          const fetchID = uid();
+          await git.mutate(workspaceID, f.userID, "fetch", {
+            commandID: fetchID,
+            expectedHead: next,
+          });
+          expect(await personalGitRepository(f.database, fetchID)).toBeNull();
+          mode = "rejected";
+          await expect(
+            git.mutate(workspaceID, f.userID, "pull", { commandID: uid(), expectedHead: next }),
+          ).rejects.toThrow("Commit changes first");
+          mode = "ok";
+          await sql`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
+          await expect(
+            git.mutate(workspaceID, f.userID, "fetch", { commandID: uid(), expectedHead: next }),
+          ).rejects.toThrow("Developer access required");
+        }),
     ),
   30_000,
 );

@@ -445,11 +445,10 @@ describe("static-assets, origin, bounded reads, and compression", () => {
     );
   });
 
-  test("compressResponse flushes streaming responses incrementally", async () => {
+  test("compressResponse skips streaming responses while preserving Vary and MIME checks", async () => {
     expect(negotiateEncoding("gzip, deflate")).toBe("gzip");
     expect(isCompressibleContentType("application/problem+json")).toBe(true);
     expect(isCompressibleContentType("text/event-stream")).toBe(false);
-    let ctrl: ReadableStreamDefaultController<Uint8Array> | undefined;
     const enc = new TextEncoder();
     const res = await compressResponse(
       new Request(`${ORIGIN}/_server/s`, {
@@ -459,23 +458,15 @@ describe("static-assets, origin, bounded reads, and compression", () => {
       new Response(
         new ReadableStream({
           start(c) {
-            ctrl = c;
             c.enqueue(enc.encode(`first:${"a".repeat(2048)}\n`));
+            c.close();
           },
         }),
         { headers: { "content-type": "text/plain", "x-server-function-format": "0" } },
       ),
     );
-    const reader = res.body?.getReader();
-    if (!reader) throw new Error("Missing reader");
-    const first = await reader.read();
-    expect(first.done).toBe(false);
-    ctrl?.enqueue(enc.encode(`second:${"b".repeat(2048)}\n`));
-    ctrl?.close();
-    const chunks: Uint8Array[] = first.value ? [first.value] : [];
-    for (let n = await reader.read(); !n.done; n = await reader.read()) chunks.push(n.value);
-    expect(gunzipSync(Buffer.concat(chunks)).toString()).toBe(
-      `first:${"a".repeat(2048)}\nsecond:${"b".repeat(2048)}\n`,
-    );
+    expect(res.headers.get("content-encoding")).toBeNull();
+    expect(res.headers.get("vary")).toContain("Accept-Encoding");
+    expect(await res.text()).toBe(`first:${"a".repeat(2048)}\n`);
   });
 });

@@ -200,13 +200,8 @@ func PrepareCommit(ctx context.Context, workspace string, msg protocol.Message) 
 		if _, err := git("rev-parse", "--verify", "MERGE_HEAD"); err == nil {
 			return "", errors.New("another integration is already in progress")
 		}
-		env, cleanCreds, err := commitGitEnvironment(msg)
-		if err != nil {
-			return "", errors.New("integration credentials are unavailable")
-		}
-		defer cleanCreds()
 		if _, err := Run(ctx, RunOptions{
-			Workspace: workspace, Env: env, Config: []string{"-c", "http.followRedirects=false", "-c", "transfer.unpackLimit=1"},
+			Workspace: workspace, Config: []string{"-c", "http.followRedirects=false", "-c", "transfer.unpackLimit=1"},
 		}, fetchNoWriteArgs(msg.RepositoryURL, msg.MergeParentSHA)...); err != nil {
 			return "", errors.New("integration source could not be fetched")
 		}
@@ -238,25 +233,6 @@ func PrepareCommit(ctx context.Context, workspace string, msg protocol.Message) 
 	return git("rev-parse", "HEAD")
 }
 
-func commitGitEnvironment(msg protocol.Message) ([]string, func(), error) {
-	env := hardenedGitEnv(false)
-	if msg.Username == "" && msg.Password == "" {
-		return env, func() {}, nil
-	}
-	askpass, err := os.CreateTemp("", "kabiro-git-askpass-*")
-	if err != nil {
-		return nil, nil, err
-	}
-	p := askpass.Name()
-	cleanup := func() { os.Remove(p) }
-	_, wErr := askpass.WriteString("#!/bin/sh\ncase \"$1\" in *Username*) printf %s \"$KABIRO_GIT_USERNAME\";; *) printf %s \"$KABIRO_GIT_PASSWORD\";; esac\n")
-	if wErr != nil || askpass.Close() != nil || os.Chmod(p, 0700) != nil {
-		cleanup()
-		return nil, nil, errors.New("git askpass could not be prepared")
-	}
-	return append(env, "GIT_ASKPASS="+p, "KABIRO_GIT_USERNAME="+msg.Username, "KABIRO_GIT_PASSWORD="+msg.Password), cleanup, nil
-}
-
 func PushCommit(ctx context.Context, workspace string, msg protocol.Message) (string, error) {
 	if msg.Branch == "" || msg.ExpectedSHA == "" || msg.CommitSHA == "" {
 		return "", errors.New("push operation is incomplete")
@@ -273,14 +249,9 @@ func PushCommit(ctx context.Context, workspace string, msg protocol.Message) (st
 	if !protocol.ValidRepositoryURL(msg.RepositoryURL) {
 		return "", errors.New("push destination is not an admitted repository URL")
 	}
-	env, cleanupCreds, err := commitGitEnvironment(msg)
-	if err != nil {
-		return "", err
-	}
-	defer cleanupCreds()
 	ref, dest := "refs/heads/"+msg.Branch, msg.RepositoryURL
 	runRemote := func(args ...string) (string, error) {
-		return Run(ctx, RunOptions{Workspace: workspace, Config: []string{"-c", "http.followRedirects=false"}, Env: env}, args...)
+		return Run(ctx, RunOptions{Workspace: workspace, Config: []string{"-c", "http.followRedirects=false"}}, args...)
 	}
 	observeRemote := func(pushErr error) (string, error) {
 		remote, lsErr := runRemote("ls-remote", "--", dest, ref)

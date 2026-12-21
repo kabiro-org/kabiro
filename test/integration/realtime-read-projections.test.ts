@@ -22,7 +22,6 @@ import {
   sha,
   subscribeInvalidationSse,
   uid,
-  waitForInvalidation,
   withOwnedResource,
 } from "../fixtures/integration-helpers";
 import { monitoringFixture } from "../fixtures/monitoring";
@@ -32,16 +31,20 @@ const expectScopes = async (
   scopes: readonly ReadInvalidationEvent["scope"][],
   opts: { pid?: string; resourceId?: string } = {},
 ) => {
-  for (const scope of scopes)
-    expect(
-      await waitForInvalidation(
-        events,
+  for (const scope of scopes) {
+    let found: ReadInvalidationEvent | undefined;
+    for (const deadline = Date.now() + 3_000; Date.now() < deadline; ) {
+      found = events.find(
         (e) =>
           e.scope === scope &&
           (opts.pid === undefined || e.projectId === opts.pid) &&
           (opts.resourceId === undefined || e.resourceId === opts.resourceId),
-      ),
-    ).toBeDefined();
+      );
+      if (found) break;
+      await Bun.sleep(20);
+    }
+    expect(found).toBeDefined();
+  }
 };
 const expectQuiet = async (check: () => unknown, clear?: () => void) => {
   await Bun.sleep(80);

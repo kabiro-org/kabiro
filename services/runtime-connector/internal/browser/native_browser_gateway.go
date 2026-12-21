@@ -90,52 +90,37 @@ func (b nativeBrowserBootstrap) validate() error {
 }
 
 type nativeBrowserFrame struct {
-	Type        string          `json:"type"`
-	ActorUID    string          `json:"actorUID,omitempty"`
-	SessionID   string          `json:"sessionID,omitempty"`
-	ID          string          `json:"id,omitempty"`
-	Scope       *RuntimeRequest `json:"scope,omitempty"`
-	App         string          `json:"app,omitempty"`
-	Method      string          `json:"method,omitempty"`
-	Path        string          `json:"path,omitempty"`
-	Headers     http.Header     `json:"headers,omitempty"`
-	Status      int             `json:"status,omitempty"`
-	Data        string          `json:"data,omitempty"`
-	RawData     []byte          `json:"-"`
-	MessageType int             `json:"messageType,omitempty"`
-	Protocol    string          `json:"protocol,omitempty"`
-	Error       string          `json:"error,omitempty"`
+	Type        string      `json:"type"`
+	ActorUID    string      `json:"actorUID,omitempty"`
+	SessionID   string      `json:"sessionID,omitempty"`
+	ID          string      `json:"id,omitempty"`
+	App         string      `json:"app,omitempty"`
+	Method      string      `json:"method,omitempty"`
+	Path        string      `json:"path,omitempty"`
+	Headers     http.Header `json:"headers,omitempty"`
+	Status      int         `json:"status,omitempty"`
+	Data        string      `json:"data,omitempty"`
+	RawData     []byte      `json:"-"`
+	MessageType int         `json:"messageType,omitempty"`
+	Protocol    string      `json:"protocol,omitempty"`
+	Error       string      `json:"error,omitempty"`
 }
 
 type nativeBrowserPending struct {
-	first, frames chan nativeBrowserFrame
-	done          chan struct{}
-	once          sync.Once
-	mu            sync.Mutex
-	err           error
-	bytes         int
-	head          bool
-	kind          string
+	frames chan nativeBrowserFrame
+	done   chan struct{}
+	once   sync.Once
+	mu     sync.Mutex
+	err    error
+	bytes  int
+	head   bool
+	kind   string
 }
 
 func (p *nativeBrowserPending) end(err error) {
 	p.once.Do(func() { p.mu.Lock(); p.err = err; p.mu.Unlock(); close(p.done) })
 }
 func (p *nativeBrowserPending) lastErr() error { p.mu.Lock(); defer p.mu.Unlock(); return p.err }
-
-func (p *nativeBrowserPending) waitFirst(ctx, peerCtx context.Context) (first nativeBrowserFrame) {
-	select {
-	case first = <-p.first:
-	case <-ctx.Done():
-	case <-peerCtx.Done():
-	case <-p.done:
-		select {
-		case first = <-p.first:
-		default:
-		}
-	}
-	return first
-}
 
 func (p *nativeBrowserPending) enqueue(item nativeBrowserFrame, label string) {
 	if p.bytes += len(item.RawData); p.bytes > protocol.MaxResponseBytes {
@@ -188,13 +173,12 @@ type nativeBrowserPeer struct {
 	cancel     context.CancelFunc
 	write, mu  sync.Mutex
 	pending    map[string]*nativeBrowserPending
-	scope      RuntimeRequest
 	routes     map[string]string
 }
 
-func newNativeBrowserPeer(ctx context.Context, conn *websocket.Conn, scope RuntimeRequest, channels []protocol.Channel) (*nativeBrowserPeer, error) {
+func newNativeBrowserPeer(ctx context.Context, conn *websocket.Conn, _ RuntimeRequest, channels []protocol.Channel) (*nativeBrowserPeer, error) {
 	live, cancel := context.WithCancel(ctx)
-	peer := &nativeBrowserPeer{connection: conn, ctx: live, cancel: cancel, scope: scope, pending: map[string]*nativeBrowserPending{}, routes: map[string]string{}}
+	peer := &nativeBrowserPeer{connection: conn, ctx: live, cancel: cancel, pending: map[string]*nativeBrowserPending{}, routes: map[string]string{}}
 	for _, ch := range channels {
 		target, err := parseBrowserAppTarget(ch)
 		if err != nil {
@@ -248,7 +232,7 @@ func (peer *nativeBrowserPeer) request(ctx context.Context, frame nativeBrowserF
 	if err != nil {
 		return nil, nil, errors.New("native Browser message identity is unavailable")
 	}
-	pending := &nativeBrowserPending{first: make(chan nativeBrowserFrame, 1), frames: make(chan nativeBrowserFrame, 16), done: make(chan struct{}), kind: frame.Type}
+	pending := &nativeBrowserPending{frames: make(chan nativeBrowserFrame, 17), done: make(chan struct{}), kind: frame.Type}
 	peer.mu.Lock()
 	if len(peer.pending) >= 32 {
 		peer.mu.Unlock()
@@ -256,7 +240,7 @@ func (peer *nativeBrowserPeer) request(ctx context.Context, frame nativeBrowserF
 	}
 	peer.pending[id] = pending
 	peer.mu.Unlock()
-	frame.ID, frame.Scope = id, &peer.scope
+	frame.ID = id
 	release := func() {
 		peer.mu.Lock()
 		current := peer.pending[id] == pending
@@ -287,7 +271,7 @@ func (peer *nativeBrowserPeer) receive(frame nativeBrowserFrame) error {
 			return errors.New("native Browser relay response was repeated")
 		}
 		p.head = true
-		p.first <- frame
+		p.enqueue(frame, "native Browser relay response")
 	case "app-data":
 		if !p.head || p.kind != "app-request" || len(frame.RawData) == 0 || len(frame.RawData) > 64<<10 {
 			return errors.New("native Browser App response frame is invalid")
@@ -320,22 +304,14 @@ type nativeBrowserResponseBody struct {
 }
 
 func (body *nativeBrowserResponseBody) Read(data []byte) (int, error) {
-	for {
-		if body.ctx.Err() != nil {
-			return 0, body.ctx.Err()
-		}
-		if body.peer.Err() != nil {
-			return 0, errors.New("native Browser App stream ended")
-		}
-		if body.buffer.Len() != 0 {
-			return body.buffer.Read(data)
-		}
+	for body.buffer.Len() == 0 {
 		next, ok, err := body.pending.next(body.ctx, body.peer)
 		if !ok {
 			return 0, err
 		}
 		body.buffer.Reset(next.RawData)
 	}
+	return body.buffer.Read(data)
 }
 func (body *nativeBrowserResponseBody) Close() error { body.release(); return nil }
 
@@ -367,21 +343,12 @@ func RunNativeBrowserGateway(ctx context.Context) error {
 	}
 	handler := &nativeBrowserGateway{ctx: ctx, bootstrap: bootstrap, uid: uid}
 	server := &http.Server{Addr: ":80", Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 16 << 10}
-	finished := make(chan error, 1)
-	go func() { finished <- server.ListenAndServe() }()
-	select {
-	case err := <-finished:
-		return err
-	case <-ctx.Done():
-		handler.mu.Lock()
-		handler.closing = true
-		handler.mu.Unlock()
-		server.Close()
-		err := <-finished
-		_ = err
+	defer context.AfterFunc(ctx, func() { handler.mu.Lock(); handler.closing = true; handler.mu.Unlock(); _ = server.Close() })()
+	if err = server.ListenAndServe(); ctx.Err() != nil {
 		handler.handlers.Wait()
 		return nil
 	}
+	return err
 }
 
 type nativeBrowserGateway struct {

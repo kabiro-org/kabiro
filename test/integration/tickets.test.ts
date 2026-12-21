@@ -11,23 +11,23 @@ import {
   requireDeliveredPrerequisites,
 } from "../../apps/kabiro/src/planning/tickets/service";
 import { createTicketTrashController } from "../../apps/kabiro/src/planning/tickets/trash";
-import { fixture } from "../fixtures/change-agent-turns";
 import {
   approveTicketRequirement,
   seedMember,
   seedTicket,
+  seedTicketWorkspace,
   seedUser,
   sha,
   uid,
-  withOwnedResource,
+  withTestDb,
 } from "../fixtures/integration-helpers";
 import { eventually } from "../fixtures/kabiro-process";
 
 test(
   "authoring, requirement CAS/follow-ups, Inbox items, Trash/Restore quiescence, dependencies, and Epics",
   () =>
-    withOwnedResource(fixture, async (owned) => {
-      const db = owned.database;
+    withTestDb(async (db) => {
+      const owned = await seedTicketWorkspace(db);
       const tickets = createTicketService({ database: db });
       const planning = createPlanningService(db);
       const inbox = createInboxService(db);

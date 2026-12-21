@@ -3,15 +3,11 @@ package protocol
 import (
 	"crypto/rand"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"strings"
-	"sync"
 )
 
 var ErrResponseTooLarge = errors.New("channel response exceeded limit")
@@ -32,26 +28,6 @@ const (
 	MaxResponseCookies       = 128
 	MaxResponseCookieBytes   = 64 << 10
 	MaxAppAuthorizationBytes = 16 << 10
-
-	SSHOpOpen            byte   = 0x01
-	SSHOpOpenOK          byte   = 0x02
-	SSHOpOpenErr         byte   = 0x03
-	SSHOpRequest         byte   = 0x04
-	SSHOpReply           byte   = 0x05
-	SSHOpData            byte   = 0x06
-	SSHOpStderr          byte   = 0x07
-	SSHOpEOF             byte   = 0x08
-	SSHOpClose           byte   = 0x09
-	SSHOpExit            byte   = 0x0A
-	SSHOpWindow          byte   = 0x0B
-	SSHChannelWindow            = 1 << 20
-	SSHWindowMinCharge          = 1 << 10
-	SSHWindowRefillAt           = 256 << 10
-	SSHDataChunkBytes           = 32 << 10
-	SSHReasonProhibited  uint32 = 1
-	SSHReasonConnectFail uint32 = 2
-	SSHReasonUnknownType uint32 = 3
-	SSHReasonResource    uint32 = 4
 )
 
 type BinarySender func(opcode, flags byte, streamID string, payload []byte) error
@@ -236,8 +212,6 @@ type Message struct {
 	CommitMessage    string            `json:"commitMessage,omitempty"`
 	AuthorName       string            `json:"authorName,omitempty"`
 	AuthorEmail      string            `json:"authorEmail,omitempty"`
-	Username         string            `json:"username,omitempty"`
-	Password         string            `json:"password,omitempty"`
 }
 
 func (m Message) PayloadBytes() ([]byte, error) {
@@ -335,134 +309,4 @@ func ValidCommitSHA(v string) bool {
 		}
 	}
 	return true
-}
-
-type SSHOpenPayload struct {
-	Kind string `json:"kind"`
-	Host string `json:"host,omitempty"`
-	Port uint16 `json:"port,omitempty"`
-}
-
-type SSHErrorPayload struct {
-	Reason  uint32 `json:"reason"`
-	Message string `json:"message"`
-}
-
-type SSHRequestPayload struct {
-	ReqID   uint32 `json:"reqId,omitempty"`
-	Type    string `json:"type"`
-	Term    string `json:"term,omitempty"`
-	Cols    uint32 `json:"cols,omitempty"`
-	Rows    uint32 `json:"rows,omitempty"`
-	Name    string `json:"name,omitempty"`
-	Value   string `json:"value,omitempty"`
-	Command string `json:"command,omitempty"`
-}
-
-type SSHReplyPayload struct {
-	ReqID uint32 `json:"reqId"`
-	OK    bool   `json:"ok"`
-}
-
-func EncodeSSHFrame(op byte, chanID uint32, payload []byte) []byte {
-	buf := make([]byte, 5+len(payload))
-	buf[0] = op
-	binary.BigEndian.PutUint32(buf[1:5], chanID)
-	copy(buf[5:], payload)
-	return buf
-}
-
-func EncodeSSHJSON(op byte, chanID uint32, v any) ([]byte, error) {
-	payload, err := json.Marshal(v)
-	if err != nil {
-		return nil, err
-	}
-	return EncodeSSHFrame(op, chanID, payload), nil
-}
-
-func EncodeSSHUint32(op byte, chanID, v uint32) []byte {
-	var raw [4]byte
-	binary.BigEndian.PutUint32(raw[:], v)
-	return EncodeSSHFrame(op, chanID, raw[:])
-}
-
-func DecodeSSHFrame(raw []byte) (byte, uint32, []byte, error) {
-	if len(raw) < 5 {
-		return 0, 0, nil, errors.New("SSH mux frame too short")
-	}
-	return raw[0], binary.BigEndian.Uint32(raw[1:5]), raw[5:], nil
-}
-
-func SSHLoopbackTarget(host string, port uint32) bool {
-	h := strings.TrimSpace(strings.ToLower(host))
-	ip := net.ParseIP(h)
-	return (h == "localhost" || (ip != nil && ip.IsLoopback())) && port > 0 && port <= 65535
-}
-
-func SSHDataCharge(n int) int { return max(n, SSHWindowMinCharge) }
-
-type SSHWindow struct {
-	mu     sync.Mutex
-	cond   *sync.Cond
-	avail  int
-	closed bool
-}
-
-func NewSSHWindow(initial int) *SSHWindow {
-	w := &SSHWindow{avail: initial}
-	w.cond = sync.NewCond(&w.mu)
-	return w
-}
-
-func (w *SSHWindow) Reserve(maxBytes int) int {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	for !w.closed && w.avail < SSHWindowMinCharge {
-		w.cond.Wait()
-	}
-	if w.closed {
-		return 0
-	}
-	grant := min(w.avail, maxBytes)
-	w.avail -= grant
-	return grant
-}
-
-func (w *SSHWindow) Release(delta int) {
-	if delta <= 0 {
-		return
-	}
-	w.mu.Lock()
-	w.avail = min(w.avail+delta, SSHChannelWindow*2)
-	w.cond.Broadcast()
-	w.mu.Unlock()
-}
-
-func (w *SSHWindow) Close() {
-	w.mu.Lock()
-	w.closed = true
-	w.cond.Broadcast()
-	w.mu.Unlock()
-}
-
-func PumpSSHOutput(win *SSHWindow, r io.Reader, emit func([]byte) error) error {
-	buf := make([]byte, SSHDataChunkBytes)
-	for {
-		grant := win.Reserve(len(buf))
-		if grant == 0 {
-			return nil
-		}
-		n, err := r.Read(buf[:grant])
-		if n > 0 {
-			win.Release(grant - SSHDataCharge(n))
-			if sendErr := emit(buf[:n]); sendErr != nil {
-				return sendErr
-			}
-		} else {
-			win.Release(grant)
-		}
-		if err != nil {
-			return err
-		}
-	}
 }

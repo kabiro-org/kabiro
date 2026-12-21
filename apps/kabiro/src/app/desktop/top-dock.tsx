@@ -105,7 +105,7 @@ function DockProjectMenu() {
   const otherWaiting = () => shell.otherProjectsNeedsYouItems().length;
   const waitingFor = (id: string) =>
     shell.allNeedsYouItems().filter((i) => i.projectId === id).length;
-  const projects = () => planning.projects.data() ?? [];
+  const projects = () => planning.projects() ?? [];
 
   return (
     <div class="top-dock-project relative max-w-full min-w-0 max-[640px]:static">

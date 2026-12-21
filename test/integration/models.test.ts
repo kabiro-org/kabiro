@@ -10,20 +10,22 @@ import {
 import { createModelSettingsController } from "../../apps/kabiro/src/agents/models/controller";
 import { createModelRelay } from "../../apps/kabiro/src/agents/models/relay";
 import { maximumHTTPRequestBytes } from "../../apps/kabiro/src/platform/server/http";
-import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import {
   createMemorySecrets,
+  seedTicketWorkspace,
   seedUser,
   uid,
   withMockHttpServer,
-  withOwnedResource,
+  withTestDb,
 } from "../fixtures/integration-helpers";
+
+const buildModelID = process.env["KABIRO_AGENT_MODEL_ID"] ?? "kabiro-coding-model";
 
 test(
   "model connections, scoped hierarchy, Build admission, and >4MB relay enforce authority, CAS, and bounds",
   () =>
-    withOwnedResource(fixture, async (owned) => {
-      const db = owned.database;
+    withTestDb(async (db) => {
+      const owned = await seedTicketWorkspace(db);
       const manager = await seedUser(db.client, { name: "Mgr", admin: true });
       const outsider = await seedUser(db.client, { name: "Outsider" });
       const stored = new Map<string, StoredModelConnection>();
@@ -210,6 +212,7 @@ test(
             expect((await relay(req(), owned.attemptID, "responses")).status).toBe(403);
           } finally {
             activeRuns.finish(prepared.run.id);
+            activeRuns.clearProject(owned.projectID);
           }
         },
       );

@@ -12,7 +12,6 @@ import {
 import type { StudioFocus } from "#domain/conversation";
 import { SYSTEM_COMPONENT_CATALOG, type SystemTopologySnapshot } from "#domain/system-topology";
 import { formatTime, t } from "../../app/i18n/client";
-import { queryKeys } from "../../app/realtime/query-keys";
 import { type AsyncRead, createAsyncRead } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
 import { PaneBoundary } from "../../app/ui/feedback";
@@ -94,7 +93,6 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
     createAsyncRead<SystemTopologySnapshot | null>({
       scope: () => (isActive() ? props.projectID : undefined),
       readSource: (projectId) => ({ projectId, scope: "system", resourceId: projectId }),
-      preloadKey: (projectId) => queryKeys.systemStudio(projectId),
       shouldRefresh: isActive,
       fetch: async (projectID, signal): Promise<SystemTopologySnapshot | null> => {
         const topo = await getProjectSystemTopology({

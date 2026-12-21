@@ -1,10 +1,5 @@
 import { type Accessor, createMemo, createSignal, onCleanup } from "solid-js";
-import { queryKeys } from "../../app/realtime/query-keys";
-import {
-  createAsyncRead,
-  createKeyedListProjection,
-  toPlanningResult,
-} from "../../app/realtime/reads";
+import { createAsyncRead, createKeyedListProjection } from "../../app/realtime/reads";
 import {
   archiveKnowledgePage,
   generateKnowledge,
@@ -31,7 +26,6 @@ import type { KnowledgeDraft } from "./draft";
 const sig = (signal?: AbortSignal) => (signal ? { signal } : {});
 
 export function createKnowledgeState(options: {
-  userId: Accessor<string>;
   projectID: Accessor<string | undefined>;
   canDevelop(): boolean;
   tabs(): WorkspaceTab[];
@@ -57,48 +51,34 @@ export function createKnowledgeState(options: {
     scope: outlineProjectId,
     readSource: (id) => ({ projectId: id, scope: "knowledge", resourceId: id }),
     fetch: (id, signal) => getPlanningKnowledgeOutline({ ...sig(signal), data: id }),
-    preloadKey: (id) => queryKeys.planningOutline(options.userId(), id),
     fallbackError: "Unable to load planning data.",
     formatError: plainErrorFor,
   });
   const projectedOutline = createKeyedListProjection(() => outlineQuery.data()?.pages ?? []);
-  const pages = {
-    ...toPlanningResult(
-      outlineQuery,
-      () => outlineProjectId() !== undefined,
-      (s) => s.pages,
-    ),
-    data: () => (outlineQuery.data() !== undefined ? projectedOutline : undefined),
-  };
+  const pages = () => (outlineQuery.data() !== undefined ? projectedOutline : undefined);
 
   const selectedPageID = createMemo(() => {
     if (document()) return undefined;
     if (explicitPageID()) return explicitPageID();
-    const list = pages.data() ?? [];
+    const list = pages() ?? [];
     return (list.find((p) => !p.parentId) ?? list[0])?.id;
   });
 
-  const pageScope = () => {
-    const [projectId, pageId] = [options.projectID(), selectedPageID()];
-    return projectId && pageId && tabOpen() ? { projectId, pageId } : undefined;
-  };
   const pageQuery = createAsyncRead<
     PlanningKnowledgePage | null,
     { projectId: string; pageId: string }
   >({
-    scope: pageScope,
+    scope: () => {
+      const [projectId, pageId] = [options.projectID(), selectedPageID()];
+      return projectId && pageId && tabOpen() ? { projectId, pageId } : undefined;
+    },
     readSource: (t) => ({ projectId: t.projectId, scope: "knowledge", resourceId: t.projectId }),
     fetch: (t, signal) =>
       getPlanningKnowledgePage({ ...sig(signal), data: { projectId: t.projectId, id: t.pageId } }),
-    preloadKey: (t) => queryKeys.planningPage(options.userId(), t.projectId, t.pageId),
     fallbackError: "Unable to load planning data.",
     formatError: plainErrorFor,
   });
-  const page = toPlanningResult(
-    pageQuery,
-    () => pageScope() !== undefined,
-    (d) => d ?? undefined,
-  );
+  const page = () => pageQuery.data() ?? undefined;
 
   const generationQuery = createAsyncRead<KnowledgeGeneration | undefined, string>({
     scope: outlineProjectId,
@@ -123,54 +103,31 @@ export function createKnowledgeState(options: {
     searchAbort?.abort();
   });
 
-  async function refresh(signal?: AbortSignal) {
-    const projectId = options.projectID();
-    if (!projectId) return;
-    const value = await getKnowledgeGeneration({ ...sig(signal), data: projectId });
-    if (options.projectID() !== projectId) return;
-    generationQuery.mutate(value ?? undefined);
-    if (docsRequested()) await documentsQuery.reload();
-  }
-
   return {
     drafts,
     outlineQuery,
     pageQuery,
     pages,
     page,
-    loading: () => pages.loading() || Boolean(selectedPageID() && page.loading()),
+    loading: () => outlineQuery.loading() || Boolean(selectedPageID() && pageQuery.loading()),
     selectedPageID,
     documents: () => documentsQuery.data() ?? [],
     document,
     generation: generationQuery.data,
     results,
     query,
-    refresh,
     async loadDocuments() {
       if (!options.projectID() || !options.canDevelop()) return;
-      if (!docsRequested()) {
-        setDocsRequested(true);
-        return;
-      }
-      await documentsQuery.reload();
+      if (!docsRequested()) setDocsRequested(true);
+      else await documentsQuery.reload();
     },
-    async open(publish = true) {
+    open(publish = true) {
       const projectId = options.projectID();
       if (!projectId) return;
       searchAbort?.abort();
       setQuery("");
       setResults([]);
       options.openTab({ id: `knowledge:${projectId}`, view: "knowledge", label: "Wiki" }, publish);
-      try {
-        await refresh();
-      } catch (cause) {
-        if (options.projectID() === projectId)
-          options.onError(
-            cause instanceof Error
-              ? plainErrorMessage(cause.message)
-              : "Wiki status could not be loaded.",
-          );
-      }
     },
     select(pageID: string | undefined) {
       docAbort?.abort();
@@ -196,7 +153,7 @@ export function createKnowledgeState(options: {
     save: (pageId: string, expectedVersion: number, title: string, body: string) =>
       saveKnowledgePage({ data: { id: pageId, input: { expectedVersion, title, body } } }),
     async archive() {
-      const current = page.data();
+      const current = page();
       if (!current) return false;
       let archived = false;
       await options.mutate(async () => {

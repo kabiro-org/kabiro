@@ -6,11 +6,11 @@ import { createDeliveryController } from "../../apps/kabiro/src/coding/delivery/
 import { createPlanningService } from "../../apps/kabiro/src/planning/board/service";
 import { saveTechnicalDesignIn } from "../../apps/kabiro/src/planning/technical-design/store";
 import { createTicketService } from "../../apps/kabiro/src/planning/tickets/service";
-import { fixture } from "../fixtures/change-agent-turns";
 import {
   chatCompletionResponse,
   mockForge,
   seedTicket,
+  seedTicketWorkspace,
   sha,
   uid,
   withEnv,
@@ -79,7 +79,7 @@ test("technical revisions, full Planning confirmation, Implement freeze, and Int
         );
       },
       async ({ url }) => {
-        const o = await fixture(undefined, undefined, db);
+        const o = await seedTicketWorkspace(db);
         const ctrl = createProjectAgentController(db);
         try {
           const svc = createTicketService({ database: db });
@@ -348,7 +348,6 @@ test("technical revisions, full Planning confirmation, Implement freeze, and Int
           );
         } finally {
           await ctrl.shutdown();
-          o.restoreEnvironment();
         }
       },
     ),

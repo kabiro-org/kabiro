@@ -3,6 +3,7 @@ import { sql as expression } from "drizzle-orm";
 import { z } from "zod";
 import { candidateReviewResultInput, type VisualReview } from "#domain/review";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
+import { createBuildBrowserController } from "../../apps/kabiro/src/agents/agent/browser-controller";
 import { createCandidateReviewController } from "../../apps/kabiro/src/agents/agent/candidate-review";
 import {
   prepareBuildRun,
@@ -16,21 +17,128 @@ import { createChangeIntegration } from "../../apps/kabiro/src/coding/delivery/i
 import { retryDeliveryStep } from "../../apps/kabiro/src/coding/delivery/promotion";
 import { createVisualReviewController } from "../../apps/kabiro/src/coding/review/controller";
 import { createReviewMedia } from "../../apps/kabiro/src/coding/review/media";
-import { RuntimeParentOperationError } from "../../apps/kabiro/src/coding/runtime/hub";
+import { RuntimeHub, RuntimeParentOperationError } from "../../apps/kabiro/src/coding/runtime/hub";
 import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
-import { candidateReviewFixture, createBuildBrowserFixture } from "../fixtures/candidate-review";
-import { buildModelID } from "../fixtures/change-agent-turns";
 import {
+  applyEnv,
   createNativeServerCaller,
   mockForge,
+  openOwnedDatabase,
+  seedTicketWorkspace,
   seedVerification,
   sha,
   uid,
   withOwnedResource,
 } from "../fixtures/integration-helpers";
-import { nativeJobsFixture } from "../fixtures/native-jobs";
 import { memoryPrivateObjects } from "../fixtures/private-objects";
+import { nativeJobsFixture } from "../fixtures/substrate";
 import { fixtureValue } from "../fixtures/value";
+
+const buildModelID = process.env["KABIRO_AGENT_MODEL_ID"] ?? "kabiro-coding-model";
+
+async function candidateReviewFixture() {
+  const ownedDb = await openOwnedDatabase();
+  const { database } = ownedDb;
+  const restoreEnv = applyEnv({
+    KABIRO_FORGEJO_API_URL: "https://owned-build.kabiro.invalid/api/v1/",
+    KABIRO_FORGEJO_PUBLIC_URL: "https://owned-build.kabiro.invalid",
+    KABIRO_FORGEJO_OWNER: "owned",
+  });
+  const owned = await seedTicketWorkspace(database, {
+    repositoryUrl: "https://owned-build.kabiro.invalid/owned/review.git",
+    withAdmin: true,
+  });
+  const sql = database.client;
+  await prepareBuildRun(
+    database,
+    owned.changeID,
+    owned.userID,
+    { kind: "change-start", commandId: uid() },
+    { model: buildModelID },
+  );
+  const [commit, verificationID, reviewID] = [sha("d"), uid(), uid()];
+  await sql`UPDATE kabiro.ticket SET head_sha=${commit}, delivery_state='verifying', updated_at=now() WHERE id=${owned.changeID}`;
+  await sql`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,pr_number,action_run_id,created_by,state,summary,completed_at,review_id,review_state) VALUES(${verificationID},${owned.changeID},${commit},1,1,${owned.userID},'succeeded','Owned exact CI',now(),${reviewID},'pending')`;
+  const hub = new RuntimeHub(async () => {});
+  hub.connected = () => true;
+  hub.use = () => true;
+  return {
+    ...owned,
+    hub,
+    commit,
+    verificationID,
+    reviewID,
+    async activeReview(targetID: string = reviewID) {
+      if (!activeRuns.hasActiveChange(owned.changeID))
+        await sql`UPDATE kabiro.ticket SET delivery_state='verifying', updated_at=now() WHERE id=${owned.changeID} AND delivery_state='reviewing'`;
+      const prepared = await prepareReviewRun(
+        database,
+        owned.changeID,
+        targetID,
+        owned.userID,
+        async () => ({
+          modelId: buildModelID,
+        }),
+      );
+      prepared.run.attemptId = owned.attemptID;
+      if (!activeRuns.start(prepared.run)) throw new Error("Active review conflict");
+      await sql`UPDATE kabiro.ticket SET opencode_session_id=${prepared.intent.sessionID}, delivery_state='reviewing', updated_at=now() WHERE id=${owned.changeID}`;
+      await sql`UPDATE kabiro.verification SET review_state='running', updated_at=now() WHERE review_id=${targetID}`;
+      return { ...prepared.run, sessionID: prepared.intent.sessionID };
+    },
+    async dispose() {
+      activeRuns.clearProject(owned.projectID);
+      try {
+        await ownedDb.dispose();
+      } finally {
+        restoreEnv();
+      }
+    },
+  };
+}
+
+function createBuildBrowserFixture(
+  database: Awaited<ReturnType<typeof candidateReviewFixture>>["database"],
+  hub: RuntimeHub,
+  secret: string,
+  media?: Parameters<typeof createBuildBrowserController>[3],
+) {
+  return createBuildBrowserController(
+    database,
+    secret,
+    {
+      prepare: async (_scope, signal) => void signal?.throwIfAborted(),
+      operation: (scope, operation) => hub.parentOperation(scope.attemptID, operation),
+      openRecordingStream: async (scope, maxBytes) => {
+        const raw = Buffer.from(
+          String(
+            (
+              await hub.parentOperation(scope.attemptID, {
+                operationId: uid(),
+                action: "browser-recording-download",
+                data: JSON.stringify({ maxBytes }),
+              })
+            )["data"] ?? "",
+          ),
+          "base64",
+        );
+        const bytes = new Uint8Array(new ArrayBuffer(raw.byteLength));
+        bytes.set(raw);
+        return {
+          body: new ReadableStream<Uint8Array<ArrayBuffer>>({
+            start(c) {
+              c.enqueue(bytes);
+              c.close();
+            },
+          }),
+          contentLength: bytes.byteLength,
+        };
+      },
+      close: async () => {},
+    },
+    media,
+  );
+}
 
 const webmHeader = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 1, 2, 3, 4]);
 const sampleJpeg = () => {

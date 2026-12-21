@@ -6,6 +6,8 @@ import {
 } from "../../../../../test/fixtures/forge-repository-binding";
 import { withEnv } from "../../../../../test/fixtures/integration-helpers";
 import {
+  getRuntimeGitGrant,
+  prepareAndPushChangeCommit,
   resolveRepositoryRevision,
   runtimeSourceCapability,
   serveRuntimeRepository,
@@ -192,5 +194,54 @@ describe("runtime Git HTTP and repository bindings", () => {
     expect(validRuntimeSourceCapability("attempt-one", cap)).toBe(true);
     expect(validRuntimeSourceCapability("attempt-two", cap)).toBe(false);
     expect(validRuntimeSourceCapability("attempt-one", "0".repeat(64))).toBe(false);
+  });
+
+  test("prepareAndPushChangeCommit routes through credential-free proxy without raw credentials", async () => {
+    const [base, next] = ["a".repeat(40), "b".repeat(40)];
+    let seenGrantID = "";
+    const seenOps: Array<Record<string, string>> = [];
+    const sha = await prepareAndPushChangeCommit(
+      async (_attemptID, op) => {
+        seenOps.push({ ...op });
+        if (op.action === "git-push") {
+          const m = op["repositoryURL"]?.match(
+            /^https:\/\/kabiro\.test\/internal\/personal-git\/([a-f0-9-]{36})\/([a-f0-9]{64})$/,
+          );
+          expect(m).toBeTruthy();
+          seenGrantID = m?.[1] ?? "";
+          expect(validRuntimeSourceCapability(`personal-git:${seenGrantID}`, m?.[2] ?? "")).toBe(
+            true,
+          );
+          expect(getRuntimeGitGrant(seenGrantID)).toEqual({
+            kind: "ticket",
+            workspaceID: "attempt-1",
+            attemptID: "attempt-1",
+            repository: "https://git.kabiro.test/owned/demo.git",
+            allowPush: true,
+          });
+          return { remoteSHA: next };
+        }
+        return { commitSHA: next };
+      },
+      {
+        attemptID: "attempt-1",
+        operationId: crypto.randomUUID(),
+        prepareAction: "git-prepare-commit",
+        expectedPrepareSha: base,
+        commitMessage: "Commit",
+        authorName: "Kabiro",
+        authorEmail: "kabiro@localhost",
+        branch: "kabiro/change",
+        repositoryURL: "https://git.kabiro.test/owned/demo.git",
+        binding: { connectorURL: "wss://kabiro.test/internal/runtime-connect" },
+      },
+    );
+    expect(sha).toBe(next);
+    expect(seenGrantID).not.toBe("");
+    expect(getRuntimeGitGrant(seenGrantID)).toBeUndefined();
+    for (const op of seenOps) {
+      expect(op["username"]).toBeUndefined();
+      expect(op["password"]).toBeUndefined();
+    }
   });
 });

@@ -13,20 +13,13 @@ import "@fontsource/ibm-plex-mono/latin-400.css";
 import "@fontsource/ibm-plex-mono/latin-500.css";
 import { Kabiro, OpeningFallback } from "../app/desktop/kabiro-entry";
 import { PREPAINT_LOCALE_SCRIPT } from "../app/i18n/client";
-import { seedBootstrapPlanningPreloads } from "../app/realtime/planning-queries";
-import type { PreloadStore } from "../app/realtime/reads";
 import { PREPAINT_THEME_SCRIPT } from "../app/ui/theme";
 import { getBootstrap } from "../platform/server-functions/platform";
 import "../app/styles/tokens.css";
 import "../app/styles/style.css";
 
 export interface KabiroRouterContext {
-  readonly preloads: PreloadStore;
   sessionUserId: string | undefined;
-}
-
-function RootComponent() {
-  return <Kabiro />;
 }
 
 function RootErrorComponent(props: ErrorComponentProps) {
@@ -46,14 +39,6 @@ export const Route = createRootRouteWithContext<KabiroRouterContext>()({
   loader: async ({ context, location }) => {
     const bootstrap = await getBootstrap({ data: { pathname: location.pathname } });
     context.sessionUserId = bootstrap.session?.user.id;
-    if (bootstrap.session) {
-      seedBootstrapPlanningPreloads(
-        context.preloads,
-        bootstrap.session.user.id,
-        bootstrap.initialProjects,
-        bootstrap.initialBoard,
-      );
-    }
     return bootstrap;
   },
   staleTime: Number.POSITIVE_INFINITY,
@@ -66,7 +51,7 @@ export const Route = createRootRouteWithContext<KabiroRouterContext>()({
     ],
     links: [{ rel: "icon", href: "/favicon.svg", type: "image/svg+xml" }],
   }),
-  component: RootComponent,
+  component: () => <Kabiro />,
   pendingComponent: () => <OpeningFallback />,
   errorComponent: RootErrorComponent,
   shellComponent: Document,

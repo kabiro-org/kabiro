@@ -7,16 +7,16 @@ import {
   executionQuietMS,
   executionReviewMS,
 } from "../../apps/kabiro/src/coding/runtime/idle";
-import { candidateReviewFixture } from "../fixtures/candidate-review";
-import { buildModelID, fixture } from "../fixtures/change-agent-turns";
-import { sha, uid, withOwnedResource, withTestDb } from "../fixtures/integration-helpers";
+import { seedTicketWorkspace, sha, uid, withTestDb } from "../fixtures/integration-helpers";
+
+const buildModelID = process.env["KABIRO_AGENT_MODEL_ID"] ?? "kabiro-coding-model";
 
 test(
   "idle compute retains active/pending work, pauses ready workspaces under singleflight, and respects env windows",
   () =>
     withTestDb(
       async (database) => {
-        const owned = await fixture(undefined, undefined, database);
+        const owned = await seedTicketWorkspace(database);
         let [claims, pauses] = [0, 0];
         const guard = createIdleCompute(
           database,
@@ -78,7 +78,6 @@ test(
           activeRuns.clearProject(owned.projectID);
           await guard.close();
           await idle.close();
-          owned.restoreEnvironment();
         }
       },
       { endTimeout: 2 },
@@ -89,7 +88,11 @@ test(
 test(
   "submitted Change idle sweep enforces review warmth, pending verification retention, and failed-pause retry",
   () =>
-    withOwnedResource(candidateReviewFixture, async (f) => {
+    withTestDb(async (database) => {
+      const f = await seedTicketWorkspace(database);
+      const commit = sha("d");
+      await database.client`UPDATE kabiro.ticket SET head_sha=${commit}, delivery_state='verifying', updated_at=now() WHERE id=${f.changeID}`;
+      await database.client`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,pr_number,action_run_id,created_by,state,summary,completed_at,review_id,review_state) VALUES(${uid()},${f.changeID},${commit},1,1,${f.userID},'succeeded','Owned exact CI',now(),${uid()},'pending')`;
       const paused: string[] = [];
       let [rejectPause, activeUse] = [false, false];
       const makeIdle = (reviewMS = 0) =>

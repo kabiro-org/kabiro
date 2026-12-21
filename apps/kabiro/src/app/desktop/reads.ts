@@ -15,11 +15,9 @@ import {
 } from "../../platform/server-functions/agents";
 import { getDelivery, getProjectLifecycle } from "../../platform/server-functions/coding";
 import { getTicketDetail } from "../../platform/server-functions/planning";
-import { shallowEqual } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
 import { type TranslationKey, t } from "../i18n/client";
 import { unavailableLink } from "../navigation/params";
-import { queryKeys } from "../realtime/query-keys";
 import {
   type AsyncRead,
   type AsyncReadOptions,
@@ -79,7 +77,6 @@ export function createPrimaryDesktopQueries(input: {
     "desktop.errKabiroUpdatesUnavailable",
     {
       scope: () => input.selectedProjectID() || undefined,
-      preloadKey: (projectId) => queryKeys.lifecycle(projectId),
       readSource: (projectId) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
       fetch: (projectId, signal) => getProjectLifecycle(withSignal(signal, projectId)),
       onSuccess: (data, projectId) => {
@@ -106,7 +103,6 @@ export function createPrimaryDesktopQueries(input: {
         const [projectId, ticketId] = [input.selectedProjectID(), input.selectedTicketID()];
         return projectId && ticketId ? { projectId, ticketId } : undefined;
       },
-      preloadKey: ({ projectId, ticketId }) => queryKeys.ticketDetail(projectId, ticketId),
       readSource: ({ projectId, ticketId }) => ({
         projectId,
         scope: "ticket",
@@ -140,7 +136,6 @@ export function createPrimaryDesktopQueries(input: {
         : undefined;
       return projectId && changeId ? { projectId, changeId } : undefined;
     },
-    preloadKey: ({ projectId, changeId }) => queryKeys.delivery(projectId, changeId),
     readSource: ({ projectId }) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
     fetch: ({ changeId }, signal) => getDelivery(withSignal(signal, changeId)),
   });
@@ -148,12 +143,38 @@ export function createPrimaryDesktopQueries(input: {
   return { lifecycleQuery, ticketDetailQuery, deliveryQuery };
 }
 
-type ConversationScope = {
-  projectId: string;
-  ticketId: string | undefined;
-  space: NonTicketConversationSpace;
-  selection: string | undefined;
-};
+export function createConversationRead(input: {
+  selectedProjectID: () => string | undefined;
+  assistantTicketID: () => string | undefined;
+  agentOpen: () => boolean;
+  setSyncError: (message: string) => void;
+  onSuccess: (v: ConversationView | undefined) => void;
+}) {
+  return createSyncedRead<
+    ConversationView | undefined,
+    { projectId: string; ticketId: string | undefined; space: NonTicketConversationSpace }
+  >(input.setSyncError, "desktop.errConversationUpdatesUnavailable", {
+    scope: () => {
+      const projectId = input.selectedProjectID();
+      return projectId && input.agentOpen()
+        ? { projectId, ticketId: input.assistantTicketID(), space: "project" }
+        : undefined;
+    },
+    readSource: ({ projectId, ticketId }) => ({
+      projectId,
+      scope: "conversation",
+      resourceId: ticketId || projectId,
+    }),
+    fetch: async (scope, signal) =>
+      (await getConversation(
+        withSignal(signal, {
+          projectId: scope.projectId,
+          input: conversationScopePayload(scope.ticketId, scope.space, undefined),
+        }),
+      )) ?? undefined,
+    onSuccess: input.onSuccess,
+  });
+}
 
 export function createDesktopReads(deps: {
   core: DesktopCore;
@@ -165,38 +186,21 @@ export function createDesktopReads(deps: {
     setStore,
     assistantTicketID,
     windowState,
-    conversationSelection,
+    conversationQuery,
+    conversationScopeKey,
     conversationState,
-    isDisposed,
     lifecycleQuery,
     ticketDetailQuery,
     deliveryQuery,
   } = deps.core;
   const { agentState, presentation } = deps;
-  const setSyncError = (msg: string) => {
+  const setSyncError = (msg: string) =>
     setStore((s) => {
       s.syncError = msg;
     });
-  };
   const activeAgentChangeID = () =>
     (assistantTicketID() ? presentation.threadChange()?.id : undefined) ??
     presentation.selectedChange()?.id;
-  const conversationScope = (
-    projectId = store.selectedProjectID,
-    ticketId = assistantTicketID(),
-  ): ConversationScope | undefined =>
-    projectId
-      ? { projectId, ticketId, space: "project", selection: conversationSelection.selected() }
-      : undefined;
-
-  async function refreshTicketDetail(ticketID = store.selectedTicketID) {
-    if (!store.selectedProjectID || !ticketID || store.selectedTicketID !== ticketID)
-      return undefined;
-    await ticketDetailQuery.reload();
-    if (ticketDetailQuery.error()) throw new Error(ticketDetailQuery.error());
-    const loaded = ticketDetailQuery.data();
-    return loaded?.ticket.id === ticketID ? loaded : undefined;
-  }
 
   const agentSummaryQuery = createSyncedRead<
     { view: AgentView; read: ReturnType<typeof agentState.agentReadFence.beginRead> },
@@ -218,53 +222,38 @@ export function createDesktopReads(deps: {
       agentState.publishAgentView(agentId, view, read, false),
   });
 
-  const loadConversation = async (scope: ConversationScope, signal?: AbortSignal) => {
-    const before = untrack(conversationState.current);
-    const value = await getConversation(
-      withSignal(signal, {
-        projectId: scope.projectId,
-        input: conversationScopePayload(scope.ticketId, scope.space, scope.selection),
-      }),
-    );
-    const latest = untrack(conversationState.current);
-    return latest !== before ? latest : (value ?? undefined);
-  };
-
-  const conversationQuery = createSyncedRead<ConversationView | undefined, ConversationScope>(
-    setSyncError,
-    "desktop.errConversationUpdatesUnavailable",
-    {
-      scope: () => (windowState.agentOpen() ? conversationScope() : undefined),
-      readSource: ({ projectId, ticketId }) => ({
-        projectId,
-        scope: "conversation",
-        resourceId: ticketId || projectId,
-      }),
-      fetch: loadConversation,
-      onSuccess: (v) =>
-        (!v || v !== untrack(conversationState.current)) && conversationState.publish(v),
-    },
-  );
+  async function refreshTicketDetail(ticketID = store.selectedTicketID) {
+    if (!store.selectedProjectID || !ticketID || store.selectedTicketID !== ticketID)
+      return undefined;
+    await ticketDetailQuery.reload();
+    if (ticketDetailQuery.error()) throw new Error(ticketDetailQuery.error());
+    const loaded = ticketDetailQuery.data();
+    return loaded?.ticket.id === ticketID ? loaded : undefined;
+  }
 
   async function refreshConversation(
     projectID = store.selectedProjectID,
     ticketID = assistantTicketID(),
   ) {
     if (!projectID) return conversationState.replace(undefined);
-    const [scope, active] = [conversationScope(projectID, ticketID), conversationScope()];
-    if (!scope || !active || !shallowEqual(active, scope)) return;
+    if (store.selectedProjectID !== projectID || assistantTicketID() !== ticketID) return;
     if (windowState.agentOpen()) {
       await conversationQuery.reload();
       if (conversationQuery.error()) throw new Error(conversationQuery.error());
       return;
     }
-    const value = await loadConversation(scope);
+    const value = await getConversation({
+      data: {
+        projectId: projectID,
+        input: conversationScopePayload(ticketID, "project", undefined),
+      },
+    });
     if (
-      !isDisposed() &&
-      shallowEqual(conversationScope(), scope) &&
-      (!value || value !== untrack(conversationState.current))
+      !deps.core.isDisposed() &&
+      store.selectedProjectID === projectID &&
+      assistantTicketID() === ticketID
     )
-      conversationState.publish(value);
+      conversationState.publish(value ?? undefined);
   }
 
   createChangeEffect(
@@ -308,19 +297,13 @@ export function createDesktopReads(deps: {
         turn &&
         isActiveTurnState(turn.state) &&
         !conversationState.isStreamingTurn(turn.id)
-        ? {
-            projectID,
-            turnID: turn.id,
-            ticketID: assistantTicketID(),
-            contextID: conversationSelection.selected(),
-            space: "project" as NonTicketConversationSpace,
-          }
+        ? { projectID, turnID: turn.id, ticketID: assistantTicketID() }
         : undefined;
     },
     (target) => {
       if (!target || conversationState.isStreamingTurn(target.turnID)) return;
-      const { projectID, turnID, ticketID, contextID, space } = target;
-      const scopeKey = conversationSelection.key();
+      const { projectID, turnID, ticketID } = target;
+      const scopeKey = untrack(conversationScopeKey);
       return observeVisibleStream((signal) =>
         conversationState.isStreamingTurn(turnID)
           ? undefined
@@ -328,21 +311,14 @@ export function createDesktopReads(deps: {
               {
                 signal,
                 onProgress: (id, p) =>
-                  scopeKey && !signal.aborted && conversationState.publishProgress(scopeKey, id, p),
+                  !signal.aborted && conversationState.publishProgress(scopeKey, id, p),
                 onAnswer: (id, text) =>
-                  scopeKey &&
-                  !signal.aborted &&
-                  conversationState.publishProvisional(scopeKey, id, text),
+                  !signal.aborted && conversationState.publishProvisional(scopeKey, id, text),
                 onComplete: (view) => {
                   if (signal.aborted) return;
-                  if (scopeKey) conversationState.clearProvisional(scopeKey, turnID);
-                  if (
-                    store.selectedProjectID !== projectID ||
-                    assistantTicketID() !== ticketID ||
-                    conversationSelection.selected() !== contextID
-                  )
+                  conversationState.clearProvisional(scopeKey, turnID);
+                  if (store.selectedProjectID !== projectID || assistantTicketID() !== ticketID)
                     return;
-                  conversationQuery.mutate(view);
                   conversationState.publish(view);
                   if (view.ticketId && view.ticketId === store.selectedTicketID)
                     void refreshTicketDetail(view.ticketId).catch(() => undefined);
@@ -354,7 +330,7 @@ export function createDesktopReads(deps: {
                     id: projectID,
                     input: {
                       turnId: turnID,
-                      ...conversationScopePayload(ticketID, space, contextID),
+                      ...conversationScopePayload(ticketID, "project", undefined),
                     },
                   }),
                 ),

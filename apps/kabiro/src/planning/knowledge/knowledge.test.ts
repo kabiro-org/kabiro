@@ -1,15 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
-import { createHmac } from "node:crypto";
-import { defineRelations } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/postgres-js";
-import * as schema from "#db/schema";
 import { documentationLanguage } from "#domain/knowledge";
-import {
-  forgeBinding,
-  forgeBindingDatabase,
-  forgeRepositoryBindingMatrix,
-  useForgeBindingEnvironment,
-} from "../../../../../test/fixtures/forge-repository-binding";
+import { forgeRepositoryBindingMatrix } from "../../../../../test/fixtures/forge-repository-binding";
 import { ModelExecutionBoundError } from "../../agents/models/execution-policy";
 import { loadLocaleDictionary, setLocalePreference } from "../../app/i18n/client";
 import {
@@ -19,7 +10,6 @@ import {
   readCodePage,
 } from "./code-read";
 import type { WikiFailureCode } from "./contracts";
-import { createKnowledgeController } from "./controller";
 import {
   acknowledgeDraft,
   defaultExpandedKeys,
@@ -34,16 +24,10 @@ import {
 import { kabiroForgeSource } from "./forge-source";
 import * as wf from "./generation-workflow";
 import { createKnowledgePages } from "./page-operations";
-import { createKnowledgeRepository, type ProjectKnowledgeState } from "./repository-source";
+import { createKnowledgeRepository } from "./repository-source";
 import { repositoryBrowserURL, repositoryLink } from "./source-link";
-import { createWikiSourceUpdates, wikiHookSecret } from "./source-updates";
 
-const relations = defineRelations(schema);
-const [SHA, PID, UID] = [
-  "a".repeat(40),
-  "11111111-1111-4111-8111-111111111111",
-  "33333333-3333-4333-8333-333333333333",
-];
+const SHA = "a".repeat(40);
 
 test("drafts, code-read, repositoryMap, progress, localization, and failure classification", async () => {
   const base = { id: "page", version: 1, title: "Guide", body: "First.\nLast." };
@@ -180,7 +164,7 @@ test("drafts, code-read, repositoryMap, progress, localization, and failure clas
   }
 }, 15_000);
 
-test("repository caches, search bounds, forge binding, webhooks, and reconcile", async () => {
+test("repository caches, search bounds, and forge binding", async () => {
   const chain = {
     from: () => chain,
     leftJoin: () => chain,
@@ -279,129 +263,4 @@ test("repository caches, search bounds, forge binding, webhooks, and reconcile",
     "https://git.example.com/kabiro/project.git",
     `https://forge.example/team/app/src/commit/${SHA}/docs/A%20guide.md`,
   ]);
-
-  const restore = useForgeBindingEnvironment();
-  const [now, targetUrl, repoUrl] = [
-    new Date().toISOString(),
-    `https://kabiro.test/api/wiki/source-events/${PID}`,
-    `${forgeBinding.publicURL}/${forgeBinding.owner}/repo.git`,
-  ];
-  let state: ProjectKnowledgeState = {
-    generation: {
-      id: "22222222-2222-4222-8222-222222222222",
-      projectId: PID,
-      state: "succeeded",
-      sourceCommitSha: SHA,
-      pageCount: null,
-      failure: null,
-      createdBy: UID,
-      modelId: "m1",
-      attemptId: null,
-      modelConnectionId: null,
-      modelConnectionVersion: null,
-      progress: null,
-      createdAt: now,
-      updatedAt: now,
-      completedAt: now,
-    },
-    lastSucceededCommitSha: SHA,
-    sourceUpdate: { state: "ready", targetUrl, hookId: 9 },
-  };
-  const fixture = forgeBindingDatabase(
-    () => [],
-    (text, params) => {
-      if (text.startsWith("update")) {
-        state = (
-          typeof params[0] === "string" ? JSON.parse(params[0]) : params[0]
-        ) as ProjectKnowledgeState;
-        return [];
-      }
-      if (text.includes("->'generation' IS NOT NULL")) return [[PID, repoUrl, "main", state, UID]];
-      if (text.includes('"repository_url"')) return [[repoUrl, "main"]];
-      if (text.includes("->>'targetUrl'"))
-        return [[PID, state.sourceUpdate?.state ?? "", state.sourceUpdate?.targetUrl ?? ""]];
-      return text.includes('"knowledge_state"') ? [[state]] : [];
-    },
-  );
-  Object.assign(fixture.database.client, { options: { serializers: {} } });
-  fixture.database.db = drizzle({ client: fixture.database.client, relations });
-  const done = Promise.withResolvers<void>();
-  let [configures, reconciled, listCalls] = [0, 0, 0];
-  let hooks = [
-    { id: 9, active: true, events: ["push"], targetURL: targetUrl, branchFilter: "main" },
-  ];
-  const su = createWikiSourceUpdates({
-    database: fixture.database,
-    apiURL: forgeBinding.apiURL,
-    publicURL: forgeBinding.publicURL,
-    owner: forgeBinding.owner,
-    receiverURL: "https://kabiro.test",
-    signingKey: "s".repeat(32),
-    reconcile: async () => {
-      reconciled++;
-      done.resolve();
-    },
-    forge: {
-      listPushHooks: async () => hooks,
-      createPushHook: async () => 10,
-      configurePushHook: async (_r, id) => {
-        configures++;
-        return id;
-      },
-    },
-  });
-  try {
-    await su.ensure(PID);
-    expect([configures, await su.repair()]).toEqual([0, false]);
-    hooks = [
-      { id: 9, active: true, events: ["push"], targetURL: targetUrl, branchFilter: "develop" },
-    ];
-    state.sourceUpdate = { state: "failed", targetUrl, hookId: 9 };
-    expect([await su.repair(), configures, state.sourceUpdate?.state]).toEqual([true, 1, "ready"]);
-    const body = JSON.stringify({
-      ref: "refs/heads/main",
-      after: SHA,
-      repository: { full_name: `${forgeBinding.owner}/repo`, default_branch: "main" },
-    });
-    const sig = createHmac("sha256", wikiHookSecret("s".repeat(32), PID))
-      .update(body)
-      .digest("hex");
-    expect(
-      (
-        await su.receive(
-          new Request(targetUrl, {
-            method: "POST",
-            headers: { "x-forgejo-event": "push", "x-forgejo-signature": sig },
-            body,
-          }),
-          PID,
-        )
-      ).status,
-    ).toBe(202);
-    await done.promise;
-    expect(reconciled).toBe(1);
-    const ctrl = createKnowledgeController(
-      fixture.database,
-      {
-        getDefaultBranch: async () => ({ name: "main", headSha: SHA }),
-        listFiles: async () => {
-          listCalls++;
-          return [];
-        },
-        getFileInfo: async () => {
-          throw new Error("x");
-        },
-      },
-      async () => {
-        throw new Error("x");
-      },
-    );
-    try {
-      expect([await ctrl.reconcile(), listCalls]).toEqual([false, 0]);
-    } finally {
-      await ctrl.close();
-    }
-  } finally {
-    restore();
-  }
 });

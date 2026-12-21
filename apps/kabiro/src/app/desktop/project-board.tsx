@@ -1,23 +1,24 @@
 import { useShortcut } from "@ui-sdk/solid/shortcuts";
-import { createSignal, onCleanup, Show } from "solid-js";
+import { createSignal, Show } from "solid-js";
+import { VoiceInputButton } from "../../integrations/voice/voice-input";
 import { ticketReference } from "../../planning/projects/contracts";
 import { TicketBoardContents } from "../../planning/tickets/ticket-board";
 import { t } from "../i18n/client";
-import { preloadTicket } from "../navigation/route-helpers";
-import { usePreloadStore } from "../realtime/reads";
 import { hasOpenDialog } from "../ui/client";
 import { Icon } from "../ui/icon";
 import { DesktopEmpty } from "../ui/workspace-chrome";
-import { dictateIntoTextarea, resizeComposer, UnifiedChatComposer } from "./chat-primitives";
+import { ChatInput, dictateIntoTextarea, resizeComposer } from "./chat-primitives";
 import { useDesktopShell } from "./desktop-space-state";
 import { writeDockDragPayload } from "./top-dock";
+
+const HOME_TEXTAREA_CLASS =
+  "block h-9 max-h-[200px] min-h-9 w-full resize-none overflow-hidden border-0 bg-transparent px-0 py-2 font-sans text-md leading-[1.45] font-normal text-ink shadow-none outline-none placeholder:text-ink-faint focus-visible:outline-none";
 
 export function ProjectBoard(props: { visible?: boolean }) {
   const shell = useDesktopShell();
   const {
     store,
     setStore,
-    changes,
     planning,
     board,
     projectSetup,
@@ -27,20 +28,6 @@ export function ProjectBoard(props: { visible?: boolean }) {
     workspaceActions,
     commands: { projectCommands },
   } = shell;
-  const preloads = usePreloadStore();
-  let prefetchTimer: ReturnType<typeof setTimeout> | undefined;
-  onCleanup(() => clearTimeout(prefetchTimer));
-
-  function prefetchTicket(ticketID: string) {
-    const projectID = store.selectedProjectID;
-    if (!projectID || !preloads) return;
-    clearTimeout(prefetchTimer);
-    prefetchTimer = setTimeout(() => {
-      prefetchTimer = undefined;
-      const changeID = changes().findLast((c) => c.id === ticketID)?.id;
-      preloadTicket(preloads, projectID, ticketID, changeID);
-    }, 60);
-  }
 
   const isVisible = () =>
     props.visible !== undefined ? props.visible : !windowState.workspaceVisible();
@@ -65,9 +52,9 @@ export function ProjectBoard(props: { visible?: boolean }) {
       <Show
         when={board.selectedProject()}
         fallback={
-          planning.projects.loading() || routeProjectID() ? null : (
+          planning.projectsQuery.loading() || routeProjectID() ? null : (
             <DesktopEmpty
-              hasProjects={(planning.projects.data()?.length ?? 0) > 0}
+              hasProjects={(planning.projects()?.length ?? 0) > 0}
               onChoose={() => windowState.setActiveMenu("project-menu")}
               onCreate={
                 projectSetup
@@ -117,7 +104,6 @@ export function ProjectBoard(props: { visible?: boolean }) {
           blockers={board.blockersFor}
           reference={ticketReference}
           onSelect={workspaceActions.selectTicket}
-          onPrefetchTicket={prefetchTicket}
           onCreateTicket={() => projectCommands.openTicketDraft()}
           needsYouItems={shell.needsYouItems()}
           onOpenInboxItem={(item, beside) => void shell.openInboxFromHome(item, beside)}
@@ -129,12 +115,11 @@ export function ProjectBoard(props: { visible?: boolean }) {
           onSaveEpic={projectCommands.saveEpic}
           canCreateEpic={false}
           ticketsIncomplete={
-            planning.tickets.loading() ||
-            planning.history.loading() ||
-            (planning.tickets.data()?.length ?? 0) > planning.ticketLimit() ||
-            (planning.history.data()?.length ?? 0) > planning.historyLimit()
+            planning.boardQuery.loading() ||
+            (planning.tickets()?.length ?? 0) > planning.ticketLimit() ||
+            (planning.history()?.length ?? 0) > planning.historyLimit()
           }
-          loadingMore={planning.tickets.loading() || planning.history.loading()}
+          loadingMore={planning.boardQuery.loading()}
           onLoadMore={() => {
             planning.setTicketLimit((l) => l + 200);
             planning.setHistoryLimit((l) => l + 50);
@@ -231,51 +216,11 @@ function HomeBrainDump(props: {
           </div>
         )}
       </Show>
-      <UnifiedChatComposer
-        layout="home"
-        formClass="home-brain-dump group/dump flex min-h-12 w-full flex-col rounded-xl border border-glass-border-strong bg-chrome [background-image:var(--glass-sheen)] px-2 py-1.5 text-ink shadow-window [backdrop-filter:var(--backdrop-popover)] transition-[border-color,box-shadow,background-color,border-radius] duration-150 ease-standard focus-within:border-line-accent focus-within:bg-chrome-hover focus-within:shadow-[var(--shadow-window),var(--shadow-selection-ring)] data-[listening=true]:border-danger data-[multiline=true]:rounded-lg data-[multiline=true]:px-2.5 data-[multiline=true]:py-2 has-[.attachment-file]:rounded-lg has-[.attachment-file]:px-2.5 has-[.attachment-file]:py-2"
-        formAriaLabel={t("desktop.askOrchestratorAria")}
-        dataListening={listening()}
-        dataMultiline={multiline()}
-        textareaName="brain-dump"
-        ariaLabel={t("desktop.askOrchestratorAria")}
-        placeholder={
-          props.projectName
-            ? t("desktop.askProjectPlaceholder", { project: props.projectName })
-            : t("desktop.askOrchestratorPlaceholder")
-        }
-        disabled={isBusy()}
-        value={text()}
-        onValueChange={(next) => {
-          setText(next);
-          syncHeight();
-        }}
-        textareaRef={(el) => {
-          textareaRef = el;
-        }}
-        attachments={{ scopeKey: `home-dump:${props.projectID ?? "none"}`, privacy: "personal" }}
-        voiceContextHint={
-          props.projectName
-            ? t("voice.contextHintProject", { project: props.projectName })
-            : t("voice.contextHintDefault")
-        }
-        onTranscript={(tr) => {
-          setInterim("");
-          dictateIntoTextarea(textareaRef, tr, {
-            fallback: text(),
-            onValue: (next) => {
-              setText(next);
-              syncHeight();
-            },
-          });
-        }}
-        onInterim={setInterim}
-        onListeningChange={(active) => {
-          setListening(active);
-          if (typeof requestAnimationFrame === "function")
-            requestAnimationFrame(() => syncHeight());
-          else syncHeight();
-        }}
+      <form
+        class="home-brain-dump group/dump flex min-h-12 w-full flex-col rounded-xl border border-glass-border-strong bg-chrome [background-image:var(--glass-sheen)] px-2 py-1.5 text-ink shadow-window [backdrop-filter:var(--backdrop-popover)] transition-[border-color,box-shadow,background-color,border-radius] duration-150 ease-standard focus-within:border-line-accent focus-within:bg-chrome-hover focus-within:shadow-[var(--shadow-window),var(--shadow-selection-ring)] data-[listening=true]:border-danger data-[multiline=true]:rounded-lg data-[multiline=true]:px-2.5 data-[multiline=true]:py-2 has-[.attachment-file]:rounded-lg has-[.attachment-file]:px-2.5 has-[.attachment-file]:py-2"
+        aria-label={t("desktop.askOrchestratorAria")}
+        data-listening={String(listening())}
+        data-multiline={String(multiline())}
         onSubmit={async (e) => {
           e.preventDefault();
           const message = (textareaRef?.value ?? text()).trim();
@@ -288,14 +233,75 @@ function HomeBrainDump(props: {
             setSubmitting(false);
           }
         }}
-        submit={{
-          disabled: isBusy() || !text().trim(),
-          ariaLabel: t("desktop.sendToOrchestratorAria"),
-          title: t("desktop.sendEnterTitle"),
-          class:
-            "home-dump-send glass-lift inline-grid size-[34px] min-h-[34px] min-w-[34px] flex-none cursor-pointer place-items-center rounded-full border border-[color-mix(in_srgb,var(--color-river-deep)_64%,white_36%)] bg-river-deep [background-image:var(--material-primary-sheen)] p-0 text-ink-inverse shadow-primary hover:not-disabled:[background-image:var(--material-primary-sheen-hover)] disabled:cursor-default disabled:opacity-35 [&_svg]:size-4",
-        }}
-      />
+        onReset={() => queueMicrotask(() => textareaRef && resizeComposer(textareaRef))}
+      >
+        <div class="home-brain-dump-main flex w-full min-w-0 items-center gap-1.5 group-data-[multiline=true]/dump:items-end group-has-[.attachment-file]/dump:items-end [&>.attachment-composer]:block [&>.attachment-composer]:min-w-0 [&>.attachment-composer]:flex-1">
+          <ChatInput
+            name="brain-dump"
+            replaceClass
+            class={HOME_TEXTAREA_CLASS}
+            ariaLabel={t("desktop.askOrchestratorAria")}
+            placeholder={
+              props.projectName
+                ? t("desktop.askProjectPlaceholder", { project: props.projectName })
+                : t("desktop.askOrchestratorPlaceholder")
+            }
+            disabled={isBusy()}
+            autoResize={false}
+            mentions={false}
+            value={text()}
+            onValueChange={(next) => {
+              setText(next);
+              syncHeight();
+            }}
+            ref={(el) => {
+              textareaRef = el;
+            }}
+            attachments={{
+              scopeKey: `home-dump:${props.projectID ?? "none"}`,
+              privacy: "personal",
+            }}
+          />
+          <div class="composer-actions flex flex-none items-center gap-1.5">
+            <VoiceInputButton
+              compact
+              disabled={isBusy()}
+              contextHint={
+                props.projectName
+                  ? t("voice.contextHintProject", { project: props.projectName })
+                  : t("voice.contextHintDefault")
+              }
+              onTranscript={(tr) => {
+                setInterim("");
+                dictateIntoTextarea(textareaRef, tr, {
+                  fallback: text(),
+                  onValue: (next) => {
+                    setText(next);
+                    syncHeight();
+                  },
+                });
+              }}
+              onInterim={setInterim}
+              onStateChange={(active) => {
+                setListening(active);
+                if (typeof requestAnimationFrame === "function")
+                  requestAnimationFrame(() => syncHeight());
+                else syncHeight();
+              }}
+            />
+            <button
+              type="submit"
+              class="home-dump-send glass-lift inline-grid size-[34px] min-h-[34px] min-w-[34px] flex-none cursor-pointer place-items-center rounded-full border border-[color-mix(in_srgb,var(--color-river-deep)_64%,white_36%)] bg-river-deep [background-image:var(--material-primary-sheen)] p-0 text-ink-inverse shadow-primary hover:not-disabled:[background-image:var(--material-primary-sheen-hover)] disabled:cursor-default disabled:opacity-35 [&_svg]:size-4"
+              aria-label={t("desktop.sendToOrchestratorAria")}
+              title={t("desktop.sendEnterTitle")}
+              disabled={isBusy() || !text().trim()}
+            >
+              <Icon name="send" />
+              <span class="sr-only">{t("desktop.sendToOrchestratorAria")}</span>
+            </button>
+          </div>
+        </div>
+      </form>
     </div>
   );
 }

@@ -36,7 +36,6 @@ const (
 	maxAuthBodyBytes        = 32 << 10
 	maxConcurrentHandshakes = 64
 	maxActiveConnections    = 256
-	gwChannelQueueCap       = 1056
 )
 
 type Config struct {
@@ -215,6 +214,49 @@ func (g *Gateway) authorizePublicKey(ctx context.Context, username string, key s
 	return &parsed, nil
 }
 
+type wsNetConn struct {
+	ws      *websocket.Conn
+	rem     []byte
+	writeMu sync.Mutex
+}
+
+func (c *wsNetConn) Read(p []byte) (int, error) {
+	for len(c.rem) == 0 {
+		mt, data, err := c.ws.ReadMessage()
+		if err != nil {
+			return 0, err
+		}
+		if mt == websocket.BinaryMessage {
+			c.rem = data
+		}
+	}
+	n := copy(p, c.rem)
+	c.rem = c.rem[n:]
+	return n, nil
+}
+
+func (c *wsNetConn) Write(p []byte) (int, error) {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	for off := 0; off < len(p); off += 64 << 10 {
+		_ = c.ws.SetWriteDeadline(time.Now().Add(streamWriteTimeout))
+		if err := c.ws.WriteMessage(websocket.BinaryMessage, p[off:min(len(p), off+(64<<10))]); err != nil {
+			return off, err
+		}
+	}
+	return len(p), nil
+}
+
+func (c *wsNetConn) Close() error                       { return c.ws.Close() }
+func (c *wsNetConn) LocalAddr() net.Addr                { return c.ws.LocalAddr() }
+func (c *wsNetConn) RemoteAddr() net.Addr               { return c.ws.RemoteAddr() }
+func (c *wsNetConn) SetReadDeadline(t time.Time) error  { return c.ws.SetReadDeadline(t) }
+func (c *wsNetConn) SetWriteDeadline(t time.Time) error { return c.ws.SetWriteDeadline(t) }
+func (c *wsNetConn) SetDeadline(t time.Time) error {
+	_ = c.ws.SetReadDeadline(t)
+	return c.ws.SetWriteDeadline(t)
+}
+
 func (g *Gateway) handleConn(ctx context.Context, raw net.Conn, releaseHandshake func()) {
 	_ = raw.SetDeadline(time.Now().Add(sshHandshakeTimeout))
 	serverConfig := &ssh.ServerConfig{
@@ -254,13 +296,29 @@ func (g *Gateway) handleConn(ctx context.Context, raw net.Conn, releaseHandshake
 		return
 	}
 	ws.SetReadLimit(protocol.MaxMessageBytes)
-	mux := &gatewayMux{ws: ws, channels: map[uint32]*gwChannel{}, done: make(chan struct{})}
-	teardown := sync.OnceFunc(func() { mux.closeAll(); _ = ws.Close(); _ = clientSSH.Close() })
+	_ = ws.SetReadDeadline(time.Now().Add(streamDialTimeout))
+	// Transport is already authenticated by Kabiro's HMAC gateway secret, single-use stream token, and mTLS child channel.
+	innerSSH, innerChans, innerReqs, err := ssh.NewClientConn(&wsNetConn{ws: ws}, "kabiro-workspace", &ssh.ClientConfig{
+		User:            "kabiro",
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+	})
+	if err != nil {
+		_ = ws.Close()
+		return
+	}
+	_ = ws.SetReadDeadline(time.Time{})
+	teardown := sync.OnceFunc(func() { _ = innerSSH.Close(); _ = ws.Close(); _ = clientSSH.Close() })
 	defer teardown()
 	defer context.AfterFunc(ctx, teardown)()
 
 	var noMoreSessions atomic.Bool
-	go func() { mux.readLoop(); teardown() }()
+	go func() { _ = innerSSH.Wait(); teardown() }()
+	go ssh.DiscardRequests(innerReqs)
+	go func() {
+		for nc := range innerChans {
+			_ = nc.Reject(ssh.Prohibited, "server-initiated channels are not supported")
+		}
+	}()
 	go func() {
 		for req := range clientGlobalReqs {
 			ok := req.Type == "keepalive@openssh.com" || req.Type == "no-more-sessions@openssh.com"
@@ -274,9 +332,51 @@ func (g *Gateway) handleConn(ctx context.Context, raw net.Conn, releaseHandshake
 	}()
 	var chanWG sync.WaitGroup
 	for newChan := range clientChannels {
-		chanWG.Go(func() { mux.handleChannel(newChan, &noMoreSessions) })
+		chanWG.Go(func() { bridgeChannel(newChan, innerSSH, &noMoreSessions) })
 	}
 	chanWG.Wait()
+}
+
+func bridgeChannel(newChan ssh.NewChannel, inner ssh.Conn, noMoreSessions *atomic.Bool) {
+	if newChan.ChannelType() == "session" && noMoreSessions.Load() {
+		_ = newChan.Reject(ssh.Prohibited, "no more sessions")
+		return
+	}
+	innerCh, innerReqs, err := inner.OpenChannel(newChan.ChannelType(), newChan.ExtraData())
+	if err != nil {
+		var openErr *ssh.OpenChannelError
+		if errors.As(err, &openErr) {
+			_ = newChan.Reject(openErr.Reason, openErr.Message)
+		} else {
+			_ = newChan.Reject(ssh.ConnectionFailed, "workspace channel open failed")
+		}
+		return
+	}
+	outerCh, outerReqs, err := newChan.Accept()
+	if err != nil {
+		_ = innerCh.Close()
+		return
+	}
+	var ioOutWG, outWG, inWG sync.WaitGroup
+	ioOutWG.Go(func() { _, _ = io.Copy(outerCh, innerCh) })
+	ioOutWG.Go(func() { _, _ = io.Copy(outerCh.Stderr(), innerCh.Stderr()) })
+	outWG.Go(func() { ioOutWG.Wait(); _ = outerCh.CloseWrite() })
+	outWG.Go(func() { forwardRequests(innerReqs, outerCh) })
+	inWG.Go(func() { _, _ = io.Copy(innerCh, outerCh); _ = innerCh.CloseWrite() })
+	inWG.Go(func() { forwardRequests(outerReqs, innerCh); _ = innerCh.Close() })
+	outWG.Wait()
+	_ = outerCh.Close()
+	_ = innerCh.Close()
+	inWG.Wait()
+}
+
+func forwardRequests(reqs <-chan *ssh.Request, dst ssh.Channel) {
+	for req := range reqs {
+		ok, err := dst.SendRequest(req.Type, req.WantReply, req.Payload)
+		if req.WantReply {
+			_ = req.Reply(err == nil && ok, nil)
+		}
+	}
 }
 
 func Run(ctx context.Context, stdin io.Reader, stdout io.Writer) error {

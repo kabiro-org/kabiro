@@ -6,7 +6,6 @@ export {
   prepareAndPushChangeCommit,
   readWorkspaceGitStatus,
   resolveRepositoryRevision,
-  runtimeSourceCapability,
 } from "./git-http";
 export {
   type RuntimeHub,

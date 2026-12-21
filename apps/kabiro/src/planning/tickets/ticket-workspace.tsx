@@ -3,7 +3,6 @@ import { formatDateTime, t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Feedback, SaveFeedback } from "../../app/ui/feedback";
 import { Icon, type IconName } from "../../app/ui/icon";
-import { localizeTicketActionLabel } from "../../app/ui/ticket-action-bar";
 import { useAttachmentPending } from "../../app/ui/workspace-actions";
 import {
   WINDOW_HEADER_TAB_CLASS,
@@ -18,7 +17,6 @@ import {
 } from "../../coding/review/code-checks";
 import { CodeReviewPanel } from "../../coding/review/code-review";
 import { type ReviewActions, ReviewPanel } from "../../coding/review/panel";
-import { sourceReviewURL } from "../../shared/source-review";
 import { DocumentSaveAlert } from "../document-save-alert";
 import { DocumentEditor } from "../editor/markdown-editor";
 import { readSessionText, scopedSignal, writeSessionText } from "../local-draft";
@@ -27,13 +25,13 @@ import { TicketBuildStatusCard, TicketDocumentHeader } from "./ticket-document-h
 import { TechnicalDesignSections } from "./ticket-planning";
 import { TicketSecondaryActions } from "./ticket-secondary-menu";
 import {
-  deriveTicketViewState,
+  canShowReviewFeedback,
+  deriveTicketModel,
   documentChangedSinceImplementation,
   effectiveOpenReviewThreads,
   resolveTicketSaveError,
   resolveTicketStageLabelKey,
 } from "./ticket-section-state";
-import { canShowReviewFeedback, createTicketWorkspaceActions } from "./ticket-workspace-actions";
 import { createTicketDraft } from "./ticket-workspace-draft";
 import { TicketHistoricalDocument, TicketSpecificationSection } from "./ticket-workspace-sections";
 import { canEditTicketSpecification, type TicketWorkspaceProps } from "./ticket-workspace-types";
@@ -103,27 +101,11 @@ function TicketDocument(props: TicketWorkspaceProps) {
 
   const canEdit = () => canEditTicketSpecification(props.current.ticket);
   const draft = createTicketDraft({ props });
-  const actions = createTicketWorkspaceActions({
-    props,
-    proposal: draft.proposal,
-    currentDocument: draft.currentDocument,
-    hasChanges: draft.hasChanges,
-    saving: draft.saving,
-    technical,
-    technicalDirty,
-    openReviewThreads,
-    reviewActions,
-    onConfirmProposal: async () => {
-      await draft.confirmProposal();
-    },
-  });
-
-  const viewState = createMemo(() =>
-    deriveTicketViewState({
+  const model = createMemo(() =>
+    deriveTicketModel({
       workspace: props,
-      phase: actions.phase(),
-      hasProposal: Boolean(draft.proposal()),
-      openReviewThreads: openReviewThreads(),
+      proposal: draft.proposal(),
+      currentDocument: draft.currentDocument(),
       editing: draft.editing(),
       hasChanges: draft.hasChanges(),
       saving: draft.saving(),
@@ -131,15 +113,18 @@ function TicketDocument(props: TicketWorkspaceProps) {
       savedDocument: draft.savedDocument(),
       technical: technical(),
       technicalDirty: technicalDirty(),
-      incompleteReason: t("tickets.incompleteRequirementsReason"),
-      visibleDisabledReason: actions.visibleDisabledReason(),
+      openReviewThreads: openReviewThreads(),
+      reviewActions: reviewActions(),
+      onConfirmProposal: async () => {
+        await draft.confirmProposal();
+      },
     }),
   );
-  const status = () => viewState().status;
-  const stageLabel = createMemo(() => {
-    const key = resolveTicketStageLabelKey(viewState().phase.stage);
-    return key ? t(key) : localizeBoardStatus(viewState().phase.effectiveStatus);
-  });
+  const status = () => model().status;
+  const stageLabel = () => {
+    const key = resolveTicketStageLabelKey(model().stage);
+    return key ? t(key) : localizeBoardStatus(model().effectiveStatus);
+  };
 
   const tabs = createMemo<TicketTabItem[]>(() => {
     const list: TicketTabItem[] = [];
@@ -152,25 +137,22 @@ function TicketDocument(props: TicketWorkspaceProps) {
         ...(threads > 0 ? { badge: String(threads) } : {}),
       });
     }
-    if (showCodeTab()) list.push({ id: "code", label: t("common.code"), ...viewState().codeTab });
+    if (showCodeTab()) list.push({ id: "code", label: t("common.code"), ...model().codeTab });
     list.push({ id: "spec", label: t("tickets.chapterProduct") });
     const bs = status().buildStatus;
     if (bs) {
-      const todos = bs.todos;
-      const done = todos?.filter((i) => i.status === "completed").length ?? 0;
+      const done = bs.todos?.filter((i) => i.status === "completed").length ?? 0;
       list.push({
         id: "activity",
         label: t("tickets.tabActivity"),
         live: true,
-        ...(todos?.length ? { badge: `${done}/${todos.length}` } : {}),
+        ...(bs.todos?.length ? { badge: `${done}/${bs.todos.length}` } : {}),
       });
     }
     if (showTechnical()) list.push({ id: "technical", label: t("tickets.chapterTechnicalDesign") });
     return list;
   });
 
-  const defaultTab = (): TicketTabID =>
-    hasReviewView() ? "review" : status().buildStatus ? "activity" : "spec";
   const [selectedTab, setSelectedTab] = scopedSignal<TicketTabID>(
     () => `${props.current.ticket.id}:${props.change?.id ?? ""}:${props.feedbackID ?? ""}`,
     () =>
@@ -182,7 +164,13 @@ function TicketDocument(props: TicketWorkspaceProps) {
           : "spec",
   );
   const activeTab = (): TicketTabID =>
-    tabs().some((tab) => tab.id === selectedTab()) ? selectedTab() : defaultTab();
+    tabs().some((tab) => tab.id === selectedTab())
+      ? selectedTab()
+      : hasReviewView()
+        ? "review"
+        : status().buildStatus
+          ? "activity"
+          : "spec";
 
   const handleFieldEdit = (update: (value: string) => void, value: string) => {
     if (!draft.ownsEditor()) return;
@@ -205,7 +193,7 @@ function TicketDocument(props: TicketWorkspaceProps) {
   const currentRevisionID = () => draft.currentDocument()?.id ?? props.latestRevision?.id;
   const historicalRevision = () => versions().find((r) => r.id === historyRevisionID());
   const implRevision = () =>
-    props.current.documentRevisions.find(
+    versions().find(
       (r) =>
         (r.kind === "requirement" || r.id === r.requirementRevisionId) &&
         r.id === props.change?.approvedRequirementRevisionId &&
@@ -213,7 +201,7 @@ function TicketDocument(props: TicketWorkspaceProps) {
     );
   const documentNotice = () =>
     Boolean(props.change) &&
-    documentChangedSinceImplementation(props.current.documentRevisions, implRevision()) &&
+    documentChangedSinceImplementation(versions(), implRevision()) &&
     draft.currentDocument()?.id !== dismissedDocumentID();
   const closeHistory = () => {
     setHistoryOpen(false);
@@ -230,20 +218,14 @@ function TicketDocument(props: TicketWorkspaceProps) {
       title: draft.title(),
     });
   const statusPill = () =>
-    actions.waitingForDeveloperPublish()
+    model().waitingForDeveloperPublish
       ? t("tickets.reviewReadyForDeveloper")
-      : status().clarificationStatus
-        ? localizeTicketActionLabel(status().clarificationStatus ?? "")
-        : undefined;
-  const standardFeedback = () => {
-    const f = status().saveFeedback;
-    return f === "proposal-private" ? undefined : f;
-  };
+      : status().clarificationStatus;
   const showMenu = () =>
     !props.current.ticket.convertedToEpicId ||
     versions().length > 1 ||
     Boolean(props.people) ||
-    actions.secondaryMenuActions().length > 0;
+    model().secondaryMenuActions.length > 0;
   const widthClass = () =>
     activeTab() === "code"
       ? " has-review w-[min(82rem,100%)]"
@@ -327,7 +309,9 @@ function TicketDocument(props: TicketWorkspaceProps) {
         actions={
           <div class="ticket-chrome-actions flex min-w-0 items-center gap-1.5 [&_.save-feedback]:min-w-0 [&_.save-feedback]:bg-transparent [&_.save-feedback]:p-0 [&_.save-feedback]:text-[11px] [&_.save-feedback]:text-ink-faint [&>.save-feedback:has(>span:last-child:empty)]:hidden [&_.workspace-menu-trigger]:size-7 [&_.workspace-menu-trigger]:min-h-7 [&_.workspace-menu-trigger]:rounded-pill [&_.workspace-menu-trigger]:border-0 [&_.workspace-menu-trigger]:bg-transparent [&_.workspace-menu-trigger]:p-1 [&_.workspace-menu-trigger]:text-ink-muted [&_.workspace-menu-trigger:hover]:bg-row-hover [&_.workspace-menu-trigger:hover]:text-ink">
             <Show
-              when={standardFeedback()}
+              when={
+                status().saveFeedback !== "proposal-private" ? status().saveFeedback : undefined
+              }
               fallback={
                 <Feedback
                   class="save-feedback"
@@ -336,29 +320,31 @@ function TicketDocument(props: TicketWorkspaceProps) {
                 />
               }
             >
-              {(s) => <SaveFeedback state={s()} />}
+              {(s) => (
+                <SaveFeedback
+                  state={
+                    s() as Exclude<typeof s extends () => infer U ? U : never, "proposal-private">
+                  }
+                />
+              )}
             </Show>
-            <For each={actions.chromeUtilityActions()} keyed={(a) => a.id}>
-              {(action) => {
-                const icon = () => UTILITY_ICONS[action().id];
-                const label = () => localizeTicketActionLabel(action().label);
-                return (
-                  <button
-                    type="button"
-                    class={CHROME_GHOST_BTN}
-                    data-persistent={action().persistent ? "true" : undefined}
-                    disabled={action().disabled}
-                    aria-label={label()}
-                    title={action().title ?? label()}
-                    onClick={() => action().run()}
-                  >
-                    <Show when={icon()}>{(name) => <Icon name={name()} />}</Show>
-                    <span class={props.chatSplitOpen ? "hidden" : "hidden sm:inline"}>
-                      {label()}
-                    </span>
-                  </button>
-                );
-              }}
+            <For each={model().chromeUtilityActions} keyed={(a) => a.id}>
+              {(action) => (
+                <button
+                  type="button"
+                  class={CHROME_GHOST_BTN}
+                  data-persistent={action().persistent ? "true" : undefined}
+                  disabled={action().disabled}
+                  aria-label={action().label}
+                  title={action().title ?? action().label}
+                  onClick={() => action().run()}
+                >
+                  <Show when={UTILITY_ICONS[action().id]}>{(name) => <Icon name={name()} />}</Show>
+                  <span class={props.chatSplitOpen ? "hidden" : "hidden sm:inline"}>
+                    {action().label}
+                  </span>
+                </button>
+              )}
             </For>
             <Show when={status().buildStatus}>
               <button
@@ -377,9 +363,8 @@ function TicketDocument(props: TicketWorkspaceProps) {
             </Show>
             <Show when={showMenu()}>
               <TicketSecondaryActions
-                people={props.people}
-                canDevelop={props.canDevelop}
-                compactActions={actions.secondaryMenuActions()}
+                workspace={props}
+                compactActions={model().secondaryMenuActions}
                 requestDetails={
                   draft.separateSummary() ? (
                     <DocumentEditor
@@ -389,7 +374,7 @@ function TicketDocument(props: TicketWorkspaceProps) {
                       value={draft.description()}
                       label={t("tickets.requestDetails")}
                       field="description"
-                      editable={actions.canEditSpecification()}
+                      editable={canEdit()}
                       placeholder={t("tickets.requestDetailsPlaceholder")}
                       surfaceClass="ticket-inline-description"
                       onChange={(value) => handleFieldEdit(draft.updateDescription, value)}
@@ -397,23 +382,6 @@ function TicketDocument(props: TicketWorkspaceProps) {
                     />
                   ) : undefined
                 }
-                reviewSourceURL={
-                  props.canDevelop ? sourceReviewURL(props.delivery?.pullRequestUrl) : undefined
-                }
-                converted={Boolean(props.current.ticket.convertedToEpicId)}
-                epics={props.epics}
-                epicID={props.current.ticket.epicId}
-                pending={props.pending || Boolean(props.dependencies.pending)}
-                pullRequestUrl={props.delivery?.pullRequestUrl}
-                failure={props.change?.failure}
-                onAssignEpic={props.onAssignEpic}
-                dependencies={{
-                  candidates: props.dependencies.candidates,
-                  admitted: props.dependencies.admitted,
-                  onAdd: props.dependencies.onAdd,
-                }}
-                trashed={Boolean(props.current.ticket.trashedAt)}
-                onTrash={props.onTrash}
                 historyAvailable={versions().length > 1}
                 historyOpen={historyOpen()}
                 onHistory={() => {
@@ -423,7 +391,6 @@ function TicketDocument(props: TicketWorkspaceProps) {
                     setHistoryOpen(true);
                   }
                 }}
-                onConnectLocalAgent={props.canDevelop ? props.onOpenLocalConnect : undefined}
               />
             </Show>
             <Show when={statusPill()}>
@@ -436,7 +403,7 @@ function TicketDocument(props: TicketWorkspaceProps) {
                 </span>
               )}
             </Show>
-            <Show when={actions.chromePrimaryAction()}>
+            <Show when={model().chromePrimaryAction}>
               {(action) => (
                 <Button
                   variant={action().primary ? "primary" : action().danger ? "danger" : "quiet"}
@@ -449,7 +416,7 @@ function TicketDocument(props: TicketWorkspaceProps) {
                   aria-describedby={action().describedBy}
                   onClick={() => action().run()}
                 >
-                  {localizeTicketActionLabel(action().label)}
+                  {action().label}
                 </Button>
               )}
             </Show>
@@ -458,8 +425,8 @@ function TicketDocument(props: TicketWorkspaceProps) {
         windowControls={
           <WindowControlCluster
             hasActions={Boolean(
-              actions.chromeUtilityActions().length ||
-                actions.chromePrimaryAction() ||
+              model().chromeUtilityActions.length ||
+                model().chromePrimaryAction ||
                 status().buildStatus ||
                 statusPill() ||
                 showMenu(),
@@ -513,8 +480,7 @@ function TicketDocument(props: TicketWorkspaceProps) {
               <TicketDocumentHeader
                 workspace={props}
                 draft={draft}
-                actions={actions}
-                status={status()}
+                model={model()}
                 reviewActions={reviewActions()}
                 openReviewThreads={openReviewThreads()}
                 compact={activeTab() !== "spec"}
@@ -662,7 +628,7 @@ function TicketDocument(props: TicketWorkspaceProps) {
               tab={drawerTab()}
               delivery={props.delivery}
               requirement={props.latestRequirement}
-              onSelectTab={(next) => setChecksDrawer(next)}
+              onSelectTab={setChecksDrawer}
               onClose={() => setChecksDrawer(null)}
             />
           )}

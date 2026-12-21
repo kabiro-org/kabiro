@@ -20,7 +20,6 @@ import { appRuntimeOrigin } from "../../apps/kabiro/src/shared/runtime-origins";
 import { startLocalForgeGitServer } from "../fixtures/file-git";
 import {
   initGitRepo,
-  seedApprovalAndMerge,
   seedDeveloper,
   seedUser,
   seedVerification,
@@ -34,7 +33,6 @@ import {
   createMockSubstrateStore,
   makeRuntimeSocket,
   makeSubstrateRuntime,
-  markHubReady,
   substrateFixture,
   substrateInstallConfig,
   withEnv,
@@ -262,18 +260,12 @@ test(
       const reviewID = uid();
       const verificationID = await seedVerification(sql, f.changeID, revision, f.userID);
       await sql`UPDATE kabiro.verification SET review_id=${reviewID},review_state='passed',review_result='{"verdict":"passed"}'::jsonb,updated_at=now() WHERE id=${verificationID}`;
-      await seedApprovalAndMerge(sql, {
-        changeID: f.changeID,
-        verificationID,
-        commitSha: revision,
-        userID: f.userID,
-        candidateReviewID: reviewID,
-        mergeState: "succeeded",
-        changeState: "delivered",
-      });
+      await sql`UPDATE kabiro.ticket SET delivery_state='delivered',pr_number=COALESCE(pr_number,1),merge_sha=${revision},delivered_at=now(),state='done',updated_at=now() WHERE id=${f.changeID}`;
       const replacement = await runtime.startStagingReplacement(f.changeID, f.userID);
       if (!replacement) throw new Error("Replacement missing");
-      markHubReady(f);
+      f.hub.ready = () => true;
+      f.hub.appChannels = () => ["app"];
+      f.hub.processes = () => [{ name: "app", state: "running", output: "" }];
       await runtime.status(replacement.id, "ready");
       expect([
         (

@@ -1,10 +1,6 @@
 import type { Accessor } from "solid-js";
-import { queryKeys } from "../../app/realtime/query-keys";
-import {
-  createAsyncRead,
-  SYSTEM_SCOPE_PROJECT_ID,
-  toPlanningResult,
-} from "../../app/realtime/reads";
+import type { BootstrapInitialBoard } from "../../app/bootstrap/contracts";
+import { createAsyncRead, SYSTEM_SCOPE_PROJECT_ID } from "../../app/realtime/reads";
 import { getPlanningBoard, getPlanningProjects } from "../../platform/server-functions/planning";
 import { plainErrorFor } from "../../shared/command-error";
 import type { PlanningProjectBoardSnapshot, PlanningProjectsSnapshot } from "../board/contracts";
@@ -13,8 +9,11 @@ import { scopedSignal } from "../local-draft";
 const sig = (signal?: AbortSignal) => (signal ? { signal } : {});
 
 export function createProjectPlanning(
-  userId: Accessor<string>,
   projectID: Accessor<string | undefined>,
+  initial?: {
+    projects?: PlanningProjectsSnapshot | undefined;
+    board?: BootstrapInitialBoard | undefined;
+  },
 ) {
   const projectsQuery = createAsyncRead<PlanningProjectsSnapshot, string>({
     scope: () => SYSTEM_SCOPE_PROJECT_ID,
@@ -24,7 +23,7 @@ export function createProjectPlanning(
       resourceId: SYSTEM_SCOPE_PROJECT_ID,
     }),
     fetch: (_id, signal) => getPlanningProjects(sig(signal)),
-    preloadKey: () => queryKeys.planningProjects(userId()),
+    initialData: () => initial?.projects,
     fallbackError: "Unable to load planning data.",
     formatError: plainErrorFor,
   });
@@ -34,36 +33,34 @@ export function createProjectPlanning(
   const [trashLimit, setTrashLimit] = scopedSignal(projectID, () => 50);
   const [selectedEpicID, setSelectedEpicID] = scopedSignal(projectID, () => "");
 
-  const boardParams = () => {
-    const projectId = projectID();
-    return projectId
-      ? { projectId, activeLimit: ticketLimit() + 1, historyLimit: historyLimit() + 1 }
-      : undefined;
-  };
   const boardQuery = createAsyncRead<
     PlanningProjectBoardSnapshot,
     { projectId: string; activeLimit: number; historyLimit: number }
   >({
-    scope: boardParams,
+    scope: () => {
+      const projectId = projectID();
+      return projectId
+        ? { projectId, activeLimit: ticketLimit() + 1, historyLimit: historyLimit() + 1 }
+        : undefined;
+    },
     readSource: (t) => ({ projectId: t.projectId, scope: "planning", resourceId: t.projectId }),
     fetch: (t, signal) => getPlanningBoard({ ...sig(signal), data: t }),
-    preloadKey: (t) => queryKeys.planningBoard(userId(), t.projectId),
+    initialData: (t) =>
+      initial?.board?.projectId === t.projectId ? initial.board.board : undefined,
     fallbackError: "Unable to load planning data.",
     formatError: plainErrorFor,
   });
-  const boardActive = () => boardParams() !== undefined;
-  const always = () => true;
 
   return {
     projectsQuery,
     boardQuery,
-    projects: toPlanningResult(projectsQuery, always, (s) => s.projects),
-    memberships: toPlanningResult(projectsQuery, always, (s) => s.memberships),
-    tickets: toPlanningResult(boardQuery, boardActive, (s) => s.activeTickets),
-    history: toPlanningResult(boardQuery, boardActive, (s) => s.historyTickets),
-    prerequisiteTickets: toPlanningResult(boardQuery, boardActive, (s) => s.prerequisiteTickets),
-    epics: toPlanningResult(boardQuery, boardActive, (s) => s.epics),
-    dependencies: toPlanningResult(boardQuery, boardActive, (s) => s.dependencies),
+    projects: () => projectsQuery.data()?.projects,
+    memberships: () => projectsQuery.data()?.memberships,
+    tickets: () => boardQuery.data()?.activeTickets,
+    history: () => boardQuery.data()?.historyTickets,
+    prerequisiteTickets: () => boardQuery.data()?.prerequisiteTickets,
+    epics: () => boardQuery.data()?.epics,
+    dependencies: () => boardQuery.data()?.dependencies,
     ticketLimit,
     setTicketLimit,
     historyLimit,

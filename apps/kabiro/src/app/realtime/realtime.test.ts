@@ -6,7 +6,7 @@ import {
   SYSTEM_SCOPE_PROJECT_ID,
   type UserAuthority,
 } from "../../platform/server/invalidation-hub";
-import { createPreloadStore, matchesSource, nextReconnectDelayMs, type ReadScope } from "./reads";
+import { matchesSource, nextReconnectDelayMs, type ReadScope } from "./reads";
 
 const auth = (
   projects: ReadonlyArray<readonly [string, "developer" | "product-contributor"]> = [],
@@ -132,7 +132,7 @@ describe("SSE invalidation hub & routing", () => {
 });
 
 describe("planning optimistic helpers & Solid 2.0 createAsyncRead lifecycle", () => {
-  test("optimistic rollback, cycle guard, createAsyncRead scope abort/preload/401, and keyed projection", async () => {
+  test("optimistic rollback, createAsyncRead initialData/scope abort/401, and keyed projection", async () => {
     const readsPath = new URL("./reads.ts", import.meta.url).pathname;
     const pqPath = new URL("./planning-queries.ts", import.meta.url).pathname;
     const errPath = new URL("../../shared/command-error.ts", import.meta.url).pathname;
@@ -146,32 +146,25 @@ describe("planning optimistic helpers & Solid 2.0 createAsyncRead lifecycle", ()
         `import assert from "node:assert/strict";
 import { createOptimistic, createRenderEffect, createRoot, createSignal, flush, untrack } from "solid-js";
 import { CommandError } from ${JSON.stringify(errPath)};
-import { mutateBoardDependency, optimisticMoveKnowledgePage, optimisticMoveTicket, optimisticSetProjectBackground } from ${JSON.stringify(pqPath)};
-import { createAsyncRead, createKabiroReadsContext, createKeyedListProjection, createPreloadStore, KabiroReads } from ${JSON.stringify(readsPath)};
+import { optimisticMoveTicket, optimisticSetProjectBackground } from ${JSON.stringify(pqPath)};
+import { createAsyncRead, createKabiroReadsContext, createKeyedListProjection, KabiroReads } from ${JSON.stringify(readsPath)};
 globalThis.document = { hidden: false, addEventListener() {}, removeEventListener() {} };
 globalThis.window = { addEventListener() {}, removeEventListener() {} };
 const mkCell = (init) => { let c; const dispose = createRoot((e) => { const [r, sr] = createSignal(init); const [d, so] = createOptimistic(() => r()); c = { data: d, mutate: (v) => sr(() => v), optimistic: (v) => so(() => v) }; return e; }); return { ...c, dispose }; };
-const [U, P, T1, T2, K1, K2] = ["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","11111111-1111-4111-8111-111111111111","33333333-3333-4333-8333-333333333333","44444444-4444-4444-8444-444444444444","55555555-5555-4555-8555-555555555555","66666666-6666-4666-8666-666666666666"];
+const [U, P, T1, T2] = ["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","11111111-1111-4111-8111-111111111111","33333333-3333-4333-8333-333333333333","44444444-4444-4444-8444-444444444444"];
 const tk = (id, state) => ({ id, projectId: P, title: "T", description: "", state, version: 1, createdBy: U, createdAt: 1, updatedAt: 1, epicId: null, trashedAt: null, convertedToEpicId: null, responsibleUserId: null, approvedRequirementRevisionId: null, approvedTechnicalDesignRevisionId: null, requirementApprovedBy: null, requirementApprovedAt: null });
 const pCell = mkCell({ projects: [{ id: P, slug: "c", name: "C", repositoryUrl: "https://f/o/c.git", defaultBranch: "main", actorTemplatePath: ".kabiro/actor-template.json", createdAt: 1, updatedAt: 1, desktopBackgroundKey: "seaport-at-sunrise" }], memberships: [] });
 await assert.rejects(optimisticSetProjectBackground(pCell, { projectId: P, desktopBackgroundKey: "the-harvesters" }, async () => { await Bun.sleep(0); assert.equal(untrack(pCell.data)?.projects[0]?.desktopBackgroundKey, "the-harvesters"); throw new CommandError("conflict", "Save rejected"); }), /Save rejected/);
 await Bun.sleep(0); flush(); assert.equal(untrack(pCell.data)?.projects[0]?.desktopBackgroundKey, "seaport-at-sunrise"); pCell.dispose();
 const bCell = mkCell({ activeTickets: [tk(T1, "inbox"), tk(T2, "ready")], historyTickets: [], prerequisiteTickets: [], epics: [], dependencies: [] });
 await assert.rejects(optimisticMoveTicket(bCell, { projectId: P, ticketId: T1, expectedVersion: 1, state: "ready" }, async () => { await Bun.sleep(0); assert.equal(untrack(bCell.data)?.activeTickets[0]?.state, "ready"); throw new CommandError("conflict", "Conflict"); }), /Conflict/);
-await Bun.sleep(0); flush(); assert.equal(untrack(bCell.data)?.activeTickets[0]?.state, "inbox");
-await mutateBoardDependency(bCell, "add", { projectId: P, ticketId: T1, prerequisiteId: T2, expectedVersion: 1 }, { add: async (i) => ({ dependency: { projectId: P, ticketId: i.ticketId, prerequisiteId: i.prerequisiteId, createdBy: U, createdAt: 2 }, version: 2 }) });
-flush(); await assert.rejects(mutateBoardDependency(bCell, "add", { projectId: P, ticketId: T2, prerequisiteId: T1, expectedVersion: 1 }), /cycle/); bCell.dispose();
-const oCell = mkCell({ pages: [{ id: K1, projectId: P, parentId: null, title: "1", icon: null, sortOrder: 0, version: 1 }, { id: K2, projectId: P, parentId: null, title: "2", icon: null, sortOrder: 1, version: 1 }] });
-const pgCell = mkCell(null);
-await assert.rejects(optimisticMoveKnowledgePage(oCell, pgCell, { projectId: P, pageId: K2, parentId: null, beforeId: K1, expectedVersion: 1 }, async () => { await Bun.sleep(0); assert.equal(untrack(oCell.data)?.pages[1]?.sortOrder, 0); throw new Error("Move failed"); }), /Move failed/);
-await Bun.sleep(0); flush(); assert.equal(untrack(oCell.data)?.pages[1]?.sortOrder, 1); oCell.dispose(); pgCell.dispose();
-const preloads = createPreloadStore(); preloads.seed("k:a", { id: "a", cached: true });
+await Bun.sleep(0); flush(); assert.equal(untrack(bCell.data)?.activeTickets[0]?.state, "inbox"); bCell.dispose();
 const gates = new Map(), sigs = []; let calls = 0, mode = "gate", q, setScope, proj, setRows;
 const dispose = createRoot((end) => {
-  const provided = KabiroReads({ value: createKabiroReadsContext({ userId: () => "u1", preloads }), get children() {
+  const provided = KabiroReads({ value: createKabiroReadsContext({ userId: () => "u1" }), get children() {
     const [scope, us] = createSignal("a"), [rows, ur] = createSignal([{ id: "r1", title: "A" }, { id: "r2", title: "B" }]);
     [setScope, setRows, proj] = [us, ur, createKeyedListProjection(rows)];
-    q = createAsyncRead({ scope, preloadKey: (id) => "k:" + id, readSource: (id) => ({ projectId: id, scope: "inputs", resourceId: id }), fallbackError: "F", fetch: async (id, signal) => {
+    q = createAsyncRead({ scope, initialData: (id) => (id === "a" ? { id: "a", cached: true } : undefined), readSource: (id) => ({ projectId: id, scope: "inputs", resourceId: id }), fallbackError: "F", fetch: async (id, signal) => {
       const n = ++calls; sigs.push({ id, signal });
       if (mode === "error") throw new Error("Boom");
       if (mode === "401") throw new CommandError("unauthenticated", "Expired");
@@ -195,38 +188,11 @@ try {
   const [r0, r1] = [untrack(() => proj[0]), untrack(() => proj[1])];
   setRows([{ id: "r1", title: "A" }, { id: "r2", title: "B2" }]); flush();
   assert.equal(untrack(() => proj[0]), r0); assert.equal(untrack(() => proj[1]), r1); assert.equal(untrack(() => proj[1].title), "B2");
-} finally { dispose(); preloads.clear(); }`,
+} finally { dispose(); }`,
       ],
       { stdout: "pipe", stderr: "pipe" },
     );
     const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
     expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
-  });
-
-  test("createPreloadStore hands off once, deduplicates active preloads, and swallows errors", async () => {
-    const prev = globalThis.window;
-    Object.defineProperty(globalThis, "window", { value: {}, configurable: true, writable: true });
-    try {
-      const store = createPreloadStore();
-      let calls = 0;
-      await store.preload("inbox:main", async () => ({ n: ++calls }));
-      await store.preload("inbox:main", async () => ({ n: ++calls }));
-      expect([
-        calls,
-        store.has("inbox:main"),
-        store.takeSync("inbox:main"),
-        store.has("inbox:main"),
-      ]).toEqual([1, true, { n: 1 }, false]);
-      await store.preload("broken:key", async () => {
-        throw new Error("404");
-      });
-      expect(store.has("broken:key")).toBe(false);
-    } finally {
-      Object.defineProperty(globalThis, "window", {
-        value: prev,
-        configurable: true,
-        writable: true,
-      });
-    }
   });
 });

@@ -154,10 +154,7 @@ func TestPersonalAndParentGitSecurityLifecycleAndIntegration(t *testing.T) {
 	t.Setenv("KABIRO_CONNECTOR_TOKEN", "secret")
 	t.Setenv("GIT_DIR", "/evil")
 	joined := strings.Join(hardenedGitEnv(false), "\n")
-	cred, cleanup, err := commitGitEnvironment(protocol.Message{Username: "u", Password: "p"})
-	testutil.Must(t, err)
-	defer cleanup()
-	testutil.Check(t, !strings.Contains(joined, "secret") && !strings.Contains(joined, "GIT_DIR=") && strings.Contains(strings.Join(cred, "\n"), "GIT_ASKPASS=") && ValidGitBranchName("feat/ok_1.0") && !ValidGitBranchName("a..b"), "env/branch")
+	testutil.Check(t, !strings.Contains(joined, "secret") && !strings.Contains(joined, "GIT_DIR=") && ValidGitBranchName("feat/ok_1.0") && !ValidGitBranchName("a..b"), "env/branch")
 
 	pws, pmsg := commitRepository(t)
 	premote := ownedTempDir(t, "kabiro-push-")

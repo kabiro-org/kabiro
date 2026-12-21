@@ -6,7 +6,11 @@ import { ticket } from "#db/schema";
 import { appendTicketAuthoringIn } from "#db/ticket-authoring";
 import { attachmentIDs, attachmentMarkdown } from "#domain/conversation";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
-import { prepareBuildRunIn } from "../../apps/kabiro/src/agents/agent/prepare-run";
+import {
+  prepareBuildRun,
+  prepareBuildRunIn,
+  prepareReviewRun,
+} from "../../apps/kabiro/src/agents/agent/prepare-run";
 import { createVisualReviewController } from "../../apps/kabiro/src/coding/review/controller";
 import { createReviewMedia } from "../../apps/kabiro/src/coding/review/media";
 import { createAttachmentRoutes } from "../../apps/kabiro/src/planning/attachments/routes";
@@ -17,13 +21,12 @@ import {
 import { createAttachmentTools } from "../../apps/kabiro/src/planning/attachments/tools";
 import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
 import { attachmentReferenceCases, ownedBrowserJPEG } from "../fixtures/attachment-files";
-import { candidateReviewFixture } from "../fixtures/candidate-review";
-import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import * as h from "../fixtures/integration-helpers";
 import { memoryPrivateObjects } from "../fixtures/private-objects";
 import { fixtureValue } from "../fixtures/value";
 
-const { uid, withEnv, withOwnedResource, seedMember, seedUser } = h;
+const { uid, withEnv, withTestDb, seedMember, seedTicketWorkspace, seedUser } = h;
+const buildModelID = process.env["KABIRO_AGENT_MODEL_ID"] ?? "kabiro-coding-model";
 const enc = (t: string) => new TextEncoder().encode(t);
 const decodeText = async (d: Uint8Array) => ({ text: new TextDecoder().decode(d), previews: [] });
 const rejects = (p: Promise<unknown> | (() => unknown), status: number) =>
@@ -32,8 +35,9 @@ const rejects = (p: Promise<unknown> | (() => unknown), status: number) =>
 test(
   "Attachment functions, publication, cross-project isolation, pinning, revocation, and sweep",
   () =>
-    withOwnedResource(fixture, async (f) => {
-      const sql = f.database.client;
+    withTestDb(async (database) => {
+      const f = await seedTicketWorkspace(database);
+      const sql = database.client;
       const objects = memoryPrivateObjects();
       let failDelete = false;
       const store = createAttachmentStore(
@@ -203,17 +207,30 @@ test(
 test(
   "Review evidence isolation, feedback image previews, message byte limit & storage verification",
   () =>
-    withOwnedResource(candidateReviewFixture, async (f) => {
-      const sql = f.database.client;
-      const review = createVisualReviewController(f.database);
+    withTestDb(async (database) => {
+      const f = await seedTicketWorkspace(database, {
+        repositoryUrl: "https://owned-build.kabiro.invalid/owned/review.git",
+      });
+      const sql = database.client;
+      await prepareBuildRun(
+        database,
+        f.changeID,
+        f.userID,
+        { kind: "change-start", commandId: uid() },
+        { model: buildModelID },
+      );
+      const [commit, reviewID] = [h.sha("d"), uid()];
+      await sql`UPDATE kabiro.ticket SET head_sha=${commit}, delivery_state='verifying', updated_at=now() WHERE id=${f.changeID}`;
+      await sql`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,pr_number,action_run_id,created_by,state,summary,completed_at,review_id,review_state) VALUES(${uid()},${f.changeID},${commit},1,1,${f.userID},'succeeded','Owned exact CI',now(),${reviewID},'pending')`;
+      const review = createVisualReviewController(database);
       const jpeg = new Uint8Array(Buffer.from(ownedBrowserJPEG, "base64"));
       const orig = memoryPrivateObjects();
-      const store = createAttachmentStore(f.database, orig, async (d) =>
+      const store = createAttachmentStore(database, orig, async (d) =>
         d[0] === 0xff
           ? { text: "", previews: [{ name: "Image", mediaType: "image/jpeg", data: jpeg }] }
           : decodeText(d),
       );
-      const tools = createAttachmentTools(f.database, store);
+      const tools = createAttachmentTools(database, store);
       const up = async (
         name: string,
         b: Uint8Array,
@@ -234,70 +251,87 @@ test(
       const comment = (kind: "comment" | "thread", body: string) =>
         review.create(f.changeID, f.userID, { commandId: uid(), kind, body });
 
-      const current = await up("current.txt", enc("Owned exact evidence"));
-      await comment("comment", `Evidence for ${f.commit}.\n${attachmentMarkdown(current)}`);
-      const active = await f.activeReview();
       try {
-        expect(
-          JSON.stringify(
-            await tools.call(active.id, { name: "attachment_read", arguments: { id: current.id } }),
-          ),
-        ).toContain("Owned exact evidence");
+        const current = await up("current.txt", enc("Owned exact evidence"));
+        await comment("comment", `Evidence for ${commit}.\n${attachmentMarkdown(current)}`);
+        const preparedReview = await prepareReviewRun(
+          database,
+          f.changeID,
+          reviewID,
+          f.userID,
+          async () => ({ modelId: buildModelID }),
+        );
+        preparedReview.run.attemptId = f.attemptID;
+        activeRuns.start(preparedReview.run);
+        await sql`UPDATE kabiro.ticket SET opencode_session_id=${preparedReview.intent.sessionID}, delivery_state='reviewing', updated_at=now() WHERE id=${f.changeID}`;
+        await sql`UPDATE kabiro.verification SET review_state='running', updated_at=now() WHERE review_id=${reviewID}`;
+        try {
+          expect(
+            JSON.stringify(
+              await tools.call(preparedReview.run.id, {
+                name: "attachment_read",
+                arguments: { id: current.id },
+              }),
+            ),
+          ).toContain("Owned exact evidence");
+        } finally {
+          activeRuns.finish(preparedReview.run.id);
+        }
+        await sql`UPDATE kabiro.ticket SET delivery_state='ready' WHERE id=${f.ticketID}`;
+
+        const img = await up("negative.jpg", jpeg, "image/jpeg");
+        const thread = await comment("thread", `Do NOT copy.\n\n${attachmentMarkdown(img)}`);
+        const view = await review.get(f.changeID, f.userID);
+        const fb = [
+          {
+            id: fixtureValue(thread.feedbackId, "fb"),
+            version: fixtureValue(
+              view.feedback.find((i) => i.id === thread.feedbackId),
+              "fb",
+            ).version,
+          },
+        ];
+        const corr = await review.dispatch(
+          f.changeID,
+          f.userID,
+          { commandId: uid(), feedback: fb },
+          async (tx, text, commandId) => {
+            const prepared = await prepareBuildRunIn(
+              database,
+              tx,
+              f.changeID,
+              f.userID,
+              { kind: "change-prompt", commandId, text },
+              { model: buildModelID },
+            );
+            activeRuns.start(prepared.run);
+            return prepared.run.id;
+          },
+        );
+        const turnId = fixtureValue(corr.turnId, "turnId");
+        try {
+          expect(
+            (
+              await tools.call(turnId, { name: "attachment_read", arguments: { id: img.id } })
+            ).content.some((p) => p.type === "image" && p.data === ownedBrowserJPEG),
+          ).toBe(true);
+        } finally {
+          activeRuns.finish(turnId);
+        }
+
+        const [f1, f2] = await Promise.all(
+          ["a.txt", "b.txt"].map(async (n) => attachmentMarkdown(await up(n, enc("AB")))),
+        );
+        await withEnv({ KABIRO_ATTACHMENT_MESSAGE_BYTES: "3" }, () =>
+          rejects(comment("thread", `${f1}\n\n${f2}`), 409),
+        );
+
+        const recID = uid();
+        await sql`INSERT INTO kabiro.review_media(id,ticket_id,review_id,kind,commit_sha,state) VALUES(${recID},${f.ticketID},${reviewID},'recording',${commit},'intended')`;
+        await createReviewMedia(database, orig).publish(recID, enc("Retained video bytes"), 500);
       } finally {
-        activeRuns.finish(active.id);
+        activeRuns.clearProject(f.projectID);
       }
-      await sql`UPDATE kabiro.ticket SET delivery_state='ready' WHERE id=${f.ticketID}`;
-
-      const img = await up("negative.jpg", jpeg, "image/jpeg");
-      const thread = await comment("thread", `Do NOT copy.\n\n${attachmentMarkdown(img)}`);
-      const view = await review.get(f.changeID, f.userID);
-      const fb = [
-        {
-          id: fixtureValue(thread.feedbackId, "fb"),
-          version: fixtureValue(
-            view.feedback.find((i) => i.id === thread.feedbackId),
-            "fb",
-          ).version,
-        },
-      ];
-      const corr = await review.dispatch(
-        f.changeID,
-        f.userID,
-        { commandId: uid(), feedback: fb },
-        async (tx, text, commandId) => {
-          const prepared = await prepareBuildRunIn(
-            f.database,
-            tx,
-            f.changeID,
-            f.userID,
-            { kind: "change-prompt", commandId, text },
-            { model: buildModelID },
-          );
-          activeRuns.start(prepared.run);
-          return prepared.run.id;
-        },
-      );
-      const turnId = fixtureValue(corr.turnId, "turnId");
-      try {
-        expect(
-          (
-            await tools.call(turnId, { name: "attachment_read", arguments: { id: img.id } })
-          ).content.some((p) => p.type === "image" && p.data === ownedBrowserJPEG),
-        ).toBe(true);
-      } finally {
-        activeRuns.finish(turnId);
-      }
-
-      const [f1, f2] = await Promise.all(
-        ["a.txt", "b.txt"].map(async (n) => attachmentMarkdown(await up(n, enc("AB")))),
-      );
-      await withEnv({ KABIRO_ATTACHMENT_MESSAGE_BYTES: "3" }, () =>
-        rejects(comment("thread", `${f1}\n\n${f2}`), 409),
-      );
-
-      const recID = uid();
-      await sql`INSERT INTO kabiro.review_media(id,ticket_id,review_id,kind,commit_sha,state) VALUES(${recID},${f.ticketID},${f.reviewID},'recording',${f.commit},'intended')`;
-      await createReviewMedia(f.database, orig).publish(recID, enc("Retained video bytes"), 500);
     }),
   30_000,
 );

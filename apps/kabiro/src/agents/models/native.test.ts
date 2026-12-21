@@ -6,7 +6,6 @@ import { model as openaiResp } from "@opencode/ai/providers/openai/responses";
 import { z } from "zod";
 import { type ModelConnectionView, modelProvider } from "#domain/models";
 import { runtimeModelToken } from "#domain/runtime";
-import { fakeResponsesOutput } from "../../../../../test/fixtures/fake-openai-responses";
 import {
   chatCompletionResponse,
   uid,
@@ -113,13 +112,25 @@ const anthEvents = (model: string, toolJson?: string) =>
   ].map(([ev, d]) => `event: ${ev}\ndata: ${JSON.stringify(d)}\n\n`);
 
 const okArgs = JSON.stringify({ verified: true, value: "kabiro-connection-ok" });
-const callItem = (args = okArgs) => ({
-  id: "i1",
-  call_id: "c1",
-  type: "function_call" as const,
-  name: "kabiro_connection_probe",
-  arguments: args,
-});
+const fakeResponsesOutput = (args = okArgs) => {
+  const item = {
+    id: "i1",
+    call_id: "c1",
+    type: "function_call" as const,
+    name: "kabiro_connection_probe",
+    arguments: args,
+  };
+  const events = [
+    { type: "response.created", response: { id: "resp_kabiro_controlled" } },
+    { type: "response.output_item.added", output_index: 0, item: { ...item, arguments: "" } },
+    { type: "response.function_call_arguments.delta", item_id: item.id, delta: item.arguments },
+    { type: "response.output_item.done", output_index: 0, item },
+    { type: "response.completed", response: { id: "resp_kabiro_controlled", output: [item] } },
+  ];
+  return new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""), {
+    headers: { "content-type": "text/event-stream; charset=utf-8" },
+  });
+};
 const runAgent = (
   model: LanguageModel,
   opts?: Partial<Parameters<typeof ep.runModelLoop>[0]>,
@@ -472,7 +483,7 @@ test("model probe: OpenAI/Anthropic/DeepSeek flows, usage accounting, cancellati
   };
 
   const oai = serve(() => {
-    const res = fakeResponsesOutput(callItem());
+    const res = fakeResponsesOutput();
     res.headers.set("x-ratelimit-limit-tokens", "30000");
     return res;
   });
@@ -501,9 +512,7 @@ test("model probe: OpenAI/Anthropic/DeepSeek flows, usage accounting, cancellati
   expect([r2.status, r2.toolCall, r2.structuredOutput]).toEqual(["ready", true, true]);
 
   const badArg = serve(() =>
-    fakeResponsesOutput(
-      callItem(JSON.stringify({ verified: false, value: "kabiro-connection-ok" })),
-    ),
+    fakeResponsesOutput(JSON.stringify({ verified: false, value: "kabiro-connection-ok" })),
   );
   expect(
     (

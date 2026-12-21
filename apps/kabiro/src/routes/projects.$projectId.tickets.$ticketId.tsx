@@ -10,7 +10,7 @@ import {
 import { latestAgentToolActivity } from "../app/desktop/kabiro-agent-state";
 import { t } from "../app/i18n/client";
 import { isUuid } from "../app/navigation/params";
-import { preloadTicket, routeHead } from "../app/navigation/route-helpers";
+import { routeHead } from "../app/navigation/route-helpers";
 import { definePanel } from "../app/ui/feedback";
 import { openLocalConnect } from "../coding/workspace/client";
 import { TicketAttentionControls } from "../planning/inbox/ticket-people";
@@ -271,8 +271,5 @@ export const Route = createFileRoute("/projects/$projectId/tickets/$ticketId")({
   staticData: { view: "ticket" },
   head: ({ params }) =>
     routeHead(isUuid(params.ticketId) ? ticketReference(params.ticketId) : "Ticket"),
-  loader: ({ context, params }) => {
-    if (context.sessionUserId) preloadTicket(context.preloads, params.projectId, params.ticketId);
-  },
   component: TicketRouteView,
 });

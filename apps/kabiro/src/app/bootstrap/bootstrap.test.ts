@@ -134,8 +134,7 @@ test.each([
   }
 });
 
-test("seedBootstrapPlanningCache hydrates planning queries synchronously without mount double-fetch", async () => {
-  const planningQueriesPath = new URL("../realtime/planning-queries.ts", import.meta.url).pathname;
+test("createAsyncRead initialData hydrates planning queries synchronously without mount double-fetch", async () => {
   const readsPath = new URL("../realtime/reads.ts", import.meta.url).pathname;
   const child = Bun.spawn(
     [
@@ -146,14 +145,11 @@ test("seedBootstrapPlanningCache hydrates planning queries synchronously without
       `
         import assert from "node:assert/strict";
         import { createRenderEffect, createRoot, createSignal, flush, untrack } from "solid-js";
-        import { seedBootstrapPlanningPreloads } from ${JSON.stringify(planningQueriesPath)};
         import {
           createAsyncRead,
           createKabiroReadsContext,
-          createPreloadStore,
           KabiroReads,
           SYSTEM_SCOPE_PROJECT_ID,
-          toPlanningResult,
         } from ${JSON.stringify(readsPath)};
 
         globalThis.document = { hidden: false, addEventListener() {}, removeEventListener() {} };
@@ -193,34 +189,28 @@ test("seedBootstrapPlanningCache hydrates planning queries synchronously without
 
         let projectFetches = 0;
         let boardFetches = 0;
-        const preloads = createPreloadStore();
-        seedBootstrapPlanningPreloads(preloads, USER, initialProjects, initialBoard);
 
         let ctx;
         const dispose = createRoot((end) => {
           const [projectId, setProjectId] = createSignal(undefined);
           const provided = KabiroReads({
-            value: createKabiroReadsContext({ userId: () => USER, preloads }),
+            value: createKabiroReadsContext({ userId: () => USER }),
             get children() {
               const pq = createAsyncRead({
                 scope: () => SYSTEM_SCOPE_PROJECT_ID,
                 readSource: () => ({ projectId: SYSTEM_SCOPE_PROJECT_ID, scope: "projects", resourceId: SYSTEM_SCOPE_PROJECT_ID }),
-                preloadKey: () => "planning:projects:" + USER,
+                initialData: () => initialProjects,
                 fetch: async () => { projectFetches++; return initialProjects; },
                 fallbackError: "err",
               });
               const bq = createAsyncRead({
                 scope: () => (projectId() ? { projectId: projectId(), activeLimit: 201, historyLimit: 51 } : undefined),
                 readSource: (t) => ({ projectId: t.projectId, scope: "planning", resourceId: t.projectId }),
-                preloadKey: (t) => "planning:board:" + USER + ":" + t.projectId,
+                initialData: (t) => (t.projectId === initialBoard.projectId ? initialBoard.board : undefined),
                 fetch: async () => { boardFetches++; return initialBoard.board; },
                 fallbackError: "err",
               });
-              ctx = {
-                projects: toPlanningResult(pq, () => true, (s) => s.projects),
-                board: { tickets: toPlanningResult(bq, () => Boolean(projectId()), (s) => s.activeTickets) },
-                setProjectId,
-              };
+              ctx = { pq, bq, setProjectId };
               return null;
             },
           });
@@ -230,21 +220,21 @@ test("seedBootstrapPlanningCache hydrates planning queries synchronously without
         flush();
 
         try {
-          assert.deepEqual(untrack(ctx.projects.data)?.map((p) => p.id), [PROJ_A]);
-          assert.equal(untrack(ctx.projects.loading), false);
+          assert.deepEqual(untrack(ctx.pq.data)?.projects.map((p) => p.id), [PROJ_A]);
+          assert.equal(untrack(ctx.pq.loading), false);
 
           ctx.setProjectId(PROJ_A);
           flush();
           await Bun.sleep(15);
           flush();
 
-          assert.deepEqual(untrack(ctx.board.tickets.data)?.map((t) => t.id), [T1]);
-          assert.equal(untrack(ctx.board.tickets.loading), false);
+          assert.deepEqual(untrack(ctx.bq.data)?.activeTickets.map((t) => t.id), [T1]);
+          assert.equal(untrack(ctx.bq.loading), false);
           assert.equal(projectFetches, 0);
           assert.equal(boardFetches, 0);
 
-          ctx.projects.retry();
-          ctx.board.tickets.retry();
+          ctx.pq.reload();
+          ctx.bq.reload();
           await Bun.sleep(15);
           flush();
           assert.equal(projectFetches, 1);

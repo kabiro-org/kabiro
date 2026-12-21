@@ -110,8 +110,7 @@ function createAgentCandidates(
             authorEmail: "kabiro@localhost",
             branch: row.branchName,
             repositoryURL: substrateRepositoryCloneURL(row.repositoryURL, row.workspaceSpec),
-            username: process.env["KABIRO_FORGEJO_OWNER"] ?? "kabiro",
-            password: process.env["KABIRO_FORGEJO_TOKEN"] ?? "",
+            binding: row.workspaceSpec,
           },
         );
         const [committed] = await database.db

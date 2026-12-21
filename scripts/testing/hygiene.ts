@@ -248,26 +248,34 @@ async function checkBoundaries(v: string[]) {
     if (!existsSync(resolve(root, f))) v.push(`stale heavyUnitFiles: ${f}`);
 
   const unitGlobs = "{apps,packages}/**/*.test.{ts,tsx}";
-  const [units, starter, goFiles, dockers, ints, specs, browserSupport, sql] = await Promise.all([
-    Promise.all(
-      [unitGlobs, "scripts/**/*.test.ts", "deploy/theia-ide/test/**/*.test.ts"].map(glob),
-    ).then((a) => a.flat()),
-    glob("templates/starter-app/src/**/*.{ts,tsx}").then((a) => a.filter((f) => !isTestOrGen(f))),
-    glob("services/**/*.go").then((a) => a.filter((f) => !f.endsWith("_test.go"))),
-    glob("deploy/**/Dockerfile"),
-    glob("test/integration/**/*.test.ts"),
-    glob("test/browser/**/*.spec.ts"),
-    glob("test/browser/support/**/*.ts"),
-    glob("packages/db/native/*.sql"),
-  ]);
+  const [units, fixtures, starter, goFiles, dockers, ints, specs, browserSupport, sql] =
+    await Promise.all([
+      Promise.all(
+        [unitGlobs, "scripts/**/*.test.ts", "deploy/theia-ide/test/**/*.test.ts"].map(glob),
+      ).then((a) => a.flat()),
+      glob("test/fixtures/**/*.ts"),
+      glob("templates/starter-app/src/**/*.{ts,tsx}").then((a) => a.filter((f) => !isTestOrGen(f))),
+      glob("services/**/*.go").then((a) => a.filter((f) => !f.endsWith("_test.go"))),
+      glob("deploy/**/Dockerfile"),
+      glob("test/integration/**/*.test.ts"),
+      glob("test/browser/**/*.spec.ts"),
+      glob("test/browser/support/**/*.ts"),
+      glob("packages/db/native/*.sql"),
+    ]);
   for (const [list, label] of [
     [units, "unit test"],
+    [fixtures, "fixture"],
     [starter, "starter"],
     [dockers, "Dockerfile"],
   ] as const)
     if (!list.length) v.push(`${label} check scanned 0 files`);
 
   for (const e of await load(units)) apply(e.file, e.clean, UNIT_RULES, v);
+  for (const { file, source, clean } of await load(fixtures)) {
+    apply(file, clean, UNIT_RULES, v);
+    const lines = source.split("\n").length;
+    if (lines > MAX_TS_FILE_LINES) v.push(`fixture LOC > ${MAX_TS_FILE_LINES} (${lines}): ${file}`);
+  }
   for (const { file, source } of await load(starter)) checkFileAst(file, source, false, v);
   for (const { file, source, clean } of await load(goFiles)) {
     const lines = source.split("\n").length;

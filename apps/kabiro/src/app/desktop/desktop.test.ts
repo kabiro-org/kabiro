@@ -9,7 +9,7 @@ import { createWorkspaceState } from "../../coding/workspace/state";
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
 import { buildPersonalThreadItems, resolveChatHeaderIdentity } from "./assistant-presentation";
 import { createBoardProjection } from "./board-projection";
-import { createConversationSelection, createConversationState } from "./conversation-state";
+import { conversationScopeKey, createConversationState } from "./conversation-state";
 import {
   type ChatTarget,
   closePane,
@@ -72,29 +72,26 @@ describe("desktop state", () => {
     withRoot(() => {
       const [project, setProject] = createSignal<string | undefined>("p1");
       const [ticket, setTicket] = createSignal<string | undefined>(undefined);
-      const selection = createConversationSelection("u1", project, ticket);
+      const [view, setView] = createSignal<ConversationView | undefined>(undefined);
+      const scopeKey = () => conversationScopeKey(project(), ticket());
       const state = createConversationState({
-        projectID: project,
-        ticketID: ticket,
-        selection,
+        scopeKey,
+        current: view,
+        setCurrent: setView,
         onEntry: noop,
       });
       const projView = makeConv();
       state.publish(projView);
-      expect([state.current(), selection.isReady()]).toEqual([projView, true]);
+      expect(state.current()).toEqual(projView);
 
       setTicket("t1");
       flush();
-      expect(state.current()).toBeUndefined();
+      expect(scopeKey()).toBe("assistant:p1:t1:original");
       const ticketView = makeConv({ ticketId: "t1" });
       state.publish(ticketView);
       expect(state.current()).toEqual(ticketView);
 
-      setTicket(undefined);
-      flush();
-      expect(state.current()).toEqual(projView);
-
-      const scope = selection.key();
+      const scope = scopeKey();
       state.publishProvisionalUserMessage(scope, {
         commandId: "c1",
         text: "Hi",
@@ -123,7 +120,7 @@ describe("desktop state", () => {
       detach();
       setProject("p2");
       flush();
-      expect(state.current()).toBeUndefined();
+      expect(scopeKey()).toBe("assistant:p2:t1:original");
     });
   });
 
@@ -470,7 +467,7 @@ describe("desktop state", () => {
         },
         agentState: { resetAgentView: noop },
         resetKnowledge: noop,
-        clearInboxNavigation: noop,
+        abortInboxNav: noop,
         setInboxFeedbackID: noop,
         refreshTicketDetail: async () => undefined,
         refreshConversation: async () => undefined,
@@ -500,26 +497,25 @@ describe("desktop state", () => {
       d.reject(new Error("stale"));
       expect([await p, cmds.error()]).toEqual([{ ok: false }, ""]);
 
-      const empty = { data: () => [], loading: () => false, error: () => undefined, retry: noop };
       const [ticketLimit] = createSignal(200);
       const [historyLimit] = createSignal(50);
       const proj = createBoardProjection({
         changes: () => [] as never,
-        dependencies: {
-          ...empty,
-          data: () => [{ ticketId: "next", prerequisiteId: "pre" }] as never,
-        },
         attempts: () => [],
-        projects: empty as never,
         selectedProjectID: () => undefined,
-        tickets: { ...empty, data: () => [{ id: "pre", title: "First", state: "inbox" }] as never },
-        ticketLimit,
-        history: empty as never,
-        historyLimit,
-        prerequisiteTickets: empty as never,
-        trashTickets: empty as never,
+        planning: {
+          projects: () => [],
+          tickets: () => [{ id: "pre", title: "First", state: "inbox" }],
+          history: () => [],
+          prerequisiteTickets: () => [],
+          epics: () => [],
+          dependencies: () => [{ ticketId: "next", prerequisiteId: "pre" }],
+          ticketLimit,
+          historyLimit,
+          boardQuery: { loading: () => false },
+        } as never,
+        trashTickets: () => [],
         detail: () => undefined,
-        epics: empty as never,
         boardHistoryOpen: () => false,
       });
       expect(proj.blockersFor("next")[0]?.title).toBe("First");

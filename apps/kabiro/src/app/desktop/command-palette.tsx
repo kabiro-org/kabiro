@@ -259,7 +259,7 @@ function buildEntries(props: Props, shell: DesktopShellContextValue): Entry[] {
           run: () => workspaceActions.selectTicket(tk.id, false, true, true),
         };
       }),
-    ...(planning.projects.data() ?? [])
+    ...(planning.projects() ?? [])
       .filter((p) => p.id !== project?.id)
       .map(
         (p): Entry => ({

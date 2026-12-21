@@ -34,13 +34,12 @@ export function createAssistantPresentation(deps: {
     detail,
     board,
     windowState,
-    conversationSelection,
+    conversationScopeKey,
     conversationState,
     assistantPending,
   } = deps.core;
   const { agentState } = deps;
   const conversation = conversationState.current;
-  const assistantKey = conversationSelection.key;
 
   const selectedChange = () =>
     store.selectedTicketID ? board.changeFor(store.selectedTicketID) : undefined;
@@ -48,13 +47,13 @@ export function createAssistantPresentation(deps: {
     const id = assistantTicketID();
     return id ? board.changeFor(id) : undefined;
   };
-  const conversationMode = (): ConversationMode => {
-    if (!assistantTicketID()) return "plan";
-    const conv = conversation();
-    return conv?.mode === "build"
-      ? "build"
-      : assistantContext({ ticketChangeId: threadChange()?.id });
-  };
+  const conversationMode = (): ConversationMode =>
+    !assistantTicketID()
+      ? "plan"
+      : conversation()?.mode === "build"
+        ? "build"
+        : assistantContext({ ticketChangeId: threadChange()?.id });
+
   const interviewAnswers = createMemo(() => {
     const answers = new Map<string, { summary: string; selectedOptionIds: readonly string[] }>();
     for (const e of conversation()?.entries ?? []) {
@@ -71,7 +70,7 @@ export function createAssistantPresentation(deps: {
   });
   const pendingAnswerFor = (qid: string) => {
     const p = store.pendingInterviewAnswer;
-    return p?.key === assistantKey() && p.questionID === qid ? p : undefined;
+    return p?.key === conversationScopeKey() && p.questionID === qid ? p : undefined;
   };
   const currentInterviewQuestion = createMemo(() =>
     unansweredClarification(conversation()?.entries ?? []),
@@ -102,7 +101,7 @@ export function createAssistantPresentation(deps: {
     canPromptBuild: () =>
       conversationMode() === "build" && agentCanRun() && !buildAgentNeedsStart(agentState.agent()),
     pendingInterview: () =>
-      store.pendingInterviewAnswer?.key !== assistantKey() &&
+      store.pendingInterviewAnswer?.key !== conversationScopeKey() &&
       conversationMode() === "plan" &&
       Boolean(currentInterviewQuestion()),
     isInterviewActive(ticketID?: string) {
@@ -151,7 +150,7 @@ export function createAssistantPresentation(deps: {
         ),
       ),
     ),
-    answeredQuestionIDs: () => interviewAnswers(),
+    answeredQuestionIDs: interviewAnswers,
     answerSummary: (id: string) =>
       interviewAnswers().get(id)?.summary ?? pendingAnswerFor(id)?.text,
     selectedOptionIds: (id: string) =>
@@ -190,28 +189,26 @@ export function buildPersonalThreadItems(
       lastRole = "user";
       continue;
     }
-    pendingTools.push(
-      ...msg.tools.map((tool, i): AgentMessage => {
-        const detail =
-          tool.title && tool.filePath && tool.filePath !== tool.title
-            ? `${tool.title} · ${tool.filePath}`
-            : (tool.title ?? tool.filePath);
-        return {
-          id: `${msg.id}:tool:${i}`,
-          role: "tool",
-          text: "",
-          at: msg.createdAt ?? 0,
-          activity: {
-            name: tool.name,
-            status: VALID_TOOL_STATUSES.has(tool.status)
-              ? (tool.status as NonNullable<AgentMessage["activity"]>["status"])
-              : "completed",
-            ...(detail ? { detail } : {}),
-            ...(tool.filePath ? { navigation: { path: tool.filePath } } : {}),
-          },
-        };
-      }),
-    );
+    for (const [i, tool] of msg.tools.entries()) {
+      const detail =
+        tool.title && tool.filePath && tool.filePath !== tool.title
+          ? `${tool.title} · ${tool.filePath}`
+          : (tool.title ?? tool.filePath);
+      pendingTools.push({
+        id: `${msg.id}:tool:${i}`,
+        role: "tool",
+        text: "",
+        at: msg.createdAt ?? 0,
+        activity: {
+          name: tool.name,
+          status: VALID_TOOL_STATUSES.has(tool.status)
+            ? (tool.status as NonNullable<AgentMessage["activity"]>["status"])
+            : "completed",
+          ...(detail ? { detail } : {}),
+          ...(tool.filePath ? { navigation: { path: tool.filePath } } : {}),
+        },
+      });
+    }
     if (msg.text.trim()) {
       const hadTools = pendingTools.length > 0;
       flush();
@@ -228,7 +225,7 @@ export function buildPersonalThreadItems(
   return items;
 }
 
-function codingHeaderIdentity(
+function resolveCodingIdentity(
   companionVisible: boolean,
   sessionTitle?: string | null,
   rawBranch?: string | null,
@@ -273,7 +270,7 @@ export function resolveChatHeaderIdentity(input: {
   if (input.target.kind === "orchestrator")
     return { icon: "agent", title: input.projectName?.trim() || t("desktop.projectAssistant") };
   if (input.target.kind === "coding")
-    return codingHeaderIdentity(input.companionVisible, input.sessionTitle, input.branch);
+    return resolveCodingIdentity(input.companionVisible, input.sessionTitle, input.branch);
   const roleTitle = t(
     input.ticketImplementationSelected ? "desktop.codingAgent" : "desktop.ticketChat",
   );

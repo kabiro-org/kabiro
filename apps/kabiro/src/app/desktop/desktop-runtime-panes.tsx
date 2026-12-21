@@ -101,7 +101,7 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
           throw cause;
         });
         workspaces.update({ ...baseTab, workspaceID: source.workspaceID }, projectID);
-        if (source.workspaceID !== workspaceID) await reads.refreshServerState();
+        if (source.workspaceID !== workspaceID) await reads.refreshLifecycleState();
       },
       () => store.selectedProjectID === projectID,
       `runtime:${target.tabID}`,
@@ -139,7 +139,7 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
         async () => {
           const attempt = await ensureStaging({ data: stagingProjectID });
           workspaces.update({ ...previewTab, attemptID: attempt.id }, projectID);
-          await reads.refreshServerState();
+          await reads.refreshLifecycleState();
         },
         () => store.selectedProjectID === projectID,
         `runtime:${target.tabID}`,
@@ -196,7 +196,7 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
       await withLock(tab.id, async () => {
         const attempt = await ensureStaging({ data: projectID });
         workspaces.update({ ...tab, attemptID: attempt.id }, projectID);
-        await reads.refreshServerState();
+        await reads.refreshLifecycleState();
       });
     },
     ticketPreviewTarget(changeID: string | undefined): TypedRuntimeTarget | undefined {
@@ -362,27 +362,26 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
     presentation,
     commands: { runtimeNavigation },
   } = useDesktopShell();
-  const space = () => windowState.desktopSpace();
 
-  const createPin = (kind: "ide" | "preview") => {
-    const scopeKey = () => {
-      const active = windowState.activeWorkspaceTab();
-      return `${store.selectedProjectID ?? ""}|${presentation.selectedChange()?.id ?? ""}|${active?.view === kind ? active.id : ""}|${space() === "ticket" ? "t" : ""}`;
-    };
-    const [pin, setPin] = createSignal<{ k: string; id: string }>();
-    return {
-      id: () => (pin()?.k === scopeKey() ? pin()?.id : undefined),
-      set: (id: string) => setPin({ k: scopeKey(), id }),
-    };
-  };
-
-  const [idePin, previewPin] = [createPin("ide"), createPin("preview")];
   const [ideFocusLogs, setIDEFocusLogs] = createSignal<{
     id: string;
     process?: string | undefined;
   }>();
   const [ideForced, setIDEForced] = createSignal(false);
-  const hasPreview = () => workspaces.tabs().some((tab) => tab.view === "preview");
+  const [pins, setPins] = createSignal<
+    Record<"ide" | "preview", { k: string; id: string } | undefined>
+  >({ ide: undefined, preview: undefined });
+  const pinScope = (kind: "ide" | "preview") => {
+    const active = windowState.activeWorkspaceTab();
+    return `${store.selectedProjectID ?? ""}|${presentation.selectedChange()?.id ?? ""}|${active?.view === kind ? active.id : ""}|${windowState.desktopSpace() === "ticket" ? "t" : ""}`;
+  };
+  const pinIDFor = (kind: "ide" | "preview") => {
+    const p = pins()[kind];
+    return p?.k === pinScope(kind) ? p.id : undefined;
+  };
+  const setPin = (kind: "ide" | "preview", id: string) =>
+    setPins((prev) => ({ ...prev, [kind]: { k: pinScope(kind), id } }));
+
   const ideMounted = createMemo<boolean>((prev) =>
     Boolean(
       prev ||
@@ -391,114 +390,110 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
         workspaces.tabs().some((c) => c.view === "ide"),
     ),
   );
+  const hasPreview = () => workspaces.tabs().some((tab) => tab.view === "preview");
   const previewMounted = createMemo<boolean>((prev) =>
     Boolean(prev || props.paneVisible("preview") || hasPreview()),
   );
 
   const pickTab = (
     kind: "ide" | "preview",
-    pinned: (t: WorkspaceTab) => boolean,
-    ticket: (t: WorkspaceTab) => boolean,
-    def: (t: WorkspaceTab, pid: string) => boolean,
+    targets: readonly TypedRuntimeTarget[],
+    pinID?: string,
   ) => {
     const tabs = workspaces.tabs().filter((t) => t.view === kind);
     const active = windowState.activeWorkspaceTab();
     const pid = store.selectedProjectID;
-    return (
-      tabs.find(pinned) ??
+    const pinTarget = pinID ? targets.find((c) => c.id === pinID) : undefined;
+    const defaultTarget = targets.find((c) => c.kind === (kind === "ide" ? "personal" : "staging"));
+    const ticketMatch =
+      windowState.desktopSpace() === "ticket"
+        ? kind === "ide"
+          ? (t: WorkspaceTab) =>
+              Boolean(
+                presentation.selectedChange()?.id &&
+                  t.changeID === presentation.selectedChange()?.id,
+              )
+          : (t: WorkspaceTab) =>
+              matchesPreview(
+                t,
+                runtimeNavigation.ticketPreviewTarget(presentation.selectedChange()?.id),
+              )
+        : undefined;
+    const defaultMatch = (t: WorkspaceTab) =>
+      Boolean(
+        pid &&
+          (t.id === defaultTarget?.tabID ||
+            (kind === "ide"
+              ? t.id === `ide:personal:${pid}`
+              : t.id.startsWith(`preview:staging:${pid}`))),
+      );
+    const tab =
+      (pinID
+        ? tabs.find(
+            (t) =>
+              t.id === pinID ||
+              (pinTarget &&
+                (t.id === pinTarget.tabID || (kind === "preview" && matchesPreview(t, pinTarget)))),
+          )
+        : undefined) ??
       (active?.view === kind ? active : undefined) ??
-      (space() === "ticket" ? tabs.find(ticket) : undefined) ??
-      (pid ? (tabs.find((t) => def(t, pid)) ?? tabs[0]) : undefined)
-    );
+      (ticketMatch ? tabs.find(ticketMatch) : undefined) ??
+      tabs.find(defaultMatch) ??
+      tabs[0];
+    const target = !tab
+      ? targets[0]
+      : (targets.find((c) => c.tabID === tab.id) ??
+        targets.find((c) =>
+          kind === "ide"
+            ? (tab.changeID && c.changeId === tab.changeID) ||
+              (tab.workspaceID && c.workspaceId === tab.workspaceID)
+            : matchesPreview(tab, c) ||
+              (c.kind === "staging" && pid && tab.id.startsWith(`preview:staging:${pid}`)),
+        ));
+    return { tab, target };
   };
 
-  const resolvedIDETab = createMemo(() => {
-    const [changeID, pinID] = [presentation.selectedChange()?.id, idePin.id()];
-    const pinT = pinID ? agentState.ideTargets().find((c) => c.id === pinID) : undefined;
-    const personal = agentState.ideTargets().find((c) => c.kind === "personal");
-    return pickTab(
-      "ide",
-      (t) => Boolean(pinID && (t.id === pinT?.tabID || t.id === pinID)),
-      (t) => Boolean(changeID && t.changeID === changeID),
-      (t, pid) => t.id === personal?.tabID || t.id === `ide:personal:${pid}`,
-    );
-  });
-  const resolvedPreviewTab = createMemo(() => {
-    const pinID = previewPin.id();
-    const pinT = pinID ? agentState.previewTargets().find((c) => c.id === pinID) : undefined;
-    const ticketT =
-      space() === "ticket"
-        ? runtimeNavigation.ticketPreviewTarget(presentation.selectedChange()?.id)
-        : undefined;
-    const staging = agentState.previewTargets().find((c) => c.kind === "staging");
-    return pickTab(
-      "preview",
-      (t) => Boolean(pinID && (t.id === pinID || matchesPreview(t, pinT))),
-      (t) => matchesPreview(t, ticketT),
-      (t, pid) => t.id === staging?.tabID || t.id.startsWith(`preview:staging:${pid}`),
-    );
-  });
+  const ide = createMemo(() => pickTab("ide", agentState.ideTargets(), pinIDFor("ide")));
+  const preview = createMemo(() =>
+    pickTab("preview", agentState.previewTargets(), pinIDFor("preview")),
+  );
 
-  const matchedIDE = createMemo(() => {
-    const [tab, targets] = [resolvedIDETab(), agentState.ideTargets()];
-    return !tab
-      ? targets[0]
-      : (targets.find((c) => c.tabID === tab.id) ??
-          targets.find(
-            (c) =>
-              (tab.changeID && c.changeId === tab.changeID) ||
-              (tab.workspaceID && c.workspaceId === tab.workspaceID),
-          ));
-  });
-  const matchedPreview = createMemo(() => {
-    const [tab, targets] = [resolvedPreviewTab(), agentState.previewTargets()];
-    return !tab
-      ? targets[0]
-      : (targets.find((c) => c.tabID === tab.id) ??
-          targets.find(
-            (c) =>
-              (c.attemptId && tab.attemptID === c.attemptId && tab.appChannel === c.appChannel) ||
-              (c.kind === "staging" &&
-                store.selectedProjectID &&
-                tab.id.startsWith(`preview:staging:${store.selectedProjectID}`)),
-          ));
-  });
+  const formatOptions = (
+    targets: readonly TypedRuntimeTarget[],
+    mainKind: "personal" | "staging",
+    mainLabel: TranslationKey,
+  ) =>
+    targets.map((target) => {
+      const changeID =
+        target.changeId ??
+        (target.attemptId
+          ? attempts().find((a) => a.id === target.attemptId)?.changeId
+          : undefined);
+      const ch = changeID ? changes().find((c) => c.id === changeID) : undefined;
+      return {
+        value: target.id,
+        label:
+          target.kind === mainKind
+            ? t(mainLabel)
+            : ch
+              ? `${ticketReference(ch.id)} · ${target.label}`
+              : target.label,
+      };
+    });
 
   const ideOptions = createMemo(() =>
-    agentState.ideTargets().map((target) => {
-      const ch = target.changeId ? changes().find((c) => c.id === target.changeId) : undefined;
-      return {
-        value: target.id,
-        label:
-          target.kind === "personal"
-            ? t("desktop.myWorkspaceMain")
-            : ch
-              ? `${ticketReference(ch.id)} · ${target.label}`
-              : target.label,
-      };
-    }),
+    formatOptions(agentState.ideTargets(), "personal", "desktop.myWorkspaceMain"),
   );
   const previewOptions = createMemo(() =>
-    agentState.previewTargets().map((target) => {
-      const att = target.attemptId ? attempts().find((a) => a.id === target.attemptId) : undefined;
-      const ch = att?.changeId ? changes().find((c) => c.id === att.changeId) : undefined;
-      return {
-        value: target.id,
-        label:
-          target.kind === "staging"
-            ? t("desktop.liveAppMain")
-            : ch
-              ? `${ticketReference(ch.id)} · ${target.label}`
-              : target.label,
-      };
-    }),
+    formatOptions(agentState.previewTargets(), "staging", "desktop.liveAppMain"),
   );
 
   const openPinnedIDE = (target: TypedRuntimeTarget) => {
-    idePin.set(target.id);
-    return runtimeNavigation.openIDETarget(target, {
+    const work = runtimeNavigation.openIDETarget(target, {
       activate: windowState.activeWorkspaceTab()?.view === "ide",
     });
+    setPin("ide", target.id);
+    return work;
   };
 
   return (
@@ -509,12 +504,12 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
         prewarming={ideMounted()}
         mounted={ideMounted()}
         options={ideOptions()}
-        selectedID={matchedIDE()?.id ?? ideOptions()[0]?.value ?? ""}
+        selectedID={ide().target?.id ?? ideOptions()[0]?.value ?? ""}
         onSelect={(id) => {
           const target = agentState.ideTargets().find((c) => c.id === id);
           if (target) void openPinnedIDE(target);
         }}
-        tab={resolvedIDETab()}
+        tab={ide().tab}
         onSwap={windowState.swapPanes}
       >
         <LazyDeveloperIDEWorkspace
@@ -522,10 +517,10 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
           projectID={store.selectedProjectID}
           allowed={permissions.canDevelopProject()}
           preparingSelection={windowState.projectMenuOpen()}
-          workspaceID={resolvedIDETab()?.workspaceID ?? personalWorkspaceID()}
-          preparationFailure={resolvedIDETab()?.preparationFailure}
+          workspaceID={ide().tab?.workspaceID ?? personalWorkspaceID()}
+          preparationFailure={ide().tab?.preparationFailure}
           onRetrySelection={() => {
-            const target = matchedIDE();
+            const target = ide().target;
             if (target) void openPinnedIDE(target);
           }}
           onStartSelection={async () => {
@@ -542,7 +537,7 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
             );
             if (!tabID) return;
             windowState.openBeside("ide", "preview");
-            previewPin.set(tabID);
+            setPin("preview", tabID);
           }}
           navigation={store.ideNavigation}
           onNavigationOutcome={(id, err) => {
@@ -556,7 +551,7 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
             setIDEFocusLogs((cur) => (cur?.id === id ? undefined : cur))
           }
           onSubmitTicket={() => {
-            const change = changes().find((c) => c.id === resolvedIDETab()?.changeID);
+            const change = changes().find((c) => c.id === ide().tab?.changeID);
             if (change) {
               workspaceActions.selectTicket(change.id);
               windowState.dockChat();
@@ -571,22 +566,22 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
         prewarming={hasPreview()}
         mounted={previewMounted()}
         options={previewOptions()}
-        selectedID={matchedPreview()?.id ?? previewOptions()[0]?.value ?? ""}
+        selectedID={preview().target?.id ?? previewOptions()[0]?.value ?? ""}
         onSelect={(id) => {
           const target = agentState.previewTargets().find((c) => c.id === id);
           if (!target) return;
           void runtimeNavigation.openPreviewTarget(target, {
             activate: windowState.activeWorkspaceTab()?.view === "preview",
           });
-          previewPin.set(target.id);
+          setPin("preview", target.id);
         }}
-        tab={resolvedPreviewTab()}
+        tab={preview().tab}
         onSwap={windowState.swapPanes}
       >
         <LazyRuntimeWorkspaceTabs
           projectID={store.selectedProjectID ?? ""}
           tabs={workspaces.tabs()}
-          activeTabID={props.paneVisible("preview") ? resolvedPreviewTab()?.id : undefined}
+          activeTabID={props.paneVisible("preview") ? preview().tab?.id : undefined}
           prewarm={false}
           attempts={attempts()}
           previews={appPreviews()}
