@@ -119,10 +119,14 @@ export function createCandidateReviewController(
     };
     const sha = rev in map ? map[rev] : rev;
     if (!sha) throw new CommandError("conflict", "This review has no previous candidate");
-    const cacheKey = `${scope.repositoryURL}\0${sha}`;
+    const repo = repoOf(scope);
+    const cacheKey = `${repo.owner}/${repo.name}@${sha}`;
     let cached = treeCache.get(cacheKey);
-    if (!cached) {
-      const files: Inventory = await reqForge().listFiles(repoOf(scope), sha);
+    if (cached) {
+      treeCache.delete(cacheKey);
+      treeCache.set(cacheKey, cached);
+    } else {
+      const files: Inventory = await reqForge().listFiles(repo, sha);
       cached = { files, byPath: new Map(files.map((f) => [f.path, f])) };
       if (treeCache.size >= 64) {
         const oldest = treeCache.keys().next().value;
@@ -185,13 +189,9 @@ export function createCandidateReviewController(
       [],
     ];
     const fetched: Array<string | null> = new Array(slice.length).fill(null);
-    await runBounded(
-      slice.map((f, i) => ({ f, i })),
-      5,
-      async ({ f, i }) => {
-        if (f.size <= MAX_FILE_BYTES) fetched[i] = await reqForge().getFile(repo, f.path, rev.sha);
-      },
-    );
+    await runBounded(slice, 8, async (f, i) => {
+      if (f.size <= MAX_FILE_BYTES) fetched[i] = await reqForge().getFile(repo, f.path, rev.sha);
+    });
     for (let i = 0; i < slice.length && matches.length < 100; i++) {
       const f = slice[i];
       if (!f) break;

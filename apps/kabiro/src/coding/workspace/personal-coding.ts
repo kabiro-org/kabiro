@@ -42,6 +42,7 @@ import { createPersonalGit } from "./personal-git";
 
 export type { PersonalCodingView } from "./contracts";
 
+const formBase = { sessionId: z.string().min(1).optional(), formID: z.string().min(1) };
 export const personalCodingPromptInput = z.strictObject({
   text: z.string().trim().min(1).max(32_000),
   mode: z.enum(["build", "plan"]).default("build"),
@@ -53,32 +54,49 @@ export const personalCodingShipInput = z.strictObject({
   title: z.string().trim().min(1).max(180).optional(),
 });
 export const personalCodingFormReplyInput = z.object({
-  sessionId: z.string().min(1).optional(),
-  formID: z.string().min(1),
+  ...formBase,
   answer: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])),
 });
 export const personalCodingFormCancelInput = z.object({
-  sessionId: z.string().min(1).optional(),
-  formID: z.string().min(1),
+  ...formBase,
   message: z.string().max(400).optional(),
 });
 
 type Database = ReturnType<typeof createDatabase>;
 type OpenCodeClient = ReturnType<typeof createAttemptOpenCodeClient>;
 type PersonalGit = ReturnType<typeof createPersonalGit>;
+type GitAction = Parameters<PersonalGit["mutate"]>[2];
+type GitStatus = NonNullable<Awaited<ReturnType<typeof readGitStatus>>>;
+type SessionState = "idle" | "working" | "failed";
 type ViewInput = z.output<typeof personalCodingViewInput>;
+type FormReplyInput = z.output<typeof personalCodingFormReplyInput>;
+type FormCancelInput = z.output<typeof personalCodingFormCancelInput>;
+
+export type ShippedWorkspaceRecord = {
+  projectID: string;
+  userID: string;
+  title: string;
+  branch: string;
+  baseSha: string;
+  commitSha: string;
+  ticketId: string;
+  revisionId: string;
+  canonicalSpec: string;
+  contentDigest: string;
+};
+
+const DEFAULT_MODEL = "kabiro-coding-model";
+const sig = (ms: number) => ({ signal: AbortSignal.timeout(ms) });
+const errMsg = (e: unknown, fallback: string) => (e instanceof Error ? e.message : fallback);
+const allow = (action: string) => ({ action, resource: "*", effect: "allow" as const });
 
 export const sessionPermissionsForMode = (mode: "build" | "plan") =>
   mode === "plan"
     ? [
-        ...["read", "glob", "grep", "list", "question"].map((action) => ({
-          action,
-          resource: "*",
-          effect: "allow" as const,
-        })),
+        ...["read", "glob", "grep", "list", "question"].map(allow),
         { action: "*", resource: "*", effect: "deny" as const },
       ]
-    : [{ action: "*", resource: "*", effect: "allow" as const }];
+    : [allow("*")];
 
 export const offlineWorkspaceState = (state: string | null) =>
   state === "starting" || state === "ready"
@@ -101,15 +119,30 @@ export const parseDirtyFiles = (
           : "modified",
   }));
 
+async function readGitStatus(git: PersonalGit, wsID: string, userID: string) {
+  const raw = await git.read(wsID, userID, undefined, { skipEnrich: true }).catch(() => null);
+  return raw && "files" in raw ? raw : null;
+}
+
+const mutateGit = (
+  git: PersonalGit,
+  wsID: string,
+  userID: string,
+  action: GitAction,
+  payload?: Record<string, unknown>,
+) =>
+  git.mutate(wsID, userID, action, {
+    commandID: crypto.randomUUID(),
+    skipEnrich: true,
+    ...payload,
+  });
+
 export async function readPendingForm(
   client: OpenCodeClient,
   sessionID: string,
 ): Promise<PersonalCodingPendingForm | null> {
   try {
-    for (const form of await client.session.form.list(
-      { sessionID },
-      { signal: AbortSignal.timeout(3_000) },
-    )) {
+    for (const form of await client.session.form.list({ sessionID }, sig(3_000))) {
       const fields = form.fields
         .filter((f) => f.type !== "external" && !f.hidden)
         .map((f): PersonalCodingFormField => {
@@ -128,146 +161,106 @@ export async function readPendingForm(
   return null;
 }
 
+function toPersonalMessage(item: RawOpenCodeMessage): PersonalCodingMessage | null {
+  const ex = extractOpenCodeMessageContent(item);
+  if (!ex) return null;
+  const tools = ex.tools.map(({ name, status, filePath }) =>
+    filePath ? { name, status, title: filePath, filePath } : { name, status },
+  );
+  const raw = ex.textParts.join("\n").trim();
+  const text = ex.role === "user" ? raw : raw || (ex.errorText ? `Error: ${ex.errorText}` : "");
+  if (!text && !tools.length) return null;
+  return {
+    id: item.id,
+    role: ex.role === "user" ? "user" : "assistant",
+    text,
+    tools,
+    createdAt: item.time?.created ?? Date.now(),
+  };
+}
+
 async function readLiveSession(
   client: OpenCodeClient,
-  sessionID: string,
-  fallbackState: "idle" | "working" | "failed",
-  fallbackCheckpoint: string | null,
-) {
+  session: { opencodeSessionId: string; state: SessionState; lastCheckpointTree: string | null },
+): Promise<{ state: SessionState; messages: PersonalCodingMessage[]; checkpoint: string | null }> {
+  const { opencodeSessionId: sessionID, state: fallback, lastCheckpointTree: fallbackCp } = session;
   try {
     const [listed, active] = await Promise.all([
-      client.message.list(
-        { sessionID, limit: 80, order: "desc" },
-        { signal: AbortSignal.timeout(5_000) },
-      ),
-      client.session.active({ signal: AbortSignal.timeout(3_000) }).catch(() => null),
+      client.message.list({ sessionID, limit: 80, order: "desc" }, sig(5_000)),
+      client.session.active(sig(3_000)).catch(() => null),
     ]);
     const messages = (listed.data as unknown as ReadonlyArray<RawOpenCodeMessage>)
-      .flatMap((item): PersonalCodingMessage[] => {
-        const ex = extractOpenCodeMessageContent(item);
-        if (!ex) return [];
-        const tools = ex.tools.map((t) => {
-          const inp =
-            t.input && typeof t.input === "object" ? (t.input as Record<string, unknown>) : null;
-          const filePath =
-            (typeof inp?.["filePath"] === "string" && inp["filePath"]) ||
-            (typeof inp?.["path"] === "string" && inp["path"]) ||
-            undefined;
-          return {
-            name: t.name,
-            status: t.status,
-            ...(filePath ? { title: filePath, filePath } : {}),
-          };
-        });
-        const raw = ex.textParts.join("\n").trim();
-        const text =
-          ex.role === "user" ? raw : raw || (ex.errorText ? `Error: ${ex.errorText}` : "");
-        return text || tools.length
-          ? [
-              {
-                id: item.id,
-                role: ex.role === "user" ? "user" : "assistant",
-                text,
-                tools,
-                createdAt: item.time?.created ?? Date.now(),
-              },
-            ]
-          : [];
-      })
+      .map(toPersonalMessage)
+      .filter((m): m is PersonalCodingMessage => Boolean(m))
       .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))
       .slice(-50);
-    const state =
+    const state: SessionState =
       active === null
-        ? fallbackState
+        ? fallback
         : active[sessionID]
-          ? ("working" as const)
-          : fallbackState === "failed"
-            ? ("failed" as const)
-            : ("idle" as const);
+          ? "working"
+          : fallback === "failed"
+            ? "failed"
+            : "idle";
     return {
       state,
       messages,
-      checkpoint: [...messages].reverse().find((m) => m.role === "user")?.id ?? fallbackCheckpoint,
+      checkpoint: messages.findLast((m) => m.role === "user")?.id ?? fallbackCp,
     };
   } catch {
-    return {
-      state: fallbackState,
-      messages: [] as PersonalCodingMessage[],
-      checkpoint: fallbackCheckpoint,
-    };
+    return { state: fallback, messages: [], checkpoint: fallbackCp };
   }
 }
 
-export type ShippedWorkspaceRecord = {
-  projectID: string;
-  userID: string;
-  title: string;
-  branch: string;
-  baseSha: string;
-  commitSha: string;
-  ticketId: string;
-  revisionId: string;
-  canonicalSpec: string;
-  contentDigest: string;
-};
-
-async function persistShippedRecord(database: Database, record: ShippedWorkspaceRecord) {
+async function persistShippedRecord(database: Database, r: ShippedWorkspaceRecord) {
   await database.db.transaction(async (tx) => {
     const [proj] = await tx
       .select({ slug: projectTable.slug })
       .from(projectTable)
-      .where(eq(projectTable.id, record.projectID))
+      .where(eq(projectTable.id, r.projectID))
       .limit(1);
     const now = new Date();
-    const description = `Live Workspace change on branch \`${record.branch}\` (${proj?.slug ?? "project"}).`;
+    const { projectID: projectId, ticketId } = r;
+    const description = `Live Workspace change on branch \`${r.branch}\` (${proj?.slug ?? "project"}).`;
     await tx.insert(ticket).values({
-      id: record.ticketId,
-      projectId: record.projectID,
-      title: record.title,
+      id: ticketId,
+      projectId,
+      title: r.title,
       description,
-      currentContent: record.canonicalSpec,
+      currentContent: r.canonicalSpec,
       state: "ready",
-      branchName: record.branch,
-      baseSha: record.baseSha,
-      headSha: record.commitSha,
+      branchName: r.branch,
+      baseSha: r.baseSha,
+      headSha: r.commitSha,
       deliveryState: "verifying",
-      createdBy: record.userID,
+      createdBy: r.userID,
       createdAt: now,
       updatedAt: now,
     });
     await tx.insert(ticketRevision).values({
-      id: record.revisionId,
-      ticketId: record.ticketId,
+      id: r.revisionId,
+      ticketId,
       kind: "requirement",
       ordinal: 1,
-      canonicalContent: record.canonicalSpec,
-      contentDigest: record.contentDigest,
-      meta: { title: record.title, description },
-      createdBy: record.userID,
+      canonicalContent: r.canonicalSpec,
+      contentDigest: r.contentDigest,
+      meta: { title: r.title, description },
+      createdBy: r.userID,
       createdAt: now,
     });
     await tx
       .update(ticket)
       .set({
-        approvedRequirementRevisionId: record.revisionId,
-        requirementApprovedBy: record.userID,
+        approvedRequirementRevisionId: r.revisionId,
+        requirementApprovedBy: r.userID,
         requirementApprovedAt: now,
       })
-      .where(eq(ticket.id, record.ticketId));
+      .where(eq(ticket.id, ticketId));
     await notifyInvalidation(tx, [
-      ...ticketInvalidationEvents({
-        projectId: record.projectID,
-        ticketId: record.ticketId,
-        planning: true,
-        conversation: true,
-      }),
-      ...changeInvalidationEvents({
-        projectId: record.projectID,
-        changeId: record.ticketId,
-        ticketId: record.ticketId,
-      }),
-      { projectId: record.projectID, scope: "review", resourceId: record.ticketId },
-      { projectId: record.projectID, scope: "system" },
+      ...ticketInvalidationEvents({ projectId, ticketId, planning: true, conversation: true }),
+      ...changeInvalidationEvents({ projectId, changeId: ticketId, ticketId }),
+      { projectId, scope: "review", resourceId: ticketId },
+      { projectId, scope: "system" },
     ]);
   });
 }
@@ -282,59 +275,43 @@ async function ensureSession(
     mode: "build" | "plan";
   },
 ) {
-  const sig = AbortSignal.timeout(30_000);
-  const perms = sessionPermissionsForMode(opts.mode);
-  const updated = opts.hasSession
-    ? await client.session
-        .update({ sessionID: opts.sessionID, permissions: perms }, { signal: sig })
-        .then(
-          () => true,
-          () => false,
-        )
-    : false;
+  const { hasSession, sessionID, title, modelId, mode } = opts;
+  const signal = AbortSignal.timeout(30_000);
+  const permissions = sessionPermissionsForMode(mode);
+  const updated =
+    hasSession &&
+    (await client.session.update({ sessionID, permissions }, { signal }).then(
+      () => true,
+      () => false,
+    ));
   if (updated) return;
-  const [wsLoc, ocModel] = await Promise.all([
-    readOpenCodeWorkspace(client, sig).then(
+  const [location, modelID] = await Promise.all([
+    readOpenCodeWorkspace(client, signal).then(
       (w) => w.location,
       () => null,
     ),
-    client.model.list(undefined, { signal: sig }).then(
+    client.model.list(undefined, { signal }).then(
       (r) => {
         const m = r.data.filter((i) => i.providerID === "kabiro");
-        return m.some((i) => i.id === opts.modelId)
-          ? opts.modelId
-          : (m[0]?.id ?? "kabiro-coding-model");
+        return m.some((i) => i.id === modelId) ? modelId : (m[0]?.id ?? DEFAULT_MODEL);
       },
-      () => "kabiro-coding-model",
+      () => DEFAULT_MODEL,
     ),
   ]);
-  if (!wsLoc)
+  if (!location)
     throw new CommandError(
       "unavailable",
       "Coding Agent is starting in your Personal Workspace. Retry in a moment.",
     );
-  await ensureNativeOpenCodeSession(client, {
-    sessionID: opts.sessionID,
-    title: opts.title,
-    location: wsLoc,
-    modelID: ocModel,
-    permissions: perms,
-  });
+  await ensureNativeOpenCodeSession(client, { sessionID, title, location, modelID, permissions });
 }
 
-function resolveBaseSha(
-  status: {
-    files: readonly unknown[];
-    head?: string | undefined;
-    baseSha?: string | undefined;
-    commits?: ReadonlyArray<{ sha: string }> | undefined;
-  },
-  commitSha: string,
-): string {
+function resolveBaseSha(status: GitStatus, commitSha: string): string {
   if (status.files.length > 0 && status.head && status.head !== commitSha) return status.head;
   if (status.baseSha && status.baseSha !== commitSha) return status.baseSha;
-  const ancestor = [...(status.commits ?? [])].reverse().find((c) => c.sha && c.sha !== commitSha);
-  return ancestor?.sha ?? status.head ?? commitSha;
+  return (
+    status.commits?.findLast((c) => c.sha && c.sha !== commitSha)?.sha ?? status.head ?? commitSha
+  );
 }
 
 function buildShipSpec(title: string, branch: string, files: ReadonlyArray<{ path: string }>) {
@@ -365,60 +342,43 @@ export async function shipWorkspaceToReview(
   },
   persist?: (record: ShippedWorkspaceRecord) => Promise<void>,
 ): Promise<{ ticketId: string; changeId: string; branch: string; commitSha: string }> {
-  const raw = await git
-    .read(params.workspaceID, params.userID, undefined, { skipEnrich: true })
-    .catch(() => null);
-  const status = raw && "files" in raw ? raw : null;
+  const { userID, workspaceID, projectID, requestedTitle } = params;
+  const status = await readGitStatus(git, workspaceID, userID);
   if (!status) throw new CommandError("unavailable", "Could not read Git status from workspace.");
   const onDefault =
-    !status.branch ||
-    status.branch === status.defaultBranch ||
-    status.branch === "main" ||
-    status.branch === "master";
-  if (status.files.length === 0 && (onDefault || (status.commits?.length ?? 0) === 0))
+    !status.branch || [status.defaultBranch, "main", "master"].includes(status.branch);
+  if (!status.files.length && (onDefault || !(status.commits?.length ?? 0)))
     throw new CommandError("conflict", "There are no workspace changes to ship.");
+  const names = status.files
+    .slice(0, 2)
+    .map((c) => c.path)
+    .join(", ");
   const title =
-    params.requestedTitle?.trim() ||
-    `Workspace: update ${
-      status.files
-        .slice(0, 2)
-        .map((c) => c.path)
-        .join(", ") || status.branch
-    }`.slice(0, 180);
+    requestedTitle?.trim() || `Workspace: update ${names || status.branch}`.slice(0, 180);
   const headOpt = status.head ? { expectedHead: status.head } : {};
-  const mutate = (action: Parameters<PersonalGit["mutate"]>[2], payload: Record<string, unknown>) =>
-    git.mutate(params.workspaceID, params.userID, action, {
-      commandID: crypto.randomUUID(),
-      skipEnrich: true,
-      ...payload,
-    });
+  const gitOp = (action: GitAction, payload?: Record<string, unknown>) =>
+    mutateGit(git, workspaceID, userID, action, payload);
   const branch = `kabiro/change-${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
-  await mutate("branch-create", { targetBranch: branch, ...headOpt });
+  await gitOp("branch-create", { targetBranch: branch, ...headOpt });
   let committedHead = status.head;
-  if (status.files.length > 0) {
-    await mutate("stage", headOpt);
-    const committed = (await mutate("commit", { message: title, ...headOpt })) as
+  if (status.files.length) {
+    await gitOp("stage", headOpt);
+    const committed = (await gitOp("commit", { message: title, ...headOpt })) as
       | { head?: string }
       | undefined;
     committedHead =
-      committed?.head ||
-      (await git
-        .read(params.workspaceID, params.userID, undefined, { skipEnrich: true })
-        .then((r) => (r && "head" in r ? r.head : null))
-        .catch(() => null)) ||
-      status.head;
+      committed?.head || (await readGitStatus(git, workspaceID, userID))?.head || status.head;
   }
   const commitSha = committedHead || "0".repeat(40);
-  await mutate("push", committedHead ? { expectedHead: committedHead } : {});
-  const baseSha = resolveBaseSha(status, commitSha);
+  await gitOp("push", committedHead ? { expectedHead: committedHead } : {});
   const canonicalSpec = buildShipSpec(title, branch, status.files);
   const ticketId = crypto.randomUUID();
   const record: ShippedWorkspaceRecord = {
-    projectID: params.projectID,
-    userID: params.userID,
+    projectID,
+    userID,
     title,
     branch,
-    baseSha,
+    baseSha: resolveBaseSha(status, commitSha),
     commitSha,
     ticketId,
     revisionId: crypto.randomUUID(),
@@ -434,57 +394,58 @@ export function createPersonalCoding(
   hub: Pick<RuntimeHub, "connected" | "request" | "parentOperation">,
   modelSettings: ReturnType<typeof createModelSettingsController>,
 ) {
+  const { db } = database;
+  const sess = workspaceCodingSession;
   const git = createPersonalGit(database, hub);
   const usage = createRecordedOpenCodeUsage(database);
   const clientFor = (attemptID: string) => createAttemptOpenCodeClient(hub, attemptID);
   const newId = (p: "ses" | "msg") => `${p}_${crypto.randomUUID().replaceAll("-", "")}`;
+  const opKey = (id: string, promptId: string) => `personal:${id}:${promptId}`;
+  const settle = (id: string, promptId: string | null) =>
+    promptId ? usage.settleOperation(opKey(id, promptId)).catch(() => {}) : undefined;
 
   const resolveWs = async (workspaceID: string, userID: string) => {
-    const row = await resolveAuthorizedWorkspaceIn(
-      database.db,
+    const r = await resolveAuthorizedWorkspaceIn(
+      db,
       { workspaceID, userID },
       { kind: "personal", attempt: "latest", notFoundMessage: "Personal workspace not found" },
     );
-    const stopped = row.attemptState === "stopped";
+    const stopped = r.attemptState === "stopped";
     return {
-      workspaceID: row.workspaceID,
-      projectID: row.projectID,
-      attemptID: stopped ? null : row.attemptID,
-      attemptState: stopped ? null : row.attemptState,
+      userID,
+      workspaceID: r.workspaceID,
+      projectID: r.projectID,
+      attemptID: stopped ? null : r.attemptID,
+      attemptState: stopped ? null : r.attemptState,
     };
   };
-  const isReady = (
-    t: { attemptID: string | null; attemptState: string | null },
-    requireReady = true,
-  ): t is { attemptID: string; attemptState: string | null } =>
-    Boolean(
-      t.attemptID && (!requireReady || t.attemptState === "ready") && hub.connected(t.attemptID),
-    );
-  const requireReady = async (
-    workspaceID: string,
-    userID: string,
-    requireReadyState: boolean,
-    msg: string,
-  ) => {
-    const target = await resolveWs(workspaceID, userID);
-    if (!isReady(target, requireReadyState)) throw new CommandError("unavailable", msg);
+  type Target = Awaited<ReturnType<typeof resolveWs>>;
+  const isReady = (t: Target, strict = true): t is Target & { attemptID: string } =>
+    Boolean(t.attemptID && (!strict || t.attemptState === "ready") && hub.connected(t.attemptID));
+  const requireReady = async (wsID: string, userID: string, msg: string, strict = true) => {
+    const target = await resolveWs(wsID, userID);
+    if (!isReady(target, strict)) throw new CommandError("unavailable", msg);
     return target;
   };
-  const loadSessions = (workspaceID: string) =>
-    database.db
+  const requireAwake = (wsID: string, userID: string, action: string, strict = false) =>
+    requireReady(wsID, userID, `Workspace must be awake to ${action}.`, strict);
+  const loadSessions = (wsID: string) =>
+    db
       .select({
-        id: workspaceCodingSession.id,
-        title: workspaceCodingSession.title,
-        opencodeSessionId: workspaceCodingSession.opencodeSessionId,
-        activePromptId: workspaceCodingSession.activePromptId,
-        state: workspaceCodingSession.state,
-        lastError: workspaceCodingSession.lastError,
-        lastCheckpointTree: workspaceCodingSession.lastCheckpointTree,
-        updatedAt: workspaceCodingSession.updatedAt,
+        id: sess.id,
+        title: sess.title,
+        opencodeSessionId: sess.opencodeSessionId,
+        state: sess.state,
+        activePromptId: sess.activePromptId,
+        modelId: sess.modelId,
+        codingReasoning: sess.codingReasoning,
+        lastError: sess.lastError,
+        lastCheckpointTree: sess.lastCheckpointTree,
+        updatedAt: sess.updatedAt,
       })
-      .from(workspaceCodingSession)
-      .where(eq(workspaceCodingSession.workspaceId, workspaceID))
-      .orderBy(desc(workspaceCodingSession.updatedAt))
+      .from(sess)
+      .where(eq(sess.workspaceId, wsID))
+      .orderBy(desc(sess.updatedAt))
       .limit(20);
   const pick = <T extends { id: string; opencodeSessionId: string }>(
     rows: readonly T[],
@@ -494,78 +455,55 @@ export function createPersonalCoding(
     !id
       ? rows[0]
       : (rows.find((s) => s.id === id || (matchOC && s.opencodeSessionId === id)) ?? rows[0]);
-  const mapSummaries = (
-    rows: ReadonlyArray<{
-      id: string;
-      title: string;
-      state: "idle" | "working" | "failed";
-      updatedAt: Date;
-    }>,
-  ) =>
+  const loadSession = async (wsID: string, id?: string, matchOC = false) =>
+    pick(await loadSessions(wsID), id, matchOC);
+  const mapSummaries = (rows: Awaited<ReturnType<typeof loadSessions>>) =>
     rows.map((s) => ({
       id: s.id,
       title: s.title || "New session",
       state: s.state,
       updatedAt: s.updatedAt.toISOString(),
     }));
-  const readGit = async (workspaceID: string, userID: string) => {
-    const raw = await git
-      .read(workspaceID, userID, undefined, { skipEnrich: true })
-      .catch(() => null);
-    return raw && "files" in raw ? raw : null;
-  };
-  const updateSession = (id: string, values: Partial<typeof workspaceCodingSession.$inferInsert>) =>
-    database.db
-      .update(workspaceCodingSession)
+  const updateSession = (id: string, values: Partial<typeof sess.$inferInsert>) =>
+    db
+      .update(sess)
       .set({ ...values, updatedAt: query`now()` })
-      .where(eq(workspaceCodingSession.id, id));
-  const notifyCoding = (projectId: string, workspaceId: string, userId: string) =>
-    notifyInvalidation(database.db, {
-      projectId,
-      scope: "personal-coding",
-      resourceId: workspaceId,
-      audience: userId,
-    });
+      .where(eq(sess.id, id));
+  const notifyCoding = (t: Target, includeSystem = false) =>
+    notifyInvalidation(db, [
+      ...(includeSystem ? [{ projectId: t.projectID, scope: "system" as const }] : []),
+      {
+        projectId: t.projectID,
+        scope: "personal-coding",
+        resourceId: t.workspaceID,
+        audience: t.userID,
+      },
+    ]);
 
-  async function readView(
-    userID: string,
-    workspaceID: string,
-    options?: ViewInput,
-  ): Promise<PersonalCodingView> {
-    const target = await resolveWs(workspaceID, userID);
-    const sessions = await loadSessions(workspaceID);
-    const active = pick(sessions, options?.sessionId);
-    const base = {
-      workspaceID,
+  async function buildView(t: Target, sessionId?: string): Promise<PersonalCodingView> {
+    const sessions = await loadSessions(t.workspaceID);
+    const active = pick(sessions, sessionId);
+    const client = isReady(t, true) ? clientFor(t.attemptID) : null;
+    const fallback = {
+      state: active?.state ?? ("idle" as const),
+      messages: [] as PersonalCodingMessage[],
+      checkpoint: active?.lastCheckpointTree ?? null,
+    };
+    const [live, gitStatus, pendingForm] = client
+      ? await Promise.all([
+          active ? readLiveSession(client, active) : fallback,
+          readGitStatus(git, t.workspaceID, t.userID),
+          active ? readPendingForm(client, active.opencodeSessionId) : null,
+        ])
+      : [fallback, null, null];
+    return {
+      workspaceID: t.workspaceID,
       sessionId: active?.id ?? null,
       sessionTitle: active?.title || "",
       sessions: mapSummaries(sessions),
       lastError: active?.lastError ?? null,
-    };
-    if (!isReady(target, true))
-      return {
-        ...base,
-        available: false,
-        workspaceState: offlineWorkspaceState(target.attemptState),
-        state: active?.state ?? "idle",
-        messages: [],
-        pendingForm: null,
-        dirtyFiles: [],
-        branch: null,
-        canUndoLast: Boolean(active?.lastCheckpointTree),
-      };
-    const client = clientFor(target.attemptID);
-    const [live, gitStatus, pendingForm] = await Promise.all([
-      active
-        ? readLiveSession(client, active.opencodeSessionId, active.state, active.lastCheckpointTree)
-        : Promise.resolve({ state: "idle" as const, messages: [], checkpoint: null }),
-      readGit(workspaceID, userID),
-      active ? readPendingForm(client, active.opencodeSessionId) : Promise.resolve(null),
-    ]);
-    return {
-      ...base,
-      available: true,
-      workspaceState: "ready",
+      available: Boolean(client),
+      workspaceState: client ? "ready" : offlineWorkspaceState(t.attemptState),
       state: live.state,
       messages: live.messages,
       pendingForm,
@@ -575,81 +513,46 @@ export function createPersonalCoding(
     };
   }
 
-  const notifyAndRead = async (
-    userID: string,
-    workspaceID: string,
-    projectID: string,
-    sessionId?: string,
-  ) => {
-    await notifyCoding(projectID, workspaceID, userID);
-    return readView(userID, workspaceID, sessionId ? { sessionId } : {});
+  const notifyAndRead = async (t: Target, sessionId?: string, includeSystem = false) => {
+    await notifyCoding(t, includeSystem);
+    return buildView(t, sessionId);
   };
 
-  async function submitForm(
-    userID: string,
-    workspaceID: string,
-    action:
-      | { kind: "reply"; input: z.infer<typeof personalCodingFormReplyInput> }
-      | { kind: "cancel"; input: z.infer<typeof personalCodingFormCancelInput> },
-  ): Promise<PersonalCodingView> {
-    const target = await requireReady(
-      workspaceID,
-      userID,
-      true,
-      `Workspace must be awake to ${action.kind === "reply" ? "answer" : "dismiss"} this question.`,
-    );
-    const session = pick(await loadSessions(workspaceID), action.input.sessionId, true);
+  async function submitForm(userID: string, wsID: string, input: FormReplyInput | FormCancelInput) {
+    const verb = "answer" in input ? "answer" : "dismiss";
+    const t = await requireAwake(wsID, userID, `${verb} this question`, true);
+    const session = await loadSession(wsID, input.sessionId, true);
     if (!session) throw new CommandError("not-found", "Coding session not found.");
-    const form = clientFor(target.attemptID).session.form;
-    const signal = AbortSignal.timeout(10_000);
-    if (action.kind === "reply")
-      await form.reply(
-        {
-          sessionID: session.opencodeSessionId,
-          formID: action.input.formID,
-          answer: action.input.answer,
-        },
-        { signal },
-      );
+    const form = clientFor(t.attemptID).session.form;
+    const base = { sessionID: session.opencodeSessionId, formID: input.formID };
+    if ("answer" in input) await form.reply({ ...base, answer: input.answer }, sig(10_000));
     else
       await form.cancel(
-        {
-          sessionID: session.opencodeSessionId,
-          formID: action.input.formID,
-          ...(action.input.message !== undefined ? { message: action.input.message } : {}),
-        },
-        { signal },
+        { ...base, ...(input.message !== undefined ? { message: input.message } : {}) },
+        sig(10_000),
       );
     await updateSession(session.id, { state: "working", lastError: null });
-    return notifyAndRead(userID, workspaceID, target.projectID, session.id);
+    return notifyAndRead(t, session.id);
   }
 
   return {
-    async listSessions(userID: string, workspaceID: string) {
-      await resolveWs(workspaceID, userID);
-      return mapSummaries(await loadSessions(workspaceID));
+    async listSessions(userID: string, wsID: string) {
+      await resolveWs(wsID, userID);
+      return mapSummaries(await loadSessions(wsID));
     },
-    view: readView,
-    async prompt(
-      userID: string,
-      workspaceID: string,
-      input: z.output<typeof personalCodingPromptInput>,
-    ): Promise<PersonalCodingView> {
-      const target = await requireReady(
-        workspaceID,
+    view: async (userID: string, wsID: string, options?: ViewInput) =>
+      buildView(await resolveWs(wsID, userID), options?.sessionId),
+    async prompt(userID: string, wsID: string, input: z.output<typeof personalCodingPromptInput>) {
+      const t = await requireReady(
+        wsID,
         userID,
-        true,
         "Workspace is waking up — please retry in a moment.",
       );
       const [modelId, modelConnection, codingReasoning, sessions] = await Promise.all([
-        modelSettings.resolve("build", database.db, {
-          projectID: target.projectID,
-          userID,
-          personal: true,
-        }),
-        readRoleConnectionReference(database.db, "build").then((r) => r ?? null),
-        codingReasoningIn(database.db),
-        loadSessions(workspaceID),
+        modelSettings.resolve("build", db, { projectID: t.projectID, userID, personal: true }),
+        readRoleConnectionReference(db, "build").then((r) => r ?? null),
+        codingReasoningIn(db),
+        loadSessions(wsID),
       ]);
       if (!modelConnection)
         throw new CommandError(
@@ -657,25 +560,20 @@ export function createPersonalCoding(
           "No Coding model is configured. Configure a Coding model in Settings → Models before continuing.",
         );
       const existing = pick(sessions, input.sessionId);
-      const [rowID, sessionID, promptID, client] = [
-        existing?.id ?? crypto.randomUUID(),
-        existing?.opencodeSessionId ?? newId("ses"),
-        newId("msg"),
-        clientFor(target.attemptID),
-      ];
+      const rowID = existing?.id ?? crypto.randomUUID();
+      const sessionID = existing?.opencodeSessionId ?? newId("ses");
+      const promptID = newId("msg");
+      const client = clientFor(t.attemptID);
+      const sendPrompt = (delivery: "steer" | "queue") =>
+        client.session.prompt(
+          { sessionID, id: promptID, text: input.text, delivery, resume: true },
+          sig(10_000),
+        );
       if (existing?.state === "working" && input.delivery === "steer") {
-        await client.session
-          .prompt(
-            { sessionID, id: promptID, text: input.text, delivery: "steer", resume: true },
-            { signal: AbortSignal.timeout(10_000) },
-          )
-          .catch((e) => {
-            throw new CommandError(
-              "unavailable",
-              e instanceof Error ? e.message : "Could not steer coding session",
-            );
-          });
-        return readView(userID, workspaceID, { sessionId: rowID });
+        await sendPrompt("steer").catch((e) => {
+          throw new CommandError("unavailable", errMsg(e, "Could not steer coding session"));
+        });
+        return buildView(t, rowID);
       }
       await ensureSession(client, {
         hasSession: Boolean(existing?.opencodeSessionId),
@@ -685,11 +583,10 @@ export function createPersonalCoding(
         mode: input.mode,
       });
       const clean = input.text.replace(/\s+/g, " ").trim();
-      const title =
-        existing?.title || (clean.length > 56 ? `${clean.slice(0, 55)}…` : clean || "Session");
       const fields = {
         opencodeSessionId: sessionID,
-        title,
+        title:
+          existing?.title || (clean.length > 56 ? `${clean.slice(0, 55)}…` : clean || "Session"),
         state: "working" as const,
         activePromptId: promptID,
         modelId,
@@ -700,175 +597,109 @@ export function createPersonalCoding(
       };
       await (existing
         ? updateSession(rowID, fields)
-        : database.db
-            .insert(workspaceCodingSession)
-            .values({ id: rowID, workspaceId: workspaceID, ...fields }));
-      await notifyPersonalWorkspaceInvalidation(database.db, { workspaceId: workspaceID });
-      const usageOpID = `personal:${rowID}:${promptID}`;
+        : db.insert(sess).values({ id: rowID, workspaceId: wsID, ...fields }));
+      await notifyPersonalWorkspaceInvalidation(db, { workspaceId: wsID });
       await usage
         .preparePersonal({
-          operationID: usageOpID,
-          projectID: target.projectID,
+          operationID: opKey(rowID, promptID),
+          projectID: t.projectID,
           userID,
           modelID: modelId,
           modelConnection,
         })
         .catch(() => {});
       try {
-        await client.session.prompt(
-          {
-            sessionID,
-            id: promptID,
-            text: input.text,
-            delivery: input.delivery ?? "queue",
-            resume: true,
-          },
-          { signal: AbortSignal.timeout(10_000) },
-        );
+        await sendPrompt(input.delivery ?? "queue");
       } catch (cause) {
-        const message = cause instanceof Error ? cause.message : "Could not send coding prompt";
-        await usage.settlePersonal(usageOpID, client, sessionID).catch(() => {});
+        const message = errMsg(cause, "Could not send coding prompt");
+        await settle(rowID, promptID);
         await updateSession(rowID, { state: "failed", activePromptId: null, lastError: message });
-        await notifyCoding(target.projectID, workspaceID, userID);
+        await notifyCoding(t);
         throw new CommandError("unavailable", message);
       }
-      const view = await notifyAndRead(userID, workspaceID, target.projectID, rowID);
-      const hasPrompt = view.messages.some((m) => m.id === promptID);
-      return {
-        ...view,
-        state: "working",
-        canUndoLast: true,
-        messages: hasPrompt
-          ? view.messages
-          : [
-              ...view.messages,
-              { id: promptID, role: "user", text: input.text, tools: [], createdAt: Date.now() },
-            ],
+      const view = await notifyAndRead(t, rowID);
+      const userMsg: PersonalCodingMessage = {
+        id: promptID,
+        role: "user",
+        text: input.text,
+        tools: [],
+        createdAt: Date.now(),
       };
+      const messages = view.messages.some((m) => m.id === promptID)
+        ? view.messages
+        : [...view.messages, userMsg];
+      return { ...view, state: "working" as const, canUndoLast: true, messages };
     },
-    replyForm: (
-      userID: string,
-      workspaceID: string,
-      input: z.output<typeof personalCodingFormReplyInput>,
-    ) => submitForm(userID, workspaceID, { kind: "reply", input }),
-    cancelForm: (
-      userID: string,
-      workspaceID: string,
-      input: z.output<typeof personalCodingFormCancelInput>,
-    ) => submitForm(userID, workspaceID, { kind: "cancel", input }),
-    async stop(
-      userID: string,
-      workspaceID: string,
-      options?: ViewInput,
-    ): Promise<PersonalCodingView> {
-      const target = await resolveWs(workspaceID, userID);
-      const session = pick(await loadSessions(workspaceID), options?.sessionId);
-      if (!session) return readView(userID, workspaceID, {});
-      if (isReady(target, false)) {
-        const client = clientFor(target.attemptID);
-        await client.session
-          .interrupt(
-            { sessionID: session.opencodeSessionId },
-            { signal: AbortSignal.timeout(4_000) },
-          )
+    replyForm: (u: string, w: string, i: FormReplyInput) => submitForm(u, w, i),
+    cancelForm: (u: string, w: string, i: FormCancelInput) => submitForm(u, w, i),
+    async stop(userID: string, wsID: string, options?: ViewInput) {
+      const t = await resolveWs(wsID, userID);
+      const session = await loadSession(wsID, options?.sessionId);
+      if (!session) return buildView(t);
+      if (isReady(t, false))
+        await clientFor(t.attemptID)
+          .session.interrupt({ sessionID: session.opencodeSessionId }, sig(4_000))
           .catch(() => {});
-        if (session.activePromptId)
-          await usage
-            .settlePersonal(
-              `personal:${session.id}:${session.activePromptId}`,
-              client,
-              session.opencodeSessionId,
-            )
-            .catch(() => {});
-      }
+      await settle(session.id, session.activePromptId);
       await updateSession(session.id, { state: "idle", activePromptId: null });
-      return notifyAndRead(userID, workspaceID, target.projectID, session.id);
+      return notifyAndRead(t, session.id);
     },
-    async reset(userID: string, workspaceID: string): Promise<PersonalCodingView> {
-      const target = await resolveWs(workspaceID, userID);
+    async reset(userID: string, wsID: string) {
+      const t = await resolveWs(wsID, userID);
       const id = crypto.randomUUID();
-      await database.db.insert(workspaceCodingSession).values({
+      await db.insert(sess).values({
         id,
-        workspaceId: workspaceID,
+        workspaceId: wsID,
         title: "",
         opencodeSessionId: newId("ses"),
         state: "idle",
       });
-      return notifyAndRead(userID, workspaceID, target.projectID, id);
+      return notifyAndRead(t, id);
     },
-    async undoLast(
-      userID: string,
-      workspaceID: string,
-      options?: ViewInput,
-    ): Promise<PersonalCodingView> {
-      const target = await requireReady(
-        workspaceID,
-        userID,
-        false,
-        "Workspace must be awake to undo the last turn.",
-      );
-      const session = pick(await loadSessions(workspaceID), options?.sessionId);
+    async undoLast(userID: string, wsID: string, options?: ViewInput) {
+      const t = await requireAwake(wsID, userID, "undo the last turn");
+      const session = await loadSession(wsID, options?.sessionId);
       if (!session?.lastCheckpointTree)
         throw new CommandError("conflict", "No previous turn checkpoint is available to undo.");
-      const [client, signal] = [clientFor(target.attemptID), AbortSignal.timeout(10_000)];
-      await client.session.revert.stage(
-        { sessionID: session.opencodeSessionId, messageID: session.lastCheckpointTree },
-        { signal },
-      );
-      await client.session.revert.commit({ sessionID: session.opencodeSessionId }, { signal });
+      const { stage, commit } = clientFor(t.attemptID).session.revert;
+      const [sessionID, opt] = [session.opencodeSessionId, sig(10_000)];
+      await stage({ sessionID, messageID: session.lastCheckpointTree }, opt);
+      await commit({ sessionID }, opt);
       await updateSession(session.id, { lastCheckpointTree: null });
-      await notifyInvalidation(database.db, [{ projectId: target.projectID, scope: "system" }]);
-      return notifyAndRead(userID, workspaceID, target.projectID, session.id);
+      return notifyAndRead(t, session.id, true);
     },
-    async diffFile(userID: string, workspaceID: string, path: string) {
-      await resolveWs(workspaceID, userID);
-      return { path, diff: (await git.diff(workspaceID, userID, path)).diff };
+    async diffFile(userID: string, wsID: string, path: string) {
+      await resolveWs(wsID, userID);
+      return { path, diff: (await git.diff(wsID, userID, path)).diff };
     },
-    async discard(
-      userID: string,
-      workspaceID: string,
-      path?: string,
-      options?: ViewInput,
-    ): Promise<PersonalCodingView> {
-      const target = await resolveWs(workspaceID, userID);
-      const status = await readGit(workspaceID, userID);
+    async discard(userID: string, wsID: string, path?: string, options?: ViewInput) {
+      const t = await resolveWs(wsID, userID);
+      const status = await readGitStatus(git, wsID, userID);
       const items = path
         ? (status?.files.filter((i) => i.path === path) ?? [{ path, status: " M" }])
         : (status?.files ?? []);
       const staged = items
-        .filter((i) => Boolean(i.status[0] && i.status[0] !== " " && i.status[0] !== "?"))
+        .filter((i) => i.status[0] && i.status[0] !== " " && i.status[0] !== "?")
         .map((i) => i.path);
       if (staged.length)
-        await git.mutate(workspaceID, userID, "unstage", {
-          commandID: crypto.randomUUID(),
-          ...(path ? { paths: staged } : {}),
-          skipEnrich: true,
-        });
+        await mutateGit(git, wsID, userID, "unstage", path ? { paths: staged } : {});
       if (items.length)
-        await git.mutate(workspaceID, userID, "discard", {
-          commandID: crypto.randomUUID(),
+        await mutateGit(git, wsID, userID, "discard", {
           paths: items.map((i) => i.path),
-          skipEnrich: true,
           ...(status?.head ? { expectedHead: status.head } : {}),
         });
-      await notifyInvalidation(database.db, [{ projectId: target.projectID, scope: "system" }]);
-      return notifyAndRead(userID, workspaceID, target.projectID, options?.sessionId);
+      return notifyAndRead(t, options?.sessionId, true);
     },
     async shipToReview(
       userID: string,
-      workspaceID: string,
+      wsID: string,
       input?: z.output<typeof personalCodingShipInput>,
     ) {
-      const target = await requireReady(
-        workspaceID,
-        userID,
-        false,
-        "Workspace must be awake to ship changes.",
-      );
+      const t = await requireAwake(wsID, userID, "ship changes");
       return shipWorkspaceToReview(database, git, {
         userID,
-        workspaceID,
-        projectID: target.projectID,
+        workspaceID: wsID,
+        projectID: t.projectID,
         requestedTitle: input?.title,
       });
     },

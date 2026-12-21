@@ -91,6 +91,7 @@ type ExtractedTool = {
   status: string;
   hasState: boolean;
   input?: unknown;
+  filePath?: string;
   content?: ReadonlyArray<{ type?: unknown; text?: unknown }>;
   metadata?: Record<string, unknown>;
   error?: unknown;
@@ -131,12 +132,14 @@ function extractTool(part: Record<string, unknown>): ExtractedTool | null {
     asRecord(part["time"])?.["created"],
     asRecord(st?.["metadata"]),
   ];
+  const filePath = objStr(st?.["input"], "filePath") ?? objStr(st?.["input"], "path");
   return {
     ...(id && { id }),
     name,
     status: asStr(st?.["status"]) ?? "completed",
     hasState: Boolean(st),
     ...(st?.["input"] !== undefined && { input: st["input"] }),
+    ...(filePath && { filePath }),
     ...(Array.isArray(st?.["content"]) && { content: st["content"] }),
     ...(metadata && { metadata }),
     ...(st?.["error"] !== undefined && { error: st["error"] }),
