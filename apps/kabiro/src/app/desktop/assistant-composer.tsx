@@ -376,7 +376,7 @@ function ThreadComposer(props: {
 }) {
   const {
     permissions,
-    store,
+    selectedProjectID,
     board,
     pending,
     windowState,
@@ -500,7 +500,7 @@ function ThreadComposer(props: {
     >
       <div class="assistant-context-row flex w-full flex-col gap-1.5 px-3 pt-2 [&:not(:has(>*))]:hidden">
         <AgentBlockers
-          projectID={store.selectedProjectID}
+          projectID={selectedProjectID()}
           mode={presentation.conversationMode()}
           settingsOpen={windowState.workspaceView() === "settings"}
           onSettings={() => workspaceActions.openSettings()}
@@ -572,7 +572,7 @@ function ThreadComposer(props: {
           <div class="agent-compose-toolbar contents">
             <Show when={canPrompt()}>
               <ChatSkillPicker
-                projectID={store.selectedProjectID}
+                projectID={selectedProjectID()}
                 workType={isBuild() ? "build" : "planning"}
                 changeID={isBuild() ? threadChange()?.id : undefined}
                 scope={props.scope}

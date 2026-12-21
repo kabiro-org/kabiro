@@ -19,7 +19,6 @@ export function createBoardProjection(deps: {
   attempts: Accessor<RuntimeAttempt[]>;
   selectedProjectID: Accessor<string | undefined>;
   planning: ReturnType<typeof createProjectPlanning>;
-  trashTickets: Accessor<readonly Ticket[] | undefined>;
   detail: Accessor<TicketDetail | undefined>;
   boardHistoryOpen: Accessor<boolean>;
 }) {
@@ -41,7 +40,6 @@ export function createBoardProjection(deps: {
           ...activeTicketsStore,
           ...retainedTicketsStore,
           ...((planning.prerequisiteTickets() as Ticket[] | undefined) ?? []),
-          ...((deps.trashTickets() as Ticket[] | undefined) ?? []),
           ...(selected ? [selected] : []),
         ].map((tk) => [tk.id, tk]),
       ).values(),

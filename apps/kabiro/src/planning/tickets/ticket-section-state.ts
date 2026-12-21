@@ -48,7 +48,7 @@ const msgOr = (raw: string | null | undefined, key: TranslationKey) =>
   raw ? plainFailureMessage(raw) : t(key);
 const hasCommittedCandidate = (c: TicketWorkspaceProps["change"]) =>
   Boolean(c?.headSha && !(isActiveTurnState(c.buildTurnState) && c.buildTurnPurpose !== "review"));
-const firstMatch = <T>(rows: ReadonlyArray<readonly [unknown, T]>): T | undefined =>
+const pick = <T>(rows: ReadonlyArray<readonly [unknown, T]>): T | undefined =>
   rows.find(([cond]) => Boolean(cond))?.[1];
 
 export const isActiveTurnState = (s?: string) =>
@@ -259,8 +259,18 @@ function computePhase(ws: TicketWorkspaceProps, hasProposal: boolean, liveThread
       !(d?.reviewFindings ?? []).some((f) => f.severity === "blocking"));
   const openThreads = effectiveOpenReviewThreads(liveThreads, d?.openReviewThreads) ?? 0;
   const readyIdle = !trashed && !converted && tk.state === "ready" && !c && !hasProposal;
+  const deliverable = Boolean(
+    !trashed &&
+      c?.state === "active" &&
+      hasCommittedCandidate(c) &&
+      !implementationBusy &&
+      d?.verificationState === "succeeded" &&
+      reviewReady &&
+      !openThreads &&
+      !d.approvedAt,
+  );
   const stage: TicketPhaseStage =
-    firstMatch<TicketPhaseStage>([
+    pick<TicketPhaseStage>([
       [trashed, "trashed"],
       [converted, "converted"],
       [tk.state === "cancelled" || c?.state === "cancelled", "cancelled"],
@@ -289,19 +299,8 @@ function computePhase(ws: TicketWorkspaceProps, hasProposal: boolean, liveThread
         !reviewState &&
         hasCommittedCandidate(c) &&
         !implementationBusy),
-    reviewReady,
-    openThreads,
-    canDeliver: Boolean(
-      !trashed &&
-        ws.canDevelop &&
-        c?.state === "active" &&
-        hasCommittedCandidate(c) &&
-        !implementationBusy &&
-        d?.verificationState === "succeeded" &&
-        reviewReady &&
-        !openThreads &&
-        !d.approvedAt,
-    ),
+    deliverable,
+    canDeliver: deliverable && ws.canDevelop,
     canImplement: Boolean(readyIdle && ws.latestRevision),
     requirementsIncomplete: Boolean(readyIdle && !ws.latestRevision),
     canInterview:
@@ -317,20 +316,25 @@ type Phase = ReturnType<typeof computePhase>;
 
 function resolveBuildStatus(ws: TicketWorkspaceProps, p: Phase): BuildStatusView | undefined {
   const { change: c, delivery: d } = ws;
-  const active =
-    p.implementationBusy ||
-    ACTIVE_CHANGE.has(c?.state ?? "") ||
-    p.checksActive ||
-    p.reviewActive ||
-    p.correctionActive;
-  if (p.trashed || p.terminal || !active) return undefined;
+  if (
+    p.trashed ||
+    p.terminal ||
+    !(
+      p.implementationBusy ||
+      ACTIVE_CHANGE.has(c?.state ?? "") ||
+      p.checksActive ||
+      p.reviewActive ||
+      p.correctionActive
+    )
+  )
+    return undefined;
   const starting =
     Boolean(ws.computeWait) ||
     !c ||
     c.runtimeState === "starting" ||
     (!c.headSha && c.deliveryState === "building" && c.buildTurnState !== "running");
   const activePhase: BuildPhaseId =
-    firstMatch<BuildPhaseId>([
+    pick<BuildPhaseId>([
       [
         p.correctionActive ||
           (c?.buildTurnPurpose === "review" && isActiveTurnState(c.buildTurnState)),
@@ -341,7 +345,7 @@ function resolveBuildStatus(ws: TicketWorkspaceProps, p: Phase): BuildStatusView
       [starting && c?.buildTurnState !== "running", "workspace"],
     ]) ?? "code";
   const activityKey: TranslationKey =
-    firstMatch<TranslationKey>([
+    pick<TranslationKey>([
       [ws.computeWait, "tickets.buildActivityComputeWait"],
       [p.correctionActive, "tickets.buildActivityFixingChecks"],
       [
@@ -378,12 +382,12 @@ function resolveBuildStatus(ws: TicketWorkspaceProps, p: Phase): BuildStatusView
   };
 }
 
-function resolveFailureRecovery(
+function resolveFailedRecovery(
   ws: TicketWorkspaceProps,
   p: Phase,
-  c: NonNullable<TicketWorkspaceProps["change"]>,
 ): TicketRecoveryAction | undefined {
-  const d = ws.delivery;
+  const { change: c, delivery: d } = ws;
+  if (!c || p.terminal || p.correctionActive) return undefined;
   const ide =
     ws.canDevelop && ws.onOpenIDE
       ? { actionLabel: t("tickets.actionOpenIDE"), run: () => ws.onOpenIDE() }
@@ -441,10 +445,8 @@ function resolveRecovery(ws: TicketWorkspaceProps, p: Phase): TicketRecoveryActi
       actionLabel: t("tickets.actionRetryReview"),
       run: () => ws.onRetryReview?.(c.id),
     };
-  return p.terminal || p.correctionActive ? undefined : resolveFailureRecovery(ws, p, c);
+  return resolveFailedRecovery(ws, p);
 }
-
-const maybeAction = (cond: unknown, build: () => TicketHeaderAction) => (cond ? [build()] : []);
 
 function buildStepActions(
   o: DeriveTicketModelInput,
@@ -458,67 +460,81 @@ function buildStepActions(
   const { ticket: tk } = ws.current;
   const dirty = o.hasChanges || o.technicalDirty;
   const fullPlanning = ws.canDevelop ? ws.onFullPlanning : undefined;
+  const interview: TicketHeaderAction | undefined =
+    p.canInterview && !ws.clarificationAction.status
+      ? {
+          id: "interview",
+          label: continueTechnical
+            ? t("tickets.actionContinueTechnicalPlanning")
+            : localizeClarification(ws.clarificationAction.label),
+          title: pick<string>([
+            [dirty, t("tickets.saveBeforeAction")],
+            [continueTechnical, t("tickets.actionTipContinueTechnical")],
+            [fullPlanning, t("tickets.actionTipClarifyAndDesign")],
+          ]),
+          disabled: dirty || ws.planningBusy || ws.pending,
+          run: continueTechnical ?? fullPlanning ?? ws.onInterview,
+        }
+      : undefined;
+  const confirm: TicketHeaderAction | undefined = o.proposal
+    ? (() => {
+        const [isFull, stale] = [
+          Boolean(o.proposal.fullPlanning),
+          o.proposal.base.version !== tk.version,
+        ];
+        return {
+          id: "confirm",
+          label: t(isFull ? "tickets.actionConfirmProductSpec" : "tickets.actionConfirmAnswers"),
+          title: stale
+            ? t("tickets.proposalStaleNotice")
+            : t(isFull ? "tickets.actionTipConfirmProductSpec" : "tickets.actionTipConfirmAnswers"),
+          disabled: ws.pending || o.saving || stale,
+          run: () => void o.onConfirmProposal(),
+        };
+      })()
+    : undefined;
   return [
-    ...maybeAction(p.canInterview && !ws.clarificationAction.status, () => ({
-      id: "interview",
-      label: continueTechnical
-        ? t("tickets.actionContinueTechnicalPlanning")
-        : localizeClarification(ws.clarificationAction.label),
-      title: firstMatch<string>([
-        [dirty, t("tickets.saveBeforeAction")],
-        [continueTechnical, t("tickets.actionTipContinueTechnical")],
-        [fullPlanning, t("tickets.actionTipClarifyAndDesign")],
-      ]),
-      disabled: dirty || ws.planningBusy || ws.pending,
-      run: continueTechnical ?? fullPlanning ?? ws.onInterview,
-    })),
-    ...maybeAction(tk.convertedToEpicId, () => ({
-      id: "epic",
-      label: t("tickets.actionOpenEpic"),
-      run: () => tk.convertedToEpicId && ws.onOpenEpic(tk.convertedToEpicId),
-    })),
-    ...maybeAction(p.trashed, () => ({
-      id: "restore",
-      label: t("common.restore"),
-      disabled: ws.pending,
-      run: ws.onRestore,
-    })),
-    ...maybeAction(o.proposal, () => {
-      const isFull = Boolean(o.proposal?.fullPlanning);
-      const stale = o.proposal?.base.version !== tk.version;
-      return {
-        id: "confirm",
-        label: t(isFull ? "tickets.actionConfirmProductSpec" : "tickets.actionConfirmAnswers"),
-        title: stale
-          ? t("tickets.proposalStaleNotice")
-          : t(isFull ? "tickets.actionTipConfirmProductSpec" : "tickets.actionTipConfirmAnswers"),
-        disabled: ws.pending || o.saving || stale,
-        run: () => void o.onConfirmProposal(),
-      };
-    }),
-    ...maybeAction(!p.trashed && p.canDeliver, () => ({
-      id: "deliver",
-      label: t("tickets.actionDeliver"),
-      disabled: ws.pending,
-      run: () => ws.change && ws.onApproveDelivery(ws.change.id),
-    })),
-    ...maybeAction(p.canImplement, () => ({
-      id: "implement",
-      label: t("tickets.actionImplement"),
-      disabled: Boolean(implReason),
-      title: implReason,
-      describedBy: visibleDisabledReason ? "ticket-action-reason" : undefined,
-      run: () => ws.latestRevision && ws.onImplement(ws.latestRevision.id),
-    })),
-    ...maybeAction(!p.trashed && ws.change?.state === "delivered", () => ({
-      id: "follow-up",
-      label: t("tickets.actionCreateFollowUp"),
-      title: o.hasChanges ? t("tickets.saveBeforeAction") : undefined,
-      disabled: ws.pending || o.hasChanges,
-      run: ws.onFollowUp,
-    })),
-    ...(revAction ? [revAction] : []),
-  ];
+    interview,
+    tk.convertedToEpicId
+      ? {
+          id: "epic",
+          label: t("tickets.actionOpenEpic"),
+          run: () => tk.convertedToEpicId && ws.onOpenEpic(tk.convertedToEpicId),
+        }
+      : undefined,
+    p.trashed
+      ? { id: "restore", label: t("common.restore"), disabled: ws.pending, run: ws.onRestore }
+      : undefined,
+    confirm,
+    !p.trashed && p.canDeliver
+      ? {
+          id: "deliver",
+          label: t("tickets.actionDeliver"),
+          disabled: ws.pending,
+          run: () => ws.change && ws.onApproveDelivery(ws.change.id),
+        }
+      : undefined,
+    p.canImplement
+      ? {
+          id: "implement",
+          label: t("tickets.actionImplement"),
+          disabled: Boolean(implReason),
+          title: implReason,
+          describedBy: visibleDisabledReason ? "ticket-action-reason" : undefined,
+          run: () => ws.latestRevision && ws.onImplement(ws.latestRevision.id),
+        }
+      : undefined,
+    !p.trashed && ws.change?.state === "delivered"
+      ? {
+          id: "follow-up",
+          label: t("tickets.actionCreateFollowUp"),
+          title: o.hasChanges ? t("tickets.saveBeforeAction") : undefined,
+          disabled: ws.pending || o.hasChanges,
+          run: ws.onFollowUp,
+        }
+      : undefined,
+    revAction,
+  ].filter((a): a is TicketHeaderAction => Boolean(a));
 }
 
 function buildActions(
@@ -531,25 +547,23 @@ function buildActions(
   const continueTechnical =
     ws.canDevelop && ws.current.technicalPlanningPending ? ws.onTechnicalPlanning : undefined;
   const rev = p.trashed ? undefined : o.reviewActions?.revision;
-  const revAction: TicketHeaderAction | undefined = rev
-    ? {
-        id: "revision",
-        label: t(rev.sending ? "common.requestingChangesCount" : "common.requestChangesCount", {
-          count: rev.count,
-        }),
-        disabled: Boolean(ws.pending) || rev.disabled,
-        title:
-          rev.disabledReason ??
-          firstMatch<string>([
-            [rev.disabled && !rev.sending, t("tickets.actionTipRevisionBusy")],
-            [ws.pending, t("tickets.actionReasonFinishing")],
-          ]) ??
-          t(rev.count === 1 ? "common.requestChangesTipOne" : "common.requestChangesTipOther", {
-            count: rev.count,
-          }),
-        run: rev.request,
-      }
-    : undefined;
+  const revAction: TicketHeaderAction | undefined = rev && {
+    id: "revision",
+    label: t(rev.sending ? "common.requestingChangesCount" : "common.requestChangesCount", {
+      count: rev.count,
+    }),
+    disabled: Boolean(ws.pending) || rev.disabled,
+    title:
+      rev.disabledReason ??
+      pick<string>([
+        [rev.disabled && !rev.sending, t("tickets.actionTipRevisionBusy")],
+        [ws.pending, t("tickets.actionReasonFinishing")],
+      ]) ??
+      t(rev.count === 1 ? "common.requestChangesTipOne" : "common.requestChangesTipOther", {
+        count: rev.count,
+      }),
+    run: rev.request,
+  };
   const showFeedback = canShowReviewFeedback({
     change: ws.change,
     delivery: ws.delivery,
@@ -557,31 +571,23 @@ function buildActions(
     openReviewThreads: o.openReviewThreads,
     hasRevisionThreads: Boolean(revAction),
   });
-  const utilities: TicketHeaderAction[] =
-    !p.trashed && ws.change
-      ? [
-          ...(ws.onOpenPreview && !showFeedback
-            ? [
-                {
-                  id: "preview",
-                  label: t("tickets.actionOpenLivePreview"),
-                  persistent: true,
-                  run: ws.onOpenPreview,
-                },
-              ]
-            : []),
-          ...(ws.canDevelop && !p.terminal
-            ? [
-                {
-                  id: "ide",
-                  label: t("tickets.actionOpenIDE"),
-                  persistent: true,
-                  run: ws.onOpenIDE,
-                },
-              ]
-            : []),
-        ]
-      : [];
+  const utilities: TicketHeaderAction[] = [];
+  if (!p.trashed && ws.change) {
+    if (ws.onOpenPreview && !showFeedback)
+      utilities.push({
+        id: "preview",
+        label: t("tickets.actionOpenLivePreview"),
+        persistent: true,
+        run: ws.onOpenPreview,
+      });
+    if (ws.canDevelop && !p.terminal)
+      utilities.push({
+        id: "ide",
+        label: t("tickets.actionOpenIDE"),
+        persistent: true,
+        run: ws.onOpenIDE,
+      });
+  }
   const steps = buildStepActions(
     o,
     p,
@@ -600,18 +606,7 @@ function buildActions(
     chromeUtilityActions: utilities,
     chromePrimaryAction,
     secondaryMenuActions: marked.filter((a) => a.id !== chromePrimaryAction?.id),
-    waitingForDeveloperPublish: Boolean(
-      !p.trashed &&
-        !ws.canDevelop &&
-        !p.implementationBusy &&
-        !revAction &&
-        ws.change?.state === "active" &&
-        Boolean(ws.change.headSha) &&
-        ws.delivery?.verificationState === "succeeded" &&
-        !ws.delivery.approvedAt &&
-        p.openThreads === 0 &&
-        p.reviewReady,
-    ),
+    waitingForDeveloperPublish: Boolean(!ws.canDevelop && !revAction && p.deliverable),
   };
 }
 
@@ -619,7 +614,7 @@ function resolveTechnicalBadge(o: DeriveTicketModelInput, planningActive: boolea
   const ws = o.workspace;
   if (ws.change || o.proposal || ws.current.ticket.state !== "ready" || !ws.latestRevision)
     return undefined;
-  return firstMatch<{ readonly labelKey: TranslationKey; readonly live: boolean }>([
+  return pick<{ readonly labelKey: TranslationKey; readonly live: boolean }>([
     [o.technicalDirty, { labelKey: "tickets.badgeEditingDesign", live: false }],
     [
       ws.current.technicalPlanningPending,
@@ -658,7 +653,7 @@ function resolveStatus(
   const banner =
     ws.computeWait || p.trashed || p.converted
       ? undefined
-      : firstMatch<{
+      : pick<{
           readonly message: string;
           readonly actionable: boolean;
           readonly hasActionReasonId: boolean;
@@ -718,7 +713,7 @@ function resolveStatus(
   const buildStatus = resolveBuildStatus(ws, p);
   const recovery = buildStatus ? undefined : resolveRecovery(ws, p);
   const saveFeedback: "proposal-private" | "saving" | "error" | "dirty" | "saved" | "idle" =
-    firstMatch([
+    pick([
       [o.saving, "saving" as const],
       [o.editorError, "error" as const],
       [o.editing && o.hasChanges && hasProposal, "proposal-private" as const],
@@ -739,7 +734,7 @@ export function deriveTicketModel(o: DeriveTicketModelInput) {
   const ws = o.workspace;
   const d = ws.delivery;
   const p = computePhase(ws, Boolean(o.proposal), o.openReviewThreads);
-  const implReasonKey = firstMatch<TranslationKey>([
+  const implReasonKey = pick<TranslationKey>([
     [ws.pending, "tickets.actionReasonFinishing"],
     [ws.planningBusy, "tickets.actionReasonPlanningBusy"],
     [o.technicalDirty, "tickets.actionReasonTechnicalDirty"],

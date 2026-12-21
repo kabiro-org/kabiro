@@ -23,7 +23,6 @@ import {
   createPlanningEpic,
   createPlanningTicket,
   createTicketFollowUp,
-  getTicketDetail,
   removePlanningTicketDependency,
   implementTicket as requestImplementation,
   restoreTicket,
@@ -81,6 +80,8 @@ function createSpaceActions(
   const {
     store,
     setStore,
+    selectedProjectID,
+    selectedTicketID,
     assistantTicketID,
     permissions,
     windowState,
@@ -92,14 +93,14 @@ function createSpaceActions(
   const { workspaceActions, reads } = deps.controllers;
 
   const personalIDETarget = () => {
-    const pid = store.selectedProjectID;
+    const pid = selectedProjectID();
     return pid && permissions.canDevelopProject()
       ? (agentState.ideTargets().find((c) => c.kind === "personal") ??
           defaultPersonalTarget(pid, true))
       : undefined;
   };
   const mainPreviewTarget = () => {
-    const pid = store.selectedProjectID;
+    const pid = selectedProjectID();
     return pid
       ? (agentState.previewTargets().find((c) => c.kind === "staging") ??
           agentState.previewTargets()[0] ??
@@ -119,7 +120,7 @@ function createSpaceActions(
   };
 
   async function refreshAndFocus(pid: string, exactTicket?: string | null) {
-    if (store.selectedProjectID !== pid) return;
+    if (selectedProjectID() !== pid) return;
     const expected = exactTicket === null ? assistantTicketID() : exactTicket;
     if (exactTicket !== null && assistantTicketID() !== expected) return;
     const cur = conversationState.current();
@@ -160,7 +161,7 @@ function createSpaceActions(
     next: ChatTarget,
     options?: { recordHistory?: boolean; openDock?: boolean; projectID?: string },
   ) {
-    const projectID = options?.projectID ?? store.selectedProjectID;
+    const projectID = options?.projectID ?? selectedProjectID();
     const from = untrack(() => store.chatTarget);
     setStore((s) => {
       if (next.kind === "orchestrator") s.chatHistory = [];
@@ -270,7 +271,7 @@ function createSpaceActions(
       store.crossProjectReturn?.target ??
       (store.chatTarget.kind === "orchestrator" ? undefined : { kind: "orchestrator" }),
     async openOrchestrator(beside = true, options?: { toggle?: boolean; full?: boolean }) {
-      const projectID = store.selectedProjectID;
+      const projectID = selectedProjectID();
       if (!projectID) return;
       if (options?.full) {
         windowState.openSolo("chat");
@@ -286,7 +287,7 @@ function createSpaceActions(
       const follow = resolveSmartFollowTarget({
         splitChatOpen: true,
         space: windowState.desktopSpace(),
-        selectedTicketID: store.selectedTicketID,
+        selectedTicketID: selectedTicketID(),
         ideIsTicketWorkspace: Boolean(tab?.view === "ide" && (tab.changeID || tab.ticketID)),
         canDevelop: permissions.canDevelopProject(),
         currentTarget: store.chatTarget,
@@ -312,10 +313,9 @@ function createProjectAndTicketCommands(
     planning,
     workspaces,
     windowState,
-    store,
-    setStore,
+    selectedProjectID,
+    selectedTicketID,
     detail,
-    setDetail,
     delivery,
     setDelivery,
     personalDrafts,
@@ -327,7 +327,7 @@ function createProjectAndTicketCommands(
   const { workspaceActions, reads } = controllers;
 
   const runPlan = async (pid: string, key: string, work: () => Promise<unknown>) =>
-    (await mutate(work, () => store.selectedProjectID === pid, `planning:${key}`)).ok;
+    (await mutate(work, () => selectedProjectID() === pid, `planning:${key}`)).ok;
   const runDelivery = (id: string, exec: () => Promise<DeliveryView>, refreshLife = false) =>
     mutate(async () => {
       const value = await exec();
@@ -339,7 +339,7 @@ function createProjectAndTicketCommands(
 
   const projectCommands = {
     async saveEpic(input: EpicEdit, current?: Epic) {
-      const projectId = store.selectedProjectID;
+      const projectId = selectedProjectID();
       if (!projectId) return false;
       const id = current?.id ?? crypto.randomUUID();
       const ok = await runPlan(projectId, `epic:${id}`, async () => {
@@ -349,7 +349,7 @@ function createProjectAndTicketCommands(
           });
         else await createPlanningEpic({ data: { projectId, id, ...input } });
         await planning.boardQuery.reload();
-        if (store.selectedProjectID === projectId) planning.setSelectedEpicID(id);
+        if (selectedProjectID() === projectId) planning.setSelectedEpicID(id);
       });
       if (!ok) throw new Error(error() || t("desktop.errEpicSaveFailed"));
       return true;
@@ -385,7 +385,7 @@ function createProjectAndTicketCommands(
       });
     },
     openTicketDraft(proposed?: PersonalTicketDraft, stage?: "inbox" | "ready") {
-      const projectID = store.selectedProjectID;
+      const projectID = selectedProjectID();
       if (!projectID) return;
       const primaryTabID = `ticket-draft:${projectID}`;
       const retained =
@@ -402,10 +402,6 @@ function createProjectAndTicketCommands(
       personalDrafts.set(resolved.tabID, resolved.draft);
       if (proposed || stage)
         tryStorage(() => localStorage.setItem(resolved.storageKey, JSON.stringify(resolved.draft)));
-      setStore((s) => {
-        s.selectedTicketID = undefined;
-      });
-      setDetail(undefined);
       workspaceActions.openWorkspaceTab({
         id: resolved.tabID,
         view: "ticket-draft",
@@ -432,7 +428,7 @@ function createProjectAndTicketCommands(
           });
           await planning.boardQuery.reload();
           const activate =
-            store.selectedProjectID === projectID &&
+            selectedProjectID() === projectID &&
             windowState.workspaceVisible() &&
             workspaces.current()?.activeTabID === draftTabID;
           personalDrafts.delete(draftTabID);
@@ -441,13 +437,8 @@ function createProjectAndTicketCommands(
               draftTabID.replace(/^ticket-draft:/, `ticket-draft:${userID}:`),
             ),
           );
-          workspaces.update(
-            { id: draftTabID, view: "ticket", ticketID: draft.id, label: draft.title },
-            projectID,
-          );
-          if (!activate) return;
           workspaces.close(draftTabID);
-          workspaceActions.selectTicket(draft.id);
+          if (activate) workspaceActions.selectTicket(draft.id);
         })
       ).ok;
     },
@@ -491,11 +482,11 @@ function createProjectAndTicketCommands(
               requirement: input.requirement,
             }),
           );
-          if (store.selectedTicketID === ticketID)
+          if (selectedTicketID() === ticketID)
             void reads.refreshTicketDetail(ticketID).catch(() => undefined);
           return saved;
         },
-        () => store.selectedTicketID === ticketID,
+        () => selectedTicketID() === ticketID,
         `autosave:${ticketID}`,
       );
       return res.ok ? res.value : undefined;
@@ -538,7 +529,7 @@ function createProjectAndTicketCommands(
       return res.ok;
     },
     async confirmEpicWork(entryID: string, proposal: EpicProposal) {
-      const projectID = store.selectedProjectID;
+      const projectID = selectedProjectID();
       if (!projectID) return false;
       return (
         await mutate(async () => {
@@ -549,7 +540,7 @@ function createProjectAndTicketCommands(
               input: { commandId: crypto.randomUUID(), proposal },
             },
           });
-          if (store.selectedProjectID !== projectID) return;
+          if (selectedProjectID() !== projectID) return;
           planning.setSelectedEpicID(value.epicId);
           windowState.setAgentOpen(false);
           workspaceActions.closeWorkspaceTab(`epic-proposal:${entryID}`);
@@ -562,11 +553,10 @@ function createProjectAndTicketCommands(
       const [current, revision, pid] = [
         detail(),
         presentation.latestRevision(),
-        store.selectedProjectID,
+        selectedProjectID(),
       ];
       if (!current || !revision) return;
-      const same = () =>
-        store.selectedProjectID === pid && store.selectedTicketID === current.ticket.id;
+      const same = () => selectedProjectID() === pid && selectedTicketID() === current.ticket.id;
       await mutate(async () => {
         const res = await createTicketFollowUp(
           cmd(current.ticket.id, {
@@ -575,18 +565,7 @@ function createProjectAndTicketCommands(
           }),
         );
         if (!same()) return;
-        const next = await getTicketDetail({ data: res.ticketId });
-        if (!same()) return;
-        setStore((s) => {
-          s.selectedTicketID = res.ticketId;
-        });
-        setDetail(next);
-        workspaceActions.openWorkspaceTab({
-          id: `ticket:${res.ticketId}`,
-          view: "ticket",
-          label: next.ticket.title,
-          ticketID: res.ticketId,
-        });
+        workspaceActions.selectTicket(res.ticketId);
       });
     },
     async ticketTrashCommand(ticketID: string, action: "trash" | "restore") {
@@ -603,7 +582,7 @@ function createProjectAndTicketCommands(
       });
     },
     async implementTicket(revisionID: string) {
-      const [projectID, ticket] = [store.selectedProjectID, detail()?.ticket];
+      const [projectID, ticket] = [selectedProjectID(), detail()?.ticket];
       if (!ticket || !projectID) return;
       await mutate(async () => {
         const techID = detail()?.technicalDesigns?.[0]?.id;
@@ -617,7 +596,7 @@ function createProjectAndTicketCommands(
           reads.refreshLifecycleState(),
           reads.refreshTicketDetail(ticket.id).catch(() => undefined),
         ]);
-        if (store.selectedProjectID === projectID && store.selectedTicketID === ticket.id)
+        if (selectedProjectID() === projectID && selectedTicketID() === ticket.id)
           await openTicketThread(ticket.id);
       });
     },
@@ -642,21 +621,29 @@ function createProjectAndTicketCommands(
 
 export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDependencies) {
   const { core, agentState, presentation, controllers } = deps;
-  const { planning, windowState, setStore, permissions } = core;
-  const { workspaceActions, knowledge, reads } = controllers;
+  const { planning, windowState, selectedProjectID, permissions } = core;
+  const { workspaceActions, reads, navigateTo } = controllers;
 
   const runtimeNavigation = createRuntimeNavigation(deps);
   const spaceActions = createSpaceActions(deps, runtimeNavigation);
-  const openWikiSpace = (beside = false) =>
-    windowState.openDocumentPane(() => knowledge.open(), { beside, space: "wiki" });
+  const openWikiSpace = (beside = false) => {
+    const pid = selectedProjectID();
+    if (!pid) return;
+    windowState.openDocumentPane(
+      () => {
+        windowState.setEphemeralActive(false);
+        windowState.openStageTab("knowledge");
+        navigateTo({ view: "knowledge", projectID: pid });
+      },
+      { beside, space: "wiki" },
+    );
+  };
 
   const onOpenView = (hint: OrchestratorOpenViewHint) => {
     const split = Boolean(hint.split);
     if (hint.target === "board") workspaceActions.openBoard();
     else if (hint.target === "ticket" && hint.id) {
-      setStore((s) => {
-        s.selectedTicketID = hint.id;
-      });
+      workspaceActions.selectTicket(hint.id);
       if (split) windowState.dockChat();
     } else if (hint.target === "epic" && hint.id) {
       workspaceActions.openBoard();

@@ -108,17 +108,18 @@ export function KabiroDesktopShell(props: {
     bootstrap,
     permissions,
     store,
+    selectedProjectID,
+    selectedTicketID,
+    routePageID,
     assistantTicketID,
     detail,
     attempts,
     board,
     planning,
-    trashQuery,
     projectSetup,
     setupVisible,
     windowState,
     inboxState,
-    knowledge,
     workspaceActions,
     reads,
     conversationScopeKey,
@@ -129,17 +130,10 @@ export function KabiroDesktopShell(props: {
   const [shortcutsOpen, setShortcutsOpen] = createSignal(false);
   const [gChordActive, setGChordActive] = createSignal(false);
 
-  const syncQueries = () => {
-    const view = windowState.hasPane("document") ? windowState.workspaceView() : undefined;
-    return [
-      planning.projectsQuery,
-      ...(store.selectedProjectID ? [planning.boardQuery] : []),
-      ...(view === "knowledge"
-        ? [knowledge.outlineQuery, ...(knowledge.selectedPageID() ? [knowledge.pageQuery] : [])]
-        : []),
-      ...(view === "trash" ? [trashQuery] : []),
-    ];
-  };
+  const syncQueries = () => [
+    planning.projectsQuery,
+    ...(selectedProjectID() ? [planning.boardQuery] : []),
+  ];
 
   let baselinePrimed = false;
   const seenInboxKeys = new Set<string>();
@@ -151,7 +145,7 @@ export function KabiroDesktopShell(props: {
       baselinePrimed = true;
       return;
     }
-    const pid = untrack(() => store.selectedProjectID);
+    const pid = untrack(selectedProjectID);
     const fresh = selectNewInboxNotifications(items, seenInboxKeys, {
       chatOpen: untrack(windowState.agentOpen),
       assistantTicketID: untrack(assistantTicketID),
@@ -166,7 +160,7 @@ export function KabiroDesktopShell(props: {
   const resolveLocalContext = () => {
     const activeTicket = windowState.workspaceView() === "ticket" ? detail()?.ticket : undefined;
     return resolveLocalConnectContext({
-      projectID: store.selectedProjectID,
+      projectID: selectedProjectID(),
       userID: bootstrap.session.user.id,
       canDevelop: permissions.canDevelopProject(),
       ticket: activeTicket,
@@ -247,14 +241,11 @@ export function KabiroDesktopShell(props: {
 
   return (
     <AttachmentProvider
-      projectId={store.selectedProjectID}
-      scopeKey={`${store.selectedProjectID ?? "none"}:${store.selectedTicketID ?? "none"}:${conversationScopeKey()}:${knowledge.selectedPageID() ?? ""}:${windowState.activeWorkspaceTab()?.id ?? ""}`}
+      projectId={selectedProjectID()}
+      scopeKey={`${selectedProjectID() ?? "none"}:${selectedTicketID() ?? "none"}:${conversationScopeKey()}:${routePageID() ?? ""}:${windowState.activeWorkspaceTab()?.id ?? ""}`}
       limits={props.attachmentLimits}
     >
-      <MentionSupport
-        projectID={store.selectedProjectID}
-        sharedTicket={Boolean(assistantTicketID())}
-      >
+      <MentionSupport projectID={selectedProjectID()} sharedTicket={Boolean(assistantTicketID())}>
         <main
           class="kabiro-desktop"
           data-background={windowState.desktopBackgroundKey()}

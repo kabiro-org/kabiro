@@ -117,7 +117,16 @@ export function OrchestratorThreadSwitcher(props: {
 }) {
   let filterRef: HTMLInputElement | undefined;
   const shell = useDesktopShell();
-  const { permissions, store, assistantTicketID, changes, board, commands, inboxState } = shell;
+  const {
+    permissions,
+    store,
+    selectedProjectID,
+    assistantTicketID,
+    changes,
+    board,
+    commands,
+    inboxState,
+  } = shell;
   const [filterQuery, setFilterQuery] = createSignal("");
   const q = () => filterQuery().trim().toLowerCase();
   const matches = (title: string, tid?: string | null, extra?: string) =>
@@ -135,7 +144,7 @@ export function OrchestratorThreadSwitcher(props: {
   const runningBuilds = createMemo(() => {
     const byId = board.ticketIndex().byID;
     return changes()
-      .filter((c) => isRunningProjectChange(c, store.selectedProjectID))
+      .filter((c) => isRunningProjectChange(c, selectedProjectID()))
       .map((change) => ({ change, ticket: byId.get(change.id) }));
   });
   const flatCoding = createMemo(() =>

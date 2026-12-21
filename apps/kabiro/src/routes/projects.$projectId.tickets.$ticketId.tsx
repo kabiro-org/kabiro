@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/solid-router";
-import { Match, Show, Switch } from "solid-js";
+import { Match, onCleanup, Show, Switch } from "solid-js";
 import { LazyRuntimeWorkspaceTabs as RuntimeWorkspaceTabs } from "../app/desktop/desktop-runtime-panes";
 import {
   type DesktopShellContextValue,
@@ -8,13 +8,17 @@ import {
   useStudioWindowChrome,
 } from "../app/desktop/desktop-space-state";
 import { latestAgentToolActivity } from "../app/desktop/kabiro-agent-state";
+import type { TicketDetail } from "../app/desktop/kabiro-workspace-state";
 import { t } from "../app/i18n/client";
-import { isUuid } from "../app/navigation/params";
+import { isUuid, unavailableLink } from "../app/navigation/params";
 import { routeHead } from "../app/navigation/route-helpers";
+import { createAsyncRead } from "../app/realtime/reads";
 import { definePanel } from "../app/ui/feedback";
 import { openLocalConnect } from "../coding/workspace/client";
 import { TicketAttentionControls } from "../planning/inbox/ticket-people";
 import { ticketReference } from "../planning/projects/contracts";
+import { getTicketDetail } from "../platform/server-functions/planning";
+import { plainErrorMessage } from "../shared/command-error";
 import { UnavailableRouteView } from "./$";
 
 const TicketWorkspace = definePanel(
@@ -30,7 +34,7 @@ function MountedTicketWorkspace(props: {
     bootstrap,
     modelRelayConfigured,
     permissions,
-    store,
+    selectedProjectID,
     assistantTicketID,
     changes,
     attempts,
@@ -149,7 +153,7 @@ function MountedTicketWorkspace(props: {
         permissions.canDevelopProject()
           ? () =>
               void resolveLocalConnectContext({
-                projectID: store.selectedProjectID,
+                projectID: selectedProjectID(),
                 userID: bootstrap.session.user.id,
                 canDevelop: true,
                 ticket: ticket(),
@@ -180,7 +184,7 @@ function MountedTicketWorkspace(props: {
               };
               return (
                 <RuntimeWorkspaceTabs
-                  projectID={store.selectedProjectID ?? ""}
+                  projectID={selectedProjectID() ?? ""}
                   tabs={[syntheticTab]}
                   activeTabID={syntheticTab.id}
                   attempts={attempts()}
@@ -206,10 +210,46 @@ function MountedTicketWorkspace(props: {
 
 function TicketRouteView() {
   const params = Route.useParams();
-  const { detail, board, ticketDetailQuery } = useDesktopShell();
+  const { board, setSyncError, registerTicketDetail, recordRecentTicket } = useDesktopShell();
   const valid = () => isUuid(params().projectId) && isUuid(params().ticketId);
+  const ticketDetailQuery: ReturnType<
+    typeof createAsyncRead<TicketDetail, { projectId: string; ticketId: string }>
+  > = createAsyncRead<TicketDetail, { projectId: string; ticketId: string }>({
+    scope: () => {
+      const { projectId, ticketId } = params();
+      return isUuid(projectId) && isUuid(ticketId) ? { projectId, ticketId } : undefined;
+    },
+    readSource: ({ projectId, ticketId }) => ({
+      projectId,
+      scope: "ticket",
+      resourceId: ticketId,
+    }),
+    fallbackError: t("desktop.errTicketUpdatesUnavailable"),
+    fetch: async ({ projectId, ticketId }, signal) => {
+      const body = await getTicketDetail({ ...(signal ? { signal } : {}), data: ticketId });
+      if (body.ticket.id !== ticketId || body.ticket.projectId !== projectId)
+        throw new Error(unavailableLink);
+      setSyncError("");
+      const existing = ticketDetailQuery.data();
+      return existing?.ticket.id === ticketId && body.ticket.version < existing.ticket.version
+        ? existing
+        : body;
+    },
+    onSuccess: (body, { projectId, ticketId }) => {
+      recordRecentTicket(projectId, ticketId, body.ticket.title);
+    },
+    onError: (cause) =>
+      setSyncError(
+        cause instanceof Error
+          ? plainErrorMessage(cause.message)
+          : t("desktop.errTicketUpdatesUnavailable"),
+      ),
+  });
+  const unregister = registerTicketDetail(ticketDetailQuery);
+  onCleanup(unregister);
+
   const currentDetail = () => {
-    const cur = detail();
+    const cur = ticketDetailQuery.data();
     return cur?.ticket.id === params().ticketId ? cur : undefined;
   };
   const optimisticTicket = () =>

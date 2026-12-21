@@ -12,7 +12,6 @@ import {
   searchKnowledge,
 } from "../../platform/server-functions/planning";
 import { plainErrorFor, plainErrorMessage } from "../../shared/command-error";
-import type { WorkspaceTab } from "../../shared/workspace-tabs";
 import type { PlanningKnowledgeOutlineSnapshot, PlanningKnowledgePage } from "../board/contracts";
 import { scopedSignal } from "../local-draft";
 import type {
@@ -27,17 +26,14 @@ const sig = (signal?: AbortSignal) => (signal ? { signal } : {});
 
 export function createKnowledgeState(options: {
   projectID: Accessor<string | undefined>;
+  pageID: Accessor<string | undefined>;
   canDevelop(): boolean;
-  tabs(): WorkspaceTab[];
-  openTab(tab: WorkspaceTab, publish?: boolean): void;
   mutate(operation: () => Promise<unknown>): Promise<unknown>;
   onError(message: string): void;
 }) {
   const drafts = new Map<string, KnowledgeDraft>();
-  const tabOpen = () => options.tabs().some((tab) => tab.view === "knowledge");
   const accessScope = createMemo(() => `${options.projectID() ?? ""}:${options.canDevelop()}`);
 
-  const [explicitPageID, setExplicitPageID] = createSignal<string>();
   const [docsRequested, setDocsRequested] = scopedSignal(accessScope, () => false);
   const [document, setDocument] = scopedSignal<OpenRepositoryDocument | undefined>(
     accessScope,
@@ -46,9 +42,8 @@ export function createKnowledgeState(options: {
   const [results, setResults] = scopedSignal<KnowledgeSearchResult[]>(accessScope, () => []);
   const [query, setQuery] = createSignal("");
 
-  const outlineProjectId = () => (tabOpen() ? options.projectID() : undefined);
   const outlineQuery = createAsyncRead<PlanningKnowledgeOutlineSnapshot, string>({
-    scope: outlineProjectId,
+    scope: options.projectID,
     readSource: (id) => ({ projectId: id, scope: "knowledge", resourceId: id }),
     fetch: (id, signal) => getPlanningKnowledgeOutline({ ...sig(signal), data: id }),
     fallbackError: "Unable to load planning data.",
@@ -59,7 +54,8 @@ export function createKnowledgeState(options: {
 
   const selectedPageID = createMemo(() => {
     if (document()) return undefined;
-    if (explicitPageID()) return explicitPageID();
+    const routed = options.pageID();
+    if (routed) return routed;
     const list = pages() ?? [];
     return (list.find((p) => !p.parentId) ?? list[0])?.id;
   });
@@ -70,7 +66,7 @@ export function createKnowledgeState(options: {
   >({
     scope: () => {
       const [projectId, pageId] = [options.projectID(), selectedPageID()];
-      return projectId && pageId && tabOpen() ? { projectId, pageId } : undefined;
+      return projectId && pageId ? { projectId, pageId } : undefined;
     },
     readSource: (t) => ({ projectId: t.projectId, scope: "knowledge", resourceId: t.projectId }),
     fetch: (t, signal) =>
@@ -81,7 +77,7 @@ export function createKnowledgeState(options: {
   const page = () => pageQuery.data() ?? undefined;
 
   const generationQuery = createAsyncRead<KnowledgeGeneration | undefined, string>({
-    scope: outlineProjectId,
+    scope: options.projectID,
     readSource: (projectId) => ({ projectId, scope: "knowledge", resourceId: "" }),
     fetch: async (projectId, signal) =>
       (await getKnowledgeGeneration({ ...sig(signal), data: projectId })) ?? undefined,
@@ -116,33 +112,14 @@ export function createKnowledgeState(options: {
     generation: generationQuery.data,
     results,
     query,
+    clearDocument() {
+      docAbort?.abort();
+      setDocument(undefined);
+    },
     async loadDocuments() {
       if (!options.projectID() || !options.canDevelop()) return;
       if (!docsRequested()) setDocsRequested(true);
       else await documentsQuery.reload();
-    },
-    open(publish = true) {
-      const projectId = options.projectID();
-      if (!projectId) return;
-      searchAbort?.abort();
-      setQuery("");
-      setResults([]);
-      options.openTab({ id: `knowledge:${projectId}`, view: "knowledge", label: "Wiki" }, publish);
-    },
-    select(pageID: string | undefined) {
-      docAbort?.abort();
-      setExplicitPageID(pageID);
-      setDocument(undefined);
-    },
-    reset() {
-      docAbort?.abort();
-      searchAbort?.abort();
-      setDocsRequested(false);
-      setExplicitPageID(undefined);
-      setDocument(undefined);
-      generationQuery.mutate(undefined);
-      setResults([]);
-      setQuery("");
     },
     async generate() {
       const projectId = options.projectID();
@@ -159,7 +136,6 @@ export function createKnowledgeState(options: {
       await options.mutate(async () => {
         await archiveKnowledgePage({ data: { id: current.id, input: current.version } });
         archived = true;
-        if (explicitPageID() === current.id) setExplicitPageID(undefined);
       });
       return archived;
     },
@@ -177,7 +153,6 @@ export function createKnowledgeState(options: {
         if (ctrl.signal.aborted || options.projectID() !== projectId || !options.canDevelop())
           return false;
         setDocument(value);
-        setExplicitPageID(undefined);
         return true;
       } catch (cause) {
         if (!ctrl.signal.aborted && options.projectID() === projectId)

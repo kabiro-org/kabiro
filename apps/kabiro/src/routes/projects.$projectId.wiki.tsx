@@ -3,6 +3,7 @@ import { useDesktopShell, useStudioWindowChrome } from "../app/desktop/desktop-s
 import { t } from "../app/i18n/client";
 import { routeHead } from "../app/navigation/route-helpers";
 import { definePanel } from "../app/ui/feedback";
+import { createKnowledgeState } from "../planning/knowledge/state";
 import {
   getKnowledgeSources,
   movePlanningKnowledgePage,
@@ -21,11 +22,20 @@ function WikiRouteView() {
     permissions,
     pending,
     mutate,
-    knowledge,
-    urlSync,
+    setError,
+    routePageID,
+    navigateTo,
     commands: { projectCommands, spaceActions },
   } = useDesktopShell();
   const windowChrome = useStudioWindowChrome();
+
+  const knowledge = createKnowledgeState({
+    projectID: () => params().projectId,
+    pageID: routePageID,
+    canDevelop: permissions.canDevelopProject,
+    mutate,
+    onError: setError,
+  });
 
   return (
     <div class="knowledge-tab-panel col-span-full flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
@@ -46,14 +56,23 @@ function WikiRouteView() {
         searchResults={knowledge.results()}
         searchQuery={knowledge.query()}
         pending={pending()}
-        onSelectPage={urlSync.selectKnowledgePage}
-        onOpenDocument={(path) => void urlSync.openDocument(path)}
+        onSelectPage={(pageID) => {
+          knowledge.clearDocument();
+          navigateTo({ view: "knowledge", projectID: params().projectId, pageID });
+        }}
+        onOpenDocument={async (path) => {
+          if (await knowledge.openDocument(path))
+            navigateTo({ view: "knowledge", projectID: params().projectId });
+        }}
         onLoadDocuments={knowledge.loadDocuments}
         onGenerate={() => void mutate(knowledge.generate)}
         onSearch={(q) => knowledge.search(q)}
         onSavePage={knowledge.save}
         onSources={async (pageID) => (await getKnowledgeSources({ data: pageID })).citations}
-        onArchive={() => void urlSync.archiveKnowledgePage()}
+        onArchive={async () => {
+          if (await knowledge.archive())
+            navigateTo({ view: "knowledge", projectID: params().projectId });
+        }}
         onMove={async (input) => {
           const page = (knowledge.pages() ?? []).find((e) => e.id === input.pageId);
           const projectId = params().projectId;

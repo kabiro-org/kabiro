@@ -39,8 +39,13 @@ export function createPersonalCodingController(
   shell: DesktopShellContextValue,
   active: () => boolean,
 ) {
-  const { permissions, store, studio, personalWorkspaceID: wsID, userID } = shell;
-  const projectID = () => store.selectedProjectID;
+  const {
+    permissions,
+    selectedProjectID: projectID,
+    studio,
+    personalWorkspaceID: wsID,
+    userID,
+  } = shell;
   const scopeKey = createMemo(() => `${wsID() ?? ""}:${active() ? "1" : "0"}`);
 
   const [selectedSessionID, setSelectedSessionID] = createSignal<string | undefined>(() => {

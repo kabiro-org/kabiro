@@ -112,7 +112,7 @@ describe("runtime workspace state, demand, origins, and embedding", () => {
       [preview, pid, [{ ...ready, state: "starting" }], pURL],
       [preview, pid, [{ ...reconn, state: "stopped" }], pURL],
       [stTab, pid, [ready]],
-      [{ ...ide, view: "ticket" }, pid, [ready]],
+      [{ ...ide, view: "trash" }, pid, [ready]],
       [preview, pid, [{ ...ready, workspaceId: undefined }]],
       [
         stTab,

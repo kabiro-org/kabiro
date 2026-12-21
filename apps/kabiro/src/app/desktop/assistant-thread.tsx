@@ -113,8 +113,8 @@ function openCitation(
     if (link) window.open(link, "_blank", "noopener,noreferrer");
     return;
   }
-  shell.urlSync.selectKnowledgePage(c.id);
-  shell.knowledge.open(false);
+  const pid = shell.selectedProjectID();
+  if (pid) shell.navigateTo({ view: "knowledge", projectID: pid, pageID: c.id });
 }
 
 function PersonalCodingMessages(props: { c: PersonalCodingController }) {

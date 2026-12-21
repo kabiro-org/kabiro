@@ -19,6 +19,8 @@ export function ProjectBoard(props: { visible?: boolean }) {
   const {
     store,
     setStore,
+    selectedProjectID,
+    selectedTicketID,
     planning,
     board,
     projectSetup,
@@ -98,7 +100,7 @@ export function ProjectBoard(props: { visible?: boolean }) {
           archivedTickets={board.historyTickets()}
           historyOpen={store.boardHistoryOpen}
           pending={pending()}
-          selectedTicketID={store.selectedTicketID}
+          selectedTicketID={selectedTicketID()}
           stage={board.lane}
           status={board.boardStatus}
           blockers={board.blockersFor}
@@ -135,7 +137,7 @@ export function ProjectBoard(props: { visible?: boolean }) {
             }
           >
             <HomeBrainDump
-              projectID={store.selectedProjectID}
+              projectID={selectedProjectID()}
               projectName={board.selectedProject()?.name}
               busy={pending()}
               onAskOrchestrator={shell.askFromHome}

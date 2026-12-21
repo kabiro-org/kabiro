@@ -72,33 +72,38 @@ type RetryStepInput =
   | { kind: "review"; previousReviewID: string };
 
 const ACTIVE_DELIVERY_STATES = new Set(["building", "verifying", "reviewing", "ready"]);
-
-const isActiveImplementation = (row: { branchName: string | null; deliveryState: string | null }) =>
+const isActiveImpl = (row: { branchName: string | null; deliveryState: string | null }) =>
   Boolean(row.branchName && row.deliveryState && ACTIVE_DELIVERY_STATES.has(row.deliveryState));
 
-const notifyChangeIn = (target: DbExecutor, projectId: string, ticketId: string) =>
-  notifyInvalidation(target, changeInvalidationEvents({ projectId, changeId: ticketId, ticketId }));
+const notifyChangeAndTicketIn = (target: DbExecutor, projectId: string, ticketId: string) =>
+  notifyInvalidation(target, [
+    ...changeInvalidationEvents({ projectId, changeId: ticketId, ticketId }),
+    ...ticketInvalidationEvents({ projectId, ticketId, planning: true, conversation: true }),
+  ]);
 
-const notifyTicketIn = (target: DbExecutor, projectId: string, ticketId: string) =>
-  notifyInvalidation(
-    target,
-    ticketInvalidationEvents({ projectId, ticketId, planning: true, conversation: true }),
-  );
-
-async function readTicketProjectRow(db: DbExecutor, ticketID: string) {
-  const [meta] = await db
+async function loadTicketProjectRow(db: DbExecutor, ticketID: string) {
+  const [row] = await db
     .select({
       projectID: ticketTable.projectId,
       state: ticketTable.state,
       branchName: ticketTable.branchName,
+      baseSha: ticketTable.baseSha,
       deliveryState: ticketTable.deliveryState,
       trashed: query<boolean>`${isNotNull(ticketTable.trashedAt)} OR ${isNotNull(ticketTable.convertedToEpicId)}`,
       repositoryURL: project.repositoryUrl,
       defaultBranch: project.defaultBranch,
+      workspaceId: workspace.id,
+      workspaceState: workspace.state,
     })
     .from(ticketTable)
     .innerJoin(project, eq(project.id, ticketTable.projectId))
+    .leftJoin(workspace, and(eq(workspace.ticketId, ticketTable.id), eq(workspace.kind, "ticket")))
     .where(eq(ticketTable.id, ticketID));
+  return row;
+}
+
+async function readCommissionableTicket(db: DbExecutor, ticketID: string) {
+  const meta = await loadTicketProjectRow(db, ticketID);
   if (!meta) throw new CommandError("not-found", "Ticket not found");
   if (meta.trashed || meta.state === "cancelled" || meta.state === "done")
     throw new CommandError("conflict", "Completed or trashed Tickets cannot start implementation");
@@ -168,8 +173,30 @@ async function ensureImplementationApprovalIn(
       updatedAt: query`now()`,
     })
     .where(and(eq(ticketConversation.ticketId, ticketID), ne(ticketConversation.mode, "build")));
-  await notifyTicketIn(tx, projectID, ticketID);
+  await notifyInvalidation(
+    tx,
+    ticketInvalidationEvents({
+      projectId: projectID,
+      ticketId: ticketID,
+      planning: true,
+      conversation: true,
+    }),
+  );
 }
+
+const makeReviewSummary = (
+  id: string,
+  state: NonNullable<DeliveryState["latestReview"]>["state"],
+  rawResult: unknown,
+) => {
+  const result = (rawResult ?? null) as ReviewResultShape;
+  return {
+    id,
+    state,
+    result,
+    hasBlockingFindings: Boolean(result?.findings?.some((f) => f.severity === "blocking")),
+  };
+};
 
 function applyEnsuredVerification(
   state: DeliveryState,
@@ -189,15 +216,8 @@ function applyEnsuredVerification(
     actorName: r.actorName,
     actorState: r.actorState,
   };
-  if (r.reviewId && r.reviewState) {
-    const result = (r.reviewResult ?? null) as ReviewResultShape;
-    state.latestReview = {
-      id: r.reviewId,
-      state: r.reviewState,
-      result,
-      hasBlockingFindings: Boolean(result?.findings?.some((f) => f.severity === "blocking")),
-    };
-  }
+  if (r.reviewId && r.reviewState)
+    state.latestReview = makeReviewSummary(r.reviewId, r.reviewState, r.reviewResult);
   if ("deliveryState" in ensured && ensured.deliveryState)
     state.deliveryState = ensured.deliveryState;
   if (ensured.promptedRepair) state.hasActiveTurn = true;
@@ -228,6 +248,7 @@ function needsDeliveryFollowUp(state: DeliveryState | null): boolean {
   )
     return true;
   if (
+    !state.commitSHA ||
     state.deliveryState === "delivered" ||
     state.deliveryState === "failed" ||
     state.deliveryState === null ||
@@ -236,12 +257,10 @@ function needsDeliveryFollowUp(state: DeliveryState | null): boolean {
     nextDeliveryAction(state).kind === "noop"
   )
     return false;
-  if (!state.commitSHA) return false;
   if (
     state.hasActiveTurn ||
     !v ||
     v.commitSHA !== state.commitSHA ||
-    v.runnerID ||
     ["pending", "runner-starting", "running"].includes(v.state)
   )
     return true;
@@ -271,14 +290,27 @@ export function createDeliveryController(
   const mergeQueue = createKeyedQueue();
   let [closed, sweeping] = [false, false];
   let closing: Promise<void> | undefined;
-  const failedCorrections = (ticketID: string) => countFailedCorrections(db, ticketID);
-  const checks = createDeliveryVerification(database, runtime, forge, agent, failedCorrections);
-  const watch = createWorkWatch<string>(
-    (ticketID) => {
-      void reconcileTracked(ticketID).catch(() => {});
-    },
-    { baseRetryMs: 10_000 },
+  const checks = createDeliveryVerification(database, runtime, forge, agent, (id) =>
+    countFailedCorrections(db, id),
   );
+  const watch = createWorkWatch<string>((id) => void reconcileTracked(id).catch(() => {}), {
+    baseRetryMs: 10_000,
+  });
+
+  const transitionDeliveryState = async (
+    ticketID: string,
+    next: "building" | "reviewing" | "ready",
+    from: readonly ("building" | "verifying" | "reviewing" | "ready")[],
+  ) =>
+    notifyIf(
+      db,
+      await db
+        .update(ticketTable)
+        .set({ deliveryState: next, updatedAt: query`now()` })
+        .where(and(eq(ticketTable.id, ticketID), inArray(ticketTable.deliveryState, [...from])))
+        .returning({ id: ticketTable.id }),
+      ticketID,
+    );
 
   async function commissionChange(
     ticketID: string,
@@ -290,16 +322,17 @@ export function createDeliveryController(
         "invalid",
         "Use Implement with an exact saved Requirement Revision and command identity.",
       );
-    const meta = await readTicketProjectRow(db, ticketID);
+    const meta = await readCommissionableTicket(db, ticketID);
     await projectAuthorityIn(db, userID, meta.projectID);
     let defaultBranch: { name: string; headSha: string } | undefined;
-    if (!isActiveImplementation(meta)) {
+    if (!isActiveImpl(meta)) {
       await requireDeliveredPrerequisites(db, meta.projectID, ticketID);
-      const repo = forgeRepositoryFromURL(
-        meta.repositoryURL,
-        () => new Error("Project repository is not on the configured Forge"),
+      const resolved = await forge.getDefaultBranch(
+        forgeRepositoryFromURL(
+          meta.repositoryURL,
+          () => new Error("Project repository is not on the configured Forge"),
+        ),
       );
-      const resolved = await forge.getDefaultBranch(repo);
       if (resolved.name !== meta.defaultBranch)
         throw new Error("Project default branch does not match Forge");
       if (impl.expectedBaseSHA && resolved.headSha !== impl.expectedBaseSHA)
@@ -310,9 +343,9 @@ export function createDeliveryController(
       defaultBranch = resolved;
     }
     return db.transaction(async (tx) => {
-      const locked = await readTicketProjectRow(tx, ticketID);
+      const locked = await readCommissionableTicket(tx, ticketID);
       await ensureImplementationApprovalIn(tx, ticketID, locked.projectID, userID, impl);
-      if (isActiveImplementation(locked)) {
+      if (isActiveImpl(locked)) {
         await impl.admitBuild(tx, ticketID);
         return { changeID: ticketID, ...(defaultBranch ? { defaultBranch } : {}) };
       }
@@ -338,43 +371,10 @@ export function createDeliveryController(
           updatedAt: query`now()`,
         })
         .where(eq(ticketTable.id, ticketID));
-      await notifyInvalidation(tx, [
-        ...changeInvalidationEvents({
-          projectId: locked.projectID,
-          changeId: ticketID,
-          ticketId: ticketID,
-        }),
-        ...ticketInvalidationEvents({
-          projectId: locked.projectID,
-          ticketId: ticketID,
-          planning: true,
-          conversation: true,
-        }),
-      ]);
+      await notifyChangeAndTicketIn(tx, locked.projectID, ticketID);
       await impl.admitBuild(tx, ticketID);
       return { changeID: ticketID, defaultBranch };
     });
-  }
-
-  async function ensureChangeBranch(
-    repository: ReturnType<typeof forgeRepositoryFromURL>,
-    row: { branchName: string; baseSha: string },
-    ticketID: string,
-    defaultBranch?: { name: string; headSha: string },
-  ) {
-    const existing = defaultBranch ? null : await forge.getBranch(repository, row.branchName);
-    if (existing) {
-      if (existing.headSha !== row.baseSha)
-        throw new ForgeConflictError(
-          `Branch ${row.branchName} exists at ${existing.headSha}, expected ${row.baseSha}`,
-        );
-      return;
-    }
-    await protectNewBranch?.(ticketID);
-    const headSha = defaultBranch?.headSha ?? (await forge.getDefaultBranch(repository)).headSha;
-    if (headSha !== row.baseSha && !(await forge.getBranch(repository, row.branchName)))
-      throw new ForgeConflictError("Project default branch moved before Change branch creation");
-    await forge.ensureBranch(repository, row.branchName, row.baseSha);
   }
 
   async function activateBranch(
@@ -382,49 +382,58 @@ export function createDeliveryController(
     defaultBranch?: { name: string; headSha: string },
   ): Promise<"activated" | "retry" | "noop"> {
     if (closed) return "noop";
-    const [row] = await db
-      .select({
-        projectId: ticketTable.projectId,
-        deliveryState: ticketTable.deliveryState,
-        branchName: ticketTable.branchName,
-        baseSha: ticketTable.baseSha,
-        repositoryURL: project.repositoryUrl,
-        workspaceId: workspace.id,
-      })
-      .from(ticketTable)
-      .innerJoin(project, eq(project.id, ticketTable.projectId))
-      .leftJoin(
-        workspace,
-        and(eq(workspace.ticketId, ticketTable.id), eq(workspace.kind, "ticket")),
-      )
-      .where(eq(ticketTable.id, ticketID));
+    const row = await loadTicketProjectRow(db, ticketID);
     if (row?.deliveryState !== "building" || !row.branchName || !row.baseSha || row.workspaceId)
       return "noop";
+    const repo = forgeRepositoryFromURL(row.repositoryURL);
     try {
-      await ensureChangeBranch(
-        forgeRepositoryFromURL(row.repositoryURL),
-        { branchName: row.branchName, baseSha: row.baseSha },
-        ticketID,
-        defaultBranch,
-      );
+      const existing = defaultBranch ? null : await forge.getBranch(repo, row.branchName);
+      if (existing) {
+        if (existing.headSha !== row.baseSha)
+          throw new ForgeConflictError(
+            `Branch ${row.branchName} exists at ${existing.headSha}, expected ${row.baseSha}`,
+          );
+      } else {
+        await protectNewBranch?.(ticketID);
+        const headSha = defaultBranch?.headSha ?? (await forge.getDefaultBranch(repo)).headSha;
+        if (headSha !== row.baseSha && !(await forge.getBranch(repo, row.branchName)))
+          throw new ForgeConflictError(
+            "Project default branch moved before Change branch creation",
+          );
+        await forge.ensureBranch(repo, row.branchName, row.baseSha);
+      }
       watch.reset(ticketID);
-      await notifyChangeIn(db, row.projectId, ticketID);
+      await notifyInvalidation(
+        db,
+        changeInvalidationEvents({
+          projectId: row.projectID,
+          changeId: ticketID,
+          ticketId: ticketID,
+        }),
+      );
       return "activated";
     } catch (cause) {
       if (isTransientForgeError(cause)) return "retry";
       watch.reset(ticketID);
-      const message = cause instanceof Error ? cause.message : "branch creation failed";
       const [failed] = await db
         .update(ticketTable)
         .set({
           deliveryState: "failed",
-          deliveryError: message,
+          deliveryError: cause instanceof Error ? cause.message : "branch creation failed",
           version: query`${ticketTable.version} + 1`,
           updatedAt: query`now()`,
         })
         .where(and(eq(ticketTable.id, ticketID), eq(ticketTable.deliveryState, "building")))
         .returning({ projectId: ticketTable.projectId });
-      if (failed) await notifyChangeIn(db, failed.projectId, ticketID);
+      if (failed)
+        await notifyInvalidation(
+          db,
+          changeInvalidationEvents({
+            projectId: failed.projectId,
+            changeId: ticketID,
+            ticketId: ticketID,
+          }),
+        );
       return "noop";
     }
   }
@@ -466,8 +475,7 @@ export function createDeliveryController(
 
   const reconcile = (ticketID: string): Promise<void> => reconcileTracked(ticketID).then(() => {});
 
-  async function ensureReviewRow(state: DeliveryState, verificationID: string) {
-    if (state.latestReview) return state.latestReview;
+  async function createPendingReview(state: DeliveryState, verificationID: string) {
     const created = await db.execute<{
       id: string;
       state: "pending" | "running" | "passed" | "changes-requested" | "incomplete";
@@ -477,28 +485,19 @@ export function createDeliveryController(
       SET review_id=${crypto.randomUUID()}::uuid, review_state='pending', updated_at=now()
       WHERE id=${verificationID}::uuid AND review_id IS NULL
       RETURNING review_id AS id, review_state AS state, review_result AS result`);
-    const row = created[0];
-    if (!row) return null;
+    if (!created[0]) return;
     await notifyIf(db, created, state.id);
-    await db.execute(query`
-      UPDATE kabiro.ticket SET delivery_state='reviewing', updated_at=now()
-      WHERE id=${state.id} AND delivery_state IN ('building','verifying')`);
+    await transitionDeliveryState(state.id, "reviewing", ["building", "verifying"]);
     if (state.deliveryState === "building" || state.deliveryState === "verifying")
       state.deliveryState = "reviewing";
-    const reviewResult = (row.result ?? null) as ReviewResultShape;
-    state.latestReview = {
-      id: row.id,
-      state: row.state,
-      result: reviewResult,
-      hasBlockingFindings: Boolean(reviewResult?.findings?.some((f) => f.severity === "blocking")),
-    };
-    return state.latestReview;
+    state.latestReview = makeReviewSummary(created[0].id, created[0].state, created[0].result);
   }
 
   async function ensureCandidateReview(state: DeliveryState): Promise<void> {
     const v = state.verification;
     if (v?.state !== "succeeded" || !(await checks.cleanupConfirmed(v.id))) return;
-    const review = await ensureReviewRow(state, v.id);
+    if (!state.latestReview) await createPendingReview(state, v.id);
+    const review = state.latestReview;
     if (!review || hasActiveAgentTurn(state.id)) return;
     if (review.state === "pending") {
       if (!agent.review) throw new Error("Independent candidate review is not configured");
@@ -507,19 +506,13 @@ export function createDeliveryController(
       return;
     }
     if (review.state === "passed") {
-      await notifyIf(
-        db,
-        await db.execute<{ id: string }>(query`
-          UPDATE kabiro.ticket SET delivery_state='ready', updated_at=now()
-          WHERE id=${state.id} AND delivery_state IN ('verifying','reviewing') RETURNING id`),
-        state.id,
-      );
+      await transitionDeliveryState(state.id, "ready", ["verifying", "reviewing"]);
       if (state.deliveryState === "verifying" || state.deliveryState === "reviewing")
         state.deliveryState = "ready";
       return;
     }
     if (review.state !== "changes-requested" || promptedReviewRepairs.has(review.id)) return;
-    if ((await failedCorrections(state.id)) >= 3)
+    if ((await countFailedCorrections(db, state.id)) >= 3)
       throw new Error(
         "Automatic correction paused after three failed candidates. Review the findings and resume Build manually.",
       );
@@ -531,22 +524,16 @@ export function createDeliveryController(
       review.id,
       true,
     );
-    await notifyIf(
-      db,
-      await db.execute<{ id: string }>(query`
-        UPDATE kabiro.ticket SET delivery_state='building', updated_at=now()
-        WHERE id=${state.id} AND delivery_state IN ('verifying','reviewing','ready') RETURNING id`),
-      state.id,
-    );
+    await transitionDeliveryState(state.id, "building", ["verifying", "reviewing", "ready"]);
     state.deliveryState = "building";
     state.hasActiveTurn = true;
   }
 
-  async function syncBaseBranch(
+  async function reconcileBaseBranch(
     state: DeliveryState,
     repo: ReturnType<typeof forgeRepositoryFromURL>,
-  ) {
-    if (!integration || !state.baseSHA) return state;
+  ): Promise<{ done: boolean; state: DeliveryState }> {
+    if (!integration || !state.baseSHA) return { done: false, state };
     const base =
       (state.defaultBranch && typeof forge.getBranch === "function"
         ? await forge.getBranch(repo, state.defaultBranch)
@@ -554,32 +541,33 @@ export function createDeliveryController(
       (typeof forge.getDefaultBranchCached === "function"
         ? await forge.getDefaultBranchCached(repo)
         : await forge.getDefaultBranch(repo));
-    if (base.headSha === state.baseSHA) return state;
-    if (!(await integration.reconcile(state.id, base.headSha))) return null;
+    if (base.headSha === state.baseSHA) return { done: false, state };
+    if (!(await integration.reconcile(state.id, base.headSha))) return { done: true, state };
     const updated = await loadDeliveryState(db, state.id);
-    return updated?.baseSHA === base.headSha ? updated : null;
+    return updated?.baseSHA === base.headSha
+      ? { done: false, state: updated }
+      : { done: true, state };
   }
 
   async function runReconcile(
     initial: DeliveryState,
   ): Promise<{ progressed: boolean; state: DeliveryState | null }> {
-    let state = initial;
-    const action = nextDeliveryAction(state);
-    const repo = forgeRepositoryFromURL(state.repositoryURL);
+    const action = nextDeliveryAction(initial);
+    const repo = forgeRepositoryFromURL(initial.repositoryURL);
     if (action.kind === "cancel" || action.kind === "noop") {
       if (action.kind === "cancel") {
-        await checks.cancel(state.id, repo);
-        if (state.verification) {
-          state.verification.runnerID = null;
-          state.verification.actorState = "stopped";
+        await checks.cancel(initial.id, repo);
+        if (initial.verification) {
+          initial.verification.runnerID = null;
+          initial.verification.actorState = "stopped";
         }
       }
-      return { progressed: action.kind === "cancel", state };
+      return { progressed: action.kind === "cancel", state: initial };
     }
-    await checks.cancel(state.id, repo, state.commitSHA);
-    const synced = await syncBaseBranch(state, repo);
-    if (!synced) return { progressed: true, state };
-    state = synced;
+    await checks.cancel(initial.id, repo, initial.commitSHA);
+    const integrated = await reconcileBaseBranch(initial, repo);
+    if (integrated.done) return { progressed: true, state: integrated.state };
+    const state = integrated.state;
     if (nextDeliveryAction(state).kind !== "verify-and-review") return { progressed: false, state };
     const pull = await ensurePullRequest(db, forge, allowedOwner, state);
     const ensured = await checks.ensure(state, pull.repository, pull.pullRequest);
@@ -670,10 +658,8 @@ export function createDeliveryController(
       if (sweeping) return true;
       sweeping = true;
       try {
-        const recovered = await api.recover();
+        let progressed = await api.recover();
         const tickets = await listReconcilableChanges(db);
-        if (!tickets.length) return recovered;
-        let progressed = recovered;
         await runBounded(tickets, 6, async (t) => {
           if (await reconcileTracked(t.id)) progressed = true;
         });
@@ -710,22 +696,22 @@ export function createDeliveryController(
       const state = await loadDeliveryState(db, ticketID);
       if (!state) throw new CommandError("not-found", "Change not found");
       await projectDevelopmentAuthorityIn(db, userID, state.projectID);
-      const commitSHA = state.commitSHA;
-      if (!commitSHA || !state.baseSHA || !state.branchName)
+      const { commitSHA, baseSHA, branchName } = state;
+      if (!commitSHA || !baseSHA || !branchName)
         throw new CommandError("conflict", "Change has no delivered commit candidate");
       await mergeQueue.run(state.projectID, async () => {
         const repo = forgeRepositoryFromURL(state.repositoryURL);
         const [pr, base] = await Promise.all([
-          forge.getPullRequest(repo, state.defaultBranch, state.branchName ?? ""),
+          forge.getPullRequest(repo, state.defaultBranch, branchName),
           forge.getDefaultBranch(repo),
         ]);
-        if (!pr || pr.headSha !== commitSHA || base.headSha !== state.baseSHA) {
+        if (!pr || pr.headSha !== commitSHA || base.headSha !== baseSHA) {
           if (integration) void reconcile(ticketID);
           throw new CommandError("conflict", "Current commit is not eligible for delivery");
         }
         const fresh = await loadDeliveryState(db, ticketID);
         try {
-          assertReadyForDelivery(fresh, { commitSHA, baseSHA: state.baseSHA });
+          assertReadyForDelivery(fresh, { commitSHA, baseSHA });
         } catch (cause) {
           if (cause instanceof IneligibleCommitError) {
             if (integration) void reconcile(ticketID);
@@ -744,23 +730,7 @@ export function createDeliveryController(
     },
     async cancel(ticketID: string): Promise<TicketDeliverySummary | null> {
       watch.reset(ticketID);
-      const [row] = await db
-        .select({
-          projectId: ticketTable.projectId,
-          state: ticketTable.state,
-          deliveryState: ticketTable.deliveryState,
-          branchName: ticketTable.branchName,
-          repositoryURL: project.repositoryUrl,
-          workspaceId: workspace.id,
-          workspaceState: workspace.state,
-        })
-        .from(ticketTable)
-        .innerJoin(project, eq(project.id, ticketTable.projectId))
-        .leftJoin(
-          workspace,
-          and(eq(workspace.ticketId, ticketTable.id), eq(workspace.kind, "ticket")),
-        )
-        .where(eq(ticketTable.id, ticketID));
+      const row = await loadTicketProjectRow(db, ticketID);
       if (!row?.branchName || row.deliveryState === "delivered") return api.getLifecycle(ticketID);
       await checks.cancel(ticketID, forgeRepositoryFromURL(row.repositoryURL));
       let stopError: string | null = null;
@@ -790,19 +760,7 @@ export function createDeliveryController(
               },
         )
         .where(eq(ticketTable.id, ticketID));
-      await notifyInvalidation(db, [
-        ...changeInvalidationEvents({
-          projectId: row.projectId,
-          changeId: ticketID,
-          ticketId: ticketID,
-        }),
-        ...ticketInvalidationEvents({
-          projectId: row.projectId,
-          ticketId: ticketID,
-          planning: true,
-          conversation: true,
-        }),
-      ]);
+      await notifyChangeAndTicketIn(db, row.projectID, ticketID);
       return api.getLifecycle(ticketID);
     },
     async retryStep(ticketID: string, userID: string, commandID: string, step: RetryStepInput) {

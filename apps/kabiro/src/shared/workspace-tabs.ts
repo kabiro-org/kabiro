@@ -9,9 +9,11 @@ export type WorkspaceView =
   | "settings"
   | "trash";
 
+type EphemeralWorkspaceView = "ticket-draft" | "epic-proposal" | "ide" | "preview" | "trash";
+
 export type WorkspaceTab = {
   id: string;
-  view: WorkspaceView;
+  view: EphemeralWorkspaceView;
   label: string;
   ticketID?: string;
   attemptID?: string;
@@ -19,11 +21,6 @@ export type WorkspaceTab = {
   preparationFailure?: string;
   appChannel?: string;
   changeID?: string;
-  settingsProject?: { id: string; name: string };
-  settingsSelection?: {
-    scope: "personal" | "project" | "system";
-    category: "people" | "security" | "monitoring" | "environment" | "limits";
-  };
   proposalID?: string;
 };
 

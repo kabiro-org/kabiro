@@ -29,7 +29,7 @@ export function SettingsRouteView(props: {
     onProfileSaved,
     refreshModelAvailability,
     permissions,
-    store,
+    selectedProjectID,
     planning,
     windowState,
     workspaceActions,
@@ -58,8 +58,9 @@ export function SettingsRouteView(props: {
         projectManager={permissions.canManageSettingsProject(project()?.id)}
         onModelsChanged={refreshModelAvailability}
         onOpenTicket={(ticketID, projectID) => {
-          if (store.selectedProjectID !== projectID) workspaceActions.selectProject(projectID);
-          workspaceActions.selectTicket(ticketID);
+          if (selectedProjectID() !== projectID)
+            workspaceActions.selectProject(projectID, false, false);
+          workspaceActions.selectTicket(ticketID, false, true, projectID);
         }}
         developer={permissions.canDevelopSettingsProject(project()?.id)}
       />

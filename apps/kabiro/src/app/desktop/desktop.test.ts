@@ -255,13 +255,13 @@ describe("desktop state", () => {
 
   test.each([
     [false, undefined, "board", "board"],
-    [true, { id: "t1", view: "ticket", label: "T1", ticketID: "t1" }, "ticket", "document"],
-    [true, { id: "ide:1", view: "ide", label: "IDE" }, "my-ide", "ide"],
-    [true, { id: "p:1", view: "preview", label: "Preview" }, "live-app", "preview"],
-    [true, { id: "k:1", view: "knowledge", label: "Wiki" }, "wiki", "document"],
-    [true, { id: "s:1", view: "system", label: "System" }, "system", "document"],
-  ] as const)("space and slot: %s / %o", (visible, tab, space, slot) => {
-    expect(resolveDesktopSpace(visible, tab as WorkspaceTab | undefined)).toBe(space);
+    [true, "ticket", "ticket", "document"],
+    [true, "ide", "my-ide", "ide"],
+    [true, "preview", "live-app", "preview"],
+    [true, "knowledge", "wiki", "document"],
+    [true, "system", "system", "document"],
+  ] as const)("space and slot: %s / %s", (visible, view, space, slot) => {
+    expect(resolveDesktopSpace(visible, view)).toBe(space);
     expect(defaultStageSlot(space)).toBe(slot);
   });
 
@@ -374,18 +374,18 @@ describe("desktop state", () => {
       }),
     ).toMatchObject({ keepPrimaryIntact: true, tabID: "ticket-draft:p1:d2" });
     expect(desktopSpaceLabel("ticket", { ticketRef: "TCK-1234" })).toBe("TCK-1234");
-    const tabs: WorkspaceTab[] = [
-      { id: "ticket-draft:p1", view: "ticket-draft", label: "Draft" },
-      { id: "ticket:1", view: "ticket", label: "1", ticketID: "1" },
-      { id: "ticket:2", view: "ticket", label: "2", ticketID: "2" },
-      { id: "ticket:3", view: "ticket", label: "3", ticketID: "3" },
-      { id: "ticket:4", view: "ticket", label: "4", ticketID: "4" },
-    ];
+    const tabs: WorkspaceTab[] = [{ id: "ticket-draft:p1", view: "ticket-draft", label: "Draft" }];
     expect(
       selectOpenTicketPills({
         tabs,
+        recentTickets: [
+          { projectID: "p1", ticketID: "1", title: "1" },
+          { projectID: "p1", ticketID: "2", title: "2" },
+          { projectID: "p1", ticketID: "3", title: "3" },
+          { projectID: "p1", ticketID: "4", title: "4" },
+        ],
         desktopSpace: "ticket",
-        activeTab: tabs[4],
+        activeTab: undefined,
         selectedTicketID: "4",
       }).map((p) => p.id),
     ).toEqual(["ticket-draft:p1", "ticket:2", "ticket:3", "ticket:4"]);
@@ -418,19 +418,20 @@ describe("desktop state", () => {
 
   test("window menus, workspace actions, command fencing, blockers, and storage", async () => {
     await withRoot(async () => {
+      const [selectedProjectID, setHomeProjectID] = createSignal<string | undefined>("p1");
+      const [selectedTicketID, setSelectedTicketID] = createSignal<string | undefined>();
       const [store, setStore] = createStore({
-        selectedProjectID: "p1" as string | undefined,
-        selectedTicketID: undefined as string | undefined,
         chatTarget: { kind: "orchestrator" } as ChatTarget,
         chatHistory: [] as ChatTarget[],
         crossProjectReturn: undefined,
         epicProposals: {},
         syncError: "",
       });
-      const workspaces = createWorkspaceState(() => store.selectedProjectID);
+      const workspaces = createWorkspaceState(selectedProjectID);
       const win = createKabiroWindowState({
         currentWorkspaceState: workspaces.current,
-        selectedProjectID: () => store.selectedProjectID,
+        routeView: () => (selectedTicketID() ? "ticket" : "project"),
+        selectedProjectID,
         selectedProject: () => undefined,
         canManageProject: () => true,
         saveDesktopBackground: async () => undefined,
@@ -448,14 +449,10 @@ describe("desktop state", () => {
           windowState: win,
           store: store as never,
           setStore: setStore as never,
-          setSelectedProjectID: (id) => {
-            setStore((s) => {
-              s.selectedProjectID = id;
-            });
-          },
+          selectedProjectID,
+          selectedTicketID,
+          setHomeProjectID,
           assistantTicketID: () => undefined,
-          setDetail: noop,
-          setDelivery: noop,
           board: {
             ticketList: () => [{ id: "t1", title: "Ship" } as never],
             ticketIndex: () => ({ byID: new Map([["t1", { id: "t1", title: "Ship" }]]) }),
@@ -466,28 +463,25 @@ describe("desktop state", () => {
           setupVisible: () => false,
         },
         agentState: { resetAgentView: noop },
-        resetKnowledge: noop,
         abortInboxNav: noop,
         setInboxFeedbackID: noop,
         refreshTicketDetail: async () => undefined,
         refreshConversation: async () => undefined,
-        navigateForTab: (tab) => {
-          published.push(tab?.id);
-        },
         navigateTo: (loc) => {
           published.push(loc);
+          setSelectedTicketID(loc.view === "ticket" ? loc.ticketID : undefined);
         },
       });
-      actions.selectTicket("t1", false, false, true);
+      actions.selectTicket("t1", false, false);
       flush();
-      expect([store.selectedTicketID, win.workspaceVisible(), published.at(-1)]).toEqual([
+      expect([selectedTicketID(), win.workspaceVisible(), published.at(-1)]).toEqual([
         "t1",
         true,
-        "ticket:t1",
+        { view: "ticket", projectID: "p1", ticketID: "t1" },
       ]);
-      actions.closeWorkspaceTab("ticket:t1");
+      actions.openBoard();
       flush();
-      expect([store.selectedTicketID, win.workspaceVisible()]).toEqual([undefined, false]);
+      expect([selectedTicketID(), win.workspaceVisible()]).toEqual([undefined, false]);
 
       let context = "a";
       const cmds = createDesktopCommandState(() => context);
@@ -514,7 +508,6 @@ describe("desktop state", () => {
           historyLimit,
           boardQuery: { loading: () => false },
         } as never,
-        trashTickets: () => [],
         detail: () => undefined,
         boardHistoryOpen: () => false,
       });

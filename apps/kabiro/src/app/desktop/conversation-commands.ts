@@ -116,6 +116,8 @@ export function createConversationCommands(deps: {
   const {
     store,
     setStore,
+    selectedProjectID,
+    selectedTicketID,
     assistantTicketID,
     detail,
     clarificationOrigins,
@@ -135,13 +137,7 @@ export function createConversationCommands(deps: {
     conversationState.publish(value);
     const hint = latestOpenViewHint(value, streamTurnId, handledOpenViews);
     if (hint) deps.onOpenView?.(hint);
-    if (value.ticketId) {
-      if (value.ticketId !== store.selectedTicketID)
-        setStore((s) => {
-          s.selectedTicketID = value.ticketId ?? undefined;
-        });
-      await reads.refreshTicketDetail(value.ticketId);
-    }
+    if (value.ticketId) await reads.refreshTicketDetail(value.ticketId);
   }
 
   async function recoverSend(opts: {
@@ -194,7 +190,7 @@ export function createConversationCommands(deps: {
     studioFocusOverride?: StudioFocus,
     onAdmitted?: () => void,
   ): Promise<boolean> {
-    const projectID = store.selectedProjectID;
+    const projectID = selectedProjectID();
     if (!projectID) return false;
     const [ticketID, contextID, streamKey, scope] = [
       assistantTicketID(),
@@ -210,7 +206,7 @@ export function createConversationCommands(deps: {
     ];
     const isCurrent = () =>
       !isDisposed() &&
-      store.selectedProjectID === projectID &&
+      selectedProjectID() === projectID &&
       assistantTicketID() === ticketID &&
       conversationScopeKey() === streamKey;
     const clearDraft = () => {
@@ -298,7 +294,7 @@ export function createConversationCommands(deps: {
     const [ticketID, curDetail, projectID, contextKey] = [
       assistantTicketID(),
       detail(),
-      store.selectedProjectID,
+      selectedProjectID(),
       conversationScopeKey(),
     ];
     clarificationOrigins.set(
@@ -310,7 +306,7 @@ export function createConversationCommands(deps: {
     if (assistantPending() || !projectID) return;
     const contextID = conversationState.current()?.contextId ?? undefined;
     const isCurrent = () =>
-      store.selectedProjectID === projectID &&
+      selectedProjectID() === projectID &&
       assistantTicketID() === ticketID &&
       conversationScopeKey() === contextKey;
     const normalized = normalizeInterviewAnswer(question, answer);
@@ -355,7 +351,7 @@ export function createConversationCommands(deps: {
   return {
     sendProjectMessage,
     async stopProjectTurn() {
-      const projectID = store.selectedProjectID;
+      const projectID = selectedProjectID();
       if (!projectID) return;
       const conv = conversationState.current();
       const turn = conv?.turn;
@@ -377,7 +373,7 @@ export function createConversationCommands(deps: {
         });
         if (
           !isDisposed() &&
-          store.selectedProjectID === projectID &&
+          selectedProjectID() === projectID &&
           assistantTicketID() === ticketID
         ) {
           conversationState.clearProvisional(conversationScopeKey(), turnID);
@@ -395,8 +391,8 @@ export function createConversationCommands(deps: {
       intent: PlanningIntent = "requirements-interview",
       targetTicketID?: string,
     ) {
-      const projectID = store.selectedProjectID;
-      const ticketID = targetTicketID ?? store.selectedTicketID ?? assistantTicketID();
+      const projectID = selectedProjectID();
+      const ticketID = targetTicketID ?? selectedTicketID() ?? assistantTicketID();
       const matchedDetail = () => (detail()?.ticket.id === ticketID ? detail() : undefined);
       if (!projectID || !ticketID || (!targetTicketID && !matchedDetail())) return;
       windowState.setAgentOpen(true);
@@ -421,7 +417,7 @@ export function createConversationCommands(deps: {
         !(await deps.moveTicket(current.ticket, "ready"))
       )
         return;
-      if (store.selectedProjectID === projectID && assistantTicketID() === ticketID)
+      if (selectedProjectID() === projectID && assistantTicketID() === ticketID)
         await sendProjectMessage(PLANNING_PROMPTS[intent], intent);
     },
     async answerInterview(

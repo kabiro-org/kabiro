@@ -6,7 +6,7 @@ import { deriveWorkspaceID } from "../../coding/workspace/client";
 import type { ActivityNavigationRequest } from "../../coding/workspace/ide-messages";
 import { ticketReference } from "../../planning/projects/contracts";
 import type { PersonalTicketDraft, Ticket } from "../../planning/tickets/contracts";
-import type { WorkspaceTab } from "../../shared/workspace-tabs";
+import type { WorkspaceTab, WorkspaceView } from "../../shared/workspace-tabs";
 import { type TranslationKey, t } from "../i18n/client";
 import type { IconName } from "../ui/icon";
 import type { ThemePreference } from "../ui/theme";
@@ -45,8 +45,6 @@ export type SplitPaneSlot = "board" | "document" | "ide" | "preview" | "chat";
 export type StagePaneSlot = Exclude<SplitPaneSlot, "chat">;
 
 export type DesktopWorkspaceStore = {
-  selectedProjectID: string | undefined;
-  selectedTicketID: string | undefined;
   chatTarget: ChatTarget;
   chatHistory: ChatTarget[];
   crossProjectReturn:
@@ -59,13 +57,8 @@ export type DesktopWorkspaceStore = {
   boardHistoryOpen: boolean;
 };
 
-export const createDesktopWorkspaceStore = (initial?: {
-  projectID?: string | undefined;
-  ticketID?: string | undefined;
-}) =>
+export const createDesktopWorkspaceStore = () =>
   createStore<DesktopWorkspaceStore>({
-    selectedProjectID: initial?.projectID,
-    selectedTicketID: initial?.ticketID,
     chatTarget: { kind: "orchestrator" },
     chatHistory: [],
     crossProjectReturn: undefined,
@@ -191,7 +184,7 @@ export function resolveSmartFollowTarget(input: {
 export const isSplitSwappable = (layout: Pick<SplitLayout, "primary" | "secondary">): boolean =>
   layout.secondary !== null && layout.primary !== "chat" && layout.secondary !== "chat";
 
-const TAB_VIEW_TO_SPACE: Record<WorkspaceTab["view"], DesktopSpaceKind> = {
+const VIEW_TO_SPACE: Record<WorkspaceView, DesktopSpaceKind> = {
   system: "system",
   knowledge: "wiki",
   ide: "my-ide",
@@ -205,8 +198,8 @@ const TAB_VIEW_TO_SPACE: Record<WorkspaceTab["view"], DesktopSpaceKind> = {
 
 export const resolveDesktopSpace = (
   visible: boolean,
-  tab: WorkspaceTab | undefined,
-): DesktopSpaceKind => (visible && tab ? TAB_VIEW_TO_SPACE[tab.view] : "board");
+  view: WorkspaceView | undefined,
+): DesktopSpaceKind => (visible && view ? VIEW_TO_SPACE[view] : "board");
 
 export const defaultStageSlot = (space: DesktopSpaceKind): StagePaneSlot =>
   space === "board"
@@ -488,44 +481,40 @@ export const isRunningProjectChange = (
         c.state === "delivering"),
   );
 
+export type RecentTicketPill = {
+  readonly projectID: string;
+  readonly ticketID: string;
+  readonly title: string;
+};
+
 export function selectOpenTicketPills(p: {
   tabs: readonly WorkspaceTab[];
+  recentTickets: readonly RecentTicketPill[];
   desktopSpace: DesktopSpaceKind;
   activeTab: WorkspaceTab | undefined;
   selectedTicketID: string | undefined;
 }): OpenTicketPill[] {
-  const activeTicketID =
-    p.desktopSpace === "ticket" ? (p.activeTab?.ticketID ?? p.selectedTicketID) : undefined;
+  const activeTicketID = p.desktopSpace === "ticket" ? p.selectedTicketID : undefined;
   const activeDraftID = p.desktopSpace === "ticket-draft" ? p.activeTab?.id : undefined;
-  const allowed = new Set([
-    ...p.tabs.filter((t) => t.view === "ticket-draft").map((t) => t.id),
-    ...p.tabs
-      .filter((t) => t.view === "ticket" && t.ticketID)
-      .slice(-3)
-      .map((t) => t.id),
-  ]);
-  return p.tabs
-    .filter((tab) => allowed.has(tab.id))
-    .map(
-      (tab): OpenTicketPill =>
-        tab.view === "ticket-draft"
-          ? {
-              id: tab.id,
-              kind: "draft",
-              ticketID: tab.id,
-              ref: t("common.draft"),
-              title: tab.label || t("common.newTicket"),
-              active: tab.id === activeDraftID,
-            }
-          : {
-              id: tab.id,
-              kind: "ticket",
-              ticketID: tab.ticketID ?? "",
-              ref: ticketReference(tab.ticketID ?? ""),
-              title: tab.label,
-              active: (tab.ticketID ?? "") === activeTicketID,
-            },
-    );
+  const draftPills: OpenTicketPill[] = p.tabs
+    .filter((tab) => tab.view === "ticket-draft")
+    .map((tab) => ({
+      id: tab.id,
+      kind: "draft",
+      ticketID: tab.id,
+      ref: t("common.draft"),
+      title: tab.label || t("common.newTicket"),
+      active: tab.id === activeDraftID,
+    }));
+  const ticketPills: OpenTicketPill[] = p.recentTickets.slice(-3).map((item) => ({
+    id: `ticket:${item.ticketID}`,
+    kind: "ticket",
+    ticketID: item.ticketID,
+    ref: ticketReference(item.ticketID),
+    title: item.title,
+    active: item.ticketID === activeTicketID,
+  }));
+  return [...draftPills, ...ticketPills];
 }
 
 const hasProject = (s: DesktopShellContextValue) => Boolean(s.board.selectedProject());

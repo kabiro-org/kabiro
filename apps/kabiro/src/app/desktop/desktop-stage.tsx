@@ -3,8 +3,11 @@ import { createMemo, createSignal, For, Match, onSettled, Show, Switch } from "s
 import { ticketReference } from "../../planning/projects/contracts";
 import { isSparseInterviewMode } from "../../planning/tickets/client";
 import { readPersonalTicketDraft, type Ticket } from "../../planning/tickets/contracts";
+import { getPlanningTrash } from "../../platform/server-functions/planning";
+import { plainErrorFor } from "../../shared/command-error";
 import type { WorkspaceView } from "../../shared/workspace-tabs";
 import { t } from "../i18n/client";
+import { createAsyncRead } from "../realtime/reads";
 import { definePanel, PaneBoundary } from "../ui/feedback";
 import type { IconName } from "../ui/icon";
 import type { StudioWindowChrome } from "../ui/workspace-chrome";
@@ -54,18 +57,51 @@ function sideFromPointer(event: DragEvent, current: "left" | "right" | null): "l
   return event.clientX < mid ? "left" : "right";
 }
 
+function TrashView() {
+  const {
+    selectedProjectID,
+    planning,
+    pending,
+    workspaceActions,
+    commands: { ticketCommands },
+  } = useDesktopShell();
+  const trashQuery = createAsyncRead({
+    scope: () => {
+      const projectId = selectedProjectID();
+      return projectId ? { projectId, limit: planning.trashLimit() + 1 } : undefined;
+    },
+    readSource: (tr) => ({ projectId: tr.projectId, scope: "planning", resourceId: tr.projectId }),
+    fetch: (tr, signal) => getPlanningTrash({ ...(signal ? { signal } : {}), data: tr }),
+    fallbackError: "Unable to load planning data.",
+    formatError: plainErrorFor,
+  });
+  return (
+    <TrashPanel
+      tickets={
+        (trashQuery.data()?.tickets as Ticket[] | undefined)?.slice(0, planning.trashLimit()) ?? []
+      }
+      loading={trashQuery.loading()}
+      error={trashQuery.error() || undefined}
+      onRetry={() => void trashQuery.reload()}
+      pending={pending()}
+      onOpen={workspaceActions.selectTicket}
+      onRestore={(id) => void ticketCommands.ticketTrashCommand(id, "restore")}
+      hasMore={(trashQuery.data()?.tickets.length ?? 0) > planning.trashLimit()}
+      onShowMore={() => planning.setTrashLimit((l) => l + 50)}
+    />
+  );
+}
+
 function DocumentWindowPanels() {
   const {
     bootstrap,
     permissions,
     store,
+    selectedProjectID,
     personalDrafts,
-    planning,
-    trashQuery,
     workspaces,
     windowState,
     pending,
-    workspaceActions,
     commands: { projectCommands, ticketCommands, conversationCommands },
   } = useDesktopShell();
   const windowChrome = useStudioWindowChrome();
@@ -99,7 +135,7 @@ function DocumentWindowPanels() {
       <Match when={windowState.workspaceView() === "ticket-draft"}>
         <Show
           when={(() => {
-            const pid = store.selectedProjectID;
+            const pid = selectedProjectID();
             if (!pid) return undefined;
             const active = windowState.activeWorkspaceTab();
             return active?.view === "ticket-draft" ? active.id : `ticket-draft:${pid}`;
@@ -107,7 +143,7 @@ function DocumentWindowPanels() {
           keyed
         >
           {(tabID) => {
-            const projectID = store.selectedProjectID ?? "";
+            const projectID = selectedProjectID() ?? "";
             const storageKey = tabID.replace(
               /^ticket-draft:/,
               `ticket-draft:${bootstrap.session.user.id}:`,
@@ -149,20 +185,7 @@ function DocumentWindowPanels() {
         </Show>
       </Match>
       <Match when={windowState.workspaceView() === "trash"}>
-        <TrashPanel
-          tickets={
-            (trashQuery.data()?.tickets as Ticket[] | undefined)?.slice(0, planning.trashLimit()) ??
-            []
-          }
-          loading={trashQuery.loading()}
-          error={trashQuery.error() || undefined}
-          onRetry={() => void trashQuery.reload()}
-          pending={pending()}
-          onOpen={workspaceActions.selectTicket}
-          onRestore={(id) => void ticketCommands.ticketTrashCommand(id, "restore")}
-          hasMore={(trashQuery.data()?.tickets.length ?? 0) > planning.trashLimit()}
-          onShowMore={() => planning.setTrashLimit((l) => l + 50)}
-        />
+        <TrashView />
       </Match>
     </Switch>
   );
@@ -172,6 +195,7 @@ export function DesktopStage() {
   const shell = useDesktopShell();
   const {
     permissions,
+    selectedTicketID,
     detail,
     ticketDrafts,
     studio,
@@ -221,7 +245,7 @@ export function DesktopStage() {
 
   const space = () => windowState.desktopSpace();
   const ticketRef = () => {
-    const id = detail()?.ticket.id ?? windowState.activeWorkspaceTab()?.ticketID;
+    const id = detail()?.ticket.id ?? selectedTicketID();
     return id ? ticketReference(id) : t("desktop.ticket");
   };
   const sparseInterviewMode = createMemo(() => {
@@ -275,12 +299,21 @@ export function DesktopStage() {
     windowState.openSolo("document");
   }
 
+  function closeDocumentTab(): boolean {
+    const tab = windowState.activeWorkspaceTab();
+    if (tab && tab.view !== "ide" && tab.view !== "preview") {
+      workspaceActions.closeWorkspaceTab(tab.id);
+      return true;
+    }
+    const tid = windowState.workspaceView() === "ticket" ? selectedTicketID() : undefined;
+    if (tid) shell.closeTicketPill(tid);
+    return false;
+  }
+
   function closePane(slot: SplitPaneSlot) {
     if (slot === "chat") return windowState.closeChat();
     const cur = layout();
-    const tab = slot === "document" ? windowState.activeWorkspaceTab() : undefined;
-    const closable = tab && tab.view !== "ide" && tab.view !== "preview" ? tab : undefined;
-    if (closable) workspaceActions.closeWorkspaceTab(closable.id);
+    const closedTab = slot === "document" && closeDocumentTab();
     const remaining = !cur.split
       ? null
       : cur.primary === slot
@@ -289,9 +322,9 @@ export function DesktopStage() {
           ? cur.primary
           : null;
     if (slot === "document" && remaining === "chat")
-      windowState.openBeside("chat", "board", { workspaceVisible: false });
-    else if (remaining) expandPane(remaining);
-    else if (!closable) workspaceActions.openBoard();
+      return windowState.openBeside("chat", "board", { workspaceVisible: false });
+    if (remaining) return expandPane(remaining);
+    if (!closedTab) workspaceActions.openBoard();
   }
 
   const updateDragHover = (e: DragEvent, setEffect: boolean) => {
@@ -357,7 +390,7 @@ export function DesktopStage() {
       case "ticket":
         return drop(
           "document",
-          space() === "ticket" && windowState.activeWorkspaceTab()?.ticketID === payload.ticketID,
+          space() === "ticket" && selectedTicketID() === payload.ticketID,
           () => workspaceActions.selectTicket(payload.ticketID),
         );
       case "draft":
@@ -493,7 +526,10 @@ export function DesktopStage() {
           <StudioWindowChromeContext value={studioWindowChrome}>
             <div class="workspace-view-body" id="workspace-view-panel" tabindex="-1">
               <PaneBoundary
-                loadingOn={windowState.activeWorkspaceTab()?.id}
+                loadingOn={
+                  windowState.activeWorkspaceTab()?.id ??
+                  `${windowState.workspaceView() ?? ""}:${selectedTicketID() ?? ""}`
+                }
                 loading={
                   <p class="muted" role="status">
                     {t("desktop.openingWorkspace")}

@@ -47,7 +47,16 @@ function ChatPanelHeader(props: {
   onClose: () => void;
 }) {
   const shell = useDesktopShell();
-  const { store, detail, board, windowState, workspaceActions, presentation, commands } = shell;
+  const {
+    store,
+    selectedTicketID,
+    detail,
+    board,
+    windowState,
+    workspaceActions,
+    presentation,
+    commands,
+  } = shell;
   const target = () => store.chatTarget;
   const threadTicketID = () =>
     target().kind === "ticket"
@@ -68,7 +77,7 @@ function ChatPanelHeader(props: {
         !windowState.narrowViewport() &&
         windowState.hasPane("document") &&
         windowState.workspaceView() === "ticket" &&
-        store.selectedTicketID === threadTicketID(),
+        selectedTicketID() === threadTicketID(),
     );
   const backLabel = () => {
     const cross = store.crossProjectReturn;
@@ -87,7 +96,7 @@ function ChatPanelHeader(props: {
   const returnToStageLabel = () => {
     if (!windowState.chatExpanded() || !props.onReturnToStage) return undefined;
     const tab = windowState.activeWorkspaceTab();
-    const id = tab?.ticketID ?? store.selectedTicketID;
+    const id = tab?.ticketID ?? selectedTicketID();
     return t("desktop.backToStage", {
       stage: desktopSpaceLabel(windowState.desktopSpace(), {
         ticketRef: id ? ticketReference(id) : undefined,
@@ -417,7 +426,7 @@ export function AssistantPanel(props: {
     { projectID: string; workspaceID: string }
   >({
     scope: () => {
-      const [projectID, workspaceID] = [store.selectedProjectID, personalWorkspaceID()];
+      const [projectID, workspaceID] = [shell.selectedProjectID(), personalWorkspaceID()];
       return projectID && workspaceID && permissions.canDevelopProject() && !showPersonalCoding()
         ? { projectID, workspaceID }
         : undefined;
@@ -443,10 +452,10 @@ export function AssistantPanel(props: {
     () => {
       const tab = windowState.activeWorkspaceTab();
       return {
-        projectID: store.selectedProjectID,
+        projectID: shell.selectedProjectID(),
         agentOpen: windowState.agentOpen(),
         space: windowState.desktopSpace(),
-        selectedTicketID: store.selectedTicketID,
+        selectedTicketID: shell.selectedTicketID(),
         ideIsTicketWorkspace: Boolean(tab?.view === "ide" && (tab.changeID || tab.ticketID)),
       };
     },

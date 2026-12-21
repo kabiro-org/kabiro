@@ -93,7 +93,6 @@ function DockProjectMenu() {
   const shell = useDesktopShell();
   const {
     bootstrap,
-    store,
     setStore,
     board,
     planning,
@@ -168,12 +167,12 @@ function DockProjectMenu() {
                 <button
                   type="button"
                   class={
-                    store.selectedProjectID === project().id
+                    shell.selectedProjectID() === project().id
                       ? "project-row selected project-choice flex w-full items-center justify-between gap-2 rounded-menu-item bg-[color-mix(in_srgb,var(--material-accent)_72%,transparent)] px-2 py-1.5 text-left text-river-deep hover:bg-accent-strong"
                       : "project-row project-choice flex w-full items-center justify-between gap-2 rounded-menu-item bg-transparent px-2 py-1.5 text-left hover:bg-accent"
                   }
                   data-popover-option
-                  aria-current={store.selectedProjectID === project().id ? "true" : undefined}
+                  aria-current={shell.selectedProjectID() === project().id ? "true" : undefined}
                   onClick={() => {
                     windowState.closeMenus();
                     setStore((s) => {
@@ -190,7 +189,7 @@ function DockProjectMenu() {
                   </span>
                   <span class="inline-flex flex-none items-center gap-1.5">
                     <NotificationBadge count={waitingFor(project().id)} class="bg-warning/90" />
-                    <Show when={store.selectedProjectID === project().id}>
+                    <Show when={shell.selectedProjectID() === project().id}>
                       <IconBox name="check" class="size-3.5 text-river-deep [&_svg]:size-[13px]" />
                     </Show>
                   </span>

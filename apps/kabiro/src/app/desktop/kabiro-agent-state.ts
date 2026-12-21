@@ -239,7 +239,8 @@ export function createKabiroAgentState(deps: { core: DesktopCore; sessionUserID:
     windowState,
     conversationScopeKey,
     permissions,
-    ticketDetailQuery,
+    selectedProjectID,
+    detail,
   } = deps.core;
   const [agent, setAgent] = createSignal<AgentView>({ ...idleAgentView });
   const [observedAgentChangeID, setObservedAgentChangeID] = createSignal<string>();
@@ -355,11 +356,11 @@ export function createKabiroAgentState(deps: { core: DesktopCore; sessionUserID:
     return targets.length ? targets : [defaultStagingTarget(project.id)];
   });
 
-  createChangeEffect(ticketDetailQuery.data, (detail) => {
-    if (!detail) return;
+  createChangeEffect(detail, (cur) => {
+    if (!cur) return;
     const key = untrack(conversationScopeKey);
-    if (!clarificationOrigins.has(key) || detail.ticket.id !== untrack(assistantTicketID)) return;
-    const proposal = detail.proposal?.id;
+    if (!clarificationOrigins.has(key) || cur.ticket.id !== untrack(assistantTicketID)) return;
+    const proposal = cur.proposal?.id;
     if (
       proposal &&
       proposal !== clarificationOrigins.get(key) &&
@@ -379,7 +380,7 @@ export function createKabiroAgentState(deps: { core: DesktopCore; sessionUserID:
     agentCommandScope: (
       kind: string,
       identity: string | null | undefined = assistantTicketID(),
-      projectID = store.selectedProjectID,
+      projectID = selectedProjectID(),
     ) => `${userID}:${JSON.stringify([projectID, kind, identity ?? null])}`,
     publishAgentView,
     resetAgentView() {

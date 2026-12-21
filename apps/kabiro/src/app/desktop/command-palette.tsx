@@ -256,7 +256,7 @@ function buildEntries(props: Props, shell: DesktopShellContextValue): Entry[] {
           icon: "ticket",
           keywords: `${ref} ${tk.title} ${status} ${raw} ticket`,
           meta: `${ref} · ${status}`,
-          run: () => workspaceActions.selectTicket(tk.id, false, true, true),
+          run: () => workspaceActions.selectTicket(tk.id),
         };
       }),
     ...(planning.projects() ?? [])

@@ -30,6 +30,7 @@ export function createAssistantPresentation(deps: {
 }) {
   const {
     store,
+    selectedTicketID,
     assistantTicketID,
     detail,
     board,
@@ -41,8 +42,10 @@ export function createAssistantPresentation(deps: {
   const { agentState } = deps;
   const conversation = conversationState.current;
 
-  const selectedChange = () =>
-    store.selectedTicketID ? board.changeFor(store.selectedTicketID) : undefined;
+  const selectedChange = () => {
+    const id = selectedTicketID();
+    return id ? board.changeFor(id) : undefined;
+  };
   const threadChange = () => {
     const id = assistantTicketID();
     return id ? board.changeFor(id) : undefined;

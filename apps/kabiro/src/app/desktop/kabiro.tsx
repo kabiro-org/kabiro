@@ -1,6 +1,7 @@
 import { useRouter } from "@tanstack/solid-router";
 import { createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import { epicProposalInput, type StudioFocus } from "#domain/conversation";
+import type { ProjectSetupFields, ProjectSetupView } from "#domain/project";
 import { createWorkspaceState } from "../../coding/workspace/state";
 import type { InboxItem } from "../../planning/inbox/contracts";
 import { repositoryBrowserURL } from "../../planning/knowledge/source-link";
@@ -9,17 +10,14 @@ import { isActiveTurnState } from "../../planning/tickets/client";
 import type { PersonalTicketDraft, TicketDraft } from "../../planning/tickets/contracts";
 import type { Session } from "../../platform/access/contracts";
 import type { UserProfileSnapshot } from "../../platform/access/profile-settings";
-import type { ProjectSetupFields, ProjectSetupView } from "#domain/project";
 import { startPersonalWorkspace } from "../../platform/server-functions/coding";
-import { getPlanningTrash } from "../../platform/server-functions/planning";
 import { createSetupProject, getModelAvailability } from "../../platform/server-functions/platform";
-import { plainErrorFor } from "../../shared/command-error";
 import { createSettingsAction } from "../../shared/settings-action";
 import type { Bootstrap, BootstrapAttachmentLimits } from "../bootstrap/contracts";
 import { t } from "../i18n/client";
 import { optimisticSetProjectBackground } from "../realtime/planning-queries";
 import { KabiroReadProvider } from "../realtime/read-provider";
-import { createAsyncRead } from "../realtime/reads";
+import { type AsyncRead, createAsyncRead } from "../realtime/reads";
 import { notify } from "../ui/toast";
 import { createAssistantPresentation } from "./assistant-presentation";
 import { createBoardProjection } from "./board-projection";
@@ -29,6 +27,7 @@ import {
   createDesktopWorkspaceStore,
   DesktopShellContext,
   isRunningProjectChange,
+  type RecentTicketPill,
   selectOpenTicketPills,
 } from "./desktop-space-state";
 import { createKabiroAgentState } from "./kabiro-agent-state";
@@ -44,6 +43,7 @@ import {
   createKabiroProjectPermissions,
   createKabiroWorkspaceControllers,
   type KabiroDesktopProps,
+  type TicketDetail,
   useDesktopRouter,
 } from "./kabiro-workspace-state";
 import { createConversationRead, createPrimaryDesktopQueries } from "./reads";
@@ -52,10 +52,37 @@ import type { OpenTicketPill } from "./top-dock";
 function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof useDesktopRouter>) {
   const initialSession = untrack(() => props.session);
   const userID = initialSession.user.id;
-  const [store, setStore] = createDesktopWorkspaceStore(
-    untrack(() => ({ projectID: router?.projectID(), ticketID: router?.ticketID() })),
+  const [store, setStore] = createDesktopWorkspaceStore();
+  const [homeProjectID, setHomeProjectIDSignal] = createSignal<string | undefined>(
+    untrack(() => router?.projectID() ?? props.initialProjects?.projects[0]?.id),
   );
-  const selectedProjectID = () => store.selectedProjectID;
+  const selectedProjectID = createMemo(() => router?.projectID() ?? homeProjectID());
+  const selectedTicketID = createMemo(() => router?.ticketID());
+  const [ticketDetailHandle, setTicketDetailHandle] = createSignal<
+    AsyncRead<TicketDetail> | undefined
+  >();
+  const [recentTickets, setRecentTickets] = createSignal<RecentTicketPill[]>([]);
+
+  const recordRecentTicket = (projectID: string, ticketID: string, title: string) =>
+    setRecentTickets((prev) => {
+      const existing = prev.find((r) => r.projectID === projectID && r.ticketID === ticketID);
+      if (existing && existing.title === title) return prev;
+      return [
+        ...prev.filter((r) => !(r.projectID === projectID && r.ticketID === ticketID)),
+        { projectID, ticketID, title },
+      ].slice(-12);
+    });
+  const removeRecentTicket = (projectID: string, ticketID: string) =>
+    setRecentTickets((prev) =>
+      prev.filter((r) => !(r.projectID === projectID && r.ticketID === ticketID)),
+    );
+  const registerTicketDetail = (handle: AsyncRead<TicketDetail>) => {
+    setTicketDetailHandle(handle);
+    return () => {
+      if (untrack(ticketDetailHandle) === handle) setTicketDetailHandle(undefined);
+    };
+  };
+
   const assistantTicketID = () =>
     store.chatTarget.kind === "ticket" ? store.chatTarget.ticketID : undefined;
   const setSyncError = (msg: string) =>
@@ -69,12 +96,15 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
   const workspaces = createWorkspaceState(selectedProjectID);
   const primaryQueries = createPrimaryDesktopQueries({
     selectedProjectID,
-    selectedTicketID: () => store.selectedTicketID,
+    selectedTicketID,
     workspaces,
     setSyncError,
+    reloadTrashedTicketIfOpen: (tid) => {
+      const h = untrack(ticketDetailHandle);
+      if (h?.data()?.ticket.trashedAt && h.data()?.ticket.id === tid) void h.reload();
+    },
   });
-  const contextKey = () =>
-    `${store.selectedProjectID ?? "none"}:${store.selectedTicketID ?? "none"}`;
+  const contextKey = () => `${selectedProjectID() ?? "none"}:${selectedTicketID() ?? "none"}`;
   const { error, setError, pendingContexts, mutate } = createDesktopCommandState(
     contextKey,
     (cleaned, onDismiss) =>
@@ -101,8 +131,9 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
 
   const windowState = createKabiroWindowState({
     currentWorkspaceState: workspaces.current,
+    routeView: router?.view,
     selectedProjectID,
-    selectedProject: () => planning.projects()?.find((p) => p.id === store.selectedProjectID),
+    selectedProject: () => planning.projects()?.find((p) => p.id === selectedProjectID()),
     chatTarget: () => store.chatTarget,
     canManageProject: permissions.canManageProject,
     saveDesktopBackground: (projectId, desktopBackgroundKey) =>
@@ -139,28 +170,13 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
       hydrating = false;
     }
   };
-  const setSelectedProjectID = (pid: string | undefined) => {
-    const prev = untrack(() => store.selectedProjectID);
-    setStore((s) => {
-      s.selectedProjectID = pid;
-    });
+  const setHomeProjectID = (pid: string | undefined) => {
+    const prev = untrack(selectedProjectID);
+    setHomeProjectIDSignal(pid);
     if (!Object.is(prev, pid)) hydrateProjectState(pid);
   };
 
-  const trashQuery = createAsyncRead({
-    scope: () => {
-      const projectId = store.selectedProjectID;
-      return projectId && windowState.workspaceView() === "trash" && windowState.hasPane("document")
-        ? { projectId, limit: planning.trashLimit() + 1 }
-        : undefined;
-    },
-    readSource: (tr) => ({ projectId: tr.projectId, scope: "planning", resourceId: tr.projectId }),
-    fetch: (tr, signal) => getPlanningTrash({ ...(signal ? { signal } : {}), data: tr }),
-    fallbackError: "Unable to load planning data.",
-    formatError: plainErrorFor,
-  });
-
-  const detail = () => primaryQueries.ticketDetailQuery.data();
+  const detail = () => ticketDetailHandle()?.data();
   const changes = () => primaryQueries.lifecycleQuery.data()?.changes ?? [];
   const attempts = () => primaryQueries.lifecycleQuery.data()?.attempts ?? [];
   const appPreviews = () => primaryQueries.lifecycleQuery.data()?.previews ?? [];
@@ -170,7 +186,6 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     attempts,
     selectedProjectID,
     planning,
-    trashTickets: () => trashQuery.data()?.tickets,
     detail,
     boardHistoryOpen: () => store.boardHistoryOpen,
   });
@@ -297,16 +312,24 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     workspaces,
     store,
     setStore,
-    setSelectedProjectID,
+    setSyncError,
+    selectedProjectID,
+    selectedTicketID,
+    setHomeProjectID,
     hydrateProjectState,
     assistantTicketID,
+    ticketDetailHandle,
+    registerTicketDetail,
+    recentTickets,
+    recordRecentTicket,
+    removeRecentTicket,
     detail,
-    setDetail: (next: ReturnType<typeof detail>) => primaryQueries.ticketDetailQuery.mutate(next),
+    setDetail: (next: TicketDetail | undefined) => ticketDetailHandle()?.mutate(next),
     changes,
     attempts,
     appPreviews,
     lifecycleProjectID: () =>
-      primaryQueries.lifecycleQuery.data() ? store.selectedProjectID : undefined,
+      primaryQueries.lifecycleQuery.data() ? selectedProjectID() : undefined,
     delivery: () => primaryQueries.deliveryQuery.data(),
     setDelivery: (next: ReturnType<typeof primaryQueries.deliveryQuery.data>) =>
       primaryQueries.deliveryQuery.mutate(next),
@@ -314,7 +337,6 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     ticketDrafts: new Map<string, TicketDraft>(),
     personalDrafts: new Map<string, PersonalTicketDraft>(),
     ...primaryQueries,
-    trashQuery,
     permissions,
     board,
     windowState,
@@ -338,12 +360,13 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     pending: () => (pendingContexts()[contextKey()] ?? 0) > 0,
     mutate,
     assistantContextLoading: () =>
-      Boolean(store.selectedProjectID && windowState.agentOpen() && conversationQuery.loading()),
+      Boolean(selectedProjectID() && windowState.agentOpen() && conversationQuery.loading()),
     assistantPending: () =>
       (pendingContexts()[scopeKey()] ?? 0) > 0 ||
       isActiveTurnState(conversationState.current()?.turn?.state),
     routeProjectID: () => router?.projectID(),
     routeView: () => router?.view(),
+    routePageID: () => router?.pageID(),
   };
 }
 
@@ -373,11 +396,24 @@ function buildDesktopContext(
     agentState,
     presentation,
     controllers,
-    personalDraftKey: () => `ticket-draft:${props.session.user.id}:${core.store.selectedProjectID}`,
+    personalDraftKey: () => `ticket-draft:${props.session.user.id}:${core.selectedProjectID()}`,
   });
-  onSettled(() => core.hydrateProjectState(untrack(() => core.store.selectedProjectID)));
+  onSettled(() => core.hydrateProjectState(untrack(core.selectedProjectID)));
 
-  const { store, setStore, workspaces, windowState, changes, permissions, studio, board } = core;
+  const {
+    store,
+    setStore,
+    selectedProjectID,
+    selectedTicketID,
+    workspaces,
+    windowState,
+    changes,
+    permissions,
+    studio,
+    board,
+    recentTickets,
+    removeRecentTicket,
+  } = core;
   const { workspaceActions, inboxState, navigateTo } = controllers;
   const allNeedsYouItems = createMemo<InboxItem[]>(() =>
     (inboxState.inbox.view()?.items ?? []).filter((i) => i.needsAction && i.target !== "inputs"),
@@ -409,48 +445,46 @@ function buildDesktopContext(
     commands,
     allNeedsYouItems,
     needsYouItems: createMemo<InboxItem[]>(() => {
-      const pid = store.selectedProjectID;
+      const pid = selectedProjectID();
       return allNeedsYouItems().filter((i) => !pid || i.projectId === pid);
     }),
-    otherProjectsNeedsYouItems: createMemo<InboxItem[]>(() =>
-      store.selectedProjectID
-        ? allNeedsYouItems().filter((i) => i.projectId !== store.selectedProjectID)
-        : [],
-    ),
-    runningBuildCount: createMemo(() =>
-      store.selectedProjectID
-        ? changes().filter((c) => isRunningProjectChange(c, store.selectedProjectID)).length
-        : 0,
-    ),
+    otherProjectsNeedsYouItems: createMemo<InboxItem[]>(() => {
+      const pid = selectedProjectID();
+      return pid ? allNeedsYouItems().filter((i) => i.projectId !== pid) : [];
+    }),
+    runningBuildCount: createMemo(() => {
+      const pid = selectedProjectID();
+      return pid ? changes().filter((c) => isRunningProjectChange(c, pid)).length : 0;
+    }),
     settingsAlertCount: createMemo(
       () =>
         (inboxState.inbox.view()?.items ?? []).filter(
           (i) => i.target === "inputs" && (i.needsAction || (i.unread && !i.archived)),
         ).length,
     ),
-    openTicketPills: createMemo<OpenTicketPill[]>(() =>
-      selectOpenTicketPills({
+    openTicketPills: createMemo<OpenTicketPill[]>(() => {
+      const pid = selectedProjectID();
+      return selectOpenTicketPills({
         tabs: workspaces.tabs(),
+        recentTickets: pid ? recentTickets().filter((r) => r.projectID === pid) : [],
         desktopSpace: windowState.desktopSpace(),
         activeTab: windowState.activeWorkspaceTab(),
-        selectedTicketID: store.selectedTicketID,
-      }),
-    ),
+        selectedTicketID: selectedTicketID(),
+      });
+    }),
     personalWorkspaceID: createMemo(() =>
-      !store.selectedProjectID || !permissions.canDevelopProject()
+      !selectedProjectID() || !permissions.canDevelopProject()
         ? undefined
         : (workspaces.tabs().find((c) => c.view === "ide" && !c.changeID && c.workspaceID)
             ?.workspaceID ?? studio.studioWorkspaceID()),
     ),
     openSystemSpace(beside = false, initialTab?: "topology" | "releases" | "signals") {
-      const pid = store.selectedProjectID;
+      const pid = selectedProjectID();
       if (!pid) return;
       windowState.openDocumentPane(
         () => {
-          workspaceActions.openWorkspaceTab(
-            { id: `system:${pid}`, view: "system", label: t("common.system") },
-            false,
-          );
+          windowState.setEphemeralActive(false);
+          windowState.openStageTab("system");
           navigateTo({
             view: "system",
             projectID: pid,
@@ -471,21 +505,19 @@ function buildDesktopContext(
       else workspaceActions.selectTicket(ticketID);
     },
     closeTicketPill(ticketID: string) {
-      const tab = workspaces
-        .tabs()
-        .find(
-          (c) =>
-            (c.view === "ticket" && c.ticketID === ticketID) ||
-            (c.view === "ticket-draft" && c.id === ticketID),
-        );
-      if (tab) workspaceActions.closeWorkspaceTab(tab.id);
+      const draft = workspaces.tabs().find((c) => c.view === "ticket-draft" && c.id === ticketID);
+      if (draft) return workspaceActions.closeWorkspaceTab(draft.id);
+      const pid = selectedProjectID();
+      if (pid) removeRecentTicket(pid, ticketID);
+      if (selectedTicketID() === ticketID && windowState.workspaceView() === "ticket")
+        workspaceActions.openBoard();
     },
     async openStudioOrchestrator(req: {
       focus: StudioFocus;
       message?: string | undefined;
       autoSend?: boolean | undefined;
     }) {
-      if (!store.selectedProjectID) return;
+      if (!selectedProjectID()) return;
       const trimmed = req.message?.trim();
       await commands.spaceActions.selectChatTarget({ kind: "orchestrator" }, { openDock: true });
       studio.setActiveStudioFocus(req.focus);
@@ -496,19 +528,19 @@ function buildDesktopContext(
       core.requestComposer({ ...(trimmed ? { text: trimmed } : {}), focus: true });
     },
     async openStudioCoding(prompt: string) {
-      if (!store.selectedProjectID || !permissions.canDevelopProject()) return;
+      if (!selectedProjectID() || !permissions.canDevelopProject()) return;
       const trimmed = prompt.trim();
       await commands.spaceActions.selectChatTarget({ kind: "coding" }, { openDock: true });
       core.requestComposer({ ...(trimmed ? { text: trimmed, replace: true } : {}), focus: true });
     },
     async askFromHome(message: string) {
-      if (!store.selectedProjectID || !message.trim()) return;
+      if (!selectedProjectID() || !message.trim()) return;
       await commands.spaceActions.selectChatTarget({ kind: "orchestrator" }, { openDock: true });
       await commands.conversationCommands.sendProjectMessage(message.trim());
     },
     openInboxFromHome: (item: InboxItem, beside = false) => openInboxEntry(item, beside),
     async openCrossProjectInboxItem(item: InboxItem, beside = false) {
-      const pid = store.selectedProjectID;
+      const pid = selectedProjectID();
       if (pid && item.projectId !== pid)
         setStore((s) => {
           s.crossProjectReturn = {

@@ -136,7 +136,7 @@ describe("preview-status, workspace-tabs, and source-review", () => {
       boundedCause("App exited 7"),
     ]).toEqual([true, true, "App exited 7"]);
 
-    const ticket: WorkspaceTab = { id: "ticket:1", view: "ticket", label: "Ticket" };
+    const ticket: WorkspaceTab = { id: "draft:1", view: "ticket-draft", label: "Draft" };
     const ide: WorkspaceTab = { id: "ide:1", view: "ide", label: "IDE" };
     const preview: WorkspaceTab = { id: "preview:1", view: "preview", label: "Preview" };
     const web: WorkspaceTab = {

@@ -38,8 +38,17 @@ const matchesPreview = (tab: WorkspaceTab, target: TypedRuntimeTarget | undefine
   );
 
 export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencies) {
-  const { store, setStore, changes, attempts, workspaces, windowState, permissions, mutate } =
-    deps.core;
+  const {
+    store,
+    setStore,
+    selectedProjectID,
+    changes,
+    attempts,
+    workspaces,
+    windowState,
+    permissions,
+    mutate,
+  } = deps.core;
   const { agentState, presentation } = deps;
   const { workspaceActions, reads } = deps.controllers;
   const preparing = new Set<string>();
@@ -58,14 +67,14 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
     wsID: string | undefined,
     nav: Omit<NonNullable<typeof store.ideNavigation>, "id" | "workspaceID">,
   ) => {
-    if (store.selectedProjectID === pid && wsID && nav.path)
+    if (selectedProjectID() === pid && wsID && nav.path)
       setStore((s) => {
         s.ideNavigation = { id: crypto.randomUUID(), workspaceID: wsID, ...nav };
       });
   };
 
   async function openIDETarget(target: TypedRuntimeTarget, options?: { activate?: boolean }) {
-    const projectID = store.selectedProjectID;
+    const projectID = selectedProjectID();
     if (!permissions.canDevelopProject() || !projectID) return;
     const change = target.changeId ? changes().find((c) => c.id === target.changeId) : undefined;
     const workspaceID =
@@ -103,7 +112,7 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
         workspaces.update({ ...baseTab, workspaceID: source.workspaceID }, projectID);
         if (source.workspaceID !== workspaceID) await reads.refreshLifecycleState();
       },
-      () => store.selectedProjectID === projectID,
+      () => selectedProjectID() === projectID,
       `runtime:${target.tabID}`,
     );
   }
@@ -123,7 +132,7 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
       if (activate) workspaceActions.activateWorkspaceTab(existing);
       return;
     }
-    const projectID = store.selectedProjectID;
+    const projectID = selectedProjectID();
     const previewTab: WorkspaceTab = {
       id: target.tabID,
       view: "preview",
@@ -141,7 +150,7 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
           workspaces.update({ ...previewTab, attemptID: attempt.id }, projectID);
           await reads.refreshLifecycleState();
         },
-        () => store.selectedProjectID === projectID,
+        () => selectedProjectID() === projectID,
         `runtime:${target.tabID}`,
       ),
     );
@@ -151,7 +160,7 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
     openIDETarget,
     openPreviewTarget,
     async openIDEFile(filePath: string, line?: number) {
-      const projectID = store.selectedProjectID;
+      const projectID = selectedProjectID();
       const target =
         agentState.ideTargets().find((e) => e.kind === "personal") ?? agentState.ideTargets()[0];
       if (!permissions.canDevelopProject() || !projectID || !target) return;
@@ -165,12 +174,12 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
     async openChatActivity(message: AgentMessage, kind: "file" | "diff") {
       const [nav, projectID, changeID] = [
         message.activity?.navigation,
-        store.selectedProjectID,
+        selectedProjectID(),
         presentation.selectedChange()?.id,
       ];
       const target = agentState.ideTargets().find((c) => c.changeId === changeID);
       if (!nav || !projectID || !changeID || !target || !permissions.canDevelopProject()) return;
-      if (windowState.activeWorkspaceTab()?.view === "ticket") {
+      if (windowState.workspaceView() === "ticket") {
         if (windowState.agentOpen()) windowState.openBeside("chat", "ide");
         else windowState.openSolo("ide");
         if (windowState.narrowViewport()) windowState.setNarrowSplitPane("primary");
@@ -188,7 +197,7 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
       );
     },
     async retryMainPreview(tab: WorkspaceTab) {
-      const projectID = store.selectedProjectID;
+      const projectID = selectedProjectID();
       if (!projectID || preparing.has(tab.id)) return;
       const original = attempts().find((a) => a.id === tab.attemptID && a.projectId === projectID);
       if (tab.view !== "preview" || !retryableMainPreview(original, projectID))
@@ -205,9 +214,7 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
         attempts()
           .filter(
             (a) =>
-              a.projectId === store.selectedProjectID &&
-              a.changeId === changeID &&
-              a.state === "ready",
+              a.projectId === selectedProjectID() && a.changeId === changeID && a.state === "ready",
           )
           .map((a) => a.id),
       );
@@ -224,7 +231,7 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
       const attempt = attempts().find(
         (c) =>
           c.id === attemptID &&
-          c.projectId === store.selectedProjectID &&
+          c.projectId === selectedProjectID() &&
           c.state === "ready" &&
           c.workspaceId !== null,
       );
@@ -357,6 +364,7 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
     personalWorkspaceID,
     pending,
     setError,
+    selectedProjectID,
     workspaceActions,
     agentState,
     presentation,
@@ -373,7 +381,7 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
   >({ ide: undefined, preview: undefined });
   const pinScope = (kind: "ide" | "preview") => {
     const active = windowState.activeWorkspaceTab();
-    return `${store.selectedProjectID ?? ""}|${presentation.selectedChange()?.id ?? ""}|${active?.view === kind ? active.id : ""}|${windowState.desktopSpace() === "ticket" ? "t" : ""}`;
+    return `${selectedProjectID() ?? ""}|${presentation.selectedChange()?.id ?? ""}|${active?.view === kind ? active.id : ""}|${windowState.desktopSpace() === "ticket" ? "t" : ""}`;
   };
   const pinIDFor = (kind: "ide" | "preview") => {
     const p = pins()[kind];
@@ -402,7 +410,7 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
   ) => {
     const tabs = workspaces.tabs().filter((t) => t.view === kind);
     const active = windowState.activeWorkspaceTab();
-    const pid = store.selectedProjectID;
+    const pid = selectedProjectID();
     const pinTarget = pinID ? targets.find((c) => c.id === pinID) : undefined;
     const defaultTarget = targets.find((c) => c.kind === (kind === "ide" ? "personal" : "staging"));
     const ticketMatch =
@@ -514,7 +522,7 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
       >
         <LazyDeveloperIDEWorkspace
           userID={bootstrap.session.user.id}
-          projectID={store.selectedProjectID}
+          projectID={selectedProjectID()}
           allowed={permissions.canDevelopProject()}
           preparingSelection={windowState.projectMenuOpen()}
           workspaceID={ide().tab?.workspaceID ?? personalWorkspaceID()}
@@ -579,7 +587,7 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
         onSwap={windowState.swapPanes}
       >
         <LazyRuntimeWorkspaceTabs
-          projectID={store.selectedProjectID ?? ""}
+          projectID={selectedProjectID() ?? ""}
           tabs={workspaces.tabs()}
           activeTabID={props.paneVisible("preview") ? preview().tab?.id : undefined}
           prewarm={false}
@@ -600,7 +608,7 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
           }
           onOpenTicket={(changeID) => {
             const change = changes().find(
-              (c) => c.id === changeID && c.projectId === store.selectedProjectID,
+              (c) => c.id === changeID && c.projectId === selectedProjectID(),
             );
             if (change) workspaceActions.selectTicket(change.id);
           }}
