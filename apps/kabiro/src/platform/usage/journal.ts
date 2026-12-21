@@ -1,12 +1,9 @@
-import type { SessionLogOutput } from "@opencode/client";
 import { and, eq, sql as expression, isNotNull, isNull, lt } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { notifyInvalidation, SYSTEM_PROJECT_ID } from "#db/invalidation";
 import { modelConnection, usageOperation } from "#db/schema";
 import { type UsageCounters, type UsagePurpose, unknownCounters } from "#domain/usage";
 import { activeRuns } from "../../agents/active-runs";
-import type { createOpenCodeClient } from "../../agents/agent/api";
-import { runBounded } from "../../shared/run-bounded";
 
 type UsageOperation = {
   id: string;
@@ -37,9 +34,7 @@ export type ModelUsageSink = {
 };
 
 type Database = Pick<ReturnType<typeof createDatabase>, "db">;
-type OpenCodeClient = ReturnType<typeof createOpenCodeClient>;
 
-const TOTAL_KEYS = ["steps", "input", "output", "cacheRead", "cacheWrite"] as const;
 const zeroTotals = (): UsageTotals => ({
   steps: 0,
   input: 0,
@@ -136,7 +131,11 @@ export function createUsageJournal({ db }: Database) {
 }
 
 function rawModelCounters(cur: Record<string, unknown>, provider: string): UsageCounters {
-  if (provider === "anthropic" && "input_tokens" in cur)
+  if (
+    provider === "anthropic" ||
+    "cache_read_input_tokens" in cur ||
+    "cache_creation_input_tokens" in cur
+  )
     return {
       input: int(cur["input_tokens"]) ?? null,
       output: int(cur["output_tokens"]) ?? null,
@@ -155,9 +154,7 @@ function rawModelCounters(cur: Record<string, unknown>, provider: string): Usage
   return {
     input:
       int(cur["prompt_cache_miss_tokens"]) ??
-      (total !== undefined && read !== undefined && total >= read + write
-        ? total - read - write
-        : null),
+      (total !== undefined && total >= (read ?? 0) + write ? total - (read ?? 0) - write : null),
     output: pickInt(cur["completion_tokens"], cur["output_tokens"]) ?? null,
     cacheRead: read ?? null,
     cacheWrite: write,
@@ -238,113 +235,145 @@ export function createModelUsage(
   };
 }
 
-export function openCodeUsageEntry(event: SessionLogOutput, sessionID: string): UsageEntry | null {
-  if (
-    event.type === "log.synced" ||
-    event.data.sessionID !== sessionID ||
-    event.durable.aggregateID !== sessionID ||
-    (event.type !== "session.step.ended" &&
-      event.type !== "session.step.failed" &&
-      event.type !== "session.usage.recorded")
-  )
-    return null;
-  const v = obj(event.data.tokens);
-  const c = obj(v?.["cache"]);
-  const [inTok, outTok, reasoning, cacheRead, cacheWrite] = [
-    v?.["input"],
-    v?.["output"],
-    v?.["reasoning"],
-    c?.["read"],
-    c?.["write"],
-  ].map(int);
-  const output = outTok !== undefined && reasoning !== undefined ? outTok + reasoning : undefined;
-  const valid =
-    inTok !== undefined &&
-    output !== undefined &&
-    reasoning !== undefined &&
-    cacheRead !== undefined &&
-    cacheWrite !== undefined &&
-    inTok + output + cacheRead + cacheWrite > 0 &&
-    Number.isSafeInteger(output);
+function googleCounters(cur: Record<string, unknown>): UsageCounters | null {
+  const [prompt, cand, thoughts, cached] = [
+    int(cur["promptTokenCount"]),
+    int(cur["candidatesTokenCount"]),
+    int(cur["thoughtsTokenCount"]),
+    int(cur["cachedContentTokenCount"]),
+  ];
+  if (prompt === undefined && cand === undefined && thoughts === undefined) return null;
   return {
-    eventID: event.id,
-    source:
-      event.type === "session.usage.recorded" && event.data.source !== "generate"
-        ? event.data.source
-        : "step",
-    outcome:
-      event.type === "session.step.failed" ||
-      (event.type === "session.step.ended" && event.data.finish === "error")
-        ? "failed"
-        : "completed",
-    counters: valid
-      ? { input: inTok, output, reasoning, cacheRead, cacheWrite }
-      : unknownCounters(),
-    occurredAt: new Date(event.created).toISOString(),
+    input: prompt !== undefined ? Math.max(0, prompt - (cached ?? 0)) : null,
+    output: cand !== undefined || thoughts !== undefined ? (cand ?? 0) + (thoughts ?? 0) : null,
+    cacheRead: cached ?? null,
+    cacheWrite: 0,
+    reasoning: thoughts ?? null,
   };
 }
 
-export async function drainOpenCodeUsage(input: {
-  sessionID: string;
-  log(): AsyncIterable<SessionLogOutput>;
-}): Promise<UsageTotals> {
-  let totals = zeroTotals();
-  const seen = new Set<string>();
-  for await (const event of input.log()) {
-    if (event.type === "log.synced") return totals;
-    const item = openCodeUsageEntry(event, input.sessionID);
-    if (!item || seen.has(item.eventID)) continue;
-    seen.add(item.eventID);
-    totals = addCounters(totals, item.counters, 1);
-  }
-  throw new Error("Usage log ended before its replay watermark");
+export function mergeUsageCounters(prev: UsageCounters | null, next: UsageCounters): UsageCounters {
+  return {
+    input: next.input ?? prev?.input ?? null,
+    output: next.output ?? prev?.output ?? null,
+    cacheRead: next.cacheRead ?? prev?.cacheRead ?? null,
+    cacheWrite:
+      next.cacheWrite && next.cacheWrite > 0
+        ? next.cacheWrite
+        : (prev?.cacheWrite ?? next.cacheWrite ?? null),
+    reasoning: next.reasoning ?? prev?.reasoning ?? null,
+  };
 }
 
-export async function listOpenCodeSessionTree(
-  client: {
-    session: {
-      list(
-        input: { parentID?: string; limit?: number; cursor?: string },
-        options?: { signal?: AbortSignal },
-      ): Promise<{ data: ReadonlyArray<{ id: string }>; cursor: { next?: string | null } }>;
-    };
-  },
-  root: string,
-): Promise<string[]> {
-  const result = [root];
-  const seen = new Set(result);
-  for (let frontier = [root]; frontier.length > 0; ) {
-    const levels: string[][] = Array.from({ length: frontier.length }, () => []);
-    await runBounded(frontier, 4, async (parentID, index) => {
-      for (let cursor: string | undefined; ; ) {
-        const page = await client.session.list(
-          { parentID, limit: 100, ...(cursor ? { cursor } : {}) },
-          { signal: AbortSignal.timeout(5_000) },
-        );
-        for (const child of page.data)
-          if (!seen.has(child.id)) {
-            seen.add(child.id);
-            levels[index]?.push(child.id);
-          }
-        cursor = page.cursor.next ?? undefined;
-        if (!cursor) break;
-      }
-    });
-    frontier = levels.flat();
-    result.push(...frontier);
+function sliceBalancedJsonObject(raw: string, start: number): string | null {
+  let [depth, inStr, esc] = [0, false, false];
+  for (let i = start; i < raw.length; i++) {
+    const ch = raw[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === "\\") esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') inStr = true;
+    else if (ch === "{") depth++;
+    else if (ch === "}" && --depth === 0) return raw.slice(start, i + 1);
   }
-  return result;
+  return null;
 }
 
-export function createRecordedOpenCodeUsage({ db }: ReturnType<typeof createDatabase>) {
+function extractTrailingUsageObject(raw: string): Record<string, unknown> | null {
+  for (const key of ['"usageMetadata"', '"usage"'] as const) {
+    const idx = raw.lastIndexOf(key);
+    const start = idx >= 0 ? raw.indexOf("{", idx + key.length) : -1;
+    const slice = start >= 0 ? sliceBalancedJsonObject(raw, start) : null;
+    if (!slice) continue;
+    try {
+      const parsed = JSON.parse(slice);
+      if (obj(parsed))
+        return key === '"usageMetadata"' ? { usageMetadata: parsed } : { usage: parsed };
+    } catch {}
+  }
+  return null;
+}
+
+function countersFromPayload(payload: unknown, provider: string): UsageCounters | null {
+  const root = obj(payload);
+  if (!root) return null;
+  const google = obj(root["usageMetadata"]);
+  if (google) return googleCounters(google);
+  const raw =
+    obj(root["usage"]) ??
+    obj(obj(root["response"])?.["usage"]) ??
+    obj(obj(root["message"])?.["usage"]);
+  if (!raw) return null;
+  const c = rawModelCounters(raw, provider);
+  return c.input !== null || c.output !== null || c.cacheRead !== null || (c.cacheWrite ?? 0) > 0
+    ? c
+    : null;
+}
+
+export function extractRelayUsage(raw: string, provider: string): UsageCounters | null {
+  let acc: UsageCounters | null = null;
+  const consume = (value: unknown) => {
+    if (Array.isArray(value)) {
+      for (const item of value) consume(item);
+      return;
+    }
+    const next = countersFromPayload(value, provider);
+    if (next) acc = mergeUsageCounters(acc, next);
+  };
+  const consumeText = (text: string) => {
+    try {
+      consume(JSON.parse(text));
+    } catch {
+      const trailing = extractTrailingUsageObject(text);
+      if (trailing) consume(trailing);
+    }
+  };
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    consumeText(trimmed);
+    return acc;
+  }
+  if (!raw.includes("\n") && !trimmed.startsWith("data:")) {
+    consumeText(trimmed);
+    return acc;
+  }
+  for (const line of raw.split("\n")) {
+    if (!line.startsWith("data:") || !line.includes("usage")) continue;
+    const data = line.slice(5).trim();
+    if (!data || data === "[DONE]") continue;
+    consumeText(data);
+  }
+  return acc;
+}
+
+export async function recordRelayUsage(
+  { db }: Database,
+  operationID: string,
+  counters: Partial<UsageCounters>,
+) {
+  await db
+    .update(usageOperation)
+    .set({
+      steps: expression`${usageOperation.steps} + 1`,
+      inputTokens: expression`${usageOperation.inputTokens} + ${toBigInt(counters.input ?? undefined)}`,
+      outputTokens: expression`${usageOperation.outputTokens} + ${toBigInt(counters.output ?? undefined)}`,
+      cacheReadTokens: expression`${usageOperation.cacheReadTokens} + ${toBigInt(counters.cacheRead ?? undefined)}`,
+      cacheWriteTokens: expression`${usageOperation.cacheWriteTokens} + ${toBigInt(counters.cacheWrite ?? undefined)}`,
+    })
+    .where(eq(usageOperation.id, operationID));
+}
+
+export function createRecordedOpenCodeUsage({ db }: Database) {
   const attemptOps = (attemptID: string) =>
     activeRuns
       .all()
-      .filter((r): r is typeof r & { sessionId: string } =>
-        Boolean(r.attemptId === attemptID && r.promptId && r.sessionId),
-      )
+      .filter((r) => Boolean(r.attemptId === attemptID && r.promptId))
       .sort((a, b) => a.startedAt - b.startedAt)
-      .map((r) => ({ id: `turn:${r.id}`, turnID: r.id, sessionID: r.sessionId }));
+      .map((r) => ({ id: `turn:${r.id}`, turnID: r.id }));
 
   const resolveProvider = async (conn?: { connectionID: string }, fallback = "openai") => {
     if (!conn) return fallback;
@@ -355,59 +384,9 @@ export function createRecordedOpenCodeUsage({ db }: ReturnType<typeof createData
     return row?.provider || fallback;
   };
 
-  async function drainSessions(
-    operationID: string,
-    client: OpenCodeClient,
-    root: string,
-    sessionIDs?: readonly string[],
-  ) {
-    const [exists] = await db
-      .select({ id: usageOperation.id })
-      .from(usageOperation)
-      .where(eq(usageOperation.id, operationID));
-    if (!exists) return;
-    const sessions = sessionIDs ?? (await listOpenCodeSessionTree(client, root));
-    const perSession: UsageTotals[] = [];
-    await runBounded(sessions, 4, async (sessionID, index) => {
-      perSession[index] = await drainOpenCodeUsage({
-        sessionID,
-        log: () =>
-          client.session.log(
-            { sessionID, after: 0, follow: false },
-            { signal: AbortSignal.timeout(5_000) },
-          ),
-      });
-    });
-    const t = zeroTotals();
-    for (const part of perSession) for (const k of TOTAL_KEYS) t[k] += part?.[k] ?? 0;
-    await db
-      .update(usageOperation)
-      .set({
-        steps: expression`GREATEST(${usageOperation.steps}, ${Math.max(0, Math.trunc(t.steps))})`,
-        inputTokens: expression`GREATEST(${usageOperation.inputTokens}, ${toBigInt(t.input)})`,
-        outputTokens: expression`GREATEST(${usageOperation.outputTokens}, ${toBigInt(t.output)})`,
-        cacheReadTokens: expression`GREATEST(${usageOperation.cacheReadTokens}, ${toBigInt(t.cacheRead)})`,
-        cacheWriteTokens: expression`GREATEST(${usageOperation.cacheWriteTokens}, ${toBigInt(t.cacheWrite)})`,
-      })
-      .where(eq(usageOperation.id, operationID));
-  }
-
   return {
-    drain: (turnID: string, client: OpenCodeClient, root: string, sessionIDs?: readonly string[]) =>
-      drainSessions(`turn:${turnID}`, client, root, sessionIDs),
     settle: (turnID: string) => settleUsage(db, `turn:${turnID}`),
-    async prepare(turnID: string) {
-      const run = activeRuns.get(turnID);
-      if (!run) throw new Error("Usage needs an admitted Build turn");
-      await upsertUsage(db, {
-        id: `turn:${turnID}`,
-        projectID: run.projectId,
-        userID: run.userId,
-        purpose: "coding",
-        provider: await resolveProvider(run.modelConnection),
-        model: run.modelId,
-      });
-    },
+    settleOperation: (operationID: string) => settleUsage(db, operationID),
     preparePersonal: async (input: {
       operationID: string;
       projectID: string;
@@ -427,18 +406,6 @@ export function createRecordedOpenCodeUsage({ db }: ReturnType<typeof createData
         ),
         model: input.modelID,
       }),
-    async settlePersonal(operationID: string, client: OpenCodeClient, root: string) {
-      const [admitted] = await db
-        .select({ id: usageOperation.id })
-        .from(usageOperation)
-        .where(and(eq(usageOperation.id, operationID), isNull(usageOperation.settledAt)));
-      if (!admitted) return;
-      await drainSessions(operationID, client, root).catch(() => {});
-      await settleUsage(db, operationID);
-    },
-    async drainAttempt(attemptID: string, client: OpenCodeClient) {
-      for (const op of attemptOps(attemptID)) await drainSessions(op.id, client, op.sessionID);
-    },
     async markUnavailable(attemptID: string) {
       for (const op of attemptOps(attemptID)) await settleUsage(db, op.id);
     },

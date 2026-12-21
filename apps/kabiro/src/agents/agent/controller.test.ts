@@ -10,6 +10,7 @@ import {
 } from "./message-projection";
 import {
   createOpenCodeClient,
+  listOpenCodeSessionTree,
   readOpenCodeInputMessages,
   readOpenCodeWorkspace,
 } from "./opencode-adapter";
@@ -174,5 +175,20 @@ describe("agent turn classification, projection, path/error invariants & paginat
       "m_shared",
       pid,
     ]);
+
+    const pages: Record<string, Array<{ id: string }>> = {
+      root: [{ id: "a" }, { id: "b" }],
+      a: [{ id: "c" }],
+    };
+    expect(
+      await listOpenCodeSessionTree(
+        {
+          session: {
+            list: async ({ parentID }) => ({ data: pages[parentID ?? ""] ?? [], cursor: {} }),
+          },
+        },
+        "root",
+      ),
+    ).toEqual(["root", "a", "b", "c"]);
   });
 });

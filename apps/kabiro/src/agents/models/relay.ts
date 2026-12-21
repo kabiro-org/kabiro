@@ -7,7 +7,9 @@ import {
   modelConnectionReference,
 } from "#domain/models";
 import { runtimeModelToken } from "#domain/runtime";
+import type { UsageCounters } from "#domain/usage";
 import { json, maximumHTTPRequestBytes, readBoundedRequestBody } from "../../platform/server/http";
+import { extractRelayUsage, mergeUsageCounters, recordRelayUsage } from "../../platform/usage/api";
 import { activeRuns, timingSafeEqualString } from "../active-runs";
 import { createDefaultModelConnections, type createModelConnections } from "./connections";
 import { readModelEnv } from "./controller";
@@ -78,6 +80,68 @@ async function readModelRequest(request: Request) {
   }
 }
 
+const MAX_TAP_BUFFER = 131_072;
+const ROLLING_TAIL = 16_384;
+
+function tapRelayUsage(
+  body: ReadableStream<Uint8Array>,
+  contentType: string,
+  provider: ModelProvider,
+  onUsage: (counters: UsageCounters) => Promise<void>,
+): ReadableStream<Uint8Array> {
+  const isSSE = contentType.toLowerCase().includes("text/event-stream");
+  const decoder = new TextDecoder("utf-8");
+  let [pending, rawJson, oversizedLine, oversizedJson] = ["", "", false, false];
+  let acc: UsageCounters | null = null;
+  const consume = (text: string) => {
+    const next = extractRelayUsage(text, provider);
+    if (next) acc = mergeUsageCounters(acc, next);
+  };
+  const onLine = (line: string, truncated = false) => {
+    if (!truncated && !line.startsWith("data:")) return;
+    if (!line.includes("usage")) return;
+    consume(truncated ? line : line);
+  };
+  return body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        controller.enqueue(chunk);
+        try {
+          const text = decoder.decode(chunk, { stream: true });
+          if (isSSE) {
+            pending += text;
+            const lines = pending.split("\n");
+            pending = lines.pop() ?? "";
+            if (lines.length) {
+              onLine(lines[0] ?? "", oversizedLine);
+              oversizedLine = false;
+              for (let i = 1; i < lines.length; i++) onLine(lines[i] ?? "");
+            }
+            if (pending.length > MAX_TAP_BUFFER) {
+              oversizedLine = true;
+              pending = pending.slice(-ROLLING_TAIL);
+            }
+          } else {
+            rawJson += text;
+            if (rawJson.length > MAX_TAP_BUFFER * 2) {
+              oversizedJson = true;
+              rawJson = rawJson.slice(-ROLLING_TAIL);
+            }
+          }
+        } catch {}
+      },
+      async flush() {
+        try {
+          const tail = decoder.decode();
+          if (isSSE) onLine(pending + tail, oversizedLine);
+          else consume(oversizedJson ? (rawJson + tail).slice(-ROLLING_TAIL) : rawJson + tail);
+          if (acc) await onUsage(acc).catch(() => {});
+        } catch {}
+      },
+    }),
+  );
+}
+
 async function executeRelay(params: {
   request: Request;
   connections: ReturnType<typeof createModelConnections>;
@@ -86,13 +150,16 @@ async function executeRelay(params: {
   suffix: string;
   rewriteModelId?: string | null | undefined;
   modelLabel?: string | undefined;
+  onUsage?: ((counters: UsageCounters) => Promise<void>) | undefined;
 }): Promise<Response> {
   const googleModel = GOOGLE_RELAY_SUFFIX.exec(params.suffix)?.[1] ?? null;
+  const fallbackProvider = (process.env["KABIRO_MODEL_PROVIDER"]?.trim() ||
+    "openai") as ModelProvider;
   const [parsed, resolvedOutcome] = await Promise.all([
     readModelRequest(params.request),
     (async () => {
       if (!params.modelConnection)
-        return { ...params.fallbackConnection, provider: "openai" as ModelProvider };
+        return { ...params.fallbackConnection, provider: fallbackProvider };
       const ref = modelConnectionReference.parse(params.modelConnection);
       const r = await params.connections.resolve(ref.connectionID);
       return { ...r, provider: (r.provider || "openai") as ModelProvider };
@@ -147,10 +214,15 @@ async function executeRelay(params: {
         response.status,
       );
     }
-    return new Response(response.body, {
+    const contentType = response.headers.get("content-type") ?? "application/json";
+    const responseBody =
+      response.body && params.onUsage
+        ? tapRelayUsage(response.body, contentType, resolved.provider, params.onUsage)
+        : response.body;
+    return new Response(responseBody, {
       status: response.status,
       headers: {
-        "content-type": response.headers.get("content-type") ?? "application/json",
+        "content-type": contentType,
         "cache-control": "no-store",
       },
     });
@@ -166,6 +238,44 @@ export function createModelRelay(
   connectionsOverride?: ReturnType<typeof createModelConnections>,
 ) {
   const connections = connectionsOverride ?? createDefaultModelConnections(database);
+  const usageHandler = (operationID: string) => (counters: UsageCounters) =>
+    recordRelayUsage(database, operationID, counters);
+  const relayPersonal = async (
+    workspaceID: string,
+    shared: {
+      request: Request;
+      connections: ReturnType<typeof createModelConnections>;
+      fallbackConnection: { baseURL: string | undefined; apiKey: string | undefined };
+      suffix: string;
+    },
+  ) => {
+    const [personal] = await database.db
+      .select({
+        id: workspaceCodingSession.id,
+        activePromptId: workspaceCodingSession.activePromptId,
+        modelId: workspaceCodingSession.modelId,
+        modelConnection: workspaceCodingSession.modelConnection,
+      })
+      .from(workspaceCodingSession)
+      .where(
+        and(
+          eq(workspaceCodingSession.workspaceId, workspaceID),
+          eq(workspaceCodingSession.state, "working"),
+        ),
+      )
+      .orderBy(desc(workspaceCodingSession.updatedAt))
+      .limit(1);
+    if (!personal) return json({ error: "No active Personal Workspace coding turn" }, 403);
+    return executeRelay({
+      ...shared,
+      modelConnection: personal.modelConnection as ModelConnectionReference | null,
+      rewriteModelId: personal.modelId,
+      modelLabel: personal.modelId ?? undefined,
+      ...(personal.activePromptId
+        ? { onUsage: usageHandler(`personal:${personal.id}:${personal.activePromptId}`) }
+        : {}),
+    });
+  };
   return async (request: Request, attemptID: string, suffix: string) => {
     if (request.headers.has("origin"))
       return json({ error: "Browser-origin model relay requests are not permitted" }, 403);
@@ -194,29 +304,7 @@ export function createModelRelay(
       return new Response("Unauthorized", { status: 401 });
 
     const shared = { request, connections, fallbackConnection: connection, suffix };
-    if (ws.kind === "personal") {
-      const [personal] = await database.db
-        .select({
-          modelId: workspaceCodingSession.modelId,
-          modelConnection: workspaceCodingSession.modelConnection,
-        })
-        .from(workspaceCodingSession)
-        .where(
-          and(
-            eq(workspaceCodingSession.workspaceId, ws.id),
-            eq(workspaceCodingSession.state, "working"),
-          ),
-        )
-        .orderBy(desc(workspaceCodingSession.updatedAt))
-        .limit(1);
-      if (!personal) return json({ error: "No active Personal Workspace coding turn" }, 403);
-      return executeRelay({
-        ...shared,
-        modelConnection: personal.modelConnection as ModelConnectionReference | null,
-        rewriteModelId: personal.modelId,
-        modelLabel: personal.modelId ?? undefined,
-      });
-    }
+    if (ws.kind === "personal") return relayPersonal(ws.id, shared);
 
     const active =
       activeRuns
@@ -230,6 +318,7 @@ export function createModelRelay(
     return executeRelay({
       ...shared,
       modelConnection: active.modelConnection ?? null,
+      onUsage: usageHandler(`turn:${active.id}`),
     });
   };
 }

@@ -86,8 +86,6 @@ export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
                 .cancel({ sessionID, inboxID: stoppedRun.promptId })
                 .catch(() => {});
           }
-          if (stoppedRun && res !== "absent")
-            await usage.drain(stoppedRun.id, client, sessionID).catch(() => {});
         } catch {}
       }
       if (stoppedRun) await usage.settle(stoppedRun.id).catch(() => {});
@@ -126,18 +124,13 @@ export type CodingRuntimeShutdown = (attemptID: string) => Promise<void>;
 
 export function createCodingRuntimeShutdown(
   database: Database,
-  hub: RuntimeHub,
+  _hub?: RuntimeHub,
   usage: Pick<
     ReturnType<typeof createRecordedOpenCodeUsage>,
-    "drainAttempt" | "markUnavailable"
+    "markUnavailable"
   > = createRecordedOpenCodeUsage(database),
 ): CodingRuntimeShutdown {
   return async (attemptID) => {
-    if (hub.connected(attemptID)) {
-      try {
-        return await usage.drainAttempt(attemptID, createAttemptOpenCodeClient(hub, attemptID));
-      } catch {}
-    }
     await usage.markUnavailable(attemptID);
   };
 }

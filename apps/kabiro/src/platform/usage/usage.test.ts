@@ -1,90 +1,104 @@
 import { describe, expect, test } from "bun:test";
-import type { SessionStepFailed, SessionUsageRecorded } from "@opencode/client";
-import {
-  createModelUsage,
-  drainOpenCodeUsage,
-  listOpenCodeSessionTree,
-  openCodeUsageEntry,
-  type UsageEntry,
-} from "./journal";
+import { createModelUsage, extractRelayUsage, recordRelayUsage, type UsageEntry } from "./journal";
 import { monthLocalBounds } from "./policy";
 
-describe("OpenCode usage accounting", () => {
-  const mkEvent = (
-    source: "generate" | "title" | "compaction" = "generate",
-    id = "e1",
-  ): SessionUsageRecorded => ({
-    id,
-    created: 1_700_000_000_000,
-    type: "session.usage.recorded",
-    durable: { aggregateID: "s1", seq: 2, version: 1 },
-    data: {
-      sessionID: "s1",
-      source,
-      cost: 0,
-      tokens: { input: 100, output: 20, reasoning: 30, cache: { read: 40, write: 5 } },
-    },
-  });
-
+describe("Relay usage extraction & recording", () => {
   test.each([
-    ["generate", "step"],
-    ["title", "title"],
-    ["compaction", "compaction"],
-  ] as const)("maps %s to %s and rejects mismatched session", (source, expectedSource) => {
-    const ev = mkEvent(source);
-    expect(openCodeUsageEntry(ev, "s1")).toMatchObject({
-      eventID: ev.id,
-      source: expectedSource,
-      outcome: "completed",
-      counters: { input: 100, output: 50, reasoning: 30, cacheRead: 40, cacheWrite: 5 },
-    });
-    expect(openCodeUsageEntry(ev, "other")).toBeNull();
-  });
-
-  test("drains OpenCode log with deduplication, maps step failures, and lists session tree", async () => {
-    const [ev1, ev2] = [mkEvent("generate", "e1"), mkEvent("title", "e2")];
-    expect(
-      await drainOpenCodeUsage({
-        sessionID: "s1",
-        async *log() {
-          yield ev1;
-          yield ev1;
-          yield ev2;
-          yield { type: "log.synced", aggregateID: "s1", seq: 3 };
+    [
+      "openai chat/completions SSE",
+      "openai",
+      [
+        'data: {"choices":[{"delta":{"content":"hi"}}]}',
+        'data: {"usage":{"prompt_tokens":120,"completion_tokens":40,"prompt_tokens_details":{"cached_tokens":20},"completion_tokens_details":{"reasoning_tokens":10}}}',
+        "data: [DONE]",
+      ].join("\n\n"),
+      { input: 100, output: 40, cacheRead: 20, cacheWrite: 0, reasoning: 10 },
+    ],
+    [
+      "openai responses SSE",
+      "openai",
+      'data: {"type":"response.completed","response":{"usage":{"input_tokens":150,"output_tokens":50,"input_tokens_details":{"cached_tokens":30},"output_tokens_details":{"reasoning_tokens":15}}}}\n\n',
+      { input: 120, output: 50, cacheRead: 30, cacheWrite: 0, reasoning: 15 },
+    ],
+    [
+      "anthropic messages SSE merges message_start and message_delta",
+      "anthropic",
+      [
+        'data: {"type":"message_start","message":{"usage":{"input_tokens":110,"output_tokens":1,"cache_read_input_tokens":30,"cache_creation_input_tokens":12}}}',
+        'data: {"type":"message_delta","usage":{"output_tokens":48}}',
+        'data: {"type":"message_stop"}',
+      ].join("\n\n"),
+      { input: 110, output: 48, cacheRead: 30, cacheWrite: 12, reasoning: null },
+    ],
+    [
+      "google usageMetadata JSON",
+      "google",
+      JSON.stringify({
+        usageMetadata: {
+          promptTokenCount: 200,
+          candidatesTokenCount: 35,
+          thoughtsTokenCount: 15,
+          cachedContentTokenCount: 50,
         },
       }),
-    ).toEqual({ steps: 2, input: 200, output: 100, cacheRead: 80, cacheWrite: 10 });
+      { input: 150, output: 50, cacheRead: 50, cacheWrite: 0, reasoning: 15 },
+    ],
+    [
+      "anthropic messages SSE preserves cacheWrite even with openai fallback provider",
+      "openai",
+      [
+        'data: {"type":"message_start","message":{"usage":{"input_tokens":110,"output_tokens":1,"cache_read_input_tokens":30,"cache_creation_input_tokens":12}}}',
+        'data: {"type":"message_delta","usage":{"output_tokens":48}}',
+        'data: {"type":"message_stop"}',
+      ].join("\n\n"),
+      { input: 110, output: 48, cacheRead: 30, cacheWrite: 12, reasoning: null },
+    ],
+    [
+      "truncated oversized OpenAI responses tail extracts trailing usage",
+      "openai",
+      `${"x".repeat(400)}","usage":{"input_tokens":200,"output_tokens":60,"input_tokens_details":{"cached_tokens":40},"output_tokens_details":{"reasoning_tokens":20}}}}`,
+      { input: 160, output: 60, cacheRead: 40, cacheWrite: 0, reasoning: 20 },
+    ],
+    [
+      "50+ Google Gemini SSE chunks retain final cumulative usageMetadata",
+      "google",
+      Array.from(
+        { length: 50 },
+        (_, i) =>
+          `data: {"usageMetadata":{"promptTokenCount":200,"candidatesTokenCount":${i + 1},"thoughtsTokenCount":5,"cachedContentTokenCount":50}}`,
+      ).join("\n\n"),
+      { input: 150, output: 55, cacheRead: 50, cacheWrite: 0, reasoning: 5 },
+    ],
+    ["empty or non-usage payload returns null", "openai", "data: [DONE]\n\n", null],
+  ] as const)("extractRelayUsage (%s)", (_label, provider, raw, expected) => {
+    expect(extractRelayUsage(raw, provider)).toEqual(expected);
+  });
 
-    const failure: SessionStepFailed = {
-      id: "f1",
-      created: Date.now(),
-      type: "session.step.failed",
-      durable: { aggregateID: "s1", seq: 1, version: 1 },
-      data: {
-        sessionID: "s1",
-        assistantMessageID: "m1",
-        error: { type: "provider_error", message: "timeout", status: 504 },
-      },
-    };
-    expect(openCodeUsageEntry(failure, "s1")).toMatchObject({
-      outcome: "failed",
-      counters: { input: null, output: null },
-    });
-
-    const pages: Record<string, Array<{ id: string }>> = {
-      root: [{ id: "a" }, { id: "b" }],
-      a: [{ id: "c" }],
-    };
-    expect(
-      await listOpenCodeSessionTree(
-        {
-          session: {
-            list: async ({ parentID }) => ({ data: pages[parentID ?? ""] ?? [], cursor: {} }),
+  test("recordRelayUsage issues an atomic increment update on usage_operation", async () => {
+    const updates: Array<{ set: Record<string, unknown>; where: unknown }> = [];
+    const db = {
+      update: () => ({
+        set: (set: Record<string, unknown>) => ({
+          where: async (where: unknown) => {
+            updates.push({ set, where });
           },
-        },
-        "root",
-      ),
-    ).toEqual(["root", "a", "b", "c"]);
+        }),
+      }),
+    };
+    await recordRelayUsage({ db } as never, "turn:1", {
+      input: 100,
+      output: 40,
+      cacheRead: 20,
+      cacheWrite: 5,
+    });
+    expect(updates).toHaveLength(1);
+    expect(Object.keys(updates[0]?.set ?? {}).sort()).toEqual([
+      "cacheReadTokens",
+      "cacheWriteTokens",
+      "inputTokens",
+      "outputTokens",
+      "steps",
+    ]);
   });
 });
 

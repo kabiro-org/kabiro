@@ -2,8 +2,10 @@ export {
   createModelUsage,
   createRecordedOpenCodeUsage,
   createUsageJournal,
-  listOpenCodeSessionTree,
+  extractRelayUsage,
+  mergeUsageCounters,
   type ModelUsageSink,
   recordedModelUsage,
+  recordRelayUsage,
 } from "./journal";
 export { admitComputeIn, ComputeCapacityError, policyIn } from "./policy";

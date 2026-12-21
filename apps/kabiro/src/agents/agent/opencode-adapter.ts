@@ -2,7 +2,6 @@ import { posix } from "node:path";
 import { ClientError, OpenCode } from "@opencode/client";
 import { z } from "zod";
 import type { RuntimeHub } from "../../coding/runtime/api";
-import { listOpenCodeSessionTree } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { waitAbortable } from "../../shared/event-stream";
 import { runBounded } from "../../shared/run-bounded";
@@ -68,6 +67,42 @@ export async function readOpenCodeInputMessages(
     if (cursors.has(cursor)) throw new Error("OpenCode repeated a message cursor");
     cursors.add(cursor);
   }
+}
+
+export async function listOpenCodeSessionTree(
+  client: {
+    session: {
+      list(
+        input: { parentID?: string; limit?: number; cursor?: string },
+        options?: { signal?: AbortSignal },
+      ): Promise<{ data: ReadonlyArray<{ id: string }>; cursor: { next?: string | null } }>;
+    };
+  },
+  root: string,
+): Promise<string[]> {
+  const result = [root];
+  const seen = new Set(result);
+  for (let frontier = [root]; frontier.length > 0; ) {
+    const levels: string[][] = Array.from({ length: frontier.length }, () => []);
+    await runBounded(frontier, 4, async (parentID, index) => {
+      for (let cursor: string | undefined; ; ) {
+        const page = await client.session.list(
+          { parentID, limit: 100, ...(cursor ? { cursor } : {}) },
+          { signal: AbortSignal.timeout(5_000) },
+        );
+        for (const child of page.data)
+          if (!seen.has(child.id)) {
+            seen.add(child.id);
+            levels[index]?.push(child.id);
+          }
+        cursor = page.cursor.next ?? undefined;
+        if (!cursor) break;
+      }
+    });
+    frontier = levels.flat();
+    result.push(...frontier);
+  }
+  return result;
 }
 
 export async function observeOpenCodeWork(client: OpenCodeClient, root: string) {
