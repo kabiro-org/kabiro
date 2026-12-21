@@ -66,7 +66,7 @@ function stopActor(actor: Actor) {
 
 async function startActor(actor: Actor) {
   const tpl = templates.get(actor.templateKey);
-  if (!tpl) return;
+  if (!tpl || actor.proc) return;
   const epoch = ++actor.epoch;
   await initWorktree(actor.dir);
   if (actor.epoch !== epoch || actor.state !== "ACTOR_STATE_RUNNING") return;
@@ -77,10 +77,14 @@ async function startActor(actor: Actor) {
     actorUid: actor.meta.uid,
     workspaceDir: actor.dir,
   });
-  actor.proc = Bun.spawn([connectorBin], {
+  const proc = Bun.spawn([connectorBin], {
     stdin: new TextEncoder().encode(cfg),
     stdout: "ignore",
     stderr: "inherit",
+  });
+  actor.proc = proc;
+  void proc.exited.then(() => {
+    if (actor.proc === proc) actor.proc = undefined;
   });
 }
 

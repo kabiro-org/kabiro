@@ -285,7 +285,9 @@ test("Personal Coding silently auto-wakes and self-heals after a transient start
   await expect(panel.getByText(replyText)).toBeVisible();
   expect(store.prompts).toEqual([{ text: promptText, mode: "build" }]);
   expect(store.calls()).toBeGreaterThanOrEqual(2);
-  expect(await page.evaluate(() => (window as ProbeWin).__codingIntervalCount ?? -1)).toBe(0);
+  expect(await page.evaluate(() => (window as ProbeWin).__activeCodingIntervals?.size ?? -1)).toBe(
+    0,
+  );
 });
 
 test("Developer IDE self-heals a dropped kabiro:select-workspace postMessage handshake without manual Retry", async ({

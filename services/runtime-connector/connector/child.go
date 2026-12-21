@@ -56,19 +56,19 @@ func (rt *childRuntime) setControl(ctrl *control.Connection) {
 	rt.mu.Unlock()
 }
 
-func (rt *childRuntime) helloMessage() protocol.Message {
+func (rt *childRuntime) helloMessage(channelsReady bool) protocol.Message {
 	cur, _, mgrs := rt.snapshot()
 	var channels []protocol.Channel
 	if cur.NativeSource() != nil {
 		channels = append(channels, protocol.Channel{Name: "source", Kind: "source"})
 	}
-	if rt.channelsReady.Load() {
+	if channelsReady {
 		channels = append(channels, cur.Channels...)
 	}
 	msg := protocol.Message{
 		Type: "hello", AttemptID: cur.RuntimeAttemptID, Generation: cur.Generation, Channels: channels,
 	}
-	if rt.channelsReady.Load() {
+	if channelsReady {
 		if mgrs.terminals != nil {
 			obs := mgrs.terminals.Observation()
 			msg.TerminalCount, msg.TerminalBusy, msg.TerminalRevision = obs.TerminalCount, obs.TerminalBusy, obs.TerminalRevision
@@ -173,19 +173,19 @@ func runConnector(ctx context.Context, assignment protocol.Assignment, token str
 	for {
 		attemptStarted := time.Now()
 		_, _, mgrs := rt.snapshot()
-		if rt.channelsReady.Load() && mgrs.languages != nil {
+		channelsReady := rt.channelsReady.Load()
+		if channelsReady && mgrs.languages != nil {
 			mgrs.languages.Reconnect()
 		}
 		rt.setControl(ctrl)
-		if err := ctrl.Write(rt.helloMessage()); err != nil {
+		if err := ctrl.Write(rt.helloMessage(channelsReady)); err != nil {
 			ctrl.Close()
 		} else {
 			if ready != nil {
 				ready.Store(true)
 			}
-			readySent := false
-			if rt.channelsReady.Load() {
-				readySent = true
+			readySent := channelsReady
+			if channelsReady {
 				procs.Connect(ctrl)
 				if mgrs.commands != nil {
 					mgrs.commands.Reconnect()
@@ -218,7 +218,7 @@ func runConnector(ctx context.Context, assignment protocol.Assignment, token str
 						}
 					} else if !readySent {
 						readySent = true
-						if err := ctrl.Write(rt.helloMessage()); err != nil {
+						if err := ctrl.Write(rt.helloMessage(true)); err != nil {
 							detach()
 							disconnected = true
 							continue

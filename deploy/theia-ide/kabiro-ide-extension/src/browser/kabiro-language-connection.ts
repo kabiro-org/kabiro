@@ -94,10 +94,12 @@ export function languageConnection(socket: WebSocket): LanguageConnection {
   conn.listen();
   return {
     sendRequest: <T>(method: string, params?: unknown, token?: CancelToken) =>
-      token
-        ? conn.sendRequest<T>(method, params, token as never)
-        : params !== undefined
-          ? conn.sendRequest<T>(method, params)
+      params !== undefined
+        ? token
+          ? conn.sendRequest<T>(method, params, token as never)
+          : conn.sendRequest<T>(method, params)
+        : token
+          ? conn.sendRequest<T>(method, token as never)
           : conn.sendRequest<T>(method),
     sendNotification: (method, params) =>
       params !== undefined ? conn.sendNotification(method, params) : conn.sendNotification(method),
