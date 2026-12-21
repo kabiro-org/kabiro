@@ -38,7 +38,6 @@ export const reviewMedia = kabiroSchema.table(
     createdAt: timestamp("created_at", { withTimezone: true })
       .default(sql`clock_timestamp()`)
       .notNull(),
-    deletedAt: timestamp("deleted_at", { withTimezone: true }),
     objectDeletedAt: timestamp("object_deleted_at", { withTimezone: true }),
   },
   (t): PgTableExtraConfigValue[] => [

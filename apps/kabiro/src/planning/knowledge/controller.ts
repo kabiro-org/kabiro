@@ -15,6 +15,7 @@ import {
   createKnowledgeRepository,
   type KnowledgeDatabase,
   type KnowledgeGenerationRecord,
+  knowledgeStateColumns,
   mutateProjectKnowledgeState,
   parseKnowledgeState,
   type RepositoryReader,
@@ -52,11 +53,11 @@ export function createKnowledgeController(
     } finally {
       running.delete(generationID);
       const pendingRows = await database.db
-        .select({ knowledgeState: projectTable.knowledgeState })
+        .select(knowledgeStateColumns)
         .from(projectTable)
-        .where(expression`${projectTable.knowledgeState}->'generation'->>'state' = 'pending'`);
+        .where(eq(projectTable.wikiGenerationState, "pending"));
       const next = pendingRows
-        .map((row) => parseKnowledgeState(row.knowledgeState).generation)
+        .map((row) => parseKnowledgeState(row).generation)
         .filter((gen): gen is KnowledgeGenerationRecord => gen?.state === "pending")
         .sort(
           (l, r) =>
@@ -91,18 +92,16 @@ export function createKnowledgeController(
     },
     async recover() {
       const rows = await database.db
-        .select({ id: projectTable.id, knowledgeState: projectTable.knowledgeState })
+        .select({ id: projectTable.id, ...knowledgeStateColumns })
         .from(projectTable)
-        .where(
-          expression`${projectTable.knowledgeState}->'generation'->>'state' IN ('pending', 'running')`,
-        );
+        .where(inArray(projectTable.wikiGenerationState, ["pending", "running"]));
       const [runningIds, runningProjects, allIds] = [
         [] as string[],
         [] as string[],
         [] as string[],
       ];
       for (const row of rows) {
-        const gen = parseKnowledgeState(row.knowledgeState).generation;
+        const gen = parseKnowledgeState(row).generation;
         if (!gen || (gen.state !== "pending" && gen.state !== "running")) continue;
         if (gen.state === "running") {
           runningProjects.push(row.id);
@@ -214,21 +213,21 @@ export function createKnowledgeController(
           id: projectTable.id,
           repositoryUrl: projectTable.repositoryUrl,
           defaultBranch: projectTable.defaultBranch,
-          knowledgeState: projectTable.knowledgeState,
+          ...knowledgeStateColumns,
           userId: expression<string | null>`coalesce((${member}),(${admin}))`,
         })
         .from(projectTable)
         .where(
           and(
             projectID == null ? undefined : eq(projectTable.id, projectID),
-            expression`${projectTable.knowledgeState}->'generation' IS NOT NULL`,
+            isNotNull(projectTable.wikiGenerationId),
           ),
         )
         .orderBy(asc(projectTable.id));
       let worked = false;
       await runBounded(projects, 6, async (proj) => {
         if (!proj.userId) return;
-        const state = parseKnowledgeState(proj.knowledgeState);
+        const state = parseKnowledgeState(proj);
         if (state.generation?.state === "pending" || state.generation?.state === "running") return;
         try {
           const branch = await repositoryReader.getDefaultBranch(

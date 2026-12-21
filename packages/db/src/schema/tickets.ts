@@ -40,7 +40,6 @@ export const epic = kabiroSchema.table(
     title: text("title").notNull(),
     description: text("description").default("").notNull(),
     version: bigint("version", { mode: "number" }).default(1).notNull(),
-    confirmationCommandId: uuid("confirmation_command_id"),
     createdBy: uuid("created_by")
       .notNull()
       .references(() => authUser.id),
@@ -50,8 +49,6 @@ export const epic = kabiroSchema.table(
   (t): PgTableExtraConfigValue[] => [
     index("epic_project_parent_idx").on(t.projectId, t.parentId),
     index("epic_research_idx").using("gin", sql`research_vector(title, description) tsvector_ops`),
-    index("epic_title_trgm_idx").using("gin", sql`lower(title) gin_trgm_ops`),
-    unique("epic_confirmation_command_id_key").on(t.confirmationCommandId),
     foreignKey({
       columns: [t.parentId],
       foreignColumns: [epic.id],
@@ -78,7 +75,6 @@ export const ticketRevision = kabiroSchema.table(
     kind: text("kind").$type<"document" | "requirement" | "technical_design">().notNull(),
     ordinal: integer("ordinal").notNull(),
     requirementRevisionId: uuid("requirement_revision_id"),
-    previousRevisionId: uuid("previous_revision_id"),
     canonicalContent: text("canonical_content").notNull(),
     contentDigest: text("content_digest").notNull(),
     authorKind: text("author_kind").$type<"human" | "ai">().default("human").notNull(),
@@ -97,11 +93,6 @@ export const ticketRevision = kabiroSchema.table(
       columns: [t.ticketId],
       foreignColumns: [ticket.id],
       name: "ticket_revision_ticket_id_fkey",
-    }),
-    foreignKey({
-      columns: [t.previousRevisionId],
-      foreignColumns: [ticketRevision.id],
-      name: "ticket_revision_previous_revision_id_fkey",
     }),
     foreignKey({
       columns: [t.requirementRevisionId],
@@ -159,6 +150,7 @@ export const ticket = kabiroSchema.table(
     prUrl: text("pr_url"),
     mergeSha: text("merge_sha"),
     opencodeSessionId: text("opencode_session_id"),
+    codingTranscript: jsonb("coding_transcript").$type<Record<string, unknown> | null>(),
     deliveryState: text("delivery_state").$type<TicketDeliveryState>(),
     deliveryError: text("delivery_error"),
     deliveredAt: timestamp("delivered_at", { withTimezone: true }),
@@ -176,7 +168,6 @@ export const ticket = kabiroSchema.table(
       "gin",
       sql`research_vector(title, description) tsvector_ops`,
     ),
-    index("ticket_title_trgm_idx").using("gin", sql`lower(title) gin_trgm_ops`),
     foreignKey({
       columns: [t.sourceTicketId],
       foreignColumns: [ticket.id],

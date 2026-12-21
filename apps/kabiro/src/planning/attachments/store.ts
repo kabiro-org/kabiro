@@ -28,7 +28,6 @@ const metaFields = {
   id: attachment.id,
   projectId: attachment.projectId,
   ownerId: attachment.ownerId,
-  draftId: attachment.draftId,
   shared: attachment.shared,
   name: attachment.name,
   mediaType: attachment.mediaType,
@@ -45,7 +44,6 @@ export type AttachmentRow = {
   id: string;
   projectId: string;
   ownerId: string;
-  draftId: string | null;
   shared: boolean;
   name: string;
   mediaType: string;
@@ -249,7 +247,6 @@ export function createAttachmentStore(
             id: input.id,
             projectId: input.projectId,
             ownerId: userID,
-            draftId: input.draftId ?? null,
             name: input.name,
             mediaType: input.mediaType,
             sha256: input.sha256,
@@ -266,8 +263,7 @@ export function createAttachmentStore(
             row.name !== input.name ||
             row.mediaType !== input.mediaType ||
             row.sha256 !== input.sha256 ||
-            row.bytes !== input.bytes ||
-            row.draftId !== (input.draftId ?? null))
+            row.bytes !== input.bytes)
         )
           throw new CommandError(
             "conflict",

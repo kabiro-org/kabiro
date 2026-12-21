@@ -182,7 +182,7 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
         }
 
         // 4. 503 fallback retains admitted human messages; unapproved newer requirement blocks admission.
-        await sql`UPDATE kabiro.ticket_conversation SET coding_transcript = NULL WHERE ticket_id = ${owned.changeID}`;
+        await sql`UPDATE kabiro.ticket SET coding_transcript = NULL WHERE id = ${owned.changeID}`;
         const origReq = owned.hub.request.bind(owned.hub);
         try {
           await owned.nextInput();

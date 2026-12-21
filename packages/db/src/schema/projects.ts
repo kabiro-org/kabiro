@@ -3,6 +3,7 @@ import {
   boolean,
   check,
   index,
+  integer,
   jsonb,
   primaryKey,
   text,
@@ -14,17 +15,6 @@ import type { DesktopBackgroundKey } from "#domain/interface";
 import type { ExecutionPolicy } from "#domain/usage";
 import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
-
-export type SetupInspectionRecord = {
-  sourceCommit: string;
-  state: "complete" | "failed";
-  failure: string | null;
-};
-
-export type SetupStateRecord = {
-  repositoryIntent?: { kind: "starter" | "import"; state: "committed" } | null;
-  inspection?: SetupInspectionRecord | null;
-};
 
 export type ProjectExecutionPolicyRecord = {
   version: number;
@@ -44,12 +34,6 @@ type ProjectEnvironmentRecord = {
 type ProjectEnvironmentsMap = Partial<
   Record<"development" | "main-preview", ProjectEnvironmentRecord>
 >;
-
-export type ProjectSetupReadinessEntry = {
-  state: "pending" | "running" | "ready" | "failed";
-  failure?: string | null;
-  operationId?: string | null;
-};
 
 export const project = kabiroSchema.table(
   "project",
@@ -71,12 +55,23 @@ export const project = kabiroSchema.table(
       .notNull(),
     otelTopology: jsonb("otel_topology").$type<Record<string, unknown>>(),
     stagingWorkspaceId: uuid("staging_workspace_id"),
-    setupReadiness: jsonb("setup_readiness")
-      .$type<Record<string, ProjectSetupReadinessEntry>>()
-      .default({})
-      .notNull(),
-    setupState: jsonb("setup_state").$type<SetupStateRecord>().default({}).notNull(),
-    knowledgeState: jsonb("knowledge_state").$type<Record<string, unknown>>().default({}).notNull(),
+    repositoryKind: text("repository_kind").$type<"starter" | "import">(),
+    configurationReady: boolean("configuration_ready"),
+    protectionReady: boolean("protection_ready").default(false).notNull(),
+    devSecretsReady: boolean("dev_secrets_ready").default(false).notNull(),
+    previewSecretsReady: boolean("preview_secrets_ready").default(false).notNull(),
+    inspectionCommitSha: text("inspection_commit_sha"),
+    inspectionState: text("inspection_state").$type<"complete" | "failed">(),
+    inspectionFailure: text("inspection_failure"),
+    wikiHookState: text("wiki_hook_state").$type<"ready" | "failed">(),
+    wikiHookUrl: text("wiki_hook_url"),
+    wikiHookId: integer("wiki_hook_id"),
+    wikiLastCommitSha: text("wiki_last_commit_sha"),
+    wikiGenerationId: uuid("wiki_generation_id"),
+    wikiGenerationState: text("wiki_generation_state").$type<
+      "pending" | "running" | "succeeded" | "failed"
+    >(),
+    wikiGeneration: jsonb("wiki_generation").$type<Record<string, unknown> | null>(),
     executionPolicy: jsonb("execution_policy").$type<ProjectExecutionPolicyRecord | null>(),
     environments: jsonb("environments").$type<ProjectEnvironmentsMap>().default({}).notNull(),
   },

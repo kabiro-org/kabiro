@@ -42,12 +42,8 @@ export const ticketConversation = kabiroSchema.table(
       .references(() => authUser.id),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
-    codingTranscript: jsonb("coding_transcript").$type<Record<string, unknown> | null>(),
   },
   (t): PgTableExtraConfigValue[] => [
-    index("ticket_conversation_project_ticket_idx")
-      .on(t.projectId)
-      .where(sql`${t.ticketId} IS NOT NULL`),
     uniqueIndex("ticket_conversation_project_draft_uidx")
       .on(t.projectId, t.createdBy, t.space)
       .where(sql`${t.ticketId} IS NULL`),

@@ -19,7 +19,6 @@ CREATE TABLE "kabiro"."attachment" (
 	"id" uuid PRIMARY KEY,
 	"project_id" uuid NOT NULL,
 	"owner_id" uuid NOT NULL,
-	"draft_id" uuid,
 	"shared" boolean DEFAULT false NOT NULL,
 	"name" text NOT NULL,
 	"media_type" text NOT NULL,
@@ -121,7 +120,6 @@ CREATE TABLE "kabiro"."epic" (
 	"title" text NOT NULL,
 	"description" text DEFAULT '' NOT NULL,
 	"version" bigint DEFAULT 1 NOT NULL,
-	"confirmation_command_id" uuid CONSTRAINT "epic_confirmation_command_id_key" UNIQUE,
 	"created_by" uuid NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
@@ -181,19 +179,19 @@ CREATE TABLE "kabiro"."knowledge_page" (
 );
 
 CREATE TABLE "kabiro"."library_choice" (
-	"item_kind" text,
-	"item_id" uuid,
-	"scope" text,
-	"context_id" uuid,
+	"id" uuid PRIMARY KEY,
+	"item_id" uuid NOT NULL,
+	"scope" text NOT NULL,
+	"project_id" uuid,
 	"user_id" uuid,
-	"role" text,
+	"role" text NOT NULL,
 	"state" text NOT NULL,
 	"revision_id" uuid,
 	"version" bigint DEFAULT 0 NOT NULL,
 	"created_by" uuid,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "library_choice_pkey" PRIMARY KEY("item_kind","item_id","scope","context_id","user_id","role")
+	CONSTRAINT "library_choice_scope_key" UNIQUE NULLS NOT DISTINCT("item_id","scope","project_id","user_id","role")
 );
 
 CREATE TABLE "kabiro"."library_item" (
@@ -298,9 +296,21 @@ CREATE TABLE "kabiro"."project" (
 	"desktop_background_key" text DEFAULT 'seaport-at-sunrise' NOT NULL,
 	"otel_topology" jsonb,
 	"staging_workspace_id" uuid,
-	"setup_readiness" jsonb DEFAULT '{}' NOT NULL,
-	"setup_state" jsonb DEFAULT '{}' NOT NULL,
-	"knowledge_state" jsonb DEFAULT '{}' NOT NULL,
+	"repository_kind" text,
+	"configuration_ready" boolean,
+	"protection_ready" boolean DEFAULT false NOT NULL,
+	"dev_secrets_ready" boolean DEFAULT false NOT NULL,
+	"preview_secrets_ready" boolean DEFAULT false NOT NULL,
+	"inspection_commit_sha" text,
+	"inspection_state" text,
+	"inspection_failure" text,
+	"wiki_hook_state" text,
+	"wiki_hook_url" text,
+	"wiki_hook_id" integer,
+	"wiki_last_commit_sha" text,
+	"wiki_generation_id" uuid,
+	"wiki_generation_state" text,
+	"wiki_generation" jsonb,
 	"execution_policy" jsonb,
 	"environments" jsonb DEFAULT '{}' NOT NULL,
 	CONSTRAINT "project_actor_template_path_check" CHECK (("actor_template_path" <> ''::text) AND ("actor_template_path" !~ '(^/|(^|/)\.\.(/|$))'::text))
@@ -386,7 +396,6 @@ CREATE TABLE "kabiro"."review_media" (
 	"duration_ms" integer,
 	"reason" text,
 	"created_at" timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
-	"deleted_at" timestamp with time zone,
 	"object_deleted_at" timestamp with time zone,
 	CONSTRAINT "review_media_browser_session_id_kind_key" UNIQUE("browser_session_id","kind")
 );
@@ -430,6 +439,7 @@ CREATE TABLE "kabiro"."ticket" (
 	"pr_url" text,
 	"merge_sha" text,
 	"opencode_session_id" text,
+	"coding_transcript" jsonb,
 	"delivery_state" text,
 	"delivery_error" text,
 	"delivered_at" timestamp with time zone
@@ -444,8 +454,7 @@ CREATE TABLE "kabiro"."ticket_conversation" (
 	"version" bigint DEFAULT 1 NOT NULL,
 	"created_by" uuid NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
-	"coding_transcript" jsonb
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 
 CREATE TABLE "kabiro"."ticket_dependency" (
@@ -464,7 +473,6 @@ CREATE TABLE "kabiro"."ticket_revision" (
 	"kind" text NOT NULL,
 	"ordinal" integer NOT NULL,
 	"requirement_revision_id" uuid,
-	"previous_revision_id" uuid,
 	"canonical_content" text NOT NULL,
 	"content_digest" text NOT NULL,
 	"author_kind" text DEFAULT 'human' NOT NULL,
@@ -580,14 +588,12 @@ CREATE UNIQUE INDEX "conversation_entry_question_answer_uidx" ON "kabiro"."conve
 CREATE UNIQUE INDEX "conversation_entry_requirement_uidx" ON "kabiro"."conversation_entry" ("requirement_revision_id") WHERE "requirement_revision_id" IS NOT NULL;
 CREATE INDEX "epic_project_parent_idx" ON "kabiro"."epic" ("project_id","parent_id");
 CREATE INDEX "epic_research_idx" ON "kabiro"."epic" USING gin (research_vector(title, description) tsvector_ops);
-CREATE INDEX "epic_title_trgm_idx" ON "kabiro"."epic" USING gin (lower(title) gin_trgm_ops);
 CREATE INDEX "inbox_item_user_updated_idx" ON "kabiro"."inbox_item" ("user_id","updated_at");
 CREATE INDEX "inbox_item_project_idx" ON "kabiro"."inbox_item" ("project_id");
 CREATE INDEX "inbox_item_ticket_idx" ON "kabiro"."inbox_item" ("ticket_id");
 CREATE INDEX "knowledge_page_parent_order" ON "kabiro"."knowledge_page" ("project_id","parent_id","sort_order","id");
 CREATE INDEX "knowledge_research_idx" ON "kabiro"."knowledge_page" USING gin (research_vector(title, current_body) tsvector_ops);
-CREATE INDEX "knowledge_title_trgm_idx" ON "kabiro"."knowledge_page" USING gin (lower(title) gin_trgm_ops);
-CREATE INDEX "library_choice_context_idx" ON "kabiro"."library_choice" ("context_id");
+CREATE INDEX "library_choice_project_idx" ON "kabiro"."library_choice" ("project_id") WHERE "project_id" IS NOT NULL;
 CREATE INDEX "library_item_kind_scope_idx" ON "kabiro"."library_item" ("kind","scope");
 CREATE INDEX "library_item_project_idx" ON "kabiro"."library_item" ("project_id");
 CREATE INDEX "library_item_owner_idx" ON "kabiro"."library_item" ("owner_id");
@@ -611,8 +617,6 @@ CREATE INDEX "ticket_source_ticket_idx" ON "kabiro"."ticket" ("source_ticket_id"
 CREATE INDEX "ticket_project_updated_idx" ON "kabiro"."ticket" ("project_id","updated_at","id");
 CREATE UNIQUE INDEX "ticket_project_branch_uidx" ON "kabiro"."ticket" ("project_id","branch_name") WHERE "branch_name" IS NOT NULL;
 CREATE INDEX "ticket_research_idx" ON "kabiro"."ticket" USING gin (research_vector(title, description) tsvector_ops);
-CREATE INDEX "ticket_title_trgm_idx" ON "kabiro"."ticket" USING gin (lower(title) gin_trgm_ops);
-CREATE INDEX "ticket_conversation_project_ticket_idx" ON "kabiro"."ticket_conversation" ("project_id") WHERE "ticket_id" IS NOT NULL;
 CREATE UNIQUE INDEX "ticket_conversation_project_draft_uidx" ON "kabiro"."ticket_conversation" ("project_id","created_by","space") WHERE "ticket_id" IS NULL;
 CREATE UNIQUE INDEX "ticket_conversation_ticket_uidx" ON "kabiro"."ticket_conversation" ("ticket_id") WHERE "ticket_id" IS NOT NULL;
 CREATE INDEX "ticket_dependency_prerequisite_idx" ON "kabiro"."ticket_dependency" ("project_id","prerequisite_id");
@@ -649,6 +653,8 @@ ALTER TABLE "kabiro"."knowledge_page" ADD CONSTRAINT "knowledge_page_created_by_
 ALTER TABLE "kabiro"."knowledge_page" ADD CONSTRAINT "knowledge_page_updated_by_user_id_fkey" FOREIGN KEY ("updated_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."knowledge_page" ADD CONSTRAINT "knowledge_page_parent_id_fkey" FOREIGN KEY ("parent_id") REFERENCES "kabiro"."knowledge_page"("id");
 ALTER TABLE "kabiro"."library_choice" ADD CONSTRAINT "library_choice_item_id_library_item_id_fkey" FOREIGN KEY ("item_id") REFERENCES "kabiro"."library_item"("id") ON DELETE CASCADE;
+ALTER TABLE "kabiro"."library_choice" ADD CONSTRAINT "library_choice_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;
+ALTER TABLE "kabiro"."library_choice" ADD CONSTRAINT "library_choice_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."library_choice" ADD CONSTRAINT "library_choice_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."library_item" ADD CONSTRAINT "library_item_owner_id_user_id_fkey" FOREIGN KEY ("owner_id") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."library_item" ADD CONSTRAINT "library_item_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id");
@@ -698,7 +704,6 @@ ALTER TABLE "kabiro"."ticket_dependency" ADD CONSTRAINT "ticket_dependency_prere
 ALTER TABLE "kabiro"."ticket_dependency" ADD CONSTRAINT "ticket_dependency_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."ticket_revision" ADD CONSTRAINT "ticket_revision_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."ticket_revision" ADD CONSTRAINT "ticket_revision_ticket_id_fkey" FOREIGN KEY ("ticket_id") REFERENCES "kabiro"."ticket"("id");
-ALTER TABLE "kabiro"."ticket_revision" ADD CONSTRAINT "ticket_revision_previous_revision_id_fkey" FOREIGN KEY ("previous_revision_id") REFERENCES "kabiro"."ticket_revision"("id");
 ALTER TABLE "kabiro"."ticket_revision" ADD CONSTRAINT "ticket_revision_requirement_revision_id_fkey" FOREIGN KEY ("requirement_revision_id") REFERENCES "kabiro"."ticket_revision"("id");
 ALTER TABLE "kabiro"."ticket_revision" ADD CONSTRAINT "ticket_revision_proposal_entry_id_fkey" FOREIGN KEY ("proposal_entry_id") REFERENCES "kabiro"."conversation_entry"("id");
 ALTER TABLE "kabiro"."usage_operation" ADD CONSTRAINT "usage_operation_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;

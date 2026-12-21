@@ -24,7 +24,6 @@ export const attachment = kabiroSchema.table(
     ownerId: uuid("owner_id")
       .notNull()
       .references(() => authUser.id),
-    draftId: uuid("draft_id"),
     shared: boolean("shared").default(false).notNull(),
     name: text("name").notNull(),
     mediaType: text("media_type").notNull(),

@@ -1,8 +1,18 @@
-import { and, asc, eq, sql as expression, inArray, isNotNull, or, type SQL } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  sql as expression,
+  inArray,
+  isNotNull,
+  isNull,
+  or,
+  type SQL,
+} from "drizzle-orm";
 import { type DbExecutor, isUniqueViolation } from "#db/client";
 import { mcpSourceInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import { authUser, libraryChoice, libraryItem } from "#db/schema";
-import { NIL_UUID, type SkillRole, type SkillScope } from "#domain/skills-and-mcp";
+import type { SkillRole, SkillScope } from "#domain/skills-and-mcp";
 
 type LibraryKind = "skill" | "mcp";
 export type LibraryItemRow = Pick<typeof libraryItem.$inferSelect, keyof typeof libraryItemColumns>;
@@ -134,13 +144,12 @@ export const listVisibleMCPServersIn = (db: DbExecutor, userId: string, projectI
 
 export async function listVisibleLibraryChoicesIn(
   db: DbExecutor,
-  kind: LibraryKind,
+  _kind: LibraryKind,
   itemIds: readonly string[],
   userId: string,
   projectId?: string,
 ) {
   if (!itemIds.length) return [];
-  const ctxId = projectId ?? NIL_UUID;
   const rows = await db
     .select({
       itemId: libraryChoice.itemId,
@@ -153,13 +162,14 @@ export async function listVisibleLibraryChoicesIn(
     .from(libraryChoice)
     .where(
       and(
-        eq(libraryChoice.itemKind, kind),
         inArray(libraryChoice.itemId, [...itemIds]),
         or(
           eq(libraryChoice.scope, "system"),
-          and(eq(libraryChoice.contextId, ctxId), eq(libraryChoice.scope, "project")),
+          projectId
+            ? and(eq(libraryChoice.projectId, projectId), eq(libraryChoice.scope, "project"))
+            : undefined,
           and(
-            eq(libraryChoice.contextId, ctxId),
+            projectId ? eq(libraryChoice.projectId, projectId) : isNull(libraryChoice.projectId),
             eq(libraryChoice.scope, "personal"),
             eq(libraryChoice.userId, userId),
           ),
@@ -250,14 +260,13 @@ export async function saveLibraryChoiceIn(
     deleteOnInherit?: boolean;
   },
 ): Promise<"ok" | "conflict"> {
-  const contextId = p.scope === "system" ? NIL_UUID : (p.projectId ?? NIL_UUID);
-  const ownerId = p.scope === "personal" ? p.userId : NIL_UUID;
+  const projectId = p.scope === "system" ? null : (p.projectId ?? null);
+  const ownerId = p.scope === "personal" ? p.userId : null;
   const pkWhere = and(
-    eq(libraryChoice.itemKind, p.kind),
     eq(libraryChoice.itemId, p.libraryId),
     eq(libraryChoice.scope, p.scope),
-    eq(libraryChoice.contextId, contextId),
-    eq(libraryChoice.userId, ownerId),
+    projectId ? eq(libraryChoice.projectId, projectId) : isNull(libraryChoice.projectId),
+    ownerId ? eq(libraryChoice.userId, ownerId) : isNull(libraryChoice.userId),
     eq(libraryChoice.role, p.role),
   );
   const [current] = await db
@@ -275,10 +284,10 @@ export async function saveLibraryChoiceIn(
   const nextVersion = p.expectedVersion !== undefined ? p.expectedVersion + 1 : 0;
   if (!current) {
     await db.insert(libraryChoice).values({
-      itemKind: p.kind,
+      id: crypto.randomUUID(),
       itemId: p.libraryId,
       scope: p.scope,
-      contextId,
+      projectId,
       userId: ownerId,
       role: p.role,
       state: p.state,

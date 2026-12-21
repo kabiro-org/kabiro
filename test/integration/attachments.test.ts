@@ -79,7 +79,6 @@ test(
       const mk = (
         name: string,
         bytes: Uint8Array,
-        ex?: { draftId?: string },
         projectId = f.projectID,
         mediaType: "text/plain" | "image/jpeg" = "text/plain",
       ) => ({
@@ -89,10 +88,9 @@ test(
         mediaType,
         bytes: bytes.byteLength,
         sha256: createHash("sha256").update(bytes).digest("hex"),
-        ...(ex?.draftId && { draftId: ex.draftId }),
       });
       const up = async (n: string, b: Uint8Array, pid = f.projectID) => {
-        const inp = mk(n, b, undefined, pid);
+        const inp = mk(n, b, pid);
         await store.begin(f.userID, inp);
         await store.upload(f.userID, inp.id, b);
         return inp;
@@ -117,7 +115,7 @@ test(
 
       // Server functions, PUT upload, reference corpus, unpublished/foreign rejections.
       const bytes = enc("Native private reference");
-      const input = mk("native.txt", bytes, { draftId: uid() });
+      const input = mk("native.txt", bytes);
       expect(await call("beginAttachment", input)).toMatchObject({
         id: input.id,
         state: "uploading",

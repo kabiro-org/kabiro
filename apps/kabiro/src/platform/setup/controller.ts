@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { eq, sql as expression } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/client";
 import { project } from "#db/schema";
 import {
@@ -86,7 +86,7 @@ export function createProjectSetupController(options: {
         id: project.id,
         name: project.name,
         slug: project.slug,
-        kind: expression<string | null>`${project.setupState}->'repositoryIntent'->>'kind'`,
+        kind: project.repositoryKind,
       })
       .from(project)
       .where(eq(project.id, projectID))
@@ -198,7 +198,6 @@ export function createProjectSetupController(options: {
             `${encodeURIComponent(options.forgeOwner)}/${encodeURIComponent(value.slug)}`,
             `${options.forgeOrigin}/`,
           ).toString();
-          const intent = JSON.stringify({ kind: value.kind, state: "committed" });
           await commitProjectRegistrationIn(
             tx,
             { id: projectID, createdBy: userID },
@@ -216,9 +215,7 @@ export function createProjectSetupController(options: {
               afterAccessEnqueued: async (commitTx) => {
                 await commitTx
                   .update(project)
-                  .set({
-                    setupState: expression`${project.setupState} || jsonb_build_object('repositoryIntent', ${intent}::text::jsonb)`,
-                  })
+                  .set({ repositoryKind: value.kind })
                   .where(eq(project.id, projectID));
               },
             },

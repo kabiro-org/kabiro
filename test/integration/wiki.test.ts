@@ -10,7 +10,6 @@ import {
   moveKnowledgePage,
   setKnowledgePageIcon,
 } from "../../apps/kabiro/src/planning/knowledge/page-operations";
-import { parseKnowledgeState } from "../../apps/kabiro/src/planning/knowledge/repository-source";
 import {
   createWikiSourceUpdates,
   wikiHookSecret,
@@ -169,7 +168,7 @@ test(
           createdAt: now,
           updatedAt: now,
         };
-        await db.client`UPDATE kabiro.project SET knowledge_state=jsonb_build_object('generation',${JSON.stringify(gen)}::text::jsonb,'lastSucceededCommitSha',NULL::text,'sourceUpdate',knowledge_state->'sourceUpdate') WHERE id=${projectId}`;
+        await db.client`UPDATE kabiro.project SET wiki_generation_id=${genID}, wiki_generation_state='running', wiki_generation=${JSON.stringify(gen)}::text::jsonb, wiki_last_commit_sha=NULL WHERE id=${projectId}`;
         const pub = (
           complete: boolean,
           out: Parameters<typeof publishWikiPackage>[1]["output"]["pages"],
@@ -208,10 +207,12 @@ test(
           ]),
         ).toBeTruthy();
         const [proj] = await db.client<
-          { ks: Record<string, unknown> }[]
-        >`SELECT knowledge_state AS ks FROM kabiro.project WHERE id=${projectId}`;
-        const parsed = parseKnowledgeState(proj?.ks);
-        expect([parsed.generation?.state, parsed.lastSucceededCommitSha]).toEqual([
+          {
+            wikiGenerationState: string | null;
+            wikiLastCommitSha: string | null;
+          }[]
+        >`SELECT wiki_generation_state AS "wikiGenerationState", wiki_last_commit_sha AS "wikiLastCommitSha" FROM kabiro.project WHERE id=${projectId}`;
+        expect([proj?.wikiGenerationState, proj?.wikiLastCommitSha]).toEqual([
           "succeeded",
           nextSha,
         ]);

@@ -1,4 +1,4 @@
-import { and, eq, isNotNull, or, sql as query } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, or } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
 import {
   type InvalidationEvent,
@@ -186,11 +186,8 @@ export async function requireSetupReady(db: DbExecutor, projectID: string) {
     .where(
       and(
         eq(project.id, projectID),
-        or(
-          query`(${project.setupState}->'repositoryIntent'->>'kind') = 'import'`,
-          query`(${project.setupReadiness}->'configuration') IS NOT NULL`,
-        ),
-        query`(${project.setupReadiness}->'configuration'->>'state') IS DISTINCT FROM 'ready'`,
+        or(eq(project.repositoryKind, "import"), isNotNull(project.configurationReady)),
+        or(isNull(project.configurationReady), eq(project.configurationReady, false)),
       ),
     );
   if (blocked)

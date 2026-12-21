@@ -140,7 +140,6 @@ export async function saveTechnicalDesignIn(
     ticketId: input.ticketID,
     kind: "technical_design",
     requirementRevisionId: input.base.requirementRevisionId,
-    previousRevisionId: input.base.previousDesignId,
     ordinal: (previous?.ordinal ?? 0) + 1,
     canonicalContent: canonical,
     contentDigest: createHash("sha256").update(canonical).digest("hex"),

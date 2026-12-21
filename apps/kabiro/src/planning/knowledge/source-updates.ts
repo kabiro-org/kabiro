@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { asc, eq, sql as expression } from "drizzle-orm";
+import { asc, eq } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { project as projectTable } from "#db/schema";
@@ -184,12 +184,11 @@ export function createWikiSourceUpdates(options: {
   }
 
   async function repair(): Promise<boolean> {
-    const latest = expression`${projectTable.knowledgeState}->'sourceUpdate'`;
     const rows = await db
       .select({
         id: projectTable.id,
-        state: expression<string>`COALESCE(${latest}->>'state', '')`,
-        targetUrl: expression<string>`COALESCE(${latest}->>'targetUrl', '')`,
+        state: projectTable.wikiHookState,
+        targetUrl: projectTable.wikiHookUrl,
       })
       .from(projectTable)
       .orderBy(asc(projectTable.id));

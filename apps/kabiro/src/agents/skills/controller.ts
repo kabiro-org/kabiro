@@ -15,7 +15,6 @@ import {
   canManageLibraryScope,
   type LibraryCapabilities,
   librarySkillAssignments,
-  NIL_UUID,
   type SkillContent,
   type SkillLibraryView,
   type SkillRevision,
@@ -106,11 +105,11 @@ async function seedStarterSkillsIn(db: DbExecutor, userId: string) {
         .insert(libraryChoice)
         .values(
           starter.content.roles.map((role) => ({
-            itemKind: "skill" as const,
+            id: crypto.randomUUID(),
             itemId: starter.id,
             scope: "system" as const,
-            contextId: NIL_UUID,
-            userId: NIL_UUID,
+            projectId: null,
+            userId: null,
             role,
             state: "enable" as const,
             revisionId: null,
@@ -291,7 +290,7 @@ export function createSkillController(database: ReturnType<typeof createDatabase
                     or(
                       eq(libraryItem.scope, "system"),
                       eq(libraryItem.ownerId, userId),
-                      eq(libraryItem.projectId, projectId ?? NIL_UUID),
+                      projectId ? eq(libraryItem.projectId, projectId) : undefined,
                     ),
                   ]),
             ),

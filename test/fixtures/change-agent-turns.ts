@@ -2,7 +2,6 @@ import { expect } from "bun:test";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { libraryChoice } from "#db/schema";
 import { canonicalRequirementContent } from "#domain/requirement";
-import { NIL_UUID } from "#domain/skills-and-mcp";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import { createAgentController } from "../../apps/kabiro/src/agents/agent/controller";
 import { changeOutcomeScope } from "../../apps/kabiro/src/agents/agent/turn-observation";
@@ -23,11 +22,11 @@ export async function disableStarterSkillsIn(
   const rows = (await createSkillController(database).getLibraryIn(db, userID, projectID)).choices
     .filter((i) => i.scope === "system" && i.state === "enable")
     .map((c) => ({
-      itemKind: "skill" as const,
+      id: crypto.randomUUID(),
       itemId: c.libraryId,
       scope: "project" as const,
-      contextId: projectID,
-      userId: NIL_UUID,
+      projectId: projectID,
+      userId: null,
       role: c.role,
       state: "disable" as const,
       revisionId: null,

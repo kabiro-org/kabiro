@@ -1,7 +1,6 @@
 import { eq, sql } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { ticket, ticketConversation } from "#db/schema";
-import { ensureConversationIn } from "../conversations/api";
+import { ticket } from "#db/schema";
 import { asRecord } from "../models/inference-contracts";
 import { agentMessageSchema } from "./contracts";
 import { type AgentProjectedMessage, projectMessages } from "./message-projection";
@@ -61,9 +60,9 @@ export function createSessionArchives(database: Database, client: (attemptID: st
   return {
     async retainedMessages(target: CurrentTranscript) {
       const [row] = await database.db
-        .select({ transcript: ticketConversation.codingTranscript })
-        .from(ticketConversation)
-        .where(eq(ticketConversation.ticketId, target.changeID))
+        .select({ transcript: ticket.codingTranscript })
+        .from(ticket)
+        .where(eq(ticket.id, target.changeID))
         .limit(1);
       const rec = asRecord(row?.transcript);
       if (
@@ -91,24 +90,10 @@ export function createSessionArchives(database: Database, client: (attemptID: st
           messages: messages.slice(-MAX_RETAINED_MESSAGES),
           messagesAvailable: true,
         };
-        await database.db.transaction(async (tx) => {
-          const [tk] = await tx
-            .select({ projectId: ticket.projectId, createdBy: ticket.createdBy })
-            .from(ticket)
-            .where(eq(ticket.id, target.changeID))
-            .limit(1);
-          if (!tk) return;
-          const conversation = await ensureConversationIn(
-            tx,
-            tk.projectId,
-            target.changeID,
-            tk.createdBy,
-          );
-          await tx
-            .update(ticketConversation)
-            .set({ codingTranscript: transcript, updatedAt: sql<Date>`now()` })
-            .where(eq(ticketConversation.id, conversation.id));
-        });
+        await database.db
+          .update(ticket)
+          .set({ codingTranscript: transcript, updatedAt: sql<Date>`now()` })
+          .where(eq(ticket.id, target.changeID));
       } catch {
         // Best-effort offline transcript projection; live OpenCode SQLite remains authoritative.
       }

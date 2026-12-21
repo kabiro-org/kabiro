@@ -1,4 +1,4 @@
-import { and, asc, eq, sql as expression, isNull, or } from "drizzle-orm";
+import { and, asc, eq, sql as expression, inArray, isNull, or } from "drizzle-orm";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import type { DbExecutor } from "#db/client";
 import { knowledgePage, project } from "#db/schema";
@@ -272,7 +272,10 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
       .select({ id: project.id })
       .from(project)
       .where(
-        expression`${project.knowledgeState}->'generation'->>'id' = ${generationID} AND ${project.knowledgeState}->'generation'->>'state' IN ('pending', 'running')`,
+        and(
+          eq(project.wikiGenerationId, generationID),
+          inArray(project.wikiGenerationState, ["pending", "running"]),
+        ),
       )
       .limit(1);
     if (!owner) return;

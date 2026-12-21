@@ -90,29 +90,53 @@ export type ProjectKnowledgeState = {
 const isRec = (v: unknown): v is Record<string, unknown> =>
   Boolean(v && typeof v === "object" && !Array.isArray(v));
 
-export function parseKnowledgeState(raw: unknown): ProjectKnowledgeState {
-  const v = isRec(raw) ? raw : {};
-  const generation = isRec(v["generation"]) ? (v["generation"] as KnowledgeGenerationRecord) : null;
+export const knowledgeStateColumns = {
+  wikiGenerationId: projectTable.wikiGenerationId,
+  wikiGenerationState: projectTable.wikiGenerationState,
+  wikiGeneration: projectTable.wikiGeneration,
+  wikiLastCommitSha: projectTable.wikiLastCommitSha,
+  wikiHookState: projectTable.wikiHookState,
+  wikiHookUrl: projectTable.wikiHookUrl,
+  wikiHookId: projectTable.wikiHookId,
+} as const;
+
+type KnowledgeStateRow = {
+  wikiGenerationId?: string | null;
+  wikiGenerationState?: KnowledgeGenerationRecord["state"] | null;
+  wikiGeneration?: Record<string, unknown> | null;
+  wikiLastCommitSha?: string | null;
+  wikiHookState?: "ready" | "failed" | null;
+  wikiHookUrl?: string | null;
+  wikiHookId?: number | null;
+};
+
+export function parseKnowledgeState(
+  raw: KnowledgeStateRow | null | undefined,
+): ProjectKnowledgeState {
+  const gen = isRec(raw?.wikiGeneration)
+    ? ({
+        ...(raw.wikiGeneration as KnowledgeGenerationRecord),
+        ...(raw.wikiGenerationId ? { id: raw.wikiGenerationId } : {}),
+        ...(raw.wikiGenerationState ? { state: raw.wikiGenerationState } : {}),
+      } satisfies KnowledgeGenerationRecord)
+    : null;
   return {
-    generation,
+    generation: gen,
     lastSucceededCommitSha:
-      typeof v["lastSucceededCommitSha"] === "string"
-        ? v["lastSucceededCommitSha"]
-        : generation?.state === "succeeded"
-          ? generation.sourceCommitSha
-          : null,
-    sourceUpdate: isRec(v["sourceUpdate"])
-      ? (v["sourceUpdate"] as ProjectKnowledgeState["sourceUpdate"])
-      : null,
+      raw?.wikiLastCommitSha ?? (gen?.state === "succeeded" ? gen.sourceCommitSha : null),
+    sourceUpdate:
+      raw?.wikiHookState && raw.wikiHookUrl
+        ? { state: raw.wikiHookState, targetUrl: raw.wikiHookUrl, hookId: raw.wikiHookId ?? null }
+        : null,
   };
 }
 
 export async function readProjectKnowledgeState(db: KnowledgeDb, projectID: string) {
   const [row] = await db
-    .select({ knowledgeState: projectTable.knowledgeState })
+    .select(knowledgeStateColumns)
     .from(projectTable)
     .where(eq(projectTable.id, projectID));
-  return parseKnowledgeState(row?.knowledgeState);
+  return parseKnowledgeState(row);
 }
 
 export async function mutateProjectKnowledgeState<T>(
@@ -129,18 +153,27 @@ export async function mutateProjectKnowledgeState<T>(
 ): Promise<T | undefined> {
   const run = async (db: KnowledgeDb): Promise<T | undefined> => {
     const [row] = await db
-      .select({ knowledgeState: projectTable.knowledgeState })
+      .select(knowledgeStateColumns)
       .from(projectTable)
       .where(eq(projectTable.id, projectID));
     if (!row) return undefined;
-    const prev = parseKnowledgeState(row.knowledgeState);
+    const prev = parseKnowledgeState(row);
     const out = await mutate(prev, db);
     if ("skip" in out) return out.result;
+    const { generation, lastSucceededCommitSha, sourceUpdate } = out.state;
     await db
       .update(projectTable)
-      .set({ knowledgeState: out.state })
+      .set({
+        wikiGenerationId: generation?.id ?? null,
+        wikiGenerationState: generation?.state ?? null,
+        wikiGeneration: generation ? (generation as unknown as Record<string, unknown>) : null,
+        wikiLastCommitSha: lastSucceededCommitSha,
+        wikiHookState: sourceUpdate?.state ?? null,
+        wikiHookUrl: sourceUpdate?.targetUrl ?? null,
+        wikiHookId: sourceUpdate?.hookId ?? null,
+      })
       .where(eq(projectTable.id, projectID));
-    const next = out.state.generation?.state;
+    const next = generation?.state;
     const terminal = prev.generation?.state !== next && (next === "succeeded" || next === "failed");
     await notifyInvalidation(
       db,

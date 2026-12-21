@@ -56,7 +56,6 @@ export const knowledgePage = kabiroSchema.table(
       "gin",
       sql`research_vector(title, current_body) tsvector_ops`,
     ),
-    index("knowledge_title_trgm_idx").using("gin", sql`lower(title) gin_trgm_ops`),
     foreignKey({
       columns: [t.parentId],
       foreignColumns: [knowledgePage.id],

@@ -245,17 +245,17 @@ export function createReviewMedia(
       ];
       const affected = await client<{ ticketId: string }[]>`
         WITH expired_rec AS (
-          UPDATE kabiro.review_media m SET state='deleted', deleted_at=now()
+          UPDATE kabiro.review_media m SET state='deleted'
           WHERE m.kind='recording' AND m.state='complete' AND (
             EXISTS (SELECT 1 FROM kabiro.review_media n WHERE n.ticket_id=m.ticket_id AND n.kind='recording' AND n.state='complete' AND (n.created_at, n.id) > (m.created_at, m.id))
             OR EXISTS (SELECT 1 FROM kabiro.ticket t WHERE t.id=m.ticket_id AND (t.delivery_state='delivered' OR t.state='cancelled') AND COALESCE(t.delivered_at, t.updated_at) < now() - interval '30 days')
           ) RETURNING m.ticket_id
         ), expired_still AS (
-          UPDATE kabiro.review_media m SET state='deleted', deleted_at=now()
+          UPDATE kabiro.review_media m SET state='deleted'
           WHERE m.kind='still' AND m.state IN ('intended','complete') AND m.created_at < now() - interval '1 day'
             AND NOT EXISTS (SELECT 1 FROM kabiro.review_feedback f WHERE f.media_id=m.id) RETURNING m.ticket_id
         ), interrupted AS (
-          UPDATE kabiro.review_media m SET state='unavailable', reason='Recording interrupted. Review results are separate.', deleted_at=clock_timestamp()
+          UPDATE kabiro.review_media m SET state='unavailable', reason='Recording interrupted. Review results are separate.'
           WHERE m.kind='recording' AND m.state IN ('intended','recording')
             AND NOT (m.ticket_id = ANY(${activeTicketIDs}::uuid[]))
           RETURNING m.ticket_id
@@ -264,23 +264,23 @@ export function createReviewMedia(
       for (const { ticketId } of affected)
         await notifyChangeById(database.db, ticketId, { reviewOnly: true });
       const deleted = await client<
-        { id: string; deletedAt: string | null }[]
-      >`SELECT id, deleted_at::text AS "deletedAt" FROM kabiro.review_media WHERE state IN ('deleted','unavailable') AND object_deleted_at IS NULL LIMIT 64`;
+        { id: string }[]
+      >`SELECT id FROM kabiro.review_media WHERE state IN ('deleted','unavailable') AND object_deleted_at IS NULL LIMIT 64`;
       let purgedCount = 0;
       if (deleted.length) {
         const prefix = await storagePrefix();
-        const purged: { id: string; deletedAt: string | null }[] = [];
+        const purged: string[] = [];
         let purgeError: unknown;
         await runBounded(deleted, 8, async (item) => {
           try {
             await objects.remove(`${prefix}${z.uuid().parse(item.id).toLowerCase()}`);
-            purged.push(item);
+            purged.push(item.id);
           } catch (cause) {
             purgeError ??= cause;
           }
         });
         if (purged.length)
-          await client`UPDATE kabiro.review_media m SET object_deleted_at=now() FROM unnest(${purged.map((p) => p.id)}::uuid[], ${purged.map((p) => p.deletedAt)}::timestamptz[]) AS t(id, d) WHERE m.id=t.id AND m.deleted_at IS NOT DISTINCT FROM t.d`;
+          await client`UPDATE kabiro.review_media SET object_deleted_at=now() WHERE id = ANY(${purged}::uuid[]) AND state IN ('deleted','unavailable') AND object_deleted_at IS NULL`;
         if (purgeError !== undefined) throw purgeError;
         purgedCount = purged.length;
       }

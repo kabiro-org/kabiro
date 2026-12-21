@@ -5,6 +5,7 @@ import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import { conversationEntry, epic, ticket, ticketConversation, ticketDependency } from "#db/schema";
 import { insertInitialTicketIn } from "#db/ticket-authoring";
 import { confirmEpicProposalInput, epicProposalInput } from "#domain/conversation";
+import { deterministicUuid } from "#domain/digests";
 import { canonicalRequirementContent } from "#domain/requirement";
 import { dependencyWouldCycle } from "#domain/ticket";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
@@ -181,11 +182,12 @@ async function loadProposalEntry(
 export function createEpicConfirmation(database: ReturnType<typeof createDatabase>) {
   return async (projectID: string, entryID: string, userID: string, value: unknown) => {
     const input = confirmEpicProposalInput.parse(value);
+    const epicID = deterministicUuid(`epic-confirm:${input.commandId}`);
     const readReplay = async (tx: DbExecutor) => {
       const [r] = await tx
         .select({ id: epic.id, projectId: epic.projectId, createdBy: epic.createdBy })
         .from(epic)
-        .where(eq(epic.confirmationCommandId, input.commandId));
+        .where(eq(epic.id, epicID));
       if (!r) return null;
       if (r.projectId !== projectID || r.createdBy !== userID)
         conflict("This proposal was already confirmed with another decision");
@@ -209,7 +211,6 @@ export function createEpicConfirmation(database: ReturnType<typeof createDatabas
         const convertOrigin = entry.ticketID
           ? await resolveOrigin(tx, projectID, entry.ticketID, entry.payload, reused)
           : undefined;
-        const epicID = crypto.randomUUID();
         const ids = new Map(
           input.proposal.members.map((m) => [m.key, m.existingTicketId ?? crypto.randomUUID()]),
         );
@@ -219,7 +220,6 @@ export function createEpicConfirmation(database: ReturnType<typeof createDatabas
           title: input.proposal.epic.title,
           description: input.proposal.epic.description,
           createdBy: userID,
-          confirmationCommandId: input.commandId,
         });
         await persistMembersAndDeps(
           tx,

@@ -231,12 +231,21 @@ describe("deterministic setup configuration & proposal", () => {
         db: {
           select: () => ({
             from: () => ({
-              where: async () => [
-                {
-                  setupReadiness: { wiki: { state: "running", operationId: "gen-1" } },
-                  knowledgeState: { generation: { id: "gen-1", state: genState } },
-                },
-              ],
+              leftJoin: () => ({
+                where: async () => [
+                  {
+                    configurationReady: true,
+                    protectionReady: false,
+                    devSecretsReady: false,
+                    previewSecretsReady: false,
+                    wikiHookState: null,
+                    wikiGenerationId: "gen-1",
+                    wikiGenerationState: genState,
+                    stagingWorkspaceId: null,
+                    previewState: null,
+                  },
+                ],
+              }),
             }),
           }),
         },
@@ -251,9 +260,9 @@ describe("deterministic setup configuration & proposal", () => {
         preview: async () => "a1",
         requireProject: async () => {},
       });
-      expect(await r.status("p1", "u1")).toEqual([
+      expect((await r.status("p1", "u1")).find((t) => t.task === "wiki")).toEqual(
         expect.objectContaining({ task: "wiki", state: expected, operationID: "gen-1" }),
-      ]);
+      );
     }
   });
 });

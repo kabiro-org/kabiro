@@ -1,4 +1,4 @@
-import { and, desc, eq, sql as expression, inArray, isNotNull, isNull, or } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { authUser, project, ticket, workspace } from "#db/schema";
@@ -70,10 +70,7 @@ export function createProjectAppPreviews(
         .where(
           and(
             eq(project.id, projectID),
-            or(
-              isNotNull(project.stagingWorkspaceId),
-              expression<boolean>`${project.setupReadiness}->'configuration'->>'state' = 'ready'`,
-            ),
+            or(isNotNull(project.stagingWorkspaceId), eq(project.configurationReady, true)),
           ),
         ),
       db

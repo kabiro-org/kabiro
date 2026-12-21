@@ -273,7 +273,6 @@ export const attachmentInput = z.strictObject({
   ]),
   bytes: posInt,
   sha256: sha256Hex,
-  draftId: z.uuid().optional(),
 });
 export type AttachmentInput = z.infer<typeof attachmentInput>;
 export const attachmentLimits = {

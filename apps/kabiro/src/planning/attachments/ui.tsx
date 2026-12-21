@@ -161,7 +161,6 @@ export function AttachmentPicker(props: {
         mediaType: checked.mediaType,
         bytes: file.size,
         sha256: await sha256Hex(bytes),
-        ...(props.draftId ? { draftId: props.draftId } : {}),
       },
     });
     const ready =

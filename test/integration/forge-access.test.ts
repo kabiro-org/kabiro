@@ -81,7 +81,7 @@ test(
                   role: "product-contributor",
                 });
                 const stranger = await seedUser(sql, { name: "Stranger" });
-                await sql`UPDATE kabiro.project SET setup_readiness = jsonb_set(setup_readiness, '{configuration}'::text[], '{"state":"ready"}'::jsonb) WHERE id=${previewProj}`;
+                await sql`UPDATE kabiro.project SET configuration_ready = true WHERE id=${previewProj}`;
                 const ws = uid();
                 const spec = JSON.stringify({
                   connectorURL: "wss://owned-app-preview.invalid/internal/runtime-connect",

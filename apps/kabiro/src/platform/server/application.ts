@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { createKabiroAuth } from "#auth/server";
 import { kabiroSigningSecret } from "#auth/signing-secret";
@@ -426,8 +426,8 @@ export async function createKabiroApplication() {
           url: projectTable.repositoryUrl,
           configuration: projectTable.actorTemplatePath,
           branch: projectTable.defaultBranch,
-          knowledgeState: projectTable.knowledgeState,
-          intentKind: sql<string | null>`${projectTable.setupState}->'repositoryIntent'->>'kind'`,
+          wikiHookState: projectTable.wikiHookState,
+          intentKind: projectTable.repositoryKind,
         })
         .from(projectTable)
         .where(eq(projectTable.id, projectID))
@@ -460,13 +460,7 @@ export async function createKabiroApplication() {
     },
     hook: async (pid) => {
       await wikiSourceUpdates.ensure(pid);
-      const cur = (await loadProject(pid)).knowledgeState?.["sourceUpdate"];
-      if (
-        !cur ||
-        typeof cur !== "object" ||
-        Array.isArray(cur) ||
-        (cur as { state?: string }).state !== "ready"
-      )
+      if ((await loadProject(pid)).wikiHookState !== "ready")
         throw new Error("Repository hook needs retry");
     },
     wiki: async (pid, uid, auto) => {

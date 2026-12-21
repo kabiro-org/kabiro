@@ -45,8 +45,8 @@ export function createForgeAccessReconciliation(options: {
           .where(
             and(
               eq(projectTable.id, projectID),
-              typedSQL`${projectTable.setupState}->'repositoryIntent'->>'kind' = 'import'`,
-              typedSQL`(${projectTable.setupReadiness}->'configuration'->>'state') IS DISTINCT FROM 'ready'`,
+              eq(projectTable.repositoryKind, "import"),
+              typedSQL`${projectTable.configurationReady} IS DISTINCT FROM true`,
             ),
           )
           .limit(1);

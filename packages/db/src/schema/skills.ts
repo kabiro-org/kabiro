@@ -4,9 +4,9 @@ import {
   check,
   index,
   jsonb,
-  primaryKey,
   text,
   timestamp,
+  unique,
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
@@ -64,13 +64,13 @@ export const libraryItem = kabiroSchema.table(
 export const libraryChoice = kabiroSchema.table(
   "library_choice",
   {
-    itemKind: text("item_kind").$type<"skill" | "mcp">().notNull(),
+    id: uuid("id").primaryKey().notNull(),
     itemId: uuid("item_id")
       .notNull()
       .references(() => libraryItem.id, { onDelete: "cascade" }),
     scope: text("scope").$type<"system" | "project" | "personal">().notNull(),
-    contextId: uuid("context_id").notNull(),
-    userId: uuid("user_id").notNull(),
+    projectId: uuid("project_id").references(() => project.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").references(() => authUser.id, { onDelete: "cascade" }),
     role: text("role").$type<"planning" | "build">().notNull(),
     state: text("state").$type<"inherit" | "enable" | "disable" | "required">().notNull(),
     revisionId: uuid("revision_id"),
@@ -80,10 +80,9 @@ export const libraryChoice = kabiroSchema.table(
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => [
-    primaryKey({
-      columns: [t.itemKind, t.itemId, t.scope, t.contextId, t.userId, t.role],
-      name: "library_choice_pkey",
-    }),
-    index("library_choice_context_idx").on(t.contextId),
+    unique("library_choice_scope_key")
+      .on(t.itemId, t.scope, t.projectId, t.userId, t.role)
+      .nullsNotDistinct(),
+    index("library_choice_project_idx").on(t.projectId).where(sql`${t.projectId} IS NOT NULL`),
   ],
 );

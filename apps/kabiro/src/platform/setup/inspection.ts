@@ -1,12 +1,8 @@
 import { createHash } from "node:crypto";
-import { eq, sql as expression } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
-import {
-  project as projectTable,
-  type SetupInspectionRecord,
-  type SetupStateRecord,
-} from "#db/schema";
+import { project as projectTable } from "#db/schema";
 import type { SetupInspectionView } from "#domain/project";
 import type { ForgeRepository } from "#forge/contracts";
 import type { createForgejoClient } from "#forge/forge";
@@ -27,14 +23,15 @@ const INSPECT_PATHS = [
   ".env.example",
   ...requiredConfiguration,
 ] as const;
-const isRecord = (v: unknown): v is Record<string, unknown> =>
-  Boolean(v && typeof v === "object" && !Array.isArray(v));
-const toView = (projectID: string, r: SetupInspectionRecord): SetupInspectionView => ({
+const toView = (
+  projectID: string,
+  r: { sourceCommit: string; state: "complete" | "failed"; failure: string | null },
+): SetupInspectionView => ({
   id: projectID,
   projectID,
-  sourceCommit: r.sourceCommit ?? "",
-  state: r.state === "complete" ? "complete" : "failed",
-  failure: typeof r.failure === "string" ? r.failure : null,
+  sourceCommit: r.sourceCommit,
+  state: r.state,
+  failure: r.failure,
 });
 
 export function createSetupInspection(input: {
@@ -95,15 +92,17 @@ export function createSetupInspection(input: {
       if (!checked.valid)
         failure = `Invalid project configuration (${checked.errors.map((e) => `${e.path}: ${e.message}`).join("; ")}). Review and apply the suggested fix below.`;
     }
-    const record: SetupInspectionRecord = {
+    const record = {
       sourceCommit: branch.headSha,
-      state: failure ? "failed" : "complete",
+      state: (failure ? "failed" : "complete") as "complete" | "failed",
       failure,
     };
     await db
       .update(projectTable)
       .set({
-        setupState: expression`${projectTable.setupState} || jsonb_build_object('inspection', ${JSON.stringify(record)}::text::jsonb)`,
+        inspectionCommitSha: record.sourceCommit,
+        inspectionState: record.state,
+        inspectionFailure: record.failure,
       })
       .where(eq(projectTable.id, projectID));
     await notifyInvalidation(db, [
@@ -134,13 +133,20 @@ export function createSetupInspection(input: {
     async view(projectID: string, userID: string) {
       await projectAuthorityIn(db, userID, projectID);
       const [row] = await db
-        .select({ setupState: projectTable.setupState })
+        .select({
+          commitSha: projectTable.inspectionCommitSha,
+          state: projectTable.inspectionState,
+          failure: projectTable.inspectionFailure,
+        })
         .from(projectTable)
         .where(eq(projectTable.id, projectID));
-      const raw = isRecord(row?.setupState)
-        ? (row.setupState as SetupStateRecord).inspection
+      return row?.state
+        ? toView(projectID, {
+            sourceCommit: row.commitSha ?? "",
+            state: row.state,
+            failure: row.failure ?? null,
+          })
         : null;
-      return isRecord(raw) ? toView(projectID, raw as SetupInspectionRecord) : null;
     },
     propose: async (projectID: string, userID: string) => {
       const { repository, branch } = await loadProjectRepo(projectID, userID);
