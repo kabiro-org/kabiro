@@ -292,8 +292,6 @@ export async function readProjectEnvironmentIn(
     .select({ environments: project.environments })
     .from(project)
     .where(eq(project.id, projectID));
-  const env = (
-    row?.environments as Record<string, { version: number; secretKey?: string | null }> | null
-  )?.[environmentName];
+  const env = row?.environments?.[environmentName];
   return env ? { version: Number(env.version), secretKey: env.secretKey ?? null } : undefined;
 }

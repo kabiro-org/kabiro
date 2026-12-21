@@ -126,7 +126,7 @@ async function workspaceAgentConfigIn(tx: DbExecutor, row: ActorAssignmentRecord
       .from(modelConnection)
       .where(eq(modelConnection.id, activeRun.modelConnection.connectionID))
       .limit(1);
-    admittedProvider = (conn?.provider as ModelProvider | undefined) ?? null;
+    admittedProvider = conn?.provider ?? null;
   }
   const fallback =
     activeRun?.modelId && admittedProvider

@@ -628,7 +628,7 @@ export const DESKTOP_SPACES: readonly SpaceDesc[] = [
   },
   {
     id: "ide",
-    paletteId: "space:my-ide",
+    paletteId: "space:ide",
     label: "desktop.ide",
     tooltip: "desktop.dockIdeTooltip",
     shortcutLabel: "desktop.shortcutGoIde",
@@ -644,7 +644,7 @@ export const DESKTOP_SPACES: readonly SpaceDesc[] = [
   },
   {
     id: "preview",
-    paletteId: "space:live-app",
+    paletteId: "space:preview",
     label: "common.preview",
     tooltip: "desktop.dockPreviewTooltip",
     shortcutLabel: "desktop.shortcutGoPreview",

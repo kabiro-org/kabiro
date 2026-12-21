@@ -687,9 +687,10 @@ export function createSubstrateProvisioner(deps: {
         undefined,
         async (tx) => {
           if (kind === "verification") {
-            await tx.execute(
-              expression`UPDATE kabiro.verification SET state = 'runner-starting', updated_at = now() WHERE id = ${ownerID} AND state = 'pending'`,
-            );
+            await tx
+              .update(verification)
+              .set({ state: "runner-starting", updatedAt: expression`now()` })
+              .where(and(eq(verification.id, ownerID), eq(verification.state, "pending")));
             if (scope.ticketID) await notifyChangeById(tx, scope.ticketID);
           } else {
             await notifyInvalidation(tx, [

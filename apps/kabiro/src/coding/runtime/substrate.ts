@@ -10,6 +10,7 @@ import {
   sql as expression,
   type SQL,
 } from "drizzle-orm";
+import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
 import {
@@ -152,7 +153,7 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
   const updateWorkspace = async (
     db: DbExecutor,
     id: string,
-    values: Parameters<ReturnType<DbExecutor["update"]>["set"]>[0],
+    values: PgUpdateSetSource<typeof workspace>,
     where: SQL | undefined,
   ) => {
     const updated = await db
