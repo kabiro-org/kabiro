@@ -25,10 +25,12 @@ export type TicketView = {
   id: string;
   title: string;
   description: string;
+  currentContent?: string | null | undefined;
   state: TicketBoardInput["ticketState"];
   version: number;
   epicId?: string | null | undefined;
   convertedToEpicId?: string | null | undefined;
+  updatedAt?: string | undefined;
   trashedAt?: string | number | null | undefined;
 };
 
@@ -114,7 +116,8 @@ export type TicketWorkspaceProps = {
 export const canEditTicketSpecification = (t: TicketView) =>
   !t.trashedAt && !t.convertedToEpicId && t.state !== "cancelled";
 
-export const parseRequirement = (rev: RequirementRevisionView) => requirementContent(rev, true);
+export const parseRequirement = (rev: Pick<RequirementRevisionView, "canonicalContent">) =>
+  requirementContent(rev, true);
 
 export const normalizedRequirement = (c: RequirementContent): RequirementContent => ({
   summary: c.summary.trim(),

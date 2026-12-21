@@ -188,7 +188,16 @@ function TicketDocument(props: TicketWorkspaceProps) {
   };
 
   const versions = () => props.current.documentRevisions;
-  const currentRevisionID = () => draft.currentDocument()?.id ?? props.latestRevision?.id;
+  const currentRevisionID = () => {
+    const rev = draft.currentDocument() ?? props.latestRevision;
+    if (!rev) return undefined;
+    const tk = props.current.ticket;
+    const sameContent = !tk.currentContent || tk.currentContent === rev.canonicalContent;
+    const sameMeta =
+      (rev.title === undefined || rev.title === tk.title) &&
+      (rev.description === undefined || rev.description === tk.description);
+    return sameContent && sameMeta ? rev.id : undefined;
+  };
   const historicalRevision = () => versions().find((r) => r.id === historyRevisionID());
   const implRevision = () =>
     versions().find(
@@ -199,8 +208,8 @@ function TicketDocument(props: TicketWorkspaceProps) {
     );
   const documentNotice = () =>
     Boolean(props.change) &&
-    documentChangedSinceImplementation(versions(), implRevision()) &&
-    draft.currentDocument()?.id !== dismissedDocumentID();
+    documentChangedSinceImplementation(props.current.ticket, implRevision()) &&
+    String(props.current.ticket.version) !== dismissedDocumentID();
   const closeHistory = () => {
     setHistoryOpen(false);
     setHistoryRevisionID(undefined);
@@ -472,12 +481,12 @@ function TicketDocument(props: TicketWorkspaceProps) {
                 onEditorKeyDown={handleEditorKeyDown}
                 onOpenCurrentHistory={() => {
                   setHistoryOpen(true);
-                  setHistoryRevisionID(draft.currentDocument()?.id);
+                  setHistoryRevisionID(implRevision()?.id ?? draft.currentDocument()?.id);
                 }}
                 onDismissDocumentNotice={() => {
-                  const id = draft.currentDocument()?.id;
+                  const id = String(props.current.ticket.version);
                   setDismissedDocumentID(id);
-                  if (id) writeSessionText(`document-notice:${props.current.ticket.id}`, id);
+                  writeSessionText(`document-notice:${props.current.ticket.id}`, id);
                 }}
               />
               <Show when={saveError()}>

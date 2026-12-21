@@ -1,7 +1,7 @@
 import type { z } from "zod";
 import type { createDatabase } from "#db/client";
 import type { changeAgentPromptInput, changeAgentStartInput } from "#domain/agent-execution";
-import { requireChangeAccessIn } from "../../platform/access/api";
+import { requireChangeAccessIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { waitAbortable } from "../../shared/event-stream";
 import { createHeartbeatStream } from "../orchestrator/response-stream";

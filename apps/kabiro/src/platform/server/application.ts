@@ -104,13 +104,13 @@ import { logFailure, reportFailure } from "./failure-log";
 import { createReadInvalidationHub } from "./invalidation-hub";
 import { createStaticAssets } from "./static-assets";
 
-export type AgentCycleHandlers = {
+type AgentCycleHandlers = {
   stopCoding: (changeID: string) => Promise<unknown>;
   onRuntimeActivity: () => void;
   onRuntimeReady: (attemptID: string) => Promise<void>;
 };
 
-export function createWiringRefs() {
+function createWiringRefs() {
   let agent: AgentCycleHandlers | undefined;
   const invalidators: Array<() => Promise<void>> = [];
   return {

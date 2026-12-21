@@ -6,7 +6,7 @@ import type { SetupInspectionView } from "#domain/project";
 import type { ForgeRepository } from "#forge/contracts";
 import type { createForgejoClient } from "#forge/forge";
 import { CommandError } from "../../shared/command-error";
-import { projectAuthorityIn } from "../access/api";
+import { projectAuthorityIn } from "../access/authority";
 import { requiredConfiguration, validateAdoptionFiles } from "./configuration";
 
 const toView = (

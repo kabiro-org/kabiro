@@ -7,7 +7,7 @@ import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { activeRuns } from "../../agents/active-runs";
 import { createChangeAgentStop, createCodingRuntimeShutdown } from "../../agents/agent/api";
-import { projectDevelopmentAuthorityIn, requireRuntimeIn } from "../../platform/access/api";
+import { projectDevelopmentAuthorityIn, requireRuntimeIn } from "../../platform/access/authority";
 import { projectAuthorityIn, requireSetupReady } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";

@@ -1,7 +1,7 @@
 import { and, asc, eq, sql as expression, inArray, isNotNull, isNull } from "drizzle-orm";
 import { authUser, projectMembership, project as projectTable, usageOperation } from "#db/schema";
 import { createModelSettingsController } from "../../agents/models/api";
-import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/api";
+import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
 import { createUsageJournal } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";

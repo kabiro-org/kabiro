@@ -18,6 +18,14 @@ export const requirementContentInput = z.strictObject({
 });
 export type RequirementContent = z.infer<typeof requirementContentInput>;
 
+export function isCompleteRequirement(raw: string): boolean {
+  try {
+    return requirementContentInput.safeParse(JSON.parse(raw)).success;
+  } catch {
+    return false;
+  }
+}
+
 export const ticketDocumentInput = z.strictObject({
   commandId: z.uuid(),
   expectedVersion: posInt,

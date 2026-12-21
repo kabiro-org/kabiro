@@ -1,13 +1,15 @@
 import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
+import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/client";
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import { authUser, ticketRevision, ticket as ticketTable } from "#db/schema";
 import { appendTicketAuthoringIn, insertInitialTicketIn } from "#db/ticket-authoring";
 import type { implementationInput } from "#domain/change";
-import { type SourceCitation, sourceCitationInput } from "#domain/conversation";
+import { attachmentIDs, type SourceCitation, sourceCitationInput } from "#domain/conversation";
 import {
   canonicalRequirementContent,
+  isCompleteRequirement,
   requirementContentInput,
   requirementFormattingKey,
   type saveTechnicalDesignInput,
@@ -40,7 +42,7 @@ const notifyTicketIn = (target: DbExecutor, projectId: string, ticketId: string)
 export async function latestTicketRevisionIn(
   db: DbExecutor,
   ticketID: string,
-  kind: "requirement" | "document" | "technical_design" | "authoring",
+  kind: "requirement" | "technical_design",
 ) {
   return (
     await db
@@ -52,14 +54,7 @@ export async function latestTicketRevisionIn(
         requirementRevisionId: ticketRevision.requirementRevisionId,
       })
       .from(ticketRevision)
-      .where(
-        and(
-          eq(ticketRevision.ticketId, ticketID),
-          kind === "authoring"
-            ? inArray(ticketRevision.kind, ["requirement", "document"])
-            : eq(ticketRevision.kind, kind),
-        ),
-      )
+      .where(and(eq(ticketRevision.ticketId, ticketID), eq(ticketRevision.kind, kind)))
       .orderBy(desc(ticketRevision.ordinal))
       .limit(1)
   )[0];
@@ -143,51 +138,117 @@ async function verifyProposalEntryIn(
   };
 }
 
+async function syncTicketAttachmentsIn(
+  db: DbExecutor,
+  projectId: string,
+  actorId: string,
+  content: string,
+) {
+  if (attachmentIDs(content).length)
+    await bindAttachmentReferencesIn(db, { projectId, actorId, content, shared: true });
+}
+
+async function resolveFollowUpCanonicalIn(
+  tx: DbExecutor,
+  ticketID: string,
+  revisionID: string,
+  currentContent: string | null,
+) {
+  if (currentContent) return currentContent;
+  const [row] = await tx
+    .select({ canonical: ticketRevision.canonicalContent })
+    .from(ticketRevision)
+    .where(
+      and(
+        eq(ticketRevision.id, revisionID),
+        eq(ticketRevision.ticketId, ticketID),
+        eq(ticketRevision.kind, "requirement"),
+      ),
+    );
+  return row?.canonical;
+}
+
+function nextDocumentRevisionID(
+  approvedRevisionID: string | null,
+  canonical: string | null,
+  completeSuccess: boolean,
+  isNewReq: boolean,
+  commandId: string,
+  latestId: string | undefined,
+): string | null {
+  if (approvedRevisionID) return approvedRevisionID;
+  if (canonical !== null && !completeSuccess) return null;
+  return isNewReq ? commandId : (latestId ?? null);
+}
+
 async function writeDocumentSaveIn(
   db: DbExecutor,
   ticketID: string,
   userID: string,
   ticket: LockedTicket,
   input: TicketDocumentInput,
-  canonical: string,
+  canonical: string | null,
   completeSuccess: boolean,
 ) {
-  const [latest, current] = await Promise.all([
-    latestTicketRevisionIn(db, ticketID, "requirement"),
-    latestTicketRevisionIn(db, ticketID, "authoring"),
-  ]);
+  const latest = await latestTicketRevisionIn(db, ticketID, "requirement");
   const expectedRevisionID = ticket.approvedRevisionID ?? latest?.id ?? null;
-  if (
-    (current?.id ?? null) !== input.expectedDocumentId ||
-    expectedRevisionID !== input.requirementRevisionId
-  )
+  if (expectedRevisionID !== input.requirementRevisionId)
     throw new CommandError("conflict", "The document changed elsewhere. Your draft is retained.");
   const changed =
-    !latest || requirementFormattingKey(latest.canonical) !== requirementFormattingKey(canonical);
-  const isNewReq = !ticket.approvedRevisionID && completeSuccess && changed;
-  const revisionID =
-    ticket.approvedRevisionID ??
-    (completeSuccess ? (isNewReq ? input.commandId : (latest?.id ?? null)) : null);
-  await appendTicketAuthoringIn(db, {
-    ticketId: ticketID,
-    createdBy: userID,
-    title: input.title,
-    description: input.description,
-    canonicalContent: canonical,
-    revision: {
-      id: input.commandId,
-      kind: isNewReq ? "requirement" : "document",
-      ordinal: Math.max(current?.ordinal ?? 0, latest?.ordinal ?? 0) + 1,
-      requirementRevisionId: isNewReq ? null : revisionID,
-      authorKind: input.proposalEntryId ? "ai" : "human",
-      ...(input.proposalEntryId ? { proposalEntryId: input.proposalEntryId } : {}),
-    },
-  });
+    canonical !== null &&
+    (!latest || requirementFormattingKey(latest.canonical) !== requirementFormattingKey(canonical));
+  const isNewReq =
+    !ticket.approvedRevisionID &&
+    canonical !== null &&
+    completeSuccess &&
+    (changed || Boolean(input.proposalEntryId));
+  const revisionID = nextDocumentRevisionID(
+    ticket.approvedRevisionID,
+    canonical,
+    completeSuccess,
+    isNewReq,
+    input.commandId,
+    latest?.id,
+  );
+  if (isNewReq && canonical !== null) {
+    await appendTicketAuthoringIn(db, {
+      projectId: ticket.projectID,
+      ticketId: ticketID,
+      createdBy: userID,
+      title: input.title,
+      description: input.description,
+      canonicalContent: canonical,
+      revision: {
+        id: input.commandId,
+        kind: "requirement",
+        ordinal: (latest?.ordinal ?? 0) + 1,
+        authorKind: input.proposalEntryId ? "ai" : "human",
+        ...(input.proposalEntryId ? { proposalEntryId: input.proposalEntryId } : {}),
+      },
+      notify: false,
+    });
+  } else {
+    if (!ticket.approvedRevisionID && completeSuccess && latest) {
+      await db
+        .update(ticketRevision)
+        .set({
+          meta: sql`coalesce(${ticketRevision.meta}, '{}'::jsonb) || ${JSON.stringify({ title: input.title, description: input.description })}::jsonb`,
+        })
+        .where(eq(ticketRevision.id, latest.id));
+    }
+    await syncTicketAttachmentsIn(
+      db,
+      ticket.projectID,
+      userID,
+      `${input.description}\n${canonical ?? ""}`,
+    );
+  }
   const [updated] = await db
     .update(ticketTable)
     .set({
       title: input.title,
       description: input.description,
+      ...(canonical !== null ? { currentContent: canonical } : {}),
       state: completeSuccess
         ? sql`CASE WHEN ${inArray(ticketTable.state, ["inbox", "backlog"])} THEN 'ready'::text ELSE ${ticketTable.state} END`
         : ticketTable.state,
@@ -256,19 +317,20 @@ export function createTicketService(options: {
           convertedToEpicId: ticketTable.convertedToEpicId,
           title: ticketTable.title,
           description: ticketTable.description,
+          currentContent: ticketTable.currentContent,
           state: ticketTable.state,
           version: ticketTable.version,
+          updatedAt: ticketTable.updatedAt,
           trashedAt: ticketTable.trashedAt,
           approvedRequirementRevisionId: ticketTable.approvedRequirementRevisionId,
+          approvedTechnicalDesignRevisionId: ticketTable.approvedTechnicalDesignRevisionId,
+          requirementApprovedAt: ticketTable.requirementApprovedAt,
         })
         .from(ticketTable)
         .where(eq(ticketTable.id, ticketID));
       if (!savedTicket) throw new CommandError("not-found", "Ticket not found");
 
       const developer = (await projectAccessIn(db, userID, savedTicket.projectId)).develop;
-      const reqRevIdExpr = sql<
-        string | null
-      >`CASE WHEN ${ticketRevision.kind} = 'requirement' THEN ${ticketRevision.id} ELSE ${ticketRevision.requirementRevisionId} END`;
       const techWhere = and(
         eq(ticketRevision.ticketId, ticketID),
         eq(ticketRevision.kind, "technical_design"),
@@ -284,43 +346,27 @@ export function createTicketService(options: {
         db
           .select({
             id: ticketRevision.id,
-            kind: ticketRevision.kind,
             ordinal: ticketRevision.ordinal,
             title: sql<string>`coalesce(${ticketRevision.meta}->>'title', '')`,
             description: sql<string>`coalesce(${ticketRevision.meta}->>'description', '')`,
             canonicalContent: ticketRevision.canonicalContent,
             contentDigest: ticketRevision.contentDigest,
-            requirementRevisionId: reqRevIdExpr,
             createdAt: ticketRevision.createdAt,
             author: authUser.name,
             authorKind: ticketRevision.authorKind,
             proposalEntryId: ticketRevision.proposalEntryId,
-            approvedAt: ticketTable.requirementApprovedAt,
           })
           .from(ticketRevision)
           .leftJoin(authUser, eq(authUser.id, ticketRevision.createdBy))
-          .leftJoin(
-            ticketTable,
-            sql`${ticketTable.approvedRequirementRevisionId} = ${reqRevIdExpr}
-            AND EXISTS (SELECT 1 FROM kabiro.ticket_revision rr WHERE rr.id = ${reqRevIdExpr}
-              AND rr.kind = 'requirement' AND rr.canonical_content = ${ticketRevision.canonicalContent})`,
-          )
-          .where(
-            and(
-              eq(ticketRevision.ticketId, ticketID),
-              inArray(ticketRevision.kind, ["requirement", "document"]),
-              sql`(${ticketRevision.id} IN (SELECT id FROM kabiro.ticket_revision WHERE ticket_id=${ticketID} AND kind IN ('requirement','document') ORDER BY ordinal DESC LIMIT 20)
-              OR ${ticketRevision.id} = (SELECT id FROM kabiro.ticket_revision WHERE ticket_id=${ticketID} AND kind='requirement' ORDER BY ordinal DESC LIMIT 1)
-              OR (${savedTicket.approvedRequirementRevisionId}::uuid IS NOT NULL AND ${ticketRevision.id} = ${savedTicket.approvedRequirementRevisionId}::uuid))`,
-            ),
-          )
+          .where(and(eq(ticketRevision.ticketId, ticketID), eq(ticketRevision.kind, "requirement")))
           .orderBy(desc(ticketRevision.ordinal))
+          .limit(20)
           .then(async (rows) => ({
             documentRevisions: rows,
             technicalPlanningPending: await technicalPlanningOutstandingIn(
               db,
               ticketID,
-              rows.find((r) => r.kind === "requirement")?.id ?? null,
+              rows[0]?.id ?? null,
             ),
           })),
         savedTicket.sourceTicketId
@@ -336,7 +382,7 @@ export function createTicketService(options: {
         db.execute<{ id: string; payload: Record<string, unknown> }>(sql`
           SELECT e.id, e.payload FROM kabiro.conversation_entry e JOIN kabiro.ticket_conversation tc ON tc.id=e.conversation_id
           WHERE tc.ticket_id=${ticketID} AND e.kind='requirement'
-            AND NOT EXISTS (SELECT 1 FROM kabiro.ticket_revision tr WHERE tr.kind IN ('requirement','document') AND tr.proposal_entry_id=e.id)
+            AND NOT EXISTS (SELECT 1 FROM kabiro.ticket_revision tr WHERE tr.kind='requirement' AND tr.proposal_entry_id=e.id)
             AND NOT EXISTS (SELECT 1 FROM kabiro.conversation_entry n WHERE n.conversation_id=e.conversation_id AND n.kind='requirement' AND n.ordinal>e.ordinal)
           ORDER BY e.ordinal DESC LIMIT 1`),
         developer
@@ -350,7 +396,6 @@ export function createTicketService(options: {
                 citations: sql<unknown>`coalesce(${ticketRevision.meta}->'citations', '[]'::jsonb)`,
                 authorKind: ticketRevision.authorKind,
                 createdAt: ticketRevision.createdAt,
-                approved: sql<boolean>`EXISTS (SELECT 1 FROM kabiro.ticket t WHERE t.id=${ticketID} AND t.approved_technical_design_revision_id=${ticketRevision.id})`,
               })
               .from(ticketRevision)
               .where(techWhere)
@@ -368,7 +413,7 @@ export function createTicketService(options: {
                     citations: Array.isArray(d.citations) ? (d.citations as SourceCitation[]) : [],
                     authorKind: d.authorKind,
                     createdAt: isoOpt(d.createdAt) ?? "",
-                    approved: Boolean(d.approved),
+                    approved: d.id === savedTicket.approvedTechnicalDesignRevisionId,
                   }),
                 ),
               }))
@@ -381,22 +426,30 @@ export function createTicketService(options: {
       ]);
 
       const visibleProposal = proposal?.payload["visibility"] !== "developer" || developer;
-      const { sourceTicketId: _src, ...ticketFields } = savedTicket;
+      const {
+        sourceTicketId: _src,
+        approvedRequirementRevisionId: approvedReqID,
+        approvedTechnicalDesignRevisionId: _approvedTechID,
+        requirementApprovedAt,
+        ...ticketFields
+      } = savedTicket;
       return {
         ticket: {
           ...ticketFields,
           epicId: savedTicket.epicId ?? null,
           convertedToEpicId: savedTicket.convertedToEpicId ?? null,
           version: Number(savedTicket.version),
+          updatedAt: isoOpt(savedTicket.updatedAt),
           trashedAt: isoOpt(savedTicket.trashedAt),
         },
         documentRevisions: documentRevisions.map((r) => ({
           ...r,
+          kind: "requirement" as const,
           ordinal: Number(r.ordinal),
+          requirementRevisionId: r.id,
           createdAt: isoOpt(r.createdAt),
-          approvedAt: isoOpt(r.approvedAt),
+          approvedAt: r.id === approvedReqID ? isoOpt(requirementApprovedAt) : undefined,
           author: r.author ?? undefined,
-          kind: r.kind === "requirement" ? ("requirement" as const) : ("document" as const),
         })),
         proposal:
           visibleProposal && proposal?.payload["base"] && proposal.payload["requirement"]
@@ -416,7 +469,7 @@ export function createTicketService(options: {
       input: z.output<typeof saveTechnicalDesignInput>,
     ) {
       await requireTicketDevelopment(userID, ticketID);
-      const [[previous], latestRequirement, document] = await Promise.all([
+      const [[previous], latestRequirement] = await Promise.all([
         db
           .select({
             requirementRevisionId: ticketRevision.requirementRevisionId,
@@ -432,7 +485,6 @@ export function createTicketService(options: {
             ),
           ),
         latestTicketRevisionIn(db, ticketID, "requirement"),
-        latestTicketRevisionIn(db, ticketID, "authoring"),
       ]);
       const requirementRevisionId = latestRequirement?.id ?? previous?.requirementRevisionId;
       if (!previous || !requirementRevisionId)
@@ -448,7 +500,7 @@ export function createTicketService(options: {
             requirementRevisionId,
             sourceCommit: previous.sourceCommit,
             previousDesignId: input.expectedRevisionId,
-            documentId: document?.id ?? null,
+            documentId: latestRequirement?.id ?? null,
           },
         }),
       );
@@ -456,10 +508,16 @@ export function createTicketService(options: {
     },
 
     async save(userID: string, ticketID: string, input: TicketDocumentInput) {
-      const complete = requirementContentInput.safeParse(input.requirement);
-      const canonical = complete.success
-        ? canonicalRequirementContent(complete.data)
-        : JSON.stringify(input.requirement);
+      const complete =
+        input.requirement === null
+          ? ({ success: false } as const)
+          : requirementContentInput.safeParse(input.requirement);
+      const canonical =
+        input.requirement === null
+          ? null
+          : complete.success
+            ? canonicalRequirementContent(complete.data)
+            : JSON.stringify(input.requirement);
       let saved: { id: string; ticketVersion: number; requirementRevisionId: string | null };
       let admittedTurn: Awaited<ReturnType<ContinuePlanningFn>> | undefined;
       try {
@@ -538,7 +596,10 @@ export function createTicketService(options: {
             projectID: ticketTable.projectId,
             title: ticketTable.title,
             description: ticketTable.description,
+            currentContent: ticketTable.currentContent,
             epicID: ticketTable.epicId,
+            deliveryState: ticketTable.deliveryState,
+            approvedRequirementRevisionId: ticketTable.approvedRequirementRevisionId,
           })
           .from(ticketTable)
           .where(and(eq(ticketTable.id, ticketID), isNull(ticketTable.trashedAt)));
@@ -548,53 +609,41 @@ export function createTicketService(options: {
         if (replay) return replay;
         if (input.commandId === ticketID)
           throw new CommandError("conflict", "This follow-up command belongs to different work");
-        const [[delivered], document, [revision]] = await Promise.all([
-          tx
-            .select({ id: ticketTable.id })
-            .from(ticketTable)
-            .where(
-              and(
-                eq(ticketTable.id, ticketID),
-                eq(ticketTable.deliveryState, "delivered"),
-                eq(ticketTable.approvedRequirementRevisionId, input.requirementRevisionId),
-              ),
-            ),
-          latestTicketRevisionIn(tx, ticketID, "authoring"),
-          tx
-            .select({ canonical: ticketRevision.canonicalContent })
-            .from(ticketRevision)
-            .where(
-              and(
-                eq(ticketRevision.id, input.requirementRevisionId),
-                eq(ticketRevision.ticketId, ticketID),
-                eq(ticketRevision.kind, "requirement"),
-              ),
-            ),
-        ]);
-        if (!delivered)
+        if (
+          ticket.deliveryState !== "delivered" ||
+          ticket.approvedRequirementRevisionId !== input.requirementRevisionId
+        )
           throw new CommandError("conflict", "Follow-up work requires a delivered Ticket");
-        if ((document?.id ?? null) !== input.expectedDocumentId)
-          throw new CommandError(
-            "conflict",
-            "The document changed. Review it before creating follow-up work.",
-          );
-        const canonical = document?.canonical ?? revision?.canonical;
+        const canonical = await resolveFollowUpCanonicalIn(
+          tx,
+          ticketID,
+          input.requirementRevisionId,
+          ticket.currentContent,
+        );
         if (!canonical) throw new CommandError("conflict", "Requirements are unavailable");
+        const hasComplete = isCompleteRequirement(canonical);
         await insertInitialTicketIn(tx, {
           id: input.commandId,
           projectId: ticket.projectID,
           epicId: ticket.epicID,
           sourceTicketId: ticketID,
           followUpSource: {
-            documentId: document?.id ?? null,
+            documentId: input.expectedDocumentId,
             revisionId: input.requirementRevisionId,
           },
           title: `Follow-up: ${ticket.title}`.slice(0, 200),
           description: ticket.description,
-          state: "ready",
+          state: hasComplete ? "ready" : "inbox",
           createdBy: userID,
-          authoring: { id: crypto.randomUUID(), canonicalContent: canonical },
+          ...(hasComplete
+            ? { authoring: { id: crypto.randomUUID(), canonicalContent: canonical } }
+            : {}),
         });
+        if (!hasComplete)
+          await tx
+            .update(ticketTable)
+            .set({ currentContent: canonical })
+            .where(eq(ticketTable.id, input.commandId));
         return { ticketId: input.commandId };
       }),
 

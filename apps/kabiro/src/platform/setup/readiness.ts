@@ -4,9 +4,9 @@ import type { createDatabase } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import { project, workspace } from "#db/schema";
 import type { SetupTask, SetupTaskView } from "#domain/project";
-import type { createEnvironmentController } from "../../coding/environments/api";
+import type { createEnvironmentController } from "../../coding/environments/controller";
 import { plainErrorMessage } from "../../shared/command-error";
-import { projectAuthorityIn } from "../access/api";
+import { projectAuthorityIn } from "../access/authority";
 import { logFailure } from "../server/failure-log";
 
 type StepState = "pending" | "running" | "ready" | "failed";

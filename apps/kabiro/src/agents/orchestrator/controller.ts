@@ -1,4 +1,4 @@
-import { and, desc, eq, exists, gt, inArray, isNotNull } from "drizzle-orm";
+import { and, desc, eq, exists, gt, inArray } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { DbExecutor } from "#db/client";
 import { conversationEntry, project, ticket, ticketConversation, ticketRevision } from "#db/schema";
@@ -14,7 +14,7 @@ import {
   type TurnObservation,
 } from "#domain/conversation";
 import type { ModelConnectionReference } from "#domain/models";
-import { technicalPlanningBaseInput } from "#domain/requirement";
+import { isCompleteRequirement, technicalPlanningBaseInput } from "#domain/requirement";
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import type { createMCPConnections } from "../../integrations/mcp/api";
@@ -22,7 +22,7 @@ import {
   canDevelopIn,
   projectAuthorityIn,
   projectDevelopmentAuthorityIn,
-} from "../../platform/access/api";
+} from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { type ActiveRun, activeRuns } from "../active-runs";
 import {
@@ -99,7 +99,7 @@ type ModelResolverDeps = {
   modelConnections: ReturnType<typeof createModelConnections>;
 };
 
-export async function resolveTechnicalDesignModel(
+async function resolveTechnicalDesignModel(
   deps: ModelResolverDeps,
   tx: DbExecutor,
   scope: { projectID: string; userID: string },
@@ -179,11 +179,21 @@ async function resolveTechnicalPlanningBase(
       .orderBy(desc(ticketRevision.ordinal))
       .limit(1),
     db
-      .select({ id: ticket.approvedRequirementRevisionId })
+      .select({
+        id: ticket.approvedRequirementRevisionId,
+        currentContent: ticket.currentContent,
+      })
       .from(ticket)
-      .where(and(eq(ticket.id, ticketID), isNotNull(ticket.approvedRequirementRevisionId))),
+      .where(eq(ticket.id, ticketID)),
   ]);
-  if (!ticketContext?.revisionId || ticketContext.implementationAdmitted || scope) {
+  const incompleteDraft =
+    scope?.currentContent != null && !isCompleteRequirement(scope.currentContent);
+  if (
+    !ticketContext?.revisionId ||
+    ticketContext.implementationAdmitted ||
+    scope?.id ||
+    incompleteDraft
+  ) {
     if (requireExistingDesign) return undefined;
     throw new CommandError(
       "conflict",

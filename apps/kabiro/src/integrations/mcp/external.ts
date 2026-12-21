@@ -296,7 +296,7 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
             .limit(1)
         : Promise.resolve([]),
     ]);
-    const latestDoc = revs.find((r) => r.kind === "requirement" || r.kind === "document");
+    const latestDoc = revs.find((r) => r.kind === "requirement");
     const design = develop ? revs.find((r) => r.kind === "technical_design") : null;
     const fmt = ({ kind: _, ...r }: (typeof revs)[number]) => withAt(r);
     return {

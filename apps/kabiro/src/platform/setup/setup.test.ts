@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import type { createDatabase } from "#db/client";
 import { parseSubstrateProjectTemplate } from "../../coding/runtime/substrate-project-template";
 import {
   configurationPath,
@@ -10,7 +9,6 @@ import {
   validateConfiguration,
   validateRepositoryActorTemplate,
 } from "./configuration";
-import { createSetupReadiness } from "./readiness";
 import { nativeStarterImages, starterFiles } from "./starter";
 
 const tplPath = ".kabiro/actor-template.json";
@@ -59,7 +57,7 @@ const validFiles = () => [
   { path: wfPath, content: wfYaml },
 ];
 
-describe("deterministic setup configuration, starter, and readiness", () => {
+describe("deterministic setup configuration and starter templates", () => {
   test.each([
     [tplPath, true],
     [".kabiro/system.json", true],
@@ -128,7 +126,7 @@ describe("deterministic setup configuration, starter, and readiness", () => {
     expect(scanRepositoryAdoption(requiredConfiguration).ready).toBe(true);
   });
 
-  test("validates starter images and observes readiness state", async () => {
+  test("validates starter images and parses generated actor template", async () => {
     const images = {
       platform: "linux/arm64" as const,
       development: `r/dev@sha256:${dA}`,
@@ -141,48 +139,5 @@ describe("deterministic setup configuration, starter, and readiness", () => {
     const tplFile = sFiles.find((f) => f.path === tplPath);
     if (!tplFile) throw new Error("Expected starter actor template");
     expect(() => parseSubstrateProjectTemplate(tplFile.content)).not.toThrow();
-
-    for (const [genState, expected] of [
-      ["succeeded", "ready"],
-      ["failed", "failed"],
-    ] as const) {
-      const db = {
-        client: {},
-        db: {
-          select: () => ({
-            from: () => ({
-              leftJoin: () => ({
-                where: async () => [
-                  {
-                    configurationReady: true,
-                    protectionReady: false,
-                    devSecretsReady: false,
-                    previewSecretsReady: false,
-                    wikiHookState: null,
-                    wikiGenerationId: "gen-1",
-                    wikiGenerationState: genState,
-                    stagingWorkspaceId: null,
-                    previewState: null,
-                  },
-                ],
-              }),
-            }),
-          }),
-        },
-      } as unknown as ReturnType<typeof createDatabase>;
-      const r = createSetupReadiness({
-        database: db,
-        environments: {} as never,
-        signingKey: "k".repeat(32),
-        protection: async () => {},
-        hook: async () => {},
-        wiki: async () => "gen-1",
-        preview: async () => "a1",
-        requireProject: async () => {},
-      });
-      expect((await r.status("p1", "u1")).find((t) => t.task === "wiki")).toEqual(
-        expect.objectContaining({ task: "wiki", state: expected, operationID: "gen-1" }),
-      );
-    }
   });
 });

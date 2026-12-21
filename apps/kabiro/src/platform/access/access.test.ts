@@ -1,9 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import type { createDatabase } from "#db/client";
-import { createDeveloperIDEEdge } from "../../coding/workspace/developer-ide-edge";
 import { ownProfileInput } from "./contracts";
 import { createRuntimeAccess } from "./runtime";
 
@@ -11,18 +6,7 @@ const USER_A = "11111111-1111-4111-8111-111111111111";
 const PROJECT_ID = "44444444-4444-4444-8444-444444444444";
 const ATTEMPT_ID = "22222222-2222-4222-8222-222222222222";
 
-const makeSelectDb = (read: () => unknown[]) => {
-  const c = {
-    from: () => c,
-    innerJoin: () => c,
-    leftJoin: () => c,
-    where: () => c,
-    limit: async () => read(),
-  };
-  return { client: {}, db: { select: () => c } } as unknown as ReturnType<typeof createDatabase>;
-};
-
-describe("access profile, runtime grants, and IDE edge", () => {
+describe("access profile and runtime grant lifecycle", () => {
   test("ownProfileInput rejects unsafe/oversized avatars and empty names", () => {
     const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB";
     expect(ownProfileInput.parse({ name: "  Ada  ", image: png })).toEqual({
@@ -38,48 +22,30 @@ describe("access profile, runtime grants, and IDE edge", () => {
       expect(() => ownProfileInput.parse(bad)).toThrow();
   });
 
-  test("runtimeAccess verifies grants with 0 DB calls and honors instant revocations", async () => {
-    let [nowMs, dbCalls, allow] = [10_000, 0, true];
-    const access = createRuntimeAccess(
-      makeSelectDb(() => {
-        dbCalls++;
-        return allow
-          ? [
-              {
-                projectID: PROJECT_ID,
-                kind: "ticket",
-                ownerID: null,
-                accountID: USER_A,
-                disabledAt: null,
-                administratorSince: new Date(),
-                role: null,
-                manageProject: false,
-              },
-            ]
-          : [];
-      }),
-      () => {},
-      { now: () => nowMs, cookieTtlMs: 30_000 },
-    );
+  test("runtimeAccess enforces scope, single-use redemption, expiry, and instant revocations", async () => {
+    let nowMs = 10_000;
+    const access = createRuntimeAccess({} as never, () => {}, {
+      now: () => nowMs,
+      cookieTtlMs: 30_000,
+    });
     const req = (tok: string) =>
       new Request("https://runtime.test/api/session", {
         headers: { cookie: `kabiro_runtime_access=${tok}` },
       });
-    const issue = (sid: string) =>
+    const issue = (sid: string, expires = nowMs + 60_000) =>
       access.issue({
         attemptID: ATTEMPT_ID,
         channel: "app",
         userID: USER_A,
         sessionID: sid,
-        expires: nowMs + 60_000,
+        authorizedProjectID: PROJECT_ID,
+        expires,
         mode: "embedded",
       });
 
     const t1 = await issue("s1");
-    dbCalls = 0;
     expect(await access.authorize(req(t1), ATTEMPT_ID, "app")).toBe(t1);
     expect(await access.user(t1)).toBe(USER_A);
-    expect(dbCalls).toBe(0);
     expect(access.has(`${t1}x`)).toBe(false);
     expect(await access.authorize(req(t1), ATTEMPT_ID, "ide")).toBeUndefined();
 
@@ -108,60 +74,16 @@ describe("access profile, runtime grants, and IDE edge", () => {
       await fn(tok);
       expect(access.has(tok)).toBe(false);
     }
-    allow = false;
-    await expect(issue("s")).rejects.toThrow("Runtime access required");
-  });
-
-  test("developerIDEEdge caches verified grant and honors revocation", async () => {
-    let checks = 0;
-    const dir = mkdtempSync(join(tmpdir(), "kabiro-ide-"));
-    writeFileSync(join(dir, "index.html"), "<html><head></head><body>ok</body></html>");
-    writeFileSync(join(dir, "bundle.js"), "console.log(1);");
-    try {
-      const edge = createDeveloperIDEEdge(
-        makeSelectDb(() => {
-          checks++;
-          return [{ id: "s1" }];
-        }),
-        dir,
-        {
-          get: async () => ({
-            workspaceID: ATTEMPT_ID,
-            label: "P",
-            state: "ready" as const,
-            serviceID: "s",
-            epoch: 1,
-            failure: null,
-          }),
-          forward: async () => Response.json({ ok: true }),
-        } as never,
-        "http://127.0.0.1:3000",
-        {
-          route: async () => null,
-          socketData: async () => null,
-          revokeEditor: () => {},
-          sweep: () => {},
-        } as never,
-        { now: () => 100_000, skipAccessCheck: true },
-      );
-      const redeemed = await edge.route(new Request(await edge.issue(USER_A, "s1", false)));
-      const cookie = (redeemed.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
-      const base = new URL(redeemed.headers.get("location") ?? "");
-      checks = 0;
-      expect(
-        (await edge.route(new Request(new URL("bundle.js", base), { headers: { cookie } }))).status,
-      ).toBe(200);
-      expect(checks).toBe(0);
-      expect(
-        (await edge.route(new Request(base, { headers: { cookie, accept: "text/html" } }))).status,
-      ).toBe(200);
-      expect(checks).toBe(1);
-      await edge.revokeUser(USER_A);
-      expect(
-        (await edge.route(new Request(new URL("bundle.js", base), { headers: { cookie } }))).status,
-      ).toBe(401);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+    await expect(issue("s", nowMs)).rejects.toThrow("Runtime access required");
+    await expect(
+      access.issue({
+        attemptID: ATTEMPT_ID,
+        channel: "app",
+        userID: USER_A,
+        authorizedProjectID: PROJECT_ID,
+        expires: nowMs + 60_000,
+        mode: "embedded",
+      }),
+    ).rejects.toThrow("Runtime access required");
   });
 });

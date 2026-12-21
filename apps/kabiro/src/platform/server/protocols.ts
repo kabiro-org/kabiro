@@ -16,7 +16,7 @@ import { IDE_ACCENT_PATTERN, IDE_SURFACE_PATTERN } from "../../coding/workspace/
 import { personalGitRepository } from "../../coding/workspace/personal-git";
 import { CommandError } from "../../shared/command-error";
 import { appRuntimeOrigin, runtimeAppOriginRoute } from "../../shared/runtime-origins";
-import { requireRuntimeIn } from "../access/api";
+import { requireRuntimeIn } from "../access/authority";
 import type { KabiroApplication } from "./application";
 import { json, protocolFailure, requireKabiroOrigin, wrapProtocolHandler } from "./http";
 
@@ -112,7 +112,7 @@ async function handleRuntimeAccess(
   return redirect(dest.toString());
 }
 
-export function createApiProtocol(services: KabiroApplication) {
+function createApiProtocol(services: KabiroApplication) {
   const prefixes: ReadonlyArray<
     readonly [string, ((req: Request, uid: string) => Promise<Response | undefined>) | undefined]
   > = [
@@ -240,7 +240,7 @@ export function createInternalProtocol(services: KabiroApplication) {
   });
 }
 
-export function createRuntimeProtocol(services: KabiroApplication) {
+function createRuntimeProtocol(services: KabiroApplication) {
   const { demandRuntime, kabiroOrigin, runtimeAccess, runtimeHub, runtimeReady } = services;
   const hubReady = (id: string) =>
     typeof runtimeHub.ready === "function" &&

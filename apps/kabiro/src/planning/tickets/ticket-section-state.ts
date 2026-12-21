@@ -7,6 +7,7 @@ import { type TranslationKey, t } from "../../app/i18n/client";
 import type { ReviewActions } from "../../coding/review/panel";
 import { plainFailureMessage } from "../../shared/command-error";
 import { forgejoSsoURL } from "../../shared/source-review";
+import { requirementContent } from "../projects/contracts";
 import type { RequirementProposal, TechnicalDesignRevision } from "./contracts";
 import type {
   TicketDocumentRevisionView,
@@ -92,32 +93,22 @@ export function validateTechnicalDesignForSave(
 }
 
 export function documentChangedSinceImplementation(
-  docs: readonly {
-    id: string;
-    ordinal: number;
-    createdAt?: string | undefined;
-    title: string;
-    description: string;
-    canonicalContent: string;
-    requirementRevisionId: string | null;
-  }[],
-  impl: { id: string; approvedAt?: string | null | undefined } | undefined,
+  current: Pick<TicketView, "title" | "description" | "currentContent" | "updatedAt">,
+  impl:
+    | {
+        title?: string | undefined;
+        description?: string | undefined;
+        canonicalContent: string;
+        approvedAt?: string | null | undefined;
+      }
+    | undefined,
 ) {
-  const [cur, at] = [docs[0], Date.parse(impl?.approvedAt ?? "")];
-  if (!cur || !impl || Number.isNaN(at) || !(Date.parse(cur.createdAt ?? "") > at)) return false;
-  const before = docs
-    .filter((d) => Date.parse(d.createdAt ?? "") <= at)
-    .sort(
-      (a, b) =>
-        Date.parse(b.createdAt ?? "") - Date.parse(a.createdAt ?? "") || b.ordinal - a.ordinal,
-    );
-  const b = before.find((d) => d.requirementRevisionId === impl.id) ?? before[0];
+  const at = Date.parse(impl?.approvedAt ?? "");
+  if (!impl || Number.isNaN(at) || !(Date.parse(current.updatedAt ?? "") > at)) return false;
+  const hasMeta = Boolean(impl.title);
   return (
-    !b ||
-    (b.id !== cur.id &&
-      (b.title !== cur.title ||
-        b.description !== cur.description ||
-        b.canonicalContent !== cur.canonicalContent))
+    (hasMeta && (current.title !== impl.title || current.description !== impl.description)) ||
+    (current.currentContent != null && current.currentContent !== impl.canonicalContent)
   );
 }
 
@@ -738,6 +729,9 @@ function resolveImplementReasonKey(o: DeriveTicketModelInput): TranslationKey | 
   if (technicalDesignStale(o.technical, ws.latestRevision?.id))
     return "tickets.actionReasonTechnicalStale";
   if (o.hasChanges) return "tickets.actionReasonSavingReqs";
+  const raw = ws.current.ticket.currentContent;
+  if (raw != null && !requirementContent({ canonicalContent: raw }))
+    return "tickets.actionReasonCompleteReqs";
   if (o.currentDocument && o.currentDocument.requirementRevisionId !== ws.latestRevision?.id)
     return "tickets.actionReasonCompleteReqs";
   if (!ws.implementationAvailable) return "tickets.actionReasonNoCodingModel";

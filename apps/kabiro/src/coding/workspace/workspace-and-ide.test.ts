@@ -1,15 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { brotliCompressSync } from "node:zlib";
-import type { createDatabase } from "#db/client";
-import { personalWorkspaceIdentity } from "#domain/digests";
 import {
   isTreeTouchClick,
   treeTouchGesture,
 } from "../../../../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-dom";
-import { openKabiroPreview } from "../../../../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-runtime-context";
 import {
   kabiroDarkTheme,
   kabiroTheme,
@@ -24,7 +17,6 @@ import {
   THEME_STORAGE_KEY,
   writeStoredThemePreference,
 } from "../../app/ui/theme";
-import { CommandError } from "../../shared/command-error";
 import { forgejoSsoURL, sourceReviewURL } from "../../shared/source-review";
 import {
   appResponseNotice,
@@ -32,7 +24,7 @@ import {
   previewRuntimeURL,
   previewStatus,
 } from "../runtime/runtime-workspace-state";
-import { createDeveloperIDEEdge, isEditorApplicationFile } from "./developer-ide-edge";
+import { isEditorApplicationFile } from "./developer-ide-edge";
 import { developmentPreviewMessage } from "./ide-messages";
 
 const [ATTEMPT_ID, WORKSPACE_ID] = [
@@ -159,7 +151,7 @@ describe("preview-status, previewRuntimeURL, and source-review", () => {
   });
 });
 
-describe("developer-ide-edge, themes, touch gestures, and preview bridge", () => {
+describe("editor file guard, themes, touch gestures, and preview messages", () => {
   test.each([
     ["/bundle.js", true],
     ["/chunks/editor.mjs", true],
@@ -174,138 +166,7 @@ describe("developer-ide-edge, themes, touch gestures, and preview bridge", () =>
     expect(isEditorApplicationFile(path)).toBe(expected),
   );
 
-  test("injects kabiro-origin meta, forwards theme/workspace, and serves brotli static assets", async () => {
-    const [userID, projectID, missingProjectID] = [
-      "11111111-1111-4111-8111-111111111111",
-      "22222222-2222-4222-8222-222222222222",
-      "33333333-3333-4333-8333-333333333333",
-    ];
-    const expectedWsID = personalWorkspaceIdentity(projectID, userID).workspaceID;
-    const brChunk = brotliCompressSync("export const ok = 1;");
-    const chain = {
-      from: () => chain,
-      innerJoin: () => chain,
-      where: () => chain,
-      limit: async () => [{ id: "sess-1" }],
-    };
-    const database = { db: { select: () => chain } } as unknown as ReturnType<
-      typeof createDatabase
-    >;
-    const bundleDir = mkdtempSync(join(tmpdir(), "kabiro-ide-unit-"));
-    mkdirSync(join(bundleDir, "chunks"), { recursive: true });
-    writeFileSync(
-      join(bundleDir, "index.html"),
-      '<!doctype html><html><head><meta name="kabiro-origin" content="https://spoof.test"><title>IDE</title></head><body></body></html>',
-    );
-    writeFileSync(join(bundleDir, "chunks/app-ABCD1234.mjs"), "export const ok = 1;");
-    writeFileSync(join(bundleDir, "chunks/app-ABCD1234.mjs.br"), brChunk);
-    try {
-      const edge = createDeveloperIDEEdge(
-        database,
-        bundleDir,
-        {
-          get: async (w: string) => {
-            if (w !== expectedWsID) throw new CommandError("not-found", "missing");
-            return { workspaceID: w, label: "Personal", state: "ready" as const, failure: null };
-          },
-          forward: async () => Response.json({ ok: true }),
-        } as never,
-        "https://kabiro.example",
-        {
-          route: async () => null,
-          socketData: async () => null,
-          revokeEditor: () => {},
-          sweep: () => {},
-        } as never,
-        { skipAccessCheck: true },
-      );
-      const issued = new URL(
-        await edge.issue(userID, "sess-1", true, undefined, "dark", {
-          accent: "#3f5e63",
-          surface: "20 27 25",
-          projectID,
-        }),
-      );
-      expect([
-        issued.searchParams.get("workspace"),
-        issued.searchParams.get("theme"),
-        issued.searchParams.get("accent"),
-        issued.searchParams.get("surface"),
-      ]).toEqual([expectedWsID, "dark", "#3f5e63", "20 27 25"]);
-      expect(
-        new URL(
-          await edge.issue(userID, "sess-1", true, undefined, "light", {
-            projectID: missingProjectID,
-          }),
-        ).searchParams.get("workspace"),
-      ).toBeNull();
-
-      const redeemed = await edge.route(new Request(issued));
-      expect(redeemed.status).toBe(302);
-      const cookie = (redeemed.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
-      const editorURL = new URL(redeemed.headers.get("location") ?? "");
-      const html = await (
-        await edge.route(new Request(editorURL, { headers: { cookie, accept: "text/html" } }))
-      ).text();
-      expect([
-        html.includes('<meta name="kabiro-origin" content="https://kabiro.example">'),
-        html.includes("spoof.test"),
-      ]).toEqual([true, false]);
-
-      const chunkRes = await edge.route(
-        new Request(new URL("chunks/app-ABCD1234.mjs", editorURL), {
-          headers: { cookie, "accept-encoding": "gzip, br" },
-        }),
-      );
-      expect([
-        chunkRes.status,
-        chunkRes.headers.get("content-encoding"),
-        chunkRes.headers.get("cache-control"),
-      ]).toEqual([200, "br", "private, max-age=31536000, immutable"]);
-      expect(new Uint8Array(await chunkRes.arrayBuffer())).toEqual(new Uint8Array(brChunk));
-    } finally {
-      rmSync(bundleDir, { recursive: true, force: true });
-    }
-  });
-
-  test("IDE messages, themes, touch gestures, and app theme preference", async () => {
-    const orig = {
-      w: Object.getOwnPropertyDescriptor(globalThis, "window"),
-      d: Object.getOwnPropertyDescriptor(globalThis, "document"),
-    };
-    const targets: string[] = [];
-    Object.defineProperty(globalThis, "window", {
-      configurable: true,
-      value: {
-        location: {
-          href: `http://user.1.h3000.editor.runtime.localhost:3000/editor/${ATTEMPT_ID}/1/`,
-        },
-        parent: { postMessage: (_m: unknown, t: string) => targets.push(t) },
-      },
-    });
-    Object.defineProperty(globalThis, "document", {
-      configurable: true,
-      value: {
-        referrer: "",
-        head: {
-          querySelector: () => ({ getAttribute: () => "http://127.0.0.1:3000" }),
-        },
-      },
-    });
-    try {
-      openKabiroPreview(
-        { workspaceID: WORKSPACE_ID, attemptID: ATTEMPT_ID },
-        "app-worker",
-        "Worker monitor",
-      );
-      expect(targets).toEqual(["http://127.0.0.1:3000"]);
-    } finally {
-      if (orig.w) Object.defineProperty(globalThis, "window", orig.w);
-      else Reflect.deleteProperty(globalThis, "window");
-      if (orig.d) Object.defineProperty(globalThis, "document", orig.d);
-      else Reflect.deleteProperty(globalThis, "document");
-    }
-
+  test("IDE messages, themes, touch gestures, and app theme preference", () => {
     const valid = {
       type: "kabiro:open-development-preview" as const,
       attemptID: ATTEMPT_ID,

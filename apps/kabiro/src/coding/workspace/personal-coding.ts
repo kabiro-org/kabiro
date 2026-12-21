@@ -228,6 +228,7 @@ async function persistShippedRecord(database: Database, record: ShippedWorkspace
       projectId: record.projectID,
       title: record.title,
       description,
+      currentContent: record.canonicalSpec,
       state: "ready",
       branchName: record.branch,
       baseSha: record.baseSha,
@@ -244,6 +245,7 @@ async function persistShippedRecord(database: Database, record: ShippedWorkspace
       ordinal: 1,
       canonicalContent: record.canonicalSpec,
       contentDigest: record.contentDigest,
+      meta: { title: record.title, description },
       createdBy: record.userID,
       createdAt: now,
     });

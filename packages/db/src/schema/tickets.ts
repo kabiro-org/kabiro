@@ -72,7 +72,7 @@ export const ticketRevision = kabiroSchema.table(
   {
     id: uuid("id").primaryKey().notNull(),
     ticketId: uuid("ticket_id").notNull(),
-    kind: text("kind").$type<"document" | "requirement" | "technical_design">().notNull(),
+    kind: text("kind").$type<"requirement" | "technical_design">().notNull(),
     ordinal: integer("ordinal").notNull(),
     requirementRevisionId: uuid("requirement_revision_id"),
     canonicalContent: text("canonical_content").notNull(),
@@ -86,9 +86,6 @@ export const ticketRevision = kabiroSchema.table(
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t): PgTableExtraConfigValue[] => [
-    index("ticket_revision_research_idx")
-      .using("gin", sql`research_vector((meta ->> 'title'::text), canonical_content) tsvector_ops`)
-      .where(sql`${t.kind} IN ('document'::text, 'requirement'::text)`),
     foreignKey({
       columns: [t.ticketId],
       foreignColumns: [ticket.id],
@@ -122,6 +119,7 @@ export const ticket = kabiroSchema.table(
       .references(() => project.id),
     title: text("title").notNull(),
     description: text("description").default("").notNull(),
+    currentContent: text("current_content"),
     state: text("state").$type<TicketState>().default("inbox").notNull(),
     version: bigint("version", { mode: "number" }).default(1).notNull(),
     createdBy: uuid("created_by")
@@ -166,7 +164,7 @@ export const ticket = kabiroSchema.table(
       .where(sql`${t.branchName} IS NOT NULL`),
     index("ticket_research_idx").using(
       "gin",
-      sql`research_vector(title, description) tsvector_ops`,
+      sql`research_vector(title, description || ' ' || coalesce(current_content, '')) tsvector_ops`,
     ),
     foreignKey({
       columns: [t.sourceTicketId],

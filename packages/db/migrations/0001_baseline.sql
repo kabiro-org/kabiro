@@ -407,6 +407,7 @@ CREATE TABLE "kabiro"."ticket" (
 	"project_id" uuid NOT NULL,
 	"title" text NOT NULL,
 	"description" text DEFAULT '' NOT NULL,
+	"current_content" text,
 	"state" text DEFAULT 'inbox' NOT NULL,
 	"version" bigint DEFAULT 1 NOT NULL,
 	"created_by" uuid NOT NULL,
@@ -604,11 +605,10 @@ CREATE INDEX "ticket_epic_idx" ON "kabiro"."ticket" ("project_id","epic_id");
 CREATE INDEX "ticket_source_ticket_idx" ON "kabiro"."ticket" ("source_ticket_id") WHERE "source_ticket_id" IS NOT NULL;
 CREATE INDEX "ticket_project_updated_idx" ON "kabiro"."ticket" ("project_id","updated_at","id");
 CREATE UNIQUE INDEX "ticket_project_branch_uidx" ON "kabiro"."ticket" ("project_id","branch_name") WHERE "branch_name" IS NOT NULL;
-CREATE INDEX "ticket_research_idx" ON "kabiro"."ticket" USING gin (research_vector(title, description) tsvector_ops);
+CREATE INDEX "ticket_research_idx" ON "kabiro"."ticket" USING gin (research_vector(title, description || ' ' || coalesce(current_content, '')) tsvector_ops);
 CREATE UNIQUE INDEX "ticket_conversation_project_draft_uidx" ON "kabiro"."ticket_conversation" ("project_id","created_by","space") WHERE "ticket_id" IS NULL;
 CREATE UNIQUE INDEX "ticket_conversation_ticket_uidx" ON "kabiro"."ticket_conversation" ("ticket_id") WHERE "ticket_id" IS NOT NULL;
 CREATE INDEX "ticket_dependency_prerequisite_idx" ON "kabiro"."ticket_dependency" ("project_id","prerequisite_id");
-CREATE INDEX "ticket_revision_research_idx" ON "kabiro"."ticket_revision" USING gin (research_vector((meta ->> 'title'::text), canonical_content) tsvector_ops) WHERE "kind" IN ('document'::text, 'requirement'::text);
 CREATE INDEX "usage_operation_scope_time_idx" ON "kabiro"."usage_operation" ("project_id","created_at");
 CREATE INDEX "usage_operation_user_time_idx" ON "kabiro"."usage_operation" ("user_id","created_at");
 CREATE INDEX "usage_operation_created_at_idx" ON "kabiro"."usage_operation" ("created_at");

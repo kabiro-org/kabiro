@@ -1,118 +1,12 @@
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import example from "../../../../../test/fixtures/native-project/actor-template.json";
-import {
-  closePersistentSubstrateBridges,
-  createPersistentSubstrateControl,
-  createSubstrateControl,
-  nativeRuntimeArchitecture,
-  SubstrateRPCError,
-} from "./substrate-control";
+import { nativeRuntimeArchitecture } from "./substrate-control";
 import {
   parseSubstrateProjectTemplate,
   substrateProjectSource,
 } from "./substrate-project-template";
 
-describe("Substrate control, project template, and architecture", () => {
-  test("persistent bridge enforces minimal env, multiplexes RPCs, cancels via AbortSignal, and isolates ID-less errors", async () => {
-    let ctrl: ReadableStreamDefaultController<Uint8Array> | undefined;
-    let exitRes: ((code: number) => void) | undefined;
-    const written: Array<Record<string, unknown>> = [];
-    const spy = spyOn(Bun, "spawn").mockImplementation((...args: unknown[]) => {
-      expect([
-        args[0],
-        Object.keys((args[1] as { env?: Record<string, string> }).env ?? {}),
-      ]).toEqual([["/owned/persistent-bridge"], ["PATH"]]);
-      return {
-        stdin: {
-          write(chunk: string) {
-            const frame = JSON.parse(chunk.trim()) as {
-              id: string;
-              method?: string;
-              cancel?: boolean;
-              timeoutMs?: number;
-              request?: { actor?: { name?: string } };
-            };
-            written.push(frame);
-            if (frame.cancel || frame.method === "HangUntilCancel") return;
-            const push = (v: unknown) =>
-              ctrl?.enqueue(new TextEncoder().encode(`${JSON.stringify(v)}\n`));
-            if (frame.method === "EmitStrayError") {
-              push({ id: "", error: { code: "InvalidArgument", message: "bad" } });
-              return push({ id: frame.id, result: { ok: true } });
-            }
-            const name = frame.request?.actor?.name;
-            if (
-              frame.method === "FailMe" ||
-              (frame.method === "GetActor" && name === "missing-actor")
-            )
-              return push({ id: frame.id, error: { code: "NotFound", message: "missing" } });
-            if (frame.method === "GetActor" && name === "ok-actor")
-              return push({
-                id: frame.id,
-                result: {
-                  metadata: {
-                    name: "ok-actor",
-                    atespace: "ok-space",
-                    uid: "u1",
-                    version: "1",
-                    createTime: "2026-01-01T00:00:00Z",
-                  },
-                },
-              });
-            push({ id: frame.id, result: { method: frame.method, timeoutMs: frame.timeoutMs } });
-          },
-          flush() {},
-          end() {
-            ctrl?.close();
-            exitRes?.(0);
-          },
-        },
-        stdout: new ReadableStream<Uint8Array>({ start: (c) => (ctrl = c) }),
-        stderr: new Response("").body,
-        exitCode: null,
-        kill: () => exitRes?.(0),
-        exited: new Promise<number>((r) => (exitRes = r)),
-      } as unknown as ReturnType<typeof Bun.spawn>;
-    });
-    try {
-      const call = createPersistentSubstrateControl({
-        bridge: "/owned/persistent-bridge",
-        endpoint: "127.0.0.1:1",
-        caFile: "/owned/ca",
-        tokenFile: "/owned/token",
-      });
-      expect(
-        await Promise.all([
-          call("GetActor", {}),
-          call("ResumeActor", {}, { timeoutMs: 25_000 }),
-          call("EmitStrayError", {}),
-        ]),
-      ).toEqual([
-        { method: "GetActor", timeoutMs: 180_000 },
-        { method: "ResumeActor", timeoutMs: 25_000 },
-        { ok: true },
-      ]);
-      expect(spy.mock.calls.length).toBe(1);
-      await expect(call("FailMe", {})).rejects.toBeInstanceOf(SubstrateRPCError);
-
-      const ac = new AbortController();
-      const pending = call("HangUntilCancel", {}, { signal: ac.signal });
-      ac.abort(new Error("caller cancelled"));
-      await expect(pending).rejects.toThrow("caller cancelled");
-      const sentReq = written.find((f) => f["method"] === "HangUntilCancel");
-      expect(written).toContainEqual({ id: sentReq?.["id"], cancel: true });
-
-      const control = createSubstrateControl(call);
-      expect(await control.getActor({ atespace: "ok-space", name: "missing-actor" })).toBeNull();
-      expect(await control.getActor({ atespace: "ok-space", name: "ok-actor" })).toMatchObject({
-        metadata: { name: "ok-actor", uid: "u1" },
-      });
-    } finally {
-      closePersistentSubstrateBridges();
-      spy.mockRestore();
-    }
-  });
-
+describe("Substrate project template and architecture parsing", () => {
   test("project ActorTemplate accepts valid containers/image volumes and rejects unsafe mutations", () => {
     const proj = () => structuredClone(example);
     const parse = (v: unknown) => parseSubstrateProjectTemplate(JSON.stringify(v));

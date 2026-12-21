@@ -97,7 +97,7 @@ export const secureMCPFetch: FetchLike = async (input, init) => {
   return res;
 };
 
-export function createRemoteMCP(
+function createRemoteMCP(
   endpoint: string,
   authentication?: OAuthClientProvider | { token(): Promise<string | undefined> },
   fetcher: FetchLike = secureMCPFetch,

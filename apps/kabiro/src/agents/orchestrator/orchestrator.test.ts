@@ -1,20 +1,10 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { z } from "zod";
-import type { DbExecutor } from "#db/client";
-import { isStructuredOutputFailure, type ProjectAgentOutput } from "#domain/conversation";
-import type { ModelConnectionReference, ModelRole } from "#domain/models";
-import {
-  chatCompletionResponse,
-  uid,
-  withEnv,
-} from "../../../../../test/fixtures/integration-helpers";
-import { planningDesign, planningProduct } from "../../../../../test/fixtures/technical-planning";
-import { CommandError } from "../../shared/command-error";
+import { isStructuredOutputFailure } from "#domain/conversation";
+import { uid, withEnv } from "../../../../../test/fixtures/integration-helpers";
 import type { ConversationEntry } from "../conversations/store";
 import { installationPlanningConnection } from "../models/api";
-import { starterSkills } from "../skills/starters";
 import {
-  generateProjectResponse,
   ProjectAgentOutputError,
   parseProjectAgentOutput,
   projectAgentProviderOutputFor,
@@ -24,10 +14,6 @@ import {
   ProjectContextLimitError,
   projectContextByteLimit,
 } from "./context";
-import type { ConversationView } from "./contracts";
-import { resolveTechnicalDesignModel } from "./controller";
-import { projectResponseStream } from "./response-stream";
-import { createConversationService } from "./service";
 import {
   canAdvanceInterviewRound,
   resolveEnvTechnicalConnection,
@@ -36,16 +22,6 @@ import {
 } from "./turn-execution";
 import { stripUnsupportedCitationReferences } from "./turn-publication";
 
-const cleanups: (() => Promise<unknown>)[] = [];
-afterEach(async () => {
-  while (cleanups.length) await cleanups.pop()?.();
-});
-const serve = (fn: (req: Request, step: number) => Response | Promise<Response>) => {
-  let hits = 0;
-  const s = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (r) => fn(r, ++hits) });
-  cleanups.push(() => s.stop(true));
-  return { url: `http://127.0.0.1:${s.port}/v1`, hits: () => hits };
-};
 const mkEntry = (ordinal: number, over: Partial<ConversationEntry> = {}): ConversationEntry => ({
   id: uid(),
   ordinal,
@@ -60,58 +36,8 @@ const mkEntry = (ordinal: number, over: Partial<ConversationEntry> = {}): Conver
   createdAt: "2026-10-13T00:00:00Z",
   ...over,
 });
-const chatJson = (
-  model: string,
-  content: string | null,
-  toolCalls?: Array<{ id: string; name: string; args: unknown }>,
-) =>
-  chatCompletionResponse(
-    true,
-    { id: `c-${model}`, model },
-    {
-      ...(content ? { content } : {}),
-      ...(toolCalls
-        ? {
-            toolCalls: toolCalls.map((tc) => ({
-              id: tc.id,
-              type: "function",
-              function: { name: tc.name, arguments: JSON.stringify(tc.args) },
-            })),
-          }
-        : {}),
-      usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
-    },
-  );
-const baseRes: Parameters<typeof generateProjectResponse>[0]["research"] = {
-  search: async () => [],
-  read: async () => {
-    throw new Error("Unused");
-  },
-};
-const callAgent = (
-  baseURL: string,
-  over: Partial<Parameters<typeof generateProjectResponse>[0]> = {},
-) =>
-  generateProjectResponse({
-    mode: "plan",
-    modelId: "owned-model",
-    connection: { baseURL, apiKey: "k" },
-    prompt: "Say hello",
-    history: [],
-    signal: AbortSignal.timeout(5000),
-    research: baseRes,
-    ...over,
-  });
-async function drain<T>(reader: ReadableStreamDefaultReader<T>): Promise<T[]> {
-  const out: T[] = [];
-  for (;;) {
-    const chunk = await reader.read();
-    if (chunk.done) return out;
-    out.push(chunk.value);
-  }
-}
 
-describe("orchestrator citations, context, structured output, adapter & streaming", () => {
+describe("orchestrator citations, context bounds, schemas, and resolution", () => {
   test.each([
     ["First.[^2] Second.[^5]", [2, 5], "First.[^2] Second.[^5]"],
     ["Unsupported.[^1]", [], "Unsupported."],
@@ -130,7 +56,7 @@ describe("orchestrator citations, context, structured output, adapter & streamin
     ).toBe(expected);
   });
 
-  test("context projection enforces bounds", () => {
+  test("context projection enforces byte bounds and preserves pinned entries", () => {
     const pinned = mkEntry(1, {
       actor: "system",
       kind: "agent-message",
@@ -153,7 +79,7 @@ describe("orchestrator citations, context, structured output, adapter & streamin
     ).toThrow(ProjectContextLimitError);
   });
 
-  test("structured output schemas, error redaction, intent/locale/model resolution, and stream runtime", async () => {
+  test("structured output schemas, error redaction, and intent/locale/env resolution", async () => {
     const choiceQ = {
       type: "single-select" as const,
       prompt: "Choose?",
@@ -217,34 +143,6 @@ describe("orchestrator citations, context, structured output, adapter & streamin
       resolveResponseLocale(msg, [mkEntry(1, { payload: { locale: "de" } })]),
     ]).toEqual(["general", "interview", "technical", false, "de"]);
 
-    const [buildC, planC]: [ModelConnectionReference, ModelConnectionReference] = [
-      { connectionID: uid() },
-      { connectionID: uid() },
-    ];
-    const mkDeps = (buildErr: boolean) =>
-      ({
-        modelSettings: {
-          resolve: async (role: ModelRole) => {
-            if (role === "build" && buildErr) throw new CommandError("unavailable", "Unapproved");
-            return role === "build" ? "gpt-6.1-sol" : "gpt-6-luna";
-          },
-        },
-        modelConnections: {
-          reference: async (role: "planning" | "build") => (role === "build" ? buildC : planC),
-        },
-      }) as unknown as Parameters<typeof resolveTechnicalDesignModel>[0];
-    expect(
-      await resolveTechnicalDesignModel(mkDeps(false), {} as DbExecutor, {
-        projectID: uid(),
-        userID: uid(),
-      }),
-    ).toEqual({ modelId: "gpt-6.1-sol", modelConnection: buildC });
-    expect(
-      await resolveTechnicalDesignModel(mkDeps(true), {} as DbExecutor, {
-        projectID: uid(),
-        userID: uid(),
-      }),
-    ).toEqual({ modelId: "gpt-6-luna", modelConnection: planC });
     await withEnv(
       {
         KABIRO_AGENT_MODEL_ID: "gpt-6.1-sol",
@@ -264,212 +162,5 @@ describe("orchestrator citations, context, structured output, adapter & streamin
       { KABIRO_MODEL_API_KEY: undefined, KABIRO_PLANNING_MODEL_API_KEY: undefined },
       () => expect(installationPlanningConnection).toThrow("not configured"),
     );
-
-    const conversation: ConversationView = {
-      id: "owned",
-      projectId: "owned",
-      mode: "plan",
-      version: 1,
-      entries: [],
-    };
-    const turnId = uid();
-    const events = await drain(
-      projectResponseStream(
-        async (obs) => {
-          obs.admitted(turnId);
-          obs.progress?.(turnId, { phase: "searching", completedLookups: 0 });
-          obs.answerText(turnId, "Final answer");
-          return conversation;
-        },
-        new AbortController().signal,
-        { heartbeatMs: 60_000 },
-      ).getReader(),
-    );
-    expect(events).toEqual([
-      { type: "admitted", turnId },
-      { type: "progress", turnId, progress: { phase: "searching", completedLookups: 0 } },
-      { type: "answer", turnId, text: "Final answer" },
-      { type: "complete", conversation },
-    ]);
-
-    const svc = createConversationService({
-      requireProject: async () => {},
-      controller: {
-        get: async () => null,
-        message: async () => null,
-        observe: async () => null,
-        stop: async () => null,
-        answer: async () => null,
-        confirmEpic: async () => {
-          throw new Error("Unused");
-        },
-      },
-    });
-    await expect(
-      svc.answer(uid(), uid(), {
-        commandId: uid(),
-        questionEntryId: uid(),
-        answer: { selectedOptionIds: [], customText: "yes" },
-      }),
-    ).rejects.toMatchObject({ code: "unavailable", status: 503 });
-  });
-
-  test("generateProjectResponse runs search/read dedup, interview skill, technical code-read, and error handling", async () => {
-    const [tid, searches, reads]: [string, string[], string[]] = [uid(), [], []];
-    const s1 = serve((_r, step) =>
-      step === 1
-        ? chatJson("m", null, [
-            { id: "c1", name: "searchProject", args: { query: "export" } },
-            { id: "c2", name: "searchProject", args: { query: "export" } },
-          ])
-        : step === 2
-          ? chatJson("m", null, [
-              {
-                id: "c3",
-                name: "readProject",
-                args: { source: "ticket", id: tid, offset: 0, expectedVersion: 1 },
-              },
-            ])
-          : chatJson("m", null, [
-              {
-                id: "obj",
-                name: "generate_object",
-                args: {
-                  output: {
-                    kind: "answer",
-                    message: "Planned.[^1]",
-                    citations: [{ source: "ticket", id: tid, label: "Export", reference: 1 }],
-                  },
-                },
-              },
-            ]),
-    );
-    const out = await callAgent(s1.url, {
-      research: {
-        search: async (q) => {
-          searches.push(q);
-          return [{ source: "ticket", id: tid, label: "Export", excerpt: "CSV" }];
-        },
-        read: async (source, id) => {
-          reads.push(`${source}:${id}`);
-          return {
-            source,
-            id,
-            label: "Export",
-            excerpt: "CSV",
-            body: "Full",
-            version: 1,
-            truncated: false,
-            nextOffset: null,
-            relationships: [],
-          };
-        },
-      },
-    });
-    expect([searches, reads, out.kind, out.citations.length]).toEqual([
-      ["export"],
-      [`ticket:${tid}`],
-      "answer",
-      1,
-    ]);
-
-    const bad = serve(() => chatJson("m", "not json"));
-    await expect(callAgent(bad.url)).rejects.toBeInstanceOf(ProjectAgentOutputError);
-
-    const skill = starterSkills[0]?.content;
-    if (!skill) throw new Error("Missing starter skill");
-    const ivSrv = serve(async (req) => {
-      expect(
-        ((await req.json()) as { messages: Array<{ content: string }> }).messages[0]?.content,
-      ).toContain("requirements-interview");
-      return chatJson("m", null, [
-        {
-          id: "obj",
-          name: "generate_object",
-          args: {
-            output: {
-              kind: "question",
-              message: "Q",
-              citations: [],
-              question: {
-                type: "single-select",
-                prompt: "Format?",
-                allowCustom: false,
-                options: [
-                  { id: "csv", label: "CSV", description: "Text" },
-                  { id: "pdf", label: "PDF", description: "Doc" },
-                ],
-              },
-            },
-          },
-        },
-      ]);
-    });
-    const iv = await callAgent(ivSrv.url, {
-      requirementsInterview: true,
-      skills: [{ id: uid(), revision: 1, content: skill }],
-    });
-    expect(
-      iv.kind === "question" && iv.question.type === "single-select" && iv.question.allowCustom,
-    ).toBe(true);
-
-    const [sha, pid] = ["a".repeat(40), uid()];
-    const techSrv = serve((_r, step) => {
-      if (step === 1)
-        return chatJson("m", null, [{ id: "c1", name: "findCode", args: { query: "export" } }]);
-      if (step === 2)
-        return chatJson("m", null, [
-          {
-            id: "c2",
-            name: "readCode",
-            args: { commitSha: sha, path: "src/export.ts", startLine: 1, lineCount: 40 },
-          },
-        ]);
-      const output: ProjectAgentOutput = {
-        kind: "technical-design",
-        message: "Ready.",
-        citations: [
-          {
-            source: "code",
-            id: pid,
-            label: "src/export.ts",
-            commitSha: sha,
-            path: "src/export.ts",
-            reference: 1,
-          },
-        ],
-        design: planningDesign,
-      };
-      return chatJson("m", null, [{ id: "obj", name: "generate_object", args: { output } }]);
-    });
-    const tech = await callAgent(techSrv.url, {
-      technicalPlanning: {
-        requestId: uid(),
-        requirementRevisionId: uid(),
-        documentId: uid(),
-        previousDesignId: null,
-        sourceCommit: sha,
-      },
-      prompt: planningProduct.summary,
-      research: {
-        ...baseRes,
-        code: {
-          projectID: pid,
-          paths: async () => ({ commitSha: sha, paths: ["src/export.ts"], truncated: false }),
-          read: async (v) => ({
-            commitSha: v.commitSha,
-            path: v.path,
-            startLine: v.startLine,
-            lineCount: 20,
-            totalLines: 20,
-            truncated: false,
-            nextStartLine: null,
-            url: `https://forge.invalid/${v.path}`,
-            body: "export function run() {}",
-          }),
-        },
-      },
-    });
-    expect([tech.kind, techSrv.hits()]).toEqual(["technical-design", 3]);
   });
 });

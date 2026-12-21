@@ -124,11 +124,6 @@
     scale: 0.985;
   }
 }
-@keyframes veil-in {
-  from {
-    opacity: 0;
-  }
-}
 
 .text-shimmer {
   display: inline-block;
@@ -351,7 +346,7 @@ main.loading[data-background] {
     form > button[type="submit"] {
       justify-self: end;
     }
-    :is(.model-settings-body, .usage-settings, .repository-mirrors, .setup-settings) {
+    :is(.model-settings-body, .usage-settings, .repository-mirrors) {
       @apply mx-auto w-full max-w-[calc(var(--settings-canvas-max)+2*var(--settings-canvas-inline))] px-[var(--settings-canvas-inline)] pt-4 pb-8 @max-[760px]/workspace:px-4 @max-[760px]/workspace:pt-3 @max-[760px]/workspace:pb-5;
     }
     .environment-settings {

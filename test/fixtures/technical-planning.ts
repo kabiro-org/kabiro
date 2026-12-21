@@ -45,22 +45,32 @@ export async function seedStagedRequirementProposal(
   };
   await db.db.transaction(async (tx) => {
     const ticketContext = await admittedTicketContext(tx, opts.projectId, opts.ticketId);
+    const inputPayload = {
+      commandId: cmdID,
+      ticketContext,
+      intent: opts.intent,
+      ...(opts.sourceCommit && { sourceCommit: opts.sourceCommit }),
+    };
     await appendConversationEntry(tx, convID, {
       kind: "user-message",
       actor: "user",
       mode: "plan",
       body: opts.text,
-      payload: {
-        commandId: cmdID,
-        ticketContext,
-        intent: opts.intent,
-        ...(opts.sourceCommit && { sourceCommit: opts.sourceCommit }),
-      },
+      payload: inputPayload,
       citations: [],
       inReplyToEntryId: null,
       requirementRevisionId: null,
     });
-    await persistProjectOutput(tx, turn, opts.output, false, undefined, opts.sourceCommit);
+    await persistProjectOutput(
+      tx,
+      turn,
+      opts.output,
+      false,
+      undefined,
+      opts.sourceCommit,
+      undefined,
+      inputPayload,
+    );
   });
   const [proposal] = await db.client<
     { id: string; payload: { ticket: { description: string } } }[]

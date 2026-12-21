@@ -7,6 +7,7 @@ import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import { ticket, ticketRevision } from "#db/schema";
 import type { sourceCitationInput } from "#domain/conversation";
 import {
+  isCompleteRequirement,
   requirementContentInput,
   type TechnicalDesignContent,
   type TechnicalPlanningBase,
@@ -70,6 +71,7 @@ export async function saveTechnicalDesignIn(
   const [savedTicket] = await db
     .select({
       projectID: ticket.projectId,
+      currentContent: ticket.currentContent,
       trashed: expression<boolean>`${ticket.trashedAt} IS NOT NULL OR ${ticket.convertedToEpicId} IS NOT NULL OR ${ticket.state} IN ('cancelled','done')`,
       admitted: expression<boolean>`${ticket.approvedRequirementRevisionId} IS NOT NULL`,
     })
@@ -101,23 +103,18 @@ export async function saveTechnicalDesignIn(
     .where(
       and(
         eq(ticketRevision.ticketId, input.ticketID),
-        inArray(ticketRevision.kind, ["requirement", "document", "technical_design"]),
+        inArray(ticketRevision.kind, ["requirement", "technical_design"]),
       ),
     )
     .orderBy(asc(ticketRevision.kind), desc(ticketRevision.ordinal));
   const byKind = new Map(latestRows.map((row) => [row.kind, row]));
-  const [revision, docRow, previous] = [
-    byKind.get("requirement"),
-    byKind.get("document"),
-    byKind.get("technical_design"),
-  ];
-  const doc = docRow && (!revision || docRow.ordinal >= revision.ordinal) ? docRow : revision;
+  const [revision, previous] = [byKind.get("requirement"), byKind.get("technical_design")];
   if (
     savedTicket.admitted ||
     savedTicket.trashed ||
     revision?.id !== input.base.requirementRevisionId ||
-    (doc?.id ?? null) !== input.base.documentId ||
-    (doc?.kind === "document" && doc.revisionID !== revision?.id) ||
+    (revision?.id ?? null) !== input.base.documentId ||
+    (savedTicket.currentContent != null && !isCompleteRequirement(savedTicket.currentContent)) ||
     (previous?.id ?? null) !== input.base.previousDesignId
   )
     throw new CommandError(

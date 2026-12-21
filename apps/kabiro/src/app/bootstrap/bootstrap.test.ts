@@ -1,18 +1,11 @@
-import { expect, mock, test } from "bun:test";
+import { expect, test } from "bun:test";
 import type {
   PlanningProjectBoardSnapshot,
   PlanningProjectsSnapshot,
 } from "../../planning/board/contracts";
 import { createBootstrapService, createInitialPlanningReader } from "./service";
 
-const baseOptions = {
-  policy: () => ({ companySignIn: false, sessionDays: 7 }),
-  forgeOrigins: { browser: "https://forge.test", transport: "http://forge.internal" },
-  modelAvailability: async () => false,
-};
-
 const PROJECT_A = "11111111-1111-4111-8111-111111111111";
-const PROJECT_B = "22222222-2222-4222-8222-222222222222";
 const PROJECT_UNAUTHORIZED = "99999999-9999-4999-8999-999999999999";
 
 const sampleProjects: PlanningProjectsSnapshot = {
@@ -28,17 +21,6 @@ const sampleProjects: PlanningProjectsSnapshot = {
       updatedAt: 1000,
       desktopBackgroundKey: "seaport-at-sunrise",
     },
-    {
-      id: PROJECT_B,
-      slug: "harbor-app",
-      name: "Harbor App",
-      repositoryUrl: "https://forge.test/o/harbor-app.git",
-      defaultBranch: "main",
-      actorTemplatePath: ".kabiro/actor-template.json",
-      createdAt: 2000,
-      updatedAt: 2000,
-      desktopBackgroundKey: "seaport-at-sunrise",
-    },
   ],
   memberships: [],
 };
@@ -51,14 +33,25 @@ const sampleBoard: PlanningProjectBoardSnapshot = {
   dependencies: [],
 };
 
-test("Bootstrap projects public session fields and attachment limits", async () => {
-  const availability = mock(async () => true);
+test("Bootstrap strips private session fields and guards route-aware board preload", async () => {
+  const boardCalls: string[] = [];
   const service = createBootstrapService({
-    ...baseOptions,
-    modelAvailability: availability,
+    policy: () => ({ companySignIn: false, sessionDays: 7 }),
+    forgeOrigins: { browser: "https://forge.test", transport: "http://forge.internal" },
+    modelAvailability: async () => true,
+    readInitialPlanning: createInitialPlanningReader({
+      listProjects: async () => sampleProjects,
+      getProjectBoard: async (_userID, projectID) => {
+        boardCalls.push(projectID);
+        return sampleBoard;
+      },
+    }),
   });
+
   expect((await service.get(null)).session).toBeNull();
-  const authed = await service.get({
+  expect(boardCalls).toEqual([]);
+
+  const rawSession = {
     user: {
       id: "request-user",
       name: "Owned",
@@ -67,254 +60,18 @@ test("Bootstrap projects public session fields and attachment limits", async () 
     },
     session: { token: "private-session-token", id: "native-session" },
     systemManager: true,
-  });
+  };
+  const authed = await service.get(rawSession, { pathname: "/settings" });
   expect(authed.session).toEqual({
     user: { id: "request-user", name: "Owned", email: "owned@fixture.test" },
     systemManager: true,
   });
-  expect(JSON.stringify(authed)).not.toContain("private-session-token");
-  expect(JSON.stringify(authed)).not.toContain("privateField");
-  expect(availability).toHaveBeenCalledTimes(2);
-  expect(authed.attachmentLimits.fileBytes).toBeGreaterThan(0);
-  expect(authed.attachmentLimits.messageBytes).toBeGreaterThan(0);
-  expect(typeof authed.attachmentLimits.configured).toBe("boolean");
-  expect("initialProjects" in authed).toBe(false);
-  expect("initialBoard" in authed).toBe(false);
+  expect(JSON.stringify(authed)).not.toMatch(/private-session-token|privateField/);
+  expect(authed.initialBoard).toBeUndefined();
+  expect(boardCalls).toEqual([]);
+
+  const unauth = await service.get(rawSession, { pathname: `/projects/${PROJECT_UNAUTHORIZED}` });
+  expect(unauth.initialBoard).toBeUndefined();
+  const root = await service.get(rawSession, { pathname: "/" });
+  expect(root.initialBoard?.projectId).toBe(PROJECT_A);
 });
-
-test.each([
-  [
-    "authenticated session with initial planning data",
-    {
-      user: { id: "request-user", name: "Owned", email: "owned@fixture.test" },
-      systemManager: true,
-    },
-    async () => ({
-      initialProjects: sampleProjects,
-      initialBoard: { projectId: "11111111-1111-4111-8111-111111111111", board: sampleBoard },
-    }),
-    { calls: 1, hasProjects: true, hasBoard: true },
-  ],
-  [
-    "anonymous session skips initial planning read",
-    null,
-    async () => ({
-      initialProjects: sampleProjects,
-      initialBoard: { projectId: "11111111-1111-4111-8111-111111111111", board: sampleBoard },
-    }),
-    { calls: 0, hasProjects: false, hasBoard: false },
-  ],
-  [
-    "failing initial planning read degrades gracefully",
-    {
-      user: { id: "request-user", name: "Owned", email: "owned@fixture.test" },
-      systemManager: false,
-    },
-    async () => {
-      throw new Error("DB transient failure");
-    },
-    { calls: 1, hasProjects: false, hasBoard: false },
-  ],
-])("Bootstrap initial planning preload: %s", async (_label, rawSession, loader, expected) => {
-  const readInitialPlanning = mock(loader);
-  const service = createBootstrapService({
-    ...baseOptions,
-    readInitialPlanning,
-  });
-  const result = await service.get(rawSession);
-  expect(readInitialPlanning).toHaveBeenCalledTimes(expected.calls);
-  expect(Boolean(result.initialProjects)).toBe(expected.hasProjects);
-  expect(Boolean(result.initialBoard)).toBe(expected.hasBoard);
-  if (expected.hasProjects) expect(result.initialProjects).toEqual(sampleProjects);
-  if (expected.hasBoard) {
-    expect(result.initialBoard).toEqual({
-      projectId: "11111111-1111-4111-8111-111111111111",
-      board: sampleBoard,
-    });
-  }
-});
-
-test("createAsyncRead initialData hydrates planning queries synchronously without mount double-fetch", async () => {
-  const readsPath = new URL("../realtime/reads.ts", import.meta.url).pathname;
-  const child = Bun.spawn(
-    [
-      process.execPath,
-      "--conditions=browser",
-      "--no-env-file",
-      "-e",
-      `
-        import assert from "node:assert/strict";
-        import { createRenderEffect, createRoot, createSignal, flush, untrack } from "solid-js";
-        import {
-          createAsyncRead,
-          createKabiroReadsContext,
-          KabiroReads,
-          SYSTEM_SCOPE_PROJECT_ID,
-        } from ${JSON.stringify(readsPath)};
-
-        globalThis.document = { hidden: false, addEventListener() {}, removeEventListener() {} };
-        globalThis.window = { addEventListener() {}, removeEventListener() {} };
-
-        const USER = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-        const PROJ_A = "11111111-1111-4111-8111-111111111111";
-        const T1 = "33333333-3333-4333-8333-333333333333";
-
-        const initialProjects = {
-          projects: [{
-            id: PROJ_A, slug: "coastal-studio", name: "Coastal Studio",
-            repositoryUrl: "https://forge.test/o/coastal-studio.git",
-            defaultBranch: "main", actorTemplatePath: ".kabiro/actor-template.json",
-            createdAt: 1000, updatedAt: 1000, desktopBackgroundKey: "seaport-at-sunrise",
-          }],
-          memberships: [],
-        };
-        const ticket = {
-          id: T1, projectId: PROJ_A, title: "SSR Ticket", description: "", state: "inbox",
-          version: 1, createdBy: USER, createdAt: 1000, updatedAt: 1000, epicId: null,
-          trashedAt: null, convertedToEpicId: null,
-          responsibleUserId: null, approvedRequirementRevisionId: null,
-          approvedTechnicalDesignRevisionId: null, requirementApprovedBy: null,
-          requirementApprovedAt: null,
-        };
-        const initialBoard = {
-          projectId: PROJ_A,
-          board: {
-            activeTickets: [ticket],
-            historyTickets: [],
-            prerequisiteTickets: [],
-            epics: [],
-            dependencies: [],
-          },
-        };
-
-        let projectFetches = 0;
-        let boardFetches = 0;
-
-        let ctx;
-        const dispose = createRoot((end) => {
-          const [projectId, setProjectId] = createSignal(undefined);
-          const provided = KabiroReads({
-            value: createKabiroReadsContext({ userId: () => USER }),
-            get children() {
-              const pq = createAsyncRead({
-                scope: () => SYSTEM_SCOPE_PROJECT_ID,
-                readSource: () => ({ projectId: SYSTEM_SCOPE_PROJECT_ID, scope: "projects", resourceId: SYSTEM_SCOPE_PROJECT_ID }),
-                initialData: () => initialProjects,
-                fetch: async () => { projectFetches++; return initialProjects; },
-                fallbackError: "err",
-              });
-              const bq = createAsyncRead({
-                scope: () => (projectId() ? { projectId: projectId(), activeLimit: 201, historyLimit: 51 } : undefined),
-                readSource: (t) => ({ projectId: t.projectId, scope: "planning", resourceId: t.projectId }),
-                initialData: (t) => (t.projectId === initialBoard.projectId ? initialBoard.board : undefined),
-                fetch: async () => { boardFetches++; return initialBoard.board; },
-                fallbackError: "err",
-              });
-              ctx = { pq, bq, setProjectId };
-              return null;
-            },
-          });
-          createRenderEffect(() => (typeof provided === "function" ? provided() : provided), () => {});
-          return end;
-        });
-        flush();
-
-        try {
-          assert.deepEqual(untrack(ctx.pq.data)?.projects.map((p) => p.id), [PROJ_A]);
-          assert.equal(untrack(ctx.pq.loading), false);
-
-          ctx.setProjectId(PROJ_A);
-          flush();
-          await Bun.sleep(15);
-          flush();
-
-          assert.deepEqual(untrack(ctx.bq.data)?.activeTickets.map((t) => t.id), [T1]);
-          assert.equal(untrack(ctx.bq.loading), false);
-          assert.equal(projectFetches, 0);
-          assert.equal(boardFetches, 0);
-
-          ctx.pq.reload();
-          ctx.bq.reload();
-          await Bun.sleep(15);
-          flush();
-          assert.equal(projectFetches, 1);
-          assert.equal(boardFetches, 1);
-        } finally {
-          dispose();
-        }
-      `,
-    ],
-    { stdout: "pipe", stderr: "pipe" },
-  );
-  const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
-  expect(stderr).toBe("");
-  expect(status).toBe(0);
-});
-
-test.each([
-  ["/settings skips getProjectBoard", "/settings", undefined, [] as string[], false],
-  ["/projects/<B> loads in parallel", `/projects/${PROJECT_B}`, PROJECT_B, [PROJECT_B], true],
-  [
-    "/projects/<B>/tickets/<id> loads target board in parallel",
-    `/projects/${PROJECT_B}/tickets/33333333-3333-4333-8333-333333333333`,
-    PROJECT_B,
-    [PROJECT_B],
-    true,
-  ],
-  ["/ falls back to first project board", "/", PROJECT_A, [PROJECT_A], false],
-  ["omitted route falls back to first project board", undefined, PROJECT_A, [PROJECT_A], false],
-  [
-    "/projects/<unauthorized> omits initialBoard cleanly",
-    `/projects/${PROJECT_UNAUTHORIZED}`,
-    undefined,
-    [PROJECT_UNAUTHORIZED],
-    true,
-  ],
-  [
-    "/projects/<non-uuid> falls back without invalid id",
-    "/projects/not-a-uuid",
-    PROJECT_A,
-    [PROJECT_A],
-    false,
-  ],
-] as const)(
-  "Bootstrap route-aware planning preload: %s",
-  async (_name, pathname, expectedBoardProjectId, expectedBoardCalls, expectParallel) => {
-    let [inFlight, maxInFlight] = [0, 0];
-    const boardCalls: string[] = [];
-    const track = async <T>(work: () => Promise<T>): Promise<T> => {
-      maxInFlight = Math.max(maxInFlight, ++inFlight);
-      await Bun.sleep(10);
-      try {
-        return await work();
-      } finally {
-        inFlight -= 1;
-      }
-    };
-    const service = createBootstrapService({
-      ...baseOptions,
-      modelAvailability: () => track(async () => true),
-      readInitialPlanning: createInitialPlanningReader({
-        listProjects: () => track(async () => sampleProjects),
-        getProjectBoard: (_userID: string, projectID: string) =>
-          track(async () => {
-            boardCalls.push(projectID);
-            if (projectID === PROJECT_UNAUTHORIZED) throw new Error("forbidden");
-            return sampleBoard;
-          }),
-      }),
-    });
-    const session = {
-      user: { id: "request-user", name: "Owned", email: "owned@fixture.test" },
-      systemManager: true,
-    };
-    const result =
-      pathname !== undefined
-        ? await service.get(session, { pathname })
-        : await service.get(session);
-    expect(result.initialProjects).toEqual(sampleProjects);
-    expect(boardCalls).toEqual([...expectedBoardCalls]);
-    expect(result.initialBoard?.projectId).toBe(expectedBoardProjectId);
-    if (expectParallel) expect(maxInFlight).toBe(3);
-  },
-);

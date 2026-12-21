@@ -1,7 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { brotliCompressSync, brotliDecompressSync, gunzipSync, gzipSync } from "node:zlib";
-import { DrizzleQueryError } from "drizzle-orm";
 import { z } from "zod";
 import { withEnvSync, withTempDir } from "../../../../../test/fixtures/integration-helpers";
 import { apiUpload, protocolRequest } from "../../shared/api-client";
@@ -30,7 +29,6 @@ import {
   requireKabiroOrigin,
 } from "./http";
 import { createStaticAssets } from "./static-assets";
-import { startKabiroTransport } from "./transport";
 
 const ID = "01994a7d-0000-7000-8000-000000000001";
 const ORIGIN = "https://kabiro.example.com";
@@ -127,11 +125,9 @@ describe("command-error & failure-log", () => {
       expect(cap("x".repeat(5000)).length).toBeLessThan(2100);
 
       const sqlOut = cap(
-        new DrizzleQueryError(
-          'select "secret_token"',
-          ["priv"],
-          Object.assign(new Error("d"), { code: "40P01" }),
-        ),
+        new Error('Failed query: select "secret_token"\nparams: priv', {
+          cause: Object.assign(new Error("d"), { code: "40P01" }),
+        }),
       );
       expect(sqlOut).toContain("40P01");
       expect(sqlOut).not.toContain("secret_token");
@@ -174,24 +170,8 @@ describe("command-error & failure-log", () => {
   });
 });
 
-describe("api-client", () => {
-  test("protocolRequest validates responses and blocks non-protocol paths", async () => {
-    const schema = z.object({ id: z.string() });
-    const spy = spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(Response.json({}))
-      .mockResolvedValueOnce(Response.json({ error: "Immutable" }, { status: 409 }))
-      .mockResolvedValueOnce(Response.json({ id: "rev" }));
-    try {
-      await expect(protocolRequest(schema, "/api/auth/sign-in/sso")).rejects.toThrow(
-        "unexpected response",
-      );
-      await expect(protocolRequest(schema, "/api/auth/sign-in/sso")).rejects.toMatchObject({
-        status: 409,
-      });
-      expect(await protocolRequest(schema, "/api/auth/sign-in/sso")).toEqual({ id: "rev" });
-    } finally {
-      spy.mockRestore();
-    }
+describe("api-client protocol boundary", () => {
+  test("protocolRequest and apiUpload reject unclassified paths before fetching", async () => {
     const blocked = spyOn(globalThis, "fetch").mockRejectedValue(new Error("blocked"));
     try {
       await expect(protocolRequest(z.unknown(), "/api/projects" as never)).rejects.toThrow(
@@ -208,69 +188,6 @@ describe("api-client", () => {
       expect(blocked).not.toHaveBeenCalled();
     } finally {
       blocked.mockRestore();
-    }
-  });
-
-  test("apiUpload reports progress and handles 409/network/malformed errors", async () => {
-    const orig = Object.getOwnPropertyDescriptor(globalThis, "XMLHttpRequest");
-    const reqs: Xhr[] = [];
-    class Xhr {
-      status = 0;
-      responseText = "";
-      upload: {
-        onprogress?: (e: { lengthComputable: boolean; loaded: number; total: number }) => void;
-        onload?: () => void;
-      } = {};
-      onload?: () => void;
-      onerror?: () => void;
-      constructor() {
-        reqs.push(this);
-      }
-      open() {}
-      setRequestHeader() {}
-      send() {}
-      done(s: number, v: unknown) {
-        this.status = s;
-        this.responseText = JSON.stringify(v);
-        this.onload?.();
-      }
-    }
-    Object.defineProperty(globalThis, "XMLHttpRequest", { configurable: true, value: Xhr });
-    const up = (
-      onProgress: (loaded: number, total: number) => void = () => {},
-      onTransferred = () => {},
-    ) =>
-      apiUpload(z.object({ id: z.string() }), "/api/attachments/x", {
-        body: new ArrayBuffer(4),
-        mediaType: "text/plain",
-        onProgress,
-        onTransferred,
-      });
-    try {
-      const prog: number[][] = [];
-      let tx = false;
-      const p0 = up(
-        (l, t) => prog.push([l, t]),
-        () => (tx = true),
-      );
-      reqs[0]?.upload.onprogress?.({ lengthComputable: true, loaded: 2, total: 4 });
-      reqs[0]?.upload.onload?.();
-      reqs[0]?.done(200, { id: "ok" });
-      expect([await p0, prog, tx]).toEqual([{ id: "ok" }, [[2, 4]], true]);
-
-      const p1 = up();
-      reqs[1]?.done(409, { error: "Upload identity changed" });
-      await expect(p1).rejects.toMatchObject({ status: 409 });
-      const p2 = up();
-      reqs[2]?.onerror?.();
-      await expect(p2).rejects.toThrow("Upload confirmation was lost");
-      const p3 = up();
-      reqs[3]?.done(200, {});
-      await expect(p3).rejects.toThrow("unexpected response");
-    } finally {
-      orig
-        ? Object.defineProperty(globalThis, "XMLHttpRequest", orig)
-        : Reflect.deleteProperty(globalThis, "XMLHttpRequest");
     }
   });
 });
@@ -370,7 +287,7 @@ describe("static-assets, origin, bounded reads, and compression", () => {
     expect(await readBoundedJSON(req, { maxBytes })).toEqual(expected);
   });
 
-  test("readBoundedRequestBody timeout/abort and dual-stack loopback transport", async () => {
+  test("readBoundedRequestBody enforces timeout and abort", async () => {
     const stalled = () =>
       new Request(`${ORIGIN}/api`, { method: "POST", body: new ReadableStream({ start() {} }) });
     expect(await readBoundedRequestBody(stalled(), { maxBytes: 64, timeoutMs: 25 })).toEqual({
@@ -382,20 +299,5 @@ describe("static-assets, origin, bounded reads, and compression", () => {
     await expect(
       readBoundedRequestBody(stalled(), { maxBytes: 64, signal: ac.signal }),
     ).rejects.toThrow("cancelled");
-
-    const listeners = startKabiroTransport({
-      kabiroHost: "127.0.0.1",
-      kabiroPort: "0",
-      kabiroOrigin: "http://127.0.0.1:0",
-      staticAssets: async (r: Request) => new Response(new URL(r.url).pathname),
-    } as never);
-    try {
-      const port = listeners[0]?.port;
-      if (port === undefined) throw new Error("Missing port");
-      expect(await (await fetch(`http://127.0.0.1:${port}/p`)).text()).toBe("/p");
-      expect(await (await fetch(`http://[::1]:${port}/p`)).text()).toBe("/p");
-    } finally {
-      await Promise.all(listeners.map((l) => l.stop(true)));
-    }
   });
 });

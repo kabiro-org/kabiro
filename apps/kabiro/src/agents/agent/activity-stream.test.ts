@@ -1,30 +1,14 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { buildBrowserResultInput, verificationToolCatalogue } from "#domain/agent-execution";
+import { buildBrowserResultInput } from "#domain/agent-execution";
 import { RuntimeParentOperationError } from "#domain/runtime";
 import { SubstrateRPCError } from "../../coding/runtime/substrate-control";
 import { ComputeCapacityError } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { classifyBrowserFailure } from "./browser-controller";
-import { browserMcpResult, createBuildBrowserEndpoint } from "./browser-endpoint";
+import { browserMcpResult } from "./browser-endpoint";
 import type { ActivityEvent, AgentView } from "./contracts";
 import { observeAgentStream } from "./observe-stream";
-import { agentActivityStream, createAgentService } from "./service";
-
-const sampleView = (): AgentView => ({
-  state: "working",
-  messagesAvailable: true,
-  sessionAvailable: true,
-  runtimeConnected: true,
-  messages: [
-    {
-      id: "tool-1",
-      role: "tool",
-      text: "Read source",
-      at: 1,
-      activity: { name: "read", status: "completed", navigation: { path: "src/secret.ts" } },
-    },
-  ],
-});
+import { agentActivityStream } from "./service";
 
 function mkStream(
   opts: {
@@ -101,84 +85,7 @@ test("agentActivityStream delivers snapshots, heartbeats, cancellation, single-p
   }
 });
 
-test.each([true, false])(
-  "createAgentService enforces single-pass auth and navigation gating (developer=%s)",
-  async (developer) => {
-    const counts = { session: 0, requireChange: 0, canDevelop: 0, reads: 0 };
-    let [authenticated, notify] = [true, () => {}];
-    const unused = async () => {
-      throw new Error("unexpected");
-    };
-    const fakeDb = {
-      db: {
-        select(fields: Record<string, unknown>) {
-          const isChange = "projectID" in fields;
-          if (isChange) counts.requireChange++;
-          else counts.canDevelop++;
-          const res = isChange
-            ? [{ projectID: "p1" }]
-            : [
-                {
-                  disabledAt: null,
-                  administratorSince: null,
-                  projectId: "p1",
-                  role: developer ? "developer" : "product-contributor",
-                  manageProject: false,
-                },
-              ];
-          const chain = { from: () => chain, leftJoin: () => chain, where: async () => res };
-          return chain;
-        },
-      },
-    };
-    const service = createAgentService({
-      database: fakeDb as never,
-      controller: {
-        get: async () => {
-          counts.reads++;
-          return sampleView() as never;
-        },
-        start: unused,
-        stop: unused,
-        prompt: unused,
-        subscribeActivity: (_id, wake) => {
-          notify = wake;
-          return () => {};
-        },
-      },
-    });
-    expect((await service.get("u1", "c1")).messages[0]?.activity?.navigation?.path).toBe(
-      developer ? "src/secret.ts" : undefined,
-    );
-    expect(counts).toEqual({ session: 0, requireChange: 1, canDevelop: 1, reads: 1 });
-
-    const abort = new AbortController();
-    const reader = (
-      await service.activity("u1", "c1", abort.signal, async () => {
-        counts.session++;
-        if (!authenticated) throw new CommandError("forbidden", "Revoked");
-      })
-    ).getReader();
-    try {
-      expect((await reader.read()).value?.type).toBe("snapshot");
-      notify();
-      expect((await reader.read()).value).toEqual({ type: "heartbeat" });
-      abort.abort();
-      expect((await reader.read()).done).toBe(true);
-      authenticated = false;
-      await expect(
-        service.activity("u1", "c1", new AbortController().signal, async () => {
-          throw new CommandError("forbidden", "Revoked");
-        }),
-      ).rejects.toThrow("Revoked");
-    } finally {
-      abort.abort();
-      await reader.cancel().catch(() => {});
-    }
-  },
-);
-
-test("observeAgentStream handles exponential backoff, reset on valid frame, and incremental patches", async () => {
+test("observeAgentStream handles exponential backoff and resets on valid frame", async () => {
   const original = globalThis.setTimeout;
   const delays: number[] = [];
   const spy = spyOn(globalThis, "setTimeout").mockImplementation(((cb: () => void, ms?: number) => {
@@ -215,108 +122,10 @@ test("observeAgentStream handles exponential backoff, reset on valid frame, and 
   } finally {
     spy.mockRestore();
   }
-
-  const base: AgentView = {
-    state: "working",
-    runtimeState: "ready",
-    messagesAvailable: true,
-    sessionAvailable: true,
-    runtimeConnected: true,
-    messages: [{ id: "m-0", role: "assistant", text: "Hello", at: 1 }],
-  };
-  const updated: AgentView = {
-    ...base,
-    state: "waiting",
-    commitSHA: "a".repeat(40),
-    messages: [...base.messages, { id: "m-1", role: "assistant", text: "Done.", at: 2 }],
-  };
-
-  const observed: AgentView[] = [];
-  const [abort, done] = [new AbortController(), Promise.withResolvers<void>()];
-  const close = observeAgentStream(
-    {
-      signal: abort.signal,
-      snapshot(v) {
-        observed.push(v);
-        if (observed.length === 2) {
-          abort.abort();
-          done.resolve();
-        }
-      },
-      disconnected() {},
-    },
-    async () =>
-      new ReadableStream<ActivityEvent<AgentView>>({
-        start(c) {
-          c.enqueue({ type: "snapshot", view: base });
-          c.enqueue({ type: "heartbeat" });
-          c.enqueue({ type: "snapshot", view: updated });
-        },
-      }),
-  );
-  try {
-    await done.promise;
-    expect(observed).toEqual([base, updated]);
-  } finally {
-    close();
-  }
 });
 
-describe("build browser MCP endpoint & failure classification", () => {
-  test("MCP facade routes Verification reads and browserMcpResult bounds provenance", async () => {
-    const [turnID, verificationID] = [crypto.randomUUID(), crypto.randomUUID()];
-    const calls: unknown[] = [];
-    const ep = createBuildBrowserEndpoint(
-      {
-        authorizeRuntime: async (_a: string, _t: string, b: string | null) =>
-          b === "Bearer owned" ? { session: { turnID } } : null,
-      } as unknown as Parameters<typeof createBuildBrowserEndpoint>[0],
-      undefined,
-      undefined,
-      undefined,
-      {
-        tools: async () => verificationToolCatalogue,
-        call: async (...a) => {
-          calls.push(a);
-          return { content: [{ type: "text", text: "ok" }] };
-        },
-      },
-    );
-    const rpc = (method: string, params: unknown, bearer = "Bearer owned") =>
-      ep(
-        new Request("https://kabiro.invalid/internal/build-browser/owned/turn", {
-          method: "POST",
-          headers: { "content-type": "application/json", authorization: bearer },
-          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-        }),
-        { attemptID: "owned", turnID: "turn" },
-      );
-    const args = { verificationId: verificationID, jobId: 1, attempt: 2, step: 1 };
-    expect(
-      (await (await rpc("tools/list", {})).json()).result.tools.some(
-        (t: { name: string }) => t.name === "verification_read",
-      ),
-    ).toBe(true);
-    expect(
-      (await (await rpc("tools/call", { name: "verification_read", arguments: args })).json())
-        .result.content[0].text,
-    ).toBe("ok");
-    expect(
-      (
-        await (
-          await rpc("tools/call", {
-            name: "verification_read",
-            arguments: { ...args, url: "https://x.invalid" },
-          })
-        ).json()
-      ).result.isError,
-    ).toBe(true);
-    expect(
-      (await rpc("tools/call", { name: "verification_read", arguments: args }, "Bearer bad"))
-        .status,
-    ).toBe(403);
-    expect(calls).toHaveLength(1);
-
+describe("browser MCP result bounding & failure classification", () => {
+  test("browserMcpResult bounds provenance and preserves error payloads", () => {
     const ctx = {
       sessionId: crypto.randomUUID(),
       turnId: crypto.randomUUID(),

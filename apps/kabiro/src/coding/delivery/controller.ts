@@ -8,6 +8,7 @@ import {
 import { project, ticketConversation, ticket as ticketTable, workspace } from "#db/schema";
 import { changeIdentity } from "#domain/change";
 import type { CodingReasoning } from "#domain/models";
+import { isCompleteRequirement } from "#domain/requirement";
 import { candidateReviewResultInput } from "#domain/review";
 import { ForgeConflictError, isTransientForgeError } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
@@ -123,14 +124,14 @@ async function ensureImplementationApprovalIn(
   userID: string,
   impl: ImplementationAdmission,
 ) {
-  const [latest, doc, technical, [approval]] = await Promise.all([
+  const [latest, technical, [approval]] = await Promise.all([
     latestTicketRevisionIn(tx, ticketID, "requirement"),
-    latestTicketRevisionIn(tx, ticketID, "authoring"),
     latestTicketRevisionIn(tx, ticketID, "technical_design"),
     tx
       .select({
         revisionID: ticketTable.approvedRequirementRevisionId,
         technicalID: ticketTable.approvedTechnicalDesignRevisionId,
+        currentContent: ticketTable.currentContent,
       })
       .from(ticketTable)
       .where(eq(ticketTable.id, ticketID)),
@@ -140,8 +141,7 @@ async function ensureImplementationApprovalIn(
       "conflict",
       "The Ticket changed. Review the current requirements before implementing.",
     );
-  const docReqId = doc ? (doc.kind === "requirement" ? doc.id : doc.requirementRevisionId) : null;
-  if (doc && docReqId !== impl.revisionID)
+  if (approval?.currentContent != null && !isCompleteRequirement(approval.currentContent))
     throw new CommandError("conflict", "Finish the current specification before implementing.");
   if (technical || impl.technicalDesignRevisionID) {
     await projectDevelopmentAuthorityIn(tx, userID, projectID);

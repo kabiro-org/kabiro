@@ -199,7 +199,6 @@
   --tracking-wide: 0.06em;
 
   --duration-reduced: 1ms;
-  --duration-hitstop: 120ms;
   --duration-fast: 140ms;
   --duration-normal: 220ms;
   --duration-activity: 1500ms;
@@ -383,7 +382,6 @@
 @media (prefers-reduced-motion: reduce) {
   :root,
   [data-background] {
-    --duration-hitstop: var(--duration-reduced);
     --duration-fast: var(--duration-reduced);
     --duration-normal: var(--duration-reduced);
     --glass-lift-scale: 1;

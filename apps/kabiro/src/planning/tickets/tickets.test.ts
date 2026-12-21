@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { createRoot } from "solid-js";
-import type { TicketDocumentRevision } from "./contracts";
 import { formatTechnicalDesignHTML } from "./technical-design-html";
 import * as state from "./ticket-section-state";
 import {
@@ -159,17 +158,6 @@ test("ticket model, actions, status, recovery, markdown, stages, and drafts", ()
     risks: ["D"],
     validation: [{ criterion: 1, check: "t" }],
   };
-  const doc = (over: Partial<TicketDocumentRevision>): TicketDocumentRevision => ({
-    id: "d1",
-    ordinal: 1,
-    title: "T",
-    description: "D",
-    canonicalContent: "{}",
-    contentDigest: "x",
-    requirementRevisionId: "rev-1",
-    createdAt: "2026-01-01T10:00:00Z",
-    ...over,
-  });
   expect([
     modelOf({
       proposal: {
@@ -195,8 +183,18 @@ test("ticket model, actions, status, recovery, markdown, stages, and drafts", ()
     state.technicalDesignStale({ requirementRevisionId: "r-1" }, "r-2"),
     state.isActiveTurnState("running"),
     state.documentChangedSinceImplementation(
-      [doc({ id: "d2", title: "T2", createdAt: "2026-01-01T12:00:00Z" }), doc({})],
-      { id: "rev-1", approvedAt: "2026-01-01T11:00:00Z" },
+      {
+        title: "T2",
+        description: "D",
+        currentContent: "{}",
+        updatedAt: "2026-01-01T12:00:00Z",
+      },
+      {
+        title: "T",
+        description: "D",
+        canonicalContent: "{}",
+        approvedAt: "2026-01-01T11:00:00Z",
+      },
     ),
     state.isSparseInterviewMode({
       hasRevision: false,
@@ -229,13 +227,46 @@ test("ticket model, actions, status, recovery, markdown, stages, and drafts", ()
 
   const drafts = new Map();
   createRoot((dispose) => {
-    const ctrl = createTicketDraft({ props: makeWs({ drafts }) });
+    const ctrl = createTicketDraft({
+      props: makeWs({
+        drafts,
+        current: {
+          ...makeWs().current,
+          ticket: {
+            ...makeWs().current.ticket,
+            currentContent: JSON.stringify({
+              summary: "Saved draft.",
+              acceptanceCriteria: [],
+              nonGoals: ["No PDF"],
+            }),
+          },
+        },
+      }),
+    });
+    expect(ctrl.bodyMarkdown()).toContain("No PDF");
     ctrl.beginEditing();
     ctrl.setTitle("Updated");
     expect([ctrl.editing(), ctrl.hasChanges()]).toEqual([true, true]);
     dispose();
   });
   expect(drafts.get("t-1")?.title).toBe("Updated");
+  expect(
+    modelOf({
+      workspace: makeWs({
+        current: {
+          ...makeWs().current,
+          ticket: {
+            ...makeWs().current.ticket,
+            currentContent: JSON.stringify({
+              summary: "Incomplete.",
+              acceptanceCriteria: [],
+              nonGoals: [],
+            }),
+          },
+        },
+      }),
+    }).visibleDisabledReason,
+  ).toBeTruthy();
 
   const parsed = { summary: "Intro.", acceptanceCriteria: ["Fast"], nonGoals: ["No PDF"] };
   expect(

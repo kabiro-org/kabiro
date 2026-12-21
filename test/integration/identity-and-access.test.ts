@@ -13,7 +13,7 @@ import {
   canDevelopIn,
   projectDevelopmentAuthorityIn,
   requireRuntimeIn,
-} from "../../apps/kabiro/src/platform/access/api";
+} from "../../apps/kabiro/src/platform/access/authority";
 import { createRuntimeAccess } from "../../apps/kabiro/src/platform/access/runtime";
 import {
   createAccessRevocation,

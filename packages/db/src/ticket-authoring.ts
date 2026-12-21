@@ -18,9 +18,8 @@ import { createTicketInput } from "#domain/ticket";
 // Server-side product authoring. The caller owns the transaction and authorization.
 export type TicketAuthoringRevision = {
   id: string;
-  kind: "requirement" | "document";
+  kind: "requirement";
   ordinal: number;
-  requirementRevisionId?: string | null;
   authorKind?: "human" | "ai";
   proposalEntryId?: string;
   meta?: Record<string, unknown>;
@@ -62,8 +61,7 @@ export async function appendTicketAuthoringIn(
       ordinal: revision.ordinal,
       canonicalContent: input.canonicalContent,
       contentDigest,
-      requirementRevisionId:
-        revision.kind === "requirement" ? null : (revision.requirementRevisionId ?? null),
+      requirementRevisionId: null,
       createdBy: input.createdBy,
       authorKind: revision.authorKind ?? "human",
       proposalEntryId: revision.proposalEntryId ?? null,
@@ -127,6 +125,7 @@ export async function insertInitialTicketIn(
     followUpSource: input.followUpSource ?? null,
     title: input.title,
     description: input.description,
+    currentContent: input.authoring?.canonicalContent ?? null,
     state: input.state,
     createdBy: input.createdBy,
   });

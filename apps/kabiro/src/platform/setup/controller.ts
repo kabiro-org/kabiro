@@ -11,7 +11,7 @@ import {
 import { formatUuidV5 } from "#domain/schema-primitives";
 import { type createForgejoClient, ForgeConflictError } from "#forge/forge";
 import { CommandError } from "../../shared/command-error";
-import { commitProjectRegistrationIn, requireSystemManagerIn } from "../access/api";
+import { commitProjectRegistrationIn, requireSystemManagerIn } from "../access/authority";
 import { logFailure } from "../server/failure-log";
 import { starterFiles } from "./starter";
 

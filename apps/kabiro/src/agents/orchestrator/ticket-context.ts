@@ -32,24 +32,19 @@ export async function admittedTicketContext(
   ticketID: string | null,
 ) {
   if (!ticketID) return undefined;
-  const latestOf = (kinds: Array<"requirement" | "document">, name: string) =>
-    db
-      .select({ id: ticketRevision.id, content: ticketRevision.canonicalContent })
-      .from(ticketRevision)
-      .where(and(eq(ticketRevision.ticketId, ticket.id), inArray(ticketRevision.kind, kinds)))
-      .orderBy(desc(ticketRevision.ordinal))
-      .limit(1)
-      .as(name);
-  const [document, revision] = [
-    latestOf(["requirement", "document"], "document"),
-    latestOf(["requirement"], "revision"),
-  ];
-  const content = expression`COALESCE(${document.content},${revision.content})`;
+  const revision = db
+    .select({ id: ticketRevision.id, content: ticketRevision.canonicalContent })
+    .from(ticketRevision)
+    .where(and(eq(ticketRevision.ticketId, ticket.id), eq(ticketRevision.kind, "requirement")))
+    .orderBy(desc(ticketRevision.ordinal))
+    .limit(1)
+    .as("revision");
+  const content = expression`COALESCE(${ticket.currentContent},${revision.content})`;
   const [row] = await db
     .select({
       id: ticket.id,
       version: expression<number>`${ticket.version}::integer`,
-      documentId: document.id,
+      documentId: revision.id,
       title: expression<string>`left(${ticket.title},200)`,
       description: expression<string>`left(${ticket.description},10000)`,
       revisionId: revision.id,
@@ -58,7 +53,6 @@ export async function admittedTicketContext(
       truncated: expression<boolean>`length(${ticket.description})>10000 OR COALESCE(length(${content})>12000,false)`,
     })
     .from(ticket)
-    .leftJoinLateral(document, expression`true`)
     .leftJoinLateral(revision, expression`true`)
     .where(and(eq(ticket.id, ticketID), eq(ticket.projectId, projectID)));
   if (!row) throw new Error("Selected Ticket context unavailable");

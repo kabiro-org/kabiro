@@ -57,7 +57,6 @@ export type SeedProjectGraphOptions = {
 };
 
 const defaultUsage: OpenAIUsage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 };
-const textEncoder = new TextEncoder();
 
 export const uid = (): string => crypto.randomUUID();
 export const sha = (ch: string) => ch.repeat(40);
@@ -130,7 +129,7 @@ export async function approveTicketRequirement(
 ): Promise<string> {
   await sql`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by)
     VALUES(${revisionId},${ticketId},'requirement',${ordinal},${content},${sha256(content)},${userId})`;
-  await sql`UPDATE kabiro.ticket SET approved_requirement_revision_id=${revisionId},requirement_approved_by=${userId},requirement_approved_at=now() WHERE id=${ticketId}`;
+  await sql`UPDATE kabiro.ticket SET current_content=${content},approved_requirement_revision_id=${revisionId},requirement_approved_by=${userId},requirement_approved_at=now() WHERE id=${ticketId}`;
   return revisionId;
 }
 
@@ -397,15 +396,6 @@ const sseChunkStr = (
   created = 1,
 ) =>
   `data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta, finish_reason }], ...(usage && { usage }) })}\n\n`;
-
-export const sseChunk = (
-  id: string,
-  delta: Record<string, unknown>,
-  finish_reason: string | null = null,
-  usage?: OpenAIUsage,
-  model = "owned-stream",
-  created = 1,
-): Uint8Array => textEncoder.encode(sseChunkStr(id, delta, finish_reason, usage, model, created));
 
 export function chatCompletionResponse(
   stream: boolean | undefined,

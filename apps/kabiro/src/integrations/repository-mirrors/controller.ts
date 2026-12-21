@@ -13,7 +13,7 @@ import {
 import type { ForgeRepository } from "#forge/contracts";
 import { type createForgejoClient, ForgeHttpError } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
-import { requireSystemManagerIn } from "../../platform/access/api";
+import { requireSystemManagerIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 
 type Database = ReturnType<typeof createDatabase>;

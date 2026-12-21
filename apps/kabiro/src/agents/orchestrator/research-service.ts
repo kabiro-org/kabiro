@@ -1,8 +1,8 @@
-import { and, asc, desc, eq, gt, inArray, isNull, ne, notExists, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, ne, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
-import { epic, knowledgePage, ticket, ticketDependency, ticketRevision } from "#db/schema";
+import { epic, knowledgePage, ticket, ticketDependency } from "#db/schema";
 import { attachmentIDs } from "#domain/conversation";
 import { defineZodMcpTool, type MCPSourceTool } from "../../integrations/mcp/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
@@ -126,11 +126,10 @@ export async function searchResearch(
       })
       .from(sql`(SELECT 1) AS input_seed`),
   );
-  const newerRev = alias(ticketRevision, "newer_revision");
   const ticketScope = activeTicketWhere(projectID, source);
-  const [ticketVec, docVec, epicVec, kbVec] = [
-    sql`kabiro.research_vector(${ticket.title},${ticket.description})`,
-    sql`kabiro.research_vector(coalesce(${ticketRevision.meta}->>'title'::text, ${ticket.title}),${ticketRevision.canonicalContent})`,
+  const ticketBody = sql<string>`${ticket.description} || ' ' || coalesce(${ticket.currentContent}, '')`;
+  const [ticketVec, epicVec, kbVec] = [
+    sql`kabiro.research_vector(${ticket.title}, ${ticketBody})`,
     sql`kabiro.research_vector(${epic.title},${epic.description})`,
     sql`kabiro.research_vector(${knowledgePage.title},${knowledgePage.currentBody})`,
   ];
@@ -140,7 +139,7 @@ export async function searchResearch(
         source: sql<Source>`'ticket'::text`.as("source"),
         id: ticket.id,
         label: sql<string>`${ticket.title}`.as("label"),
-        body: sql<string>`${ticket.description}`.as("body"),
+        body: ticketBody.as("body"),
         updatedAt: ticket.updatedAt,
         vector: ticketVec.as("vector"),
       })
@@ -151,39 +150,6 @@ export async function searchResearch(
           ticketScope,
           sql<boolean>`(${ticketVec} @@ ${input.q} OR lower(${ticket.title}) % ${input.text} OR lower(${ticket.title})=${input.text} OR 'tck-'||left(replace(${ticket.id}::text,'-',''),6)=${input.text} OR ${ticket.id}::text=${input.text})`,
         ),
-      )
-      .unionAll(
-        db
-          .select({
-            source: sql<Source>`'ticket'::text`.as("source"),
-            id: ticket.id,
-            label: ticket.title,
-            body: ticketRevision.canonicalContent,
-            updatedAt: ticket.updatedAt,
-            vector: docVec.as("vector"),
-          })
-          .from(ticketRevision)
-          .innerJoin(ticket, eq(ticket.id, ticketRevision.ticketId))
-          .crossJoin(input)
-          .where(
-            and(
-              ticketScope,
-              inArray(ticketRevision.kind, ["document", "requirement"]),
-              sql<boolean>`${docVec} @@ ${input.q}`,
-              notExists(
-                db
-                  .select({ id: newerRev.id })
-                  .from(newerRev)
-                  .where(
-                    and(
-                      eq(newerRev.ticketId, ticket.id),
-                      inArray(newerRev.kind, ["document", "requirement"]),
-                      gt(newerRev.ordinal, ticketRevision.ordinal),
-                    ),
-                  ),
-              ),
-            ),
-          ),
       )
       .unionAll(
         db
@@ -228,31 +194,17 @@ export async function searchResearch(
       ),
   );
   const rank = sql<number>`(CASE WHEN lower(${candidates.label})=${input.text} OR ${candidates.id}::text=${input.text} OR 'tck-'||left(replace(${candidates.id}::text,'-',''),6)=${input.text} THEN 10 ELSE 0 END + ts_rank_cd(${candidates.vector},${input.q}) + similarity(lower(${candidates.label}),${input.text}))`;
-  const ranked = db.$with("ranked").as(
-    db
-      .selectDistinctOn([candidates.source, candidates.id], {
-        source: candidates.source,
-        id: candidates.id,
-        label: candidates.label,
-        body: candidates.body,
-        updatedAt: candidates.updatedAt,
-        rank: rank.as("rank"),
-      })
-      .from(candidates)
-      .crossJoin(input)
-      .orderBy(asc(candidates.source), asc(candidates.id), desc(rank)),
-  );
-  const searchInput = db.select({ q: input.q }).from(input);
   const rows = await db
-    .with(input, candidates, ranked)
+    .with(input, candidates)
     .select({
-      source: ranked.source,
-      id: ranked.id,
-      label: ranked.label,
-      excerpt: sql<string>`replace(replace(ts_headline('simple',${ranked.body},(${searchInput}),'MaxWords=60,MinWords=10,MaxFragments=1'),'<b>',''),'</b>','')`,
+      source: candidates.source,
+      id: candidates.id,
+      label: candidates.label,
+      excerpt: sql<string>`replace(replace(ts_headline('simple',${candidates.body},${input.q},'MaxWords=60,MinWords=10,MaxFragments=1'),'<b>',''),'</b>','')`,
     })
-    .from(ranked)
-    .orderBy(desc(ranked.rank), desc(ranked.updatedAt), asc(ranked.id))
+    .from(candidates)
+    .crossJoin(input)
+    .orderBy(desc(rank), desc(candidates.updatedAt), asc(candidates.id))
     .limit(8);
   return rows.map((row) => researchHit.parse({ ...row, excerpt: row.excerpt.slice(0, 1200) }));
 }
@@ -270,17 +222,6 @@ export async function readResearch(
   await projectAuthorityIn(database.db, userID, projectID);
   const db = database.db;
   const ticketScope = activeTicketWhere(projectID);
-  const latestRev = db
-    .select({ body: ticketRevision.canonicalContent })
-    .from(ticketRevision)
-    .where(
-      and(
-        eq(ticketRevision.ticketId, ticket.id),
-        inArray(ticketRevision.kind, ["document", "requirement"]),
-      ),
-    )
-    .orderBy(desc(ticketRevision.ordinal))
-    .limit(1);
   const [row] =
     source === "ticket"
       ? await db
@@ -288,7 +229,7 @@ export async function readResearch(
             id: ticket.id,
             label: ticket.title,
             version: ticket.version,
-            body: sql<string>`${ticket.description} || E'\n' || coalesce((${latestRev}),'')`,
+            body: sql<string>`${ticket.description} || E'\n' || coalesce(${ticket.currentContent}, '')`,
           })
           .from(ticket)
           .where(and(eq(ticket.id, id), ticketScope))

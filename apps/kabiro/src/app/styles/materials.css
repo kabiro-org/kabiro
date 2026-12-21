@@ -1,7 +1,6 @@
 /* Central Apple Liquid Glass Material & Interactive Motion System. */
 :root[data-theme-switching="true"],
 :root[data-theme-switching="true"] [data-background] {
-  --duration-hitstop: 0s;
   --duration-fast: 0s;
   --duration-normal: 0s;
 }
@@ -12,46 +11,6 @@
     translate: 0 -6px;
     scale: 0.96;
   }
-}
-@keyframes glass-impact-ring {
-  0% {
-    scale: 0.95;
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--impact-color) 40%, transparent);
-  }
-  45% {
-    scale: 1.04;
-    box-shadow: 0 0 0 5px color-mix(in srgb, var(--impact-color) 23%, transparent);
-  }
-  100% {
-    scale: 1;
-    box-shadow: 0 0 0 0 transparent;
-  }
-}
-@keyframes glass-impact-danger {
-  0%,
-  100% {
-    translate: 0 0;
-    box-shadow: 0 0 0 0 transparent;
-  }
-  30% {
-    translate: -2px 0;
-    box-shadow: 0 0 0 4px color-mix(in srgb, var(--color-danger) 24%, transparent);
-  }
-  65% {
-    translate: 2px 0;
-  }
-}
-
-[data-impact="success"] {
-  --impact-color: var(--color-success);
-  animation: glass-impact-ring calc(var(--duration-hitstop) * 2.5) var(--ease-glass-spring);
-}
-[data-impact="accent"] {
-  --impact-color: var(--color-river-deep);
-  animation: glass-impact-ring calc(var(--duration-hitstop) * 2.2) var(--ease-glass-spring);
-}
-[data-impact="danger"] {
-  animation: glass-impact-danger calc(var(--duration-hitstop) * 2.5) var(--ease-standard);
 }
 [data-exiting="true"] {
   @apply pointer-events-none scale-[0.96] opacity-0 transition-[opacity,scale] duration-[110ms] ease-standard motion-reduce:scale-100 motion-reduce:duration-[1ms];
@@ -205,10 +164,5 @@
 @media (prefers-reduced-transparency: reduce) {
   dialog::backdrop {
     backdrop-filter: none;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  [data-impact] {
-    animation: none;
   }
 }

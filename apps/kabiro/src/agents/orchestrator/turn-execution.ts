@@ -20,7 +20,7 @@ import {
 import { createAttachmentTools } from "../../planning/attachments/api";
 import type { codeReadInput } from "../../planning/knowledge/contracts";
 import { readPreviousTechnicalDesign } from "../../planning/technical-design/api";
-import { canDevelopIn, projectDevelopmentAuthorityIn } from "../../platform/access/api";
+import { canDevelopIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { recordedModelUsage } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import {

@@ -4,7 +4,7 @@ import { notifyInvalidation } from "#db/invalidation";
 import { project as projectTable } from "#db/schema";
 import type { WikiGenerationProgress, WikiPageSnapshot } from "#domain/knowledge";
 import type { createForgejoClient } from "#forge/forge";
-import { projectDevelopmentAuthorityIn } from "../../platform/access/api";
+import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import {
   findReadableCodePaths,

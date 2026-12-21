@@ -5,7 +5,7 @@ import type { DbExecutor } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import { knowledgePage } from "#db/schema";
 import { knowledgeEditInput, movePageOrder } from "#domain/knowledge";
-import { canDevelopIn, projectDevelopmentAuthorityIn } from "../../platform/access/api";
+import { canDevelopIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { moveKnowledgePageInput } from "../board/contracts";

@@ -62,7 +62,7 @@ export type RequirementRevision = {
 };
 
 export type TicketDocumentRevision = RequirementRevision & {
-  kind?: "requirement" | "document" | undefined;
+  kind?: "requirement" | undefined;
   title: string;
   description: string;
   requirementRevisionId: string | null;
@@ -96,8 +96,10 @@ export type TicketDetail = {
     convertedToEpicId: string | null;
     title: string;
     description: string;
+    currentContent?: string | null | undefined;
     state: "inbox" | "backlog" | "ready" | "in-progress" | "cancelled" | "done";
     version: number;
+    updatedAt?: string | undefined;
     trashedAt?: string | undefined;
   };
   documentRevisions: TicketDocumentRevision[];

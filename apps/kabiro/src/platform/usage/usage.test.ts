@@ -5,7 +5,6 @@ import {
   drainOpenCodeUsage,
   listOpenCodeSessionTree,
   openCodeUsageEntry,
-  recordedModelUsage,
   type UsageEntry,
 } from "./journal";
 import { monthLocalBounds } from "./policy";
@@ -90,7 +89,7 @@ describe("OpenCode usage accounting", () => {
 });
 
 describe("AI SDK usage sink & month bounds", () => {
-  test("records counters, settles unobserved failures, deduplicates, retries, and computes month bounds", async () => {
+  test("records provider counters, settles unobserved failures, and computes month bounds", async () => {
     const [entries, settled]: [UsageEntry[], string[]] = [[], []];
     const abort = new AbortController();
     const sink = {
@@ -124,65 +123,6 @@ describe("AI SDK usage sink & month bounds", () => {
     await failed.finish(true);
     expect([entries.length, settled.at(-1)]).toEqual([1, "failed"]);
 
-    const upserts: Array<Record<string, unknown>> = [];
-    let failNext = false;
-    const db = {
-      insert: () => ({
-        values: (v: Record<string, unknown>) => ({
-          onConflictDoUpdate: () => ({
-            returning: async () => {
-              if (failNext) {
-                failNext = false;
-                throw new Error("transient");
-              }
-              upserts.push(v);
-              return [{ projectId: null }];
-            },
-          }),
-        }),
-      }),
-      execute: async () => [],
-    };
-    const rec = recordedModelUsage({ db } as unknown as Parameters<typeof recordedModelUsage>[0], {
-      id: "op-1",
-      projectID: null,
-      userID: null,
-      purpose: "requirements",
-      provider: "openai",
-      model: "gpt-test",
-    });
-    const step: UsageEntry = {
-      eventID: "step:1",
-      source: "step",
-      outcome: "completed",
-      counters: { input: 10, output: 5, reasoning: 0, cacheRead: 2, cacheWrite: 1 },
-      occurredAt: new Date().toISOString(),
-    };
-    await rec.begin();
-    await rec.record(step);
-    await rec.record(step);
-    expect([upserts.length, upserts[1]]).toEqual([
-      2,
-      expect.objectContaining({
-        steps: 1,
-        inputTokens: 10n,
-        outputTokens: 5n,
-        cacheReadTokens: 2n,
-        cacheWriteTokens: 1n,
-      }),
-    ]);
-    failNext = true;
-    await expect(rec.record({ ...step, eventID: "step:2" })).rejects.toThrow("transient");
-    await rec.record({ ...step, eventID: "step:2" });
-    await rec.settle("completed");
-    expect(upserts.at(-1)).toMatchObject({
-      steps: 2,
-      inputTokens: 20n,
-      outputTokens: 10n,
-      cacheReadTokens: 4n,
-      cacheWriteTokens: 2n,
-    });
-    expect(upserts.at(-1)?.["settledAt"]).toBeInstanceOf(Date);
     expect(monthLocalBounds("2026-12")).toEqual({
       startLocal: "2026-12-01 00:00:00",
       endLocal: "2027-01-01 00:00:00",

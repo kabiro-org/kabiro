@@ -6,7 +6,7 @@ import {
 } from "#db/invalidation";
 import { project } from "#db/schema";
 import { desktopBackgroundKeys } from "#domain/interface";
-import { commitProjectRegistrationIn } from "../../platform/access/api";
+import { commitProjectRegistrationIn } from "../../platform/access/authority";
 
 const projectFields = {
   id: project.id,

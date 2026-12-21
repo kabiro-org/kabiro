@@ -59,8 +59,11 @@ export function createTicketDraft({ props: p }: { props: TicketWorkspaceProps })
     p.current.proposal?.base.version === p.current.ticket.version ? p.current.proposal : undefined;
   const currentDocument = () => p.current.documentRevisions[0];
   const originalReq = (): RequirementContent => {
+    const raw = p.current.ticket.currentContent;
+    const fromCurrent = raw ? parseRequirement({ canonicalContent: raw }) : undefined;
     const doc = currentDocument();
     return (
+      fromCurrent ??
       (doc ? parseRequirement(doc) : p.latestRequirement) ?? {
         summary: p.current.ticket.description,
         acceptanceCriteria: [],
@@ -169,9 +172,7 @@ export function createTicketDraft({ props: p }: { props: TicketWorkspaceProps })
   function handleUnsaved(subBase: Base, wasEditing: boolean, isProposal: boolean) {
     if (isProposal) return autosave.setPhase(wasEditing ? "dirty" : "idle");
     const live = untrack(liveBase);
-    const conflict =
-      subBase.expectedVersion !== live.expectedVersion ||
-      subBase.expectedDocumentId !== live.expectedDocumentId;
+    const conflict = subBase.expectedVersion !== live.expectedVersion;
     autosave.setPhase(
       conflict ? "conflict" : "dirty",
       t(conflict ? "tickets.saveConflictError" : "tickets.saveFailedError"),
