@@ -34,7 +34,6 @@ const makeWs = (over: Partial<TicketWorkspaceProps> = {}): TicketWorkspaceProps 
       technicalDesignPresent: false,
       technicalPlanningPending: false,
     },
-    ticketReference: "BILL-1",
     latestRevision: { id: "rev-1", ordinal: 1, canonicalContent: "{}", contentDigest: "d-1" },
     pending: false,
     epics: [],

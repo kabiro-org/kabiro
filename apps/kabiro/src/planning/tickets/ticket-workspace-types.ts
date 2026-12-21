@@ -3,7 +3,6 @@ import type { DeliveryBlock, TicketBoardInput } from "#domain/interface";
 import type { RequirementContent, TechnicalDesignContent } from "#domain/requirement";
 import type { PrerequisiteView } from "#domain/ticket";
 import type { AgentMessage, AgentTodoItem } from "../../agents/agent/contracts";
-import type { StudioWindowChrome } from "../../app/ui/workspace-chrome";
 import type { DeliveryView, TicketDeliverySummary } from "../../coding/delivery/contracts";
 import { type Epic, requirementContent } from "../projects/contracts";
 import type {
@@ -23,6 +22,7 @@ type TicketDependencyPickerProps = {
 
 export type TicketView = {
   id: string;
+  projectId?: string | undefined;
   title: string;
   description: string;
   currentContent?: string | null | undefined;
@@ -45,9 +45,6 @@ export type TicketDocumentRevisionView = Omit<TicketDocumentRevision, "author"> 
 };
 
 export type TicketWorkspaceProps = {
-  windowChrome?: StudioWindowChrome | undefined;
-  projectID?: string | undefined;
-  people?: JSX.Element;
   feedbackID?: string | undefined;
   current: {
     ticket: TicketView;
@@ -59,7 +56,6 @@ export type TicketWorkspaceProps = {
     technicalDesignPresent?: boolean | undefined;
     technicalPlanningPending?: boolean | undefined;
   };
-  ticketReference: string;
   change?: TicketDeliverySummary | undefined;
   delivery?: DeliveryView | undefined;
   deliveryBlock?: DeliveryBlock | undefined;

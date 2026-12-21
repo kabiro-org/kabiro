@@ -5,14 +5,12 @@ import {
   resolveLocalConnectContext,
   type TicketDetail,
   useDesktopShell,
-  useStudioWindowChrome,
 } from "../app/desktop/desktop-space-state";
 import { latestAgentToolActivity } from "../app/desktop/kabiro-agent-state";
 import { t } from "../app/i18n/client";
 import { isUuid } from "../app/navigation/params";
 import { definePanel } from "../app/ui/feedback";
 import { openLocalConnect } from "../coding/workspace/client";
-import { TicketAttentionControls } from "../planning/inbox/ticket-people";
 import { ticketReference } from "../planning/projects/contracts";
 import { UnavailableRouteView } from "./$";
 
@@ -22,7 +20,6 @@ const TicketWorkspace = definePanel(
 
 function MountedTicketWorkspace(props: { current: () => TicketDetail }) {
   const s = useDesktopShell();
-  const windowChrome = useStudioWindowChrome();
   const { project, ticket: ticketCmd, coding, conversation, runtime, space } = s.commands;
   const tk = () => props.current().ticket;
   const change = () => s.presentation.selectedChange();
@@ -38,13 +35,6 @@ function MountedTicketWorkspace(props: { current: () => TicketDetail }) {
 
   return (
     <TicketWorkspace
-      windowChrome={windowChrome()}
-      projectID={tk().projectId}
-      people={
-        <Show when={!tk().trashedAt && !tk().convertedToEpicId}>
-          <TicketAttentionControls ticketID={tk().id} projectID={tk().projectId} />
-        </Show>
-      }
       feedbackID={s.inbox.feedbackID()}
       drafts={s.ticketDrafts}
       current={props.current()}
@@ -53,7 +43,6 @@ function MountedTicketWorkspace(props: { current: () => TicketDetail }) {
       awaitingAnswer={s.presentation.ticketClarificationAction().question && sameChat()}
       interviewActive={s.presentation.isInterviewActive(tk().id)}
       chatSplitOpen={s.windowState.layout().split && s.windowState.hasPane("chat")}
-      ticketReference={ticketReference(tk().id)}
       change={change()}
       delivery={s.delivery()}
       deliveryBlock={s.agentState.deliveryBlockFor(change())}

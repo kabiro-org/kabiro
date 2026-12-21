@@ -192,7 +192,6 @@ export function TicketSecondaryActions(props: {
 
   return (
     <div class="ticket-secondary-actions relative flex items-center gap-1">
-      {ws().people}
       <Menu open={menuOpen()} onOpenChange={setMenuOpen}>
         <MenuTrigger
           class="workspace-action workspace-menu-trigger"

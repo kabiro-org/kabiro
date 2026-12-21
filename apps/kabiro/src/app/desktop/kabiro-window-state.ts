@@ -362,6 +362,7 @@ export function createKabiroNavigation(deps: {
     | "projectSetup"
   >;
   agentState: Pick<ReturnType<typeof createKabiroAgentState>, "resetAgentView">;
+  routeView: Accessor<KabiroRouteView | undefined>;
   abortInboxNav: () => void;
   setInboxFeedbackID: (value: string | undefined) => void;
   refreshTicketDetail: (ticketID?: string) => Promise<TicketDetail | undefined>;
@@ -394,9 +395,12 @@ export function createKabiroNavigation(deps: {
     beside?: boolean,
   ): Promise<void> | undefined => {
     let navResult: Promise<void> | undefined;
+    const sameRoute = !target || deps.routeView() === target.view;
     const enter = () => {
-      panes.clearActive();
-      windowState.openStageTab(space);
+      if (sameRoute || beside) {
+        panes.clearActive();
+        windowState.openStageTab(space);
+      }
       if (target) navResult = deps.navigateTo(target) ?? undefined;
     };
     if (beside !== undefined) windowState.openDocumentPane(enter, { beside, space });

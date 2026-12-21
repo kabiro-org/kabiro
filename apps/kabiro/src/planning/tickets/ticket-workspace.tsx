@@ -1,5 +1,6 @@
 import { createMemo, createSignal, For, Show, untrack } from "solid-js";
 import { pendingReviewThreads } from "#domain/review";
+import { useStudioWindowChrome } from "../../app/desktop/desktop-space-state";
 import { formatDateTime, t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Feedback, SaveFeedback } from "../../app/ui/feedback";
@@ -22,7 +23,9 @@ import { type ReviewActions, ReviewPanel } from "../../coding/review/panel";
 import { buildCriteriaMatrix } from "../../coding/review/panel-state";
 import { DocumentSaveAlert } from "../document-save-alert";
 import { DocumentEditor } from "../editor/markdown-editor";
+import { TicketAttentionControls } from "../inbox/ticket-people";
 import { readSessionText, scopedSignal, writeSessionText } from "../local-draft";
+import { ticketReference } from "../projects/contracts";
 import { localizeBoardStatus } from "./ticket-board";
 import { TicketBuildStatusCard, TicketDocumentHeader } from "./ticket-document-header";
 import { TechnicalDesignSections } from "./ticket-planning";
@@ -56,6 +59,7 @@ export const TicketWorkspace = (props: TicketWorkspaceProps) => (
 );
 
 function TicketDocument(props: TicketWorkspaceProps) {
+  const windowChrome = useStudioWindowChrome();
   let documentElement: HTMLElement | undefined;
   let bodyEditorElement: HTMLElement | undefined;
   const uploading = useAttachmentPending();
@@ -78,7 +82,7 @@ function TicketDocument(props: TicketWorkspaceProps) {
   );
   const review = useReviewFeedback({
     changeID: () => (reviewEligible() ? (props.change?.id ?? "") : ""),
-    projectID: () => props.projectID,
+    projectID: () => props.current.ticket.projectId,
     active: () => Boolean(props.active && reviewEligible()),
     readOnly: reviewReadOnly,
     scope: () => `${props.userID ?? ""}:${props.change?.id ?? ""}`,
@@ -274,10 +278,16 @@ function TicketDocument(props: TicketWorkspaceProps) {
     model().waitingForDeveloperPublish
       ? t("tickets.reviewReadyForDeveloper")
       : status().clarificationStatus;
+  const hasPeople = () =>
+    Boolean(
+      props.current.ticket.projectId &&
+        !props.current.ticket.trashedAt &&
+        !props.current.ticket.convertedToEpicId,
+    );
   const showMenu = () =>
     !props.current.ticket.convertedToEpicId ||
     versions().length > 1 ||
-    Boolean(props.people) ||
+    hasPeople() ||
     model().secondaryMenuActions.length > 0;
   const widthClass = () =>
     activeTab() === "code"
@@ -289,9 +299,9 @@ function TicketDocument(props: TicketWorkspaceProps) {
   return (
     <div class="col-span-full flex h-full min-h-0 min-w-0 flex-col">
       <WindowChromeBar
-        draggable={props.windowChrome?.draggable}
-        onDragStart={props.windowChrome?.onDragStart}
-        onContextMenu={props.windowChrome?.onContextMenu}
+        draggable={windowChrome()?.draggable}
+        onDragStart={windowChrome()?.onDragStart}
+        onContextMenu={windowChrome()?.onContextMenu}
         start={
           <span class="inline-flex min-w-0 items-center gap-1.5">
             <span
@@ -301,7 +311,7 @@ function TicketDocument(props: TicketWorkspaceProps) {
               <Icon name="ticket" />
             </span>
             <strong class="desktop-pane-title flex-none font-mono text-xs font-semibold text-ink">
-              {props.ticketReference}
+              {ticketReference(props.current.ticket.id)}
             </strong>
             <Show when={tabs().length <= 1}>
               <span class="hidden text-xs text-ink-faint md:inline" aria-hidden="true">
@@ -400,6 +410,14 @@ function TicketDocument(props: TicketWorkspaceProps) {
               </button>
             </Show>
             <Show when={showMenu()}>
+              <Show when={hasPeople() ? props.current.ticket.projectId : undefined}>
+                {(projectID) => (
+                  <TicketAttentionControls
+                    ticketID={props.current.ticket.id}
+                    projectID={projectID()}
+                  />
+                )}
+              </Show>
               <TicketSecondaryActions
                 workspace={props}
                 compactActions={model().secondaryMenuActions}
@@ -465,9 +483,9 @@ function TicketDocument(props: TicketWorkspaceProps) {
             hasActions={Boolean(
               model().chromePrimaryAction || status().buildStatus || statusPill() || showMenu(),
             )}
-            onSwap={props.windowChrome?.onSwap}
-            onClose={props.windowChrome?.onClose}
-            closeLabel={props.windowChrome?.closeLabel}
+            onSwap={windowChrome()?.onSwap}
+            onClose={windowChrome()?.onClose}
+            closeLabel={windowChrome()?.closeLabel}
           />
         }
       />

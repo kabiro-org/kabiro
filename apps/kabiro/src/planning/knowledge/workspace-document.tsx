@@ -13,20 +13,21 @@ import {
   WindowControlCluster,
 } from "../../app/ui/workspace-chrome";
 import { VoiceInputButton, type VoiceInputHandle } from "../../integrations/voice/voice-input";
+import { rpc } from "../../platform/rpc/client";
 import { DocumentSaveAlert } from "../document-save-alert";
 import type { DocumentEditor as DocumentEditorHandle } from "../editor/client";
 import { DocumentEditor, DocumentTitle } from "../editor/markdown-editor";
 import { MarkdownReader } from "../editor/markdown-reader";
 import { endSentence, scopedSignal } from "../local-draft";
 import type { KnowledgeDraft } from "./draft";
-import type { KnowledgeWorkspaceProps } from "./knowledge-workspace";
+import type { KnowledgeDocumentHost } from "./knowledge-workspace";
 import { repositoryLink } from "./source-link";
 
 const PAGE_MENU_ITEM =
   "flex w-full items-center gap-2 rounded-menu-item px-2 py-1.5 text-left text-sm hover:bg-chrome-hover [&>svg]:size-4! [&>svg]:flex-none";
 
 export function WikiChromeBar(props: {
-  workspace: KnowledgeWorkspaceProps;
+  workspace: KnowledgeDocumentHost;
   windowChrome?: StudioWindowChrome | undefined;
   documentKey: string;
   draft?: KnowledgeDraft | undefined;
@@ -50,7 +51,7 @@ export function WikiChromeBar(props: {
       sourcesOpen() && props.workspace.canDevelop && props.workspace.selectedPage
         ? props.workspace.selectedPage.id
         : undefined,
-    fetch: (pageID) => props.workspace.onSources(pageID),
+    fetch: async (pageID) => (await rpc.getKnowledgeSources(pageID)).citations,
     fallbackError: t("knowledge.wikiSourcesLoadFailed"),
   });
   const isEditable = () => Boolean(!props.workspace.openDocument && props.workspace.selectedPage);
@@ -268,7 +269,7 @@ export function WikiChromeBar(props: {
 }
 
 export function WorkspaceDocument(props: {
-  workspace: KnowledgeWorkspaceProps;
+  workspace: KnowledgeDocumentHost;
   documentKey: string;
   draft?: KnowledgeDraft | undefined;
   validationHint?: string | undefined;

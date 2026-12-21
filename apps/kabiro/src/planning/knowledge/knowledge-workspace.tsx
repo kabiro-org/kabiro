@@ -1,14 +1,15 @@
 import { createSignal, onCleanup, Show, untrack } from "solid-js";
 import { withoutRepeatedTitle } from "#domain/knowledge";
+import { useDesktopShell, useStudioWindowChrome } from "../../app/desktop/desktop-space-state";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
-import type { StudioWindowChrome } from "../../app/ui/workspace-chrome";
 import {
   createWorkspaceNavigation,
   WorkspaceNavigationToggle,
 } from "../../app/ui/workspace-navigation";
 import type { VoiceInputHandle } from "../../integrations/voice/voice-input";
+import { rpc } from "../../platform/rpc/client";
 import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
 import { createAutosave, type DocumentSavePhase, removeLocalDraft } from "../document-draft";
@@ -17,11 +18,8 @@ import { writeLocalDraft } from "../local-draft";
 import type {
   KnowledgeGeneration,
   KnowledgePage,
-  KnowledgePageOutline,
   KnowledgeSave,
-  KnowledgeSearchResult,
   OpenRepositoryDocument,
-  RepositoryDocument,
 } from "./contracts";
 import {
   acknowledgeDraft,
@@ -36,51 +34,118 @@ import {
   wikiGenerationProgress,
 } from "./draft";
 import { KnowledgeTree, type PageMove } from "./page-tree";
+import { repositoryBrowserURL } from "./source-link";
+import { createKnowledgeState } from "./state";
 import { WikiSearch } from "./wiki-search";
 import { WikiChromeBar, WorkspaceDocument } from "./workspace-document";
 
 const isActiveGen = (g: KnowledgeGeneration | undefined) =>
   g?.state === "pending" || g?.state === "running";
 
-export type KnowledgeWorkspaceProps = {
-  windowChrome?: StudioWindowChrome | undefined;
-  pages: KnowledgePageOutline[];
-  selectedPage?: KnowledgePage | undefined;
-  loading: boolean;
-  documents: RepositoryDocument[];
-  openDocument?: OpenRepositoryDocument | undefined;
-  generation?: KnowledgeGeneration | undefined;
-  searchResults: KnowledgeSearchResult[];
-  searchQuery: string;
-  pending: boolean;
-  projectID: string;
-  userID: string;
-  repositoryURL: string;
-  canDevelop: boolean;
-  drafts: Map<string, KnowledgeDraft>;
-  onSelectPage(pageID: string): void;
-  onOpenDocument(path: string): void;
-  onLoadDocuments?: (() => Promise<void>) | undefined;
-  onGenerate(): void;
-  onSearch(query: string): Promise<"found" | "failed" | "superseded">;
-  onSavePage(
-    pageId: string,
-    expectedVersion: number,
-    title: string,
-    body: string,
-  ): Promise<KnowledgeSave>;
-  onSources(pageID: string): Promise<Array<{ path: string; commitSha: string }>>;
-  onArchive(): void;
-  onMove(move: PageMove): Promise<void>;
+export type KnowledgeDocumentHost = {
+  readonly projectID: string;
+  readonly repositoryURL: string;
+  readonly canDevelop: boolean;
+  readonly pending: boolean;
+  readonly selectedPage: KnowledgePage | undefined;
+  readonly openDocument: OpenRepositoryDocument | undefined;
+  readonly generation: KnowledgeGeneration | undefined;
   onOpenIDE(): void;
-  onCreateTicketFromSelection?: ((selectedText: string, pageTitle?: string) => void) | undefined;
+  onGenerate(): void;
+  onArchive(): void;
+  onCreateTicketFromSelection(selectedText: string, pageTitle?: string): void;
 };
 
-export function KnowledgeWorkspace(props: KnowledgeWorkspaceProps) {
-  const draftStore = untrack(() => props.drafts);
-  const hasPublished = () => props.pages.some((p) => p.state === "active");
+export function KnowledgeWorkspace(props: { projectID: string }) {
+  const {
+    bootstrap,
+    board,
+    permissions,
+    pending,
+    mutate,
+    setError,
+    routePageID,
+    nav,
+    commands: { project, space },
+  } = useDesktopShell();
+  const windowChrome = useStudioWindowChrome();
+  const knowledge = createKnowledgeState({
+    projectID: () => props.projectID,
+    pageID: routePageID,
+    canDevelop: permissions.canDevelopProject,
+    mutate,
+    onError: setError,
+  });
+
+  const userID = bootstrap.session.user.id;
+  const canDevelop = () => permissions.canDevelopProject();
+  const pages = () => knowledge.pages() ?? [];
+  const selectedPage = () => knowledge.page();
+  const openDocument = () => knowledge.document();
+  const generation = () => knowledge.generation();
+  const repositoryURL = () =>
+    repositoryBrowserURL(board.selectedProject()?.repositoryUrl ?? "", bootstrap.forgeOrigins) ??
+    "";
+  const selectPage = (pageID: string) => {
+    knowledge.clearDocument();
+    void nav.navigateTo({ view: "knowledge", projectID: props.projectID, pageID });
+  };
+  const openDoc = async (path: string) => {
+    if (await knowledge.openDocument(path))
+      void nav.navigateTo({ view: "knowledge", projectID: props.projectID });
+  };
+  const triggerGenerate = () => void mutate(knowledge.generate);
+  const triggerArchive = async () => {
+    if (await knowledge.archive())
+      void nav.navigateTo({ view: "knowledge", projectID: props.projectID });
+  };
+  const movePage = async (input: PageMove) => {
+    const page = pages().find((e) => e.id === input.pageId);
+    if (!page || !props.projectID) throw new Error(t("desktop.wikiPageNotFound"));
+    await rpc.movePlanningKnowledgePage({
+      ...input,
+      projectId: props.projectID,
+      expectedVersion: page.version,
+    });
+    await Promise.all([knowledge.outlineQuery.reload(), knowledge.pageQuery.reload()]);
+  };
+  const createTicketFromSelection = (text: string, pageTitle?: string) => {
+    const firstLine = (
+      text
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .find(Boolean) ?? text.trim()
+    )
+      .replace(/^[-*•#>\d.\s[\]xX]+/, "")
+      .trim()
+      .slice(0, 140);
+    const body = pageTitle
+      ? `${text.trim()}\n\n${t("desktop.createdFromWiki", { pageTitle })}`
+      : text.trim();
+    project.openTicketDraft({
+      id: crypto.randomUUID(),
+      title: firstLine || t("desktop.followUpFromWiki"),
+      description: body.slice(0, 10_000),
+    });
+  };
+  const docHost = (): KnowledgeDocumentHost => ({
+    projectID: props.projectID,
+    repositoryURL: repositoryURL(),
+    canDevelop: canDevelop(),
+    pending: pending(),
+    selectedPage: selectedPage(),
+    openDocument: openDocument(),
+    generation: generation(),
+    onOpenIDE: () => void space.openPersonalIDE(false),
+    onGenerate: triggerGenerate,
+    onArchive: () => void triggerArchive(),
+    onCreateTicketFromSelection: createTicketFromSelection,
+  });
+
+  const draftStore = knowledge.drafts;
+  const hasPublished = () => pages().some((p) => p.state === "active");
   const documentKey = () =>
-    `${props.userID}:${props.projectID}:${props.openDocument ? `document:${props.openDocument.path}` : `page:${props.selectedPage?.id ?? "none"}`}`;
+    `${userID}:${props.projectID}:${openDocument() ? `document:${openDocument()?.path}` : `page:${selectedPage()?.id ?? "none"}`}`;
   const [draft, setDraft] = createSignal<KnowledgeDraft | undefined>();
   const [searchOpen, setSearchOpen] = createSignal(false);
   const [linkNotice, setLinkNotice] = createSignal("");
@@ -94,7 +159,7 @@ export function KnowledgeWorkspace(props: KnowledgeWorkspaceProps) {
   const canSave = (cur: KnowledgeDraft | undefined) =>
     Boolean(
       cur &&
-        !props.openDocument &&
+        !openDocument() &&
         !cur.conflict &&
         draftDirty(cur) &&
         cur.title.trim() &&
@@ -153,11 +218,11 @@ export function KnowledgeWorkspace(props: KnowledgeWorkspaceProps) {
     let reschedule = false;
     await autosave.run(key, cur, async () => {
       try {
-        const saved = await props.onSavePage(cur.base.id, cur.base.version, cur.title, cur.body);
+        const saved = await knowledge.save(cur.base.id, cur.base.version, cur.title, cur.body);
         reschedule = settleSave(key, saved);
       } catch (cause) {
         if (activeKey !== key) return;
-        const [snap, latest] = [readySnap(props.selectedPage), untrack(draft)];
+        const [snap, latest] = [readySnap(selectedPage()), untrack(draft)];
         commitDraft(
           key,
           snap && latest ? reconcileDraft(latest, snap) : latest,
@@ -181,7 +246,7 @@ export function KnowledgeWorkspace(props: KnowledgeWorkspaceProps) {
   });
   const validationHint = () => {
     const cur = draft();
-    if (!cur || props.openDocument) return "";
+    if (!cur || openDocument()) return "";
     const [noTitle, noBody] = [!cur.title.trim(), !cur.body.trim()];
     return noTitle && noBody
       ? t("knowledge.wikiValidationTitleAndBodyRequired")
@@ -217,7 +282,7 @@ export function KnowledgeWorkspace(props: KnowledgeWorkspaceProps) {
   }
 
   createChangeEffect(
-    () => [documentKey(), props.openDocument, readySnap(props.selectedPage)] as const,
+    () => [documentKey(), openDocument(), readySnap(selectedPage())] as const,
     ([key, openDoc, incoming]) => {
       if (key !== activeKey) {
         autosave.cancel();
@@ -235,10 +300,10 @@ export function KnowledgeWorkspace(props: KnowledgeWorkspaceProps) {
   function navigateWiki(href: string) {
     const slug = /^#wiki\/([a-z0-9-]+)$/.exec(href)?.[1];
     if (!slug) return false;
-    const page = props.pages.find((p) => p.slug === slug && p.state === "active");
+    const page = pages().find((p) => p.slug === slug && p.state === "active");
     if (page) {
       setLinkNotice("");
-      props.onSelectPage(page.id);
+      selectPage(page.id);
     } else setLinkNotice(t("knowledge.wikiPageUnavailable"));
     return true;
   }
@@ -249,8 +314,8 @@ export function KnowledgeWorkspace(props: KnowledgeWorkspaceProps) {
       class="wiki-workspace-container workspace-navigation-container relative col-span-full flex h-full min-h-0 min-w-0 flex-col @max-[760px]/workspace:[&_.workspace-navigation-trigger]:inline-flex"
     >
       <WikiChromeBar
-        workspace={props}
-        windowChrome={props.windowChrome}
+        workspace={docHost()}
+        windowChrome={windowChrome()}
         documentKey={documentKey()}
         draft={draft()}
         dirty={dirty()}
@@ -278,49 +343,49 @@ export function KnowledgeWorkspace(props: KnowledgeWorkspaceProps) {
         >
           <KnowledgeTree
             projectID={props.projectID}
-            pages={props.pages}
-            documents={props.canDevelop ? props.documents : []}
-            canDevelop={props.canDevelop}
+            pages={pages()}
+            documents={canDevelop() ? knowledge.documents() : []}
+            canDevelop={canDevelop()}
             onSearch={() => {
               navigation.close();
               setSearchOpen(true);
             }}
-            selectedPageID={props.selectedPage?.id}
-            selectedDocumentPath={props.openDocument?.path}
+            selectedPageID={selectedPage()?.id}
+            selectedDocumentPath={openDocument()?.path}
             onSelectPage={(id) => {
-              props.onSelectPage(id);
+              selectPage(id);
               navigation.close(true);
             }}
             onOpenDocument={(path) => {
-              props.onOpenDocument(path);
+              void openDoc(path);
               navigation.close(true);
             }}
-            onMove={props.onMove}
-            onLoadDocuments={props.onLoadDocuments}
+            onMove={movePage}
+            onLoadDocuments={knowledge.loadDocuments}
           />
         </aside>
         <Show when={searchOpen()}>
           <WikiSearch
-            query={props.searchQuery}
-            results={props.searchResults}
-            canDevelop={props.canDevelop}
-            onSearch={props.onSearch}
+            query={knowledge.query()}
+            results={knowledge.results()}
+            canDevelop={canDevelop()}
+            onSearch={(q) => knowledge.search(q)}
             onClose={() => {
               setSearchOpen(false);
               navigation.close(true);
             }}
             onSelect={(r) => {
-              if (r.kind === "page") props.onSelectPage(r.id);
-              else if (props.canDevelop) props.onOpenDocument(r.path);
+              if (r.kind === "page") selectPage(r.id);
+              else if (canDevelop()) void openDoc(r.path);
               setSearchOpen(false);
               navigation.close(true);
             }}
           />
         </Show>
         <div class="knowledge-content relative flex min-h-0 min-w-0 flex-col overflow-auto bg-transparent [&_.markdown-body_a]:text-river-deep">
-          <Show when={isActiveGen(props.generation) || props.generation?.state === "failed"}>
+          <Show when={isActiveGen(generation()) || generation()?.state === "failed"}>
             <div class="knowledge-generation flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle px-3 py-2 text-sm">
-              <Show when={isActiveGen(props.generation) ? props.generation : undefined}>
+              <Show when={isActiveGen(generation()) ? generation() : undefined}>
                 {(gen) => (
                   <div class="flex flex-wrap items-center gap-2" role="status" aria-live="polite">
                     <span class="size-[0.4rem] rounded-full bg-river-deep animate-[activity-pulse_var(--duration-activity)_var(--ease-standard)_infinite]" />
@@ -331,22 +396,22 @@ export function KnowledgeWorkspace(props: KnowledgeWorkspaceProps) {
                   </div>
                 )}
               </Show>
-              <Show when={props.generation?.state === "failed"}>
+              <Show when={generation()?.state === "failed"}>
                 <p class="m-0 text-danger" role="alert">
                   {t(
                     hasPublished()
                       ? "knowledge.wikiUpdateFailedRetained"
                       : "knowledge.wikiCreationFailed",
                   )}
-                  {props.generation?.failure
-                    ? ` — ${localizeWikiGenerationFailure(props.generation.failure)}`
+                  {generation()?.failure
+                    ? ` — ${localizeWikiGenerationFailure(generation()?.failure ?? "")}`
                     : ""}
                 </p>
                 <Button
                   variant="quiet"
                   size="md"
-                  disabled={Boolean(props.pending)}
-                  onClick={() => props.onGenerate()}
+                  disabled={Boolean(pending())}
+                  onClick={triggerGenerate}
                 >
                   {t(hasPublished() ? "knowledge.wikiRetryUpdate" : "knowledge.wikiRetryCreation")}
                 </Button>
@@ -362,25 +427,23 @@ export function KnowledgeWorkspace(props: KnowledgeWorkspaceProps) {
             </p>
           </Show>
           <Show
-            when={props.selectedPage || props.openDocument}
+            when={selectedPage() || openDocument()}
             fallback={
               <div class="empty-workspace">
                 <Icon name="knowledge" />
                 <Show
-                  when={!props.loading}
+                  when={!knowledge.loading()}
                   fallback={<p role="status">{t("knowledge.wikiLoading")}</p>}
                 >
                   <Show when={!hasPublished()} fallback={<p>{t("knowledge.wikiChoosePage")}</p>}>
-                    <Show
-                      when={!isActiveGen(props.generation) && props.generation?.state !== "failed"}
-                    >
+                    <Show when={!isActiveGen(generation()) && generation()?.state !== "failed"}>
                       <p>{t("knowledge.wikiGeneratePrompt")}</p>
                       <button
                         type="button"
                         class="workspace-action"
                         data-primary="true"
-                        disabled={props.pending}
-                        onClick={() => props.onGenerate()}
+                        disabled={pending()}
+                        onClick={triggerGenerate}
                       >
                         {t("knowledge.wikiCreateProject")}
                       </button>
@@ -391,7 +454,7 @@ export function KnowledgeWorkspace(props: KnowledgeWorkspaceProps) {
             }
           >
             <WorkspaceDocument
-              workspace={props}
+              workspace={docHost()}
               documentKey={documentKey()}
               draft={draft()}
               validationHint={validationHint()}
@@ -412,13 +475,13 @@ export function KnowledgeWorkspace(props: KnowledgeWorkspaceProps) {
               }}
               onSave={() => void saveDraft()}
               onKeepDraft={() => {
-                const [snap, cur] = [readySnap(props.selectedPage), untrack(draft)];
+                const [snap, cur] = [readySnap(selectedPage()), untrack(draft)];
                 if (!snap || !cur || !activeKey) return;
                 commitDraft(activeKey, { ...cur, base: snap, conflict: false }, "dirty");
                 autosave.schedule();
               }}
               onUseSavedPage={() => {
-                const snap = readySnap(props.selectedPage);
+                const snap = readySnap(selectedPage());
                 if (snap && activeKey) commitDraft(activeKey, draftFrom(snap), "idle");
               }}
               onNavigate={navigateWiki}
