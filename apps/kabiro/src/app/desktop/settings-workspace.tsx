@@ -52,6 +52,7 @@ const HOST_PANELS = new Set<Category>(["models", "skills", "mcp", "monitoring"])
 export function SettingsWorkspace(props: {
   active?: boolean;
   userID: string;
+  identity: { companySignIn: boolean; sessionDays: number };
   userProfile?: UserProfileSnapshot | undefined;
   onProfileSaved?: ((profile: UserProfileSnapshot) => void) | undefined;
   project: { id: string; name: string } | undefined;
@@ -200,6 +201,7 @@ export function SettingsWorkspace(props: {
       () => (
         <PANELS.security
           company={selection().scope === "system"}
+          identity={props.identity}
           profile={props.userProfile}
           onProfileSaved={props.onProfileSaved}
         />
@@ -227,6 +229,7 @@ export function SettingsWorkspace(props: {
       () => (
         <PANELS.people
           userID={props.userID}
+          companySignIn={props.identity.companySignIn}
           project={selection().scope === "project" ? props.project : undefined}
           systemManager={props.systemManager}
         />

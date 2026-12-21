@@ -19,11 +19,9 @@ import {
   personalCodingShipInput,
   personalCodingViewInput,
 } from "../../coding/workspace/personal-coding";
-import { CommandError } from "../../shared/command-error";
 import {
   idInput as id,
   idAndInput as idWith,
-  type KabiroRpcContext,
   procedure as p,
   twoIdsInput as twoIds,
   twoIdsAndInput as twoIdsWith,
@@ -60,16 +58,6 @@ const topologyIn = v(
     options: z.strictObject({ includeRepo: z.boolean().optional() }).optional(),
   }),
 );
-const pc = (svc: KabiroRpcContext["workspaces"]["personalCoding"]) => {
-  if (!svc) throw new CommandError("unavailable", "Personal coding agent is unavailable");
-  return svc;
-};
-const pcOp = <K extends "view" | "stop" | "undoLast">(
-  svc: KabiroRpcContext["workspaces"]["personalCoding"],
-  m: K,
-  a: string,
-  d: { workspaceId: string; options?: Parameters<NonNullable<typeof svc>[K]>[2] },
-) => pc(svc)[m](a, d.workspaceId, d.options);
 
 export const codingProcedures = {
   // Delivery
@@ -112,32 +100,34 @@ export const codingProcedures = {
   ensureWorkspaceSource: p(id, (k, a, d) => k.workspaces.sources.ensure(d, a)),
   ensurePersonalSource: p(id, (k, a, d) => k.workspaces.sources.ensurePersonal(d, a)),
   ensureChangeSource: p(id, (k, a, d) => k.workspaces.sources.ensureChange(d, a)),
-  listPersonalCodingSessions: p(id, (k, a, d) =>
-    pc(k.workspaces.personalCoding).listSessions(a, d),
+  listPersonalCodingSessions: p(id, (k, a, d) => k.workspaces.personalCoding.listSessions(a, d)),
+  getPersonalCodingView: p(pcView, (k, a, d) =>
+    k.workspaces.personalCoding.view(a, d.workspaceId, d.options),
   ),
-  getPersonalCodingView: p(pcView, (k, a, d) => pcOp(k.workspaces.personalCoding, "view", a, d)),
   sendPersonalCodingPrompt: p(idWith(personalCodingPromptInput), (k, a, d) =>
-    pc(k.workspaces.personalCoding).prompt(a, d.id, d.input),
+    k.workspaces.personalCoding.prompt(a, d.id, d.input),
   ),
   replyPersonalCodingForm: p(idWith(personalCodingFormReplyInput), (k, a, d) =>
-    pc(k.workspaces.personalCoding).replyForm(a, d.id, d.input),
+    k.workspaces.personalCoding.replyForm(a, d.id, d.input),
   ),
   cancelPersonalCodingForm: p(idWith(personalCodingFormCancelInput), (k, a, d) =>
-    pc(k.workspaces.personalCoding).cancelForm(a, d.id, d.input),
+    k.workspaces.personalCoding.cancelForm(a, d.id, d.input),
   ),
-  stopPersonalCoding: p(pcView, (k, a, d) => pcOp(k.workspaces.personalCoding, "stop", a, d)),
-  resetPersonalCoding: p(pcView, (k, a, d) =>
-    pc(k.workspaces.personalCoding).reset(a, d.workspaceId),
+  stopPersonalCoding: p(pcView, (k, a, d) =>
+    k.workspaces.personalCoding.stop(a, d.workspaceId, d.options),
   ),
-  undoPersonalCoding: p(pcView, (k, a, d) => pcOp(k.workspaces.personalCoding, "undoLast", a, d)),
+  resetPersonalCoding: p(pcView, (k, a, d) => k.workspaces.personalCoding.reset(a, d.workspaceId)),
+  undoPersonalCoding: p(pcView, (k, a, d) =>
+    k.workspaces.personalCoding.undoLast(a, d.workspaceId, d.options),
+  ),
   diffPersonalCodingFile: p(idWith(filePath), (k, a, d) =>
-    pc(k.workspaces.personalCoding).diffFile(a, d.id, d.input),
+    k.workspaces.personalCoding.diffFile(a, d.id, d.input),
   ),
   discardPersonalCoding: p(pcDiscard, (k, a, d) =>
-    pc(k.workspaces.personalCoding).discard(a, d.workspaceId, d.path, d.options),
+    k.workspaces.personalCoding.discard(a, d.workspaceId, d.path, d.options),
   ),
   shipPersonalCoding: p(pcShip, (k, a, d) =>
-    pc(k.workspaces.personalCoding).shipToReview(a, d.workspaceId, d.input),
+    k.workspaces.personalCoding.shipToReview(a, d.workspaceId, d.input),
   ),
 
   // Environments

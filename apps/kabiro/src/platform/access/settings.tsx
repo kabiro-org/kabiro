@@ -1,6 +1,7 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { type TranslationKey, t } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
+import { Button } from "../../app/ui/button";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Icon } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
@@ -15,7 +16,7 @@ import {
 import { createSettingsAction } from "../../shared/settings-action";
 import { rpc } from "../rpc/client";
 import { memberInput } from "./contracts";
-import { Btn, FormBar, ListBody } from "./profile-settings";
+import { FormBar, ListBody } from "./profile-settings";
 
 type Account = Awaited<ReturnType<typeof rpc.getAccounts>>["users"][number];
 type Member = Awaited<ReturnType<typeof rpc.getProjectMembers>>["members"][number];
@@ -163,6 +164,7 @@ function AccountRow(p: {
 
 export function AccessSettings(props: {
   userID?: string | undefined;
+  companySignIn: boolean;
   systemManager: boolean;
   project?: { id: string; name: string } | undefined;
 }) {
@@ -173,14 +175,13 @@ export function AccessSettings(props: {
   const query = createAsyncRead({
     scope,
     fetch: async ({ projectID, systemManager }, signal) => {
-      const [m, u, p] = await Promise.all([
+      const [m, u] = await Promise.all([
         projectID ? rpc.getProjectMembers(projectID, signal) : Promise.resolve({ members: [] }),
         systemManager && !projectID
           ? rpc.getAccounts(undefined, signal)
           : Promise.resolve({ users: [] }),
-        rpc.getSecurityPolicy(undefined, signal),
       ]);
-      return { members: m.members, users: u.users, companySignIn: p.companySignIn };
+      return { members: m.members, users: u.users, companySignIn: props.companySignIn };
     },
     fallbackError: t("settingsCore.accessLoadFailed"),
   });
@@ -289,12 +290,14 @@ export function AccessSettings(props: {
                 </Show>
               }
             >
-              <Btn
-                label={t("settingsCore.accessAddAccount")}
-                cls="primary-button"
+              <Button
+                variant="primary"
+                size="md"
                 disabled={busy()}
                 onClick={() => setForm("add-account")}
-              />
+              >
+                {t("settingsCore.accessAddAccount")}
+              </Button>
             </Show>
           }
         >
@@ -365,12 +368,14 @@ export function AccessSettings(props: {
           description={t("settingsCore.accessProjectMembersDescription")}
           actions={
             <Show when={ui().kind !== "add-member"}>
-              <Btn
-                label={t("settingsCore.accessAddMember")}
-                cls="primary-button"
+              <Button
+                variant="primary"
+                size="md"
                 disabled={busy()}
                 onClick={() => setForm("add-member")}
-              />
+              >
+                {t("settingsCore.accessAddMember")}
+              </Button>
             </Show>
           }
         >
@@ -477,14 +482,17 @@ export function AccessSettings(props: {
                           />
                           {t("settingsCore.accessManageProject")}
                         </label>
-                        <Btn
-                          label={t("common.remove")}
-                          ariaLabel={t("settingsCore.accessRemoveMemberAria", {
+                        <Button
+                          variant="quiet"
+                          size="md"
+                          aria-label={t("settingsCore.accessRemoveMemberAria", {
                             name: member().name,
                           })}
                           disabled={busy()}
                           onClick={() => setUi({ kind: "remove-member", id: member().userId })}
-                        />
+                        >
+                          {t("common.remove")}
+                        </Button>
                       </>
                     }
                   >

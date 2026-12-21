@@ -10,11 +10,11 @@ import {
   t,
 } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
+import { Button } from "../../app/ui/button";
 import { Input, Textarea } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
 import {
   SettingsCard,
-  SettingsCardSkeleton,
   SettingsConfirmInline,
   SettingsErrorBanner,
   SettingsField,
@@ -22,13 +22,7 @@ import {
 import { emptyResponseSchema, protocolRequest } from "../../shared/api-client";
 import { createSettingsAction } from "../../shared/settings-action";
 import { rpc } from "../rpc/client";
-import {
-  Btn,
-  FormBar,
-  ListBody,
-  ProfileSettings,
-  type UserProfileSnapshot,
-} from "./profile-settings";
+import { FormBar, ListBody, ProfileSettings, type UserProfileSnapshot } from "./profile-settings";
 
 const FIELD_CLS = "gap-1 text-xs font-medium text-ink";
 const PW_FIELDS = [
@@ -80,14 +74,17 @@ function CredentialCard<T extends { id: string }>(props: { userKey: string; spec
       description={t(props.spec.copy[1])}
       actions={
         <Show when={!adding()}>
-          <Btn
-            label={t(props.spec.copy[2])}
+          <Button
+            variant="quiet"
+            size="md"
             disabled={action.busy()}
             onClick={() => {
               action.reset();
               setAdding(true);
             }}
-          />
+          >
+            {t(props.spec.copy[2])}
+          </Button>
         </Show>
       }
     >
@@ -96,11 +93,9 @@ function CredentialCard<T extends { id: string }>(props: { userKey: string; spec
           <div class="flex flex-wrap items-center gap-3" role="alert">
             <p class="m-0 text-xs text-danger">{error()}</p>
             <Show when={query.error()}>
-              <Btn
-                label={t("common.retry")}
-                cls="quiet-button text-xs"
-                onClick={() => void query.reload()}
-              />
+              <Button variant="quiet" class="text-xs" onClick={() => void query.reload()}>
+                {t("common.retry")}
+              </Button>
             </Show>
           </div>
         </Show>
@@ -145,9 +140,9 @@ function CredentialCard<T extends { id: string }>(props: { userKey: string; spec
             {(item) => (
               <li class="flex flex-wrap items-center justify-between gap-2 px-2 py-2.5 transition-colors hover:bg-row-hover">
                 {props.spec.summary(item)}
-                <Btn
-                  label={t("common.remove")}
-                  cls="quiet-button text-xs"
+                <Button
+                  variant="quiet"
+                  class="text-xs"
                   disabled={action.busy()}
                   onClick={() =>
                     void action.run(
@@ -158,7 +153,9 @@ function CredentialCard<T extends { id: string }>(props: { userKey: string; spec
                       { fallbackError: t(props.spec.errors[2]) },
                     )
                   }
-                />
+                >
+                  {t("common.remove")}
+                </Button>
               </li>
             )}
           </For>
@@ -195,14 +192,17 @@ function PasswordChange() {
       description={t("settingsCore.passwordChangeHint", policyVars)}
       actions={
         <Show when={!open()}>
-          <Btn
-            label={title()}
+          <Button
+            variant="quiet"
+            size="md"
             disabled={save.busy()}
             onClick={() => {
               save.reset();
               setOpen(true);
             }}
-          />
+          >
+            {title()}
+          </Button>
         </Show>
       }
     >
@@ -271,19 +271,16 @@ function PasswordChange() {
 
 export function SecuritySettings(props: {
   company: boolean;
+  identity: { companySignIn: boolean; sessionDays: number };
   profile?: UserProfileSnapshot | undefined;
   onProfileSaved?: ((profile: UserProfileSnapshot) => void) | undefined;
 }) {
   const userKey = () => props.profile?.id ?? "current";
   const overview = createAsyncRead({
-    scope: userKey,
-    fetch: async (_s, signal) => {
-      const [policy, pw] = await Promise.all([
-        rpc.getSecurityPolicy(undefined, signal),
-        rpc.getPasswordChangeState(undefined, signal),
-      ]);
-      return { policy, canChangePassword: pw.available };
-    },
+    scope: () => (props.company ? undefined : userKey()),
+    fetch: async (_s, signal) => ({
+      canChangePassword: (await rpc.getPasswordChangeState(undefined, signal)).available,
+    }),
     fallbackError: t("settingsCore.securityLoadFailed"),
   });
   const [sshTitle, setSshTitle] = createSignal("");
@@ -402,7 +399,9 @@ export function SecuritySettings(props: {
               {raw()}
             </code>
             <div class="flex justify-end">
-              <Btn label={t("common.done")} onClick={() => setCreatedToken(null)} />
+              <Button variant="quiet" size="md" onClick={() => setCreatedToken(null)}>
+                {t("common.done")}
+              </Button>
             </div>
           </div>
         )}
@@ -437,32 +436,21 @@ export function SecuritySettings(props: {
         props.company ? "settingsCore.navCompanySignIn" : "settingsCore.navProfileSecurity",
       )}
     >
-      <Show
-        when={overview.data()?.policy}
-        fallback={
-          <Show when={overview.loading() && !overview.error()}>
-            <SettingsCardSkeleton rows={1} />
-          </Show>
-        }
+      <SettingsCard
+        title={t("settingsCore.securitySignInTitle")}
+        description={t("settingsCore.securitySignInDescription")}
       >
-        {(value) => (
-          <SettingsCard
-            title={t("settingsCore.securitySignInTitle")}
-            description={t("settingsCore.securitySignInDescription")}
-          >
-            <p class="model-settings-note">
-              {t("settingsCore.securityPolicySummary", {
-                method: t(
-                  value().companySignIn
-                    ? "settingsCore.securityCompanySso"
-                    : "settingsCore.identityMethodLocal",
-                ),
-                days: value().sessionDays,
-              })}
-            </p>
-          </SettingsCard>
-        )}
-      </Show>
+        <p class="model-settings-note">
+          {t("settingsCore.securityPolicySummary", {
+            method: t(
+              props.identity.companySignIn
+                ? "settingsCore.securityCompanySso"
+                : "settingsCore.identityMethodLocal",
+            ),
+            days: props.identity.sessionDays,
+          })}
+        </p>
+      </SettingsCard>
       <Show when={!props.company}>
         <Show when={props.profile}>
           {(p) => <ProfileSettings profile={p()} onProfileSaved={props.onProfileSaved} />}
@@ -499,23 +487,29 @@ export function SecuritySettings(props: {
           footerHint={t("settingsCore.securitySessionsFooterHint")}
           footer={
             <div class="access-confirm flex flex-wrap gap-2 items-center text-sm">
-              <Btn
-                label={t("settingsCore.securitySignOutHere")}
+              <Button
+                variant="quiet"
+                size="md"
                 disabled={sessionAction.busy()}
                 onClick={runSession(
                   () =>
                     protocolRequest(emptyResponseSchema, "/api/auth/sign-out", { method: "POST" }),
                   t("settingsCore.securitySignOutFailed"),
                 )}
-              />
+              >
+                {t("settingsCore.securitySignOutHere")}
+              </Button>
               <Show
                 when={confirm()}
                 fallback={
-                  <Btn
-                    label={t("settingsCore.securityEndAllSessions")}
+                  <Button
+                    variant="quiet"
+                    size="md"
                     disabled={sessionAction.busy()}
                     onClick={() => setConfirm(true)}
-                  />
+                  >
+                    {t("settingsCore.securityEndAllSessions")}
+                  </Button>
                 }
               >
                 <SettingsConfirmInline

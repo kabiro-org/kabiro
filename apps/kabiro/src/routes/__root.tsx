@@ -9,10 +9,18 @@ import "@fontsource/sansita/latin-400-italic.css";
 import "@fontsource/ibm-plex-mono/latin-400.css";
 import "@fontsource/ibm-plex-mono/latin-500.css";
 import { Kabiro, OpeningFallback } from "../app/desktop/kabiro-entry";
+import { isUuid } from "../app/navigation/params";
+import { ticketReference } from "../planning/projects/contracts";
 import { rpc } from "../platform/rpc/client";
 import { createChangeEffect } from "../shared/change-effect";
 import "../app/styles/tokens.css";
 import "../app/styles/style.css";
+
+const VIEW_TITLES: Record<string, string> = {
+  knowledge: "Wiki",
+  system: "System",
+  settings: "Settings",
+};
 
 function RootErrorComponent(props: ErrorComponentProps) {
   const router = useRouter();
@@ -32,11 +40,13 @@ function RootShell() {
   createChangeEffect(
     () => {
       for (let i = matches().length - 1; i >= 0; i--) {
-        const meta = matches()[i]?.meta;
-        const entry = meta?.find((m): m is { title: string } =>
-          Boolean(m && typeof m === "object" && "title" in m && typeof m.title === "string"),
-        );
-        if (entry?.title) return entry.title;
+        const m = matches()[i];
+        const view = (m?.staticData as { view?: string } | undefined)?.view;
+        if (view === "ticket") {
+          const tid = (m?.params as { ticketId?: string } | undefined)?.ticketId;
+          return `${isUuid(tid) ? ticketReference(tid) : "Ticket"} · Kabiro`;
+        }
+        if (view && VIEW_TITLES[view]) return `${VIEW_TITLES[view]} · Kabiro`;
       }
       return "Kabiro";
     },
@@ -50,7 +60,6 @@ function RootShell() {
 export const Route = createRootRoute({
   loader: ({ location }) => rpc.getBootstrap({ pathname: location.pathname }),
   staleTime: Number.POSITIVE_INFINITY,
-  head: () => ({ meta: [{ title: "Kabiro" }] }),
   component: RootShell,
   pendingComponent: () => <OpeningFallback />,
   errorComponent: RootErrorComponent,

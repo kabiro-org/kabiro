@@ -78,7 +78,7 @@ export type ProjectPaneState = {
 
 export type KabiroDesktopProps = Pick<
   Bootstrap,
-  "modelRelayConfigured" | "forgeOrigins" | "initialProjects" | "initialBoard"
+  "identity" | "modelRelayConfigured" | "forgeOrigins" | "initialProjects" | "initialBoard"
 > & { session: Session };
 export type DesktopProject = ProjectSummary;
 export type TicketDetail = {

@@ -156,7 +156,7 @@ function DockProjectMenu() {
             <strong class="font-medium">{t("common.projects")}</strong>
             <Show when={Boolean(bootstrap.session.systemManager && projectSetup)}>
               <Button
-                class="quiet-button"
+                variant="quiet"
                 onClick={() => {
                   windowState.closeMenus();
                   setError("");

@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/solid-router";
 import { useDesktopShell, useStudioWindowChrome } from "../app/desktop/desktop-space-state";
 import { t } from "../app/i18n/client";
-import { routeHead, systemSearchSchema } from "../app/navigation/params";
+import { systemSearchSchema } from "../app/navigation/params";
 import { definePanel } from "../app/ui/feedback";
 
 const SystemStudioWorkspace = definePanel(
@@ -88,6 +88,5 @@ function SystemRouteView() {
 export const Route = createFileRoute("/projects/$projectId/system")({
   staticData: { view: "system" },
   validateSearch: (search) => systemSearchSchema.parse(search),
-  head: () => routeHead("System"),
   component: SystemRouteView,
 });

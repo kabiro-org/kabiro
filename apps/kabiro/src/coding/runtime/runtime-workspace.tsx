@@ -151,7 +151,7 @@ function MountedRuntimePreview(
               <Show when={failure()}>{(f) => <p role="note">{f()}</p>}</Show>
               <Show when={retryError()}>{(e) => <p role="alert">{e()}</p>}</Show>
               <Show when={canRetry() && (failure() || retryError())}>
-                <Button class="quiet-button" disabled={retrying()} onClick={() => void retry()}>
+                <Button variant="quiet" disabled={retrying()} onClick={() => void retry()}>
                   {t("common.retry")}
                 </Button>
               </Show>

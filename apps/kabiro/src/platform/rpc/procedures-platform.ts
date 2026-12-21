@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { projectSetupCreate, setupTask } from "#domain/project";
 import { executionPolicyCommand, usageMonth } from "#domain/usage";
-import { CommandError } from "../../shared/command-error";
 import {
   managedUserInput,
   memberInput,
@@ -9,10 +8,9 @@ import {
   passwordChangeInput,
 } from "../access/contracts";
 import {
-  noInput as empty,
   idInput as id,
   idAndInput as idWith,
-  type KabiroRpcContext,
+  noInput as empty,
   procedure as p,
   publicProcedure,
   twoIdsInput as twoIds,
@@ -37,11 +35,6 @@ const addSSHKeyIn = z.strictObject({
   title: z.string().trim().max(80).optional(),
   publicKey: z.string().trim().min(16).max(16384),
 });
-function assertSSHKeys(
-  keys: KabiroRpcContext["sshKeys"],
-): asserts keys is NonNullable<KabiroRpcContext["sshKeys"]> {
-  if (!keys) throw new CommandError("unavailable", "SSH keys are unavailable");
-}
 
 export const platformProcedures = {
   // Bootstrap
@@ -67,7 +60,6 @@ export const platformProcedures = {
   listAccessTokens: p(empty, (k, a) => k.access.listAccessTokens(a)),
   createAccessToken: p(createTokenIn, (k, a, d) => k.access.createAccessToken(a, d)),
   revokeAccessToken: p(id, (k, a, d) => k.access.revokeAccessToken(a, d)),
-  getSecurityPolicy: p(empty, (k) => k.access.policy()),
   getPasswordChangeState: p(empty, (k, a) => k.access.passwordChange(a)),
   changeOwnPassword: p(v(passwordChangeInput), (k, a, d) =>
     k.access.changePassword(a, k.sessionID, d),
@@ -83,16 +75,8 @@ export const platformProcedures = {
   getProjectMembers: p(id, (k, a, d) => k.access.members(a, d)),
   saveProjectMember: p(idWith(memberInput), (k, a, d) => k.access.setMember(a, d.id, d.input)),
   removeProjectMember: p(twoIds, (k, a, d) => k.access.removeMember(a, d.projectId, d.id)),
-  listSSHKeys: p(empty, async (k, a) => (k.sshKeys ? k.sshKeys.list(a) : [])),
-  addSSHKey: p(v(addSSHKeyIn), (k, a, d) => {
-    assertSSHKeys(k.sshKeys);
-    return k.sshKeys.add(a, d);
-  }),
-  removeSSHKey: p(id, (k, a, d) => {
-    assertSSHKeys(k.sshKeys);
-    return k.sshKeys.remove(a, d);
-  }),
-  getSSHGatewayInfo: p(empty, async (k) =>
-    k.sshGateway ? k.sshGateway.publicConfig() : { enabled: false, host: "", port: 2222 },
-  ),
+  listSSHKeys: p(empty, (k, a) => k.sshKeys.list(a)),
+  addSSHKey: p(v(addSSHKeyIn), (k, a, d) => k.sshKeys.add(a, d)),
+  removeSSHKey: p(id, (k, a, d) => k.sshKeys.remove(a, d)),
+  getSSHGatewayInfo: p(empty, async (k) => k.sshGateway.publicConfig()),
 } as const;

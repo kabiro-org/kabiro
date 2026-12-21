@@ -75,7 +75,7 @@ export type KabiroServices = {
       typeof createWorkspaceSourceController,
       "get" | "ensure" | "ensurePersonal" | "ensureChange"
     >;
-    personalCoding?: Svc<typeof createPersonalCoding>;
+    personalCoding: Svc<typeof createPersonalCoding>;
   };
   knowledge: Svc<typeof createKnowledgeController>;
   tickets: Svc<typeof createTicketService>;
@@ -87,8 +87,8 @@ export type KabiroServices = {
   agent: Svc<typeof createAgentService>;
   conversations: Svc<typeof createConversationService>;
   systemTopology: Svc<typeof createSystemTopologyController>;
-  sshKeys?: Svc<typeof createUserSSHKeys>;
-  sshGateway?: Svc<typeof createWorkspaceSSHGateway>;
+  sshKeys: Svc<typeof createUserSSHKeys>;
+  sshGateway: Svc<typeof createWorkspaceSSHGateway>;
 };
 
 export type KabiroRpcContext = KabiroServices & {

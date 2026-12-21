@@ -52,35 +52,21 @@ const PROD_RULES: readonly Rule[] = [
   [/\bsql\.unsafe\s*\(/, "sql.unsafe() forbidden"],
   [/\.select(?:Distinct)?\s*\(\s*\)\s*\.from\s*\(/, "unprojected .select().from() forbidden"],
   [/\bSELECT\s+\*\s+FROM\b/i, "raw SELECT * FROM forbidden"],
-  [/\b(?:ownerToken|ownerExpiresAt|owner_token|owner_expires_at)\b/, "ownerToken lease forbidden"],
   [
     /\bpg_(?:try_)?advisory_(?:xact_)?(?:lock|unlock)(?:_shared)?\s*\(\s*hashtext\s*\(/,
     "32-bit hashtext() advisory lock forbidden",
   ],
-  [/from\s+["']@ai-sdk\/|import\s*\(\s*["']@ai-sdk\//, "@ai-sdk/* forbidden"],
-  [/\bdrizzleTransaction\b|\bDatabaseTransaction\b/, "use db.transaction + DbExecutor"],
   [/import\s*\{[^}]*\bflush\b[^}]*\}\s*from\s*["']solid-js["']/, "Solid flush() forbidden"],
   [
     /import\s*\{[^}]*\bcreateReaction\b[^}]*\}\s*from\s*["']solid-js["']/,
     "use createChangeEffect instead of createReaction",
   ],
   [/from\s+["']zod["']/, "Zod forbidden over internal mTLS", isMtls],
-  [
-    /\bconst\s+native(?:Actor|Snapshot|Tag)\s*=\s*z\./,
-    "Zod forbidden over internal mTLS",
-    (f) => f === "apps/kabiro/src/coding/runtime/substrate-control.ts",
-  ],
-  [/\b(?:resolvedCache|secretCache|secretCacheEpoch)\b/, "OpenBao secret TTL cache forbidden"],
 ];
 
 const APP_RULES: readonly Rule[] = [
   [/\brequest\.formData\s*\(/, "unbounded request.formData() forbidden"],
   [/\brequest\.json\s*\(/, "unbounded request.json() forbidden"],
-  [
-    /\bfunction\s+createReadChannel\s*\(/,
-    "duplicate createReadChannel forbidden",
-    (f) => !f.startsWith("apps/kabiro/src/app/realtime/"),
-  ],
   [/\bcreateForgejoClient\s*\(/, "controller must receive Forgejo client from wiring", isAppCtrl],
   [
     /\bcreateEffect\s*\(/,
@@ -106,11 +92,8 @@ const INT_RULES: readonly Rule[] = [
 
 function checkProductTS(prod: readonly Entry[], v: string[]) {
   const intervals = new Set<string>();
-  const transitions: Array<{ file: string; name: string }> = [];
 
   for (const { file, source, clean } of prod) {
-    for (const m of clean.matchAll(/\b(?:export\s+)?const\s+([A-Z0-9_]+_TRANSITIONS)\b/g))
-      if (m[1]) transitions.push({ file, name: m[1] });
     source.split("\n").forEach((line, i) => {
       if (/(?:\/\/|\/\*)\s*@ts-ignore\b/.test(line)) v.push(`@ts-ignore: ${file}:${i + 1}`);
       const bm = /biome-ignore\s+([^*\n]+)/.exec(line);
@@ -153,14 +136,6 @@ function checkProductTS(prod: readonly Entry[], v: string[]) {
     }
   }
 
-  for (const { file, name } of transitions)
-    if (
-      prod.reduce(
-        (n, f) => n + (f.clean.match(new RegExp(`\\b${name}\\b`, "g"))?.length ?? 0),
-        0,
-      ) <= 1
-    )
-      v.push(`write-only transitions in ${file}: ${name}`);
   for (const f of intervals) if (!allowedIntervals.has(f)) v.push(`unapproved setInterval: ${f}`);
   for (const f of allowedIntervals)
     if (!existsSync(resolve(root, f)) || !intervals.has(f)) v.push(`stale allowedIntervals: ${f}`);

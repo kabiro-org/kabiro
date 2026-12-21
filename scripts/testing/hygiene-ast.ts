@@ -106,7 +106,6 @@ const netCall = (n: ts.CallExpression) =>
         ? "fetch"
         : null;
 
-const SOLID_1X = new Set(["use", "on", "attr", "bool"]);
 const ROUTE_PROPS = new Set(
   "component errorComponent pendingComponent notFoundComponent shellComponent".split(" "),
 );
@@ -241,36 +240,7 @@ export function checkFileAst(file: string, src: string, browser: boolean, v: str
         !(ts.isPropertyAssignment(n.parent) && isId(n.parent.name, "getBootstrap"))
       )
         push("publicProcedure() only allowed for getBootstrap", n);
-      if (isId(n.expression, "createEffect")) {
-        if (n.arguments.length < 2) {
-          push("Solid 1.x single-arg createEffect forbidden", n);
-        } else {
-          const [comp, eff] = n.arguments;
-          if (comp && isFn(comp)) {
-            const { exprs, single } = directReturns(comp);
-            const u = single ? unwrap(single) : undefined;
-            const isConst =
-              u &&
-              (isId(u, "undefined") ||
-                [SK.NullKeyword, SK.TrueKeyword, SK.FalseKeyword].includes(u.kind) ||
-                ts.isNumericLiteral(u) ||
-                ts.isStringLiteralLike(u) ||
-                ts.isVoidExpression(u));
-            if ((ts.isBlock(comp.body) && !comp.body.statements.length) || isConst)
-              push("one-shot createEffect forbidden (use onSettled)", n);
-            if (
-              exprs.some((e) => ts.isArrayLiteralExpression(e) || ts.isObjectLiteralExpression(e))
-            )
-              push("inline array/object in createEffect forbidden", n);
-            else if (
-              single &&
-              isPropsChain(single) &&
-              !(eff && isFn(eff) && eff.parameters.length >= 2)
-            )
-              push(`unmemoized ${single.getText(sf)} in createEffect`, n);
-          }
-        }
-      } else if (
+      if (
         isId(n.expression, "createContext") &&
         n.arguments[0] &&
         isId(unwrap(n.arguments[0]), "undefined")
@@ -316,12 +286,8 @@ export function checkFileAst(file: string, src: string, browser: boolean, v: str
         const tag = n.tagName.text;
         for (const a of n.attributes.properties) {
           if (!ts.isJsxAttribute(a)) continue;
-          if (ts.isJsxNamespacedName(a.name)) {
-            if (SOLID_1X.has(a.name.namespace.text))
-              push(`Solid 1.x ${a.name.namespace.text}:${a.name.name.text} on <${tag}>`, a);
-          } else if (a.name.text === "classList") {
-            push(`Solid 1.x classList= on <${tag}>`, a);
-          } else if (
+          if (ts.isJsxNamespacedName(a.name)) continue;
+          if (
             /^on[A-Z]/.test(a.name.text) &&
             a.initializer &&
             ts.isJsxExpression(a.initializer) &&

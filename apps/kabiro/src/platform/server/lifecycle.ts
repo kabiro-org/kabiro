@@ -30,10 +30,7 @@ export function startKabiroLifecycle(app: KabiroApplication) {
 
   const startup: ReadonlyArray<readonly [string, () => Promise<unknown>]> = [
     ["Delivery startup recovery failed", () => app.deliveryController.sweep()],
-    [
-      "Retained Build startup recovery failed",
-      async () => (await app.agentController?.dispatchPending()) ?? false,
-    ],
+    ["Retained Build startup recovery failed", () => app.agentController.dispatchPending()],
     ["Input startup recovery failed", () => app.monitoringWorker.sweep()],
     [
       "Browser cleanup startup recovery failed",
@@ -52,7 +49,7 @@ export function startKabiroLifecycle(app: KabiroApplication) {
     ["Environment secret store renewal failed", async () => app.environmentSecrets.renew?.(), HOUR],
     [
       "Usage journal retention cleanup failed",
-      () => (app.database ? createUsageJournal(app.database).prune() : Promise.resolve(false)),
+      () => createUsageJournal(app.database).prune(),
       6 * HOUR,
     ],
   ];
@@ -82,21 +79,21 @@ export function startKabiroLifecycle(app: KabiroApplication) {
         drainNativeOperations(100_000),
         Promise.all([...running]),
         app.workspaceCommands.close(),
-        app.workspaceSSHGateway?.close(),
+        app.workspaceSSHGateway.close(),
         app.workspaceSubmission.close(),
         app.monitoringWorker.close(),
         app.deliveryController.close(),
-        app.buildBrowserController.close?.(),
-        app.releaseController.close?.(),
+        app.buildBrowserController.close(),
+        app.releaseController.close(),
         app.projectAgentController.shutdown(),
         app.knowledgeController.close(),
         app.setupReadiness.close(),
       ]);
       await Promise.all([
         app.idleCompute.close(),
-        app.readInvalidationHub?.close(),
-        app.workspaceSources?.close(),
-        app.agentController?.shutdown(),
+        app.readInvalidationHub.close(),
+        app.workspaceSources.close(),
+        app.agentController.shutdown(),
       ]);
       closePersistentSubstrateBridges();
     })();

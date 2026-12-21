@@ -260,7 +260,6 @@ export function createAccessService(options: {
         if (!(await identity.revokePersonalAccessToken(userID, tokenID)))
           throw new CommandError("not-found", "Access token not found");
       }),
-    policy: async () => ({ ...identity.policy }),
     async passwordChange(userID: string) {
       const [cred] = await db
         .select({ id: authAccount.id })

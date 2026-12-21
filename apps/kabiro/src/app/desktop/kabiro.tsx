@@ -710,6 +710,7 @@ export function AuthenticatedKabiro(props: Bootstrap & { session: Session }) {
     <KabiroReadProvider userId={props.session.user.id}>
       <KabiroWorkspace
         session={props.session}
+        identity={props.identity}
         modelRelayConfigured={props.modelRelayConfigured}
         forgeOrigins={props.forgeOrigins}
         attachmentLimits={props.attachmentLimits}

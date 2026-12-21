@@ -2,7 +2,7 @@ import { createFileRoute, Outlet } from "@tanstack/solid-router";
 import { Show } from "solid-js";
 import { useDesktopShell, useStudioWindowChrome } from "../app/desktop/desktop-space-state";
 import { t } from "../app/i18n/client";
-import { isUuid, routeHead } from "../app/navigation/params";
+import { isUuid } from "../app/navigation/params";
 import { definePanel } from "../app/ui/feedback";
 import { repositoryBrowserURL } from "../planning/knowledge/source-link";
 import { createKnowledgeState } from "../planning/knowledge/state";
@@ -120,6 +120,5 @@ function WikiRouteView() {
 
 export const Route = createFileRoute("/projects/$projectId/wiki")({
   staticData: { view: "knowledge" },
-  head: () => routeHead("Wiki"),
   component: WikiRouteView,
 });

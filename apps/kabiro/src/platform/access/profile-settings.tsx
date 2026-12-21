@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
 import { t } from "../../app/i18n/client";
+import { Button } from "../../app/ui/button";
 import { Input } from "../../app/ui/input";
 import {
   createSettingsDraftStore,
@@ -17,25 +18,6 @@ export interface UserProfileSnapshot {
   readonly image?: string | null | undefined;
 }
 
-export const Btn = (p: {
-  label: string;
-  cls?: string;
-  submit?: boolean;
-  disabled?: boolean;
-  ariaLabel?: string;
-  onClick?: () => void;
-}) => (
-  <button
-    type={p.submit ? "submit" : "button"}
-    class={p.cls ?? "quiet-button"}
-    disabled={p.disabled}
-    aria-label={p.ariaLabel}
-    onClick={() => p.onClick?.()}
-  >
-    {p.label}
-  </button>
-);
-
 export const FormBar = (p: {
   busy: boolean;
   canSubmit?: boolean;
@@ -43,8 +25,12 @@ export const FormBar = (p: {
   onCancel: () => void;
 }) => (
   <div class="flex flex-wrap items-center justify-end gap-2">
-    <Btn label={t("common.cancel")} disabled={p.busy} onClick={() => p.onCancel()} />
-    <Btn label={p.label} cls="primary-button" submit disabled={p.busy || p.canSubmit === false} />
+    <Button variant="quiet" size="md" disabled={p.busy} onClick={() => p.onCancel()}>
+      {t("common.cancel")}
+    </Button>
+    <Button variant="primary" size="md" type="submit" disabled={p.busy || p.canSubmit === false}>
+      {p.label}
+    </Button>
   </div>
 );
 
@@ -167,12 +153,14 @@ export function ProfileSettings(props: {
           </Show>
         }
         footer={
-          <Btn
-            label={t(save.busy() ? "common.saving" : "settingsCore.profileSaveButton")}
-            cls="primary-button"
-            submit
+          <Button
+            variant="primary"
+            size="md"
+            type="submit"
             disabled={save.busy() || !form.dirty() || !form.draft.name.trim()}
-          />
+          >
+            {t(save.busy() ? "common.saving" : "settingsCore.profileSaveButton")}
+          </Button>
         }
       >
         <div class="flex flex-wrap items-center gap-3">
@@ -207,24 +195,30 @@ export function ProfileSettings(props: {
                 );
               }}
             />
-            <Btn
-              label={t(
+            <Button
+              variant="quiet"
+              size="md"
+              disabled={save.busy()}
+              onClick={() => fileInput?.click()}
+            >
+              {t(
                 form.draft.image
                   ? "settingsCore.profileChangePhoto"
                   : "settingsCore.profileUploadPhoto",
               )}
-              disabled={save.busy()}
-              onClick={() => fileInput?.click()}
-            />
+            </Button>
             <Show when={form.draft.image}>
-              <Btn
-                label={t("settingsCore.profileRemovePhoto")}
+              <Button
+                variant="quiet"
+                size="md"
                 disabled={save.busy()}
                 onClick={() => {
                   form.patch({ image: null });
                   save.reset();
                 }}
-              />
+              >
+                {t("settingsCore.profileRemovePhoto")}
+              </Button>
             </Show>
           </div>
         </div>

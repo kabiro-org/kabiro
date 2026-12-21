@@ -1,7 +1,6 @@
 import { createFileRoute } from "@tanstack/solid-router";
 import { useDesktopShell } from "../app/desktop/desktop-space-state";
 import {
-  routeHead,
   type SettingsRouteCategory,
   type SettingsRouteScope,
   settingsSearchSchema,
@@ -15,7 +14,6 @@ const SettingsWorkspace = definePanel(
 export const settingsRouteConfig = {
   staticData: { view: "settings" as const },
   validateSearch: (search: Record<string, unknown>) => settingsSearchSchema.parse(search),
-  head: () => routeHead("Settings"),
 };
 
 export function SettingsRouteView(props: {
@@ -46,6 +44,7 @@ export function SettingsRouteView(props: {
       <SettingsWorkspace
         active={windowState.hasPane("document")}
         userID={bootstrap.session.user.id}
+        identity={bootstrap.identity}
         userProfile={userProfile()}
         onProfileSaved={setUserProfile}
         initialSelection={
