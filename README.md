@@ -33,7 +33,7 @@ Built on Kubernetes for Linux `arm64` and `amd64`, using **pinned official Subst
 
 Paste this into your coding agent (OpenCode, Claude Code, Codex, Cursor, etc.) from a clone of this repo:
 
-> Set up Kabiro locally using [mise](https://mise.jdx.dev): run `mise install` and `mise exec -- bun install --frozen-lockfile`, then check `README.md` and `deploy/helm/kabiro/README.md`. Inspect the local cluster with `mise exec -- bun run status` (or connect to a Helm installation with `mise exec -- bun run connect`), deploy changes with `mise exec -- bun run deploy`, and verify `/health/ready`.
+> Set up Kabiro locally using [mise](https://mise.jdx.dev): run `mise install` and `mise exec -- bun install --frozen-lockfile`, then check `README.md` and `deploy/helm/kabiro/README.md`. Inspect the local cluster with `mise exec -- bun run status`, deploy changes with `mise exec -- bun run deploy` (or `mise exec -- bun run upgrade` for Helm + `runtimeArtifacts` updates), and verify `/health/ready`.
 
 ### Run it yourself
 
@@ -55,17 +55,17 @@ mise exec -- bun run upgrade
 mise exec -- bun run reset
 ```
 
-Need loopback port-forwards for a `development=true` Helm release without the built-in edge? Run `mise exec -- bun run connect`. For production deployment (including Azure AKS, built-in Traefik v3 edge, public Let's Encrypt DNS-01 wildcard TLS, external Postgres/S3 overrides, backups, and operations), see the [Helm chart guide](deploy/helm/kabiro/README.md).
+For production deployment (including Azure AKS, built-in Traefik v3 edge, public Let's Encrypt DNS-01 wildcard TLS, external Postgres/S3 overrides, backups, and operations), see the [Helm chart guide](deploy/helm/kabiro/README.md).
 
 ## Features
 
 | Capability | What Kabiro does |
 | --- | --- |
 | **Requirements-first Tickets** | Manual editing by default — reading or saving never starts inference. Request an optional AI Interview or technical design when needed. Full revision history; **Implement** pins and approves the exact saved revision. |
-| **Isolated Substrate Workspaces & IDE** | Direct native Project containers defined in `.kabiro/actor-template.json` (no nested Docker or Dev Containers). Browser Theia IDE, live App Previews (`*.runtime.<domain>`), durable **Suspend / Resume** (native `MEMORY` preferred with `ROOTFS` cold fallback; retained Actor and canonical files stay authoritative), and Yjs real-time Workspace sharing. |
-| **Autonomous Coding, Verification & Review** | Coding agents implement approved specs in isolated Workspaces. Exact-commit verification and independent review (with an App QA recording) run on the same commit before explicit human Delivery approval (or eligible delegation) promotes to Staging. |
-| **Wiki, Skills, MCP & Operations** | Self-updating Project Wiki with revisions and human edits; scoped Skills (private personal library or manager-pinned Project/System versions); external MCP servers + remote `/api/mcp`; OpenBao Environments; Releases; System & Deploy Targets; Monitoring; Learning proposals; and Inbox. |
-| **Enterprise Security Boundaries** | gVisor sandbox isolation and restricted TLS egress, OpenBao secret encryption, fail-closed private OCI image pull trust, private-by-default Workspaces, and strict role separation across Contributors, Developers, Project Managers, and Administrators. |
+| **Isolated Substrate Workspaces & IDE** | Direct native Project containers defined in `.kabiro/actor-template.json` with a single `work` connector (no sidecar proxy or nested Docker). Browser Static Theia IDE, live App Previews (`*.runtime.<domain>`), durable **Suspend / Resume** (`MEMORY` preferred with `ROOTFS` fallback), and optional **snapshot-tag warm-fork fast-boot** for stateless `SNAPSHOT_FIDELITY_ROOTFS` templates. |
+| **Autonomous Coding, Verification & Review** | Coding agents implement approved specs in isolated Workspaces. Exact-commit verification and independent QA review (with real App QA recording, element bounding-box **Focus Review Video** camera, and zoomed click-to-pin feedback) gate explicit human Delivery approval. |
+| **Wiki, Skills, MCP & Operations** | Self-updating Project Wiki oriented by an upfront repo file-tree and native `@opencode/ai` context compaction; scoped Skills; external MCP servers + remote `/api/mcp`; OpenBao Environments; System Studio, OTLP Signals, Monitoring & Releases; and Personal Inbox. |
+| **Enterprise Security Boundaries** | gVisor / microVM sandbox isolation and restricted TLS egress, OpenBao secret encryption, fail-closed private OCI image pull trust, private-by-default Workspaces, and strict role separation across Contributors, Developers, Project Managers, and Administrators. |
 
 ### From requirements to verified delivery
 
@@ -128,7 +128,7 @@ Kabiro owns product authority, approvals, and execution intent; pinned official 
 
 | Path | Responsibility |
 | --- | --- |
-| `apps/kabiro/` | Solid 2 + TanStack Start web application, authenticated server functions, SSE planning sync, AI SDK orchestration, OpenCode V2 client, and feature controllers (`tickets`, `change`, `workspace`, `agent`, `delivery`, `knowledge`, `learning`, `environments`, `skills`, `mcp`, `releases`, `monitoring`, `inbox`). |
+| `apps/kabiro/` | Solid 2 + TanStack Start web application, authenticated server functions, SSE live reads, native `@opencode/ai` orchestration, OpenCode V2 client, and domain slices (`agents`, `app`, `coding`, `integrations`, `planning`, `platform`, `routes`, `shared`). |
 | `packages/` | Consolidated pure domain module (`domain`), Drizzle PostgreSQL schema & sealed baseline (`db`), Better Auth (`auth`), and Forgejo adapter (`forge`). |
 | `services/` | Go runtime services: `runtime-connector` (in-Actor connector) and `substrate-control` (Substrate API/router bridge). |
 | `deploy/` | Production [Helm chart](deploy/helm/kabiro/README.md) (with built-in Traefik v3 edge + public ACME DNS-01 TLS + TCP SSH), [Substrate operator profile](deploy/substrate/README.md), and container images (`kabiro`, `theia-ide`, `runtime-host`, `browser-tools`, `language-tools`, `opencode-server`). |
@@ -147,20 +147,19 @@ Always invoke commands via `mise exec --` to use the pinned toolchain.
 | `mise exec -- bun run upgrade` | Build, run `helm upgrade --reset-then-reuse-values --wait` (with forward DB migrations), and execute `helm test`. |
 | `mise exec -- bun run reset` | Reset stateful application PVCs for a fresh Greenfield install while preserving voice model cache and TLS/Substrate Secrets. |
 | `mise exec -- bun run status` | Print live Helm revision, Pods, `/health/ready`, DB migration status, and internal `/metrics`. |
-| `mise exec -- bun run connect` | Keep local port-forwards open to a `development=true` Helm-installed Kabiro without restarting it. |
 | `mise exec -- bun run dev` / `build` | Run Vite dev server or build production client + SSR bundles. |
-| `mise exec -- bun run check` | Fast full source gate: `check:docs`, `db:check`, `format:check`, `lint` (incl. architecture rules), `typecheck`, `test:unit`, `connector:check`, and `substrate:check`. |
+| `mise exec -- bun run check` | Fast full source gate: `check:docs`, `db:check`, `format:check`, `lint` (incl. `knip --production`, architecture & hygiene rules), `typecheck`, `test:unit`, `connector:check`, and `substrate:check`. |
 | `mise exec -- bun run check:docs` | Validate Markdown fences, local images, links, and heading anchors across all docs. |
-| `mise exec -- bun run db:check` / `db:generate` / `db:migration:new <name>` | Check/regenerate the sealed Drizzle + PostgreSQL baseline (`packages/db/`) or scaffold a transactional forward migration (`0002_*.sql` ff.). |
-| `mise exec -- bun run connector:check` / `substrate:check` | Run Go race tests and `go vet` for `runtime-connector` (host + Linux) and `substrate-control`. |
+| `mise exec -- bun run db:check` / `db:generate` / `db:migrate` | Verify, regenerate, or apply the Drizzle + PostgreSQL baseline (`packages/db/`). |
+| `mise exec -- bun run connector:check` / `substrate:check` | Run Go race tests, `go vet`, and `golangci-lint` for `runtime-connector` (host + Linux Docker) and `substrate-control`. |
 
 ### Test lanes & release qualification
 
 | Command | Scope & notes |
 | --- | --- |
 | `mise exec -- bun run test:unit` | Fast unit and domain tests (no external services). |
-| `mise exec -- bun run test:controllers [path]` | Database & controller integration tests. Pass an exact file/filter (e.g. `test/integration/inbox.test.ts`), or shard in parallel with `--shard=1/2` and `--shard=2/2`. |
-| `mise exec -- bun run test:browser [spec]` | Playwright UI journeys against an owned fixture. Supports Playwright `--shard` args. |
+| `mise exec -- bun run test:controllers [path]` | Database & controller integration tests. Pass an exact file/filter (e.g. `test/integration/tickets.test.ts`), or shard in parallel with `--shard=1/2` and `--shard=2/2`. |
+| `mise exec -- bun run test:browser [spec]` | Playwright UI journeys against an owned fixture (real PostgreSQL, real Static Theia, and compiled Go connector). Supports Playwright `--shard` args. |
 | `mise exec -- bun run test:native [filter]` | Native service/runtime integration tests (`runtime:conformance` runs Substrate adapter & Workspace conformance). See [deploy/substrate/README.md](deploy/substrate/README.md). |
 | `mise exec -- bun run check:integration` | Runs `check` plus the full controller suite. |
 
@@ -171,11 +170,11 @@ Map user actions directly to their owning code and focused regression checks (co
 | User action | Code owner | Focused check |
 | --- | --- | --- |
 | Manage access or create a Project | [Access](apps/kabiro/src/platform/access/authority.ts), [Projects](apps/kabiro/src/planning/projects/creation.ts) | `bun run test:controllers identity-and-access project-setup`; `bun run test:browser -- test/browser/01-auth-sso-security.spec.ts` |
-| Save requirements & Implement exact revision | [Ticket service](apps/kabiro/src/planning/tickets/service.ts), [Delivery](apps/kabiro/src/coding/delivery/controller.ts) | `bun run test:controllers requirements tickets technical-planning` |
+| Save requirements & Implement exact revision | [Ticket service](apps/kabiro/src/planning/tickets/service.ts), [Delivery](apps/kabiro/src/coding/delivery/controller.ts) | `bun run test:controllers tickets technical-planning` |
 | Create Ticket, switch Projects, retain edits | [Desktop commands](apps/kabiro/src/app/desktop/kabiro-workspace-commands.ts), [Ticket editor](apps/kabiro/src/planning/tickets/ticket-workspace.tsx) | `bun run test:browser -- test/browser/03-planning-tickets-inbox.spec.ts` |
-| Open Source, IDE, or Workspace | [Workspace](apps/kabiro/src/coding/workspace/api.ts) | `bun run test:controllers developer-ide-runtime workspace-commands`; `bun run test:browser -- test/browser/05-ide-theia-and-personal-coding.spec.ts` |
-| Start Coding or Stop admitted work | [Coding](apps/kabiro/src/agents/agent/controller.ts) | `bun run test:controllers agent-stop agent-outcomes` |
-| Verify, review & deliver a candidate | [Delivery](apps/kabiro/src/coding/delivery/controller.ts), [Review](apps/kabiro/src/agents/agent/candidate-review.ts) | `bun run test:controllers candidate-review-delivery parallel-delivery visual-review`; `bun run test:browser -- test/browser/06-coding-delivery-and-visual-review.spec.ts` |
+| Open Source, IDE, or Workspace | [Workspace](apps/kabiro/src/coding/workspace/api.ts), [Substrate runtime](apps/kabiro/src/coding/runtime/substrate.ts) | `bun run test:controllers substrate-workspaces workspace-commands`; `bun run test:browser -- test/browser/05-ide-theia-and-personal-coding.spec.ts` |
+| Start Coding or Stop admitted work | [Coding](apps/kabiro/src/agents/agent/controller.ts) | `bun run test:controllers agent-outcomes project-agent-turns` |
+| Verify, review & deliver a candidate | [Delivery](apps/kabiro/src/coding/delivery/controller.ts), [Review](apps/kabiro/src/agents/agent/candidate-review.ts), [Focus Camera](apps/kabiro/src/coding/review/focus-camera.ts) | `bun run test:controllers candidate-review-delivery`; `bun run test:browser -- test/browser/06-coding-delivery-and-visual-review.spec.ts` |
 | Generate or update the Wiki | [Knowledge](apps/kabiro/src/planning/knowledge/generation-workflow.ts) | `bun run test:controllers wiki`; `bun run test:browser -- test/browser/02-project-setup-and-wiki.spec.ts` |
 | Qualify installation, backup & isolation | [Chart](deploy/helm/kabiro/README.md), [Substrate](deploy/substrate/README.md) | `bun run test:unit scripts/kubernetes/`; `bun run connector:check` |
 
@@ -196,5 +195,5 @@ The chart ships as one self-contained, provider-agnostic appliance (PostgreSQL, 
 
 ---
 
-Built with Solid 2, TanStack Start, Bun, PostgreSQL, Vercel AI SDK, OpenCode V2, Forgejo, and OpenBao.
+Built with Solid 2, TanStack Start, Bun, PostgreSQL, `@opencode/ai`, OpenCode V2, Forgejo, and OpenBao.
 Contributor policy: [AGENTS.md](AGENTS.md) · Bugs: GitHub Issues · Security: [SECURITY.md](SECURITY.md) · License: [Apache-2.0](LICENSE)
