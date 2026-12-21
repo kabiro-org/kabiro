@@ -185,7 +185,7 @@ export function createPersonalCodingController(
     newSession: () =>
       exec(async (ws) => {
         patchUi({ shippedResult: null });
-        const next = await rpc.resetPersonalCoding({ workspaceId: ws, options: {} });
+        const next = await rpc.resetPersonalCoding(ws);
         setSelectedSessionID(next.sessionId ?? undefined);
         if (active()) applyView(next);
       }),

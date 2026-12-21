@@ -174,16 +174,18 @@ export type ProjectPanes = ReturnType<typeof createProjectPanes>;
 
 export function createKabiroWindowState(deps: {
   panes: Pick<ProjectPanes, "active" | "clearActive">;
-  routeView?: Accessor<KabiroRouteView | undefined> | undefined;
+  routeView: Accessor<KabiroRouteView | undefined>;
   selectedProjectID: Accessor<string | undefined>;
   selectedProject: Accessor<DesktopProject | undefined>;
-  chatTarget?: Accessor<ChatTarget> | undefined;
+  chatTarget: Accessor<ChatTarget>;
   canManageProject: () => boolean;
   saveDesktopBackground: (projectId: string, key: DesktopBackgroundKey) => Promise<unknown>;
   setError: Setter<string>;
-  onPersistDesktopState?:
-    | ((pid: string, chatOpen: boolean, activeThreadTicketId: string | null) => void)
-    | undefined;
+  onPersistDesktopState: (
+    pid: string,
+    chatOpen: boolean,
+    activeThreadTicketId: string | null,
+  ) => void;
 }) {
   const [layoutState, setLayoutState] = createSignal<DesktopLayoutState>(
     createInitialDesktopLayout(),
@@ -198,7 +200,7 @@ export function createKabiroWindowState(deps: {
   const desktopSpace = createMemo<DesktopSpaceKind>(() =>
     !workspaceVisible()
       ? "board"
-      : (deps.panes.active()?.view ?? routeViewToWorkspaceView(deps.routeView?.()) ?? "board"),
+      : (deps.panes.active()?.view ?? routeViewToWorkspaceView(deps.routeView()) ?? "board"),
   );
   const layout = createMemo(() => resolvePaneLayout(layoutState(), desktopSpace()));
   const currentStageSlot = (): StagePaneSlot => defaultStageSlot(untrack(desktopSpace));
@@ -206,11 +208,11 @@ export function createKabiroWindowState(deps: {
   const persistState = (nextChatOpen = untrack(agentOpen), targetOverride?: ChatTarget) => {
     const pid = untrack(deps.selectedProjectID);
     if (!pid) return;
-    const target = targetOverride ?? untrack(() => deps.chatTarget?.());
-    deps.onPersistDesktopState?.(
+    const target = targetOverride ?? untrack(deps.chatTarget);
+    deps.onPersistDesktopState(
       pid,
       nextChatOpen,
-      target?.kind === "ticket" ? target.ticketID : null,
+      target.kind === "ticket" ? target.ticketID : null,
     );
   };
 

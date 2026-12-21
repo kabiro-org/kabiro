@@ -598,9 +598,7 @@ async function createKabiroCore() {
       attachments: attachmentStore,
       workspaces: {
         sources: workspaceSources,
-        personalCoding: createPersonalCoding(database, runtimeHub, {
-          modelSettings,
-        }),
+        personalCoding: createPersonalCoding(database, runtimeHub, modelSettings),
       },
       knowledge: knowledgeController,
     },

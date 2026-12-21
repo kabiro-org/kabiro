@@ -24,7 +24,7 @@ import {
 } from "../../agents/agent/api";
 import {
   codingReasoningIn,
-  createModelSettingsController,
+  type createModelSettingsController,
   readRoleConnectionReference,
 } from "../../agents/models/api";
 import { resolveAuthorizedWorkspaceIn } from "../../platform/access/workspace";
@@ -66,7 +66,7 @@ export const personalCodingFormCancelInput = z.object({
 type Database = ReturnType<typeof createDatabase>;
 type OpenCodeClient = ReturnType<typeof createAttemptOpenCodeClient>;
 type PersonalGit = ReturnType<typeof createPersonalGit>;
-type ViewInput = z.input<typeof personalCodingViewInput>;
+type ViewInput = z.output<typeof personalCodingViewInput>;
 
 export const sessionPermissionsForMode = (mode: "build" | "plan") =>
   mode === "plan"
@@ -207,7 +207,6 @@ export type ShippedWorkspaceRecord = {
   commitSha: string;
   ticketId: string;
   revisionId: string;
-  changeId: string;
   canonicalSpec: string;
   contentDigest: string;
 };
@@ -423,7 +422,6 @@ export async function shipWorkspaceToReview(
     commitSha,
     ticketId,
     revisionId: crypto.randomUUID(),
-    changeId: ticketId,
     canonicalSpec,
     contentDigest: requirementDigest(canonicalSpec),
   };
@@ -434,13 +432,9 @@ export async function shipWorkspaceToReview(
 export function createPersonalCoding(
   database: Database,
   hub: Pick<RuntimeHub, "connected" | "request" | "parentOperation">,
-  deps?: {
-    modelSettings?: ReturnType<typeof createModelSettingsController>;
-    git?: ReturnType<typeof createPersonalGit>;
-  },
+  modelSettings: ReturnType<typeof createModelSettingsController>,
 ) {
-  const modelSettings = deps?.modelSettings ?? createModelSettingsController(database);
-  const git = deps?.git ?? createPersonalGit(database, hub);
+  const git = createPersonalGit(database, hub);
   const usage = createRecordedOpenCodeUsage(database);
   const clientFor = (attemptID: string) => createAttemptOpenCodeClient(hub, attemptID);
   const newId = (p: "ses" | "msg") => `${p}_${crypto.randomUUID().replaceAll("-", "")}`;
@@ -536,12 +530,11 @@ export function createPersonalCoding(
   async function readView(
     userID: string,
     workspaceID: string,
-    raw?: ViewInput,
+    options?: ViewInput,
   ): Promise<PersonalCodingView> {
-    const options = personalCodingViewInput.parse(raw ?? {});
     const target = await resolveWs(workspaceID, userID);
     const sessions = await loadSessions(workspaceID);
-    const active = pick(sessions, options.sessionId);
+    const active = pick(sessions, options?.sessionId);
     const base = {
       workspaceID,
       sessionId: active?.id ?? null,
@@ -640,9 +633,8 @@ export function createPersonalCoding(
     async prompt(
       userID: string,
       workspaceID: string,
-      raw: z.input<typeof personalCodingPromptInput>,
+      input: z.output<typeof personalCodingPromptInput>,
     ): Promise<PersonalCodingView> {
-      const input = personalCodingPromptInput.parse(raw);
       const target = await requireReady(
         workspaceID,
         userID,
@@ -757,27 +749,20 @@ export function createPersonalCoding(
     replyForm: (
       userID: string,
       workspaceID: string,
-      raw: z.input<typeof personalCodingFormReplyInput>,
-    ) =>
-      submitForm(userID, workspaceID, {
-        kind: "reply",
-        input: personalCodingFormReplyInput.parse(raw),
-      }),
+      input: z.output<typeof personalCodingFormReplyInput>,
+    ) => submitForm(userID, workspaceID, { kind: "reply", input }),
     cancelForm: (
       userID: string,
       workspaceID: string,
-      raw: z.input<typeof personalCodingFormCancelInput>,
-    ) =>
-      submitForm(userID, workspaceID, {
-        kind: "cancel",
-        input: personalCodingFormCancelInput.parse(raw),
-      }),
-    async stop(userID: string, workspaceID: string, raw?: ViewInput): Promise<PersonalCodingView> {
+      input: z.output<typeof personalCodingFormCancelInput>,
+    ) => submitForm(userID, workspaceID, { kind: "cancel", input }),
+    async stop(
+      userID: string,
+      workspaceID: string,
+      options?: ViewInput,
+    ): Promise<PersonalCodingView> {
       const target = await resolveWs(workspaceID, userID);
-      const session = pick(
-        await loadSessions(workspaceID),
-        personalCodingViewInput.parse(raw ?? {}).sessionId,
-      );
+      const session = pick(await loadSessions(workspaceID), options?.sessionId);
       if (!session) return readView(userID, workspaceID, {});
       if (isReady(target, false)) {
         const client = clientFor(target.attemptID);
@@ -814,7 +799,7 @@ export function createPersonalCoding(
     async undoLast(
       userID: string,
       workspaceID: string,
-      raw?: ViewInput,
+      options?: ViewInput,
     ): Promise<PersonalCodingView> {
       const target = await requireReady(
         workspaceID,
@@ -822,10 +807,7 @@ export function createPersonalCoding(
         false,
         "Workspace must be awake to undo the last turn.",
       );
-      const session = pick(
-        await loadSessions(workspaceID),
-        personalCodingViewInput.parse(raw ?? {}).sessionId,
-      );
+      const session = pick(await loadSessions(workspaceID), options?.sessionId);
       if (!session?.lastCheckpointTree)
         throw new CommandError("conflict", "No previous turn checkpoint is available to undo.");
       const [client, signal] = [clientFor(target.attemptID), AbortSignal.timeout(10_000)];
@@ -846,9 +828,8 @@ export function createPersonalCoding(
       userID: string,
       workspaceID: string,
       path?: string,
-      raw?: ViewInput,
+      options?: ViewInput,
     ): Promise<PersonalCodingView> {
-      const options = personalCodingViewInput.parse(raw ?? {});
       const target = await resolveWs(workspaceID, userID);
       const status = await readGit(workspaceID, userID);
       const items = path
@@ -871,14 +852,13 @@ export function createPersonalCoding(
           ...(status?.head ? { expectedHead: status.head } : {}),
         });
       await notifyInvalidation(database.db, [{ projectId: target.projectID, scope: "system" }]);
-      return notifyAndRead(userID, workspaceID, target.projectID, options.sessionId);
+      return notifyAndRead(userID, workspaceID, target.projectID, options?.sessionId);
     },
     async shipToReview(
       userID: string,
       workspaceID: string,
-      raw?: z.input<typeof personalCodingShipInput>,
+      input?: z.output<typeof personalCodingShipInput>,
     ) {
-      const input = personalCodingShipInput.parse(raw ?? {});
       const target = await requireReady(
         workspaceID,
         userID,
@@ -889,7 +869,7 @@ export function createPersonalCoding(
         userID,
         workspaceID,
         projectID: target.projectID,
-        requestedTitle: input.title,
+        requestedTitle: input?.title,
       });
     },
   };

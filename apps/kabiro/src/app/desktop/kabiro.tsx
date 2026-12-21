@@ -550,8 +550,6 @@ function buildDesktopContext(
   const core = createDesktopCore(props, router);
   const agentState = createKabiroAgentState({ core, sessionUserID: () => props.session.user.id });
   const presentation = createAssistantPresentation({ core, agentState });
-  const navigateTo = (target: DesktopRouteTarget, replace = false) =>
-    router.navigateTo(target, replace);
   const reads = createDesktopReads({ core, agentState, presentation });
   const inboxCtrl = createInboxController({
     selectedProjectID: core.selectedProjectID,
@@ -568,7 +566,7 @@ function buildDesktopContext(
     setInboxFeedbackID: inboxCtrl.setInboxFeedbackID,
     refreshTicketDetail: reads.refreshTicketDetail,
     refreshConversation: reads.refreshConversation,
-    navigateTo,
+    navigateTo: router.navigateTo,
   });
   const commands = createKabiroWorkspaceCommands({
     core,

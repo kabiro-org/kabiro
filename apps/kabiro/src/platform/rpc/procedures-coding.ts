@@ -116,7 +116,7 @@ export const codingProcedures = {
   stopPersonalCoding: p(pcView, (k, a, d) =>
     k.workspaces.personalCoding.stop(a, d.workspaceId, d.options),
   ),
-  resetPersonalCoding: p(pcView, (k, a, d) => k.workspaces.personalCoding.reset(a, d.workspaceId)),
+  resetPersonalCoding: p(id, (k, a, d) => k.workspaces.personalCoding.reset(a, d)),
   undoPersonalCoding: p(pcView, (k, a, d) =>
     k.workspaces.personalCoding.undoLast(a, d.workspaceId, d.options),
   ),
