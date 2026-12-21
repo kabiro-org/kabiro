@@ -1,5 +1,6 @@
-import { sql as expression } from "drizzle-orm";
+import { and, eq, isNotNull, sql as expression } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
+import { project, ticket as ticketTable, workspace } from "#db/schema";
 import { deterministicUuid } from "#domain/digests";
 import { substrateRepositoryCloneURL } from "#domain/runtime";
 import { activeRuns } from "../../agents/active-runs";
@@ -10,7 +11,7 @@ import {
   type RuntimeHub,
   RuntimeParentOperationError,
 } from "../runtime/api";
-import { type AgentController, activeDeliverySql, type Database, notifyIf } from "./state";
+import { activeDeliveryWhere, type AgentController, type Database, notifyIf } from "./state";
 
 export function createChangeIntegration(
   database: Database,
@@ -24,9 +25,11 @@ export function createChangeIntegration(
   ) =>
     database.db.transaction(async (tx) => {
       if (activeRuns.hasActiveChange(ticketID)) return false;
-      const [row] = await tx.execute<{ available: boolean }>(expression`
-        SELECT (${activeDeliverySql()}) AS available FROM kabiro.ticket WHERE id=${ticketID}`);
-      return row?.available ? Boolean(await notifyIf(tx, await update(tx), ticketID)) : false;
+      const [row] = await tx
+        .select({ id: ticketTable.id })
+        .from(ticketTable)
+        .where(and(eq(ticketTable.id, ticketID), activeDeliveryWhere()));
+      return row ? Boolean(await notifyIf(tx, await update(tx), ticketID)) : false;
     });
 
   async function ensureReadyRuntime(ticketID: string, userID: string, headSHA: string) {
@@ -40,37 +43,52 @@ export function createChangeIntegration(
             2000,
           );
         await updateActiveTicket(ticketID, (tx) =>
-          tx.execute<{ id: string }>(
-            expression`UPDATE kabiro.ticket SET delivery_error=${failure}, updated_at=now() WHERE id=${ticketID} AND head_sha=${headSHA} RETURNING id`,
-          ),
+          tx
+            .update(ticketTable)
+            .set({ deliveryError: failure, updatedAt: expression`now()` })
+            .where(and(eq(ticketTable.id, ticketID), eq(ticketTable.headSha, headSHA)))
+            .returning({ id: ticketTable.id }),
         );
       }
       return null;
     }
-    const [ready] = await database.db.execute<{ id: string; nativeIntent: unknown }>(expression`
-      SELECT id, spec AS "nativeIntent" FROM kabiro.workspace
-      WHERE ticket_id=${ticketID} AND kind='ticket' AND state='ready' LIMIT 1`);
+    const [ready] = await database.db
+      .select({ id: workspace.id, nativeIntent: workspace.spec })
+      .from(workspace)
+      .where(
+        and(
+          eq(workspace.ticketId, ticketID),
+          eq(workspace.kind, "ticket"),
+          eq(workspace.state, "ready"),
+        ),
+      )
+      .limit(1);
     return ready ?? null;
   }
 
   return {
     async reconcile(ticketID: string, base: string) {
       if (activeRuns.hasActiveChange(ticketID)) return false;
-      const [row] = await database.db.execute<{
-        id: string;
-        userID: string;
-        branch: string | null;
-        baseSHA: string | null;
-        headSHA: string | null;
-        failure: string | null;
-        repository: string;
-      }>(expression`
-        SELECT t.id, t.created_by AS "userID", t.branch_name AS branch,
-          t.base_sha AS "baseSHA", t.head_sha AS "headSHA", t.delivery_error AS failure,
-          p.repository_url AS repository
-        FROM kabiro.ticket t JOIN kabiro.project p ON p.id=t.project_id
-        WHERE t.id=${ticketID} AND ${activeDeliverySql("t")}
-          AND t.head_sha IS NOT NULL AND t.branch_name IS NOT NULL`);
+      const [row] = await database.db
+        .select({
+          id: ticketTable.id,
+          userID: ticketTable.createdBy,
+          branch: ticketTable.branchName,
+          baseSHA: ticketTable.baseSha,
+          headSHA: ticketTable.headSha,
+          failure: ticketTable.deliveryError,
+          repository: project.repositoryUrl,
+        })
+        .from(ticketTable)
+        .innerJoin(project, eq(project.id, ticketTable.projectId))
+        .where(
+          and(
+            eq(ticketTable.id, ticketID),
+            activeDeliveryWhere(),
+            isNotNull(ticketTable.headSha),
+            isNotNull(ticketTable.branchName),
+          ),
+        );
       const headSHA = row?.headSHA;
       if (!headSHA || !row.branch) return false;
       if (row.baseSHA === base) return true;
@@ -99,11 +117,18 @@ export function createChangeIntegration(
           },
         );
         return await updateActiveTicket(ticketID, (tx) =>
-          tx.execute<{ id: string }>(expression`
-            UPDATE kabiro.ticket
-            SET head_sha=${integratedSHA}, base_sha=${base}, delivery_state='verifying',
-                delivery_error=NULL, version=version+1, updated_at=now()
-            WHERE id=${ticketID} AND head_sha=${headSHA} RETURNING id`),
+          tx
+            .update(ticketTable)
+            .set({
+              headSha: integratedSHA,
+              baseSha: base,
+              deliveryState: "verifying",
+              deliveryError: null,
+              version: expression`${ticketTable.version} + 1`,
+              updatedAt: expression`now()`,
+            })
+            .where(and(eq(ticketTable.id, ticketID), eq(ticketTable.headSha, headSHA)))
+            .returning({ id: ticketTable.id }),
         );
       } catch (cause) {
         const conflict =
@@ -113,9 +138,11 @@ export function createChangeIntegration(
           cause instanceof Error ? cause.message : "Integration outcome unknown"
         ).slice(0, 2000);
         const recorded = await updateActiveTicket(ticketID, (tx) =>
-          tx.execute<{ id: string }>(expression`
-            UPDATE kabiro.ticket SET delivery_error=${message}, updated_at=now()
-            WHERE id=${ticketID} AND head_sha=${headSHA} RETURNING id`),
+          tx
+            .update(ticketTable)
+            .set({ deliveryError: message, updatedAt: expression`now()` })
+            .where(and(eq(ticketTable.id, ticketID), eq(ticketTable.headSha, headSHA)))
+            .returning({ id: ticketTable.id }),
         );
         if (recorded && conflict)
           await agent

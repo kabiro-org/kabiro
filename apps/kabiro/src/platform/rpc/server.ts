@@ -180,7 +180,8 @@ function createKabiroContextBuilder(dependencies: KabiroContextBuilderDependenci
         enumerable: true,
       },
       readBootstrap: {
-        value: (route: string) => dependencies.services.bootstrap.get(session, route),
+        value: (route: Parameters<KabiroServices["bootstrap"]["get"]>[1]) =>
+          dependencies.services.bootstrap.get(session, route),
         enumerable: true,
       },
       signal: { value: request.signal, enumerable: true },

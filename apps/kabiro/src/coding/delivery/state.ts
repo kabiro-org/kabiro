@@ -1,4 +1,19 @@
-import { and, DrizzleQueryError, desc, eq, isNotNull, sql as query, type SQL } from "drizzle-orm";
+import {
+  and,
+  asc,
+  DrizzleQueryError,
+  desc,
+  eq,
+  exists,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  notInArray,
+  or,
+  sql as query,
+  type SQL,
+} from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
@@ -37,9 +52,8 @@ export type AgentController = {
   ): Promise<unknown>;
 };
 
-const ACTIVE_STATES = ["building", "verifying", "reviewing", "ready"] as const;
-const ACTIVE_STATE_SET = new Set<string>(ACTIVE_STATES);
-const ACTIVE_STATES_SQL = ACTIVE_STATES.map((s) => `'${s}'`).join(",");
+export const ACTIVE_DELIVERY_STATES = ["building", "verifying", "reviewing", "ready"] as const;
+const ACTIVE_STATE_SET = new Set<string>(ACTIVE_DELIVERY_STATES);
 const ACTIVE_VER_STATES = new Set(["pending", "runner-starting", "running"]);
 const JOB_STATUSES = new Set<VerificationJobView["status"]>([
   "success",
@@ -52,14 +66,14 @@ const JOB_STATUSES = new Set<VerificationJobView["status"]>([
 
 export const isActiveDeliveryState = (state: string | null | undefined) =>
   Boolean(state && ACTIVE_STATE_SET.has(state));
-export const activeDeliveryStateSql = query.raw(`delivery_state IN (${ACTIVE_STATES_SQL})`);
-export const activeDeliverySql = (a?: "t") => {
-  const p = a ? `${a}.` : "";
-  return query.raw(
-    `${p}trashed_at IS NULL AND ${p}state <> 'cancelled' AND ${p}delivery_state IN (${ACTIVE_STATES_SQL})`,
+export const activeDeliveryWhere = () =>
+  and(
+    isNull(ticketTable.trashedAt),
+    ne(ticketTable.state, "cancelled"),
+    inArray(ticketTable.deliveryState, [...ACTIVE_DELIVERY_STATES]),
   );
-};
-export const preDeliverySql = query.raw(`delivery_state NOT IN ('delivering','delivered')`);
+export const preDeliveryWhere = () =>
+  notInArray(ticketTable.deliveryState, ["delivering", "delivered"]);
 export const isReviewReady = (r: { state: string; hasBlockingFindings: boolean }) =>
   r.state === "passed" || (r.state === "incomplete" && !r.hasBlockingFindings);
 export const isVerificationCleanedUp = (v: {
@@ -104,9 +118,15 @@ export const hasActiveAgentTurn = (ticketID: string): boolean =>
   activeRuns.hasActiveChange(ticketID);
 
 export async function countFailedCorrections(db: DbExecutor, ticketID: string): Promise<number> {
-  const [row] = await db.execute<{ count: number }>(query`
-    SELECT count(*)::int AS count FROM kabiro.verification
-    WHERE ticket_id=${ticketID} AND (state='failed' OR review_state='changes-requested')`);
+  const [row] = await db
+    .select({ count: query<number>`count(*)::int` })
+    .from(verification)
+    .where(
+      and(
+        eq(verification.ticketId, ticketID),
+        or(eq(verification.state, "failed"), eq(verification.reviewState, "changes-requested")),
+      ),
+    );
   return Number(row?.count ?? 0);
 }
 
@@ -184,7 +204,7 @@ export async function loadDeliveryState(db: DbExecutor, ticketID: string) {
     verActionRunUrl: string | null;
     verRunnerID: string | null;
     verActorName: string | null;
-    verActorState: "starting" | "ready" | "stopped" | "failed" | null;
+    verActorState: WorkspaceState | null;
     revId: string | null;
     revState: "pending" | "running" | "passed" | "changes-requested" | "incomplete" | null;
     revResult: unknown;
@@ -295,14 +315,38 @@ export function assertReadyForDelivery(
 }
 
 export const listReconcilableChanges = (db: DbExecutor) =>
-  db.execute<{ id: string; projectID: string; createdAt: string }>(query`
-    SELECT DISTINCT t.id, t.project_id AS "projectID", t.created_at AS "createdAt"
-    FROM kabiro.ticket t
-    WHERE EXISTS(
-      SELECT 1 FROM kabiro.verification v LEFT JOIN kabiro.workspace vw ON vw.id=v.id
-      WHERE v.ticket_id=t.id AND (v.runner_id IS NOT NULL OR vw.state IN ('starting','ready'))
-    ) OR (t.branch_name IS NOT NULL AND t.head_sha IS NOT NULL AND ${activeDeliverySql("t")})
-    ORDER BY t.created_at ASC, t.id ASC`);
+  db
+    .selectDistinct({
+      id: ticketTable.id,
+      projectID: ticketTable.projectId,
+      createdAt: ticketTable.createdAt,
+    })
+    .from(ticketTable)
+    .where(
+      or(
+        exists(
+          db
+            .select({ one: query`1` })
+            .from(verification)
+            .leftJoin(workspace, eq(workspace.id, verification.id))
+            .where(
+              and(
+                eq(verification.ticketId, ticketTable.id),
+                or(
+                  isNotNull(verification.runnerId),
+                  inArray(workspace.state, ["starting", "ready"]),
+                ),
+              ),
+            ),
+        ),
+        and(
+          isNotNull(ticketTable.branchName),
+          isNotNull(ticketTable.headSha),
+          activeDeliveryWhere(),
+        ),
+      ),
+    )
+    .orderBy(asc(ticketTable.createdAt), asc(ticketTable.id));
 
 const jobStatus = (v: unknown): VerificationJobView["status"] =>
   typeof v === "string" && JOB_STATUSES.has(v as VerificationJobView["status"])
@@ -456,7 +500,7 @@ export async function loadDeliverySummaries(
   const rows = listOrder
     ? await baseQuery
         .orderBy(
-          query`CASE WHEN ${ticketTable.deliveryState} IN (${query.raw(ACTIVE_STATES_SQL)},'delivering') THEN 0 ELSE 1 END`,
+          query`CASE WHEN ${inArray(ticketTable.deliveryState, [...ACTIVE_DELIVERY_STATES, "delivering"])} THEN 0 ELSE 1 END`,
           desc(ticketTable.createdAt),
         )
         .limit(200)

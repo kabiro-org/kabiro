@@ -1,5 +1,6 @@
-import { sql as query } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, ne, notInArray, sql as query } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
+import { ticket as ticketTable, verification, type WorkspaceState, workspace } from "#db/schema";
 import {
   verificationChangeScopeFromFiles,
   verificationDiagnosisInput,
@@ -12,8 +13,8 @@ import { broadcastWorkerGateIn } from "../../agents/conversations/api";
 import { reportFailure } from "../../platform/server/failure-log";
 import { createWorkWatch, runBounded } from "../../shared/run-bounded";
 import {
+  activeDeliveryWhere,
   type AgentController,
-  activeDeliverySql,
   bounded,
   createBoundedSet,
   type Database,
@@ -175,7 +176,7 @@ type VerificationRow = {
   state: "pending" | "runner-starting" | "running" | "succeeded" | "failed" | "cancelled";
   actionRunID: string | null;
   actorName: string | null;
-  actorState: "starting" | "ready" | "stopped" | "failed" | null;
+  actorState: WorkspaceState | null;
   updatedAt: string | null;
   runnerID: string | null;
   runnerUUID: string | null;
@@ -209,9 +210,16 @@ export async function stopVerificationResources(
           await deps.forge.deleteRunner(repository, Number(target.runnerID));
           await notifyIf(
             deps.db,
-            await deps.db.execute<{ ticketId: string }>(
-              query`UPDATE kabiro.verification SET runner_id=NULL, updated_at=now() WHERE id=${target.id} AND runner_id=${target.runnerID}::bigint RETURNING ticket_id AS "ticketId"`,
-            ),
+            await deps.db
+              .update(verification)
+              .set({ runnerId: null, updatedAt: query`now()` })
+              .where(
+                and(
+                  eq(verification.id, target.id),
+                  eq(verification.runnerId, Number(target.runnerID)),
+                ),
+              )
+              .returning({ ticketId: verification.ticketId }),
           );
           options?.onRevoked?.();
         }
@@ -252,24 +260,43 @@ export function createDeliveryVerification(
       },
     });
 
-  const readVerification = (ticketID: string, commitSHA: string) =>
-    db.execute<VerificationRow>(query`
-      SELECT v.id, v.state, v.action_run_id::text AS "actionRunID",
-        w.actor_name AS "actorName", w.state AS "actorState", v.updated_at::text AS "updatedAt",
-        v.runner_id::text AS "runnerID", v.runner_uuid::text AS "runnerUUID", v.runner_token AS "runnerToken",
-        v.diagnosis, v.review_id AS "reviewId", v.review_state AS "reviewState", v.review_result AS "reviewResult"
-      FROM kabiro.verification v LEFT JOIN kabiro.workspace w ON w.id=v.id
-      WHERE v.ticket_id=${ticketID} AND v.commit_sha=${commitSHA}`);
+  const readVerification = (ticketID: string, commitSHA: string): Promise<VerificationRow[]> =>
+    db
+      .select({
+        id: verification.id,
+        state: verification.state,
+        actionRunID: query<string | null>`${verification.actionRunId}::text`,
+        actorName: workspace.actorName,
+        actorState: workspace.state,
+        updatedAt: query<string | null>`${verification.updatedAt}::text`,
+        runnerID: query<string | null>`${verification.runnerId}::text`,
+        runnerUUID: query<string | null>`${verification.runnerUuid}::text`,
+        runnerToken: verification.runnerToken,
+        diagnosis: verification.diagnosis,
+        reviewId: verification.reviewId,
+        reviewState: verification.reviewState,
+        reviewResult: verification.reviewResult,
+      })
+      .from(verification)
+      .leftJoin(workspace, eq(workspace.id, verification.id))
+      .where(and(eq(verification.ticketId, ticketID), eq(verification.commitSha, commitSHA)));
 
   const isActive = async (id: string, ticketID: string, requireIdle = false) => {
     if (requireIdle && activeRuns.hasActiveChange(ticketID)) return false;
-    const [row] = await db.execute<{ active: boolean }>(query`
-      SELECT EXISTS(
-        SELECT 1 FROM kabiro.verification v JOIN kabiro.ticket t ON t.id=v.ticket_id
-        WHERE v.id=${id} AND v.state NOT IN ('succeeded','cancelled')
-          AND v.commit_sha=t.head_sha AND ${activeDeliverySql("t")}
-      ) AS active`);
-    return row?.active === true;
+    const [row] = await db
+      .select({ id: verification.id })
+      .from(verification)
+      .innerJoin(ticketTable, eq(ticketTable.id, verification.ticketId))
+      .where(
+        and(
+          eq(verification.id, id),
+          notInArray(verification.state, ["succeeded", "cancelled"]),
+          eq(verification.commitSha, ticketTable.headSha),
+          activeDeliveryWhere(),
+        ),
+      )
+      .limit(1);
+    return Boolean(row);
   };
 
   const broadcastGate = (
@@ -299,15 +326,29 @@ export function createDeliveryVerification(
     ]);
     if (candWf !== protWf)
       throw new Error("Change modifies the protected Kabiro Verification workflow");
-    const inserted = await db.execute<{ id: string }>(query`
-      INSERT INTO kabiro.verification (id, ticket_id, commit_sha, pr_number, created_by)
-      SELECT ${crypto.randomUUID()}::uuid, t.id, ${commitSHA}, ${prNum}, ${candidate.userID}::uuid
-      FROM kabiro.ticket t WHERE t.id=${candidate.id} AND ${activeDeliverySql("t")}
-      ON CONFLICT (ticket_id, commit_sha) DO NOTHING RETURNING id`);
+    const [activeTicket] = await db
+      .select({ id: ticketTable.id })
+      .from(ticketTable)
+      .where(and(eq(ticketTable.id, candidate.id), activeDeliveryWhere()))
+      .limit(1);
+    const inserted = activeTicket
+      ? await db
+          .insert(verification)
+          .values({
+            id: crypto.randomUUID(),
+            ticketId: activeTicket.id,
+            commitSha: commitSHA,
+            prNumber: prNum,
+            createdBy: candidate.userID,
+          })
+          .onConflictDoNothing({ target: [verification.ticketId, verification.commitSha] })
+          .returning({ id: verification.id })
+      : [];
     if (inserted.length) {
-      await db.execute(query`
-        UPDATE kabiro.ticket SET delivery_state='verifying', updated_at=now()
-        WHERE id=${candidate.id} AND delivery_state='building'`);
+      await db
+        .update(ticketTable)
+        .set({ deliveryState: "verifying", updatedAt: query`now()` })
+        .where(and(eq(ticketTable.id, candidate.id), eq(ticketTable.deliveryState, "building")));
       await notifyIf(db, inserted, candidate.id);
     }
     return (await readVerification(candidate.id, commitSHA))[0];
@@ -358,15 +399,26 @@ export function createDeliveryVerification(
     const [diagJson, recJson] = [diag ? JSON.stringify(diag) : null, JSON.stringify({ receipt })];
     return notifyIf(
       db,
-      await db.execute<{ ticketId: string; diagnosis: unknown }>(query`
-        UPDATE kabiro.verification
-        SET state=${ok ? "succeeded" : "failed"}, summary=${summary}, completed_at=now(), updated_at=now(),
-            diagnosis=CASE WHEN ${ok}
-              THEN CASE WHEN octet_length((COALESCE(diagnosis,'{}'::jsonb) || ${recJson}::text::jsonb)::text)<=24000
-                THEN COALESCE(diagnosis,'{}'::jsonb) || ${recJson}::text::jsonb ELSE diagnosis END
-              ELSE ${diagJson}::text::jsonb END
-        WHERE id=${v.id} AND state NOT IN ('succeeded','cancelled') AND (diagnosis IS NULL OR ${ok})
-        RETURNING ticket_id AS "ticketId", diagnosis`),
+      await db
+        .update(verification)
+        .set({
+          state: ok ? "succeeded" : "failed",
+          summary,
+          completedAt: query`now()`,
+          updatedAt: query`now()`,
+          diagnosis: ok
+            ? query`CASE WHEN octet_length((COALESCE(${verification.diagnosis},'{}'::jsonb) || ${recJson}::text::jsonb)::text)<=24000
+                THEN COALESCE(${verification.diagnosis},'{}'::jsonb) || ${recJson}::text::jsonb ELSE ${verification.diagnosis} END`
+            : query`${diagJson}::text::jsonb`,
+        })
+        .where(
+          and(
+            eq(verification.id, v.id),
+            notInArray(verification.state, ["succeeded", "cancelled"]),
+            ok ? undefined : isNull(verification.diagnosis),
+          ),
+        )
+        .returning({ ticketId: verification.ticketId, diagnosis: verification.diagnosis }),
     );
   }
 
@@ -406,9 +458,10 @@ export function createDeliveryVerification(
       v.id,
       true,
     );
-    await db.execute(query`
-      UPDATE kabiro.ticket SET delivery_state='building', updated_at=now()
-      WHERE id=${candidate.id} AND delivery_state='verifying'`);
+    await db
+      .update(ticketTable)
+      .set({ deliveryState: "building", updatedAt: query`now()` })
+      .where(and(eq(ticketTable.id, candidate.id), eq(ticketTable.deliveryState, "verifying")));
     await notifyIf(db, [{ id: candidate.id }], candidate.id);
     return true;
   }
@@ -433,9 +486,15 @@ export function createDeliveryVerification(
     if (recorded) {
       v.state = "succeeded";
       v.diagnosis = recorded.diagnosis;
-      await db.execute(query`
-        UPDATE kabiro.ticket SET delivery_state='reviewing', updated_at=now()
-        WHERE id=${candidate.id} AND delivery_state IN ('building','verifying')`);
+      await db
+        .update(ticketTable)
+        .set({ deliveryState: "reviewing", updatedAt: query`now()` })
+        .where(
+          and(
+            eq(ticketTable.id, candidate.id),
+            inArray(ticketTable.deliveryState, ["building", "verifying"]),
+          ),
+        );
       await broadcastGate(
         candidate.projectID,
         candidate.id,
@@ -513,12 +572,22 @@ export function createDeliveryVerification(
         });
         await notifyIf(
           db,
-          await db.execute<{ ticketId: string }>(query`
-            UPDATE kabiro.verification
-            SET state='failed', summary=${diag.summary}, completed_at=now(), updated_at=now(),
-                diagnosis=${JSON.stringify(diag)}::text::jsonb
-            WHERE id=${v.id} AND state IN ('pending','runner-starting','running')
-            RETURNING ticket_id AS "ticketId"`),
+          await db
+            .update(verification)
+            .set({
+              state: "failed",
+              summary: diag.summary,
+              completedAt: query`now()`,
+              updatedAt: query`now()`,
+              diagnosis: diag,
+            })
+            .where(
+              and(
+                eq(verification.id, v.id),
+                inArray(verification.state, ["pending", "runner-starting", "running"]),
+              ),
+            )
+            .returning({ ticketId: verification.ticketId }),
         );
         v.state = "failed";
         v.diagnosis = diag;
@@ -531,11 +600,21 @@ export function createDeliveryVerification(
         name: `kabiro-${v.id.replaceAll("-", "").slice(0, 16)}`,
         previousRunnerID: v.runnerID ? Number(v.runnerID) : null,
         persist: async (r) => {
-          const updated = await db.execute<{ id: string }>(query`
-            UPDATE kabiro.verification
-            SET runner_id=${r.id}::bigint, runner_uuid=${r.uuid}::uuid, runner_token=${r.token}::text, updated_at=now()
-            WHERE id=${v.id} AND state IN ('pending','runner-starting','running')
-            RETURNING id`);
+          const updated = await db
+            .update(verification)
+            .set({
+              runnerId: r.id,
+              runnerUuid: r.uuid,
+              runnerToken: r.token,
+              updatedAt: query`now()`,
+            })
+            .where(
+              and(
+                eq(verification.id, v.id),
+                inArray(verification.state, ["pending", "runner-starting", "running"]),
+              ),
+            )
+            .returning({ id: verification.id });
           if (updated.length !== 1) return false;
           Object.assign(v, { runnerID: String(r.id), runnerUUID: r.uuid, runnerToken: r.token });
           return true;
@@ -546,10 +625,17 @@ export function createDeliveryVerification(
       onStarted: async () => {
         await notifyIf(
           db,
-          await db.execute<{ id: string }>(query`
-            UPDATE kabiro.verification SET state=${nextState}, updated_at=now()
-            WHERE id=${v.id} AND state IN ('pending','runner-starting','running') AND state<>${nextState}
-            RETURNING id`),
+          await db
+            .update(verification)
+            .set({ state: nextState, updatedAt: query`now()` })
+            .where(
+              and(
+                eq(verification.id, v.id),
+                inArray(verification.state, ["pending", "runner-starting", "running"]),
+                ne(verification.state, nextState),
+              ),
+            )
+            .returning({ id: verification.id }),
           candidate.id,
         );
         v.state = nextState;
@@ -580,9 +666,11 @@ export function createDeliveryVerification(
       if (!v.actionRunID) {
         await notifyIf(
           db,
-          await db.execute<{ ticketId: string }>(query`
-            UPDATE kabiro.verification SET action_run_id=${run.id}, action_run_url=${run.url}, updated_at=now()
-            WHERE id=${v.id} AND action_run_id IS NULL RETURNING ticket_id AS "ticketId"`),
+          await db
+            .update(verification)
+            .set({ actionRunId: run.id, actionRunUrl: run.url, updatedAt: query`now()` })
+            .where(and(eq(verification.id, v.id), isNull(verification.actionRunId)))
+            .returning({ ticketId: verification.ticketId }),
         );
         v.actionRunID = String(run.id);
       }
@@ -615,13 +703,22 @@ export function createDeliveryVerification(
       await runBounded(rows, 6, (v) => stopOne(repo, v));
     },
     async revokeRetainedRunners(ticketID: string, repo: ForgeRepository) {
-      const retained = await db.execute<VerStopRow>(query`
-        SELECT v.id, w.actor_name AS "actorName", w.state AS "actorState", v.runner_id::text AS "runnerID"
-        FROM kabiro.verification v LEFT JOIN kabiro.workspace w ON w.id=v.id
-        WHERE v.ticket_id=${ticketID} AND v.runner_id IS NOT NULL`);
+      const retained = await db
+        .select({
+          id: verification.id,
+          actorName: workspace.actorName,
+          actorState: workspace.state,
+          runnerID: query<string | null>`${verification.runnerId}::text`,
+        })
+        .from(verification)
+        .leftJoin(workspace, eq(workspace.id, verification.id))
+        .where(and(eq(verification.ticketId, ticketID), isNotNull(verification.runnerId)));
       await runBounded(retained, 6, (v) => stopOne(repo, v));
-      const [rem] = await db.execute<{ id: string }>(query`
-        SELECT id FROM kabiro.verification WHERE ticket_id=${ticketID} AND runner_id IS NOT NULL LIMIT 1`);
+      const [rem] = await db
+        .select({ id: verification.id })
+        .from(verification)
+        .where(and(eq(verification.ticketId, ticketID), isNotNull(verification.runnerId)))
+        .limit(1);
       if (rem) throw new Error("Verification runner revocation is not confirmed");
     },
   };

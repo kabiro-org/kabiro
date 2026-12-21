@@ -5,7 +5,13 @@ import {
   notifyInvalidation,
   ticketInvalidationEvents,
 } from "#db/invalidation";
-import { project, ticketConversation, ticket as ticketTable, workspace } from "#db/schema";
+import {
+  project,
+  ticketConversation,
+  ticket as ticketTable,
+  verification,
+  workspace,
+} from "#db/schema";
 import { changeIdentity } from "#domain/digests";
 import type { CodingReasoning } from "#domain/models";
 import { isCompleteRequirement } from "#domain/requirement";
@@ -35,7 +41,7 @@ import {
 } from "./promotion";
 import {
   type AgentController,
-  activeDeliverySql,
+  activeDeliveryWhere,
   assertReadyForDelivery,
   buildDeliveryView,
   countFailedCorrections,
@@ -441,17 +447,21 @@ export function createDeliveryController(
   const reconcile = (ticketID: string): Promise<void> => reconciler.run(ticketID).then(() => {});
 
   async function createPendingReview(state: DeliveryState, verificationID: string) {
-    const [created] = await db.execute<{
-      id: string;
-      state: "pending" | "running" | "passed" | "changes-requested" | "incomplete";
-      result: unknown;
-    }>(query`
-      UPDATE kabiro.verification
-      SET review_id=${crypto.randomUUID()}::uuid, review_state='pending', updated_at=now()
-      WHERE id=${verificationID}::uuid AND review_id IS NULL
-      RETURNING review_id AS id, review_state AS state, review_result AS result`);
-    if (!created) return;
-    await notifyIf(db, [created], state.id);
+    const [created] = await db
+      .update(verification)
+      .set({
+        reviewId: crypto.randomUUID(),
+        reviewState: "pending",
+        updatedAt: query`now()`,
+      })
+      .where(and(eq(verification.id, verificationID), isNull(verification.reviewId)))
+      .returning({
+        id: verification.reviewId,
+        state: verification.reviewState,
+        result: verification.reviewResult,
+      });
+    if (!created?.id || !created.state) return;
+    await notifyIf(db, [{ id: created.id }], state.id);
     await transitionDeliveryState(state.id, "reviewing", ["building", "verifying"]);
     if (state.deliveryState === "building" || state.deliveryState === "verifying")
       state.deliveryState = "reviewing";
@@ -582,11 +592,22 @@ export function createDeliveryController(
       const message = failureMessage(cause, "Delivery failed");
       await notifyIf(
         db,
-        await db.execute<{ id: string }>(query`
-          UPDATE kabiro.ticket
-          SET delivery_error=${message}, version=version+1, updated_at=now()
-          WHERE id=${ticketID} AND delivery_state IS NOT NULL AND delivery_state <> 'delivered'
-            AND delivery_error IS DISTINCT FROM ${message} RETURNING id`),
+        await db
+          .update(ticketTable)
+          .set({
+            deliveryError: message,
+            version: query`${ticketTable.version} + 1`,
+            updatedAt: query`now()`,
+          })
+          .where(
+            and(
+              eq(ticketTable.id, ticketID),
+              isNotNull(ticketTable.deliveryState),
+              ne(ticketTable.deliveryState, "delivered"),
+              query`${ticketTable.deliveryError} IS DISTINCT FROM ${message}`,
+            ),
+          )
+          .returning({ id: ticketTable.id }),
         ticketID,
       );
       return { progressed: false, followUp: needsDeliveryFollowUp(latestState) ? "retry" : "none" };
@@ -658,16 +679,25 @@ export function createDeliveryController(
     },
     async reconcileAttempt(attemptID: string): Promise<void> {
       if (reconciler.isClosed()) return;
-      const rows = await db.execute<{ id: string }>(query`
-        SELECT DISTINCT ticket_id AS id FROM kabiro.workspace
-        WHERE id=${attemptID}::uuid AND ticket_id IS NOT NULL`);
-      await runBounded(rows, 4, (r) => reconcile(r.id));
+      const rows = await db
+        .selectDistinct({ id: workspace.ticketId })
+        .from(workspace)
+        .where(and(eq(workspace.id, attemptID), isNotNull(workspace.ticketId)));
+      await runBounded(rows, 4, (r) => (r.id ? reconcile(r.id) : Promise.resolve()));
     },
     async reconcileProject(projectID: string): Promise<void> {
       if (reconciler.isClosed()) return;
-      const rows = await db.execute<{ id: string }>(query`
-        SELECT id FROM kabiro.ticket
-        WHERE project_id=${projectID} AND branch_name IS NOT NULL AND head_sha IS NOT NULL AND ${activeDeliverySql()}`);
+      const rows = await db
+        .select({ id: ticketTable.id })
+        .from(ticketTable)
+        .where(
+          and(
+            eq(ticketTable.projectId, projectID),
+            isNotNull(ticketTable.branchName),
+            isNotNull(ticketTable.headSha),
+            activeDeliveryWhere(),
+          ),
+        );
       await runBounded(rows, 6, (r) => reconcile(r.id));
     },
     close: () => reconciler.close(),

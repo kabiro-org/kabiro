@@ -1,4 +1,4 @@
-import { sql as query } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, ne, sql as query } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
 import {
   changeInvalidationEvents,
@@ -6,6 +6,7 @@ import {
   notifyInvalidation,
   ticketInvalidationEvents,
 } from "#db/invalidation";
+import { ticket as ticketTable, verification, workspace } from "#db/schema";
 import { isTransientForgeError } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { activeRuns } from "../../agents/active-runs";
@@ -14,15 +15,15 @@ import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platfor
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 import {
+  ACTIVE_DELIVERY_STATES,
   type AgentController,
-  activeDeliveryStateSql,
   bounded,
   type Database,
   type DeliveryState,
   type ForgeClient,
   failureMessage,
   notifyIf,
-  preDeliverySql,
+  preDeliveryWhere,
   type RuntimeController,
 } from "./state";
 import { stopVerificationResources, verificationWorkflowPath } from "./verification";
@@ -62,10 +63,11 @@ export async function ensurePullRequest(
   });
   await notifyIf(
     db,
-    await db.execute<{ id: string }>(query`
-      UPDATE kabiro.ticket
-      SET pr_number=${pullRequest.number}::bigint, pr_url=${pullRequest.url}::text, updated_at=now()
-      WHERE id=${state.id} RETURNING id`),
+    await db
+      .update(ticketTable)
+      .set({ prNumber: pullRequest.number, prUrl: pullRequest.url, updatedAt: query`now()` })
+      .where(eq(ticketTable.id, state.id))
+      .returning({ id: ticketTable.id }),
     state.id,
   );
   state.prNumber = pullRequest.number;
@@ -89,9 +91,17 @@ export async function deliverApprovedTicket(
     throw new CommandError("conflict", "Current commit is not eligible for delivery");
 
   await deps.database.db.transaction(async (tx) => {
-    const [busy] = await tx.execute<{ id: string }>(query`
-      SELECT id FROM kabiro.ticket
-      WHERE project_id=${state.projectID} AND delivery_state='delivering' AND id<>${state.id} LIMIT 1`);
+    const [busy] = await tx
+      .select({ id: ticketTable.id })
+      .from(ticketTable)
+      .where(
+        and(
+          eq(ticketTable.projectId, state.projectID),
+          eq(ticketTable.deliveryState, "delivering"),
+          ne(ticketTable.id, state.id),
+        ),
+      )
+      .limit(1);
     if (busy)
       throw new CommandError(
         "conflict",
@@ -99,10 +109,21 @@ export async function deliverApprovedTicket(
       );
     const transitioned = await notifyIf(
       tx,
-      await tx.execute<{ id: string }>(query`
-        UPDATE kabiro.ticket
-        SET delivery_state='delivering', delivery_error=NULL, version=version+1, updated_at=now()
-        WHERE id=${state.id} AND ${activeDeliveryStateSql} RETURNING id`),
+      await tx
+        .update(ticketTable)
+        .set({
+          deliveryState: "delivering",
+          deliveryError: null,
+          version: query`${ticketTable.version} + 1`,
+          updatedAt: query`now()`,
+        })
+        .where(
+          and(
+            eq(ticketTable.id, state.id),
+            inArray(ticketTable.deliveryState, [...ACTIVE_DELIVERY_STATES]),
+          ),
+        )
+        .returning({ id: ticketTable.id }),
       state.id,
     );
     if (!transitioned)
@@ -115,10 +136,16 @@ export async function deliverApprovedTicket(
   const revertDelivering = async (failure: string) =>
     notifyIf(
       deps.database.db,
-      await deps.database.db.execute<{ id: string }>(query`
-        UPDATE kabiro.ticket
-        SET delivery_state='ready', delivery_error=${failure}, version=version+1, updated_at=now()
-        WHERE id=${state.id} AND delivery_state='delivering' RETURNING id`),
+      await deps.database.db
+        .update(ticketTable)
+        .set({
+          deliveryState: "ready",
+          deliveryError: failure,
+          version: query`${ticketTable.version} + 1`,
+          updatedAt: query`now()`,
+        })
+        .where(and(eq(ticketTable.id, state.id), eq(ticketTable.deliveryState, "delivering")))
+        .returning({ id: ticketTable.id }),
       state.id,
     );
 
@@ -164,11 +191,18 @@ export async function deliverApprovedTicket(
   }
 
   await deps.database.db.transaction(async (tx) => {
-    await tx.execute(query`
-      UPDATE kabiro.ticket
-      SET merge_sha=${mergedHeadSha}, delivery_state='delivered', delivery_error=NULL,
-          delivered_at=now(), state='done', version=version+1, updated_at=now()
-      WHERE id=${state.id}`);
+    await tx
+      .update(ticketTable)
+      .set({
+        mergeSha: mergedHeadSha,
+        deliveryState: "delivered",
+        deliveryError: null,
+        deliveredAt: query`now()`,
+        state: "done",
+        version: query`${ticketTable.version} + 1`,
+        updatedAt: query`now()`,
+      })
+      .where(eq(ticketTable.id, state.id));
     await broadcastWorkerGateIn(tx, {
       projectId: state.projectID,
       ticketId: state.id,
@@ -191,14 +225,16 @@ export async function deliverApprovedTicket(
     ]);
   });
 
-  const verRows = await deps.database.db.execute<{
-    id: string;
-    actorName: string | null;
-    actorState: string | null;
-    runnerID: string | null;
-  }>(query`
-    SELECT v.id, w.actor_name AS "actorName", w.state AS "actorState", v.runner_id::text AS "runnerID"
-    FROM kabiro.verification v LEFT JOIN kabiro.workspace w ON w.id=v.id WHERE v.ticket_id=${state.id}`);
+  const verRows = await deps.database.db
+    .select({
+      id: verification.id,
+      actorName: workspace.actorName,
+      actorState: workspace.state,
+      runnerID: query<string | null>`${verification.runnerId}::text`,
+    })
+    .from(verification)
+    .leftJoin(workspace, eq(workspace.id, verification.id))
+    .where(eq(verification.ticketId, state.id));
   await Promise.allSettled([
     ...verRows.map((rec) =>
       stopVerificationResources(
@@ -235,8 +271,11 @@ async function retryReviewIn(
   commandID: string,
   previousReviewID: string,
 ) {
-  const [existing] = await tx.execute<{ ticketID: string }>(query`
-    SELECT ticket_id AS "ticketID" FROM kabiro.verification WHERE review_id=${commandID}::uuid LIMIT 1`);
+  const [existing] = await tx
+    .select({ ticketID: verification.ticketId })
+    .from(verification)
+    .where(eq(verification.reviewId, commandID))
+    .limit(1);
   if (existing) {
     if (existing.ticketID !== ticketID)
       throw new CommandError("conflict", "Retry command ID belongs to another change");
@@ -244,15 +283,22 @@ async function retryReviewIn(
   }
   if (activeRuns.hasActiveChange(ticketID))
     throw new CommandError("conflict", "Wait for active work to finish before retrying review");
-  const [updated] = await tx.execute<{ id: string }>(query`
-    UPDATE kabiro.verification
-    SET review_id=${commandID}::uuid, review_state='pending', review_result=NULL,
-        review_scenarios='[]'::jsonb, updated_at=now()
-    WHERE ticket_id=${ticketID}::uuid AND review_id=${previousReviewID}::uuid RETURNING id`);
+  const [updated] = await tx
+    .update(verification)
+    .set({
+      reviewId: commandID,
+      reviewState: "pending",
+      reviewResult: null,
+      reviewScenarios: [],
+      updatedAt: query`now()`,
+    })
+    .where(and(eq(verification.ticketId, ticketID), eq(verification.reviewId, previousReviewID)))
+    .returning({ id: verification.id });
   if (!updated) throw new CommandError("conflict", "A newer candidate review already exists");
-  await tx.execute(query`
-    UPDATE kabiro.ticket SET delivery_state='reviewing', delivery_error=NULL, updated_at=now()
-    WHERE id=${ticketID} AND ${preDeliverySql}`);
+  await tx
+    .update(ticketTable)
+    .set({ deliveryState: "reviewing", deliveryError: null, updatedAt: query`now()` })
+    .where(and(eq(ticketTable.id, ticketID), preDeliveryWhere()));
   return true;
 }
 
@@ -266,10 +312,13 @@ export async function retryDeliveryStep(
   if (step.kind === "review" && !step.agent.review)
     throw new CommandError("unavailable", "Independent candidate review is not configured");
   const admitted = await database.db.transaction(async (tx) => {
-    const [locked] = await tx.execute<{ projectID: string; available: boolean }>(query`
-      SELECT project_id AS "projectID",
-        (branch_name IS NOT NULL AND trashed_at IS NULL AND state <> 'cancelled' AND ${preDeliverySql}) AS available
-      FROM kabiro.ticket WHERE id=${ticketID}`);
+    const [locked] = await tx
+      .select({
+        projectID: ticketTable.projectId,
+        available: query<boolean>`(${and(isNotNull(ticketTable.branchName), isNull(ticketTable.trashedAt), ne(ticketTable.state, "cancelled"), preDeliveryWhere())})`,
+      })
+      .from(ticketTable)
+      .where(eq(ticketTable.id, ticketID));
     if (!locked) throw new CommandError("not-found", "Change not found");
     await (step.kind === "review" ? projectAuthorityIn : projectDevelopmentAuthorityIn)(
       tx,
@@ -277,24 +326,56 @@ export async function retryDeliveryStep(
       locked.projectID,
     );
     if (step.kind === "bootstrap") {
-      const [reset] = await tx.execute<{ id: string }>(query`
-        UPDATE kabiro.verification
-        SET state='pending', summary=NULL, completed_at=NULL, updated_at=now(),
-            runner_id=NULL, runner_uuid=NULL, runner_token=NULL, diagnosis=NULL
-        WHERE id=${step.verificationID} AND ticket_id=${ticketID} AND state='failed' RETURNING id`);
+      const [reset] = await tx
+        .update(verification)
+        .set({
+          state: "pending",
+          summary: null,
+          completedAt: null,
+          updatedAt: query`now()`,
+          runnerId: null,
+          runnerUuid: null,
+          runnerToken: null,
+          diagnosis: null,
+        })
+        .where(
+          and(
+            eq(verification.id, step.verificationID),
+            eq(verification.ticketId, ticketID),
+            eq(verification.state, "failed"),
+          ),
+        )
+        .returning({ id: verification.id });
       if (!reset)
         throw new CommandError("conflict", "Verification is not in a retryable failed state");
-      await tx.execute(query`
-        DELETE FROM kabiro.workspace WHERE id=${step.verificationID} AND kind='verification' AND state IN ('stopped', 'failed')`);
-      await tx.execute(query`
-        UPDATE kabiro.ticket SET delivery_state='verifying', delivery_error=NULL, updated_at=now()
-        WHERE id=${ticketID} AND ${preDeliverySql}`);
+      await tx
+        .delete(workspace)
+        .where(
+          and(
+            eq(workspace.id, step.verificationID),
+            eq(workspace.kind, "verification"),
+            inArray(workspace.state, ["stopped", "failed"]),
+          ),
+        );
+      await tx
+        .update(ticketTable)
+        .set({ deliveryState: "verifying", deliveryError: null, updatedAt: query`now()` })
+        .where(and(eq(ticketTable.id, ticketID), preDeliveryWhere()));
     } else if (step.kind === "resume-checks") {
       if (!locked.available)
         throw new CommandError("conflict", "Resume checks only for an active implementation");
-      const [resumed] = await tx.execute<{ id: string }>(query`
-        UPDATE kabiro.ticket SET delivery_state='verifying', delivery_error=NULL, updated_at=now()
-        WHERE id=${ticketID} AND head_sha IS NOT NULL AND trashed_at IS NULL AND ${preDeliverySql} RETURNING id`);
+      const [resumed] = await tx
+        .update(ticketTable)
+        .set({ deliveryState: "verifying", deliveryError: null, updatedAt: query`now()` })
+        .where(
+          and(
+            eq(ticketTable.id, ticketID),
+            isNotNull(ticketTable.headSha),
+            isNull(ticketTable.trashedAt),
+            preDeliveryWhere(),
+          ),
+        )
+        .returning({ id: ticketTable.id });
       if (!resumed)
         throw new CommandError(
           "conflict",
