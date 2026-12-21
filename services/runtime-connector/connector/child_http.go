@@ -345,7 +345,9 @@ func (rt *childRuntime) ensureLazyChannelReady(ctx context.Context, ch protocol.
 			}
 			rt.streamLock.Lock()
 			waiter.err = err
-			delete(rt.lazyStarting, cur.Name)
+			if rt.lazyStarting[cur.Name] == waiter {
+				delete(rt.lazyStarting, cur.Name)
+			}
 			close(waiter.done)
 			rt.streamLock.Unlock()
 		}()

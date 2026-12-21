@@ -189,7 +189,7 @@ func TestChildReadinessForwardingStreamsAndTerminals(t *testing.T) {
 	a.Processes = []protocol.Process{{Name: "agent", Command: []string{"/kabiro-missing"}, Env: map[string]string{"OPENCODE_PASSWORD": "pw"}}}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- runConnector(ctx, a, "dev-tok", nil, nil) }()
+	go func() { done <- runConnector(ctx, a, "dev-tok", connectorOptions{}) }()
 	t.Cleanup(func() { cancel(); testutil.AwaitErr(t, done, 5*time.Second, "stop") })
 	p := <-peers
 	p.send(t, protocol.Message{Type: "http-request", StreamID: "ag", Channel: "agent", Method: "GET", Path: "/api/info"})
@@ -345,7 +345,7 @@ func TestNativeProjectParentOpsAndBrowserInspection(t *testing.T) {
 	sCtx, sCancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer sCancel()
 	sDone := make(chan error, 1)
-	go func() { sDone <- runConnector(sCtx, sa, "single-tok", nil, nil) }()
+	go func() { sDone <- runConnector(sCtx, sa, "single-tok", connectorOptions{}) }()
 	peer := <-peers
 	peer.send(t, protocol.Message{Type: "http-request", StreamID: "src-w", Channel: "source", Method: "POST", Path: "/v1/workspaces/owned/write", BodyStream: true})
 	binChunk, _ := protocol.EncodeBinaryFrame(protocol.BinaryOpStreamData, 0, "src-w", []byte("hello-stream"))
@@ -360,4 +360,114 @@ func TestNativeProjectParentOpsAndBrowserInspection(t *testing.T) {
 	peer.send(t, protocol.Message{Type: "stop"})
 	peer.waitMsg(t, func(m protocol.Message) bool { return m.Type == "status" && m.Phase == "stopping" })
 	testutil.AwaitErr(t, sDone, 5*time.Second, "stop")
+}
+
+func TestConnectorRebindsOnActorUIDFork(t *testing.T) {
+	// shouldReconcileCheckout handles cold boot, warm-base fork (missing uidFile), UID change, and same-Actor resume.
+	parent := t.TempDir()
+	checkout := filepath.Join(parent, "project")
+	uidFile := filepath.Join(parent, activeActorUIDFilename)
+	const (
+		oldUID = "10eea218-07af-4093-8d35-fb6b42ee0bed"
+		newUID = "20eea218-07af-4093-8d35-fb6b42ee0bee"
+	)
+	check(t, !shouldReconcileCheckout(checkout, uidFile, oldUID), "missing checkout")
+	must(t, os.Mkdir(checkout, 0755))
+	check(t, shouldReconcileCheckout(checkout, uidFile, oldUID), "warm-base without active-actor-uid")
+	must(t, os.WriteFile(uidFile, []byte(oldUID+"\n"), 0600))
+	check(t, !shouldReconcileCheckout(checkout, uidFile, oldUID), "same-actor resume")
+	check(t, shouldReconcileCheckout(checkout, uidFile, newUID), "changed-actor fork")
+
+	app := testutil.StatusServer(t, 200)
+	srv, peers := startHelloPeerServer(t)
+	wsDir := t.TempDir()
+	var currentUID atomic.Value
+	currentUID.Store(oldUID)
+
+	a1 := testutil.ValidAssignment()
+	a1.RuntimeAttemptID, a1.WorkspaceFolder, a1.ControlURL = "attempt-base", wsDir, testutil.WSURL(srv)
+	a1.Channels = []protocol.Channel{{Name: "app", Kind: "app", Target: app.URL, HealthPath: "/h"}, {Name: "ide", Kind: "ide"}}
+	a1.Processes = []protocol.Process{{Name: "app", Command: []string{"sh", "-c", "sleep 30"}}}
+	a1.SetNativeActorUID(oldUID)
+
+	var forkCalls atomic.Int32
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- runConnector(ctx, a1, "base-tok", connectorOptions{
+			readActorUID: func() (string, error) { return currentUID.Load().(string), nil },
+			onFork: func(_ context.Context, uid string) (protocol.Assignment, string, error) {
+				forkCalls.Add(1)
+				a2 := a1
+				a2.RuntimeAttemptID = "attempt-fork"
+				a2.SetNativeActorUID(uid)
+				return a2, "fork-tok", nil
+			},
+		})
+	}()
+	t.Cleanup(func() { cancel(); testutil.AwaitErr(t, done, 5*time.Second, "connector-fork-stop") })
+
+	p1 := <-peers
+	check(t, p1.token == "Bearer base-tok" && p1.uid == oldUID && p1.hello.AttemptID == "attempt-base", p1.token, p1.uid, p1.hello)
+
+	currentUID.Store(newUID)
+	must(t, p1.conn.Close())
+
+	p2 := <-peers
+	check(t, forkCalls.Load() == 1 && p2.token == "Bearer fork-tok" && p2.uid == newUID && p2.hello.AttemptID == "attempt-fork", p2.token, p2.uid, p2.hello)
+
+	// Initial dialControl also breaks out on Actor UID transition (never deadlocking on first connect).
+	var initUID atomic.Value
+	initUID.Store(oldUID)
+	var rejected atomic.Int32
+	initPeers := make(chan controlPeer, 2)
+	initSrv := testutil.StartWSServer(t, true, func(conn *websocket.Conn, r *http.Request) {
+		if r.Header.Get("X-Kabiro-Runtime-Actor-UID") == oldUID {
+			if rejected.Add(1) == 1 {
+				initUID.Store(newUID)
+			}
+			_ = conn.Close()
+			return
+		}
+		var hello protocol.Message
+		if conn.ReadJSON(&hello) != nil {
+			return
+		}
+		initPeers <- controlPeer{conn: conn, token: r.Header.Get("Authorization"), uid: r.Header.Get("X-Kabiro-Runtime-Actor-UID"), hello: hello}
+		<-r.Context().Done()
+	})
+	aInit := a1
+	aInit.ControlURL = testutil.WSURL(initSrv)
+	aInit.SetNativeActorUID(oldUID)
+	initCtx, initCancel := context.WithCancel(context.Background())
+	initDone := make(chan error, 1)
+	go func() {
+		initDone <- runConnector(initCtx, aInit, "base-tok", connectorOptions{
+			readActorUID: func() (string, error) { return initUID.Load().(string), nil },
+			onFork: func(_ context.Context, uid string) (protocol.Assignment, string, error) {
+				next := aInit
+				next.RuntimeAttemptID = "attempt-init-fork"
+				next.SetNativeActorUID(uid)
+				return next, "init-fork-tok", nil
+			},
+		})
+	}()
+	t.Cleanup(func() { initCancel(); testutil.AwaitErr(t, initDone, 5*time.Second, "init-fork-stop") })
+	pInit := <-initPeers
+	check(t, pInit.uid == newUID && pInit.token == "Bearer init-fork-tok" && pInit.hello.AttemptID == "attempt-init-fork", pInit)
+
+	// reportPreChildFailure includes X-Kabiro-Runtime-Actor-UID so Kabiro hub authorizes the status frame.
+	failCh := make(chan controlPeer, 1)
+	failSrv := testutil.StartWSServer(t, true, func(conn *websocket.Conn, r *http.Request) {
+		var msg protocol.Message
+		if conn.ReadJSON(&msg) == nil {
+			failCh <- controlPeer{uid: r.Header.Get("X-Kabiro-Runtime-Actor-UID"), hello: msg}
+		}
+	})
+	aFail := testutil.ValidAssignment()
+	aFail.ControlURL = testutil.WSURL(failSrv)
+	aFail.SetNativeActorUID(newUID)
+	reportPreChildFailure(t.Context(), aFail, "fail-tok", errors.New("prep boom"))
+	gotFail := <-failCh
+	check(t, gotFail.uid == newUID && gotFail.hello.Type == "status" && gotFail.hello.Phase == "failed" && gotFail.hello.Error == "prep boom", gotFail)
 }

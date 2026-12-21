@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"kabiro.dev/services/runtime-connector/internal/gitops"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
@@ -81,11 +82,14 @@ func ensureRevisionPresent(ctx context.Context, checkout, branch, rev string) er
 	return nil
 }
 
-func checkoutAndVerify(ctx context.Context, checkout string, in Initialization) error {
+func checkoutAndVerify(ctx context.Context, checkout string, in Initialization, force bool) error {
 	if err := ensureRevisionPresent(ctx, checkout, in.Branch, in.Revision); err != nil {
 		return err
 	}
 	args := []string{"checkout"}
+	if force {
+		args = append(args, "-f")
+	}
 	if in.Branch != "" {
 		args = append(args, "-B", in.Branch, in.Revision)
 	} else {
@@ -180,7 +184,7 @@ func InitializeActor(ctx context.Context, parent string, in Initialization) erro
 	if err != nil {
 		return err
 	}
-	if err := checkoutAndVerify(ctx, checkout, in); err != nil {
+	if err := checkoutAndVerify(ctx, checkout, in, false); err != nil {
 		return err
 	}
 	if in.Branch != "" {
@@ -207,6 +211,96 @@ func InitializeActor(ctx context.Context, parent string, in Initialization) erro
 			_ = fd.Sync()
 			_ = fd.Close()
 		}
+	}
+	return nil
+}
+
+func setOriginURL(ctx context.Context, checkout, remoteURL string) error {
+	if _, err := initGit(ctx, checkout, "remote", "set-url", "origin", remoteURL); err == nil {
+		return nil
+	}
+	if _, err := initGit(ctx, checkout, "remote", "add", "origin", remoteURL); err != nil {
+		return errors.New("source origin configuration failed")
+	}
+	return nil
+}
+
+func ReconcileForkedCheckout(ctx context.Context, checkout string, in Initialization) error {
+	if err := validateInitialization(ctx, checkout, in); err != nil {
+		return err
+	}
+	if info, err := os.Lstat(checkout); err != nil || !info.IsDir() || !preparedCheckout(ctx, checkout, in.ProjectID) {
+		return errors.New("existing source does not match the Project")
+	}
+	gitDir, err := initGit(ctx, checkout, "rev-parse", "--absolute-git-dir")
+	if err != nil || !filepath.IsAbs(gitDir) {
+		return errors.New("source git directory resolution failed")
+	}
+	for _, stale := range []string{"index.lock", "rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD"} {
+		_ = os.RemoveAll(filepath.Join(gitDir, stale))
+	}
+	defer os.Remove(filepath.Join(gitDir, "FETCH_HEAD"))
+	restored := false
+	if err := setOriginURL(ctx, checkout, in.RepositoryURL); err != nil {
+		return err
+	}
+	defer func() {
+		if !restored {
+			rCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			_ = setOriginURL(rCtx, checkout, in.OriginURL)
+		}
+	}()
+	branchFetched := false
+	if in.Branch != "" {
+		refspec := "+refs/heads/" + in.Branch + ":refs/remotes/origin/" + in.Branch
+		remoteSHA, shaErr := initGit(ctx, checkout, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+in.Branch)
+		if !hasCommit(ctx, checkout, in.Revision) || shaErr != nil || remoteSHA != in.Revision {
+			if _, err := initGit(ctx, checkout, "fetch", "--no-write-fetch-head", "origin", refspec); err == nil {
+				branchFetched = true
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+		} else {
+			branchFetched = true
+		}
+	}
+	if err := checkoutAndVerify(ctx, checkout, in, true); err != nil {
+		return err
+	}
+	if _, err := initGit(ctx, checkout, "clean", "-fdx"); err != nil {
+		return errors.New("source fork cleanup failed")
+	}
+	if refs, refErr := initGit(ctx, checkout, "for-each-ref", "--format=%(refname:short)", "refs/heads"); refErr == nil {
+		for line := range strings.SplitSeq(refs, "\n") {
+			if branch := strings.TrimSpace(line); branch != "" && branch != in.Branch {
+				_, _ = initGit(ctx, checkout, "branch", "-D", branch)
+			}
+		}
+	}
+	_, _ = initGit(ctx, checkout, "update-ref", "-d", "refs/stash")
+	for _, name := range []string{"kabiro-opencode.db", "kabiro-opencode.db-wal", "kabiro-opencode.db-shm"} {
+		if err := os.Remove(filepath.Join(gitDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return errors.New("source agent session cleanup failed")
+		}
+	}
+	if in.Branch != "" {
+		if !branchFetched {
+			_, _ = initGit(ctx, checkout, "fetch", "--no-write-fetch-head", "origin", "+refs/heads/"+in.Branch+":refs/remotes/origin/"+in.Branch)
+		}
+		if _, err := initGit(ctx, checkout, "show-ref", "--verify", "--quiet", "refs/remotes/origin/"+in.Branch); err == nil {
+			_, _ = initGit(ctx, checkout, "branch", "--set-upstream-to=origin/"+in.Branch, in.Branch)
+		}
+	}
+	if in.OriginURL != in.RepositoryURL {
+		if err := setOriginURL(ctx, checkout, in.OriginURL); err != nil {
+			return err
+		}
+	}
+	restored = true
+	if head, err := initGit(ctx, checkout, "rev-parse", "HEAD"); err != nil || head != in.Revision {
+		return errors.New("prepared source revision differs")
 	}
 	return nil
 }

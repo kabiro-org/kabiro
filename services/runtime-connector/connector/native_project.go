@@ -192,3 +192,17 @@ func fetchRuntimeBootstrap(ctx context.Context, entry nativeProject, actorUID st
 	}
 	return res, nil
 }
+
+const activeActorUIDFilename = ".kabiro-active-actor-uid"
+
+func shouldReconcileCheckout(checkout, uidFile, actorUID string) bool {
+	info, err := os.Lstat(checkout)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	raw, err := os.ReadFile(uidFile)
+	if err != nil {
+		return true
+	}
+	return strings.TrimSpace(string(raw)) != actorUID
+}

@@ -47,27 +47,38 @@ func readNativeActorUID() (string, error) {
 	return uid, nil
 }
 
-func applyNativeProjectEnvironment(trustFile string, environment procutil.RuntimeEnvironment) (map[string]string, error) {
+func applyNativeProjectEnvironment(previous map[string]struct{}, trustFile string, environment procutil.RuntimeEnvironment) (map[string]string, map[string]struct{}, error) {
 	values := map[string]string{
 		"SSL_CERT_FILE": trustFile, "GIT_SSL_CAINFO": trustFile,
 		"NODE_EXTRA_CA_CERTS": trustFile, "KABIRO_CONNECTOR_CA_FILE": trustFile,
 	}
+	nextKeys := make(map[string]struct{}, len(environment.Bundle.Variables))
 	for _, v := range environment.Bundle.Variables {
-		values[v.Name] = v.Value
+		values[v.Name], nextKeys[v.Name] = v.Value, struct{}{}
 	}
-	for _, entry := range os.Environ() {
-		if name, _, _ := strings.Cut(entry, "="); strings.HasPrefix(name, "KABIRO_") {
-			if err := os.Unsetenv(name); err != nil {
-				return nil, err
+	if previous == nil {
+		for _, entry := range os.Environ() {
+			if name, _, _ := strings.Cut(entry, "="); strings.HasPrefix(name, "KABIRO_") {
+				if err := os.Unsetenv(name); err != nil {
+					return nil, nil, err
+				}
+			}
+		}
+	} else {
+		for name := range previous {
+			if _, keep := nextKeys[name]; !keep {
+				if err := os.Unsetenv(name); err != nil {
+					return nil, nil, err
+				}
 			}
 		}
 	}
 	for name, val := range values {
 		if err := os.Setenv(name, val); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return values, nil
+	return values, nextKeys, nil
 }
 
 func dropNativeProjectToNonRoot(entry nativeProject) error {
@@ -147,6 +158,21 @@ func startReadyzListener(ctx context.Context, addr string, ready *atomic.Bool) (
 	return server, nil
 }
 
+func prepareSourceCheckout(ctx context.Context, checkout string, sourceInit workspacefiles.Initialization, actorUID string) error {
+	parent := filepath.Dir(checkout)
+	uidFile := filepath.Join(parent, activeActorUIDFilename)
+	var err error
+	if shouldReconcileCheckout(checkout, uidFile, actorUID) {
+		err = workspacefiles.ReconcileForkedCheckout(ctx, checkout, sourceInit)
+	} else {
+		err = workspacefiles.InitializeActor(ctx, parent, sourceInit)
+	}
+	if err != nil {
+		return err
+	}
+	return procutil.WriteFileAtomic(uidFile, []byte(actorUID+"\n"), 0600)
+}
+
 func RunSubstrateProject(ctx context.Context) error {
 	text := os.Getenv("KABIRO_NATIVE_PROJECT")
 	if err := os.Unsetenv("KABIRO_NATIVE_PROJECT"); err != nil {
@@ -193,13 +219,24 @@ func RunSubstrateProject(ctx context.Context) error {
 		return errors.New("native Project serving trust is invalid")
 	}
 	client := newControlHTTPClient(&tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots})
-	reqCtx, cancelReq := context.WithTimeout(ctx, 3*time.Minute)
-	resp, err := fetchRuntimeBootstrap(reqCtx, entry, actorUID, client)
-	cancelReq()
-	if err != nil {
-		return err
+	var appliedKeys map[string]struct{}
+	fetchAndPrepare := func(fetchCtx context.Context, uid string) (runtimeBootstrapResponse, error) {
+		reqCtx, cancelReq := context.WithTimeout(fetchCtx, 3*time.Minute)
+		resp, err := fetchRuntimeBootstrap(reqCtx, entry, uid, client)
+		cancelReq()
+		if err != nil {
+			return runtimeBootstrapResponse{}, err
+		}
+		values, nextKeys, err := applyNativeProjectEnvironment(appliedKeys, trustFile, resp.Environment)
+		if err != nil {
+			return runtimeBootstrapResponse{}, err
+		}
+		appliedKeys = nextKeys
+		resp.Assignment.RuntimeEnvironment = values
+		resp.Assignment.SetNativeActorUID(uid)
+		return resp, nil
 	}
-	values, err := applyNativeProjectEnvironment(trustFile, resp.Environment)
+	resp, err := fetchAndPrepare(ctx, actorUID)
 	if err != nil {
 		return err
 	}
@@ -222,9 +259,10 @@ func RunSubstrateProject(ctx context.Context) error {
 	}
 	procutil.StartPID1ZombieReaper(ctx)
 	initCtx, cancelInit := context.WithTimeout(ctx, 120*time.Second)
-	err = workspacefiles.InitializeActor(initCtx, filepath.Dir(resp.Assignment.WorkspaceFolder), sourceInit)
+	err = prepareSourceCheckout(initCtx, resp.Assignment.WorkspaceFolder, sourceInit, actorUID)
 	cancelInit()
 	if err != nil {
+		reportPreChildFailure(ctx, resp.Assignment, resp.Token, err)
 		return err
 	}
 	src, err := workspacefiles.Open(resp.Assignment.WorkspaceFolder)
@@ -236,10 +274,11 @@ func RunSubstrateProject(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer svc.Revoke()
-
-	resp.Assignment.RuntimeEnvironment = values
-	resp.Assignment.SetNativeActorUID(actorUID)
+	defer func() {
+		if svc != nil {
+			svc.Revoke()
+		}
+	}()
 	resp.Assignment.SetNativeSource(svc.Handle)
 
 	var ready atomic.Bool
@@ -248,5 +287,39 @@ func RunSubstrateProject(ctx context.Context) error {
 		return err
 	}
 	defer readyz.Close()
-	return runConnector(ctx, resp.Assignment, resp.Token, entry.Preparation, &ready)
+	return runConnector(ctx, resp.Assignment, resp.Token, connectorOptions{
+		prep:         entry.Preparation,
+		ready:        &ready,
+		readActorUID: readNativeActorUID,
+		onFork: func(forkCtx context.Context, newUID string) (protocol.Assignment, string, error) {
+			nextResp, err := fetchAndPrepare(forkCtx, newUID)
+			if err != nil {
+				return protocol.Assignment{}, "", err
+			}
+			if filepath.Base(nextResp.Assignment.WorkspaceFolder) != "project" {
+				return protocol.Assignment{}, "", errors.New("native Work checkout does not match the Source mount")
+			}
+			nextSourceInit, err := protocol.DecodeStrictJSON[workspacefiles.Initialization](bytes.NewReader(nextResp.Source))
+			if err != nil {
+				return protocol.Assignment{}, "", errors.New("native Source initialization is invalid")
+			}
+			fInitCtx, cancelFInit := context.WithTimeout(forkCtx, 120*time.Second)
+			err = prepareSourceCheckout(fInitCtx, nextResp.Assignment.WorkspaceFolder, nextSourceInit, newUID)
+			cancelFInit()
+			if err != nil {
+				reportPreChildFailure(forkCtx, nextResp.Assignment, nextResp.Token, err)
+				return protocol.Assignment{}, "", err
+			}
+			nextSvc, err := workspacefiles.NewService(src, nextSourceInit.WorkspaceID)
+			if err != nil {
+				return protocol.Assignment{}, "", err
+			}
+			if svc != nil {
+				svc.Revoke()
+			}
+			svc = nextSvc
+			nextResp.Assignment.SetNativeSource(svc.Handle)
+			return nextResp.Assignment, nextResp.Token, nil
+		},
+	})
 }

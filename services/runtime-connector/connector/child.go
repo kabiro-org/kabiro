@@ -17,6 +17,17 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/terminal"
 )
 
+var errActorForked = errors.New("native Actor identity changed")
+
+type connectorOptions struct {
+	prep         *nativeProjectPreparation
+	ready        *atomic.Bool
+	readActorUID func() (string, error)
+	onFork       func(ctx context.Context, newUID string) (protocol.Assignment, string, error)
+}
+
+type startupResult struct{ err error }
+
 type childManagers struct {
 	epochCancel context.CancelFunc
 	processes   *processes.Manager
@@ -81,13 +92,33 @@ func (rt *childRuntime) helloMessage(channelsReady bool) protocol.Message {
 	return msg
 }
 
-func runConnector(ctx context.Context, assignment protocol.Assignment, token string, prep *nativeProjectPreparation, ready *atomic.Bool) error {
+func fetchForkAssignment(ctx context.Context, opts connectorOptions, newUID string) (protocol.Assignment, string, string, bool) {
+	var forkBackoff control.Backoff
+	for {
+		if newUID != "" {
+			if nextA, nextTok, err := opts.onFork(ctx, newUID); err == nil {
+				return nextA, nextTok, newUID, true
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return protocol.Assignment{}, "", "", false
+		case <-time.After(forkBackoff.Next()):
+		}
+		if latestUID, err := opts.readActorUID(); err == nil && latestUID != "" {
+			newUID = latestUID
+		}
+	}
+}
+
+func runConnector(ctx context.Context, assignment protocol.Assignment, token string, opts connectorOptions) error {
 	ctx, cancelConn := context.WithCancel(ctx)
 	defer cancelConn()
 	if token == "" {
 		return errors.New("Kabiro connector token is required")
 	}
 	hasSource := assignment.NativeSource() != nil
+	activeUID := assignment.NativeActorUID()
 	procs := processes.NewManager(ctx, assignment)
 	defer procs.StopAll()
 
@@ -101,55 +132,111 @@ func runConnector(ctx context.Context, assignment protocol.Assignment, token str
 	}
 	rt.applyAssignmentManagers(ctx, assignment)
 
-	startupErrCh := make(chan error, 1)
-	go func() {
-		if err := runPreparation(ctx, assignment, prep); err != nil {
-			startupErrCh <- err
-			return
+	startEpoch := func(a protocol.Assignment) (chan startupResult, context.CancelFunc) {
+		startCtx, startCancel := context.WithCancel(ctx)
+		ch := make(chan startupResult, 1)
+		go func() {
+			if err := runPreparation(startCtx, a, opts.prep); err != nil {
+				ch <- startupResult{err: err}
+				return
+			}
+			if err := procs.StartAll(); err != nil {
+				ch <- startupResult{err: err}
+				return
+			}
+			if err := waitForChannels(startCtx, a, procs); err != nil {
+				ch <- startupResult{err: err}
+				return
+			}
+			if startCtx.Err() != nil {
+				ch <- startupResult{err: startCtx.Err()}
+				return
+			}
+			procs.Supervise()
+			rt.channelsReady.Store(true)
+			ch <- startupResult{}
+		}()
+		return ch, startCancel
+	}
+	startupErrCh, startupCancel := startEpoch(assignment)
+	stopStart := func() {
+		if startupCancel != nil {
+			startupCancel()
+			startupCancel = nil
 		}
-		if err := procs.StartAll(); err != nil {
-			startupErrCh <- err
-			return
+		if startupErrCh != nil {
+			<-startupErrCh
+			startupErrCh = nil
 		}
-		if err := waitForChannels(ctx, assignment, procs); err != nil {
-			startupErrCh <- err
-			return
-		}
-		procs.Supervise()
-		rt.channelsReady.Store(true)
-		startupErrCh <- nil
-	}()
-
+	}
 	var backoff control.Backoff
-	ctrl, _ := dialControl(ctx, assignment, token, &backoff, nil)
+	applyFork := func(newUID string) bool {
+		stopStart()
+		rt.stopManagers(true)
+		rt.channelsReady.Store(false)
+		nextA, nextTok, resolvedUID, ok := fetchForkAssignment(ctx, opts, newUID)
+		if !ok {
+			return false
+		}
+		assignment, token, activeUID = nextA, nextTok, resolvedUID
+		hasSource = assignment.NativeSource() != nil
+		procs.Reconfigure(assignment)
+		rt.applyAssignmentManagers(ctx, assignment)
+		startupErrCh, startupCancel = startEpoch(assignment)
+		backoff.Reset()
+		return true
+	}
+
+	var ctrl *control.Connection
+	for {
+		var dialErr error
+		ctrl, dialErr = dialControl(ctx, assignment, token, &backoff, nil, opts.readActorUID, activeUID)
+		if errors.Is(dialErr, errActorForked) && opts.onFork != nil && opts.readActorUID != nil {
+			newUID, _ := opts.readActorUID()
+			if !applyFork(newUID) {
+				stopStart()
+				rt.stopManagers(false)
+				return nil
+			}
+			continue
+		}
+		break
+	}
 	if !hasSource {
-		if err := <-startupErrCh; err != nil {
+		res := <-startupErrCh
+		startupErrCh = nil
+		if startupCancel != nil {
+			startupCancel()
+			startupCancel = nil
+		}
+		if res.err != nil {
 			if ctrl != nil {
-				_ = ctrl.Write(protocol.Message{Type: "status", Phase: "failed", Error: err.Error()})
+				_ = ctrl.Write(protocol.Message{Type: "status", Phase: "failed", Error: res.err.Error()})
 				_ = ctrl.Close()
 			}
-			rt.stopManagers()
-			return err
+			rt.stopManagers(false)
+			return res.err
 		}
-		startupErrCh = nil
 	}
 	if ctrl == nil {
-		rt.stopManagers()
+		stopStart()
+		rt.stopManagers(false)
 		return nil
 	}
 
 	watchDone := make(chan struct{})
 	defer func() {
-		if ready != nil {
-			ready.Store(false)
+		if opts.ready != nil {
+			opts.ready.Store(false)
 		}
 		cancelConn()
+		stopStart()
 		rt.setControl(nil)
 		if ctrl != nil {
 			_ = ctrl.Close()
 		}
 		<-watchDone
-		rt.stopManagers()
+		rt.stopManagers(false)
 	}()
 	go func() {
 		defer close(watchDone)
@@ -181,8 +268,8 @@ func runConnector(ctx context.Context, assignment protocol.Assignment, token str
 		if err := ctrl.Write(rt.helloMessage(channelsReady)); err != nil {
 			ctrl.Close()
 		} else {
-			if ready != nil {
-				ready.Store(true)
+			if opts.ready != nil {
+				opts.ready.Store(true)
 			}
 			readySent := channelsReady
 			if channelsReady {
@@ -194,8 +281,8 @@ func runConnector(ctx context.Context, assignment protocol.Assignment, token str
 			readErrors := make(chan error, 1)
 			go func() { readErrors <- rt.readLoop(ctx, ctrl) }()
 			detach := func() {
-				if ready != nil {
-					ready.Store(false)
+				if opts.ready != nil {
+					opts.ready.Store(false)
 				}
 				procs.Connect(nil)
 				rt.setControl(nil)
@@ -208,13 +295,17 @@ func runConnector(ctx context.Context, assignment protocol.Assignment, token str
 				case <-ctx.Done():
 					detach()
 					return nil
-				case err := <-startupErrCh:
+				case res := <-startupErrCh:
 					startupErrCh = nil
-					if err != nil {
-						_ = ctrl.Write(protocol.Message{Type: "status", Phase: "failed", Error: err.Error()})
+					if startupCancel != nil {
+						startupCancel()
+						startupCancel = nil
+					}
+					if res.err != nil {
+						_ = ctrl.Write(protocol.Message{Type: "status", Phase: "failed", Error: res.err.Error()})
 						if !hasSource {
 							detach()
-							return err
+							return res.err
 						}
 					} else if !readySent {
 						readySent = true
@@ -256,26 +347,57 @@ func runConnector(ctx context.Context, assignment protocol.Assignment, token str
 			case <-time.After(50 * time.Millisecond):
 			}
 		}
-		var fatal <-chan error
-		if !hasSource {
-			fatal = procs.Fatal()
-		}
-		var err error
-		ctrl, err = dialControl(ctx, assignment, token, &backoff, fatal)
-		if ctrl == nil {
-			return err
+		for {
+			if opts.readActorUID != nil && opts.onFork != nil {
+				if uid, err := opts.readActorUID(); err == nil && uid != "" && uid != activeUID {
+					if !applyFork(uid) {
+						return nil
+					}
+					if !hasSource {
+						res := <-startupErrCh
+						startupErrCh = nil
+						if startupCancel != nil {
+							startupCancel()
+							startupCancel = nil
+						}
+						if res.err != nil {
+							reportPreChildFailure(ctx, assignment, token, res.err)
+							return res.err
+						}
+					}
+				}
+			}
+			var fatal <-chan error
+			if !hasSource {
+				fatal = procs.Fatal()
+			}
+			var err error
+			ctrl, err = dialControl(ctx, assignment, token, &backoff, fatal, opts.readActorUID, activeUID)
+			if errors.Is(err, errActorForked) {
+				continue
+			}
+			if ctrl == nil {
+				return err
+			}
+			break
 		}
 	}
 }
 
-func (rt *childRuntime) stopManagers() {
+func (rt *childRuntime) stopManagers(stopProcesses bool) {
 	rt.disconnectStreams()
+	rt.streamLock.Lock()
+	clear(rt.lazyStarting)
+	rt.streamLock.Unlock()
 	rt.mu.Lock()
 	m := rt.managers
 	rt.managers.epochCancel = nil
 	rt.mu.Unlock()
 	if m.epochCancel != nil {
 		m.epochCancel()
+	}
+	if stopProcesses && m.processes != nil {
+		m.processes.StopAll()
 	}
 	if m.terminals != nil {
 		m.terminals.CloseAll()
@@ -311,6 +433,7 @@ func (rt *childRuntime) applyAssignmentManagers(ctx context.Context, assignment 
 		ssh = NewSSHManager(epochCtx, assignment, send, sendBin)
 	}
 	rt.mu.Lock()
+	prev := rt.managers.epochCancel
 	rt.assignment = assignment
 	rt.managers = childManagers{
 		epochCancel: epochCancel, processes: rt.managers.processes,
@@ -319,10 +442,30 @@ func (rt *childRuntime) applyAssignmentManagers(ctx context.Context, assignment 
 		ssh:       ssh, commands: commands.NewManager(epochCtx, assignment, send),
 	}
 	rt.mu.Unlock()
+	if prev != nil {
+		prev()
+	}
 }
 
-func dialControl(ctx context.Context, assignment protocol.Assignment, token string, backoff *control.Backoff, fatal <-chan error) (*control.Connection, error) {
+func reportPreChildFailure(ctx context.Context, assignment protocol.Assignment, token string, cause error) {
+	if token == "" || assignment.ControlURL == "" {
+		return
+	}
+	rCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if conn, err := control.Dial(rCtx, assignment, token); err == nil {
+		defer conn.Close()
+		_ = conn.Write(protocol.Message{Type: "status", Phase: "failed", Error: cause.Error()})
+	}
+}
+
+func dialControl(ctx context.Context, assignment protocol.Assignment, token string, backoff *control.Backoff, fatal <-chan error, readActorUID func() (string, error), activeUID string) (*control.Connection, error) {
 	for {
+		if readActorUID != nil && activeUID != "" {
+			if uid, err := readActorUID(); err == nil && uid != "" && uid != activeUID {
+				return nil, errActorForked
+			}
+		}
 		if ctrl, err := control.Dial(ctx, assignment, token); err == nil {
 			backoff.Reset()
 			return ctrl, nil

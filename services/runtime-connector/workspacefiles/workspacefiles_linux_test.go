@@ -174,6 +174,25 @@ func TestSourceCASConfinementHTTPWatchSearchAndInit(t *testing.T) {
 		c, _ := os.ReadFile(filepath.Join(p, "project", "source.txt"))
 		testutil.Check(t, string(c) == tc.want, tc)
 	}
+	// Fork reconciliation switches branch/revision, scrubs gitignored files, stale branches, missing origin, index.lock & opencode DB, and rejects wrong project.
+	forkParent := t.TempDir()
+	testutil.Must(t, InitializeActor(ctx, forkParent, Initialization{WorkspaceID: "ws-base", ProjectID: "proj", Revision: tipRev, RepositoryURL: "file://" + repo, OriginURL: "https://forge.kabiro.invalid/h.git", Branch: "main"}))
+	forkCheckout := filepath.Join(forkParent, "project")
+	testutil.Must(t, os.WriteFile(filepath.Join(forkCheckout, ".gitignore"), []byte(".env\nnode_modules/\n"), 0644))
+	testutil.Must(t, os.WriteFile(filepath.Join(forkCheckout, ".env"), []byte("SECRET=leak\n"), 0600))
+	testutil.Must(t, os.WriteFile(filepath.Join(forkCheckout, "dirty.tmp"), []byte("stale"), 0644))
+	testutil.Must(t, os.WriteFile(filepath.Join(forkCheckout, ".git", "index.lock"), []byte("lock"), 0600))
+	testutil.Must(t, os.WriteFile(filepath.Join(forkCheckout, ".git", "kabiro-opencode.db"), []byte("db"), 0600))
+	_, _ = initGit(ctx, forkCheckout, "branch", "stale-user-branch")
+	_, _ = initGit(ctx, forkCheckout, "remote", "remove", "origin")
+	testutil.Must(t, ReconcileForkedCheckout(ctx, forkCheckout, Initialization{WorkspaceID: "ws-fork", ProjectID: "proj", Revision: sideRev, RepositoryURL: "file://" + repo, OriginURL: "https://forge.kabiro.invalid/h.git", Branch: "feature/side"}))
+	sideContent, _ := os.ReadFile(filepath.Join(forkCheckout, "source.txt"))
+	_, dirtyErr := os.Lstat(filepath.Join(forkCheckout, "dirty.tmp"))
+	_, envErr := os.Lstat(filepath.Join(forkCheckout, ".env"))
+	_, dbErr := os.Lstat(filepath.Join(forkCheckout, ".git", "kabiro-opencode.db"))
+	_, staleBranchErr := initGit(ctx, forkCheckout, "show-ref", "--verify", "--quiet", "refs/heads/stale-user-branch")
+	wrongProjErr := ReconcileForkedCheckout(ctx, forkCheckout, Initialization{WorkspaceID: "ws-fork", ProjectID: "other-proj", Revision: sideRev, RepositoryURL: "file://" + repo, OriginURL: "https://forge.kabiro.invalid/h.git", Branch: "feature/side"})
+	testutil.Check(t, string(sideContent) == "side" && os.IsNotExist(dirtyErr) && os.IsNotExist(envErr) && os.IsNotExist(dbErr) && staleBranchErr != nil && wrongProjErr != nil, string(sideContent), dirtyErr, envErr, dbErr, staleBranchErr, wrongProjErr)
 
 	// Unprivileged watch survives unreadable sibling.
 	if os.Geteuid() != 0 {

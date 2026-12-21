@@ -21,6 +21,7 @@ type Actor = {
 const atespaces = new Map<string, { metadata: Meta }>();
 const templates = new Map<string, Template>();
 const actors = new Map<string, Actor>();
+const tags = new Map<string, Record<string, unknown>>();
 const keyOf = (r?: { atespace?: string; name?: string }) => `${r?.atespace ?? ""}/${r?.name ?? ""}`;
 
 async function runGit(cwd: string, args: string[]) {
@@ -147,6 +148,7 @@ function handleRpc(method: string, req: Record<string, unknown>) {
     const input = req["actor"] as {
       metadata: { atespace: string; name: string };
       actorTemplate: { atespace: string; name: string };
+      sourceTag?: { atespace: string; name: string };
     };
     const uid = crypto.randomUUID();
     const actor: Actor = {
@@ -158,7 +160,44 @@ function handleRpc(method: string, req: Record<string, unknown>) {
     };
     actors.set(keyOf(input.metadata), actor);
     setTimeout(() => void startActor(actor), 40);
-    return actorPayload(actor);
+    return {
+      ...actorPayload(actor),
+      ...(input.sourceTag ? { sourceTag: input.sourceTag } : {}),
+    };
+  }
+  if (method === "GetTag") return tags.get(ref("tag")) ?? notFound("Tag");
+  if (method === "CreateTag") {
+    const input = req["tag"] as {
+      metadata: { atespace: string; name: string };
+      scope: string;
+      sourceActor: { atespace: string; name: string };
+    };
+    const src = actors.get(keyOf(input.sourceActor)) ?? notFound("Actor");
+    const tpl = templates.get(src.templateKey);
+    const uid = crypto.randomUUID();
+    const tag = {
+      ...input,
+      metadata: { ...input.metadata, uid, version: "1", createTime: now },
+      status: {
+        actorTemplateUid: tpl?.meta.uid ?? crypto.randomUUID(),
+        snapshot: {
+          uuid: crypto.randomUUID(),
+          generation: 1,
+          owner: "SNAPSHOT_OWNER_TAG",
+          fidelity: "SNAPSHOT_FIDELITY_ROOTFS",
+          durableSnapshot: {
+            state: "SNAPSHOT_STORAGE_STATE_COMPLETED",
+            object: { snapshotUri: `s3://local/tags/${uid}` },
+          },
+        },
+      },
+    };
+    tags.set(keyOf(input.metadata), tag);
+    return tag;
+  }
+  if (method === "DeleteTag") {
+    tags.delete(ref("tag"));
+    return {};
   }
   if (method === "GetActor" || method === "ResumeActor" || method === "SuspendActor") {
     const actor = actors.get(ref("actor")) ?? notFound("Actor");

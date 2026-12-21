@@ -68,5 +68,5 @@ func RunLocalActor(ctx context.Context, cfg LocalActorConfig) error {
 	}
 	resp.Assignment.SetNativeActorUID(cfg.ActorUID)
 	resp.Assignment.SetNativeSource(svc.Handle)
-	return runConnector(ctx, resp.Assignment, resp.Token, nil, nil)
+	return runConnector(ctx, resp.Assignment, resp.Token, connectorOptions{})
 }

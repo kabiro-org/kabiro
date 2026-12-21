@@ -368,6 +368,8 @@ export function createRuntimeController(
       await requireSetupReady(database.db, projectID);
       return recordedAttempt(await provisioner.startStaging(projectID, userID));
     },
+    seedWarmBase: (projectID: string, userID: string) =>
+      provisioner.seedWarmBase(projectID, userID),
     async startVerification(verificationID: string, userID: string) {
       const [row] = await database.client<{ projectID: string }[]>`
         SELECT t.project_id AS "projectID"

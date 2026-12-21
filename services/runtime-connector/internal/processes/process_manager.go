@@ -62,24 +62,38 @@ type outputWriter func([]byte) (int, error)
 func (f outputWriter) Write(p []byte) (int, error) { return f(p) }
 
 func NewManager(ctx context.Context, a protocol.Assignment) *Manager {
-	m := &Manager{
-		ctx:         ctx,
-		workspace:   a.WorkspaceFolder,
-		environment: a.RuntimeEnvironment,
-		fatal:       make(chan error, max(len(a.Processes), 1)),
-		supervised:  len(a.Channels) > 0,
-		processes:   make(map[string]*managedProcess, len(a.Processes)),
-		order:       make([]string, 0, len(a.Processes)),
-	}
+	m := &Manager{ctx: ctx, fatal: make(chan error, max(len(a.Processes), 1))}
+	m.applyAssignmentLocked(a)
+	return m
+}
+
+func (m *Manager) applyAssignmentLocked(a protocol.Assignment) {
+	m.workspace, m.environment = a.WorkspaceFolder, a.RuntimeEnvironment
+	m.development, m.supervised, m.supervising = false, len(a.Channels) > 0, false
 	for _, ch := range a.Channels {
 		m.development = m.development || ch.Kind == "ide"
 		m.supervised = m.supervised && ch.Kind == "app"
 	}
+	m.processes = make(map[string]*managedProcess, len(a.Processes))
+	m.order = make([]string, 0, len(a.Processes))
 	for _, spec := range a.Processes {
 		m.processes[spec.Name] = &managedProcess{spec: spec, state: "stopped"}
 		m.order = append(m.order, spec.Name)
 	}
-	return m
+}
+
+func (m *Manager) Reconfigure(a protocol.Assignment) {
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	m.applyAssignmentLocked(a)
+	for {
+		select {
+		case err := <-m.fatal:
+			_ = err
+		default:
+			return
+		}
+	}
 }
 
 func (m *Manager) Supervise()        { m.mutex.Lock(); m.supervising = m.supervised; m.mutex.Unlock() }

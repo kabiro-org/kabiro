@@ -39,7 +39,7 @@ type Database = ReturnType<typeof createDatabase>;
 type ActorAssignmentRecord = {
   id: string;
   projectID: string;
-  kind: "personal" | "ticket" | "staging" | "verification" | "publication";
+  kind: "personal" | "ticket" | "staging" | "verification" | "publication" | "warm-base";
   ticketID: string | null;
   branch: string | null;
   revision: string;
@@ -175,6 +175,14 @@ async function buildWorkloadIn(
       branch: spec.branch ?? row.branch ?? undefined,
     };
   }
+  if (row.kind === "warm-base") {
+    return {
+      channels: [{ name: "ide", kind: "ide", target: "", healthPath: "" }],
+      processes: [],
+      sourceWorkspaceID: row.id,
+      branch: spec.branch ?? row.branch ?? undefined,
+    };
+  }
   if (row.kind === "staging") {
     const parsed = systemContract.safeParse(spec.systemContract);
     return {
@@ -261,7 +269,7 @@ async function resolveActorRecordIn(
     projectID: ephemeral.projectID,
     kind: ephemeral.kind,
     ticketID: null,
-    branch: null,
+    branch: ephemeral.branch ?? null,
     revision: ephemeral.revision,
     repository: ephemeral.repository,
     spec: ephemeral.spec,
