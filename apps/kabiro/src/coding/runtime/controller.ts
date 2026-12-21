@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { sql as expression } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyChangeById, notifyInvalidation, notifyRuntimeAttemptById } from "#db/invalidation";
 import { nativeLifecycleWindowMS } from "#domain/runtime";
@@ -15,6 +16,7 @@ import {
 } from "../../platform/access/authority";
 import {
   resolveAuthorizedWorkspaceIn,
+  workspaceAuthorityIn,
   workspaceWriteAuthorityIn,
 } from "../../platform/access/workspace";
 import { reportFailure } from "../../platform/server/failure-log";
@@ -378,7 +380,17 @@ export function createRuntimeController(
       return getRuntimeAttempt(database, async () => observed, attemptID);
     },
     async resumeForSource(attemptID: string, userID: string) {
-      const observed = await provisioner.resumeForSource(attemptID, userID);
+      await database.db.transaction(async (tx) => {
+        const [row] = await tx.execute<{ id: string }>(expression`
+          SELECT w.id FROM kabiro.workspace w LEFT JOIN kabiro.ticket t ON t.id = w.ticket_id AND t.trashed_at IS NULL
+          WHERE w.id = ${attemptID} AND w.ready_at IS NOT NULL AND w.actor_uid IS NOT NULL
+            AND w.state IN ('paused', 'starting', 'ready')
+            AND (w.kind = 'personal' OR (w.kind = 'ticket' AND t.id IS NOT NULL))`);
+        if (!row)
+          throw new CommandError("conflict", "Current retained Actor Source grant required");
+        await workspaceAuthorityIn(tx, row.id, userID);
+      });
+      const observed = await lifecycle.resume(attemptID);
       return getRuntimeAttempt(database, async () => observed, attemptID);
     },
     async startTicket(userID: string, ticketID: string) {

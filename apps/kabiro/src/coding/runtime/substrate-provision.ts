@@ -61,13 +61,13 @@ export async function ensureWorkspaceRecord(
     : "ticketID" in selection
       ? selection.ticketID
       : selection.changeID;
-  const readIn = async (tx: DbExecutor) => {
-    const [existing] = await tx.execute<{ id: string }>(
+  await withRuntimeSingleflight(`runtime:${workspaceID}`, async () => {
+    const [existing] = await database.db.execute<{ id: string }>(
       expression`SELECT id FROM kabiro.workspace WHERE id = ${workspaceID}`,
     );
-    if (existing) return null;
+    if (existing) return;
     const [approved] = ticketID
-      ? await tx.execute<{
+      ? await database.db.execute<{
           projectID: string;
           ticketID: string;
           revision: string;
@@ -81,23 +81,17 @@ export async function ensureWorkspaceRecord(
       throw new CommandError("unavailable", "Approved Ticket source is not ready");
     const projectID = personal ? selection.projectID : approved?.projectID;
     if (!projectID) throw new CommandError("not-found", "Project not found");
-    await projectDevelopmentAuthorityIn(tx, userID, projectID);
-    return { projectID, proj: await loadProject(tx, projectID), approved };
-  };
-  await withRuntimeSingleflight(`runtime:${workspaceID}`, async () => {
-    const cur = await database.db.transaction(readIn);
-    if (!cur) return;
-    const rev =
-      cur.approved?.revision ??
-      (await resolveRepositoryRevision(cur.proj.repository, cur.proj.branch));
-    await database.db.transaction(async (tx) => {
-      if (!(await readIn(tx))) return;
-      await tx.execute(expression`
-        INSERT INTO kabiro.workspace(id, project_id, kind, owner_user_id, ticket_id, branch, revision, state, atespace, actor_name, created_by)
-        VALUES(${workspaceID}, ${cur.projectID}, ${personal ? "personal" : "ticket"}, ${personal ? userID : null}, ${cur.approved?.ticketID ?? null},
-          ${cur.approved?.branch ?? cur.proj.branch}, ${rev}, 'stopped', ${projectAtespaceName(cur.projectID)}, ${freshActorName(workspaceID)}, ${userID})
-        ON CONFLICT DO NOTHING`);
+    const proj = await database.db.transaction(async (tx) => {
+      await projectDevelopmentAuthorityIn(tx, userID, projectID);
+      return loadProject(tx, projectID);
     });
+    const rev =
+      approved?.revision ?? (await resolveRepositoryRevision(proj.repository, proj.branch));
+    await database.db.execute(expression`
+      INSERT INTO kabiro.workspace(id, project_id, kind, owner_user_id, ticket_id, branch, revision, state, atespace, actor_name, created_by)
+      VALUES(${workspaceID}, ${projectID}, ${personal ? "personal" : "ticket"}, ${personal ? userID : null}, ${approved?.ticketID ?? null},
+        ${approved?.branch ?? proj.branch}, ${rev}, 'stopped', ${projectAtespaceName(projectID)}, ${freshActorName(workspaceID)}, ${userID})
+      ON CONFLICT DO NOTHING`);
   });
 }
 
@@ -154,75 +148,53 @@ export function createSubstrateProvisioner(deps: {
     return selectedID;
   }
 
-  async function resolveEnv(
-    db: DbExecutor,
-    projectID: string,
-    priorSpec: WorkspaceSpec | null | undefined,
-    envScope: "development" | "main-preview" | null,
-  ) {
-    if (priorSpec?.environment) return priorSpec.environment;
-    if (!envScope) return { environment: "development" as const, version: 0, secretKey: null };
-    const e = await readProjectEnvironmentIn(db, projectID, envScope);
-    return { environment: envScope, version: e?.version ?? 0, secretKey: e?.secretKey ?? null };
-  }
-
-  async function readConfigWithFallback(
+  async function loadTemplateAndContract(
     repository: string,
     revision: string,
     tplPath: string,
-    fallbackBranch: string | undefined,
+    opts: {
+      allowAgent: boolean;
+      prior?: WorkspaceActorRow | null | undefined;
+      fallbackBranch?: string | undefined;
+      includeContract: "from-config" | "explicit" | "none";
+    },
   ) {
-    if (!readConfiguration)
-      throw new Error("Native execution requires the normal exact-revision Project reader");
-    const cfg = await readConfiguration(repository, revision, tplPath);
-    if (cfg.actorTemplate || !fallbackBranch) return { revision, cfg };
-    const latestRev = await resolveRepositoryRevision(repository, fallbackBranch).catch(() => null);
-    const latestCfg =
-      latestRev && latestRev !== revision
-        ? await readConfiguration(repository, latestRev, tplPath).catch(() => null)
-        : null;
-    return latestRev && latestCfg?.actorTemplate
-      ? { revision: latestRev, cfg: latestCfg }
-      : { revision, cfg };
-  }
-
-  async function resolveTemplateAndContract(opts: {
-    repository: string;
-    revision: string;
-    tplPath: string;
-    allowAgent: boolean;
-    prior?: WorkspaceActorRow | null | undefined;
-    personalFallbackBranch?: string | undefined;
-    includeContract: "from-config" | "explicit" | "none";
-  }) {
-    if (opts.prior?.spec?.projectTemplate && opts.prior.actorUID !== null)
+    if (opts.prior?.actorUID !== null && opts.prior?.spec?.projectTemplate)
       return {
         revision: opts.prior.revision,
         projectTemplate: opts.prior.spec.projectTemplate,
         contract: (opts.prior.spec.systemContract as SystemContract | null) ?? null,
       };
-    const [{ revision, cfg }, explicitContract] = await Promise.all([
-      readConfigWithFallback(
-        opts.repository,
-        opts.revision,
-        opts.tplPath,
-        opts.personalFallbackBranch,
-      ),
+    if (!readConfiguration)
+      throw new Error("Native execution requires the normal exact-revision Project reader");
+    let rev = revision;
+    let [cfg, explicitContract] = await Promise.all([
+      readConfiguration(repository, rev, tplPath),
       opts.includeContract === "explicit" && readContract
-        ? readContract(opts.repository, opts.revision)
+        ? readContract(repository, rev)
         : Promise.resolve(null),
     ]);
+    const tryFallback = async () => {
+      if (cfg.actorTemplate || !opts.fallbackBranch) return;
+      const latestRev = await resolveRepositoryRevision(repository, opts.fallbackBranch).catch(
+        () => null,
+      );
+      if (!latestRev || latestRev === rev) return;
+      const latestCfg = await readConfiguration(repository, latestRev, tplPath).catch(() => null);
+      if (latestCfg?.actorTemplate) [rev, cfg] = [latestRev, latestCfg];
+    };
+    await tryFallback();
     if (!cfg.actorTemplate)
       throw opts.allowAgent
-        ? new CommandError("invalid", `Saved ${opts.tplPath} is required for Workspace Start`)
-        : new Error(`Saved ${opts.tplPath} is required for native execution`);
+        ? new CommandError("invalid", `Saved ${tplPath} is required for Workspace Start`)
+        : new Error(`Saved ${tplPath} is required for native execution`);
     const contract =
       opts.includeContract === "explicit"
         ? explicitContract
         : opts.includeContract === "from-config"
           ? cfg.systemContract
           : null;
-    return { revision, projectTemplate: cfg.actorTemplate, contract };
+    return { revision: rev, projectTemplate: cfg.actorTemplate, contract };
   }
 
   async function prepareActorTemplateAndSpec(
@@ -245,7 +217,15 @@ export function createSubstrateProvisioner(deps: {
   ) {
     const [projectPolicy, envRow] = await Promise.all([
       policyIn(db, opts.projectID),
-      resolveEnv(db, opts.projectID, opts.prior?.spec, opts.envScope),
+      opts.prior?.spec?.environment
+        ? Promise.resolve(opts.prior.spec.environment)
+        : !opts.envScope
+          ? Promise.resolve({ environment: "development" as const, version: 0, secretKey: null })
+          : readProjectEnvironmentIn(db, opts.projectID, opts.envScope).then((e) => ({
+              environment: opts.envScope as "development" | "main-preview",
+              version: e?.version ?? 0,
+              secretKey: e?.secretKey ?? null,
+            })),
     ]);
     const selected = applyProjectExecutionPolicy(installation, projectPolicy.effective, {
       applyTier: opts.applyTier,
@@ -253,15 +233,18 @@ export function createSubstrateProvisioner(deps: {
     });
     if (opts.validateCloneURL) new URL(substrateRepositoryCloneURL(opts.repository, selected));
     const tplPath = opts.prior?.spec?.projectTemplate?.path ?? opts.actorTemplatePath;
-    const { revision, projectTemplate, contract } = await resolveTemplateAndContract({
-      repository: opts.repository,
-      revision: opts.revision,
+    const { revision, projectTemplate, contract } = await loadTemplateAndContract(
+      opts.repository,
+      opts.revision,
       tplPath,
-      allowAgent: opts.allowAgent,
-      prior: opts.prior,
-      personalFallbackBranch: opts.personalFallbackBranch,
-      includeContract: opts.includeContract,
-    });
+      {
+        allowAgent: opts.allowAgent,
+        prior: opts.prior,
+        fallbackBranch: opts.personalFallbackBranch,
+        includeContract: opts.includeContract,
+      },
+    );
+
     const nativeProject = parseVerifiedProjectTemplate(projectTemplate, tplPath, opts.allowAgent);
     const template = renderSubstrateTemplate(
       projectAtespaceName(opts.projectID),
@@ -662,19 +645,6 @@ export function createSubstrateProvisioner(deps: {
       provisionEphemeral("verification", projectID, id, userID),
     startPublication: (projectID: string, id: string, userID: string) =>
       provisionEphemeral("publication", projectID, id, userID),
-    async resumeForSource(workspaceID: string, userID: string) {
-      await database.db.transaction(async (tx) => {
-        const [row] = await tx.execute<{ id: string }>(expression`
-          SELECT w.id FROM kabiro.workspace w LEFT JOIN kabiro.ticket t ON t.id = w.ticket_id AND t.trashed_at IS NULL
-          WHERE w.id = ${workspaceID} AND w.ready_at IS NOT NULL AND w.actor_uid IS NOT NULL
-            AND w.state IN ('paused', 'starting', 'ready')
-            AND (w.kind = 'personal' OR (w.kind = 'ticket' AND t.id IS NOT NULL))`);
-        if (!row)
-          throw new CommandError("conflict", "Current retained Actor Source grant required");
-        await workspaceAuthorityIn(tx, row.id, userID);
-      });
-      return lifecycle.resume(workspaceID);
-    },
     recoverAll: () => lifecycle.recoverAll(),
   };
 }

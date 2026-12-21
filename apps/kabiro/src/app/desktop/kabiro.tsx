@@ -1,4 +1,4 @@
-import { useMatches, useNavigate, useRouter } from "@tanstack/solid-router";
+import { useMatches, useNavigate } from "@tanstack/solid-router";
 import { createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import { epicProposalInput } from "#domain/conversation";
 import type { ProjectSetupFields, ProjectSetupView } from "#domain/project";
@@ -112,26 +112,21 @@ function routeOptions(target: DesktopRouteTarget, replace: boolean) {
 }
 
 function useDesktopRouter() {
-  try {
-    if (!useRouter({ warn: false })) return undefined;
-    const [navigate, matches] = [useNavigate(), useMatches()];
-    const leaf = createMemo(() => matches().at(-1));
-    const paramUuid = (key: string) =>
-      createMemo(() => {
-        const id = ((leaf()?.params ?? {}) as Record<string, unknown>)[key];
-        return isUuid(id) ? id : undefined;
-      });
-    return {
-      view: createMemo<KabiroRouteView | undefined>(() => leaf()?.staticData?.view),
-      projectID: paramUuid("projectId"),
-      ticketID: paramUuid("ticketId"),
-      pageID: paramUuid("pageId"),
-      navigateTo: (target: DesktopRouteTarget, replace = false): Promise<void> =>
-        Promise.resolve(navigate(routeOptions(target, replace))),
-    };
-  } catch {
-    return undefined;
-  }
+  const [navigate, matches] = [useNavigate(), useMatches()];
+  const leaf = createMemo(() => matches().at(-1));
+  const paramUuid = (key: string) =>
+    createMemo(() => {
+      const id = ((leaf()?.params ?? {}) as Record<string, unknown>)[key];
+      return isUuid(id) ? id : undefined;
+    });
+  return {
+    view: createMemo<KabiroRouteView | undefined>(() => leaf()?.staticData?.view),
+    projectID: paramUuid("projectId"),
+    ticketID: paramUuid("ticketId"),
+    pageID: paramUuid("pageId"),
+    navigateTo: (target: DesktopRouteTarget, replace = false): Promise<void> =>
+      Promise.resolve(navigate(routeOptions(target, replace))),
+  };
 }
 
 function createInboxController(deps: {
@@ -224,10 +219,10 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
   const userID = initialSession.user.id;
   const [store, setStore] = createDesktopWorkspaceStore();
   const [homeProjectID, setHomeProjectIDSignal] = createSignal<string | undefined>(
-    untrack(() => router?.projectID() ?? props.initialProjects?.projects[0]?.id),
+    untrack(() => router.projectID() ?? props.initialProjects?.projects[0]?.id),
   );
-  const selectedProjectID = createMemo(() => router?.projectID() ?? homeProjectID());
-  const selectedTicketID = createMemo(() => router?.ticketID());
+  const selectedProjectID = createMemo(() => router.projectID() ?? homeProjectID());
+  const selectedTicketID = createMemo(() => router.ticketID());
   const [recentTickets, setRecentTickets] = createSignal<RecentTicketPill[]>([]);
 
   const recordRecentTicket = (projectID: string, ticketID: string, title: string) =>
@@ -298,7 +293,7 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
 
   const windowState = createKabiroWindowState({
     panes,
-    routeView: router?.view,
+    routeView: router.view,
     selectedProjectID,
     selectedProject: () => planning.projects()?.find((p) => p.id === selectedProjectID()),
     chatTarget: () => store.chatTarget,
@@ -472,8 +467,8 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
   const publicCore = {
     selectedProjectID,
     selectedTicketID,
-    routeProjectID: () => router?.projectID(),
-    routePageID: () => router?.pageID(),
+    routeProjectID: () => router.projectID(),
+    routePageID: () => router.pageID(),
     assistantTicketID,
     store,
     setStore,
@@ -556,7 +551,7 @@ function buildDesktopContext(
   const agentState = createKabiroAgentState({ core, sessionUserID: () => props.session.user.id });
   const presentation = createAssistantPresentation({ core, agentState });
   const navigateTo = (target: DesktopRouteTarget, replace = false) =>
-    router?.navigateTo(target, replace);
+    router.navigateTo(target, replace);
   const reads = createDesktopReads({ core, agentState, presentation });
   const inboxCtrl = createInboxController({
     selectedProjectID: core.selectedProjectID,
@@ -603,7 +598,7 @@ function buildDesktopContext(
       core.windowState.syncBackground(list.find((p) => p.id === selected));
     }
     if (
-      untrack(() => !router || router.view() === "home") &&
+      untrack(() => router.view() === "home") &&
       !selected &&
       !selectionClearedByRemoval &&
       !untrack(core.panes.hasKabiroEphemeral) &&
@@ -612,37 +607,31 @@ function buildDesktopContext(
       core.setHomeProjectID(list[0].id);
   });
 
-  const syncRouteLayout = (
-    view: KabiroRouteView | undefined,
-    pid: string | undefined,
-    tid: string | undefined,
-  ) => {
-    if (!view) return;
-    if (pid) core.hydrateProjectState(pid);
-    if (view !== "home" && view !== "project") core.projectSetup?.show(false);
-    if (view === "ticket" && pid && tid)
-      core.recordRecentTicket(
-        pid,
-        tid,
-        untrack(() => core.board.ticketIndex().byID.get(tid)?.title) ?? tid.slice(0, 8),
-      );
-    const routedView = routeViewToWorkspaceView(view);
-    if (routedView) {
-      core.panes.clearActive();
-      if (!untrack(() => core.windowState.hasPane("document")))
-        core.windowState.openStageTab(routedView);
-      return;
-    }
-    if (view === "home" || view === "project") {
-      const primary = untrack(core.windowState.layoutState).primary;
-      if (primary !== "ide" && primary !== "preview") core.windowState.openStageBoard();
-    }
-  };
-  if (router)
-    createChangeEffect(
-      () => [router.view(), router.projectID(), router.ticketID()] as const,
-      ([view, pid, tid]) => syncRouteLayout(view, pid, tid),
-    );
+  createChangeEffect(
+    () => [router.view(), router.projectID(), router.ticketID()] as const,
+    ([view, pid, tid]) => {
+      if (!view) return;
+      if (pid) core.hydrateProjectState(pid);
+      if (view !== "home" && view !== "project") core.projectSetup?.show(false);
+      if (view === "ticket" && pid && tid)
+        core.recordRecentTicket(
+          pid,
+          tid,
+          untrack(() => core.board.ticketIndex().byID.get(tid)?.title) ?? tid.slice(0, 8),
+        );
+      const routedView = routeViewToWorkspaceView(view);
+      if (routedView) {
+        core.panes.clearActive();
+        if (!untrack(() => core.windowState.hasPane("document")))
+          core.windowState.openStageTab(routedView);
+        return;
+      }
+      if (view === "home" || view === "project") {
+        const primary = untrack(core.windowState.layoutState).primary;
+        if (primary !== "ide" && primary !== "preview") core.windowState.openStageBoard();
+      }
+    },
+  );
 
   const allNeedsYou = createMemo<InboxItem[]>(() =>
     (inboxCtrl.inbox.view()?.items ?? []).filter((i) => i.needsAction && i.target !== "inputs"),

@@ -409,11 +409,13 @@ export async function shipWorkspaceToReview(
     const committed = (await mutate("commit", { message: title, ...headOpt })) as
       | { head?: string }
       | undefined;
-    const after = await git
-      .read(params.workspaceID, params.userID, undefined, { skipEnrich: true })
-      .catch(() => null);
     committedHead =
-      committed?.head || (after && "head" in after ? after.head : null) || status.head;
+      committed?.head ||
+      (await git
+        .read(params.workspaceID, params.userID, undefined, { skipEnrich: true })
+        .then((r) => (r && "head" in r ? r.head : null))
+        .catch(() => null)) ||
+      status.head;
   }
   const commitSha = committedHead || "0".repeat(40);
   await mutate("push", committedHead ? { expectedHead: committedHead } : {});
