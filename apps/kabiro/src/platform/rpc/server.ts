@@ -163,25 +163,37 @@ function createKabiroContextBuilder(dependencies: KabiroContextBuilderDependenci
     const requireAuth = () => {
       if (!session) throw new CommandError("unauthenticated", "Authentication required");
     };
-    return {
-      ...dependencies.services,
-      get actorID() {
-        requireAuth();
-        return (session as NonNullable<KabiroSession>).user.id;
+    return Object.defineProperties(Object.create(dependencies.services) as KabiroRpcContext, {
+      actorID: {
+        get() {
+          requireAuth();
+          return (session as NonNullable<KabiroSession>).user.id;
+        },
+        enumerable: true,
       },
-      get sessionID() {
-        if (!session?.session) throw new CommandError("unauthenticated", "Authentication required");
-        return session.session.id;
+      sessionID: {
+        get() {
+          if (!session?.session)
+            throw new CommandError("unauthenticated", "Authentication required");
+          return session.session.id;
+        },
+        enumerable: true,
       },
-      readBootstrap: (route) => dependencies.services.bootstrap.get(session, route),
-      signal: request.signal,
-      requireAuth,
-      async assertSession() {
-        const current = await dependencies.session(request);
-        if (!session || !current || current.user.id !== session.user.id)
-          throw new CommandError("forbidden", "Session access ended");
+      readBootstrap: {
+        value: (route: string) => dependencies.services.bootstrap.get(session, route),
+        enumerable: true,
       },
-    };
+      signal: { value: request.signal, enumerable: true },
+      requireAuth: { value: requireAuth, enumerable: true },
+      assertSession: {
+        value: async () => {
+          const current = await dependencies.session(request);
+          if (!session || !current || current.user.id !== session.user.id)
+            throw new CommandError("forbidden", "Session access ended");
+        },
+        enumerable: true,
+      },
+    });
   };
 }
 

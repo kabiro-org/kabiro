@@ -39,9 +39,9 @@ export async function unwrapRpc<T>(call: Promise<RpcResult<T>>): Promise<T> {
   return result.value;
 }
 
-class UnmockedProcedureError extends Error {
+class UnmockedProcedureError extends APIRequestError {
   constructor() {
-    super("Unmocked RPC service method");
+    super(501, "Unmocked RPC service method");
   }
 }
 
@@ -63,10 +63,10 @@ function createFallbackServicesProxy(
       },
     );
   return new Proxy(target, {
-    get(obj, prop, receiver) {
+    get(obj, prop) {
       if (typeof prop !== "string" || prop === "then") return undefined;
       if (!(prop in obj) || obj[prop] === undefined) return missingProxy();
-      const val = Reflect.get(obj, prop, receiver);
+      const val = Reflect.get(obj, prop, obj);
       return val && typeof val === "object"
         ? createFallbackServicesProxy(val as Record<string, unknown>, onUnmocked)
         : val;
