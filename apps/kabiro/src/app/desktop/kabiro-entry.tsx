@@ -17,8 +17,11 @@ import { parseProjectIDFromPath } from "../navigation/params";
 import { Button } from "../ui/button";
 import { signOutSession } from "../ui/client";
 import { definePanel, tryChunkReload } from "../ui/feedback";
-import { attachGlassMotionListener, attachSystemThemeListener } from "../ui/theme";
-import { readCachedDesktopBackground } from "./kabiro-window-state";
+import {
+  attachGlassMotionListener,
+  attachSystemThemeListener,
+  readCachedDesktopBackground,
+} from "../ui/theme";
 
 const MAX_BOOT_AUTO_RETRIES = 5;
 const loadAuthenticatedKabiro = () => import("./kabiro");

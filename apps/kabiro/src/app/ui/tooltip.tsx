@@ -41,6 +41,8 @@ export function SmartTooltipHost() {
   const [active, setActive] = createSignal<ActiveTooltip | null>(null);
   let describedEl: HTMLElement | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let pending: { target: HTMLElement; y?: number | undefined } | null = null;
+  let shownAt = { top: 0, left: 0 };
   let warmUntil = 0;
 
   const describe = (el: HTMLElement | null) => {
@@ -52,6 +54,7 @@ export function SmartTooltipHost() {
   const clear = () => {
     clearTimeout(timer);
     timer = undefined;
+    pending = null;
   };
   const hide = (keepWarm = false) => {
     clear();
@@ -69,6 +72,7 @@ export function SmartTooltipHost() {
     const rect = text ? element.getBoundingClientRect() : undefined;
     if (!text || !rect || (!rect.width && !rect.height)) return hide();
     const pointer = element.getAttribute("data-tip-anchor") === "pointer";
+    shownAt = { top: rect.top, left: rect.left };
     describe(element);
     setActive({
       element,
@@ -84,10 +88,19 @@ export function SmartTooltipHost() {
   };
   const scheduleShow = (el: HTMLElement, y?: number) => {
     if (active()?.element === el) return clear();
+    if (pending?.target === el) {
+      if (y !== undefined) pending.y = y;
+      return;
+    }
     clear();
     if (active() || Date.now() <= warmUntil) return showFor(el, true, y);
+    pending = { target: el, y };
     timer = setTimeout(
-      () => showFor(el, false, y),
+      () => {
+        const next = pending;
+        clear();
+        if (next) showFor(next.target, false, next.y);
+      },
       el.getAttribute("data-tip-speed") === "quick" ? 160 : 520,
     );
   };
@@ -102,11 +115,25 @@ export function SmartTooltipHost() {
       if (e.pointerType === "touch") return;
       const target = tipTarget(e.target);
       if (target) scheduleShow(target, e.clientY);
-      else if (active() || timer) scheduleHide();
+      else if (active() || pending) scheduleHide();
+    });
+    on("pointermove", (e) => {
+      if (e.pointerType === "touch") return;
+      if (pending && pending.target.getAttribute("data-tip-anchor") === "pointer") {
+        pending.y = e.clientY;
+        return;
+      }
+      const cur = active();
+      if (cur?.pointer)
+        setActive((prev) =>
+          prev?.element === cur.element
+            ? { ...prev, anchor: pointerAnchor(cur.element, e.clientY) }
+            : prev,
+        );
     });
     on("pointerout", (e) => {
       if (e.pointerType === "touch") return;
-      const cur = active()?.element;
+      const cur = active()?.element ?? pending?.target;
       if (!cur || (e.relatedTarget instanceof Node && cur.contains(e.relatedTarget))) return;
       const next = tipTarget(e.relatedTarget);
       if (next) scheduleShow(next, e.clientY);
@@ -119,9 +146,21 @@ export function SmartTooltipHost() {
         if (target?.matches(":focus-visible")) scheduleShow(target);
       } catch {}
     });
-    on("focusout", dismiss);
+    on("focusout", () => (active() || pending) && hide());
     on("keydown", (e) => e.key === "Escape" && dismiss());
-    window.addEventListener("scroll", dismiss, cap);
+    window.addEventListener(
+      "scroll",
+      (e) => {
+        const cur = active();
+        if (!cur) return void (pending && hide());
+        if (e.target instanceof Node && e.target !== document && !e.target.contains(cur.element))
+          return;
+        const rect = cur.element.getBoundingClientRect();
+        if (Math.abs(rect.top - shownAt.top) >= 4 || Math.abs(rect.left - shownAt.left) >= 4)
+          hide();
+      },
+      cap,
+    );
     window.addEventListener("resize", dismiss, { signal: ac.signal });
     window.addEventListener("blur", dismiss, { signal: ac.signal });
     return () => {

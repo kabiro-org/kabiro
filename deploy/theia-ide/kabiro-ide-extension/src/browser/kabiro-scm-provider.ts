@@ -203,9 +203,11 @@ export class KabiroScmContribution
       saveable: { dirty: boolean; onDirtyChanged: core.Event<void> };
       onDispose: core.Event<void>;
     }) => {
-      const sub = w.saveable.onDirtyChanged(
-        () => !w.saveable.dirty && this.#scheduleRefresh(200, true),
-      );
+      const sub = w.saveable.onDirtyChanged(() => {
+        if (w.saveable.dirty) return;
+        if (this.#runtime?.workspaceID) this.resolver.client.invalidate(this.#runtime.workspaceID);
+        this.#scheduleRefresh(200, true);
+      });
       w.onDispose(() => sub.dispose());
     };
     this.#toDispose.pushAll([

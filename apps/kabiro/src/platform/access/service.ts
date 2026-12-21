@@ -24,6 +24,7 @@ import { authAccount, authSession, authUser, projectMembership, workspace } from
 import type { ProjectRole } from "#domain/project";
 import { activeRuns } from "../../agents/active-runs";
 import { CommandError } from "../../shared/command-error";
+import { createKeyedQueue } from "../../shared/singleflight";
 import { projectAuthorityIn, requireActiveAccountIn, requireSystemManagerIn } from "./authority";
 import type {
   managedUserInput,
@@ -214,6 +215,7 @@ export function createAccessService(options: {
 }) {
   const { db } = options.database;
   const { identity } = options;
+  const membershipLocks = createKeyedQueue();
 
   const requireExisting = async (tx: DbExecutor, userID: string) => {
     const [account] = await tx
@@ -406,15 +408,19 @@ export function createAccessService(options: {
       return { members };
     },
     async setMember(userID: string, projectID: string, input: z.output<typeof memberInput>) {
-      const saved = await db.transaction((tx) =>
-        changeMembershipIn(tx, { projectID, actorID: userID, target: input }),
+      const saved = await membershipLocks.run(projectID, () =>
+        db.transaction((tx) =>
+          changeMembershipIn(tx, { projectID, actorID: userID, target: input }),
+        ),
       );
       if (saved) await revokeMembership(projectID, saved.userId);
       return saved;
     },
     async removeMember(userID: string, projectID: string, targetID: string) {
-      await db.transaction((tx) =>
-        changeMembershipIn(tx, { projectID, actorID: userID, target: { userID: targetID } }),
+      await membershipLocks.run(projectID, () =>
+        db.transaction((tx) =>
+          changeMembershipIn(tx, { projectID, actorID: userID, target: { userID: targetID } }),
+        ),
       );
       await revokeMembership(projectID, targetID);
     },

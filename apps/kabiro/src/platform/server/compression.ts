@@ -1,4 +1,8 @@
-import { brotliCompressSync, constants } from "node:zlib";
+import { promisify } from "node:util";
+import { brotliCompress, constants, gzip } from "node:zlib";
+
+const brotliAsync = promisify(brotliCompress);
+const gzipAsync = promisify(gzip);
 
 export type ContentEncoding = "zstd" | "br" | "gzip";
 
@@ -118,21 +122,21 @@ export async function compressResponse(
   const enc = negotiateEncoding(request.headers.get("accept-encoding"), true);
   if (!enc) return varyOnly();
   const raw = new Uint8Array(await response.arrayBuffer());
-  if (raw.byteLength < MIN_BYTES) return varyOnly(raw);
+  if (raw.byteLength < MIN_BYTES || raw.byteLength > MAX_BUFFERED) return varyOnly(raw);
 
   const compressed =
     enc === "zstd"
-      ? new Uint8Array(Bun.zstdCompressSync(raw, { level: 3 }))
+      ? new Uint8Array(await Bun.zstdCompress(raw, { level: 3 }))
       : enc === "br"
         ? new Uint8Array(
-            brotliCompressSync(raw, {
+            await brotliAsync(raw, {
               params: {
                 [constants.BROTLI_PARAM_QUALITY]: 4,
                 [constants.BROTLI_PARAM_SIZE_HINT]: raw.byteLength,
               },
             }),
           )
-        : new Uint8Array(Bun.gzipSync(raw, { level: 6 }));
+        : new Uint8Array(await gzipAsync(raw, { level: 6 }));
 
   return compressed.byteLength >= raw.byteLength
     ? varyOnly(raw)

@@ -339,7 +339,8 @@ export function DesktopStage() {
     ) => {
       if (alreadyVisible && positionExistingPane(slot, side)) return;
       const plan = planSplitDrop(before, slot, side);
-      await open();
+      const pending = open();
+      if (pending instanceof Promise) await pending;
       windowState.openBeside(plan.desiredLeft, plan.desiredRight);
     };
     switch (payload.kind) {

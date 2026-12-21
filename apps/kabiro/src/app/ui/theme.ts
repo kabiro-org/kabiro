@@ -1,4 +1,19 @@
 import { createSignal, untrack } from "solid-js";
+import { type DesktopBackgroundKey, isDesktopBackgroundKey } from "#domain/interface";
+
+export function readCachedDesktopBackground(projectID?: string): DesktopBackgroundKey | undefined {
+  if (typeof window === "undefined") return undefined;
+  try {
+    for (const key of [
+      projectID ? `kabiro:bg:project:${projectID}` : undefined,
+      "kabiro:bg:last",
+    ]) {
+      const value = key ? localStorage.getItem(key) : null;
+      if (value && isDesktopBackgroundKey(value)) return value;
+    }
+  } catch {}
+  return undefined;
+}
 
 export type ThemePreference = "system" | "light" | "dark";
 type ResolvedTheme = "light" | "dark";

@@ -82,12 +82,15 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
     return !incoming ? prev : typeof incoming === "string" ? incoming : incoming.tab;
   });
   const [envFilter, setEnvFilter] = createSignal("all");
-  const [selectedNodeId, setSelectedNodeId] = createSignal<string | null>(null);
+  const [selectedNodeId, setSelectedNodeId] = createSignal<string | null>(() => {
+    activeTab();
+    return null;
+  });
   const [hoveredNodeId, setHoveredNodeId] = createSignal<string | null>(null);
   const [refreshTick, setRefreshTick] = createSignal(0);
 
   const isActive = () =>
-    Boolean(props.projectID && props.active !== false && activeTab() === "topology");
+    Boolean(props.projectID && props.active !== false && activeTab() !== "signals");
 
   const studioQuery: AsyncRead<SystemTopologySnapshot | null> =
     createAsyncRead<SystemTopologySnapshot | null>({

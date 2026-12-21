@@ -492,7 +492,7 @@ function createProjectAndTicketCommands(
             }),
           );
           if (store.selectedTicketID === ticketID)
-            await reads.refreshTicketDetail(ticketID).catch(() => undefined);
+            void reads.refreshTicketDetail(ticketID).catch(() => undefined);
           return saved;
         },
         () => store.selectedTicketID === ticketID,

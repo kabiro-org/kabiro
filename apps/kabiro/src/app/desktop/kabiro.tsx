@@ -9,11 +9,12 @@ import { isActiveTurnState } from "../../planning/tickets/client";
 import type { PersonalTicketDraft, TicketDraft } from "../../planning/tickets/contracts";
 import type { Session } from "../../platform/access/contracts";
 import type { UserProfileSnapshot } from "../../platform/access/profile-settings";
+import type { ProjectSetupFields, ProjectSetupView } from "#domain/project";
 import { startPersonalWorkspace } from "../../platform/server-functions/coding";
 import { getPlanningTrash } from "../../platform/server-functions/planning";
-import { getModelAvailability } from "../../platform/server-functions/platform";
-import { createProjectSetupInteraction } from "../../platform/setup/panel";
+import { createSetupProject, getModelAvailability } from "../../platform/server-functions/platform";
 import { plainErrorFor } from "../../shared/command-error";
+import { createSettingsAction } from "../../shared/settings-action";
 import type { Bootstrap, BootstrapAttachmentLimits } from "../bootstrap/contracts";
 import { t } from "../i18n/client";
 import { optimisticSetProjectBackground } from "../realtime/planning-queries";
@@ -247,7 +248,47 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
   const consumeComposerRequest = (seq: number) =>
     setComposerRequest((cur) => (cur?.seq === seq ? undefined : cur));
 
-  const projectSetup = initialSession.systemManager ? createProjectSetupInteraction() : undefined;
+  const projectSetup = initialSession.systemManager
+    ? (() => {
+        const [visible, setVisible] = createSignal(false);
+        const [created, setCreated] = createSignal<ProjectSetupView | undefined>(undefined);
+        const mutation = createSettingsAction({
+          fallbackError: t("settingsCore.setupUnavailable"),
+        });
+        return {
+          created,
+          visible,
+          pending: mutation.busy,
+          error: mutation.error,
+          setError: mutation.setError,
+          show: setVisible,
+          open: () => {
+            setVisible(true);
+            if (!mutation.busy()) mutation.clearError();
+          },
+          clear: () => {
+            setCreated(undefined);
+            mutation.clearError();
+          },
+          async create(fields: ProjectSetupFields, token: string | undefined, commandID: string) {
+            const result = await mutation.run(async () => {
+              const next = await createSetupProject({
+                data: {
+                  commandID,
+                  name: fields.name,
+                  slug: fields.slug,
+                  kind: fields.kind,
+                  ...(fields.kind === "import" ? { sourceURL: fields.sourceURL } : {}),
+                  ...(fields.kind === "import" && token ? { importToken: token } : {}),
+                },
+              });
+              if (!mutation.disposed()) setCreated(next);
+            });
+            return result.ok;
+          },
+        };
+      })()
+    : undefined;
 
   return {
     userID,

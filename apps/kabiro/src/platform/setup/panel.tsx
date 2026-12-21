@@ -3,47 +3,7 @@ import type { ProjectSetupFields, ProjectSetupView } from "#domain/project";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
-import { createSettingsAction } from "../../shared/settings-action";
-import { createSetupProject } from "../server-functions/platform";
 import { SetupConfigurationStatus, SetupReadiness } from "./settings";
-
-export function createProjectSetupInteraction() {
-  const [visible, setVisible] = createSignal(false);
-  const [created, setCreated] = createSignal<ProjectSetupView | undefined>(undefined);
-  const mutation = createSettingsAction({ fallbackError: t("settingsCore.setupUnavailable") });
-  return {
-    created,
-    visible,
-    pending: mutation.busy,
-    error: mutation.error,
-    setError: mutation.setError,
-    show: setVisible,
-    open: () => {
-      setVisible(true);
-      if (!mutation.busy()) mutation.clearError();
-    },
-    clear: () => {
-      setCreated(undefined);
-      mutation.clearError();
-    },
-    async create(fields: ProjectSetupFields, token: string | undefined, commandID: string) {
-      const result = await mutation.run(async () => {
-        const next = await createSetupProject({
-          data: {
-            commandID,
-            name: fields.name,
-            slug: fields.slug,
-            kind: fields.kind,
-            ...(fields.kind === "import" ? { sourceURL: fields.sourceURL } : {}),
-            ...(fields.kind === "import" && token ? { importToken: token } : {}),
-          },
-        });
-        if (!mutation.disposed()) setCreated(next);
-      });
-      return result.ok;
-    },
-  };
-}
 
 const slugify = (v: string) =>
   v
@@ -60,8 +20,24 @@ const INPUT_CLS = "w-full p-3 border border-line-default rounded-sm bg-input tex
 const LABEL_CLS = "grid gap-2 text-sm font-sans tracking-normal normal-case";
 const NOTE_CLS = "setup-note text-ink-muted text-sm leading-[var(--leading-body)]";
 
+type ProjectSetupInteraction = {
+  created: () => ProjectSetupView | undefined;
+  visible: () => boolean;
+  pending: () => boolean;
+  error: () => string;
+  setError: (value: string) => void;
+  show: (next: boolean) => void;
+  open: () => void;
+  clear: () => void;
+  create: (
+    fields: ProjectSetupFields,
+    token: string | undefined,
+    commandID: string,
+  ) => Promise<boolean>;
+};
+
 export function ProjectSetupPanel(props: {
-  setup: ReturnType<typeof createProjectSetupInteraction>;
+  setup: ProjectSetupInteraction;
   onSettings(): void;
   onProject(projectID: string): void;
   onOpenSystem?: ((projectID: string) => void) | undefined;

@@ -1,10 +1,7 @@
 import type { Accessor, Setter } from "solid-js";
 import { createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
-import {
-  type DesktopBackgroundKey,
-  defaultDesktopBackgroundKey,
-  isDesktopBackgroundKey,
-} from "#domain/interface";
+import { type DesktopBackgroundKey, defaultDesktopBackgroundKey } from "#domain/interface";
+import { readCachedDesktopBackground } from "../ui/theme";
 import { ticketReference } from "../../planning/projects/contracts";
 import { plainErrorMessage } from "../../shared/command-error";
 import {
@@ -60,20 +57,6 @@ export const desktopBackgrounds = (
   artist,
   date,
 }));
-
-export function readCachedDesktopBackground(projectID?: string): DesktopBackgroundKey | undefined {
-  if (typeof window === "undefined") return undefined;
-  try {
-    for (const key of [
-      projectID ? `kabiro:bg:project:${projectID}` : undefined,
-      "kabiro:bg:last",
-    ]) {
-      const value = key ? localStorage.getItem(key) : null;
-      if (value && isDesktopBackgroundKey(value)) return value;
-    }
-  } catch {}
-  return undefined;
-}
 
 const applyBackground = (key: DesktopBackgroundKey, projectID?: string) => {
   if (typeof document !== "undefined") document.documentElement.dataset["background"] = key;

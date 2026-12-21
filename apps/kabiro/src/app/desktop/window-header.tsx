@@ -128,6 +128,7 @@ export function TiledDesktopSplit(props: {
               id="primary"
               minSize={`${MIN_SPLIT_PANE_PX}px`}
               class="pointer-events-none"
+              style={{ "--resizable-panel-size": `${currentRatio()}%` }}
             />
             <ResizableHandle
               class="tiled-split-divider pointer-events-auto relative grid h-full w-[10px] flex-none cursor-col-resize touch-none place-items-center bg-transparent outline-none after:h-11 after:w-1 after:rounded-pill after:bg-[color-mix(in_srgb,var(--color-ink)_16%,transparent)] after:transition-[background-color,height,box-shadow] after:duration-150 after:ease-standard hover:after:h-[72px] hover:after:bg-river-deep focus-visible:after:h-[72px] focus-visible:after:bg-river-deep focus-visible:after:shadow-focus data-[dragging]:after:h-[72px] data-[dragging]:after:bg-river-deep"
@@ -153,6 +154,7 @@ export function TiledDesktopSplit(props: {
               id="secondary"
               minSize={`${MIN_SPLIT_PANE_PX}px`}
               class="pointer-events-none"
+              style={{ "--resizable-panel-size": `${100 - currentRatio()}%` }}
             />
           </Resizable>
         </Show>

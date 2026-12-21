@@ -474,6 +474,9 @@ export async function generateProjectResponse(input: ProjectResponseInput) {
       system: buildInstructions(input, explicit, guidance),
       prompt: context,
       tools: buildProjectTools(input, eligible, bounded),
+      ...(input.inputTask && input.inputTask.remainingTools().length > 0
+        ? { toolChoice: "required" as const }
+        : {}),
       outputSchema,
       maxSteps,
       ...(input.cacheAffinity ? { affinity: input.cacheAffinity } : {}),

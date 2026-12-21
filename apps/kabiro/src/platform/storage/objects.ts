@@ -88,6 +88,7 @@ export function createPrivateObjects(): PrivateObjects {
       const reader = body.getReader();
       const onAbort = () => void reader.cancel().catch(() => {});
       opts.signal?.addEventListener("abort", onAbort, { once: true });
+      let ended = false;
       try {
         for (;;) {
           opts.signal?.throwIfAborted();
@@ -96,8 +97,10 @@ export function createPrivateObjects(): PrivateObjects {
           if (value.byteLength > 0) writer.write(value);
         }
         await writer.end();
+        ended = true;
       } catch (cause) {
-        await body.cancel().catch(() => {});
+        await reader.cancel().catch(() => {});
+        if (!ended) await Promise.resolve(writer.end(cause as Error)).catch(() => {});
         return storageError(cause);
       } finally {
         opts.signal?.removeEventListener("abort", onAbort);
@@ -115,7 +118,22 @@ export function createPrivateObjects(): PrivateObjects {
         return storageError(cause);
       }
     },
-    read: (key) => storage().file(key).bytes().catch(storageError),
+    async read(key) {
+      try {
+        const file = storage().file(key);
+        const bytes = await Promise.race([
+          file.bytes(),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error("Object storage read timed out")), 30_000),
+          ),
+        ]);
+        if (bytes.byteLength > 125 * 1024 * 1024)
+          throw new Error("Object storage read exceeded maximum allowed size");
+        return bytes;
+      } catch (cause) {
+        return storageError(cause);
+      }
+    },
     async remove(key) {
       await storage()
         .file(key)

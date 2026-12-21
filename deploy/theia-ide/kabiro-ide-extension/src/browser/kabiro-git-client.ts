@@ -66,4 +66,8 @@ export class KabiroGitClient {
   show(workspaceID: string, path: string, ref = "HEAD") {
     return this.request<{ content: string; exists: boolean }>(workspaceID, "show", { path, ref });
   }
+
+  invalidate(workspaceID: string) {
+    this.cache.invalidate(workspaceID);
+  }
 }

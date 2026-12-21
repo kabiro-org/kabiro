@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AttachmentBindingError } from "#db/attachment-binding";
 import { SystemContractError } from "#domain/system-contract";
 import { CommandError } from "../../shared/command-error";
 import {
@@ -24,6 +25,8 @@ export function classifyCommandFailure(cause: unknown): ClassifiedCommandFailure
     return { status: cause.status, message: cause.message, code: cause.code };
   if (cause instanceof z.ZodError)
     return { status: 400, message: "Invalid command. Check the entered values." };
+  if (cause instanceof AttachmentBindingError)
+    return { status: cause.status, message: cause.message, code: cause.code };
   if (cause instanceof SystemContractError) return { status: 422, message: cause.message };
   return undefined;
 }

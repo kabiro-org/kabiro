@@ -57,6 +57,7 @@ type LoopOptions = {
   system: string;
   prompt?: string;
   tools?: Record<string, ModelToolDef>;
+  toolChoice?: "auto" | "none" | "required";
   outputSchema?: z.ZodType;
   maxSteps: number;
   maxOutputTokens?: number;
@@ -89,6 +90,7 @@ const structuredError = (id: string, message: string, cause?: unknown) =>
 async function collectLoopEvents(
   events: AsyncIterable<StreamEvent & { readonly object?: unknown }>,
   options: Pick<LoopOptions, "abortSignal" | "onDelta" | "onStepFinish">,
+  accumulated: unknown[],
 ) {
   const steps: ModelStepSummary[] = [];
   let [text, object]: [string, unknown] = ["", undefined];
@@ -108,10 +110,19 @@ async function collectLoopEvents(
         current = { usage: {}, finishReason: "unknown", toolCalls: [], toolResults: [] };
         break;
       case "text-delta":
-        if (ev.text) options.onDelta?.(ev.text);
+        if (ev.text) {
+          accumulated.push(ev.text);
+          options.onDelta?.(ev.text);
+        }
         break;
       case "tool-call":
       case "tool-input-error":
+        accumulated.push({
+          role: "assistant",
+          toolCallId: ev.id,
+          toolName: ev.name,
+          input: ev.type === "tool-call" ? (ev.input ?? {}) : {},
+        });
         current?.toolCalls.push({
           toolCallId: ev.id,
           toolName: ev.name,
@@ -122,6 +133,12 @@ async function collectLoopEvents(
         if (current) [current.usage, current.finishReason] = [ev.usage ?? {}, ev.reason];
         break;
       case "tool-result":
+        accumulated.push({
+          role: "tool",
+          toolCallId: ev.id,
+          toolName: ev.name,
+          result: ev.result,
+        });
         current?.toolResults.push({
           toolCallId: ev.id,
           toolName: ev.name,
@@ -142,11 +159,13 @@ export async function runModelLoop(
   options: LoopOptions,
 ): Promise<{ text: string; object: unknown; steps: ModelStepSummary[] }> {
   options.abortSignal.throwIfAborted();
+  const accumulated: unknown[] = [Message.user(options.prompt ?? "")];
   const baseInput = {
     model: options.model,
     system: options.system,
     prompt: options.prompt ?? "",
     tools: toNativeTools(options.tools),
+    ...(options.toolChoice ? { toolChoice: options.toolChoice } : {}),
     ...(options.maxOutputTokens !== undefined ? { maxTokens: options.maxOutputTokens } : {}),
     ...(options.affinity ? { affinity: options.affinity } : {}),
     until: ({ steps: done }: { steps: readonly unknown[] }) => done.length >= options.maxSteps,
@@ -160,7 +179,7 @@ export async function runModelLoop(
             try {
               await options.prepareStep?.({
                 stepNumber: stepNumber++,
-                messages: [Message.user(options.prompt ?? "")],
+                messages: accumulated as ModelPrompt,
                 systemMessages: [options.system],
               });
             } catch (err) {
@@ -176,7 +195,7 @@ export async function runModelLoop(
     ? ai.loop({ ...baseInput, schema: options.outputSchema }, runOpts)
     : ai.loop(baseInput, runOpts);
   try {
-    const result = await collectLoopEvents(events, options);
+    const result = await collectLoopEvents(events, options, accumulated);
     if (options.outputSchema && result.object === undefined)
       throw structuredError(
         result.steps.at(-1)?.finishReason === "length"
@@ -203,6 +222,8 @@ export async function runModelLoop(
   }
 }
 
+const DATA_URI_B64_RE = /^data:[^;,]+;base64,([A-Za-z0-9+/=]+)$/;
+
 export function nativeInputSize(input: {
   messages: readonly unknown[];
   systemMessages: readonly unknown[];
@@ -214,6 +235,15 @@ export function nativeInputSize(input: {
     if (raw instanceof Uint8Array) {
       mediaBytes += raw.byteLength;
       return "";
+    }
+    if (typeof raw === "string") {
+      const m = DATA_URI_B64_RE.exec(raw);
+      if (m?.[1]) {
+        const b64 = m[1];
+        const pad = b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0;
+        mediaBytes += Math.max(0, Math.floor((b64.length * 3) / 4) - pad);
+        return "";
+      }
     }
     return v;
   });

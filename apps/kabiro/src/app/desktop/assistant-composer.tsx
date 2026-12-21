@@ -228,7 +228,18 @@ function CodingComposer(props: { c: PersonalCodingController }) {
                 </For>
               </MenuContent>
             </Menu>
-            <Show when={!props.c.isAvailable()}>
+            <Show
+              when={!props.c.isAvailable()}
+              fallback={
+                <Show when={props.c.view()?.branch}>
+                  {(branch) => (
+                    <span class="min-w-0 truncate font-mono text-[11px] text-ink-faint">
+                      {branch()}
+                    </span>
+                  )}
+                </Show>
+              }
+            >
               <span class="min-w-0 truncate font-sans text-[11px] text-ink-faint">
                 {t("desktop.workspaceWaking")}
               </span>
