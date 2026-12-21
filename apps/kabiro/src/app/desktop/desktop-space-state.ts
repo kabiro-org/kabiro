@@ -110,17 +110,7 @@ export type ComposerRequest = {
   readonly focus: boolean;
   readonly seq: number;
 };
-export type DesktopSpaceKind =
-  | "board"
-  | "system"
-  | "wiki"
-  | "live-app"
-  | "my-ide"
-  | "ticket"
-  | "settings"
-  | "ticket-draft"
-  | "epic-proposal"
-  | "trash";
+export type DesktopSpaceKind = "board" | WorkspaceView;
 export type ChatTarget =
   | { readonly kind: "orchestrator" }
   | { readonly kind: "ticket"; readonly ticketID: string }
@@ -205,9 +195,9 @@ export const TERMINAL_CHANGE_STATES = new Set([
 const STATIC_SPACE_LABELS = {
   board: "desktop.home",
   system: "common.system",
-  wiki: "common.wiki",
-  "my-ide": "desktop.ide",
-  "live-app": "common.preview",
+  knowledge: "common.wiki",
+  ide: "desktop.ide",
+  preview: "common.preview",
   "epic-proposal": "desktop.epicProposal",
   settings: "common.settings",
   trash: "common.trash",
@@ -263,7 +253,7 @@ export function resolveSmartFollowTarget(input: {
       ? { kind: "orchestrator" }
       : input.space === "ticket" && input.selectedTicketID
         ? { kind: "ticket", ticketID: input.selectedTicketID }
-        : input.space === "my-ide" && input.canDevelop && !input.ideIsTicketWorkspace
+        : input.space === "ide" && input.canDevelop && !input.ideIsTicketWorkspace
           ? { kind: "coding" }
           : input.currentTarget.kind === "coding"
             ? { kind: "orchestrator" }
@@ -274,31 +264,8 @@ export function resolveSmartFollowTarget(input: {
 export const isSplitSwappable = (layout: Pick<SplitLayout, "primary" | "secondary">): boolean =>
   layout.secondary !== null && layout.primary !== "chat" && layout.secondary !== "chat";
 
-const VIEW_TO_SPACE: Record<WorkspaceView, DesktopSpaceKind> = {
-  system: "system",
-  knowledge: "wiki",
-  ide: "my-ide",
-  preview: "live-app",
-  ticket: "ticket",
-  settings: "settings",
-  "ticket-draft": "ticket-draft",
-  "epic-proposal": "epic-proposal",
-  trash: "trash",
-};
-
-export const resolveDesktopSpace = (
-  visible: boolean,
-  view: WorkspaceView | undefined,
-): DesktopSpaceKind => (visible && view ? VIEW_TO_SPACE[view] : "board");
-
 export const defaultStageSlot = (space: DesktopSpaceKind): StagePaneSlot =>
-  space === "board"
-    ? "board"
-    : space === "my-ide"
-      ? "ide"
-      : space === "live-app"
-        ? "preview"
-        : "document";
+  space === "board" || space === "ide" || space === "preview" ? space : "document";
 
 export const createInitialDesktopLayout = (): DesktopLayoutState => ({
   workspaceVisible: false,
@@ -407,7 +374,7 @@ const soloRatio = (primary: SplitPaneSlot, space: DesktopSpaceKind) =>
     ? 50
     : space === "ticket"
       ? 58
-      : space === "my-ide" || space === "live-app"
+      : space === "ide" || space === "preview"
         ? 54
         : 50;
 
@@ -437,7 +404,7 @@ export function resolvePaneLayout(
   sparseInterview = false,
 ): SplitLayout {
   const stageSlot = defaultStageSlot(space);
-  const canShowDoc = space !== "board" && space !== "my-ide" && space !== "live-app";
+  const canShowDoc = space !== "board" && space !== "ide" && space !== "preview";
   const sanitize = (slot: SplitPaneSlot): SplitPaneSlot =>
     slot === "document" && !canShowDoc ? stageSlot : slot;
   const primary = sanitize(state.primary);
@@ -655,7 +622,7 @@ export const DESKTOP_SPACES: readonly SpaceDesc[] = [
     kbd: "G,W",
     icon: "knowledge",
     drag: { kind: "wiki" },
-    isActive: (s) => s.windowState.desktopSpace() === "wiki",
+    isActive: (s) => s.windowState.desktopSpace() === "knowledge",
     isAvailable: hasProject,
     open: (s, b) => s.nav.openWikiSpace(b),
   },

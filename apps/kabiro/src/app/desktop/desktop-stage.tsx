@@ -21,7 +21,6 @@ import {
   StudioWindowChromeContext,
   useDesktopShell,
   useStudioWindowChrome,
-  type WorkspaceView,
 } from "./desktop-space-state";
 import { ProjectBoard } from "./project-board";
 import { hasDockDragType, readDockDragPayload, writeDockDragPayload } from "./top-dock";
@@ -39,11 +38,11 @@ const TrashPanel = definePanel(
   async () => (await import("../../planning/tickets/trash-workspace")).TrashWorkspace,
 );
 
-const EPHEMERAL_VIEWS = new Set<WorkspaceView>(["epic-proposal", "ticket-draft", "trash"]);
+const EPHEMERAL_VIEWS = new Set<DesktopSpaceKind>(["epic-proposal", "ticket-draft", "trash"]);
 const DOCUMENT_SPACE_ICONS: Partial<Record<DesktopSpaceKind, IconName>> = {
   ticket: "ticket",
   system: "system",
-  wiki: "knowledge",
+  knowledge: "knowledge",
   settings: "settings",
   trash: "trash",
 };
@@ -131,7 +130,7 @@ function DocumentWindowPanels() {
           </Show>
         )}
       </Match>
-      <Match when={windowState.workspaceView() === "ticket-draft"}>
+      <Match when={windowState.desktopSpace() === "ticket-draft"}>
         <Show
           when={(() => {
             const pid = selectedProjectID();
@@ -176,7 +175,7 @@ function DocumentWindowPanels() {
           }}
         </Show>
       </Match>
-      <Match when={windowState.workspaceView() === "trash"}>
+      <Match when={windowState.desktopSpace() === "trash"}>
         <TrashView />
       </Match>
     </Switch>
@@ -271,13 +270,13 @@ export function DesktopStage() {
     }
     if (slot === "chat") return void spaceCmds.openOrchestrator(false, { full: true });
     if (slot === "ide")
-      return space() === "my-ide"
+      return space() === "ide"
         ? windowState.openSolo("ide")
         : space() === "ticket" && presentation.selectedChange() && permissions.canDevelopProject()
           ? void spaceCmds.openTicketIDE(false)
           : void spaceCmds.openPersonalIDE(false);
     if (slot === "preview")
-      return space() === "live-app"
+      return space() === "preview"
         ? windowState.openSolo("preview")
         : space() === "ticket" &&
             presentation.selectedChange() &&
@@ -293,7 +292,7 @@ export function DesktopStage() {
       nav.closeEphemeral(active.id, !hasSibling);
       return { closedEphemeral: true, wasRouted: false };
     }
-    const view = windowState.workspaceView();
+    const view = space();
     const wasRouted =
       view === "ticket" || view === "knowledge" || view === "system" || view === "settings";
     const tid = view === "ticket" ? selectedTicketID() : undefined;
@@ -389,7 +388,7 @@ export function DesktopStage() {
       case "system":
         return drop("document", space() === "system", () => nav.openSystemSpace(false));
       case "wiki":
-        return drop("document", space() === "wiki", () => nav.openWikiSpace(false));
+        return drop("document", space() === "knowledge", () => nav.openWikiSpace(false));
       case "ticket":
         return drop(
           "document",
@@ -507,7 +506,7 @@ export function DesktopStage() {
         </div>
 
         <section
-          class={`tiled-split-pane workspace-window workspace-window-${windowState.workspaceView() ?? "minimized"}`}
+          class={`tiled-split-pane workspace-window workspace-window-${space() === "board" ? "minimized" : space()}`}
           data-slot={slotFor("document")}
           aria-label={documentTitle()}
           hidden={!paneVisible("document")}
@@ -515,9 +514,8 @@ export function DesktopStage() {
         >
           <Show
             when={
-              !["system", "knowledge", "ticket-draft", "epic-proposal"].includes(
-                windowState.workspaceView() ?? "",
-              ) && !(windowState.workspaceView() === "ticket" && detail())
+              !["system", "knowledge", "ticket-draft", "epic-proposal"].includes(space()) &&
+              !(space() === "ticket" && detail())
             }
           >
             <WindowHeader
@@ -535,7 +533,7 @@ export function DesktopStage() {
                   const active = windowState.activeEphemeral();
                   return (
                     (active && "id" in active ? active.id : undefined) ??
-                    `${windowState.workspaceView() ?? ""}:${selectedTicketID() ?? ""}`
+                    `${space() === "board" ? "" : space()}:${selectedTicketID() ?? ""}`
                   );
                 })()}
                 loading={
@@ -544,13 +542,7 @@ export function DesktopStage() {
                   </p>
                 }
               >
-                <Show
-                  when={(() => {
-                    const v = windowState.workspaceView();
-                    return Boolean(v && EPHEMERAL_VIEWS.has(v));
-                  })()}
-                  fallback={<Outlet />}
-                >
+                <Show when={EPHEMERAL_VIEWS.has(space())} fallback={<Outlet />}>
                   <DocumentWindowPanels />
                 </Show>
               </PaneBoundary>

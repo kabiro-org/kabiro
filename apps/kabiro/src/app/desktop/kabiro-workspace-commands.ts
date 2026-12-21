@@ -118,7 +118,7 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
     bgTarget: TypedRuntimeTarget,
     beside: boolean,
   ) {
-    if (!beside || windowState.desktopSpace() === (kind === "ide" ? "my-ide" : "live-app")) {
+    if (!beside || windowState.desktopSpace() === kind) {
       windowState.clearStageSplit();
       return openTarget(kind, target, true);
     }
@@ -182,7 +182,7 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
           : target;
       if (windowState.hasPane("ide") && !beside && !options?.solo) {
         windowState.openBeside("ide", "preview");
-        return openTarget("preview", bg, !(sp === "ticket" || sp === "my-ide"));
+        return openTarget("preview", bg, !(sp === "ticket" || sp === "ide"));
       }
       await openRuntimeSpace("preview", target, bg, beside);
     },
@@ -249,7 +249,7 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
         space: windowState.desktopSpace(),
         selectedTicketID: selectedTicketID(),
         ideIsTicketWorkspace: Boolean(
-          windowState.workspaceView() === "ide" && (ide?.changeID || ide?.ticketID),
+          windowState.desktopSpace() === "ide" && (ide?.changeID || ide?.ticketID),
         ),
         canDevelop: permissions.canDevelopProject(),
         currentTarget: store.chatTarget,

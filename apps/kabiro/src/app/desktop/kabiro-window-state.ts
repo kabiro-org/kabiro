@@ -29,7 +29,6 @@ import {
   openLayout,
   type PreviewPaneState,
   type ProjectPaneState,
-  resolveDesktopSpace,
   resolvePaneLayout,
   type SplitPaneSlot,
   type StagePaneSlot,
@@ -196,12 +195,11 @@ export function createKabiroWindowState(deps: {
   const workspaceVisible = () => layoutState().workspaceVisible;
   const agentOpen = () => layoutState().primary === "chat";
   const activeEphemeral = () => (workspaceVisible() ? deps.panes.active() : undefined);
-  const workspaceView = createMemo<WorkspaceView | undefined>(() =>
+  const desktopSpace = createMemo<DesktopSpaceKind>(() =>
     !workspaceVisible()
-      ? undefined
-      : (deps.panes.active()?.view ?? routeViewToWorkspaceView(deps.routeView?.())),
+      ? "board"
+      : (deps.panes.active()?.view ?? routeViewToWorkspaceView(deps.routeView?.()) ?? "board"),
   );
-  const desktopSpace = createMemo(() => resolveDesktopSpace(workspaceVisible(), workspaceView()));
   const layout = createMemo(() => resolvePaneLayout(layoutState(), desktopSpace()));
   const currentStageSlot = (): StagePaneSlot => defaultStageSlot(untrack(desktopSpace));
 
@@ -293,7 +291,6 @@ export function createKabiroWindowState(deps: {
     hasPane: (slot: SplitPaneSlot) => layout().primary === slot || layout().secondary === slot,
     workspaceVisible,
     activeEphemeral,
-    workspaceView,
     desktopSpace,
     agentOpen,
     chatExpanded: () => layoutState().primary === "chat" && layoutState().secondary === null,
@@ -390,15 +387,14 @@ export function createKabiroNavigation(deps: {
       return deps.navigateTo(pid ? { view: "project", projectID: pid } : { view: "home" });
   };
   const openDocumentRoute = (
-    view: "system" | "knowledge",
-    space: "system" | "wiki",
+    space: "system" | "knowledge",
     target: DesktopRouteTarget,
     beside = false,
   ) =>
     windowState.openDocumentPane(
       () => {
         panes.clearActive();
-        windowState.openStageTab(view);
+        windowState.openStageTab(space);
         void deps.navigateTo(target);
       },
       { beside, space },
@@ -412,15 +408,13 @@ export function createKabiroNavigation(deps: {
       if (pid)
         openDocumentRoute(
           "system",
-          "system",
           { view: "system", projectID: pid, ...(initialTab ? { tab: initialTab } : {}) },
           beside,
         );
     },
     openWikiSpace(beside = false) {
       const pid = selectedProjectID();
-      if (pid)
-        openDocumentRoute("knowledge", "wiki", { view: "knowledge", projectID: pid }, beside);
+      if (pid) openDocumentRoute("knowledge", { view: "knowledge", projectID: pid }, beside);
     },
     openEphemeral(view: EphemeralDocumentView) {
       deps.abortInboxNav();

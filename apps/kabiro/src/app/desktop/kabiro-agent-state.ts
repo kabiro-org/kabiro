@@ -226,7 +226,7 @@ export function createKabiroAgentState(deps: { core: DesktopCore; sessionUserID:
     if (
       target &&
       untrack(permissions.canDevelopProject) &&
-      untrack(windowState.workspaceView) === "ide" &&
+      untrack(windowState.desktopSpace) === "ide" &&
       ide?.changeID === changeID &&
       ide.workspaceID &&
       !untrack(() => store.ideNavigation)
@@ -323,7 +323,7 @@ export function createKabiroAgentState(deps: { core: DesktopCore; sessionUserID:
     if (
       proposal &&
       proposal !== clarificationOrigins.get(key) &&
-      untrack(windowState.workspaceView) === "ticket"
+      untrack(windowState.desktopSpace) === "ticket"
     ) {
       windowState.setAgentOpen(false);
       clarificationOrigins.delete(key);

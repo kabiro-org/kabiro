@@ -159,7 +159,7 @@ export function KabiroDesktopShell(props: {
   });
 
   const resolveLocalContext = () => {
-    const activeTicket = windowState.workspaceView() === "ticket" ? detail()?.ticket : undefined;
+    const activeTicket = windowState.desktopSpace() === "ticket" ? detail()?.ticket : undefined;
     return resolveLocalConnectContext({
       projectID: selectedProjectID(),
       userID: bootstrap.session.user.id,

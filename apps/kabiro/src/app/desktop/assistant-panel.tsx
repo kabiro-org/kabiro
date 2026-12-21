@@ -76,7 +76,7 @@ function ChatPanelHeader(props: {
         !windowState.chatExpanded() &&
         !windowState.narrowViewport() &&
         windowState.hasPane("document") &&
-        windowState.workspaceView() === "ticket" &&
+        windowState.desktopSpace() === "ticket" &&
         selectedTicketID() === threadTicketID(),
     );
   const backLabel = () => {
@@ -450,7 +450,7 @@ export function AssistantPanel(props: {
         ideOpen: windowState.hasPane("ide"),
         selectedTicketID: shell.selectedTicketID(),
         ideIsTicketWorkspace: Boolean(
-          windowState.workspaceView() === "ide" && (ide?.changeID || ide?.ticketID),
+          windowState.desktopSpace() === "ide" && (ide?.changeID || ide?.ticketID),
         ),
       };
     },
@@ -467,7 +467,7 @@ export function AssistantPanel(props: {
       if (
         currentTarget.kind === "coding" &&
         !cur.ideOpen &&
-        cur.space !== "my-ide" &&
+        cur.space !== "ide" &&
         !hasUnsentDraft &&
         !hasActiveStream
       ) {

@@ -195,7 +195,7 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
       ];
       const target = agentState.ideTargets().find((c) => c.changeId === changeID);
       if (!nav || !projectID || !changeID || !target || !permissions.canDevelopProject()) return;
-      if (windowState.workspaceView() === "ticket") {
+      if (windowState.desktopSpace() === "ticket") {
         if (windowState.agentOpen()) windowState.openBeside("chat", "ide");
         else windowState.openSolo("ide");
         if (windowState.narrowViewport()) windowState.setNarrowSplitPane("primary");
@@ -462,7 +462,7 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
   );
 
   const openSelectedIDE = (target: TypedRuntimeTarget) =>
-    runtime.openIDETarget(target, { activate: windowState.workspaceView() === "ide" });
+    runtime.openIDETarget(target, { activate: windowState.desktopSpace() === "ide" });
 
   return (
     <>
@@ -536,7 +536,7 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
           const target = agentState.previewTargets().find((c) => c.id === id);
           if (target)
             void runtime.openPreviewTarget(target, {
-              activate: windowState.workspaceView() === "preview",
+              activate: windowState.desktopSpace() === "preview",
             });
         }}
         externalURL={(() => {

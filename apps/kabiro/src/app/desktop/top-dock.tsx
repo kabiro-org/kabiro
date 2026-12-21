@@ -528,8 +528,7 @@ function DockTicketPills() {
     if (panes.drafts().some((d) => d.id === ticketID)) return nav.closeEphemeral(ticketID);
     const pid = selectedProjectID();
     if (pid) removeRecentTicket(pid, ticketID);
-    if (selectedTicketID() === ticketID && windowState.workspaceView() === "ticket")
-      nav.openBoard();
+    if (selectedTicketID() === ticketID && windowState.desktopSpace() === "ticket") nav.openBoard();
   };
   const pillLabel = (pill: OpenTicketPill) => {
     if (pill.kind !== "draft") return pill.ref || ticketReference(pill.ticketID);

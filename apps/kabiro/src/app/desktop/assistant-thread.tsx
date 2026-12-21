@@ -298,7 +298,7 @@ export function AssistantThread(props: { coding: PersonalCodingController | unde
                               )?.approvedAt,
                             )}
                             requirementVisible={
-                              windowState.workspaceView() === "ticket" &&
+                              windowState.desktopSpace() === "ticket" &&
                               Boolean(assistantTicketID())
                             }
                             pending={assistantPending()}

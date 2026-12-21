@@ -435,7 +435,7 @@ export function AssistantComposer(props: {
           <AgentBlockers
             projectID={selectedProjectID()}
             mode={presentation.conversationMode()}
-            settingsOpen={windowState.workspaceView() === "settings"}
+            settingsOpen={windowState.desktopSpace() === "settings"}
             onSettings={() => nav.openSettings()}
             turn={
               isBuild() && threadChange()

@@ -368,8 +368,8 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     scope: () => {
       const pid = selectedProjectID();
       if (!pid || !permissions.canDevelopProject()) return undefined;
-      const view = windowState.workspaceVisible() ? windowState.workspaceView() : undefined;
-      return view === "ide" || (windowState.agentOpen() && store.chatTarget.kind === "coding")
+      return windowState.desktopSpace() === "ide" ||
+        (windowState.agentOpen() && store.chatTarget.kind === "coding")
         ? pid
         : undefined;
     },
@@ -592,7 +592,7 @@ function buildDesktopContext(
       core.setSyncError("");
       core.conversationState.replace(undefined);
       agentState.resetAgentView();
-      if (untrack(core.windowState.workspaceView) !== "settings") core.windowState.openStageBoard();
+      if (untrack(core.windowState.desktopSpace) !== "settings") core.windowState.openStageBoard();
     } else if (selected) {
       selectionClearedByRemoval = false;
       core.windowState.syncBackground(list.find((p) => p.id === selected));

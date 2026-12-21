@@ -17,7 +17,6 @@ import {
   isSplitSwappable,
   openLayout,
   planSplitDrop,
-  resolveDesktopSpace,
   resolvePaneLayout,
   resolvePersonalDraftOpen,
   resolveSmartFollowTarget,
@@ -149,14 +148,13 @@ describe("desktop state", () => {
   });
 
   test.each([
-    [false, undefined, "board", "board"],
-    [true, "ticket", "ticket", "document"],
-    [true, "ide", "my-ide", "ide"],
-    [true, "preview", "live-app", "preview"],
-    [true, "knowledge", "wiki", "document"],
-    [true, "system", "system", "document"],
-  ] as const)("space and slot: %s / %s", (visible, view, space, slot) => {
-    expect(resolveDesktopSpace(visible, view)).toBe(space);
+    ["board", "board"],
+    ["ticket", "document"],
+    ["ide", "ide"],
+    ["preview", "preview"],
+    ["knowledge", "document"],
+    ["system", "document"],
+  ] as const)("stage slot for %s", (space, slot) => {
     expect(defaultStageSlot(space)).toBe(slot);
   });
 
@@ -171,24 +169,24 @@ describe("desktop state", () => {
       { space: "board" as const, currentTarget: { kind: "ticket" as const, ticketID: "t1" } },
       { kind: "orchestrator" },
     ],
-    ["personal IDE", { space: "my-ide" as const, canDevelop: true }, { kind: "coding" }],
+    ["personal IDE", { space: "ide" as const, canDevelop: true }, { kind: "coding" }],
     [
       "ticket IDE keeps",
       {
-        space: "my-ide" as const,
+        space: "ide" as const,
         ideIsTicketWorkspace: true,
         currentTarget: { kind: "ticket" as const, ticketID: "t1" },
       },
       undefined,
     ],
     [
-      "wiki keeps ticket",
-      { space: "wiki" as const, currentTarget: { kind: "ticket" as const, ticketID: "t1" } },
+      "knowledge keeps ticket",
+      { space: "knowledge" as const, currentTarget: { kind: "ticket" as const, ticketID: "t1" } },
       undefined,
     ],
     [
       "non-ide leaves coding",
-      { space: "wiki" as const, currentTarget: { kind: "coding" as const } },
+      { space: "knowledge" as const, currentTarget: { kind: "coding" as const } },
       { kind: "orchestrator" },
     ],
     [
