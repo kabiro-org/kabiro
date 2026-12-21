@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { z } from "zod";
@@ -28,7 +29,8 @@ let basePromise: Promise<readonly { path: string; content: string }[]> | undefin
 
 async function loadBaseFiles() {
   basePromise ??= (async () => {
-    const root = resolve(import.meta.dir, "../../../../../templates/starter-app");
+    const localRoot = resolve(import.meta.dir, "../../../../../templates/starter-app");
+    const root = existsSync(localRoot) ? localRoot : resolve("templates/starter-app");
     const entries = await readdir(root, { recursive: true, withFileTypes: true });
     const files = (
       await Promise.all(

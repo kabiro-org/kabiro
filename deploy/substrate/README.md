@@ -15,7 +15,6 @@ Kabiro runs all Project Workspaces, Coding turns, Verification, Previews, and is
 After first Source admission, the native Actor remains the canonical Source owner:
 - **Pause** calls `SuspendActor` (`DURABILITY_MODE_ASYNCHRONOUS` for fast pauses) and verifies `durableSnapshot` with fidelity `MEMORY` or `ROOTFS` (never `VOLUMES`).
 - **Resume** restores the original Actor without copying Source or starting AI inference (accepting `SNAPSHOT_STORAGE_STATE_PENDING` directly from the local node cache). `ROOTFS` fallback restarts processes/PTYs cleanly while preserving all files.
-- **Warm-Fork Fast-Boot (opt-in for stateless `ROOTFS` templates)**: `seedWarmBase` provisions an isolated, secret-free `warm-base` Actor (`processes: []`, `envScope: null`, `SNAPSHOT_FIDELITY_ROOTFS`, no stateful sidecar `durableDir` volumes), suspends it synchronously, publishes a template-UID-scoped Atespace `Tag`, and deletes the temporary Actor. Subsequent Personal and Ticket Workspaces in that Project automatically fork via `CreateActor(sourceTag)` (falling back cold if the tag is absent or `PENDING`), and the single `work` connector runs atomic `ReconcileForkedCheckout` before starting processes so no stale files, branches, or agent state carry over. User-touched Workspaces are never tagged.
 
 ## Qualification scope
 

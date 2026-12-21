@@ -1,3 +1,6 @@
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { and, asc, eq, sql as expression, inArray, lt, ne } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
@@ -58,7 +61,11 @@ export type AttachmentRow = {
 
 const USER_VISIBLE_ERROR =
   /^(?:The file content|This (?:image|PDF|DOCX)|Text files|Extracted text|Image processing|File processing)/;
-const WORKER_URL = new URL("./conversion-worker.ts", import.meta.url).href;
+const localWorker = new URL("./conversion-worker.ts", import.meta.url);
+const WORKER_URL =
+  localWorker.protocol === "file:" && existsSync(localWorker)
+    ? localWorker.href
+    : pathToFileURL(resolve("apps/kabiro/dist/conversion-worker.js")).href;
 const activeUploads = new Set<string>();
 const uploadingWhere = (id: string) =>
   and(eq(attachment.id, id), eq(attachment.state, "uploading"));

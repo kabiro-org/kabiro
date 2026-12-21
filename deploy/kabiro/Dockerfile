@@ -32,9 +32,23 @@ COPY tsconfig.json tsconfig.base.json upstream.json ./
 COPY deploy/helm/kabiro/image-pins.json ./deploy/helm/kabiro/image-pins.json
 COPY packages ./packages
 COPY scripts/kabiro ./scripts/kabiro
+COPY scripts/kubernetes ./scripts/kubernetes
 COPY apps/kabiro ./apps/kabiro
 ARG KABIRO_SKIP_PRECOMPRESS=0
-RUN KABIRO_SKIP_PRECOMPRESS="$KABIRO_SKIP_PRECOMPRESS" NODE_ENV=production bun run build
+RUN KABIRO_SKIP_PRECOMPRESS="$KABIRO_SKIP_PRECOMPRESS" NODE_ENV=production bun run build \
+  && bun build apps/kabiro/src/planning/attachments/conversion-worker.ts \
+       --target=bun --minify \
+       --external @napi-rs/canvas \
+       --external pdfjs-dist \
+       --external pdfjs-dist/legacy/build/pdf.mjs \
+       --outfile apps/kabiro/dist/conversion-worker.js \
+  && bun compile scripts/kubernetes/start.ts \
+       --no-compile-runtime \
+       --aot-allow-code-from-disk \
+       --external @napi-rs/canvas \
+       --external pdfjs-dist \
+       --external pdfjs-dist/legacy/build/pdf.mjs \
+       --outfile /opt/kabiro/kabiro.aot
 
 FROM runtime-base AS dependencies
 WORKDIR /opt/kabiro
@@ -92,24 +106,17 @@ COPY --from=runtime-connector /kabiro-runtime-connector /usr/local/bin/kabiro-ru
 WORKDIR /opt/kabiro
 COPY --from=dependencies /opt/kabiro/node_modules ./node_modules
 COPY package.json upstream.json LICENSE ./
-COPY apps/kabiro/src ./apps/kabiro/src
+COPY --from=build /opt/kabiro/kabiro.aot ./kabiro.aot
 COPY apps/kabiro/public ./apps/kabiro/public
 COPY --from=build /opt/kabiro/apps/kabiro/dist ./apps/kabiro/dist
 COPY --from=theia /src/deploy/theia-ide/browser-app/lib/frontend ./deploy/theia-ide/browser-app/lib/frontend
-COPY packages ./packages
+COPY packages/db/migrations ./packages/db/migrations
 COPY deploy/helm/kabiro/image-pins.json ./deploy/helm/kabiro/image-pins.json
-COPY scripts/kabiro/artifacts.ts scripts/kabiro/openbao-bootstrap.ts scripts/kabiro/native-installation.ts ./scripts/kabiro/
-COPY scripts/kubernetes/start.ts scripts/kubernetes/command.ts scripts/kubernetes/config.ts scripts/kubernetes/kubernetes-api.ts ./scripts/kubernetes/
 COPY templates ./templates
-# Runtime keeps the Drizzle baseline and models, not Kabiro's tests or build-time generators.
-# Starter tests remain part of the admitted project template.
-# COPY retains checkout modes. Keep public code readable to the non-root
-# runtime even with umask 077, without making code writable or touching state.
-RUN find apps/kabiro/src packages scripts/kubernetes -type f \( -name '*.test.ts' -o -name '*.spec.ts' \) -delete \
-  && rm packages/db/src/generate.ts \
-  && rm -r packages/db/native \
-  && chmod -R u=rwX,go=rX apps packages scripts templates deploy package.json upstream.json LICENSE
+# Runtime ships the Bun 1.5 AOT binary + Vite SSR/client bundles + migrations + starter templates,
+# keeping all TypeScript source and test suites out of the production image.
+RUN chmod -R u=rwX,go=rX kabiro.aot apps packages templates deploy package.json upstream.json LICENSE
 ENV NODE_ENV=production
 USER 1000:1000
 STOPSIGNAL SIGTERM
-ENTRYPOINT ["bun", "scripts/kubernetes/start.ts"]
+ENTRYPOINT ["bun", "--aot-program-file", "/opt/kabiro/kabiro.aot"]

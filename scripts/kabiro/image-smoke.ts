@@ -2,14 +2,10 @@ import { statSync } from "node:fs";
 import { resolve } from "node:path";
 
 const root = process.cwd();
-for (const m of [
-  "scripts/kabiro/artifacts.ts",
-  "scripts/kabiro/native-installation.ts",
-  "apps/kabiro/src/platform/server/application.ts",
-])
-  await import(resolve(root, m));
+const aot = resolve(root, "kabiro.aot");
+statSync(aot);
 
-const startup = Bun.spawn([process.execPath, "scripts/kubernetes/start.ts"], {
+const startup = Bun.spawn([process.execPath, "--aot-program-file", aot], {
   cwd: root,
   env: { PATH: process.env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin" },
   stdin: "ignore",
@@ -26,13 +22,15 @@ if (
   stdout.trim() ||
   !stderr.includes("Configure KABIRO_STATE_DIRECTORY before Kubernetes startup")
 )
-  throw new Error("Installed Kabiro bootstrap dependencies or configuration boundary failed");
+  throw new Error("Installed Kabiro AOT bootstrap binary or configuration boundary failed");
 
 for (const p of [
+  "kabiro.aot",
   "apps/kabiro/dist",
+  "apps/kabiro/dist/conversion-worker.js",
   "apps/kabiro/public",
+  "packages/db/migrations/0001_baseline.sql",
   "templates",
-  "scripts/kubernetes/start.ts",
   "/usr/local/bin/kabiro-substrate-control",
   "/usr/local/bin/kabiro-runtime-connector",
 ])

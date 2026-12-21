@@ -57,7 +57,7 @@ spec:
         - name: kabiro
           image: {{ include "kabiro.image" . }}
           imagePullPolicy: {{ .Values.imagePullPolicy }}
-          command: [bun, scripts/kubernetes/start.ts]
+          command: [bun, --aot-program-file, /opt/kabiro/kabiro.aot]
           securityContext:
             runAsUser: 1000
             runAsGroup: 1000

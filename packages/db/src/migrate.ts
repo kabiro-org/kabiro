@@ -1,10 +1,14 @@
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createDatabase } from "./client";
 import { installationSetting } from "./schema";
 import { waitForDatabase } from "./wait";
 
-const baselineFile = resolve(import.meta.dir, "../migrations/0001_baseline.sql");
+const localBaseline = resolve(import.meta.dir, "../migrations/0001_baseline.sql");
+const baselineFile = existsSync(localBaseline)
+  ? localBaseline
+  : resolve("packages/db/migrations/0001_baseline.sql");
 
 export async function runMigrations() {
   const { client, db } = createDatabase(1);
