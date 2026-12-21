@@ -388,19 +388,21 @@ export function createKabiroNavigation(deps: {
     if (navigate)
       return deps.navigateTo(pid ? { view: "project", projectID: pid } : { view: "home" });
   };
-  const openDocumentRoute = (
-    space: "system" | "knowledge",
-    target: DesktopRouteTarget,
-    beside = false,
-  ) =>
-    windowState.openDocumentPane(
-      () => {
-        panes.clearActive();
-        windowState.openStageTab(space);
-        void deps.navigateTo(target);
-      },
-      { beside, space },
-    );
+  const openRoutedDocument = (
+    space: "system" | "knowledge" | "settings" | "ticket",
+    target: DesktopRouteTarget | undefined,
+    beside?: boolean,
+  ): Promise<void> | undefined => {
+    let navResult: Promise<void> | undefined;
+    const enter = () => {
+      panes.clearActive();
+      windowState.openStageTab(space);
+      if (target) navResult = deps.navigateTo(target) ?? undefined;
+    };
+    if (beside !== undefined) windowState.openDocumentPane(enter, { beside, space });
+    else enter();
+    return navResult;
+  };
 
   return {
     navigateTo: deps.navigateTo,
@@ -408,7 +410,7 @@ export function createKabiroNavigation(deps: {
     openSystemSpace(beside = false, initialTab?: "topology" | "releases" | "signals") {
       const pid = selectedProjectID();
       if (pid)
-        openDocumentRoute(
+        openRoutedDocument(
           "system",
           { view: "system", projectID: pid, ...(initialTab ? { tab: initialTab } : {}) },
           beside,
@@ -416,7 +418,7 @@ export function createKabiroNavigation(deps: {
     },
     openWikiSpace(beside = false) {
       const pid = selectedProjectID();
-      if (pid) openDocumentRoute("knowledge", { view: "knowledge", projectID: pid }, beside);
+      if (pid) openRoutedDocument("knowledge", { view: "knowledge", projectID: pid }, beside);
     },
     openEphemeral(view: EphemeralDocumentView) {
       deps.abortInboxNav();
@@ -436,12 +438,10 @@ export function createKabiroNavigation(deps: {
       projectOverride?: string,
     ) {
       windowState.closeMenus();
-      panes.clearActive();
       const projectID =
         projectOverride ??
         (projectSetup?.visible() ? projectSetup.created()?.projectID : board.selectedProject()?.id);
-      windowState.openStageTab("settings");
-      return deps.navigateTo({
+      return openRoutedDocument("settings", {
         view: "settings",
         ...(projectID ? { projectID } : {}),
         ...(selection ?? {}),
@@ -453,9 +453,10 @@ export function createKabiroNavigation(deps: {
       const pid = projectOverride ?? selectedProjectID();
       const same = selectedTicketID() === ticketID;
       if (!same) deps.agentState.resetAgentView();
-      panes.clearActive();
-      windowState.openStageTab("ticket");
-      const nav = pid ? deps.navigateTo({ view: "ticket", projectID: pid, ticketID }) : undefined;
+      const nav = openRoutedDocument(
+        "ticket",
+        pid ? { view: "ticket", projectID: pid, ticketID } : undefined,
+      );
       if (read && same) void deps.refreshTicketDetail(ticketID).catch(() => undefined);
       if (read && assistantTicketID() === ticketID)
         void deps.refreshConversation(pid, ticketID).catch(() => undefined);

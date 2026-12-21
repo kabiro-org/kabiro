@@ -59,7 +59,6 @@ export type KnowledgeWorkspaceProps = {
   canDevelop: boolean;
   drafts: Map<string, KnowledgeDraft>;
   onSelectPage(pageID: string): void;
-  onPrefetchPage?: ((pageID: string) => void) | undefined;
   onOpenDocument(path: string): void;
   onLoadDocuments?: (() => Promise<void>) | undefined;
   onGenerate(): void;
@@ -292,7 +291,6 @@ export function KnowledgeWorkspace(props: KnowledgeWorkspaceProps) {
               props.onSelectPage(id);
               navigation.close(true);
             }}
-            onPrefetchPage={props.onPrefetchPage}
             onOpenDocument={(path) => {
               props.onOpenDocument(path);
               navigation.close(true);

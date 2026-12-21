@@ -1,10 +1,10 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, latest, Show, untrack } from "solid-js";
-import type { UserProfileSnapshot } from "../../platform/access/profile-settings";
 import { t } from "../i18n/client";
 import { definePanel, PaneBoundary } from "../ui/feedback";
 import { SettingsCardSkeleton } from "../ui/settings-controls";
 import { createWorkspaceNavigation, WorkspaceNavigationToggle } from "../ui/workspace-navigation";
+import { useDesktopShell } from "./desktop-space-state";
 
 type Scope = "personal" | "project" | "system";
 type Category =
@@ -50,37 +50,53 @@ const KEEP_ALIVE = new Set<Category>([
 const HOST_PANELS = new Set<Category>(["models", "skills", "mcp", "monitoring"]);
 
 export function SettingsWorkspace(props: {
-  active?: boolean;
-  userID: string;
-  identity: { companySignIn: boolean; sessionDays: number };
-  userProfile?: UserProfileSnapshot | undefined;
-  onProfileSaved?: ((profile: UserProfileSnapshot) => void) | undefined;
-  project: { id: string; name: string } | undefined;
-  systemManager: boolean;
-  projectManager: boolean;
-  developer: boolean;
-  onModelsChanged?: (() => Promise<void>) | undefined;
-  onOpenTicket?: ((id: string, projectId: string) => void) | undefined;
+  projectId?: string | undefined;
   initialSelection?:
     | { scope: Scope; category: "people" | "security" | "monitoring" | "environment" | "limits" }
     | undefined;
 }) {
+  const {
+    bootstrap,
+    userProfile,
+    setUserProfile,
+    refreshModelAvailability,
+    permissions,
+    selectedProjectID,
+    planning,
+    windowState,
+    nav,
+  } = useDesktopShell();
+  const active = () => windowState.hasPane("document");
+  const systemManager = () => bootstrap.session.systemManager;
+  const project = createMemo(() => {
+    const found = props.projectId
+      ? planning.projects()?.find((p) => p.id === props.projectId)
+      : undefined;
+    return found ? { id: found.id, name: found.name } : undefined;
+  });
+  const projectManager = () => permissions.canManageSettingsProject(project()?.id);
+  const developer = () => permissions.canDevelopSettingsProject(project()?.id);
+  const openTicket = (ticketID: string, projectID: string) => {
+    if (selectedProjectID() !== projectID) nav.selectProject(projectID, false, false);
+    nav.selectTicket(ticketID, false, true, projectID);
+  };
+
   let root: HTMLElement | undefined;
   let sidebar: HTMLElement | undefined;
   const navigation = createWorkspaceNavigation({
     root: () => root,
     panel: () => sidebar,
     breakpoint: 760,
-    active: () => props.active !== false,
+    active,
   });
-  const canManage = () => props.projectManager || props.systemManager;
+  const canManage = () => projectManager() || systemManager();
   const canSeeModels = () =>
-    props.systemManager || (Boolean(props.project) && (props.developer || props.projectManager));
+    systemManager() || (Boolean(project()) && (developer() || projectManager()));
   const initialSelection = untrack<{ scope: Scope; category: Category }>(
     () =>
       props.initialSelection ??
       (canSeeModels()
-        ? { scope: props.systemManager ? "system" : "project", category: "models" }
+        ? { scope: systemManager() ? "system" : "project", category: "models" }
         : { scope: "personal", category: "security" }),
   );
   const incomingSelection = createMemo(() => props.initialSelection, {
@@ -90,14 +106,14 @@ export function SettingsWorkspace(props: {
     (prev) => incomingSelection() ?? prev ?? initialSelection,
   );
   const visited = createMemo<ReadonlySet<Category>>((prev) => {
-    if (props.active === false) return prev ?? new Set<Category>();
+    if (!active()) return prev ?? new Set<Category>();
     const cat = selection().category;
     return prev?.has(cat) ? prev : new Set([...(prev ?? []), cat]);
   });
   const category = () => selection().category;
-  const tabActive = (id: Category) => props.active !== false && category() === id;
+  const tabActive = (id: Category) => active() && category() === id;
   const navSelection = () => latest(selection);
-  const hasProjectDev = () => Boolean((props.developer || canManage()) && props.project);
+  const hasProjectDev = () => Boolean((developer() || canManage()) && project());
 
   const label = (value: Category, scope: Scope = selection().scope) => {
     if (value === "security")
@@ -138,10 +154,8 @@ export function SettingsWorkspace(props: {
   const panelSpecs: readonly [Category, () => boolean, () => JSX.Element][] = [
     [
       "repositories",
-      () => props.systemManager,
-      () => (
-        <PANELS.repositories active={tabActive("repositories")} projectID={props.project?.id} />
-      ),
+      systemManager,
+      () => <PANELS.repositories active={tabActive("repositories")} projectID={project()?.id} />,
     ],
     [
       "models",
@@ -149,11 +163,11 @@ export function SettingsWorkspace(props: {
       () => (
         <PANELS.models
           active={tabActive("models")}
-          project={props.project}
-          systemManager={props.systemManager}
+          project={project()}
+          systemManager={systemManager()}
           projectManager={canManage()}
-          developer={props.developer}
-          onModelsChanged={props.onModelsChanged}
+          developer={developer()}
+          onModelsChanged={refreshModelAvailability}
         />
       ),
     ],
@@ -163,8 +177,8 @@ export function SettingsWorkspace(props: {
       () => (
         <PANELS.skills
           navigation={navTitle()}
-          projectId={props.project?.id}
-          projectName={props.project?.name}
+          projectId={project()?.id}
+          projectName={project()?.name}
           canManageHint={canManage()}
           active={tabActive("skills")}
         />
@@ -177,8 +191,8 @@ export function SettingsWorkspace(props: {
         <PANELS.mcp
           navigation={navTitle()}
           active={tabActive("mcp")}
-          projectId={props.project?.id}
-          projectName={props.project?.name}
+          projectId={project()?.id}
+          projectName={project()?.name}
           canManageHint={canManage()}
         />
       ),
@@ -190,8 +204,8 @@ export function SettingsWorkspace(props: {
         <PANELS.monitoring
           navigation={navTitle()}
           active={tabActive("monitoring")}
-          project={props.project}
-          onOpenTicket={props.onOpenTicket}
+          project={project()}
+          onOpenTicket={openTicket}
         />
       ),
     ],
@@ -201,85 +215,88 @@ export function SettingsWorkspace(props: {
       () => (
         <PANELS.security
           company={selection().scope === "system"}
-          identity={props.identity}
-          profile={props.userProfile}
-          onProfileSaved={props.onProfileSaved}
+          identity={bootstrap.identity}
+          profile={userProfile()}
+          onProfileSaved={setUserProfile}
         />
       ),
     ],
     [
       "limits",
-      () => Boolean(props.project || props.systemManager),
+      () => Boolean(project() || systemManager()),
       () => (
         <PANELS.limits
           active={tabActive("limits")}
-          project={props.project}
-          systemManager={props.systemManager}
+          project={project()}
+          systemManager={systemManager()}
         />
       ),
     ],
     [
       "environment",
       hasProjectDev,
-      () => <PANELS.environment projectID={props.project?.id ?? ""} navigation={navTitle()} />,
+      () => <PANELS.environment projectID={project()?.id ?? ""} navigation={navTitle()} />,
     ],
     [
       "people",
       canManage,
       () => (
         <PANELS.people
-          userID={props.userID}
-          companySignIn={props.identity.companySignIn}
-          project={selection().scope === "project" ? props.project : undefined}
-          systemManager={props.systemManager}
+          userID={bootstrap.session.user.id}
+          companySignIn={bootstrap.identity.companySignIn}
+          project={selection().scope === "project" ? project() : undefined}
+          systemManager={systemManager()}
         />
       ),
     ],
   ];
 
-  const groups = () => [
-    ...(props.project
-      ? [
-          {
-            id: "project",
-            scope: "project" as const,
-            label: t("common.projectNamed", { name: props.project.name }),
-            categories: [
-              ...(props.developer || canManage() ? (["environment"] as Category[]) : []),
-              "monitoring",
-              ...(canManage() ? (["people"] as Category[]) : []),
-            ] as Category[],
-          },
-        ]
-      : []),
-    {
-      id: "ai-tools",
-      scope: (props.project ? "project" : props.systemManager ? "system" : "personal") as Scope,
-      label: t("settingsCore.navGroupAiAgents"),
-      categories: [
-        ...(canSeeModels() ? (["models"] as Category[]) : []),
-        "mcp",
-        "skills",
-        ...(props.project || props.systemManager ? (["limits"] as Category[]) : []),
-      ] as Category[],
-    },
-    {
-      id: "account",
-      scope: "personal" as const,
-      label: t("common.account"),
-      categories: ["security"] as Category[],
-    },
-    ...(props.systemManager
-      ? [
-          {
-            id: "system",
-            scope: "system" as const,
-            label: t("settingsCore.navGroupAdministration"),
-            categories: ["people", "security", "repositories"] as Category[],
-          },
-        ]
-      : []),
-  ];
+  const groups = () => {
+    const proj = project();
+    return [
+      ...(proj
+        ? [
+            {
+              id: "project",
+              scope: "project" as const,
+              label: t("common.projectNamed", { name: proj.name }),
+              categories: [
+                ...(developer() || canManage() ? (["environment"] as Category[]) : []),
+                "monitoring",
+                ...(canManage() ? (["people"] as Category[]) : []),
+              ] as Category[],
+            },
+          ]
+        : []),
+      {
+        id: "ai-tools",
+        scope: (proj ? "project" : systemManager() ? "system" : "personal") as Scope,
+        label: t("settingsCore.navGroupAiAgents"),
+        categories: [
+          ...(canSeeModels() ? (["models"] as Category[]) : []),
+          "mcp",
+          "skills",
+          ...(proj || systemManager() ? (["limits"] as Category[]) : []),
+        ] as Category[],
+      },
+      {
+        id: "account",
+        scope: "personal" as const,
+        label: t("common.account"),
+        categories: ["security"] as Category[],
+      },
+      ...(systemManager()
+        ? [
+            {
+              id: "system",
+              scope: "system" as const,
+              label: t("settingsCore.navGroupAdministration"),
+              categories: ["people", "security", "repositories"] as Category[],
+            },
+          ]
+        : []),
+    ];
+  };
 
   const scopeCaption = () => {
     const cur = selection();
@@ -289,7 +306,7 @@ export function SettingsWorkspace(props: {
         ? t("settingsCore.navGroupAdministration")
         : cur.scope === "personal"
           ? t("settingsCore.scopePersonalAccount")
-          : (props.project?.name ?? "");
+          : (project()?.name ?? "");
   };
 
   return (

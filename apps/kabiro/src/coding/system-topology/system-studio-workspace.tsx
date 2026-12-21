@@ -15,6 +15,7 @@ import type {
   SystemTopologyNode,
   SystemTopologySnapshot,
 } from "#domain/system-topology";
+import { useDesktopShell, useStudioWindowChrome } from "../../app/desktop/desktop-space-state";
 import { formatTime, t } from "../../app/i18n/client";
 import { type AsyncRead, createAsyncRead } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
@@ -22,7 +23,6 @@ import { PaneBoundary } from "../../app/ui/feedback";
 import { Icon } from "../../app/ui/icon";
 import {
   StudioChrome,
-  type StudioWindowChrome,
   WINDOW_HEADER_TAB_CLASS,
   WINDOW_HEADER_TAB_INDICATOR_CLASS,
 } from "../../app/ui/workspace-chrome";
@@ -37,25 +37,6 @@ const ReleaseSettings = lazy(() =>
 );
 
 export type SystemStudioTab = "topology" | "releases" | "signals";
-export type SystemStudioWorkspaceProps = {
-  projectID: string;
-  projectName: string;
-  projectSlug?: string | undefined;
-  canDevelop?: boolean | undefined;
-  initialTab?: SystemStudioTab | { tab: SystemStudioTab; nonce: number } | undefined;
-  active?: boolean | undefined;
-  orchestratorOpen?: boolean | undefined;
-  onFocusForOrchestrator?: ((focus: StudioFocus | undefined) => void) | undefined;
-  onOpenStudioOrchestrator?:
-    | ((input: { focus: StudioFocus; message?: string; autoSend?: boolean }) => void)
-    | undefined;
-  onOpenCoding?: ((prompt: string) => void) | undefined;
-  onCreateTicketDraft?: ((input: { title: string; body: string }) => void) | undefined;
-  onOpenIDE?: ((target?: { path: string; line?: number }) => void) | undefined;
-  onOpenSettings?: ((category?: "monitoring" | "releases" | "environment") => void) | undefined;
-  onOpenTicket?: ((ticketID: string, projectID?: string) => void) | undefined;
-  windowChrome?: StudioWindowChrome | undefined;
-};
 
 const TABS = [
   { id: "topology", icon: "system", labelKey: "desktop.systemNavTopology" },
@@ -69,19 +50,69 @@ const TIERS = [
   ["delivery", "desktop.systemTierDelivery"],
 ] as const;
 
-export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
-  const [activeTab, setActiveTab] = createSignal<SystemStudioTab>((prev = "topology") => {
-    const incoming = props.initialTab;
-    return !incoming ? prev : typeof incoming === "string" ? incoming : incoming.tab;
-  });
+export function SystemStudioWorkspace(props: {
+  projectID: string;
+  initialTab?: SystemStudioTab | undefined;
+}) {
+  const {
+    permissions,
+    board,
+    studio,
+    windowState,
+    nav,
+    selectedProjectID,
+    modelRelayConfigured,
+    requestComposer,
+    commands: { project, runtime, space, conversation },
+  } = useDesktopShell();
+  const windowChrome = useStudioWindowChrome();
+  const paneActive = () => windowState.workspaceVisible() && windowState.hasPane("document");
+  const orchestratorOpen = () => windowState.agentOpen();
+  const projectName = () => board.selectedProject()?.name ?? t("common.project");
+  const canDevelop = () => permissions.canDevelopProject();
+  const openIDE = (file?: { path: string; line?: number }) =>
+    file?.path ? void runtime.openIDEFile(file.path, file.line) : void space.openPersonalIDE(false);
+  const openTicket = (ticketID: string) =>
+    windowState.openDocumentPane(() => nav.selectTicket(ticketID), { beside: true });
+  const openStudioOrchestrator = async (req: {
+    focus: StudioFocus;
+    message?: string;
+    autoSend?: boolean;
+  }) => {
+    if (!selectedProjectID()) return;
+    const trimmed = req.message?.trim();
+    await space.selectChatTarget({ kind: "orchestrator" }, { openDock: true });
+    studio.setActiveStudioFocus(req.focus);
+    if (req.autoSend && trimmed && modelRelayConfigured()) {
+      await conversation.sendProjectMessage(trimmed, undefined, req.focus);
+      return void studio.setActiveStudioFocus(undefined);
+    }
+    requestComposer({ ...(trimmed ? { text: trimmed } : {}), focus: true });
+  };
+  const openCoding = async (prompt: string) => {
+    if (!selectedProjectID() || !canDevelop()) return;
+    const trimmed = prompt.trim();
+    await space.openPersonalIDE(false);
+    await space.selectChatTarget({ kind: "coding" }, { openDock: true });
+    requestComposer({ ...(trimmed ? { text: trimmed, replace: true } : {}), focus: true });
+  };
+  const createTicketDraft = (input: { title: string; body: string }) =>
+    project.openTicketDraft({
+      id: crypto.randomUUID(),
+      title: input.title.trim().slice(0, 140),
+      description: input.body.trim().slice(0, 10_000),
+    });
+
+  const [activeTab, setActiveTab] = createSignal<SystemStudioTab>(
+    (prev = "topology") => props.initialTab ?? prev,
+  );
   const [selectedNodeId, setSelectedNodeId] = createSignal<string | null>(() => {
     activeTab();
     return null;
   });
   const [refreshTick, setRefreshTick] = createSignal(0);
 
-  const isActive = () =>
-    Boolean(props.projectID && props.active !== false && activeTab() !== "signals");
+  const isActive = () => Boolean(props.projectID && paneActive() && activeTab() !== "signals");
   const studioQuery: AsyncRead<SystemTopologySnapshot | null> =
     createAsyncRead<SystemTopologySnapshot | null>({
       scope: () => (isActive() ? props.projectID : undefined),
@@ -151,13 +182,13 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
   };
   const nodeDraft = (n: SystemTopologyNode) => ({
     title: `System update: ${n.label}`,
-    body: `Component: **${n.label}** (${n.tech || n.kind}) in ${props.projectName}${n.subtitle ? `\nRole: ${n.subtitle}` : ""}${n.evidencePaths.length ? `\n\nRelevant files:\n${n.evidencePaths.map((p) => `- \`${p}\``).join("\n")}` : ""}\n\nDescribe the intended architecture or runtime change and acceptance criteria:\n- `,
+    body: `Component: **${n.label}** (${n.tech || n.kind}) in ${projectName()}${n.subtitle ? `\nRole: ${n.subtitle}` : ""}${n.evidencePaths.length ? `\n\nRelevant files:\n${n.evidencePaths.map((p) => `- \`${p}\``).join("\n")}` : ""}\n\nDescribe the intended architecture or runtime change and acceptance criteria:\n- `,
   });
 
   return (
     <div class="col-span-full flex h-full min-h-0 w-full flex-col bg-transparent text-ink">
       <StudioChrome
-        windowChrome={props.windowChrome}
+        windowChrome={windowChrome()}
         hasActions={activeTab() !== "signals"}
         start={
           <span class="inline-flex min-w-0 items-center gap-1.5">
@@ -180,7 +211,7 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
             aria-label={t("desktop.systemNavAria")}
             class={[
               "flex h-[42px] min-w-0 items-stretch overflow-x-auto [scrollbar-width:none]",
-              props.orchestratorOpen ? "gap-3.5" : "gap-5",
+              orchestratorOpen() ? "gap-3.5" : "gap-5",
             ]}
           >
             <For each={TABS}>
@@ -239,7 +270,7 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
             class={[
               "grid min-h-0 flex-1 grid-cols-1",
               selectedNode()
-                ? props.orchestratorOpen
+                ? orchestratorOpen()
                   ? "2xl:grid-cols-[minmax(0,1fr)_340px]"
                   : "lg:grid-cols-[minmax(0,1fr)_356px]"
                 : undefined,
@@ -270,7 +301,7 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
                   >
                     <div class="mx-auto flex w-full max-w-5xl flex-col gap-5 px-6 py-6">
                       <SystemArchitectureStack
-                        projectName={props.projectName}
+                        projectName={projectName()}
                         snapshot={topology()}
                         tiers={graph().tiers}
                         connectionsByNodeId={graph().connectionsByNodeId}
@@ -278,8 +309,8 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
                         onSelectNode={(node) => {
                           const nextId = selectedNodeId() === node.id ? null : node.id;
                           setSelectedNodeId(nextId);
-                          if (props.orchestratorOpen)
-                            props.onFocusForOrchestrator?.(
+                          if (orchestratorOpen())
+                            studio.setActiveStudioFocus(
                               nextId
                                 ? {
                                     studio: "system",
@@ -291,7 +322,7 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
                                 : undefined,
                             );
                         }}
-                        onOpenIDE={props.onOpenIDE}
+                        onOpenIDE={canDevelop() ? openIDE : undefined}
                         onOpenSignals={() => setActiveTab("signals")}
                       />
                     </div>
@@ -318,26 +349,22 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
                 <NodeInspectorDrawer
                   node={node()}
                   onClose={() => setSelectedNodeId(null)}
-                  onOpenIDE={props.onOpenIDE}
-                  onOpenTicket={(tid) => props.onOpenTicket?.(tid, props.projectID)}
+                  onOpenIDE={canDevelop() ? openIDE : undefined}
+                  onOpenTicket={openTicket}
                   onEditInCoding={
-                    props.canDevelop && props.onOpenCoding
+                    canDevelop()
                       ? () => {
                           const n = node();
                           const files = n.evidencePaths.length
                             ? ` Verified files: ${n.evidencePaths.map((p) => `\`${p}\``).join(", ")}.`
                             : "";
-                          props.onOpenCoding?.(
-                            `Inspect **${n.label}** (${n.tech || n.kind}) in ${props.projectName}.${files} Review its implementation, configuration, wiring, and \`.kabiro/system.json\` declaration, summarize concretely, and ask what changes I want to make.`,
+                          void openCoding(
+                            `Inspect **${n.label}** (${n.tech || n.kind}) in ${projectName()}.${files} Review its implementation, configuration, wiring, and \`.kabiro/system.json\` declaration, summarize concretely, and ask what changes I want to make.`,
                           );
                         }
                       : undefined
                   }
-                  onDraftTicket={
-                    props.onCreateTicketDraft
-                      ? () => props.onCreateTicketDraft?.(nodeDraft(node()))
-                      : undefined
-                  }
+                  onDraftTicket={() => createTicketDraft(nodeDraft(node()))}
                 />
               )}
             </Show>
@@ -414,7 +441,7 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
                 <PaneBoundary>
                   <ReleaseSettings
                     projectID={props.projectID}
-                    active={props.active !== false}
+                    active={paneActive()}
                     refreshTick={refreshTick()}
                   />
                 </PaneBoundary>
@@ -427,26 +454,23 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
           <div class="min-h-0 flex-1">
             <PaneBoundary>
               <MonitoringSettings
-                active={props.active !== false}
+                active={paneActive()}
                 embedded
-                project={{ id: props.projectID, name: props.projectName }}
-                onOpenTicket={(tid) => props.onOpenTicket?.(tid, props.projectID)}
-                onFixIncident={
-                  props.onOpenStudioOrchestrator
-                    ? (item, hookName) =>
-                        props.onOpenStudioOrchestrator?.({
-                          focus: {
-                            studio: "system",
-                            kind: "incident",
-                            id: item.id,
-                            label: hookName,
-                            subtitle: item.state,
-                            meta: { incidentId: item.id, title: item.title.slice(0, 200) },
-                          },
-                          message: `Investigate and help fix "${item.title}" from ${hookName}.`,
-                          autoSend: true,
-                        })
-                    : undefined
+                project={{ id: props.projectID, name: projectName() }}
+                onOpenTicket={openTicket}
+                onFixIncident={(item, hookName) =>
+                  void openStudioOrchestrator({
+                    focus: {
+                      studio: "system",
+                      kind: "incident",
+                      id: item.id,
+                      label: hookName,
+                      subtitle: item.state,
+                      meta: { incidentId: item.id, title: item.title.slice(0, 200) },
+                    },
+                    message: `Investigate and help fix "${item.title}" from ${hookName}.`,
+                    autoSend: true,
+                  })
                 }
               />
             </PaneBoundary>

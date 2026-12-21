@@ -37,7 +37,6 @@ export function KnowledgeTree(props: {
   selectedPageID?: string | undefined;
   selectedDocumentPath?: string | undefined;
   onSelectPage(id: string): void;
-  onPrefetchPage?: ((id: string) => void) | undefined;
   onOpenDocument(path: string): void;
   onLoadDocuments?: (() => Promise<void>) | undefined;
   onMove(move: PageMove): Promise<void>;
@@ -194,8 +193,6 @@ export function KnowledgeTree(props: {
                   class={["tree-page", TREE_BTN, "w-full flex-1 py-1.5 ps-1 pe-2 text-ink-muted"]}
                   aria-current={props.selectedPageID === page().id ? "page" : undefined}
                   aria-label={page().title}
-                  onPointerEnter={() => props.onPrefetchPage?.(page().id)}
-                  onFocus={() => props.onPrefetchPage?.(page().id)}
                   onClick={() => props.onSelectPage(page().id)}
                 >
                   <Icon name={page().icon} />
