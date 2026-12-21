@@ -3,7 +3,7 @@ import { canonicalRequirementContent } from "#domain/requirement";
 import { test } from "../fixtures/browser-test";
 import { approveTicketRequirement } from "../fixtures/integration-helpers";
 import { mockKabiroRpc } from "../fixtures/rpc";
-import { createBrowserSession, mockUnavailableWorkspaceRuntime } from "./support/browser-seed";
+import { createBrowserSession } from "./support/browser-seed";
 import { SAMPLE_QA_WEBM } from "./support/qa-sample-webm";
 
 test.use({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
@@ -12,7 +12,6 @@ test.setTimeout(120_000);
 let session: Awaited<ReturnType<typeof createBrowserSession>>;
 
 test.beforeEach(async ({ page }) => {
-  await mockUnavailableWorkspaceRuntime(page, "Compute is outside this UI fixture.");
   session = await createBrowserSession(page, {
     projectDefaults: {
       repositoryUrl: "https://example.invalid/coding-review.git",

@@ -1,11 +1,12 @@
 import { expect, type Page } from "@playwright/test";
+import { createDatabase } from "#db/client";
 import { desktopBackgroundKeys } from "#domain/interface";
 import { computeOpenSSHFingerprint, parseOpenSSHPublicKey } from "#domain/workspace";
 import { chooseSettingsPage } from "../../fixtures/browser-test";
-import { signIn } from "../../fixtures/kabiro-fixture";
-import { mockKabiroRpc } from "../../fixtures/rpc";
+import { signInCookie } from "../../fixtures/integration-helpers";
+import { callRpc, unwrapRpc } from "../../fixtures/rpc";
 import { luminance, rgb } from "../../fixtures/visual-contrast";
-import { unavailableWorkspaceMocks } from "./browser-seed";
+import { signInAs } from "./browser-seed";
 
 export type PasswordChangeInput = {
   currentPassword: string;
@@ -75,25 +76,66 @@ export async function assertSignedOutContrastFloor(page: Page, width: number) {
 
 export async function openPasswordSettings(
   page: Page,
-  options: { available?: boolean; change?: (input: PasswordChangeInput) => Promise<void> } = {},
+  options: { password: string; available?: boolean },
 ) {
+  const baseURL = process.env["KABIRO_BROWSER_BASE_URL"] ?? "http://127.0.0.1:3000";
+  const adminEmail = process.env["KABIRO_ADMIN_EMAIL"] ?? "admin@kabiro.local";
+  const adminPassword = process.env["KABIRO_ADMIN_PASSWORD"] ?? "kabiro-local-password";
+  const email = `password-e2e-${crypto.randomUUID().slice(0, 8)}@kabiro.local`;
+
+  const adminCookie = await signInCookie(baseURL, adminEmail, adminPassword);
+  const created = await unwrapRpc(
+    callRpc(
+      baseURL,
+      "createAccount",
+      { name: "Password Change User", email, password: options.password },
+      { cookie: adminCookie },
+    ),
+  );
+  const database = createDatabase(1);
   const calls: PasswordChangeInput[] = [];
   const logs: string[] = [];
-  page.on("console", (message) => logs.push(message.text()));
-  await signIn(page);
-  await mockKabiroRpc(page, {
-    workspaces: unavailableWorkspaceMocks("Password fixture owns no runtime"),
-    access: {
-      passwordChange: async () => ({ available: options.available ?? true }),
-      changePassword: async (_actor, _session, input) => {
-        calls.push(input);
-        await options.change?.(input);
-      },
+
+  try {
+    await signInAs(page, { email, password: options.password, waitFor: "desktop" });
+    if (options.available === false) {
+      await database.client`
+        DELETE FROM auth."account"
+        WHERE user_id = ${created.id} AND provider_id = 'credential'
+      `;
+    }
+    page.on("console", (message) => logs.push(message.text()));
+    page.on("request", (request) => {
+      if (new URL(request.url()).pathname === "/_rpc/changeOwnPassword") {
+        calls.push(request.postDataJSON() as PasswordChangeInput);
+      }
+    });
+    await page.goto("/settings");
+    await chooseSettingsPage(page, "Profile & security", "Account");
+  } catch (cause) {
+    await database.client`DELETE FROM auth."session" WHERE user_id = ${created.id}`.catch(() => {});
+    await database.client`DELETE FROM auth."account" WHERE user_id = ${created.id}`.catch(() => {});
+    await database.client`DELETE FROM auth."user" WHERE id = ${created.id}`.catch(() => {});
+    await database.client.end().catch(() => {});
+    throw cause;
+  }
+
+  return {
+    baseURL,
+    email,
+    calls,
+    logs,
+    region: page.getByRole("region", { name: "Change password" }),
+    async dispose() {
+      try {
+        await database.client`DELETE FROM auth."session" WHERE user_id = ${created.id}`;
+        await database.client`DELETE FROM auth."account" WHERE user_id = ${created.id}`;
+        await database.client`DELETE FROM auth."user" WHERE id = ${created.id}`;
+      } finally {
+        await database.client.end();
+      }
     },
-  });
-  await page.goto("/settings");
-  await chooseSettingsPage(page, "Profile & security", "Account");
-  return { calls, logs, region: page.getByRole("region", { name: "Change password" }) };
+  };
 }
 
 export async function fillPasswordForm(

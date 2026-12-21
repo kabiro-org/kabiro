@@ -62,14 +62,6 @@ export function unavailableWorkspaceMocks(message = "Owned browser fixture start
   };
 }
 
-/** Reject `ensurePersonalSource` with an explicit unavailable error for planning/UI-only specs. */
-export async function mockUnavailableWorkspaceRuntime(
-  page: Page,
-  message = "Owned browser fixture starts no runtime",
-) {
-  await mockKabiroRpc(page, { workspaces: unavailableWorkspaceMocks(message) });
-}
-
 /** Open Settings via the Top Dock avatar popover. */
 export async function openSettingsFromDock(page: Page) {
   await page.locator(".dock-avatar-trigger").click();
@@ -147,7 +139,7 @@ export async function createBrowserSession(
   const createdUserIds: string[] = [];
 
   if (options.mockNoRuntime) {
-    await mockUnavailableWorkspaceRuntime(page, options.mockNoRuntime);
+    await mockKabiroRpc(page, { workspaces: unavailableWorkspaceMocks(options.mockNoRuntime) });
   }
 
   return {

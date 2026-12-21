@@ -6,7 +6,6 @@ import { browserRpc, mockKabiroRpc, unwrapRpc } from "../fixtures/rpc";
 import {
   createBrowserSession,
   expectNoHorizontalOverflow,
-  mockUnavailableWorkspaceRuntime,
   openSettingsFromDock,
 } from "./support/browser-seed";
 import {
@@ -18,34 +17,10 @@ import {
 } from "./support/model-settings";
 
 test.describe("Model settings", () => {
-  test.beforeEach(async ({ page }) => {
-    await mockUnavailableWorkspaceRuntime(page, "Settings fixture owns no editor compute");
-  });
-
   test("first-run model setup has no placeholder defaults and keeps its primary action in view", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 720 });
-    const models = ["kabiro-planning-model", "kabiro-coding-model"];
-    await mockKabiroRpc(page, {
-      modelSettings: {
-        getForManager: async () =>
-          makeModelView({
-            source: "environment",
-            models,
-            connection: { configured: false, host: null, buildProvider: "openai" },
-          }),
-      },
-      modelConnections: {
-        catalogue: async () =>
-          makeCatalogue({
-            roles: [
-              { role: "planning", active: null, check: null },
-              { role: "build", active: null, check: null },
-            ],
-          }),
-      },
-    });
     const settings = await openKabiroModels(page);
     await expect(settings.getByRole("region", { name: "Coding", exact: true })).toContainText(
       "Not configured",
@@ -205,7 +180,7 @@ test.describe("Model settings", () => {
     page,
   }) => {
     let saved: ModelConnectionView | undefined;
-    const writes: Array<{ commandID: string }> = [];
+    const writes: Array<{ endpoint: string | null }> = [];
     let roleCalls = 0;
     await mockKabiroRpc(page, {
       modelSettings: {
@@ -263,7 +238,7 @@ test.describe("Model settings", () => {
     ).toBeVisible();
     expect(roleCalls).toBe(0);
     expect(writes).toHaveLength(2);
-    expect(writes[1]?.commandID).not.toBe(writes[0]?.commandID);
+    expect(writes[1]?.endpoint).toBe("https://owned.openai.azure.com/openai/v1");
 
     await settings.getByRole("button", { name: /^Update key/ }).click();
     await expect(key).toHaveValue("");

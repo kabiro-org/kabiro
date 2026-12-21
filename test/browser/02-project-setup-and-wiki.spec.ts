@@ -3,11 +3,7 @@ import type { SetupInspectionView } from "#domain/project";
 import { test } from "../fixtures/browser-test";
 import { seedKnowledgePage } from "../fixtures/integration-helpers";
 import { mockKabiroRpc } from "../fixtures/rpc";
-import {
-  createBrowserSession,
-  expectNoHorizontalOverflow,
-  mockUnavailableWorkspaceRuntime,
-} from "./support/browser-seed";
+import { createBrowserSession, expectNoHorizontalOverflow } from "./support/browser-seed";
 import {
   makeSetupResult,
   nativePreparationReadiness,
@@ -47,7 +43,6 @@ for (const device of SETUP_VIEWPORT_DEVICES) {
           },
         },
       });
-      await mockUnavailableWorkspaceRuntime(page);
 
       const panel = await openSetupDialog(page);
       await panel.getByLabel("Project name").fill("Starter Demo");
@@ -102,7 +97,6 @@ for (const device of SETUP_VIEWPORT_DEVICES) {
           },
         },
       });
-      await mockUnavailableWorkspaceRuntime(page);
 
       const panel = await openSetupDialog(page);
       await panel.getByRole("button", { name: /Import Git/ }).click();
@@ -121,7 +115,6 @@ test.describe("document lazy loading and live Wiki editing", () => {
   let session: Awaited<ReturnType<typeof createBrowserSession>>;
 
   test.beforeEach(async ({ page }) => {
-    await mockUnavailableWorkspaceRuntime(page, "Compute is outside this UI fixture.");
     session = await createBrowserSession(page, {
       projectDefaults: { repositoryUrl: "https://example.invalid/document-wiki.git" },
     });

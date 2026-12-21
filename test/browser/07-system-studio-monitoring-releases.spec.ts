@@ -9,7 +9,7 @@ import {
   selectProjectFromMenu,
   signInAs,
 } from "./support/browser-seed";
-import { installDevExSettingsMocks } from "./support/studios";
+import { installDevExExternalStubs, seedReleaseCandidate } from "./support/studios";
 
 test.use({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
 test.setTimeout(120_000);
@@ -161,14 +161,25 @@ test("Environments, Usage compute tiers, and Releases settings use inline contro
   page,
 }) => {
   const projectName = "Inline DevEx Proof";
+  const [starter] = await session.database.client<Array<{ repository_url: string }>>`
+    SELECT repository_url FROM kabiro.project WHERE slug = 'kabiro-starter' LIMIT 1`;
+  const repositoryUrl =
+    process.env["KABIRO_BROWSER_FORGE_REPO_URL"] ??
+    starter?.repository_url ??
+    "https://example.invalid/system.git";
   const { projectId: projectID, projectSlug } = await session.addProject({
     name: projectName,
     slugPrefix: "inline-devex",
+    repositoryUrl,
+    membership: { role: "developer", manageProject: true },
   });
-  const { candidateSHA, envWrites, releaseWrites } = await installDevExSettingsMocks(
-    page,
+  const candidateSHA = await seedReleaseCandidate(
+    session.database,
     projectID,
+    session.userID,
+    repositoryUrl,
   );
+  const { envWrites, releaseWrites } = await installDevExExternalStubs(page, projectID);
 
   await selectProjectFromMenu(page, projectSlug);
   await expect(page.getByRole("region", { name: "Ticket board" })).toBeVisible();

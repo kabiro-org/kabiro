@@ -1,9 +1,9 @@
 import { expect } from "@playwright/test";
 import { developerIDEPath } from "../../apps/kabiro/src/coding/workspace/developer-ide-edge";
 import type { KabiroServices } from "../../apps/kabiro/src/platform/rpc/server";
-import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { developerIDEOrigin } from "../../apps/kabiro/src/shared/runtime-origins";
 import { chooseSettingsPage, test } from "../fixtures/browser-test";
+import { signInCookie } from "../fixtures/integration-helpers";
 import { signIn } from "../fixtures/kabiro-fixture";
 import { browserRpc, mockKabiroRpc } from "../fixtures/rpc";
 import {
@@ -97,77 +97,90 @@ for (const width of [1440, 390]) {
     page,
   }) => {
     await page.setViewportSize({ width, height: 1000 });
-    const { calls, logs, region } = await openPasswordSettings(page, {
-      change: async (input) => {
-        if (input.currentPassword !== currentPassword)
-          throw new CommandError("invalid", "The current password is incorrect.");
-      },
-    });
-    await expect(region.getByRole("heading", { name: "Change password" })).toBeVisible();
-    await region.getByRole("button", { name: "Change password", exact: true }).click();
-    const dialog = region.getByRole("form", { name: "Change password" });
-    for (const field of ["Current password", "New password", "Confirm new password"])
-      await expect(dialog.getByLabel(field, { exact: true })).toHaveAttribute("type", "password");
-    const submit = dialog.getByRole("button", { name: "Change password", exact: true });
+    const pw = await openPasswordSettings(page, { password: currentPassword });
+    try {
+      const { baseURL, calls, email, logs, region } = pw;
+      await expect(region.getByRole("heading", { name: "Change password" })).toBeVisible();
+      await region.getByRole("button", { name: "Change password", exact: true }).click();
+      const dialog = region.getByRole("form", { name: "Change password" });
+      for (const field of ["Current password", "New password", "Confirm new password"])
+        await expect(dialog.getByLabel(field, { exact: true })).toHaveAttribute("type", "password");
+      const submit = dialog.getByRole("button", { name: "Change password", exact: true });
 
-    for (const [values, expectedAlert] of [
-      [
-        { currentPassword, newPassword: "short", confirmPassword: "short" },
-        /at least 12 characters/,
-      ],
-      [
-        { newPassword: nextPassword, confirmPassword: typoPassword },
-        "The new password and its confirmation differ.",
-      ],
-      [
-        { currentPassword: nextPassword, newPassword: nextPassword, confirmPassword: nextPassword },
-        /differs from the current/,
-      ],
-      [
-        { currentPassword: "", newPassword: nextPassword, confirmPassword: nextPassword },
-        "Enter your current password.",
-      ],
-    ] as const) {
-      await fillPasswordForm(dialog, values);
+      for (const [values, expectedAlert] of [
+        [
+          { currentPassword, newPassword: "short", confirmPassword: "short" },
+          /at least 12 characters/,
+        ],
+        [
+          { newPassword: nextPassword, confirmPassword: typoPassword },
+          "The new password and its confirmation differ.",
+        ],
+        [
+          {
+            currentPassword: nextPassword,
+            newPassword: nextPassword,
+            confirmPassword: nextPassword,
+          },
+          /differs from the current/,
+        ],
+        [
+          { currentPassword: "", newPassword: nextPassword, confirmPassword: nextPassword },
+          "Enter your current password.",
+        ],
+      ] as const) {
+        await fillPasswordForm(dialog, values);
+        await submit.click();
+        await expect(dialog.getByRole("alert")).toHaveText(expectedAlert);
+      }
+      expect(calls).toHaveLength(0);
+
+      await fillPasswordForm(dialog, {
+        currentPassword: "wrong-fixture-secret-0",
+        newPassword: nextPassword,
+        confirmPassword: nextPassword,
+      });
       await submit.click();
-      await expect(dialog.getByRole("alert")).toHaveText(expectedAlert);
-    }
-    expect(calls).toHaveLength(0);
+      await expect(dialog.getByRole("alert")).toHaveText("The current password is incorrect.");
+      expect(calls).toHaveLength(1);
 
-    await fillPasswordForm(dialog, {
-      currentPassword: "wrong-fixture-secret-0",
-      newPassword: nextPassword,
-      confirmPassword: nextPassword,
-    });
-    await submit.click();
-    await expect(dialog.getByRole("alert")).toHaveText("The current password is incorrect.");
-    expect(calls).toHaveLength(1);
+      await dialog.getByLabel("Current password", { exact: true }).fill(currentPassword);
+      await dialog.getByLabel("New password", { exact: true }).focus();
+      await expect(dialog.getByLabel("New password", { exact: true })).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(dialog.getByLabel("Confirm new password", { exact: true })).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(region.getByRole("status")).toContainText(
+        "Password changed. Other browser sessions were signed out.",
+      );
+      expect(calls).toHaveLength(2);
+      expect(calls[1]).toEqual({
+        currentPassword,
+        newPassword: nextPassword,
+        confirmPassword: nextPassword,
+      });
+      await expect(dialog).toHaveCount(0);
+      await expectNoHorizontalOverflow(page);
 
-    await dialog.getByLabel("Current password", { exact: true }).fill(currentPassword);
-    await dialog.getByLabel("New password", { exact: true }).focus();
-    await expect(dialog.getByLabel("New password", { exact: true })).toBeFocused();
-    await page.keyboard.press("Tab");
-    await expect(dialog.getByLabel("Confirm new password", { exact: true })).toBeFocused();
-    await page.keyboard.press("Enter");
-    await expect(region.getByRole("status")).toContainText(
-      "Password changed. Other browser sessions were signed out.",
-    );
-    expect(calls).toHaveLength(2);
-    expect(calls[1]).toEqual({
-      currentPassword,
-      newPassword: nextPassword,
-      confirmPassword: nextPassword,
-    });
-    await expect(dialog).toHaveCount(0);
-    await expectNoHorizontalOverflow(page);
+      // Verify the password hash was genuinely updated in PostgreSQL.
+      expect(await signInCookie(baseURL, email, nextPassword)).toContain("=");
+      await expect(signInCookie(baseURL, email, currentPassword)).rejects.toThrow(/401|failed/);
 
-    const html = await page.content();
-    const text = (await page.locator("body").textContent()) ?? "";
-    const joinedLogs = logs.join("\n");
-    for (const secret of [currentPassword, nextPassword, typoPassword, "wrong-fixture-secret-0"]) {
-      expect(html).not.toContain(secret);
-      expect(text).not.toContain(secret);
-      expect(joinedLogs).not.toContain(secret);
+      const html = await page.content();
+      const text = (await page.locator("body").textContent()) ?? "";
+      const joinedLogs = logs.join("\n");
+      for (const secret of [
+        currentPassword,
+        nextPassword,
+        typoPassword,
+        "wrong-fixture-secret-0",
+      ]) {
+        expect(html).not.toContain(secret);
+        expect(text).not.toContain(secret);
+        expect(joinedLogs).not.toContain(secret);
+      }
+    } finally {
+      await pw.dispose();
     }
   });
 }
@@ -175,31 +188,40 @@ for (const width of [1440, 390]) {
 test.describe("touch password change", () => {
   test.use({ viewport: { width: 390, height: 1000 }, isMobile: true, hasTouch: true });
   test("is operable by touch and keeps 44px targets", async ({ page }) => {
-    const { calls, region } = await openPasswordSettings(page);
-    const opener = region.getByRole("button", { name: "Change password", exact: true });
-    expect((await opener.boundingBox())?.height).toBeGreaterThanOrEqual(44);
-    await opener.tap();
-    const dialog = region.getByRole("form", { name: "Change password" });
-    await fillPasswordForm(dialog, {
-      currentPassword,
-      newPassword: nextPassword,
-      confirmPassword: nextPassword,
-    });
-    const submit = dialog.getByRole("button", { name: "Change password", exact: true });
-    await expect
-      .poll(async () => (await submit.boundingBox())?.height ?? 0)
-      .toBeGreaterThanOrEqual(44);
-    await submit.tap();
-    await expect(region.getByRole("status")).toContainText("Password changed.");
-    expect(calls).toHaveLength(1);
+    const pw = await openPasswordSettings(page, { password: currentPassword });
+    try {
+      const { calls, region } = pw;
+      const opener = region.getByRole("button", { name: "Change password", exact: true });
+      expect((await opener.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+      await opener.tap();
+      const dialog = region.getByRole("form", { name: "Change password" });
+      await fillPasswordForm(dialog, {
+        currentPassword,
+        newPassword: nextPassword,
+        confirmPassword: nextPassword,
+      });
+      const submit = dialog.getByRole("button", { name: "Change password", exact: true });
+      await expect
+        .poll(async () => (await submit.boundingBox())?.height ?? 0)
+        .toBeGreaterThanOrEqual(44);
+      await submit.tap();
+      await expect(region.getByRole("status")).toContainText("Password changed.");
+      expect(calls).toHaveLength(1);
+    } finally {
+      await pw.dispose();
+    }
   });
 });
 
 test("accounts without a Kabiro password are not offered a change", async ({ page }) => {
-  await openPasswordSettings(page, { available: false });
-  await expect(page.getByRole("heading", { name: "Sessions" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Change password" })).toHaveCount(0);
-  await expect(page.getByLabel("Current password")).toHaveCount(0);
+  const pw = await openPasswordSettings(page, { password: currentPassword, available: false });
+  try {
+    await expect(page.getByRole("heading", { name: "Sessions" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Change password" })).toHaveCount(0);
+    await expect(page.getByLabel("Current password")).toHaveCount(0);
+  } finally {
+    await pw.dispose();
+  }
 });
 
 test.describe("SSH keys, PAT MCP auth, and Local Agent Connect", () => {
@@ -223,7 +245,6 @@ test.describe("SSH keys, PAT MCP auth, and Local Agent Connect", () => {
       });
     });
     session = await createBrowserSession(page, {
-      mockNoRuntime: "Compute is outside this UI fixture.",
       projectDefaults: { repositoryUrl: "https://example.invalid/workspace-ssh.git" },
     });
   });
