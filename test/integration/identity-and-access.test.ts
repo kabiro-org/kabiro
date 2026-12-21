@@ -207,7 +207,7 @@ test(
         getFile: async () => {
           throw new Error("no forge");
         },
-        getDefaultBranchCached: async () => {
+        getDefaultBranch: async () => {
           throw new Error("no forge");
         },
         getBranch: async () => null,

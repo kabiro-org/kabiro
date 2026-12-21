@@ -353,7 +353,7 @@ export function createProjectAgentController(
     modelConnections?: ReturnType<typeof createModelConnections>;
     modelAllowedOrigins?: readonly string[];
     coordinator?: WorkerCoordinator;
-    forge?: Pick<ReturnType<typeof createForgejoClient>, "getDefaultBranchCached">;
+    forge?: Pick<ReturnType<typeof createForgejoClient>, "getDefaultBranch">;
     forgeOrigin?: { apiURL: string; owner: string; publicURL?: string };
   },
 ) {
@@ -644,7 +644,7 @@ export function createProjectAgentController(
         if (!knowledge || "documents" in knowledge) throw cause;
       }
       if (repository) {
-        const branch = await deps.forge.getDefaultBranchCached(repository);
+        const branch = await deps.forge.getDefaultBranch(repository);
         if (branch.name !== row.defaultBranch)
           throw new Error("Project default branch does not match Forge");
         return branch.headSha;

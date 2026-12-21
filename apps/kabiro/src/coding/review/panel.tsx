@@ -8,14 +8,12 @@ import {
   onSettled,
   Show,
   Switch,
-  untrack,
 } from "solid-js";
-import { pendingReviewThreads, type ReviewFeedback, type VisualReview } from "#domain/review";
+import type { ReviewFeedback, VisualReview } from "#domain/review";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
 import { Toggle, ToggleGroup } from "../../app/ui/tabs";
-import { createChangeEffect } from "../../shared/change-effect";
-import { FeedbackItem, ReviewComposer, useReviewFeedback } from "./feedback-item";
+import { FeedbackItem, ReviewComposer, type useReviewFeedback } from "./feedback-item";
 import {
   defaultReviewStageTab,
   isFeedbackSeekable,
@@ -44,19 +42,17 @@ const SEGMENTED_TAB =
   "review-stage-tab inline-flex items-center gap-1.5 min-h-[1.65rem] px-2 py-0 border-0 rounded-xs bg-transparent shadow-none text-ink-muted font-sans text-xs font-medium leading-none cursor-pointer transition-colors hover:text-ink aria-pressed:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] aria-pressed:text-ink [&>svg]:size-[0.8rem]";
 
 export function ReviewPanel(props: {
+  review: ReturnType<typeof useReviewFeedback>;
   changeID: string;
   userID: string;
   canDevelop: boolean;
-  readOnly?: boolean;
-  onThreadCount?: (count: number) => void;
   feedbackID?: string | undefined;
   active?: boolean | undefined;
   stageVisible?: boolean | undefined;
-  projectID?: string | undefined;
   onOpenPreview?: (() => void) | undefined;
   livePreview?: (() => JSX.Element) | undefined;
-  onActions?(actions: Accessor<ReviewActions | undefined> | undefined): void;
 }) {
+  const review = props.review;
   const viewKey = createMemo(() => `${props.userID}:${props.changeID}`);
   const resetKey =
     <T,>(v: T) =>
@@ -64,13 +60,6 @@ export function ReviewPanel(props: {
       viewKey();
       return v;
     };
-  const review = useReviewFeedback({
-    changeID: () => props.changeID,
-    projectID: () => props.projectID,
-    active: () => props.active !== false,
-    readOnly: () => Boolean(props.readOnly),
-    scope: viewKey,
-  });
 
   const [body, setBody] = createSignal(resetKey(""));
   const [chosenStageTab, setChosenStageTab] = createSignal<"recording" | "preview" | undefined>(
@@ -104,26 +93,6 @@ export function ReviewPanel(props: {
   const stageMode = () =>
     chosenStageTab() ?? defaultReviewStageTab(presentation(), Boolean(props.livePreview));
 
-  const actions = createMemo<ReviewActions>(() => {
-    const pending = pendingReviewThreads(review.feedback());
-    return {
-      revision:
-        review.readOnly() || !pending.length
-          ? undefined
-          : {
-              count: pending.length,
-              disabled: review.action.busy() || review.view()?.canSendCorrections === false,
-              disabledReason:
-                review.view()?.canSendCorrections === false
-                  ? t("tickets.actionTipRevisionBusy")
-                  : undefined,
-              sending: review.sendingRevision(),
-              request: () => void review.sendRevision(pending),
-            },
-      reload: () => void review.forceReload(),
-    };
-  });
-
   const toggleStageFullscreen = async () => {
     if (!stageShell) return;
     if (document.fullscreenElement === stageShell)
@@ -147,23 +116,11 @@ export function ReviewPanel(props: {
     entry?.focus({ preventScroll: true });
   }
 
-  createChangeEffect(review.query.data, (res) => {
-    if (res)
-      props.onThreadCount?.(
-        res.feedback.filter((i) => i.kind === "thread" && i.state !== "resolved").length,
-      );
-  });
-
   onSettled(() => {
-    const publish = untrack(() => props.onActions);
-    publish?.(actions);
     const onFs = () =>
       setStageFullscreen(Boolean(stageShell && document.fullscreenElement === stageShell));
     document.addEventListener("fullscreenchange", onFs);
-    return () => {
-      document.removeEventListener("fullscreenchange", onFs);
-      publish?.(undefined);
-    };
+    return () => document.removeEventListener("fullscreenchange", onFs);
   });
 
   const renderStageBar = (showStageTabs: boolean, isPreview: boolean) => (

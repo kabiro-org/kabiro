@@ -191,14 +191,15 @@ export function createForgejoClient(options: ForgeClientOptions) {
         await transport.json<BranchRes>(repositoryPath(repo, `/branches/${segment(branch)}`)),
       ),
     );
-  async function getDefaultBranch(repo: ForgeRepository): Promise<BranchState> {
-    const { default_branch } = await transport.json<{ default_branch: string }>(
-      repositoryPath(repo),
-    );
-    const branch = await getBranch(repo, default_branch);
-    if (!branch) throw new Error("Forge default branch does not exist");
-    return branch;
-  }
+  const getDefaultBranch = (repo: ForgeRepository): Promise<BranchState> =>
+    coalesce(branchInFlight, repoKey(repo), async () => {
+      const { default_branch } = await transport.json<{ default_branch: string }>(
+        repositoryPath(repo),
+      );
+      const branch = await getBranch(repo, default_branch);
+      if (!branch) throw new Error("Forge default branch does not exist");
+      return branch;
+    });
 
   const getFileInfo = (repo: ForgeRepository, path: string, ref: string) =>
     fileCache(ref, `${repoKey(repo)}\0${ref}\0${path}`, async () => {
@@ -416,8 +417,6 @@ export function createForgejoClient(options: ForgeClientOptions) {
     ) => saveHook(repo, id, url, secret, branch, events),
     getBranch,
     getDefaultBranch,
-    getDefaultBranchCached: (repo: ForgeRepository) =>
-      coalesce(branchInFlight, repoKey(repo), () => getDefaultBranch(repo)),
     ensureBranch: (repo: ForgeRepository, branch: string, startSha: string) =>
       ensureIdempotent(
         () => getBranch(repo, branch),
@@ -570,45 +569,6 @@ export function createForgejoClient(options: ForgeClientOptions) {
     getOptionalFile: (repo: ForgeRepository, path: string, ref: string) =>
       nullOnNotFound(() => getFile(repo, path, ref)),
     listFiles,
-    async upsertFiles(input: {
-      repository: ForgeRepository;
-      branch: string;
-      message: string;
-      files: readonly ({ path: string; content: string } | { path: string; delete: true })[];
-    }): Promise<{ commitSha: string }> {
-      if (!input.files.length || input.files.length > 50)
-        throw new Error("Invalid file batch size");
-      for (const f of input.files)
-        if (hasInvalidRelativePath(f.path)) throw new Error(`Invalid file path: ${f.path}`);
-      const shaByPath = new Map(
-        (await nullOnNotFound(() => listFiles(input.repository, input.branch)))?.map((e) => [
-          e.path,
-          e.sha,
-        ]),
-      );
-      const batch = input.files.flatMap(
-        (file): Array<{ operation: string; path: string; sha?: string; content?: string }> => {
-          const sha = shaByPath.get(file.path);
-          if ("delete" in file)
-            return sha !== undefined ? [{ operation: "delete", path: file.path, sha }] : [];
-          const content = Buffer.from(file.content).toString("base64");
-          return [
-            sha !== undefined
-              ? { operation: "update", path: file.path, sha, content }
-              : { operation: "create", path: file.path, content },
-          ];
-        },
-      );
-      if (!batch.length) throw new Error("No repository file changes to commit");
-      const res = await transport.json<{ commit: { sha: string } }>(
-        repositoryPath(input.repository, "/contents"),
-        {
-          method: "POST",
-          body: { branch: input.branch, message: input.message, files: batch },
-        },
-      );
-      return { commitSha: res.commit.sha };
-    },
     async listActionRuns(repo: ForgeRepository, commitSha: string) {
       const { workflow_runs } = await transport.json<{
         workflow_runs: Array<{

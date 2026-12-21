@@ -93,18 +93,6 @@ export const timedScenarios = (scenarios: readonly Scenario[]) =>
   scenarios
     .filter((i) => i.observationKind !== "source" && i.hasRecordingPosition !== false)
     .toSorted((a, b) => a.startedMs - b.startedMs);
-export const scenarioAt = (scenarios: readonly Scenario[], seconds: number) =>
-  timedScenarios(scenarios).findLast((i) => i.startedMs <= seconds * 1000);
-export const adjacentScenario = (
-  scenarios: readonly Scenario[],
-  seconds: number,
-  direction: -1 | 1,
-) => {
-  const [chapters, ms] = [timedScenarios(scenarios), seconds * 1000];
-  return direction === 1
-    ? chapters.find((i) => i.startedMs > ms + 50)
-    : chapters.findLast((i) => i.startedMs < ms - 50);
-};
 export const shouldPreservePausedScenario = (selected: Scenario | undefined, seconds: number) =>
   Boolean(
     selected &&
@@ -119,7 +107,7 @@ export function resolveInitialPlayheadSeconds(scenarios: VisualReview["scenarios
   return timed[0] && timed[0].startedMs > 1000 ? timed[0].startedMs / 1000 : 0;
 }
 
-export type ReviewStagePresentation = "video" | "live-progress" | "preview" | "collapsed";
+type ReviewStagePresentation = "video" | "live-progress" | "preview" | "collapsed";
 export function resolveReviewStagePresentation(input: {
   recording: VisualReview["recording"] | undefined;
   scenarios: VisualReview["scenarios"];

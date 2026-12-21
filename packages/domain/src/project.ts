@@ -51,7 +51,7 @@ const variableMetadata = z.strictObject({
 export const environmentManifest = z.strictObject({
   variables: z.array(variableMetadata).max(256),
 });
-export type EnvironmentManifest = z.output<typeof environmentManifest>;
+type EnvironmentManifest = z.output<typeof environmentManifest>;
 
 export const environmentWrite = z
   .strictObject({

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { planningDesign, planningProduct } from "../../../test/fixtures/technical-planning";
-import { createRequirementRevision } from "./digests";
+import { requirementDigest } from "./digests";
 import {
   canonicalRequirementContent,
   requirementFormattingKey,
@@ -9,17 +9,12 @@ import {
 } from "./requirement";
 
 test("requirement canonicalization, formatting key, and technical design criterion coverage", () => {
-  const rev = createRequirementRevision({
-    id: crypto.randomUUID(),
-    ticketId: crypto.randomUUID(),
-    ordinal: 1,
-    content: {
-      summary: "  Export audit data  ",
-      acceptanceCriteria: ["CSV downloads"],
-      nonGoals: [],
-    },
+  const canonical = canonicalRequirementContent({
+    summary: "  Export audit data  ",
+    acceptanceCriteria: ["CSV downloads"],
+    nonGoals: [],
   });
-  expect([Object.isFrozen(rev), /^[0-9a-f]{64}$/.test(rev.contentDigest)]).toEqual([true, true]);
+  expect(/^[0-9a-f]{64}$/.test(requirementDigest(canonical))).toBe(true);
   expect(() =>
     canonicalRequirementContent({
       summary: "Export",

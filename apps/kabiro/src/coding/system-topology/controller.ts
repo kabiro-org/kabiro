@@ -29,7 +29,7 @@ export function createSystemTopologyController(deps: {
       return { repoPaths: [] as string[], systemJson: undefined as string | undefined };
     try {
       const repo = { owner: forgeOwner, name: repoName };
-      const { headSha } = await forge.getDefaultBranchCached(repo);
+      const { headSha } = await forge.getDefaultBranch(repo);
       const entries = await forge.listFiles(repo, headSha);
       const systemJson = entries.some((e) => e.path === ".kabiro/system.json")
         ? ((await forge.getOptionalFile(repo, ".kabiro/system.json", headSha)) ?? undefined)

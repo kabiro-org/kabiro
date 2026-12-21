@@ -279,6 +279,7 @@ function ChecksBody(props: {
 export function CodeChecksStrip(props: {
   delivery: ChangeGuideDelivery | undefined;
   requirement: RequirementContent | undefined;
+  criteria?: readonly ReviewCriterionItem[] | undefined;
   canDevelop?: boolean | undefined;
   diffMeta?:
     | {
@@ -296,11 +297,13 @@ export function CodeChecksStrip(props: {
   onToggleDrawer?: ((tab: CodeChecksDrawerTab) => void) | undefined;
 }) {
   const badge = createMemo(() => ciBadge(props.delivery));
-  const criteria = createMemo(() =>
-    buildCriteriaMatrix(
-      props.requirement?.acceptanceCriteria ?? [],
-      props.delivery?.reviewCriteria,
-    ),
+  const criteria = createMemo(
+    () =>
+      props.criteria ??
+      buildCriteriaMatrix(
+        props.requirement?.acceptanceCriteria ?? [],
+        props.delivery?.reviewCriteria,
+      ),
   );
   const hasCiDetail = () =>
     Boolean(
@@ -424,13 +427,16 @@ export function CodeChecksStrip(props: {
 export function ReviewChecksDisclosure(props: {
   delivery: ChangeGuideDelivery | undefined;
   requirement: RequirementContent | undefined;
+  criteria?: readonly ReviewCriterionItem[] | undefined;
   canDevelop?: boolean | undefined;
 }) {
-  const criteria = createMemo(() =>
-    buildCriteriaMatrix(
-      props.requirement?.acceptanceCriteria ?? [],
-      props.delivery?.reviewCriteria,
-    ),
+  const criteria = createMemo(
+    () =>
+      props.criteria ??
+      buildCriteriaMatrix(
+        props.requirement?.acceptanceCriteria ?? [],
+        props.delivery?.reviewCriteria,
+      ),
   );
   const [manual, setManual] = createSignal<CodeChecksDrawerTab | null | undefined>(undefined);
   const active = () => {
@@ -452,6 +458,7 @@ export function ReviewChecksDisclosure(props: {
           <CodeChecksStrip
             delivery={delivery()}
             requirement={props.requirement}
+            criteria={criteria()}
             canDevelop={props.canDevelop}
             activeDrawer={active()}
             onToggleDrawer={(tab) => setManual(active() === tab ? null : tab)}
@@ -479,14 +486,17 @@ export function CodeChecksDrawer(props: {
   tab: CodeChecksDrawerTab;
   delivery: ChangeGuideDelivery | undefined;
   requirement: RequirementContent | undefined;
+  criteria?: readonly ReviewCriterionItem[] | undefined;
   onSelectTab(tab: CodeChecksDrawerTab): void;
   onClose(): void;
 }) {
-  const criteria = createMemo(() =>
-    buildCriteriaMatrix(
-      props.requirement?.acceptanceCriteria ?? [],
-      props.delivery?.reviewCriteria,
-    ),
+  const criteria = createMemo(
+    () =>
+      props.criteria ??
+      buildCriteriaMatrix(
+        props.requirement?.acceptanceCriteria ?? [],
+        props.delivery?.reviewCriteria,
+      ),
   );
   return (
     <aside

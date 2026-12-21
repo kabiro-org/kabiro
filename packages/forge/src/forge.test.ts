@@ -141,35 +141,6 @@ test("mergeFastForward 405 backoff, upsertFiles tree lookup, releases, caches, a
     globalThis.setTimeout = orig;
   }
 
-  for (const tree404 of [false, true]) {
-    let posted: { files: Array<{ operation: string }> } | undefined;
-    const cli = mk(async (u, i) => {
-      if (String(u).includes("/git/trees/"))
-        return tree404
-          ? S(404)
-          : J({
-              tree: [{ path: "e.txt", type: "blob", sha, size: 5 }],
-              total_count: 1,
-              truncated: false,
-            });
-      posted = JSON.parse(String(i?.body));
-      return J({ commit: { sha: shaB } });
-    });
-    await cli.upsertFiles({
-      repository: repo,
-      branch: "b",
-      message: "m",
-      files: [
-        { path: "e.txt", content: "up" },
-        { path: "n.txt", content: "cr" },
-      ],
-    });
-    expect(posted?.files.map((x) => x.operation)).toEqual([
-      tree404 ? "create" : "update",
-      "create",
-    ]);
-  }
-
   let [inFlight, maxC] = [0, 0];
   const releases = createForgejoReleases({
     apiURL: "https://forge.invalid/api/v1/",
@@ -211,7 +182,7 @@ test("mergeFastForward 405 backoff, upsertFiles tree lookup, releases, caches, a
     await Bun.sleep(5);
     return J({ content: b64("x".repeat(32)), encoding: "base64", sha: shaB });
   });
-  await Promise.all([cacheCli.getDefaultBranchCached(repo), cacheCli.getDefaultBranchCached(repo)]);
+  await Promise.all([cacheCli.getDefaultBranch(repo), cacheCli.getDefaultBranch(repo)]);
   await Promise.all([cacheCli.getFileInfo(repo, "a", sha), cacheCli.getFileInfo(repo, "a", sha)]);
   await cacheCli.getFileInfo(repo, "a", sha);
   await cacheCli.getFileInfo(repo, "a", "main");

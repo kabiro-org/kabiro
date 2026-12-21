@@ -15,10 +15,6 @@ import {
 
 export const skillRoleInput = z.enum(["planning", "build"]);
 export type SkillRole = z.infer<typeof skillRoleInput>;
-export const skillRevisionIDsInput = z
-  .array(z.uuid())
-  .max(16)
-  .refine((ids) => hasUnique(ids), "Duplicate Skill revision");
 const referencePath = z
   .string()
   .max(200)

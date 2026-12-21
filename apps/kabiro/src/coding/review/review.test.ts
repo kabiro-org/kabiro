@@ -104,16 +104,6 @@ describe("review panel state & bridge message validation", () => {
       mkScen("retry", "Retry", 12000, 20000, { category: "boundary" }),
     ];
     expect([
-      PS.scenarioAt(chapters, 0)?.id,
-      PS.scenarioAt(chapters, 9)?.id,
-      PS.scenarioAt(chapters, 12)?.id,
-    ]).toEqual(["save", "empty", "retry"]);
-    expect([
-      PS.adjacentScenario(chapters, 5, 1)?.id,
-      PS.adjacentScenario(chapters, 5, -1)?.id,
-      PS.adjacentScenario(chapters, 0, -1)?.id,
-    ]).toEqual(["retry", "save", undefined]);
-    expect([
       PS.shouldPreservePausedScenario(chapters[3], 1),
       PS.shouldPreservePausedScenario(chapters[1], 5.02),
       PS.shouldPreservePausedScenario(chapters[1], 7),

@@ -84,12 +84,6 @@ test("skills library scoping, validation, starters, native manifest, MCPs, and c
     },
   ])
     expect(ok(S.skillContentInput, { ...reqSkill, ...ex })).toBe(false);
-  const dup = uid();
-  expect([
-    ok(S.skillRevisionIDsInput, [dup, dup]),
-    ok(S.skillRevisionIDsInput, Array.from({ length: 17 }, uid)),
-  ]).toEqual([false, false]);
-
   expect(starterSkills.filter((s) => s.enabled).map((s) => s.content.key)).toEqual([
     "requirements-interview",
     "diagnosing-bugs",

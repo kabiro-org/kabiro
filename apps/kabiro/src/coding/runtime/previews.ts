@@ -13,7 +13,7 @@ export type PreviewProcess = { state: string; exitCode?: number };
 const declaredApps = z.array(z.string().regex(/^app(?:-[a-z][a-z0-9-]{0,26})?$/)).max(64);
 type PreviewForge = Pick<
   ReturnType<typeof createForgejoClient>,
-  "getFile" | "getDefaultBranchCached" | "getBranch"
+  "getFile" | "getDefaultBranch" | "getBranch"
 >;
 
 export function createProjectAppPreviews(
@@ -111,7 +111,7 @@ export function createProjectAppPreviews(
           let rev = staging.revision;
           if (!rev) {
             const repo = repositoryFor(staging.repositoryURL);
-            const def = await forge.getDefaultBranchCached(repo);
+            const def = await forge.getDefaultBranch(repo);
             const branch =
               def.name === staging.defaultBranch
                 ? def

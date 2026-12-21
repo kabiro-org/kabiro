@@ -2,6 +2,7 @@ import {
   and,
   desc,
   eq,
+  exists,
   getTableColumns,
   isNull,
   ne,
@@ -11,7 +12,13 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 import { isUniqueViolation } from "#db/client";
-import { projectRelease, projectReleaseGrant, workspace } from "#db/schema";
+import {
+  projectRelease,
+  projectReleaseGrant,
+  project as projectTable,
+  ticket as ticketTable,
+  workspace,
+} from "#db/schema";
 import {
   publishRelease,
   type ReleaseArtifact,
@@ -132,13 +139,31 @@ export function createReleaseController(options: ReleaseControllerOptions) {
 
   const candidate = async (projectID: string) =>
     (
-      await database.client<{ sha: string }[]>`
-      SELECT w.revision AS sha FROM kabiro.project p
-      JOIN kabiro.workspace w ON w.id = p.staging_workspace_id AND w.state = 'ready'
-      WHERE p.id = ${projectID} AND EXISTS(
-        SELECT 1 FROM kabiro.ticket t
-        WHERE t.project_id = ${projectID} AND t.merge_sha = w.revision AND t.delivery_state = 'delivered'
-      )`
+      await database.db
+        .select({ sha: workspace.revision })
+        .from(projectTable)
+        .innerJoin(
+          workspace,
+          and(eq(workspace.id, projectTable.stagingWorkspaceId), eq(workspace.state, "ready")),
+        )
+        .where(
+          and(
+            eq(projectTable.id, projectID),
+            exists(
+              database.db
+                .select({ id: ticketTable.id })
+                .from(ticketTable)
+                .where(
+                  and(
+                    eq(ticketTable.projectId, projectID),
+                    eq(ticketTable.mergeSha, workspace.revision),
+                    eq(ticketTable.deliveryState, "delivered"),
+                  ),
+                ),
+            ),
+          ),
+        )
+        .limit(1)
     )[0]?.sha ?? null;
 
   async function advanceRun(repository: ForgeRepository, row: ReleaseRow) {
@@ -427,14 +452,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
           return { id: prev.id };
         }
         const ctx = await project(projectID);
-        const head =
-          typeof forge.getDefaultBranchCached === "function"
-            ? await forge
-                .getDefaultBranchCached(ctx.repository)
-                .then((c) =>
-                  c.headSha === cmd.commitSHA ? c : forge.getDefaultBranch(ctx.repository),
-                )
-            : await forge.getDefaultBranch(ctx.repository);
+        const head = await forge.getDefaultBranch(ctx.repository);
         if ((await candidate(projectID)) !== cmd.commitSHA || head.headSha !== cmd.commitSHA)
           throw new CommandError(
             "conflict",
@@ -487,9 +505,15 @@ export function createReleaseController(options: ReleaseControllerOptions) {
           throw new CommandError("not-found", "Release not found");
         if (row.state === "published")
           throw new CommandError("conflict", "A published release cannot be withdrawn");
-        await db.execute(
-          query`UPDATE kabiro.project_release SET state='failed', ended_at=COALESCE(ended_at, now()), failure='Publication ended by a human. Previously published content has not been rolled back.' WHERE id=${id} AND state<>'published'`,
-        );
+        await db
+          .update(projectRelease)
+          .set({
+            state: "failed",
+            endedAt: query`COALESCE(${projectRelease.endedAt}, now())`,
+            failure:
+              "Publication ended by a human. Previously published content has not been rolled back.",
+          })
+          .where(and(eq(projectRelease.id, id), ne(projectRelease.state, "published")));
         await notifyReleaseInvalidation(db, projectID);
         await cleanup(row);
       });

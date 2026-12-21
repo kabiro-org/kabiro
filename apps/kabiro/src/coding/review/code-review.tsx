@@ -17,27 +17,28 @@ import {
   type ReviewFinding,
   splitCodePath,
 } from "./code-diff-file";
-import { useReviewFeedback } from "./feedback-item";
-import { formatCodeCommentBody } from "./panel-state";
+import type { useReviewFeedback } from "./feedback-item";
+import { formatCodeCommentBody, type ReviewCriterionItem } from "./panel-state";
 
 const CODE_COMMENT_PREFIX = /^`([^`:]+?)(?::L(\d+))?`:\s*([\s\S]+)$/;
 const STRIP_ACTION =
   "inline-flex cursor-pointer items-center rounded-pill border-0 bg-transparent px-2 py-0.5 font-sans text-xs font-medium text-ink-muted shadow-none transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:text-ink";
 
 export function CodeReviewPanel(props: {
-  projectID?: string | undefined;
+  review: ReturnType<typeof useReviewFeedback>;
   changeID: string;
   headSha?: string | null | undefined;
   chatSplitOpen?: boolean | undefined;
   readOnly: boolean;
   delivery?: ChangeGuideDelivery | undefined;
   requirement?: RequirementContent | undefined;
+  criteria?: readonly ReviewCriterionItem[] | undefined;
   findings?: CandidateReviewResult["findings"] | undefined;
   activeChecksDrawer?: CodeChecksDrawerTab | null | undefined;
   onToggleChecksDrawer?: ((tab: CodeChecksDrawerTab) => void) | undefined;
   onOpenReview?: (() => void) | undefined;
-  onFeedbackCreated?: (() => void) | undefined;
 }) {
+  const review = props.review;
   const [searchQuery, setSearchQuery] = createSignal("");
   const diffQuery = createAsyncRead<ChangeCodeDiff, { id: string; sha: string; pr: number }>({
     scope: () =>
@@ -50,12 +51,6 @@ export function CodeReviewPanel(props: {
         : undefined,
     fetch: (s, signal) => rpc.getChangeDiff(s.id, signal),
     fallbackError: t("workspace.codeDiffLoadFailed"),
-  });
-  const review = useReviewFeedback({
-    changeID: () => props.changeID,
-    projectID: () => props.projectID,
-    active: () => false,
-    readOnly: () => props.readOnly,
   });
 
   const data = diffQuery.data;
@@ -114,14 +109,11 @@ export function CodeReviewPanel(props: {
   const showSidebar = () => !props.chatSplitOpen && !props.activeChecksDrawer && hasFiles();
   const allExpanded = () =>
     visibleFiles().length > 0 && visibleFiles().every((f) => openFiles().has(f.filename));
-  const handleComment = async (filename: string, text: string, line?: number) => {
-    const ok = await review.createFeedback({
+  const handleComment = (filename: string, text: string, line?: number) =>
+    review.createFeedback({
       kind: "thread",
       body: formatCodeCommentBody(filename, text, line),
     });
-    if (ok) props.onFeedbackCreated?.();
-    return ok;
-  };
 
   return (
     <section
@@ -131,6 +123,7 @@ export function CodeReviewPanel(props: {
       <CodeChecksStrip
         delivery={props.delivery}
         requirement={props.requirement}
+        criteria={props.criteria}
         diffMeta={data()}
         activeDrawer={props.activeChecksDrawer}
         onToggleDrawer={props.onToggleChecksDrawer}

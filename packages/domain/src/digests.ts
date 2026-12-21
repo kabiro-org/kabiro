@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { canonicalRequirementContent, type RequirementContent } from "./requirement";
 import { canonicalJSON, formatUuidV5 } from "./schema-primitives";
 
 export const deterministicUuid = (seed: string, fixedVariant = false): string =>
@@ -18,21 +17,3 @@ export const monitoringDigest = (value: unknown) =>
 
 export const requirementDigest = (canonicalContent: string) =>
   createHash("sha256").update(canonicalContent).digest("hex");
-
-export function createRequirementRevision(input: {
-  id: string;
-  ticketId: string;
-  ordinal: number;
-  content: RequirementContent;
-}) {
-  if (!Number.isSafeInteger(input.ordinal) || input.ordinal < 1)
-    throw new Error("Requirement Revision ordinal must be positive");
-  const canonicalContent = canonicalRequirementContent(input.content);
-  return Object.freeze({
-    id: input.id,
-    ticketId: input.ticketId,
-    ordinal: input.ordinal,
-    canonicalContent,
-    contentDigest: requirementDigest(canonicalContent),
-  });
-}

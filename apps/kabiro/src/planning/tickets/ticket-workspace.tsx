@@ -1,4 +1,5 @@
-import { type Accessor, createMemo, createSignal, For, Show, untrack } from "solid-js";
+import { createMemo, createSignal, For, Show, untrack } from "solid-js";
+import { pendingReviewThreads } from "#domain/review";
 import { formatDateTime, t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Feedback, SaveFeedback } from "../../app/ui/feedback";
@@ -16,7 +17,9 @@ import {
   ReviewChecksDisclosure,
 } from "../../coding/review/code-checks";
 import { CodeReviewPanel } from "../../coding/review/code-review";
+import { useReviewFeedback } from "../../coding/review/feedback-item";
 import { type ReviewActions, ReviewPanel } from "../../coding/review/panel";
+import { buildCriteriaMatrix } from "../../coding/review/panel-state";
 import { DocumentSaveAlert } from "../document-save-alert";
 import { DocumentEditor } from "../editor/markdown-editor";
 import { readSessionText, scopedSignal, writeSessionText } from "../local-draft";
@@ -61,14 +64,51 @@ function TicketDocument(props: TicketWorkspaceProps) {
   const showTechnical = () => props.canDevelop && Boolean(technical());
   const reviewScope = () => `${props.current.ticket.id}:${props.change?.id ?? ""}`;
 
-  const [openReviewThreads, setOpenReviewThreads] = scopedSignal<number | undefined>(
-    reviewScope,
-    () => undefined,
+  const reviewReadOnly = () =>
+    ["delivering", "delivered", "cancelled"].includes(props.change?.state ?? "");
+  const reviewEligible = createMemo(() =>
+    Boolean(
+      props.userID &&
+        canShowReviewFeedback({
+          change: props.change,
+          delivery: props.delivery,
+          feedbackID: props.feedbackID,
+        }),
+    ),
   );
-  const [reviewActionsBox, setReviewActionsBox] = scopedSignal<{
-    read?: Accessor<ReviewActions | undefined> | undefined;
-  }>(reviewScope, () => ({}));
-  const reviewActions = () => reviewActionsBox().read?.();
+  const review = useReviewFeedback({
+    changeID: () => (reviewEligible() ? (props.change?.id ?? "") : ""),
+    projectID: () => props.projectID,
+    active: () => Boolean(props.active && reviewEligible()),
+    readOnly: reviewReadOnly,
+    scope: () => `${props.userID ?? ""}:${props.change?.id ?? ""}`,
+  });
+  const openReviewThreads = createMemo(() => {
+    const res = review.query.data();
+    return res
+      ? res.feedback.filter((i) => i.kind === "thread" && i.state !== "resolved").length
+      : undefined;
+  });
+  const reviewActions = createMemo<ReviewActions | undefined>(() => {
+    if (!reviewEligible()) return undefined;
+    const pending = pendingReviewThreads(review.feedback());
+    return {
+      revision:
+        review.readOnly() || !pending.length
+          ? undefined
+          : {
+              count: pending.length,
+              disabled: review.action.busy() || review.view()?.canSendCorrections === false,
+              disabledReason:
+                review.view()?.canSendCorrections === false
+                  ? t("tickets.actionTipRevisionBusy")
+                  : undefined,
+              sending: review.sendingRevision(),
+              request: () => void review.sendRevision(pending),
+            },
+      reload: () => void review.forceReload(),
+    };
+  });
   const hasReviewView = createMemo(() =>
     Boolean(
       props.userID &&
@@ -82,6 +122,12 @@ function TicketDocument(props: TicketWorkspaceProps) {
     ),
   );
   const showCodeTab = () => Boolean(props.canDevelop && props.change && hasReviewView());
+  const reviewCriteria = createMemo(() =>
+    buildCriteriaMatrix(
+      props.latestRequirement?.acceptanceCriteria ?? [],
+      props.delivery?.reviewCriteria,
+    ),
+  );
 
   const [historyOpen, setHistoryOpen] = createSignal(false);
   const [historyRevisionID, setHistoryRevisionID] = createSignal<string>();
@@ -536,22 +582,18 @@ function TicketDocument(props: TicketWorkspaceProps) {
                       <ReviewChecksDisclosure
                         delivery={props.delivery}
                         requirement={props.latestRequirement}
+                        criteria={reviewCriteria()}
                         canDevelop={props.canDevelop}
                       />
                     </Show>
                     <ReviewPanel
-                      projectID={props.projectID}
+                      review={review}
                       feedbackID={props.feedbackID}
                       changeID={props.change?.id ?? ""}
                       userID={props.userID ?? ""}
                       canDevelop={props.canDevelop}
-                      readOnly={["delivering", "delivered", "cancelled"].includes(
-                        props.change?.state ?? "",
-                      )}
                       active={props.active}
                       stageVisible={activeTab() === "review"}
-                      onThreadCount={setOpenReviewThreads}
-                      onActions={(read) => setReviewActionsBox({ read })}
                       onOpenPreview={props.onOpenPreview}
                       livePreview={props.livePreview}
                     />
@@ -561,13 +603,14 @@ function TicketDocument(props: TicketWorkspaceProps) {
                   {(change) => (
                     <div hidden={activeTab() !== "code"}>
                       <CodeReviewPanel
-                        projectID={props.projectID}
+                        review={review}
                         changeID={change().id}
                         headSha={change().headSha}
                         chatSplitOpen={props.chatSplitOpen}
-                        readOnly={["delivering", "delivered", "cancelled"].includes(change().state)}
+                        readOnly={reviewReadOnly()}
                         delivery={props.delivery}
                         requirement={props.latestRequirement}
+                        criteria={reviewCriteria()}
                         findings={props.delivery?.reviewFindings}
                         activeChecksDrawer={activeChecksDrawer()}
                         onToggleChecksDrawer={(tab) => {
@@ -575,7 +618,6 @@ function TicketDocument(props: TicketWorkspaceProps) {
                           setChecksDrawer((cur) => (cur === tab ? null : tab));
                         }}
                         onOpenReview={() => setSelectedTab("review")}
-                        onFeedbackCreated={() => reviewActions()?.reload()}
                       />
                     </div>
                   )}
@@ -614,6 +656,7 @@ function TicketDocument(props: TicketWorkspaceProps) {
               tab={drawerTab()}
               delivery={props.delivery}
               requirement={props.latestRequirement}
+              criteria={reviewCriteria()}
               onSelectTab={setChecksDrawer}
               onClose={() => setChecksDrawer(null)}
             />

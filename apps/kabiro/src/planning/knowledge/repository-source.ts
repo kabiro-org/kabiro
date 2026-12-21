@@ -40,8 +40,7 @@ export type KnowledgeDb = DbExecutor;
 export type RepositoryReader = Pick<
   ReturnType<typeof createForgejoClient>,
   "getDefaultBranch" | "listFiles" | "getFileInfo"
-> &
-  Partial<Pick<ReturnType<typeof createForgejoClient>, "getDefaultBranchCached">>;
+>;
 
 const SKIPPED_DIRS = new Set(
   "node_modules vendor dist build .git .next .nuxt .output .astro .svelte-kit .turbo .cache coverage target __pycache__ .venv venv".split(
@@ -234,9 +233,7 @@ export function createKnowledgeRepository(database: KnowledgeDatabase, reader: R
     const repository = kabiroForgeSource(value.repositoryURL);
     const branch = commitSha
       ? { name: value.defaultBranch, headSha: commitSha }
-      : typeof reader.getDefaultBranchCached === "function"
-        ? await reader.getDefaultBranchCached(repository)
-        : await reader.getDefaultBranch(repository);
+      : await reader.getDefaultBranch(repository);
     if (branch.name !== value.defaultBranch)
       throw new Error("Project default branch does not match Forge");
     const files = await inventories(`${value.repositoryURL}:${branch.headSha}`, () =>

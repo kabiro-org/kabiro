@@ -4,7 +4,8 @@ import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/cli
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import { monitoringIncident } from "#db/schema";
 import { insertInitialTicketIn } from "#db/ticket-authoring";
-import { createRequirementRevision } from "#domain/digests";
+import { requirementDigest } from "#domain/digests";
+import { canonicalRequirementContent } from "#domain/requirement";
 import { broadcastWorkerGateIn, ensureConversationIn } from "../../agents/conversations/api";
 import {
   createDefaultModelConnections,
@@ -156,12 +157,7 @@ export function createMonitoringWorker(
             "Diagnosis did not establish the monitoring incident and exact application source",
           );
         ticketId = crypto.randomUUID();
-        const rev = createRequirementRevision({
-          id: crypto.randomUUID(),
-          ticketId,
-          ordinal: 1,
-          content: res.requirements,
-        });
+        const canonicalContent = canonicalRequirementContent(res.requirements);
         await insertInitialTicketIn(db, {
           id: ticketId,
           projectId: inc.projectId,
@@ -170,10 +166,10 @@ export function createMonitoringWorker(
           state: "ready",
           createdBy: userId,
           authoring: {
-            id: rev.id,
-            canonicalContent: rev.canonicalContent,
+            id: crypto.randomUUID(),
+            canonicalContent,
             authorKind: "ai",
-            meta: { inputDigest: rev.contentDigest },
+            meta: { inputDigest: requirementDigest(canonicalContent) },
           },
         });
         await ensureConversationIn(db, inc.projectId, ticketId, userId);

@@ -491,10 +491,7 @@ export function createDeliveryController(
     const base =
       (state.defaultBranch && typeof forge.getBranch === "function"
         ? await forge.getBranch(repo, state.defaultBranch)
-        : null) ??
-      (typeof forge.getDefaultBranchCached === "function"
-        ? await forge.getDefaultBranchCached(repo)
-        : await forge.getDefaultBranch(repo));
+        : null) ?? (await forge.getDefaultBranch(repo));
     if (base.headSha === state.baseSHA) return { done: false, state };
     if (!(await integration.reconcile(state.id, base.headSha))) return { done: true, state };
     const updated = await loadDeliveryState(db, state.id);

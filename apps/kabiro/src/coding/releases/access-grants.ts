@@ -83,9 +83,15 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
   }
 
   async function revoke(projectID: string, id: string) {
-    const [ctx] = await database.client<{ repositoryURL: string; username: string }[]>`
-      SELECT p.repository_url AS "repositoryURL", g.username FROM kabiro.project_release_grant g
-      JOIN kabiro.project p ON p.id=g.project_id WHERE g.id=${id} AND g.project_id=${projectID}`;
+    const [ctx] = await database.db
+      .select({
+        repositoryURL: projectTable.repositoryUrl,
+        username: projectReleaseGrant.username,
+      })
+      .from(projectReleaseGrant)
+      .innerJoin(projectTable, eq(projectTable.id, projectReleaseGrant.projectId))
+      .where(and(eq(projectReleaseGrant.id, id), eq(projectReleaseGrant.projectId, projectID)))
+      .limit(1);
     if (!ctx) return false;
     await publication.revokeMachine(
       repoOf(ctx.repositoryURL),
