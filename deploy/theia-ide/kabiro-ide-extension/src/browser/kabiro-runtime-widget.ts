@@ -221,25 +221,40 @@ export class KabiroRuntimeWidget extends browser.BaseWidget {
       if (prev === key(this.#procs) && prevSvc === this.#svcName) this.#renderOutput();
       else this.#render();
     };
-    const onMsg = (kind: "snapshot" | "output" | "state") => (ev: Event) => {
+    src.onmessage = (ev: MessageEvent<string>) => {
       if (this.#events !== src || this.#rt?.attemptID !== rt.attemptID) return;
       this.#reconnect.reset();
       try {
-        const val = JSON.parse((ev as MessageEvent<string>).data);
-        apply(
-          kind === "snapshot"
-            ? Array.isArray(val.processes)
-              ? val.processes
-              : []
-            : rtCtx.applyProcessEvent(this.#procs, kind, val),
-        );
+        const val = JSON.parse(ev.data) as {
+          type?: string;
+          processes?: Proc[];
+          process?: string;
+          name?: string;
+          label?: string;
+          state?: Proc["state"];
+          startedAt?: string;
+          exitCode?: number;
+          chunk?: string;
+        };
+        if (val.type === "snapshot") {
+          apply(Array.isArray(val.processes) ? val.processes : []);
+          return;
+        }
+        if (val.type === "process-output" || val.type === "process-state") {
+          const name = val.process ?? val.name;
+          if (!name) return;
+          apply(
+            rtCtx.applyProcessEvent(
+              this.#procs,
+              val.type === "process-output" ? "output" : "state",
+              { ...val, name },
+            ),
+          );
+        }
       } catch {
         this.#output.textContent = "Process events are unavailable.";
       }
     };
-    src.addEventListener("snapshot", onMsg("snapshot"));
-    src.addEventListener("output", onMsg("output"));
-    src.addEventListener("state", onMsg("state"));
     src.addEventListener("error", () => {
       if (this.#events !== src) return;
       this.#disconnect();

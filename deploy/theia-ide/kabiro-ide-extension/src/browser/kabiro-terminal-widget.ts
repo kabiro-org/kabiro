@@ -223,17 +223,13 @@ export class TerminalView {
       if (!active()) return;
       this.#reconnect.reset();
       term.reset();
+      this.#setState("connected", false, false);
       if (!this.host.hidden) this.#fit?.fit();
       socket.send(resizePayload(term.cols, term.rows));
     };
     socket.onmessage = (ev) => {
       if (!active()) return;
-      if (ev.data === '{"type":"terminal-ready"}') {
-        if (this.host.dataset.connectionState === "connected") return;
-        this.#setState("connected", false, false);
-        if (!this.host.hidden) this.#fit?.fit();
-      } else
-        term.write(typeof ev.data === "string" ? ev.data : new Uint8Array(ev.data as ArrayBuffer));
+      term.write(typeof ev.data === "string" ? ev.data : new Uint8Array(ev.data as ArrayBuffer));
     };
     socket.onclose = (ev) => {
       if (!active()) return;

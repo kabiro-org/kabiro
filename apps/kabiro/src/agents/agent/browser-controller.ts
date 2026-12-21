@@ -474,7 +474,6 @@ export function createBuildBrowserController(
     },
     closeChange: async (changeID: string) =>
       void (await closeMatching((s) => s.changeID === changeID)),
-    reconcileCleanup: () => closeMatching((s) => s.state === "closed"),
     recover: async (attemptID?: string) =>
       void (await closeMatching((s) =>
         attemptID === undefined ? true : s.attemptID === attemptID && s.state === "closed",

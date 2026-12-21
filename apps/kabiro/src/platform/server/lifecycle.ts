@@ -30,12 +30,7 @@ export function startKabiroLifecycle(app: KabiroApplication) {
 
   const startup: ReadonlyArray<readonly [string, () => Promise<unknown>]> = [
     ["Delivery startup recovery failed", () => app.deliveryController.sweep()],
-    ["Retained Build startup recovery failed", () => app.agentController.dispatchPending()],
     ["Input startup recovery failed", () => app.monitoringWorker.sweep()],
-    [
-      "Browser cleanup startup recovery failed",
-      () => app.buildBrowserController.reconcileCleanup(),
-    ],
     ["Release startup recovery failed", () => app.releaseController.recover()],
   ];
   for (const [failure, run] of startup) track(failure, run);

@@ -24,23 +24,38 @@ export function PersonalCodingFormCard(props: {
   const [state, setState] = createStore<Record<string, string | string[]>>(() => {
     props.form.id;
     const init: Record<string, string | string[]> = {};
-    for (const f of untrack(() => props.form.fields))
-      init[f.key] =
-        f.type === "multiselect"
-          ? Array.isArray(f.default)
-            ? [...f.default]
-            : []
-          : typeof f.default === "string"
-            ? f.default
-            : "";
+    for (const f of untrack(() => props.form.fields)) {
+      if (f.type === "multiselect") {
+        const defaults = Array.isArray(f.default) ? f.default : [];
+        const optValues = new Set((f.options ?? []).map((o) => o.value));
+        init[f.key] = optValues.size ? defaults.filter((d) => optValues.has(d)) : [];
+      } else init[f.key] = typeof f.default === "string" ? f.default : "";
+    }
+    return init;
+  }, {});
+  const [customText, setCustomText] = createStore<Record<string, string>>(() => {
+    props.form.id;
+    const init: Record<string, string> = {};
+    for (const f of untrack(() => props.form.fields)) {
+      if (f.type !== "multiselect") continue;
+      const defaults = Array.isArray(f.default) ? f.default : [];
+      const optValues = new Set((f.options ?? []).map((o) => o.value));
+      const extra = optValues.size ? defaults.filter((d) => !optValues.has(d)) : defaults;
+      init[f.key] = extra.join(", ");
+    }
     return init;
   }, {});
   const valOf = (f: PersonalCodingFormField) => {
-    const v = state[f.key];
     if (f.type === "multiselect") {
-      const list = Array.isArray(v) ? v.filter(Boolean) : [];
+      const checked = Array.isArray(state[f.key]) ? (state[f.key] as string[]) : [];
+      const extra = (customText[f.key] ?? "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const list = [...new Set([...checked, ...extra])].filter(Boolean);
       return list.length ? list : undefined;
     }
+    const v = state[f.key];
     const s = (typeof v === "string" ? v : "").trim();
     return s || undefined;
   };
@@ -172,17 +187,20 @@ export function PersonalCodingFormCard(props: {
                         : undefined)
                     }
                     value={
-                      typeof state[field().key] === "string" ? (state[field().key] as string) : ""
+                      multi()
+                        ? (customText[field().key] ?? "")
+                        : typeof state[field().key] === "string"
+                          ? (state[field().key] as string)
+                          : ""
                     }
                     onValueChange={(v) =>
-                      setState((d) => {
-                        d[field().key] = multi()
-                          ? v
-                              .split(",")
-                              .map((s) => s.trim())
-                              .filter(Boolean)
-                          : v;
-                      })
+                      multi()
+                        ? setCustomText((d) => {
+                            d[field().key] = v;
+                          })
+                        : setState((d) => {
+                            d[field().key] = v;
+                          })
                     }
                   />
                 </Show>
