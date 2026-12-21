@@ -53,8 +53,8 @@ const isMtls = (f: string) =>
   f === "apps/kabiro/src/coding/workspace/commands.ts";
 
 const PROD_RULES: readonly Rule[] = [
-  [/\bsql\.unsafe\s*\(/, "sql.unsafe() forbidden"],
-  [/\b(?:sql|query|expression)\.raw\s*\(/, "raw SQL string interpolation (.raw()) forbidden"],
+  [/\.unsafe\s*\(/, "raw SQL .unsafe() forbidden", (f) => f !== "packages/db/src/migrate.ts"],
+  [/\.raw\s*\(/, "raw SQL string interpolation (.raw()) forbidden"],
   [/\.select(?:Distinct)?\s*\(\s*\)\s*\.from\s*\(/, "unprojected .select().from() forbidden"],
   [/\bSELECT\s+\*\s+FROM\b/i, "raw SELECT * FROM forbidden"],
   [
@@ -66,9 +66,9 @@ const PROD_RULES: readonly Rule[] = [
     /import\s*\{[^}]*\bcreateReaction\b[^}]*\}\s*from\s*["']solid-js["']/,
     "use createChangeEffect instead of createReaction",
   ],
-  [/from\s+["']zod["']/, "Zod forbidden over internal mTLS", isMtls],
+  [/from\s+["']zod(?:\/[^"']*)?["']/, "Zod forbidden over internal mTLS", isMtls],
   [
-    /\.(?:execute\s*[<(]|client\s*[`<])/,
+    /\.execute\s*[<(]|\bdatabase\.client\b|\{\s*client\b[^}]*\}\s*=\s*database\b/,
     "raw SQL forbidden in coding/runtime (use typed Drizzle queries)",
     (f) => f.startsWith("apps/kabiro/src/coding/runtime/"),
   ],

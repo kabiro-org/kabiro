@@ -562,7 +562,6 @@ function buildDesktopContext(
   const nav = createKabiroNavigation({
     core,
     agentState,
-    routeView: router.view,
     abortInboxNav: inboxCtrl.abortInboxNav,
     setInboxFeedbackID: inboxCtrl.setInboxFeedbackID,
     refreshTicketDetail: reads.refreshTicketDetail,

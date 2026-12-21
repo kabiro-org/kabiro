@@ -287,7 +287,6 @@ function TicketDocument(props: TicketWorkspaceProps) {
   const showMenu = () =>
     !props.current.ticket.convertedToEpicId ||
     versions().length > 1 ||
-    hasPeople() ||
     model().secondaryMenuActions.length > 0;
   const widthClass = () =>
     activeTab() === "code"

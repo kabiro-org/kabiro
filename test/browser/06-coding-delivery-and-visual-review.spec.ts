@@ -375,6 +375,7 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
   expect(popoverBox && stageBox && popoverBox.x >= stageBox.x).toBe(true);
   await floatingComposer.getByRole("textbox").fill("Pinned while zoomed in.");
   await floatingComposer.getByRole("button", { name: "Post comment", exact: true }).click();
+  await expect(floatingComposer).toHaveCount(0);
   await expect(reviewPanel.getByText("Pinned while zoomed in.")).toBeVisible();
   const pinnedRows = await sql<Array<{ annotation: { region?: { x: number; y: number } } | null }>>`
     SELECT annotation FROM kabiro.review_feedback WHERE ticket_id = ${ticketID}`;

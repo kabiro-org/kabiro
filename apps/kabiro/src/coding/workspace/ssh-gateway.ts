@@ -295,6 +295,7 @@ export function createWorkspaceSSHGateway(services: {
         void proc.exited.then(async (exitCode) => {
           if (stopped || closing || currentProc !== proc) return;
           currentProc = null;
+          services.runtimeAccess.revokeOwner(SSH_GRANT_OWNER);
           const err = (await Promise.race([stderr, Bun.sleep(200).then(() => "")])).trim();
           logFailure(
             "Kabiro SSH gateway exited unexpectedly; scheduling restart",

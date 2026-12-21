@@ -1,4 +1,18 @@
-import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, not, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  exists,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  not,
+  or,
+  sql,
+} from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
@@ -87,7 +101,11 @@ export async function requireDeliveredPrerequisites(
       and(
         eq(ticketDependency.projectId, projectID),
         eq(ticketDependency.ticketId, ticketID),
-        not(and(eq(ticketTable.state, "done"), eq(ticketTable.deliveryState, "delivered"))),
+        or(
+          ne(ticketTable.state, "done"),
+          isNull(ticketTable.deliveryState),
+          ne(ticketTable.deliveryState, "delivered"),
+        ),
       ),
     )
     .orderBy(asc(ticketTable.title), asc(ticketTable.id));

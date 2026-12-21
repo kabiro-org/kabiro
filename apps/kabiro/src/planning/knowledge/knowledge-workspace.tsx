@@ -128,19 +128,33 @@ export function KnowledgeWorkspace(props: { projectID: string }) {
       description: body.slice(0, 10_000),
     });
   };
-  const docHost = (): KnowledgeDocumentHost => ({
-    projectID: props.projectID,
-    repositoryURL: repositoryURL(),
-    canDevelop: canDevelop(),
-    pending: pending(),
-    selectedPage: selectedPage(),
-    openDocument: openDocument(),
-    generation: generation(),
+  const docHost: KnowledgeDocumentHost = {
+    get projectID() {
+      return props.projectID;
+    },
+    get repositoryURL() {
+      return repositoryURL();
+    },
+    get canDevelop() {
+      return canDevelop();
+    },
+    get pending() {
+      return pending();
+    },
+    get selectedPage() {
+      return selectedPage();
+    },
+    get openDocument() {
+      return openDocument();
+    },
+    get generation() {
+      return generation();
+    },
     onOpenIDE: () => void space.openPersonalIDE(false),
     onGenerate: triggerGenerate,
     onArchive: () => void triggerArchive(),
     onCreateTicketFromSelection: createTicketFromSelection,
-  });
+  };
 
   const draftStore = knowledge.drafts;
   const hasPublished = () => pages().some((p) => p.state === "active");
@@ -314,7 +328,7 @@ export function KnowledgeWorkspace(props: { projectID: string }) {
       class="wiki-workspace-container workspace-navigation-container relative col-span-full flex h-full min-h-0 min-w-0 flex-col @max-[760px]/workspace:[&_.workspace-navigation-trigger]:inline-flex"
     >
       <WikiChromeBar
-        workspace={docHost()}
+        workspace={docHost}
         windowChrome={windowChrome()}
         documentKey={documentKey()}
         draft={draft()}
@@ -454,7 +468,7 @@ export function KnowledgeWorkspace(props: { projectID: string }) {
             }
           >
             <WorkspaceDocument
-              workspace={docHost()}
+              workspace={docHost}
               documentKey={documentKey()}
               draft={draft()}
               validationHint={validationHint()}

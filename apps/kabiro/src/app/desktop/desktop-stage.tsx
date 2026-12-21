@@ -376,7 +376,9 @@ export function DesktopStage() {
       const plan = planSplitDrop(before, slot, side);
       const pending = open();
       if (pending instanceof Promise) await pending;
-      windowState.openBeside(plan.desiredLeft, plan.desiredRight);
+      windowState.openBeside(plan.desiredLeft, plan.desiredRight, {
+        ...(slot !== "board" ? { workspaceVisible: true } : {}),
+      });
     };
     switch (payload.kind) {
       case "orchestrator":

@@ -71,55 +71,92 @@ export async function ensureWorkspaceRecord(
       ? selection.ticketID
       : selection.changeID;
   await withRuntimeSingleflight(`runtime:${workspaceID}`, async () => {
-    const [existing] = await database.db
-      .select({ id: workspace.id })
-      .from(workspace)
-      .where(eq(workspace.id, workspaceID));
-    if (existing) return;
-    const [approved] = ticketID
-      ? await database.db
-          .select({
-            projectID: ticketTable.projectId,
-            ticketID: ticketTable.id,
-            revision: expression<string>`COALESCE(${ticketTable.headSha}, ${ticketTable.baseSha})`,
-            branch: ticketTable.branchName,
-          })
-          .from(ticketTable)
-          .where(
-            and(
-              eq(ticketTable.id, ticketID),
-              isNull(ticketTable.trashedAt),
-              isNotNull(ticketTable.branchName),
-              expression`COALESCE(${ticketTable.headSha}, ${ticketTable.baseSha}) IS NOT NULL`,
-            ),
-          )
-      : [];
-    if (!personal && !approved)
-      throw new CommandError("unavailable", "Approved Ticket source is not ready");
-    const projectID = personal ? selection.projectID : approved?.projectID;
-    if (!projectID) throw new CommandError("not-found", "Project not found");
-    const proj = await database.db.transaction(async (tx) => {
+    const readIn = async (tx: DbExecutor) => {
+      const [existing] = await tx
+        .select({ id: workspace.id })
+        .from(workspace)
+        .where(eq(workspace.id, workspaceID));
+      if (existing) return { existing: true as const };
+      const [approved] = ticketID
+        ? await tx
+            .select({
+              projectID: ticketTable.projectId,
+              ticketID: ticketTable.id,
+              revision: expression<string>`COALESCE(${ticketTable.headSha}, ${ticketTable.baseSha})`,
+              branch: ticketTable.branchName,
+            })
+            .from(ticketTable)
+            .where(
+              and(
+                eq(ticketTable.id, ticketID),
+                isNull(ticketTable.trashedAt),
+                isNotNull(ticketTable.branchName),
+                expression`COALESCE(${ticketTable.headSha}, ${ticketTable.baseSha}) IS NOT NULL`,
+              ),
+            )
+        : [];
+      if (!personal && !approved)
+        throw new CommandError("unavailable", "Approved Ticket source is not ready");
+      const projectID = personal ? selection.projectID : approved?.projectID;
+      if (!projectID) throw new CommandError("not-found", "Project not found");
       await projectDevelopmentAuthorityIn(tx, userID, projectID);
-      return loadProject(tx, projectID);
+      const proj = await loadProject(tx, projectID);
+      return { existing: false as const, projectID, approved, proj };
+    };
+    const insertIn = async (
+      tx: DbExecutor,
+      projectID: string,
+      approved: { ticketID: string; branch: string | null } | undefined,
+      branch: string,
+      rev: string,
+    ) => {
+      await tx
+        .insert(workspace)
+        .values({
+          id: workspaceID,
+          projectId: projectID,
+          kind: personal ? "personal" : "ticket",
+          ownerUserId: personal ? userID : null,
+          ticketId: approved?.ticketID ?? null,
+          branch: approved?.branch ?? branch,
+          revision: rev,
+          state: "stopped",
+          atespace: projectAtespaceName(projectID),
+          actorName: freshActorName(workspaceID),
+          createdBy: userID,
+        })
+        .onConflictDoNothing();
+    };
+
+    const initial = await database.db.transaction(async (tx) => {
+      const state = await readIn(tx);
+      if (state.existing) return state;
+      if (state.approved?.revision) {
+        await insertIn(
+          tx,
+          state.projectID,
+          state.approved,
+          state.proj.branch,
+          state.approved.revision,
+        );
+        return { existing: true as const };
+      }
+      return state;
     });
-    const rev =
-      approved?.revision ?? (await resolveRepositoryRevision(proj.repository, proj.branch));
-    await database.db
-      .insert(workspace)
-      .values({
-        id: workspaceID,
-        projectId: projectID,
-        kind: personal ? "personal" : "ticket",
-        ownerUserId: personal ? userID : null,
-        ticketId: approved?.ticketID ?? null,
-        branch: approved?.branch ?? proj.branch,
-        revision: rev,
-        state: "stopped",
-        atespace: projectAtespaceName(projectID),
-        actorName: freshActorName(workspaceID),
-        createdBy: userID,
-      })
-      .onConflictDoNothing();
+    if (initial.existing) return;
+
+    const rev = await resolveRepositoryRevision(initial.proj.repository, initial.proj.branch);
+    await database.db.transaction(async (tx) => {
+      const state = await readIn(tx);
+      if (state.existing) return;
+      await insertIn(
+        tx,
+        state.projectID,
+        state.approved,
+        state.proj.branch,
+        state.approved?.revision ?? rev,
+      );
+    });
   });
 }
 

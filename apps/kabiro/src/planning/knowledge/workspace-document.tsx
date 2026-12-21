@@ -412,36 +412,32 @@ export function WorkspaceDocument(props: {
           onNavigate={props.onNavigate}
           value={draftBody()}
           onChange={(value) => props.onChangeDraft("body", value)}
-          toolbarExtraActions={
-            props.workspace.onCreateTicketFromSelection
-              ? ({ selectedText, dismiss }) => (
-                  <>
-                    <span
-                      class="selection-toolbar-divider mx-1 h-4 w-px flex-none bg-line-subtle"
-                      aria-hidden="true"
-                    />
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      class="h-[var(--editor-format-control-height)] min-h-0 px-2 text-xs font-semibold text-ink"
-                      aria-label={t("tickets.editorCreateTicketAria")}
-                      data-tip={t("tickets.editorCreateTicketTip")}
-                      data-tip-speed="quick"
-                      onClick={() => {
-                        dismiss();
-                        if (selectedText)
-                          props.workspace.onCreateTicketFromSelection?.(
-                            selectedText,
-                            props.workspace.selectedPage?.title,
-                          );
-                      }}
-                    >
-                      {t("tickets.editorCreateTicketButton")}
-                    </Button>
-                  </>
-                )
-              : undefined
-          }
+          toolbarExtraActions={({ selectedText, dismiss }) => (
+            <>
+              <span
+                class="selection-toolbar-divider mx-1 h-4 w-px flex-none bg-line-subtle"
+                aria-hidden="true"
+              />
+              <Button
+                variant="ghost"
+                size="xs"
+                class="h-[var(--editor-format-control-height)] min-h-0 px-2 text-xs font-semibold text-ink"
+                aria-label={t("tickets.editorCreateTicketAria")}
+                data-tip={t("tickets.editorCreateTicketTip")}
+                data-tip-speed="quick"
+                onClick={() => {
+                  dismiss();
+                  if (selectedText)
+                    props.workspace.onCreateTicketFromSelection(
+                      selectedText,
+                      props.workspace.selectedPage?.title,
+                    );
+                }}
+              >
+                {t("tickets.editorCreateTicketButton")}
+              </Button>
+            </>
+          )}
         />
       </Show>
     </div>

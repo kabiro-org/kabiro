@@ -223,6 +223,10 @@ test(
         await expect(
           db.db.transaction((tx) => requireDeliveredPrerequisites(tx, owned.projectID, t2)),
         ).rejects.toThrow("Prerequisites must be delivered");
+        await db.client`UPDATE kabiro.ticket SET state='done', delivery_state=NULL WHERE id=${t1}`;
+        await expect(
+          db.db.transaction((tx) => requireDeliveredPrerequisites(tx, owned.projectID, t2)),
+        ).rejects.toThrow("Prerequisites must be delivered");
         const rev1 = await approveTicketRequirement(
           db.client,
           t1,

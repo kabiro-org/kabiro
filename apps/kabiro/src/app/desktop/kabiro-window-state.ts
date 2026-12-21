@@ -362,7 +362,6 @@ export function createKabiroNavigation(deps: {
     | "projectSetup"
   >;
   agentState: Pick<ReturnType<typeof createKabiroAgentState>, "resetAgentView">;
-  routeView: Accessor<KabiroRouteView | undefined>;
   abortInboxNav: () => void;
   setInboxFeedbackID: (value: string | undefined) => void;
   refreshTicketDetail: (ticketID?: string) => Promise<TicketDetail | undefined>;
@@ -395,12 +394,9 @@ export function createKabiroNavigation(deps: {
     beside?: boolean,
   ): Promise<void> | undefined => {
     let navResult: Promise<void> | undefined;
-    const sameRoute = !target || deps.routeView() === target.view;
     const enter = () => {
-      if (sameRoute || beside) {
-        panes.clearActive();
-        windowState.openStageTab(space);
-      }
+      panes.clearActive();
+      if (!beside) windowState.openStageTab(space);
       if (target) navResult = deps.navigateTo(target) ?? undefined;
     };
     if (beside !== undefined) windowState.openDocumentPane(enter, { beside, space });
@@ -413,16 +409,19 @@ export function createKabiroNavigation(deps: {
     openBoard,
     openSystemSpace(beside = false, initialTab?: "topology" | "releases" | "signals") {
       const pid = selectedProjectID();
-      if (pid)
-        openRoutedDocument(
-          "system",
-          { view: "system", projectID: pid, ...(initialTab ? { tab: initialTab } : {}) },
-          beside,
-        );
+      return pid
+        ? openRoutedDocument(
+            "system",
+            { view: "system", projectID: pid, ...(initialTab ? { tab: initialTab } : {}) },
+            beside,
+          )
+        : undefined;
     },
     openWikiSpace(beside = false) {
       const pid = selectedProjectID();
-      if (pid) openRoutedDocument("knowledge", { view: "knowledge", projectID: pid }, beside);
+      return pid
+        ? openRoutedDocument("knowledge", { view: "knowledge", projectID: pid }, beside)
+        : undefined;
     },
     openEphemeral(view: EphemeralDocumentView) {
       deps.abortInboxNav();
