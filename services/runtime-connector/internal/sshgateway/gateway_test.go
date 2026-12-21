@@ -90,7 +90,7 @@ func TestGatewaySingleSSHEndToEndExecPTYAndDirectTCPIP(t *testing.T) {
 	gw, err := New(Config{
 		ListenAddress: "127.0.0.1:0",
 		AuthorizeURL:  backend.URL + "/authorize",
-		StreamURL:     testutil.WSURL(backend) + "/stream",
+		StreamURL:     testutil.WSURL(backend),
 		Secret:        secret,
 		HostKeySeed:   "seed",
 	})

@@ -47,27 +47,18 @@ type sourceRequest struct {
 	Recursive   bool    `json:"recursive,omitempty"`
 }
 
-func headerValue(headers map[string]string, name string) string {
-	for k, v := range headers {
-		if strings.EqualFold(k, name) {
-			return v
-		}
-	}
-	return ""
-}
-
-func (s *Service) handleRaw(op string, req protocol.SourceRequest, w http.ResponseWriter) {
-	rawPath, err := url.PathUnescape(headerValue(req.Headers, "x-kabiro-source-path"))
+func (s *Service) handleRaw(op string, r *http.Request, w http.ResponseWriter) {
+	rawPath, err := url.PathUnescape(r.Header.Get("X-Kabiro-Source-Path"))
 	if err != nil {
 		sourceError(w, http.StatusBadRequest, "Invalid source path")
 		return
 	}
 	if op == "write" {
-		body := req.Body
+		body := io.Reader(r.Body)
 		if body == nil {
 			body = bytes.NewReader(nil)
 		}
-		value, err := s.source.WriteStream(rawPath, body, headerValue(req.Headers, "x-kabiro-source-version"))
+		value, err := s.source.WriteStream(rawPath, body, r.Header.Get("X-Kabiro-Source-Version"))
 		if err != nil {
 			s.error(w, err)
 			return
@@ -89,7 +80,7 @@ func (s *Service) handleRaw(op string, req protocol.SourceRequest, w http.Respon
 	w.Header().Set("X-Kabiro-Source-Size", strconv.FormatInt(meta.Size, 10))
 	w.Header().Set("X-Kabiro-Source-Mtime", strconv.FormatInt(meta.Mtime, 10))
 	w.Header().Set("X-Kabiro-Source-Ctime", strconv.FormatInt(meta.Ctime, 10))
-	if inm := headerValue(req.Headers, "if-none-match"); inm != "" {
+	if inm := r.Header.Get("If-None-Match"); inm != "" {
 		for part := range strings.SplitSeq(inm, ",") {
 			if trimmed := strings.TrimPrefix(strings.TrimSpace(part), "W/"); trimmed == "*" || trimmed == etag {
 				w.WriteHeader(http.StatusNotModified)
@@ -103,34 +94,35 @@ func (s *Service) handleRaw(op string, req protocol.SourceRequest, w http.Respon
 	_, _ = io.CopyN(w, f, meta.Size)
 }
 
-func (s *Service) Handle(ctx context.Context, req protocol.SourceRequest, w http.ResponseWriter) {
+func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if s.revoked.Load() {
 		sourceError(w, http.StatusForbidden, "Source access is unavailable")
 		return
 	}
-	op, ok := strings.CutPrefix(req.Path, "/v1/workspaces/"+s.workspaceID+"/")
+	op, ok := strings.CutPrefix(r.URL.Path, "/v1/workspaces/"+s.workspaceID+"/")
 	if !ok {
 		sourceError(w, http.StatusNotFound, "Source operation is unavailable")
 		return
 	}
-	if op == "events" && req.Method == http.MethodGet {
+	if op == "events" && r.Method == http.MethodGet {
 		s.events(ctx, w)
 		return
 	}
-	if req.Method != http.MethodPost {
+	if r.Method != http.MethodPost {
 		sourceError(w, http.StatusMethodNotAllowed, "Source operation requires POST")
 		return
 	}
 	if op == "read" || op == "write" {
-		s.handleRaw(op, req, w)
+		s.handleRaw(op, r, w)
 		return
 	}
 	var body []byte
-	if req.Body != nil {
+	if r.Body != nil {
 		var rErr error
-		body, rErr = io.ReadAll(io.LimitReader(req.Body, (4<<20)+1))
+		body, rErr = io.ReadAll(io.LimitReader(r.Body, (4<<20)+1))
 		if rErr != nil || len(body) > 4<<20 {
 			sourceError(w, http.StatusBadRequest, "Invalid source request")
 			return

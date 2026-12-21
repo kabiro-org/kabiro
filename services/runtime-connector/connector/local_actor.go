@@ -67,7 +67,7 @@ func RunLocalActor(ctx context.Context, cfg LocalActorConfig) error {
 		{Name: "ide", Kind: "ide"},
 	}
 	resp.Assignment.SetNativeActorUID(cfg.ActorUID)
-	resp.Assignment.SetNativeSource(svc.Handle)
+	resp.Assignment.SetNativeSource(svc)
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return err

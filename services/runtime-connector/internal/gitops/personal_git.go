@@ -54,26 +54,24 @@ type personalGitStatus struct {
 	BaseFiles []PersonalGitFile `json:"baseFiles,omitempty"`
 }
 
-func personalGitOptions(workspace string, discardErr bool) (RunOptions, error) {
+func workspaceGitOptions(workspace string, discardErr bool) (RunOptions, error) {
 	metadata := filepath.Join(workspace, ".git")
 	if info, err := os.Lstat(metadata); err != nil || !info.IsDir() {
 		return RunOptions{}, errors.New("Workspace Git metadata is unavailable")
 	}
 	return RunOptions{
-		Workspace: workspace, Config: []string{"-c", "protocol.file.allow=never", "--git-dir=" + metadata, "--work-tree=" + workspace},
-		ExtraEnv: []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp", "GIT_REFLOG_ACTION=kabiro-personal-git"},
-		MaxBytes: 256 << 10, MaxBytesErr: errPersonalGitTooLarge, DiscardErr: discardErr, NoTrim: true,
+		Workspace: workspace,
+		Config:    []string{"-c", "protocol.file.allow=never", "-c", "http.followRedirects=false", "--git-dir=" + metadata, "--work-tree=" + workspace},
+		ExtraEnv:  []string{"GIT_REFLOG_ACTION=kabiro-personal-git"},
+		MaxBytes:  256 << 10, MaxBytesErr: errPersonalGitTooLarge, DiscardErr: discardErr, NoTrim: true,
 	}, nil
 }
 
-func ReadPorcelainStatus(ctx context.Context, workspace string, devUser bool) (PorcelainStatus, error) {
+func ReadPorcelainStatus(ctx context.Context, workspace string) (PorcelainStatus, error) {
 	status := PorcelainStatus{Files: []PersonalGitFile{}}
-	opts := RunOptions{Workspace: workspace, Config: []string{"-c", "protocol.file.allow=never"}, MaxBytes: 256 << 10, MaxBytesErr: errPersonalGitTooLarge, DiscardErr: true, NoTrim: true}
-	if devUser {
-		var err error
-		if opts, err = personalGitOptions(workspace, true); err != nil {
-			return status, err
-		}
+	opts, err := workspaceGitOptions(workspace, true)
+	if err != nil {
+		return status, err
 	}
 	const failMsg = "Git command failed. Check the working tree, branch and repository access"
 	raw, err := Run(ctx, opts, "--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all")
@@ -131,8 +129,8 @@ func ReadPorcelainStatus(ctx context.Context, workspace string, devUser bool) (P
 	return status, nil
 }
 
-func PersonalGitCommand(ctx context.Context, workspace string, args ...string) (string, error) {
-	opts, err := personalGitOptions(workspace, false)
+func runPersonalGit(ctx context.Context, workspace string, args ...string) (string, error) {
+	opts, err := workspaceGitOptions(workspace, false)
 	if err != nil {
 		return "", err
 	}
@@ -206,7 +204,7 @@ func isUntracked(files []PersonalGitFile, p string) bool {
 func enrichPersonalGitStatus(ctx context.Context, workspace string, status *personalGitStatus, baseSha string) {
 	var wg sync.WaitGroup
 	wg.Go(func() {
-		if raw, err := PersonalGitCommand(ctx, workspace, "for-each-ref", "--format=%(refname:short)", "refs/heads"); err == nil {
+		if raw, err := runPersonalGit(ctx, workspace, "for-each-ref", "--format=%(refname:short)", "refs/heads"); err == nil {
 			for line := range strings.SplitSeq(strings.TrimSpace(raw), "\n") {
 				if name := strings.TrimSpace(line); name != "" {
 					status.Branches = append(status.Branches, name)
@@ -216,7 +214,7 @@ func enrichPersonalGitStatus(ctx context.Context, workspace string, status *pers
 	})
 	if protocol.ValidCommitSHA(baseSha) {
 		wg.Go(func() {
-			if raw, err := PersonalGitCommand(ctx, workspace, "diff", "--name-status", "-z", baseSha, "HEAD"); err == nil {
+			if raw, err := runPersonalGit(ctx, workspace, "diff", "--name-status", "-z", baseSha, "HEAD"); err == nil {
 				parts := strings.Split(raw, "\x00")
 				for i := 0; i+1 < len(parts) && len(status.BaseFiles) < 1000; {
 					if parts[i] == "" {
@@ -260,9 +258,9 @@ func PersonalGit(ctx context.Context, assignment protocol.Assignment, message pr
 	ctx, cancel := context.WithTimeout(ctx, procutil.GitOperationTimeout)
 	defer cancel()
 	ws := assignment.WorkspaceFolder
-	git := func(args ...string) (string, error) { return PersonalGitCommand(ctx, ws, args...) }
+	git := func(args ...string) (string, error) { return runPersonalGit(ctx, ws, args...) }
 	readStatus := func() (personalGitStatus, error) {
-		p, err := ReadPorcelainStatus(ctx, ws, true)
+		p, err := ReadPorcelainStatus(ctx, ws)
 		return personalGitStatus{Head: p.Head, Branch: p.Branch, Files: p.Files}, err
 	}
 	var status personalGitStatus

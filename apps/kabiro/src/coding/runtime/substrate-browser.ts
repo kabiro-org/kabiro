@@ -4,21 +4,20 @@ import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
 import type { WorkspaceSpec } from "#db/schema";
 import { buildBrowserResultInput } from "#domain/agent-execution";
-import { resolveActorEgressRules } from "#domain/runtime";
+import { resolveActorEgressRules, RuntimeParentOperationError } from "#domain/runtime";
 import { systemContract } from "#domain/system-contract";
 import { type ComputeSize, computeTierResources } from "#domain/usage";
 import { timingSafeEqualString } from "../../agents/active-runs";
 import { reportFailure } from "../../platform/server/failure-log";
 import { admitComputeIn, policyIn } from "../../platform/usage/api";
 import { withRuntimeSingleflight } from "../../shared/singleflight";
-import { appRuntimeSocketContext, type RuntimeHub, RuntimeParentOperationError } from "./hub";
+import { appRuntimeSocketContext, type RuntimeHub } from "./hub";
 import { ensureAndResumeActor } from "./substrate";
 import {
   connectSubstrateBrowser,
   createBrowserHttpObserver,
   type SubstrateBrowserInstallation,
   type SubstrateBrowserOperation,
-  SubstrateBrowserOperationError,
   substrateBrowserInstallationSchema,
 } from "./substrate-browser-relay";
 import {
@@ -210,7 +209,7 @@ export function createSubstrateBrowsers(
         const { atespace, actorName, resources, apps, actorSelector } =
           await database.db.transaction((tx) => prepareSessionBinding(tx, scope));
         try {
-          const observer = createBrowserHttpObserver(apps);
+          const observer = createBrowserHttpObserver();
           const sessionToken = token(scope.id);
           const connectorParsed = new URL(installation.connectorURL);
           const appProxyOrigin = `${connectorParsed.protocol === "ws:" ? "http:" : "https:"}//${connectorParsed.host}`;
@@ -283,20 +282,11 @@ export function createSubstrateBrowsers(
           throw cause;
         }
       }),
-    async operation(
+    operation: (
       scope: BrowserExecutionScope,
       operation: SubstrateBrowserOperation,
       signal?: AbortSignal,
-    ) {
-      const live = requireLive(scope, operation.action);
-      try {
-        return await live.client.operation(operation, signal);
-      } catch (cause) {
-        if (cause instanceof SubstrateBrowserOperationError)
-          throw new RuntimeParentOperationError(cause.action, cause.message);
-        throw cause;
-      }
-    },
+    ) => requireLive(scope, operation.action).client.operation(operation, signal),
     openRecordingStream: (scope: BrowserExecutionScope, maxBytes: number, signal?: AbortSignal) =>
       requireLive(scope, "browser-recording-download").client.openRecordingStream(maxBytes, signal),
     downloadRecording: (scope: BrowserExecutionScope, maxBytes: number, signal?: AbortSignal) =>

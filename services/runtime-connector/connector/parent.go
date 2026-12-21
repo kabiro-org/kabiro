@@ -77,7 +77,7 @@ func readBrowserCheckoutContext(ctx context.Context, a protocol.Assignment, scop
 	if gitInfo, err := os.Lstat(filepath.Join(ws, ".git")); err != nil || (!gitInfo.IsDir() && !gitInfo.Mode().IsRegular()) {
 		return nil, errors.New("browser checkout root does not match the admitted Source")
 	}
-	status, err := gitops.ReadPorcelainStatus(ctx, ws, false)
+	status, err := gitops.ReadPorcelainStatus(ctx, ws)
 	if err != nil {
 		return nil, errors.New("browser checkout modification state is unavailable")
 	}

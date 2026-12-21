@@ -21,6 +21,8 @@ import (
 
 	"github.com/gorilla/websocket"
 	"golang.org/x/crypto/ssh"
+
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 const (
@@ -216,7 +218,7 @@ func (g *Gateway) dialChannel(ctx context.Context, token, subPath string, query 
 	if err != nil {
 		return nil, err
 	}
-	u.Path = strings.TrimSuffix(u.Path, "/stream") + subPath
+	u.Path = strings.TrimRight(u.Path, "/") + subPath
 	if len(query) > 0 {
 		u.RawQuery = query.Encode()
 	}
@@ -268,24 +270,6 @@ func (g *Gateway) handleConn(ctx context.Context, raw net.Conn, releaseHandshake
 	}
 }
 
-type sshExecOpen struct {
-	PTY       bool              `json:"pty"`
-	Term      string            `json:"term,omitempty"`
-	Cols      uint16            `json:"cols,omitempty"`
-	Rows      uint16            `json:"rows,omitempty"`
-	Command   string            `json:"command,omitempty"`
-	Subsystem string            `json:"subsystem,omitempty"`
-	Env       map[string]string `json:"env,omitempty"`
-}
-
-type sshExecControl struct {
-	Type string `json:"type"`
-	Cols uint16 `json:"cols,omitempty"`
-	Rows uint16 `json:"rows,omitempty"`
-	Code int    `json:"code,omitempty"`
-	Data string `json:"data,omitempty"`
-}
-
 func (g *Gateway) serveSession(ctx context.Context, token string, nc ssh.NewChannel) {
 	ch, reqs, err := nc.Accept()
 	if err != nil {
@@ -293,10 +277,10 @@ func (g *Gateway) serveSession(ctx context.Context, token string, nc ssh.NewChan
 	}
 	defer func() { _ = ch.Close() }()
 
-	open := sshExecOpen{Env: map[string]string{}}
+	open := protocol.SSHExecOpen{Env: map[string]string{}}
 	var ws *websocket.Conn
 	var writeMu sync.Mutex
-	sendText := func(v sshExecControl) {
+	sendText := func(v protocol.SSHExecControl) {
 		if ws == nil {
 			return
 		}
@@ -337,7 +321,7 @@ func (g *Gateway) serveSession(ctx context.Context, token string, nc ssh.NewChan
 						return
 					}
 				} else if mt == websocket.TextMessage {
-					var ctrl sshExecControl
+					var ctrl protocol.SSHExecControl
 					if json.Unmarshal(data, &ctrl) != nil {
 						continue
 					}
@@ -368,7 +352,7 @@ func (g *Gateway) serveSession(ctx context.Context, token string, nc ssh.NewChan
 				}
 				if rErr != nil {
 					if !open.PTY {
-						sendText(sshExecControl{Type: "eof"})
+						sendText(protocol.SSHExecControl{Type: "eof"})
 					}
 					return
 				}
@@ -409,7 +393,7 @@ func (g *Gateway) serveSession(ctx context.Context, token string, nc ssh.NewChan
 			var w struct{ Cols, Rows, Width, Height uint32 }
 			if ssh.Unmarshal(req.Payload, &w) == nil {
 				open.Cols, open.Rows = uint16(min(w.Cols, 65535)), uint16(min(w.Rows, 65535))
-				sendText(sshExecControl{Type: "resize", Cols: open.Cols, Rows: open.Rows})
+				sendText(protocol.SSHExecControl{Type: "resize", Cols: open.Cols, Rows: open.Rows})
 			}
 			_ = req.Reply(true, nil)
 		case "shell":
@@ -441,7 +425,7 @@ func (g *Gateway) serveDirectTCPIP(ctx context.Context, token string, nc ssh.New
 		OriginAddr string
 		OriginPort uint32
 	}
-	if ssh.Unmarshal(nc.ExtraData(), &p) != nil || (p.Host != "127.0.0.1" && p.Host != "localhost" && p.Host != "::1") || p.Port < 1 || p.Port > 65535 {
+	if ssh.Unmarshal(nc.ExtraData(), &p) != nil || !protocol.IsLoopbackHost(p.Host) || p.Port < 1 || p.Port > 65535 {
 		_ = nc.Reject(ssh.Prohibited, "only loopback forwarding is allowed")
 		return
 	}
@@ -468,7 +452,7 @@ func (g *Gateway) serveDirectTCPIP(ctx context.Context, token string, nc ssh.New
 				break
 			}
 			if mt == websocket.TextMessage {
-				var ctrl sshExecControl
+				var ctrl protocol.SSHExecControl
 				if json.Unmarshal(data, &ctrl) == nil && ctrl.Type == "eof" {
 					_ = ch.CloseWrite()
 					return

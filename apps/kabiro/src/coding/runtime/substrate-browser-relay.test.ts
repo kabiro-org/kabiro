@@ -3,11 +3,11 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { RuntimeParentOperationError } from "#domain/runtime";
 import {
   connectSubstrateBrowser,
   createBrowserHttpObserver,
   type SubstrateBrowserConfiguration,
-  SubstrateBrowserOperationError,
 } from "./substrate-browser-relay";
 
 const uuid = () => crypto.randomUUID();
@@ -121,7 +121,7 @@ test("connectSubstrateBrowser dispatches HTTP operations, streams recordings, an
         generation: 1,
         data: "{}",
       }),
-    ).rejects.toBeInstanceOf(SubstrateBrowserOperationError);
+    ).rejects.toBeInstanceOf(RuntimeParentOperationError);
     expect((await client.downloadRecording(64)).byteLength).toBe(7);
     await expect(client.downloadRecording(4)).rejects.toThrow("exceeds its bound");
     expect(opCalls).toBe(2);

@@ -7,7 +7,6 @@ import { waitAbortable } from "../../shared/event-stream";
 import { createHeartbeatStream } from "../orchestrator/response-stream";
 import type { ActivityEvent, AgentView } from "./contracts";
 import type { createAgentController } from "./controller";
-import { navigationMessages } from "./message-projection";
 import { createActivityWake } from "./opencode-adapter";
 
 type ActivityStreamOptions<T, A> = {
@@ -110,8 +109,6 @@ export function createAgentService({
     "get" | "start" | "stop" | "prompt" | "subscribeActivity"
   >;
 }) {
-  const project = (v: Awaited<ReturnType<typeof controller.get>>, dev: boolean) =>
-    ({ ...v, messages: navigationMessages(v.messages, dev) }) as AgentView;
   const auth = async (userID: string, changeID: string, requireDev = false) => {
     const { access } = await requireChangeAccessIn(database.db, userID, changeID);
     if (requireDev && !access.develop)
@@ -123,10 +120,7 @@ export function createAgentService({
     changeID: string,
     requireDev: boolean,
     fn: (dev: boolean) => Promise<Awaited<ReturnType<typeof controller.get>>>,
-  ) => {
-    const dev = await auth(userID, changeID, requireDev);
-    return project(await fn(dev), dev);
-  };
+  ): Promise<AgentView> => (await fn(await auth(userID, changeID, requireDev))) as AgentView;
   return {
     get: (userID: string, changeID: string, history = true) =>
       run(userID, changeID, false, (d) => controller.get(changeID, undefined, history, d)),
@@ -140,7 +134,7 @@ export function createAgentService({
       const dev = await auth(userID, changeID);
       return agentActivityStream({
         signal,
-        read: async () => project(await controller.get(changeID, undefined, true, dev), dev),
+        read: async () => (await controller.get(changeID, undefined, true, dev)) as AgentView,
         subscribe: async (notify) => controller.subscribeActivity(changeID, notify),
       });
     },
@@ -149,7 +143,7 @@ export function createAgentService({
         controller.start(changeID, userID, input.commandId, input.codingReasoning),
       ),
     stop: (userID: string, changeID: string) =>
-      run(userID, changeID, false, () => controller.stop(changeID)),
+      run(userID, changeID, false, (d) => controller.stop(changeID, d)),
     prompt: (userID: string, changeID: string, input: z.output<typeof changeAgentPromptInput>) =>
       run(userID, changeID, true, () =>
         controller.prompt(changeID, input.text, userID, input.commandId, false),

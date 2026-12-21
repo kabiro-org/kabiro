@@ -5,7 +5,6 @@ import type { DbExecutor } from "#db/client";
 import { runtimeIdentity } from "#domain/runtime";
 import { type ComputeSize, computeTierResources, type ExecutionPolicy } from "#domain/usage";
 import {
-  createPersistentSubstrateControl,
   createSubstrateControl,
   nativeRuntime,
   routerURLSchema,
@@ -189,7 +188,7 @@ export function cachedPersistentControl(
   const key = `${connection.bridge}\0${connection.endpoint}\0${connection.tokenFile}\0${connection.caFile}`;
   let client = persistentControlCache.get(key);
   if (!client) {
-    client = createSubstrateControl(createPersistentSubstrateControl(connection));
+    client = createSubstrateControl(connection);
     persistentControlCache.set(key, client);
   }
   return client;

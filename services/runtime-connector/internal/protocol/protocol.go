@@ -110,6 +110,28 @@ type CommandView struct {
 	OutputLost  bool   `json:"outputLost"`
 }
 
+type SSHExecOpen struct {
+	PTY       bool              `json:"pty"`
+	Term      string            `json:"term,omitempty"`
+	Cols      uint16            `json:"cols,omitempty"`
+	Rows      uint16            `json:"rows,omitempty"`
+	Command   string            `json:"command,omitempty"`
+	Subsystem string            `json:"subsystem,omitempty"`
+	Env       map[string]string `json:"env,omitempty"`
+}
+
+type SSHExecControl struct {
+	Type string `json:"type"`
+	Cols uint16 `json:"cols,omitempty"`
+	Rows uint16 `json:"rows,omitempty"`
+	Code int    `json:"code,omitempty"`
+	Data string `json:"data,omitempty"`
+}
+
+func IsLoopbackHost(host string) bool {
+	return host == "127.0.0.1" || host == "localhost" || host == "::1"
+}
+
 func ErrorText(err error) string {
 	if err == nil {
 		return ""

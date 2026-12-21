@@ -441,9 +441,13 @@ export async function shipWorkspaceToReview(
 export function createPersonalCoding(
   database: Database,
   hub: Pick<RuntimeHub, "connected" | "request" | "parentOperation">,
+  deps?: {
+    modelSettings?: ReturnType<typeof createModelSettingsController>;
+    git?: ReturnType<typeof createPersonalGit>;
+  },
 ) {
-  const modelSettings = createModelSettingsController(database);
-  const git = createPersonalGit(database, hub);
+  const modelSettings = deps?.modelSettings ?? createModelSettingsController(database);
+  const git = deps?.git ?? createPersonalGit(database, hub);
   const usage = createRecordedOpenCodeUsage(database);
   const clientFor = (attemptID: string) => createAttemptOpenCodeClient(hub, attemptID);
   const newId = (p: "ses" | "msg") => `${p}_${crypto.randomUUID().replaceAll("-", "")}`;

@@ -19,26 +19,8 @@ import (
 	"github.com/gorilla/websocket"
 
 	"kabiro.dev/services/runtime-connector/internal/procutil"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
-
-// Single-SSH session WebSocket (PTY shell, non-PTY exec, env, resize, stderr, exit-status, sftp).
-type sshExecOpen struct {
-	PTY       bool              `json:"pty"`
-	Term      string            `json:"term,omitempty"`
-	Cols      uint16            `json:"cols,omitempty"`
-	Rows      uint16            `json:"rows,omitempty"`
-	Command   string            `json:"command,omitempty"`
-	Subsystem string            `json:"subsystem,omitempty"`
-	Env       map[string]string `json:"env,omitempty"`
-}
-
-type sshExecControl struct {
-	Type string `json:"type"`
-	Cols uint16 `json:"cols,omitempty"`
-	Rows uint16 `json:"rows,omitempty"`
-	Code int    `json:"code,omitempty"`
-	Data string `json:"data,omitempty"`
-}
 
 func filterClientEnv(raw map[string]string) map[string]string {
 	out := map[string]string{}
@@ -88,7 +70,7 @@ func (s *actorServer) serveSSHExec(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = conn.SetReadDeadline(time.Time{})
-	var open sshExecOpen
+	var open protocol.SSHExecOpen
 	if json.Unmarshal(raw, &open) != nil {
 		return
 	}
@@ -112,7 +94,7 @@ func (s *actorServer) serveSSHExec(w http.ResponseWriter, r *http.Request) {
 	safeEnv := filterClientEnv(open.Env)
 
 	var writeMu sync.Mutex
-	sendText := func(v sshExecControl) {
+	sendText := func(v protocol.SSHExecControl) {
 		b, _ := json.Marshal(v)
 		writeMu.Lock()
 		_ = conn.SetWriteDeadline(time.Now().Add(actorWSWriteTimeout))
@@ -146,7 +128,7 @@ func (s *actorServer) serveSSHExec(w http.ResponseWriter, r *http.Request) {
 		}
 		ptyFile, err := procutil.StartWorkspacePTY(cmd, s.assignment.WorkspaceFolder, s.assignment.RuntimeEnvironment, safeEnv, term, pty.Winsize{Rows: rows, Cols: cols})
 		if err != nil {
-			sendText(sshExecControl{Type: "exit", Code: 1})
+			sendText(protocol.SSHExecControl{Type: "exit", Code: 1})
 			sendClose()
 			return
 		}
@@ -173,7 +155,7 @@ func (s *actorServer) serveSSHExec(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				if mt == websocket.TextMessage {
-					var ctrl sshExecControl
+					var ctrl protocol.SSHExecControl
 					if json.Unmarshal(data, &ctrl) == nil && ctrl.Type == "resize" && ctrl.Cols >= 2 && ctrl.Rows >= 1 {
 						_ = pty.Setsize(ptyFile, &pty.Winsize{Cols: ctrl.Cols, Rows: ctrl.Rows})
 					}
@@ -192,7 +174,7 @@ func (s *actorServer) serveSSHExec(w http.ResponseWriter, r *http.Request) {
 			<-doneRead
 		}
 		_ = ptyFile.Close()
-		sendText(sshExecControl{Type: "exit", Code: exitStatusCode(waitErr)})
+		sendText(protocol.SSHExecControl{Type: "exit", Code: exitStatusCode(waitErr)})
 		sendClose()
 		return
 	}
@@ -203,24 +185,24 @@ func (s *actorServer) serveSSHExec(w http.ResponseWriter, r *http.Request) {
 	procutil.PrepareAssignedProcess(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		sendText(sshExecControl{Type: "exit", Code: 1})
+		sendText(protocol.SSHExecControl{Type: "exit", Code: 1})
 		sendClose()
 		return
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		sendText(sshExecControl{Type: "exit", Code: 1})
+		sendText(protocol.SSHExecControl{Type: "exit", Code: 1})
 		sendClose()
 		return
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
-		sendText(sshExecControl{Type: "exit", Code: 1})
+		sendText(protocol.SSHExecControl{Type: "exit", Code: 1})
 		sendClose()
 		return
 	}
 	if err = cmd.Start(); err != nil {
-		sendText(sshExecControl{Type: "exit", Code: 1})
+		sendText(protocol.SSHExecControl{Type: "exit", Code: 1})
 		sendClose()
 		return
 	}
@@ -242,7 +224,7 @@ func (s *actorServer) serveSSHExec(w http.ResponseWriter, r *http.Request) {
 		for {
 			n, rErr := stderr.Read(buf)
 			if n > 0 {
-				sendText(sshExecControl{Type: "stderr", Data: base64.StdEncoding.EncodeToString(buf[:n])})
+				sendText(protocol.SSHExecControl{Type: "stderr", Data: base64.StdEncoding.EncodeToString(buf[:n])})
 			}
 			if rErr != nil {
 				break
@@ -265,7 +247,7 @@ func (s *actorServer) serveSSHExec(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if mt == websocket.TextMessage {
-				var ctrl sshExecControl
+				var ctrl protocol.SSHExecControl
 				if json.Unmarshal(data, &ctrl) == nil && ctrl.Type == "eof" {
 					closeStdin()
 				}
@@ -279,7 +261,7 @@ func (s *actorServer) serveSSHExec(w http.ResponseWriter, r *http.Request) {
 	// Per os/exec docs: drain stdout/stderr pipes BEFORE calling cmd.Wait().
 	wg.Wait()
 	waitErr := cmd.Wait()
-	sendText(sshExecControl{Type: "exit", Code: exitStatusCode(waitErr)})
+	sendText(protocol.SSHExecControl{Type: "exit", Code: exitStatusCode(waitErr)})
 	sendClose()
 }
 
@@ -309,7 +291,7 @@ func (s *actorServer) serveSSHTCP(w http.ResponseWriter, r *http.Request) {
 	}
 	host := r.URL.Query().Get("host")
 	port, err := strconv.Atoi(r.URL.Query().Get("port"))
-	if (host != "127.0.0.1" && host != "localhost" && host != "::1") || err != nil || port < 1 || port > 65535 {
+	if !protocol.IsLoopbackHost(host) || err != nil || port < 1 || port > 65535 {
 		http.Error(w, "only loopback forwarding is allowed", http.StatusForbidden)
 		return
 	}
@@ -368,7 +350,7 @@ func (s *actorServer) serveSSHTCP(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		if mt == websocket.TextMessage {
-			var ctrl sshExecControl
+			var ctrl protocol.SSHExecControl
 			if json.Unmarshal(data, &ctrl) == nil && ctrl.Type == "eof" {
 				if tc, ok := tcpConn.(*net.TCPConn); ok {
 					_ = tc.CloseWrite()

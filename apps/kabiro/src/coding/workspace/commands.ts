@@ -109,11 +109,15 @@ export function createWorkspaceCommands(
 
   async function sendToHub(record: CommandRecord, action: string, data: unknown, write: boolean) {
     if (write && closing) throw new CommandError("unavailable", "Kabiro is stopping");
-    const response = await hub.childRequest(record.attemptID, {
-      operationId: crypto.randomUUID(),
-      action,
-      data: JSON.stringify(data),
-    });
+    const { data: response } = await hub.parentOperation(
+      record.attemptID,
+      {
+        operationId: crypto.randomUUID(),
+        action,
+        data: JSON.stringify(data),
+      },
+      20_000,
+    );
     if (!response) throw new CommandError("unavailable", "Native command outcome is unconfirmed");
     const checked = parseNative(response);
     if (!checked)

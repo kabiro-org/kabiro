@@ -1004,14 +1004,14 @@ export function createAgentController(
           return { modelId, ...(modelConnection && { modelConnection }) };
         }),
       ),
-    async stop(changeID: string) {
+    async stop(changeID: string, includeNav = true) {
       const active = activeRuns.byChange(changeID);
       if (active) pendingIntents.delete(active.id);
       const stoppedRun = await stop.persist(changeID);
       notifyActivity(changeID);
       await browser?.closeChange(changeID);
       await stop.confirm(changeID, stoppedRun).catch(() => {});
-      return getView(changeID);
+      return getView(changeID, undefined, true, includeNav);
     },
     get: getView,
   };

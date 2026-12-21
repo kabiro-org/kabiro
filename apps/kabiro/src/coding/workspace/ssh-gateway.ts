@@ -256,7 +256,7 @@ export function createWorkspaceSSHGateway(services: {
       const configJSON = JSON.stringify({
         listenAddr: `${options.listenHost ?? "0.0.0.0"}:${options.listenPort}`,
         authorizeURL: `http://127.0.0.1:${options.httpPort}/internal/ssh-gateway/authorize`,
-        streamURL: `ws://127.0.0.1:${options.httpPort}/internal/ssh-gateway/stream`,
+        streamURL: `ws://127.0.0.1:${options.httpPort}/internal/ssh-gateway`,
         secret: gatewaySecret,
         hostKeySeed: createHmac("sha256", seed)
           .update("kabiro-ssh-gateway-host-key-v1")

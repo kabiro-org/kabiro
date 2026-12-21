@@ -273,15 +273,21 @@ func TestNativeBrowserUpstreamProxyAndConfinement(t *testing.T) {
 	infra := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { escaped.Add(1) }))
 	defer infra.Close()
 	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/escape" {
+		if r.Header.Get("X-Kabiro-Browser-Token") != "tok-1" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path == "/web/escape" {
 			http.Redirect(w, r, infra.URL+"/secret", http.StatusFound)
 		} else {
 			_, _ = io.WriteString(w, r.URL.RequestURI())
 		}
 	}))
 	defer app.Close()
+	upstream, err := newBrowserAppUpstream(app.URL, "tok-1", "")
+	testutil.Must(t, err)
 	revCtx, revCancel := context.WithCancel(context.Background())
-	pProxy, err := newBrowserAppProxy(revCtx, []protocol.Channel{{Name: "web", Kind: "app", Target: app.URL}}, nil)
+	pProxy, err := newBrowserAppProxy(revCtx, []protocol.Channel{{Name: "web", Kind: "app", Target: app.URL}}, upstream)
 	testutil.Must(t, err)
 	defer pProxy.close()
 	pSrv := httptest.NewServer(pProxy)
@@ -303,7 +309,8 @@ func TestNativeBrowserUpstreamProxyAndConfinement(t *testing.T) {
 		}
 		return out
 	}
-	_, e8 := newBrowserAppProxy(context.Background(), makeApps(browserMaxApps), nil)
-	_, e9 := newBrowserAppProxy(context.Background(), makeApps(browserMaxApps+1), nil)
-	testutil.Check(t, rEsc.StatusCode == 403 && escaped.Load() == 0 && recDeny.Code == 403 && recGone.Code == 410 && e8 == nil && e9 != nil, "proxy")
+	_, e8 := newBrowserAppProxy(context.Background(), makeApps(browserMaxApps), upstream)
+	_, e9 := newBrowserAppProxy(context.Background(), makeApps(browserMaxApps+1), upstream)
+	_, eNil := newBrowserAppProxy(context.Background(), makeApps(1), nil)
+	testutil.Check(t, rEsc.StatusCode == 403 && escaped.Load() == 0 && recDeny.Code == 403 && recGone.Code == 410 && e8 == nil && e9 != nil && eNil != nil, "proxy")
 }

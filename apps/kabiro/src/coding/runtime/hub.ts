@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import type { ServerWebSocket } from "bun";
+import { RuntimeParentOperationError } from "#domain/runtime";
 import { timingSafeEqualString } from "../../agents/active-runs";
 import { kabiroRequestURL } from "../../platform/server/http";
 import {
@@ -14,16 +15,7 @@ import {
 } from "./app-headers";
 import { SUBSTRATE_CONTROL_DEFAULTS } from "./substrate-control";
 
-export { appRuntimeHeaders, appRuntimeSocketContext, scopeAppCookies };
-
-export class RuntimeParentOperationError extends Error {
-  constructor(
-    readonly action: string,
-    message: string,
-  ) {
-    super(message);
-  }
-}
+export { appRuntimeHeaders, appRuntimeSocketContext, RuntimeParentOperationError, scopeAppCookies };
 
 export type RuntimeSocketData = {
   kind: "browser";
@@ -843,16 +835,6 @@ export class RuntimeHub {
       ...(parsed.data !== undefined ? { data: parsed.data } : {}),
     };
   }
-
-  childRequest = (id: string, op: Record<string, string>, timeoutMS = 20_000) =>
-    this.parentOperation(
-      id,
-      { operationId: crypto.randomUUID(), action: op["action"] ?? "", ...op },
-      timeoutMS,
-    ).then((r) => r.data);
-
-  childOperation = (id: string, op: Record<string, string>) =>
-    this.childRequest(id, op).then(() => {});
 
   #wsPath(channel: string, rawPath: string) {
     const clean = assertSafeChannelAndPath(channel, rawPath);

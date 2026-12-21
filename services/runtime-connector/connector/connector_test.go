@@ -58,7 +58,7 @@ func TestActorServerHTTPChannelsSourceSSEOperationsAndTerminal(t *testing.T) {
 		{Name: "app", Kind: "app", Target: appSrv.URL},
 		{Name: "ide", Kind: "ide"},
 	}
-	a.SetNativeSource(svc.Handle)
+	a.SetNativeSource(svc)
 
 	const tok = "actor-secret-token"
 	handler, cleanup := NewActorHandler(ctx, a, tok)

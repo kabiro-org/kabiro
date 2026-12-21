@@ -8,7 +8,7 @@ import { personalWorkspaceIdentity } from "#domain/digests";
 import { runtimeIdentity } from "#domain/runtime";
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-config";
 import {
-  createPersistentSubstrateControl,
+  createSubstrateControl,
   nativeRuntime,
   nativeRuntimeArchitecture,
   SubstrateRPCError,
@@ -75,7 +75,7 @@ test("fresh Workspace through authenticated KabiroApplication: native provisioni
   if (!port) throw new Error("Listener address missing");
   const base = `http://127.0.0.1:${port}`;
   const connBase = { bridge: live.bridge, endpoint: live.endpoint, caFile: live.caFile };
-  const editor = createPersistentSubstrateControl({ ...connBase, tokenFile: live.tokenFile });
+  const editor = createSubstrateControl({ ...connBase, tokenFile: live.tokenFile }).call;
   const atespace = `proj-${projectID.replaceAll("-", "")}`;
   const cfgFile = `${live.directory}/workspaces-config-${projectID}.json`;
   const installation: SubstrateInstallationConfiguration = {

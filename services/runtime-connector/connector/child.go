@@ -358,25 +358,7 @@ func (s *actorServer) serveSource(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "source channel unavailable", http.StatusNotFound)
 		return
 	}
-	subPath := strings.TrimPrefix(r.URL.Path, "/source")
-	if subPath == "" {
-		subPath = "/"
-	}
-	if r.URL.RawQuery != "" {
-		subPath += "?" + r.URL.RawQuery
-	}
-	headers := make(map[string]string, len(r.Header))
-	for k, vals := range r.Header {
-		if len(vals) > 0 {
-			headers[strings.ToLower(k)] = vals[0]
-		}
-	}
-	handler(r.Context(), protocol.SourceRequest{
-		Method:  r.Method,
-		Path:    subPath,
-		Headers: headers,
-		Body:    r.Body,
-	}, w)
+	http.StripPrefix("/source", handler).ServeHTTP(w, r)
 }
 
 func stripInternalHeaders(h http.Header) {

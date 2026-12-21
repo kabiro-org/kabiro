@@ -346,18 +346,6 @@ function persistentBridgeFor(path: string) {
   return instance;
 }
 
-/**
- * Multiplexes Substrate control-plane RPCs over a single persistent
- * `kabiro-substrate-control` process with pooled HTTP/2 gRPC channels.
- */
-export function createPersistentSubstrateControl(
-  configuration: SubstrateConnection,
-): SubstrateCall {
-  const { bridge, ...connection } = substrateConnection.parse(configuration);
-  return (method, request, options) =>
-    persistentBridgeFor(bridge).call(connection, method, request, options);
-}
-
 export const nativeRuntime = z.object({
   sandboxClass: z.enum(["gvisor", "microvm"]),
   version: z.object({
@@ -557,7 +545,17 @@ async function optimisticDelete<T extends { metadata?: { uid?: unknown; version?
   }
 }
 
-export function createSubstrateControl(call: SubstrateCall): SubstrateControl {
+export function createSubstrateControl(
+  input: SubstrateCall | SubstrateConnection,
+): SubstrateControl {
+  const call: SubstrateCall =
+    typeof input === "function"
+      ? input
+      : (() => {
+          const { bridge, ...connection } = substrateConnection.parse(input);
+          return (method, request, options) =>
+            persistentBridgeFor(bridge).call(connection, method, request, options);
+        })();
   return {
     call,
     async ensureAtespace(name, editorPrincipal, options) {

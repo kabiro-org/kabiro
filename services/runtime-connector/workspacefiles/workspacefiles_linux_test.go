@@ -18,7 +18,6 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"kabiro.dev/services/runtime-connector/internal/protocol"
 	"kabiro.dev/services/runtime-connector/internal/testutil"
 )
 
@@ -125,7 +124,11 @@ func TestSourceCASConfinementHTTPWatchSearchAndInit(t *testing.T) {
 	t.Cleanup(svc.Revoke)
 	req := func(ws, op string, hdrs map[string]string, body []byte, want int) *httptest.ResponseRecorder {
 		r := httptest.NewRecorder()
-		svc.Handle(context.Background(), protocol.SourceRequest{Method: http.MethodPost, Path: "/v1/workspaces/" + ws + "/" + op, Headers: hdrs, Body: bytes.NewReader(body)}, r)
+		httpReq := httptest.NewRequest(http.MethodPost, "/v1/workspaces/"+ws+"/"+op, bytes.NewReader(body))
+		for k, v := range hdrs {
+			httpReq.Header.Set(k, v)
+		}
+		svc.ServeHTTP(r, httpReq)
 		testutil.Checkf(t, r.Code == want, "%s got %d want %d", op, r.Code, want)
 		return r
 	}

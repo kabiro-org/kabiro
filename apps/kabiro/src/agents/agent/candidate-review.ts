@@ -12,6 +12,7 @@ import {
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { CommandError } from "../../shared/command-error";
+import { runBounded } from "../../shared/run-bounded";
 import { activeRuns } from "../active-runs";
 import { truncateUtf8 } from "./message-projection";
 
@@ -100,6 +101,7 @@ export function createCandidateReviewController(
   forge?: ReturnType<typeof createForgejoClient>,
 ) {
   const metaCache = new Map<string, StaticMeta>();
+  const treeCache = new Map<string, { files: Inventory; byPath: Map<string, Inventory[number]> }>();
   const reqForge = () => {
     if (!forge) throw new CommandError("unavailable", "Review repository reader is not configured");
     return forge;
@@ -117,8 +119,18 @@ export function createCandidateReviewController(
     };
     const sha = rev in map ? map[rev] : rev;
     if (!sha) throw new CommandError("conflict", "This review has no previous candidate");
-    const files: Inventory = await reqForge().listFiles(repoOf(scope), sha);
-    return { sha, files, byPath: new Map(files.map((f) => [f.path, f])) };
+    const cacheKey = `${scope.repositoryURL}\0${sha}`;
+    let cached = treeCache.get(cacheKey);
+    if (!cached) {
+      const files: Inventory = await reqForge().listFiles(repoOf(scope), sha);
+      cached = { files, byPath: new Map(files.map((f) => [f.path, f])) };
+      if (treeCache.size >= 64) {
+        const oldest = treeCache.keys().next().value;
+        if (oldest !== undefined) treeCache.delete(oldest);
+      }
+      treeCache.set(cacheKey, cached);
+    }
+    return { sha, files: cached.files, byPath: cached.byPath };
   };
   const readSource = async (
     scope: ReviewScope,
@@ -172,15 +184,19 @@ export function createCandidateReviewController(
       [],
       [],
     ];
+    const fetched: Array<string | null> = new Array(slice.length).fill(null);
+    await runBounded(
+      slice.map((f, i) => ({ f, i })),
+      5,
+      async ({ f, i }) => {
+        if (f.size <= MAX_FILE_BYTES) fetched[i] = await reqForge().getFile(repo, f.path, rev.sha);
+      },
+    );
     for (let i = 0; i < slice.length && matches.length < 100; i++) {
       const f = slice[i];
       if (!f) break;
-      if (f.size > MAX_FILE_BYTES) {
-        skipped.push(f.path);
-        continue;
-      }
-      const content = await reqForge().getFile(repo, f.path, rev.sha);
-      if (content.includes("\0")) skipped.push(f.path);
+      const content = fetched[i];
+      if (content === null || content === undefined || content.includes("\0")) skipped.push(f.path);
       else scanLines(f.path, content, q, i === 0 ? startLine - 1 : 0, matches);
     }
     return {

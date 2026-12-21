@@ -204,11 +204,15 @@ async function runProcessAction(
     if (!healthPath) throw new Error("Declared App readiness is unavailable");
   }
   options?.signal?.throwIfAborted();
-  await hub.childRequest(attemptID, {
-    operationId: crypto.randomUUID(),
-    action: `process-${action}`,
-    process,
-  });
+  await hub.parentOperation(
+    attemptID,
+    {
+      operationId: crypto.randomUUID(),
+      action: `process-${action}`,
+      process,
+    },
+    20_000,
+  );
   if (healthPath) {
     const path = healthPath;
     const deadline = performance.now() + nativeLifecycleWindowMS;
@@ -422,11 +426,15 @@ export function createRuntimeController(
     async closeTerminal(attemptID: string, terminalID: string) {
       await requireReadyWorkspaceAttempt(database, attemptID);
       if (!/^[a-zA-Z0-9_-]{1,64}$/.test(terminalID)) throw new Error("Terminal session is invalid");
-      await hub.childOperation(attemptID, {
-        operationId: crypto.randomUUID(),
-        action: "terminal-close",
-        terminalId: terminalID,
-      });
+      await hub.parentOperation(
+        attemptID,
+        {
+          operationId: crypto.randomUUID(),
+          action: "terminal-close",
+          terminalId: terminalID,
+        },
+        20_000,
+      );
       return { closed: true };
     },
     status: createStatusObserver(database, hub, (id) => lifecycle.recoverAttempt(id)),

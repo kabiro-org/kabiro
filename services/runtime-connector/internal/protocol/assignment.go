@@ -1,10 +1,8 @@
 package protocol
 
 import (
-	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -13,15 +11,6 @@ import (
 	"regexp"
 	"strings"
 )
-
-type SourceRequest struct {
-	Method  string
-	Path    string
-	Headers map[string]string
-	Body    io.Reader
-}
-
-type SourceHandler func(ctx context.Context, req SourceRequest, w http.ResponseWriter)
 
 const AssignmentVersion = 1
 
@@ -79,13 +68,13 @@ type Assignment struct {
 	EnvironmentVersion *uint64           `json:"environmentVersion,omitempty"`
 	RuntimeEnvironment map[string]string `json:"-"`
 	nativeActorUID     string
-	nativeSource       SourceHandler
+	nativeSource       http.Handler
 }
 
-func (a Assignment) NativeActorUID() string           { return a.nativeActorUID }
-func (a *Assignment) SetNativeActorUID(u string)      { a.nativeActorUID = u }
-func (a Assignment) NativeSource() SourceHandler      { return a.nativeSource }
-func (a *Assignment) SetNativeSource(h SourceHandler) { a.nativeSource = h }
+func (a Assignment) NativeActorUID() string         { return a.nativeActorUID }
+func (a *Assignment) SetNativeActorUID(u string)    { a.nativeActorUID = u }
+func (a Assignment) NativeSource() http.Handler     { return a.nativeSource }
+func (a *Assignment) SetNativeSource(h http.Handler) { a.nativeSource = h }
 
 type Channel struct {
 	Name       string `json:"name"`

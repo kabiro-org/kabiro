@@ -33,8 +33,8 @@ var (
 )
 
 type browserAppRoute struct {
-	app, origin  string
-	target, dial url.URL
+	app, origin string
+	target      url.URL
 }
 
 type browserAppUpstream struct {
@@ -75,24 +75,14 @@ func newBrowserAppUpstream(rawBaseURL, token, caPEM string) (*browserAppUpstream
 type browserAppProxy struct {
 	authority context.Context
 	routes    map[string]browserAppRoute
-	transport http.RoundTripper
 	upstream  *browserAppUpstream
 }
 
 func newBrowserAppProxy(authority context.Context, channels []protocol.Channel, upstream *browserAppUpstream) (*browserAppProxy, error) {
-	var transport http.RoundTripper
-	if upstream != nil {
-		transport = upstream.transport
-	} else {
-		transport = &http.Transport{
-			Proxy:                 nil,
-			DialContext:           (&net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-			ResponseHeaderTimeout: 20 * time.Second,
-			MaxIdleConns:          16,
-			IdleConnTimeout:       30 * time.Second,
-		}
+	if upstream == nil {
+		return nil, errors.New("browser App upstream proxy is required")
 	}
-	proxy := &browserAppProxy{authority: authority, routes: map[string]browserAppRoute{}, transport: transport, upstream: upstream}
+	proxy := &browserAppProxy{authority: authority, routes: map[string]browserAppRoute{}, upstream: upstream}
 	apps := 0
 	for _, ch := range channels {
 		if ch.Kind != "app" {
@@ -104,8 +94,7 @@ func newBrowserAppProxy(authority context.Context, channels []protocol.Channel, 
 		}
 		apps++
 		origin := "http://" + ch.Name + ".kabiro.invalid"
-		route := browserAppRoute{app: ch.Name, origin: origin, target: *target, dial: *target}
-		route.dial.Host = net.JoinHostPort("127.0.0.1", target.Port())
+		route := browserAppRoute{app: ch.Name, origin: origin, target: *target}
 		for _, key := range []string{origin, browserOrigin(target)} {
 			if _, exists := proxy.routes[key]; exists {
 				return nil, errors.New("browser App origins must be unique")
@@ -159,7 +148,7 @@ func (proxy *browserAppProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, errBrowserTargetDenied.Error(), http.StatusForbidden)
 		return
 	}
-	if proxy.upstream != nil && websocket.IsWebSocketUpgrade(r) {
+	if websocket.IsWebSocketUpgrade(r) {
 		proxy.serveAppSocket(w, r, route.app)
 		return
 	}
@@ -190,18 +179,14 @@ func (proxy *browserAppProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	outURL := *r.URL
-	if proxy.upstream != nil {
-		outURL.Scheme = proxy.upstream.baseURL.Scheme
-		outURL.Host = proxy.upstream.baseURL.Host
-		suffix := r.URL.Path
-		if !strings.HasPrefix(suffix, "/") {
-			suffix = "/" + suffix
-		}
-		outURL.Path = proxy.upstream.baseURL.Path + "/" + route.app + suffix
-		outURL.RawPath = ""
-	} else {
-		outURL.Scheme, outURL.Host = route.dial.Scheme, route.dial.Host
+	outURL.Scheme = proxy.upstream.baseURL.Scheme
+	outURL.Host = proxy.upstream.baseURL.Host
+	suffix := r.URL.Path
+	if !strings.HasPrefix(suffix, "/") {
+		suffix = "/" + suffix
 	}
+	outURL.Path = proxy.upstream.baseURL.Path + "/" + route.app + suffix
+	outURL.RawPath = ""
 	outReq, err := http.NewRequestWithContext(ctx, r.Method, outURL.String(), bytes.NewReader(body))
 	if err != nil {
 		http.Error(w, "declared App unavailable", http.StatusServiceUnavailable)
@@ -211,17 +196,13 @@ func (proxy *browserAppProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	outReq.Header = r.Header.Clone()
 	outReq.Header.Del("Proxy-Authorization")
 	outReq.Header.Del("Proxy-Connection")
-	if proxy.upstream != nil {
-		outReq.Header.Set("X-Kabiro-Browser-Token", proxy.upstream.token)
-	} else {
-		outReq.Host = route.target.Host
-	}
+	outReq.Header.Set("X-Kabiro-Browser-Token", proxy.upstream.token)
 	if origin, err := url.Parse(r.Header.Get("Origin")); err == nil {
 		if originRoute, ok := proxy.route(origin); ok {
 			outReq.Header.Set("Origin", browserOrigin(&originRoute.target))
 		}
 	}
-	resp, err := proxy.transport.RoundTrip(outReq)
+	resp, err := proxy.upstream.transport.RoundTrip(outReq)
 	if err != nil {
 		if proxy.authority.Err() != nil {
 			http.Error(w, errBrowserAuthorityEnded.Error(), http.StatusGone)
@@ -316,7 +297,5 @@ func (proxy *browserAppProxy) serveAppSocket(w http.ResponseWriter, r *http.Requ
 }
 
 func (proxy *browserAppProxy) close() {
-	if closer, ok := proxy.transport.(interface{ CloseIdleConnections() }); ok {
-		closer.CloseIdleConnections()
-	}
+	proxy.upstream.transport.CloseIdleConnections()
 }

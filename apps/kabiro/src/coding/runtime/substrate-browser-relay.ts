@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
+import { RuntimeParentOperationError } from "#domain/runtime";
 import { routerURLSchema } from "./substrate-control";
 import { substrateDigestImageSchema } from "./substrate-project-template";
 
@@ -9,15 +10,6 @@ const [HTTP_HISTORY_SIZE, HTTP_PAGE_SIZE, HTTP_PAGE_MAX_BYTES] = [64, 8, 24 << 1
 const ALLOWED_HTTP_METHODS = new Set(["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"]);
 const HTTP_LIMITS_NOTICE =
   "Ephemeral proxied HTTP responses only. Counts and metadata exclude cookie values, credentials, and bodies. Truncated history is unknown.";
-
-export class SubstrateBrowserOperationError extends Error {
-  constructor(
-    readonly action: string,
-    message: string,
-  ) {
-    super(message);
-  }
-}
 
 interface BrowserHttpObservation {
   sequence: number;
@@ -80,9 +72,7 @@ export type SubstrateBrowserOperation = {
   data: string;
 };
 
-export function createBrowserHttpObserver(
-  _apps: ReadonlyArray<{ name: string; target: string }> = [],
-) {
+export function createBrowserHttpObserver() {
   let sequence = 0;
   const ring: BrowserHttpObservation[] = [];
   return {
@@ -224,7 +214,7 @@ export async function connectSubstrateBrowser(
       const parsed = operationResponseSchema.parse(await response.json());
       if (parsed.operationId !== operation.operationId || parsed.action !== operation.action)
         throw new Error("Native Browser response is invalid; do not replay unknown operations");
-      if (parsed.error) throw new SubstrateBrowserOperationError(parsed.action, parsed.error);
+      if (parsed.error) throw new RuntimeParentOperationError(parsed.action, parsed.error);
       return parsed.data === undefined ? {} : { data: parsed.data };
     },
     async openRecordingStream(maxBytes: number, callSignal?: AbortSignal) {

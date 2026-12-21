@@ -12,7 +12,7 @@ import {
   substrateTemplateSHA256,
 } from "../../apps/kabiro/src/coding/runtime/substrate";
 import {
-  createPersistentSubstrateControl,
+  createSubstrateControl,
   nativeRuntime,
   SubstrateRPCError,
 } from "../../apps/kabiro/src/coding/runtime/substrate-control";
@@ -265,12 +265,14 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
               templateSHA256: substrateTemplateSHA256(actualTemplate),
               runtime: live.runtime,
             });
-            const rpc = createPersistentSubstrateControl(f.config.connection);
+            const rpc = createSubstrateControl(f.config.connection).call;
             await expect(
-              createPersistentSubstrateControl({
+              createSubstrateControl({
                 ...f.config.connection,
                 tokenFile: live.wrongAudienceFile,
-              })("GetActorTemplate", { actorTemplate: { atespace: f.atespace, name: "runtime" } }),
+              }).call("GetActorTemplate", {
+                actorTemplate: { atespace: f.atespace, name: "runtime" },
+              }),
             ).rejects.toBeInstanceOf(SubstrateRPCError);
 
             c = f.execution();
@@ -312,11 +314,15 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
             const workCommand = async (command: string) => {
               const [id, digest] = [uid(), createHash("sha256").update(command).digest("hex")];
               const req = async (action: string, data: unknown) => {
-                const reply = await f.hub.childRequest(f.attemptID, {
-                  operationId: uid(),
-                  action,
-                  data: JSON.stringify(data),
-                });
+                const { data: reply } = await f.hub.parentOperation(
+                  f.attemptID,
+                  {
+                    operationId: uid(),
+                    action,
+                    data: JSON.stringify(data),
+                  },
+                  20_000,
+                );
                 if (!reply) throw Error("ROOTFS probe command outcome unconfirmed");
                 return cmdSchema.parse(JSON.parse(reply));
               };
