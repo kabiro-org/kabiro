@@ -256,6 +256,7 @@ export function createAgentController(
   const checkoutDirs = new Map<string, string>();
   const committedListeners = new Set<(changeID: string) => void>();
   const pendingIntents = new Map<string, BuildIntent>();
+  const stagedRunIds = new Set<string>();
   const usageJournal = createRecordedOpenCodeUsage(database);
   const archives = createSessionArchives(database, (id) => createAttemptOpenCodeClient(hub, id));
   const modelSettings = models?.settings ?? createModelSettingsController(database);
@@ -878,17 +879,31 @@ export function createAgentController(
       input,
       buildOpts,
     );
-    await tx
-      .update(ticket)
-      .set({ deliveryState: "building", deliveryError: null, updatedAt: query`now()` })
-      .where(eq(ticket.id, changeID));
+    if (!activeRuns.start(run))
+      throw new CommandError("conflict", "The Change Agent already owns active Build work");
+    stagedRunIds.add(run.id);
+    try {
+      await tx
+        .update(ticket)
+        .set({ deliveryState: "building", deliveryError: null, updatedAt: query`now()` })
+        .where(eq(ticket.id, changeID));
+    } catch (cause) {
+      stagedRunIds.delete(run.id);
+      activeRuns.finish(run.id);
+      throw cause;
+    }
     return {
       turnId: run.id,
       commit: () => {
-        if (closed) return;
-        if (!activeRuns.start(run))
-          throw new CommandError("conflict", "The Change Agent already owns active Build work");
+        stagedRunIds.delete(run.id);
+        if (closed) {
+          activeRuns.finish(run.id);
+          return;
+        }
         pendingIntents.set(run.id, intent);
+      },
+      rollback: () => {
+        if (stagedRunIds.delete(run.id)) activeRuns.finish(run.id);
       },
     };
   };
@@ -903,8 +918,9 @@ export function createAgentController(
   return {
     async shutdown() {
       closed = true;
-      for (const id of pendingIntents.keys()) activeRuns.finish(id);
+      for (const id of [...pendingIntents.keys(), ...stagedRunIds]) activeRuns.finish(id);
       pendingIntents.clear();
+      stagedRunIds.clear();
       observation.abort();
       for (const id of [...bindings.keys()]) unbind(id);
       await nativeEvents.shutdown();
@@ -974,6 +990,7 @@ export function createAgentController(
       return {
         turn: { id: staged.turnId },
         commit: staged.commit,
+        rollback: staged.rollback,
         replayed: false,
       };
     },

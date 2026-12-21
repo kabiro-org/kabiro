@@ -434,16 +434,17 @@ func (m *Manager) Connect(emit func(protocol.Message)) {
 	m.emit = emit
 	m.mutex.Unlock()
 	if emit != nil {
-		m.Replay(emit)
+		for _, msg := range m.Snapshot(nil) {
+			emit(msg)
+		}
 	}
 }
 
-// Replay sends the current state and buffered output of every managed process
-// to emit only, without modifying the manager's live broadcast callback.
-func (m *Manager) Replay(emit func(protocol.Message)) {
-	if emit == nil {
-		return
-	}
+// Snapshot atomically captures each managed process's state and buffered output
+// under its emit lock, optionally invoking onLocked while those locks are held
+// (for example, to register a live subscriber without missing or duplicating
+// output), then releases all locks before formatting output chunks.
+func (m *Manager) Snapshot(onLocked func()) []protocol.Message {
 	m.mutex.Lock()
 	names := slices.Clone(m.order)
 	procs := make([]*managedProcess, 0, len(names))
@@ -456,11 +457,6 @@ func (m *Manager) Replay(emit func(protocol.Message)) {
 	for _, p := range procs {
 		p.emitMu.Lock()
 	}
-	defer func() {
-		for _, p := range procs {
-			p.emitMu.Unlock()
-		}
-	}()
 	m.mutex.Lock()
 	states := make([]protocol.Message, len(procs))
 	replays := make([][]byte, len(procs))
@@ -469,15 +465,23 @@ func (m *Manager) Replay(emit func(protocol.Message)) {
 		replays[i] = slices.Clone(p.recent.Data)
 	}
 	m.mutex.Unlock()
+	if onLocked != nil {
+		onLocked()
+	}
+	for _, p := range procs {
+		p.emitMu.Unlock()
+	}
+	msgs := make([]protocol.Message, 0, len(procs)*2)
 	for i, p := range procs {
-		emit(states[i])
+		msgs = append(msgs, states[i])
 		if len(replays[i]) > 0 {
 			_, _ = protocol.WriteChunks(replays[i], processOutputMaxChunk, func(chunk []byte) error {
-				emit(protocol.Message{Type: "process-output", Process: p.spec.Name, Data: base64.StdEncoding.EncodeToString(chunk)})
+				msgs = append(msgs, protocol.Message{Type: "process-output", Process: p.spec.Name, Data: base64.StdEncoding.EncodeToString(chunk)})
 				return nil
 			})
 		}
 	}
+	return msgs
 }
 
 func (m *Manager) stateMessageLocked(p *managedProcess) protocol.Message {

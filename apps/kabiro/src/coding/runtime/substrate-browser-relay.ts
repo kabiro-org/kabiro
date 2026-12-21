@@ -1,9 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { z } from "zod";
 import { RuntimeParentOperationError } from "#domain/runtime";
-import { routerURLSchema } from "./substrate-control";
-import { substrateDigestImageSchema } from "./substrate-project-template";
 
 const CONNECT_RETRY_DELAYS_MS = [50, 100, 200, 500] as const;
 const [HTTP_HISTORY_SIZE, HTTP_PAGE_SIZE, HTTP_PAGE_MAX_BYTES] = [64, 8, 24 << 10];
@@ -30,14 +27,6 @@ export interface BrowserHttpObservationPage {
   more: boolean;
   limits: string;
 }
-
-export const substrateBrowserInstallationSchema = z.strictObject({
-  image: substrateDigestImageSchema,
-  routerURL: routerURLSchema,
-  caFile: z.string().startsWith("/"),
-  credentialFile: z.string().startsWith("/"),
-});
-export type SubstrateBrowserInstallation = z.infer<typeof substrateBrowserInstallationSchema>;
 
 export type SubstrateBrowserConfiguration = {
   routerURL: string;

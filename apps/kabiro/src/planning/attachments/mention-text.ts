@@ -37,15 +37,20 @@ export function chooseMention(person: { id: string; name: string }, owner: objec
   return `@${label}`;
 }
 
-export const readableMentions = (content: string, owner?: object) =>
-  replaceOutsideCode(content, (segment) =>
+export const readableMentions = (content: string, owner?: object) => {
+  const found: Array<{ label: string; id: string }> = [];
+  const next = replaceOutsideCode(content, (segment) =>
     segment.replace(PERSON_LINK_RE, (match, ...rest) => {
       const { label, id } = rest.at(-1) as { label?: string; id?: string };
       if (!label || !id) return match;
-      remember(label, id, owner);
+      remember(label, id);
+      found.push({ label, id });
       return `@${label}`;
     }),
   );
+  if (owner && found.length) chosen.set(owner, found.slice(-50));
+  return next;
+};
 
 export function serializeMentions(text: string, owner?: object) {
   if (!text.includes("@") || !known.size) return text;

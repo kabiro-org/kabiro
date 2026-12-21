@@ -78,6 +78,7 @@ type actorServer struct {
 	sshExecSem chan struct{}
 	sshTCPSem  chan struct{}
 	sshActive  atomic.Int32
+	termMu     sync.Mutex
 
 	subMu sync.Mutex
 	subs  map[chan protocol.Message]struct{}
@@ -107,7 +108,7 @@ func newActorServer(ctx context.Context, a protocol.Assignment, token string) *a
 	s.procs.Connect(emit)
 	s.commands = commands.NewManager(ctx, a, func(m protocol.Message) error { emit(m); return nil })
 	if ch, ok := a.Channel("ide"); ok && ch.Kind == "ide" {
-		s.terminals = terminal.NewManager(ctx, a, emit)
+		s.terminals = terminal.NewManager(ctx, a, func(protocol.Message) { s.publishTerminalState() })
 		s.languages = language.NewManager(ctx, a)
 	}
 	return s
@@ -140,7 +141,17 @@ func (s *actorServer) terminalObservation() (protocol.Message, bool) {
 	return msg, true
 }
 
+func (s *actorServer) publishTerminalState() {
+	s.termMu.Lock()
+	defer s.termMu.Unlock()
+	if msg, ok := s.terminalObservation(); ok {
+		s.broadcast(msg)
+	}
+}
+
 func (s *actorServer) notifySSHActivity(delta int32) {
+	s.termMu.Lock()
+	defer s.termMu.Unlock()
 	s.sshActive.Add(delta)
 	if msg, ok := s.terminalObservation(); ok {
 		s.broadcast(msg)
@@ -295,9 +306,11 @@ func (s *actorServer) serveEvents(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ch := make(chan protocol.Message, 512)
-	s.subMu.Lock()
-	s.subs[ch] = struct{}{}
-	s.subMu.Unlock()
+	procMsgs := s.procs.Snapshot(func() {
+		s.subMu.Lock()
+		s.subs[ch] = struct{}{}
+		s.subMu.Unlock()
+	})
 	defer func() {
 		s.subMu.Lock()
 		delete(s.subs, ch)
@@ -318,14 +331,18 @@ func (s *actorServer) serveEvents(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.procs.Replay(func(m protocol.Message) {
-		_ = writeSSE(m)
-	})
-	s.commands.Replay(func(m protocol.Message) {
-		_ = writeSSE(m)
-	})
-	if msg, ok := s.terminalObservation(); ok {
-		_ = writeSSE(msg)
+	for _, m := range procMsgs {
+		if writeSSE(m) != nil {
+			return
+		}
+	}
+	for _, m := range s.commands.Snapshot() {
+		if writeSSE(m) != nil {
+			return
+		}
+	}
+	if msg, ok := s.terminalObservation(); ok && writeSSE(msg) != nil {
+		return
 	}
 
 	ticker := time.NewTicker(15 * time.Second)

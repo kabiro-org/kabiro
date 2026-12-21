@@ -16,7 +16,7 @@ import {
   localizedDocumentBlocks,
 } from "../editor/client";
 import { DocumentEditor, DocumentTitle } from "../editor/markdown-editor";
-import { createLocalDraft } from "../local-draft";
+import { readLocalDraft, removeLocalDraft, writeLocalDraft } from "../local-draft";
 import { formatRequirementMarkdown, parseRequirementMarkdown } from "./ticket-workspace-draft";
 
 const LABEL = "epic-proposal-label mt-4 mb-0 text-xs text-ink-muted";
@@ -49,15 +49,15 @@ function wouldCycle(members: EpicProposal["members"], fromKey: string, candidate
 }
 
 function EpicProposalBody(props: EpicProposalWorkspaceProps) {
-  const local = createLocalDraft(
-    () => props.storageKey,
-    (raw) => {
-      const saved = epicProposalInput.safeParse(raw);
-      return saved.success ? saved.data : undefined;
-    },
-    () => props.initial,
+  const [proposal, setProposal] = createSignal<EpicProposal>(
+    untrack(
+      () =>
+        readLocalDraft(props.storageKey, (raw) => {
+          const saved = epicProposalInput.safeParse(raw);
+          return saved.success ? saved.data : undefined;
+        }) ?? props.initial,
+    ),
   );
-  const proposal = local.value;
   const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal("");
   const [reqDrafts, setReqDrafts] = createSignal<Record<string, string>>(
@@ -69,7 +69,8 @@ function EpicProposalBody(props: EpicProposalWorkspaceProps) {
   const memberEditors = new Map<string, DocumentEditorHandle>();
   const locked = () => props.pending || saving();
   const update = (next: EpicProposal) => {
-    local.set(next);
+    setProposal(next);
+    writeLocalDraft(props.storageKey, next);
     setError("");
   };
   const member = (key: string, patch: Partial<EpicProposal["members"][number]>) =>
@@ -86,7 +87,7 @@ function EpicProposalBody(props: EpicProposalWorkspaceProps) {
     setSaving(true);
     setError("");
     try {
-      if (await props.onConfirm(parsed.data)) local.clear();
+      if (await props.onConfirm(parsed.data)) removeLocalDraft(props.storageKey);
     } finally {
       setSaving(false);
     }

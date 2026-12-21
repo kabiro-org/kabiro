@@ -11,9 +11,9 @@ import {
   substrateActorSelector,
   substrateTemplateSHA256,
 } from "../../apps/kabiro/src/coding/runtime/substrate";
+import { nativeRuntime } from "../../apps/kabiro/src/coding/runtime/substrate-config";
 import {
   createSubstrateControl,
-  nativeRuntime,
   SubstrateRPCError,
 } from "../../apps/kabiro/src/coding/runtime/substrate-control";
 import { createInternalProtocol } from "../../apps/kabiro/src/platform/server/protocols";

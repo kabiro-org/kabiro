@@ -15,14 +15,14 @@ import { appRuntimeSocketContext, type RuntimeHub } from "./hub";
 import {
   connectSubstrateBrowser,
   createBrowserHttpObserver,
-  type SubstrateBrowserInstallation,
   type SubstrateBrowserOperation,
-  substrateBrowserInstallationSchema,
 } from "./substrate-browser-relay";
 import {
   cachedPersistentControl,
   deleteNativeActorAndTemplate,
+  type SubstrateBrowserInstallation,
   type SubstrateInstallationConfiguration,
+  substrateBrowserInstallationSchema,
   substrateBrowserResources,
   trackNativeOperation,
 } from "./substrate-config";

@@ -6,10 +6,12 @@ import { z } from "zod";
 import { createDatabase } from "#db/client";
 import { personalWorkspaceIdentity } from "#domain/digests";
 import { runtimeIdentity } from "#domain/runtime";
-import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-config";
+import {
+  nativeRuntime,
+  type SubstrateInstallationConfiguration,
+} from "../../apps/kabiro/src/coding/runtime/substrate-config";
 import {
   createSubstrateControl,
-  nativeRuntime,
   nativeRuntimeArchitecture,
   SubstrateRPCError,
 } from "../../apps/kabiro/src/coding/runtime/substrate-control";

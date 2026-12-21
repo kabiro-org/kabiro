@@ -314,7 +314,7 @@ export function buildRuntimeSourceURL(connectorURL: string, attemptID: string) {
   const parsed = new URL(connectorURL);
   return new URL(
     `/internal/runtime-source/${attemptID}/${runtimeSourceCapability(attemptID)}`,
-    `${parsed.protocol === "ws:" ? "http:" : "https:"}//${parsed.host}`,
+    `${parsed.protocol === "http:" ? "http:" : "https:"}//${parsed.host}`,
   ).href;
 }
 

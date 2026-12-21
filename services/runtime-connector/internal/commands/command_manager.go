@@ -197,10 +197,7 @@ func (m *Manager) activeCountLocked() int {
 
 func (m *Manager) ActiveCount() int { m.mutex.Lock(); defer m.mutex.Unlock(); return m.activeCountLocked() }
 
-func (m *Manager) Replay(emit func(protocol.Message)) {
-	if emit == nil {
-		return
-	}
+func (m *Manager) Snapshot() []protocol.Message {
 	m.mutex.Lock()
 	count := m.activeCountLocked()
 	views := make([]protocol.CommandView, 0, len(m.commands))
@@ -208,11 +205,13 @@ func (m *Manager) Replay(emit func(protocol.Message)) {
 		views = append(views, snapshotCommand(c, protocol.CommandRead{}))
 	}
 	m.mutex.Unlock()
+	msgs := make([]protocol.Message, 0, len(views))
 	for _, v := range views {
 		if msg, ok := m.commandMessage(v, count); ok {
-			emit(msg)
+			msgs = append(msgs, msg)
 		}
 	}
+	return msgs
 }
 
 func (m *Manager) Close() {

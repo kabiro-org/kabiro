@@ -46,7 +46,10 @@ const apply = (f: string, c: string, rules: readonly Rule[], v: string[]) => {
 };
 const isAppCtrl = (f: string) => /^apps\/kabiro\/src\/[^/]+\/[^/]+\/controller[^/]*\.ts$/.test(f);
 const isMtls = (f: string) =>
-  f.startsWith("packages/forge/src/") || f === "apps/kabiro/src/platform/secrets/openbao.ts";
+  f.startsWith("packages/forge/src/") ||
+  f === "apps/kabiro/src/platform/secrets/openbao.ts" ||
+  f === "apps/kabiro/src/coding/runtime/substrate-control.ts" ||
+  f === "apps/kabiro/src/coding/runtime/substrate-browser-relay.ts";
 
 const PROD_RULES: readonly Rule[] = [
   [/\bsql\.unsafe\s*\(/, "sql.unsafe() forbidden"],

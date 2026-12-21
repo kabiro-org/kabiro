@@ -17,8 +17,8 @@ function splitAttachmentContent(content: string) {
   return { text, files };
 }
 
-export const attachmentText = (content: string) =>
-  readableMentions(splitAttachmentContent(content).text);
+export const attachmentText = (content: string, input?: HTMLTextAreaElement) =>
+  readableMentions(splitAttachmentContent(content).text, input);
 export const replaceAttachmentText = (content: string, input: HTMLTextAreaElement) =>
   joinParts(serializeMentions(input.value, input), splitAttachmentContent(content).files);
 export const appendAttachmentMarkdown = (content: string, markdown: string) =>

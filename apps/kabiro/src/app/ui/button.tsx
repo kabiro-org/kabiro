@@ -20,8 +20,8 @@ const VARIANT_CLASSES: Readonly<Record<ButtonVariant, string>> = {
 };
 
 const SIZE_CLASSES: Readonly<Record<ButtonSize, string>> = {
-  xs: "min-h-6 px-2 py-0.5 text-xs [&_svg]:size-3.5",
-  sm: "min-h-7 px-2.5 py-1 text-xs [&_svg]:size-3.5",
+  xs: "min-h-6 px-2 py-0.5 text-xs [&_svg]:size-3.5 pointer-coarse:min-h-[var(--touch-target)]",
+  sm: "min-h-7 px-2.5 py-1 text-xs [&_svg]:size-3.5 pointer-coarse:min-h-[var(--touch-target)]",
   md: "min-h-[var(--control-height)] px-3 py-1.5 text-sm [&_svg]:size-4 pointer-coarse:min-h-[var(--touch-target)]",
 };
 

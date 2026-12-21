@@ -623,14 +623,14 @@ export function MonitoringSettings(props: {
                 </p>
               </Show>
               <footer class="flex items-center justify-end gap-3 border-t border-line-subtle pt-3">
-                <button
-                  type="button"
-                  class="workspace-action"
+                <Button
+                  variant="quiet"
+                  size="md"
                   disabled={action.busy()}
                   onClick={() => setDraft(null)}
                 >
                   {t("common.cancel")}
-                </button>
+                </Button>
                 <Button type="submit" variant="primary" size="md" disabled={!canSave()}>
                   {t(
                     activeDraft().expectedVersion

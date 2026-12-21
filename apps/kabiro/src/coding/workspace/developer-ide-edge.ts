@@ -117,8 +117,13 @@ function serveStaticEditorFile(
           : HASHED_ASSET_RE.test(p)
             ? "private, max-age=31536000, immutable"
             : "private, max-age=86400, stale-while-revalidate=604800",
-      transform: (p, res) =>
-        p === indexPath && request.method === "GET" ? injectKabiroOriginMeta(res, originMeta) : res,
+      transform: (p, res) => {
+        if (p !== indexPath) return res;
+        if (request.method === "GET") return injectKabiroOriginMeta(res, originMeta);
+        const headers = new Headers(res.headers);
+        headers.delete("content-length");
+        return new Response(null, { status: res.status, headers });
+      },
     }) ?? new Response(null, { status: 404 })
   );
 }

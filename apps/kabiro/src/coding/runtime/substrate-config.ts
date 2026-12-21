@@ -6,14 +6,41 @@ import { runtimeIdentity } from "#domain/runtime";
 import { type ComputeSize, computeTierResources, type ExecutionPolicy } from "#domain/usage";
 import {
   createSubstrateControl,
-  nativeRuntime,
-  routerURLSchema,
   SUBSTRATE_CONTROL_DEFAULTS,
   type SubstrateControl,
-  substrateConnection,
 } from "./substrate-control";
 import { substrateDigestImageSchema } from "./substrate-project-template";
 import { withRuntimeSingleflight } from "../../shared/singleflight";
+
+const routerURLSchema = z.url().refine((v) => {
+  const u = new URL(v);
+  return (
+    u.protocol === "wss:" && u.pathname === "/" && !(u.username || u.password || u.search || u.hash)
+  );
+});
+
+const substrateConnection = z.strictObject({
+  bridge: z.string().startsWith("/"),
+  endpoint: z.string().min(1),
+  caFile: z.string().startsWith("/"),
+  tokenFile: z.string().startsWith("/"),
+});
+
+export const nativeRuntime = z.object({
+  sandboxClass: z.enum(["gvisor", "microvm"]),
+  version: z.object({
+    schemaVersion: z.literal("v1"),
+    attributes: z.array(z.object({ key: z.string(), value: z.string() })).min(1),
+  }),
+});
+
+export const substrateBrowserInstallationSchema = z.strictObject({
+  image: substrateDigestImageSchema,
+  routerURL: routerURLSchema,
+  caFile: z.string().startsWith("/"),
+  credentialFile: z.string().startsWith("/"),
+});
+export type SubstrateBrowserInstallation = z.infer<typeof substrateBrowserInstallationSchema>;
 
 const inFlightOperations = new Set<Promise<unknown>>();
 export function trackNativeOperation<T>(operation: Promise<T>) {

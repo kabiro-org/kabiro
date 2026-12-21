@@ -77,7 +77,6 @@ export function createWorkspaceSSHGateway(services: {
   runtimeHub: {
     ready: (attemptID: string) => boolean;
     sourceConnected: (attemptID: string) => boolean;
-    revokeAccess?: (token: string) => void;
   };
   runtimeController: Parameters<typeof createEnsureWorkspaceReady>[2];
   ensureReady?: ReturnType<typeof createEnsureWorkspaceReady> | undefined;
@@ -91,7 +90,9 @@ export function createWorkspaceSSHGateway(services: {
       expires: number;
       mode: "embedded" | "top-level";
     }) => Promise<string>;
-    get: (token: string) => { attemptID: string; channel: "app" | "ide" } | undefined;
+    get: (
+      token: string,
+    ) => { attemptID: string; channel: "app" | "ide"; ownerToken?: string | undefined } | undefined;
     revoke: (token: string) => void;
     revokeOwner: (ownerToken: string) => void;
   };
@@ -172,7 +173,8 @@ export function createWorkspaceSSHGateway(services: {
       if (!validSecret(request)) return json({ error: "Forbidden" }, 403);
       const token = request.headers.get(STREAM_TOKEN_HEADER) ?? "";
       const entry = token ? services.runtimeAccess.get(token) : undefined;
-      if (entry?.channel !== "ide") return json({ error: "Unauthorized" }, 401);
+      if (entry?.channel !== "ide" || entry.ownerToken !== SSH_GRANT_OWNER)
+        return json({ error: "Unauthorized" }, 401);
       if (!services.runtimeHub.ready(entry.attemptID)) {
         return json({ error: "Workspace SSH runtime is not connected" }, 503);
       }

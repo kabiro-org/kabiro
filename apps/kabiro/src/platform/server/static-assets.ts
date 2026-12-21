@@ -141,14 +141,15 @@ export function createStaticAssets(directory: string, securityHeaders?: { kabiro
   return async (request: Request): Promise<Response> => {
     if (request.method !== "GET" && request.method !== "HEAD")
       return new Response(null, { status: 405, headers: { allow: "GET, HEAD" } });
+    const rawPath = new URL(request.url).pathname;
     let path: string;
     try {
-      path = decodeURIComponent(new URL(request.url).pathname);
+      path = decodeURIComponent(rawPath);
     } catch {
       return new Response(null, { status: 404 });
     }
     if (path === "/" || path === "/index.html") return serveIndex(request);
-    const served = serveFile(root, path, request);
+    const served = serveFile(root, rawPath, request);
     if (served) return served;
     const fallback =
       !/^\/(?:api|internal|_rpc|assets|src)(?:\/|$)/.test(path) &&

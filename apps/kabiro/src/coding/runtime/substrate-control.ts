@@ -1,5 +1,3 @@
-import { z } from "zod";
-
 type PendingRpc = {
   promise: Promise<unknown>;
   resolve(value: unknown): void;
@@ -19,21 +17,20 @@ export const SUBSTRATE_CONTROL_DEFAULTS = {
   routerCredentialFile: "/run/kabiro/substrate-control/credential-bundle.pem",
 } as const;
 
-export const routerURLSchema = z.url().refine((v) => {
-  const u = new URL(v);
-  return (
-    u.protocol === "wss:" && u.pathname === "/" && !(u.username || u.password || u.search || u.hash)
-  );
-});
+export type SubstrateConnection = {
+  bridge: string;
+  endpoint: string;
+  caFile: string;
+  tokenFile: string;
+};
 
-export const substrateConnection = z.strictObject({
-  bridge: z.string().startsWith("/"),
-  endpoint: z.string().min(1),
-  caFile: z.string().startsWith("/"),
-  tokenFile: z.string().startsWith("/"),
-});
-export type SubstrateConnection = z.infer<typeof substrateConnection>;
-export type NativeRuntime = z.infer<typeof nativeRuntime>;
+export type NativeRuntime = {
+  sandboxClass: "gvisor" | "microvm";
+  version: {
+    schemaVersion: "v1";
+    attributes: Array<{ key: string; value: string }>;
+  };
+};
 
 export class SubstrateRPCError extends Error {
   constructor(
@@ -315,14 +312,6 @@ function persistentBridgeFor(path: string) {
   return instance;
 }
 
-export const nativeRuntime = z.object({
-  sandboxClass: z.enum(["gvisor", "microvm"]),
-  version: z.object({
-    schemaVersion: z.literal("v1"),
-    attributes: z.array(z.object({ key: z.string(), value: z.string() })).min(1),
-  }),
-});
-
 type NativeResourceRef = {
   atespace: string;
   name: string;
@@ -516,7 +505,9 @@ export function createSubstrateControl(
     typeof input === "function"
       ? input
       : (() => {
-          const { bridge, ...connection } = substrateConnection.parse(input);
+          const { bridge, ...connection } = input;
+          if (!bridge.startsWith("/") || !connection.endpoint)
+            throw new Error("Invalid Substrate control connection");
           return (method, request, options) =>
             persistentBridgeFor(bridge).call(connection, method, request, options);
         })();
@@ -569,15 +560,15 @@ export function createSubstrateControl(
   };
 }
 
-const nativeArchitecture = z.enum(["amd64", "arm64"]);
-export type NativeArchitecture = z.infer<typeof nativeArchitecture>;
+export type NativeArchitecture = "amd64" | "arm64";
 
 /** Select from the observed immutable runtime, never the control-plane host. */
 export function nativeRuntimeArchitecture(runtime: {
   version: { attributes: readonly { key: string; value: string }[] };
 }): NativeArchitecture {
   const attributes = runtime.version.attributes.filter((item) => item.key === "architecture");
-  if (attributes.length !== 1)
+  const value = attributes.length === 1 ? attributes[0]?.value : undefined;
+  if (value !== "amd64" && value !== "arm64")
     throw Error("Native runtime requires exactly one supported architecture attribute");
-  return nativeArchitecture.parse(attributes[0]?.value);
+  return value;
 }

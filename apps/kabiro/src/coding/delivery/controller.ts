@@ -309,61 +309,72 @@ export function createDeliveryController(
         );
       defaultBranch = resolved;
     }
-    return db.transaction(async (tx) => {
-      const locked = await readCommissionableTicket(tx, ticketID);
-      await ensureImplementationApprovalIn(tx, ticketID, locked.projectID, userID, impl);
-      if (isActiveImpl(locked)) {
+    let rollback: (() => void) | undefined;
+    try {
+      return await db.transaction(async (tx) => {
+        const locked = await readCommissionableTicket(tx, ticketID);
+        await ensureImplementationApprovalIn(tx, ticketID, locked.projectID, userID, impl);
+        if (isActiveImpl(locked)) {
+          const admitted = (await impl.admitBuild(tx, ticketID)) as
+            | { commit?: () => void; rollback?: () => void }
+            | undefined;
+          rollback = admitted?.rollback;
+          return {
+            changeID: ticketID,
+            ...(defaultBranch ? { defaultBranch } : {}),
+            ...(admitted?.commit ? { commit: admitted.commit } : {}),
+          };
+        }
+        if (
+          !defaultBranch ||
+          locked.repositoryURL !== meta.repositoryURL ||
+          locked.defaultBranch !== meta.defaultBranch
+        )
+          throw new CommandError(
+            "conflict",
+            "Project repository changed during Change commissioning",
+          );
+        const branchName =
+          locked.branchName ?? changeIdentity(ticketID, impl.revisionID).branchName;
+        await tx
+          .update(ticketTable)
+          .set({
+            branchName,
+            baseSha: defaultBranch.headSha,
+            deliveryState: "building",
+            deliveryError: null,
+            state: query`CASE WHEN ${inArray(ticketTable.state, ["inbox", "backlog", "ready"])} THEN 'in-progress'::text ELSE ${ticketTable.state} END`,
+            version: query`${ticketTable.version} + 1`,
+            updatedAt: query`now()`,
+          })
+          .where(eq(ticketTable.id, ticketID));
+        await notifyInvalidation(tx, [
+          ...changeInvalidationEvents({
+            projectId: locked.projectID,
+            changeId: ticketID,
+            ticketId: ticketID,
+          }),
+          ...ticketInvalidationEvents({
+            projectId: locked.projectID,
+            ticketId: ticketID,
+            planning: true,
+            conversation: true,
+          }),
+        ]);
         const admitted = (await impl.admitBuild(tx, ticketID)) as
-          | { commit?: () => void }
+          | { commit?: () => void; rollback?: () => void }
           | undefined;
+        rollback = admitted?.rollback;
         return {
           changeID: ticketID,
-          ...(defaultBranch ? { defaultBranch } : {}),
+          defaultBranch,
           ...(admitted?.commit ? { commit: admitted.commit } : {}),
         };
-      }
-      if (
-        !defaultBranch ||
-        locked.repositoryURL !== meta.repositoryURL ||
-        locked.defaultBranch !== meta.defaultBranch
-      )
-        throw new CommandError(
-          "conflict",
-          "Project repository changed during Change commissioning",
-        );
-      const branchName = locked.branchName ?? changeIdentity(ticketID, impl.revisionID).branchName;
-      await tx
-        .update(ticketTable)
-        .set({
-          branchName,
-          baseSha: defaultBranch.headSha,
-          deliveryState: "building",
-          deliveryError: null,
-          state: query`CASE WHEN ${inArray(ticketTable.state, ["inbox", "backlog", "ready"])} THEN 'in-progress'::text ELSE ${ticketTable.state} END`,
-          version: query`${ticketTable.version} + 1`,
-          updatedAt: query`now()`,
-        })
-        .where(eq(ticketTable.id, ticketID));
-      await notifyInvalidation(tx, [
-        ...changeInvalidationEvents({
-          projectId: locked.projectID,
-          changeId: ticketID,
-          ticketId: ticketID,
-        }),
-        ...ticketInvalidationEvents({
-          projectId: locked.projectID,
-          ticketId: ticketID,
-          planning: true,
-          conversation: true,
-        }),
-      ]);
-      const admitted = (await impl.admitBuild(tx, ticketID)) as { commit?: () => void } | undefined;
-      return {
-        changeID: ticketID,
-        defaultBranch,
-        ...(admitted?.commit ? { commit: admitted.commit } : {}),
-      };
-    });
+      });
+    } catch (cause) {
+      rollback?.();
+      throw cause;
+    }
   }
 
   async function activateBranch(

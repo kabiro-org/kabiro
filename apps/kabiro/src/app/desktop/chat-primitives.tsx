@@ -186,7 +186,8 @@ export function ChatInput(props: {
   onCleanup(() => unbindMentions?.());
 
   const withAttachments = () => Boolean(props.attachments);
-  const displayValue = () => (withAttachments() ? attachmentText(props.value) : props.value);
+  const displayValue = () =>
+    withAttachments() ? attachmentText(props.value, textareaEl) : props.value;
 
   createChangeEffect(displayValue, () => {
     if (props.autoResize !== false && textareaEl) resizeComposer(textareaEl);
@@ -212,6 +213,7 @@ export function ChatInput(props: {
       }}
       ref={(el) => {
         textareaEl = el;
+        if (withAttachments() && props.value) attachmentText(props.value, el);
         unbindMentions?.();
         unbindMentions =
           props.mentions !== false ? bindMentions?.(el, { sharedTicketOnly: true }) : undefined;

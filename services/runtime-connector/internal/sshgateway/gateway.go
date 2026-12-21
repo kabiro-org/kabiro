@@ -232,6 +232,7 @@ func (g *Gateway) dialChannel(ctx context.Context, token, subPath string, query 
 
 func (g *Gateway) handleConn(ctx context.Context, raw net.Conn, releaseHandshake func()) {
 	_ = raw.SetDeadline(time.Now().Add(sshHandshakeTimeout))
+	var activeToken string
 	serverConfig := &ssh.ServerConfig{
 		ServerVersion: "SSH-2.0-KabiroGateway",
 		PublicKeyCallback: func(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
@@ -239,6 +240,10 @@ func (g *Gateway) handleConn(ctx context.Context, raw net.Conn, releaseHandshake
 			if err != nil {
 				return nil, err
 			}
+			if activeToken != "" {
+				g.revokeStreamToken(activeToken)
+			}
+			activeToken = auth.StreamToken
 			return &ssh.Permissions{Extensions: map[string]string{"streamToken": auth.StreamToken}}, nil
 		},
 	}
@@ -246,6 +251,9 @@ func (g *Gateway) handleConn(ctx context.Context, raw net.Conn, releaseHandshake
 	serverConn, newChannels, globalReqs, err := ssh.NewServerConn(raw, serverConfig)
 	releaseHandshake()
 	if err != nil {
+		if activeToken != "" {
+			g.revokeStreamToken(activeToken)
+		}
 		return
 	}
 	defer func() { _ = serverConn.Close() }()

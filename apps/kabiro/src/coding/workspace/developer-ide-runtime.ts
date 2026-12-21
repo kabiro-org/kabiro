@@ -91,15 +91,18 @@ export function createDeveloperIDERuntime(
   }
 
   const executionToken = (authorized: EditorAuthorization, attemptID: string) =>
-    access.issue({
-      attemptID,
-      channel: "ide",
-      userID: authorized.grant.userID,
-      sessionID: authorized.grant.sessionID,
-      ownerToken: authorized.token,
-      expires: authorized.grant.expires,
-      mode: "embedded",
-    });
+    Promise.resolve(
+      access.findOwner(authorized.token, attemptID, "ide") ??
+        access.issue({
+          attemptID,
+          channel: "ide",
+          userID: authorized.grant.userID,
+          sessionID: authorized.grant.sessionID,
+          ownerToken: authorized.token,
+          expires: authorized.grant.expires,
+          mode: "embedded",
+        }),
+    );
 
   const readBody = async (request: Request) => {
     const parsed = await readBoundedJSON(request, { maxBytes: 64 * 1024, timeoutMs: 15_000 });
