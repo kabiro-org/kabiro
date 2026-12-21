@@ -210,7 +210,7 @@ export function createSetupReadiness(input: {
     const [row] = await db
       .update(project)
       .set({
-        setupReadiness: expression`${PENDING_SEED}::jsonb || COALESCE(${project.setupReadiness}, '{}'::jsonb)`,
+        setupReadiness: expression`${PENDING_SEED}::text::jsonb || COALESCE(${project.setupReadiness}, '{}'::jsonb)`,
       })
       .where(eq(project.id, projectID))
       .returning({ setupReadiness: project.setupReadiness });
