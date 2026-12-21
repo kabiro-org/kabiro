@@ -65,16 +65,3 @@ export async function inClusterKubernetesRequest(
   }
   return { status: res.status, body: Buffer.concat(chunks).toString("utf8") };
 }
-
-export function serviceAccountConfiguration(env: Record<string, string | undefined> = process.env) {
-  const server = inClusterKubernetesBaseURL(env);
-  if (!server) throw new Error("Kubernetes must supply its in-cluster API address");
-  return {
-    apiVersion: "v1",
-    kind: "Config",
-    clusters: [{ name: "kabiro", cluster: { server, "certificate-authority": CA_FILE } }],
-    users: [{ name: "kabiro", user: { tokenFile: TOKEN_FILE } }],
-    contexts: [{ name: "kabiro", context: { cluster: "kabiro", user: "kabiro" } }],
-    "current-context": "kabiro",
-  };
-}

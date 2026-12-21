@@ -22,8 +22,6 @@ metadata:
     {{- include "kabiro.labels" . | nindent 4 }}
 data:
   HOME: "/tmp/kabiro-home"
-  KUBECONFIG: "/tmp/kabiro-kubernetes/config.json"
-  KABIRO_KUBERNETES_CONTEXT: "kabiro"
   NODE_ENV: {{ ternary "development" "production" .Values.development | quote }}
   KABIRO_HOST: "0.0.0.0"
   KABIRO_PORT: "3000"
@@ -67,7 +65,6 @@ data:
   KABIRO_SSH_HOST: {{ .Values.ssh.host | quote }}
   {{- end }}
   {{- end }}
-  KABIRO_FORGEJO_POD: "{{ include "kabiro.name" . }}-forgejo-0"
   KABIRO_HELM_RELEASE: {{ .Release.Name | quote }}
   {{- if .Values.runtimeArtifacts }}
   KABIRO_RUNTIME_ARTIFACTS: {{ toJson .Values.runtimeArtifacts | quote }}

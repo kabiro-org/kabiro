@@ -103,6 +103,9 @@ spec:
             - name: KABIRO_WIKI_WEBHOOK_SECRET
               valueFrom:
                 secretKeyRef: {name: {{ include "kabiro.credentialsSecret" . | quote }}, key: webhook-secret}
+            - name: KABIRO_FORGEJO_BOOTSTRAP_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: {{ include "kabiro.credentialsSecret" . | quote }}, key: forgejo-bootstrap-password}
             {{- if .Values.voice.apiKeySecret }}
             - name: KABIRO_VOICE_TRANSCRIPTION_API_KEY
               valueFrom:

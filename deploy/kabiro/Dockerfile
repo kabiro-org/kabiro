@@ -1,6 +1,5 @@
 # syntax=docker/dockerfile:1
 FROM docker.io/oven/bun:1.5.0@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8 AS bun
-FROM registry.k8s.io/kubectl:v1.36.7@sha256:3f2cf571aa96e47b5df0c4770aef92322e9c6542ca8c3c412a5cb6c108a24ecc AS kubectl
 
 FROM docker.io/library/golang:1.27.5-alpine3.25@sha256:5f45016684b61f62471a0fb44e9f5db16a4583df2cd2897c8e601123415c124d AS substrate-control
 WORKDIR /src
@@ -82,7 +81,6 @@ RUN npm run build \
   && chmod -R u=rwX,go=rX /src/deploy/theia-ide/browser-app/lib/frontend
 
 FROM runtime-base AS kabiro
-COPY --from=kubectl /bin/kubectl /usr/local/bin/kubectl
 COPY --from=substrate-control /kabiro-substrate-control /usr/local/bin/kabiro-substrate-control
 COPY --from=runtime-connector /kabiro-runtime-connector /usr/local/bin/kabiro-runtime-connector
 WORKDIR /opt/kabiro

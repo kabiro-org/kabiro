@@ -114,6 +114,35 @@ spec:
             # Forgejo 17 uses wildcard matches here, not CIDRs. Explicitly allowed
             # hostnames must not resolve to private, loopback or link-local IPs.
             - {name: FORGEJO__migrations__BLOCKED_DOMAINS, value: "localhost,*.localhost,0.*,10.*,127.*,169.254.*,172.1[6-9].*,172.2[0-9].*,172.3[01].*,192.168.*,100.6[4-9].*,100.[7-9][0-9].*,100.1[01][0-9].*,100.12[0-7].*,::,::1,fc*:*,fd*:*,fe[89ab]*:*"}
+            - name: FORGEJO_BOOTSTRAP_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: {{ include "kabiro.credentialsSecret" . | quote }}, key: forgejo-bootstrap-password}
+          lifecycle:
+            postStart:
+              exec:
+                command:
+                  - sh
+                  - -c
+                  - |
+                    set -eu
+                    i=0
+                    until wget -q -T 2 -O /dev/null http://127.0.0.1:3000/api/healthz 2>/dev/null; do
+                      kill -0 1 2>/dev/null || exit 1
+                      i=$((i + 1))
+                      [ "$i" -lt 300 ] || exit 1
+                      sleep 1
+                    done
+                    USERS="$(forgejo admin user list)"
+                    ensure_user() {
+                      u="$1"; a="$2"
+                      if printf '%s\n' "$USERS" | awk -v u="$u" '$2 == u { found=1 } END { exit !found }'; then
+                        forgejo admin user change-password --username "$u" --password="$FORGEJO_BOOTSTRAP_PASSWORD" --must-change-password=false >/dev/null
+                      else
+                        forgejo admin user create --username "$u" --password="$FORGEJO_BOOTSTRAP_PASSWORD" --email "$u@kabiro.invalid" --must-change-password=false ${a:+--admin} >/dev/null
+                      fi
+                    }
+                    ensure_user kabiro-mutation ""
+                    ensure_user kabiro-identity-control 1
           # First start runs database migrations.
           startupProbe:
             httpGet: {path: /api/healthz, port: 3000}

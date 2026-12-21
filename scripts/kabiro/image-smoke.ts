@@ -35,6 +35,4 @@ for (const p of [
   "/usr/local/bin/kabiro-runtime-connector",
 ])
   statSync(resolve(root, p));
-if (Bun.spawnSync(["kubectl", "version", "--client"], { stderr: "inherit" }).exitCode !== 0)
-  throw new Error("kubectl does not start in Kabiro image");
 console.log(JSON.stringify({ kabiroImageSmoke: "ok" }));

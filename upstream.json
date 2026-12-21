@@ -1,8 +1,4 @@
 {
-  "kubectl": {
-    "version": "1.36.7",
-    "image": "registry.k8s.io/kubectl:v1.36.7@sha256:3f2cf571aa96e47b5df0c4770aef92322e9c6542ca8c3c412a5cb6c108a24ecc"
-  },
   "mkcert": {
     "version": "1.4.4",
     "sha256": {

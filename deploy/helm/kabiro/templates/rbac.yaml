@@ -1,8 +1,9 @@
 {{- /*
 Least-privilege RBAC derived from scripts/kubernetes/start.ts.
-Kabiro requires ZERO cluster-wide RBAC: only a namespace-scoped Role inside the release Namespace
-for Forgejo bootstrap, installation Secret projections, and ServiceAccount identity lookup. Native
-execution uses the Substrate API, and Static Theia IDE assets are served directly by Kabiro.
+Kabiro requires ZERO cluster-wide RBAC and ZERO Pod or exec access: only a namespace-scoped Role
+inside the release Namespace for its pre-created bootstrap-state Secret. Forgejo token bootstrap
+uses HTTP Basic Auth over the Forgejo REST API, native execution uses the Substrate API, and
+Static Theia IDE assets are served directly by Kabiro.
 No watch, update, list, wildcard, escalate, bind or impersonate verbs.
 */ -}}
 {{- $name := include "kabiro.name" . }}
@@ -20,16 +21,6 @@ metadata:
   labels:
     {{- include "kabiro.labels" . | nindent 4 }}
 rules:
-  # Forgejo bootstrap Pod observation inside this release Namespace.
-  - apiGroups: [""]
-    resources: [pods]
-    resourceNames: [{{ printf "%s-forgejo-0" $name | quote }}]
-    verbs: [get]
-  # Needs get and create: kubectl's WebSocket exec starts with an upgrade GET.
-  - apiGroups: [""]
-    resources: [pods/exec]
-    resourceNames: [{{ printf "%s-forgejo-0" $name | quote }}]
-    verbs: [get, create]
   # Stateless bootstrap state Secret (~1.2 KB of OpenBao/Forgejo metadata) pre-created by the chart.
   - apiGroups: [""]
     resources: [secrets]

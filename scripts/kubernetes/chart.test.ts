@@ -180,6 +180,22 @@ test.concurrent("helm lint and workload security, digest pins, probes, and sched
   for (const r of all.filter((d) => d !== app))
     expect(JSON.stringify(r)).not.toContain("podidentity.podcert.ate.dev/identity");
 
+  const creds = find(all, "Secret", "portable-credentials");
+  expect(b64(creds, "forgejo-bootstrap-password")).toMatch(/^[a-zA-Z0-9]{64}$/);
+  const cfgData = at<Dict>(find(all, "ConfigMap", "portable-config"), "data");
+  for (const removed of split("KUBECONFIG KABIRO_KUBERNETES_CONTEXT KABIRO_FORGEJO_POD"))
+    expect(cfgData[removed]).toBeUndefined();
+  const forgeC0 = c0(find(all, "StatefulSet", "portable-forgejo"));
+  expect(at<string[]>(forgeC0, "lifecycle.postStart.exec.command")?.join(" ")).toContain(
+    "kabiro-identity-control",
+  );
+  expect(at<Array<{ name: string }>>(c0(app), "env")?.map((e) => e.name)).toContain(
+    "KABIRO_FORGEJO_BOOTSTRAP_PASSWORD",
+  );
+  expect(at<Array<{ name: string }>>(forgeC0, "env")?.map((e) => e.name)).toContain(
+    "FORGEJO_BOOTSTRAP_PASSWORD",
+  );
+
   const baoTls = find(all, "Secret", "portable-openbao-tls");
   const { ca, leaf } = verifyCert(b64(baoTls, "tls.crt"), b64(baoTls, "ca.crt"));
   expect([ca.ca, leaf.ca, leaf.checkIP("127.0.0.1")]).toEqual([true, false, "127.0.0.1"]);
@@ -196,8 +212,8 @@ test.concurrent("RBAC is least-privilege", async () => {
       .flatMap((r) => r.verbs ?? [])
       .sort();
   expect([verbs("pods"), verbs("pods/exec"), verbs("serviceaccounts"), verbs("secrets")]).toEqual([
-    ["get"],
-    ["create", "get"],
+    [],
+    [],
     [],
     ["get", "patch"],
   ]);
