@@ -1,3 +1,12 @@
+import {
+  AbstractMessageReader,
+  AbstractMessageWriter,
+  createMessageConnection,
+  type DataCallback,
+  type Message,
+  type MessageConnection,
+} from "@theia/core/shared/vscode-languageserver-protocol";
+
 export type KabiroLanguage = "typescript" | "python";
 
 type CancelToken = {
@@ -21,115 +30,83 @@ const encoder = new TextEncoder();
 export const languagePreset = (id: string): KabiroLanguage | undefined =>
   TS_LANGS.has(id) ? "typescript" : id === "python" ? "python" : undefined;
 
-export function languageConnection(socket: WebSocket): LanguageConnection {
-  let [nextId, closed] = [0, false];
-  const pending = new Map<
-    number,
-    { resolve: (v: unknown) => void; reject: (e: Error) => void; off?: () => void }
-  >();
-  const listeners: Array<{ method?: string; cb: (a: unknown, b?: unknown) => void }> = [];
-  const closeCbs: Array<() => void> = [];
-
-  const send = (msg: object) => {
-    const body = JSON.stringify({ jsonrpc: "2.0", ...msg });
-    if (
-      closed ||
-      socket.readyState !== WebSocket.OPEN ||
-      encoder.encode(body).byteLength > MAX_BYTES ||
-      socket.bufferedAmount > MAX_BYTES
-    ) {
-      socket.close(1009, "Language connection is unavailable.");
-      throw new Error("Language connection is unavailable.");
-    }
-    socket.send(body);
-  };
-
-  const shutdown = (reason: string, notify: boolean) => {
-    if (closed) return;
-    closed = true;
-    socket.removeEventListener("message", onMessage);
-    socket.removeEventListener("close", onClose);
-    const err = new Error(reason);
-    for (const p of pending.values()) {
-      p.off?.();
-      p.reject(err);
-    }
-    pending.clear();
-    if (notify) for (const fn of closeCbs) fn();
-    listeners.length = closeCbs.length = 0;
-  };
-
-  const onMessage = (e: MessageEvent<unknown>) => {
-    if (closed) return;
+class WebSocketReader extends AbstractMessageReader {
+  private cb: DataCallback | undefined;
+  private readonly onMessage = (e: MessageEvent<unknown>) => {
     try {
       if (typeof e.data !== "string" || e.data.length > MAX_BYTES) throw new Error();
-      const m = JSON.parse(e.data) as {
-        jsonrpc?: unknown;
-        id?: number;
-        method?: string;
-        params?: unknown;
-        result?: unknown;
-        error?: { message?: string };
-      };
+      const m = JSON.parse(e.data) as Message & { jsonrpc?: unknown };
       if (!m || typeof m !== "object" || m.jsonrpc !== "2.0") throw new Error();
-      if (typeof m.id === "number" && m.method === undefined) {
-        const entry = pending.get(m.id);
-        if (!entry) return;
-        pending.delete(m.id);
-        entry.off?.();
-        if (m.error) entry.reject(new Error(m.error.message ?? "Language request failed."));
-        else entry.resolve(m.result);
-      } else if (typeof m.method === "string" && m.id === undefined) {
-        for (const l of listeners)
-          if (!l.method) l.cb(m.method, m.params);
-          else if (l.method === m.method) l.cb(m.params);
-      }
+      this.cb?.(m);
     } catch {
-      socket.close(1002);
+      this.socket.close(1002);
     }
   };
-  const onClose = () => shutdown("Language connection closed.", true);
-  socket.addEventListener("message", onMessage);
-  socket.addEventListener("close", onClose);
+  private readonly handleClose = () => this.fireClose();
 
+  constructor(private readonly socket: WebSocket) {
+    super();
+  }
+
+  listen(cb: DataCallback) {
+    this.cb = cb;
+    this.socket.addEventListener("message", this.onMessage);
+    this.socket.addEventListener("close", this.handleClose);
+    return { dispose: () => this.dispose() };
+  }
+
+  override dispose() {
+    this.cb = undefined;
+    this.socket.removeEventListener("message", this.onMessage);
+    this.socket.removeEventListener("close", this.handleClose);
+    super.dispose();
+  }
+}
+
+class WebSocketWriter extends AbstractMessageWriter {
+  constructor(private readonly socket: WebSocket) {
+    super();
+  }
+
+  write(msg: Message): Promise<void> {
+    const body = JSON.stringify(msg);
+    if (
+      this.socket.readyState !== WebSocket.OPEN ||
+      encoder.encode(body).byteLength > MAX_BYTES ||
+      this.socket.bufferedAmount > MAX_BYTES
+    ) {
+      this.socket.close(1009, "Language connection is unavailable.");
+      return Promise.reject(new Error("Language connection is unavailable."));
+    }
+    this.socket.send(body);
+    return Promise.resolve();
+  }
+
+  end() {
+    this.socket.close();
+  }
+}
+
+export function languageConnection(socket: WebSocket): LanguageConnection {
+  const reader = new WebSocketReader(socket);
+  const writer = new WebSocketWriter(socket);
+  const conn: MessageConnection = createMessageConnection(reader, writer);
+  conn.listen();
   return {
-    sendRequest<T>(method: string, params?: unknown, token?: CancelToken): Promise<T> {
-      if (token?.isCancellationRequested) return Promise.reject(new Error("Request cancelled."));
-      const id = ++nextId;
-      return new Promise<T>((resolve, reject) => {
-        const sub = token?.onCancellationRequested(() => {
-          if (!pending.delete(id)) return;
-          try {
-            send({ method: "$/cancelRequest", params: { id } });
-          } catch {}
-          reject(new Error("Request cancelled."));
-        });
-        pending.set(id, {
-          resolve: resolve as (v: unknown) => void,
-          reject,
-          off: () => sub?.dispose(),
-        });
-        try {
-          send({ id, method, params });
-        } catch (err) {
-          pending.delete(id);
-          sub?.dispose();
-          reject(err instanceof Error ? err : new Error("Language connection is unavailable."));
-        }
-      });
-    },
-    sendNotification: async (method, params) => send({ method, params }),
+    sendRequest: <T>(method: string, params?: unknown, token?: CancelToken) =>
+      conn.sendRequest<T>(method, params, token as never),
+    sendNotification: (method, params) => conn.sendNotification(method, params),
     onNotification(
       methodOrCb: string | ((method: string, params: unknown) => void),
-      cb?: (params: never) => void,
+      cb?: (params: unknown) => void,
     ) {
-      if (typeof methodOrCb === "function")
-        listeners.push({ cb: methodOrCb as (a: unknown, b?: unknown) => void });
-      else if (cb) listeners.push({ method: methodOrCb, cb: cb as (a: unknown) => void });
+      if (typeof methodOrCb === "function") conn.onNotification(methodOrCb);
+      else if (cb) conn.onNotification(methodOrCb, cb);
     },
-    onClose: (cb) => void closeCbs.push(cb),
+    onClose: (cb) => void conn.onClose(cb),
     dispose() {
-      shutdown("Language connection disposed.", false);
+      reader.dispose();
+      conn.dispose();
       socket.close();
     },
   };

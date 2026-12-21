@@ -76,19 +76,6 @@ func (w *sourceWatch) inotifyRm(wd int) {
 	_ = w.raw.Control(func(fd uintptr) { _, _ = unix.InotifyRmWatch(int(fd), uint32(wd)) })
 }
 
-func excludedWatchPath(name string) bool {
-	if !validPath(name) {
-		return true
-	}
-	for part := range strings.SplitSeq(name, "/") {
-		switch part {
-		case "node_modules", ".next", ".turbo", "dist", "build", "target", ".venv", "__pycache__", ".cache", "coverage":
-			return true
-		}
-	}
-	return false
-}
-
 func isIgnorableChildWatchError(err error) bool {
 	return errors.Is(err, unix.ENOENT) || errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, ErrPath)
 }

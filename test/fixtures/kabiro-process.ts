@@ -109,10 +109,23 @@ export async function kabiroProcess(modelOverrides?: KabiroProcessOverrides) {
           KABIRO_FORGEJO_PUBLIC_URL: localForge.origin,
           KABIRO_FORGEJO_OWNER: "owned",
         });
+        const connectorBin = resolve(stateDirectory, "kabiro-local-connector");
+        const buildRes = Bun.spawnSync(
+          ["go", "build", "-o", connectorBin, "./cmd/kabiro-local-connector"],
+          {
+            cwd: resolve(process.cwd(), "services/runtime-connector"),
+            stdout: "pipe",
+            stderr: "pipe",
+          },
+        );
+        if (buildRes.exitCode !== 0)
+          throw new Error(
+            `Failed to build kabiro-local-connector: ${Buffer.from(buildRes.stderr).toString("utf8")}`,
+          );
         bridgePath = resolve(stateDirectory, "local-substrate-bridge.sh");
         await writeFile(
           bridgePath,
-          `#!/bin/sh\nexec "${process.execPath}" --no-env-file "${LOCAL_RUNTIME_BRIDGE_PATH}" "${base}" "${workRoot}" "${ownedKabiroSigningSecret}" "${repoDir}"\n`,
+          `#!/bin/sh\nexec "${process.execPath}" --no-env-file "${LOCAL_RUNTIME_BRIDGE_PATH}" "${base}" "${workRoot}" "${connectorBin}" "${repoDir}"\n`,
           { mode: 0o755 },
         );
         await chmod(bridgePath, 0o755);

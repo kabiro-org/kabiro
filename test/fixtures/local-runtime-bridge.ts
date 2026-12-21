@@ -1,55 +1,26 @@
-import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { dirname, join, relative, resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  decodeBinarySocketFrame,
-  encodeBinarySocketFrame,
-  encodeBinaryStreamFrame,
-} from "../../apps/kabiro/src/coding/runtime/frame-transport";
 
 export const LOCAL_RUNTIME_BRIDGE_PATH = fileURLToPath(import.meta.url);
-const [rawBase, rawRoot, _rawSecret, seedRepo] = process.argv.slice(2);
-const [kabiroBase, workRoot] = [rawBase ?? "", rawRoot ?? ""];
+const [rawBase, rawRoot, rawBin, seedRepo] = process.argv.slice(2);
+const [kabiroBase, workRoot, connectorBin] = [rawBase ?? "", rawRoot ?? "", rawBin ?? ""];
 
 type Meta = { name: string; uid: string; version: string; createTime: string; atespace?: string };
 type Template = { meta: Meta; projectId: string; entryToken: string };
-type Actor = { meta: Meta; templateKey: string; state: string; sockets: WebSocket[] };
+type Actor = {
+  meta: Meta;
+  templateKey: string;
+  state: string;
+  dir: string;
+  proc?: ReturnType<typeof Bun.spawn> | undefined;
+};
 
 const atespaces = new Map<string, { metadata: Meta }>();
 const templates = new Map<string, Template>();
 const actors = new Map<string, Actor>();
 const keyOf = (r?: { atespace?: string; name?: string }) => `${r?.atespace ?? ""}/${r?.name ?? ""}`;
-const sha256Hex = (d: Uint8Array | string) => createHash("sha256").update(d).digest("hex");
-const hdr = (h: Record<string, string> | undefined, k: string) =>
-  Object.entries(h ?? {}).find(([name]) => name.toLowerCase() === k.toLowerCase())?.[1] ?? "";
-
-function sendHttp(
-  ws: WebSocket,
-  streamId: string,
-  status: number,
-  body: string | Uint8Array,
-  headers: Record<string, string[]> = { "content-type": ["application/json"] },
-  end = true,
-) {
-  const bytes = typeof body === "string" ? Buffer.from(body, "utf8") : Buffer.from(body);
-  ws.send(JSON.stringify({ type: "http-response", streamId, status, headers }));
-  for (let i = 0; i < bytes.byteLength; i += 32_768)
-    ws.send(encodeBinaryStreamFrame(0x01, streamId, bytes.subarray(i, i + 32_768)));
-  if (end) ws.send(JSON.stringify({ type: "stream-end", streamId }));
-}
-
-const sendErr = (ws: WebSocket, id: string, status: number, error: string) =>
-  sendHttp(ws, id, status, JSON.stringify({ error }));
-
-function safePath(root: string, rel = ""): string | null {
-  const cleaned = rel.replace(/^\/+/, "");
-  const full = resolve(root, cleaned);
-  return (full !== root && !full.startsWith(`${root}/`)) ||
-    cleaned.split("/").some((p) => p === ".git" || p === "..")
-    ? null
-    : full;
-}
 
 async function runGit(cwd: string, args: string[]) {
   const p = Bun.spawn(["git", ...args], {
@@ -64,19 +35,15 @@ async function runGit(cwd: string, args: string[]) {
       GIT_COMMITTER_EMAIL: "e2e@kabiro.test",
     },
   });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(p.stdout).text(),
-    new Response(p.stderr).text(),
-    p.exited,
-  ]);
-  return { stdout, stderr, code };
+  return p.exited;
 }
 
 async function initWorktree(dir: string) {
-  await mkdir(dir, { recursive: true });
-  if (seedRepo && (await runGit(dirname(dir), ["clone", seedRepo, dir])).code === 0) return;
-  await runGit(dir, ["init", "-b", "main"]);
+  if (existsSync(join(dir, ".git"))) return;
+  await mkdir(dirname(dir), { recursive: true });
+  if (seedRepo && (await runGit(dirname(dir), ["clone", seedRepo, dir])) === 0) return;
   await mkdir(join(dir, "src"), { recursive: true });
+  await runGit(dir, ["init", "-b", "main"]);
   await writeFile(join(dir, "README.md"), "# Kabiro Workspace\n\nLive Static Theia E2E fixture.\n");
   await writeFile(join(dir, "src/app.ts"), 'export const greeting = "Hello from Static Theia";\n');
   await writeFile(
@@ -87,345 +54,32 @@ async function initWorktree(dir: string) {
   await runGit(dir, ["commit", "-m", "Initial workspace commit"]);
 }
 
-async function listAllFiles(root: string, dir = root): Promise<string[]> {
-  const out: string[] = [];
-  for (const e of await readdir(dir, { withFileTypes: true })) {
-    if (e.name === ".git" || e.name === "node_modules") continue;
-    const full = join(dir, e.name);
-    if (e.isDirectory()) out.push(...(await listAllFiles(root, full)));
-    else if (e.isFile()) out.push(relative(root, full).replaceAll("\\", "/"));
-  }
-  return out.sort();
-}
-
-async function toWireStat(full: string) {
-  const s = await stat(full);
-  return {
-    kind: s.isDirectory() ? ("directory" as const) : ("file" as const),
-    size: s.size,
-    mtime: Math.trunc(s.mtimeMs),
-    ctime: Math.trunc(s.ctimeMs),
-  };
-}
-
-async function handleSourceHttp(
-  ws: WebSocket,
-  streamId: string,
-  path: string,
-  rawBody: Uint8Array,
-  headers: Record<string, string> | undefined,
-  dir: string,
-) {
-  const op = path.split("?")[0]?.split("/").filter(Boolean).at(-1) ?? "";
-  if (op === "events")
-    return sendHttp(
-      ws,
-      streamId,
-      200,
-      ": ready\n\n",
-      { "content-type": ["text/event-stream"], "cache-control": ["no-store"] },
-      false,
-    );
-  const okJson = (v: unknown) => sendHttp(ws, streamId, 200, JSON.stringify(v));
+function stopActor(actor: Actor) {
+  if (!actor.proc) return;
   try {
-    if (op === "read" || op === "write") {
-      let rel = "";
-      try {
-        rel = decodeURIComponent(hdr(headers, "x-kabiro-source-path"));
-      } catch {
-        return sendErr(ws, streamId, 400, "Invalid source path");
-      }
-      const full = safePath(dir, rel);
-      if (!full) return sendErr(ws, streamId, 403, "Forbidden path");
-      if (op === "read") {
-        const [bytes, st] = [await readFile(full), await toWireStat(full)];
-        const version = sha256Hex(bytes);
-        const etag = `"${version}"`;
-        const h: Record<string, string[]> = {
-          "cache-control": ["private, no-cache"],
-          etag: [etag],
-          "x-kabiro-source-version": [version],
-          "x-kabiro-source-size": [String(st.size)],
-          "x-kabiro-source-mtime": [String(st.mtime)],
-          "x-kabiro-source-ctime": [String(st.ctime)],
-        };
-        if (
-          hdr(headers, "if-none-match")
-            .split(",")
-            .some((p) => ["*", etag].includes(p.trim().replace(/^W\//, "")))
-        )
-          return sendHttp(ws, streamId, 304, new Uint8Array(0), h);
-        return sendHttp(ws, streamId, 200, bytes, {
-          ...h,
-          "content-type": ["application/octet-stream"],
-          "content-length": [String(bytes.byteLength)],
-        });
-      }
-      const expected = hdr(headers, "x-kabiro-source-version");
-      const existing = await readFile(full).catch(() => null);
-      if (existing && expected && sha256Hex(existing) !== expected)
-        return sendErr(ws, streamId, 409, "Source changed. Reload before saving.");
-      await mkdir(dirname(full), { recursive: true });
-      await writeFile(full, rawBody);
-      return okJson({ ...(await toWireStat(full)), version: sha256Hex(rawBody) });
-    }
-    const raw = Buffer.from(rawBody).toString("utf8");
-    const payload = raw.trim() ? (JSON.parse(raw) as Record<string, unknown>) : {};
-    const full = safePath(dir, typeof payload["path"] === "string" ? payload["path"] : "");
-    if (!full) return sendErr(ws, streamId, 403, "Forbidden path");
-    if (op === "stat") return okJson(await toWireStat(full));
-    if (op === "files") return okJson({ files: await listAllFiles(dir) });
-    if (op === "mkdir") {
-      await mkdir(full, { recursive: true });
-      return okJson(await toWireStat(full));
-    }
-    if (op === "list") {
-      const items = [];
-      for (const e of await readdir(full, { withFileTypes: true }))
-        if (e.name !== ".git")
-          items.push({ name: e.name, ...(await toWireStat(join(full, e.name))) });
-      return okJson(items.sort((a, b) => a.name.localeCompare(b.name)));
-    }
-    if (op === "rename") {
-      const to = safePath(dir, String(payload["to"] ?? ""));
-      if (!to) return sendErr(ws, streamId, 403, "Forbidden path");
-      await mkdir(dirname(to), { recursive: true });
-      await rename(full, to);
-      return okJson({ ok: true });
-    }
-    if (op === "delete") {
-      await rm(full, { recursive: Boolean(payload["recursive"]), force: true });
-      return okJson({ ok: true });
-    }
-    if (op === "search") {
-      const q = String(payload["query"] ?? "").toLowerCase();
-      const results: Array<{ path: string; matches: unknown[] }> = [];
-      if (q) {
-        for (const p of await listAllFiles(dir)) {
-          const matches = (await readFile(join(dir, p), "utf8").catch(() => ""))
-            .split("\n")
-            .flatMap((lineText, i) => {
-              const idx = lineText.toLowerCase().indexOf(q);
-              return idx >= 0
-                ? [{ line: i + 1, character: idx + 1, length: q.length, lineText }]
-                : [];
-            });
-          if (matches.length) results.push({ path: p, matches });
-        }
-      }
-      return okJson({ results, truncated: false });
-    }
-    return sendErr(ws, streamId, 404, `Unknown op ${op}`);
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException)?.code;
-    const status =
-      code === "ENOENT" ? 404 : code === "EACCES" ? 403 : code === "EEXIST" ? 409 : 500;
-    return sendErr(ws, streamId, status, err instanceof Error ? err.message : "Source error");
-  }
+    actor.proc.kill("SIGTERM");
+  } catch {}
+  actor.proc = undefined;
 }
 
-async function handleWorkspaceGit(dir: string, rawData: string) {
-  const input = JSON.parse(rawData || "{}") as Record<string, unknown>;
-  const [action, target] = [
-    String(input["action"] ?? "status"),
-    typeof input["path"] === "string" ? input["path"] : "",
-  ];
-  if (action === "diff")
-    return JSON.stringify({
-      diff: (
-        await runGit(
-          dir,
-          input["scope"] === "staged" ? ["diff", "--cached", "--", target] : ["diff", "--", target],
-        )
-      ).stdout,
-    });
-  if (action === "show") {
-    const ref = typeof input["ref"] === "string" && input["ref"] ? input["ref"] : "HEAD";
-    const res = await runGit(dir, ["show", `${ref}:${target}`]);
-    return JSON.stringify({ content: res.code === 0 ? res.stdout : "" });
-  }
-  if (action === "stage" && target) await runGit(dir, ["add", "--", target]);
-  else if (action === "unstage" && target) await runGit(dir, ["reset", "HEAD", "--", target]);
-  else if (action === "discard" && target) await runGit(dir, ["checkout", "--", target]);
-  else if (action === "commit") {
-    await runGit(dir, ["add", "-A"]);
-    await runGit(dir, ["commit", "-m", String(input["message"] || "Workspace commit")]);
-  }
-  const [head, branchRes, status, log] = await Promise.all([
-    runGit(dir, ["rev-parse", "HEAD"]),
-    runGit(dir, ["rev-parse", "--abbrev-ref", "HEAD"]),
-    runGit(dir, ["status", "--porcelain=v1", "-uall"]),
-    runGit(dir, ["log", "-n", "10", "--format=%H%x1f%s%x1f%an%x1f%cr"]),
-  ]);
-  const branch = branchRes.stdout.trim() || "main";
-  return JSON.stringify({
-    head: head.stdout.trim() || "0".repeat(40),
-    branch,
-    files: status.stdout
-      .split("\n")
-      .filter((l) => l.length >= 4)
-      .map((l) => ({ status: l.slice(0, 2), path: l.slice(3).trim() })),
-    branches: [branch],
-    commits: log.stdout
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => {
-        const [sha = "", subject = "", author = "", relativeDate = ""] = line.split("\x1f");
-        return { sha, subject, author, relativeDate };
-      }),
-    stashes: [],
-  });
-}
-
-async function connectActor(actor: Actor) {
+async function startActor(actor: Actor) {
   const tpl = templates.get(actor.templateKey);
   if (!tpl) return;
-  type Boot = {
-    assignment: { runtimeAttemptId: string; generation: number };
-    token: string;
-  };
-  let boot: Boot | null = null;
-  for (let i = 0; i < 40 && !boot; i++) {
-    const res = await fetch(`${kabiroBase}/internal/runtime-bootstrap`, {
-      headers: {
-        authorization: `Bearer ${tpl.entryToken}`,
-        "X-Kabiro-Project-ID": tpl.projectId,
-        "X-Kabiro-Runtime-Actor-UID": actor.meta.uid,
-        "X-Kabiro-Runtime-Container": "work",
-      },
-    }).catch(() => null);
-    if (res?.ok) boot = (await res.json()) as Boot;
-    else await Bun.sleep(50);
-  }
-  if (!boot) return;
-  const { runtimeAttemptId: attemptId, generation } = boot.assignment;
-  const dir = join(workRoot, attemptId);
-  await initWorktree(dir);
-
-  const wsURL = `${kabiroBase.replace(/^http/, "ws")}/internal/runtime-connect`;
-  const ws = new WebSocket(wsURL, {
-    protocols: ["kabiro-runtime-connector-v1"],
-    headers: {
-      authorization: `Bearer ${boot.token}`,
-      "x-kabiro-runtime-attempt": attemptId,
-      "x-kabiro-runtime-generation": String(generation),
-      "x-kabiro-runtime-actor-uid": actor.meta.uid,
-    },
-  } as never);
-  actor.sockets.push(ws);
-  const pendingBodies = new Map<
-    string,
-    { path: string; headers: Record<string, string> | undefined; chunks: Uint8Array[] }
-  >();
-  const termBuffers = new Map<string, string>();
-
-  ws.addEventListener("open", () =>
-    ws.send(
-      JSON.stringify({
-        type: "hello",
-        terminalCount: 0,
-        commandCount: 0,
-        channels: [
-          { name: "source", kind: "source" },
-          { name: "ide", kind: "ide" },
-          { name: "agent", kind: "agent" },
-        ],
-      }),
-    ),
-  );
-  ws.addEventListener("message", (ev) => {
-    if (typeof ev.data !== "string") {
-      const raw =
-        ev.data instanceof ArrayBuffer
-          ? new Uint8Array(ev.data)
-          : ArrayBuffer.isView(ev.data)
-            ? new Uint8Array(ev.data.buffer, ev.data.byteOffset, ev.data.byteLength)
-            : null;
-      if (!raw) return;
-      if (raw[0] === 0x01) {
-        const idLen = raw.byteLength >= 2 ? (raw[1] ?? 0) : 0;
-        if (idLen > 0 && 2 + idLen <= raw.byteLength)
-          pendingBodies
-            .get(new TextDecoder().decode(raw.subarray(2, 2 + idLen)))
-            ?.chunks.push(raw.subarray(2 + idLen));
-        return;
-      }
-      const bin = decodeBinarySocketFrame(raw, 0x02);
-      if (!bin) return;
-      const acc = (termBuffers.get(bin.id) ?? "") + Buffer.from(bin.payload).toString("utf8");
-      const nl = acc.search(/[\r\n]/);
-      if (nl === -1) return void termBuffers.set(bin.id, acc);
-      const line = acc.slice(0, nl).trim();
-      termBuffers.set(bin.id, acc.slice(nl + 1));
-      if (!line) return;
-      const p = Bun.spawn(["sh", "-c", line], { cwd: dir, stdout: "pipe", stderr: "pipe" });
-      void Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]).then(
-        ([o, e]) => {
-          const reply = `${o}${e}`.replaceAll("\n", "\r\n");
-          if (reply) ws.send(encodeBinarySocketFrame(0x02, bin.id, 2, Buffer.from(reply, "utf8")));
-        },
-      );
-      return;
-    }
-    const msg = JSON.parse(ev.data) as Record<string, unknown>;
-    const streamId = String(msg["streamId"] ?? "");
-    if (msg["type"] === "http-request" && msg["channel"] === "source") {
-      const reqHeaders =
-        msg["headers"] && typeof msg["headers"] === "object"
-          ? (msg["headers"] as Record<string, string>)
-          : undefined;
-      if (msg["bodyStream"] === true)
-        pendingBodies.set(streamId, {
-          path: String(msg["path"] ?? ""),
-          headers: reqHeaders,
-          chunks: [],
-        });
-      else
-        void handleSourceHttp(
-          ws,
-          streamId,
-          String(msg["path"] ?? ""),
-          Buffer.from(String(msg["data"] ?? ""), "base64"),
-          reqHeaders,
-          dir,
-        );
-    } else if (msg["type"] === "stream-end") {
-      const p = pendingBodies.get(streamId);
-      if (p) {
-        pendingBodies.delete(streamId);
-        void handleSourceHttp(ws, streamId, p.path, Buffer.concat(p.chunks), p.headers, dir);
-      }
-    } else if (msg["type"] === "stream-close") pendingBodies.delete(streamId);
-    else if (msg["type"] === "operation-request" && msg["action"] === "workspace-git") {
-      void handleWorkspaceGit(dir, String(msg["data"] ?? "{}")).then(
-        (data) =>
-          ws.send(
-            JSON.stringify({
-              type: "operation-response",
-              operationId: msg["operationId"],
-              action: "workspace-git",
-              data,
-            }),
-          ),
-        (err) =>
-          ws.send(
-            JSON.stringify({
-              type: "operation-response",
-              operationId: msg["operationId"],
-              action: "workspace-git",
-              error: err instanceof Error ? err.message : "Git failed",
-            }),
-          ),
-      );
-    } else if (msg["type"] === "websocket-open") {
-      ws.send(JSON.stringify({ type: "websocket-ready", streamId }));
-      if (msg["channel"] === "terminal")
-        ws.send(
-          encodeBinarySocketFrame(0x02, streamId, 2, Buffer.from("kabiro-workspace$ ", "utf8")),
-        );
-    } else if (msg["type"] === "http-request")
-      sendHttp(ws, streamId, 200, JSON.stringify({ ok: true }));
+  await initWorktree(actor.dir);
+  if (actor.state !== "ACTOR_STATE_RUNNING") return;
+  const cfg = JSON.stringify({
+    controlUrl: `${kabiroBase.replace(/^http/, "ws")}/internal/runtime-connect`,
+    projectId: tpl.projectId,
+    entryToken: tpl.entryToken,
+    actorUid: actor.meta.uid,
+    workspaceDir: actor.dir,
   });
+  const proc = Bun.spawn([connectorBin], {
+    stdin: new TextEncoder().encode(cfg),
+    stdout: "ignore",
+    stderr: "pipe",
+  });
+  actor.proc = proc;
 }
 
 const actorPayload = (a: Actor) => ({
@@ -488,14 +142,15 @@ function handleRpc(method: string, req: Record<string, unknown>) {
       metadata: { atespace: string; name: string };
       actorTemplate: { atespace: string; name: string };
     };
+    const uid = crypto.randomUUID();
     const actor: Actor = {
-      meta: { ...input.metadata, uid: crypto.randomUUID(), version: "1", createTime: now },
+      meta: { ...input.metadata, uid, version: "1", createTime: now },
       templateKey: keyOf(input.actorTemplate),
       state: "ACTOR_STATE_RUNNING",
-      sockets: [],
+      dir: join(workRoot, uid),
     };
     actors.set(keyOf(input.metadata), actor);
-    setTimeout(() => void connectActor(actor), 40);
+    setTimeout(() => void startActor(actor), 40);
     return actorPayload(actor);
   }
   if (method === "GetActor" || method === "ResumeActor" || method === "SuspendActor") {
@@ -503,11 +158,11 @@ function handleRpc(method: string, req: Record<string, unknown>) {
     if (method === "GetActor") return actorPayload(actor);
     if (method === "ResumeActor") {
       actor.state = "ACTOR_STATE_RUNNING";
-      if (!actor.sockets.length) setTimeout(() => void connectActor(actor), 40);
+      if (!actor.proc) setTimeout(() => void startActor(actor), 40);
       return { actor: actorPayload(actor) };
     }
     actor.state = "ACTOR_STATE_SUSPENDED";
-    for (const s of actor.sockets.splice(0)) s.close();
+    stopActor(actor);
     const base = actorPayload(actor);
     return {
       actor: {
@@ -528,7 +183,8 @@ function handleRpc(method: string, req: Record<string, unknown>) {
   }
   if (method === "DeleteActor") {
     const key = ref("actor");
-    for (const s of actors.get(key)?.sockets.splice(0) ?? []) s.close();
+    const actor = actors.get(key);
+    if (actor) stopActor(actor);
     actors.delete(key);
     return {};
   }
@@ -537,12 +193,19 @@ function handleRpc(method: string, req: Record<string, unknown>) {
 }
 
 if (import.meta.main) {
-  if (!kabiroBase || !workRoot) {
+  if (!kabiroBase || !workRoot || !connectorBin) {
     console.error(
-      "usage: bun local-runtime-bridge.ts <kabiroBase> <workRoot> <signingSecret> [seedRepo]",
+      "usage: bun local-runtime-bridge.ts <kabiroBase> <workRoot> <connectorBin> [seedRepo]",
     );
     process.exit(1);
   }
+  const cleanupAll = () => {
+    for (const actor of actors.values()) stopActor(actor);
+  };
+  process.on("SIGTERM", () => {
+    cleanupAll();
+    process.exit(0);
+  });
   let buf = "";
   const dec = new TextDecoder();
   for await (const chunk of Bun.stdin.stream()) {
@@ -570,4 +233,5 @@ if (import.meta.main) {
       }
     }
   }
+  cleanupAll();
 }

@@ -16,7 +16,7 @@ import {
   substrateKabiroURL,
 } from "#domain/runtime";
 import { SubstrateRPCError } from "../../coding/runtime/substrate-control";
-import { createReviewMedia, maximumRecordingBytes } from "../../coding/review/api";
+import { createReviewMedia, maximumRecordingBytes } from "../../coding/review/media";
 import type { createSubstrateBrowsers } from "../../coding/runtime/api";
 import { reportFailure } from "../../platform/server/failure-log";
 import { ComputeCapacityError } from "../../platform/usage/api";

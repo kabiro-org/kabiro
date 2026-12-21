@@ -163,7 +163,7 @@ test("Environments, Usage compute tiers, and Releases settings use inline contro
     name: projectName,
     slugPrefix: "inline-devex",
   });
-  const { candidateSHA, envWrites, usageWrites, releaseWrites } = await installDevExSettingsMocks(
+  const { candidateSHA, envWrites, releaseWrites } = await installDevExSettingsMocks(
     page,
     projectID,
   );
@@ -219,8 +219,13 @@ test("Environments, Usage compute tiers, and Releases settings use inline contro
 
   await usageSection.getByRole("button", { name: "Save changes", exact: true }).first().click();
   await expect(usageSection.getByText("Saved. Existing work is retained.")).toBeVisible();
-  expect(usageWrites).toHaveLength(1);
-  expect(usageWrites[0]?.policy).toMatchObject({ computeTier: "large", sandboxes: 5 });
+  const [savedProject] = await session.database.client<
+    Array<{ execution_policy: { policy: { computeTier: string; sandboxes: number } } | null }>
+  >`SELECT execution_policy FROM kabiro.project WHERE id = ${projectID}`;
+  expect(savedProject?.execution_policy?.policy).toMatchObject({
+    computeTier: "large",
+    sandboxes: 5,
+  });
 
   // 3. Releases settings inside System Studio: inline publish form & inline confirmation
   await page.goto(`/projects/${projectID}/system`, { waitUntil: "domcontentloaded" });

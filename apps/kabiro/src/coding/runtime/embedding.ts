@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 import { json } from "../../platform/server/http";
-import { previewBridge } from "../review/api";
+import { previewBridge } from "../review/preview-bridge";
 import { runtimeDocumentRequest } from "./demand";
 
 const APP_REQUEST_PATH_RE =

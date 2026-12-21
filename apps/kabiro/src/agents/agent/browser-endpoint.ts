@@ -9,7 +9,7 @@ import {
 } from "#domain/agent-execution";
 import { attachmentToolCallInput, attachmentURL } from "#domain/conversation";
 import { candidateReviewCallInput, feedbackToolCallInput } from "#domain/review";
-import type { createVisualReviewController } from "../../coding/review/api";
+import type { createVisualReviewController } from "../../coding/review/controller";
 import {
   compileSourceToolSchema,
   type createMCPConnections,

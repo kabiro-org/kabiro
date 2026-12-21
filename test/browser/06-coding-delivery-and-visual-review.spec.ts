@@ -1,6 +1,5 @@
 import { expect } from "@playwright/test";
 import { canonicalRequirementContent } from "#domain/requirement";
-import type { VisualReview } from "#domain/review";
 import { test } from "../fixtures/browser-test";
 import { approveTicketRequirement } from "../fixtures/integration-helpers";
 import { mockKabiroFunctions } from "../fixtures/server-functions";
@@ -40,6 +39,8 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
   const changeID = ticketID;
   const verificationID = crypto.randomUUID();
   const reviewID = crypto.randomUUID();
+  const recordingID = crypto.randomUUID();
+  const browserSessionID = crypto.randomUUID();
   const baseSha = "1".repeat(40);
   const headSha = "2".repeat(40);
   const sql = session.database.client;
@@ -71,7 +72,7 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
   await sql`
     INSERT INTO kabiro.verification (
       id, ticket_id, commit_sha, pr_number, state, summary, created_by, completed_at,
-      review_id, review_state, review_result
+      review_id, review_state, review_result, review_scenarios
     ) VALUES (
       ${verificationID}, ${ticketID}, ${headSha}, 7, 'succeeded', 'All 18 checks passed.', ${session.userID}, now(),
       ${reviewID}, 'passed',
@@ -96,67 +97,59 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
             reproduction: "Send a 512-byte Idempotency-Key header.",
           },
         ],
+      })}::text::jsonb,
+      ${JSON.stringify([
+        {
+          id: "checkout-replay",
+          title: "Replay checkout with same idempotency key",
+          category: "normal",
+          observationKind: "app",
+          startedAt: "2026-12-21T10:00:01Z",
+          mediaStartedMs: 1_500,
+          mediaSessionId: browserSessionID,
+          status: "passed",
+          expected: "Returns original receipt without charging twice.",
+          observed: "Receipt #42 returned on replay.",
+        },
+        {
+          id: "missing-key-error",
+          title: "Reject missing idempotency key",
+          category: "error",
+          observationKind: "app",
+          startedAt: "2026-12-21T10:00:07Z",
+          mediaStartedMs: 7_000,
+          mediaSessionId: browserSessionID,
+          status: "passed",
+          expected: "Shows 400 validation error.",
+          observed: "Validation banner shown.",
+        },
+      ])}::text::jsonb
+    )`;
+  await sql`
+    INSERT INTO kabiro.review_media (
+      id, ticket_id, review_id, browser_session_id, kind, state,
+      commit_sha, duration_ms, source_context
+    ) VALUES (
+      ${recordingID}, ${ticketID}, ${reviewID}, ${browserSessionID},
+      'recording', 'complete', ${headSha}, 12000,
+      ${JSON.stringify({
+        cues: [
+          {
+            tMs: 2_000,
+            kind: "click",
+            label: "Submit checkout",
+            region: { x: 0.45, y: 0.55, width: 0.14, height: 0.06 },
+          },
+          {
+            tMs: 8_000,
+            kind: "diff",
+            label: "Validation alert",
+            region: { x: 0.3, y: 0.35, width: 0.4, height: 0.1 },
+          },
+        ],
       })}::text::jsonb
     )`;
 
-  const feedbackList: VisualReview["feedback"] = [];
-  const reviewState: VisualReview = {
-    feedback: feedbackList,
-    readOnly: false,
-    currentCommitSha: headSha,
-    canSendCorrections: true,
-    recordingCurrent: true,
-    recording: {
-      id: crypto.randomUUID(),
-      state: "complete",
-      format: "video",
-      commitSha: headSha,
-      durationMs: 12_000,
-      reason: null,
-    },
-    scenarios: [
-      {
-        id: "checkout-replay",
-        title: "Replay checkout with same idempotency key",
-        category: "normal",
-        observationKind: "app",
-        startedMs: 1_500,
-        endedMs: 6_500,
-        status: "passed",
-        expected: "Returns original receipt without charging twice.",
-        observed: "Receipt #42 returned on replay.",
-        hasRecordingPosition: true,
-      },
-      {
-        id: "missing-key-error",
-        title: "Reject missing idempotency key",
-        category: "error",
-        observationKind: "app",
-        startedMs: 7_000,
-        endedMs: 11_000,
-        status: "passed",
-        expected: "Shows 400 validation error.",
-        observed: "Validation banner shown.",
-        hasRecordingPosition: true,
-      },
-    ],
-    cues: [
-      {
-        tMs: 2_000,
-        kind: "click",
-        label: "Submit checkout",
-        region: { x: 0.45, y: 0.55, width: 0.14, height: 0.06 },
-      },
-      {
-        tMs: 8_000,
-        kind: "diff",
-        label: "Validation alert",
-        region: { x: 0.3, y: 0.35, width: 0.4, height: 0.1 },
-      },
-    ],
-  };
-
-  const postedComments: string[] = [];
   await mockKabiroFunctions(page, {
     delivery: {
       diff: async () => ({
@@ -201,42 +194,6 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
           },
         ],
       }),
-    },
-    review: {
-      get: async () => structuredClone(reviewState),
-      create: async (_cid, _actor, input) => {
-        const body =
-          typeof input === "object" && input && "body" in input ? String(input.body) : "";
-        postedComments.push(body);
-        const feedbackId = crypto.randomUUID();
-        const created: VisualReview["feedback"][number] = {
-          id: feedbackId,
-          kind: "comment",
-          state: "open",
-          version: 1,
-          authorId: session.userID,
-          author: "QA Reviewer",
-          commitSha: headSha,
-          annotation: null,
-          createdAt: new Date().toISOString(),
-          messages: [
-            {
-              id: crypto.randomUUID(),
-              author: "QA Reviewer",
-              body,
-              createdAt: new Date().toISOString(),
-            },
-          ],
-        };
-        feedbackList.push(created);
-        return { feedbackId };
-      },
-      update: async () => {
-        const first = feedbackList[0];
-        if (!first) throw new Error("No feedback item to update");
-        return { feedbackId: first.id };
-      },
-      send: async () => ({ turnId: crypto.randomUUID() }),
     },
   });
 
@@ -311,7 +268,15 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
   const inlineInput = codePanel.locator("textarea").first();
   await inlineInput.fill("Cap key length at 128 chars.");
   await codePanel.getByRole("button", { name: "Post comment", exact: true }).click();
-  await expect.poll(() => postedComments.some((c) => c.includes("Cap key length"))).toBe(true);
+  await expect(codePanel.getByText("Cap key length at 128 chars.")).toBeVisible();
+  const persistedFeedback = await sql<Array<{ messages: Array<{ body: string }> }>>`
+    SELECT messages FROM kabiro.review_feedback WHERE ticket_id = ${ticketID}`;
+  expect(persistedFeedback.flatMap((r) => r.messages.map((m) => m.body))).toEqual(
+    expect.arrayContaining([
+      "Looks great — focus zoom cleanly highlighted the validation alert.",
+      "`src/checkout.ts:L11`: Cap key length at 128 chars.",
+    ]),
+  );
   // Test file must stay expanded after posting comment (no SSE reset regression).
   await expect(codePanel.getByText("replays return original receipt")).toBeVisible();
 

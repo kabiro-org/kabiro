@@ -126,10 +126,23 @@ func versionOf(st unix.Stat_t) string {
 
 func metadata(st unix.Stat_t) Metadata {
 	kind := "file"
-	if st.Mode&unix.S_IFMT == unix.S_IFDIR {
+	if uint32(st.Mode)&unix.S_IFMT == unix.S_IFDIR {
 		kind = "directory"
 	}
 	return Metadata{Kind: kind, Size: st.Size, Mtime: st.Mtim.Nano() / 1e6, Ctime: st.Ctim.Nano() / 1e6}
+}
+
+func excludedWatchPath(name string) bool {
+	if !validPath(name) {
+		return true
+	}
+	for part := range strings.SplitSeq(name, "/") {
+		switch part {
+		case "node_modules", ".next", ".turbo", "dist", "build", "target", ".venv", "__pycache__", ".cache", "coverage":
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Source) descriptor(name string) (*os.File, unix.Stat_t, error) {
@@ -148,7 +161,7 @@ func (s *Source) descriptor(name string) (*os.File, unix.Stat_t, error) {
 		return nil, unix.Stat_t{}, mapRootErr(err)
 	}
 	var st unix.Stat_t
-	if err := unix.Fstat(int(file.Fd()), &st); err != nil || !isPlainMode(st.Mode) {
+	if err := unix.Fstat(int(file.Fd()), &st); err != nil || !isPlainMode(uint32(st.Mode)) {
 		_ = file.Close()
 		if err != nil {
 			return nil, st, err
@@ -251,7 +264,7 @@ func (s *Source) List(name string) ([]Metadata, error) {
 	for _, entry := range entries {
 		en := entry.Name()
 		var child unix.Stat_t
-		if !validPath(path.Join(name, en)) || unix.Fstatat(int(f.Fd()), en, &child, unix.AT_SYMLINK_NOFOLLOW) != nil || !isPlainMode(child.Mode) {
+		if !validPath(path.Join(name, en)) || unix.Fstatat(int(f.Fd()), en, &child, unix.AT_SYMLINK_NOFOLLOW) != nil || !isPlainMode(uint32(child.Mode)) {
 			continue
 		}
 		item := metadata(child)

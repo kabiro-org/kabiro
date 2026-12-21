@@ -4,8 +4,6 @@ import type {
   EnvironmentWrite,
   ReleaseSettingsView,
 } from "#domain/project";
-import { defaultExecutionPolicy, type ExecutionPolicy } from "#domain/usage";
-import type { KabiroFunctionContext } from "../../../apps/kabiro/src/platform/server-functions/context";
 import { mockKabiroFunctions } from "../../fixtures/server-functions";
 import { unavailableWorkspaceMocks } from "./browser-seed";
 
@@ -13,10 +11,6 @@ export async function installDevExSettingsMocks(page: Page, projectID: string) {
   let envVersion = 0;
   let savedEnvVars: EnvironmentSettingsView["variables"] = [];
   const envWrites: EnvironmentWrite[] = [];
-
-  let usageVersion = 0;
-  let savedPolicy: ExecutionPolicy = defaultExecutionPolicy();
-  const usageWrites: Array<{ policy: ExecutionPolicy }> = [];
 
   const candidateSHA = "c".repeat(40);
   const releaseWrites: Array<{ version: string; commitSHA: string; notes: string }> = [];
@@ -34,33 +28,6 @@ export async function installDevExSettingsMocks(page: Page, projectID: string) {
     configurationError: null,
     releases: [],
     access: [],
-  };
-
-  const usageFixture: KabiroFunctionContext["usage"] = {
-    async get() {
-      return {
-        selectedMonth: "2026-12",
-        currentMonth: "2026-12",
-        availableMonths: ["2026-12", "2026-11"],
-        isCurrentMonth: true,
-        totalTokens: { input: "0", output: "0", cacheRead: "0", cacheWrite: "0", steps: 0 },
-        kabiro: savedPolicy,
-        project: savedPolicy,
-        effective: savedPolicy,
-        version: usageVersion,
-        timezone: "UTC",
-        canEdit: true,
-        detailScope: "project",
-        summary: [],
-      };
-    },
-    async set(_actor, _scope, raw) {
-      const input = raw as { policy: ExecutionPolicy };
-      usageWrites.push({ policy: input.policy });
-      savedPolicy = input.policy;
-      usageVersion += 1;
-      return usageFixture.get(_actor, _scope);
-    },
   };
 
   const envView = (scope: EnvironmentSettingsView["environment"]) => ({
@@ -86,7 +53,6 @@ export async function installDevExSettingsMocks(page: Page, projectID: string) {
         return envView(scope);
       },
     },
-    usage: usageFixture,
     releases: {
       view: async (_actor, targetProjectID) => {
         expect(targetProjectID).toBe(projectID);
@@ -125,5 +91,5 @@ export async function installDevExSettingsMocks(page: Page, projectID: string) {
     },
   });
 
-  return { candidateSHA, envWrites, usageWrites, releaseWrites };
+  return { candidateSHA, envWrites, releaseWrites };
 }
