@@ -71,7 +71,7 @@ async function startActor(actor: Actor) {
   await initWorktree(actor.dir);
   if (actor.epoch !== epoch || actor.state !== "ACTOR_STATE_RUNNING") return;
   const cfg = JSON.stringify({
-    controlUrl: `${kabiroBase.replace(/^http/, "ws")}/internal/runtime-connect`,
+    controlUrl: `${kabiroBase}/internal/runtime-ready`,
     projectId: tpl.projectId,
     entryToken: tpl.entryToken,
     actorUid: actor.meta.uid,

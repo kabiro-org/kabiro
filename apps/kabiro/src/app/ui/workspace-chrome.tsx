@@ -160,16 +160,16 @@ export const DesktopEmpty = (props: {
         when={props.hasProjects === false && props.onCreate}
         fallback={
           <Show when={props.hasProjects !== false}>
-            <button type="button" class="quiet-button" onClick={() => props.onChoose()}>
+            <Button variant="quiet" size="md" onClick={() => props.onChoose()}>
               {t("common.desktopEmptyChooseProject")}
-            </button>
+            </Button>
           </Show>
         }
       >
         {(create) => (
-          <button type="button" class="primary-button" onClick={() => create()()}>
+          <Button variant="primary" size="md" onClick={() => create()()}>
             {t("common.createProject")}
-          </button>
+          </Button>
         )}
       </Show>
     </div>

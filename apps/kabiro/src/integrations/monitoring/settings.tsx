@@ -10,6 +10,7 @@ import {
 import type { MCPLibraryView } from "#domain/skills-and-mcp";
 import { formatDateTime, formatPlural, type TranslationKey, t } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
+import { Button } from "../../app/ui/button";
 import { Checkbox } from "../../app/ui/checkbox";
 import { CopyButton } from "../../app/ui/feedback";
 import { Icon } from "../../app/ui/icon";
@@ -163,14 +164,15 @@ export function MonitoringSettings(props: {
   }
 
   const addButton = (cls: string) => (
-    <button
-      type="button"
-      class={`primary-button py-0 text-xs ${cls}`}
+    <Button
+      variant="primary"
+      size="sm"
+      class={`py-0 text-xs ${cls}`}
       disabled={action.busy()}
       onClick={() => openEditor()}
     >
       {t("settingsOps.monitoringAddInputBtn")}
-    </button>
+    </Button>
   );
 
   return (
@@ -255,13 +257,14 @@ export function MonitoringSettings(props: {
                   )}
                   description={t("settingsOps.monitoringSecretCopyHelp")}
                   footer={
-                    <button
-                      type="button"
-                      class="quiet-button h-8 px-3.5 text-xs"
+                    <Button
+                      variant="quiet"
+                      size="md"
+                      class="h-8 px-3.5 text-xs"
                       onClick={() => setSecret(null)}
                     >
                       {t("common.done")}
-                    </button>
+                    </Button>
                   }
                 >
                   <SecretRevealField
@@ -486,9 +489,10 @@ export function MonitoringSettings(props: {
                                   </Show>
                                   <div class="flex flex-wrap items-center gap-2">
                                     <Show when={event().ticketId && props.onOpenTicket}>
-                                      <button
-                                        type="button"
-                                        class="quiet-button h-7.5 px-3 text-xs"
+                                      <Button
+                                        variant="quiet"
+                                        size="sm"
+                                        class="h-7.5 px-3 text-xs"
                                         onClick={() =>
                                           props.project?.id &&
                                           props.onOpenTicket?.(
@@ -498,16 +502,17 @@ export function MonitoringSettings(props: {
                                         }
                                       >
                                         {t("common.openTicket")}
-                                      </button>
+                                      </Button>
                                     </Show>
                                     <Show when={props.onFixIncident}>
-                                      <button
-                                        type="button"
-                                        class="quiet-button h-7.5 px-3 text-xs"
+                                      <Button
+                                        variant="quiet"
+                                        size="sm"
+                                        class="h-7.5 px-3 text-xs"
                                         onClick={() => props.onFixIncident?.(event(), hookName())}
                                       >
                                         {t("desktop.systemFixInThread")}
-                                      </button>
+                                      </Button>
                                     </Show>
                                   </div>
                                 </div>
@@ -626,13 +631,13 @@ export function MonitoringSettings(props: {
                 >
                   {t("common.cancel")}
                 </button>
-                <button type="submit" class="primary-button" disabled={!canSave()}>
+                <Button type="submit" variant="primary" size="md" disabled={!canSave()}>
                   {t(
                     activeDraft().expectedVersion
                       ? "settingsOps.monitoringSaveAndEnableBtn"
                       : "settingsOps.monitoringCreateInputBtn",
                   )}
-                </button>
+                </Button>
               </footer>
             </form>
           )}

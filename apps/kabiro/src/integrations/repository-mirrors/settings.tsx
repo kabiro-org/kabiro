@@ -2,6 +2,7 @@ import { createMemo, createSignal, createUniqueId, For, Show, untrack } from "so
 import type { RepositoryMirrorProject, RepositoryMirrorView } from "#domain/project";
 import { formatDateTime, t } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
+import { Button } from "../../app/ui/button";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Input } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
@@ -100,13 +101,14 @@ export function RepositoryMirrorSettings(props: {
     >
       <Show when={loadError()}>
         <p role="alert">{loadError()}</p>
-        <button
-          type="button"
-          class="quiet-button justify-self-start"
+        <Button
+          variant="quiet"
+          size="md"
+          class="justify-self-start"
           onClick={() => void projectsQ.reload()}
         >
           {t("settingsOps.mirrorReloadProjectsBtn")}
-        </button>
+        </Button>
       </Show>
       <Show
         when={projectsQ.data()}
@@ -136,18 +138,18 @@ export function RepositoryMirrorSettings(props: {
                     aria-label={t("settingsOps.mirrorActionsAria")}
                   >
                     <Show when={mirrorsQ.data()?.mirrors.length && !draft().open}>
-                      <button
-                        type="button"
-                        class="quiet-button"
+                      <Button
+                        variant="quiet"
+                        size="md"
                         disabled={busy()}
                         onClick={() => patchDraft({ open: true })}
                       >
                         {t("settingsOps.mirrorAddBtn")}
-                      </button>
+                      </Button>
                     </Show>
-                    <button
-                      type="button"
-                      class="quiet-button text-xs!"
+                    <Button
+                      variant="quiet"
+                      size="sm"
                       disabled={busy()}
                       onClick={() => {
                         action.reset();
@@ -156,11 +158,11 @@ export function RepositoryMirrorSettings(props: {
                       }}
                     >
                       {t("settingsOps.mcpRefreshStatus")}
-                    </button>
+                    </Button>
                     <Show when={mirrorsQ.data()?.mirrors.length}>
-                      <button
-                        type="button"
-                        class={!draft().open ? "primary-button" : "quiet-button"}
+                      <Button
+                        variant={!draft().open ? "primary" : "quiet"}
+                        size="md"
                         disabled={busy() || draft().open}
                         onClick={() =>
                           void runCmd(
@@ -173,7 +175,7 @@ export function RepositoryMirrorSettings(props: {
                         {t(
                           syncing() ? "settingsOps.mirrorSyncing" : "settingsOps.mirrorSyncNowBtn",
                         )}
-                      </button>
+                      </Button>
                     </Show>
                   </fieldset>
                   <Show when={error()}>
@@ -245,14 +247,15 @@ export function RepositoryMirrorSettings(props: {
                                   <Show
                                     when={confirmRemote() === m().remoteName}
                                     fallback={
-                                      <button
-                                        type="button"
-                                        class="quiet-button justify-self-start"
+                                      <Button
+                                        variant="quiet"
+                                        size="md"
+                                        class="justify-self-start"
                                         disabled={busy()}
                                         onClick={() => setConfirmRemote(m().remoteName)}
                                       >
                                         {t("settingsOps.mirrorRemoveBtn")}
-                                      </button>
+                                      </Button>
                                     }
                                   >
                                     <SettingsConfirmInline
@@ -363,22 +366,23 @@ export function RepositoryMirrorSettings(props: {
                             </label>
                             <div class="control-actions">
                               <Show when={Boolean(current().mirrors.length)}>
-                                <button
-                                  type="button"
-                                  class="quiet-button"
+                                <Button
+                                  variant="quiet"
+                                  size="md"
                                   disabled={busy()}
                                   onClick={() => setDraft({ ...EMPTY })}
                                 >
                                   {t("common.cancel")}
-                                </button>
+                                </Button>
                               </Show>
-                              <button
+                              <Button
                                 type="submit"
-                                class="primary-button"
+                                variant="primary"
+                                size="md"
                                 disabled={busy() || !draft().token || !draft().confirmed}
                               >
                                 {t("settingsOps.mirrorAddBtn")}
-                              </button>
+                              </Button>
                             </div>
                           </form>
                         </Show>

@@ -22,7 +22,6 @@ import type { createVisualReviewController } from "../../coding/review/controlle
 import type { createRuntimeController, RuntimeHub } from "../../coding/runtime/api";
 import {
   type createWorkspaceCommands,
-  createWorkspaceLifecycle,
   type createWorkspaceSourceController,
   type createWorkspaceSubmission,
   resolvePublicSSHConfig,
@@ -149,7 +148,6 @@ function formatToolError(cause: unknown): { code: string; message: string } {
 /** Consolidated user-authenticated Factory MCP surface backed directly by Kabiro's domain services. */
 export function createExternalKabiroMCP(services: ExternalMCPServices) {
   const { database, kabiroAuth, kabiroOrigin, runtimeController, runtimeHub } = services;
-  const lifecycle = createWorkspaceLifecycle(database, runtimeController);
   const planning = services.planning ?? createPlanningService(database);
   const db = () => database.db;
   const member = (u: string, p: string) => projectAccessIn(db(), u, p);
@@ -258,12 +256,9 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
   const startWorkspace = (i: WsIn, c: CallContext) => {
     if (Boolean(i.workspaceID) === Boolean(i.projectID))
       throw new CommandError("invalid", "Provide exactly one of workspaceID or projectID");
-    const requestID = i.requestID ?? crypto.randomUUID();
-    return lifecycle.start(
+    return runtimeController.startWorkspace(
       c.userID,
-      i.workspaceID
-        ? { workspaceID: i.workspaceID, requestID }
-        : { projectID: i.projectID as string, requestID },
+      i.workspaceID ? { workspaceID: i.workspaceID } : { projectID: i.projectID as string },
     );
   };
 
@@ -326,10 +321,7 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
     start: startWorkspace,
     resume: startWorkspace,
     pause: (i, c) =>
-      lifecycle.pause(c.userID, {
-        workspaceID: reqField(i.workspaceID, "workspaceID"),
-        requestID: i.requestID ?? crypto.randomUUID(),
-      }),
+      runtimeController.pauseWorkspace(c.userID, reqField(i.workspaceID, "workspaceID")),
     exec: (i, c) =>
       cmdsSvc().start(c.userID, {
         requestID: i.requestID ?? crypto.randomUUID(),

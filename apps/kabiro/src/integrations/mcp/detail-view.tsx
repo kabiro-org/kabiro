@@ -3,6 +3,7 @@ import { resolveScopedChoice } from "#domain/schema-primitives";
 import type { MCPChoice, MCPDefinition, MCPLibraryEntry, MCPRole } from "#domain/skills-and-mcp";
 import { type LibraryScope, libraryChoiceOptions } from "../../agents/skills/library-ui";
 import { t } from "../../app/i18n/client";
+import { Button } from "../../app/ui/button";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Input } from "../../app/ui/input";
 import {
@@ -104,13 +105,13 @@ export function MCPDetailView(props: {
             </label>
           </Show>
           <div class={MCP_ACTIONS_CLASS}>
-            <button type="button" class="primary-button" disabled={props.busy} onClick={connect}>
+            <Button variant="primary" size="md" disabled={props.busy} onClick={connect}>
               {t(conn() ? "settingsOps.mcpReconnectBtn" : "settingsOps.mcpConnectBtn")}
-            </button>
+            </Button>
             <Show when={conn() && conn()?.state !== "revoked"}>
-              <button
-                type="button"
-                class="quiet-button"
+              <Button
+                variant="quiet"
+                size="md"
                 disabled={props.busy}
                 onClick={() =>
                   void props.mutate(
@@ -120,12 +121,12 @@ export function MCPDetailView(props: {
                 }
               >
                 {t("settingsOps.mcpDisconnectBtn")}
-              </button>
+              </Button>
             </Show>
             <Show when={props.item.scope === "system" && conn() && props.projectId}>
-              <button
-                type="button"
-                class="quiet-button"
+              <Button
+                variant="quiet"
+                size="md"
                 disabled={props.busy || (!isReady() && !hasGrant())}
                 onClick={() => {
                   if (!conn() || !props.projectId) return;
@@ -144,7 +145,7 @@ export function MCPDetailView(props: {
                     ? "settingsOps.mcpRevokeProjectAccess"
                     : "settingsOps.mcpGrantProjectAccess",
                 )}
-              </button>
+              </Button>
             </Show>
           </div>
           <Show when={conn()?.state === "authorizing" ? authUrl() : undefined}>
@@ -154,15 +155,15 @@ export function MCPDetailView(props: {
                   {t("settingsOps.mcpContinueSignIn")}
                 </a>{" "}
                 ·{" "}
-                <button
-                  type="button"
-                  class="quiet-button"
+                <Button
+                  variant="quiet"
+                  size="md"
                   onClick={() =>
                     void props.mutate(() => Promise.resolve(), "Connection status refreshed.")
                   }
                 >
                   {t("settingsOps.mcpRefreshStatus")}
-                </button>
+                </Button>
               </p>
             )}
           </Show>
@@ -259,9 +260,10 @@ export function MCPDetailView(props: {
                 </label>
               )}
             </For>
-            <button
-              type="button"
-              class="quiet-button justify-self-start"
+            <Button
+              variant="quiet"
+              size="md"
+              class="justify-self-start"
               disabled={props.busy || !allowed().length}
               onClick={() => {
                 if (conn())
@@ -272,7 +274,7 @@ export function MCPDetailView(props: {
               }}
             >
               {t("settingsOps.mcpSaveToolsBtn")}
-            </button>
+            </Button>
           </div>
         </details>
       </Show>

@@ -382,14 +382,15 @@ export function ReleaseSettings(props: {
               >
                 <For each={["patch", "minor", "major"] as const}>
                   {(kind) => (
-                    <button
-                      type="button"
-                      class="quiet-button min-h-9 cursor-pointer tabular-nums aria-[pressed=true]:border-line-accent aria-[pressed=true]:bg-accent-strong"
+                    <Button
+                      variant="quiet"
+                      size="md"
+                      class="min-h-9 cursor-pointer tabular-nums aria-[pressed=true]:border-line-accent aria-[pressed=true]:bg-accent-strong"
                       aria-pressed={version() === data().suggestions[kind] ? "true" : "false"}
                       onClick={() => setVersion(data().suggestions[kind])}
                     >
                       {t(BUMP_KEYS[kind], { version: data().suggestions[kind] })}
-                    </button>
+                    </Button>
                   )}
                 </For>
               </fieldset>

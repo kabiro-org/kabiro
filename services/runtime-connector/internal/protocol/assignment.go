@@ -113,8 +113,8 @@ func (a Assignment) Validate() error {
 		return errors.New("Project ActorTemplate path must stay within the workspace")
 	}
 	ctrl, err := url.Parse(a.ControlURL)
-	if err != nil || (ctrl.Scheme != "ws" && ctrl.Scheme != "wss") || ctrl.Host == "" || ctrl.User != nil || (ctrl.Scheme == "ws" && !PrivateHost(ctrl.Hostname())) {
-		return errors.New("control URL is invalid or requires wss")
+	if err != nil || (ctrl.Scheme != "http" && ctrl.Scheme != "https") || ctrl.Host == "" || ctrl.User != nil || (ctrl.Scheme == "http" && !PrivateHost(ctrl.Hostname())) {
+		return errors.New("control URL is invalid or requires https")
 	}
 	if len(a.Channels) == 0 {
 		return errors.New("assignment must declare at least one channel")

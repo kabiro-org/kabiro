@@ -3,7 +3,6 @@ import { AgentBlockers } from "../../agents/agent/configuration";
 import { ChatSkillPicker } from "../../agents/skills/chat-picker";
 import { PersonalCodingChangeReceipt } from "../../coding/workspace/personal-coding-form-card";
 import { VoiceInputButton } from "../../integrations/voice/voice-input";
-import { readAttachmentContent } from "../../planning/attachments/composer";
 import { createChangeEffect } from "../../shared/change-effect";
 import { type TranslationKey, t } from "../i18n/client";
 import { browserOnline } from "../realtime/reads";
@@ -115,12 +114,12 @@ export function AssistantComposer(props: {
             c.setDraft(req.text);
             setTextareaValue(el, req.text, { moveCaretToEnd: Boolean(req.replace) });
           }
-        } else if ((req.replace || !el.value.trim()) && (!disabled || !req.replace)) {
+        } else if (
+          (req.replace || !untrack(() => props.draft).trim()) &&
+          (!disabled || !req.replace)
+        ) {
           props.setDraft(req.text);
-          setTextareaValue(el, req.text, {
-            dispatchInput: true,
-            moveCaretToEnd: Boolean(req.replace),
-          });
+          setTextareaValue(el, req.text, { moveCaretToEnd: Boolean(req.replace) });
         }
       }
       if (req.focus && !disabled && !el.disabled) el.focus({ preventScroll: true });
@@ -128,15 +127,11 @@ export function AssistantComposer(props: {
   );
 
   const clearThreadInput = (expected?: string) => {
-    const el = textareaEl();
-    if (
-      expected !== undefined &&
-      (el ? readAttachmentContent(el) : props.draft).trim() !== expected
-    )
-      return;
+    if (expected !== undefined && props.draft.trim() !== expected) return;
     props.setDraft("");
+    const el = textareaEl();
     if (el) {
-      setTextareaValue(el, "", { dispatchInput: true });
+      setTextareaValue(el, "");
       el.form?.reset();
     }
   };
@@ -187,8 +182,7 @@ export function AssistantComposer(props: {
   function onSubmit(e: SubmitEvent) {
     e.preventDefault();
     if (props.coding) return submitCoding(props.coding);
-    const el = textareaEl();
-    const rawText = (el ? readAttachmentContent(el) : props.draft).trim();
+    const rawText = props.draft.trim();
     if (isBuild()) submitBuild(rawText);
     else submitPlan(rawText);
   }
@@ -507,8 +501,7 @@ export function AssistantComposer(props: {
                     )}
                     placeholder={controls().placeholder}
                     disabled={inputDisabled()}
-                    value={props.coding ? props.coding.draft() : undefined}
-                    initialAttachmentValue={props.coding ? undefined : untrack(() => props.draft)}
+                    value={props.coding ? props.coding.draft() : props.draft}
                     attachments={
                       props.coding
                         ? undefined
@@ -520,8 +513,7 @@ export function AssistantComposer(props: {
                     onValueChange={(val) => {
                       const c = props.coding;
                       if (c) return c.setDraft(val);
-                      const el = textareaEl();
-                      props.setDraft(el ? readAttachmentContent(el) : "");
+                      props.setDraft(val);
                     }}
                     onKeyDown={(e) => {
                       const c = props.coding;

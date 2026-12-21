@@ -7,8 +7,16 @@ import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { activeRuns } from "../../agents/active-runs";
 import { createChangeAgentStop, createCodingRuntimeShutdown } from "../../agents/agent/api";
-import { projectDevelopmentAuthorityIn, requireRuntimeIn } from "../../platform/access/authority";
-import { projectAuthorityIn, requireSetupReady } from "../../platform/access/authority";
+import {
+  projectAuthorityIn,
+  projectDevelopmentAuthorityIn,
+  requireRuntimeIn,
+  requireSetupReady,
+} from "../../platform/access/authority";
+import {
+  resolveAuthorizedWorkspaceIn,
+  workspaceWriteAuthorityIn,
+} from "../../platform/access/workspace";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 import type { createDeliveryController } from "../delivery/controller";
@@ -374,6 +382,27 @@ export function createRuntimeController(
     async resumeForSource(attemptID: string, userID: string) {
       const observed = await provisioner.resumeForSource(attemptID, userID);
       return getRuntimeAttempt(database, async () => observed, attemptID);
+    },
+    async startWorkspace(userID: string, input: { workspaceID?: string; projectID?: string }) {
+      if (input.workspaceID) {
+        const access = await workspaceWriteAuthorityIn(database.db, input.workspaceID, userID);
+        return access.changeID
+          ? this.startPersisted(access.changeID, userID)
+          : this.start(access.projectID, userID, input.workspaceID);
+      }
+      const projectID = input.projectID ?? "";
+      await projectDevelopmentAuthorityIn(database.db, userID, projectID);
+      return this.start(projectID, userID);
+    },
+    async pauseWorkspace(userID: string, workspaceID: string) {
+      const target = await resolveAuthorizedWorkspaceIn(
+        database.db,
+        { workspaceID, userID },
+        { write: true, attempt: "active-change" },
+      );
+      if (!target.attemptID)
+        throw new CommandError("not-found", "No execution exists for this Workspace");
+      return (await this.pause(target.attemptID)) ?? (await this.get(target.attemptID));
     },
     async pause(attemptID: string) {
       await lifecycle.suspend(attemptID);

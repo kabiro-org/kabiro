@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, Show, snapshot } from "solid-js";
 import { type ComputeTier, isAllowedEgressHostname, type UsageSettingsView } from "#domain/usage";
 import { formatNumber, type TranslationKey, t } from "../../app/i18n/client";
 import { createAsyncRead, SYSTEM_SCOPE_PROJECT_ID } from "../../app/realtime/reads";
+import { Button } from "../../app/ui/button";
 import { Input } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
 import {
@@ -312,9 +313,10 @@ export function UsageSettings(props: {
                           value={egressInput()}
                           onValueChange={setEgressInput}
                         />
-                        <button
-                          type="button"
-                          class="quiet-button shrink-0 whitespace-nowrap"
+                        <Button
+                          variant="quiet"
+                          size="md"
+                          class="shrink-0 whitespace-nowrap"
                           disabled={disabled()}
                           onClick={() => {
                             const host = egressInput().trim().toLowerCase();
@@ -328,7 +330,7 @@ export function UsageSettings(props: {
                           }}
                         >
                           {t("settingsCore.usageEgressHostsAdd")}
-                        </button>
+                        </Button>
                       </div>
                     </Show>
                     <Show when={egressError()}>
@@ -370,9 +372,9 @@ export function UsageSettings(props: {
                 </Show>
                 <Show when={current().canEdit && form.dirty()}>
                   <div class="flex justify-end gap-2 pt-2 border-t border-line-subtle">
-                    <button
-                      type="button"
-                      class="quiet-button"
+                    <Button
+                      variant="quiet"
+                      size="md"
                       disabled={saveState.busy()}
                       onClick={() => {
                         form.sync(current());
@@ -382,10 +384,10 @@ export function UsageSettings(props: {
                       }}
                     >
                       {t("common.discard")}
-                    </button>
-                    <button
-                      type="button"
-                      class="primary-button"
+                    </Button>
+                    <Button
+                      variant="primary"
+                      size="md"
                       disabled={saveState.busy()}
                       onClick={() => {
                         const target = scope();
@@ -415,7 +417,7 @@ export function UsageSettings(props: {
                       }}
                     >
                       {t("settingsCore.usageSaveChanges")}
-                    </button>
+                    </Button>
                   </div>
                 </Show>
               </div>

@@ -1,5 +1,6 @@
 import { createSignal, onSettled, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
+import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
 import { rpc } from "../../platform/rpc/client";
 import { createChangeEffect } from "../../shared/change-effect";
@@ -140,20 +141,22 @@ export function PreviewReview(props: {
     >
       <div class="preview-review-toolbar pointer-events-auto absolute end-4 bottom-4 flex flex-wrap items-center gap-2">
         <Show when={props.onOpenTicket}>
-          <button
-            type="button"
-            class="quiet-button inline-flex items-center gap-2 rounded-sm bg-popover shadow-float"
+          <Button
+            variant="quiet"
+            size="md"
+            class="inline-flex items-center gap-2 rounded-sm bg-popover shadow-float"
             onClick={() => props.onOpenTicket?.()}
           >
             <Icon name="ticket" />
             {t("workspace.previewFeedbackInTicket")}
-          </button>
+          </Button>
         </Show>
         <Show when={!props.readOnly}>
-          <button
+          <Button
             ref={toggle}
-            type="button"
-            class="quiet-button preview-comment-toggle inline-flex items-center gap-2 rounded-sm bg-popover shadow-float aria-pressed:bg-river-deep aria-pressed:text-ink-inverse"
+            variant="quiet"
+            size="md"
+            class="preview-comment-toggle inline-flex items-center gap-2 rounded-sm bg-popover shadow-float aria-pressed:bg-river-deep aria-pressed:text-ink-inverse"
             aria-pressed={commenting() ? "true" : "false"}
             onClick={() => (commenting() ? stop() : hasDraft() ? setComposerOpen(true) : start())}
           >
@@ -165,7 +168,7 @@ export function PreviewReview(props: {
                   ? "workspace.previewContinueFeedback"
                   : "workspace.recordingComment",
             )}
-          </button>
+          </Button>
         </Show>
       </div>
       <Show when={commenting() && !composerOpen()}>

@@ -15,10 +15,7 @@ import {
   requireRuntimeIn,
 } from "../../apps/kabiro/src/platform/access/authority";
 import { createRuntimeAccess } from "../../apps/kabiro/src/platform/access/runtime";
-import {
-  createAccessRevocation,
-  createAccessService,
-} from "../../apps/kabiro/src/platform/access/service";
+import { createAccessService } from "../../apps/kabiro/src/platform/access/service";
 import { oidcProviderFixture } from "../fixtures/auth-providers";
 import {
   seedDeveloper,
@@ -64,12 +61,6 @@ test(
 
       // 1. Role boundaries, last-manager guard, and disablement revocation.
       const revokedCalls: Array<{ id: string; disabled: boolean }> = [];
-      const observer = createAccessRevocation({
-        database,
-        onRevoke: async (id, disabled) => {
-          revokedCalls.push({ id, disabled });
-        },
-      });
       const accessService = createAccessService({
         database,
         identity: {
@@ -83,7 +74,9 @@ test(
           revokePersonalAccessToken: async () => false,
         },
         revokeMember: async () => {},
-        revokeAccount: observer.revokeAccount,
+        revokeAccount: async (id, disabled) => {
+          revokedCalls.push({ id, disabled });
+        },
       });
       await accessService.setMember(adminID, projectID, {
         email: leadEmail,
@@ -149,8 +142,6 @@ test(
           createdBy: adminID,
         }),
       );
-      await observer.revokeAccount(adminID, false);
-      expect(revokedCalls.some((c) => c.id === adminID)).toBe(true);
 
       // 3. Cross-project isolation, personal preview privacy, and runtime grant revocation.
       const [owned, other] = [
@@ -192,7 +183,7 @@ test(
       // Personal workspace previews stay private to their owner.
       const ws = personalWorkspaceIdentity(owned.projectID, owned.userID).workspaceID;
       const spec = JSON.stringify({
-        connectorURL: "wss://owned-preview.kabiro.invalid/internal/runtime-connect",
+        connectorURL: "https://owned-preview.kabiro.invalid/internal/runtime-ready",
         egressHosts: [],
         workerSelector: {},
         environment: { environment: "development", version: 0, secretKey: null },

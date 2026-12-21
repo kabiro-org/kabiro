@@ -15,6 +15,7 @@ import {
 } from "../../agents/skills/library-ui";
 import { formatPlural, t } from "../../app/i18n/client";
 import { createAsyncRead, SYSTEM_SCOPE_PROJECT_ID } from "../../app/realtime/reads";
+import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
 import { Input, Textarea } from "../../app/ui/input";
 import {
@@ -214,14 +215,15 @@ export function MCPLibrary(props: {
               class="skill-editor mcp-editor grid max-w-[680px] gap-3"
               onSubmit={(e) => void saveDraft(e)}
             >
-              <button
-                type="button"
-                class="quiet-button skill-back mb-4 inline-flex items-center justify-self-start gap-2 border-transparent bg-transparent [background-image:none] pl-0 text-river-deep shadow-none [backdrop-filter:none] [&_svg]:size-4! [&_svg]:shrink-0 [&_svg]:rotate-90"
+              <Button
+                variant="quiet"
+                size="md"
+                class="skill-back mb-4 inline-flex items-center justify-self-start gap-2 border-transparent bg-transparent [background-image:none] pl-0 text-river-deep shadow-none [backdrop-filter:none] [&_svg]:size-4! [&_svg]:shrink-0 [&_svg]:rotate-90"
                 onClick={() => setEditorOpen(false)}
               >
                 <Icon name="chevron" />
                 {t("settingsOps.backToLibrary")}
-              </button>
+              </Button>
               <h3>
                 {t(
                   cur().entry ? "settingsOps.mcpEditorEditTitle" : "settingsOps.mcpEditorAddTitle",
@@ -293,12 +295,12 @@ export function MCPLibrary(props: {
                 onChange={(next) => setDraft((p) => (p ? { ...p, scope: next } : p))}
               />
               <div class={MCP_ACTIONS_CLASS}>
-                <button type="submit" class="primary-button" disabled={action.busy()}>
+                <Button type="submit" variant="primary" size="md" disabled={action.busy()}>
                   {t("settingsOps.mcpEditorSaveDefinition")}
-                </button>
-                <button
-                  type="button"
-                  class="quiet-button"
+                </Button>
+                <Button
+                  variant="quiet"
+                  size="md"
                   disabled={action.busy()}
                   onClick={() => {
                     setDraft(null);
@@ -307,7 +309,7 @@ export function MCPLibrary(props: {
                   }}
                 >
                   {t("settingsOps.discardDraft")}
-                </button>
+                </Button>
               </div>
             </form>
           )}

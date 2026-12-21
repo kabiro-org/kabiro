@@ -9,6 +9,7 @@ import {
 } from "#domain/models";
 import { formatNumber, t } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
+import { Button } from "../../app/ui/button";
 import { Input } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
 import {
@@ -192,13 +193,14 @@ function ModelRoleRow(props: {
         </Show>
         <footer class="flex items-center justify-end gap-2">
           <Show when={props.checking}>
-            <button type="button" class="quiet-button" onClick={() => props.onStop()}>
+            <Button variant="quiet" size="md" onClick={() => props.onStop()}>
               {t("settingsCore.modelsStopCheck")}
-            </button>
+            </Button>
           </Show>
-          <button
+          <Button
             type="submit"
-            class={primary() ? "primary-button" : "quiet-button text-xs!"}
+            variant={primary() ? "primary" : "quiet"}
+            size={primary() ? "md" : "sm"}
             disabled={props.disabled || !conn() || !form.draft.model.trim()}
           >
             {t(
@@ -208,7 +210,7 @@ function ModelRoleRow(props: {
                   ? "settingsCore.modelsSaveAndCheck"
                   : "settingsCore.modelsReCheck",
             )}
-          </button>
+          </Button>
         </footer>
         <Show when={form.draft.result}>
           {(checked) => (
@@ -385,14 +387,14 @@ function SystemModelSettings(props: {
                 }
                 footer={
                   <Show when={!draft()}>
-                    <button
-                      type="button"
-                      class="quiet-button"
+                    <Button
+                      variant="quiet"
+                      size="md"
                       disabled={disabled()}
                       onClick={() => beginEdit()}
                     >
                       {t("settingsCore.modelsAddConnection")}
-                    </button>
+                    </Button>
                   </Show>
                 }
               >
@@ -421,14 +423,14 @@ function SystemModelSettings(props: {
                           </Show>
                         </div>
                         <div class="settings-row-control">
-                          <button
-                            type="button"
-                            class="quiet-button"
+                          <Button
+                            variant="quiet"
+                            size="md"
                             disabled={disabled()}
                             onClick={() => beginEdit(entry())}
                           >
                             {t("settingsCore.modelsUpdateKey")}
-                          </button>
+                          </Button>
                         </div>
                       </div>
                     )}
@@ -489,9 +491,9 @@ function SystemModelSettings(props: {
                         )}
                       </Show>
                       <footer class="flex justify-end gap-2 border-t border-line-subtle pt-2">
-                        <button
-                          type="button"
-                          class="quiet-button"
+                        <Button
+                          variant="quiet"
+                          size="md"
                           disabled={action.busy()}
                           onClick={() => {
                             action.clearError();
@@ -499,14 +501,15 @@ function SystemModelSettings(props: {
                           }}
                         >
                           {t("common.cancel")}
-                        </button>
-                        <button
+                        </Button>
+                        <Button
                           type="submit"
-                          class="primary-button"
+                          variant="primary"
+                          size="md"
                           disabled={disabled() || !form().apiKey.trim()}
                         >
                           {t(action.busy() ? "common.saving" : "common.saveConnection")}
-                        </button>
+                        </Button>
                       </footer>
                     </form>
                   )}

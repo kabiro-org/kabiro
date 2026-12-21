@@ -241,7 +241,7 @@ export async function substrateFixture(
     workspaceID,
     generation: 1,
     connection: { ...DEFAULT_CONN },
-    connectorURL: "wss://kabiro.test/internal/runtime-connect",
+    connectorURL: "https://kabiro.test/internal/runtime-ready",
     templateSHA256: substrateTemplateSHA256(template),
     profile: "nightly-20261109-975fb172241c",
     runtime: structuredClone(fixtureRuntime),
@@ -649,7 +649,7 @@ export async function nativeJobsFixture(
     ...base,
     connection: conn("unavailable-editor-token"),
     provisioner: conn("unavailable-owner-token"),
-    connectorURL: `wss://${forge.host}/internal/runtime-connect`,
+    connectorURL: `https://${forge.host}/internal/runtime-ready`,
     kabiroCAFile: ca,
     egressHosts: [forge.hostname],
   };

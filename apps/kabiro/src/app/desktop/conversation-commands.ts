@@ -8,7 +8,6 @@ import {
 import type { AgentView } from "../../agents/agent/contracts";
 import { streamConversation } from "../../agents/conversations/client";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
-import { readAttachmentContent } from "../../planning/attachments/composer";
 import type { Ticket } from "../../planning/tickets/contracts";
 import { rpc } from "../../platform/rpc/client";
 import { plainErrorMessage } from "../../shared/command-error";
@@ -420,7 +419,7 @@ export function createChatCommands(deps: {
         event.preventDefault();
         const form = event.currentTarget as HTMLFormElement;
         const input = form.querySelector<HTMLTextAreaElement>('textarea[name="custom"]');
-        const customText = input ? readAttachmentContent(input).trim() : "";
+        const customText = input?.value.trim() ?? "";
         await submitInterviewAnswer(questionEntryID, question, {
           selectedOptionIds:
             question.type === "single-select" && customText

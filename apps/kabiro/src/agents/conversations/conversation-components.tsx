@@ -7,6 +7,7 @@ import {
 } from "#domain/conversation";
 import { asRecord } from "#domain/schema-primitives";
 import { formatPlural, t } from "../../app/i18n/client";
+import { Button } from "../../app/ui/button";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
 import { Icon } from "../../app/ui/icon";
@@ -40,7 +41,7 @@ const NOTE_CLS =
 const PRE_CLS =
   "max-h-60 overflow-auto text-ink font-mono text-sm leading-[var(--leading-body)] whitespace-pre-wrap [overflow-wrap:anywhere]";
 const NAV_CLS =
-  "quiet-button p-1 border-transparent rounded-xs bg-transparent shadow-none text-xs translate-none hover:not-disabled:bg-accent max-[760px]:min-h-11 pointer-coarse:min-h-11";
+  "p-1 border-transparent rounded-xs bg-transparent shadow-none text-xs translate-none hover:not-disabled:bg-accent max-[760px]:min-h-11 pointer-coarse:min-h-11";
 const OPTION_TEXT_CLS =
   "[&_strong]:text-sm [&_strong]:font-medium [&_small]:text-ink-muted [&_small]:font-sans [&_small]:text-xs [&_small]:font-normal [&_small]:leading-[1.4] [&_small]:tracking-normal [&_small]:normal-case";
 const INTERVIEW_OPTIONS_CLS = `interview-options grid min-w-0 -mx-3 mt-1 mb-0 p-0 border-0 border-t border-line-subtle/80 divide-y divide-line-subtle/75 gap-0 [&>label]:grid [&>label]:grid-cols-[auto_minmax(0,1fr)] [&>label]:items-start [&>label]:gap-2 [&>label]:py-2 [&>label]:px-3 [&>label]:border-0 [&>label]:rounded-none [&>label]:bg-transparent [&>label]:cursor-pointer [&>label]:transition-colors [&>label]:duration-[var(--duration-fast)] [&>label:hover]:bg-river-soft/45 [&>label]:font-[inherit] [&>label]:tracking-normal [&>label]:normal-case max-[760px]:[&>label]:min-w-11 max-[760px]:[&>label]:min-h-11 pointer-coarse:[&>label]:min-w-11 pointer-coarse:[&>label]:min-h-11 [&_input]:size-[0.9rem] [&_input]:mt-0.5 [&_input]:mb-0 [&_input]:mx-0 [&_input]:p-0 [&_input]:accent-river-deep [&>label>span]:grid [&>label>span]:gap-0.5 [&>label>span]:text-sm ${OPTION_TEXT_CLS}`;
@@ -212,21 +213,23 @@ export function ChangeAgentMessage(props: {
               </Show>
               <Show when={activity().navigation && props.onNavigate}>
                 <div class="agent-activity-navigation flex flex-wrap gap-y-1 gap-x-3 mb-1.5">
-                  <button
-                    type="button"
+                  <Button
+                    variant="quiet"
+                    size="md"
                     class={NAV_CLS}
                     onClick={() => props.onNavigate?.(props.message, "file")}
                   >
                     {t("common.chatOpenFileInIde")}
-                  </button>
+                  </Button>
                   <Show when={activity().navigation?.diff}>
-                    <button
-                      type="button"
+                    <Button
+                      variant="quiet"
+                      size="md"
                       class={NAV_CLS}
                       onClick={() => props.onNavigate?.(props.message, "diff")}
                     >
                       {t("common.chatOpenRecordedDiff")}
-                    </button>
+                    </Button>
                   </Show>
                 </div>
               </Show>
@@ -662,9 +665,9 @@ export function ConversationEntryCard(props: CardProps) {
                 </strong>
                 <Switch
                   fallback={
-                    <button type="button" class="quiet-button" onClick={() => props.onResume()}>
+                    <Button variant="quiet" size="md" onClick={() => props.onResume()}>
                       {t("common.chatContinueClarification")}
-                    </button>
+                    </Button>
                   }
                 >
                   <Match when={props.answered}>

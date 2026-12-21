@@ -63,13 +63,13 @@ const installationConfiguration = z.strictObject({
   connectorURL: z.url().refine((v) => {
     const u = new URL(v);
     return (
-      u.protocol === "wss:" &&
+      u.protocol === "https:" &&
       u.hostname !== "localhost" &&
       !u.hostname.endsWith(".localhost") &&
       !(u.username || u.password || u.search || u.hash) &&
-      u.pathname === "/internal/runtime-connect"
+      u.pathname === "/internal/runtime-ready"
     );
-  }, "Native Connector requires an exact WSS Kabiro endpoint"),
+  }, "Native runtime requires an exact HTTPS Kabiro endpoint"),
   publicOrigin: z
     .url()
     .refine((v) => {

@@ -126,7 +126,7 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
           ];
           const secret = "owned-native-secret";
           const kabiroOrigin = `https://${live.kabiroHostname}:${live.kabiroPort}`;
-          const connectorURL = `${kabiroOrigin.replace("https:", "wss:")}/internal/runtime-connect`;
+          const connectorURL = `${kabiroOrigin}/internal/runtime-ready`;
           let c: ReturnType<typeof f.execution> | undefined;
           let server: ReturnType<typeof Bun.serve<RuntimeSocketData>> | undefined;
           let closeRelay: (() => Promise<void>) | undefined;

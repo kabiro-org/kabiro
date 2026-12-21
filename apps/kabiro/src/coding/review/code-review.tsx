@@ -3,6 +3,7 @@ import type { RequirementContent } from "#domain/requirement";
 import type { CandidateReviewResult } from "#domain/review";
 import { t } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
+import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
 import { rpc } from "../../platform/rpc/client";
@@ -172,13 +173,14 @@ export function CodeReviewPanel(props: {
             {(err) => (
               <div class="flex flex-wrap items-center gap-3 py-4" role="alert">
                 <p class="m-0 text-xs text-danger">{err()}</p>
-                <button
-                  type="button"
-                  class="quiet-button h-7 min-h-7 px-2.5 py-0 text-xs"
+                <Button
+                  variant="quiet"
+                  size="sm"
+                  class="h-7 min-h-7 px-2.5 py-0 text-xs"
                   onClick={() => void diffQuery.reload()}
                 >
                   {t("common.retry")}
-                </button>
+                </Button>
               </div>
             )}
           </Show>

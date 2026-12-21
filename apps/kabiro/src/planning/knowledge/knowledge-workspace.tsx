@@ -1,6 +1,7 @@
 import { createSignal, onCleanup, Show, untrack } from "solid-js";
 import { withoutRepeatedTitle } from "#domain/knowledge";
 import { t } from "../../app/i18n/client";
+import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
 import type { StudioWindowChrome } from "../../app/ui/workspace-chrome";
 import {
@@ -343,14 +344,14 @@ export function KnowledgeWorkspace(props: KnowledgeWorkspaceProps) {
                     ? ` — ${localizeWikiGenerationFailure(props.generation.failure)}`
                     : ""}
                 </p>
-                <button
-                  type="button"
-                  class="quiet-button"
-                  disabled={props.pending}
+                <Button
+                  variant="quiet"
+                  size="md"
+                  disabled={Boolean(props.pending)}
                   onClick={() => props.onGenerate()}
                 >
                   {t(hasPublished() ? "knowledge.wikiRetryUpdate" : "knowledge.wikiRetryCreation")}
-                </button>
+                </Button>
               </Show>
             </div>
           </Show>

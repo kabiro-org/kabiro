@@ -233,7 +233,7 @@ describe("runtime Git HTTP and repository bindings", () => {
         authorEmail: "kabiro@localhost",
         branch: "kabiro/change",
         repositoryURL: "https://git.kabiro.test/owned/demo.git",
-        binding: { connectorURL: "wss://kabiro.test/internal/runtime-connect" },
+        binding: { connectorURL: "https://kabiro.test/internal/runtime-ready" },
       },
     );
     expect(sha).toBe(next);

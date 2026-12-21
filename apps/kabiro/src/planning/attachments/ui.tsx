@@ -16,13 +16,7 @@ import { apiUpload } from "../../shared/api-client";
 import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
 import { endSentence } from "../local-draft";
-import {
-  ATTACHMENT_CONTENT_EVENT,
-  appendAttachmentMarkdown,
-  readAttachmentContent,
-  removeAttachmentMarkdown,
-  restoreAttachmentContent,
-} from "./composer";
+import { appendAttachmentMarkdown, removeAttachmentMarkdown } from "./composer";
 import {
   ACCEPTED_ATTACHMENTS,
   ACCEPTED_IMAGES,
@@ -406,56 +400,13 @@ export function TextareaAttachments(props: {
   draftId?: string | undefined;
   scopeKey?: string | undefined;
   privacy?: AttachmentPrivacy;
-  content?: string;
-  onContentChange?: ((content: string) => void) | undefined;
+  content: string;
+  onContentChange: (content: string) => void;
 }) {
   let root: HTMLSpanElement | undefined;
-  const [content, setContent] = createSignal("");
-  const textarea = () => root?.querySelector("textarea") ?? undefined;
-  const sync = () => {
-    const target = textarea();
-    setContent(target ? readAttachmentContent(target) : "");
-  };
-
-  onSettled(() => {
-    const target = textarea();
-    if (!target) return;
-    const reset = () => {
-      restoreAttachmentContent(target, "");
-      queueMicrotask(sync);
-    };
-    target.addEventListener(ATTACHMENT_CONTENT_EVENT, sync);
-    target.addEventListener("input", sync);
-    target.form?.addEventListener("reset", reset);
-    sync();
-    return () => {
-      target.removeEventListener(ATTACHMENT_CONTENT_EVENT, sync);
-      target.removeEventListener("input", sync);
-      target.form?.removeEventListener("reset", reset);
-    };
-  });
-
-  createChangeEffect(
-    () => props.content,
-    (value) => {
-      const target = textarea();
-      if (target && value !== undefined) restoreAttachmentContent(target, value);
-    },
-  );
-
   const applyChange = (nextFrom: (current: string) => string, focus = false) => {
-    const target = textarea();
-    if (props.content !== undefined && props.onContentChange) {
-      props.onContentChange(nextFrom(props.content));
-      if (focus) target?.focus({ preventScroll: true });
-      return;
-    }
-    if (!target || (!focus && !target.isConnected)) return;
-    const next = nextFrom(readAttachmentContent(target));
-    restoreAttachmentContent(target, next);
-    props.onContentChange?.(readAttachmentContent(target));
-    target.dispatchEvent(new Event("input", { bubbles: true }));
-    if (focus) target.focus({ preventScroll: true });
+    props.onContentChange(nextFrom(props.content));
+    if (focus) root?.querySelector("textarea")?.focus({ preventScroll: true });
   };
 
   return (
@@ -466,7 +417,7 @@ export function TextareaAttachments(props: {
         disabled={props.disabled}
         draftId={props.draftId}
         scopeKey={props.scopeKey}
-        content={props.content ?? content()}
+        content={props.content}
         privacy={props.privacy ?? "send"}
         remove={(id) => applyChange((cur) => removeAttachmentMarkdown(cur, id), true)}
         prepare={() => (md) => {

@@ -14,6 +14,7 @@ import { createChangeEffect } from "../../shared/change-effect";
 import type { BootstrapAttachmentLimits } from "../bootstrap/contracts";
 import { t } from "../i18n/client";
 import { PlanningSyncStatus } from "../realtime/sync-status";
+import { Button } from "../ui/button";
 import { hasOpenDialog, selectNewInboxNotifications } from "../ui/client";
 import { definePanel } from "../ui/feedback";
 import { KabiroToastHost, notify } from "../ui/toast";
@@ -264,9 +265,10 @@ export function KabiroDesktopShell(props: {
         >
           <h1 class="sr-only">{t("desktop.kabiroWorkspaceHeading")}</h1>
           <Show when={!windowState.workspaceVisible()}>
-            <button
-              type="button"
-              class="skip-to-board quiet-button"
+            <Button
+              variant="quiet"
+              size="md"
+              class="skip-to-board"
               onClick={() => {
                 const el = document.querySelector<HTMLElement>(".kanban-desktop");
                 (
@@ -277,7 +279,7 @@ export function KabiroDesktopShell(props: {
               }}
             >
               {t("desktop.skipToBoard")}
-            </button>
+            </Button>
           </Show>
           <PlanningSyncStatus
             queries={syncQueries()}

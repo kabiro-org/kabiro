@@ -1,6 +1,7 @@
 import { createSignal, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
+import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
 import { navigatePopoverList, Popover, PopoverContent, PopoverTrigger } from "../../app/ui/popover";
 import { rpc } from "../../platform/rpc/client";
@@ -188,13 +189,14 @@ export function TicketAttentionControls(props: { ticketID: string; projectID?: s
           <span class="max-w-[16rem] truncate text-xs text-danger" data-tip={error()}>
             {error()}
           </span>
-          <button
-            type="button"
-            class="quiet-button h-7 min-h-7 px-2 py-0 text-xs text-danger"
+          <Button
+            variant="quiet"
+            size="sm"
+            class="h-7 min-h-7 px-2 py-0 text-xs text-danger"
             onClick={() => void attention.reload()}
           >
             {t("knowledge.inboxReloadPeople")}
-          </button>
+          </Button>
         </div>
       </Show>
     </div>

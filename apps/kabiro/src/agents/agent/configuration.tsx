@@ -4,6 +4,7 @@ import type { InheritedModelSettingsView } from "#domain/models";
 import { librarySkillAssignments, type SkillLibraryView } from "#domain/skills-and-mcp";
 import { t } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
+import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
 import { rpc } from "../../platform/rpc/client";
 
@@ -84,23 +85,25 @@ export function AgentBlockers(props: {
             {blocked() ?? error()}
           </p>
           <div class="agent-configuration-actions flex items-center justify-end gap-2">
-            <button
-              type="button"
-              class="quiet-button h-7 px-2.5 text-xs"
+            <Button
+              variant="quiet"
+              size="sm"
+              class="h-7 px-2.5 text-xs"
               onClick={() => {
                 void modelsQuery.reload();
                 void skillsQuery.reload();
               }}
             >
               {t("common.retry")}
-            </button>
-            <button
-              type="button"
-              class="primary-button h-7 px-3 text-xs"
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              class="h-7 px-3 text-xs"
               onClick={(event) => props.onSettings(event.currentTarget)}
             >
               {t("workspace.agentOpenSettings")}
-            </button>
+            </Button>
           </div>
         </div>
       </Show>

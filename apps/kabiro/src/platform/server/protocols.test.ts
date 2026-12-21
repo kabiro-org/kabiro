@@ -3,7 +3,8 @@ import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { withEnv, withTempDir } from "../../../../../test/fixtures/integration-helpers";
 import { runtimeSourceCapability } from "../../coding/runtime/git-http";
-import { createKabiroProtocols, type KabiroProtocolServices } from "./protocols";
+import type { KabiroApplication } from "./application";
+import { createKabiroProtocols } from "./protocols";
 
 describe("health startup marker and runtime source capability", () => {
   test("health readiness validates startup marker and runtimeSourceCapability derives scoped hex tokens", async () => {
@@ -19,7 +20,7 @@ describe("health startup marker and runtime source capability", () => {
         const health = createKabiroProtocols({
           kabiroOrigin: "http://127.0.0.1:3000",
           startupID: "s1",
-        } as unknown as KabiroProtocolServices).health;
+        } as unknown as KabiroApplication).health;
         const complete = () =>
           health(new Request("http://127.0.0.1:3000/health/ready?installation=complete"));
         expect([

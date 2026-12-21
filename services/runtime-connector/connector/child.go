@@ -678,16 +678,11 @@ func notifyKabiroReady(ctx context.Context, controlURL, token, attemptID, actorU
 	if controlURL == "" {
 		return
 	}
-	u, err := url.Parse(controlURL)
-	if err != nil || u.Host == "" {
+	u, err := controlHTTPOrigin(controlURL)
+	if err != nil {
 		return
 	}
-	if u.Scheme == "wss" {
-		u.Scheme = "https"
-	} else if u.Scheme == "ws" {
-		u.Scheme = "http"
-	}
-	u.Path, u.RawQuery, u.Fragment = "/internal/runtime-ready", "", ""
+	u.Path = "/internal/runtime-ready"
 	var tlsCfg *tls.Config
 	if caFile := os.Getenv("KABIRO_CONNECTOR_CA_FILE"); caFile != "" {
 		if pemBytes, rErr := os.ReadFile(caFile); rErr == nil {

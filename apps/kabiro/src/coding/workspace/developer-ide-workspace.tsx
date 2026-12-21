@@ -1,6 +1,7 @@
 import { createMemo, createSignal, onSettled, Show, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
+import { Button } from "../../app/ui/button";
 import { resolvedTheme } from "../../app/ui/theme";
 import { createWaitElapsed, waitLabel } from "../../app/ui/wait-elapsed";
 import { rpc } from "../../platform/rpc/client";
@@ -442,9 +443,9 @@ export function DeveloperIDEWorkspace(props: {
                       (effectivePhase() as { slow: boolean }).slow
                     }
                   >
-                    <button
-                      type="button"
-                      class="quiet-button"
+                    <Button
+                      variant="quiet"
+                      size="md"
                       onClick={() => {
                         clearTimeout(reloadTimer);
                         reloadTimer = undefined;
@@ -457,7 +458,7 @@ export function DeveloperIDEWorkspace(props: {
                       }}
                     >
                       {t("common.retry")}
-                    </button>
+                    </Button>
                   </Show>
                 </div>
               </Show>
@@ -496,9 +497,9 @@ export function DeveloperIDEWorkspace(props: {
           >
             <p>{fileError()}</p>
             <Show when={!startingSelection() && !sourceRecovering()}>
-              <button type="button" class="quiet-button" onClick={() => void retrySource()}>
+              <Button variant="quiet" size="md" onClick={() => void retrySource()}>
                 {t("common.retry")}
-              </button>
+              </Button>
             </Show>
           </div>
         </Show>

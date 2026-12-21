@@ -8,6 +8,7 @@ import {
 } from "#domain/models";
 import { t } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
+import { Button } from "../../app/ui/button";
 import { ChoiceSelect } from "../../app/ui/select";
 import {
   createSettingsDraftStore,
@@ -108,13 +109,14 @@ export function ProjectModelSettings(props: { projectID: string; management: boo
               }
               footer={
                 <Show when={canEdit()}>
-                  <button
+                  <Button
                     type="submit"
-                    class="primary-button"
+                    variant="primary"
+                    size="md"
                     disabled={action.busy() || !form.dirty()}
                   >
                     {t(action.busy() ? "common.saving" : "settingsCore.modelsSaveButton")}
-                  </button>
+                  </Button>
                 </Show>
               }
             >
@@ -150,14 +152,14 @@ export function ProjectModelSettings(props: { projectID: string; management: boo
                           onChange={(v) => select(role(), v || null)}
                         />
                         <Show when={canEdit()}>
-                          <button
-                            type="button"
-                            class="quiet-button"
+                          <Button
+                            variant="quiet"
+                            size="md"
                             disabled={action.busy() || sel(role()) == null}
                             onClick={() => select(role(), null)}
                           >
                             {t("common.reset")}
-                          </button>
+                          </Button>
                         </Show>
                       </div>
                     </section>

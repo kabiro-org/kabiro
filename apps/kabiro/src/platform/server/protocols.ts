@@ -27,7 +27,6 @@ import {
   wrapProtocolHandler,
 } from "./http";
 
-export type KabiroProtocolServices = KabiroApplication;
 type AuthSession = NonNullable<Awaited<ReturnType<KabiroApplication["requireSession"]>>>;
 
 export const RUNTIME_ROUTE_RE =

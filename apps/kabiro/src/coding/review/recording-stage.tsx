@@ -1,6 +1,7 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { ReviewFeedback, VisualReview } from "#domain/review";
 import { type TranslationKey, t } from "../../app/i18n/client";
+import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
 import { createChangeEffect } from "../../shared/change-effect";
 import { ReviewComposer } from "./feedback-item";
@@ -755,16 +756,16 @@ export function RecordingStage(props: {
       <Show when={media().kind === "failed"}>
         <p role="alert" class="review-error text-danger">
           {t("workspace.recordingVideoFailed")}{" "}
-          <button
-            type="button"
-            class="quiet-button"
+          <Button
+            variant="quiet"
+            size="md"
             onClick={() => {
               setMedia((p) => ({ ...p, kind: "loading", duration: 0 }));
               video?.load();
             }}
           >
             {t("workspace.recordingRetryVideo")}
-          </button>
+          </Button>
         </p>
       </Show>
     </div>

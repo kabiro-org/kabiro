@@ -12,6 +12,7 @@ import { repositoryBrowserURL, repositoryLink } from "../../planning/knowledge/s
 import { formatRequirementMarkdown } from "../../planning/tickets/ticket-workspace-draft";
 import { rpc } from "../../platform/rpc/client";
 import { t } from "../i18n/client";
+import { Button } from "../ui/button";
 import type { IconName } from "../ui/icon";
 import { buildPersonalThreadItems } from "./assistant-presentation";
 import {
@@ -486,15 +487,16 @@ export function AssistantThread(props: { coding: PersonalCodingController | unde
                       ["desktop.starterArchitectureLabel", "desktop.starterArchitecturePrompt"],
                     ] as const
                   ).map(([labelKey, promptKey]) => (
-                    <button
-                      type="button"
-                      class="quiet-button text-xs"
+                    <Button
+                      variant="quiet"
+                      size="md"
+                      class="text-xs"
                       onClick={() =>
                         requestComposer({ text: t(promptKey), replace: true, focus: true })
                       }
                     >
                       {t(labelKey)}
-                    </button>
+                    </Button>
                   ))}
                 </div>
               </Show>

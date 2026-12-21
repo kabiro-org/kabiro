@@ -3,7 +3,7 @@ import * as RT from "./runtime";
 
 test("substrateRepositoryCloneURL and substrateKabiroURL enforce TLS origin pinning", () => {
   const b = {
-    connectorURL: "wss://kabiro.example/internal/runtime-connect",
+    connectorURL: "https://kabiro.example/internal/runtime-ready",
     egressHosts: ["git.example"],
   };
   const [int, tls] = [
@@ -45,7 +45,7 @@ test("substrateRepositoryCloneURL and substrateKabiroURL enforce TLS origin pinn
     RT.substrateRepositoryCloneURL(
       "http://kabiro-forgejo.kabiro-local.svc:3000/team/demo.git",
       {
-        connectorURL: "wss://kabiro-edge.kabiro-local.svc.cluster.local/internal/runtime-connect",
+        connectorURL: "https://kabiro-edge.kabiro-local.svc.cluster.local/internal/runtime-ready",
         egressHosts: ["kabiro-git-edge.kabiro-local.svc.cluster.local"],
       },
       actorEnv,
@@ -55,7 +55,7 @@ test("substrateRepositoryCloneURL and substrateKabiroURL enforce TLS origin pinn
     RT.substrateRepositoryCloneURL(
       "https://git.kabiro.localhost/team/demo.git",
       {
-        connectorURL: "wss://kabiro.localhost/internal/runtime-connect",
+        connectorURL: "https://kabiro.localhost/internal/runtime-ready",
         egressHosts: ["git.kabiro.localhost"],
       },
       { ...actorEnv, KABIRO_FORGEJO_ACTOR_URL: undefined },
@@ -64,10 +64,10 @@ test("substrateRepositoryCloneURL and substrateKabiroURL enforce TLS origin pinn
 
   expect(
     RT.substrateKabiroURL("/internal/model/attempt/v1", {
-      connectorURL: "wss://frozen.example:8443/internal/runtime-connect",
+      connectorURL: "https://frozen.example:8443/internal/runtime-ready",
     }),
   ).toBe("https://frozen.example:8443/internal/model/attempt/v1");
-  for (const connectorURL of "http://k.example/internal/runtime-connect ws://k.example/internal/runtime-connect wss://u:s@k.example/internal/runtime-connect wss://k.example/other".split(
+  for (const connectorURL of "http://k.example/internal/runtime-ready ws://k.example/internal/runtime-ready wss://k.example/internal/runtime-connect https://u:s@k.example/internal/runtime-ready https://k.example/other".split(
     " ",
   ))
     expect(() => RT.substrateKabiroURL("/internal/model/attempt/v1", { connectorURL })).toThrow();

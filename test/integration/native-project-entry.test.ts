@@ -90,7 +90,7 @@ test(
         const [workspaceID, actorUID] = [f.workspaceID, uid()];
         const buildSpec = (environment: Awaited<ReturnType<typeof readEnvIntent>>) =>
           JSON.stringify({
-            connectorURL: "wss://kabiro.test/internal/runtime-connect",
+            connectorURL: "https://kabiro.test/internal/runtime-ready",
             egressHosts: [],
             workerSelector: {},
             environment,

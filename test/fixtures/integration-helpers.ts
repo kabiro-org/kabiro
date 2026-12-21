@@ -352,7 +352,7 @@ export async function seedTicketWorkspace(
           delivery_state='ready', updated_at=now()
       WHERE id=${ticketID}`;
     const spec =
-      '{"connectorURL":"wss://owned-build.kabiro.invalid/internal/runtime-connect","egressHosts":[],"workerSelector":{},"environment":{"environment":"development","version":0,"secretKey":null}}';
+      '{"connectorURL":"https://owned-build.kabiro.invalid/internal/runtime-ready","egressHosts":[],"workerSelector":{},"environment":{"environment":"development","version":0,"secretKey":null}}';
     await sql`INSERT INTO kabiro.workspace(id, project_id, kind, ticket_id, branch, revision, state, ready_at, atespace, actor_name, spec, created_by)
       VALUES (${workspaceID}, ${projectID}, 'ticket', ${ticketID}, ${branch}, ${baseSHA}, 'ready', now(), ${`proj-${projectID.replaceAll("-", "")}`}, ${`runtime-${workspaceID.replaceAll("-", "")}`}, ${spec}::text::jsonb, ${userID})`;
   });

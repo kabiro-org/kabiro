@@ -73,9 +73,9 @@ func controlHTTPOrigin(controlURL string) (*url.URL, error) {
 		return nil, errors.New("control URL is invalid")
 	}
 	switch ep.Scheme {
-	case "wss", "https":
+	case "https":
 		return &url.URL{Scheme: "https", Host: ep.Host}, nil
-	case "ws", "http":
+	case "http":
 		if !protocol.PrivateHost(ep.Hostname()) {
 			return nil, errors.New("control URL requires TLS outside private endpoints")
 		}

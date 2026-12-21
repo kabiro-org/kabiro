@@ -362,7 +362,7 @@ test(
 
           const workspaceID = personalWorkspaceIdentity(f.projectID, f.userID).workspaceID;
           const personalSpec =
-            '{"connectorURL":"wss://owned-build.kabiro.invalid/internal/runtime-connect","egressHosts":[],"workerSelector":{},"environment":{"environment":"development","version":0,"secretKey":null}}';
+            '{"connectorURL":"https://owned-build.kabiro.invalid/internal/runtime-ready","egressHosts":[],"workerSelector":{},"environment":{"environment":"development","version":0,"secretKey":null}}';
           await sql`INSERT INTO kabiro.workspace(id,project_id,kind,owner_user_id,branch,revision,state,ready_at,atespace,actor_name,spec,created_by) VALUES(${workspaceID},${f.projectID},'personal',${f.userID},'main',${baseSHA},'ready',now(),${`proj-${f.projectID.replaceAll("-", "")}`},${`runtime-${workspaceID.replaceAll("-", "")}`},${personalSpec}::text::jsonb,${f.userID})`;
           const attemptID = workspaceID;
           let [mode, remoteHead] = ["ok" as "ok" | "rejected", baseSHA];

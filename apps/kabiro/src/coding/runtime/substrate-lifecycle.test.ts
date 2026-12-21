@@ -25,7 +25,7 @@ describe("Substrate configuration, tier clamping, egress, and idle defaults", ()
         {
           KABIRO_NAMESPACE: "kabiro",
           KABIRO_SERVICE_ACCOUNT: "kabiro",
-          KABIRO_ACTOR_CONNECTOR_URL: "wss://kabiro.example/internal/runtime-connect",
+          KABIRO_ACTOR_CONNECTOR_URL: "https://kabiro.example/internal/runtime-ready",
           KABIRO_RUNTIME_ARTIFACTS: JSON.stringify({ "runtime-host": WORKLOAD_IMAGE }),
         },
       ),
@@ -41,7 +41,7 @@ describe("Substrate configuration, tier clamping, egress, and idle defaults", ()
       connection: conn,
       provisioner: conn,
       editorPrincipal: EDITOR_PRINCIPAL,
-      connectorURL: "wss://kabiro.test/internal/runtime-connect",
+      connectorURL: "https://kabiro.test/internal/runtime-ready",
       workloadImage: WORKLOAD_IMAGE,
       profile: "p1",
       runtime: fixtureRuntime,

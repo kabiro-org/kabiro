@@ -1,53 +1,16 @@
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { activeRuns } from "../../agents/active-runs";
-import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import type { createRuntimeAccess } from "../../platform/access/runtime";
 import {
   type AuthorizedWorkspaceRow,
   resolveAuthorizedWorkspaceIn,
-  workspaceWriteAuthorityIn,
 } from "../../platform/access/workspace";
 import { json, readBoundedJSON } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import type { createRuntimeController, RuntimeHub, RuntimeSocketData } from "../runtime/api";
 import type { DeveloperIDEGrant } from "./developer-ide-edge";
 import { createPersonalGit } from "./personal-git";
-
-export function createWorkspaceLifecycle(
-  database: ReturnType<typeof createDatabase>,
-  runtimes: Pick<
-    ReturnType<typeof createRuntimeController>,
-    "start" | "startPersisted" | "pause" | "get"
-  >,
-) {
-  return {
-    async start(
-      userID: string,
-      input: { workspaceID?: string; projectID?: string; requestID?: string },
-    ) {
-      if (input.workspaceID) {
-        const access = await workspaceWriteAuthorityIn(database.db, input.workspaceID, userID);
-        return access.changeID
-          ? runtimes.startPersisted(access.changeID, userID)
-          : runtimes.start(access.projectID, userID, input.workspaceID);
-      }
-      const projectID = input.projectID ?? "";
-      await projectDevelopmentAuthorityIn(database.db, userID, projectID);
-      return runtimes.start(projectID, userID);
-    },
-    async pause(userID: string, input: { workspaceID: string; requestID?: string }) {
-      const target = await resolveAuthorizedWorkspaceIn(
-        database.db,
-        { workspaceID: input.workspaceID, userID },
-        { write: true, attempt: "active-change" },
-      );
-      if (!target.attemptID)
-        throw new CommandError("not-found", "No execution exists for this Workspace");
-      return (await runtimes.pause(target.attemptID)) ?? (await runtimes.get(target.attemptID));
-    },
-  };
-}
 
 type EditorAuthorization = { token: string; grant: DeveloperIDEGrant };
 const diffSchema = z.strictObject({
@@ -64,23 +27,12 @@ export function createDeveloperIDERuntime(
   database: ReturnType<typeof createDatabase>,
   runtimes: Pick<
     ReturnType<typeof createRuntimeController>,
-    | "start"
-    | "startPersisted"
-    | "pause"
-    | "get"
-    | "processOutput"
-    | "processAction"
-    | "closeTerminal"
+    "startWorkspace" | "pauseWorkspace" | "processOutput" | "processAction" | "closeTerminal"
   >,
   hub: RuntimeHub,
   access: ReturnType<typeof createRuntimeAccess>,
 ) {
   const git = createPersonalGit(database, hub);
-  const lifecycle = createWorkspaceLifecycle(database, runtimes);
-  const terminalGrants = new Map<string, string>();
-  const pruneGrants = () => {
-    for (const [key, token] of terminalGrants) if (!access.has(token)) terminalGrants.delete(key);
-  };
 
   const toContext = (
     workspaceID: string,
@@ -138,23 +90,16 @@ export function createDeveloperIDERuntime(
       );
   }
 
-  async function executionToken(authorized: EditorAuthorization, attemptID: string) {
-    pruneGrants();
-    const key = `${authorized.token}:${attemptID}`;
-    let token = terminalGrants.get(key);
-    if (!token) {
-      token = await access.issue({
-        attemptID,
-        channel: "ide",
-        userID: authorized.grant.userID,
-        sessionID: authorized.grant.sessionID,
-        expires: authorized.grant.expires,
-        mode: "embedded",
-      });
-      terminalGrants.set(key, token);
-    }
-    return token;
-  }
+  const executionToken = (authorized: EditorAuthorization, attemptID: string) =>
+    access.issue({
+      attemptID,
+      channel: "ide",
+      userID: authorized.grant.userID,
+      sessionID: authorized.grant.sessionID,
+      ownerToken: authorized.token,
+      expires: authorized.grant.expires,
+      mode: "embedded",
+    });
 
   const readBody = async (request: Request) => {
     const parsed = await readBoundedJSON(request, { maxBytes: 64 * 1024, timeoutMs: 15_000 });
@@ -196,7 +141,7 @@ export function createDeveloperIDERuntime(
         if (!body.ok) return body.response;
         pauseBodySchema.parse(body.value);
       }
-      return json(await lifecycle.pause(userID, { workspaceID: wsID }), 202);
+      return json(await runtimes.pauseWorkspace(userID, wsID), 202);
     }
     if (sub === "activity") {
       const current = await context(wsID, userID, true);
@@ -204,7 +149,7 @@ export function createDeveloperIDERuntime(
         throw new CommandError("conflict", "Workspace compute is not running");
       return new Response(null, { status: 204 });
     }
-    const started = await lifecycle.start(userID, { workspaceID: wsID });
+    const started = await runtimes.startWorkspace(userID, { workspaceID: wsID });
     if (!started) return json(await context(wsID, userID), 202);
     const source = await resolveAuthorizedWorkspaceIn(
       database.db,
@@ -288,14 +233,7 @@ export function createDeveloperIDERuntime(
         accessToken: await executionToken(authorized, attemptID),
       };
     },
-    revokeEditor(editorToken: string) {
-      const prefix = `${editorToken}:`;
-      for (const [key, token] of terminalGrants)
-        if (key.startsWith(prefix)) {
-          access.revoke(token);
-          terminalGrants.delete(key);
-        }
-    },
-    sweep: pruneGrants,
+    revokeEditor: (editorToken: string) => access.revokeOwner(editorToken),
+    sweep: () => {},
   };
 }

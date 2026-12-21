@@ -84,7 +84,7 @@ test(
                 await sql`UPDATE kabiro.project SET configuration_ready = true WHERE id=${previewProj}`;
                 const ws = uid();
                 const spec = JSON.stringify({
-                  connectorURL: "wss://owned-app-preview.invalid/internal/runtime-connect",
+                  connectorURL: "https://owned-app-preview.invalid/internal/runtime-ready",
                   egressHosts: [],
                   workerSelector: {},
                   environment: { environment: "development", version: 0, secretKey: null },

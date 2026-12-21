@@ -14,7 +14,8 @@ import { createEnsureWorkspaceReady } from "./compute-access";
 
 const GATEWAY_SECRET_HEADER = "x-kabiro-ssh-gateway-secret";
 const STREAM_TOKEN_HEADER = "x-kabiro-ssh-stream-token";
-const PENDING_STREAM_TTL_MS = 8 * 60 * 60 * 1_000;
+const SSH_GRANT_OWNER = "ssh-gateway";
+const SSH_GRANT_TTL_MS = 8 * 60 * 60 * 1_000;
 
 export type PublicSSHGatewayConfig = { enabled: boolean; host: string; port: number };
 type ReadyBanner = { listenAddr: string; hostKeyFingerprint: string };
@@ -79,17 +80,20 @@ export function createWorkspaceSSHGateway(services: {
     revokeAccess?: (token: string) => void;
   };
   runtimeController: Parameters<typeof createEnsureWorkspaceReady>[2];
+  ensureReady?: ReturnType<typeof createEnsureWorkspaceReady> | undefined;
   runtimeAccess: {
     issue: (grant: {
       attemptID: string;
       channel: "app" | "ide";
       userID: string;
       sshKeyID: string;
+      ownerToken?: string;
       expires: number;
       mode: "embedded" | "top-level";
     }) => Promise<string>;
-    revoke?: (token: string) => void;
-    has?: (token: string) => boolean;
+    get: (token: string) => { attemptID: string; channel: "app" | "ide" } | undefined;
+    revoke: (token: string) => void;
+    revokeOwner: (ownerToken: string) => void;
   };
   kabiroOrigin: string;
   policy?: RuntimeIdentityPolicyReader | undefined;
@@ -100,37 +104,15 @@ export function createWorkspaceSSHGateway(services: {
   const env = services.env ?? process.env;
   const gatewaySecret = services.gatewaySecret ?? randomBytes(32).toString("hex");
   let closing = false;
-  const ensureReady = createEnsureWorkspaceReady(
-    services.database,
-    services.runtimeHub,
-    services.runtimeController,
-    () => closing,
-  );
-  const pending = new Map<string, { attemptID: string; accessToken: string; expiresAt: number }>();
+  const ensureReady =
+    services.ensureReady ??
+    createEnsureWorkspaceReady(
+      services.database,
+      services.runtimeHub,
+      services.runtimeController,
+      () => closing,
+    );
   let runningProcess: { stop: () => Promise<void> } | null = null;
-
-  const prune = () => {
-    const now = Date.now();
-    for (const [k, v] of pending)
-      if (v.expiresAt <= now) {
-        pending.delete(k);
-        services.runtimeAccess.revoke?.(v.accessToken);
-      }
-  };
-  const storePending = (
-    streamToken: string,
-    entry: { attemptID: string; accessToken: string; expiresAt: number },
-  ) => {
-    pending.set(streamToken, entry);
-    if (pending.size > 512) {
-      const oldest = pending.keys().next().value;
-      if (oldest !== undefined) {
-        const evicted = pending.get(oldest);
-        pending.delete(oldest);
-        if (evicted) services.runtimeAccess.revoke?.(evicted.accessToken);
-      }
-    }
-  };
   const validSecret = (req: Request) =>
     gatewaySecret.length > 0 &&
     timingSafeEqualString(req.headers.get(GATEWAY_SECRET_HEADER), gatewaySecret);
@@ -139,7 +121,6 @@ export function createWorkspaceSSHGateway(services: {
     secret: gatewaySecret,
     publicConfig: () => resolvePublicSSHConfig(services.kabiroOrigin, env),
     async authorize(request: Request): Promise<Response> {
-      prune();
       if (!validSecret(request)) return json({ error: "Forbidden" }, 403);
       try {
         const parsed = await readBoundedJSON(request, { maxBytes: 16 * 1024, timeoutMs: 10_000 });
@@ -171,19 +152,14 @@ export function createWorkspaceSSHGateway(services: {
         const attemptID = await ensureReady(workspaceID, keyOwner.userID, { write: true });
         if (!services.runtimeHub.ready(attemptID))
           throw new CommandError("unavailable", "Workspace SSH runtime is not connected");
-        const accessToken = await services.runtimeAccess.issue({
+        const streamToken = await services.runtimeAccess.issue({
           attemptID,
           channel: "ide",
           userID: keyOwner.userID,
           sshKeyID: keyOwner.keyID,
-          expires: Date.now() + 8 * 60 * 60 * 1000,
+          ownerToken: SSH_GRANT_OWNER,
+          expires: Date.now() + SSH_GRANT_TTL_MS,
           mode: "top-level",
-        });
-        const streamToken = randomBytes(32).toString("hex");
-        storePending(streamToken, {
-          attemptID,
-          accessToken,
-          expiresAt: Date.now() + PENDING_STREAM_TTL_MS,
         });
         return json({ streamToken }, 200);
       } catch (cause) {
@@ -193,20 +169,10 @@ export function createWorkspaceSSHGateway(services: {
       }
     },
     authorizeStream(request: Request, subPath: "/exec" | "/tcp"): RuntimeSocketData | Response {
-      prune();
       if (!validSecret(request)) return json({ error: "Forbidden" }, 403);
       const token = request.headers.get(STREAM_TOKEN_HEADER) ?? "";
-      const entry = pending.get(token);
-      if (!entry) return json({ error: "Unauthorized" }, 401);
-      if (entry.expiresAt <= Date.now()) {
-        pending.delete(token);
-        services.runtimeAccess.revoke?.(entry.accessToken);
-        return json({ error: "SSH stream authorization expired" }, 401);
-      }
-      if (services.runtimeAccess.has && !services.runtimeAccess.has(entry.accessToken)) {
-        pending.delete(token);
-        return json({ error: "SSH access revoked" }, 401);
-      }
+      const entry = token ? services.runtimeAccess.get(token) : undefined;
+      if (entry?.channel !== "ide") return json({ error: "Unauthorized" }, 401);
       if (!services.runtimeHub.ready(entry.attemptID)) {
         return json({ error: "Workspace SSH runtime is not connected" }, 503);
       }
@@ -216,19 +182,13 @@ export function createWorkspaceSSHGateway(services: {
         attemptID: entry.attemptID,
         channel: "ssh",
         path: `${subPath}${search}`,
-        accessToken: entry.accessToken,
+        accessToken: token,
       };
     },
     revoke(request: Request): Response {
-      prune();
       if (!validSecret(request)) return json({ error: "Forbidden" }, 403);
       const token = request.headers.get(STREAM_TOKEN_HEADER) ?? "";
-      const entry = pending.get(token);
-      if (entry) {
-        pending.delete(token);
-        services.runtimeAccess.revoke?.(entry.accessToken);
-        services.runtimeHub.revokeAccess?.(entry.accessToken);
-      }
+      if (token) services.runtimeAccess.revoke(token);
       return new Response(null, { status: 204 });
     },
     async startProcess(options: {
@@ -350,8 +310,7 @@ export function createWorkspaceSSHGateway(services: {
     },
     async close() {
       closing = true;
-      for (const [, v] of pending) services.runtimeAccess.revoke?.(v.accessToken);
-      pending.clear();
+      services.runtimeAccess.revokeOwner(SSH_GRANT_OWNER);
       const proc = runningProcess;
       runningProcess = null;
       await proc?.stop();

@@ -107,11 +107,9 @@ export function createAccessRevocation(options: {
   reconcileSources?: (userID: string) => Promise<unknown>;
   stopRuntime?: (attemptID: string) => Promise<unknown>;
   stopAgent?: (changeID: string) => Promise<unknown>;
-  onRevoke?: (userID: string, disabled: boolean) => Promise<void>;
 }) {
   return {
     async revokeAccount(userID: string, disabled: boolean): Promise<void> {
-      if (options.onRevoke) return options.onRevoke(userID, disabled);
       await options.revokeRuntime?.(userID);
       await options.reconcileEditor?.(userID);
       await options.reconcileSources?.(userID);

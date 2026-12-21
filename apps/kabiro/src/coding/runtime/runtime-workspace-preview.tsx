@@ -9,6 +9,7 @@ import {
   untrack,
 } from "solid-js";
 import { type TranslationKey, t } from "../../app/i18n/client";
+import { Button } from "../../app/ui/button";
 import { definePanel } from "../../app/ui/feedback";
 import { Icon, type IconName } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
@@ -483,13 +484,9 @@ function AttachedRuntimeFrameBody(props: AttachedRuntimeFrameProps) {
               <span>{notice()}</span>
               <Show when={openLogs()}>
                 {(logs) => (
-                  <button
-                    type="button"
-                    class="quiet-button flex-none text-xs"
-                    onClick={() => logs()()}
-                  >
+                  <Button variant="quiet" size="sm" class="flex-none" onClick={() => logs()()}>
                     {t("workspace.runtimeViewLogs")}
-                  </button>
+                  </Button>
                 )}
               </Show>
             </div>
@@ -520,18 +517,18 @@ function AttachedRuntimeFrameBody(props: AttachedRuntimeFrameProps) {
               </Show>
               <Show when={isFailed() || isDelayed()}>
                 <div class="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    class={isFailed() ? "primary-button" : "quiet-button"}
+                  <Button
+                    variant={isFailed() ? "primary" : "quiet"}
+                    size="md"
                     onClick={() => reload()}
                   >
                     {t("workspace.runtimeReloadView")}
-                  </button>
+                  </Button>
                   <Show when={openLogs()}>
                     {(logs) => (
-                      <button type="button" class="quiet-button" onClick={() => logs()()}>
+                      <Button variant="quiet" size="md" onClick={() => logs()()}>
                         {t("workspace.runtimeViewLogsInIde")}
-                      </button>
+                      </Button>
                     )}
                   </Show>
                 </div>

@@ -82,7 +82,7 @@ test("fresh Workspace through authenticated KabiroApplication: native provisioni
     connection: { ...connBase, tokenFile: live.tokenFile },
     provisioner: { ...connBase, tokenFile: live.provisionerTokenFile },
     editorPrincipal: `user:system:serviceaccount:${live.owner}:kabiro-control`,
-    connectorURL: `wss://${live.kabiroHostname}/internal/runtime-connect`,
+    connectorURL: `https://${live.kabiroHostname}/internal/runtime-ready`,
     kabiroCAFile: live.caFile,
     workloadImage: live.workloadImage,
     profile: "nightly-20261109-975fb172241c",

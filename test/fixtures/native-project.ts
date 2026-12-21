@@ -16,7 +16,7 @@ type Bootstrap = Parameters<typeof renderSubstrateTemplate>[2];
 export const nativeProjectBootstrap = (input: Partial<Bootstrap> = {}): Bootstrap => ({
   version: 2,
   projectId: "owned-project",
-  controlUrl: "wss://kabiro.test/internal/runtime-connect",
+  controlUrl: "https://kabiro.test/internal/runtime-ready",
   kabiroCA: "-----BEGIN CERTIFICATE-----\nowned-public-ca\n-----END CERTIFICATE-----\n",
   entryTokens: { work: "owned-work-entry-v2", database: "owned-database-entry-v2" },
   ...input,
@@ -40,7 +40,7 @@ export function nativeInstallationFixture(): SubstrateInstallationConfiguration 
     connection,
     provisioner: { ...connection, tokenFile: "/run/kabiro/substrate-provisioner/token" },
     editorPrincipal: "user:system:serviceaccount:kabiro:kabiro",
-    connectorURL: "wss://kabiro.example/internal/runtime-connect",
+    connectorURL: "https://kabiro.example/internal/runtime-ready",
     kabiroCAFile: "/run/kabiro/substrate-configuration/kabiro-ca.pem",
     workloadImage: `registry.example/kabiro-runtime@sha256:${"a".repeat(64)}`,
     resources: { cpuMilli: 2000, memoryMiB: 4096 },

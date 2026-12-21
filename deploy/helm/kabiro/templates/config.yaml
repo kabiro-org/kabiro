@@ -31,7 +31,7 @@ data:
   KABIRO_AUTH_COOKIE_PREFIX: "kabiro-{{ printf "%s/%s" .Release.Namespace .Release.Name | sha256sum | trunc 16 }}"
   KABIRO_FORGEJO_PUBLIC_URL: {{ include "kabiro.forgeURL" . | quote }}
   {{- if include "kabiro.internalActorEdge" . }}
-  KABIRO_ACTOR_CONNECTOR_URL: "wss://{{ include "kabiro.actorEdgeHost" . }}/internal/runtime-connect"
+  KABIRO_ACTOR_CONNECTOR_URL: "https://{{ include "kabiro.actorEdgeHost" . }}/internal/runtime-ready"
   KABIRO_FORGEJO_ACTOR_URL: "https://{{ include "kabiro.actorGitHost" . }}"
   KABIRO_ACTOR_CA_FILE: "/run/kabiro/substrate-configuration/kabiro-actor-ca.pem"
   {{- end }}

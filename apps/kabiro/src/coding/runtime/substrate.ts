@@ -38,28 +38,6 @@ import { substrateActorSelector } from "./substrate-template";
 export { substrateStagingOwner } from "./substrate-config";
 export { substrateActorSelector, substrateTemplateSHA256 } from "./substrate-template";
 
-export async function ensureAndResumeActor(opts: {
-  control: SubstrateControl;
-  ref: { atespace: string; name: string };
-  template: Record<string, unknown>;
-  workerSelector: Record<string, string>;
-  signal?: AbortSignal | undefined;
-}): Promise<NativeActor> {
-  const { control, ref, signal } = opts;
-  await control.ensureActorTemplateExists(opts.template, { signal });
-  const actor = await control.ensureActor(
-    ref,
-    { metadata: ref, actorTemplate: ref, workerSelector: { matchLabels: opts.workerSelector } },
-    { signal },
-  );
-  if (!actor.metadata.uid) throw new Error("Native Actor UID is missing");
-  const current =
-    (await control.resumeActor(ref, { signal })) ?? (await control.getActor(ref, { signal }));
-  if (current?.status.state !== "ACTOR_STATE_RUNNING")
-    throw new Error("Native Actor did not enter running state");
-  return current;
-}
-
 type Database = ReturnType<typeof createDatabase>;
 export type WorkspaceActorRow = {
   id: string;

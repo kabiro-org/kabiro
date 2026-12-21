@@ -1,7 +1,6 @@
 import { createHash, createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
-import { runtimeProjectEntryToken } from "#domain/runtime";
 import { canonicalJSON } from "#domain/schema-primitives";
 import type { SystemContract } from "#domain/system-contract";
 import { CommandError } from "../../shared/command-error";
@@ -9,7 +8,6 @@ import { appRuntimeOrigin } from "../../shared/runtime-origins";
 import { runtimeSourceCapability } from "./git-http";
 import { substrateBrowserConfigSchema } from "./substrate-browser-relay";
 import {
-  projectAtespaceName,
   substrateBrowserResources,
   substrateResourceReservation,
   substrateResources,
@@ -195,36 +193,6 @@ export function renderSubstrateTemplate(
     ...spec,
   };
 }
-
-export const renderBoundSubstrateTemplate = (o: {
-  projectID: string;
-  config: {
-    workloadImage: string;
-    workerSelector: Record<string, string>;
-    connectorURL: string;
-    kabiroCAFile?: string | undefined;
-    resources?: { cpuMilli: number; memoryMiB: number } | undefined;
-  };
-  secret: string;
-  nativeProject: SubstrateProjectTemplate;
-}) =>
-  renderSubstrateTemplate(
-    projectAtespaceName(o.projectID),
-    o.config,
-    {
-      version: 2,
-      projectId: o.projectID,
-      controlUrl: o.config.connectorURL,
-      kabiroCA: substrateBootstrapCA(o.config.kabiroCAFile),
-      entryTokens: Object.fromEntries(
-        o.nativeProject.containers.map(({ name }) => [
-          name,
-          runtimeProjectEntryToken(o.secret, o.projectID, name),
-        ]),
-      ),
-    },
-    o.nativeProject,
-  );
 
 const browserInput = z.strictObject({
   atespace: substrateBrowserConfigSchema.shape.atespace,

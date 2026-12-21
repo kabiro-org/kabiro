@@ -10,7 +10,7 @@ func validAssignment() Assignment {
 	return Assignment{
 		Version: AssignmentVersion, RuntimeAttemptID: "runtime-test", Generation: 1, WorkspaceFolder: "/workspace/outer",
 		RepositoryURL: "file:///kabiro/source/project.bundle", RepositoryIdentity: "20e65e28-8bad-4c05-a063-3b629808d549",
-		Revision: "main", ActorTemplatePath: ".kabiro/actor-template.json", ControlURL: "wss://kabiro.example.test/runtime/connect",
+		Revision: "main", ActorTemplatePath: ".kabiro/actor-template.json", ControlURL: "https://kabiro.example.test/internal/runtime-ready",
 		Channels: []Channel{{Name: "app", Kind: "app", Target: "http://127.0.0.1:4300", HealthPath: "/health"}},
 	}
 }
@@ -27,7 +27,7 @@ func TestAssignmentValidationURLsAndRoundTrip(t *testing.T) {
 		func(v *Assignment) { v.CheckoutFolder = "workspace" },
 		func(v *Assignment) { v.CheckoutFolder = "/workspace/other/.." },
 		func(v *Assignment) { v.CheckoutFolder = "/another-checkout" },
-		func(v *Assignment) { v.ControlURL = "wss://token@kabiro.example.test/connect" },
+		func(v *Assignment) { v.ControlURL = "https://token@kabiro.example.test/internal/runtime-ready" },
 		func(v *Assignment) { v.Channels = append(v.Channels, v.Channels[0]) },
 		func(v *Assignment) { v.Generation = 0 },
 	} {
@@ -51,10 +51,10 @@ func TestAssignmentValidationURLsAndRoundTrip(t *testing.T) {
 		}
 	}
 	for i, u := range []string{
-		"wss://kabiro.example.test/connect", "ws://127.0.0.1:3000/connect", "ws://localhost:3000/connect",
-		"ws://[::1]:3000/connect", "ws://kabiro.portable.svc:3000/connect", "ws://host.orb.internal:3000/connect",
-		"ws://192.168.139.2:3000/connect", "ws://kabiro.example.test/connect", "ws://203.0.113.10:3000/connect",
-		"ws://unassigned.invalid:8080/", "ws://fe80::1%eth0/connect",
+		"https://kabiro.example.test/internal/runtime-ready", "http://127.0.0.1:3000/internal/runtime-ready", "http://localhost:3000/internal/runtime-ready",
+		"http://[::1]:3000/internal/runtime-ready", "http://kabiro.portable.svc:3000/internal/runtime-ready", "http://host.orb.internal:3000/internal/runtime-ready",
+		"http://192.168.139.2:3000/internal/runtime-ready", "http://kabiro.example.test/internal/runtime-ready", "http://203.0.113.10:3000/internal/runtime-ready",
+		"http://unassigned.invalid:8080/", "http://fe80::1%eth0/internal/runtime-ready",
 	} {
 		c := validAssignment()
 		c.ControlURL = u

@@ -1,5 +1,6 @@
 import { For, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
+import { Button } from "../../app/ui/button";
 import { SettingsCardSkeleton } from "../../app/ui/settings-controls";
 import type { Ticket } from "./contracts";
 
@@ -29,13 +30,14 @@ export function TrashWorkspace(props: {
               <p class="m-0 text-sm text-danger">{err()}</p>
               <Show when={props.onRetry}>
                 {(retry) => (
-                  <button
-                    type="button"
-                    class="quiet-button h-7 min-h-7 px-2.5 py-0 text-xs"
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    class="h-7 min-h-7 px-2.5 py-0 text-xs"
                     onClick={() => retry()()}
                   >
                     {t("common.retry")}
-                  </button>
+                  </Button>
                 )}
               </Show>
             </div>
@@ -64,26 +66,28 @@ export function TrashWorkspace(props: {
                     >
                       {ticket().title}
                     </button>
-                    <button
-                      type="button"
-                      class="quiet-button h-7 min-h-7 px-2.5 py-0 text-xs"
+                    <Button
+                      variant="quiet"
+                      size="sm"
+                      class="h-7 min-h-7 px-2.5 py-0 text-xs"
                       disabled={props.pending}
                       onClick={() => props.onRestore(ticket().id)}
                     >
                       {t("common.restore")}
-                    </button>
+                    </Button>
                   </div>
                 )}
               </For>
             </div>
             <Show when={props.hasMore && props.onShowMore}>
-              <button
-                type="button"
-                class="quiet-button trash-show-more mt-4"
+              <Button
+                variant="quiet"
+                size="md"
+                class="trash-show-more mt-4"
                 onClick={() => props.onShowMore?.()}
               >
                 {t("common.trashShowMore")}
-              </button>
+              </Button>
             </Show>
           </Show>
         </Show>

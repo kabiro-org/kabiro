@@ -71,10 +71,12 @@ export function createWorkspaceCommands(
   database: ReturnType<typeof createDatabase>,
   hub: RuntimeHub,
   runtime: WorkspaceRuntime,
+  sharedEnsureReady?: ReturnType<typeof createEnsureWorkspaceReady>,
 ) {
   const activeCommands = new Map<string, CommandRecord>();
   let closing = false;
-  const ensureReady = createEnsureWorkspaceReady(database, hub, runtime, () => closing);
+  const ensureReady =
+    sharedEnsureReady ?? createEnsureWorkspaceReady(database, hub, runtime, () => closing);
 
   const getRecord = (id: string) => {
     const r = activeCommands.get(id);

@@ -2,6 +2,7 @@ import type { JSX } from "@solidjs/web";
 import { For, Repeat, Show } from "solid-js";
 import type { SkillRole, SkillScope } from "#domain/skills-and-mcp";
 import { t } from "../i18n/client";
+import { Button } from "./button";
 import { Checkbox } from "./checkbox";
 import { Icon } from "./icon";
 import { Input } from "./input";
@@ -472,9 +473,9 @@ export const LibraryBrowserShell = (props: {
           <div class="skill-library-empty grid justify-items-start gap-3 py-6">
             <h3>{props.emptyTitle}</h3>
             <p>{props.emptyBody}</p>
-            <button type="button" class="quiet-button" onClick={() => props.onClearFilters()}>
+            <Button variant="quiet" size="md" onClick={() => props.onClearFilters()}>
               {t("common.clearFilters")}
-            </button>
+            </Button>
           </div>
         </Show>
         {props.afterGallery}
@@ -497,14 +498,14 @@ export const LibraryStatusFooter = (props: {
       <div class="skill-library-error mt-3 flex flex-wrap items-center gap-3 text-danger">
         <p role="alert">{props.errorText || props.actionError}</p>
         <Show when={props.errorText}>
-          <button
-            type="button"
-            class="quiet-button"
+          <Button
+            variant="quiet"
+            size="md"
             disabled={props.retryDisabled}
             onClick={() => props.onRetry()}
           >
             {props.retryLabel}
-          </button>
+          </Button>
         </Show>
       </div>
     </Show>

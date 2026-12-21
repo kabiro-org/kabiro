@@ -142,7 +142,7 @@ export async function kabiroProcess(modelOverrides?: KabiroProcessOverrides) {
           connection,
           provisioner: connection,
           editorPrincipal: "user:system:serviceaccount:owned:kabiro-control",
-          connectorURL: "wss://owned-kabiro.test/internal/runtime-connect",
+          connectorURL: "https://owned-kabiro.test/internal/runtime-ready",
           kabiroCAFile: caFile,
           workloadImage: `registry.example.invalid/owned-runtime@sha256:${"a".repeat(64)}`,
           profile: "nightly-20261109-975fb172241c",

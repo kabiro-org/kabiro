@@ -3,7 +3,7 @@ import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyChangeById, notifyInvalidation, notifyRuntimeAttemptById } from "#db/invalidation";
 import type { WorkspaceKind, WorkspaceSpec } from "#db/schema";
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
-import { substrateRepositoryCloneURL } from "#domain/runtime";
+import { runtimeProjectEntryToken, substrateRepositoryCloneURL } from "#domain/runtime";
 import type { SystemContract } from "#domain/system-contract";
 import { activeRuns } from "../../agents/active-runs";
 import {
@@ -29,7 +29,8 @@ import {
   declaredAppName,
   type ProjectConfigurationReader,
   parseVerifiedProjectTemplate,
-  renderBoundSubstrateTemplate,
+  renderSubstrateTemplate,
+  substrateBootstrapCA,
 } from "./substrate-template";
 
 type Database = ReturnType<typeof createDatabase>;
@@ -261,12 +262,24 @@ export function createSubstrateProvisioner(deps: {
       personalFallbackBranch: opts.personalFallbackBranch,
       includeContract: opts.includeContract,
     });
-    const template = renderBoundSubstrateTemplate({
-      projectID: opts.projectID,
-      config: selected,
-      secret,
-      nativeProject: parseVerifiedProjectTemplate(projectTemplate, tplPath, opts.allowAgent),
-    });
+    const nativeProject = parseVerifiedProjectTemplate(projectTemplate, tplPath, opts.allowAgent);
+    const template = renderSubstrateTemplate(
+      projectAtespaceName(opts.projectID),
+      selected,
+      {
+        version: 2,
+        projectId: opts.projectID,
+        controlUrl: selected.connectorURL,
+        kabiroCA: substrateBootstrapCA(selected.kabiroCAFile),
+        entryTokens: Object.fromEntries(
+          nativeProject.containers.map(({ name }) => [
+            name,
+            runtimeProjectEntryToken(secret, opts.projectID, name),
+          ]),
+        ),
+      },
+      nativeProject,
+    );
     const declaredApps =
       contract?.apps.map((a) => declaredAppName(a.id, contract.primaryApp)) ?? [];
     const spec: WorkspaceSpec = {

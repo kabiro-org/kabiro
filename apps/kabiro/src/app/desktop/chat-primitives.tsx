@@ -3,9 +3,10 @@ import { createStickToBottom } from "@ui-sdk/core";
 import { type Accessor, createSignal, onCleanup, Show, untrack, useContext } from "solid-js";
 import type { TicketDeliverySummary } from "../../coding/delivery/contracts";
 import { insertDictatedText } from "../../integrations/voice/voice-input";
-import { restoreAttachmentContent } from "../../planning/attachments/composer";
+import { attachmentText, replaceAttachmentText } from "../../planning/attachments/composer";
 import { TextareaAttachments } from "../../planning/attachments/ui";
 import { readSessionText, removeSessionText, writeSessionText } from "../../planning/local-draft";
+import { createChangeEffect } from "../../shared/change-effect";
 import { t } from "../i18n/client";
 import {
   COMPOSER_INPUT_SHELL_BASE_CLASS,
@@ -171,12 +172,11 @@ export function ChatInput(props: {
   ariaLabel: string;
   placeholder: string;
   disabled?: boolean | undefined;
-  value?: string | undefined;
-  initialAttachmentValue?: string | undefined;
+  value: string;
   autoResize?: boolean | undefined;
   mentions?: boolean | undefined;
   attachments?: { readonly scopeKey: string; readonly privacy?: "send" | "personal" } | undefined;
-  onValueChange?: ((value: string) => void) | undefined;
+  onValueChange: (value: string) => void;
   onKeyDown?: ((event: KeyboardEvent) => void) | undefined;
   ref?: ((el: HTMLTextAreaElement) => void) | undefined;
 }) {
@@ -184,6 +184,13 @@ export function ChatInput(props: {
   let unbindMentions: (() => void) | undefined;
   const bindMentions = useContext(MentionContext);
   onCleanup(() => unbindMentions?.());
+
+  const withAttachments = () => Boolean(props.attachments);
+  const displayValue = () => (withAttachments() ? attachmentText(props.value) : props.value);
+
+  createChangeEffect(displayValue, () => {
+    if (props.autoResize !== false && textareaEl) resizeComposer(textareaEl);
+  });
 
   const field = (
     <Textarea
@@ -195,10 +202,12 @@ export function ChatInput(props: {
       aria-label={props.ariaLabel}
       placeholder={props.placeholder}
       disabled={props.disabled}
-      {...(props.value !== undefined ? { value: props.value } : {})}
+      value={displayValue()}
       onKeyDown={(e) => (props.onKeyDown ? props.onKeyDown(e) : composerKeyDown(e))}
-      onValueChange={(value) => {
-        props.onValueChange?.(value);
+      onValueChange={(next) => {
+        props.onValueChange(
+          withAttachments() && textareaEl ? replaceAttachmentText(props.value, textareaEl) : next,
+        );
         if (props.autoResize !== false && textareaEl) resizeComposer(textareaEl);
       }}
       ref={(el) => {
@@ -206,10 +215,6 @@ export function ChatInput(props: {
         unbindMentions?.();
         unbindMentions =
           props.mentions !== false ? bindMentions?.(el, { sharedTicketOnly: true }) : undefined;
-        if (props.initialAttachmentValue !== undefined) {
-          restoreAttachmentContent(el, props.initialAttachmentValue);
-          if (props.autoResize !== false) resizeComposer(el);
-        }
         props.ref?.(el);
       }}
     />
@@ -222,6 +227,8 @@ export function ChatInput(props: {
           disabled={Boolean(props.disabled)}
           scopeKey={att().scopeKey}
           privacy={att().privacy ?? "send"}
+          content={props.value}
+          onContentChange={props.onValueChange}
         >
           {field}
         </TextareaAttachments>
@@ -240,7 +247,6 @@ export function dictateIntoTextarea(
   if (textarea) {
     const next = insertDictatedText(textarea, clean);
     resizeComposer(textarea);
-    options?.onValue?.(next);
     return next;
   }
   if (!options?.onValue) return undefined;
@@ -253,11 +259,10 @@ export function dictateIntoTextarea(
 export function setTextareaValue(
   textarea: HTMLTextAreaElement | undefined,
   value: string,
-  options?: { dispatchInput?: boolean; moveCaretToEnd?: boolean; resize?: boolean },
+  options?: { moveCaretToEnd?: boolean; resize?: boolean },
 ) {
   if (!textarea) return;
   textarea.value = value;
-  if (options?.dispatchInput) textarea.dispatchEvent(new Event("input", { bubbles: true }));
   if (options?.moveCaretToEnd) textarea.setSelectionRange(value.length, value.length);
   if (options?.resize !== false) resizeComposer(textarea);
 }

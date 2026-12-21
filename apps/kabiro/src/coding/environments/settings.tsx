@@ -8,6 +8,7 @@ import {
 } from "#domain/project";
 import { t } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
+import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
 import {
@@ -165,9 +166,10 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
                 {t("settingsCore.envUnavailable")}
               </p>
               {error() && (
-                <button
-                  type="button"
-                  class="quiet-button justify-self-start"
+                <Button
+                  variant="quiet"
+                  size="md"
+                  class="justify-self-start"
                   disabled={busy()}
                   onClick={() => {
                     saveAction.reset();
@@ -175,7 +177,7 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
                   }}
                 >
                   {t("common.retryLoading")}
-                </button>
+                </Button>
               )}
             </div>
           )
@@ -259,13 +261,15 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
               <Show when={current().canManage && dirty()}>
                 <footer class="environment-savebar flex flex-wrap items-center justify-between gap-2">
                   <span class="model-settings-note m-0">{t("settingsCore.unsavedChanges")}</span>
-                  <button
+                  <Button
                     type="submit"
-                    class="primary-button ms-auto justify-self-start"
+                    variant="primary"
+                    size="md"
+                    class="ms-auto justify-self-start"
                     disabled={!editable()}
                   >
                     {t(busy() ? "common.saving" : "settingsCore.envSaveButton")}
-                  </button>
+                  </Button>
                 </footer>
               </Show>
             </form>
@@ -284,12 +288,12 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
         onClose={() => setPendingSwitch(undefined)}
         footer={
           <>
-            <button type="button" class="quiet-button" onClick={() => setPendingSwitch(undefined)}>
+            <Button variant="quiet" size="md" onClick={() => setPendingSwitch(undefined)}>
               {t("common.cancel")}
-            </button>
-            <button
-              type="button"
-              class="danger-button"
+            </Button>
+            <Button
+              variant="danger"
+              size="md"
               onClick={() => {
                 const next = pendingSwitch();
                 setPendingSwitch(undefined);
@@ -297,7 +301,7 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
               }}
             >
               {t("settingsCore.envConfirmSwitchAction")}
-            </button>
+            </Button>
           </>
         }
       >

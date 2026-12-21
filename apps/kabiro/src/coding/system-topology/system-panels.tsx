@@ -6,6 +6,7 @@ import type {
   SystemTopologySnapshot,
 } from "#domain/system-topology";
 import { formatTime, type TranslationKey, t } from "../../app/i18n/client";
+import { Button } from "../../app/ui/button";
 import { Icon, type IconName } from "../../app/ui/icon";
 
 const KIND_META: Record<SystemNodeKind, readonly [IconName, TranslationKey]> = {
@@ -340,14 +341,15 @@ export function NodeInspectorDrawer(props: {
             </button>
           )}
           {props.onEditInCoding && (
-            <button
-              type="button"
-              class="quiet-button h-7.5 px-2.5 text-xs font-medium"
+            <Button
+              variant="quiet"
+              size="sm"
+              class="h-7.5 px-2.5 text-xs font-medium"
               onClick={() => props.onEditInCoding?.()}
             >
               <Icon name="ide" />
               <span>{t("desktop.systemEditInCoding")}</span>
-            </button>
+            </Button>
           )}
         </div>
       </div>

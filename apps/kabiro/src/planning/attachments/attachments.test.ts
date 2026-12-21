@@ -8,7 +8,12 @@ import {
 } from "../../../../../test/fixtures/attachment-files";
 import { fixtureValue } from "../../../../../test/fixtures/value";
 import { markdownHTML } from "../editor/client";
-import { attachmentText, readAttachmentContent, restoreAttachmentContent } from "./composer";
+import {
+  appendAttachmentMarkdown,
+  attachmentText,
+  removeAttachmentMarkdown,
+  replaceAttachmentText,
+} from "./composer";
 import { convertAttachment } from "./conversion";
 import {
   chooseMention,
@@ -94,28 +99,47 @@ describe("attachment conversion and worker isolation", () => {
 describe("composer, mentions, upload registry, and routes", () => {
   const textarea = () => Object.assign(new EventTarget(), { value: "" }) as HTMLTextAreaElement;
 
-  test("composer splits/restores attachments and preserves mentions outside code", () => {
-    const id = crypto.randomUUID();
+  test("composer helpers split/update attachments and preserve mentions outside code", () => {
+    const [id, secondId] = [crypto.randomUUID(), crypto.randomUUID()];
     const imgFile = attachmentMarkdown({ id, name: "Design.png", mediaType: "image/png" });
+    const docFile = attachmentMarkdown({
+      id: secondId,
+      name: "Spec.pdf",
+      mediaType: "application/pdf",
+    });
     const prose = `Follow this.\n\n\`${imgFile}\`\n\n\`\`\`md\n${imgFile}\n\`\`\``;
+    const withOne = appendAttachmentMarkdown(prose, imgFile);
+    const withTwo = appendAttachmentMarkdown(withOne, docFile);
     const probe = textarea();
-    restoreAttachmentContent(probe, `${prose}\n\n${imgFile}`);
+    probe.value = attachmentText(withOne);
     expect([
       probe.value,
-      readAttachmentContent(probe),
+      replaceAttachmentText(withOne, probe),
       attachmentIDs(imgFile),
       attachmentText("Unchanged\n\n"),
-    ]).toEqual([prose, `${prose}\n\n${imgFile}`, [id], "Unchanged\n\n"]);
+      appendAttachmentMarkdown("", imgFile),
+      appendAttachmentMarkdown(prose, ""),
+      removeAttachmentMarkdown(withTwo, id),
+    ]).toEqual([
+      prose,
+      `${prose}\n\n${imgFile}`,
+      [id],
+      "Unchanged\n\n",
+      imgFile,
+      prose,
+      `${prose}\n\n${docFile}`,
+    ]);
 
     const [input, tomId, lisaId] = [textarea(), crypto.randomUUID(), crypto.randomUUID()];
     input.value = `Check ${chooseMention({ id: tomId, name: "Tom Dev" }, input)} now.`;
-    expect([
-      readAttachmentContent(input),
-      markdownHTML(readAttachmentContent(input)).includes("@Tom Dev"),
-    ]).toEqual([`Check [@Tom Dev](kabiro-person:${tomId}) now.`, true]);
+    const serialized = replaceAttachmentText(imgFile, input);
+    expect([serialized, markdownHTML(serialized).includes("@Tom Dev")]).toEqual([
+      `Check [@Tom Dev](kabiro-person:${tomId}) now.\n\n${imgFile}`,
+      true,
+    ]);
     const stored = `Ask [@Lisa](kabiro-person:${lisaId}) and \`[@Lisa](kabiro-person:${lisaId})\`.`;
-    restoreAttachmentContent(input, stored);
-    expect([input.value, readAttachmentContent(input)]).toEqual([
+    input.value = attachmentText(stored);
+    expect([input.value, replaceAttachmentText(stored, input)]).toEqual([
       `Ask @Lisa and \`[@Lisa](kabiro-person:${lisaId})\`.`,
       stored,
     ]);

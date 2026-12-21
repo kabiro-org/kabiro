@@ -2,6 +2,7 @@ import { createMemo, createSignal, Show } from "solid-js";
 import { localAgentPrompt, workspaceSSHCommand } from "#domain/workspace";
 import { t } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
+import { Button } from "../../app/ui/button";
 import { createClipboardFeedback } from "../../app/ui/client";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
 import { rpc } from "../../platform/rpc/client";
@@ -95,9 +96,9 @@ export function LocalIDEDialog(props: {
       subtitle={props.target?.ticketTitle?.trim() || props.target?.label?.trim() || undefined}
       onClose={props.onClose}
       footer={
-        <button type="button" class="quiet-button" onClick={() => props.onClose()}>
+        <Button variant="quiet" size="md" onClick={() => props.onClose()}>
           {t("common.close")}
-        </button>
+        </Button>
       }
     >
       <div class="grid min-w-0 gap-4">
@@ -106,13 +107,14 @@ export function LocalIDEDialog(props: {
           <p class="m-0 rounded-md border border-line-subtle bg-metadata/60 p-3 font-mono text-xs leading-relaxed text-ink select-all">
             {agentPrompt()}
           </p>
-          <button
-            type="button"
-            class="primary-button min-h-8 w-full justify-center rounded-pill px-4 py-1.5 text-xs font-medium"
+          <Button
+            variant="primary"
+            size="sm"
+            class="min-h-8 w-full justify-center px-4 py-1.5"
             onClick={() => void copy("prompt", agentPrompt())}
           >
             {isCopied("prompt") ? t("common.copied") : t("workspace.localAgentCopyPrompt")}
-          </button>
+          </Button>
         </div>
         <CopyCommandRow
           label={t("workspace.localAgentMcpUrlLabel")}

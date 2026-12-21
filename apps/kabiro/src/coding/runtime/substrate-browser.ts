@@ -12,7 +12,6 @@ import { reportFailure } from "../../platform/server/failure-log";
 import { admitComputeIn, policyIn } from "../../platform/usage/api";
 import { withRuntimeSingleflight } from "../../shared/singleflight";
 import { appRuntimeSocketContext, type RuntimeHub } from "./hub";
-import { ensureAndResumeActor } from "./substrate";
 import {
   connectSubstrateBrowser,
   createBrowserHttpObserver,
@@ -212,15 +211,11 @@ export function createSubstrateBrowsers(
           const observer = createBrowserHttpObserver();
           const sessionToken = token(scope.id);
           const connectorParsed = new URL(installation.connectorURL);
-          const appProxyOrigin = `${connectorParsed.protocol === "ws:" ? "http:" : "https:"}//${connectorParsed.host}`;
-          const appProxyUrl = `${appProxyOrigin}/internal/browser-app/${scope.id}`;
+          const appProxyUrl = `${connectorParsed.origin}/internal/browser-app/${scope.id}`;
           const kabiroCA = substrateBootstrapCA(installation.kabiroCAFile);
-          const actor = await ensureAndResumeActor({
-            control,
-            ref: { atespace, name: actorName },
-            workerSelector: actorSelector,
-            signal,
-            template: renderSubstrateBrowserTemplate({
+          const ref = { atespace, name: actorName };
+          await control.ensureActorTemplateExists(
+            renderSubstrateBrowserTemplate({
               atespace,
               actorName,
               image,
@@ -234,14 +229,24 @@ export function createSubstrateBrowsers(
               ...(kabiroCA ? { kabiroCA } : {}),
               apps,
             }),
-          });
+            { signal },
+          );
+          const created = await control.ensureActor(
+            ref,
+            { metadata: ref, actorTemplate: ref, workerSelector: { matchLabels: actorSelector } },
+            { signal },
+          );
+          if (!created.metadata.uid) throw new Error("Native Actor UID is missing");
+          const actor =
+            (await control.resumeActor(ref, { signal })) ??
+            (await control.getActor(ref, { signal }));
+          if (actor?.status.state !== "ACTOR_STATE_RUNNING")
+            throw new Error("Native Actor did not enter running state");
           await control.ensureActorEgressPolicy(
             { atespace, name: actorName },
             resolveActorEgressRules({
               connectorHost: connectorParsed.hostname,
-              connectorPort: Number(
-                connectorParsed.port || (connectorParsed.protocol === "ws:" ? 80 : 443),
-              ),
+              connectorPort: Number(connectorParsed.port || 443),
               egressHosts: [],
               isolated: true,
             }),

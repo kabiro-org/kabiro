@@ -258,7 +258,12 @@ export async function createKabiroApplication() {
     stopRuntime: (aid) => runtimeController.stop(aid),
     stopAgent: (cid) => refs.stopCoding(cid, true),
   });
-  const workspaceCommands = createWorkspaceCommands(database, runtimeHub, runtimeController);
+  const workspaceCommands = createWorkspaceCommands(
+    database,
+    runtimeHub,
+    runtimeController,
+    ensureWorkspaceReady,
+  );
   const workspaceSubmission = createWorkspaceSubmission(
     database,
     runtimeHub,
@@ -274,6 +279,7 @@ export async function createKabiroApplication() {
     sshKeys: userSSHKeys,
     runtimeHub,
     runtimeController,
+    ensureReady: ensureWorkspaceReady,
     runtimeAccess,
     kabiroOrigin,
     policy,

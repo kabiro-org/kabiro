@@ -2,7 +2,7 @@ import { statSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import { parseKabiroOrigin } from "./http";
 
-export function acceptsPrecompressed(header: string | null, enc: "br" | "gzip"): boolean {
+function acceptsPrecompressed(header: string | null, enc: "br" | "gzip"): boolean {
   if (!header) return false;
   let wildcard = false;
   for (const part of header.toLowerCase().split(",")) {
@@ -31,12 +31,38 @@ const statFile = (path: string) => {
   return s?.isFile() ? { path, size: s.size, mtimeMs: s.mtimeMs } : undefined;
 };
 
-function serveFile(fullPath: string, urlPath: string, request: Request): Response | undefined {
+export function servePrecompressedFile(
+  rootDir: string,
+  rawSuffix: string,
+  request: Request,
+  options: {
+    cacheControl: (fullPath: string, urlPath: string) => string;
+    useEtag?: (fullPath: string, urlPath: string) => boolean;
+    weakEtag?: boolean;
+    skipCompression?: (fullPath: string) => boolean;
+    transform?: (fullPath: string, response: Response) => Response;
+  },
+): Response | undefined {
+  let rel: string;
+  try {
+    rel = decodeURIComponent(rawSuffix);
+  } catch {
+    return new Response(null, { status: 400 });
+  }
+  if (
+    rel.includes("\0") ||
+    rel.split("/").some((p) => p === ".." || p.startsWith(".")) ||
+    /\.(?:br|gz)$/.test(rel)
+  )
+    return new Response(null, { status: 404 });
+  const fullPath = resolve(rootDir, `.${rel}`);
+  if (fullPath !== rootDir && !fullPath.startsWith(`${rootDir}${sep}`))
+    return new Response(null, { status: 404 });
   const raw = statFile(fullPath);
   if (!raw) return undefined;
-  const immutable = /\/assets\/[^/]+-[\w-]{8,}\.[a-z0-9]+$/i.test(fullPath);
-  const artwork = /^\/(?:art|font-licenses)\//.test(urlPath) || urlPath === "/favicon.svg";
-  const ae = request.headers.has("range") ? null : request.headers.get("accept-encoding");
+  const skipComp = Boolean(options.skipCompression?.(fullPath));
+  const ae =
+    skipComp || request.headers.has("range") ? null : request.headers.get("accept-encoding");
   const br = acceptsPrecompressed(ae, "br") ? statFile(`${fullPath}.br`) : undefined;
   const gz = !br && acceptsPrecompressed(ae, "gzip") ? statFile(`${fullPath}.gz`) : undefined;
   const [encoding, served] = br
@@ -44,28 +70,41 @@ function serveFile(fullPath: string, urlPath: string, request: Request): Respons
     : gz
       ? (["gzip", gz] as const)
       : (["identity", raw] as const);
-
   const headers = new Headers({
-    "content-type": Bun.file(fullPath).type || "application/octet-stream",
-    "cache-control": immutable
-      ? "public, max-age=31536000, immutable"
-      : artwork
-        ? "public, max-age=3600, stale-while-revalidate=86400"
-        : "no-store",
+    "content-type": fullPath.endsWith(".html")
+      ? "text/html; charset=utf-8"
+      : Bun.file(fullPath).type || "application/octet-stream",
+    "cache-control": options.cacheControl(fullPath, rel),
     vary: "Accept-Encoding",
     "x-content-type-options": "nosniff",
   });
   if (encoding !== "identity") headers.set("content-encoding", encoding);
-  if (immutable || artwork) {
-    const etag = `"${served.size.toString(16)}-${Math.trunc(served.mtimeMs).toString(16)}-${encoding}"`;
+  if (options.useEtag?.(fullPath, rel) ?? true) {
+    const tag = `"${served.size.toString(16)}-${Math.trunc(served.mtimeMs).toString(16)}-${encoding}"`;
+    const etag = options.weakEtag ? `W/${tag}` : tag;
     headers.set("etag", etag);
     const inm = request.headers.get("if-none-match");
-    if (inm?.split(",").some((v) => v.trim() === "*" || v.trim().replace(/^W\//, "") === etag))
+    if (inm?.split(",").some((v) => v.trim() === "*" || v.trim().replace(/^W\//, "") === tag))
       return new Response(null, { status: 304, headers });
   }
   headers.set("content-length", String(served.size));
-  return new Response(request.method === "HEAD" ? null : Bun.file(served.path), { headers });
+  const res = new Response(request.method === "HEAD" ? null : Bun.file(served.path), { headers });
+  return options.transform ? options.transform(fullPath, res) : res;
 }
+
+const serveFile = (root: string, path: string, request: Request): Response | undefined =>
+  servePrecompressedFile(root, path, request, {
+    cacheControl: (fullPath, urlPath) =>
+      /\/assets\/[^/]+-[\w-]{8,}\.[a-z0-9]+$/i.test(fullPath)
+        ? "public, max-age=31536000, immutable"
+        : /^\/(?:art|font-licenses)\//.test(urlPath) || urlPath === "/favicon.svg"
+          ? "public, max-age=3600, stale-while-revalidate=86400"
+          : "no-store",
+    useEtag: (fullPath, urlPath) =>
+      /\/assets\/[^/]+-[\w-]{8,}\.[a-z0-9]+$/i.test(fullPath) ||
+      /^\/(?:art|font-licenses)\//.test(urlPath) ||
+      urlPath === "/favicon.svg",
+  });
 
 export function createStaticAssets(directory: string, securityHeaders?: { kabiroOrigin: string }) {
   const root = resolve(directory);
@@ -108,16 +147,8 @@ export function createStaticAssets(directory: string, securityHeaders?: { kabiro
     } catch {
       return new Response(null, { status: 404 });
     }
-    if (
-      path.split("/").some((p) => p === ".." || p.startsWith(".")) ||
-      /\0|\.(?:br|gz)$/.test(path)
-    )
-      return new Response(null, { status: 404 });
     if (path === "/" || path === "/index.html") return serveIndex(request);
-    const fullPath = resolve(root, `.${path}`);
-    const served = fullPath.startsWith(`${root}${sep}`)
-      ? serveFile(fullPath, path, request)
-      : undefined;
+    const served = serveFile(root, path, request);
     if (served) return served;
     const fallback =
       !/^\/(?:api|internal|_rpc|assets|src)(?:\/|$)/.test(path) &&

@@ -11,6 +11,7 @@ import {
 } from "#domain/skills-and-mcp";
 import { formatPlural, t } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
+import { Button } from "../../app/ui/button";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Icon } from "../../app/ui/icon";
 import { Input, Textarea } from "../../app/ui/input";
@@ -304,17 +305,17 @@ function SkillEditor(props: {
         <p role="alert">{saveAction.error()}</p>
       </Show>
       <footer class="model-settings-actions flex-wrap">
-        <button
-          type="button"
-          class="quiet-button"
+        <Button
+          variant="quiet"
+          size="md"
           disabled={saveAction.busy()}
           onClick={() => props.onCancel()}
         >
           {t("settingsOps.backToLibrary")}
-        </button>
-        <button type="submit" class="primary-button" disabled={saveAction.busy()}>
+        </Button>
+        <Button type="submit" variant="primary" size="md" disabled={saveAction.busy()}>
           {t(saveAction.busy() ? "common.saving" : "settingsOps.skillsSaveBtn")}
-        </button>
+        </Button>
       </footer>
     </form>
   );

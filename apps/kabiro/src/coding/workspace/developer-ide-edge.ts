@@ -1,5 +1,4 @@
-import { existsSync, statSync } from "node:fs";
-import { resolve, sep } from "node:path";
+import { resolve } from "node:path";
 import { and, eq, exists, isNull } from "drizzle-orm";
 import { hasActivePolicySession } from "#auth/session-access";
 import type { createDatabase } from "#db/client";
@@ -10,8 +9,8 @@ import {
   readGrantCookies,
   type RuntimeIdentityPolicyReader,
 } from "../../platform/access/runtime";
-import { acceptsPrecompressed } from "../../platform/server/static-assets";
 import { json, kabiroRequestURL } from "../../platform/server/http";
+import { servePrecompressedFile } from "../../platform/server/static-assets";
 import { CommandError } from "../../shared/command-error";
 import { developerIDEOrigin } from "../../shared/runtime-origins";
 import { scopeRuntimeEmbedding } from "../runtime/api";
@@ -97,29 +96,6 @@ function injectKabiroOriginMeta(response: Response, originMeta: string): Respons
   });
 }
 
-function resolveStaticEditorFile(rootDir: string, suffix: string) {
-  let rel: string;
-  try {
-    rel = decodeURIComponent(suffix === "/" ? "/index.html" : suffix);
-  } catch {
-    return 400;
-  }
-  if (
-    rel.includes("\0") ||
-    rel.split("/").some((p) => p === ".." || p.startsWith(".")) ||
-    /\.(?:br|gz)$/.test(rel)
-  )
-    return 404;
-  const fullPath = resolve(rootDir, `.${rel}`);
-  if (fullPath !== rootDir && !fullPath.startsWith(`${rootDir}${sep}`)) return 404;
-  try {
-    const info = statSync(fullPath);
-    return info.isFile() ? { fullPath, info } : 404;
-  } catch {
-    return 404;
-  }
-}
-
 function serveStaticEditorFile(
   rootDir: string,
   suffix: string,
@@ -128,51 +104,22 @@ function serveStaticEditorFile(
 ): Response {
   if (request.method !== "GET" && request.method !== "HEAD")
     return new Response(null, { status: 405, headers: { allow: "GET, HEAD" } });
-  const resolved = resolveStaticEditorFile(rootDir, suffix);
-  if (typeof resolved === "number") return new Response(null, { status: resolved });
-  const { fullPath, info } = resolved;
-  const isIndex = fullPath === resolve(rootDir, "index.html");
-  const ae = isIndex ? null : request.headers.get("accept-encoding");
-  const encoding =
-    !isIndex && acceptsPrecompressed(ae, "br") && existsSync(`${fullPath}.br`)
-      ? "br"
-      : !isIndex && acceptsPrecompressed(ae, "gzip") && existsSync(`${fullPath}.gz`)
-        ? "gzip"
-        : "identity";
-  const servedPath =
-    encoding === "identity" ? fullPath : `${fullPath}.${encoding === "br" ? "br" : "gz"}`;
-  const servedInfo = encoding === "identity" ? info : statSync(servedPath);
-  const headers = new Headers({
-    "content-type": isIndex
-      ? "text/html; charset=utf-8"
-      : Bun.file(fullPath).type || "application/octet-stream",
-    vary: "Accept-Encoding",
-    "x-content-type-options": "nosniff",
-    "cache-control": isIndex
-      ? "private, no-cache"
-      : HASHED_ASSET_RE.test(fullPath)
-        ? "private, max-age=31536000, immutable"
-        : "private, max-age=86400, stale-while-revalidate=604800",
-  });
-  if (encoding !== "identity") headers.set("content-encoding", encoding);
-  if (!isIndex) {
-    const etag = `W/"${encoding}-${servedInfo.size.toString(16)}-${Math.trunc(servedInfo.mtimeMs).toString(16)}"`;
-    headers.set("etag", etag);
-    if (
-      request.headers
-        .get("if-none-match")
-        ?.split(",")
-        .some((v) => v.trim() === "*" || v.trim() === etag)
-    )
-      return new Response(null, { status: 304, headers });
-  }
-  const response = new Response(request.method === "HEAD" ? null : Bun.file(servedPath), {
-    status: 200,
-    headers,
-  });
-  return isIndex && request.method === "GET"
-    ? injectKabiroOriginMeta(response, originMeta)
-    : response;
+  const indexPath = resolve(rootDir, "index.html");
+  return (
+    servePrecompressedFile(rootDir, suffix === "/" ? "/index.html" : suffix, request, {
+      skipCompression: (p) => p === indexPath,
+      useEtag: (p) => p !== indexPath,
+      weakEtag: true,
+      cacheControl: (p) =>
+        p === indexPath
+          ? "private, no-cache"
+          : HASHED_ASSET_RE.test(p)
+            ? "private, max-age=31536000, immutable"
+            : "private, max-age=86400, stale-while-revalidate=604800",
+      transform: (p, res) =>
+        p === indexPath && request.method === "GET" ? injectKabiroOriginMeta(res, originMeta) : res,
+    }) ?? new Response(null, { status: 404 })
+  );
 }
 
 export function createDeveloperIDEEdge(

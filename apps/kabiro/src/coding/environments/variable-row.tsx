@@ -1,6 +1,7 @@
 import { createSignal, For, Show } from "solid-js";
 import type { EnvironmentSettingsView, ProjectEnvironment } from "#domain/project";
 import { t } from "../../app/i18n/client";
+import { Button } from "../../app/ui/button";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Icon } from "../../app/ui/icon";
 import { Input, Textarea } from "../../app/ui/input";
@@ -69,14 +70,14 @@ function QuickAddBar(props: {
           onValueChange={setValue}
           onKeyDown={onEnter}
         />
-        <button
-          type="button"
-          class="quiet-button"
+        <Button
+          variant="quiet"
+          size="md"
           disabled={props.disabled || !name().trim()}
           onClick={submit}
         >
           {t("common.add")}
-        </button>
+        </Button>
       </div>
       <small class="text-xs text-ink-muted">{t("settingsCore.envQuickAddHint")}</small>
     </div>
@@ -286,13 +287,14 @@ export function EnvironmentEditor(props: {
                           )}
                         </For>
                       </fieldset>
-                      <button
-                        type="button"
-                        class="quiet-button environment-editor-done"
+                      <Button
+                        variant="quiet"
+                        size="md"
+                        class="environment-editor-done"
                         onClick={() => props.onDoneEditing()}
                       >
                         {t("settingsCore.envDoneEditing")}
-                      </button>
+                      </Button>
                     </div>
                     <p
                       id={props.variableAccessID}
@@ -330,13 +332,14 @@ export function EnvironmentEditor(props: {
       <Show when={props.totalCount > 0 && props.visibleVariables.length === 0}>
         <div class={ENV_EMPTY}>
           <p class="m-0">{t("settingsCore.envNoFilterMatch")}</p>
-          <button
-            type="button"
-            class="quiet-button justify-self-start"
+          <Button
+            variant="quiet"
+            size="md"
+            class="justify-self-start"
             onClick={() => props.onClearSearch()}
           >
             {t("common.clearFilters")}
-          </button>
+          </Button>
         </div>
       </Show>
     </fieldset>

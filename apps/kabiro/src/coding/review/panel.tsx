@@ -11,6 +11,7 @@ import {
 } from "solid-js";
 import type { ReviewFeedback, VisualReview } from "#domain/review";
 import { t } from "../../app/i18n/client";
+import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
 import { Toggle, ToggleGroup } from "../../app/ui/tabs";
 import { FeedbackItem, ReviewComposer, type useReviewFeedback } from "./feedback-item";
@@ -239,9 +240,9 @@ export function ReviewPanel(props: {
           >
             <p role="status">
               {t("workspace.reviewUnavailableReload")}{" "}
-              <button type="button" class="quiet-button" onClick={() => void review.forceReload()}>
+              <Button variant="quiet" size="md" onClick={() => void review.forceReload()}>
                 {t("workspace.reviewReload")}
-              </button>
+              </Button>
             </p>
           </Show>
         }

@@ -10,6 +10,7 @@ type Grant = {
   userID: string;
   sessionID?: string;
   sshKeyID?: string;
+  ownerToken?: string;
   authorizedProjectID?: string;
   expires: number;
   mode: "embedded" | "top-level";
@@ -17,6 +18,7 @@ type Grant = {
 type StoredGrant = Pick<Grant, "attemptID" | "channel" | "userID" | "mode" | "expires"> & {
   readonly projectID: string;
   readonly appChannel: string | undefined;
+  readonly ownerToken: string | undefined;
 };
 export type RuntimeIdentityPolicyReader = () => { readonly companySignIn: boolean };
 
@@ -136,11 +138,13 @@ export function createRuntimeAccess(
         projectID,
         channel: grant.channel,
         appChannel: grant.appChannel,
+        ownerToken: grant.ownerToken,
         userID: grant.userID,
         mode: grant.mode,
         expires: grant.expires,
       });
     },
+    get: (token: string) => getActive(token),
     async authorize(
       request: Request,
       attemptID: string,
@@ -197,6 +201,7 @@ export function createRuntimeAccess(
       grants.delete(token);
       onRevoke(token);
     },
+    revokeOwner: (ownerToken: string) => revokeWhere((g) => g.ownerToken === ownerToken),
     revokeUser: (userID: string) => revokeWhere((g) => g.userID === userID),
     async revokeMember(projectID: string, userID: string) {
       revokeWhere((g) => g.projectID === projectID && g.userID === userID);

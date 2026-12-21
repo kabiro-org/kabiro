@@ -1,6 +1,7 @@
 import { createSignal, Show } from "solid-js";
 import type { DesktopBackgroundKey } from "#domain/interface";
 import { t } from "../../app/i18n/client";
+import { Button } from "../../app/ui/button";
 import { Input } from "../../app/ui/input";
 import { kabiroIdentityClient } from "../../shared/auth-client";
 import { plainErrorMessage } from "../../shared/command-error";
@@ -81,9 +82,10 @@ export function SignIn(props: {
           </h2>
           <p class="signin-copy m-0 mb-4 leading-[1.6] text-ink-muted">{t("common.signInCopy")}</p>
           <Show when={props.companySignIn && !emergency()}>
-            <button
-              type="button"
-              class="primary-button mt-3"
+            <Button
+              variant="primary"
+              size="md"
+              class="mt-3"
               disabled={pending()}
               onClick={() =>
                 void runSignIn(
@@ -97,15 +99,16 @@ export function SignIn(props: {
               }
             >
               {t(pending() ? "common.signInCompanyOpening" : "common.signInCompanyContinue")}
-            </button>
-            <button
-              type="button"
-              class="quiet-button mt-3"
+            </Button>
+            <Button
+              variant="quiet"
+              size="md"
+              class="mt-3"
               disabled={pending()}
               onClick={() => setEmergency(true)}
             >
               {t("common.signInEmergencyAdmin")}
-            </button>
+            </Button>
           </Show>
           <div hidden={props.companySignIn && !emergency()} class="grid gap-2">
             <label for="email">{t("common.email")}</label>
@@ -118,13 +121,14 @@ export function SignIn(props: {
               autocomplete="current-password"
               required
             />
-            <button type="submit" class="primary-button mt-3" disabled={pending()}>
+            <Button type="submit" variant="primary" size="md" class="mt-3" disabled={pending()}>
               {t(pending() ? "common.signingIn" : "common.signIn")}
-            </button>
+            </Button>
             <Show when={props.companySignIn && emergency()}>
-              <button
-                type="button"
-                class="quiet-button mt-1"
+              <Button
+                variant="quiet"
+                size="md"
+                class="mt-1"
                 disabled={pending()}
                 onClick={() => {
                   props.setError("");
@@ -132,7 +136,7 @@ export function SignIn(props: {
                 }}
               >
                 {t("common.signInCompanyContinue")}
-              </button>
+              </Button>
             </Show>
           </div>
           <Show keyed when={props.error}>

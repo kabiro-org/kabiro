@@ -4,6 +4,7 @@ import { VoiceInputButton } from "../../integrations/voice/voice-input";
 import { ticketReference } from "../../planning/projects/contracts";
 import { TicketBoardContents } from "../../planning/tickets/ticket-board";
 import { t } from "../i18n/client";
+import { Button } from "../ui/button";
 import { hasOpenDialog, resizeComposer } from "../ui/client";
 import { Icon } from "../ui/icon";
 import { DesktopEmpty } from "../ui/workspace-chrome";
@@ -156,10 +157,11 @@ export function ProjectBoard(props: { visible?: boolean }) {
           <div
             class={`home-board-more flex justify-center pt-2 ${!windowState.agentOpen() && !windowState.workspaceVisible() ? "pb-24" : "pb-4"}`}
           >
-            <button
-              type="button"
-              class="home-board-more-button quiet-button"
-              disabled={board.boardPageLoading()}
+            <Button
+              variant="quiet"
+              size="md"
+              class="home-board-more-button"
+              disabled={Boolean(board.boardPageLoading())}
               onClick={() =>
                 store.boardHistoryOpen
                   ? planning.setHistoryLimit((l) => l + 50)
@@ -167,7 +169,7 @@ export function ProjectBoard(props: { visible?: boolean }) {
               }
             >
               {board.boardPageLabel()}
-            </button>
+            </Button>
           </div>
         </Show>
       </Show>
@@ -232,7 +234,7 @@ function HomeBrainDump(props: {
         data-multiline={String(multiline())}
         onSubmit={async (e) => {
           e.preventDefault();
-          const message = (textareaRef?.value ?? text()).trim();
+          const message = text().trim();
           if (!message || isBusy()) return;
           setSubmitting(true);
           try {

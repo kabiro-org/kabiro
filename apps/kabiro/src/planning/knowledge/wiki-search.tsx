@@ -1,5 +1,6 @@
 import { createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
+import { Button } from "../../app/ui/button";
 import {
   Dialog,
   DialogBackdrop,
@@ -89,9 +90,9 @@ export function WikiSearch(props: {
             <Show when={status() === "failed"}>
               <p role="alert">
                 {t("knowledge.wikiSearchFailed")}{" "}
-                <button type="button" class="quiet-button" onClick={() => search(text())}>
+                <Button variant="quiet" size="md" onClick={() => search(text())}>
                   {t("knowledge.wikiTryAgain")}
-                </button>
+                </Button>
               </p>
             </Show>
             <Show when={status() === "searching"}>

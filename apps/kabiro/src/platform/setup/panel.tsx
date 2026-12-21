@@ -1,6 +1,7 @@
 import { createSignal, For, Show } from "solid-js";
 import type { ProjectSetupFields, ProjectSetupView } from "#domain/project";
 import { t } from "../../app/i18n/client";
+import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
 import { SetupConfigurationStatus, SetupReadiness } from "./settings";
@@ -191,17 +192,17 @@ export function ProjectSetupPanel(props: {
             <div class="setup-submit flex items-center justify-end gap-2">
               <Show when={props.onCancel}>
                 {(cancel) => (
-                  <button
-                    class="quiet-button"
-                    type="button"
+                  <Button
+                    variant="quiet"
+                    size="md"
                     disabled={props.setup.pending()}
                     onClick={() => cancel()()}
                   >
                     {t("common.cancel")}
-                  </button>
+                  </Button>
                 )}
               </Show>
-              <button class="primary-button" type="submit" disabled={props.setup.pending()}>
+              <Button variant="primary" size="md" type="submit" disabled={props.setup.pending()}>
                 {t(
                   props.setup.pending()
                     ? "common.saving"
@@ -209,7 +210,7 @@ export function ProjectSetupPanel(props: {
                       ? "settingsCore.setupImportProject"
                       : "common.createProject",
                 )}
-              </button>
+              </Button>
             </div>
           </form>
         }
@@ -219,29 +220,24 @@ export function ProjectSetupPanel(props: {
             <>
               <SetupReadiness projectID={created().projectID} />
               <div class="flex flex-wrap items-center justify-end gap-2 pt-1">
-                <button
-                  class="quiet-button"
-                  type="button"
-                  disabled={props.setup.pending()}
-                  onClick={reset}
-                >
+                <Button variant="quiet" size="md" disabled={props.setup.pending()} onClick={reset}>
                   {t("settingsCore.setupStartAnotherButton")}
-                </button>
-                <button
-                  class={ready() && !props.onOpenSystem ? "primary-button" : "quiet-button"}
-                  type="button"
+                </Button>
+                <Button
+                  variant={ready() && !props.onOpenSystem ? "primary" : "quiet"}
+                  size="md"
                   onClick={() => leave(created().projectID, props.onProject)}
                 >
                   {t("settingsCore.setupOpenProject")}
-                </button>
+                </Button>
                 <Show when={props.onOpenSystem && ready()}>
-                  <button
-                    class="primary-button"
-                    type="button"
+                  <Button
+                    variant="primary"
+                    size="md"
                     onClick={() => leave(created().projectID, props.onOpenSystem)}
                   >
                     {t("settingsCore.setupOpenSystem")}
-                  </button>
+                  </Button>
                 </Show>
               </div>
             </>
@@ -261,14 +257,15 @@ export function ProjectSetupPanel(props: {
         }}
       </Show>
       <div class="setup-footer mt-5 pt-4 border-t border-line-subtle flex items-center justify-end">
-        <button
-          class="quiet-button inline-flex items-center gap-1.5"
-          type="button"
+        <Button
+          variant="quiet"
+          size="md"
+          class="inline-flex items-center gap-1.5"
           onClick={() => props.onSettings()}
         >
           <Icon name="settings" />
           {t("settingsCore.setupModelsAndProtectedSettings")}
-        </button>
+        </Button>
       </div>
     </section>
   );

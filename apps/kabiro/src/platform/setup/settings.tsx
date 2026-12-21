@@ -3,6 +3,7 @@ import { createSignal, For, Show } from "solid-js";
 import type { SetupInspectionView, SetupTask, SetupTaskView } from "#domain/project";
 import { type TranslationKey, t } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
+import { Button } from "../../app/ui/button";
 import { SettingsCardSkeleton } from "../../app/ui/settings-controls";
 import { plainErrorMessage } from "../../shared/command-error";
 import { createSettingsAction } from "../../shared/settings-action";
@@ -95,9 +96,9 @@ export function SetupConfigurationStatus(props: {
             </p>
           </Show>
           <div class="flex flex-wrap items-center gap-2">
-            <button
-              class="quiet-button"
-              type="button"
+            <Button
+              variant="quiet"
+              size="md"
               disabled={check.busy()}
               onClick={() => {
                 const pid = props.projectID;
@@ -110,7 +111,7 @@ export function SetupConfigurationStatus(props: {
               {t(
                 check.busy() ? "settingsCore.setupInspecting" : "settingsCore.setupInspectProject",
               )}
-            </button>
+            </Button>
           </div>
         </div>
       </Show>
@@ -189,14 +190,14 @@ export function SetupReadiness(props: {
                   </Show>
                 </span>
                 <Show when={row().state === "failed" && props.canRetry !== false}>
-                  <button
-                    class="quiet-button"
-                    type="button"
+                  <Button
+                    variant="quiet"
+                    size="md"
                     disabled={Boolean(retrying())}
                     onClick={() => void retry(row().task)}
                   >
                     {t(retrying() === row().task ? "settingsCore.setupRetrying" : "common.retry")}
-                  </button>
+                  </Button>
                 </Show>
               </li>
             )}
@@ -208,9 +209,9 @@ export function SetupReadiness(props: {
           <p class="form-error" role="alert">
             {error()}
           </p>
-          <button
-            class="quiet-button"
-            type="button"
+          <Button
+            variant="quiet"
+            size="md"
             disabled={readiness.loading()}
             onClick={() => {
               retryAction.clearError();
@@ -222,7 +223,7 @@ export function SetupReadiness(props: {
                 ? "settingsCore.setupReadinessChecking"
                 : "settingsCore.setupReadinessRetryStatus",
             )}
-          </button>
+          </Button>
         </div>
       </Show>
     </section>
