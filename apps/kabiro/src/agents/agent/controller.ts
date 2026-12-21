@@ -879,6 +879,7 @@ export function createAgentController(
       input,
       buildOpts,
     );
+    if (closed) throw new Error("Agent controller is closed");
     if (!activeRuns.start(run))
       throw new CommandError("conflict", "The Change Agent already owns active Build work");
     stagedRunIds.add(run.id);

@@ -497,12 +497,14 @@ func (m *Manager) stateMessageLocked(p *managedProcess) protocol.Message {
 }
 
 func (m *Manager) emitState(name string) {
-	m.mutex.Lock()
-	p, emit := m.processes[name], m.emit
+	p := m.process(name)
 	if p == nil {
-		m.mutex.Unlock()
 		return
 	}
+	p.emitMu.Lock()
+	defer p.emitMu.Unlock()
+	m.mutex.Lock()
+	emit := m.emit
 	msg := m.stateMessageLocked(p)
 	m.mutex.Unlock()
 	if emit != nil {

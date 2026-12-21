@@ -326,24 +326,11 @@ export function createDeliveryVerification(
     ]);
     if (candWf !== protWf)
       throw new Error("Change modifies the protected Kabiro Verification workflow");
-    const [activeTicket] = await db
-      .select({ id: ticketTable.id })
-      .from(ticketTable)
-      .where(and(eq(ticketTable.id, candidate.id), activeDeliveryWhere()))
-      .limit(1);
-    const inserted = activeTicket
-      ? await db
-          .insert(verification)
-          .values({
-            id: crypto.randomUUID(),
-            ticketId: activeTicket.id,
-            commitSha: commitSHA,
-            prNumber: prNum,
-            createdBy: candidate.userID,
-          })
-          .onConflictDoNothing({ target: [verification.ticketId, verification.commitSha] })
-          .returning({ id: verification.id })
-      : [];
+    const inserted = await db.execute<{ id: string }>(query`
+      INSERT INTO kabiro.verification (id, ticket_id, commit_sha, pr_number, created_by)
+      SELECT ${crypto.randomUUID()}::uuid, ${ticketTable.id}, ${commitSHA}, ${prNum}, ${candidate.userID}::uuid
+      FROM kabiro.ticket WHERE ${and(eq(ticketTable.id, candidate.id), activeDeliveryWhere())}
+      ON CONFLICT (ticket_id, commit_sha) DO NOTHING RETURNING id`);
     if (inserted.length) {
       await db
         .update(ticketTable)

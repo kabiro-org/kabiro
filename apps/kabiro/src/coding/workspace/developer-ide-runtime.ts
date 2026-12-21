@@ -229,7 +229,6 @@ export function createDeveloperIDERuntime(
       const [, wsID, attemptID, terminalID, language] = m;
       await exactAttempt(wsID, attemptID, authorized.grant.userID, true);
       return {
-        kind: "browser",
         attemptID,
         channel: language ? "language" : "terminal",
         path: language ? `/${language}/${wsID}` : `/${terminalID}`,

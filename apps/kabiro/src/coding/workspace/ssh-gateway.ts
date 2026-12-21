@@ -180,7 +180,6 @@ export function createWorkspaceSSHGateway(services: {
       }
       const search = subPath === "/tcp" ? new URL(request.url).search : "";
       return {
-        kind: "browser",
         attemptID: entry.attemptID,
         channel: "ssh",
         path: `${subPath}${search}`,

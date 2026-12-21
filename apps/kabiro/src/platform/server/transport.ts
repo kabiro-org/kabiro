@@ -199,7 +199,7 @@ function createUpgradeDispatcher(app: KabiroApplication) {
         ...(socketCtx.protocol
           ? { headers: { "sec-websocket-protocol": socketCtx.protocol } }
           : {}),
-        data: { kind: "browser", attemptID, channel, path, ...socketCtx, accessToken },
+        data: { attemptID, channel, path, ...socketCtx, accessToken },
       },
       new Response("Upgrade failed", { status: 500 }),
     );
@@ -252,7 +252,7 @@ export function startKabiroTransport(app: KabiroApplication) {
     ["/hooks", protocols.hooks],
   ];
   const isRevoked = (d: RuntimeSocketData) =>
-    d.kind === "browser" && d.accessToken !== undefined && !runtimeAccess.has(d.accessToken);
+    d.accessToken !== undefined && !runtimeAccess.has(d.accessToken);
   const tryDirect = async (req: Request, connReq: Request, url: URL) => {
     if (req.method === "GET" && url.pathname === "/metrics")
       return isInternalMetricsRequest(connReq, parsedOrigin.hostname)

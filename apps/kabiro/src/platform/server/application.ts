@@ -468,11 +468,7 @@ async function createKabiroCore() {
       if (!gen) throw new Error("Wiki generation was not admitted");
       return z.uuid().parse(gen["id"]);
     },
-    preview: async (pid, uid) => {
-      const attempt = await runtimeController.ensureStaging(pid, uid);
-      if (!attempt) throw new Error("Main-Preview was not admitted");
-      return attempt.id;
-    },
+    preview: async (pid, uid) => (await runtimeController.ensureStaging(pid, uid)).id,
   });
   const setupInspection = createSetupInspection({
     database,

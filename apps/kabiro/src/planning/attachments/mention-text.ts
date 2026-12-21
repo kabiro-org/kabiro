@@ -48,7 +48,10 @@ export const readableMentions = (content: string, owner?: object) => {
       return `@${label}`;
     }),
   );
-  if (owner && found.length) chosen.set(owner, found.slice(-50));
+  if (owner) {
+    if (found.length) chosen.set(owner, found.slice(-50));
+    else chosen.delete(owner);
+  }
   return next;
 };
 

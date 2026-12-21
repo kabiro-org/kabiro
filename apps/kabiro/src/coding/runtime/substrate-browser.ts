@@ -345,7 +345,6 @@ export function createSubstrateBrowsers(
           ? { headers: { "sec-websocket-protocol": socketCtx.protocol } }
           : {}),
         data: {
-          kind: "browser" as const,
           attemptID: live.attemptID,
           channel: app,
           path,

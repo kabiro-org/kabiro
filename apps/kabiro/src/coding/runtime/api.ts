@@ -10,6 +10,7 @@ export {
   type RuntimeHub,
   RuntimeParentOperationError,
   type RuntimeSocketData,
+  scopeAppCookies,
 } from "./hub";
 export { createProjectAppPreviews } from "./previews";
 export { authorizeRuntimeSourceIn } from "./substrate";

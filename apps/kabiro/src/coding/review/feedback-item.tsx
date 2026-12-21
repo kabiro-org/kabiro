@@ -238,6 +238,7 @@ export function ReviewComposer(props: {
       ref={(el) => {
         input = el;
         if (withAttachments()) {
+          if (props.body) attachmentText(props.body, el);
           unbindMentions?.();
           unbindMentions = bindMentions?.(el);
         }
@@ -250,7 +251,7 @@ export function ReviewComposer(props: {
           : "block min-h-8 w-full flex-1 resize-none border-0 bg-transparent px-1 py-1 font-sans text-xs leading-[1.5] text-ink shadow-none outline-none placeholder:text-ink-faint"
       }
       aria-label={label()}
-      value={withAttachments() ? attachmentText(props.body) : props.body}
+      value={withAttachments() ? attachmentText(props.body, input) : props.body}
       disabled={props.busy}
       placeholder={
         props.placeholder ??

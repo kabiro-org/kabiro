@@ -1,4 +1,3 @@
-import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import {
   type WorkspaceCommandInput,
@@ -14,22 +13,21 @@ import { createEnsureWorkspaceReady, type WorkspaceRuntime } from "./compute-acc
 const MAX_ACTIVE_COMMANDS = 500;
 const TERMINAL_STATES = new Set(["exited", "cancelled", "failed", "interrupted"]);
 
-const nativeView = z.object({
-  id: z.uuid(),
-  state: z.enum(["starting", "running", "exited", "cancelled", "failed"]),
-  pid: z.number().int().positive().optional(),
-  startedAt: z.string().datetime({ offset: true }).optional(),
-  completedAt: z.string().datetime({ offset: true }).optional(),
-  exitCode: z.number().int().optional(),
-  stdout: z.string().optional(),
-  stderr: z.string().optional(),
-  stdoutFrom: z.number().int().nonnegative(),
-  stderrFrom: z.number().int().nonnegative(),
-  stdoutNext: z.number().int().nonnegative(),
-  stderrNext: z.number().int().nonnegative(),
-  outputLost: z.boolean(),
-});
-type NativeView = z.infer<typeof nativeView>;
+type NativeView = {
+  id: string;
+  state: "starting" | "running" | "exited" | "cancelled" | "failed";
+  pid?: number | undefined;
+  startedAt?: string | undefined;
+  completedAt?: string | undefined;
+  exitCode?: number | undefined;
+  stdout?: string | undefined;
+  stderr?: string | undefined;
+  stdoutFrom: number;
+  stderrFrom: number;
+  stdoutNext: number;
+  stderrNext: number;
+  outputLost: boolean;
+};
 
 type CommandRecord = {
   commandID: string;
@@ -60,8 +58,10 @@ const outcomeOf = (v: NativeView) => ({
 
 function parseNative(raw: string): NativeView | null {
   try {
-    const parsed = nativeView.safeParse(JSON.parse(raw));
-    return parsed.success ? parsed.data : null;
+    const parsed = JSON.parse(raw) as Partial<NativeView> | null;
+    return parsed && typeof parsed.id === "string" && typeof parsed.state === "string"
+      ? (parsed as NativeView)
+      : null;
   } catch {
     return null;
   }
@@ -95,19 +95,16 @@ export function createWorkspaceCommands(
     const parsed = parseNative(data);
     if (parsed) observe(attemptID, parsed);
   });
-  const unsubscribeConnectivity =
-    typeof hub.onConnectivityChange === "function"
-      ? hub.onConnectivityChange((attemptID, event) => {
-          if (event !== "disconnected") return;
-          for (const r of activeCommands.values()) {
-            if (r.attemptID === attemptID && !TERMINAL_STATES.has(r.state)) {
-              r.state = "interrupted";
-              r.completedAt ??= new Date().toISOString();
-              r.summary ??= "Workspace disconnected before the command completed.";
-            }
-          }
-        })
-      : () => {};
+  const unsubscribeConnectivity = hub.onConnectivityChange((attemptID, event) => {
+    if (event !== "disconnected") return;
+    for (const r of activeCommands.values()) {
+      if (r.attemptID === attemptID && !TERMINAL_STATES.has(r.state)) {
+        r.state = "interrupted";
+        r.completedAt ??= new Date().toISOString();
+        r.summary ??= "Workspace disconnected before the command completed.";
+      }
+    }
+  });
 
   async function sendToHub(record: CommandRecord, action: string, data: unknown, write: boolean) {
     if (write && closing) throw new CommandError("unavailable", "Kabiro is stopping");
@@ -215,7 +212,7 @@ export function createWorkspaceCommands(
     },
 
     async cancel(userID: string, commandID: string) {
-      const record = getRecord(z.uuid().parse(commandID));
+      const record = getRecord(commandID);
       await resolveAuthorizedWorkspaceIn(
         database.db,
         { workspaceID: record.workspaceID, userID },

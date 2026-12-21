@@ -3,7 +3,6 @@ import { readFile } from "node:fs/promises";
 import type { ServerWebSocket } from "bun";
 import { RuntimeParentOperationError } from "#domain/runtime";
 import { timingSafeEqualString } from "../../agents/active-runs";
-import { kabiroRequestURL } from "../../platform/server/http";
 import {
   appRuntimeHeaders,
   appRuntimeSocketContext,
@@ -18,7 +17,6 @@ import { SUBSTRATE_CONTROL_DEFAULTS } from "./substrate-control";
 export { appRuntimeHeaders, appRuntimeSocketContext, RuntimeParentOperationError, scopeAppCookies };
 
 export type RuntimeSocketData = {
-  kind: "browser";
   attemptID: string;
   channel: string;
   path: string;
@@ -87,7 +85,6 @@ type AttemptAuthority = {
 };
 
 type AttemptRecord = {
-  phase: "connecting" | "source-ready" | "ready";
   connected: boolean;
   sourceReady: boolean;
   channelsReady: boolean;
@@ -203,7 +200,6 @@ export class RuntimeHub {
     let r = this.#attempts.get(id);
     if (!r) {
       r = {
-        phase: "connecting",
         connected: false,
         sourceReady: false,
         channelsReady: false,
@@ -477,13 +473,11 @@ export class RuntimeHub {
   #handleStatusEvent(id: string, r: AttemptRecord, msg: ConnectorMessage) {
     if (msg.phase === "source-ready") {
       r.sourceReady = true;
-      r.phase = r.channelsReady ? "ready" : "source-ready";
       this.#emitConnectivity(id, "source-ready");
       void this.#onStatus(id, "source-ready").catch(() => {});
     } else if (msg.phase === "ready") {
       r.sourceReady = true;
       r.channelsReady = true;
-      r.phase = "ready";
       this.#emitConnectivity(id, "ready");
       void this.#onStatus(id, "ready").catch(() => {});
     } else if (msg.phase === "failed") {
@@ -719,28 +713,13 @@ export class RuntimeHub {
     channel: string,
     req: Request,
     rawPath: string,
-    accessOrOpts?:
-      | string
-      | {
-          headers?: Record<string, string>;
-          originScoped?: boolean;
-          appAuthorization?: string;
-        },
-    originScopedArg?: boolean,
+    opts?: {
+      headers?: Record<string, string>;
+      originScoped?: boolean;
+      appAuthorization?: string;
+    },
   ): Promise<Response> {
     const path = assertSafeChannelAndPath(channel, rawPath);
-    const opts:
-      | {
-          headers?: Record<string, string>;
-          originScoped?: boolean;
-          appAuthorization?: string;
-        }
-      | undefined =
-      typeof accessOrOpts === "string"
-        ? originScopedArg !== undefined
-          ? { originScoped: originScopedArg }
-          : undefined
-        : accessOrOpts;
     const r = this.#attempts.get(id);
     if (!r?.connected) throw new Error("Runtime is not connected");
     const ep = await this.#endpoint(id);
@@ -776,7 +755,7 @@ export class RuntimeHub {
     }
     try {
       const hasBody = req.method !== "GET" && req.method !== "HEAD";
-      const res = await fetch(url, {
+      return await fetch(url, {
         method: req.method,
         headers,
         ...(hasBody ? { body: req.body, duplex: "half" } : {}),
@@ -784,14 +763,6 @@ export class RuntimeHub {
         redirect: "manual",
         signal: req.signal,
       });
-      if (isApp && typeof accessOrOpts === "string") {
-        const reqUrl = kabiroRequestURL(req, process.env["KABIRO_BASE_URL"]);
-        const cookiePath = reqUrl.pathname.startsWith(`/runtime/${id}/preview/`)
-          ? `/runtime/${id}/preview/${channel}`
-          : `/runtime/${id}/${channel}`;
-        return scopeAppCookies(res, cookiePath, Boolean(opts?.originScoped));
-      }
-      return res;
     } catch {
       return new Response("Runtime channel unavailable", {
         status: 502,
