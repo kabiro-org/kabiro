@@ -1,49 +1,38 @@
-import { z } from "zod";
-import { optionalEnum, optionalString } from "#domain/schema-primitives";
+export type RuntimeAttempt = {
+  id: string;
+  projectId: string;
+  changeId?: string | undefined;
+  workspaceId?: string | undefined;
+  workspaceKind?: "personal" | "ticket" | undefined;
+  runtimeKind?: "personal" | "ticket" | "staging" | "verification" | "publication" | undefined;
+  currentStaging?: boolean | undefined;
+  ownerUserId?: string | undefined;
+  state: string;
+  failure?: string | undefined;
+  generation?: string | undefined;
+  revision?: string | undefined;
+  createdAt?: string | undefined;
+  updatedAt?: string | undefined;
+  readyAt?: string | undefined;
+  native?:
+    | {
+        engine: "substrate";
+        actorUID?: string | undefined;
+        state: string;
+        version?: string | undefined;
+      }
+    | undefined;
+};
 
-export const runtimeAttemptSchema = z.object({
-  id: z.string(),
-  projectId: z.string(),
-  changeId: optionalString,
-  workspaceId: optionalString,
-  workspaceKind: optionalEnum(["personal", "ticket"]),
-  runtimeKind: optionalEnum(["personal", "ticket", "staging", "verification", "publication"]),
-  currentStaging: z.boolean().optional(),
-  ownerUserId: optionalString,
-  state: z.string(),
-  failure: optionalString,
-  generation: z.string().optional(),
-  revision: z.string().optional(),
-  createdAt: optionalString,
-  updatedAt: optionalString,
-  readyAt: optionalString,
-  native: z
-    .object({
-      engine: z.literal("substrate"),
-      actorUID: z.uuid().optional(),
-      state: z.string(),
-      version: z.string().optional(),
-    })
-    .optional(),
-});
-
-export type RuntimeAttempt = z.infer<typeof runtimeAttemptSchema>;
-
-const appPreviewsSchema = z.object({
-  previews: z.array(
-    z.object({
-      attemptID: z.string().optional(),
-      projectID: z.string(),
-      channel: z.string(),
-      label: z.string(),
-      state: z.string().optional(),
-      port: z.number().int().optional(),
-      process: z.object({ state: z.string(), exitCode: z.number().int().optional() }).optional(),
-    }),
-  ),
-});
-
-export type AppPreview = z.infer<typeof appPreviewsSchema>["previews"][number];
+export type AppPreview = {
+  attemptID?: string | undefined;
+  projectID: string;
+  channel: string;
+  label: string;
+  state?: string | undefined;
+  port?: number | undefined;
+  process?: { state: string; exitCode?: number | undefined } | undefined;
+};
 
 export type RuntimeDockTarget = {
   id: string;

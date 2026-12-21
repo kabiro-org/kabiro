@@ -3,15 +3,10 @@ import type {
   PlanningProjectBoardSnapshot,
   PlanningProjectsSnapshot,
 } from "../../planning/board/contracts";
-import { sessionSchema } from "../../platform/access/contracts";
+import type { Session } from "../../platform/access/contracts";
 import { objectStorageConfigured } from "../../platform/storage/objects";
 import { parseProjectIDFromPath } from "../navigation/params";
-import {
-  type Bootstrap,
-  type BootstrapInitialBoard,
-  type BootstrapRouteContext,
-  bootstrapSchema,
-} from "./contracts";
+import type { Bootstrap, BootstrapInitialBoard, BootstrapRouteContext } from "./contracts";
 
 export interface InitialPlanningBootstrap {
   readonly initialProjects?: PlanningProjectsSnapshot | undefined;
@@ -59,6 +54,29 @@ export function createInitialPlanningReader(planning: {
   };
 }
 
+function projectPublicSession(raw: unknown): Session | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as {
+    user?: { id?: unknown; name?: unknown; email?: unknown; image?: unknown };
+    systemManager?: unknown;
+  };
+  if (
+    typeof r.user?.id !== "string" ||
+    typeof r.user.name !== "string" ||
+    typeof r.user.email !== "string"
+  )
+    return null;
+  return {
+    user: {
+      id: r.user.id,
+      name: r.user.name,
+      email: r.user.email,
+      ...(r.user.image === null || typeof r.user.image === "string" ? { image: r.user.image } : {}),
+    },
+    systemManager: r.systemManager === true,
+  };
+}
+
 export function createBootstrapService(options: {
   policy(): Bootstrap["identity"];
   forgeOrigins: NonNullable<Bootstrap["forgeOrigins"]>;
@@ -71,7 +89,7 @@ export function createBootstrapService(options: {
   return {
     modelAvailability: options.modelAvailability,
     async get(rawSession: unknown, route?: BootstrapRouteContext): Promise<Bootstrap> {
-      const session = sessionSchema.nullable().parse(rawSession);
+      const session = projectPublicSession(rawSession);
       const resolvedRoute: BootstrapRouteContext | undefined = route
         ? {
             ...(route.pathname !== undefined ? parseBootstrapRoute(route.pathname) : {}),
@@ -85,7 +103,7 @@ export function createBootstrapService(options: {
           ? options.readInitialPlanning(session.user.id, resolvedRoute).catch(() => undefined)
           : Promise.resolve(undefined),
       ]);
-      const base = bootstrapSchema.parse({
+      return {
         session,
         identity: options.policy(),
         forgeOrigins: options.forgeOrigins,
@@ -94,9 +112,6 @@ export function createBootstrapService(options: {
           ...configuredAttachmentLimits(),
           configured: objectStorageConfigured(),
         },
-      });
-      return {
-        ...base,
         ...(initialPlanning?.initialProjects
           ? { initialProjects: initialPlanning.initialProjects }
           : {}),

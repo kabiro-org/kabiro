@@ -258,6 +258,7 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
         SET state = 'paused', failure = CASE WHEN ready_at IS NULL THEN failure ELSE NULL END, updated_at = now()
         WHERE id = ${row.id} AND state <> 'stopped' RETURNING id`,
     );
+    return substrateActorView(returned);
   }
 
   async function stopIn(db: DbExecutor, row: WorkspaceActorRow) {
@@ -421,8 +422,11 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
     loadWorkspace,
     ensureRunning,
     stopIn,
-    get: (id: string): Promise<SubstrateActorObservation> =>
-      withWorkspaceLock(id, observeWorkspace),
+    get: (id: string): Promise<SubstrateActorObservation | null> =>
+      lockOwner(id, async (db) => {
+        const row = await findWorkspace(db, id);
+        return row ? observeWorkspace(db, row) : null;
+      }),
     resume: (id: string) =>
       withWorkspaceLock(id, async (db, row) => {
         if (row.state === "stopped") throw new Error("Native Actor is stopped");

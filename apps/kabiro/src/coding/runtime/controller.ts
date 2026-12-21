@@ -167,22 +167,16 @@ const requireAttempt = (row: RuntimeAttempt | null): RuntimeAttempt => {
 
 async function getRuntimeAttempt<Native extends { state: string }>(
   database: Database,
-  observeNative: (attemptID: string) => Promise<Native>,
+  observeNative: (attemptID: string) => Promise<Native | null>,
   attemptID: string,
 ): Promise<RuntimeAttempt | null> {
+  const observation = await observeNative(attemptID);
+  if (!observation) return null;
   const sql = database.client;
   const [attempt] = await sql<
     Record<string, unknown>[]
   >`${INVENTORY_SELECT(sql)} WHERE w.id = ${attemptID}`;
-  if (!attempt) return null;
-  const observation = await observeNative(attempt["id"] as string);
-  if (observation.state !== "ACTOR_STATE_CRASHED")
-    return normalizeAttempt({ ...attempt, native: observation });
-  const [recorded] = await sql<
-    { state: string; failure: string | null; updatedAt: string }[]
-  >`SELECT state, failure, updated_at AS "updatedAt" FROM kabiro.workspace WHERE id = ${attempt["id"] as string}`;
-  if (!recorded) throw new Error("Recorded runtime outcome is unavailable");
-  return normalizeAttempt({ ...attempt, ...recorded, native: observation });
+  return attempt ? normalizeAttempt({ ...attempt, native: observation }) : null;
 }
 
 async function readProcessOutput(database: Database, hub: RuntimeHub, attemptID: string) {
@@ -450,11 +444,11 @@ export function createRuntimeController(
       );
       if (!target.attemptID)
         throw new CommandError("not-found", "No execution exists for this Workspace");
-      return (await this.pause(target.attemptID)) ?? (await this.get(target.attemptID));
+      return this.pause(target.attemptID);
     },
     async pause(attemptID: string) {
-      await lifecycle.suspend(attemptID);
-      return recordedAttempt(attemptID);
+      const observed = await lifecycle.suspend(attemptID);
+      return getRuntimeAttempt(database, async () => observed, attemptID);
     },
     pauseUnlocked: (attemptID: string) => lifecycle.suspendUnlocked(attemptID),
     async stop(attemptID: string) {
@@ -472,7 +466,11 @@ export function createRuntimeController(
       }
       await lifecycle.stop(attemptID);
       if (codingTicketID && codingStop) await codingStop.confirm(codingTicketID);
-      return recordedAttempt(attemptID);
+      return getRuntimeAttempt(
+        database,
+        async () => ({ engine: "substrate" as const, state: "deleted" }),
+        attemptID,
+      );
     },
     get: recordedAttempt,
     async list(projectID: string | undefined, userID: string): Promise<RuntimeAttempt[]> {

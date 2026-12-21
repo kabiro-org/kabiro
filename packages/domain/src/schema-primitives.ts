@@ -19,8 +19,6 @@ export const optionalString = z.preprocess(
   (v) => (v === null ? undefined : v instanceof Date ? v.toISOString() : v),
   z.string().optional(),
 );
-export const optionalEnum = <const T extends readonly [string, ...string[]]>(values: T) =>
-  z.preprocess((v) => (v === null ? undefined : v), z.enum(values).optional());
 
 export const trimmed = (max: number) => z.string().trim().min(1).max(max);
 export const trimmedOpt = (max: number) => z.string().trim().max(max);

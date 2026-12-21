@@ -1,62 +1,50 @@
-import { z } from "zod";
-import { candidateReviewResultInput } from "#domain/review";
-import { optionalEnum, optionalString } from "#domain/schema-primitives";
+import type { CandidateReviewResult } from "#domain/review";
 
-const nullishOptional = <T extends z.ZodType>(schema: T) =>
-  z.preprocess((v) => (v == null ? undefined : v), schema.optional()).optional();
+type VerificationJobStatus =
+  "success" | "failure" | "cancelled" | "skipped" | "pending" | "unknown";
 
-const jobStatusEnum = z.enum(["success", "failure", "cancelled", "skipped", "pending", "unknown"]);
-const verificationJobViewSchema = z.object({
-  id: z.number().int().positive(),
-  name: z.string(),
-  status: jobStatusEnum,
-  steps: z.array(
-    z.object({ number: z.number().int().nonnegative(), name: z.string(), status: jobStatusEnum }),
-  ),
-  failedStepName: optionalString,
-  failureOutput: optionalString,
-});
+export type VerificationJobView = {
+  id: number;
+  name: string;
+  status: VerificationJobStatus;
+  steps: Array<{ number: number; name: string; status: VerificationJobStatus }>;
+  failedStepName?: string | undefined;
+  failureOutput?: string | undefined;
+};
 
-export type VerificationJobView = z.infer<typeof verificationJobViewSchema>;
-
-export const deliveryViewSchema = z.object({
-  openReviewThreads: z.number().int().nonnegative().optional(),
-  verificationId: optionalString,
-  checksRetryAttemptId: optionalString,
-  reviewId: optionalString,
-  reviewState: optionalString,
-  reviewCurrent: z.boolean().optional(),
-  reviewSummary: optionalString,
-  reviewUi: optionalEnum(["checked", "not-applicable", "unverified"]),
-  reviewCriteria: nullishOptional(candidateReviewResultInput.shape.criteria),
-  reviewFindings: nullishOptional(candidateReviewResultInput.shape.findings),
-  pullRequestNumber: z.preprocess(
-    (v) => (v === null ? undefined : typeof v === "string" && /^[1-9]\d*$/.test(v) ? Number(v) : v),
-    z.number().int().positive().optional(),
-  ),
-  pullRequestUrl: optionalString,
-  pullRequestState: optionalString,
-  verificationCommitSha: optionalString,
-  verificationState: optionalString,
-  verificationSummary: optionalString,
-  verificationFailureKind: optionalEnum([
-    "check-failed",
-    "execution-failed",
-    "cancelled",
-    "skipped",
-    "unavailable",
-    "pending",
-  ]),
-  verificationJobs: nullishOptional(z.array(verificationJobViewSchema)),
-  correctionState: optionalString,
-  actionRunUrl: optionalString,
-  approvedAt: optionalString,
-  mergeState: optionalString,
-  mergedCommitSha: optionalString,
-  promotionState: optionalString,
-});
-
-export type DeliveryView = z.infer<typeof deliveryViewSchema>;
+export type DeliveryView = {
+  openReviewThreads?: number | undefined;
+  verificationId?: string | undefined;
+  checksRetryAttemptId?: string | undefined;
+  reviewId?: string | undefined;
+  reviewState?: string | undefined;
+  reviewCurrent?: boolean | undefined;
+  reviewSummary?: string | undefined;
+  reviewUi?: "checked" | "not-applicable" | "unverified" | undefined;
+  reviewCriteria?: CandidateReviewResult["criteria"] | undefined;
+  reviewFindings?: CandidateReviewResult["findings"] | undefined;
+  pullRequestNumber?: number | undefined;
+  pullRequestUrl?: string | undefined;
+  pullRequestState?: string | undefined;
+  verificationCommitSha?: string | undefined;
+  verificationState?: string | undefined;
+  verificationSummary?: string | undefined;
+  verificationFailureKind?:
+    | "check-failed"
+    | "execution-failed"
+    | "cancelled"
+    | "skipped"
+    | "unavailable"
+    | "pending"
+    | undefined;
+  verificationJobs?: VerificationJobView[] | undefined;
+  correctionState?: string | undefined;
+  actionRunUrl?: string | undefined;
+  approvedAt?: string | undefined;
+  mergeState?: string | undefined;
+  mergedCommitSha?: string | undefined;
+  promotionState?: string | undefined;
+};
 
 export type TicketDeliverySummary = {
   id: string;

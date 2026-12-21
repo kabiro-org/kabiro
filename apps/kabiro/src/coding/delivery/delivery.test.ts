@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import type { createDatabase } from "#db/client";
 import type { createForgejoClient } from "#forge/forge";
-import { deliveryViewSchema, type VerificationJobView } from "./contracts";
+import type { VerificationJobView } from "./contracts";
 import { createDeliveryController } from "./controller";
-import { extractVerificationJobs } from "./state";
+import { extractVerificationJobs, prNum } from "./state";
 
 test("Delivery shutdown joins admitted observation, refuses new work, and validates PR numbers", async () => {
   const [entered, finish] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
@@ -44,14 +44,10 @@ test("Delivery shutdown joins admitted observation, refuses new work, and valida
   finish.resolve();
   await Promise.all([work, closing]);
   expect(drained).toBe(true);
-  for (const ok of [28, "28"])
-    expect(deliveryViewSchema.parse({ pullRequestNumber: ok }).pullRequestNumber).toBe(28);
-  for (const empty of [undefined, null])
-    expect(
-      deliveryViewSchema.parse({ pullRequestNumber: empty }).pullRequestNumber,
-    ).toBeUndefined();
+  for (const ok of [28, "28"]) expect(prNum(ok)).toBe(28);
+  for (const empty of [undefined, null]) expect(prNum(empty)).toBeUndefined();
   for (const bad of ["", " ", "not-a-number", "1.5", "-1", "9007199254740993", 1.5, -1])
-    expect(deliveryViewSchema.safeParse({ pullRequestNumber: bad }).success).toBe(false);
+    expect(prNum(bad)).toBeUndefined();
 });
 
 test.each<{

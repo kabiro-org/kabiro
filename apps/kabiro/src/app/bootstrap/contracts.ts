@@ -1,18 +1,14 @@
-import { z } from "zod";
-import { attachmentLimits } from "#domain/conversation";
 import type {
   PlanningProjectBoardSnapshot,
   PlanningProjectsSnapshot,
 } from "../../planning/board/contracts";
-import { sessionSchema } from "../../platform/access/contracts";
+import type { Session } from "../../platform/access/contracts";
 
-const bootstrapAttachmentLimitsSchema = z.object({
-  fileBytes: z.number().int().positive(),
-  messageBytes: z.number().int().positive(),
-  configured: z.boolean(),
-});
-
-export type BootstrapAttachmentLimits = z.infer<typeof bootstrapAttachmentLimitsSchema>;
+export type BootstrapAttachmentLimits = {
+  fileBytes: number;
+  messageBytes: number;
+  configured: boolean;
+};
 
 export interface BootstrapInitialBoard {
   readonly projectId: string;
@@ -25,20 +21,12 @@ export interface BootstrapRouteContext {
   readonly skipBoard?: boolean | undefined;
 }
 
-export const bootstrapSchema = z.object({
-  session: sessionSchema.nullable(),
-  forgeOrigins: z.object({ browser: z.url(), transport: z.url() }).optional(),
-  modelRelayConfigured: z.boolean(),
-  attachmentLimits: bootstrapAttachmentLimitsSchema.default({
-    ...attachmentLimits,
-    configured: false,
-  }),
-  identity: z
-    .object({ companySignIn: z.boolean(), sessionDays: z.number() })
-    .default({ companySignIn: false, sessionDays: 7 }),
-});
-
-export type Bootstrap = z.infer<typeof bootstrapSchema> & {
+export type Bootstrap = {
+  session: Session | null;
+  forgeOrigins?: { browser: string; transport: string } | undefined;
+  modelRelayConfigured: boolean;
+  attachmentLimits: BootstrapAttachmentLimits;
+  identity: { companySignIn: boolean; sessionDays: number };
   initialProjects?: PlanningProjectsSnapshot | undefined;
   initialBoard?: BootstrapInitialBoard | undefined;
 };

@@ -278,10 +278,13 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
             c = f.execution();
             expect(await c.start(f.userID)).toBe(f.attemptID);
             const exec = c;
-            originalUID = (await exec.get()).actorUID;
+            originalUID = (await exec.get())?.actorUID;
             if (!originalUID) throw new Error("Kabiro did not retain native Actor UID");
-            await pollUntil(async () => (await exec.get()).state === "ACTOR_STATE_RUNNING", 60_000);
-            expect((await exec.get()).state).toBe("ACTOR_STATE_RUNNING");
+            await pollUntil(
+              async () => (await exec.get())?.state === "ACTOR_STATE_RUNNING",
+              60_000,
+            );
+            expect((await exec.get())?.state).toBe("ACTOR_STATE_RUNNING");
             const actorRef = {
               atespace: f.atespace,
               name: `runtime-${f.attemptID.replaceAll("-", "")}`,
@@ -378,7 +381,7 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
             ).toBe(true);
 
             await exec.resume(f.userID);
-            expect((await exec.get()).actorUID).toBe(originalUID);
+            expect((await exec.get())?.actorUID).toBe(originalUID);
             const reconnected = () => connections.length >= 2;
             await pollUntil(async () => reconnected(), 30_000);
             expect(reconnected()).toBe(true);
@@ -391,7 +394,7 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
             ]);
             expect(afterRootFS.boot).not.toBe(beforeRootFS.boot);
             await exec.stop();
-            expect((await exec.get()).state).toBe("deleted");
+            expect((await exec.get())?.state).toBe("deleted");
             await writeFile(
               `${live.directory}/native-result.json`,
               JSON.stringify(

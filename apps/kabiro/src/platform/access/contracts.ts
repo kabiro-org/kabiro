@@ -1,16 +1,14 @@
 import { z } from "zod";
 
-export const sessionSchema = z.object({
-  user: z.object({
-    id: z.string(),
-    name: z.string(),
-    email: z.string(),
-    image: z.string().nullable().optional(),
-  }),
-  systemManager: z.boolean().default(false),
-});
-
-export type Session = z.infer<typeof sessionSchema>;
+export type Session = {
+  user: {
+    id: string;
+    name: string;
+    email: string;
+    image?: string | null | undefined;
+  };
+  systemManager: boolean;
+};
 
 export const managedUserInput = z.strictObject({
   name: z.string().trim().min(1).max(200),

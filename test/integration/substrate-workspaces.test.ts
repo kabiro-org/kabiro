@@ -6,7 +6,6 @@ import {
   runtimeConnectorToken,
   runtimeProjectEntryToken,
 } from "#domain/runtime";
-import { runtimeAttemptSchema } from "../../apps/kabiro/src/coding/runtime/contracts";
 import {
   authorizeRuntimeSourceIn,
   substrateStagingOwner,
@@ -112,7 +111,7 @@ test(
       );
       const started = await runtime.start(f.projectID, f.userID, f.workspaceID);
       if (!started) throw new Error("Attempt missing");
-      expect(runtimeAttemptSchema.parse(JSON.parse(JSON.stringify(started))).native).toMatchObject({
+      expect(JSON.parse(JSON.stringify(started)).native).toMatchObject({
         engine: "substrate",
         state: "ACTOR_STATE_RUNNING",
       });

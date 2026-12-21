@@ -11,7 +11,6 @@ import {
   prepareReviewRun,
 } from "../../apps/kabiro/src/agents/agent/prepare-run";
 import { createVerificationTools } from "../../apps/kabiro/src/agents/agent/verification-tools";
-import { deliveryViewSchema } from "../../apps/kabiro/src/coding/delivery/contracts";
 import { createDeliveryController } from "../../apps/kabiro/src/coding/delivery/controller";
 import { createChangeIntegration } from "../../apps/kabiro/src/coding/delivery/integration";
 import { retryDeliveryStep } from "../../apps/kabiro/src/coding/delivery/promotion";
@@ -330,7 +329,7 @@ describe("Candidate review, visual review, integration, delivery & verification 
             merged,
             retired,
             stagingRefreshed,
-            deliveryViewSchema.parse(await ctl.get(f.changeID)).promotionState,
+            (await ctl.get(f.changeID))?.promotionState,
           ]).toEqual([true, true, true, "succeeded"]);
         } finally {
           await ctl.close();
