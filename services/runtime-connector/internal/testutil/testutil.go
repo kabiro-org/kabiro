@@ -19,8 +19,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gorilla/websocket"
-
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
@@ -109,22 +107,6 @@ func WSURL(srv *httptest.Server) string { return "ws" + strings.TrimPrefix(srv.U
 func StatusServer(t testing.TB, status int) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
-	t.Cleanup(srv.Close)
-	return srv
-}
-
-func StartWSServer(t testing.TB, subprotocol bool, handle func(*websocket.Conn, *http.Request)) *httptest.Server {
-	t.Helper()
-	up := websocket.Upgrader{}
-	if subprotocol {
-		up.Subprotocols = []string{protocol.ConnectorProtocol}
-	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if c, err := up.Upgrade(w, r, nil); err == nil {
-			defer c.Close()
-			handle(c, r)
-		}
-	}))
 	t.Cleanup(srv.Close)
 	return srv
 }

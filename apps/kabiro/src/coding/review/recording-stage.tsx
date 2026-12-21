@@ -179,7 +179,7 @@ export function RecordingStage(props: {
   readOnly: boolean;
   busy: boolean;
   active: boolean;
-  seekRequest?: { seconds: number; scroll?: boolean } | undefined;
+  seekRequest?: { seconds: number; scroll?: boolean; nonce: number } | undefined;
   stageShell?: () => HTMLDivElement | undefined;
   onSubmitFeedback(body: string, capture: PanelReviewCapture): Promise<boolean>;
   onFocusFeedback(item: ReviewFeedback): void;
@@ -512,10 +512,11 @@ export function RecordingStage(props: {
                     clamp(event.clientY, rect.y, rect.height),
                   ];
                   const pt = unprojectFocusPoint(camera().pose, sx, sy);
+                  const current = cap();
                   setMarking(undefined);
                   setComposing({
                     capture: {
-                      ...cap(),
+                      ...current,
                       region: { x: pt.x, y: pt.y, width: 0.001, height: 0.001 },
                     },
                     position: calculatePopoverPosition(

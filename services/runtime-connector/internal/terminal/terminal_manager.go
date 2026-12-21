@@ -5,13 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"net/http"
 	"os"
 	"os/exec"
 	"regexp"
 	"slices"
-	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/creack/pty"
 	"github.com/gorilla/websocket"
@@ -24,9 +25,13 @@ const (
 	maxTerminalSessions    = 8
 	maxTerminalScrollback  = 64 << 10
 	terminalWriteQueueSize = 64
+	terminalWSWriteTimeout = 10 * time.Second
 )
 
-var terminalIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+var (
+	terminalIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+	wsUpgrader        = websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+)
 
 type TerminalControl struct {
 	Type    string `json:"type"`
@@ -39,16 +44,31 @@ type terminalWrite struct {
 	resize *pty.Winsize
 }
 
+type terminalAttachment struct {
+	conn    *websocket.Conn
+	writeMu sync.Mutex
+}
+
+func (a *terminalAttachment) sendBinary(data []byte) error {
+	a.writeMu.Lock()
+	defer a.writeMu.Unlock()
+	_ = a.conn.SetWriteDeadline(time.Now().Add(terminalWSWriteTimeout))
+	return a.conn.WriteMessage(websocket.BinaryMessage, data)
+}
+
+func (a *terminalAttachment) close() { _ = a.conn.Close() }
+
 type terminalSession struct {
-	id, attachment string
-	file           *os.File
-	command        *exec.Cmd
-	output         procutil.TailBuffer
-	executable     os.FileInfo
-	cpu            uint64 //nolint:unused // Read on Linux by terminal_activity_linux.go.
-	queue          *procutil.WriteQueue[terminalWrite]
-	writeExited    chan struct{}
-	closeOnce      sync.Once
+	id          string
+	attachment  *terminalAttachment
+	file        *os.File
+	command     *exec.Cmd
+	output      procutil.TailBuffer
+	executable  os.FileInfo
+	cpu         uint64 //nolint:unused // Read on Linux by terminal_activity_linux.go.
+	queue       *procutil.WriteQueue[terminalWrite]
+	writeExited chan struct{}
+	closeOnce   sync.Once
 }
 
 func (s *terminalSession) closeFile() {
@@ -75,31 +95,19 @@ func (s *terminalSession) killProcess() {
 type Manager struct {
 	ctx        context.Context
 	assignment protocol.Assignment
-	send       func(protocol.Message) error
-	sendBinary protocol.BinarySender
+	emit       func(protocol.Message)
 	mutex      sync.Mutex
 	sessions   map[string]*terminalSession
 	starting   map[string]chan struct{}
-	streams    map[string]string
 	revision   uint64
 	busy       int
 }
 
-func NewManager(ctx context.Context, a protocol.Assignment, send func(protocol.Message) error, sendBinary protocol.BinarySender) *Manager {
+func NewManager(ctx context.Context, a protocol.Assignment, emit func(protocol.Message)) *Manager {
 	return &Manager{
-		ctx: ctx, assignment: a, send: send, sendBinary: sendBinary,
-		sessions: map[string]*terminalSession{}, starting: map[string]chan struct{}{}, streams: map[string]string{},
+		ctx: ctx, assignment: a, emit: emit,
+		sessions: map[string]*terminalSession{}, starting: map[string]chan struct{}{},
 	}
-}
-
-func (m *Manager) sendWebSocket(streamID string, payload []byte) error {
-	if m.ctx.Err() != nil {
-		return m.ctx.Err()
-	}
-	if m.sendBinary == nil {
-		return errors.New("binary sender is unavailable")
-	}
-	return m.sendBinary(protocol.BinaryOpWebSocketMessage, protocol.BinaryFlagWSBinary, streamID, payload)
 }
 
 func (m *Manager) Observation() protocol.Message {
@@ -119,7 +127,11 @@ func (m *Manager) Observation() protocol.Message {
 	return protocol.Message{Type: "terminal-state", TerminalCount: &count, TerminalBusy: &busy, TerminalRevision: &rev}
 }
 
-func (m *Manager) Publish() { _ = m.send(m.Observation()) }
+func (m *Manager) Publish() {
+	if m.emit != nil {
+		m.emit(m.Observation())
+	}
+}
 
 func (m *Manager) start(id string) (*terminalSession, error) {
 	cmd := exec.CommandContext(m.ctx, procutil.DefaultShell(), "-l")
@@ -157,11 +169,10 @@ func (m *Manager) startSession(id string) (*terminalSession, error) {
 	return created, nil
 }
 
-func (m *Manager) Attach(msg protocol.Message) bool {
-	id := strings.TrimPrefix(msg.Path, "/")
-	if msg.StreamID == "" || !terminalIDPattern.MatchString(id) {
-		_ = m.send(protocol.Message{Type: "stream-error", StreamID: msg.StreamID, Error: "invalid terminal session"})
-		return false
+func (m *Manager) ServeWebSocket(w http.ResponseWriter, r *http.Request, id string) {
+	if !terminalIDPattern.MatchString(id) {
+		http.Error(w, "invalid terminal session", http.StatusBadRequest)
+		return
 	}
 	m.mutex.Lock()
 	var s *terminalSession
@@ -175,48 +186,81 @@ func (m *Manager) Attach(msg protocol.Message) bool {
 			select {
 			case <-wait:
 			case <-m.ctx.Done():
-				return false
+				http.Error(w, "terminal execution is unavailable", http.StatusServiceUnavailable)
+				return
 			}
 			m.mutex.Lock()
 			continue
 		}
 		if len(m.sessions)+len(m.starting) >= maxTerminalSessions {
 			m.mutex.Unlock()
-			_ = m.send(protocol.Message{Type: "stream-error", StreamID: msg.StreamID, Error: "terminal session limit reached"})
-			return false
+			http.Error(w, "terminal session limit reached", http.StatusTooManyRequests)
+			return
 		}
 		var err error
 		if s, err = m.startSession(id); err != nil {
 			m.mutex.Unlock()
-			_ = m.send(protocol.Message{Type: "stream-error", StreamID: msg.StreamID, Error: "start terminal"})
-			return false
+			http.Error(w, "start terminal", http.StatusInternalServerError)
+			return
 		}
 		created = true
 		go m.read(s)
 		break
 	}
-	replaced := ""
-	if s.attachment != "" && s.attachment != msg.StreamID {
-		replaced = s.attachment
-		delete(m.streams, replaced)
-	}
-	s.attachment, m.streams[msg.StreamID] = msg.StreamID, id
-	replay := append([]byte(nil), s.output.Data...)
 	m.mutex.Unlock()
-	if replaced != "" {
-		_ = m.send(protocol.Message{Type: "stream-close", StreamID: replaced})
-	}
 	if created {
 		m.Publish()
 	}
-	if m.send(protocol.Message{Type: "websocket-ready", StreamID: msg.StreamID}) != nil {
-		m.Detach(msg.StreamID)
-		return false
+
+	conn, err := wsUpgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
 	}
-	if len(replay) > 0 {
-		_ = m.sendWebSocket(msg.StreamID, replay)
+	conn.SetReadLimit(protocol.MaxMessageBytes)
+	att := &terminalAttachment{conn: conn}
+	m.mutex.Lock()
+	if m.sessions[id] != s {
+		m.mutex.Unlock()
+		att.close()
+		return
 	}
-	return true
+	prev := s.attachment
+	s.attachment = att
+	replay := append([]byte(nil), s.output.Data...)
+	m.mutex.Unlock()
+	if prev != nil {
+		prev.close()
+	}
+	defer func() {
+		m.mutex.Lock()
+		if s.attachment == att {
+			s.attachment = nil
+		}
+		m.mutex.Unlock()
+		att.close()
+	}()
+	if len(replay) > 0 && att.sendBinary(replay) != nil {
+		return
+	}
+	for {
+		mt, data, err := conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		if mt == websocket.TextMessage {
+			var ctrl TerminalControl
+			if json.Unmarshal(data, &ctrl) != nil || ctrl.Type != "resize" || ctrl.Columns < 2 || ctrl.Rows < 1 {
+				return
+			}
+			if s.queue.Enqueue(terminalWrite{resize: &pty.Winsize{Cols: ctrl.Columns, Rows: ctrl.Rows}}) != nil {
+				return
+			}
+			continue
+		}
+		if mt != websocket.BinaryMessage || s.queue.Enqueue(terminalWrite{data: append([]byte(nil), data...)}) != nil {
+			return
+		}
+	}
 }
 
 func (m *Manager) writeLoop(s *terminalSession) {
@@ -239,10 +283,10 @@ func (m *Manager) read(s *terminalSession) {
 			content := append([]byte(nil), buf[:n]...)
 			m.mutex.Lock()
 			s.output.Append(content, maxTerminalScrollback)
-			streamID := s.attachment
+			att := s.attachment
 			m.mutex.Unlock()
-			if streamID != "" {
-				_ = m.sendWebSocket(streamID, content)
+			if att != nil {
+				_ = att.sendBinary(content)
 			}
 		}
 		if err != nil {
@@ -255,69 +299,16 @@ func (m *Manager) read(s *terminalSession) {
 	if current == s {
 		delete(m.sessions, s.id)
 		m.revision++
-		if s.attachment != "" {
-			delete(m.streams, s.attachment)
-		}
 	}
-	streamID := s.attachment
+	att := s.attachment
+	s.attachment = nil
 	m.mutex.Unlock()
 	if current == s {
 		m.Publish()
 	}
-	if streamID != "" {
-		_ = m.send(protocol.Message{Type: "stream-close", StreamID: streamID})
+	if att != nil {
+		att.close()
 	}
-}
-
-func (m *Manager) Write(msg protocol.Message) (bool, error) {
-	data, err := msg.PayloadBytes()
-	if err != nil || len(data) > protocol.MaxMessageBytes {
-		return true, errors.New("invalid terminal message")
-	}
-	m.mutex.Lock()
-	id, attached := m.streams[msg.StreamID]
-	s := m.sessions[id]
-	m.mutex.Unlock()
-	if !attached {
-		return false, nil
-	}
-	if s == nil {
-		return true, errors.New("terminal session is not attached")
-	}
-	if msg.MessageType == websocket.TextMessage {
-		var ctrl TerminalControl
-		if json.Unmarshal(data, &ctrl) != nil || ctrl.Type != "resize" || ctrl.Columns < 2 || ctrl.Rows < 1 {
-			return true, errors.New("invalid terminal control")
-		}
-		return true, s.queue.Enqueue(terminalWrite{resize: &pty.Winsize{Cols: ctrl.Columns, Rows: ctrl.Rows}})
-	}
-	if msg.MessageType != websocket.BinaryMessage {
-		return true, errors.New("invalid terminal message type")
-	}
-	return true, s.queue.Enqueue(terminalWrite{data: append([]byte(nil), data...)})
-}
-
-func (m *Manager) Detach(streamID string) bool {
-	m.mutex.Lock()
-	defer m.mutex.Unlock()
-	id, ok := m.streams[streamID]
-	if !ok {
-		return false
-	}
-	delete(m.streams, streamID)
-	if s := m.sessions[id]; s != nil && s.attachment == streamID {
-		s.attachment = ""
-	}
-	return true
-}
-
-func (m *Manager) DetachAll() {
-	m.mutex.Lock()
-	clear(m.streams)
-	for _, s := range m.sessions {
-		s.attachment = ""
-	}
-	m.mutex.Unlock()
 }
 
 func (m *Manager) Close(id string) error {
@@ -332,11 +323,8 @@ func (m *Manager) Close(id string) error {
 	}
 	delete(m.sessions, id)
 	m.revision++
-	streamID := s.attachment
-	if streamID != "" {
-		delete(m.streams, streamID)
-		s.attachment = ""
-	}
+	att := s.attachment
+	s.attachment = nil
 	m.mutex.Unlock()
 	m.Publish()
 	if s.queue != nil {
@@ -344,27 +332,17 @@ func (m *Manager) Close(id string) error {
 	}
 	s.killProcess()
 	s.closeFile()
-	if streamID != "" {
-		_ = m.send(protocol.Message{Type: "stream-close", StreamID: streamID})
+	if att != nil {
+		att.close()
 	}
 	return nil
 }
 
 func (m *Manager) CloseAll() {
-	for {
-		m.mutex.Lock()
-		waits := slices.Collect(maps.Values(m.starting))
-		if len(waits) == 0 {
-			ids := slices.Collect(maps.Keys(m.sessions))
-			m.mutex.Unlock()
-			for _, id := range ids {
-				_ = m.Close(id)
-			}
-			return
-		}
-		m.mutex.Unlock()
-		for _, ch := range waits {
-			<-ch
-		}
+	m.mutex.Lock()
+	ids := slices.Collect(maps.Keys(m.sessions))
+	m.mutex.Unlock()
+	for _, id := range ids {
+		_ = m.Close(id)
 	}
 }

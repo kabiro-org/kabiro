@@ -11,6 +11,7 @@ import {
   isNativeActor,
   isSubstrateRPCError,
   type NativeActor,
+  SUBSTRATE_CONTROL_DEFAULTS,
   type SubstrateControl,
 } from "./substrate-control";
 import { activeRuns } from "../../agents/active-runs";
@@ -133,8 +134,28 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
   const updateWorkspace = async (db: DbExecutor, id: string, query: SQL) => {
     if ((await db.execute<{ id: string }>(query)).length) await notifyRuntimeAttemptById(db, id);
   };
-  const allow = (id: string, uid: string) => {
-    hub.allow(id, 1, hashConnectorToken(runtimeConnectorToken(secret, id, 1)), uid);
+  if (installation.router && (installation.router.caFile ?? installation.connection.caFile)) {
+    hub.configureRouter({
+      routerURL: installation.router.url ?? SUBSTRATE_CONTROL_DEFAULTS.routerURL,
+      caFile: (installation.router.caFile ?? installation.connection.caFile) as string,
+      credentialFile:
+        installation.router.credentialFile ?? SUBSTRATE_CONTROL_DEFAULTS.routerCredentialFile,
+    });
+  }
+  const allow = (row: Pick<WorkspaceActorRow, "id" | "atespace" | "actorName">, uid: string) => {
+    const token = runtimeConnectorToken(secret, row.id, 1);
+    hub.allow(row.id, hashConnectorToken(token), uid, {
+      token,
+      atespace: row.atespace,
+      actorName: row.actorName,
+    });
+  };
+  const allowAndConnect = (
+    row: Pick<WorkspaceActorRow, "id" | "atespace" | "actorName">,
+    uid: string,
+  ) => {
+    allow(row, uid);
+    hub.connect(row.id);
   };
   const ensureEgress = (
     ref: { atespace: string; name: string },
@@ -307,17 +328,18 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
     egressEnsured = false,
   ) {
     if (before.status.state === "ACTOR_STATE_RUNNING") {
-      allow(row.id, before.metadata.uid);
+      allowAndConnect(row, before.metadata.uid);
       return before;
     }
     if (before.status.state === "ACTOR_STATE_RESUMING") {
       if (!hasUser) {
-        allow(row.id, before.metadata.uid);
+        allowAndConnect(row, before.metadata.uid);
         return before;
       }
       if (!egressEnsured) await ensureEgress(refOf(row), row.spec, row.readyAt);
-      allow(row.id, before.metadata.uid);
+      allow(row, before.metadata.uid);
       const res = await editor.resumeActor(refOf(row));
+      hub.connect(row.id);
       return res ? remember(db, row, res) : observe(db, row);
     }
     if (before.status.state === "ACTOR_STATE_CRASHED") await recordCrash(db, row, before);
@@ -332,7 +354,7 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
       row.id,
       expression`UPDATE kabiro.workspace SET state = 'starting', failure = NULL, updated_at = now() WHERE id = ${row.id} AND state <> 'stopped' RETURNING id`,
     );
-    allow(row.id, before.metadata.uid);
+    allow(row, before.metadata.uid);
     let res: NativeActor | null = null;
     try {
       res = await editor.resumeActor(refOf(row));
@@ -341,6 +363,7 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
     }
     const observed = res ? await remember(db, row, res) : await observe(db, row);
     await recordCrash(db, row, observed);
+    hub.connect(row.id);
     return observed;
   }
 
@@ -390,8 +413,10 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
     } else if (
       actor.status.state === "ACTOR_STATE_RUNNING" &&
       (row.state === "starting" || row.state === "ready" || (row.kind !== "staging" && row.readyAt))
-    )
-      allow(row.id, actor.metadata.uid);
+    ) {
+      allow(row, actor.metadata.uid);
+      hub.connect(row.id);
+    }
   }
 
   async function observeWorkspace(

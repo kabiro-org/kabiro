@@ -143,9 +143,11 @@ export function renderSubstrateTemplate(
         },
         ...structuredClone(TRANSPORT_ENV),
       ],
-      securityContext: capDropAll(["CHOWN", "SETUID", "SETGID"]),
+      securityContext: capDropAll(
+        work ? ["CHOWN", "SETUID", "SETGID", "NET_BIND_SERVICE"] : ["CHOWN", "SETUID", "SETGID"],
+      ),
       ...(work
-        ? { wakeupProbe: { httpGet: { path: "/readyz", port: 18081 }, timeoutSeconds: 300 } }
+        ? { wakeupProbe: { httpGet: { path: "/readyz", port: 80 }, timeoutSeconds: 300 } }
         : {}),
       volumeMounts: [
         ...(volumeMounts ?? []),

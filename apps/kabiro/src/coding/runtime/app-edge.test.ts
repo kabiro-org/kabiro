@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import { brotliCompressSync, gzipSync } from "node:zlib";
-import type { ServerWebSocket } from "bun";
 import { appRuntimeOrigin } from "../../shared/runtime-origins";
 import type { RuntimeAttempt } from "./contracts";
 import { createRuntimeDemand, runtimeDocumentRequest } from "./demand";
@@ -10,7 +9,6 @@ import {
   previewBridgeResponse,
   scopeRuntimeEmbedding,
 } from "./embedding";
-import { RuntimeHub, type RuntimeSocketData } from "./hub";
 import {
   type PreviewPaneTarget,
   retryableMainPreview,
@@ -283,39 +281,15 @@ describe("runtime workspace state, demand, origins, and embedding", () => {
       ),
       appRequestFailureResponse(R(`http://app.test/runtime/${id}/ide/api/file`), err),
     ]).toEqual([undefined, undefined]);
-
-    const hub = new RuntimeHub(async () => {});
-    const frames: Array<{ type: string; streamId?: string }> = [];
-    const sock = {
-      data: { kind: "connector", role: "child", attemptID: "attempt", generation: 1 },
-      close() {},
-      send: (v: string) => {
-        frames.push(JSON.parse(v));
-        return 1;
-      },
-    } as unknown as ServerWebSocket<RuntimeSocketData>;
-    const req = R(`http://app.test/runtime/${id}/preview/app/api/support-requests`, {
-      method: "POST",
-      body: "{}",
-    });
-    try {
-      hub.open(sock);
-      const p = hub
-        .request("attempt", "app", req, "/api/support-requests")
-        .catch((c) => appRequestFailureResponse(req, c));
-      await Bun.sleep(0);
-      hub.message(
-        sock,
-        JSON.stringify({
-          type: "stream-error",
-          streamId: frames.find((v) => v.type === "http-request")?.streamId ?? "",
-          error: msg,
+    expect(
+      appRequestFailureResponse(
+        R(`http://app.test/runtime/${id}/preview/app/api/support-requests`, {
+          method: "POST",
+          body: "{}",
         }),
-      );
-      expect((await p)?.status).toBe(status);
-    } finally {
-      hub.revoke("attempt");
-    }
+        err,
+      )?.status,
+    ).toBe(status);
   });
 
   test("previewAttachmentFailure and scopeRuntimeEmbedding enforce CSP, bridge injection, and encodings", async () => {

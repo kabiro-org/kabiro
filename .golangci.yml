@@ -25,7 +25,6 @@ linters:
         - (io.ReadCloser).Close
         - (*net/http.Server).Close
         - (*github.com/gorilla/websocket.Conn).Close
-        - (*kabiro.dev/services/runtime-connector/internal/control.Connection).Close
         - (*kabiro.dev/services/runtime-connector/internal/browser.nativeBrowserWorker).close
         - fmt.Fprintf
         - fmt.Fprintln

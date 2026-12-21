@@ -2,6 +2,7 @@ package processes
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"maps"
@@ -13,7 +14,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"kabiro.dev/services/runtime-connector/internal/control"
 	"kabiro.dev/services/runtime-connector/internal/procutil"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
@@ -49,7 +49,7 @@ type Manager struct {
 	ctx                                  context.Context
 	workspace                            string
 	mutex                                sync.Mutex
-	control                              *control.Connection
+	emit                                 func(protocol.Message)
 	processes                            map[string]*managedProcess
 	order                                []string
 	fatal                                chan error
@@ -118,11 +118,11 @@ func (m *Manager) WriteOutput(name string, data []byte) {
 	if p != nil {
 		p.recent.Append(data, processRecentLimitBytes)
 	}
-	conn := m.control
+	emit := m.emit
 	m.mutex.Unlock()
-	if conn != nil {
+	if emit != nil {
 		_, _ = protocol.WriteChunks(data, processOutputMaxChunk, func(chunk []byte) error {
-			_ = conn.WriteBinary(protocol.BinaryOpProcessOutput, 0, name, chunk)
+			emit(protocol.Message{Type: "process-output", Process: name, Data: base64.StdEncoding.EncodeToString(chunk)})
 			return nil
 		})
 	}
@@ -429,10 +429,10 @@ func (m *Manager) StopAll() {
 	}
 }
 
-func (m *Manager) Connect(conn *control.Connection) {
-	if conn == nil {
+func (m *Manager) Connect(emit func(protocol.Message)) {
+	if emit == nil {
 		m.mutex.Lock()
-		m.control = nil
+		m.emit = nil
 		m.mutex.Unlock()
 		return
 	}
@@ -454,7 +454,7 @@ func (m *Manager) Connect(conn *control.Connection) {
 		}
 	}()
 	m.mutex.Lock()
-	m.control = conn
+	m.emit = emit
 	replays := make([][]byte, len(procs))
 	for i, p := range procs {
 		replays[i] = slices.Clone(p.recent.Data)
@@ -464,7 +464,7 @@ func (m *Manager) Connect(conn *control.Connection) {
 		m.emitState(p.spec.Name)
 		if len(replays[i]) > 0 {
 			_, _ = protocol.WriteChunks(replays[i], processOutputMaxChunk, func(chunk []byte) error {
-				_ = conn.WriteBinary(protocol.BinaryOpProcessOutput, 0, p.spec.Name, chunk)
+				emit(protocol.Message{Type: "process-output", Process: p.spec.Name, Data: base64.StdEncoding.EncodeToString(chunk)})
 				return nil
 			})
 		}
@@ -473,7 +473,7 @@ func (m *Manager) Connect(conn *control.Connection) {
 
 func (m *Manager) emitState(name string) {
 	m.mutex.Lock()
-	p, conn := m.processes[name], m.control
+	p, emit := m.processes[name], m.emit
 	if p == nil {
 		m.mutex.Unlock()
 		return
@@ -487,8 +487,8 @@ func (m *Manager) emitState(name string) {
 		msg.ExitCode = &code
 	}
 	m.mutex.Unlock()
-	if conn != nil {
-		_ = conn.Write(msg)
+	if emit != nil {
+		emit(msg)
 	}
 }
 

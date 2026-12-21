@@ -35,7 +35,7 @@ describe("native Actor & Browser template rendering", () => {
     expect(t1.metadata.name).toMatch(/^tpl-[a-f0-9]{16}$/);
     expect(t1.containers.map((c) => c.name)).toEqual(["work", "database"]);
     expect(t1.containers[0]?.wakeupProbe).toEqual({
-      httpGet: { path: "/readyz", port: 18081 },
+      httpGet: { path: "/readyz", port: 80 },
       timeoutSeconds: 300,
     });
     expect(t1.containers[0]?.volumeMounts.some((m) => m.name === "kabiro-skills")).toBe(true);

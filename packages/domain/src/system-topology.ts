@@ -197,11 +197,18 @@ const tierFor = (k: SystemNodeKind): SystemTopologyNode["tier"] =>
   k === "app" ? "edge" : isCompute(k) ? "compute" : k === "pipeline" ? "delivery" : "data";
 const escalate = (a: SystemNodeHealth, b: SystemNodeHealth) =>
   HEALTH_RANK[b] > HEALTH_RANK[a] ? b : a;
-const addMetrics = (n: SystemTopologyNode, runs: number, errors: number, avgMs: number) => {
+const addMetrics = (
+  n: SystemTopologyNode,
+  runs: number,
+  errors: number,
+  avgMs: number | null | undefined,
+) => {
   n.metrics.runs += runs;
   n.metrics.errors += errors;
-  n.metrics.avgDurationMs =
-    n.metrics.avgDurationMs === null ? avgMs : Math.round((n.metrics.avgDurationMs + avgMs) / 2);
+  if (typeof avgMs === "number" && Number.isFinite(avgMs) && avgMs > 0) {
+    n.metrics.avgDurationMs =
+      n.metrics.avgDurationMs === null ? avgMs : Math.round((n.metrics.avgDurationMs + avgMs) / 2);
+  }
 };
 
 type GraphCtx = {

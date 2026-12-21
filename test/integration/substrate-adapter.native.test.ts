@@ -4,10 +4,9 @@ import { chmod, readFile, writeFile } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
-import { hashConnectorToken } from "#domain/runtime";
 import { createRuntimeBootstrapEndpoint } from "../../apps/kabiro/src/coding/runtime/api";
 import { runtimeSourceCapability } from "../../apps/kabiro/src/coding/runtime/git-http";
-import { RuntimeHub, type RuntimeSocketData } from "../../apps/kabiro/src/coding/runtime/hub";
+import type { RuntimeSocketData } from "../../apps/kabiro/src/coding/runtime/hub";
 import {
   substrateActorSelector,
   substrateTemplateSHA256,
@@ -182,30 +181,23 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
               hostname: "0.0.0.0",
               port: live.kabiroListenPort ?? live.kabiroPort,
               tls: { cert: Bun.file(live.certFile), key: Bun.file(live.keyFile) },
-              async fetch(request, srv) {
+              async fetch(request) {
                 const path = new URL(request.url).pathname;
                 if (
                   path.startsWith("/internal/runtime-source/") ||
-                  path === "/internal/runtime-bootstrap"
-                )
-                  return internal(request);
-                if (path !== "/internal/runtime-connect")
-                  return new Response(null, { status: 404 });
-                const data = f.hub.authorize(request, hashConnectorToken);
-                if (!data || !c) return new Response("Unauthorized", { status: 401 });
-                return srv.upgrade(request, {
-                  data,
-                  headers: { "sec-websocket-protocol": RuntimeHub.protocol() },
-                })
-                  ? undefined
-                  : new Response("Upgrade failed", { status: 500 });
-              },
-              websocket: {
-                open(socket) {
-                  if (socket.data.kind === "connector") {
+                  path === "/internal/runtime-bootstrap" ||
+                  path === "/internal/runtime-ready"
+                ) {
+                  if (path === "/internal/runtime-ready") {
                     roles.add("connector");
                     connections.push({ role: "connector", id: uid() });
                   }
+                  return internal(request);
+                }
+                return new Response(null, { status: 404 });
+              },
+              websocket: {
+                open(socket) {
                   f.hub.open(socket);
                 },
                 message: (socket, message) => f.hub.message(socket, message),

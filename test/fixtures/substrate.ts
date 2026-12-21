@@ -2,7 +2,6 @@ import { chmod, lstat, mkdtemp, rm } from "node:fs/promises";
 import { connect, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ServerWebSocket } from "bun";
 import { kabiroSigningSecret } from "#auth/signing-secret";
 import type { createDatabase } from "#db/client";
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
@@ -13,7 +12,7 @@ import { createForgejoClient } from "#forge/forge";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import { createCodingRuntimeShutdown } from "../../apps/kabiro/src/agents/agent/stop";
 import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
-import { RuntimeHub, type RuntimeSocketData } from "../../apps/kabiro/src/coding/runtime/hub";
+import { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
 import {
   createSubstrateLifecycle,
   substrateActorSelector,
@@ -277,6 +276,7 @@ export async function substrateFixture(
     template,
     createdActor,
     hub,
+    secret: SECRET,
     execution: (call?: SubstrateCall) => {
       const installation = buildInstallConfig(config, {
         tokenFile: "/unused/owner-token",
@@ -753,14 +753,3 @@ export const makeSubstrateRuntime = (
     provisionerCall: createSubstrateControl(call),
     forge: envForgejoClient(),
   });
-
-export const makeRuntimeSocket = (
-  data: RuntimeSocketData,
-  send: (raw: string | Buffer | Uint8Array) => number = () => 1,
-) =>
-  ({
-    data,
-    send,
-    close() {},
-    getBufferedAmount: () => 0,
-  }) as unknown as ServerWebSocket<RuntimeSocketData>;

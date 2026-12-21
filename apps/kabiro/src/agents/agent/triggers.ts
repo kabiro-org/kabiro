@@ -142,7 +142,7 @@ export function createOrchestratorTriggerRouter(deps: {
       const action = str(data, "action");
       if (
         isIgnoredSender(sender, deps.forgeOwner) ||
-        (input.event === "issue_comment" && issue?.["pull_request"] === undefined) ||
+        (input.event === "issue_comment" && !issue?.["pull_request"]) ||
         action === "deleted"
       )
         return { disposition: "ignored" };

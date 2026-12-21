@@ -1,10 +1,5 @@
 import type { Server, ServerWebSocket } from "bun";
-import { hashConnectorToken } from "#domain/runtime";
-import {
-  appRuntimeSocketContext,
-  RuntimeHub,
-  type RuntimeSocketData,
-} from "../../coding/runtime/hub";
+import { appRuntimeSocketContext, type RuntimeSocketData } from "../../coding/runtime/hub";
 import { CommandError } from "../../shared/command-error";
 import type { KabiroApplication } from "./application";
 import { logFailure } from "./failure-log";
@@ -156,13 +151,11 @@ function createUpgradeDispatcher(app: KabiroApplication) {
     fail: Response,
   ): true | Response => (req.server.upgrade(req.connectionRequest, opts) ? true : fail);
 
-  function upgradeSSH(req: UpgradeReq): true | Response {
+  function upgradeSSH(req: UpgradeReq, subPath: "/exec" | "/tcp"): true | Response {
     if (!workspaceSSHGateway) return json({ error: "Workspace SSH gateway is unavailable" }, 404);
-    const authorized = workspaceSSHGateway.authorizeStream(req.request);
+    const authorized = workspaceSSHGateway.authorizeStream(req.request, subPath);
     if (authorized instanceof Response) return authorized;
     if (req.server.upgrade(req.connectionRequest, { data: authorized })) return true;
-    if (authorized.kind === "browser" && authorized.accessToken)
-      runtimeAccess.revoke(authorized.accessToken);
     return json({ error: "Workspace SSH upgrade failed" }, 500);
   }
 
@@ -214,18 +207,9 @@ function createUpgradeDispatcher(app: KabiroApplication) {
 
   return async (req: UpgradeReq): Promise<true | Response | undefined> => {
     const { pathname } = req.url;
-    if (pathname === "/internal/runtime-connect") {
-      const data = runtimeHub.authorize(req.request, hashConnectorToken);
-      return data
-        ? finish(
-            req,
-            { data, headers: { "sec-websocket-protocol": RuntimeHub.protocol() } },
-            new Response("Upgrade failed", { status: 500 }),
-          )
-        : new Response("Unauthorized", { status: 401 });
-    }
     if (req.request.headers.get("upgrade")?.toLowerCase() !== "websocket") return undefined;
-    if (pathname === "/internal/ssh-gateway/stream") return upgradeSSH(req);
+    if (pathname === "/internal/ssh-gateway/exec") return upgradeSSH(req, "/exec");
+    if (pathname === "/internal/ssh-gateway/tcp") return upgradeSSH(req, "/tcp");
     const browserApp = pathname.match(
       /^\/internal\/browser-app\/([0-9a-f-]{36})\/([a-z][a-z0-9-]{0,31})(\/.*)?$/,
     );
@@ -330,8 +314,6 @@ export function startKabiroTransport(app: KabiroApplication) {
       close(s: ServerWebSocket<RuntimeSocketData>) {
         counters.activeWebSockets = Math.max(0, counters.activeWebSockets - 1);
         runtimeHub.close(s);
-        if (s.data.kind === "browser" && s.data.channel === "ssh" && s.data.accessToken)
-          runtimeAccess.revoke(s.data.accessToken);
       },
     },
   });

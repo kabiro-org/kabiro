@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -127,26 +126,6 @@ func dropNativeProjectToNonRoot(entry nativeProject) error {
 	return nil
 }
 
-func startReadyzListener(ctx context.Context, addr string, ready *atomic.Bool) (*http.Server, error) {
-	if addr == "" {
-		addr = ":18081"
-	}
-	server := &http.Server{Addr: addr, ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/readyz" || !ready.Load() {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-	})}
-	listener, err := net.Listen("tcp4", server.Addr)
-	if err != nil {
-		return nil, errors.New("native readiness listener is unavailable")
-	}
-	go func() { _ = server.Serve(listener) }()
-	context.AfterFunc(ctx, func() { _ = server.Close() })
-	return server, nil
-}
-
 func RunSubstrateProject(ctx context.Context) error {
 	text := os.Getenv("KABIRO_NATIVE_PROJECT")
 	if err := os.Unsetenv("KABIRO_NATIVE_PROJECT"); err != nil {
@@ -158,6 +137,17 @@ func RunSubstrateProject(ctx context.Context) error {
 	entry, err := decodeNativeProject(text)
 	if err != nil {
 		return err
+	}
+	var swap *swappableHandler
+	if entry.Container == "work" {
+		actorListener, err := net.Listen("tcp", ":80")
+		if err != nil {
+			return errors.New("native Work HTTP listener on :80 is unavailable")
+		}
+		swap = &swappableHandler{}
+		earlySrv := &http.Server{Handler: swap, ReadHeaderTimeout: actorReadHeaderTimeout, IdleTimeout: 60 * time.Second, MaxHeaderBytes: actorMaxHeaderBytes}
+		go func() { _ = earlySrv.Serve(actorListener) }()
+		defer context.AfterFunc(ctx, func() { _ = earlySrv.Close() })()
 	}
 	if os.Geteuid() == 0 {
 		if err := dropNativeProjectToNonRoot(entry); err != nil {
@@ -242,11 +232,5 @@ func RunSubstrateProject(ctx context.Context) error {
 	resp.Assignment.SetNativeActorUID(actorUID)
 	resp.Assignment.SetNativeSource(svc.Handle)
 
-	var ready atomic.Bool
-	readyz, err := startReadyzListener(ctx, ":18081", &ready)
-	if err != nil {
-		return err
-	}
-	defer readyz.Close()
-	return runConnector(ctx, resp.Assignment, resp.Token, entry.Preparation, &ready)
+	return runConnector(ctx, resp.Assignment, resp.Token, nil, swap, "", entry.Preparation)
 }

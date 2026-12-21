@@ -64,8 +64,11 @@ export function CodeReviewPanel(props: {
     for (const f of props.findings ?? []) if (f.path) pushGrouped(map, f.path, f);
     return map;
   });
+  const openFilesKey = createMemo(
+    () => `${props.changeID}:${data()?.headSha ?? ""}:${Boolean(data()?.files.length)}`,
+  );
   const [openFiles, setOpenFiles] = createSignal<Set<string>>(() => {
-    void `${props.changeID}:${data()?.headSha ?? ""}:${Boolean(data()?.files.length)}`;
+    void openFilesKey();
     return untrack(() => {
       const files = data()?.files ?? [];
       if (!files.length) return new Set<string>();

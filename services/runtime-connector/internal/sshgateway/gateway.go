@@ -6,45 +6,43 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net"
 	"net/http"
 	"net/url"
-	"slices"
+	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
 	"golang.org/x/crypto/ssh"
-
-	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 const (
-	GatewaySecretHeader     = "X-Kabiro-SSH-Gateway-Secret"
-	StreamTokenHeader       = "X-Kabiro-SSH-Stream-Token"
-	authRequestTimeout      = 120 * time.Second
-	streamDialTimeout       = 15 * time.Second
-	streamWriteTimeout      = 15 * time.Second
-	sshHandshakeTimeout     = 135 * time.Second
-	maxAuthBodyBytes        = 32 << 10
-	maxConcurrentHandshakes = 64
-	maxActiveConnections    = 256
+	GatewaySecretHeader  = "X-Kabiro-SSH-Gateway-Secret"
+	StreamTokenHeader    = "X-Kabiro-SSH-Stream-Token"
+	defaultMaxActive     = 128
+	defaultMaxHandshakes = 16
+	sshHandshakeTimeout  = 135 * time.Second
+	authRequestTimeout   = 60 * time.Second
+	streamDialTimeout    = 20 * time.Second
+	streamWriteTimeout   = 15 * time.Second
+	maxAuthBodyBytes     = 16 << 10
+	maxStreamMessage     = 1 << 20
 )
 
 type Config struct {
-	ListenAddr, AuthorizeURL, StreamURL, Secret string
-	HostKeySeed                                 []byte
-	HostSigner                                  ssh.Signer
-	HTTPClient                                  *http.Client
-	MaxConcurrentHandshakes                     int
-	MaxActiveConnections                        int
+	ListenAddress string `json:"listenAddr"`
+	AuthorizeURL  string `json:"authorizeURL"`
+	StreamURL     string `json:"streamURL"`
+	Secret        string `json:"secret"`
+	HostKeySeed   string `json:"hostKeySeed"`
+	MaxActive     int    `json:"maxActive,omitempty"`
 }
 
 type authorizeRequest struct {
@@ -54,113 +52,92 @@ type authorizeRequest struct {
 }
 
 type authorizeResponse struct {
+	WorkspaceID string `json:"workspaceId"`
 	StreamToken string `json:"streamToken"`
-	StreamURL   string `json:"streamURL,omitempty"`
-	Error       string `json:"error,omitempty"`
 }
 
 type Gateway struct {
 	cfg          Config
 	hostSigner   ssh.Signer
-	httpClient   *http.Client
 	listener     net.Listener
-	stopCancel   func() bool
-	mu           sync.Mutex
-	closed       bool
-	conns        map[net.Conn]struct{}
+	httpClient   *http.Client
+	wsDialer     *websocket.Dialer
 	maxActive    int
 	handshakeSem chan struct{}
 	wg           sync.WaitGroup
+	mu           sync.Mutex
+	conns        map[net.Conn]struct{}
+	closed       bool
 }
 
-func HostSignerFromSeed(seed []byte) (ssh.Signer, error) {
-	if len(seed) == 0 {
-		return nil, errors.New("SSH host key seed must not be empty")
+func DeriveHostSigner(seed string) (ssh.Signer, error) {
+	if strings.TrimSpace(seed) == "" {
+		return nil, errors.New("SSH host key seed is required")
 	}
-	sum := sha256.Sum256(seed)
+	sum := sha256.Sum256([]byte(seed))
 	return ssh.NewSignerFromKey(ed25519.NewKeyFromSeed(sum[:]))
 }
 
 func New(cfg Config) (*Gateway, error) {
-	if strings.TrimSpace(cfg.ListenAddr) == "" || strings.TrimSpace(cfg.AuthorizeURL) == "" || strings.TrimSpace(cfg.Secret) == "" {
-		return nil, errors.New("listen address, authorize URL, and gateway secret are required")
+	if strings.TrimSpace(cfg.ListenAddress) == "" || strings.TrimSpace(cfg.AuthorizeURL) == "" || strings.TrimSpace(cfg.StreamURL) == "" || strings.TrimSpace(cfg.Secret) == "" {
+		return nil, errors.New("SSH gateway configuration is incomplete")
 	}
-	if _, err := url.Parse(cfg.AuthorizeURL); err != nil {
-		return nil, fmt.Errorf("invalid authorize URL: %w", err)
-	}
-	signer := cfg.HostSigner
-	if signer == nil {
-		var err error
-		if signer, err = HostSignerFromSeed(cfg.HostKeySeed); err != nil {
-			return nil, err
-		}
-	}
-	httpClient := cfg.HTTPClient
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: authRequestTimeout}
-	}
-	return &Gateway{
-		cfg: cfg, hostSigner: signer, httpClient: httpClient, conns: map[net.Conn]struct{}{},
-		maxActive:    cmp.Or(cfg.MaxActiveConnections, maxActiveConnections),
-		handshakeSem: make(chan struct{}, cmp.Or(cfg.MaxConcurrentHandshakes, maxConcurrentHandshakes)),
-	}, nil
-}
-
-func (g *Gateway) Start(ctx context.Context) (net.Addr, error) {
-	ln, err := net.Listen("tcp", g.cfg.ListenAddr)
+	signer, err := DeriveHostSigner(cfg.HostKeySeed)
 	if err != nil {
 		return nil, err
 	}
-	g.mu.Lock()
-	if g.closed {
-		g.mu.Unlock()
-		_ = ln.Close()
-		return nil, net.ErrClosed
+	listener, err := net.Listen("tcp", cfg.ListenAddress)
+	if err != nil {
+		return nil, err
 	}
-	g.listener, g.stopCancel = ln, context.AfterFunc(ctx, func() { _ = g.Close() })
-	g.mu.Unlock()
-	g.wg.Go(func() { g.acceptLoop(ctx, ln) })
-	return ln.Addr(), nil
+	return &Gateway{
+		cfg:          cfg,
+		hostSigner:   signer,
+		listener:     listener,
+		httpClient:   &http.Client{Timeout: authRequestTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		wsDialer:     &websocket.Dialer{HandshakeTimeout: streamDialTimeout},
+		maxActive:    cmp.Or(cfg.MaxActive, defaultMaxActive),
+		handshakeSem: make(chan struct{}, defaultMaxHandshakes),
+		conns:        map[net.Conn]struct{}{},
+	}, nil
 }
 
-func (g *Gateway) HostKeyFingerprint() string {
-	return ssh.FingerprintSHA256(g.hostSigner.PublicKey())
-}
+func (g *Gateway) Addr() net.Addr { return g.listener.Addr() }
 
 func (g *Gateway) Close() error {
 	g.mu.Lock()
-	if g.closed {
-		g.mu.Unlock()
-		return nil
-	}
 	g.closed = true
-	ln, stopCancel, conns := g.listener, g.stopCancel, slices.Collect(maps.Keys(g.conns))
+	active := make([]net.Conn, 0, len(g.conns))
+	for c := range g.conns {
+		active = append(active, c)
+	}
 	g.mu.Unlock()
-	if stopCancel != nil {
-		stopCancel()
-	}
-	var err error
-	if ln != nil {
-		err = ln.Close()
-	}
-	for _, c := range conns {
+	err := g.listener.Close()
+	for _, c := range active {
 		_ = c.Close()
 	}
 	g.wg.Wait()
 	return err
 }
 
-func (g *Gateway) acceptLoop(ctx context.Context, ln net.Listener) {
+func (g *Gateway) Serve(ctx context.Context) error {
+	defer context.AfterFunc(ctx, func() { _ = g.Close() })()
 	for {
-		conn, err := ln.Accept()
+		conn, err := g.listener.Accept()
 		if err != nil {
-			return
+			g.mu.Lock()
+			closed := g.closed
+			g.mu.Unlock()
+			if closed || ctx.Err() != nil {
+				return nil
+			}
+			return err
 		}
 		g.mu.Lock()
 		if g.closed {
 			g.mu.Unlock()
 			_ = conn.Close()
-			return
+			return nil
 		}
 		admitted := len(g.conns) < g.maxActive
 		if admitted {
@@ -214,47 +191,21 @@ func (g *Gateway) authorizePublicKey(ctx context.Context, username string, key s
 	return &parsed, nil
 }
 
-type wsNetConn struct {
-	ws      *websocket.Conn
-	rem     []byte
-	writeMu sync.Mutex
-}
-
-func (c *wsNetConn) Read(p []byte) (int, error) {
-	for len(c.rem) == 0 {
-		mt, data, err := c.ws.ReadMessage()
-		if err != nil {
-			return 0, err
-		}
-		if mt == websocket.BinaryMessage {
-			c.rem = data
-		}
+func (g *Gateway) dialChannel(ctx context.Context, token, subPath string, query url.Values) (*websocket.Conn, error) {
+	u, err := url.Parse(g.cfg.StreamURL)
+	if err != nil {
+		return nil, err
 	}
-	n := copy(p, c.rem)
-	c.rem = c.rem[n:]
-	return n, nil
-}
-
-func (c *wsNetConn) Write(p []byte) (int, error) {
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	for off := 0; off < len(p); off += 64 << 10 {
-		_ = c.ws.SetWriteDeadline(time.Now().Add(streamWriteTimeout))
-		if err := c.ws.WriteMessage(websocket.BinaryMessage, p[off:min(len(p), off+(64<<10))]); err != nil {
-			return off, err
-		}
+	u.Path = strings.TrimSuffix(u.Path, "/stream") + subPath
+	if len(query) > 0 {
+		u.RawQuery = query.Encode()
 	}
-	return len(p), nil
-}
-
-func (c *wsNetConn) Close() error                       { return c.ws.Close() }
-func (c *wsNetConn) LocalAddr() net.Addr                { return c.ws.LocalAddr() }
-func (c *wsNetConn) RemoteAddr() net.Addr               { return c.ws.RemoteAddr() }
-func (c *wsNetConn) SetReadDeadline(t time.Time) error  { return c.ws.SetReadDeadline(t) }
-func (c *wsNetConn) SetWriteDeadline(t time.Time) error { return c.ws.SetWriteDeadline(t) }
-func (c *wsNetConn) SetDeadline(t time.Time) error {
-	_ = c.ws.SetReadDeadline(t)
-	return c.ws.SetWriteDeadline(t)
+	h := http.Header{GatewaySecretHeader: {g.cfg.Secret}, StreamTokenHeader: {token}}
+	ws, resp, err := g.wsDialer.DialContext(ctx, u.String(), h)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	return ws, err
 }
 
 func (g *Gateway) handleConn(ctx context.Context, raw net.Conn, releaseHandshake func()) {
@@ -266,142 +217,281 @@ func (g *Gateway) handleConn(ctx context.Context, raw net.Conn, releaseHandshake
 			if err != nil {
 				return nil, err
 			}
-			return &ssh.Permissions{Extensions: map[string]string{"stream-token": auth.StreamToken, "stream-url": cmp.Or(auth.StreamURL, g.cfg.StreamURL)}}, nil
+			return &ssh.Permissions{Extensions: map[string]string{"streamToken": auth.StreamToken}}, nil
 		},
 	}
 	serverConfig.AddHostKey(g.hostSigner)
-	clientSSH, clientChannels, clientGlobalReqs, err := ssh.NewServerConn(raw, serverConfig)
+	serverConn, newChannels, globalReqs, err := ssh.NewServerConn(raw, serverConfig)
 	releaseHandshake()
 	if err != nil {
 		return
 	}
+	defer func() { _ = serverConn.Close() }()
 	_ = raw.SetDeadline(time.Time{})
-	defer func() { _ = clientSSH.Close() }()
-	if clientSSH.Permissions == nil {
-		return
+	token := serverConn.Permissions.Extensions["streamToken"]
+
+	go ssh.DiscardRequests(globalReqs)
+	for nc := range newChannels {
+		switch nc.ChannelType() {
+		case "session":
+			g.wg.Go(func() { g.serveSession(ctx, token, nc) })
+		case "direct-tcpip":
+			g.wg.Go(func() { g.serveDirectTCPIP(ctx, token, nc) })
+		default:
+			_ = nc.Reject(ssh.UnknownChannelType, "unsupported channel type")
+		}
 	}
-	streamToken, streamURL := clientSSH.Permissions.Extensions["stream-token"], clientSSH.Permissions.Extensions["stream-url"]
-	if streamToken == "" || streamURL == "" {
-		return
-	}
-	wsDialCtx, cancelDial := context.WithTimeout(ctx, streamDialTimeout)
-	dialer := *websocket.DefaultDialer
-	dialer.EnableCompression = true
-	ws, resp, err := dialer.DialContext(wsDialCtx, streamURL, http.Header{GatewaySecretHeader: {g.cfg.Secret}, StreamTokenHeader: {streamToken}})
-	cancelDial()
-	if resp != nil && resp.Body != nil {
-		_ = resp.Body.Close()
-	}
+}
+
+type sshExecOpen struct {
+	PTY       bool              `json:"pty"`
+	Term      string            `json:"term,omitempty"`
+	Cols      uint16            `json:"cols,omitempty"`
+	Rows      uint16            `json:"rows,omitempty"`
+	Command   string            `json:"command,omitempty"`
+	Subsystem string            `json:"subsystem,omitempty"`
+	Env       map[string]string `json:"env,omitempty"`
+}
+
+type sshExecControl struct {
+	Type string `json:"type"`
+	Cols uint16 `json:"cols,omitempty"`
+	Rows uint16 `json:"rows,omitempty"`
+	Code int    `json:"code,omitempty"`
+	Data string `json:"data,omitempty"`
+}
+
+func (g *Gateway) serveSession(ctx context.Context, token string, nc ssh.NewChannel) {
+	ch, reqs, err := nc.Accept()
 	if err != nil {
 		return
 	}
-	ws.SetReadLimit(protocol.MaxMessageBytes)
-	_ = ws.SetReadDeadline(time.Now().Add(streamDialTimeout))
-	// Transport is already authenticated by Kabiro's HMAC gateway secret, single-use stream token, and mTLS child channel.
-	innerSSH, innerChans, innerReqs, err := ssh.NewClientConn(&wsNetConn{ws: ws}, "kabiro-workspace", &ssh.ClientConfig{
-		User:            "kabiro",
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
-	})
+	defer func() { _ = ch.Close() }()
+
+	open := sshExecOpen{Env: map[string]string{}}
+	var ws *websocket.Conn
+	var writeMu sync.Mutex
+	sendText := func(v sshExecControl) {
+		if ws == nil {
+			return
+		}
+		b, _ := json.Marshal(v)
+		writeMu.Lock()
+		_ = ws.SetWriteDeadline(time.Now().Add(streamWriteTimeout))
+		_ = ws.WriteMessage(websocket.TextMessage, b)
+		writeMu.Unlock()
+	}
+
+	start := func(command, subsystem string) bool {
+		if ws != nil {
+			return false
+		}
+		open.Command, open.Subsystem = command, subsystem
+		conn, dErr := g.dialChannel(ctx, token, "/exec", nil)
+		if dErr != nil {
+			return false
+		}
+		conn.SetReadLimit(maxStreamMessage)
+		ws = conn
+		b, _ := json.Marshal(open)
+		_ = ws.SetWriteDeadline(time.Now().Add(streamWriteTimeout))
+		if ws.WriteMessage(websocket.TextMessage, b) != nil {
+			_ = ws.Close()
+			ws = nil
+			return false
+		}
+		go func() {
+			defer func() { _ = ch.Close() }()
+			for {
+				mt, data, rErr := ws.ReadMessage()
+				if rErr != nil {
+					return
+				}
+				if mt == websocket.BinaryMessage {
+					if _, wErr := ch.Write(data); wErr != nil {
+						return
+					}
+				} else if mt == websocket.TextMessage {
+					var ctrl sshExecControl
+					if json.Unmarshal(data, &ctrl) != nil {
+						continue
+					}
+					switch ctrl.Type {
+					case "stderr":
+						if raw, e := base64.StdEncoding.DecodeString(ctrl.Data); e == nil {
+							_, _ = ch.Stderr().Write(raw)
+						}
+					case "exit":
+						_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{Status: uint32(max(0, ctrl.Code))}))
+						return
+					}
+				}
+			}
+		}()
+		go func() {
+			buf := make([]byte, 32<<10)
+			for {
+				n, rErr := ch.Read(buf)
+				if n > 0 {
+					writeMu.Lock()
+					_ = ws.SetWriteDeadline(time.Now().Add(streamWriteTimeout))
+					wErr := ws.WriteMessage(websocket.BinaryMessage, buf[:n])
+					writeMu.Unlock()
+					if wErr != nil {
+						return
+					}
+				}
+				if rErr != nil {
+					sendText(sshExecControl{Type: "eof"})
+					return
+				}
+			}
+		}()
+		return true
+	}
+	defer func() {
+		if ws != nil {
+			_ = ws.Close()
+		}
+	}()
+
+	for req := range reqs {
+		switch req.Type {
+		case "pty-req":
+			var p struct {
+				Term          string
+				Cols, Rows    uint32
+				Width, Height uint32
+				Modes         string
+			}
+			if ssh.Unmarshal(req.Payload, &p) == nil {
+				open.PTY, open.Term, open.Cols, open.Rows = true, p.Term, uint16(min(p.Cols, 65535)), uint16(min(p.Rows, 65535))
+				_ = req.Reply(true, nil)
+			} else {
+				_ = req.Reply(false, nil)
+			}
+		case "env":
+			var e struct{ Name, Value string }
+			if ssh.Unmarshal(req.Payload, &e) == nil && len(open.Env) < 32 {
+				open.Env[e.Name] = e.Value
+				_ = req.Reply(true, nil)
+			} else {
+				_ = req.Reply(false, nil)
+			}
+		case "window-change":
+			var w struct{ Cols, Rows, Width, Height uint32 }
+			if ssh.Unmarshal(req.Payload, &w) == nil {
+				open.Cols, open.Rows = uint16(min(w.Cols, 65535)), uint16(min(w.Rows, 65535))
+				sendText(sshExecControl{Type: "resize", Cols: open.Cols, Rows: open.Rows})
+			}
+			_ = req.Reply(true, nil)
+		case "shell":
+			_ = req.Reply(start("", ""), nil)
+		case "exec":
+			var e struct{ Command string }
+			if ssh.Unmarshal(req.Payload, &e) == nil && strings.TrimSpace(e.Command) != "" {
+				_ = req.Reply(start(e.Command, ""), nil)
+			} else {
+				_ = req.Reply(false, nil)
+			}
+		case "subsystem":
+			var sub struct{ Name string }
+			if ssh.Unmarshal(req.Payload, &sub) == nil && sub.Name == "sftp" {
+				_ = req.Reply(start("", "sftp"), nil)
+			} else {
+				_ = req.Reply(false, nil)
+			}
+		default:
+			_ = req.Reply(false, nil)
+		}
+	}
+}
+
+func (g *Gateway) serveDirectTCPIP(ctx context.Context, token string, nc ssh.NewChannel) {
+	var p struct {
+		Host       string
+		Port       uint32
+		OriginAddr string
+		OriginPort uint32
+	}
+	if ssh.Unmarshal(nc.ExtraData(), &p) != nil || (p.Host != "127.0.0.1" && p.Host != "localhost" && p.Host != "::1") || p.Port < 1 || p.Port > 65535 {
+		_ = nc.Reject(ssh.Prohibited, "only loopback forwarding is allowed")
+		return
+	}
+	ws, err := g.dialChannel(ctx, token, "/tcp", url.Values{"host": {p.Host}, "port": {strconv.FormatUint(uint64(p.Port), 10)}})
+	if err != nil {
+		_ = nc.Reject(ssh.ConnectionFailed, "loopback target unavailable")
+		return
+	}
+	ws.SetReadLimit(maxStreamMessage)
+	ch, reqs, err := nc.Accept()
 	if err != nil {
 		_ = ws.Close()
 		return
 	}
-	_ = ws.SetReadDeadline(time.Time{})
-	teardown := sync.OnceFunc(func() { _ = innerSSH.Close(); _ = ws.Close(); _ = clientSSH.Close() })
-	defer teardown()
-	defer context.AfterFunc(ctx, teardown)()
-
-	var noMoreSessions atomic.Bool
-	go func() { _ = innerSSH.Wait(); teardown() }()
-	go ssh.DiscardRequests(innerReqs)
-	go func() {
-		for nc := range innerChans {
-			_ = nc.Reject(ssh.Prohibited, "server-initiated channels are not supported")
-		}
-	}()
-	go func() {
-		for req := range clientGlobalReqs {
-			ok := req.Type == "keepalive@openssh.com" || req.Type == "no-more-sessions@openssh.com"
-			if req.Type == "no-more-sessions@openssh.com" {
-				noMoreSessions.Store(true)
+	defer func() { _ = ch.Close() }()
+	defer ws.Close()
+	go ssh.DiscardRequests(reqs)
+	var writeMu sync.Mutex
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for {
+			mt, data, rErr := ws.ReadMessage()
+			if rErr != nil {
+				break
 			}
-			if req.WantReply {
-				_ = req.Reply(ok, nil)
+			if mt == websocket.TextMessage {
+				var ctrl sshExecControl
+				if json.Unmarshal(data, &ctrl) == nil && ctrl.Type == "eof" {
+					_ = ch.CloseWrite()
+					return
+				}
+				continue
+			}
+			if mt == websocket.BinaryMessage && len(data) > 0 {
+				if _, wErr := ch.Write(data); wErr != nil {
+					break
+				}
 			}
 		}
-	}()
-	var chanWG sync.WaitGroup
-	for newChan := range clientChannels {
-		chanWG.Go(func() { bridgeChannel(newChan, innerSSH, &noMoreSessions) })
-	}
-	chanWG.Wait()
-}
-
-func bridgeChannel(newChan ssh.NewChannel, inner ssh.Conn, noMoreSessions *atomic.Bool) {
-	if newChan.ChannelType() == "session" && noMoreSessions.Load() {
-		_ = newChan.Reject(ssh.Prohibited, "no more sessions")
-		return
-	}
-	innerCh, innerReqs, err := inner.OpenChannel(newChan.ChannelType(), newChan.ExtraData())
-	if err != nil {
-		var openErr *ssh.OpenChannelError
-		if errors.As(err, &openErr) {
-			_ = newChan.Reject(openErr.Reason, openErr.Message)
-		} else {
-			_ = newChan.Reject(ssh.ConnectionFailed, "workspace channel open failed")
+		_ = ch.CloseWrite()
+	})
+	buf := make([]byte, 32<<10)
+	for {
+		n, rErr := ch.Read(buf)
+		if n > 0 {
+			writeMu.Lock()
+			_ = ws.SetWriteDeadline(time.Now().Add(streamWriteTimeout))
+			wErr := ws.WriteMessage(websocket.BinaryMessage, buf[:n])
+			writeMu.Unlock()
+			if wErr != nil {
+				break
+			}
 		}
-		return
-	}
-	outerCh, outerReqs, err := newChan.Accept()
-	if err != nil {
-		_ = innerCh.Close()
-		return
-	}
-	var ioOutWG, outWG, inWG sync.WaitGroup
-	ioOutWG.Go(func() { _, _ = io.Copy(outerCh, innerCh) })
-	ioOutWG.Go(func() { _, _ = io.Copy(outerCh.Stderr(), innerCh.Stderr()) })
-	outWG.Go(func() { ioOutWG.Wait(); _ = outerCh.CloseWrite() })
-	outWG.Go(func() { forwardRequests(innerReqs, outerCh) })
-	inWG.Go(func() { _, _ = io.Copy(innerCh, outerCh); _ = innerCh.CloseWrite() })
-	inWG.Go(func() { forwardRequests(outerReqs, innerCh); _ = innerCh.Close() })
-	outWG.Wait()
-	_ = outerCh.Close()
-	_ = innerCh.Close()
-	inWG.Wait()
-}
-
-func forwardRequests(reqs <-chan *ssh.Request, dst ssh.Channel) {
-	for req := range reqs {
-		ok, err := dst.SendRequest(req.Type, req.WantReply, req.Payload)
-		if req.WantReply {
-			_ = req.Reply(err == nil && ok, nil)
+		if rErr != nil {
+			writeMu.Lock()
+			_ = ws.SetWriteDeadline(time.Now().Add(streamWriteTimeout))
+			_ = ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"eof"}`))
+			writeMu.Unlock()
+			break
 		}
 	}
+	wg.Wait()
 }
 
 func Run(ctx context.Context, stdin io.Reader, stdout io.Writer) error {
-	var raw struct {
-		ListenAddr   string `json:"listenAddr"`
-		AuthorizeURL string `json:"authorizeURL"`
-		StreamURL    string `json:"streamURL"`
-		Secret       string `json:"secret"`
-		HostKeySeed  string `json:"hostKeySeed"`
+	var cfg Config
+	if err := json.NewDecoder(io.LimitReader(stdin, 64<<10)).Decode(&cfg); err != nil {
+		return fmt.Errorf("decode SSH gateway config: %w", err)
 	}
-	if err := json.NewDecoder(io.LimitReader(stdin, 64<<10)).Decode(&raw); err != nil {
-		return fmt.Errorf("decode ssh-gateway config: %w", err)
-	}
-	gw, err := New(Config{ListenAddr: raw.ListenAddr, AuthorizeURL: raw.AuthorizeURL, StreamURL: raw.StreamURL, Secret: raw.Secret, HostKeySeed: []byte(raw.HostKeySeed)})
+	gw, err := New(cfg)
 	if err != nil {
 		return err
 	}
-	addr, err := gw.Start(ctx)
-	if err != nil {
-		return err
-	}
-	_ = json.NewEncoder(stdout).Encode(struct {
-		ListenAddr         string `json:"listenAddr"`
-		HostKeyFingerprint string `json:"hostKeyFingerprint"`
-	}{addr.String(), gw.HostKeyFingerprint()})
-	<-ctx.Done()
-	return gw.Close()
+	defer func() { _ = gw.Close() }()
+	_ = json.NewEncoder(stdout).Encode(map[string]string{
+		"listenAddr":         gw.Addr().String(),
+		"hostKeyFingerprint": ssh.FingerprintSHA256(gw.hostSigner.PublicKey()),
+	})
+	return gw.Serve(ctx)
 }

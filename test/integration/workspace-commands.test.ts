@@ -3,6 +3,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { emergencyAdministratorID } from "#auth/policy";
 import { personalWorkspaceIdentity } from "#domain/digests";
+import { hashConnectorToken, runtimeConnectorToken } from "#domain/runtime";
 import { workspaceSSHUsername } from "#domain/workspace";
 import {
   type RuntimeHub,
@@ -32,11 +33,7 @@ import {
   withTempDir,
   withTestDb,
 } from "../fixtures/integration-helpers";
-import {
-  createMockSubstrateStore,
-  makeRuntimeSocket,
-  substrateFixture,
-} from "../fixtures/substrate";
+import { createMockSubstrateStore, substrateFixture } from "../fixtures/substrate";
 
 const noCompute = async (): Promise<never> => {
   throw new Error("Unexpected compute");
@@ -59,55 +56,73 @@ test(
         await sql`UPDATE kabiro.workspace SET actor_uid=${actor.metadata.uid}::uuid WHERE id=${f.attemptID}`;
         await runtime.start(f.projectID, f.userID);
         const native = new Map<string, Record<string, unknown>>();
-        const conn = makeRuntimeSocket(
-          { kind: "connector", attemptID: f.attemptID, generation: 1 },
-          (v) => {
-            const req = JSON.parse(String(v)) as {
-              operationId: string;
-              action: string;
-              data: string;
-            };
-            const input = JSON.parse(req.data) as Record<string, unknown>;
-            const id = String(input["id"]);
-            if (req.action === "command-start")
-              native.set(id, {
-                id,
-                digest: input["digest"] ?? "0".repeat(64),
-                state: "running",
-                pid: 123,
-                startedAt: new Date().toISOString(),
-                stdoutFrom: 0,
-                stderrFrom: 0,
-                stdoutNext: 0,
-                stderrNext: 0,
-                outputLost: false,
-              });
-            queueMicrotask(() =>
-              f.hub.message(
-                conn,
-                JSON.stringify({
-                  type: "operation-response",
-                  operationId: req.operationId,
-                  action: req.action,
-                  data: JSON.stringify(native.get(id)),
+        let pushEvent: ((m: unknown) => void) | undefined;
+        const fakeActor = Bun.serve({
+          port: 0,
+          hostname: "127.0.0.1",
+          async fetch(req) {
+            const u = new URL(req.url);
+            if (u.pathname === "/events") {
+              const enc = new TextEncoder();
+              return new Response(
+                new ReadableStream({
+                  start(c) {
+                    pushEvent = (m) => c.enqueue(enc.encode(`data: ${JSON.stringify(m)}\n\n`));
+                    pushEvent({
+                      type: "hello",
+                      channels: [
+                        { name: "source", kind: "source" },
+                        { name: "ide", kind: "ide" },
+                      ],
+                    });
+                    pushEvent({ type: "status", phase: "ready" });
+                  },
                 }),
-              ),
-            );
-            return 1;
+                { headers: { "content-type": "text/event-stream" } },
+              );
+            }
+            if (u.pathname === "/operation" && req.method === "POST") {
+              const m = (await req.json()) as {
+                operationId: string;
+                action: string;
+                data: string;
+              };
+              const input = JSON.parse(m.data) as Record<string, unknown>;
+              const id = String(input["id"]);
+              if (m.action === "command-start")
+                native.set(id, {
+                  id,
+                  digest: input["digest"] ?? "0".repeat(64),
+                  state: "running",
+                  pid: 123,
+                  startedAt: new Date().toISOString(),
+                  stdoutFrom: 0,
+                  stderrFrom: 0,
+                  stdoutNext: 0,
+                  stderrNext: 0,
+                  outputLost: false,
+                });
+              return Response.json({
+                type: "operation-response",
+                operationId: m.operationId,
+                action: m.action,
+                data: JSON.stringify(native.get(id)),
+              });
+            }
+            return new Response("not found", { status: 404 });
           },
+        });
+        const tok = runtimeConnectorToken(f.secret, f.attemptID, 1);
+        await f.hub.registerReady(
+          {
+            attemptID: f.attemptID,
+            token: tok,
+            actorUID: actor.metadata.uid,
+            listenURL: `http://127.0.0.1:${fakeActor.port}`,
+          },
+          hashConnectorToken,
         );
-        f.hub.open(conn);
-        f.hub.message(
-          conn,
-          JSON.stringify({
-            type: "hello",
-            channels: [
-              { name: "source", kind: "source" },
-              { name: "ide", kind: "ide" },
-            ],
-            commandCount: 0,
-          }),
-        );
+        for (let i = 0; i < 20 && !f.hub.ready(f.attemptID); i++) await Bun.sleep(10);
         await sql`UPDATE kabiro.workspace SET state='ready', ready_at=now() WHERE id=${f.attemptID}`;
 
         const commands = createWorkspaceCommands(f.database, f.hub, runtime);
@@ -128,10 +143,8 @@ test(
             stdout: Buffer.from("hello world").toString("base64"),
             stdoutNext: 11,
           });
-          f.hub.message(
-            conn,
-            JSON.stringify({ type: "command-state", commandCount: 0, data: JSON.stringify(snap) }),
-          );
+          pushEvent?.({ type: "command-state", commandCount: 0, data: JSON.stringify(snap) });
+          await Bun.sleep(20);
           expect(
             await commands.read(f.userID, { commandID: id, stdout: 0, stderr: 0 }),
           ).toMatchObject({ state: "exited", exitCode: 0, stdout: "hello world" });
@@ -265,6 +278,7 @@ test(
             await sshGateway.close();
           }
         } finally {
+          await fakeActor.stop(true);
           await commands.close();
           await sources.close();
         }

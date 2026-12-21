@@ -242,28 +242,33 @@ export function checkFileAst(file: string, src: string, browser: boolean, v: str
       )
         push("publicProcedure() only allowed for getBootstrap", n);
       if (isId(n.expression, "createEffect")) {
-        if (n.arguments.length < 2) push("Solid 1.x single-arg createEffect forbidden", n);
-        const [comp, eff] = n.arguments;
-        if (comp && isFn(comp)) {
-          const { exprs, single } = directReturns(comp);
-          const u = single ? unwrap(single) : undefined;
-          const isConst =
-            u &&
-            (isId(u, "undefined") ||
-              [SK.NullKeyword, SK.TrueKeyword, SK.FalseKeyword].includes(u.kind) ||
-              ts.isNumericLiteral(u) ||
-              ts.isStringLiteralLike(u) ||
-              ts.isVoidExpression(u));
-          if ((ts.isBlock(comp.body) && !comp.body.statements.length) || isConst)
-            push("one-shot createEffect forbidden (use onSettled)", n);
-          if (exprs.some((e) => ts.isArrayLiteralExpression(e) || ts.isObjectLiteralExpression(e)))
-            push("inline array/object in createEffect forbidden", n);
-          else if (
-            single &&
-            isPropsChain(single) &&
-            !(eff && isFn(eff) && eff.parameters.length >= 2)
-          )
-            push(`unmemoized ${single.getText(sf)} in createEffect`, n);
+        if (n.arguments.length < 2) {
+          push("Solid 1.x single-arg createEffect forbidden", n);
+        } else {
+          const [comp, eff] = n.arguments;
+          if (comp && isFn(comp)) {
+            const { exprs, single } = directReturns(comp);
+            const u = single ? unwrap(single) : undefined;
+            const isConst =
+              u &&
+              (isId(u, "undefined") ||
+                [SK.NullKeyword, SK.TrueKeyword, SK.FalseKeyword].includes(u.kind) ||
+                ts.isNumericLiteral(u) ||
+                ts.isStringLiteralLike(u) ||
+                ts.isVoidExpression(u));
+            if ((ts.isBlock(comp.body) && !comp.body.statements.length) || isConst)
+              push("one-shot createEffect forbidden (use onSettled)", n);
+            if (
+              exprs.some((e) => ts.isArrayLiteralExpression(e) || ts.isObjectLiteralExpression(e))
+            )
+              push("inline array/object in createEffect forbidden", n);
+            else if (
+              single &&
+              isPropsChain(single) &&
+              !(eff && isFn(eff) && eff.parameters.length >= 2)
+            )
+              push(`unmemoized ${single.getText(sf)} in createEffect`, n);
+          }
         }
       } else if (
         isId(n.expression, "createContext") &&

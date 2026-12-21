@@ -47,18 +47,21 @@ const STRIP_BTN =
   "inline-flex cursor-pointer items-center gap-1.5 rounded-pill border-0 bg-transparent px-2 py-0.5 font-sans text-xs font-medium shadow-none transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] aria-expanded:bg-[color-mix(in_srgb,var(--color-ink)_9%,transparent)]";
 const LIST = "m-0 grid list-none divide-y divide-line-subtle/60 p-0";
 
-const ExternalLink = (p: { url: string | undefined; label: string; class?: string }) =>
-  p.url ? (
-    <a
-      class={`inline-flex items-center gap-1 rounded-pill py-0.5 font-mono text-[11px] font-medium text-ink-muted no-underline transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:text-ink ${p.class ?? "px-2"}`}
-      href={p.url}
-      target="_blank"
-      rel="noopener noreferrer"
-    >
-      <span>{p.label}</span>
-      <span aria-hidden="true">↗</span>
-    </a>
-  ) : null;
+const ExternalLink = (p: { url: string | undefined; label: string; class?: string }) => (
+  <Show when={p.url}>
+    {(url) => (
+      <a
+        class={`inline-flex items-center gap-1 rounded-pill py-0.5 font-mono text-[11px] font-medium text-ink-muted no-underline transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:text-ink ${p.class ?? "px-2"}`}
+        href={url()}
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        <span>{p.label}</span>
+        <span aria-hidden="true">↗</span>
+      </a>
+    )}
+  </Show>
+);
 
 function ciBadge(d: ChangeGuideDelivery | undefined): { label: string; tone: keyof typeof DOT } {
   const [state, jobs] = [d?.verificationState, d?.verificationJobs ?? []];

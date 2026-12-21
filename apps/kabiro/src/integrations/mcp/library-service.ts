@@ -306,6 +306,7 @@ export function createMCPLibrary(database: MCPDatabase) {
       personal = true,
     ): Promise<MCPAssignment[]> =>
       database.db.transaction(async (db) => {
+        await libraryCapabilitiesIn(db, userId, projectId);
         const { rows, choices } = await loadVisibleIn(db, userId, projectId);
         const assignments: MCPAssignment[] = [];
         for (const row of rows) {

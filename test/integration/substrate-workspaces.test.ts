@@ -30,7 +30,6 @@ import {
 import { nativeProjectTemplate } from "../fixtures/native-project";
 import {
   createMockSubstrateStore,
-  makeRuntimeSocket,
   makeSubstrateRuntime,
   substrateFixture,
   substrateInstallConfig,
@@ -170,39 +169,24 @@ test(
       ).toBe(401);
 
       // Connector token/UID authorization + personal Source RBAC.
-      const headers = {
-        authorization: `Bearer ${runtimeConnectorToken(secret, started.id, 1)}`,
-        "x-kabiro-runtime-attempt": started.id,
-        "x-kabiro-runtime-generation": "1",
-        "x-kabiro-runtime-actor-uid": row?.uid ?? "",
-      };
-      const connReq = () =>
-        new Request("https://kabiro.test/internal/runtime-connect", { headers });
-      expect(f.hub.authorize(connReq(), hashConnectorToken)).not.toBeNull();
-      headers["x-kabiro-runtime-actor-uid"] = uid();
-      expect(f.hub.authorize(connReq(), hashConnectorToken)).toBeNull();
-      headers["x-kabiro-runtime-actor-uid"] = row?.uid ?? "";
+      const connToken = runtimeConnectorToken(secret, started.id, 1);
+      expect(
+        await f.hub.registerReady(
+          { attemptID: started.id, token: connToken, actorUID: uid() },
+          hashConnectorToken,
+        ),
+      ).toBe(false);
+      expect(
+        await f.hub.registerReady(
+          { attemptID: started.id, token: connToken, actorUID: row?.uid ?? "" },
+          hashConnectorToken,
+        ),
+      ).toBe(true);
 
       f.hub.sourceConnected = () => true;
       f.hub.request = async () => Response.json({ confirmed: true });
       const source = createWorkspaceSourceController(f.database, f.hub);
       try {
-        const sock = makeRuntimeSocket({
-          kind: "connector",
-          attemptID: started.id,
-          generation: 1,
-        });
-        f.hub.open(sock);
-        f.hub.message(
-          sock,
-          JSON.stringify({
-            type: "hello",
-            channels: [
-              { name: "source", kind: "source" },
-              { name: "ide", kind: "ide" },
-            ],
-          }),
-        );
         await runtime.status(started.id, "ready");
         const writeReq = () =>
           new Request("https://kabiro.test/source/write", {
@@ -234,7 +218,12 @@ test(
         "ACTOR_STATE_RUNNING",
       );
       expect((await runtime.stop(started.id))?.state).toBe("stopped");
-      expect(f.hub.authorize(connReq(), hashConnectorToken)).toBeNull();
+      expect(
+        await f.hub.registerReady(
+          { attemptID: started.id, token: connToken, actorUID: row?.uid ?? "" },
+          hashConnectorToken,
+        ),
+      ).toBe(false);
     }),
   60_000,
 );

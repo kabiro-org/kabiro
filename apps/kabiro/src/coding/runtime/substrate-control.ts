@@ -1,5 +1,58 @@
 import { z } from "zod";
-import { createPendingRpcMap } from "./frame-transport";
+
+type PendingRpcEntry<T, Meta = undefined> = {
+  meta: Meta;
+  promise: Promise<T>;
+  resolve(value: T): void;
+  reject(error: Error): void;
+  timer: ReturnType<typeof setTimeout>;
+};
+
+function createPendingRpcMap<T, Meta = undefined>() {
+  const entries = new Map<string, PendingRpcEntry<T, Meta>>();
+  const remove = (id: string, expected?: PendingRpcEntry<T, Meta>) => {
+    const entry = entries.get(id);
+    if (!entry || (expected && entry !== expected)) return undefined;
+    entries.delete(id);
+    clearTimeout(entry.timer);
+    return entry;
+  };
+  return {
+    add(id: string, meta: Meta, timeoutMS: number, timeoutMessage: string) {
+      if (entries.has(id)) throw new Error("Duplicate pending RPC id");
+      const { promise, resolve, reject } = Promise.withResolvers<T>();
+      const entry: PendingRpcEntry<T, Meta> = {
+        meta,
+        promise,
+        resolve,
+        reject,
+        timer: setTimeout(() => {
+          if (remove(id, entry)) reject(new Error(timeoutMessage));
+        }, timeoutMS),
+      };
+      entries.set(id, entry);
+      return entry;
+    },
+    take(id: string) {
+      return remove(id);
+    },
+    cancel(id: string, error?: Error, expected?: PendingRpcEntry<T, Meta>) {
+      const entry = remove(id, expected);
+      if (entry && error) entry.reject(error);
+    },
+    resolve(id: string, value: T) {
+      remove(id)?.resolve(value);
+    },
+    reject(id: string, error: Error) {
+      remove(id)?.reject(error);
+    },
+    failAll(error: Error) {
+      for (const [id, entry] of [...entries]) {
+        if (remove(id, entry)) entry.reject(error);
+      }
+    },
+  };
+}
 
 // Concrete process boundary to the official generated gRPC client. Vendor
 // protobuf types stay here, never in the Workspace/Attempt domain.

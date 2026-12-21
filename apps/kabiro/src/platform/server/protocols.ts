@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { hashConnectorToken } from "#domain/runtime";
 import { authorizeRuntimeSourceIn } from "../../coding/runtime/api";
 import { runtimeDocumentRequest } from "../../coding/runtime/demand";
 import {
@@ -18,7 +19,13 @@ import { CommandError } from "../../shared/command-error";
 import { appRuntimeOrigin, runtimeAppOriginRoute } from "../../shared/runtime-origins";
 import { requireRuntimeIn } from "../access/authority";
 import type { KabiroApplication } from "./application";
-import { json, protocolFailure, requireKabiroOrigin, wrapProtocolHandler } from "./http";
+import {
+  json,
+  protocolFailure,
+  readBoundedJSON,
+  requireKabiroOrigin,
+  wrapProtocolHandler,
+} from "./http";
 
 export type KabiroProtocolServices = KabiroApplication;
 type AuthSession = NonNullable<Awaited<ReturnType<KabiroApplication["requireSession"]>>>;
@@ -161,6 +168,7 @@ export function createInternalProtocol(services: KabiroApplication) {
     relayModel,
     releaseController,
     runtimeBootstrapEndpoint,
+    runtimeHub,
     substrateBrowsers,
   } = services;
   const routes: ReadonlyArray<
@@ -172,6 +180,33 @@ export function createInternalProtocol(services: KabiroApplication) {
         releaseController
           .credentials(req, m[1] as string)
           .catch(() => new Response(null, { status: 503, headers: NO_STORE })),
+    ],
+    [
+      /^\/internal\/runtime-ready$/,
+      async (req) => {
+        if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
+        const auth = req.headers.get("authorization") ?? "";
+        const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+        if (!token) return json({ error: "Unauthorized" }, 401);
+        const body = await readBoundedJSON(req, { maxBytes: 16 << 10 });
+        if (!body.ok || !body.value || typeof body.value !== "object")
+          return json({ error: "Invalid payload" }, 400);
+        const v = body.value as Record<string, unknown>;
+        const attemptID = typeof v["runtimeAttemptId"] === "string" ? v["runtimeAttemptId"] : "";
+        const actorUID = typeof v["actorUid"] === "string" ? v["actorUid"] : undefined;
+        const listenURL =
+          typeof v["listenUrl"] === "string" && v["listenUrl"] ? v["listenUrl"] : undefined;
+        const ok = await runtimeHub.registerReady(
+          {
+            attemptID,
+            token,
+            ...(actorUID ? { actorUID } : {}),
+            ...(listenURL ? { listenURL } : {}),
+          },
+          hashConnectorToken,
+        );
+        return ok ? json({ ok: true }, 200) : json({ error: "Unauthorized" }, 401);
+      },
     ],
     [
       /^\/internal\/browser-app\/([0-9a-f-]{36})\/([a-z][a-z0-9-]{0,31})(\/.*)?$/,

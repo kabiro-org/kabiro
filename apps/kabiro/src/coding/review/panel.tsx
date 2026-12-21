@@ -81,8 +81,9 @@ export function ReviewPanel(props: {
   );
   const [stageFullscreen, setStageFullscreen] = createSignal(false);
   const [selectedScenario, setSelectedScenario] = createSignal(resetKey(""));
+  let seekSeq = 0;
   const [seekRequest, setSeekRequest] = createSignal<
-    { seconds: number; scroll?: boolean } | undefined
+    { seconds: number; scroll?: boolean; nonce: number } | undefined
   >(undefined);
   let surface: HTMLElement | undefined;
   let stageShell: HTMLDivElement | undefined;
@@ -135,7 +136,7 @@ export function ReviewPanel(props: {
     const a = item.annotation;
     if (a?.source === "recording" && a.recordingId === review.view()?.recording?.id) {
       setChosenStageTab("recording");
-      setSeekRequest({ seconds: a.timestampMs / 1000 });
+      setSeekRequest({ seconds: a.timestampMs / 1000, nonce: ++seekSeq });
     }
     if (item.state === "resolved") {
       setResolvedOpen(true);
@@ -246,7 +247,7 @@ export function ReviewPanel(props: {
         const a = item().annotation;
         if (a?.source !== "recording" || a.recordingId !== review.view()?.recording?.id) return;
         setChosenStageTab("recording");
-        setSeekRequest({ seconds: a.timestampMs / 1000, scroll: true });
+        setSeekRequest({ seconds: a.timestampMs / 1000, scroll: true, nonce: ++seekSeq });
       }}
       onAction={(act, reply) => review.updateFeedback(item(), act, reply)}
     />

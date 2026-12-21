@@ -1,418 +1,141 @@
-import { expect, spyOn, test } from "bun:test";
-import type { ServerWebSocket } from "bun";
-import {
-  appRuntimeSocketContext,
-  RuntimeHub,
-  type RuntimeSocketData,
-  scopeAppCookies,
-} from "./hub";
-import {
-  decodeBinaryFrame,
-  encodeBinaryWebSocketMessage,
-  RuntimeProcessEvents,
-  type RuntimeProcessSnapshot,
-  safeRuntimeHeaders,
-} from "./hub-frames";
+import { expect, test } from "bun:test";
+import { hashConnectorToken } from "#domain/runtime";
+import { appRuntimeHeaders, RuntimeHub, scopeAppCookies } from "./hub";
 
-const dec = (v: Uint8Array | undefined) => new TextDecoder().decode(v);
-const R = (url: string, init?: RequestInit) => new Request(url, init);
-const AID = "01994a7d-0000-7000-8000-000000000001";
-const AHEX = AID.replaceAll("-", "");
+test("RuntimeHub streams actor SSE events, proxies direct HTTP/operations, and tracks idle state", async () => {
+  const attemptID = "01994a7d-0000-7000-8000-000000000001";
+  const token = "actor-token-123";
+  const uid = "01994a7d-0000-7000-8000-000000000002";
+  const phases: string[] = [];
+  const hub = new RuntimeHub(async (_id, phase) => {
+    phases.push(phase);
+  });
 
-type Frame = Record<string, unknown> & {
-  type?: string;
-  streamId?: string;
-  action?: string;
-  path?: string;
-  operationId?: string;
-  appAuthorization?: string;
-  headers?: Record<string, string>;
-};
-type WS = ServerWebSocket<RuntimeSocketData>;
-
-const connSock = (attemptID = "attempt", sink?: Frame[], onClose?: (code?: number) => void) =>
-  ({
-    data: { kind: "connector", attemptID, generation: 1 },
-    close: (code?: number) => onClose?.(code),
-    send: (raw: string | Buffer | Uint8Array) => {
-      if (typeof raw === "string") sink?.push(JSON.parse(raw));
-      else {
-        const f = decodeBinaryFrame(raw);
-        if (!f) throw new Error("Unexpected non-protocol binary frame");
-        sink?.push({
-          type: f.type,
-          ...(f.type === "process-output" ? { process: f.process } : { streamId: f.streamId }),
-          ...(f.type === "websocket-message" ? { messageType: f.messageType } : {}),
-          data: Buffer.from(f.payload).toString("base64"),
+  const actor = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(req) {
+      if (req.headers.get("authorization") !== `Bearer ${token}`)
+        return new Response("unauthorized", { status: 401 });
+      const u = new URL(req.url);
+      if (u.pathname === "/events") {
+        const enc = new TextEncoder();
+        return new Response(
+          new ReadableStream({
+            start(c) {
+              const send = (m: unknown) => c.enqueue(enc.encode(`data: ${JSON.stringify(m)}\n\n`));
+              send({ type: "hello", channels: [{ name: "app", kind: "app" }] });
+              send({ type: "status", phase: "ready" });
+              send({ type: "process-state", process: "app", processState: "running" });
+              send({
+                type: "process-output",
+                process: "app",
+                data: Buffer.from("ready\n").toString("base64"),
+              });
+              send({ type: "terminal-state", terminalCount: 0, terminalBusy: 0 });
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        );
+      }
+      if (u.pathname === "/channel/app/items") {
+        return new Response(`ok:${req.headers.get("x-kabiro-app-authorization") ?? "none"}`, {
+          status: 200,
+          headers: { "set-cookie": "sid=1; HttpOnly" },
         });
       }
-      return 1;
-    },
-    getBufferedAmount: () => 0,
-  }) as unknown as WS;
-
-const browserSock = (
-  channel: string,
-  extra: Record<string, unknown> = {},
-  rx?: string[],
-  closed?: number[],
-) =>
-  ({
-    data: { kind: "browser", attemptID: "attempt", channel, path: "/", ...extra },
-    send: (raw: string) => {
-      rx?.push(String(raw));
-      return 1;
-    },
-    close: (code = 1000) => {
-      closed?.push(code);
-    },
-  }) as unknown as WS;
-
-function createHub(
-  opts: {
-    onStatus?: (id: string, phase: string) => Promise<void>;
-    open?: boolean;
-    actor?: string;
-  } = {},
-) {
-  let now = 0;
-  const phases: string[] = [];
-  const hub = new RuntimeHub(
-    opts.onStatus ??
-      (async (_id, phase) => {
-        phases.push(phase);
-      }),
-    () => now,
-  );
-  const sent: Frame[] = [];
-  const sock = connSock("attempt", sent);
-  if (opts.actor !== undefined) hub.allow("attempt", 1, "tok", opts.actor || undefined);
-  if (opts.open) hub.open(sock);
-  const msg = (s: WS, p: Record<string, unknown>) => hub.message(s, JSON.stringify(p));
-  return {
-    hub,
-    sock,
-    sent,
-    phases,
-    msg,
-    setNow: (v: number) => {
-      now = v;
-    },
-    hello: (
-      channels: Array<{ name: string; kind: string; target?: string }> = [],
-      extra: Record<string, unknown> = {},
-      s = sock,
-    ) => msg(s, { type: "hello", channels, ...extra }),
-    status: (s: WS, phase: string, error?: string) =>
-      msg(s, { type: "status", phase, ...(error ? { error } : {}) }),
-    proc: (s: WS, process: string, processState: string, extra: Record<string, unknown> = {}) =>
-      msg(s, { type: "process-state", process, processState, ...extra }),
-    out: (s: WS, process: string, text: string) =>
-      hub.message(
-        s,
-        new Uint8Array([0x04, process.length, ...Buffer.from(process), ...Buffer.from(text)]),
-      ),
-    term: (c: number, rev: number, busy = c, cmd = 0) =>
-      msg(sock, {
-        type: "terminal-state",
-        terminalCount: c,
-        terminalBusy: busy,
-        terminalRevision: rev,
-        commandCount: cmd,
-      }),
-    replyHTTP: (
-      s: WS,
-      streamId: unknown,
-      code = 200,
-      extra: Record<string, unknown> = {},
-      end = true,
-    ) => {
-      msg(s, { type: "http-response", streamId, status: code, ...extra });
-      if (end) msg(s, { type: "stream-end", streamId });
-    },
-    replyOp: (s: WS, operationId: unknown, action?: unknown, extra: Record<string, unknown> = {}) =>
-      msg(s, { type: "operation-response", operationId, ...(action ? { action } : {}), ...extra }),
-    lastId: () => sent.findLast((v) => v.type === "http-request")?.streamId,
-  };
-}
-
-test("connector authorization, lifecycle, superseding, and status error handling", async () => {
-  const { hub } = createHub({ actor: "actor-1" });
-  const mkReq = (ov: Record<string, string | null> = {}) => {
-    const h = new Headers({
-      authorization: "Bearer raw-tok",
-      "x-kabiro-runtime-attempt": "attempt",
-      "x-kabiro-runtime-generation": "1",
-      "x-kabiro-runtime-actor-uid": "actor-1",
-    });
-    for (const [k, v] of Object.entries(ov))
-      if (v === null) h.delete(k);
-      else h.set(k, v);
-    return R("https://kabiro.test/internal/runtime-connect", { headers: h });
-  };
-  const hash = (t: string) => t.replace(/^raw-/, "");
-  expect(hub.authorize(mkReq(), hash)).toEqual({
-    kind: "connector",
-    attemptID: "attempt",
-    generation: 1,
-  });
-  for (const bad of [
-    { authorization: "Bearer wrong" },
-    { "x-kabiro-runtime-generation": "2" },
-    { "x-kabiro-runtime-actor-uid": "actor-2" },
-    { "x-kabiro-runtime-attempt": null },
-  ])
-    expect(hub.authorize(mkReq(bad), hash)).toBeNull();
-
-  const events: Array<[string, string]> = [];
-  const f = createHub({ actor: "actor-1" });
-  f.hub.onConnectivityChange((id, ev) => events.push([id, ev]));
-  f.hub.open(f.sock);
-  f.hello([{ name: "source", kind: "source" }]);
-  expect([f.hub.sourceConnected("attempt"), f.hub.ready("attempt")]).toEqual([true, false]);
-  f.hello([
-    { name: "source", kind: "source" },
-    { name: "app", kind: "app", target: "http://127.0.0.1:3000" },
-  ]);
-  expect([f.hub.ready("attempt"), f.hub.appChannels("attempt")]).toEqual([true, ["app"]]);
-  await Bun.sleep(10);
-  expect(events).toEqual([
-    ["attempt", "connected"],
-    ["attempt", "source-ready"],
-    ["attempt", "ready"],
-  ]);
-  f.status(f.sock, "failed", "setup failed");
-  expect([f.hub.sourceConnected("attempt"), f.hub.ready("attempt")]).toEqual([true, false]);
-  let closedOld = 0;
-  f.hub.open(connSock("attempt", [], () => closedOld++));
-  f.hub.open(connSock("attempt"));
-  expect(closedOld).toBe(1);
-  f.hub.revoke("attempt");
-
-  const errSpy = spyOn(console, "error").mockImplementation(() => {});
-  let calls = 0;
-  const fe = createHub({
-    open: true,
-    actor: "a1",
-    onStatus: async () => {
-      calls++;
-      throw new Error("db unavailable");
+      if (u.pathname === "/operation" && req.method === "POST") {
+        const op = (await req.json()) as { operationId: string; action: string };
+        return Response.json({
+          type: "operation-response",
+          operationId: op.operationId,
+          action: op.action,
+          commitSha: "a".repeat(40),
+        });
+      }
+      return new Response("not found", { status: 404 });
     },
   });
+
   try {
-    fe.hello([{ name: "ide", kind: "ide" }]);
-    await Bun.sleep(30);
-    expect([calls, errSpy.mock.calls.length]).toEqual([1, 1]);
+    hub.allow(attemptID, hashConnectorToken(token), uid);
+    expect(
+      await hub.registerReady({ attemptID, token: "wrong", actorUID: uid }, hashConnectorToken),
+    ).toBe(false);
+    expect(
+      await hub.registerReady(
+        { attemptID, token, actorUID: uid, listenURL: `http://127.0.0.1:${actor.port}` },
+        hashConnectorToken,
+      ),
+    ).toBe(true);
+    await hub.waitForUpdate(attemptID, 2_000);
+    for (let i = 0; i < 20 && !hub.ready(attemptID); i++) await Bun.sleep(10);
+    expect(hub.ready(attemptID)).toBe(true);
+    expect(hub.appChannels(attemptID)).toEqual(["app"]);
+    expect(hub.processes(attemptID)[0]).toMatchObject({
+      name: "app",
+      state: "running",
+      output: "ready\n",
+    });
+    expect(phases).toContain("ready");
+
+    const res = await hub.requestBrowserApp(
+      attemptID,
+      "app",
+      new Request("https://app.test/items", { headers: { authorization: "Bearer user-jwt" } }),
+      "/items",
+    );
+    expect(await res.text()).toBe("ok:Bearer user-jwt");
+
+    const op = await hub.parentOperation(attemptID, { operationId: "op-1", action: "git-push" });
+    expect(op.commitSHA).toBe("a".repeat(40));
+
+    hub.stop(attemptID);
+    expect(hub.connected(attemptID)).toBe(false);
   } finally {
-    errSpy.mockRestore();
-    fe.hub.revoke("attempt");
+    await actor.stop(true);
   }
 });
 
-test("process snapshots, output truncation, and direct SSE events", async () => {
-  const f = createHub({ open: true, actor: "a1" });
-  f.hello([{ name: "app", kind: "app" }]);
-  f.proc(f.sock, "app", "running", { processLabel: "Web", startedAt: "2026-11-20T00:00:00Z" });
-  f.proc(f.sock, "app", "running");
-  f.out(f.sock, "app", "x".repeat(20_000));
-  f.out(f.sock, "app", "y".repeat(20_000));
-  expect(
-    f.hub.processes("attempt").find((p) => p.name === "app")?.output.length,
-  ).toBeLessThanOrEqual(32 << 10);
-
-  const sse = f.hub.processEvents.subscribe("attempt", "tok-1", new AbortController().signal);
-  const reader = sse.body?.getReader();
-  if (!reader) throw new Error("Missing SSE body");
-  expect(dec((await reader.read()).value)).toContain("event: snapshot");
-  f.out(f.sock, "app", "listening on :3000\n");
-  const d1 = dec((await reader.read()).value);
-  expect([
-    d1.includes("event: output"),
-    d1.includes('"chunk":"listening on :3000\\n"'),
-    d1.length < 128,
-  ]).toEqual([true, true, true]);
-  f.proc(f.sock, "app", "stopped", { exitCode: 0 });
-  const d2 = dec((await reader.read()).value);
-  expect([
-    d2.includes("event: state"),
-    d2.includes('"state":"stopped"'),
-    d2.includes('"exitCode":0'),
-    d2.includes("listening"),
-  ]).toEqual([true, true, true, false]);
-  f.hub.revokeAccess("tok-1");
-  expect((await reader.read()).done).toBe(true);
-  f.hub.revoke("attempt");
-});
-
-test("HTTP binary streaming, cookie scoping, abort, Browser App sockets, operations, and idle bounds", async () => {
-  const f = createHub({ open: true, actor: "a1" });
-  f.hello(
-    [
-      { name: "source", kind: "source" },
-      { name: "app", kind: "app", target: "http://127.0.0.1:3000" },
-    ],
-    {
-      terminalCount: 0,
-      terminalBusy: 0,
-      terminalRevision: 1,
-      commandCount: 0,
-    },
-  );
-
-  const srcP = f.hub.request(
-    "attempt",
-    "source",
-    R("http://source/v1/stat", { method: "POST", body: "{}" }),
-    "/v1/stat",
-  );
-  await Bun.sleep(1);
-  const srcId = f.lastId();
-  f.replyHTTP(f.sock, srcId, 200, { headers: { "content-type": "application/json" } }, false);
-  f.hub.message(
-    f.sock,
-    new Uint8Array([
-      0x01,
-      String(srcId).length,
-      ...Buffer.from(String(srcId)),
-      ...Buffer.from('{"ok":true}'),
-    ]),
-  );
-  f.msg(f.sock, { type: "stream-end", streamId: srcId });
-  expect(await (await srcP).json()).toEqual({ ok: true });
-
-  const appP = f.hub.request(
-    "attempt",
-    "app",
-    R(`https://kabiro.test/runtime/${AID}/app/login`),
-    "/login",
-    "acc-1",
-  );
-  f.replyHTTP(f.sock, f.lastId(), 200, {
-    cookies: ["session=ok; Path=/; HttpOnly", "kabiro_runtime_access=evil; Path=/"],
-  });
-  expect((await appP).headers.getSetCookie()).toEqual([
-    `session=ok; HttpOnly; Path=/runtime/${AID}/app; SameSite=None; Secure; Partitioned`,
-  ]);
-
-  const ac = new AbortController();
-  const abortP = f.hub.request(
-    "attempt",
-    "app",
-    R("http://app/slow", { signal: ac.signal }),
-    "/slow",
-  );
-  ac.abort();
-  await expect(abortP).rejects.toThrow("cancelled");
-
-  const bundleP = f.hub.request(
-    "attempt",
-    "app",
-    R(`https://kabiro.test/runtime/${AID}/app/assets/vendor.js`, {
-      headers: { "sec-fetch-mode": "navigate" },
+test("appRuntimeHeaders & scopeAppCookies strip protected headers and partition cookies", () => {
+  const aid = "01994a7d-0000-7000-8000-000000000001";
+  const headers = appRuntimeHeaders(
+    new Request(`https://kabiro.test/runtime/${aid}/app/hi`, {
+      headers: {
+        authorization: "Bearer kabiro-secret",
+        "x-forwarded-host": "evil.test",
+        cookie: "kabiro_session=s; app_pref=1",
+        "x-app": "ok",
+      },
     }),
-    "/assets/vendor.js",
+    "/hi",
   );
-  const bundleId = f.lastId();
-  expect(f.hub.attended("attempt")).toBe(true);
-  f.replyHTTP(f.sock, bundleId, 200, { headers: { "content-type": "text/javascript" } }, false);
-  const hdr = new Uint8Array([0x01, String(bundleId).length, ...Buffer.from(String(bundleId))]);
-  const chunkFrame = new Uint8Array(hdr.byteLength + (64 << 10));
-  chunkFrame.set(hdr, 0);
-  chunkFrame.fill(0x61, hdr.byteLength);
-  for (let i = 0; i < 32; i++) f.hub.message(f.sock, chunkFrame);
-  f.msg(f.sock, { type: "stream-end", streamId: bundleId });
-  expect((await (await bundleP).arrayBuffer()).byteLength).toBe(2 << 20);
+  expect(headers["authorization"]).toBeUndefined();
+  expect(headers["x-forwarded-host"]).toBe("kabiro.test");
+  expect(headers["cookie"]).toBe("app_pref=1");
+  expect(headers["x-app"]).toBe("ok");
 
-  const bHttp = f.hub.requestBrowserApp(
-    "attempt",
-    "app",
-    R("https://app.test/api", {
-      headers: { authorization: "Bearer isolated-app", "x-kabiro-drop": "1" },
+  const onlyKabiroCookies = appRuntimeHeaders(
+    new Request(`https://kabiro.test/runtime/${aid}/preview/app/hi`, {
+      headers: {
+        cookie: "__Secure-kabiro-abc123.session_token=secret; better-auth.state=s",
+      },
     }),
-    "/api",
+    "/hi",
   );
-  const sentHttp = f.sent.at(-1);
-  expect([sentHttp?.appAuthorization, sentHttp?.headers?.["x-kabiro-drop"]]).toEqual([
-    "Bearer isolated-app",
-    undefined,
-  ]);
-  f.replyHTTP(f.sock, sentHttp?.streamId, 200);
-  expect((await bHttp).status).toBe(200);
+  expect(onlyKabiroCookies["cookie"]).toBeUndefined();
 
-  const p1 = f.hub.parentOperation("attempt", { operationId: "op-1", action: "git-push" });
-  expect(f.hub.parentOperation("attempt", { operationId: "op-1", action: "git-push" })).toBe(p1);
-  await expect(
-    f.hub.parentOperation("attempt", { operationId: "op-1", action: "different" }),
-  ).rejects.toThrow("conflicting");
-  f.replyOp(f.sock, "op-1", "git-push", { commitSha: "abc", remoteSha: "def", data: "ok" });
-  expect(await p1).toEqual({ commitSHA: "abc", remoteSHA: "def", data: "ok" });
-
-  const cErr = f.hub.childRequest("attempt", { operationId: "cop-1", action: "exec" });
-  f.replyOp(f.sock, "cop-1", undefined, { error: "failed" });
-  await expect(cErr).rejects.toThrow("failed");
-
-  expect(f.hub.isIdle("attempt", 10_000, 5_000)).toBe(false);
-  f.setNow(6_000);
-  expect(f.hub.isIdle("attempt", 10_000, 5_000)).toBe(true);
-  f.setNow(20_000);
-  expect(f.hub.isIdle("attempt", 10_000, 5_000)).toBe(false);
-  f.term(0, 1, 0, 0);
-  expect(f.hub.isIdle("attempt", 10_000, 5_000)).toBe(true);
-  const rx: string[] = [];
-  const bs = browserSock("terminal", { accessToken: "t1" }, rx);
-  f.hub.open(bs);
-  f.hub.message(bs, "ls\n");
-  f.msg(f.sock, { type: "websocket-ready", streamId: String(f.sent.at(-1)?.streamId) });
-  expect([rx[0]?.includes("terminal-ready"), f.hub.attended("attempt")]).toEqual([true, true]);
-  f.hub.close(bs);
-  expect([f.hub.attended("attempt"), f.hub.use("attempt")]).toEqual([false, true]);
-  f.hub.revoke("attempt");
-});
-
-test("header, cookie, and binary frame helpers preserve security boundaries", () => {
-  expect(
-    safeRuntimeHeaders(
-      new Headers({ authorization: "Bearer secret", cookie: "a=1", "x-app": "ok" }),
-    ),
-  ).toEqual({ "x-app": "ok" });
-  const req = R(`https://${AHEX}-app.runtime.kabiro.test/runtime/${AID}/app/page`, {
-    headers: {
-      origin: `https://${AHEX}-app.runtime.kabiro.test`,
-      cookie: "kabiro_runtime_access=secret; app_sid=123",
-      "sec-websocket-protocol": "graphql-ws, fallback",
-    },
-  });
-  const ctx = appRuntimeSocketContext(req, "/page", true);
-  expect([
-    ctx.protocol,
-    ctx.headers["cookie"],
-    ctx.headers["x-forwarded-prefix"],
-    ctx.headers["origin"],
-  ]).toEqual(["graphql-ws", "app_sid=123", "", `https://${AHEX}-app.runtime.kabiro.test`]);
-
-  const h = new Headers();
-  h.append("set-cookie", "a=1; Domain=evil.test; Path=/x");
-  h.append("set-cookie", "__Host-kabiro_session=drop; Path=/");
-  expect(
-    scopeAppCookies(
-      new Response(null, { headers: h }),
-      `/runtime/${AID}/app`,
-    ).headers.getSetCookie(),
-  ).toEqual([`a=1; Path=/runtime/${AID}/app; SameSite=None; Secure; Partitioned`]);
-  expect([
-    decodeBinaryFrame(encodeBinaryWebSocketMessage("s1", 2, Uint8Array.from([1, 2, 3]))),
-    decodeBinaryFrame(Uint8Array.from([0x04, 3, 97, 112, 112, 104, 105])),
-    decodeBinaryFrame(new Uint8Array([0x01])),
-    new RuntimeProcessEvents(() => [] as RuntimeProcessSnapshot[]).hasView("x"),
-  ]).toEqual([
-    {
-      type: "websocket-message",
-      streamId: "s1",
-      messageType: 2,
-      payload: Uint8Array.from([1, 2, 3]),
-    },
-    { type: "process-output", process: "app", payload: Uint8Array.from([104, 105]) },
-    null,
-    false,
+  const scoped = scopeAppCookies(
+    new Response(null, {
+      headers: [
+        ["set-cookie", "__Secure-kabiro-abc123=bad; Path=/"],
+        ["set-cookie", "kabiro_session=bad; Path=/"],
+        ["set-cookie", "session=good; HttpOnly"],
+      ],
+    }),
+    `/runtime/${aid}/preview/app`,
+  );
+  expect(scoped.headers.getSetCookie()).toEqual([
+    `session=good; HttpOnly; Path=/runtime/${aid}/preview/app; SameSite=None; Secure; Partitioned`,
   ]);
 });

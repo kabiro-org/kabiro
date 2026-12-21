@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"path/filepath"
 	"time"
@@ -64,9 +65,13 @@ func RunLocalActor(ctx context.Context, cfg LocalActorConfig) error {
 	resp.Assignment.Processes = nil
 	resp.Assignment.Channels = []protocol.Channel{
 		{Name: "ide", Kind: "ide"},
-		{Name: "agent", Kind: "agent"},
 	}
 	resp.Assignment.SetNativeActorUID(cfg.ActorUID)
 	resp.Assignment.SetNativeSource(svc.Handle)
-	return runConnector(ctx, resp.Assignment, resp.Token, nil, nil)
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	return runConnector(ctx, resp.Assignment, resp.Token, listener, nil, "http://"+listener.Addr().String(), nil)
 }

@@ -18,7 +18,6 @@ const isBrowserApp = (f: string) =>
 const allowedPlaywright = new Set(["test/integration/starter-preview-auth.test.ts"]);
 const allowedIntervals = new Set([
   "apps/kabiro/src/app/ui/wait-elapsed.ts",
-  "apps/kabiro/src/coding/runtime/hub-frames.ts",
   "apps/kabiro/src/platform/server/invalidation-hub.ts",
 ]);
 

@@ -178,6 +178,7 @@ export async function kabiroProcess(modelOverrides?: KabiroProcessOverrides) {
       }),
       ...runtimeForgeOverrides,
       ...envOverrides,
+      ...(enableLocalRuntime ? { KABIRO_ALLOW_LOOPBACK_ACTORS: "1" } : {}),
       KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION: nativeConfiguration,
     };
     return {

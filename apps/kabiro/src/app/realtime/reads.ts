@@ -1,7 +1,5 @@
 import {
   type Accessor,
-  action,
-  affects,
   createContext,
   createDeferred,
   createMemo,
@@ -416,13 +414,6 @@ export function createAsyncRead<T, Scope = string>(
     },
   );
 
-  const runReload = action(function* () {
-    initialConsumed = true;
-    setOverride(undefined);
-    affects(resource);
-    yield refresh(resource);
-  });
-
   if (options.readSource) {
     owner?.subscribe(
       () => {
@@ -452,7 +443,10 @@ export function createAsyncRead<T, Scope = string>(
     error: () => (isActive() && matches(resource().scope) ? resource().error : ""),
     loading,
     async reload() {
-      if (!disposed && untrack(targetState).scope !== undefined) await runReload();
+      if (disposed || untrack(targetState).scope === undefined) return;
+      initialConsumed = true;
+      setOverride(undefined);
+      await refresh(resource);
     },
     mutate(next) {
       const cur = untrack(targetState);

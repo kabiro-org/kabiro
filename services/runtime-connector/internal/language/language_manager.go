@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -16,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/gorilla/websocket"
 
@@ -168,32 +170,31 @@ type languageSession struct {
 	stopOnce          sync.Once
 }
 
+var wsUpgrader = websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+
 type Manager struct {
 	ctx        context.Context
 	assignment protocol.Assignment
-	send       func(protocol.Message) error
-	sendBinary protocol.BinarySender
 	mutex      sync.Mutex
-	sessions   map[string]*languageSession
+	sessions   map[*languageSession]*websocket.Conn
 	readers    sync.WaitGroup
 	stopping   bool
 }
 
-func NewManager(ctx context.Context, a protocol.Assignment, send func(protocol.Message) error, sendBinary protocol.BinarySender) *Manager {
-	return &Manager{ctx: ctx, assignment: a, send: send, sendBinary: sendBinary, sessions: map[string]*languageSession{}}
+func NewManager(ctx context.Context, a protocol.Assignment) *Manager {
+	return &Manager{ctx: ctx, assignment: a, sessions: map[*languageSession]*websocket.Conn{}}
 }
 
-func (m *Manager) Attach(msg protocol.Message) bool {
-	parts := strings.Split(strings.TrimPrefix(msg.Path, "/"), "/")
+func (m *Manager) ServeWebSocket(w http.ResponseWriter, r *http.Request, lang, workspaceID string) {
 	ch, ok := m.assignment.Channel("ide")
-	if !ok || ch.Kind != "ide" || msg.StreamID == "" || len(parts) != 2 || languageScripts[parts[0]] == "" || !protocol.IdentityPattern.MatchString(parts[1]) {
-		m.fail(msg.StreamID, "Language tools are unavailable for this Workspace.")
-		return false
+	if !ok || ch.Kind != "ide" || languageScripts[lang] == "" || !protocol.IdentityPattern.MatchString(workspaceID) {
+		http.Error(w, "Language tools are unavailable for this Workspace.", http.StatusForbidden)
+		return
 	}
-	cmd, err := nativeLanguageCommand(m.ctx, m.assignment, NativeToolsRoot, NativeBunRoot, parts[0])
+	cmd, err := nativeLanguageCommand(m.ctx, m.assignment, NativeToolsRoot, NativeBunRoot, lang)
 	if err != nil {
-		m.fail(msg.StreamID, "Language tools are unavailable in this Project.")
-		return false
+		http.Error(w, "Language tools are unavailable in this Project.", http.StatusServiceUnavailable)
+		return
 	}
 	input, err := cmd.StdinPipe()
 	var output io.ReadCloser
@@ -210,76 +211,85 @@ func (m *Manager) Attach(msg protocol.Message) bool {
 		if output != nil {
 			_ = output.Close()
 		}
-		m.fail(msg.StreamID, "Language tools could not start in this Project.")
-		return false
+		http.Error(w, "Language tools could not start in this Project.", http.StatusServiceUnavailable)
+		return
 	}
-	sess := &languageSession{command: cmd, input: input, workspaceID: parts[1], root: m.assignment.WorkspaceFolder, queue: procutil.NewWriteQueue[any](16)}
+	sess := &languageSession{command: cmd, input: input, workspaceID: workspaceID, root: m.assignment.WorkspaceFolder, queue: procutil.NewWriteQueue[any](16)}
 	m.mutex.Lock()
-	if m.stopping || m.ctx.Err() != nil || len(m.sessions) >= 4 || m.sessions[msg.StreamID] != nil {
+	if m.stopping || m.ctx.Err() != nil || len(m.sessions) >= 4 {
 		m.mutex.Unlock()
 		_ = input.Close()
 		_ = output.Close()
 		procutil.StopAssignedProcess(cmd)
 		_ = cmd.Wait()
-		m.fail(msg.StreamID, "Close unused language tools before opening another connection.")
-		return false
+		http.Error(w, "Close unused language tools before opening another connection.", http.StatusTooManyRequests)
+		return
 	}
-	m.sessions[msg.StreamID] = sess
 	m.mutex.Unlock()
-	if m.send(protocol.Message{Type: "websocket-ready", StreamID: msg.StreamID}) != nil {
-		m.Close(msg.StreamID)
-		_ = output.Close()
-		_ = cmd.Wait()
-		return false
-	}
-	m.readers.Go(func() { m.read(msg.StreamID, sess, output) })
-	m.readers.Go(func() { m.writeLoop(msg.StreamID, sess) })
-	return true
-}
 
-func (m *Manager) writeLoop(streamID string, s *languageSession) {
-	for val, ok := s.queue.Pop(); ok; val, ok = s.queue.Pop() {
-		if writeLanguageMessage(s.input, val) != nil {
-			if !s.queue.Closed() {
-				m.fail(streamID, "Language connection is unavailable.")
-				m.Close(streamID)
+	conn, err := wsUpgrader.Upgrade(w, r, nil)
+	if err != nil {
+		_ = input.Close()
+		_ = output.Close()
+		procutil.StopAssignedProcess(cmd)
+		_ = cmd.Wait()
+		return
+	}
+	conn.SetReadLimit(maxLanguageBytes)
+	m.mutex.Lock()
+	if m.stopping || m.ctx.Err() != nil {
+		m.mutex.Unlock()
+		_ = conn.Close()
+		_ = input.Close()
+		_ = output.Close()
+		procutil.StopAssignedProcess(cmd)
+		_ = cmd.Wait()
+		return
+	}
+	m.sessions[sess] = conn
+	m.mutex.Unlock()
+
+	stop := func() { m.closeSession(sess) }
+	defer stop()
+	m.readers.Go(func() { m.read(sess, conn, output) })
+	m.readers.Go(func() { m.writeLoop(sess) })
+	for {
+		mt, body, err := conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		var value map[string]any
+		if len(body) > maxLanguageBytes || mt != websocket.TextMessage || json.Unmarshal(body, &value) != nil || value["jsonrpc"] != "2.0" {
+			return
+		}
+		if value["method"] == "initialize" {
+			params, ok := value["params"].(map[string]any)
+			if !ok {
+				return
 			}
+			rootURI := (&url.URL{Scheme: "kabiro-workspace", Host: sess.workspaceID, Path: "/"}).String()
+			params["processId"], params["rootPath"], params["rootUri"] = nil, sess.root, rootURI
+			params["workspaceFolders"] = []any{map[string]any{"uri": rootURI, "name": "Workspace"}}
+			params["initializationOptions"] = map[string]any{"disableAutomaticTypingAcquisition": true, "tsserver": map[string]any{"useSyntaxServer": "auto"}}
+		}
+		mapped, err := mapLanguageURIs(value, func(raw string) (string, error) { return workspaceToFileURI(sess.workspaceID, sess.root, raw) }, false)
+		if err != nil || sess.queue.Enqueue(mapped) != nil {
 			return
 		}
 	}
 }
 
-func (m *Manager) Write(msg protocol.Message) (bool, error) {
-	m.mutex.Lock()
-	s := m.sessions[msg.StreamID]
-	m.mutex.Unlock()
-	if s == nil {
-		return false, nil
-	}
-	body, err := msg.PayloadBytes()
-	var value map[string]any
-	if err != nil || len(body) > maxLanguageBytes || msg.MessageType != websocket.TextMessage || json.Unmarshal(body, &value) != nil || value["jsonrpc"] != "2.0" {
-		return true, errors.New("invalid language message")
-	}
-	if value["method"] == "initialize" {
-		params, ok := value["params"].(map[string]any)
-		if !ok {
-			return true, errors.New("invalid initialize params")
+func (m *Manager) writeLoop(s *languageSession) {
+	for val, ok := s.queue.Pop(); ok; val, ok = s.queue.Pop() {
+		if writeLanguageMessage(s.input, val) != nil {
+			m.closeSession(s)
+			return
 		}
-		rootURI := (&url.URL{Scheme: "kabiro-workspace", Host: s.workspaceID, Path: "/"}).String()
-		params["processId"], params["rootPath"], params["rootUri"] = nil, s.root, rootURI
-		params["workspaceFolders"] = []any{map[string]any{"uri": rootURI, "name": "Workspace"}}
-		params["initializationOptions"] = map[string]any{"disableAutomaticTypingAcquisition": true, "tsserver": map[string]any{"useSyntaxServer": "auto"}}
 	}
-	mapped, err := mapLanguageURIs(value, func(raw string) (string, error) { return workspaceToFileURI(s.workspaceID, s.root, raw) }, false)
-	if err != nil {
-		return true, err
-	}
-	return true, s.queue.Enqueue(mapped)
 }
 
-func (m *Manager) read(streamID string, s *languageSession, output io.ReadCloser) {
-	defer func() { _ = output.Close(); _ = s.command.Wait(); m.Close(streamID) }()
+func (m *Manager) read(s *languageSession, conn *websocket.Conn, output io.ReadCloser) {
+	defer func() { _ = output.Close(); _ = s.command.Wait(); m.closeSession(s) }()
 	reader := bufio.NewReaderSize(output, 8<<10)
 	for {
 		body, err := readLanguageMessage(reader)
@@ -313,12 +323,14 @@ func (m *Manager) read(streamID string, s *languageSession, output io.ReadCloser
 			}
 		}
 		encoded, err := json.Marshal(mapped)
-		if err != nil || len(encoded) > maxLanguageBytes || m.ctx.Err() != nil || m.sendBinary == nil ||
-			m.sendBinary(protocol.BinaryOpWebSocketMessage, protocol.BinaryFlagWSText, streamID, encoded) != nil {
+		if err != nil || len(encoded) > maxLanguageBytes || m.ctx.Err() != nil {
+			break
+		}
+		_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		if conn.WriteMessage(websocket.TextMessage, encoded) != nil {
 			break
 		}
 	}
-	_ = m.send(protocol.Message{Type: "stream-close", StreamID: streamID})
 }
 
 func (s *languageSession) configuration(params any) []any {
@@ -353,17 +365,13 @@ func (s *languageSession) configuration(params any) []any {
 	return res
 }
 
-func (m *Manager) fail(id, msg string) {
-	_ = m.send(protocol.Message{Type: "stream-error", StreamID: id, Error: msg})
-}
-
-func (m *Manager) Close(id string) bool {
+func (m *Manager) closeSession(s *languageSession) {
 	m.mutex.Lock()
-	s := m.sessions[id]
-	delete(m.sessions, id)
+	conn := m.sessions[s]
+	delete(m.sessions, s)
 	m.mutex.Unlock()
-	if s == nil {
-		return false
+	if conn != nil {
+		_ = conn.Close()
 	}
 	s.stopOnce.Do(func() {
 		if s.queue != nil {
@@ -372,18 +380,15 @@ func (m *Manager) Close(id string) bool {
 		_ = s.input.Close()
 		procutil.StopAssignedProcess(s.command)
 	})
-	return true
 }
 
 func (m *Manager) CloseAll() {
 	m.mutex.Lock()
 	m.stopping = true
-	ids := slices.Collect(maps.Keys(m.sessions))
+	list := slices.Collect(maps.Keys(m.sessions))
 	m.mutex.Unlock()
-	for _, id := range ids {
-		m.Close(id)
+	for _, s := range list {
+		m.closeSession(s)
 	}
 	m.readers.Wait()
 }
-
-func (m *Manager) Reconnect() { m.mutex.Lock(); m.stopping = false; m.mutex.Unlock() }

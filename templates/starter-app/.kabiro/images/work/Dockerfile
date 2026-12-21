@@ -11,3 +11,4 @@ RUN npm ci --no-audit --no-fund \
   && sha256sum package-lock.json | awk '{print $1}' > package-lock.sha256 \
   && rm -rf /home/node/.npm /tmp/*
 WORKDIR /workspace
+USER 0:0

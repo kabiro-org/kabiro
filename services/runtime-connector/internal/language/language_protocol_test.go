@@ -3,8 +3,6 @@ package language
 import (
 	"bufio"
 	"bytes"
-	"context"
-	"encoding/json"
 	"io"
 	"os"
 	"os/exec"
@@ -16,7 +14,6 @@ import (
 	"time"
 
 	"kabiro.dev/services/runtime-connector/internal/procutil"
-	"kabiro.dev/services/runtime-connector/internal/protocol"
 	"kabiro.dev/services/runtime-connector/internal/testutil"
 )
 
@@ -47,34 +44,26 @@ func TestLanguageFramingURIsInitConfigBackpressureAndNativeCommand(t *testing.T)
 	filtered, e3 := mapLanguageURIs([]any{map[string]any{"uri": "file:///etc/passwd"}, map[string]any{"uri": fileURI}}, func(r string) (string, error) { return fileToWorkspaceURI(wsID, root, r) }, true)
 	testutil.Check(t, e1 == nil && e2 == nil && rev == uri && badWS != nil && badFile != nil && e3 == nil && len(filtered.([]any)) == 1, "uris")
 
-	mgr := NewManager(context.Background(), testutil.ValidAssignment(), func(protocol.Message) error { return nil }, nil)
 	tmpRoot := t.TempDir()
 	venv := filepath.Join(tmpRoot, "venv")
 	testutil.Must(t, os.MkdirAll(filepath.Join(venv, "bin"), 0700))
 	testutil.Must(t, os.WriteFile(filepath.Join(venv, "bin/python"), []byte("py"), 0700))
 	in := &noopWC{}
 	sess := &languageSession{input: in, workspaceID: wsID, root: tmpRoot, queue: procutil.NewWriteQueue[any](16), command: &exec.Cmd{Env: procutil.FilterLanguageEnvironment(procutil.AssignedEnvironment(os.Environ(), map[string]string{"VIRTUAL_ENV": venv}))}}
-	mgr.sessions["owned"] = sess
-	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{"rootUri": "file:///etc", "initializationOptions": map[string]any{"evil": true}}})
-	_, err = mgr.Write(protocol.Message{StreamID: "owned", MessageType: 1, RawData: b})
-	queued, _ := sess.queue.Pop()
-	testutil.Must(t, writeLanguageMessage(in, queued))
-	initBody, _ := readLanguageMessage(bufio.NewReader(in))
 	vals := sess.configuration(map[string]any{"items": []any{map[string]any{"section": "python"}, map[string]any{"section": "other"}}})
-	testutil.Check(t, err == nil && !strings.Contains(string(initBody), "evil") && vals[0].(map[string]any)["pythonPath"] == filepath.Join(venv, "bin/python") && vals[1] == nil, "init/config")
+	testutil.Check(t, vals[0].(map[string]any)["pythonPath"] == filepath.Join(venv, "bin/python") && vals[1] == nil, "config")
 
 	pr, pw := io.Pipe()
 	defer pr.Close()
 	started, closed := make(chan struct{}), make(chan struct{})
-	m2 := NewManager(t.Context(), testutil.ValidAssignment(), func(protocol.Message) error { return nil }, nil)
+	m2 := NewManager(t.Context(), testutil.ValidAssignment())
 	s2 := &languageSession{command: exec.Command("unused"), workspaceID: wsID, root: "/workspace", input: &blockedIn{pw, sync.OnceFunc(func() { close(started) }), sync.OnceFunc(func() { close(closed) })}, queue: procutil.NewWriteQueue[any](16)}
-	m2.sessions["owned"] = s2
-	m2.readers.Go(func() { m2.writeLoop("owned", s2) })
+	m2.sessions[s2] = nil
+	m2.readers.Go(func() { m2.writeLoop(s2) })
 	defer m2.CloseAll()
-	_, err = m2.Write(protocol.Message{StreamID: "owned", MessageType: 1, RawData: []byte(`{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"kabiro-workspace://workspace-a/main.ts"}}}`)})
-	testutil.Must(t, err)
+	testutil.Must(t, s2.queue.Enqueue(map[string]any{"jsonrpc": "2.0", "method": "textDocument/didOpen"}))
 	testutil.AwaitSig(t, started, time.Second, "start")
-	m2.Close("owned")
+	m2.closeSession(s2)
 	testutil.AwaitSig(t, closed, time.Second, "close")
 
 	tRoot := t.TempDir()

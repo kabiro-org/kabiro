@@ -1,8 +1,8 @@
 package processes
 
 import (
+	"encoding/base64"
 	"fmt"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,9 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gorilla/websocket"
-
-	"kabiro.dev/services/runtime-connector/internal/control"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 	"kabiro.dev/services/runtime-connector/internal/testutil"
 )
@@ -108,28 +105,20 @@ func TestProcessLifecycleSupervisionDiagnosticsAndOutput(t *testing.T) {
 	var mu sync.Mutex
 	var out, want strings.Builder
 	want.WriteString("buffered\n")
-	srv := testutil.StartWSServer(t, true, func(c *websocket.Conn, _ *http.Request) {
-		for m := (protocol.Message{}); control.ReadMessage(c, &m) == nil; m = (protocol.Message{}) {
-			if m.Type == "process-output" && m.Process == "app" {
-				if raw, e := m.PayloadBytes(); e == nil {
-					mu.Lock()
-					out.Write(raw)
-					mu.Unlock()
-				}
+	mo.Connect(func(m protocol.Message) {
+		if m.Type == "process-output" && m.Process == "app" {
+			if raw, e := base64.StdEncoding.DecodeString(m.Data); e == nil {
+				mu.Lock()
+				out.Write(raw)
+				mu.Unlock()
 			}
 		}
 	})
-	ao.ControlURL = testutil.WSURL(srv)
-	ctrl, err := control.Dial(t.Context(), ao, "tok")
-	testutil.Must(t, err)
-	defer ctrl.Close()
-	mo.Connect(ctrl)
 	for i := range 50 {
 		line := fmt.Sprintf("line-%04d:%s\n", i, strings.Repeat("x", 100))
 		want.WriteString(line)
 		mo.WriteOutput("app", []byte(line))
 	}
-	testutil.WaitUntil(t, 2*time.Second, time.Millisecond, func() bool { mu.Lock(); defer mu.Unlock(); return out.Len() >= want.Len() }, "burst")
 	mu.Lock()
 	got := out.String()
 	mu.Unlock()
