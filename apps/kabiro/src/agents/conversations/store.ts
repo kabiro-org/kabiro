@@ -1,14 +1,15 @@
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { resolveInboxItemsIn, upsertInboxItemsIn } from "#db/inbox";
 import { conversationInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import { conversationEntry, ticket, ticketConversation } from "#db/schema";
-import type {
-  ConversationMode,
-  NonTicketConversationSpace,
-  sourceCitationInput,
+import {
+  type ConversationMode,
+  type ConversationSessionSummary,
+  type sourceCitationInput,
+  unansweredClarification,
 } from "#domain/conversation";
 import type { JsonObject } from "#domain/schema-primitives";
 import { mentionedPeople } from "#domain/ticket";
@@ -21,7 +22,8 @@ export type ConversationRow = {
   id: string;
   projectId: string;
   ticketId: string | null;
-  space: NonTicketConversationSpace;
+  title: string;
+  settledAt: Date | null;
   mode: ConversationMode;
   version: number;
 };
@@ -40,13 +42,13 @@ export type ConversationEntry = {
   requirementRevisionId: string | null;
   createdAt: string;
 };
-export type WorkerGateKind = "needs-reply" | "ready-for-review" | "blocked" | "delivered";
 
 const conversationFields = {
   id: ticketConversation.id,
   projectId: ticketConversation.projectId,
   ticketId: ticketConversation.ticketId,
-  space: ticketConversation.space,
+  title: ticketConversation.title,
+  settledAt: ticketConversation.settledAt,
   mode: ticketConversation.mode,
   version: ticketConversation.version,
 };
@@ -64,24 +66,40 @@ const entryFields = {
   createdAt: conversationEntry.createdAt,
 };
 
-const resolveSpace = (ticketID: string | undefined, space?: NonTicketConversationSpace) =>
-  ticketID ? "project" : (space ?? "project");
+const deriveSessionTitle = (raw: string): string => {
+  const clean = raw
+    .replace(/\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/[`*_#>]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!clean) return "";
+  return clean.length <= 68 ? clean : `${clean.slice(0, 65).trimEnd()}…`;
+};
+
 const conversationScopeWhere = (
   projectID: string,
   ticketID: string | undefined,
   userID: string,
-  space: NonTicketConversationSpace,
+  conversationID?: string,
 ) =>
-  and(
-    eq(ticketConversation.projectId, projectID),
-    ticketID
-      ? eq(ticketConversation.ticketId, ticketID)
-      : and(
-          isNull(ticketConversation.ticketId),
-          eq(ticketConversation.createdBy, userID),
-          eq(ticketConversation.space, space),
-        ),
-  );
+  conversationID
+    ? and(
+        eq(ticketConversation.id, conversationID),
+        eq(ticketConversation.projectId, projectID),
+        ticketID
+          ? eq(ticketConversation.ticketId, ticketID)
+          : and(isNull(ticketConversation.ticketId), eq(ticketConversation.createdBy, userID)),
+      )
+    : and(
+        eq(ticketConversation.projectId, projectID),
+        ticketID
+          ? eq(ticketConversation.ticketId, ticketID)
+          : and(
+              isNull(ticketConversation.ticketId),
+              eq(ticketConversation.createdBy, userID),
+              isNull(ticketConversation.settledAt),
+            ),
+      );
 const notifyConv = (
   db: DbExecutor,
   row: { projectId: string; ticketId: string | null; createdBy: string },
@@ -101,9 +119,8 @@ export async function ensureConversationIn(
   projectID: string,
   ticketID: string | undefined,
   userID: string,
-  space?: NonTicketConversationSpace,
+  options?: { conversationID?: string | undefined; createNew?: boolean | undefined },
 ): Promise<ConversationRow> {
-  const resolvedSpace = resolveSpace(ticketID, space);
   let hasImplementation = false;
   if (ticketID) {
     const [row] = await db
@@ -128,17 +145,21 @@ export async function ensureConversationIn(
     db
       .select(conversationFields)
       .from(ticketConversation)
-      .where(conversationScopeWhere(projectID, ticketID, userID, resolvedSpace))
+      .where(conversationScopeWhere(projectID, ticketID, userID, options?.conversationID))
+      .orderBy(desc(ticketConversation.updatedAt))
       .limit(1);
-  const [existing] = await selectOne();
-  if (existing) return existing;
+  if (!options?.createNew || ticketID || options?.conversationID) {
+    const [existing] = await selectOne();
+    if (existing) return existing;
+    if (options?.conversationID && !options.createNew)
+      throw new CommandError("not-found", "Conversation session not found");
+  }
   const [created] = await db
     .insert(ticketConversation)
     .values({
-      id: crypto.randomUUID(),
+      id: options?.conversationID ?? crypto.randomUUID(),
       projectId: projectID,
       ticketId: ticketID ?? null,
-      space: resolvedSpace,
       createdBy: userID,
       mode: hasImplementation ? "build" : "plan",
     })
@@ -211,6 +232,8 @@ export async function appendConversationEntry(
     .select({
       projectId: ticketConversation.projectId,
       ticketId: ticketConversation.ticketId,
+      title: ticketConversation.title,
+      settledAt: ticketConversation.settledAt,
       createdBy: ticketConversation.createdBy,
     })
     .from(ticketConversation)
@@ -246,7 +269,19 @@ export async function appendConversationEntry(
     created = row as typeof conversationEntry.$inferSelect | undefined;
   }
   if (!created) throw new Error("Conversation Entry could not be created");
-  if (conv) await syncEntrySideEffects(db, conversationID, conv, entry, created.id, devOnly);
+  if (conv) {
+    const nextTitle =
+      !conv.title && entry.kind === "user-message" ? deriveSessionTitle(entry.body) : undefined;
+    await db
+      .update(ticketConversation)
+      .set({
+        updatedAt: new Date(),
+        ...(nextTitle ? { title: nextTitle } : {}),
+        ...(conv.settledAt && entry.kind === "user-message" ? { settledAt: null } : {}),
+      })
+      .where(eq(ticketConversation.id, conversationID));
+    await syncEntrySideEffects(db, conversationID, conv, entry, created.id, devOnly);
+  }
   return { ...created, createdAt: created.createdAt.toISOString() };
 }
 
@@ -255,15 +290,124 @@ export const findConversation = async (
   projectID: string,
   ticketID: string | undefined,
   userID: string,
-  space?: NonTicketConversationSpace,
+  conversationID?: string,
 ): Promise<ConversationRow | undefined> =>
   (
     await database.db
       .select(conversationFields)
       .from(ticketConversation)
-      .where(conversationScopeWhere(projectID, ticketID, userID, resolveSpace(ticketID, space)))
+      .where(conversationScopeWhere(projectID, ticketID, userID, conversationID))
+      .orderBy(desc(ticketConversation.updatedAt))
       .limit(1)
   )[0];
+
+export async function listProjectConversations(
+  database: Database,
+  projectID: string,
+  userID: string,
+  isRunning: (conversationId: string) => boolean,
+): Promise<ConversationSessionSummary[]> {
+  await projectAuthorityIn(database.db, userID, projectID);
+  const rows = await database.db
+    .select({
+      id: ticketConversation.id,
+      projectId: ticketConversation.projectId,
+      ticketId: ticketConversation.ticketId,
+      title: ticketConversation.title,
+      settledAt: ticketConversation.settledAt,
+      updatedAt: ticketConversation.updatedAt,
+    })
+    .from(ticketConversation)
+    .where(
+      and(
+        eq(ticketConversation.projectId, projectID),
+        isNull(ticketConversation.ticketId),
+        eq(ticketConversation.createdBy, userID),
+      ),
+    )
+    .orderBy(desc(ticketConversation.updatedAt))
+    .limit(40);
+  if (!rows.length) return [];
+  const ids = rows.map((r) => r.id);
+  const ranked = database.db
+    .select({
+      id: conversationEntry.id,
+      conversationId: conversationEntry.conversationId,
+      ordinal: conversationEntry.ordinal,
+      kind: conversationEntry.kind,
+      body: conversationEntry.body,
+      inReplyToEntryId: conversationEntry.inReplyToEntryId,
+      rn: sql<number>`ROW_NUMBER() OVER (PARTITION BY ${conversationEntry.conversationId} ORDER BY ${conversationEntry.ordinal} DESC)`.as(
+        "rn",
+      ),
+    })
+    .from(conversationEntry)
+    .where(inArray(conversationEntry.conversationId, ids))
+    .as("ranked");
+  const recentEntries = await database.db
+    .select({
+      id: ranked.id,
+      conversationId: ranked.conversationId,
+      ordinal: ranked.ordinal,
+      kind: ranked.kind,
+      body: ranked.body,
+      inReplyToEntryId: ranked.inReplyToEntryId,
+    })
+    .from(ranked)
+    .where(sql`${ranked.rn} <= 16`)
+    .orderBy(desc(ranked.ordinal));
+  const byConv = new Map<string, typeof recentEntries>();
+  for (const entry of recentEntries) {
+    const list = byConv.get(entry.conversationId);
+    if (list) list.push(entry);
+    else byConv.set(entry.conversationId, [entry]);
+  }
+  return rows.map((row): ConversationSessionSummary => {
+    const list = (byConv.get(row.id) ?? []).toReversed();
+    const last = list.at(-1);
+    const firstUser = list.find((e) => e.kind === "user-message");
+    const pending = unansweredClarification(list);
+    return {
+      id: row.id,
+      projectId: row.projectId,
+      title: row.title.trim() || (firstUser ? deriveSessionTitle(firstUser.body) : ""),
+      preview: last?.body.replace(/\s+/g, " ").trim().slice(0, 140) ?? "",
+      settledAt: row.settledAt ? row.settledAt.toISOString() : null,
+      updatedAt: row.updatedAt.toISOString(),
+      running: isRunning(row.id),
+      needsReply: Boolean(pending),
+    };
+  });
+}
+
+export async function settleConversation(
+  database: Database,
+  projectID: string,
+  conversationID: string,
+  userID: string,
+  settled: boolean,
+): Promise<void> {
+  await projectAuthorityIn(database.db, userID, projectID);
+  const [updated] = await database.db
+    .update(ticketConversation)
+    .set({ settledAt: settled ? new Date() : null, updatedAt: new Date() })
+    .where(
+      and(
+        eq(ticketConversation.id, conversationID),
+        eq(ticketConversation.projectId, projectID),
+        eq(ticketConversation.createdBy, userID),
+        isNull(ticketConversation.ticketId),
+      ),
+    )
+    .returning({
+      id: ticketConversation.id,
+      projectId: ticketConversation.projectId,
+      ticketId: ticketConversation.ticketId,
+      createdBy: ticketConversation.createdBy,
+    });
+  if (!updated) throw new CommandError("not-found", "Session not found");
+  await notifyConv(database.db, updated, userID);
+}
 
 export const readConversation = async (
   db: DbExecutor,
@@ -305,97 +449,4 @@ export function shortTicketRef(ticketID: string): string {
     .slice(0, 6)
     .toUpperCase();
   return clean ? `TCK-${clean}` : "TCK";
-}
-
-/** Persists an idempotent Chief-of-Staff broadcast message into the project's Orchestrator conversation(s). */
-export async function broadcastWorkerGateIn(
-  db: DbExecutor,
-  input: {
-    projectId: string;
-    ticketId: string;
-    gate: WorkerGateKind;
-    gateKey: string;
-    summary?: string | undefined;
-    userId?: string | undefined;
-  },
-): Promise<void> {
-  const [ticketRow] = await db
-    .select({
-      title: ticket.title,
-      responsibleUserId: ticket.responsibleUserId,
-      createdBy: ticket.createdBy,
-    })
-    .from(ticket)
-    .where(and(eq(ticket.id, input.ticketId), eq(ticket.projectId, input.projectId)))
-    .limit(1);
-  const title = ticketRow?.title?.trim() || "Ticket";
-  const detail = input.summary?.trim();
-  const cleanDetail =
-    detail && detail.toLowerCase() !== title.toLowerCase() && detail.length <= 160
-      ? detail.replace(/[.!?]+$/, "")
-      : undefined;
-  const body = cleanDetail ? `${title}: ${cleanDetail}` : title;
-
-  let conversations = await db
-    .select({
-      id: ticketConversation.id,
-      mode: ticketConversation.mode,
-      createdBy: ticketConversation.createdBy,
-    })
-    .from(ticketConversation)
-    .where(
-      and(
-        eq(ticketConversation.projectId, input.projectId),
-        isNull(ticketConversation.ticketId),
-        eq(ticketConversation.space, "project"),
-        ...(input.userId ? [eq(ticketConversation.createdBy, input.userId)] : []),
-      ),
-    );
-  if (!conversations.length) {
-    const fallbackUserId = input.userId ?? ticketRow?.responsibleUserId ?? ticketRow?.createdBy;
-    if (fallbackUserId) {
-      try {
-        const ensured = await ensureConversationIn(
-          db,
-          input.projectId,
-          undefined,
-          fallbackUserId,
-          "project",
-        );
-        conversations = [{ id: ensured.id, mode: ensured.mode, createdBy: fallbackUserId }];
-      } catch {}
-    }
-  }
-  const workerBroadcast = {
-    ticketId: input.ticketId,
-    gate: input.gate,
-    gateKey: input.gateKey,
-    summary: cleanDetail ?? title,
-  };
-  for (const conv of conversations) {
-    const [existing] = await db
-      .select({ id: conversationEntry.id })
-      .from(conversationEntry)
-      .where(
-        and(
-          eq(conversationEntry.conversationId, conv.id),
-          eq(
-            sql<string>`${conversationEntry.payload}->'workerBroadcast'->>'gateKey'`,
-            input.gateKey,
-          ),
-        ),
-      )
-      .limit(1);
-    if (existing) continue;
-    await appendConversationEntry(db, conv.id, {
-      kind: "agent-message",
-      actor: "project-agent",
-      mode: conv.mode,
-      body,
-      payload: { workerBroadcast },
-      citations: [],
-      inReplyToEntryId: null,
-      requirementRevisionId: null,
-    });
-  }
 }

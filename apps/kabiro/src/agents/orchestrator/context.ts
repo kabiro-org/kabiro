@@ -23,7 +23,6 @@ const CONTENT_KEYS = [
   "roundId",
   "roundIndex",
   "kabiroAction",
-  "workerBroadcast",
   "studioFocus",
 ] as const;
 
@@ -60,10 +59,6 @@ export function buildProjectModelContext(input: {
   const core = new Set([
     ...decisions.map((e) => e.id),
     ...earlier.filter((e) => replyIds.has(e.id)).map((e) => e.id),
-    ...earlier
-      .filter((e) => e.payload["workerBroadcast"] !== undefined)
-      .slice(-4)
-      .map((e) => e.id),
     ...[
       earlier.findLast((e) => e.kind === "question"),
       earlier.findLast((e) => e.payload["requirement"]),

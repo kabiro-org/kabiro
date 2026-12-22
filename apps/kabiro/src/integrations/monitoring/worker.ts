@@ -6,7 +6,7 @@ import { monitoringIncident } from "#db/schema";
 import { insertInitialTicketIn } from "#db/ticket-authoring";
 import { requirementDigest } from "#domain/digests";
 import { canonicalRequirementContent } from "#domain/requirement";
-import { broadcastWorkerGateIn, ensureConversationIn } from "../../agents/conversations/api";
+import { ensureConversationIn } from "../../agents/conversations/api";
 import {
   createDefaultModelConnections,
   type createModelConnections,
@@ -173,13 +173,6 @@ export function createMonitoringWorker(
           },
         });
         await ensureConversationIn(db, inc.projectId, ticketId, userId);
-        await broadcastWorkerGateIn(db, {
-          projectId: inc.projectId,
-          ticketId,
-          gate: "needs-reply",
-          gateKey: `monitoring-prepared:${inc.id}`,
-          summary: res.title,
-        });
       }
       const patch =
         res.outcome === "fix" || res.outcome === "ticket"

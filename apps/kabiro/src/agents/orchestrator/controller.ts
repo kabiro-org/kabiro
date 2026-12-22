@@ -5,7 +5,6 @@ import { conversationEntry, project, ticket, ticketConversation, ticketRevision 
 import {
   type InterviewAnswer,
   interviewQuestionInput,
-  type NonTicketConversationSpace,
   normalizeInterviewAnswer,
   type PlanningIntent,
   type ProjectAgentProgress,
@@ -30,8 +29,10 @@ import {
   type ConversationRow,
   ensureConversationIn,
   findConversation,
+  listProjectConversations,
   readConversation,
   readConversationEntries,
+  settleConversation,
 } from "../conversations/api";
 import {
   createDefaultModelConnections,
@@ -66,9 +67,10 @@ export type ProjectMessageInput = {
   commandId: string;
   text: string;
   ticketId?: string | undefined;
+  conversationId?: string | undefined;
+  createNew?: boolean | undefined;
   intent?: PlanningIntent | undefined;
   observer?: ProjectResponseObserver | undefined;
-  space?: NonTicketConversationSpace | undefined;
   studioFocus?: StudioFocus | undefined;
   locale?: ResponseLocale | undefined;
 };
@@ -79,7 +81,8 @@ export type ProjectAnswerInput = {
   questionEntryId: string;
   answer: InterviewAnswer;
   ticketId?: string | undefined;
-  space?: NonTicketConversationSpace | undefined;
+  conversationId?: string | undefined;
+  observer?: ProjectResponseObserver | undefined;
   locale?: ResponseLocale | undefined;
 };
 export type ProjectTurnScopeInput = {
@@ -87,7 +90,7 @@ export type ProjectTurnScopeInput = {
   userId: string;
   turnId: string;
   ticketId?: string | undefined;
-  space?: NonTicketConversationSpace | undefined;
+  conversationId?: string | undefined;
 };
 export type ProjectObserveInput = ProjectTurnScopeInput & {
   observer: ProjectResponseObserver;
@@ -410,7 +413,7 @@ export function createProjectAgentController(
       request.projectId,
       request.ticketId ?? undefined,
       request.createdBy,
-      request.space,
+      { conversationID: request.conversationId, createNew: request.createNew },
     );
     if (current.mode === "build")
       throw new CommandError("conflict", "Build messages belong to the Change Agent");
@@ -421,9 +424,7 @@ export function createProjectAgentController(
     const command: ProjectTurnCommand = { ...request, conversationId: current.id };
     if (
       command.kind === "project-message" &&
-      (command.intent === "full-planning" ||
-        command.intent === "technical-planning" ||
-        Boolean(command.sourceCommit))
+      (command.intent === "technical-planning" || Boolean(command.sourceCommit))
     ) {
       await projectDevelopmentAuthorityIn(tx, command.createdBy, command.projectId);
       if (!command.ticketId || !command.sourceCommit || current.mode !== "plan")
@@ -505,6 +506,8 @@ export function createProjectAgentController(
       ...current,
       version: Number(current.version),
       ticketId: current.ticketId ?? undefined,
+      title: current.title || undefined,
+      settledAt: current.settledAt ? current.settledAt.toISOString() : null,
       entries: filterVisibleEntries(history, developer).map((entry) => ({
         ...entry,
         ordinal: Number(entry.ordinal),
@@ -583,15 +586,13 @@ export function createProjectAgentController(
       return view(await readConversation(database.db, running.conversationId), userID);
     }
 
-    const busy = activeRuns
-      .all()
-      .some(
-        (r) =>
-          r.projectId === request.projectId &&
-          (request.ticketId !== null
-            ? r.ticketId === request.ticketId
-            : r.ticketId === null && r.userId === request.createdBy),
-      );
+    const busy = activeRuns.all().some((r) => {
+      if (r.projectId !== request.projectId) return false;
+      if (request.ticketId !== null) return r.ticketId === request.ticketId;
+      if (request.conversationId) return r.conversationId === request.conversationId;
+      if (request.createNew) return false;
+      return r.ticketId === null && r.userId === request.createdBy;
+    });
     if (busy)
       throw new CommandError("conflict", "Another turn is already active for this conversation");
 
@@ -611,7 +612,7 @@ export function createProjectAgentController(
       input.projectId,
       input.ticketId,
       input.userId,
-      input.space,
+      input.conversationId,
     );
     if (!root) throw new CommandError("not-found", "Conversation not found");
     const run = activeRuns.get(input.turnId);
@@ -657,7 +658,7 @@ export function createProjectAgentController(
 
   async function resolveMessageSourceCommit(input: ProjectMessageInput) {
     const { projectId, ticketId, userId, intent } = input;
-    if (intent === "full-planning" || intent === "technical-planning") {
+    if (intent === "technical-planning") {
       await projectDevelopmentAuthorityIn(database.db, userId, projectId);
       if (!knowledge)
         throw new CommandError("unavailable", "Project code research is unavailable.");
@@ -742,11 +743,19 @@ export function createProjectAgentController(
       projectID: string,
       ticketID: string | undefined,
       userID: string,
-      space?: NonTicketConversationSpace,
+      conversationID?: string,
     ) {
       await projectAuthorityIn(database.db, userID, projectID);
-      const root = await findConversation(database, projectID, ticketID, userID, space);
+      const root = await findConversation(database, projectID, ticketID, userID, conversationID);
       return root ? view(root, userID) : null;
+    },
+    listSessions(projectID: string, userID: string) {
+      return listProjectConversations(database, projectID, userID, (id) =>
+        Boolean(activeRuns.byConversation(id)),
+      );
+    },
+    settleSession(projectID: string, conversationID: string, userID: string, settled: boolean) {
+      return settleConversation(database, projectID, conversationID, userID, settled);
     },
     async message(input: ProjectMessageInput) {
       const sourceCommit = activeRuns.byCommand(input.commandId)
@@ -758,9 +767,10 @@ export function createProjectAgentController(
           commandId: input.commandId,
           projectId: input.projectId,
           ticketId: input.ticketId ?? null,
+          ...(input.conversationId && { conversationId: input.conversationId }),
+          ...(input.createNew && { createNew: true }),
           createdBy: input.userId,
           text: input.text,
-          ...(input.space && { space: input.space }),
           ...(input.studioFocus && { studioFocus: input.studioFocus }),
           ...(input.intent && { intent: input.intent }),
           ...(sourceCommit && { sourceCommit }),
@@ -788,14 +798,25 @@ export function createProjectAgentController(
             commandId: input.commandId,
             projectId: input.projectId,
             ticketId: input.ticketId ?? null,
+            ...(input.conversationId && { conversationId: input.conversationId }),
             createdBy: input.userId,
             questionEntryId: input.questionEntryId,
             answer: input.answer,
-            ...(input.space && { space: input.space }),
             ...(input.locale && { locale: input.locale }),
           },
           input.userId,
+          input.observer,
         ),
+      );
+    },
+    streamAnswer(
+      userId: string,
+      projectId: string,
+      input: Omit<ProjectAnswerInput, "projectId" | "userId" | "observer">,
+      signal: AbortSignal,
+    ) {
+      return streamConversation(userId, projectId, signal, (observer) =>
+        this.answer({ ...input, projectId, userId, observer }),
       );
     },
     async observe(input: ProjectObserveInput) {

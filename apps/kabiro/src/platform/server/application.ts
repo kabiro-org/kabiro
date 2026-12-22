@@ -491,8 +491,6 @@ async function createKabiroCore() {
     trash: ticketTrash,
     delivery: deliveryController,
     agent: agentController,
-    continuePlanning: (tx, input) => projectAgentController.admitTechnicalIn(tx, input),
-    planning: projectAgentController,
   });
   const planningService = createPlanningService(database);
   const requireSession = (request: Request) => kabiroAuth.session(request);

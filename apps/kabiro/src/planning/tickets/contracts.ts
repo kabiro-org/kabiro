@@ -8,7 +8,6 @@ export type RequirementProposal = {
   id: string;
   ticket: { title: string; description: string };
   requirement: RequirementContent;
-  fullPlanning?: boolean | undefined;
   base: { version: number; revisionId: string | null };
 };
 
@@ -26,6 +25,7 @@ const personalTicketDraftSchema = z.object({
   title: z.string().max(200),
   description: z.string().max(10_000),
   stage: z.enum(["inbox", "ready"]).optional(),
+  conversationId: z.uuid().optional(),
   attachmentSequence: z.number().int().nonnegative().optional(),
 });
 export type PersonalTicketDraft = z.infer<typeof personalTicketDraftSchema>;

@@ -16,6 +16,7 @@ const ticketMutation = { projectId: z.uuid(), ticketId: z.uuid(), expectedVersio
 export const createTicketInput = z.strictObject({
   ...ticketBase,
   state: z.enum(["inbox", "ready"]).optional(),
+  conversationId: z.uuid().optional(),
 });
 
 export const projectBackgroundInput = z.strictObject({

@@ -11,11 +11,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import type {
-  ConversationMode,
-  NonTicketConversationSpace,
-  SourceCitation,
-} from "#domain/conversation";
+import type { ConversationMode, SourceCitation } from "#domain/conversation";
 import type { JsonObject } from "#domain/schema-primitives";
 import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
@@ -33,8 +29,9 @@ export const ticketConversation = kabiroSchema.table(
     projectId: uuid("project_id")
       .notNull()
       .references(() => project.id, { onDelete: "cascade" }),
-    ticketId: uuid("ticket_id").references(() => ticket.id, { onDelete: "restrict" }),
-    space: text("space").$type<NonTicketConversationSpace>().default("project").notNull(),
+    ticketId: uuid("ticket_id").references(() => ticket.id, { onDelete: "cascade" }),
+    title: text("title").default("").notNull(),
+    settledAt: timestamp("settled_at", { withTimezone: true }),
     mode: text("mode").$type<ConversationMode>().default("plan").notNull(),
     version: bigint("version", { mode: "number" }).default(1).notNull(),
     createdBy: uuid("created_by")
@@ -44,8 +41,8 @@ export const ticketConversation = kabiroSchema.table(
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t): PgTableExtraConfigValue[] => [
-    uniqueIndex("ticket_conversation_project_draft_uidx")
-      .on(t.projectId, t.createdBy, t.space)
+    index("ticket_conversation_project_user_idx")
+      .on(t.projectId, t.createdBy, t.updatedAt)
       .where(sql`${t.ticketId} IS NULL`),
     uniqueIndex("ticket_conversation_ticket_uidx")
       .on(t.ticketId)
@@ -94,7 +91,7 @@ export const conversationEntry = kabiroSchema.table(
       columns: [t.inReplyToEntryId],
       foreignColumns: [conversationEntry.id],
       name: "conversation_entry_in_reply_to_entry_id_fkey",
-    }).onDelete("restrict"),
+    }).onDelete("set null"),
     unique("conversation_entry_conversation_id_ordinal_key").on(t.conversationId, t.ordinal),
   ],
 );

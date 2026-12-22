@@ -26,7 +26,6 @@ import {
 } from "#domain/requirement";
 import type { implementationInput } from "#domain/ticket";
 import type { createAgentController } from "../../agents/agent/api";
-import type { createProjectAgentController } from "../../agents/orchestrator/api";
 import type { createDeliveryController } from "../../coding/delivery/controller";
 import {
   projectAccessIn,
@@ -115,17 +114,13 @@ type LockedTicket = {
   approvedRevisionID: string | null;
 };
 
-type ContinuePlanningFn = ReturnType<typeof createProjectAgentController>["admitTechnicalIn"];
-
 async function verifyProposalEntryIn(
   tx: DbExecutor,
   ticketID: string,
   userID: string,
   ticket: LockedTicket,
   proposalEntryId: string,
-  completeSuccess: boolean,
-  hasContinuePlanning: boolean,
-): Promise<{ fullPlanningSource?: string }> {
+): Promise<void> {
   if (ticket.approvedRevisionID)
     throw new CommandError("conflict", "These requirements already have implementation scope");
   const newerEntry = alias(conversationEntry, "newer_entry");
@@ -158,18 +153,6 @@ async function verifyProposalEntryIn(
   const payload = entry?.payload;
   if (payload?.["visibility"] === "developer")
     await projectDevelopmentAuthorityIn(tx, userID, ticket.projectID);
-  const fullPlanning = payload?.["fullPlanning"] === true;
-  const fullPlanningSource = fullPlanning
-    ? z
-        .string()
-        .regex(/^[a-f0-9]{40}$/)
-        .parse(payload["sourceCommit"])
-    : undefined;
-  if (fullPlanning && (!completeSuccess || !hasContinuePlanning))
-    throw new CommandError(
-      "conflict",
-      "Complete the product specification before continuing Technical Planning.",
-    );
   const proposal = proposedDocument.safeParse(payload);
   if (
     !proposal.success ||
@@ -180,9 +163,6 @@ async function verifyProposalEntryIn(
       "conflict",
       "The Ticket changed. Elaborate the proposal against your current text.",
     );
-  return {
-    ...(fullPlanningSource ? { fullPlanningSource } : {}),
-  };
 }
 
 async function syncTicketAttachmentsIn(
@@ -299,8 +279,6 @@ export function createTicketService(options: {
   trash?: Pick<ReturnType<typeof createTicketTrashController>, "trash" | "restore">;
   delivery?: Pick<ReturnType<typeof createDeliveryController>, "start">;
   agent?: Pick<ReturnType<typeof createAgentController>, "admitStartIn">;
-  continuePlanning?: ContinuePlanningFn;
-  planning?: Pick<ReturnType<typeof createProjectAgentController>, "dispatchTurn">;
 }) {
   const db = options.database.db;
   const requireTicketDevelopment = async (userID: string, ticketID: string) => {
@@ -562,7 +540,6 @@ export function createTicketService(options: {
             ? canonicalRequirementContent(complete.data)
             : JSON.stringify(input.requirement);
       let saved: { id: string; ticketVersion: number; requirementRevisionId: string | null };
-      let admittedTurn: Awaited<ReturnType<ContinuePlanningFn>> | undefined;
       try {
         saved = await db.transaction(async (tx) => {
           const [ticket] = await tx
@@ -589,17 +566,8 @@ export function createTicketService(options: {
             );
           if (ticket.state === "cancelled")
             throw new CommandError("conflict", "Restore the Ticket before editing");
-          const planning = input.proposalEntryId
-            ? await verifyProposalEntryIn(
-                tx,
-                ticketID,
-                userID,
-                ticket,
-                input.proposalEntryId,
-                complete.success,
-                Boolean(options.continuePlanning),
-              )
-            : {};
+          if (input.proposalEntryId)
+            await verifyProposalEntryIn(tx, ticketID, userID, ticket, input.proposalEntryId);
           const revisionID = await writeDocumentSaveIn(
             tx,
             ticketID,
@@ -610,14 +578,6 @@ export function createTicketService(options: {
             complete.success,
           );
           const saveID = crypto.randomUUID();
-          if (planning.fullPlanningSource && revisionID && options.continuePlanning)
-            admittedTurn = await options.continuePlanning(tx, {
-              commandID: saveID,
-              projectID: ticket.projectID,
-              ticketID,
-              userID,
-              sourceCommit: planning.fullPlanningSource,
-            });
           return {
             id: saveID,
             ticketVersion: ticket.version + 1,
@@ -632,7 +592,6 @@ export function createTicketService(options: {
           );
         throw cause;
       }
-      if (admittedTurn && !admittedTurn.replayed) options.planning?.dispatchTurn(admittedTurn.turn);
       return saved;
     },
 

@@ -9,7 +9,6 @@ import {
 import type { ForgeRepository } from "#forge/contracts";
 import type { createForgejoClient } from "#forge/forge";
 import { activeRuns } from "../../agents/active-runs";
-import { broadcastWorkerGateIn } from "../../agents/conversations/api";
 import { reportFailure } from "../../platform/server/failure-log";
 import { createWorkWatch, runBounded } from "../../shared/run-bounded";
 import {
@@ -299,19 +298,6 @@ export function createDeliveryVerification(
     return Boolean(row);
   };
 
-  const broadcastGate = (
-    projectId: string,
-    ticketId: string,
-    gate: "blocked" | "ready-for-review",
-    gateKey: string,
-    summary: string,
-  ) =>
-    db
-      .transaction((tx) =>
-        broadcastWorkerGateIn(tx, { projectId, ticketId, gate, gateKey, summary }),
-      )
-      .catch(reportFailure(`delivery.broadcast-${gate}`));
-
   async function ensureRecord(
     candidate: VerificationCandidate,
     commitSHA: string,
@@ -421,13 +407,6 @@ export function createDeliveryVerification(
     if (persisted?.kind !== "check-failed" || !(await isActive(v.id, candidate.id, true)))
       return false;
     if ((await failedCorrections(candidate.id)) >= 3) {
-      await broadcastGate(
-        candidate.projectID,
-        candidate.id,
-        "blocked",
-        `blocked:${candidate.id}:${v.id}`,
-        "Verification failed 3 times. Review the failures and resume Build manually.",
-      );
       throw new Error(
         "Automatic repair paused after three failed Verifications. Review the failures and resume Build manually.",
       );
@@ -482,13 +461,6 @@ export function createDeliveryVerification(
             inArray(ticketTable.deliveryState, ["building", "verifying"]),
           ),
         );
-      await broadcastGate(
-        candidate.projectID,
-        candidate.id,
-        "ready-for-review",
-        `ready-for-review:${candidate.id}:${v.id}`,
-        "Checks passed — ready for review.",
-      );
     }
     await stopOne(repo, v);
     return {

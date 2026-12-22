@@ -58,9 +58,7 @@ export function resolvePlanningKind(
   if (command.kind === "project-message") {
     if (command.intent === "technical-planning" || sourceEntry?.payload["technicalBase"])
       return "technical";
-    return command.intent === "requirements-interview" || command.intent === "full-planning"
-      ? "interview"
-      : "general";
+    return command.intent === "requirements-interview" ? "interview" : "general";
   }
   const kind = sourceEntry?.payload["planningKind"];
   return kind === "technical" || kind === "interview" ? kind : "general";
@@ -296,8 +294,8 @@ async function tryAdvanceInterviewRound(
     if (!current || current.version !== owner.authority.conversationVersion)
       throw new CommandError("conflict", "Interview changed");
     const carry = Object.fromEntries(
-      (["visibility", "planningKind", "technicalBase", "fullPlanningSource"] as const).flatMap(
-        (k) => (question.payload[k] !== undefined ? [[k, question.payload[k]]] : []),
+      (["visibility", "planningKind", "technicalBase"] as const).flatMap((k) =>
+        question.payload[k] !== undefined ? [[k, question.payload[k]]] : [],
       ),
     );
     await appendConversationEntry(tx, current.id, {
@@ -351,13 +349,6 @@ async function prepareTurnExecutionContext(
     planningKind === "technical" && sourceEntry?.payload["technicalBase"]
       ? technicalPlanningBaseInput.parse(sourceEntry.payload["technicalBase"])
       : undefined;
-  const rawFull =
-    command.kind === "project-message"
-      ? command.intent === "full-planning"
-        ? sourceEntry?.payload["sourceCommit"]
-        : undefined
-      : sourceEntry?.payload["fullPlanningSource"];
-  const fullPlanningSource = typeof rawFull === "string" ? rawFull : undefined;
   const [[resolvedConnection, loadedSkills], previousTechnicalDesign] = await Promise.all([
     prefetched
       ? Promise.resolve(prefetched)
@@ -383,7 +374,6 @@ async function prepareTurnExecutionContext(
     loadedSkills,
     planningKind,
     technicalPlanning,
-    fullPlanningSource,
     previousTechnicalDesign,
   };
 }
@@ -512,6 +502,5 @@ export async function executeProjectTurn(
     prepared.planningKind,
     input.payload,
     prepared.technicalPlanning,
-    prepared.fullPlanningSource,
   );
 }

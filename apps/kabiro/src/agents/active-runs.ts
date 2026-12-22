@@ -39,8 +39,13 @@ const live = new Map<string, ActiveRun>();
 const recentOutcomes = new Map<string, TurnObservation>();
 const MAX_OUTCOMES = 200;
 
-const scopeKey = (r: { projectId: string; ticketId: string | null; userId: string }) =>
-  `${r.projectId}:${r.ticketId ?? `draft:${r.userId}`}`;
+const scopeKey = (r: {
+  projectId: string;
+  ticketId: string | null;
+  conversationId: string | null;
+  userId: string;
+}) =>
+  `${r.projectId}:${r.ticketId ?? (r.conversationId ? `conv:${r.conversationId}` : `draft:${r.userId}`)}`;
 
 export const activeRuns = {
   get: (id: string) => live.get(id),

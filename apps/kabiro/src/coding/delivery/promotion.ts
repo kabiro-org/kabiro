@@ -10,7 +10,6 @@ import { ticket as ticketTable, verification, workspace } from "#db/schema";
 import { isTransientForgeError } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { activeRuns } from "../../agents/active-runs";
-import { broadcastWorkerGateIn } from "../../agents/conversations/api";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
@@ -203,12 +202,6 @@ export async function deliverApprovedTicket(
         updatedAt: query`now()`,
       })
       .where(eq(ticketTable.id, state.id));
-    await broadcastWorkerGateIn(tx, {
-      projectId: state.projectID,
-      ticketId: state.id,
-      gate: "delivered",
-      gateKey: `delivered:${state.id}`,
-    });
     await notifyInvalidation(tx, [
       ...changeInvalidationEvents({
         projectId: state.projectID,

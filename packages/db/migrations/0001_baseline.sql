@@ -439,7 +439,8 @@ CREATE TABLE "kabiro"."ticket_conversation" (
 	"id" uuid PRIMARY KEY,
 	"project_id" uuid NOT NULL,
 	"ticket_id" uuid,
-	"space" text DEFAULT 'project' NOT NULL,
+	"title" text DEFAULT '' NOT NULL,
+	"settled_at" timestamp with time zone,
 	"mode" text DEFAULT 'plan' NOT NULL,
 	"version" bigint DEFAULT 1 NOT NULL,
 	"created_by" uuid NOT NULL,
@@ -604,7 +605,7 @@ CREATE INDEX "ticket_source_ticket_idx" ON "kabiro"."ticket" ("source_ticket_id"
 CREATE INDEX "ticket_project_updated_idx" ON "kabiro"."ticket" ("project_id","updated_at","id");
 CREATE UNIQUE INDEX "ticket_project_branch_uidx" ON "kabiro"."ticket" ("project_id","branch_name") WHERE "branch_name" IS NOT NULL;
 CREATE INDEX "ticket_research_idx" ON "kabiro"."ticket" USING gin (research_vector(title, description || ' ' || coalesce(current_content, '')) tsvector_ops);
-CREATE UNIQUE INDEX "ticket_conversation_project_draft_uidx" ON "kabiro"."ticket_conversation" ("project_id","created_by","space") WHERE "ticket_id" IS NULL;
+CREATE INDEX "ticket_conversation_project_user_idx" ON "kabiro"."ticket_conversation" ("project_id","created_by","updated_at") WHERE "ticket_id" IS NULL;
 CREATE UNIQUE INDEX "ticket_conversation_ticket_uidx" ON "kabiro"."ticket_conversation" ("ticket_id") WHERE "ticket_id" IS NOT NULL;
 CREATE INDEX "ticket_dependency_prerequisite_idx" ON "kabiro"."ticket_dependency" ("project_id","prerequisite_id");
 CREATE INDEX "usage_operation_scope_time_idx" ON "kabiro"."usage_operation" ("project_id","created_at");
@@ -626,7 +627,7 @@ ALTER TABLE "auth"."user" ADD CONSTRAINT "user_disabled_by_fkey" FOREIGN KEY ("d
 ALTER TABLE "kabiro"."conversation_entry" ADD CONSTRAINT "conversation_entry_conversation_id_ticket_conversation_id_fkey" FOREIGN KEY ("conversation_id") REFERENCES "kabiro"."ticket_conversation"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."conversation_entry" ADD CONSTRAINT "conversation_entry_dTH2aLSulPUR_fkey" FOREIGN KEY ("requirement_revision_id") REFERENCES "kabiro"."ticket_revision"("id") ON DELETE RESTRICT;
 ALTER TABLE "kabiro"."conversation_entry" ADD CONSTRAINT "conversation_entry_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");
-ALTER TABLE "kabiro"."conversation_entry" ADD CONSTRAINT "conversation_entry_in_reply_to_entry_id_fkey" FOREIGN KEY ("in_reply_to_entry_id") REFERENCES "kabiro"."conversation_entry"("id") ON DELETE RESTRICT;
+ALTER TABLE "kabiro"."conversation_entry" ADD CONSTRAINT "conversation_entry_in_reply_to_entry_id_fkey" FOREIGN KEY ("in_reply_to_entry_id") REFERENCES "kabiro"."conversation_entry"("id") ON DELETE SET NULL;
 ALTER TABLE "kabiro"."epic" ADD CONSTRAINT "epic_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."epic" ADD CONSTRAINT "epic_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."epic" ADD CONSTRAINT "epic_parent_id_fkey" FOREIGN KEY ("parent_id") REFERENCES "kabiro"."epic"("id");
@@ -682,7 +683,7 @@ ALTER TABLE "kabiro"."ticket" ADD CONSTRAINT "ticket_source_ticket_id_fkey" FORE
 ALTER TABLE "kabiro"."ticket" ADD CONSTRAINT "ticket_approved_requirement_revision_id_fkey" FOREIGN KEY ("approved_requirement_revision_id") REFERENCES "kabiro"."ticket_revision"("id");
 ALTER TABLE "kabiro"."ticket" ADD CONSTRAINT "ticket_approved_technical_design_revision_id_fkey" FOREIGN KEY ("approved_technical_design_revision_id") REFERENCES "kabiro"."ticket_revision"("id");
 ALTER TABLE "kabiro"."ticket_conversation" ADD CONSTRAINT "ticket_conversation_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;
-ALTER TABLE "kabiro"."ticket_conversation" ADD CONSTRAINT "ticket_conversation_ticket_id_ticket_id_fkey" FOREIGN KEY ("ticket_id") REFERENCES "kabiro"."ticket"("id") ON DELETE RESTRICT;
+ALTER TABLE "kabiro"."ticket_conversation" ADD CONSTRAINT "ticket_conversation_ticket_id_ticket_id_fkey" FOREIGN KEY ("ticket_id") REFERENCES "kabiro"."ticket"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."ticket_conversation" ADD CONSTRAINT "ticket_conversation_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."ticket_dependency" ADD CONSTRAINT "ticket_dependency_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."ticket_dependency" ADD CONSTRAINT "ticket_dependency_ticket_id_ticket_id_fkey" FOREIGN KEY ("ticket_id") REFERENCES "kabiro"."ticket"("id") ON DELETE CASCADE;

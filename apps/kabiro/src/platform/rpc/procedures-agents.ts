@@ -15,6 +15,7 @@ import { skillChoiceInput, skillLibrarySaveInput, skillRoleInput } from "#domain
 import {
   conversationObserveInput,
   conversationReadInput,
+  conversationSettleInput,
 } from "../../agents/orchestrator/contracts";
 import {
   noInput as empty,
@@ -52,13 +53,17 @@ export const agentsProcedures = {
 
   // Conversations
   getConversation: p(convIn, (k, a, d) =>
-    k.conversations.get(d.projectId, d.input.ticketId, a, d.input.space),
+    k.conversations.get(d.projectId, d.input.ticketId, a, d.input.conversationId),
+  ),
+  listConversations: p(id, (k, a, d) => k.conversations.listSessions(d, a)),
+  settleConversation: p(idWith(conversationSettleInput), (k, a, d) =>
+    k.conversations.settleSession(d.id, d.input.conversationId, a, d.input.settled),
   ),
   sendConversationMessage: stream(idWith(conversationMessageInput), (k, a, d) =>
     k.conversations.streamMessage(a, d.id, d.input, k.signal),
   ),
-  answerConversationQuestion: p(idWith(interviewAnswerCommandInput), (k, a, d) =>
-    k.conversations.answer({ ...d.input, projectId: d.id, userId: a }),
+  answerConversationQuestion: stream(idWith(interviewAnswerCommandInput), (k, a, d) =>
+    k.conversations.streamAnswer(a, d.id, d.input, k.signal),
   ),
   confirmEpicProposal: p(twoIdsWith(confirmEpicProposalInput), (k, a, d) =>
     k.conversations.confirmEpic(d.projectId, d.id, a, d.input),

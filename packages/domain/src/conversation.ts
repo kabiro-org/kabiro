@@ -17,8 +17,6 @@ import {
   UUID_PATTERN,
 } from "./schema-primitives";
 
-export const nonTicketConversationSpaceInput = z.enum(["project", "system"]);
-export type NonTicketConversationSpace = z.infer<typeof nonTicketConversationSpaceInput>;
 export const responseLocaleInput = z.enum(["en", "de"]);
 export type ResponseLocale = z.infer<typeof responseLocaleInput>;
 
@@ -86,11 +84,7 @@ export const confirmEpicProposalInput = z.strictObject({
   proposal: epicProposalInput,
 });
 
-const planningIntentInput = z.enum([
-  "requirements-interview",
-  "full-planning",
-  "technical-planning",
-]);
+const planningIntentInput = z.enum(["requirements-interview", "technical-planning"]);
 export type PlanningIntent = z.infer<typeof planningIntentInput>;
 export type ConversationMode = "plan" | "build";
 
@@ -149,7 +143,8 @@ export type InterviewAnswer = z.infer<typeof interviewAnswerInput>;
 const conversationTargetFields = {
   commandId: z.uuid(),
   ticketId: z.uuid().optional(),
-  space: nonTicketConversationSpaceInput.optional(),
+  conversationId: z.uuid().optional(),
+  createNew: z.boolean().optional(),
 };
 
 export const conversationMessageInput = z
@@ -399,6 +394,8 @@ export type AgentTurnState =
 export type ProjectAgentProgress = {
   phase: "guidance" | "thinking" | "searching" | "reading" | "validating";
   completedLookups: number;
+  step?: string | undefined;
+  steps?: readonly string[] | undefined;
 };
 export type TurnObservation = {
   id: string;
@@ -430,11 +427,23 @@ export type ConversationView = {
   id: string;
   projectId: string;
   ticketId?: string | undefined;
-  space?: NonTicketConversationSpace | undefined;
+  title?: string | undefined;
+  settledAt?: string | null | undefined;
   mode: ConversationMode;
   version: number;
   entries: ConversationEntry[];
   turn?: TurnObservation | undefined;
+};
+export type ConversationSessionSummary = {
+  id: string;
+  projectId: string;
+  ticketId?: string | undefined;
+  title: string;
+  preview: string;
+  settledAt: string | null;
+  updatedAt: string;
+  running: boolean;
+  needsReply: boolean;
 };
 export type ConversationStreamEvent =
   | { type: "admitted"; turnId: string }

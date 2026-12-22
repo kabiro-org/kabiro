@@ -1,8 +1,19 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import type { DbExecutor } from "#db/client";
-import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
-import { authUser, project, projectMembership, ticket, ticketRevision } from "#db/schema";
+import {
+  conversationInvalidationEvents,
+  notifyInvalidation,
+  ticketInvalidationEvents,
+} from "#db/invalidation";
+import {
+  authUser,
+  project,
+  projectMembership,
+  ticket,
+  ticketConversation,
+  ticketRevision,
+} from "#db/schema";
 import { attachmentIDs } from "#domain/conversation";
 import { requirementDigest } from "#domain/digests";
 import { parseInitialRequirementMarkdown } from "#domain/requirement";
@@ -190,11 +201,15 @@ export async function createPlanningTicketIn(db: DbExecutor, userID: string, val
       (access.administratorSince || access.memberUserId),
   );
   if (!allowed) throw new Error("Project not found");
-  const state = input.state ?? "inbox";
+  const requestedState = input.state ?? "inbox";
   const initialRequirement =
-    state === "ready" && input.description.trim()
+    requestedState === "ready" && input.description.trim()
       ? parseInitialRequirementMarkdown(input.description)
       : undefined;
+  const state =
+    requestedState === "ready" && !initialRequirement && !input.conversationId
+      ? "inbox"
+      : requestedState;
   const authoring = initialRequirement
     ? {
         id: crypto.randomUUID(),
@@ -209,6 +224,39 @@ export async function createPlanningTicketIn(db: DbExecutor, userID: string, val
     ignoreExisting: true,
     ...(authoring ? { authoring } : {}),
   });
+  if (created.length && input.conversationId) {
+    const [adopted] = await db
+      .update(ticketConversation)
+      .set({
+        ticketId: input.id,
+        settledAt: null,
+        version: sql`${ticketConversation.version} + 1`,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(ticketConversation.id, input.conversationId),
+          eq(ticketConversation.projectId, input.projectId),
+          eq(ticketConversation.createdBy, userID),
+          isNull(ticketConversation.ticketId),
+        ),
+      )
+      .returning({ id: ticketConversation.id });
+    if (adopted) {
+      await notifyInvalidation(db, [
+        ...conversationInvalidationEvents({
+          projectId: input.projectId,
+          ticketId: null,
+          audience: userID,
+        }),
+        ...conversationInvalidationEvents({
+          projectId: input.projectId,
+          ticketId: input.id,
+          audience: "shared",
+        }),
+      ]);
+    }
+  }
   if (!created.length) {
     const previous = await db
       .select({ id: ticket.id })

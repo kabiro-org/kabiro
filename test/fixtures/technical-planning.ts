@@ -14,9 +14,8 @@ export async function seedStagedRequirementProposal(
     projectId: string;
     ticketId: string;
     userId: string;
-    intent: "full-planning";
+    intent: "requirements-interview";
     text: string;
-    sourceCommit?: string;
     output: Extract<ProjectAgentOutput, { kind: "requirement" }>;
   },
 ) {
@@ -33,7 +32,6 @@ export async function seedStagedRequirementProposal(
       createdBy: opts.userId,
       text: opts.text,
       intent: opts.intent,
-      ...(opts.sourceCommit && { sourceCommit: opts.sourceCommit }),
     },
     authority: {
       mode: "plan",
@@ -49,7 +47,6 @@ export async function seedStagedRequirementProposal(
       commandId: cmdID,
       ticketContext,
       intent: opts.intent,
-      ...(opts.sourceCommit && { sourceCommit: opts.sourceCommit }),
     };
     await appendConversationEntry(tx, convID, {
       kind: "user-message",
@@ -61,16 +58,7 @@ export async function seedStagedRequirementProposal(
       inReplyToEntryId: null,
       requirementRevisionId: null,
     });
-    await persistProjectOutput(
-      tx,
-      turn,
-      opts.output,
-      false,
-      undefined,
-      opts.sourceCommit,
-      undefined,
-      inputPayload,
-    );
+    await persistProjectOutput(tx, turn, opts.output, false, undefined, undefined, inputPayload);
   });
   const [proposal] = await db.client<
     { id: string; payload: { ticket: { description: string } } }[]

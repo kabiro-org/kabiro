@@ -4,7 +4,6 @@ import type { createDatabase, DbExecutor } from "#db/client";
 import { ticket } from "#db/schema";
 import {
   type InterviewAnswer,
-  type NonTicketConversationSpace,
   type PlanningIntent,
   type ProjectAgentOutput,
   type ProjectAgentProgress,
@@ -22,7 +21,6 @@ import { saveTechnicalDesignIn } from "../../planning/technical-design/api";
 import { CommandError } from "../../shared/command-error";
 import {
   appendConversationEntry,
-  broadcastWorkerGateIn,
   type Citation,
   type ConversationEntry,
   readConversation,
@@ -58,7 +56,7 @@ type ProjectCommandBase = {
   ticketId: string | null;
   conversationId: string;
   createdBy: string;
-  space?: NonTicketConversationSpace | undefined;
+  createNew?: boolean | undefined;
   locale?: ResponseLocale | undefined;
 };
 type ProjectMessageCommand = ProjectCommandBase & {
@@ -75,7 +73,8 @@ export type ProjectAnswerCommand = ProjectCommandBase & {
 };
 export type ProjectTurnCommand = ProjectMessageCommand | ProjectAnswerCommand;
 export type ProjectTurnRequest =
-  Omit<ProjectMessageCommand, "conversationId"> | Omit<ProjectAnswerCommand, "conversationId">;
+  | (Omit<ProjectMessageCommand, "conversationId"> & { conversationId?: string | undefined })
+  | (Omit<ProjectAnswerCommand, "conversationId"> & { conversationId?: string | undefined });
 
 export type ProjectTurn = {
   id: string;
@@ -151,7 +150,6 @@ export async function persistProjectOutput(
   output: ProjectAgentOutput,
   developerOnly = false,
   technical?: { base: TechnicalPlanningBase },
-  fullPlanningSource?: string,
   planningKind: PlanningKind = technical ? "technical" : "general",
   inputPayload?: JsonObject,
 ) {
@@ -212,11 +210,10 @@ export async function persistProjectOutput(
   if (output.kind === "round" || output.kind === "question") {
     const q = output.kind === "round" ? output.questions[0] : output.question;
     if (!q) throw new Error("An Interview Round needs a question");
-    const created = await append("question", q.prompt, {
+    await append("question", q.prompt, {
       ...vis,
       planningKind,
       ...(technical && { technicalBase: technical.base }),
-      ...(fullPlanningSource && { fullPlanningSource }),
       message: output.message,
       question: q,
       ...(output.kind === "round" && {
@@ -225,14 +222,6 @@ export async function persistProjectOutput(
         roundIndex: 0,
       }),
     });
-    if (current.ticketId)
-      await broadcastWorkerGateIn(db, {
-        projectId: command.projectId,
-        ticketId: current.ticketId,
-        gate: "needs-reply",
-        gateKey: `needs-reply:${current.ticketId}:${created.id}`,
-        summary: q.prompt,
-      });
     return;
   }
   if (output.kind === "requirement") {
@@ -248,7 +237,6 @@ export async function persistProjectOutput(
       ticket: proposed,
       requirement: output.requirement,
       base: inputPayload?.["ticketContext"] ?? null,
-      ...(fullPlanningSource && { fullPlanning: true, sourceCommit: fullPlanningSource }),
       ...vis,
     }));
   }
@@ -388,7 +376,6 @@ export async function publishProjectOutput(
   planningKind: PlanningKind,
   inputPayload: JsonObject,
   technicalPlanning?: z.infer<typeof technicalPlanningBaseInput>,
-  fullPlanningSourceCommit?: string,
 ) {
   let step = "source validation";
   try {
@@ -418,7 +405,6 @@ export async function publishProjectOutput(
         output,
         state.codeRead || Boolean(technicalPlanning),
         technicalPlanning ? { base: technicalPlanning } : undefined,
-        fullPlanningSourceCommit,
         planningKind,
         inputPayload,
       ),

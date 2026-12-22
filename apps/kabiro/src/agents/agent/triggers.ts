@@ -1,8 +1,8 @@
 import { and, desc, eq, isNull } from "drizzle-orm";
+import { upsertInboxItemsIn } from "#db/inbox";
 import { ticket } from "#db/schema";
 import { deterministicUuid } from "#domain/digests";
 import { asRecord } from "#domain/schema-primitives";
-import { broadcastWorkerGateIn } from "../conversations/api";
 import type { Database } from "./controller";
 
 export const ORCHESTRATOR_FORGE_EVENTS = [
@@ -57,15 +57,28 @@ export function createOrchestratorTriggerRouter(deps: {
         .limit(1)
     )[0];
 
-  const broadcastGate = async (
+  const notifyGate = async (
     projectId: string,
     ticketId: string,
+    userId: string,
     gate: "delivered" | "ready-for-review" | "needs-reply",
     gateKey: string,
     summary: string,
   ) => {
     await deps.database.db.transaction((tx) =>
-      broadcastWorkerGateIn(tx, { projectId, ticketId, gate, gateKey, summary }),
+      upsertInboxItemsIn(tx, {
+        userIds: [userId],
+        itemKey: gateKey,
+        kind: gate,
+        eventId: gateKey,
+        projectId,
+        ticketId,
+        title: summary,
+        preview: summary,
+        target: gate === "ready-for-review" ? "review" : "ticket",
+        targetId: ticketId,
+        needsAction: gate !== "delivered",
+      }),
     );
     return { disposition: "broadcast" as const };
   };
@@ -83,17 +96,19 @@ export function createOrchestratorTriggerRouter(deps: {
     const { projectID, event, dedupeKey, prNumber, author, merged, body, sub } = ctx;
     const prLabel = prNumber ?? "";
     if (merged)
-      return broadcastGate(
+      return notifyGate(
         projectID,
         sub.ticketId,
+        sub.createdBy,
         "delivered",
         `forge-merged:${sub.ticketId}:${prNumber ?? dedupeKey}`,
         `PR #${prLabel} merged by ${author}.`.trim(),
       );
     if (event === "pull_request_review_approved")
-      return broadcastGate(
+      return notifyGate(
         projectID,
         sub.ticketId,
+        sub.createdBy,
         "ready-for-review",
         `forge-approved:${sub.ticketId}:${dedupeKey}`,
         `PR #${prLabel} approved by ${author} — ready to deliver.`.trim(),
@@ -116,9 +131,10 @@ export function createOrchestratorTriggerRouter(deps: {
         return { disposition: "routed" };
       } catch {}
     }
-    return broadcastGate(
+    return notifyGate(
       projectID,
       sub.ticketId,
+      sub.createdBy,
       "needs-reply",
       `forge-feedback:${sub.ticketId}:${dedupeKey}`,
       `${author} commented on PR #${prLabel}: ${body.slice(0, 120)}`,

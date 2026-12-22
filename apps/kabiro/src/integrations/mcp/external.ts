@@ -498,7 +498,8 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
             .select({
               conversationID: ticketConversation.id,
               ticketID: ticketConversation.ticketId,
-              space: ticketConversation.space,
+              title: ticketConversation.title,
+              settledAt: ticketConversation.settledAt,
               mode: ticketConversation.mode,
               updatedAt: ticketConversation.updatedAt,
             })

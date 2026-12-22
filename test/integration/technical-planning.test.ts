@@ -158,7 +158,7 @@ test("technical revisions, full Planning confirmation, Implement freeze, and Int
             ),
           ).rejects.toThrow("Ticket changed");
 
-          // 2. Full Planning confirmation admits technical task & Implement freezes approved design.
+          // 2. Spec confirmation + Technical Planning admission & Implement freezes approved design.
           const tid2 = await seedTicket(db.client, o.projectID, o.userID, {
             title: "Export invoices",
             description: "Details",
@@ -168,9 +168,8 @@ test("technical revisions, full Planning confirmation, Implement freeze, and Int
             projectId: o.projectID,
             ticketId: tid2,
             userId: o.userID,
-            intent: "full-planning",
+            intent: "requirements-interview",
             text: "Plan",
-            sourceCommit: commitSha,
             output: {
               kind: "requirement",
               message: "Confirm.",
@@ -179,10 +178,7 @@ test("technical revisions, full Planning confirmation, Implement freeze, and Int
               citations: [],
             },
           });
-          const techSvc = createTicketService({
-            database: db,
-            continuePlanning: (sql, inp) => ctrl.admitTechnicalIn(sql, inp),
-          });
+          const techSvc = createTicketService({ database: db });
           const confirmInput = {
             expectedVersion: 1,
             requirementRevisionId: null,
@@ -195,6 +191,15 @@ test("technical revisions, full Planning confirmation, Implement freeze, and Int
           await expect(techSvc.save(o.userID, tid2, confirmInput)).rejects.toMatchObject({
             code: "conflict",
           });
+          await db.db.transaction((tx) =>
+            ctrl.admitTechnicalIn(tx, {
+              commandID: confirmed.id,
+              projectID: o.projectID,
+              ticketID: tid2,
+              userID: o.userID,
+              sourceCommit: commitSha,
+            }),
+          );
           const [entry] = await db.client<
             { payload: Record<string, unknown> }[]
           >`SELECT payload FROM kabiro.conversation_entry WHERE payload->>'commandId'=${confirmed.id}`;
