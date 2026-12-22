@@ -53,7 +53,6 @@ export type KnowledgeDocumentHost = {
   onOpenIDE(): void;
   onGenerate(): void;
   onArchive(): void;
-  onCreateTicketFromSelection(selectedText: string, pageTitle?: string): void;
 };
 
 export function KnowledgeWorkspace(props: { projectID: string }) {
@@ -66,7 +65,7 @@ export function KnowledgeWorkspace(props: { projectID: string }) {
     setError,
     routePageID,
     nav,
-    commands: { project, space },
+    commands: { space },
   } = useDesktopShell();
   const windowChrome = useStudioWindowChrome();
   const knowledge = createKnowledgeState({
@@ -109,25 +108,6 @@ export function KnowledgeWorkspace(props: { projectID: string }) {
     });
     await Promise.all([knowledge.outlineQuery.reload(), knowledge.pageQuery.reload()]);
   };
-  const createTicketFromSelection = (text: string, pageTitle?: string) => {
-    const firstLine = (
-      text
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .find(Boolean) ?? text.trim()
-    )
-      .replace(/^[-*•#>\d.\s[\]xX]+/, "")
-      .trim()
-      .slice(0, 140);
-    const body = pageTitle
-      ? `${text.trim()}\n\n${t("desktop.createdFromWiki", { pageTitle })}`
-      : text.trim();
-    project.openTicketDraft({
-      id: crypto.randomUUID(),
-      title: firstLine || t("desktop.followUpFromWiki"),
-      description: body.slice(0, 10_000),
-    });
-  };
   const docHost: KnowledgeDocumentHost = {
     get projectID() {
       return props.projectID;
@@ -153,7 +133,6 @@ export function KnowledgeWorkspace(props: { projectID: string }) {
     onOpenIDE: () => void space.openPersonalIDE(false),
     onGenerate: triggerGenerate,
     onArchive: () => void triggerArchive(),
-    onCreateTicketFromSelection: createTicketFromSelection,
   };
 
   const draftStore = knowledge.drafts;

@@ -11,7 +11,7 @@ import type { TicketWorkspaceProps } from "./ticket-workspace-types";
 
 const [noop, SHA] = [() => {}, "a".repeat(40)];
 const NOOPS = Object.fromEntries(
-  "onAssignEpic,onInterview,onFullPlanning,onTechnicalPlanning,onFollowUp,onOpenTicket,onOpenEpic,onTrash,onRestore,onImplement,onStopImplementation,onOpenIDE,onOpenPreview,onApproveDelivery,onRetryReview,onResumeChecks"
+  "onAssignEpic,onInterview,onTechnicalPlanning,onFollowUp,onOpenTicket,onOpenEpic,onTrash,onRestore,onImplement,onStopImplementation,onOpenIDE,onOpenPreview,onApproveDelivery,onRetryReview,onResumeChecks"
     .split(",")
     .map((k) => [k, noop]),
 );
@@ -78,21 +78,19 @@ test("ticket model, actions, status, recovery, markdown, stages, and drafts", ()
   const ids = ["restore", "confirm", "revision", "deliver", "follow-up", "implement"];
   let pool = ["epic", "interview", ...ids].reverse().map((id) => ({ id }));
   for (const id of ids) {
-    expect(
-      state.selectPrimaryHeaderActionId(pool, { ticketState: "ready", continueTechnical: false }),
-    ).toBe(id);
+    expect(state.selectPrimaryHeaderActionId(pool)).toBe(id);
     pool = pool.filter((a) => a.id !== id);
   }
   expect([
-    state.selectPrimaryHeaderActionId(pool, { ticketState: "ready", continueTechnical: true }),
+    state.selectPrimaryHeaderActionId(pool),
     state.canShowReviewFeedback({ change: ch({ headSha: SHA }) }),
     state.canShowReviewFeedback({ change: ch() }),
     state.canShowReviewFeedback({ change: ch(), delivery: { openReviewThreads: 1 } }),
-  ]).toEqual(["interview", true, false, true]);
+  ]).toEqual(["epic", true, false, true]);
 
   for (const [over, exp, canDeliver, primary] of [
     [{}, ["interview", "implement"], false, "implement"],
-    [{ latestRevision: undefined }, ["interview"], false, "interview"],
+    [{ latestRevision: undefined }, ["interview"], false, undefined],
     [{ change: ch({ state: "delivered" }) }, ["follow-up"], false, "follow-up"],
     [
       {
@@ -103,7 +101,7 @@ test("ticket model, actions, status, recovery, markdown, stages, and drafts", ()
       true,
       "deliver",
     ],
-  ] as Array<[Partial<TicketWorkspaceProps>, string[], boolean, string]>) {
+  ] as Array<[Partial<TicketWorkspaceProps>, string[], boolean, string | undefined]>) {
     const m = modelOf({ workspace: makeWs(over) });
     const all = [m.chromePrimaryAction?.id, ...m.secondaryMenuActions.map((x) => x.id)];
     expect([exp.every((id) => all.includes(id)), m.canDeliver, m.chromePrimaryAction?.id]).toEqual([

@@ -16,14 +16,13 @@ import { DocumentEditor, DocumentTitle } from "../editor/markdown-editor";
 import { writeLocalDraft } from "../local-draft";
 import type { PersonalTicketDraft } from "./contracts";
 
-type TicketDraftMode = "idea" | "refine";
 type TicketDraftWorkspaceProps = {
   windowChrome?: StudioWindowChrome | undefined;
   storageKey: string;
   initial: PersonalTicketDraft;
   pending: boolean;
   onChange(draft: PersonalTicketDraft): void;
-  onCreate(draft: PersonalTicketDraft, mode: TicketDraftMode): Promise<boolean>;
+  onCreate(draft: PersonalTicketDraft): Promise<boolean>;
 };
 
 export const TicketDraftWorkspace = (props: TicketDraftWorkspaceProps) => (
@@ -51,15 +50,14 @@ function TicketDraftBody(props: TicketDraftWorkspaceProps) {
     props.onChange(next);
   };
 
-  async function create(mode: TicketDraftMode) {
+  async function create() {
     if (saving() || props.pending || uploading()) return;
     const title = draft().title.trim();
     if (!title) return setError(t("tickets.draftTitleRequired"));
     setSaving(true);
     setError("");
     try {
-      if (!(await props.onCreate({ ...draft(), title }, mode)))
-        setError(t("tickets.draftCreateFailed"));
+      if (!(await props.onCreate({ ...draft(), title }))) setError(t("tickets.draftCreateFailed"));
     } finally {
       setSaving(false);
     }
@@ -76,7 +74,7 @@ function TicketDraftBody(props: TicketDraftWorkspaceProps) {
   const onShortcut = (e: KeyboardEvent) => {
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && canSubmit()) {
       e.preventDefault();
-      void create("refine");
+      void create();
     }
   };
 
@@ -100,24 +98,14 @@ function TicketDraftBody(props: TicketDraftWorkspaceProps) {
         actions={
           <div class="flex min-w-0 items-center gap-1.5">
             <Button
-              variant="ghost"
-              size="xs"
-              class="h-7 min-h-7 px-2.5 text-xs whitespace-nowrap"
-              data-tip={disabledReason() ?? t("tickets.draftCreateAsIdeaTip")}
-              disabled={!canSubmit()}
-              onClick={() => void create("idea")}
-            >
-              {t("tickets.draftCreateAsIdea")}
-            </Button>
-            <Button
               variant="primary"
               size="xs"
-              class="h-7 min-h-7 px-2.5 text-xs whitespace-nowrap"
-              data-tip={disabledReason() ?? t("tickets.draftWriteRequirementsTip")}
+              class="h-7 min-h-7 px-3 text-xs whitespace-nowrap"
+              data-tip={disabledReason() ?? t("tickets.draftCreateTip")}
               disabled={!canSubmit()}
-              onClick={() => void create("refine")}
+              onClick={() => void create()}
             >
-              {t("tickets.draftWriteRequirements")}
+              {t("tickets.draftCreateButton")}
             </Button>
           </div>
         }

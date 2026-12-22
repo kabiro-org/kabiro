@@ -7,7 +7,6 @@ import {
   openLocalConnect,
 } from "../../coding/workspace/client";
 import { AttachmentProvider } from "../../planning/attachments/ui";
-import type { InboxItem } from "../../planning/inbox/contracts";
 import { MentionSupport } from "../../planning/inbox/mentions";
 import { ticketReference } from "../../planning/projects/contracts";
 import { createChangeEffect } from "../../shared/change-effect";
@@ -17,10 +16,12 @@ import { PlanningSyncStatus } from "../realtime/sync-status";
 import { Button } from "../ui/button";
 import { hasOpenDialog, selectNewInboxNotifications } from "../ui/client";
 import { definePanel } from "../ui/feedback";
+import { playNotificationSound } from "../ui/notification-sound";
 import { KabiroToastHost, notify } from "../ui/toast";
 import { SmartTooltipHost } from "../ui/tooltip";
 import { DESKTOP_SPACES, resolveLocalConnectContext, useDesktopShell } from "./desktop-space-state";
 import { DesktopStage } from "./desktop-stage";
+import { KabiroIsland } from "./kabiro-island";
 import { TopDock } from "./top-dock";
 
 const LocalIDEDialog = definePanel(
@@ -33,27 +34,6 @@ const CommandPalette = definePanel(async () => (await import("./command-palette"
 const ProjectSetupPanel = definePanel(
   async () => (await import("../../platform/setup/panel")).ProjectSetupPanel,
 );
-
-function showInboxToast(
-  item: InboxItem,
-  pid: string | undefined,
-  onOpen: (i: InboxItem) => void | Promise<void>,
-) {
-  const isReview = item.target === "review";
-  const ref = item.ticketId ? ticketReference(item.ticketId) : undefined;
-  const badge =
-    pid && item.projectId !== pid ? (ref ? `${item.projectName} · ${ref}` : item.projectName) : ref;
-  (isReview ? notify.success : notify.info)(item.title.trim() || item.ticketTitle.trim(), {
-    id: `kabiro:inbox:${item.id}`,
-    description:
-      item.preview.trim() ||
-      t(isReview ? "desktop.notificationReadyForReview" : "desktop.notificationNeedsInput"),
-    duration: 8_000,
-    dismissible: true,
-    action: { label: t("desktop.openNotificationAction"), onAction: () => onOpen(item) },
-    meta: { icon: isReview ? "check" : "agent", badge, role: "status" },
-  });
-}
 
 function KeyboardShortcutsDialog(props: { open: () => boolean; onClose: () => void }) {
   const shell = useDesktopShell();
@@ -70,6 +50,21 @@ function KeyboardShortcutsDialog(props: { open: () => boolean; onClose: () => vo
     [t("desktop.shortcutOpenBeside"), ["⌥", t("desktop.keyClick")]],
     [t("desktop.shortcutToggleBuildPlan"), ["Shift", "Tab"]],
     [t("desktop.shortcutResetSplit"), [t("desktop.keyDoubleClickDivider")]],
+    ...(shell.permissions.canDevelopProject()
+      ? ([
+          [t("desktop.shortcutIdeQuickOpen"), [formatShortcut("mod+p")]],
+          [t("desktop.shortcutIdeCommandPalette"), [formatShortcut("mod+shift+p")]],
+          [t("desktop.shortcutIdeGoToSymbol"), [formatShortcut("mod+shift+o")]],
+          [
+            t("desktop.shortcutIdeBackForward"),
+            [formatShortcut("ctrl+-"), formatShortcut("ctrl+shift+-")],
+          ],
+          [t("desktop.shortcutIdeSearch"), [formatShortcut("mod+shift+f")]],
+          [t("desktop.shortcutIdeToggleSidebar"), [formatShortcut("mod+b")]],
+          [t("desktop.shortcutIdeToggleTerminal"), [formatShortcut("ctrl+`")]],
+          [t("desktop.shortcutIdeToggleSplit"), [formatShortcut("mod+\\")]],
+        ] satisfies [string, readonly string[]][])
+      : []),
     [t("desktop.shortcutShowShortcuts"), ["?"]],
   ];
   return (
@@ -137,7 +132,58 @@ export function KabiroDesktopShell(props: {
   ];
 
   let baselinePrimed = false;
+  let pulseTimer: ReturnType<typeof setTimeout> | undefined;
   const seenInboxKeys = new Set<string>();
+  onCleanup(() => clearTimeout(pulseTimer));
+  const publishInboxNotification = (
+    top: NonNullable<ReturnType<typeof inbox.client.view>>["items"][number],
+    pid: string | undefined,
+  ) => {
+    const isReview = top.target === "review";
+    const ref = top.ticketId ? ticketReference(top.ticketId) : undefined;
+    const badge =
+      pid && top.projectId !== pid ? (ref ? `${top.projectName} · ${ref}` : top.projectName) : ref;
+    const title = top.title.trim() || top.ticketTitle.trim();
+    const subtitle =
+      top.preview.trim() ||
+      t(isReview ? "desktop.notificationReadyForReview" : "desktop.notificationNeedsInput");
+    playNotificationSound("attention");
+    const islandHidden =
+      !untrack(windowState.agentOpen) &&
+      ["settings", "trash", "ide"].includes(untrack(windowState.desktopSpace));
+    if (islandHidden) {
+      (isReview ? notify.success : notify.info)(title, {
+        id: `kabiro:inbox:${top.id}`,
+        description: subtitle,
+        duration: 6_000,
+        dismissible: true,
+        action: {
+          label: t("desktop.openNotificationAction"),
+          onAction: () => void inbox.openCrossProject(top),
+        },
+        meta: { icon: isReview ? "check" : "agent", badge, role: "status" },
+      });
+      return;
+    }
+    const pulseID = `${top.id}:${top.eventId}`;
+    shell.setStore((s) => {
+      s.islandNotification = {
+        id: pulseID,
+        title,
+        subtitle,
+        tone: isReview ? "success" : "info",
+        badge,
+        onOpen: () => void inbox.openCrossProject(top),
+      };
+    });
+    clearTimeout(pulseTimer);
+    pulseTimer = setTimeout(() => {
+      shell.setStore((s) => {
+        if (s.islandNotification?.id === pulseID) s.islandNotification = undefined;
+      });
+    }, 6_000);
+  };
+
   createChangeEffect(inbox.client.view, (inboxView) => {
     if (!inboxView) return;
     const items = inboxView.items.filter((i) => i.needsAction && i.target !== "inputs");
@@ -154,8 +200,8 @@ export function KabiroDesktopShell(props: {
       chatTargetKind: untrack(() => store.chatTarget.kind),
     });
     for (const i of items) seenInboxKeys.add(`${i.id}:${i.eventId}`);
-    for (const i of fresh.slice(0, 3))
-      showInboxToast(i, pid, (next) => inbox.openCrossProject(next));
+    const top = fresh[0];
+    if (top) publishInboxNotification(top, pid);
   });
 
   const resolveLocalContext = () => {
@@ -199,8 +245,18 @@ export function KabiroDesktopShell(props: {
       { allowInInput, ...(when ? { when } : {}) },
     );
 
+  const isXtermFocused = () =>
+    Boolean(
+      document.activeElement instanceof HTMLElement && document.activeElement.closest(".xterm"),
+    );
+  const isMonacoFocused = () =>
+    Boolean(
+      document.activeElement instanceof HTMLElement &&
+        document.activeElement.closest(".monaco-editor"),
+    );
+
   bind(
-    "mod+k ctrl+k",
+    "mod+k",
     () => {
       windowState.closeMenus();
       setShortcutsOpen(false);
@@ -209,12 +265,13 @@ export function KabiroDesktopShell(props: {
       setCommandPaletteOpen((o) => !o);
     },
     true,
+    () => !isXtermFocused() && !isMonacoFocused(),
   );
   bind(
-    "mod+j ctrl+j",
+    "mod+j",
     () => void space.openOrchestrator(true, { toggle: true }),
     true,
-    () => !anyModal(),
+    () => !anyModal() && !isXtermFocused(),
   );
   bind(
     "mod+, ctrl+,",
@@ -296,6 +353,7 @@ export function KabiroDesktopShell(props: {
             }}
           />
           <DesktopStage />
+          <KabiroIsland />
           <Show when={commandPaletteOpen()}>
             <Loading fallback={null}>
               <CommandPalette

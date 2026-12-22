@@ -80,7 +80,7 @@ test("a newer background read cannot discard the exact autosave acknowledgement"
         },
       },
     });
-    await page.locator(".dock-orchestrator-button").click();
+    await page.keyboard.press("ControlOrMeta+j");
     await criterion.fill("The checklist shows the exact checked count.");
     await capturedAck.promise;
     await notifyInvalidation(session.database.db, [
@@ -181,7 +181,14 @@ for (const switchProject of [false, true])
         await selectProjectFromMenu(page, seededB.projectSlug);
         await openTicket("Selected Ticket B");
       } else {
-        await page.locator('.dock-ticket-pill-open[data-tip*="Selected Ticket B"]').click();
+        await page
+          .locator(".workspace-window-ticket")
+          .getByRole("button", { name: "Open tickets and drafts", exact: true })
+          .click();
+        await page
+          .getByRole("dialog", { name: "Open tickets and drafts" })
+          .getByRole("button", { name: /Selected Ticket B/ })
+          .click();
       }
       await expect(description).toHaveText("Original B");
       release.resolve();

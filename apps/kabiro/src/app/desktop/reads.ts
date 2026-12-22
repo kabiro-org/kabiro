@@ -1,5 +1,4 @@
 import { untrack } from "solid-js";
-import type { NonTicketConversationSpace } from "#domain/conversation";
 import type { AgentView } from "../../agents/agent/contracts";
 import { observeAgentStream } from "../../agents/agent/observe-stream";
 import { observeConversationStream } from "../../agents/conversations/client";
@@ -131,19 +130,30 @@ export function createPrimaryDesktopQueries(input: {
 export function createConversationRead(input: {
   selectedProjectID: () => string | undefined;
   assistantTicketID: () => string | undefined;
-  agentOpen: () => boolean;
+  activeSessionID: () => string | undefined;
+  creatingSession: () => boolean;
+  conversationActive: () => boolean;
   setSyncError: (message: string) => void;
   onSuccess: (v: ConversationView | undefined) => void;
 }) {
   return createSyncedRead<
     ConversationView | undefined,
-    { projectId: string; ticketId: string | undefined; space: NonTicketConversationSpace }
+    {
+      projectId: string;
+      ticketId: string | undefined;
+      conversationId: string | undefined;
+    }
   >(input.setSyncError, "desktop.errConversationUpdatesUnavailable", {
     scope: () => {
       const projectId = input.selectedProjectID();
-      return projectId && input.agentOpen()
-        ? { projectId, ticketId: input.assistantTicketID(), space: "project" }
-        : undefined;
+      const ticketId = input.assistantTicketID();
+      if (!projectId || !input.conversationActive()) return undefined;
+      if (!ticketId && input.creatingSession()) return undefined;
+      return {
+        projectId,
+        ticketId,
+        conversationId: ticketId ? undefined : input.activeSessionID(),
+      };
     },
     readSource: ({ projectId, ticketId }) => ({
       projectId,
@@ -154,7 +164,7 @@ export function createConversationRead(input: {
       (await rpc.getConversation(
         {
           projectId: scope.projectId,
-          input: conversationScopePayload(scope.ticketId, scope.space),
+          input: conversationScopePayload(scope.ticketId, scope.conversationId),
         },
         signal,
       )) ?? undefined,
@@ -219,14 +229,15 @@ export function createDesktopReads(deps: {
   ) {
     if (!projectID) return conversationState.replace(undefined);
     if (selectedProjectID() !== projectID || assistantTicketID() !== ticketID) return;
-    if (windowState.agentOpen()) {
+    if (windowState.agentOpen() || deps.core.store.islandMode === "peek") {
       await conversationQuery.reload();
       if (conversationQuery.error()) throw new Error(conversationQuery.error());
       return;
     }
+    const activeSessionID = ticketID ? undefined : deps.core.store.activeSessionID;
     const value = await rpc.getConversation({
       projectId: projectID,
-      input: conversationScopePayload(ticketID, "project"),
+      input: conversationScopePayload(ticketID, activeSessionID),
     });
     if (
       !deps.core.isDisposed() &&
@@ -268,21 +279,27 @@ export function createDesktopReads(deps: {
 
   createChangeEffect(
     () => {
-      if (!windowState.agentOpen()) return undefined;
+      if (!windowState.agentOpen() && deps.core.store.islandMode !== "peek") return undefined;
       const [projectID, conv] = [selectedProjectID(), conversationState.current()];
       const turn = conv?.turn;
+      const ticketID = assistantTicketID();
       return projectID &&
         conv &&
         conv.mode !== "build" &&
         turn &&
         isActiveTurnState(turn.state) &&
         !conversationState.isStreamingTurn(turn.id)
-        ? { projectID, turnID: turn.id, ticketID: assistantTicketID() }
+        ? {
+            projectID,
+            turnID: turn.id,
+            ticketID,
+            conversationID: ticketID ? undefined : conv.id,
+          }
         : undefined;
     },
     (target) => {
       if (!target || conversationState.isStreamingTurn(target.turnID)) return;
-      const { projectID, turnID, ticketID } = target;
+      const { projectID, turnID, ticketID, conversationID } = target;
       const scopeKey = untrack(conversationScopeKey);
       return observeVisibleStream((signal) =>
         conversationState.isStreamingTurn(turnID)
@@ -297,8 +314,14 @@ export function createDesktopReads(deps: {
                 onComplete: (view) => {
                   if (signal.aborted) return;
                   conversationState.clearProvisional(scopeKey, turnID);
-                  if (selectedProjectID() !== projectID || assistantTicketID() !== ticketID) return;
+                  if (
+                    selectedProjectID() !== projectID ||
+                    assistantTicketID() !== ticketID ||
+                    conversationScopeKey() !== scopeKey
+                  )
+                    return;
                   conversationState.publish(view);
+                  deps.core.reloadSessions();
                   if (view.ticketId && view.ticketId === selectedTicketID())
                     void refreshTicketDetail(view.ticketId).catch(() => undefined);
                 },
@@ -309,7 +332,7 @@ export function createDesktopReads(deps: {
                     id: projectID,
                     input: {
                       turnId: turnID,
-                      ...conversationScopePayload(ticketID, "project"),
+                      ...conversationScopePayload(ticketID, conversationID),
                     },
                   },
                   s,

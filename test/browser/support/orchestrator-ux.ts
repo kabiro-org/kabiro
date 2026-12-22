@@ -46,26 +46,19 @@ export async function seedOrchestratorUxProject(database: Database, userID: stri
   });
   await database.client.begin(async (sql) => {
     await sql`
-      INSERT INTO kabiro.ticket_conversation(id, project_id, ticket_id, space, mode, created_by)
+      INSERT INTO kabiro.ticket_conversation(id, project_id, ticket_id, title, mode, created_by)
       VALUES
-        (${projectConvID}, ${projectID}, NULL, 'project', 'plan', ${userID}),
-        (${questionConvID}, ${projectID}, ${questionTicketID}, 'ticket', 'plan', ${userID}),
-        (${buildConvID}, ${projectID}, ${buildTicketID}, 'ticket', 'build', ${userID})
+        (${projectConvID}, ${projectID}, NULL, 'Theme review', 'plan', ${userID}),
+        (${questionConvID}, ${projectID}, ${questionTicketID}, '', 'plan', ${userID}),
+        (${buildConvID}, ${projectID}, ${buildTicketID}, '', 'build', ${userID})
     `;
     await sql`
       INSERT INTO kabiro.conversation_entry(id, conversation_id, ordinal, kind, actor, mode, body, payload)
       VALUES
         (
           ${broadcastEntryID}, ${projectConvID}, 1, 'agent-message', 'project-agent', 'plan',
-          'Ship dark theme tokens: Checks passed — ready for review',
-          ${JSON.stringify({
-            workerBroadcast: {
-              ticketId: buildTicketID,
-              gate: "ready-for-review",
-              gateKey: `ready-for-review:${buildTicketID}:seed`,
-              summary: "Checks passed — ready for review",
-            },
-          })}::text::jsonb
+          'Dark theme token audit complete.',
+          '{}'::jsonb
         ),
         (
           ${questionEntryID}, ${questionConvID}, 1, 'question', 'project-agent', 'plan',

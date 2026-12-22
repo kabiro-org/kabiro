@@ -78,7 +78,6 @@ export type TicketWorkspaceProps = {
   onAssignEpic(epicId: string | null): void;
   drafts: Map<string, TicketDraft>;
   onInterview(): void;
-  onFullPlanning?(): void;
   onTechnicalPlanning?(): void;
   onSaveTechnicalDesign?(revisionID: string, content: TechnicalDesignContent): Promise<boolean>;
   planningBusy?: boolean;

@@ -6,7 +6,6 @@ import type {
   SystemTopologySnapshot,
 } from "#domain/system-topology";
 import { formatTime, type TranslationKey, t } from "../../app/i18n/client";
-import { Button } from "../../app/ui/button";
 import { Icon, type IconName } from "../../app/ui/icon";
 
 const KIND_META: Record<SystemNodeKind, readonly [IconName, TranslationKey]> = {
@@ -236,7 +235,6 @@ export function NodeInspectorDrawer(props: {
   onClose: () => void;
   onOpenIDE?: ((target?: { path: string; line?: number }) => void) | undefined;
   onOpenTicket?: ((ticketID: string) => void) | undefined;
-  onEditInCoding?: (() => void) | undefined;
   onDraftTicket?: (() => void) | undefined;
 }) {
   const health = () => HEALTH_META[props.node.health];
@@ -275,14 +273,14 @@ export function NodeInspectorDrawer(props: {
         </div>
         <button
           type="button"
-          class="cursor-pointer border-0 bg-transparent px-1 text-sm text-ink-muted hover:text-ink"
-          aria-label="Close inspector"
+          class="inline-grid size-6 min-h-0 flex-none cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-muted hover:bg-row-hover hover:text-ink [&_svg]:size-3.5"
+          aria-label={t("common.close")}
           onClick={() => props.onClose()}
         >
-          ×
+          <Icon name="close" />
         </button>
       </div>
-      <div class="grid min-h-0 flex-1 content-start gap-4 overflow-y-auto px-5 py-4">
+      <div class="grid min-h-0 flex-1 content-start gap-4 overflow-y-auto px-5 pt-4 pb-24">
         {props.node.subtitle && (
           <p class="m-0 border-b border-line-subtle pb-4 text-xs leading-relaxed text-ink-soft">
             {props.node.subtitle}
@@ -372,17 +370,6 @@ export function NodeInspectorDrawer(props: {
               <Icon name="ticket" />
               <span>{t("desktop.systemDraftTicket")}</span>
             </button>
-          )}
-          {props.onEditInCoding && (
-            <Button
-              variant="quiet"
-              size="sm"
-              class="h-7.5 px-2.5 text-xs font-medium"
-              onClick={() => props.onEditInCoding?.()}
-            >
-              <Icon name="ide" />
-              <span>{t("desktop.systemEditInCoding")}</span>
-            </Button>
           )}
         </div>
       </div>

@@ -68,7 +68,6 @@ function MountedTicketWorkspace(props: { current: () => TicketDetail }) {
       }}
       onAssignEpic={(epicId) => void project.assignTicketEpic(epicId)}
       onInterview={() => void conversation.beginRequirementsInterview()}
-      onFullPlanning={() => void conversation.beginRequirementsInterview("full-planning")}
       onTechnicalPlanning={() => void conversation.beginRequirementsInterview("technical-planning")}
       onSaveTechnicalDesign={ticketCmd.saveTechnicalDesign}
       planningBusy={s.assistantPending() && sameChat()}

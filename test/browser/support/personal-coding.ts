@@ -100,7 +100,7 @@ export async function openIdeCodingPanel(page: Page, projectID: string) {
     p.__activeCodingIntervals?.clear();
     p.__trackCodingIntervals = true;
   });
-  await page.locator(".dock-orchestrator-button").click();
+  await page.keyboard.press("ControlOrMeta+j");
   await expect(page.locator(".stage-pane-chat")).toBeVisible();
   return page.locator(".agent-panel");
 }

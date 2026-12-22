@@ -1,19 +1,18 @@
 import { useShortcut } from "@ui-sdk/solid/shortcuts";
-import { createSignal, Show } from "solid-js";
-import { VoiceInputButton } from "../../integrations/voice/voice-input";
+import { Show } from "solid-js";
+import type { BoardStage } from "#domain/interface";
 import { ticketReference } from "../../planning/projects/contracts";
+import type { Ticket } from "../../planning/tickets/contracts";
 import { TicketBoardContents } from "../../planning/tickets/ticket-board";
+import { rpc } from "../../platform/rpc/client";
+import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../i18n/client";
 import { Button } from "../ui/button";
-import { hasOpenDialog, resizeComposer } from "../ui/client";
+import { hasOpenDialog } from "../ui/client";
 import { Icon } from "../ui/icon";
+import { notify } from "../ui/toast";
 import { DesktopEmpty } from "../ui/workspace-chrome";
-import { ChatInput, dictateIntoTextarea } from "./chat-primitives";
 import { useDesktopShell } from "./desktop-space-state";
-import { writeDockDragPayload } from "./top-dock";
-
-const HOME_TEXTAREA_CLASS =
-  "block h-9 max-h-[200px] min-h-9 w-full resize-none overflow-hidden border-0 bg-transparent px-0 py-2 font-sans text-md leading-[1.45] font-normal text-ink shadow-none outline-none placeholder:text-ink-faint focus-visible:outline-none";
 
 export function ProjectBoard(props: { visible?: boolean }) {
   const shell = useDesktopShell();
@@ -24,14 +23,75 @@ export function ProjectBoard(props: { visible?: boolean }) {
     selectedTicketID,
     planning,
     board,
+    permissions,
+    changes,
     projectSetup,
     windowState,
     pending,
     routeProjectID,
     inbox,
     nav,
-    commands: { project, space, conversation },
+    commands: { project },
   } = shell;
+
+  const hasActiveBuild = (ticketID: string) => changes().some((c) => c.id === ticketID);
+  const canMoveToStage = (tk: Ticket, target: BoardStage): boolean => {
+    if (pending() || hasActiveBuild(tk.id)) return false;
+    const from = board.lane(tk);
+    if (from === target || from === "implementation" || from === "review") return false;
+    if (target === "ideas") return from === "requirements" && tk.state === "ready";
+    if (target === "requirements") return from === "ideas";
+    if (target === "implementation")
+      return (
+        from === "requirements" &&
+        permissions.canDevelopProject() &&
+        board.blockersFor(tk.id).length === 0
+      );
+    return false;
+  };
+  const moveToStage = async (tk: Ticket, target: BoardStage) => {
+    const projectId = selectedProjectID();
+    if (!projectId || !canMoveToStage(tk, target)) return;
+    try {
+      if (target === "ideas" || target === "requirements") {
+        await rpc.movePlanningTicket({
+          projectId,
+          ticketId: tk.id,
+          expectedVersion: tk.version,
+          state: target === "ideas" ? "inbox" : "ready",
+        });
+        await planning.boardQuery.reload();
+        return;
+      }
+      if (target === "implementation") {
+        const current = await rpc.getTicketDetail(tk.id);
+        const latestRev = current.documentRevisions.find((r) => r.kind === "requirement");
+        if (!latestRev) {
+          nav.selectTicket(tk.id);
+          setStore((s) => {
+            s.islandNotification = {
+              id: `spec-incomplete:${tk.id}:${Date.now()}`,
+              badge: ticketReference(tk.id),
+              title: t("tickets.incompleteRequirementsReason"),
+              tone: "info",
+            };
+          });
+          return;
+        }
+        const technicalDesignRevisionId = current.technicalDesigns?.[0]?.id;
+        await rpc.implementTicket({
+          id: tk.id,
+          input: {
+            revisionId: latestRev.id,
+            ...(technicalDesignRevisionId ? { technicalDesignRevisionId } : {}),
+          },
+        });
+        await planning.boardQuery.reload();
+      }
+    } catch (err) {
+      notify.error(plainErrorMessage(err instanceof Error ? err.message : String(err)));
+    }
+  };
 
   const isVisible = () =>
     props.visible !== undefined ? props.visible : !windowState.workspaceVisible();
@@ -113,9 +173,8 @@ export function ProjectBoard(props: { visible?: boolean }) {
             .allNeedsYou()
             .filter((i) => !selectedProjectID() || i.projectId === selectedProjectID())}
           onOpenInboxItem={(item, beside) => void inbox.open(item, beside)}
-          onCardDragStart={(e, ticket) =>
-            writeDockDragPayload(e, { kind: "ticket", ticketID: ticket.id })
-          }
+          canMoveToStage={canMoveToStage}
+          onMoveToStage={moveToStage}
           epicID={planning.selectedEpicID()}
           onEpic={planning.setSelectedEpicID}
           onSaveEpic={project.saveEpic}
@@ -132,31 +191,8 @@ export function ProjectBoard(props: { visible?: boolean }) {
           }}
         />
 
-        <Show when={!windowState.agentOpen()}>
-          <div
-            class={
-              windowState.workspaceVisible()
-                ? "home-bottom-composer-dock pointer-events-none sticky bottom-3 z-12 mx-auto mt-auto w-[min(600px,calc(100%-var(--space-6)))] pb-1 animate-[window-in_var(--duration-normal)_var(--ease-spring)]"
-                : "home-bottom-composer-dock pointer-events-none fixed bottom-4 left-1/2 z-12 w-[min(600px,calc(100vw-var(--space-8)))] -translate-x-1/2 animate-[window-in_var(--duration-normal)_var(--ease-spring)] max-[720px]:bottom-3 max-[720px]:w-[calc(100vw-var(--space-4))]"
-            }
-          >
-            <HomeBrainDump
-              projectID={selectedProjectID()}
-              projectName={board.selectedProject()?.name}
-              busy={pending()}
-              onAskOrchestrator={async (message) => {
-                if (!selectedProjectID() || !message.trim()) return;
-                await space.selectChatTarget({ kind: "orchestrator" }, { openDock: true });
-                await conversation.sendProjectMessage(message.trim());
-              }}
-            />
-          </div>
-        </Show>
-
         <Show when={board.boardHasMore()}>
-          <div
-            class={`home-board-more flex justify-center pt-2 ${!windowState.agentOpen() && !windowState.workspaceVisible() ? "pb-24" : "pb-4"}`}
-          >
+          <div class="home-board-more flex justify-center pt-2 pb-24">
             <Button
               variant="quiet"
               size="md"
@@ -174,145 +210,5 @@ export function ProjectBoard(props: { visible?: boolean }) {
         </Show>
       </Show>
     </section>
-  );
-}
-
-function HomeBrainDump(props: {
-  projectID: string | undefined;
-  projectName: string | undefined;
-  busy: boolean;
-  onAskOrchestrator: (message: string) => Promise<void>;
-}) {
-  const [text, setText] = createSignal("");
-  const [submitting, setSubmitting] = createSignal(false);
-  const [multiline, setMultiline] = createSignal(false);
-  const [listening, setListening] = createSignal(false);
-  const [interim, setInterim] = createSignal("");
-  let textareaRef: HTMLTextAreaElement | undefined;
-
-  const syncHeight = (el = textareaRef) => {
-    if (!el) return;
-    if (!el.value) {
-      el.style.height = "36px";
-      el.style.overflowY = "hidden";
-      return void setMultiline(false);
-    }
-    resizeComposer(el);
-    const h = Math.min(200, Math.max(36, el.scrollHeight));
-    el.style.height = `${h}px`;
-    el.style.overflowY = el.scrollHeight > 200 ? "auto" : "hidden";
-    setMultiline(h > 44 || el.value.includes("\n"));
-  };
-  const resetInput = () => {
-    setText("");
-    setInterim("");
-    setMultiline(false);
-    if (!textareaRef) return;
-    textareaRef.value = "";
-    textareaRef.form?.reset();
-    textareaRef.style.height = "36px";
-    textareaRef.style.overflowY = "hidden";
-  };
-  const isBusy = () => submitting() || props.busy || !props.projectID;
-
-  return (
-    <div class="home-brain-dump-shell pointer-events-auto flex w-full min-w-0 flex-col items-center gap-2">
-      <Show when={interim()}>
-        {(live) => (
-          <div
-            class="glass-chrome max-w-full rounded-pill px-3 py-1 text-xs text-ink-muted"
-            aria-live="polite"
-          >
-            <span>{live()}</span>
-          </div>
-        )}
-      </Show>
-      <form
-        class="home-brain-dump group/dump flex min-h-12 w-full flex-col rounded-xl border border-glass-border-strong bg-chrome [background-image:var(--glass-sheen)] px-2 py-1.5 text-ink shadow-window [backdrop-filter:var(--backdrop-popover)] transition-[border-color,box-shadow,background-color,border-radius] duration-150 ease-standard focus-within:border-line-accent focus-within:bg-chrome-hover focus-within:shadow-[var(--shadow-window),var(--shadow-selection-ring)] data-[listening=true]:border-danger data-[multiline=true]:rounded-lg data-[multiline=true]:px-2.5 data-[multiline=true]:py-2 has-[.attachment-file]:rounded-lg has-[.attachment-file]:px-2.5 has-[.attachment-file]:py-2"
-        aria-label={t("desktop.askOrchestratorAria")}
-        data-listening={String(listening())}
-        data-multiline={String(multiline())}
-        onSubmit={async (e) => {
-          e.preventDefault();
-          const message = text().trim();
-          if (!message || isBusy()) return;
-          setSubmitting(true);
-          try {
-            resetInput();
-            await props.onAskOrchestrator(message);
-          } finally {
-            setSubmitting(false);
-          }
-        }}
-        onReset={() => queueMicrotask(() => textareaRef && resizeComposer(textareaRef))}
-      >
-        <div class="home-brain-dump-main flex w-full min-w-0 items-center gap-1.5 group-data-[multiline=true]/dump:items-end group-has-[.attachment-file]/dump:items-end [&>.attachment-composer]:block [&>.attachment-composer]:min-w-0 [&>.attachment-composer]:flex-1">
-          <ChatInput
-            name="brain-dump"
-            replaceClass
-            class={HOME_TEXTAREA_CLASS}
-            ariaLabel={t("desktop.askOrchestratorAria")}
-            placeholder={
-              props.projectName
-                ? t("desktop.askProjectPlaceholder", { project: props.projectName })
-                : t("desktop.askOrchestratorPlaceholder")
-            }
-            disabled={isBusy()}
-            autoResize={false}
-            mentions={false}
-            value={text()}
-            onValueChange={(next) => {
-              setText(next);
-              syncHeight();
-            }}
-            ref={(el) => {
-              textareaRef = el;
-            }}
-            attachments={{
-              scopeKey: `home-dump:${props.projectID ?? "none"}`,
-              privacy: "personal",
-            }}
-          />
-          <div class="composer-actions flex flex-none items-center gap-1.5">
-            <VoiceInputButton
-              compact
-              disabled={isBusy()}
-              contextHint={
-                props.projectName
-                  ? t("voice.contextHintProject", { project: props.projectName })
-                  : t("voice.contextHintDefault")
-              }
-              onTranscript={(tr) => {
-                setInterim("");
-                dictateIntoTextarea(textareaRef, tr, {
-                  fallback: text(),
-                  onValue: (next) => {
-                    setText(next);
-                    syncHeight();
-                  },
-                });
-              }}
-              onInterim={setInterim}
-              onStateChange={(active) => {
-                setListening(active);
-                if (typeof requestAnimationFrame === "function")
-                  requestAnimationFrame(() => syncHeight());
-                else syncHeight();
-              }}
-            />
-            <button
-              type="submit"
-              class="home-dump-send glass-lift inline-grid size-[34px] min-h-[34px] min-w-[34px] flex-none cursor-pointer place-items-center rounded-full border border-[color-mix(in_srgb,var(--color-river-deep)_64%,white_36%)] bg-river-deep [background-image:var(--material-primary-sheen)] p-0 text-ink-inverse shadow-primary hover:not-disabled:[background-image:var(--material-primary-sheen-hover)] disabled:cursor-default disabled:opacity-35 [&_svg]:size-4"
-              aria-label={t("desktop.sendToOrchestratorAria")}
-              title={t("desktop.sendEnterTitle")}
-              disabled={isBusy() || !text().trim()}
-            >
-              <Icon name="send" />
-              <span class="sr-only">{t("desktop.sendToOrchestratorAria")}</span>
-            </button>
-          </div>
-        </div>
-      </form>
-    </div>
   );
 }

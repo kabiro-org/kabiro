@@ -1,14 +1,14 @@
 import { type Accessor, createSignal, onCleanup } from "solid-js";
-import type { NonTicketConversationSpace, ProjectAgentProgress } from "#domain/conversation";
+import type { ProjectAgentProgress } from "#domain/conversation";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
 import { isActiveTurnState } from "../../planning/tickets/client";
 
 export const conversationScopeKey = (
   projectID: string | undefined,
   ticketID: string | undefined,
-  space: NonTicketConversationSpace = "project",
+  sessionID?: string | undefined,
 ) =>
-  `assistant:${projectID ?? "none"}:${ticketID ?? (space === "project" ? "none" : `space:${space}`)}:original`;
+  `assistant:${projectID ?? "none"}:${ticketID ?? (sessionID ? `session:${sessionID}` : "none")}:original`;
 
 export type ProvisionalUserMessage = {
   readonly commandId: string;

@@ -290,7 +290,7 @@ export function WorkspaceDocument(props: {
   const isEditable = () => Boolean(!props.workspace.openDocument && props.workspace.selectedPage);
 
   return (
-    <div ref={documentRoot} class="knowledge-document pt-4! pb-6!">
+    <div ref={documentRoot} class="knowledge-document pt-4! pb-32!">
       <header class="knowledge-heading workspace-heading mb-3">
         <div
           class="knowledge-title-row workspace-heading-title flex min-w-0 flex-1 items-start gap-2 [&>svg]:mt-0.5 [&>svg]:size-6! [&>svg]:flex-none"
@@ -412,32 +412,6 @@ export function WorkspaceDocument(props: {
           onNavigate={props.onNavigate}
           value={draftBody()}
           onChange={(value) => props.onChangeDraft("body", value)}
-          toolbarExtraActions={({ selectedText, dismiss }) => (
-            <>
-              <span
-                class="selection-toolbar-divider mx-1 h-4 w-px flex-none bg-line-subtle"
-                aria-hidden="true"
-              />
-              <Button
-                variant="ghost"
-                size="xs"
-                class="h-[var(--editor-format-control-height)] min-h-0 px-2 text-xs font-semibold text-ink"
-                aria-label={t("tickets.editorCreateTicketAria")}
-                data-tip={t("tickets.editorCreateTicketTip")}
-                data-tip-speed="quick"
-                onClick={() => {
-                  dismiss();
-                  if (selectedText)
-                    props.workspace.onCreateTicketFromSelection(
-                      selectedText,
-                      props.workspace.selectedPage?.title,
-                    );
-                }}
-              >
-                {t("tickets.editorCreateTicketButton")}
-              </Button>
-            </>
-          )}
         />
       </Show>
     </div>

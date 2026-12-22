@@ -51,32 +51,42 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
   await selectProjectFromMenu(page, slug);
   await expect(page.getByRole("region", { name: "Ticket board" })).toBeVisible();
 
-  // 1. Home spatial continuity: calm Top-Right Avatar only, horizontal [✦ 1] pill, bottom-center composer
+  // 1. Slim Left Glass Rail + Floating Dynamic Island: single AI body, attention badge [✦ 1] on Island
   await expect(page.locator(".top-dock-right .dock-needs-you-trigger")).toHaveCount(0);
   await expect(page.locator(".top-dock-right .dock-avatar-trigger")).toBeVisible();
-  await expect(page.locator(".dock-orchestrator-badge")).toHaveText("1");
-  await expect(page.locator(".home-bottom-composer-dock .home-brain-dump")).toBeVisible();
+  await expect(page.locator(".kabiro-island-trigger")).toContainText("1");
+  await expect(page.locator(".kabiro-island-capsule")).toBeVisible();
 
-  // 2. Opening Left Chat unmounts Home composer -> never two visible textareas simultaneously
-  await page.locator(".dock-orchestrator-button").click();
+  // Clicking ✦ opens Leitstand peek sheet with Needs You + New Session
+  await page.locator(".kabiro-island-trigger").click();
+  await expect(page.locator(".kabiro-island-sheet")).toBeVisible();
+  await expect(page.locator(".kabiro-island-sheet")).toContainText("Clarify billing flow");
+  await expect(
+    page.locator(".kabiro-island-sheet").getByRole("button", { name: "New session", exact: true }),
+  ).toBeVisible();
+
+  // 2. Docking Left unmounts floating Dynamic Island -> never two visible composers simultaneously
+  await page.locator(".kabiro-island-sheet").getByRole("button", { name: "Dock left" }).click();
   await expect(page.locator(".stage-pane-chat")).toBeVisible();
-  await expect(page.locator(".home-bottom-composer-dock")).toHaveCount(0);
+  await expect(page.locator(".kabiro-island-capsule")).toHaveCount(0);
   await expect(page.locator(".chat-header-switcher-trigger")).toContainText("Kabiro Assistant");
-  const broadcastCard = page.locator(".worker-broadcast-card").first();
-  await expect(broadcastCard).toContainText("Checks passed — ready for review");
-  await expect(broadcastCard.getByRole("button", { name: /Review/ })).toBeVisible();
   await page.locator(".chat-header-switcher-trigger").click();
   const attentionRow = page
     .locator(".chat-thread-switcher .chat-thread-row.is-attention")
     .filter({ hasText: "Clarify billing flow" });
   await expect(attentionRow).toBeVisible();
-  await expect(page.locator(".chat-thread-switcher .chat-thread-archive")).toHaveCount(0);
+  await expect(
+    page.locator(
+      ".chat-thread-switcher .chat-thread-item-wrap:has(.is-attention) .chat-thread-archive",
+    ),
+  ).toHaveCount(0);
   await expect(page.locator(".chat-thread-switcher")).not.toContainText("IDE sessions");
   await page.keyboard.press("Escape");
 
-  // 3. Decoupled Ticket click with Chat CLOSED keeps Chat CLOSED (on normal Ticket card)
-  await page.locator(".dock-orchestrator-button").click();
+  // 3. Closing docked Chat restores floating Island; Ticket click keeps Chat collapsed to Island
+  await page.keyboard.press("ControlOrMeta+j");
   await expect(page.locator(".stage-pane-chat")).toBeHidden();
+  await expect(page.locator(".kabiro-island-capsule")).toBeVisible();
   await page
     .getByRole("region", { name: "Ticket board" })
     .getByRole("button", { name: /Ship dark theme tokens/ })
@@ -84,8 +94,8 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
   await expect(page.getByRole("article", { name: "Ticket document", exact: true })).toBeVisible();
   await expect(page.locator(".stage-pane-chat")).toBeHidden();
 
-  // 4. Open Chat while viewing Ticket -> Smart Follow syncs to Ticket thread cleanly (no Viewing banner)
-  await page.locator(".dock-orchestrator-button").click();
+  // 4. Open Chat while viewing Ticket -> syncs to Ticket thread cleanly (no Viewing banner)
+  await page.keyboard.press("ControlOrMeta+j");
   await expect(page.locator(".chat-composer-context-strip.is-viewing")).toHaveCount(0);
   await expect(page.locator(".chat-header-back")).toBeVisible();
   await expect(page.locator(".chat-header-spec-link")).toHaveCount(0);
@@ -150,14 +160,14 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
   await expect(page.getByRole("region", { name: "Ticket board" })).toBeVisible();
   await page.locator(".chat-header-switcher-trigger").click();
   await page
-    .locator(".chat-thread-switcher .chat-thread-row")
+    .locator(".chat-thread-switcher .chat-thread-row:has(.chat-thread-ref)")
     .filter({ hasText: "Ship dark theme tokens" })
     .click();
   await expect(page.locator(".chat-header-back")).toBeVisible();
   await expect(page.locator(".agent-composer.build-composer")).toBeVisible();
 
-  // 7. Close Chat, create manual Ticket via Ideas "+" -> Notion-style Selection Toolbar + Voice + zero AI turns
-  await page.locator(".dock-orchestrator-button").click();
+  // 7. Close Chat, create manual Ticket via Ideas "+" -> Notion-style Selection Toolbar + Voice + unified Create ticket
+  await page.keyboard.press("ControlOrMeta+j");
   await expect(page.locator(".stage-pane-chat")).toBeHidden();
   await page
     .getByRole("region", { name: "Ideas" })
@@ -181,7 +191,7 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
   }
   await expect(toolbar.locator(".voice-trigger-button")).toBeVisible();
 
-  await page.getByRole("button", { name: "Park in Ideas", exact: true }).click();
+  await page.getByRole("button", { name: "Create ticket", exact: true }).click();
   await expect(page.getByRole("article", { name: "Ticket document", exact: true })).toBeVisible();
 
   // 8. Account Profile & Avatar upload in Settings -> Account persists to auth.user & Top Dock
@@ -234,7 +244,7 @@ test("Linear craft interactions: smart warm-up tooltips, keyboard chords, optimi
   await expect(page.getByRole("region", { name: "Ticket board" })).toBeVisible();
 
   // 1. OS-grade Smart Tooltip with warm-up intent transfer
-  await page.locator(".dock-orchestrator-button").hover();
+  await page.locator(".kabiro-island-trigger").hover();
   const tooltip = page.locator(".kabiro-smart-tooltip");
   await expect(tooltip).toBeVisible();
   await expect(tooltip).toContainText("⌘J");
@@ -268,7 +278,7 @@ test("Linear craft interactions: smart warm-up tooltips, keyboard chords, optimi
   await page.keyboard.press("w");
   await expect(page.locator(".workspace-window-knowledge")).toBeVisible();
 
-  // 3. Wiki 42px WindowChromeBar, slash menu, and Selection-to-Ticket
+  // 3. Wiki 42px WindowChromeBar & clean reading/editing (no misplaced Create ticket button in Wiki)
   await page.getByRole("button", { name: "Architecture Notes", exact: true }).click();
   await expect(page.locator(".workspace-window-knowledge .desktop-pane-header")).toContainText(
     "Architecture Notes",
@@ -278,19 +288,11 @@ test("Linear craft interactions: smart warm-up tooltips, keyboard chords, optimi
   await expect(wikiEditable).toBeVisible();
   const wikiParagraph = wikiEditable.locator("p").first();
   await expect(wikiParagraph).toBeVisible();
-
-  await wikiEditable.locator("p").first().click();
+  await wikiParagraph.click();
   await page.keyboard.press("ControlOrMeta+a");
-  const createFromWiki = page.locator(".selection-toolbar").getByRole("button", {
-    name: "Create ticket",
-    exact: true,
-  });
-  await expect(createFromWiki).toBeVisible();
-  await createFromWiki.click();
-  await expect(page.locator(".ticket-draft-workspace")).toBeVisible();
-  await expect(page.getByLabel("Ticket title", { exact: true })).toHaveValue(
-    "Improve retry jitter for webhook delivery.",
-  );
+  await expect(
+    page.locator(".selection-toolbar").getByRole("button", { name: "Create ticket", exact: true }),
+  ).toHaveCount(0);
 
   // 4. Return to Home cleanly
   await page.keyboard.press("Escape");
@@ -299,7 +301,7 @@ test("Linear craft interactions: smart warm-up tooltips, keyboard chords, optimi
 
   // 5. Natural empty Project Assistant welcome + 3 starters + ⌘K button + Thread Switcher keyboard navigation
   await expect(page.locator(".dock-command-button")).toBeVisible();
-  await page.locator(".dock-orchestrator-button").click();
+  await page.keyboard.press("ControlOrMeta+j");
   await expect(
     page.getByText("Ask about the project, or describe what you want to build next."),
   ).toBeVisible();
@@ -312,7 +314,7 @@ test("Linear craft interactions: smart warm-up tooltips, keyboard chords, optimi
   await expect(page.locator(".chat-header-switcher-trigger")).toBeFocused();
 
   // 6. Zero-latency optimistic Ticket canvas while getTicketDetail is slow + Ticket block gutter interactions
-  await page.locator(".dock-orchestrator-button").click();
+  await page.keyboard.press("ControlOrMeta+j");
   await page.reload();
   await expect(page.getByRole("region", { name: "Ticket board" })).toBeVisible();
   let releaseTicketRead: (() => void) | undefined;
@@ -352,14 +354,13 @@ test("Linear craft interactions: smart warm-up tooltips, keyboard chords, optimi
       .getByRole("button", { name: /Open Ticket chat|Close Ticket chat/ }),
   ).toHaveCount(0);
 
-  // 7. Round Orchestrator icon, wallpaper cache, and Drag-to-Split Drop Left / Drop Right
+  // 7. Slim Left Glass Rail, Dynamic Island, wallpaper cache, and Drag-to-Split Drop Left / Drop Right
   await page.getByRole("button", { name: "Home", exact: true }).click();
   await expect(page.getByRole("region", { name: "Ticket board" })).toBeVisible();
-  await expect(page.locator(".home-dump-attention-pill")).toHaveCount(0);
-  const orchBox = await page.locator(".dock-orchestrator-button").boundingBox();
-  expect(orchBox).toBeTruthy();
-  expect(Math.round(orchBox?.width ?? 0)).toBe(36);
-  expect(Math.round(orchBox?.height ?? 0)).toBe(36);
+  await expect(page.locator(".kabiro-island-capsule")).toBeVisible();
+  const railBox = await page.locator(".top-dock-bar").boundingBox();
+  expect(railBox).toBeTruthy();
+  expect(Math.round(railBox?.width ?? 0)).toBe(52);
 
   const cachedBg = await page.evaluate(() => localStorage.getItem("kabiro:bg:last"));
   expect(cachedBg).toBe("seaport-at-sunrise");
@@ -393,7 +394,7 @@ test("Linear craft interactions: smart warm-up tooltips, keyboard chords, optimi
   expect(Math.abs((tipBox?.y ?? 0) - hoverY)).toBeLessThan(80);
 
   await page.locator(".top-dock-pill").getByRole("button", { name: "Wiki", exact: true }).click();
-  await page.locator(".dock-orchestrator-button").click();
+  await page.keyboard.press("ControlOrMeta+j");
   await expect(page.locator(".chat-surface")).toBeVisible();
   await expect(page.locator(".workspace-window-knowledge .desktop-pane-header")).toHaveAttribute(
     "data-draggable-header",

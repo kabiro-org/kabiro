@@ -1,6 +1,5 @@
 import {
   type InterviewQuestion,
-  type NonTicketConversationSpace,
   normalizeInterviewAnswer,
   type PlanningIntent,
   type StudioFocus,
@@ -12,8 +11,10 @@ import type { Ticket } from "../../planning/tickets/contracts";
 import { rpc } from "../../platform/rpc/client";
 import { plainErrorMessage } from "../../shared/command-error";
 import { resolvedLocale, type TranslationKey, t } from "../i18n/client";
+import { playNotificationSound } from "../ui/notification-sound";
 import type { createAssistantPresentation } from "./assistant-presentation";
 import { clearDraftText } from "./chat-primitives";
+import { conversationScopeKey as buildConversationScopeKey } from "./conversation-state";
 import type { DesktopCore } from "./kabiro";
 import type { createKabiroAgentState } from "./kabiro-agent-state";
 import type { DesktopReads } from "./reads";
@@ -42,14 +43,12 @@ export type OrchestratorOpenViewHint = {
 
 export const conversationScopePayload = (
   ticketID: string | undefined,
-  space: NonTicketConversationSpace,
+  conversationId?: string | undefined,
 ) => ({
-  ...(ticketID ? { ticketId: ticketID } : space !== "project" ? { space } : {}),
+  ...(ticketID ? { ticketId: ticketID } : conversationId ? { conversationId } : {}),
 });
 
 const PLANNING_PROMPTS: Record<PlanningIntent, string> = {
-  "full-planning":
-    "Plan this Ticket: clarify the product requirements first, then prepare the technical design after I confirm them.",
   "technical-planning": "Prepare the technical design for the saved product specification.",
   "requirements-interview": "Start a requirements interview for this Ticket.",
 };
@@ -135,7 +134,18 @@ export function createChatCommands(deps: {
   };
 
   async function publishConv(value: ConversationView, streamTurnId?: string) {
+    if (
+      !value.ticketId &&
+      value.id &&
+      (store.activeSessionID !== value.id || store.creatingSession)
+    ) {
+      setStore((s) => {
+        s.activeSessionID = value.id;
+        s.creatingSession = false;
+      });
+    }
     conversationState.publish(value);
+    deps.core.reloadSessions();
     const hint = latestOpenViewHint(value, streamTurnId, handledOpenViews);
     if (hint) deps.onOpenView?.(hint);
     if (value.ticketId) await reads.refreshTicketDetail(value.ticketId);
@@ -144,6 +154,7 @@ export function createChatCommands(deps: {
   async function recoverSend(opts: {
     projectID: string;
     ticketID: string | undefined;
+    conversationId: string | undefined;
     streamKey: string;
     commandId: string | undefined;
     isCurrent: () => boolean;
@@ -153,7 +164,7 @@ export function createChatCommands(deps: {
       ? await rpc
           .getConversation({
             projectId: opts.projectID,
-            input: conversationScopePayload(opts.ticketID, "project"),
+            input: conversationScopePayload(opts.ticketID, opts.conversationId),
           })
           .catch(() => null)
       : null;
@@ -176,19 +187,46 @@ export function createChatCommands(deps: {
     return false;
   }
 
+  const resolveSendTarget = (options?: {
+    ticketId?: string | null | undefined;
+    createNew?: boolean | undefined;
+    conversationId?: string | undefined;
+  }) => {
+    const ticketID =
+      options && "ticketId" in options ? (options.ticketId ?? undefined) : assistantTicketID();
+    const creatingNew = Boolean(!ticketID && (options?.createNew || store.creatingSession));
+    const activeConvID =
+      options?.conversationId ??
+      (creatingNew ? crypto.randomUUID() : ticketID ? undefined : conversationState.current()?.id);
+    if (creatingNew && activeConvID) {
+      setStore((s) => {
+        s.activeSessionID = activeConvID;
+        s.creatingSession = true;
+      });
+    }
+    return { ticketID, creatingNew, activeConvID };
+  };
+
   async function sendProjectMessage(
     text: string,
     intent?: PlanningIntent,
     studioFocusOverride?: StudioFocus,
     onAdmitted?: () => void,
+    options?: {
+      ticketId?: string | null | undefined;
+      createNew?: boolean | undefined;
+      conversationId?: string | undefined;
+    },
   ): Promise<boolean> {
     const projectID = selectedProjectID();
     if (!projectID) return false;
-    const [ticketID, streamKey, scope] = [
-      assistantTicketID(),
-      conversationScopeKey(),
-      agentState.agentCommandScope("project-message"),
-    ];
+    const { ticketID, creatingNew, activeConvID } = resolveSendTarget(options);
+    const streamKey = buildConversationScopeKey(
+      projectID,
+      ticketID,
+      ticketID ? undefined : activeConvID,
+    );
+    const scope = agentState.agentCommandScope("project-message");
     const studioFocus = ticketID ? undefined : (studioFocusOverride ?? studio.activeStudioFocus());
     let [streamTurnId, commandId, cleared] = [
       undefined as string | undefined,
@@ -206,22 +244,29 @@ export function createChatCommands(deps: {
       clearDraftText(scope);
       if (isCurrent()) onAdmitted?.();
     };
+    const onAdmittedEvent = (turnId: string) => {
+      streamTurnId = turnId;
+      if (creatingNew)
+        setStore((s) => {
+          s.creatingSession = false;
+        });
+      clearDraft();
+      if (isCurrent() && !creatingNew) void reads.refreshConversation().catch(() => undefined);
+    };
     const onStreamEvent = (event: Parameters<Parameters<typeof streamConversation>[2]>[0]) => {
       if (isDisposed()) return;
-      if (event.type === "admitted") {
-        streamTurnId = event.turnId;
-        clearDraft();
-        if (isCurrent()) void reads.refreshConversation().catch(() => undefined);
-      } else if (event.type === "progress" && event.turnId === streamTurnId)
+      if (event.type === "admitted") return onAdmittedEvent(event.turnId);
+      if (event.type === "complete")
+        return conversationState.clearProvisional(streamKey, streamTurnId);
+      if (event.type === "progress" && event.turnId === streamTurnId)
         conversationState.publishProgress(streamKey, event.turnId, event.progress);
       else if (event.type === "answer" && event.turnId === streamTurnId)
         conversationState.publishProvisional(streamKey, event.turnId, event.text);
-      else if (event.type === "complete")
-        conversationState.clearProvisional(streamKey, streamTurnId);
     };
 
     const result = await mutate(
       async () => {
+        await Promise.resolve();
         if (!isCurrent()) return;
         const currentCommandId = crypto.randomUUID();
         commandId = currentCommandId;
@@ -240,7 +285,8 @@ export function createChatCommands(deps: {
               {
                 id: projectID,
                 input: {
-                  ...conversationScopePayload(ticketID, "project"),
+                  ...conversationScopePayload(ticketID, activeConvID),
+                  ...(creatingNew ? { createNew: true } : {}),
                   text,
                   commandId: currentCommandId,
                   locale: resolvedLocale(),
@@ -256,6 +302,7 @@ export function createChatCommands(deps: {
         clearDraft();
         if (commandId) conversationState.clearProvisionalUserMessage(streamKey, commandId);
         if (isCurrent()) await publishConv(value, streamTurnId);
+        if (value.turn?.state === "completed" && document.hidden) playNotificationSound("message");
       },
       isCurrent,
       streamKey,
@@ -269,6 +316,7 @@ export function createChatCommands(deps: {
     return recoverSend({
       projectID,
       ticketID,
+      conversationId: activeConvID,
       streamKey,
       commandId,
       isCurrent,
@@ -287,6 +335,7 @@ export function createChatCommands(deps: {
       selectedProjectID(),
       conversationScopeKey(),
     ];
+    const activeConvID = ticketID ? undefined : conversationState.current()?.id;
     clarificationOrigins.set(
       contextKey,
       ticketID && curDetail?.ticket.id === ticketID
@@ -308,25 +357,51 @@ export function createChatCommands(deps: {
     setStore((s) => {
       s.pendingInterviewAnswer = pendingAnswer;
     });
+    let streamTurnId: string | undefined;
+    const onStreamEvent = (event: Parameters<Parameters<typeof streamConversation>[2]>[0]) => {
+      if (isDisposed()) return;
+      if (event.type === "admitted") {
+        streamTurnId = event.turnId;
+        if (isCurrent()) void reads.refreshConversation().catch(() => undefined);
+      } else if (event.type === "progress" && event.turnId === streamTurnId)
+        conversationState.publishProgress(contextKey, event.turnId, event.progress);
+      else if (event.type === "answer" && event.turnId === streamTurnId)
+        conversationState.publishProvisional(contextKey, event.turnId, event.text);
+      else if (event.type === "complete")
+        conversationState.clearProvisional(contextKey, streamTurnId);
+    };
     try {
       await mutate(
         async () => {
-          const value = await rpc.answerConversationQuestion({
-            id: projectID,
-            input: {
-              ...conversationScopePayload(ticketID, "project"),
-              questionEntryId: questionEntryID,
-              commandId: crypto.randomUUID(),
-              answer,
-              locale: resolvedLocale(),
-            },
-          });
-          if (isCurrent()) await publishConv(value);
+          const streamController = new AbortController();
+          const detachStream = conversationState.trackStream(streamController, () => streamTurnId);
+          const value = await streamConversation(
+            (signal) =>
+              rpc.answerConversationQuestion(
+                {
+                  id: projectID,
+                  input: {
+                    ...conversationScopePayload(ticketID, activeConvID),
+                    questionEntryId: questionEntryID,
+                    commandId: crypto.randomUUID(),
+                    answer,
+                    locale: resolvedLocale(),
+                  },
+                },
+                signal,
+              ),
+            { signal: streamController.signal },
+            onStreamEvent,
+          ).finally(detachStream);
+          if (isCurrent()) await publishConv(value, streamTurnId);
+          if (value.turn?.state === "completed" && document.hidden)
+            playNotificationSound("message");
         },
         isCurrent,
         contextKey,
       );
     } finally {
+      conversationState.clearProvisional(contextKey, streamTurnId);
       const cur = store.pendingInterviewAnswer;
       if (cur?.key === pendingAnswer.key && cur.questionID === pendingAnswer.questionID)
         setStore((s) => {
@@ -354,12 +429,13 @@ export function createChatCommands(deps: {
             : conversationState.activeStreamTurnId();
         if (!turnID) return;
         const ticketID = assistantTicketID();
+        const activeConvID = ticketID ? undefined : conversationState.current()?.id;
         try {
           const value = await rpc.stopConversationTurn({
             id: projectID,
             input: {
               turnId: turnID,
-              ...conversationScopePayload(ticketID, "project"),
+              ...conversationScopePayload(ticketID, activeConvID),
             },
           });
           if (

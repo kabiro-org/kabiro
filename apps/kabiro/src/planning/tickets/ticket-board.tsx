@@ -16,7 +16,7 @@ import type { Ticket } from "./contracts";
 import { type EpicEdit, EpicEditor } from "./epic-controls";
 
 const CARD_BASE =
-  "ticket-card glass-card m-0 mb-2 grid w-full gap-1.5 px-3 py-2.5 text-left text-ink transition-[translate,scale,color,border-color,background,box-shadow,opacity] duration-[var(--duration-fast)] ease-standard hover:border-line-accent hover:bg-[var(--material-board-card-hover)] hover:shadow-card-hover focus-within:border-line-accent data-[dragging=true]:scale-[0.985] data-[dragging=true]:opacity-55 data-[needs-you=true]:border-[color-mix(in_srgb,var(--color-warning)_44%,var(--glass-border))]";
+  "ticket-card glass-card m-0 mb-2 grid w-full gap-1.5 px-3 py-2.5 text-left text-ink transition-[translate,scale,color,border-color,background,box-shadow,opacity] duration-[var(--duration-fast)] ease-standard hover:border-line-accent hover:bg-[var(--material-board-card-hover)] hover:shadow-card-hover active:scale-[0.985] focus-within:border-line-accent data-[dragging=true]:scale-[0.985] data-[dragging=true]:opacity-55 data-[needs-you=true]:border-[color-mix(in_srgb,var(--color-warning)_44%,var(--glass-border))]";
 const CARD_SELECTED =
   " selected border-line-accent bg-[var(--material-board-card-hover)] shadow-card-hover";
 const HIDDEN_STATUSES = new Set(["Idea", "Requirements", "Implementation"]);
@@ -80,7 +80,8 @@ type TicketBoardProps = {
   needsYouItems?: readonly InboxItem[];
   onOpenInboxItem?(item: InboxItem, beside?: boolean): void;
   onCardContextMenu?(event: MouseEvent, ticket: Ticket): void;
-  onCardDragStart?(event: DragEvent, ticket: Ticket): void;
+  canMoveToStage?(ticket: Ticket, target: BoardStage): boolean;
+  onMoveToStage?(ticket: Ticket, target: BoardStage): void | Promise<void>;
   epicID: string;
   onEpic(id: string): void;
   onSaveEpic(input: EpicEdit, current?: Epic): Promise<boolean>;
@@ -97,9 +98,21 @@ export function TicketBoardContents(props: TicketBoardProps) {
     () => false,
   );
   const [creatingEpic, setCreatingEpic] = createSignal(false);
-  const [draggingID, setDraggingID] = createSignal<string>();
+  const [draggingTicket, setDraggingTicket] = createSignal<Ticket | undefined>();
+  const [hoverStage, setHoverStage] = createSignal<BoardStage | undefined>();
   let board: HTMLDivElement | undefined;
   let historyEl: HTMLDivElement | undefined;
+
+  const BOARD_CARD_MIME = "application/x-kabiro-board-card";
+  const canDragTicket = (tk: Ticket) =>
+    Boolean(
+      props.onMoveToStage &&
+        boardStages.some((s) => props.stage(tk) !== s.id && props.canMoveToStage?.(tk, s.id)),
+    );
+  const isValidDropStage = (stage: BoardStage) => {
+    const tk = draggingTicket();
+    return Boolean(tk && props.stage(tk) !== stage && props.canMoveToStage?.(tk, stage));
+  };
 
   onSettled(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -179,19 +192,30 @@ export function TicketBoardContents(props: TicketBoardProps) {
     const status = createMemo(() => props.status(p.ticket));
     const blockers = createMemo(() => props.blockers(p.ticket.id));
     const attention = () => needsYou().get(p.ticket.id);
+    const draggable = () => canDragTicket(p.ticket);
     return (
       <article
-        class={[CARD_BASE, props.selectedTicketID === p.ticket.id ? CARD_SELECTED : ""]}
+        class={[
+          CARD_BASE,
+          props.selectedTicketID === p.ticket.id ? CARD_SELECTED : "",
+          draggable() ? "cursor-grab active:cursor-grabbing" : "",
+        ]}
         data-ticket-id={p.ticket.id}
         data-needs-you={attention() ? "true" : undefined}
-        data-dragging={draggingID() === p.ticket.id ? "true" : undefined}
+        data-dragging={draggingTicket()?.id === p.ticket.id ? "true" : undefined}
         data-exiting={props.exitingTicketIDs?.has(p.ticket.id) ? "true" : undefined}
-        draggable={props.onCardDragStart ? "true" : "false"}
+        draggable={draggable() ? "true" : "false"}
         onDragStart={(e) => {
-          setDraggingID(p.ticket.id);
-          props.onCardDragStart?.(e, p.ticket);
+          if (!draggable()) return;
+          e.stopPropagation();
+          e.dataTransfer?.setData(BOARD_CARD_MIME, p.ticket.id);
+          if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+          setDraggingTicket(p.ticket);
         }}
-        onDragEnd={() => setDraggingID(undefined)}
+        onDragEnd={() => {
+          setDraggingTicket(undefined);
+          setHoverStage(undefined);
+        }}
         onContextMenu={(e) => props.onCardContextMenu?.(e, p.ticket)}
       >
         <button
@@ -335,8 +359,8 @@ export function TicketBoardContents(props: TicketBoardProps) {
       >
         <div
           ref={board}
-          class="board board-enter mx-auto grid min-h-0 w-[min(1240px,100%)] flex-1 grid-cols-[repeat(var(--board-stage-count),minmax(0,1fr))] gap-3 border-0 px-6 pt-4 pb-20 @max-[900px]/board:grid-cols-2 @max-[540px]/board:grid-cols-1 max-[760px]:grid-cols-[repeat(var(--board-stage-count),min(320px,calc(100vw-44px)))] max-[760px]:overflow-x-auto max-[760px]:px-3 max-[760px]:snap-x max-[760px]:snap-mandatory"
-          data-drag-active={draggingID() ? "true" : undefined}
+          class="board board-enter mx-auto grid min-h-0 w-[min(1240px,100%)] flex-1 grid-cols-[repeat(var(--board-stage-count),minmax(0,1fr))] gap-3 border-0 px-6 pt-3 pb-2 @max-[900px]/board:grid-cols-2 @max-[540px]/board:grid-cols-1 max-[760px]:grid-cols-[repeat(var(--board-stage-count),min(320px,calc(100vw-44px)))] max-[760px]:overflow-x-auto max-[760px]:px-3 max-[760px]:snap-x max-[760px]:snap-mandatory"
+          data-drag-active={draggingTicket() ? "true" : undefined}
           {...(props.tickets.length || props.epics.length
             ? {}
             : { tabindex: 0, role: "group" as const, "aria-label": t("desktop.boardStagesAria") })}
@@ -346,28 +370,58 @@ export function TicketBoardContents(props: TicketBoardProps) {
             {(stage) => {
               const stageTickets = () => ticketsByStage()[stage.id];
               const groups = createMemo(() => boardGroups(stageTickets(), props.epics));
+              const validTarget = () => isValidDropStage(stage.id);
+              const hovered = () => validTarget() && hoverStage() === stage.id;
               return (
                 <section
-                  class="lane flex min-h-0 min-w-0 flex-col rounded-lg p-1.5 max-[760px]:snap-start"
+                  class={[
+                    "lane flex min-h-0 min-w-0 flex-col rounded-lg border border-transparent p-1.5 transition-[background-color,border-color,box-shadow] duration-[var(--duration-fast)] ease-standard max-[760px]:snap-start",
+                    hovered()
+                      ? "border-river-deep bg-[color-mix(in_srgb,var(--color-river-deep)_14%,var(--material-chrome))] shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--color-river-deep)_28%,transparent)] [backdrop-filter:blur(12px)]"
+                      : validTarget()
+                        ? "border-dashed border-glass-border-strong bg-[color-mix(in_srgb,var(--material-chrome)_22%,transparent)] [backdrop-filter:blur(6px)]"
+                        : "",
+                  ]}
                   aria-label={t(STAGE_KEYS[stage.id])}
                   aria-describedby={`lane-count-${stage.id}`}
+                  data-drop-target={validTarget() ? "true" : undefined}
+                  data-drop-hover={hovered() ? "true" : undefined}
+                  onDragOver={(e) => {
+                    if (!validTarget()) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+                    if (hoverStage() !== stage.id) setHoverStage(stage.id);
+                  }}
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                      if (hoverStage() === stage.id) setHoverStage(undefined);
+                    }
+                  }}
+                  onDrop={(e) => {
+                    const tk = draggingTicket();
+                    setDraggingTicket(undefined);
+                    setHoverStage(undefined);
+                    if (!tk || !props.canMoveToStage?.(tk, stage.id)) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    void props.onMoveToStage?.(tk, stage.id);
+                  }}
                 >
-                  <header class="lane-heading glass-chrome relative z-[2] mb-2 inline-flex min-h-[26px] w-fit max-w-full flex-none items-center gap-1.5 rounded-pill px-2.5 py-1 text-[11px] font-semibold uppercase tracking-[0.06em] text-ink">
+                  <header class="lane-heading glass-chrome relative z-[2] mb-2 inline-flex min-h-7 w-fit max-w-full flex-none items-center gap-1.5 rounded-pill px-2.5 py-1 text-xs font-semibold uppercase tracking-[0.06em] text-ink shadow-control">
                     <h2 class="m-0 inline-flex items-center [font:inherit]">
                       {t(STAGE_KEYS[stage.id])}
                     </h2>
-                    <Show when={stageTickets().length > 0}>
-                      <span
-                        class="lane-count inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-pill bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] px-1 font-mono text-[10px] text-ink-muted"
-                        aria-hidden="true"
-                      >
-                        {stageTickets().length}
-                      </span>
-                    </Show>
+                    <span
+                      class="lane-count inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-pill bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] px-1 font-mono text-xs text-ink-muted"
+                      aria-hidden="true"
+                    >
+                      {stageTickets().length}
+                    </span>
                     <Show when={stage.id === "ideas" && props.onCreateTicket}>
                       <button
                         type="button"
-                        class="lane-add-ticket ml-0.5 inline-grid size-[18px] min-h-0 min-w-0 cursor-pointer place-items-center rounded-full border-0 bg-[color-mix(in_srgb,var(--color-river-deep)_12%,transparent)] p-0 text-river-deep hover:not-disabled:bg-river-deep hover:not-disabled:text-ink-inverse [&_svg]:size-2.5"
+                        class="lane-add-ticket glass-lift ml-0.5 inline-grid size-5 min-h-0 min-w-0 cursor-pointer place-items-center rounded-full border border-line-accent/40 bg-accent p-0 text-river-deep hover:not-disabled:bg-river-deep hover:not-disabled:text-ink-inverse [&_svg]:size-3"
                         aria-label={t("common.newTicket")}
                         data-tip={t("common.newTicket")}
                         data-tip-kbd="N"
@@ -385,7 +439,7 @@ export function TicketBoardContents(props: TicketBoardProps) {
                       other: "tickets.boardTicketCountOther",
                     })}
                   </span>
-                  <div class="lane-tickets -mx-4 my-0 min-h-0 flex-1 overflow-y-auto px-4 pt-1.5 pb-12 [mask-image:linear-gradient(to_bottom,black_calc(100%-28px),transparent)]">
+                  <div class="lane-tickets -mx-4 my-0 min-h-0 flex-1 overflow-y-auto px-4 pt-1.5 pb-24 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [mask-image:linear-gradient(to_bottom,black_calc(100%-36px),transparent)]">
                     <For
                       each={groups()}
                       keyed={(g) =>

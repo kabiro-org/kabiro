@@ -1,10 +1,17 @@
 import { createMemo, createSignal, For, Show, untrack } from "solid-js";
 import { pendingReviewThreads } from "#domain/review";
-import { useStudioWindowChrome } from "../../app/desktop/desktop-space-state";
+import {
+  selectOpenTicketPills,
+  useDesktopShell,
+  useStudioWindowChrome,
+} from "../../app/desktop/desktop-space-state";
+import { writeDockDragPayload } from "../../app/desktop/top-dock";
 import { formatDateTime, t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Feedback, SaveFeedback } from "../../app/ui/feedback";
 import { Icon, type IconName } from "../../app/ui/icon";
+import { HEADER_SWITCHER_TRIGGER_CLASS, HEADER_TRIGGER_CHEVRON_CLASS } from "../../app/ui/menu";
+import { navigatePopoverList, Popover, PopoverContent, PopoverTrigger } from "../../app/ui/popover";
 import { useAttachmentPending } from "../../app/ui/workspace-actions";
 import {
   WINDOW_HEADER_TAB_CLASS,
@@ -57,6 +64,145 @@ export const TicketWorkspace = (props: TicketWorkspaceProps) => (
     {(_id) => <TicketDocument {...props} />}
   </Show>
 );
+
+function TicketHeaderSwitcher(props: {
+  ticketID: string;
+  stageLabel: string;
+  compactStage: boolean;
+}) {
+  const shell = useDesktopShell();
+  const [open, setOpen] = createSignal(false);
+  const openPills = createMemo(() => {
+    const pid = shell.selectedProjectID();
+    const active = shell.windowState.activeEphemeral();
+    return selectOpenTicketPills({
+      drafts: shell.panes.drafts(),
+      recentTickets: pid ? shell.recentTickets().filter((r) => r.projectID === pid) : [],
+      desktopSpace: shell.windowState.desktopSpace(),
+      activeDraftID: active?.view === "ticket-draft" ? active.id : undefined,
+      selectedTicketID: props.ticketID,
+    });
+  });
+
+  return (
+    <Popover open={open()} onOpenChange={setOpen}>
+      <PopoverTrigger
+        class={`${HEADER_SWITCHER_TRIGGER_CLASS} gap-1.5 font-semibold`}
+        aria-label={t("desktop.railOpenTicketsAria")}
+      >
+        <strong class="desktop-pane-title flex-none font-mono text-xs font-semibold text-ink">
+          {ticketReference(props.ticketID)}
+        </strong>
+        <Show when={!props.compactStage}>
+          <span class="hidden text-xs text-ink-faint md:inline" aria-hidden="true">
+            ·
+          </span>
+          <span class="hidden truncate text-xs font-medium text-ink-muted md:inline">
+            {props.stageLabel}
+          </span>
+        </Show>
+        <span class={HEADER_TRIGGER_CHEVRON_CLASS} aria-hidden="true">
+          <Icon name="chevron" />
+        </span>
+      </PopoverTrigger>
+      <PopoverContent
+        class="floating-menu glass-menu grid w-[min(20rem,calc(100vw-24px))] gap-1.5 shadow-float"
+        side="bottom"
+        align="start"
+        sideOffset={6}
+        aria-label={t("desktop.railOpenTicketsAria")}
+        onKeyDown={(e) =>
+          navigatePopoverList(e.currentTarget as HTMLElement, "button[data-popover-option]", e)
+        }
+      >
+        <div class="flex items-center justify-between gap-2 border-b border-line-subtle px-2 pb-1.5">
+          <span class="font-mono text-[11px] font-semibold uppercase tracking-[0.05em] text-ink-faint">
+            {t("desktop.railOpenTicketsTitle")}
+          </span>
+          <Button
+            variant="ghost"
+            size="xs"
+            class="h-6 min-h-6 px-1.5 text-xs text-river-deep"
+            onClick={() => {
+              setOpen(false);
+              shell.commands.project.openTicketDraft();
+            }}
+          >
+            <Icon name="plus" />
+            <span>{t("common.newTicket")}</span>
+          </Button>
+        </div>
+        <div class="grid max-h-[min(50vh,320px)] gap-0.5 overflow-y-auto">
+          <Show
+            when={openPills().length > 0}
+            fallback={
+              <p class="m-0 px-2 py-2 text-xs text-ink-muted">{t("desktop.noOpenTickets")}</p>
+            }
+          >
+            <For each={openPills()} keyed={(p) => p.id}>
+              {(pill) => {
+                const isDraft = () => pill().kind === "draft";
+                return (
+                  <button
+                    type="button"
+                    data-popover-option
+                    class="flex w-full cursor-pointer items-center gap-2 rounded-menu-item border-0 bg-transparent px-2 py-1.5 text-left text-sm text-ink transition-colors hover:bg-row-hover data-[active=true]:bg-accent"
+                    data-active={pill().active ? "true" : "false"}
+                    draggable="true"
+                    onDragStart={(e) => {
+                      writeDockDragPayload(
+                        e,
+                        isDraft()
+                          ? { kind: "draft", tabID: pill().id }
+                          : { kind: "ticket", ticketID: pill().ticketID },
+                      );
+                      setOpen(false);
+                    }}
+                    onClick={(e) => {
+                      setOpen(false);
+                      const beside = e.altKey;
+                      if (isDraft())
+                        shell.windowState.openDocumentPane(
+                          () =>
+                            shell.nav.openEphemeral({
+                              view: "ticket-draft",
+                              id: pill().id,
+                              label: pill().title,
+                            }),
+                          { beside },
+                        );
+                      else if (beside)
+                        shell.windowState.openDocumentPane(
+                          () => shell.nav.selectTicket(pill().ticketID),
+                          { beside: true },
+                        );
+                      else shell.nav.selectTicket(pill().ticketID);
+                    }}
+                  >
+                    <Show
+                      when={isDraft()}
+                      fallback={
+                        <span class="flex-none font-mono text-xs font-semibold text-river-deep">
+                          {pill().ref}
+                        </span>
+                      }
+                    >
+                      <span class="inline-flex flex-none items-center gap-1 font-mono text-xs font-semibold text-warning">
+                        <span class="size-1.5 rounded-full bg-warning" aria-hidden="true" />
+                        {t("common.draft")}
+                      </span>
+                    </Show>
+                    <span class="min-w-0 flex-1 truncate">{pill().title}</span>
+                  </button>
+                );
+              }}
+            </For>
+          </Show>
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
 
 function TicketDocument(props: TicketWorkspaceProps) {
   const windowChrome = useStudioWindowChrome();
@@ -302,25 +448,11 @@ function TicketDocument(props: TicketWorkspaceProps) {
         onDragStart={windowChrome()?.onDragStart}
         onContextMenu={windowChrome()?.onContextMenu}
         start={
-          <span class="inline-flex min-w-0 items-center gap-1.5">
-            <span
-              class="desktop-pane-icon inline-grid size-4 flex-none place-items-center text-ink-muted [&_svg]:size-[15px]"
-              aria-hidden="true"
-            >
-              <Icon name="ticket" />
-            </span>
-            <strong class="desktop-pane-title flex-none font-mono text-xs font-semibold text-ink">
-              {ticketReference(props.current.ticket.id)}
-            </strong>
-            <Show when={tabs().length <= 1}>
-              <span class="hidden text-xs text-ink-faint md:inline" aria-hidden="true">
-                ·
-              </span>
-              <span class="hidden truncate text-xs font-medium text-ink-muted md:inline">
-                {stageLabel()}
-              </span>
-            </Show>
-          </span>
+          <TicketHeaderSwitcher
+            ticketID={props.current.ticket.id}
+            stageLabel={stageLabel()}
+            compactStage={tabs().length > 1}
+          />
         }
         center={
           tabs().length > 1 ? (

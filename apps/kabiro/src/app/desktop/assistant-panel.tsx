@@ -197,10 +197,6 @@ function ChatPanelHeader(props: {
             }
             trigger={
               <>
-                <IconBox
-                  name={headerIdentity().icon}
-                  class="chat-header-sparkle size-4 text-river-deep [&_svg]:size-[15px]"
-                />
                 <Show when={headerIdentity().ref}>
                   {(ref) => (
                     <span class="chat-header-back-ref flex-none font-mono text-xs text-river-deep">
@@ -274,6 +270,40 @@ function ChatPanelHeader(props: {
               </Button>
             )}
           </Show>
+          <Show
+            when={
+              target().kind === "orchestrator" &&
+              Boolean(store.activeSessionID || shell.conversationState.current()?.id)
+            }
+          >
+            <Button
+              variant="icon"
+              size="sm"
+              class="rounded-pill text-ink-muted hover:text-success"
+              aria-label={t("desktop.islandSettleSessionTip")}
+              data-tip={t("desktop.islandSettle")}
+              data-tip-speed="quick"
+              onClick={() => {
+                const id = store.activeSessionID ?? shell.conversationState.current()?.id;
+                if (id) void commands.space.settleSession(id, true);
+              }}
+            >
+              <Icon name="check" />
+            </Button>
+          </Show>
+          <Show when={target().kind === "orchestrator"}>
+            <Button
+              variant="icon"
+              size="sm"
+              class="rounded-pill text-ink-muted hover:text-ink"
+              aria-label={t("desktop.islandNewSession")}
+              data-tip={t("desktop.islandNewSession")}
+              data-tip-speed="quick"
+              onClick={() => commands.space.startNewSession({ dock: true })}
+            >
+              <Icon name="plus" />
+            </Button>
+          </Show>
           <Show when={canNewCoding()}>
             <Button
               variant="icon"
@@ -291,7 +321,9 @@ function ChatPanelHeader(props: {
       }
       windowControls={
         <WindowControlCluster
-          hasActions={Boolean(canNewCoding() || reviewInbox() || showTicketLink())}
+          hasActions={Boolean(
+            canNewCoding() || reviewInbox() || showTicketLink() || target().kind === "orchestrator",
+          )}
           extra={
             <Show
               when={returnToStageLabel()}
@@ -329,7 +361,7 @@ function ChatPanelHeader(props: {
             </Show>
           }
           onClose={props.onClose}
-          closeLabel={t("desktop.closeAssistant")}
+          closeLabel={t("desktop.returnToIsland")}
           closeTipKbd={formatShortcut("mod+j")}
         />
       }
@@ -539,6 +571,70 @@ export function AssistantPanel(props: {
               : windowState.closeChat()
         }
       />
+      <Show when={store.islandNotification}>
+        {(pulse) => (
+          <div
+            class={[
+              "flex flex-none items-center justify-between gap-2 border-b border-line-subtle px-3 py-1.5 text-xs",
+              pulse().tone === "danger"
+                ? "bg-danger-surface/80 text-danger"
+                : "bg-subpane text-ink",
+            ]}
+            role={pulse().tone === "danger" ? "alert" : "status"}
+          >
+            <div class="flex min-w-0 flex-1 items-center gap-1.5">
+              <span
+                class={[
+                  "size-1.5 flex-none rounded-full",
+                  pulse().tone === "danger"
+                    ? "bg-danger"
+                    : pulse().tone === "success"
+                      ? "bg-success"
+                      : "bg-river-deep",
+                ]}
+                aria-hidden="true"
+              />
+              <Show when={pulse().badge}>
+                {(b) => (
+                  <span class="flex-none font-mono font-semibold text-river-deep">{b()}</span>
+                )}
+              </Show>
+              <span class="min-w-0 truncate font-medium">{pulse().title}</span>
+            </div>
+            <div class="flex flex-none items-center gap-1">
+              <Show when={pulse().onOpen}>
+                {(open) => (
+                  <button
+                    type="button"
+                    class="cursor-pointer rounded-pill border border-line-accent bg-accent px-2 py-0.5 text-xs font-medium text-river-deep hover:bg-river-deep hover:text-ink-inverse"
+                    onClick={() => {
+                      const run = open();
+                      shell.setStore((s) => {
+                        s.islandNotification = undefined;
+                      });
+                      run();
+                    }}
+                  >
+                    {t("desktop.openNotificationAction")}
+                  </button>
+                )}
+              </Show>
+              <button
+                type="button"
+                class="cursor-pointer border-0 bg-transparent p-0.5 text-ink-muted hover:text-ink [&_svg]:size-3"
+                aria-label={t("common.dismiss")}
+                onClick={() =>
+                  shell.setStore((s) => {
+                    s.islandNotification = undefined;
+                  })
+                }
+              >
+                <Icon name="close" />
+              </button>
+            </div>
+          </div>
+        )}
+      </Show>
       <Show when={pinnedStatus()}>
         {(meta) => (
           <div

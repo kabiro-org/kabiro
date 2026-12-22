@@ -143,21 +143,33 @@ function createInboxController(deps: {
   onCleanup(() => navAbort?.abort());
 
   const routeInbox = async (item: InboxItem, convTarget: boolean, nav: KabiroNavigation) => {
+    const keepDocked = deps.windowState.agentOpen();
     if (item.target === "inputs")
       await nav.openSettings({ scope: "project", category: "monitoring" }, item.projectId);
     else if (item.ticketId && !convTarget)
       await nav.selectTicket(item.ticketId, true, true, item.projectId);
+    else if (item.ticketId && convTarget)
+      await nav.selectTicket(item.ticketId, false, true, item.projectId);
     else if (!item.ticketId) {
       await nav.openBoard(true, item.projectId);
-      deps.windowState.dockChat();
     }
-    if (!convTarget) return;
+    if (!convTarget) {
+      deps.setStore((s) => {
+        s.islandMode = "idle";
+      });
+      return;
+    }
     deps.setStore((s) => {
       s.chatTarget = item.ticketId
         ? { kind: "ticket", ticketID: item.ticketId }
         : { kind: "orchestrator" };
+      if (!item.ticketId && item.targetId) {
+        s.activeSessionID = item.targetId;
+        s.creatingSession = false;
+      }
+      s.islandMode = keepDocked ? "idle" : "peek";
     });
-    deps.windowState.dockChat();
+    if (keepDocked) deps.windowState.dockChat();
   };
 
   const loadInbox = async (
@@ -323,6 +335,9 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
         s.chatTarget = saved.activeThreadTicketId
           ? { kind: "ticket", ticketID: saved.activeThreadTicketId }
           : { kind: "orchestrator" };
+        s.activeSessionID = undefined;
+        s.creatingSession = false;
+        s.islandMode = "idle";
       });
       if (saved.chatOpen && !untrack(windowState.narrowViewport)) windowState.dockChat();
       else if (!saved.chatOpen) windowState.closeChat();
@@ -393,13 +408,31 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     },
   });
 
-  const scopeKey = () => conversationScopeKey(selectedProjectID(), assistantTicketID());
+  const scopeKey = () =>
+    conversationScopeKey(
+      selectedProjectID(),
+      assistantTicketID(),
+      assistantTicketID() ? undefined : store.activeSessionID,
+    );
+  const conversationActive = () => windowState.agentOpen() || store.islandMode === "peek";
   const conversationQuery = createConversationRead({
     selectedProjectID,
     assistantTicketID,
-    agentOpen: windowState.agentOpen,
+    activeSessionID: () => store.activeSessionID,
+    creatingSession: () => store.creatingSession,
+    conversationActive,
     setSyncError,
     onSuccess: (v) => conversationState.onPublished(v),
+  });
+  const sessionsQuery = createAsyncRead({
+    scope: () => selectedProjectID() || undefined,
+    readSource: (projectId) => ({
+      projectId,
+      scope: "conversation" as const,
+      resourceId: projectId,
+    }),
+    fetch: (projectId, signal) => rpc.listConversations(projectId, signal),
+    fallbackError: "",
   });
   const conversationState = createConversationState({
     scopeKey,
@@ -501,8 +534,10 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     consumeComposerRequest,
     conversationScopeKey: scopeKey,
     conversationState,
+    sessions: () => sessionsQuery.data() ?? [],
+    reloadSessions: () => void sessionsQuery.reload(),
     assistantContextLoading: () =>
-      Boolean(selectedProjectID() && windowState.agentOpen() && conversationQuery.loading()),
+      Boolean(selectedProjectID() && conversationActive() && conversationQuery.loading()),
     assistantPending: () =>
       (pendingContexts()[scopeKey()] ?? 0) > 0 ||
       isActiveTurnState(conversationState.current()?.turn?.state),

@@ -93,14 +93,13 @@ function TrashView() {
 function DocumentWindowPanels() {
   const {
     bootstrap,
-    permissions,
     store,
     selectedProjectID,
     personalDrafts,
     panes,
     windowState,
     pending,
-    commands: { project, ticket, conversation },
+    commands: { project, ticket },
   } = useDesktopShell();
   const windowChrome = useStudioWindowChrome();
 
@@ -152,20 +151,7 @@ function DocumentWindowPanels() {
                 storageKey={storageKey}
                 initial={personalDrafts.get(tabID) ?? readPersonalTicketDraft(storageKey)}
                 pending={pending()}
-                onCreate={async (draft, mode) => {
-                  const ok = await project.publishTicketDraft(
-                    draft,
-                    mode === "refine" ? "ready" : "inbox",
-                    projectID,
-                    tabID,
-                  );
-                  if (ok && mode === "refine")
-                    void conversation.beginRequirementsInterview(
-                      permissions.canDevelopProject() ? "full-planning" : "requirements-interview",
-                      draft.id,
-                    );
-                  return ok;
-                }}
+                onCreate={(draft) => project.publishTicketDraft(draft, "ready", projectID, tabID)}
                 onChange={(draft) => {
                   personalDrafts.set(tabID, draft);
                   panes.updateDraftLabel(tabID, draft.title || t("common.newTicket"), projectID);
@@ -189,7 +175,6 @@ export function DesktopStage() {
     selectedTicketID,
     detail,
     ticketDrafts,
-    studio,
     windowState,
     nav,
     presentation,
@@ -568,14 +553,7 @@ export function DesktopStage() {
           hidden={!paneVisible("chat")}
           inert={!paneVisible("chat")}
         >
-          <Show
-            when={
-              paneVisible("chat") ||
-              windowState.agentOpen() ||
-              space() === "ticket" ||
-              Boolean(studio.activeStudioFocus())
-            }
-          >
+          <Show when={paneVisible("chat") || windowState.agentOpen()}>
             <PaneBoundary>
               <AssistantPanel
                 split={layout().split && !windowState.narrowViewport()}

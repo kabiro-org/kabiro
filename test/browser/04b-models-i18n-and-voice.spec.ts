@@ -382,18 +382,18 @@ test.describe("i18n and Voice dictation", () => {
     });
 
     await page.goto(`/projects/${id}`);
-    await expect(page.locator(".home-brain-dump")).toBeVisible();
+    await expect(page.locator(".kabiro-island-capsule")).toBeVisible();
 
-    const voiceButton = page.locator(".home-brain-dump .voice-trigger-button");
+    const voiceButton = page.locator(".kabiro-island-capsule .voice-trigger-button");
     await expect(voiceButton).toBeVisible();
     await voiceButton.click();
-    await expect(page.locator(".home-brain-dump .voice-recording-pill")).toBeVisible();
+    await expect(page.locator(".kabiro-island-capsule .voice-recording-pill")).toBeVisible();
 
-    await page.locator(".home-brain-dump .voice-pill-done").click();
+    await page.locator(".kabiro-island-capsule .voice-pill-done").click();
     await expect.poll(() => transcribeCalled).toBe(true);
-    await expect(page.locator(".home-brain-dump .voice-trigger-button")).toBeVisible();
-    await expect(page.locator('.home-brain-dump textarea[name="brain-dump"]')).toHaveValue(
-      "Hallo Welt.",
-    );
+    await expect(page.locator(".kabiro-island-capsule .voice-trigger-button")).toBeVisible();
+    await expect(
+      page.locator('.kabiro-island-capsule textarea[name="island-message"]'),
+    ).toHaveValue("Hallo Welt.");
   });
 });

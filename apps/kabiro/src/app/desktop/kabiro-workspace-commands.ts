@@ -135,11 +135,14 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
   }
   async function selectChatTarget(
     next: ChatTarget,
-    options?: { openDock?: boolean; projectID?: string },
+    options?: { openDock?: boolean; projectID?: string; sessionID?: string | undefined },
   ) {
     const projectID = options?.projectID ?? selectedProjectID();
     setStore((s) => {
       s.chatTarget = next;
+      s.creatingSession = false;
+      if (next.kind === "orchestrator" && "sessionID" in (options ?? {}))
+        s.activeSessionID = options?.sessionID;
     });
     if (next.kind === "orchestrator") studio.setActiveStudioFocus(undefined);
     if (options?.openDock) windowState.dockChat({ openOnlyIfClosed: true });
@@ -154,6 +157,47 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
   const space = {
     mainPreviewTarget,
     selectChatTarget,
+    async selectSession(sessionID: string, options?: { dock?: boolean }) {
+      const projectID = selectedProjectID();
+      setStore((s) => {
+        s.chatTarget = { kind: "orchestrator" };
+        s.activeSessionID = sessionID;
+        s.creatingSession = false;
+        if (options?.dock) s.islandMode = "idle";
+        else if (!windowState.agentOpen()) s.islandMode = "peek";
+      });
+      if (options?.dock) windowState.dockChat({ openOnlyIfClosed: true });
+      if (projectID) await refreshAndFocus(projectID, undefined).catch(() => undefined);
+    },
+    startNewSession(options?: { dock?: boolean }) {
+      setStore((s) => {
+        s.chatTarget = { kind: "orchestrator" };
+        s.activeSessionID = undefined;
+        s.creatingSession = true;
+        if (options?.dock) s.islandMode = "idle";
+        else if (!windowState.agentOpen()) s.islandMode = "peek";
+      });
+      conversationState.replace(undefined);
+      if (options?.dock) windowState.dockChat({ openOnlyIfClosed: true });
+      focusComposer();
+    },
+    async settleSession(sessionID: string, settled: boolean) {
+      const projectID = selectedProjectID();
+      if (!projectID) return;
+      await rpc.settleConversation({
+        id: projectID,
+        input: { conversationId: sessionID, settled },
+      });
+      if (settled && store.activeSessionID === sessionID) {
+        setStore((s) => {
+          s.activeSessionID = undefined;
+          s.creatingSession = false;
+          if (s.islandMode === "peek") s.islandMode = "idle";
+        });
+        conversationState.replace(undefined);
+      }
+      core.reloadSessions();
+    },
     openTicketThread: (ticketID: string) =>
       ticketID
         ? selectChatTarget({ kind: "ticket", ticketID }, { openDock: true })
@@ -234,25 +278,32 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
         return refreshAndFocus(projectID, null);
       }
       if (options?.toggle && windowState.agentOpen()) return windowState.closeChat();
+      const wasPeekingOrchestrator =
+        store.islandMode === "peek" && store.chatTarget.kind === "orchestrator";
+      setStore((s) => {
+        s.islandMode = "idle";
+      });
       if (windowState.chatExpanded()) {
         windowState.dockChat();
         return focusComposer();
       }
       if (!beside) return;
       const ide = panes.ide();
-      const follow = resolveSmartFollowTarget({
-        splitChatOpen: true,
-        space: windowState.desktopSpace(),
-        selectedTicketID: selectedTicketID(),
-        ideIsTicketWorkspace: Boolean(
-          windowState.desktopSpace() === "ide" && (ide?.changeID || ide?.ticketID),
-        ),
-        canDevelop: permissions.canDevelopProject(),
-        currentTarget: store.chatTarget,
-        hasUnsentDraft: false,
-        hasActiveReply: false,
-        hasActiveStream: false,
-      });
+      const follow = wasPeekingOrchestrator
+        ? undefined
+        : resolveSmartFollowTarget({
+            splitChatOpen: true,
+            space: windowState.desktopSpace(),
+            selectedTicketID: selectedTicketID(),
+            ideIsTicketWorkspace: Boolean(
+              windowState.desktopSpace() === "ide" && (ide?.changeID || ide?.ticketID),
+            ),
+            canDevelop: permissions.canDevelopProject(),
+            currentTarget: store.chatTarget,
+            hasUnsentDraft: false,
+            hasActiveReply: false,
+            hasActiveStream: false,
+          });
       windowState.dockChat();
       if (follow) return selectChatTarget(follow, { openDock: false });
       await refreshAndFocus(projectID, null);
@@ -357,7 +408,17 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
             title: draft.title,
             description: draft.description,
             state,
+            ...(draft.conversationId ? { conversationId: draft.conversationId } : {}),
           });
+          if (draft.conversationId) {
+            if (store.activeSessionID === draft.conversationId) {
+              setStore((s) => {
+                s.activeSessionID = undefined;
+                s.creatingSession = false;
+              });
+            }
+            core.reloadSessions();
+          }
           await planning.boardQuery.reload();
           const active = panes.active();
           const activate =
@@ -459,10 +520,7 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
           },
         });
         await reads.refreshTicketDetail(current.ticket.id).catch(() => undefined);
-        if (proposal.fullPlanning) {
-          windowState.setAgentOpen(true);
-          await reads.refreshConversation();
-        } else if (permissions.canDevelopProject() && !(current.technicalDesigns?.length ?? 0))
+        if (permissions.canDevelopProject() && !(current.technicalDesigns?.length ?? 0))
           void conversation.beginRequirementsInterview("technical-planning").catch(() => undefined);
         return saved;
       });

@@ -205,13 +205,10 @@ export const canShowReviewFeedback = (o: {
 
 export function selectPrimaryHeaderActionId(
   actions: readonly Pick<Act, "id">[],
-  ctx: { ticketState: TicketView["state"]; continueTechnical: boolean },
 ): string | undefined {
   const ids = new Set(actions.map((a) => a.id));
   const hit = PRIMARY_PRIORITY.find((id) => ids.has(id));
   if (hit) return hit;
-  if (ids.has("interview") && (ctx.continueTechnical || hasIn(ctx.ticketState, "inbox", "backlog")))
-    return "interview";
   return ids.has("epic") ? "epic" : undefined;
 }
 
@@ -283,7 +280,7 @@ function computePhase(ws: WS, hasProp: boolean, liveThreads?: number) {
     correction,
     deliverable,
     canDeliver: deliverable && ws.canDevelop,
-    canImplement: Boolean(readyIdle && ws.latestRevision),
+    canImplement: Boolean(idle && tk.state !== "cancelled" && ws.latestRevision),
     reqIncomplete: Boolean(readyIdle && !ws.latestRevision),
     canInterview: idle && tk.state !== "cancelled" && !ws.latestRevision?.approvedAt,
   };
@@ -416,18 +413,15 @@ function interviewAction(o: Input, p: Phase, continueTech?: () => void) {
   const ws = o.workspace;
   if (!p.canInterview || ws.clarificationAction.status) return undefined;
   const dirty = o.hasChanges || o.technicalDirty;
-  const full = ws.canDevelop ? ws.onFullPlanning : undefined;
   const tip: Key | undefined = dirty
     ? "tickets.saveBeforeAction"
     : continueTech
       ? "tickets.actionTipContinueTechnical"
-      : full
-        ? "tickets.actionTipClarifyAndDesign"
-        : undefined;
+      : undefined;
   const key = continueTech
     ? "tickets.actionContinueTechnicalPlanning"
     : CLARIFICATION_KEYS[ws.clarificationAction.code];
-  return act("interview", key, continueTech ?? full ?? ws.onInterview, {
+  return act("interview", key, continueTech ?? ws.onInterview, {
     title: tip ? t(tip) : undefined,
     disabled: dirty || ws.planningBusy || ws.pending,
   });
@@ -437,14 +431,8 @@ function confirmAction(o: Input) {
   const prop = o.proposal;
   if (!prop) return undefined;
   const stale = prop.base.version !== o.workspace.current.ticket.version;
-  const full = Boolean(prop.fullPlanning);
-  const label: Key = full ? "tickets.actionConfirmProductSpec" : "tickets.actionConfirmAnswers";
-  const tip: Key = stale
-    ? "tickets.proposalStaleNotice"
-    : full
-      ? "tickets.actionTipConfirmProductSpec"
-      : "tickets.actionTipConfirmAnswers";
-  return act("confirm", label, () => void o.onConfirmProposal(), {
+  const tip: Key = stale ? "tickets.proposalStaleNotice" : "tickets.actionTipConfirmProductSpec";
+  return act("confirm", "tickets.actionConfirmProductSpec", () => void o.onConfirmProposal(), {
     title: t(tip),
     disabled: o.workspace.pending || o.saving || stale,
   });
@@ -500,14 +488,10 @@ function buildActions(o: Input, p: Phase, implReason?: string, visibleDisabledRe
       }),
     revAction,
   ]);
-  const primaryId = selectPrimaryHeaderActionId(steps, {
-    ticketState: tk.state,
-    continueTechnical: Boolean(continueTech),
-  });
-  const primary = steps.find((a) => a.id === primaryId) ?? steps[0];
+  const primaryId = selectPrimaryHeaderActionId(steps);
+  const primary = primaryId ? steps.find((a) => a.id === primaryId) : undefined;
   return {
-    chromePrimaryAction:
-      primary && primary.id === primaryId ? { ...primary, primary: true } : primary,
+    chromePrimaryAction: primary ? { ...primary, primary: true } : undefined,
     secondaryMenuActions: [...steps.filter((a) => a !== primary), ...utilities],
     waitingForDeveloperPublish: Boolean(!ws.canDevelop && !revAction && p.deliverable),
   };

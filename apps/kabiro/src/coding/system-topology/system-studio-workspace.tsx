@@ -77,24 +77,19 @@ export function SystemStudioWorkspace(props: {
   const openStudioOrchestrator = async (req: {
     focus: StudioFocus;
     message?: string;
-    autoSend?: boolean;
+    createNew?: boolean;
   }) => {
     if (!selectedProjectID()) return;
     const trimmed = req.message?.trim();
     await space.selectChatTarget({ kind: "orchestrator" }, { openDock: true });
     studio.setActiveStudioFocus(req.focus);
-    if (req.autoSend && trimmed && modelRelayConfigured()) {
-      await conversation.sendProjectMessage(trimmed, undefined, req.focus);
+    if (req.createNew && trimmed && modelRelayConfigured()) {
+      await conversation.sendProjectMessage(trimmed, undefined, req.focus, undefined, {
+        createNew: true,
+      });
       return void studio.setActiveStudioFocus(undefined);
     }
     requestComposer({ ...(trimmed ? { text: trimmed } : {}), focus: true });
-  };
-  const openCoding = async (prompt: string) => {
-    if (!selectedProjectID() || !canDevelop()) return;
-    const trimmed = prompt.trim();
-    await space.openPersonalIDE(false);
-    await space.selectChatTarget({ kind: "coding" }, { openDock: true });
-    requestComposer({ ...(trimmed ? { text: trimmed, replace: true } : {}), focus: true });
   };
   const createTicketDraft = (input: { title: string; body: string }) =>
     project.openTicketDraft({
@@ -299,7 +294,7 @@ export function SystemStudioWorkspace(props: {
                       </div>
                     }
                   >
-                    <div class="mx-auto flex w-full max-w-5xl flex-col gap-5 px-6 py-6">
+                    <div class="mx-auto flex w-full max-w-5xl flex-col gap-5 px-6 pt-6 pb-24">
                       <SystemArchitectureStack
                         projectName={projectName()}
                         snapshot={topology()}
@@ -309,18 +304,17 @@ export function SystemStudioWorkspace(props: {
                         onSelectNode={(node) => {
                           const nextId = selectedNodeId() === node.id ? null : node.id;
                           setSelectedNodeId(nextId);
-                          if (orchestratorOpen())
-                            studio.setActiveStudioFocus(
-                              nextId
-                                ? {
-                                    studio: "system",
-                                    kind: node.kind === "datastore" ? "datastore" : "service",
-                                    id: node.id,
-                                    label: node.label,
-                                    meta: { health: node.health, source: node.source },
-                                  }
-                                : undefined,
-                            );
+                          studio.setActiveStudioFocus(
+                            nextId
+                              ? {
+                                  studio: "system",
+                                  kind: node.kind === "datastore" ? "datastore" : "service",
+                                  id: node.id,
+                                  label: node.label,
+                                  meta: { health: node.health, source: node.source },
+                                }
+                              : undefined,
+                          );
                         }}
                         onOpenIDE={canDevelop() ? openIDE : undefined}
                         onOpenSignals={() => setActiveTab("signals")}
@@ -348,22 +342,12 @@ export function SystemStudioWorkspace(props: {
               {(node) => (
                 <NodeInspectorDrawer
                   node={node()}
-                  onClose={() => setSelectedNodeId(null)}
+                  onClose={() => {
+                    setSelectedNodeId(null);
+                    studio.setActiveStudioFocus(undefined);
+                  }}
                   onOpenIDE={canDevelop() ? openIDE : undefined}
                   onOpenTicket={openTicket}
-                  onEditInCoding={
-                    canDevelop()
-                      ? () => {
-                          const n = node();
-                          const files = n.evidencePaths.length
-                            ? ` Verified files: ${n.evidencePaths.map((p) => `\`${p}\``).join(", ")}.`
-                            : "";
-                          void openCoding(
-                            `Inspect **${n.label}** (${n.tech || n.kind}) in ${projectName()}.${files} Review its implementation, configuration, wiring, and \`.kabiro/system.json\` declaration, summarize concretely, and ask what changes I want to make.`,
-                          );
-                        }
-                      : undefined
-                  }
                   onDraftTicket={() => createTicketDraft(nodeDraft(node()))}
                 />
               )}
@@ -437,7 +421,7 @@ export function SystemStudioWorkspace(props: {
                   </div>
                 </Show>
               </section>
-              <div class="px-6 py-4">
+              <div class="px-6 pt-4 pb-24">
                 <PaneBoundary>
                   <ReleaseSettings
                     projectID={props.projectID}
@@ -469,7 +453,7 @@ export function SystemStudioWorkspace(props: {
                       meta: { incidentId: item.id, title: item.title.slice(0, 200) },
                     },
                     message: `Investigate and help fix "${item.title}" from ${hookName}.`,
-                    autoSend: true,
+                    createNew: true,
                   })
                 }
               />

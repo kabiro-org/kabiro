@@ -8,6 +8,7 @@ import { Button } from "../ui/button";
 import { Icon, IconBox, type IconName } from "../ui/icon";
 import { Input } from "../ui/input";
 import { HEADER_SWITCHER_TRIGGER_CLASS } from "../ui/menu";
+import { notificationSoundEnabled, setNotificationSoundEnabled } from "../ui/notification-sound";
 import { navigatePopoverList, Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { changeStatusLabel } from "./chat-primitives";
 import { type ChatTarget, isRunningProjectChange, useDesktopShell } from "./desktop-space-state";
@@ -120,7 +121,7 @@ function ChatThreadRow(props: { item: ThreadRow }) {
         <strong>
           <Show when={props.item.refCode}>
             {(ref) => (
-              <span class="chat-thread-ref flex-none font-mono text-[10.5px] font-semibold leading-none text-river-deep">
+              <span class="chat-thread-ref flex-none font-mono text-xs font-semibold leading-none text-river-deep">
                 {ref()}
               </span>
             )}
@@ -323,12 +324,10 @@ export function OrchestratorThreadSwitcher(props: {
           !needsIDs.has(tk.id) &&
           matches(tk.title, tk.id),
       )
-      .slice(0, q() ? 12 : 8)
+      .slice(0, q() ? 10 : 4)
       .map(
         (tk): ThreadRow => ({
           id: `tk:${tk.id}`,
-          icon: "ticket",
-          iconClass: activeTicket === tk.id ? "text-river-deep" : "text-ink-faint",
           active: activeTicket === tk.id,
           refCode: ticketReference(tk.id),
           title: tk.title,
@@ -343,12 +342,37 @@ export function OrchestratorThreadSwitcher(props: {
       .slice(0, 6)
       .map((i) => inboxRow(i, true, activeTicket));
 
+    const activeSessionRows: ThreadRow[] = shell
+      .sessions()
+      .filter((s) => !s.settledAt && matches(s.title || t("desktop.islandUntitledSession")))
+      .slice(0, q() ? 12 : 6)
+      .map(
+        (s): ThreadRow => ({
+          id: `sess:${s.id}`,
+          dotClass: s.running
+            ? "is-running bg-river-deep shadow-[0_0_0_3px_var(--color-river-soft)]"
+            : s.needsReply
+              ? "is-amber bg-warning"
+              : "bg-line-strong",
+          active: store.chatTarget.kind === "orchestrator" && store.activeSessionID === s.id,
+          title: s.title || t("desktop.islandUntitledSession"),
+          subtitle: s.preview || undefined,
+          shimmer: s.running,
+          onSelect: () => {
+            close();
+            void commands.space.selectSession(s.id, { dock: true });
+          },
+          onArchive: () => void commands.space.settleSession(s.id, true),
+        }),
+      );
+
     return [
       {
         id: "active",
         label: t("desktop.groupActiveAndAttention", { count: activeRows.length }),
         items: activeRows,
       },
+      { id: "sessions", label: t("desktop.islandGroupActive"), items: activeSessionRows },
       { id: "recent", label: t("common.tickets"), items: recentRows },
       { id: "ide", label: t("desktop.groupIdeSessions"), items: ideRows },
       {
@@ -373,8 +397,9 @@ export function OrchestratorThreadSwitcher(props: {
       flatCoding().length +
         inbox.allNeedsYou().length +
         runningBuilds().length +
+        shell.sessions().filter((s) => !s.settledAt).length +
         board.ticketList().length >
-      4,
+      8,
   );
 
   return (
@@ -416,14 +441,41 @@ export function OrchestratorThreadSwitcher(props: {
             />
           </div>
         </Show>
+        <div class="flex items-center justify-between gap-1.5 border-b border-line-subtle px-2 py-1">
+          <Button
+            variant="ghost"
+            size="xs"
+            class="h-6 min-h-6 px-1.5 text-xs font-medium text-river-deep"
+            onClick={() => {
+              close();
+              commands.space.startNewSession({ dock: true });
+            }}
+          >
+            <Icon name="plus" />
+            <span>{t("desktop.islandNewSession")}</span>
+          </Button>
+          <Button
+            variant="icon"
+            size="xs"
+            class="size-6 min-h-0 min-w-0 rounded-pill text-ink-muted hover:text-ink"
+            aria-label={t(
+              notificationSoundEnabled() ? "desktop.soundMuteAria" : "desktop.soundUnmuteAria",
+            )}
+            data-tip={t(
+              notificationSoundEnabled() ? "desktop.soundMuteAria" : "desktop.soundUnmuteAria",
+            )}
+            aria-pressed={notificationSoundEnabled() ? "true" : "false"}
+            onClick={() => setNotificationSoundEnabled(!notificationSoundEnabled())}
+          >
+            <Icon name={notificationSoundEnabled() ? "sound-on" : "sound-off"} />
+          </Button>
+        </div>
         <Show when={showMain()}>
           <ChatThreadRow
             item={{
               id: "main:orchestrator",
-              icon: "agent",
-              iconClass: "text-river-deep",
               rowClass: "is-main",
-              active: store.chatTarget.kind === "orchestrator",
+              active: store.chatTarget.kind === "orchestrator" && !store.activeSessionID,
               title: t("desktop.kabiroAssistant"),
               subtitle: board.selectedProject()?.name || t("desktop.projectAssistantRole"),
               onSelect: () => selectTarget({ kind: "orchestrator" }),

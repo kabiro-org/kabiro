@@ -118,8 +118,21 @@ export type ChatTarget =
 export type SplitPaneSlot = "board" | "document" | "ide" | "preview" | "chat";
 export type StagePaneSlot = Exclude<SplitPaneSlot, "chat">;
 
+export type IslandNotification = {
+  readonly id: string;
+  readonly title: string;
+  readonly subtitle?: string | undefined;
+  readonly tone: "info" | "success" | "danger";
+  readonly badge?: string | undefined;
+  readonly onOpen?: (() => void) | undefined;
+};
+
 export type DesktopWorkspaceStore = {
   chatTarget: ChatTarget;
+  activeSessionID: string | undefined;
+  creatingSession: boolean;
+  islandMode: "idle" | "peek" | "leitstand";
+  islandNotification: IslandNotification | undefined;
   crossProjectReturn:
     | { readonly projectID: string; readonly projectName: string; readonly target: ChatTarget }
     | undefined;
@@ -140,6 +153,10 @@ export type DesktopWorkspaceStore = {
 export const createDesktopWorkspaceStore = () =>
   createStore<DesktopWorkspaceStore>({
     chatTarget: { kind: "orchestrator" },
+    activeSessionID: undefined,
+    creatingSession: false,
+    islandMode: "idle",
+    islandNotification: undefined,
     crossProjectReturn: undefined,
     epicProposals: {},
     ideNavigation: undefined,
