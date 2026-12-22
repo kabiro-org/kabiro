@@ -1,5 +1,6 @@
 import type * as monaco from "monaco-editor";
 import { normalizePath, type WorkspaceIDEClient } from "./ide-client";
+import { detectLanguage } from "./ide-languages";
 
 export type IDEDiagnostic = {
   readonly path: string;
@@ -12,11 +13,25 @@ export type IDEDiagnostic = {
   readonly source?: string | undefined;
 };
 
-export type IDESymbol = {
+export type IDESymbolItem = {
   readonly name: string;
   readonly kind: string;
   readonly line: number;
-  readonly detail?: string | undefined;
+  readonly column: number;
+  readonly container?: string | undefined;
+};
+
+const SYMBOL_KIND_LABELS: Readonly<Record<number, string>> = {
+  5: "cls",
+  6: "mth",
+  7: "prop",
+  10: "enum",
+  11: "int",
+  12: "fn",
+  13: "var",
+  14: "val",
+  23: "str",
+  26: "type",
 };
 
 type LspMessage = {
@@ -33,17 +48,26 @@ type LspRange = {
   end: { line: number; character: number };
 };
 
-const SYMBOL_KINDS: Readonly<Record<number, string>> = {
-  5: "class",
-  6: "method",
-  7: "property",
-  10: "enum",
-  11: "interface",
-  12: "function",
-  13: "var",
-  14: "const",
-  23: "struct",
-  26: "type",
+type LspTextEdit = {
+  range: LspRange;
+  newText: string;
+};
+
+type LspWorkspaceEdit = {
+  changes?: Record<string, LspTextEdit[]>;
+  documentChanges?: Array<{ textDocument?: { uri?: string }; edits?: LspTextEdit[] }>;
+};
+
+type LspCompletionItem = {
+  label: string;
+  kind?: number;
+  detail?: string;
+  documentation?: unknown;
+  sortText?: string;
+  filterText?: string;
+  insertText?: string;
+  textEdit?: LspTextEdit;
+  additionalTextEdits?: LspTextEdit[];
 };
 
 const COMPLETION_KINDS: Readonly<Record<number, number>> = {
@@ -96,6 +120,9 @@ class LanguageConnection {
   #changeTimers = new Map<string, ReturnType<typeof setTimeout>>();
   #closed = false;
   #retryAfter = 0;
+  #everConnected = false;
+  #bootFailures = 0;
+  #permanentlyUnavailable = false;
 
   constructor(
     readonly lspId: string,
@@ -109,11 +136,11 @@ class LanguageConnection {
   ) {}
 
   get unavailable() {
-    return this.#closed || Date.now() < this.#retryAfter;
+    return this.#closed || this.#permanentlyUnavailable || Date.now() < this.#retryAfter;
   }
 
   ensureReady(): Promise<boolean> {
-    if (this.#closed || Date.now() < this.#retryAfter) return Promise.resolve(false);
+    if (this.unavailable) return Promise.resolve(false);
     if (this.#ready) return this.#ready;
     this.onState(this.lspId, "connecting");
     this.#ready = new Promise<boolean>((resolve) => {
@@ -125,28 +152,53 @@ class LanguageConnection {
         settled = true;
         if (!ok) {
           this.#ready = undefined;
-          this.#retryAfter = Date.now() + RETRY_COOLDOWN_MS;
+          if (!this.#everConnected && ++this.#bootFailures >= 2) {
+            this.#permanentlyUnavailable = true;
+            this.#docs.clear();
+          } else {
+            this.#retryAfter = Date.now() + RETRY_COOLDOWN_MS;
+          }
           this.onState(this.lspId, "unavailable");
         } else {
+          this.#everConnected = true;
+          this.#bootFailures = 0;
           this.#retryAfter = 0;
           this.onState(this.lspId, "ready");
         }
         resolve(ok);
       };
       ws.onopen = () => {
+        if (this.#ws !== ws) return;
         void this.request("initialize", {
           capabilities: {
             textDocument: {
               synchronization: { didSave: true },
-              completion: { completionItem: { snippetSupport: false } },
+              completion: {
+                completionItem: {
+                  snippetSupport: false,
+                  documentationFormat: ["markdown", "plaintext"],
+                },
+              },
               hover: { contentFormat: ["markdown", "plaintext"] },
+              signatureHelp: {
+                signatureInformation: { documentationFormat: ["markdown", "plaintext"] },
+              },
               definition: { linkSupport: true },
               documentSymbol: { hierarchicalDocumentSymbolSupport: true },
+              references: {},
+              rename: { prepareSupport: true },
+              formatting: {},
+              codeAction: {
+                codeActionLiteralSupport: {
+                  codeActionKind: { valueSet: ["quickfix", "refactor", "source"] },
+                },
+              },
               publishDiagnostics: {},
             },
           },
         })
           .then(() => {
+            if (this.#ws !== ws) return;
             this.notify("initialized", {});
             for (const [uri, doc] of this.#docs) {
               this.#opened.add(uri);
@@ -161,13 +213,19 @@ class LanguageConnection {
             }
             done(true);
           })
-          .catch(() => done(false));
+          .catch(() => {
+            if (this.#ws === ws) ws.close();
+            done(false);
+          });
       };
       ws.onmessage = (ev) => {
-        if (typeof ev.data === "string") this.handleMessage(ev.data);
+        if (this.#ws === ws && typeof ev.data === "string") this.handleMessage(ev.data);
       };
-      ws.onerror = () => done(false);
+      ws.onerror = () => {
+        if (this.#ws === ws) done(false);
+      };
       ws.onclose = () => {
+        if (this.#ws !== ws) return;
         this.#opened.clear();
         for (const p of this.#pending.values()) p.reject(new Error("LSP closed"));
         this.#pending.clear();
@@ -255,6 +313,7 @@ class LanguageConnection {
   }
 
   async syncOpen(path: string, languageId: string, text: string) {
+    if (this.#closed || this.#permanentlyUnavailable) return;
     const uri = toWorkspaceURI(this.wsID, path);
     const prev = this.#docs.get(uri);
     const version = (prev?.version ?? 0) + 1;
@@ -301,7 +360,10 @@ class LanguageConnection {
     if (!prev) return;
     prev.version += 1;
     prev.text = text;
-    if (!this.#opened.has(uri)) return;
+    if (!this.#opened.has(uri)) {
+      if (!this.unavailable) void this.ensureReady();
+      return;
+    }
     clearTimeout(this.#changeTimers.get(uri));
     this.#changeTimers.set(
       uri,
@@ -350,6 +412,133 @@ function formatHoverContents(raw: unknown): string {
   return "";
 }
 
+function toMonacoRange(rng: LspRange): monaco.IRange {
+  return {
+    startLineNumber: rng.start.line + 1,
+    startColumn: rng.start.character + 1,
+    endLineNumber: rng.end.line + 1,
+    endColumn: rng.end.character + 1,
+  };
+}
+
+function mapWorkspaceEdit(
+  m: typeof monaco,
+  workspaceID: string,
+  edit: LspWorkspaceEdit | null | undefined,
+): monaco.languages.WorkspaceEdit | null {
+  if (!edit) return null;
+  const edits: monaco.languages.IWorkspaceTextEdit[] = [];
+  const pushEdits = (uriStr: string, list: readonly LspTextEdit[]) => {
+    const path = fromWorkspaceURI(workspaceID, uriStr);
+    if (!path) return;
+    const resource = m.Uri.parse(toWorkspaceURI(workspaceID, path));
+    for (const te of list) {
+      edits.push({
+        resource,
+        versionId: undefined,
+        textEdit: { range: toMonacoRange(te.range), text: te.newText },
+      });
+    }
+  };
+  if (edit.changes) {
+    for (const [uriStr, list] of Object.entries(edit.changes)) {
+      if (Array.isArray(list)) pushEdits(uriStr, list);
+    }
+  }
+  if (Array.isArray(edit.documentChanges)) {
+    for (const change of edit.documentChanges) {
+      if (change.textDocument?.uri && Array.isArray(change.edits)) {
+        pushEdits(change.textDocument.uri, change.edits);
+      }
+    }
+  }
+  return edits.length > 0 ? { edits } : null;
+}
+
+function mapCodeActions(
+  m: typeof monaco,
+  workspaceID: string,
+  res: Array<{
+    title?: string;
+    kind?: string;
+    edit?: LspWorkspaceEdit;
+    isPreferred?: boolean;
+  }> | null,
+): monaco.languages.CodeAction[] {
+  const actions: monaco.languages.CodeAction[] = [];
+  for (const item of Array.isArray(res) ? res : []) {
+    if (!item.title || !item.edit) continue;
+    const mapped = mapWorkspaceEdit(m, workspaceID, item.edit);
+    if (!mapped) continue;
+    actions.push({
+      title: item.title,
+      ...(item.kind ? { kind: item.kind } : {}),
+      ...(item.isPreferred ? { isPreferred: true } : {}),
+      edit: mapped,
+    });
+  }
+  return actions;
+}
+
+function mapCompletionItems(
+  items: readonly LspCompletionItem[],
+  defaultRange: monaco.IRange,
+): monaco.languages.CompletionItem[] {
+  const sorted = [...items].sort((a, b) =>
+    (a.sortText ?? a.label).localeCompare(b.sortText ?? b.label),
+  );
+  return sorted.slice(0, 200).map((it) => {
+    const doc = formatHoverContents(it.documentation);
+    return {
+      label: it.label,
+      kind: (COMPLETION_KINDS[it.kind ?? 0] ?? 18) as monaco.languages.CompletionItemKind,
+      insertText: it.textEdit?.newText ?? it.insertText ?? it.label,
+      range: it.textEdit ? toMonacoRange(it.textEdit.range) : defaultRange,
+      ...(it.detail !== undefined ? { detail: it.detail } : {}),
+      ...(doc ? { documentation: { value: doc } } : {}),
+      ...(it.sortText !== undefined ? { sortText: it.sortText } : {}),
+      ...(it.filterText !== undefined ? { filterText: it.filterText } : {}),
+      ...(it.additionalTextEdits?.length
+        ? {
+            additionalTextEdits: it.additionalTextEdits.map((te) => ({
+              range: toMonacoRange(te.range),
+              text: te.newText,
+            })),
+          }
+        : {}),
+    };
+  });
+}
+
+type RawLspSymbol = {
+  name?: string;
+  kind?: number;
+  selectionRange?: LspRange;
+  range?: LspRange;
+  location?: { range?: LspRange };
+  containerName?: string;
+  children?: RawLspSymbol[];
+};
+
+function flattenSymbols(nodes: readonly RawLspSymbol[], out: IDESymbolItem[], container?: string) {
+  for (const node of nodes) {
+    if (out.length >= 200) return;
+    if (typeof node.name === "string" && node.name.trim()) {
+      const rng = node.selectionRange ?? node.range ?? node.location?.range;
+      out.push({
+        name: node.name,
+        kind: SYMBOL_KIND_LABELS[node.kind ?? 0] ?? "sym",
+        line: (rng?.start.line ?? 0) + 1,
+        column: (rng?.start.character ?? 0) + 1,
+        ...(container || node.containerName ? { container: container ?? node.containerName } : {}),
+      });
+    }
+    if (Array.isArray(node.children) && node.children.length > 0) {
+      flattenSymbols(node.children, out, node.name);
+    }
+  }
+}
+
 function mapDefinitionLocations(
   m: typeof monaco,
   workspaceID: string,
@@ -367,12 +556,7 @@ function mapDefinitionLocations(
     if (!uriStr || !rng || !targetPath) continue;
     out.push({
       uri: m.Uri.parse(toWorkspaceURI(workspaceID, targetPath)),
-      range: {
-        startLineNumber: rng.start.line + 1,
-        startColumn: rng.start.character + 1,
-        endLineNumber: rng.end.line + 1,
-        endColumn: rng.end.character + 1,
-      },
+      range: toMonacoRange(rng),
     });
   }
   return out;
@@ -400,7 +584,7 @@ export function createIDELspManager(options: {
     return path ? toWorkspaceURI(client.workspaceID, path) : undefined;
   };
 
-  // Handle Cmd+Click / F12 Go-to-Definition into another workspace file cleanly without side-effects on hover
+  // Handle Cmd+Click / F12 Go-to-Definition into another workspace file cleanly
   disposables.push(
     m.editor.registerEditorOpener({
       openCodeEditor(_source, resource, selectionOrPosition) {
@@ -445,7 +629,7 @@ export function createIDELspManager(options: {
         startLineNumber: d.line,
         startColumn: d.column,
         endLineNumber: d.endLine,
-        endColumn: Math.max(d.endColumn, d.column + 1),
+        endColumn: d.endLine === d.line ? Math.max(d.endColumn, d.column + 1) : d.endColumn,
         message: d.source ? `[${d.source}] ${d.message}` : d.message,
         severity:
           d.severity === "error"
@@ -477,6 +661,40 @@ export function createIDELspManager(options: {
     return conn;
   };
 
+  const readyConnection = async (lspId: string): Promise<LanguageConnection | undefined> => {
+    const conn = connections.get(lspId);
+    if (!conn || conn.unavailable) return undefined;
+    return (await conn.ensureReady()) ? conn : undefined;
+  };
+
+  const lspModelRequest = async <T>(
+    lspId: string,
+    model: monaco.editor.ITextModel,
+    method: string,
+    params: Record<string, unknown>,
+  ): Promise<T | null> => {
+    const uri = ownsModel(model);
+    if (!uri) return null;
+    const conn = await readyConnection(lspId);
+    if (!conn) return null;
+    conn.flushChange(uri);
+    return (await conn
+      .request(method, { textDocument: { uri }, ...params })
+      .catch(() => null)) as T | null;
+  };
+
+  const lspPosRequest = <T>(
+    lspId: string,
+    model: monaco.editor.ITextModel,
+    pos: monaco.Position,
+    method: string,
+    extra?: Record<string, unknown>,
+  ) =>
+    lspModelRequest<T>(lspId, model, method, {
+      position: { line: pos.lineNumber - 1, character: pos.column - 1 },
+      ...extra,
+    });
+
   const ensureProviders = (monacoId: string, lspId: string) => {
     const key = `${monacoId}:${lspId}`;
     if (registeredMonacoLangs.has(key)) return;
@@ -485,78 +703,71 @@ export function createIDELspManager(options: {
     disposables.push(
       m.languages.registerHoverProvider(monacoId, {
         provideHover: async (model, pos) => {
-          const uri = ownsModel(model);
-          if (!uri) return null;
-          const conn = connections.get(lspId);
-          if (!conn || conn.unavailable) return null;
-          conn.flushChange(uri);
-          const res = (await conn
-            .request("textDocument/hover", {
-              textDocument: { uri },
-              position: { line: pos.lineNumber - 1, character: pos.column - 1 },
-            })
-            .catch(() => null)) as { contents?: unknown } | null;
-          if (!res?.contents) return null;
-          const value = formatHoverContents(res.contents);
+          const res = await lspPosRequest<{ contents?: unknown }>(
+            lspId,
+            model,
+            pos,
+            "textDocument/hover",
+          );
+          const value = res?.contents ? formatHoverContents(res.contents) : "";
           return value ? { contents: [{ value }] } : null;
         },
       }),
       m.languages.registerCompletionItemProvider(monacoId, {
         triggerCharacters: [".", "/", ":", "<", '"', "'", "@"],
         provideCompletionItems: async (model, pos) => {
-          const uri = ownsModel(model);
-          if (!uri) return { suggestions: [] };
-          const conn = connections.get(lspId);
-          if (!conn || conn.unavailable) return { suggestions: [] };
-          conn.flushChange(uri);
-          const res = (await conn
-            .request("textDocument/completion", {
-              textDocument: { uri },
-              position: { line: pos.lineNumber - 1, character: pos.column - 1 },
-            })
-            .catch(() => null)) as
-            | {
-                items?: Array<{
-                  label: string;
-                  kind?: number;
-                  detail?: string;
-                  insertText?: string;
-                }>;
-              }
-            | Array<{ label: string; kind?: number; detail?: string; insertText?: string }>
-            | null;
-          const items = Array.isArray(res) ? res : (res?.items ?? []);
+          const res = await lspPosRequest<{ items?: LspCompletionItem[] } | LspCompletionItem[]>(
+            lspId,
+            model,
+            pos,
+            "textDocument/completion",
+          );
+          if (!res) return { suggestions: [] };
+          const items = Array.isArray(res) ? res : (res.items ?? []);
           const word = model.getWordUntilPosition(pos);
-          const range = {
-            startLineNumber: pos.lineNumber,
-            endLineNumber: pos.lineNumber,
-            startColumn: word.startColumn,
-            endColumn: word.endColumn,
-          };
           return {
-            suggestions: items.slice(0, 60).map((it) => ({
-              label: it.label,
-              kind: (COMPLETION_KINDS[it.kind ?? 0] ?? 18) as monaco.languages.CompletionItemKind,
-              insertText: it.insertText ?? it.label,
-              ...(it.detail !== undefined ? { detail: it.detail } : {}),
-              range,
-            })),
+            suggestions: mapCompletionItems(items, {
+              startLineNumber: pos.lineNumber,
+              endLineNumber: pos.lineNumber,
+              startColumn: word.startColumn,
+              endColumn: word.endColumn,
+            }),
+          };
+        },
+      }),
+      m.languages.registerSignatureHelpProvider(monacoId, {
+        signatureHelpTriggerCharacters: ["(", ","],
+        provideSignatureHelp: async (model, pos) => {
+          const res = await lspPosRequest<{
+            signatures?: Array<{
+              label: string;
+              documentation?: unknown;
+              parameters?: Array<{ label: string | [number, number]; documentation?: unknown }>;
+            }>;
+            activeSignature?: number;
+            activeParameter?: number;
+          }>(lspId, model, pos, "textDocument/signatureHelp");
+          if (!res?.signatures?.length) return null;
+          return {
+            value: {
+              signatures: res.signatures.map((s) => ({
+                label: s.label,
+                documentation: formatHoverContents(s.documentation),
+                parameters: (s.parameters ?? []).map((p) => ({
+                  label: p.label,
+                  documentation: formatHoverContents(p.documentation),
+                })),
+              })),
+              activeSignature: res.activeSignature ?? 0,
+              activeParameter: res.activeParameter ?? 0,
+            },
+            dispose() {},
           };
         },
       }),
       m.languages.registerDefinitionProvider(monacoId, {
         provideDefinition: async (model, pos) => {
-          const uri = ownsModel(model);
-          if (!uri) return null;
-          const conn = connections.get(lspId);
-          if (!conn || conn.unavailable) return null;
-          conn.flushChange(uri);
-          const res = (await conn
-            .request("textDocument/definition", {
-              textDocument: { uri },
-              position: { line: pos.lineNumber - 1, character: pos.column - 1 },
-            })
-            .catch(() => null)) as
+          const res = await lspPosRequest<
             | {
                 uri?: string;
                 targetUri?: string;
@@ -569,19 +780,100 @@ export function createIDELspManager(options: {
                 range?: LspRange;
                 targetSelectionRange?: LspRange;
               }>
-            | null;
-          return mapDefinitionLocations(m, client.workspaceID, res);
+          >(lspId, model, pos, "textDocument/definition");
+          return res ? mapDefinitionLocations(m, client.workspaceID, res) : null;
+        },
+      }),
+      m.languages.registerReferenceProvider(monacoId, {
+        provideReferences: async (model, pos, ctx) => {
+          const res = await lspPosRequest<Array<{ uri?: string; range?: LspRange }>>(
+            lspId,
+            model,
+            pos,
+            "textDocument/references",
+            { context: { includeDeclaration: ctx.includeDeclaration } },
+          );
+          return res ? mapDefinitionLocations(m, client.workspaceID, res) : [];
+        },
+      }),
+      m.languages.registerRenameProvider(monacoId, {
+        resolveRenameLocation: async (model, pos) => {
+          const res = await lspPosRequest<{
+            range?: LspRange;
+            placeholder?: string;
+            start?: { line: number; character: number };
+            end?: { line: number; character: number };
+          }>(lspId, model, pos, "textDocument/prepareRename");
+          const rng =
+            res?.range ?? (res?.start && res?.end ? { start: res.start, end: res.end } : null);
+          if (!rng) return null;
+          const monacoRng = toMonacoRange(rng);
+          return { range: monacoRng, text: res?.placeholder ?? model.getValueInRange(monacoRng) };
+        },
+        provideRenameEdits: async (model, pos, newName) =>
+          mapWorkspaceEdit(
+            m,
+            client.workspaceID,
+            await lspPosRequest<LspWorkspaceEdit>(lspId, model, pos, "textDocument/rename", {
+              newName,
+            }),
+          ),
+      }),
+      m.languages.registerDocumentFormattingEditProvider(monacoId, {
+        provideDocumentFormattingEdits: async (model, opts) => {
+          const res = await lspModelRequest<LspTextEdit[]>(
+            lspId,
+            model,
+            "textDocument/formatting",
+            { options: { tabSize: opts.tabSize, insertSpaces: opts.insertSpaces } },
+          );
+          return Array.isArray(res)
+            ? res.map((te) => ({ range: toMonacoRange(te.range), text: te.newText }))
+            : [];
+        },
+      }),
+      m.languages.registerCodeActionProvider(monacoId, {
+        provideCodeActions: async (model, range, ctx) => {
+          const res = await lspModelRequest<
+            Array<{
+              title?: string;
+              kind?: string;
+              edit?: LspWorkspaceEdit;
+              isPreferred?: boolean;
+            }>
+          >(lspId, model, "textDocument/codeAction", {
+            range: {
+              start: { line: range.startLineNumber - 1, character: range.startColumn - 1 },
+              end: { line: range.endLineNumber - 1, character: range.endColumn - 1 },
+            },
+            context: {
+              diagnostics: ctx.markers.map((mk) => ({
+                range: {
+                  start: { line: mk.startLineNumber - 1, character: mk.startColumn - 1 },
+                  end: { line: mk.endLineNumber - 1, character: mk.endColumn - 1 },
+                },
+                message: mk.message,
+              })),
+            },
+          });
+          return { actions: mapCodeActions(m, client.workspaceID, res), dispose() {} };
         },
       }),
     );
   };
 
   return {
-    openDocument(path: string, monacoId: string, lspId: string | undefined, content: string) {
+    openDocument(
+      path: string,
+      monacoId: string,
+      lspId: string | undefined,
+      content: string,
+      lspLanguageId?: string,
+    ) {
       if (!lspId) return;
       ensureProviders(monacoId, lspId);
       const conn = getConnection(lspId);
-      void conn?.syncOpen(path, monacoId, content);
+      void conn?.syncOpen(path, lspLanguageId ?? monacoId, content);
       const existing = diagnosticsByPath.get(path);
       if (existing) applyMarkers(path, existing);
     },
@@ -602,34 +894,19 @@ export function createIDELspManager(options: {
       if (diagnosticsByPath.delete(path)) emitDiagnostics();
     },
 
-    async getDocumentSymbols(path: string, lspId: string | undefined): Promise<IDESymbol[]> {
+    async getDocumentSymbols(path: string, lspId: string | undefined): Promise<IDESymbolItem[]> {
       if (!lspId) return [];
-      const conn = connections.get(lspId);
-      if (!conn || conn.unavailable) return [];
+      const conn = await readyConnection(lspId);
+      if (!conn) return [];
       const uri = toWorkspaceURI(client.workspaceID, path);
       conn.flushChange(uri);
       const raw = (await conn
-        .request("textDocument/documentSymbol", {
-          textDocument: { uri },
-        })
-        .catch(() => null)) as Array<{
-        name?: string;
-        kind?: number;
-        detail?: string;
-        selectionRange?: LspRange;
-        range?: LspRange;
-        location?: { range?: LspRange };
-      }> | null;
+        .request("textDocument/documentSymbol", { textDocument: { uri } })
+        .catch(() => null)) as RawLspSymbol[] | null;
       if (!Array.isArray(raw)) return [];
-      return raw
-        .filter((s) => typeof s.name === "string")
-        .slice(0, 120)
-        .map((s) => ({
-          name: s.name as string,
-          kind: SYMBOL_KINDS[s.kind ?? 0] ?? "symbol",
-          line: ((s.selectionRange ?? s.range ?? s.location?.range)?.start.line ?? 0) + 1,
-          detail: s.detail,
-        }));
+      const out: IDESymbolItem[] = [];
+      flattenSymbols(raw, out);
+      return out;
     },
 
     reset() {
@@ -644,6 +921,29 @@ export function createIDELspManager(options: {
         }
       }
       emitDiagnostics();
+    },
+
+    restart(lspId?: string) {
+      const targets = lspId ? [lspId] : Array.from(connections.keys());
+      const targetSet = new Set(targets);
+      for (const id of targets) {
+        const conn = connections.get(id);
+        if (conn) {
+          conn.close();
+          connections.delete(id);
+        }
+        delete statuses[id];
+      }
+      for (const path of Array.from(diagnosticsByPath.keys())) {
+        if (!lspId || targetSet.has(detectLanguage(path).lspId ?? "")) {
+          diagnosticsByPath.delete(path);
+          const uri = m.Uri.parse(toWorkspaceURI(client.workspaceID, path));
+          const model = m.editor.getModel(uri);
+          if (model) m.editor.setModelMarkers(model, "kabiro-lsp", []);
+        }
+      }
+      emitDiagnostics();
+      options.onStatusChange({ ...statuses });
     },
 
     dispose() {

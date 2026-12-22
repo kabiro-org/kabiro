@@ -13,6 +13,7 @@ export const WindowHeader = (props: {
   icon?: IconName | undefined;
   title: string;
   context?: JSX.Element;
+  center?: JSX.Element;
   actions?: JSX.Element;
   hasActions?: boolean | undefined;
   split?: boolean | undefined;
@@ -52,6 +53,7 @@ export const WindowHeader = (props: {
         </Show>
       </>
     }
+    center={props.center}
     actions={props.actions}
     windowControls={
       <WindowControlCluster

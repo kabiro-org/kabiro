@@ -9,8 +9,11 @@ const UUID_RE = new RegExp(`^${UUID_PATTERN}$`, "i");
 
 const gitFileEntry = z.strictObject({ path: z.string(), status: z.string().length(2) });
 export const personalGitStatus = z.strictObject({
-  head: gitCommitSha,
+  head: z.union([gitCommitSha, z.literal("")]),
   branch: z.string(),
+  ahead: z.number().int().min(0).optional(),
+  behind: z.number().int().min(0).optional(),
+  stashCount: z.number().int().min(0).optional(),
   files: z.array(gitFileEntry).max(1000),
   branches: z.array(z.string()).max(500).optional(),
   baseFiles: z.array(gitFileEntry).max(1000).optional(),
@@ -18,15 +21,13 @@ export const personalGitStatus = z.strictObject({
     .array(
       z.strictObject({
         sha: gitCommitSha,
+        parents: z.array(gitCommitSha).max(16).optional(),
+        refs: z.array(z.string()).max(16).optional(),
         subject: z.string(),
         author: z.string(),
         relativeDate: z.string(),
       }),
     )
-    .max(50)
-    .optional(),
-  stashes: z
-    .array(z.strictObject({ index: z.string(), message: z.string() }))
     .max(50)
     .optional(),
 });

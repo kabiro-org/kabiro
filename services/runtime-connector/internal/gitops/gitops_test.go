@@ -109,6 +109,30 @@ func TestPersonalAndParentGitSecurityLifecycleAndIntegration(t *testing.T) {
 	st = mustPersonalStatus(t, ws, personalGitRequest{Action: "branch-create", Branch: "main", ExpectedHead: st.Head, TargetBranch: "feat/q"})
 	testutil.Check(t, st.Branch == "feat/q", st)
 
+	// Verify commit-files reports renames with oldPath AND merge-commit files via -m --first-parent.
+	commitGit(t, ws, "mv", "app.txt", "renamed.txt")
+	commitGit(t, ws, "-c", "commit.gpgsign=false", "commit", "-m", "Rename")
+	renameSha := commitGit(t, ws, "rev-parse", "HEAD")
+	renameRaw, err := callPersonalGit(t, ws, personalGitRequest{Action: "commit-files", Branch: "main", Ref: renameSha})
+	testutil.Must(t, err)
+	testutil.Check(t, strings.Contains(renameRaw, `"path":"renamed.txt"`) && strings.Contains(renameRaw, `"oldPath":"app.txt"`), renameRaw)
+	commitGit(t, ws, "checkout", "main")
+	commitChange(t, ws, "side.txt", "side\n", "Side")
+	commitGit(t, ws, "-c", "commit.gpgsign=false", "merge", "--no-ff", "-m", "Merge feat/q", "feat/q")
+	mergeSha := commitGit(t, ws, "rev-parse", "HEAD")
+	mergeRaw, err := callPersonalGit(t, ws, personalGitRequest{Action: "commit-files", Branch: "main", Ref: mergeSha})
+	testutil.Must(t, err)
+	testutil.Check(t, strings.Contains(mergeRaw, `"path":"renamed.txt"`), mergeRaw)
+
+	// Verify commit --amend + stash-push / stash-pop lifecycle.
+	st = mustPersonalStatus(t, ws, personalGitRequest{Action: "commit", Branch: "main", ExpectedHead: mergeSha, Message: "Amended\n\nMulti-line body", Amend: true, AuthorName: "D", AuthorEmail: "d@k.invalid"})
+	testutil.Check(t, st.Head != mergeSha, st)
+	commitFile(t, ws, "wip.txt", "wip\n")
+	st = mustPersonalStatus(t, ws, personalGitRequest{Action: "stash-push", Branch: "main", ExpectedHead: st.Head})
+	testutil.Check(t, len(st.Files) == 0 && st.StashCount == 1, st)
+	st = mustPersonalStatus(t, ws, personalGitRequest{Action: "stash-pop", Branch: "main", ExpectedHead: st.Head})
+	testutil.Check(t, len(st.Files) == 1 && st.StashCount == 0, st)
+
 	// Scoped HTTP fetch & fast-forward pull.
 	ws2, b2 := commitRepository(t)
 	sRoot := ownedTempDir(t, "kabiro-http-")

@@ -27,10 +27,13 @@ import (
 )
 
 const (
-	ToolsRoot        = "/opt/kabiro/language-tools"
-	NativeToolsRoot  = "/opt/kabiro-tools" + ToolsRoot
-	NativeBunRoot    = "/opt/kabiro-tools/opt/kabiro/opencode"
-	maxLanguageBytes = 1 << 20
+	ToolsRoot              = "/opt/kabiro/language-tools"
+	NativeToolsRoot        = "/opt/kabiro-tools" + ToolsRoot
+	NativeBunRoot          = "/opt/kabiro-tools/opt/kabiro/opencode"
+	maxLanguageClientBytes = 2 << 20
+	maxLanguageServerBytes = 8 << 20
+	languageWSPingInterval = 30 * time.Second
+	languageWSReadTimeout  = 90 * time.Second
 )
 
 type languageSpec struct {
@@ -163,7 +166,7 @@ func readLanguageMessage(r *bufio.Reader) ([]byte, error) {
 			}
 		}
 	}
-	if length < 1 || length > maxLanguageBytes {
+	if length < 1 || length > maxLanguageServerBytes {
 		return nil, errors.New("invalid language message size")
 	}
 	body := make([]byte, length)
@@ -173,7 +176,7 @@ func readLanguageMessage(r *bufio.Reader) ([]byte, error) {
 
 func writeLanguageMessage(w io.Writer, value any) error {
 	body, err := json.Marshal(value)
-	if err != nil || len(body) > maxLanguageBytes {
+	if err != nil || len(body) > maxLanguageClientBytes {
 		return errors.New("invalid language message size")
 	}
 	_, err = fmt.Fprintf(w, "Content-Length: %d\r\n\r\n%s", len(body), body)
@@ -207,7 +210,35 @@ func mapLanguageURIs(value any, convert func(string) (string, error), dropFailed
 	switch node := value.(type) {
 	case map[string]any:
 		for k, child := range node {
-			if k == "uri" || k == "targetUri" || k == "rootUri" || k == "scopeUri" {
+			if k == "changes" {
+				if changeMap, ok := child.(map[string]any); ok {
+					remapped := make(map[string]any, len(changeMap))
+					for uriKey, edits := range changeMap {
+						if !strings.HasPrefix(uriKey, "file://") && !strings.HasPrefix(uriKey, "kabiro-workspace://") {
+							remapped[uriKey] = edits
+							continue
+						}
+						mappedKey, err := convert(uriKey)
+						if err != nil {
+							if dropFailed {
+								continue
+							}
+							return nil, err
+						}
+						mappedEdits, err := mapLanguageURIs(edits, convert, dropFailed)
+						if err != nil {
+							if dropFailed {
+								continue
+							}
+							return nil, err
+						}
+						remapped[mappedKey] = mappedEdits
+					}
+					node[k] = remapped
+					continue
+				}
+			}
+			if k == "uri" || k == "targetUri" || k == "rootUri" || k == "scopeUri" || k == "oldUri" || k == "newUri" {
 				if text, ok := child.(string); ok {
 					mapped, err := convert(text)
 					if err != nil {
@@ -244,6 +275,7 @@ type languageSession struct {
 	input             io.WriteCloser
 	workspaceID, root string
 	queue             *procutil.WriteQueue[any]
+	writeMu           sync.Mutex
 	stopOnce          sync.Once
 }
 
@@ -257,6 +289,7 @@ type Manager struct {
 	assignment protocol.Assignment
 	mutex      sync.Mutex
 	sessions   map[*languageSession]*websocket.Conn
+	starting   int
 	readers    sync.WaitGroup
 	stopping   bool
 }
@@ -272,12 +305,24 @@ func (m *Manager) ServeWebSocket(w http.ResponseWriter, r *http.Request, lang, w
 		return
 	}
 	m.mutex.Lock()
-	if m.stopping || m.ctx.Err() != nil || len(m.sessions) >= 6 {
+	if m.stopping || m.ctx.Err() != nil || len(m.sessions)+m.starting >= 6 {
 		m.mutex.Unlock()
 		http.Error(w, "Close unused language tools before opening another connection.", http.StatusTooManyRequests)
 		return
 	}
+	m.starting++
 	m.mutex.Unlock()
+	reserved := true
+	releaseReservation := func() {
+		if !reserved {
+			return
+		}
+		reserved = false
+		m.mutex.Lock()
+		m.starting--
+		m.mutex.Unlock()
+	}
+	defer releaseReservation()
 
 	cmd, err := nativeLanguageCommand(m.ctx, m.assignment, NativeToolsRoot, NativeBunRoot, lang)
 	if err != nil {
@@ -312,10 +357,16 @@ func (m *Manager) ServeWebSocket(w http.ResponseWriter, r *http.Request, lang, w
 		_ = cmd.Wait()
 		return
 	}
-	conn.SetReadLimit(maxLanguageBytes)
+	conn.SetReadLimit(maxLanguageClientBytes)
+	_ = conn.SetReadDeadline(time.Now().Add(languageWSReadTimeout))
+	conn.SetPongHandler(func(string) error {
+		return conn.SetReadDeadline(time.Now().Add(languageWSReadTimeout))
+	})
 	_ = conn.SetCompressionLevel(flate.BestSpeed)
 	m.mutex.Lock()
-	if m.stopping || m.ctx.Err() != nil || len(m.sessions) >= 6 {
+	reserved = false
+	m.starting--
+	if m.stopping || m.ctx.Err() != nil {
 		m.mutex.Unlock()
 		_ = conn.Close()
 		_ = input.Close()
@@ -325,19 +376,45 @@ func (m *Manager) ServeWebSocket(w http.ResponseWriter, r *http.Request, lang, w
 		return
 	}
 	m.sessions[sess] = conn
+	pingDone := make(chan struct{})
 	m.readers.Go(func() { m.read(sess, conn, output) })
 	m.readers.Go(func() { m.writeLoop(sess) })
+	m.readers.Go(func() {
+		ticker := time.NewTicker(languageWSPingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-pingDone:
+				return
+			case <-m.ctx.Done():
+				return
+			case <-ticker.C:
+				sess.writeMu.Lock()
+				_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+				err := conn.WriteMessage(websocket.PingMessage, nil)
+				sess.writeMu.Unlock()
+				if err != nil {
+					m.closeSession(sess)
+					return
+				}
+			}
+		}
+	})
 	m.mutex.Unlock()
 
-	stop := func() { m.closeSession(sess) }
+	stop := func() {
+		close(pingDone)
+		m.closeSession(sess)
+	}
 	defer stop()
 	for {
 		mt, body, err := conn.ReadMessage()
 		if err != nil {
 			return
 		}
+		_ = conn.SetReadDeadline(time.Now().Add(languageWSReadTimeout))
 		var value map[string]any
-		if len(body) > maxLanguageBytes || mt != websocket.TextMessage || json.Unmarshal(body, &value) != nil || value["jsonrpc"] != "2.0" {
+		if len(body) > maxLanguageClientBytes || mt != websocket.TextMessage || json.Unmarshal(body, &value) != nil || value["jsonrpc"] != "2.0" {
 			return
 		}
 		if value["method"] == "initialize" {
@@ -387,6 +464,8 @@ func (m *Manager) read(s *languageSession, conn *websocket.Conn, output io.ReadC
 				resp := map[string]any{"jsonrpc": "2.0", "id": id}
 				if method == "workspace/configuration" {
 					resp["result"] = s.configuration(value["params"])
+				} else if method == "client/registerCapability" || method == "window/workDoneProgress/create" {
+					resp["result"] = nil
 				} else {
 					resp["error"] = map[string]any{"code": -32601, "message": "method unsupported"}
 				}
@@ -408,11 +487,24 @@ func (m *Manager) read(s *languageSession, conn *websocket.Conn, output io.ReadC
 			}
 		}
 		encoded, err := json.Marshal(mapped)
-		if err != nil || len(encoded) > maxLanguageBytes || m.ctx.Err() != nil {
+		if err != nil || m.ctx.Err() != nil {
 			break
 		}
+		if len(encoded) > maxLanguageServerBytes {
+			if id, req := value["id"]; req {
+				encoded, err = json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "result": nil})
+				if err != nil {
+					break
+				}
+			} else {
+				continue
+			}
+		}
+		s.writeMu.Lock()
 		_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-		if conn.WriteMessage(websocket.TextMessage, encoded) != nil {
+		writeErr := conn.WriteMessage(websocket.TextMessage, encoded)
+		s.writeMu.Unlock()
+		if writeErr != nil {
 			break
 		}
 	}

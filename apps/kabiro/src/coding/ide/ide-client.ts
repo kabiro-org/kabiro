@@ -23,9 +23,15 @@ export type SearchFileResult = {
   readonly matches: readonly SearchMatch[];
 };
 
-type WorkspaceGitFile = { readonly path: string; readonly status: string };
-type WorkspaceGitCommit = {
+type WorkspaceGitFile = {
+  readonly path: string;
+  readonly status: string;
+  readonly oldPath?: string | undefined;
+};
+export type WorkspaceGitCommit = {
   readonly sha: string;
+  readonly parents?: readonly string[] | undefined;
+  readonly refs?: readonly string[] | undefined;
   readonly subject: string;
   readonly author: string;
   readonly relativeDate: string;
@@ -34,6 +40,9 @@ type WorkspaceGitCommit = {
 export type WorkspaceGitStatus = {
   readonly head: string;
   readonly branch: string;
+  readonly ahead?: number | undefined;
+  readonly behind?: number | undefined;
+  readonly stashCount?: number | undefined;
   readonly defaultBranch?: string | undefined;
   readonly baseSha?: string | undefined;
   readonly workspaceKind?: "personal" | "ticket" | undefined;
@@ -58,6 +67,7 @@ export type RuntimeProcess = {
   readonly label?: string | undefined;
   readonly state: "starting" | "running" | "stopping" | "stopped" | "failed";
   readonly output: string;
+  readonly totalBytes?: number | undefined;
   readonly startedAt?: string | undefined;
   readonly exitCode?: number | undefined;
 };
@@ -95,6 +105,19 @@ export const joinPath = (dir: string, name: string): string => {
   const cleanName = normalizePath(name);
   return cleanDir ? `${cleanDir}/${cleanName}` : cleanName;
 };
+
+export async function downloadWorkspaceFile(
+  client: WorkspaceIDEClient,
+  path: string,
+): Promise<void> {
+  const { buffer } = await client.readFileBytes(path);
+  const url = URL.createObjectURL(new Blob([buffer], { type: "application/octet-stream" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = baseName(path);
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1_000);
+}
 
 function scoreFuzzyPath(path: string, clean: string): number {
   const lower = path.toLowerCase();
@@ -154,12 +177,16 @@ export function applyProcessEvent(
     const combined = `${prev?.output ?? ""}${event.chunk}`;
     const output =
       combined.length > MAX_PROCESS_OUTPUT ? combined.slice(-MAX_PROCESS_OUTPUT) : combined;
-    next = prev ? { ...prev, output } : { name: event.name, state: "starting", output };
+    const totalBytes = (prev?.totalBytes ?? prev?.output.length ?? 0) + event.chunk.length;
+    next = prev
+      ? { ...prev, output, totalBytes }
+      : { name: event.name, state: "starting", output, totalBytes };
   } else {
     next = {
       name: event.name,
       state: event.state ?? prev?.state ?? "starting",
       output: prev?.output ?? "",
+      totalBytes: prev?.totalBytes ?? prev?.output.length ?? 0,
       ...(event.label !== undefined ? { label: event.label } : {}),
       ...(event.startedAt !== undefined ? { startedAt: event.startedAt } : {}),
       ...(event.exitCode !== undefined ? { exitCode: event.exitCode } : {}),
@@ -183,7 +210,11 @@ function nextProcessesFromSSE(
     exitCode?: number;
     chunk?: string;
   };
-  if (val.type === "snapshot") return Array.isArray(val.processes) ? val.processes : [];
+  if (val.type === "snapshot") {
+    return Array.isArray(val.processes)
+      ? val.processes.map((p) => ({ ...p, totalBytes: p.totalBytes ?? p.output.length }))
+      : [];
+  }
   if (val.type !== "process-output" && val.type !== "process-state") return undefined;
   const name = val.process ?? val.name;
   if (!name) return undefined;
@@ -231,9 +262,49 @@ async function getJSON<T>(url: string, signal?: AbortSignal): Promise<T> {
   return (await res.json()) as T;
 }
 
+function openReconnectingSSE(
+  url: string,
+  bind: (src: EventSource, resetAttempt: () => void) => void,
+  options?: {
+    readonly maxDelayMs?: number;
+    readonly maxPower?: number;
+    readonly onDisconnect?: () => void;
+  },
+): () => void {
+  let closed = false;
+  let es: EventSource | undefined;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let attempt = 0;
+  const maxDelay = options?.maxDelayMs ?? 15_000;
+  const maxPow = options?.maxPower ?? 4;
+
+  const connect = () => {
+    if (closed) return;
+    const src = new EventSource(url, { withCredentials: true });
+    es = src;
+    bind(src, () => {
+      attempt = 0;
+    });
+    src.onerror = () => {
+      src.close();
+      if (closed || es !== src) return;
+      es = undefined;
+      options?.onDisconnect?.();
+      const delay = Math.min(maxDelay, 1_000 * 2 ** Math.min(attempt++, maxPow));
+      retryTimer = setTimeout(connect, delay);
+    };
+  };
+  connect();
+  return () => {
+    closed = true;
+    clearTimeout(retryTimer);
+    es?.close();
+    es = undefined;
+  };
+}
+
 export function createWorkspaceIDEClient(workspaceID: string) {
   const base = `/api/workspaces/${encodeURIComponent(workspaceID)}`;
-  const rawCache = new Map<string, { content: string; version: string }>();
 
   const sortEntries = (entries: readonly SourceEntry[]): SourceEntry[] =>
     [...entries]
@@ -244,11 +315,32 @@ export function createWorkspaceIDEClient(workspaceID: string) {
         return aDir - bDir || a.name.localeCompare(b.name);
       });
 
+  const readFileBytes = async (
+    path: string,
+    signal?: AbortSignal,
+  ): Promise<{ buffer: ArrayBuffer; version: string }> => {
+    const clean = normalizePath(path);
+    const res = await fetch(`${base}/source/read`, {
+      method: "POST",
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: { "x-kabiro-source-path": encodeURIComponent(clean) },
+      ...(signal ? { signal } : {}),
+    });
+    if (!res.ok) {
+      throw new IDERequestError(
+        res.status,
+        await readErrorText(res, "Could not read workspace file."),
+      );
+    }
+    return {
+      buffer: await res.arrayBuffer(),
+      version: res.headers.get("x-kabiro-source-version") ?? "",
+    };
+  };
+
   return {
     workspaceID,
-
-    stat: (path: string, signal?: AbortSignal) =>
-      postJSON<SourceEntry>(`${base}/source/stat`, { path: normalizePath(path) }, signal),
 
     list: async (path: string, signal?: AbortSignal): Promise<SourceEntry[]> => {
       const entries = await postJSON<SourceEntry[]>(
@@ -273,58 +365,26 @@ export function createWorkspaceIDEClient(workspaceID: string) {
       };
     },
 
+    readFileBytes,
+
     readFile: async (
       path: string,
       signal?: AbortSignal,
     ): Promise<{ content: string; version: string; binary: boolean }> => {
-      const clean = normalizePath(path);
-      const cached = rawCache.get(clean);
-      const headers: Record<string, string> = {
-        "x-kabiro-source-path": encodeURIComponent(clean),
-      };
-      if (cached) headers["if-none-match"] = `"${cached.version}"`;
-      const res = await fetch(`${base}/source/read`, {
-        method: "POST",
-        credentials: "same-origin",
-        cache: "no-store",
-        headers,
-        ...(signal ? { signal } : {}),
-      });
-      if (res.status === 304 && cached) {
-        return { content: cached.content, version: cached.version, binary: false };
-      }
-      if (!res.ok) {
-        throw new IDERequestError(
-          res.status,
-          await readErrorText(res, "Could not read workspace file."),
-        );
-      }
-      const version = res.headers.get("x-kabiro-source-version") ?? "";
-      const bytes = new Uint8Array(await res.arrayBuffer());
+      const { buffer, version } = await readFileBytes(path, signal);
+      const bytes = new Uint8Array(buffer);
       const binary = bytes.subarray(0, Math.min(bytes.length, 4096)).includes(0);
-      const content = binary ? "" : textDecoder.decode(bytes);
-      if (!binary && version) {
-        if (rawCache.size > 128) {
-          const oldest = rawCache.keys().next().value;
-          if (oldest !== undefined) rawCache.delete(oldest);
-        }
-        rawCache.set(clean, { content, version });
-      }
-      return { content, version, binary };
+      return { content: binary ? "" : textDecoder.decode(bytes), version, binary };
     },
 
     writeFile: async (
       path: string,
-      content: string | Uint8Array,
+      content: string | ArrayBuffer,
       version = "",
       signal?: AbortSignal,
     ): Promise<{ version: string }> => {
       const clean = normalizePath(path);
-      const bytes = typeof content === "string" ? textEncoder.encode(content) : content;
-      const body = bytes.buffer.slice(
-        bytes.byteOffset,
-        bytes.byteOffset + bytes.byteLength,
-      ) as ArrayBuffer;
+      const body: BodyInit = typeof content === "string" ? textEncoder.encode(content) : content;
       const res = await fetch(`${base}/source/write`, {
         method: "POST",
         credentials: "same-origin",
@@ -348,52 +408,20 @@ export function createWorkspaceIDEClient(workspaceID: string) {
         );
       }
       const result = (await res.json()) as { version?: string };
-      const nextVersion = result.version ?? "";
-      if (typeof content === "string" && nextVersion)
-        rawCache.set(clean, { content, version: nextVersion });
-      else rawCache.delete(clean);
-      return { version: nextVersion };
+      return { version: result.version ?? "" };
     },
 
     mkdir: (path: string) => postJSON<void>(`${base}/source/mkdir`, { path: normalizePath(path) }),
 
-    rename: async (path: string, destination: string, overwrite = false) => {
-      const from = normalizePath(path);
-      const to = normalizePath(destination);
-      await postJSON<void>(`${base}/source/rename`, { path: from, destination: to, overwrite });
-      const deleteSubtree = (prefix: string) => {
-        rawCache.delete(prefix);
-        const dirPrefix = `${prefix}/`;
-        for (const key of rawCache.keys()) {
-          if (key.startsWith(dirPrefix)) rawCache.delete(key);
-        }
-      };
-      deleteSubtree(from);
-      deleteSubtree(to);
-    },
+    rename: (path: string, destination: string, overwrite = false) =>
+      postJSON<void>(`${base}/source/rename`, {
+        path: normalizePath(path),
+        destination: normalizePath(destination),
+        overwrite,
+      }),
 
-    remove: async (path: string, recursive = true) => {
-      const clean = normalizePath(path);
-      await postJSON<void>(`${base}/source/delete`, { path: clean, recursive });
-      rawCache.delete(clean);
-      const dirPrefix = `${clean}/`;
-      for (const key of rawCache.keys()) {
-        if (key.startsWith(dirPrefix)) rawCache.delete(key);
-      }
-    },
-
-    invalidateCache: (path?: string) => {
-      if (!path) {
-        rawCache.clear();
-        return;
-      }
-      const clean = normalizePath(path);
-      rawCache.delete(clean);
-      const dirPrefix = `${clean}/`;
-      for (const key of rawCache.keys()) {
-        if (key.startsWith(dirPrefix)) rawCache.delete(key);
-      }
-    },
+    remove: (path: string, recursive = true) =>
+      postJSON<void>(`${base}/source/delete`, { path: normalizePath(path), recursive }),
 
     search: (
       params: {
@@ -402,6 +430,7 @@ export function createWorkspaceIDEClient(workspaceID: string) {
         matchCase?: boolean;
         wholeWord?: boolean;
         include?: string[];
+        exclude?: string[];
         maxResults?: number;
       },
       signal?: AbortSignal,
@@ -412,62 +441,35 @@ export function createWorkspaceIDEClient(workspaceID: string) {
         signal,
       ),
 
-    watchFiles: (onChange: (ev: SourceChange) => void): (() => void) => {
-      let closed = false;
-      let es: EventSource | undefined;
-      let retryTimer: ReturnType<typeof setTimeout> | undefined;
-      let attempt = 0;
-
-      const connect = () => {
-        if (closed) return;
-        const src = new EventSource(`${base}/source/events`, { withCredentials: true });
-        es = src;
+    watchFiles: (onChange: (ev: SourceChange) => void): (() => void) =>
+      openReconnectingSSE(`${base}/source/events`, (src, resetAttempt) => {
         const forward = (kind: SourceChange["kind"]) => (ev: Event) => {
-          if (closed || es !== src) return;
-          attempt = 0;
+          resetAttempt();
           try {
             const payload = JSON.parse((ev as MessageEvent<string>).data) as { path?: string };
-            const path = normalizePath(payload.path ?? "");
-            if (kind === "resync") rawCache.clear();
-            else if (path) rawCache.delete(path);
-            onChange({ path, kind });
+            onChange({ path: normalizePath(payload.path ?? ""), kind });
           } catch {}
         };
         src.addEventListener("added", forward("added"));
         src.addEventListener("updated", forward("updated"));
         src.addEventListener("deleted", forward("deleted"));
         src.addEventListener("resync", forward("resync"));
-        src.onerror = () => {
-          src.close();
-          if (closed || es !== src) return;
-          es = undefined;
-          const delay = Math.min(15_000, 1_000 * 2 ** Math.min(attempt++, 4));
-          retryTimer = setTimeout(connect, delay);
-        };
-      };
-      connect();
-      return () => {
-        closed = true;
-        clearTimeout(retryTimer);
-        es?.close();
-        es = undefined;
-      };
-    },
+      }),
 
     // Git operations
     gitStatus: (skipEnrich = false, signal?: AbortSignal) =>
       postJSON<WorkspaceGitStatus>(`${base}/git/status`, { skipEnrich }, signal),
 
-    gitDiff: (path: string, scope: "working" | "staged" | "unstaged" | "base" = "working") =>
-      postJSON<{ path: string; diff: string }>(`${base}/git/diff`, {
-        path: normalizePath(path),
-        scope,
-      }),
-
     gitShow: (path: string, ref = "HEAD") =>
       postJSON<{ path: string; ref: string; content: string; exists?: boolean }>(
         `${base}/git/show`,
         { path: normalizePath(path), ref },
+      ),
+
+    gitCommitFiles: (ref: string) =>
+      postJSON<{ sha: string; parent: string; files: WorkspaceGitFile[] }>(
+        `${base}/git/commit-files`,
+        { ref },
       ),
 
     gitMutate: (
@@ -476,6 +478,8 @@ export function createWorkspaceIDEClient(workspaceID: string) {
         | "unstage"
         | "discard"
         | "commit"
+        | "stash-push"
+        | "stash-pop"
         | "fetch"
         | "pull"
         | "push"
@@ -485,9 +489,11 @@ export function createWorkspaceIDEClient(workspaceID: string) {
         path?: string;
         paths?: string[];
         message?: string;
+        amend?: boolean;
         targetBranch?: string;
         expectedHead?: string;
         allowDefaultBranch?: boolean;
+        skipEnrich?: boolean;
       } = {},
     ) =>
       postJSON<WorkspaceGitStatus>(`${base}/git/${action}`, {
@@ -522,47 +528,28 @@ export function createWorkspaceIDEClient(workspaceID: string) {
       onUpdate: (procs: RuntimeProcess[]) => void,
       onStatus?: (msg: string | null) => void,
     ): (() => void) => {
-      let closed = false;
-      let es: EventSource | undefined;
-      let retryTimer: ReturnType<typeof setTimeout> | undefined;
-      let attempt = 0;
       let current: RuntimeProcess[] = [];
-
-      const connect = () => {
-        if (closed) return;
-        const src = new EventSource(
-          `${base}/runtime/${encodeURIComponent(attemptID)}/processes/events`,
-          { withCredentials: true },
-        );
-        es = src;
-        src.onmessage = (ev: MessageEvent<string>) => {
-          if (closed || es !== src) return;
-          attempt = 0;
-          onStatus?.(null);
-          try {
-            const next = nextProcessesFromSSE(current, ev.data);
-            if (next) {
-              current = next;
-              onUpdate(current);
-            }
-          } catch {}
-        };
-        src.onerror = () => {
-          src.close();
-          if (closed || es !== src) return;
-          es = undefined;
-          onStatus?.("Reconnecting to workspace services…");
-          const delay = Math.min(10_000, 1_000 * 2 ** Math.min(attempt++, 3));
-          retryTimer = setTimeout(connect, delay);
-        };
-      };
-      connect();
-      return () => {
-        closed = true;
-        clearTimeout(retryTimer);
-        es?.close();
-        es = undefined;
-      };
+      return openReconnectingSSE(
+        `${base}/runtime/${encodeURIComponent(attemptID)}/processes/events`,
+        (src, resetAttempt) => {
+          src.onmessage = (ev: MessageEvent<string>) => {
+            resetAttempt();
+            onStatus?.(null);
+            try {
+              const next = nextProcessesFromSSE(current, ev.data);
+              if (next) {
+                current = next;
+                onUpdate(current);
+              }
+            } catch {}
+          };
+        },
+        {
+          maxDelayMs: 10_000,
+          maxPower: 3,
+          onDisconnect: () => onStatus?.("Reconnecting to workspace services…"),
+        },
+      );
     },
   };
 }

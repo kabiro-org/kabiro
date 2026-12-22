@@ -1,5 +1,5 @@
 export type KabiroRouteView =
-  "home" | "project" | "ticket" | "system" | "knowledge" | "settings" | "unavailable";
+  "home" | "project" | "ticket" | "system" | "knowledge" | "ide" | "settings" | "unavailable";
 
 export const unavailableLink =
   "This link is unavailable. You may not have access, or the item was removed.";
@@ -36,6 +36,18 @@ export const systemSearchSchema = {
         typeof raw === "string" && SYSTEM_TABS.has(raw as SystemTabParam)
           ? (raw as SystemTabParam)
           : undefined,
+    };
+  },
+};
+
+export const ideSearchSchema = {
+  parse(input: unknown): { workspace?: string | undefined; file?: string | undefined } {
+    const obj = input && typeof input === "object" ? (input as Record<string, unknown>) : undefined;
+    const ws = obj?.["workspace"];
+    const file = obj?.["file"];
+    return {
+      workspace: typeof ws === "string" && isUuid(ws) ? ws : undefined,
+      file: typeof file === "string" && file.trim() ? file.trim() : undefined,
     };
   },
 };

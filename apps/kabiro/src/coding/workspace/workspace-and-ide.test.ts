@@ -14,8 +14,14 @@ import {
   normalizePath,
   parentDir,
 } from "../ide/ide-client";
-import { detectLanguage, extractFallbackSymbols } from "../ide/ide-languages";
-import { monacoThemeName, xtermThemeForMode } from "../ide/ide-theme";
+import { computeGitGutterHunks, layoutGitGraph } from "../ide/ide-git-graph";
+import { detectLanguage, imageMimeType, isMarkdownPath, isSvgPath } from "../ide/ide-languages";
+import {
+  monacoThemeName,
+  parseAnsiOutput,
+  xtermBackgroundForMode,
+  xtermThemeForMode,
+} from "../ide/ide-theme";
 import {
   appResponseNotice,
   boundedCause,
@@ -142,7 +148,7 @@ describe("preview-status, previewRuntimeURL, and source-review", () => {
   });
 });
 
-describe("Native Solid 2 IDE languages, search, processes, outline, and themes", () => {
+describe("Native Solid 2 IDE languages, search, processes, ANSI logs, and themes", () => {
   test.each([
     ["src/app.ts", "typescript", "typescript"],
     ["apps/web/Page.astro", "astro", "astro"],
@@ -182,19 +188,90 @@ describe("Native Solid 2 IDE languages, search, processes, outline, and themes",
     const updated = applyProcessEvent(procs, "state", { name: "app-api", state: "starting" });
     expect(updated.map((p) => p.name)).toEqual(["app", "app-api"]);
 
-    const syms = extractFallbackSymbols(
-      "export function buildHealth() {}\nexport class ApiClient {}\nexport const run = async () => {};\n",
+    const spans = parseAnsiOutput(
+      "spinner\r\x1b[32mready\x1b[0m in \x1b[1m42ms\x1b[0m \x1b[38;5;31m256\x1b[0m",
     );
-    expect(syms.map((s) => `${s.kind}:${s.name}:${s.line}`)).toEqual([
-      "function:buildHealth:1",
-      "class:ApiClient:2",
-      "function:run:3",
+    expect(spans.map((s) => `${s.text}|${s.cls}`)).toEqual([
+      "ready|text-success",
+      " in |",
+      "42ms|font-semibold",
+      " |",
+      "256|",
     ]);
+
+    expect([
+      imageMimeType("assets/hero.png"),
+      imageMimeType("logo.svg"),
+      imageMimeType("src/app.ts"),
+      isSvgPath("icon.SVG"),
+      isMarkdownPath("README.md"),
+      detectLanguage("App.tsx").lspLanguageId,
+      detectLanguage("App.jsx").lspLanguageId,
+    ]).toEqual([
+      "image/png",
+      "image/svg+xml",
+      undefined,
+      true,
+      true,
+      "typescriptreact",
+      "javascriptreact",
+    ]);
+
+    const graph = layoutGitGraph(
+      [
+        {
+          sha: "a".repeat(40),
+          parents: ["b".repeat(40), "c".repeat(40)],
+          refs: ["HEAD -> main"],
+          subject: "Merge feat",
+          author: "Dev",
+          relativeDate: "2m ago",
+        },
+        {
+          sha: "c".repeat(40),
+          parents: ["b".repeat(40)],
+          subject: "Feat commit",
+          author: "Dev",
+          relativeDate: "5m ago",
+        },
+        {
+          sha: "b".repeat(40),
+          parents: [],
+          subject: "Initial",
+          author: "Dev",
+          relativeDate: "1h ago",
+        },
+      ],
+      "a".repeat(40),
+    );
+    expect([
+      graph.map((r) => `${r.lane}:${r.isHead}:${r.isMerge}`),
+      graph[0]?.outgoing.length,
+    ]).toEqual([["0:true:true", "1:false:false", "0:false:false"], 2]);
+
+    const hunks = computeGitGutterHunks("a\nb\nc\nd\n", "a\nB\nc\nd\ne\n");
+    expect(hunks).toEqual({
+      added: [[5, 5]],
+      modified: [[2, 2]],
+      deleted: [],
+    });
+    expect(computeGitGutterHunks("a\nb\nc\n", "a\nc\n")).toEqual({
+      added: [],
+      modified: [],
+      deleted: [2],
+    });
+    // EOF deletion clamps marker line to the final content line instead of line N+1.
+    expect(computeGitGutterHunks("a\nb\nc\n", "a\nb\n")).toEqual({
+      added: [],
+      modified: [],
+      deleted: [2],
+    });
 
     expect([monacoThemeName("light"), monacoThemeName("dark")]).toEqual([
       "kabiro-light",
       "kabiro-dark",
     ]);
+    expect(xtermThemeForMode("dark").background).toBe(xtermBackgroundForMode("dark"));
     expect(xtermThemeForMode("dark").background).not.toBe(xtermThemeForMode("light").background);
 
     const store = new Map<string, string>();

@@ -4,6 +4,8 @@ export type IDEThemeMode = "light" | "dark";
 
 const KABIRO_LIGHT_THEME = "kabiro-light";
 const KABIRO_DARK_THEME = "kabiro-dark";
+const LIGHT_TERM_BG = "#f5f6f2";
+const LIGHT_EDITOR_BG = "#f7f5ef";
 
 function surfaceHex(mode: IDEThemeMode, fallback: string): string {
   if (typeof document === "undefined") return fallback;
@@ -16,8 +18,36 @@ function surfaceHex(mode: IDEThemeMode, fallback: string): string {
   return `#${parts.map((n) => Math.max(0, Math.min(255, n)).toString(16).padStart(2, "0")).join("")}`;
 }
 
+function cssColorToHex(raw: string): string | undefined {
+  const s = raw.trim();
+  if (/^#[0-9a-f]{6}$/i.test(s)) return s;
+  const m = /^rgba?\(\s*(\d+)\s*[,\s]\s*(\d+)\s*[,\s]\s*(\d+)/i.exec(s);
+  if (!m) return undefined;
+  return `#${[m[1], m[2], m[3]]
+    .map((v) =>
+      Math.max(0, Math.min(255, Number.parseInt(v ?? "0", 10)))
+        .toString(16)
+        .padStart(2, "0"),
+    )
+    .join("")}`;
+}
+
+export function xtermBackgroundForMode(mode: IDEThemeMode): string {
+  if (typeof document !== "undefined") {
+    const host = document.querySelector("body [data-background]") ?? document.documentElement;
+    const raw = getComputedStyle(host).getPropertyValue("--terminal-background").trim();
+    const hex = cssColorToHex(raw);
+    if (hex) {
+      const r = Number.parseInt(hex.slice(1, 3), 16);
+      const isDark = r < 90;
+      if ((mode === "dark") === isDark) return hex;
+    }
+  }
+  return mode === "dark" ? surfaceHex("dark", "#161b18") : LIGHT_TERM_BG;
+}
+
 export function defineKabiroMonacoThemes(m: typeof monaco) {
-  const darkBg = surfaceHex("dark", "#1a1d24");
+  const darkBg = surfaceHex("dark", "#161b18");
   m.editor.defineTheme(KABIRO_LIGHT_THEME, {
     base: "vs",
     inherit: true,
@@ -33,7 +63,7 @@ export function defineKabiroMonacoThemes(m: typeof monaco) {
       { token: "delimiter", foreground: "646a73" },
     ],
     colors: {
-      "editor.background": "#f7f5ef",
+      "editor.background": LIGHT_EDITOR_BG,
       "editor.foreground": "#1b1f24",
       "editorLineNumber.foreground": "#868b86",
       "editorLineNumber.activeForeground": "#1b1f24",
@@ -41,7 +71,7 @@ export function defineKabiroMonacoThemes(m: typeof monaco) {
       "editor.selectionBackground": "#3f5e6328",
       "editor.inactiveSelectionBackground": "#3f5e6314",
       "editorCursor.foreground": "#3f5e63",
-      "editorGutter.background": "#f7f5ef",
+      "editorGutter.background": LIGHT_EDITOR_BG,
       "editorWidget.background": "#fcfbf7",
       "editorWidget.border": "#dedbd2",
       "editorSuggestWidget.background": "#fcfbf7",
@@ -95,14 +125,101 @@ export function monacoThemeName(mode: IDEThemeMode): string {
   return mode === "dark" ? KABIRO_DARK_THEME : KABIRO_LIGHT_THEME;
 }
 
+const ESC = String.fromCharCode(0x1b);
+const BEL = String.fromCharCode(0x07);
+const ANSI_SGR_RE = new RegExp(`${ESC}\\[([0-9;]*)m`, "g");
+const ANSI_OTHER_RE = new RegExp(
+  `${ESC}(?:\\[[0-9;?]*[A-LN-Za-ln-z]|\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\))`,
+  "g",
+);
+const ANSI_FG: Readonly<Record<number, string>> = {
+  30: "text-ink-muted",
+  31: "text-danger",
+  32: "text-success",
+  33: "text-warning",
+  34: "text-river-deep",
+  35: "text-[#7c3aed] dark:text-[#c4a7f7]",
+  36: "text-[#0f6f8a] dark:text-[#7ec4cc]",
+  37: "text-ink",
+  90: "text-ink-faint",
+  91: "text-danger",
+  92: "text-success",
+  93: "text-warning",
+  94: "text-river-deep",
+  95: "text-[#7c3aed] dark:text-[#c4a7f7]",
+  96: "text-[#0f6f8a] dark:text-[#7ec4cc]",
+  97: "text-ink",
+};
+
+type AnsiSpan = { readonly text: string; readonly cls: string; readonly key: string };
+type AnsiStyle = { fg: string; bold: boolean; dim: boolean };
+
+function normalizeCarriageReturns(raw: string): string {
+  return raw
+    .replaceAll("\r\n", "\n")
+    .split("\n")
+    .map((line) => {
+      const idx = line.lastIndexOf("\r");
+      return idx >= 0 ? line.slice(idx + 1) : line;
+    })
+    .join("\n");
+}
+
+function applySgr(style: AnsiStyle, rawCodes: string) {
+  const parts = rawCodes.split(";").map((s) => (s === "" ? 0 : Number.parseInt(s, 10)));
+  for (let i = 0; i < parts.length; i++) {
+    const c = parts[i] ?? 0;
+    if (c === 38 || c === 48) {
+      const mode = parts[i + 1];
+      if (mode === 5) i += 2;
+      else if (mode === 2) i += 4;
+      continue;
+    }
+    if (c === 0) {
+      style.fg = "";
+      style.bold = false;
+      style.dim = false;
+    } else if (c === 1) style.bold = true;
+    else if (c === 2) style.dim = true;
+    else if (c === 22) {
+      style.bold = false;
+      style.dim = false;
+    } else if (c === 39) style.fg = "";
+    else if (ANSI_FG[c]) style.fg = ANSI_FG[c];
+  }
+}
+
+const styleClass = (s: AnsiStyle) =>
+  [s.fg, s.bold ? "font-semibold" : "", s.dim ? "opacity-65" : ""].filter(Boolean).join(" ");
+
+export function parseAnsiOutput(raw: string): AnsiSpan[] {
+  const cleaned = normalizeCarriageReturns(raw.replace(ANSI_OTHER_RE, ""));
+  const out: AnsiSpan[] = [];
+  const style: AnsiStyle = { fg: "", bold: false, dim: false };
+  let last = 0;
+  let idx = 0;
+  for (const match of cleaned.matchAll(ANSI_SGR_RE)) {
+    const start = match.index ?? 0;
+    if (start > last) {
+      out.push({ text: cleaned.slice(last, start), cls: styleClass(style), key: `${idx++}` });
+    }
+    applySgr(style, match[1] ?? "0");
+    last = start + match[0].length;
+  }
+  if (last < cleaned.length) {
+    out.push({ text: cleaned.slice(last), cls: styleClass(style), key: `${idx++}` });
+  }
+  return out;
+}
+
 export function xtermThemeForMode(mode: IDEThemeMode) {
-  const darkBg = mode === "dark" ? surfaceHex("dark", "#1a1d24") : "#f5f6f2";
+  const bg = xtermBackgroundForMode(mode);
   return mode === "dark"
     ? {
-        background: darkBg,
+        background: bg,
         foreground: "#e6ece8",
         cursor: "#7ec4cc",
-        cursorAccent: darkBg,
+        cursorAccent: bg,
         selectionBackground: "#7ec4cc38",
         black: "#1e2420",
         red: "#f87171",
@@ -122,10 +239,10 @@ export function xtermThemeForMode(mode: IDEThemeMode) {
         brightWhite: "#ffffff",
       }
     : {
-        background: "#f5f6f2",
+        background: bg,
         foreground: "#1b1f24",
         cursor: "#3f5e63",
-        cursorAccent: "#f5f6f2",
+        cursorAccent: bg,
         selectionBackground: "#3f5e632a",
         black: "#24292f",
         red: "#cf222e",

@@ -59,6 +59,14 @@ test("Native Solid 2 IDE boots directly in Kabiro, opens and saves real workspac
   await expect(idePane.locator('[data-ide-path="README.md"]')).toBeVisible();
   await expect(idePane.locator('[data-ide-path="package.json"]')).toBeVisible();
 
+  // Verify Outline & tab-bar "Ask AI" clutter are gone and tab bar never vertically scrolls.
+  await expect(idePane.getByRole("button", { name: "Outline", exact: true })).toHaveCount(0);
+  await expect(idePane.getByRole("button", { name: "Ask AI", exact: true })).toHaveCount(0);
+  const tabListOverflowY = await idePane
+    .getByRole("tablist", { name: "Open files", exact: true })
+    .evaluate((el) => getComputedStyle(el).overflowY);
+  expect(tabListOverflowY).toBe("hidden");
+
   // Open README.md in real Monaco editor and verify its live file contents.
   await idePane.locator('[data-ide-path="README.md"]').click();
   await expect(idePane.getByText("Live Native IDE workspace repository.").first()).toBeVisible();
@@ -72,21 +80,38 @@ test("Native Solid 2 IDE boots directly in Kabiro, opens and saves real workspac
   await page.keyboard.press("ControlOrMeta+s");
   await expect(idePane.getByText("Edited live in Native Solid 2 IDE E2E.").first()).toBeVisible();
 
-  // Verify Quick Open (⌘P) finds nested src/app.ts.
+  // Verify Quick Open (⌘P) via WindowHeader center pill finds nested src/app.ts.
   await idePane.getByRole("button", { name: "Quick Open", exact: true }).click();
-  const quickInput = idePane.getByRole("textbox", { name: "Quick open file", exact: true });
+  const quickInput = page.getByLabel("Quick open file", { exact: true });
   await quickInput.fill("app.ts");
   await quickInput.press("Enter");
   await expect(idePane.getByText("Hello from Native IDE").first()).toBeVisible();
+  // Clean file has no Diff toggle; modified README.md does.
+  await expect(idePane.getByRole("button", { name: "Compare with HEAD", exact: true })).toHaveCount(
+    0,
+  );
+  await idePane.getByRole("tab", { name: /README\.md/ }).click();
+  await expect(
+    idePane.getByRole("button", { name: "Compare with HEAD", exact: true }),
+  ).toBeVisible();
 
   // Verify real Git status reflects the saved README.md change in the Source Control sidebar.
   await idePane.getByRole("button", { name: "Source Control", exact: true }).click();
-  await expect(idePane.getByText("README.md").first()).toBeVisible();
+  await expect(idePane.getByRole("button", { name: "README.md", exact: true })).toBeVisible();
 
-  // Verify Terminal opens cleanly via first-party same-origin WebSocket stream.
+  // Verify Terminal opens cleanly via first-party same-origin WebSocket stream (full width, no side rail).
   await idePane.getByRole("button", { name: "Toggle Console", exact: true }).click();
   await expect(idePane.locator('[data-connection-state="connected"]')).toBeVisible();
   await expect(idePane.locator(".xterm").first()).toBeVisible();
+
+  // Verify Popout ("Open IDE in new tab") link routes to the full-bleed standalone IDE shell.
+  const popoutHref = await idePane
+    .getByRole("link", { name: "Open IDE in new tab", exact: true })
+    .getAttribute("href");
+  expect(popoutHref).toMatch(new RegExp(`^/projects/${projectID}/ide\\?workspace=`));
+  await page.goto(popoutHref as string, { waitUntil: "domcontentloaded" });
+  await expect(page.locator('[data-kabiro-ide="native"]')).toBeVisible();
+  await expect(page.getByRole("link", { name: "Back to Kabiro", exact: true })).toBeVisible();
 });
 
 test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inline diff, Undo/Ship, and SSE push refresh without polling", async ({

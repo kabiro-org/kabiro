@@ -15,7 +15,7 @@ type IDESession = { readonly userID: string; readonly sessionID: string };
 const LANGUAGE_ID_RE =
   "typescript|python|go|rust|astro|vue|svelte|html|css|json|yaml|c|cpp|java|csharp|php|ruby|bash|dockerfile|terraform|sql";
 const GIT_ROUTE_RE =
-  /^\/api\/workspaces\/([0-9a-f-]{36})\/git\/(status|diff|show|stage|unstage|discard|commit|fetch|pull|push|branch-create|branch-switch)$/;
+  /^\/api\/workspaces\/([0-9a-f-]{36})\/git\/(status|show|commit-files|stage|unstage|discard|commit|stash-push|stash-pop|fetch|pull|push|branch-create|branch-switch)$/;
 const SEL_ROUTE_RE = /^\/api\/workspaces\/([0-9a-f-]{36})\/runtime(?:\/(ensure|activity|pause))?$/;
 const OP_ROUTE_RE =
   /^\/api\/workspaces\/([0-9a-f-]{36})\/runtime\/([0-9a-f-]{36})\/(processes(?:\/events|\/(app(?:-[a-z][a-z0-9-]{0,26})?)\/(start|stop|restart))?|terminals\/([a-zA-Z0-9_-]{1,64}))$/;
@@ -30,13 +30,12 @@ const authOf = (a: EditorAuthorization) => ({
   ownerToken: `session:${a.sessionID}`,
   expires: Date.now() + EXECUTION_TTL_MS,
 });
-const diffSchema = z.strictObject({
-  path: z.string().min(1).max(4096),
-  scope: z.enum(["working", "staged", "unstaged", "base"]).optional(),
-});
 const showSchema = z.strictObject({
   path: z.string().min(1).max(4096),
   ref: z.string().min(1).max(128).optional(),
+});
+const commitFilesSchema = z.strictObject({
+  ref: z.string().min(1).max(128),
 });
 const statusSchema = z.strictObject({ skipEnrich: z.boolean().optional() });
 const pauseBodySchema = z.strictObject({ requestID: z.uuid().optional() });
@@ -173,13 +172,13 @@ export function createDeveloperIDERuntime(
     }
     const body = await readBody(req);
     if (!body.ok) return body.response;
-    if (action === "diff") {
-      const i = diffSchema.parse(body.value);
-      return json(await git.diff(wsID, userID, i.path, i.scope));
-    }
     if (action === "show") {
       const i = showSchema.parse(body.value);
       return json(await git.show(wsID, userID, i.path, i.ref));
+    }
+    if (action === "commit-files") {
+      const i = commitFilesSchema.parse(body.value);
+      return json(await git.commitFiles(wsID, userID, i.ref));
     }
     return json(await git.mutate(wsID, userID, action, body.value));
   }

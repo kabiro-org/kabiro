@@ -19,6 +19,7 @@ import "../app/styles/style.css";
 const VIEW_TITLES: Record<string, string> = {
   knowledge: "Wiki",
   system: "System",
+  ide: "IDE",
   settings: "Settings",
 };
 

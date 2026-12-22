@@ -27,7 +27,8 @@ const workspaceGitStatus = personalGitStatus.extend({
 const mutationSchema = z.strictObject({
   commandID: z.uuid(),
   expectedHead: sha.optional(),
-  message: z.string().max(240).default(""),
+  message: z.string().max(2000).default(""),
+  amend: z.boolean().optional(),
   path: z.string().max(4096).optional(),
   paths: z.array(z.string().max(4096)).max(500).optional(),
   skipEnrich: z.boolean().optional(),
@@ -53,6 +54,8 @@ const MUTATION_ACTIONS = new Set([
   "unstage",
   "discard",
   "commit",
+  "stash-push",
+  "stash-pop",
   "fetch",
   "pull",
   "push",
@@ -187,6 +190,29 @@ export function createPersonalGit(
         "Git diff is unavailable",
       );
       return z.strictObject({ diff: z.string().max(256 * 1024) }).parse(data);
+    },
+    async commitFiles(workspaceID: string, userID: string, ref: string) {
+      const { data } = await readOp(
+        workspaceID,
+        userID,
+        { action: "commit-files", ref },
+        "Commit files are unavailable",
+      );
+      return z
+        .strictObject({
+          sha: sha,
+          parent: z.union([sha, z.literal("")]),
+          files: z
+            .array(
+              z.strictObject({
+                path: z.string(),
+                status: z.string().length(2),
+                oldPath: z.string().optional(),
+              }),
+            )
+            .max(500),
+        })
+        .parse(data);
     },
     async show(workspaceID: string, userID: string, path: string, ref?: string) {
       const saved = await source(workspaceID, userID, false);

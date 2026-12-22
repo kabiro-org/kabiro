@@ -5,262 +5,142 @@ export type LanguageDescriptor = {
   readonly monacoId: string;
   readonly label: string;
   readonly lspId?: string | undefined;
+  readonly lspLanguageId?: string | undefined;
   readonly badge: string;
   readonly badgeClass: string;
 };
 
-const EXT_MAP: Readonly<Record<string, LanguageDescriptor>> = {
-  ts: {
-    monacoId: "typescript",
-    label: "TypeScript",
-    lspId: "typescript",
-    badge: "TS",
-    badgeClass: "text-[#3178c6]",
-  },
-  mts: {
-    monacoId: "typescript",
-    label: "TypeScript",
-    lspId: "typescript",
-    badge: "TS",
-    badgeClass: "text-[#3178c6]",
-  },
-  cts: {
-    monacoId: "typescript",
-    label: "TypeScript",
-    lspId: "typescript",
-    badge: "TS",
-    badgeClass: "text-[#3178c6]",
-  },
-  tsx: {
-    monacoId: "typescript",
-    label: "TypeScript JSX",
-    lspId: "typescript",
-    badge: "TS",
-    badgeClass: "text-[#06b6d4]",
-  },
-  js: {
-    monacoId: "javascript",
-    label: "JavaScript",
-    lspId: "typescript",
-    badge: "JS",
-    badgeClass: "text-[#d99b00]",
-  },
-  mjs: {
-    monacoId: "javascript",
-    label: "JavaScript",
-    lspId: "typescript",
-    badge: "JS",
-    badgeClass: "text-[#d99b00]",
-  },
-  cjs: {
-    monacoId: "javascript",
-    label: "JavaScript",
-    lspId: "typescript",
-    badge: "JS",
-    badgeClass: "text-[#d99b00]",
-  },
-  jsx: {
-    monacoId: "javascript",
-    label: "JavaScript JSX",
-    lspId: "typescript",
-    badge: "JX",
-    badgeClass: "text-[#d99b00]",
-  },
-  astro: {
-    monacoId: "astro",
-    label: "Astro",
-    lspId: "astro",
-    badge: "AS",
-    badgeClass: "text-[#ff5d01]",
-  },
-  vue: { monacoId: "vue", label: "Vue", lspId: "vue", badge: "VU", badgeClass: "text-[#42b883]" },
-  svelte: {
-    monacoId: "svelte",
-    label: "Svelte",
-    lspId: "svelte",
-    badge: "SV",
-    badgeClass: "text-[#ff3e00]",
-  },
-  py: {
-    monacoId: "python",
-    label: "Python",
-    lspId: "python",
-    badge: "PY",
-    badgeClass: "text-[#3776ab]",
-  },
-  pyi: {
-    monacoId: "python",
-    label: "Python Stub",
-    lspId: "python",
-    badge: "PY",
-    badgeClass: "text-[#3776ab]",
-  },
-  go: { monacoId: "go", label: "Go", lspId: "go", badge: "GO", badgeClass: "text-[#00add8]" },
-  rs: { monacoId: "rust", label: "Rust", lspId: "rust", badge: "RS", badgeClass: "text-[#ce422b]" },
-  html: {
-    monacoId: "html",
-    label: "HTML",
-    lspId: "html",
-    badge: "HT",
-    badgeClass: "text-[#e34f26]",
-  },
-  htm: {
-    monacoId: "html",
-    label: "HTML",
-    lspId: "html",
-    badge: "HT",
-    badgeClass: "text-[#e34f26]",
-  },
-  css: { monacoId: "css", label: "CSS", lspId: "css", badge: "CS", badgeClass: "text-[#264de4]" },
-  scss: {
-    monacoId: "scss",
-    label: "SCSS",
-    lspId: "css",
-    badge: "SC",
-    badgeClass: "text-[#cd6799]",
-  },
-  less: {
-    monacoId: "less",
-    label: "Less",
-    lspId: "css",
-    badge: "LS",
-    badgeClass: "text-[#4b83c3]",
-  },
-  json: {
-    monacoId: "json",
-    label: "JSON",
-    lspId: "json",
-    badge: "{}",
-    badgeClass: "text-[#c49219]",
-  },
-  jsonc: {
-    monacoId: "json",
-    label: "JSONC",
-    lspId: "json",
-    badge: "{}",
-    badgeClass: "text-[#c49219]",
-  },
-  yaml: {
-    monacoId: "yaml",
-    label: "YAML",
-    lspId: "yaml",
-    badge: "YM",
-    badgeClass: "text-[#d9534f]",
-  },
-  yml: {
-    monacoId: "yaml",
-    label: "YAML",
-    lspId: "yaml",
-    badge: "YM",
-    badgeClass: "text-[#d9534f]",
-  },
-  toml: { monacoId: "toml", label: "TOML", badge: "TM", badgeClass: "text-[#d97742]" },
-  md: { monacoId: "markdown", label: "Markdown", badge: "MD", badgeClass: "text-ink-muted" },
-  mdx: { monacoId: "markdown", label: "MDX", badge: "MX", badgeClass: "text-[#d99b1e]" },
-  sql: { monacoId: "sql", label: "SQL", lspId: "sql", badge: "SQ", badgeClass: "text-[#4b8bbe]" },
-  sh: {
-    monacoId: "shell",
-    label: "Shell",
-    lspId: "bash",
-    badge: "SH",
-    badgeClass: "text-[#4eaa25]",
-  },
-  bash: {
-    monacoId: "shell",
-    label: "Bash",
-    lspId: "bash",
-    badge: "SH",
-    badgeClass: "text-[#4eaa25]",
-  },
-  zsh: {
-    monacoId: "shell",
-    label: "Zsh",
-    lspId: "bash",
-    badge: "SH",
-    badgeClass: "text-[#4eaa25]",
-  },
-  tf: {
-    monacoId: "hcl",
-    label: "Terraform",
-    lspId: "terraform",
-    badge: "TF",
-    badgeClass: "text-[#9264d4]",
-  },
-  tfvars: {
-    monacoId: "hcl",
-    label: "Terraform Vars",
-    lspId: "terraform",
-    badge: "TF",
-    badgeClass: "text-[#9264d4]",
-  },
-  hcl: {
-    monacoId: "hcl",
-    label: "HCL",
-    lspId: "terraform",
-    badge: "HC",
-    badgeClass: "text-[#9264d4]",
-  },
-  xml: { monacoId: "xml", label: "XML", badge: "XM", badgeClass: "text-[#e37933]" },
-  svg: { monacoId: "xml", label: "SVG", badge: "SV", badgeClass: "text-[#d99b1e]" },
-  c: { monacoId: "c", label: "C", lspId: "c", badge: "C", badgeClass: "text-ink-soft" },
-  h: { monacoId: "c", label: "C Header", lspId: "c", badge: "H", badgeClass: "text-ink-soft" },
-  cpp: { monacoId: "cpp", label: "C++", lspId: "cpp", badge: "C+", badgeClass: "text-[#4b8bbe]" },
-  cc: { monacoId: "cpp", label: "C++", lspId: "cpp", badge: "C+", badgeClass: "text-[#4b8bbe]" },
-  hpp: {
-    monacoId: "cpp",
-    label: "C++ Header",
-    lspId: "cpp",
-    badge: "H+",
-    badgeClass: "text-[#4b8bbe]",
-  },
-  java: {
-    monacoId: "java",
-    label: "Java",
-    lspId: "java",
-    badge: "JV",
-    badgeClass: "text-[#d48b35]",
-  },
-  cs: {
-    monacoId: "csharp",
-    label: "C#",
-    lspId: "csharp",
-    badge: "C#",
-    badgeClass: "text-[#3da35d]",
-  },
-  php: { monacoId: "php", label: "PHP", lspId: "php", badge: "PH", badgeClass: "text-[#8892bf]" },
-  rb: { monacoId: "ruby", label: "Ruby", lspId: "ruby", badge: "RB", badgeClass: "text-[#e05252]" },
-  kt: { monacoId: "kotlin", label: "Kotlin", badge: "KT", badgeClass: "text-[#a97bff]" },
-  swift: { monacoId: "swift", label: "Swift", badge: "SW", badgeClass: "text-[#f05138]" },
-  dart: { monacoId: "dart", label: "Dart", badge: "DT", badgeClass: "text-[#00b4ab]" },
-  graphql: { monacoId: "graphql", label: "GraphQL", badge: "GQ", badgeClass: "text-[#e535ab]" },
-  gql: { monacoId: "graphql", label: "GraphQL", badge: "GQ", badgeClass: "text-[#e535ab]" },
-  proto: { monacoId: "protobuf", label: "Protobuf", badge: "PB", badgeClass: "text-ink-muted" },
-  prisma: { monacoId: "prisma", label: "Prisma", badge: "PR", badgeClass: "text-[#5a67d8]" },
-  ini: { monacoId: "ini", label: "INI", badge: "IN", badgeClass: "text-ink-muted" },
-  env: { monacoId: "dotenv", label: "Environment", badge: "EN", badgeClass: "text-[#d99b1e]" },
-  diff: { monacoId: "diff", label: "Diff", badge: "DF", badgeClass: "text-ink-muted" },
-  patch: { monacoId: "diff", label: "Patch", badge: "DF", badgeClass: "text-ink-muted" },
-  lua: { monacoId: "lua", label: "Lua", badge: "LU", badgeClass: "text-[#5677fc]" },
-  r: { monacoId: "r", label: "R", badge: "R", badgeClass: "text-[#4b8bbe]" },
-  scala: { monacoId: "scala", label: "Scala", badge: "SC", badgeClass: "text-[#e05252]" },
-  ex: { monacoId: "elixir", label: "Elixir", badge: "EX", badgeClass: "text-[#a37acc]" },
-  exs: { monacoId: "elixir", label: "Elixir", badge: "EX", badgeClass: "text-[#a37acc]" },
-  ps1: { monacoId: "powershell", label: "PowerShell", badge: "PS", badgeClass: "text-[#4b8bbe]" },
-  dockerfile: {
-    monacoId: "dockerfile",
-    label: "Dockerfile",
-    lspId: "dockerfile",
-    badge: "DK",
-    badgeClass: "text-[#2496ed]",
-  },
-};
+type LangRow = readonly [
+  exts: readonly string[],
+  monacoId: string,
+  label: string,
+  badge: string,
+  badgeClass: string,
+  lspId?: string,
+  lspLanguageId?: string,
+];
+
+const LANG_ROWS: readonly LangRow[] = [
+  [["ts", "mts", "cts"], "typescript", "TypeScript", "TS", "text-[#3178c6]", "typescript"],
+  [
+    ["tsx"],
+    "typescript",
+    "TypeScript JSX",
+    "TX",
+    "text-[#06b6d4]",
+    "typescript",
+    "typescriptreact",
+  ],
+  [["js", "mjs", "cjs"], "javascript", "JavaScript", "JS", "text-[#d99b00]", "typescript"],
+  [
+    ["jsx"],
+    "javascript",
+    "JavaScript JSX",
+    "JX",
+    "text-[#d99b00]",
+    "typescript",
+    "javascriptreact",
+  ],
+  [["astro"], "astro", "Astro", "AS", "text-[#ff5d01]", "astro"],
+  [["vue"], "vue", "Vue", "VU", "text-[#42b883]", "vue"],
+  [["svelte"], "svelte", "Svelte", "SV", "text-[#ff3e00]", "svelte"],
+  [["py"], "python", "Python", "PY", "text-[#3776ab]", "python"],
+  [["pyi"], "python", "Python Stub", "PY", "text-[#3776ab]", "python"],
+  [["go"], "go", "Go", "GO", "text-[#00add8]", "go"],
+  [["rs"], "rust", "Rust", "RS", "text-[#ce422b]", "rust"],
+  [["html", "htm"], "html", "HTML", "HT", "text-[#e34f26]", "html"],
+  [["css"], "css", "CSS", "CS", "text-[#264de4]", "css"],
+  [["scss"], "scss", "SCSS", "SC", "text-[#cd6799]", "css"],
+  [["less"], "less", "Less", "LS", "text-[#4b83c3]", "css"],
+  [["json"], "json", "JSON", "{}", "text-[#c49219]", "json"],
+  [["jsonc"], "json", "JSONC", "{}", "text-[#c49219]", "json"],
+  [["yaml", "yml"], "yaml", "YAML", "YM", "text-[#d9534f]", "yaml"],
+  [["toml"], "toml", "TOML", "TM", "text-[#d97742]"],
+  [["md"], "markdown", "Markdown", "MD", "text-ink-muted"],
+  [["mdx"], "markdown", "MDX", "MX", "text-[#d99b1e]"],
+  [["sql"], "sql", "SQL", "SQ", "text-[#4b8bbe]", "sql"],
+  [["sh"], "shell", "Shell", "SH", "text-[#4eaa25]", "bash"],
+  [["bash"], "shell", "Bash", "SH", "text-[#4eaa25]", "bash"],
+  [["zsh"], "shell", "Zsh", "SH", "text-[#4eaa25]", "bash"],
+  [["tf"], "hcl", "Terraform", "TF", "text-[#9264d4]", "terraform"],
+  [["tfvars"], "hcl", "Terraform Vars", "TF", "text-[#9264d4]", "terraform"],
+  [["hcl"], "hcl", "HCL", "HC", "text-[#9264d4]", "terraform"],
+  [["xml"], "xml", "XML", "XM", "text-[#e37933]"],
+  [["svg"], "xml", "SVG", "SG", "text-[#d99b1e]"],
+  [["c"], "c", "C", "C", "text-ink-soft", "c"],
+  [["h"], "c", "C Header", "H", "text-ink-soft", "c"],
+  [["cpp", "cc"], "cpp", "C++", "C+", "text-[#4b8bbe]", "cpp"],
+  [["hpp"], "cpp", "C++ Header", "H+", "text-[#4b8bbe]", "cpp"],
+  [["java"], "java", "Java", "JV", "text-[#d48b35]", "java"],
+  [["cs"], "csharp", "C#", "C#", "text-[#3da35d]", "csharp"],
+  [["php"], "php", "PHP", "PH", "text-[#8892bf]", "php"],
+  [["rb"], "ruby", "Ruby", "RB", "text-[#e05252]", "ruby"],
+  [["kt"], "kotlin", "Kotlin", "KT", "text-[#a97bff]"],
+  [["swift"], "swift", "Swift", "SW", "text-[#f05138]"],
+  [["dart"], "dart", "Dart", "DT", "text-[#00b4ab]"],
+  [["graphql", "gql"], "graphql", "GraphQL", "GQ", "text-[#e535ab]"],
+  [["proto"], "protobuf", "Protobuf", "PB", "text-ink-muted"],
+  [["prisma"], "prisma", "Prisma", "PR", "text-[#5a67d8]"],
+  [["ini"], "ini", "INI", "IN", "text-ink-muted"],
+  [["env"], "dotenv", "Environment", "EN", "text-[#d99b1e]"],
+  [["diff"], "diff", "Diff", "DF", "text-ink-muted"],
+  [["patch"], "diff", "Patch", "DF", "text-ink-muted"],
+  [["lua"], "lua", "Lua", "LU", "text-[#5677fc]"],
+  [["r"], "r", "R", "R", "text-[#4b8bbe]"],
+  [["scala"], "scala", "Scala", "SL", "text-[#e05252]"],
+  [["ex", "exs"], "elixir", "Elixir", "EX", "text-[#a37acc]"],
+  [["ps1"], "powershell", "PowerShell", "PS", "text-[#4b8bbe]"],
+  [["dockerfile"], "dockerfile", "Dockerfile", "DK", "text-[#2496ed]", "dockerfile"],
+];
+
+const EXT_MAP: Readonly<Record<string, LanguageDescriptor>> = Object.fromEntries(
+  LANG_ROWS.flatMap(([exts, monacoId, label, badge, badgeClass, lspId, lspLanguageId]) => {
+    const desc: LanguageDescriptor = {
+      monacoId,
+      label,
+      badge,
+      badgeClass,
+      ...(lspId ? { lspId } : {}),
+      ...(lspLanguageId ? { lspLanguageId } : {}),
+    };
+    return exts.map((ext) => [ext, desc] as const);
+  }),
+);
 
 const PLAIN: LanguageDescriptor = {
   monacoId: "plaintext",
   label: "Plain Text",
-  badge: "TX",
+  badge: "··",
   badgeClass: "text-ink-faint",
 };
+
+const IMAGE_MIME_MAP: Readonly<Record<string, string>> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  avif: "image/avif",
+  ico: "image/x-icon",
+  bmp: "image/bmp",
+  svg: "image/svg+xml",
+};
+
+export function imageMimeType(path: string): string | undefined {
+  const name = baseName(path).toLowerCase();
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0) return undefined;
+  return IMAGE_MIME_MAP[name.slice(dot + 1)];
+}
+
+export function isSvgPath(path: string): boolean {
+  return baseName(path).toLowerCase().endsWith(".svg");
+}
+
+export function isMarkdownPath(path: string): boolean {
+  const lower = baseName(path).toLowerCase();
+  return lower.endsWith(".md") || lower.endsWith(".mdx");
+}
 
 export function detectLanguage(path: string): LanguageDescriptor {
   const name = baseName(path).toLowerCase();
@@ -403,42 +283,4 @@ export function registerCustomMonacoLanguages(m: typeof monaco) {
       ],
     },
   });
-}
-
-export type FallbackSymbol = {
-  readonly name: string;
-  readonly kind: "function" | "class" | "interface" | "type" | "const" | "heading";
-  readonly line: number;
-};
-
-const SYMBOL_PATTERNS: ReadonlyArray<readonly [RegExp, FallbackSymbol["kind"]]> = [
-  [/^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/, "function"],
-  [/^\s*(?:export\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)/, "class"],
-  [/^\s*(?:export\s+)?interface\s+([A-Za-z_$][\w$]*)/, "interface"],
-  [/^\s*(?:export\s+)?type\s+([A-Za-z_$][\w$]*)\s*=/, "type"],
-  [
-    /^\s*(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>/,
-    "function",
-  ],
-  [/^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)/, "function"],
-  [/^\s*func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)/, "function"],
-  [/^\s*(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z_]\w*)/, "function"],
-  [/^\s*(?:pub\s+)?(?:struct|enum|trait|impl)\s+([A-Za-z_]\w*)/, "class"],
-  [/^#{1,3}\s+(.+?)\s*$/, "heading"],
-];
-
-export function extractFallbackSymbols(content: string): FallbackSymbol[] {
-  const out: FallbackSymbol[] = [];
-  const lines = content.split("\n");
-  for (let i = 0; i < lines.length && out.length < 120; i++) {
-    const line = lines[i] ?? "";
-    for (const [re, kind] of SYMBOL_PATTERNS) {
-      const m = re.exec(line);
-      if (m?.[1]) {
-        out.push({ name: m[1].trim(), kind, line: i + 1 });
-        break;
-      }
-    }
-  }
-  return out;
 }

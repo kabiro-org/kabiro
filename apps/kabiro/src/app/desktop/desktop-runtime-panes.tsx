@@ -1,11 +1,17 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, Show } from "solid-js";
 import type { AgentMessage } from "../../agents/agent/contracts";
+import {
+  IDEChromeCenterPill,
+  IDEChromeLayoutToggles,
+  type IDEChromeState,
+} from "../../coding/ide/ide-chrome";
 import { retryableMainPreview } from "../../coding/runtime/client";
 import {
   type PreviewPaneTarget,
   previewRuntimeURL,
 } from "../../coding/runtime/runtime-workspace-state";
+import { openLocalConnect } from "../../coding/workspace/client";
 import { ticketReference } from "../../planning/projects/contracts";
 import { rpc } from "../../platform/rpc/client";
 import { plainErrorMessage } from "../../shared/command-error";
@@ -276,6 +282,7 @@ const PANE_META: Record<
   ide: {
     title: "desktop.ide",
     picker: "desktop.ideContextAria",
+    external: "desktop.openIdeNewTab",
     close: "desktop.closeIde",
   },
   preview: {
@@ -301,6 +308,9 @@ function RuntimePaneShell(props: {
   options: readonly { value: string; label: string }[];
   selectedID: string;
   onSelect: (id: string) => void;
+  center?: JSX.Element;
+  extraActions?: JSX.Element;
+  hasExtraActions?: boolean | undefined;
   externalURL: string | undefined;
   onSwap: () => void;
   children: JSX.Element;
@@ -308,6 +318,7 @@ function RuntimePaneShell(props: {
   const visible = () => props.host.paneVisible(props.slot);
   const split = () => props.host.isSplit();
   const meta = () => PANE_META[props.slot];
+  const hasActions = () => Boolean(props.externalURL || props.hasExtraActions);
   return (
     <section
       class={`tiled-split-pane workspace-window workspace-window-${props.slot}`}
@@ -335,24 +346,29 @@ function RuntimePaneShell(props: {
             />
           </Show>
         }
+        center={props.center}
         actions={
-          <Show when={props.externalURL}>
-            {(url) => (
-              <a
-                class="workspace-action"
-                data-icon-only="true"
-                aria-label={t(meta().external ?? "desktop.openInNewTab")}
-                data-tip={t("desktop.openInNewTab")}
-                href={url()}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                <Icon name="external" />
-              </a>
-            )}
-          </Show>
+          <>
+            {props.extraActions}
+            <Show when={props.externalURL}>
+              {(url) => (
+                <a
+                  class="workspace-action"
+                  data-icon-only="true"
+                  aria-label={t(meta().external ?? "desktop.openInNewTab")}
+                  data-tip={t(meta().external ?? "desktop.openInNewTab")}
+                  data-tip-speed="quick"
+                  href={url()}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <Icon name="external" />
+                </a>
+              )}
+            </Show>
+          </>
         }
-        hasActions={Boolean(props.externalURL)}
+        hasActions={hasActions()}
         split={split()}
         draggable={split()}
         onSwap={split() ? props.onSwap : undefined}
@@ -394,6 +410,7 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
     process?: string | undefined;
   }>();
   const [ideForced, setIDEForced] = createSignal(false);
+  const [ideChrome, setIDEChrome] = createSignal<IDEChromeState | undefined>(undefined);
 
   const ideMounted = createMemo<boolean>((prev) =>
     Boolean(prev || ideForced() || props.paneVisible("ide") || panes.ide()),
@@ -464,6 +481,16 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
   const openSelectedIDE = (target: TypedRuntimeTarget) =>
     runtime.openIDETarget(target, { activate: windowState.desktopSpace() === "ide" });
 
+  const idePopoutURL = createMemo(() => {
+    const pid = selectedProjectID();
+    const wsID = panes.ide()?.workspaceID ?? personalWorkspaceID();
+    if (!pid || !wsID) return undefined;
+    const qs = new URLSearchParams({ workspace: wsID });
+    const file = ideChrome()?.activeFile;
+    if (file) qs.set("file", file);
+    return `/projects/${encodeURIComponent(pid)}/ide?${qs.toString()}`;
+  });
+
   return (
     <>
       <RuntimePaneShell
@@ -477,7 +504,10 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
           const target = agentState.ideTargets().find((c) => c.id === id);
           if (target) void openSelectedIDE(target);
         }}
-        externalURL={undefined}
+        center={<IDEChromeCenterPill chrome={ideChrome()} />}
+        extraActions={<IDEChromeLayoutToggles chrome={ideChrome()} />}
+        hasExtraActions={Boolean(ideChrome()?.ready)}
+        externalURL={idePopoutURL()}
         onSwap={windowState.swapPanes}
       >
         <LazyDeveloperIDEWorkspace
@@ -510,6 +540,15 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
           onFocusServiceLogsHandled={(id) =>
             setIDEFocusLogs((cur) => (cur?.id === id ? undefined : cur))
           }
+          onChromeState={setIDEChrome}
+          onOpenLocalIDE={() => {
+            const wsID = panes.ide()?.workspaceID ?? personalWorkspaceID();
+            openLocalConnect({
+              workspaceID: wsID,
+              projectID: selectedProjectID(),
+              label: ideTarget()?.label,
+            });
+          }}
           onConfigureRuntime={() => {
             void space.selectChatTarget({ kind: "orchestrator" }, { openDock: true }).then(() => {
               requestComposer({
@@ -521,7 +560,7 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
           }}
           onAskCoding={(prompt) => {
             void space.selectChatTarget({ kind: "coding" }, { openDock: true }).then(() => {
-              requestComposer({ text: prompt, replace: true, focus: true });
+              requestComposer({ text: prompt, replace: false, focus: true });
             });
           }}
         />
