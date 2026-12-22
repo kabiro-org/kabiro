@@ -437,7 +437,7 @@ export function AssistantComposer(props: {
       </Show>
 
       <Show when={!isCoding()}>
-        <div class="assistant-context-row flex w-full flex-col gap-1.5 px-3 pt-2 [&:not(:has(>*))]:hidden">
+        <div class="assistant-context-row flex w-full flex-col gap-0 p-0 [&:not(:has(>*))]:hidden">
           <AgentBlockers
             projectID={selectedProjectID()}
             mode={presentation.conversationMode()}
@@ -457,13 +457,13 @@ export function AssistantComposer(props: {
               (presentation.agentViewLoaded() && !presentation.agentCanRun()))
           }
         >
-          <p class="agent-unavailable m-0 border-t border-line-subtle bg-subpane px-3 py-2.5 text-xs leading-[1.45] text-ink-muted">
+          <p class="agent-unavailable m-0 border-b border-line-subtle/60 bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)] px-3.5 py-2 text-xs leading-[1.45] text-ink-muted">
             {readOnlyNotice()}
           </p>
         </Show>
         <Show when={!isBuild() && effectiveReply()}>
           {(reply) => (
-            <div class="flex items-center justify-between gap-2 border-b border-line-subtle bg-subpane px-3 py-1.5 text-xs text-ink-muted">
+            <div class="flex items-center justify-between gap-2 border-b border-line-subtle/60 bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)] px-3.5 py-1.5 text-xs text-ink-muted">
               <span class="min-w-0 truncate">
                 <strong class="font-medium text-ink">{reply().label}</strong>
               </span>
@@ -479,7 +479,7 @@ export function AssistantComposer(props: {
         </Show>
         <Show when={!isBuild() && !assistantTicketID() ? studio.activeStudioFocus() : undefined}>
           {(focus) => (
-            <div class="flex items-center gap-1.5 border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-window)_42%,transparent)] px-3 py-1.5">
+            <div class="flex items-center gap-1.5 border-b border-line-subtle/60 bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)] px-3.5 py-1.5">
               <StudioFocusChip
                 focus={focus()}
                 onClear={() => studio.setActiveStudioFocus(undefined)}

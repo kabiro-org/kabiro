@@ -187,8 +187,15 @@ export function OrchestratorThreadSwitcher(props: {
   } = shell;
   const [filterQuery, setFilterQuery] = createSignal("");
   const q = () => filterQuery().trim().toLowerCase();
+  const [settledOpen, setSettledOpen] = createSignal(false);
   const matches = (title: string, tid?: string | null, extra?: string) =>
     matchesSwitcherText(q(), title, tid ? ticketReference(tid) : undefined, extra);
+  const settledSessions = createMemo(() =>
+    shell
+      .sessions()
+      .filter((s) => Boolean(s.settledAt) && matches(s.title || t("desktop.islandUntitledSession")))
+      .slice(0, 12),
+  );
   const setOpen = (isOpen: boolean) => {
     if (!isOpen) setFilterQuery("");
     props.onOpenChange(isOpen);
@@ -494,7 +501,39 @@ export function OrchestratorThreadSwitcher(props: {
             </div>
           )}
         </For>
-        <Show when={!showMain() && !groups().length && q()}>
+        <Show when={settledSessions().length > 0}>
+          <div class="chat-thread-group mt-1 flex flex-col gap-0.5 border-t border-line-subtle/75 pt-1.5">
+            <button
+              type="button"
+              class="flex w-full cursor-pointer items-center gap-1.5 border-0 bg-transparent px-2 py-1 text-left font-mono text-xs font-medium text-ink-faint hover:text-ink-muted [&_svg]:size-3"
+              aria-expanded={settledOpen() ? "true" : "false"}
+              onClick={() => setSettledOpen((v) => !v)}
+            >
+              <Icon name={settledOpen() ? "chevron" : "chevron-right"} />
+              <span>{t("desktop.islandGroupSettled", { count: settledSessions().length })}</span>
+            </button>
+            <Show when={settledOpen()}>
+              <For each={settledSessions()} keyed={(s) => s.id}>
+                {(s) => (
+                  <ChatThreadRow
+                    item={{
+                      id: `settled:${s().id}`,
+                      active:
+                        store.chatTarget.kind === "orchestrator" &&
+                        store.activeSessionID === s().id,
+                      title: s().title || t("desktop.islandUntitledSession"),
+                      onSelect: () => {
+                        close();
+                        void commands.space.selectSession(s().id, { dock: true });
+                      },
+                    }}
+                  />
+                )}
+              </For>
+            </Show>
+          </div>
+        </Show>
+        <Show when={!showMain() && !groups().length && !settledSessions().length && q()}>
           <p class="m-0 px-2.5 py-3 text-center text-xs text-ink-muted">
             {t("desktop.noThreadsMatching", { query: q() })}
           </p>

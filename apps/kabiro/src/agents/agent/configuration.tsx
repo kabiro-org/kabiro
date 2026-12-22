@@ -76,7 +76,7 @@ export function AgentBlockers(props: {
     <>
       <Show when={blocked() || error()}>
         <div
-          class="agent-configuration-note flex w-full flex-wrap items-center justify-between gap-2 rounded-md border border-line-subtle/75 bg-[color-mix(in_srgb,var(--color-ink)_4%,transparent)] px-3 py-2 text-xs"
+          class="agent-configuration-note flex w-full flex-wrap items-center justify-between gap-2 border-0 border-b border-line-subtle/60 bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)] px-3.5 py-2 text-xs"
           role={blocked() ? "status" : "alert"}
         >
           <p
@@ -114,7 +114,7 @@ export function AgentBlockers(props: {
         {(notice) => (
           <div
             class={[
-              "agent-configuration-note flex w-full items-start justify-between gap-2 rounded-md border px-3 py-2 text-xs leading-[var(--leading-body)]",
+              "agent-configuration-note flex w-full items-start justify-between gap-2 border-0 border-b px-3.5 py-2 text-xs leading-[var(--leading-body)]",
               notice().tone === "danger"
                 ? "border-line-danger bg-danger-surface text-danger"
                 : "border-line-subtle bg-subpane text-ink-muted",

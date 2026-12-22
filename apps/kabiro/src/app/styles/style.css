@@ -210,7 +210,7 @@
         calc(var(--desktop-gutter) + env(safe-area-inset-bottom, 0))
         calc(var(--desktop-gutter) + env(safe-area-inset-left, 0));
     }
-    /* Unified Left Liquid Glass Shell: when chat is docked left, Dock Rail + Sidebar share ONE identical Liquid Glass surface */
+    /* Unified Left Liquid Glass Shell: when chat is docked left, Dock Rail melts seamlessly into the Sidebar as ONE glass slab */
     @media (min-width: 641px) {
       &[data-chat-docked="true"] {
         gap: 0;
@@ -226,18 +226,24 @@
             inset 0 1.5px 0 var(--glass-specular-top),
             inset 0 -1px 0 var(--glass-specular-inner);
           padding-block: 10px;
-          & .top-dock-pill {
+          & .top-dock-pill,
+          & .dock-project-trigger,
+          & .dock-command-button,
+          & .dock-avatar-trigger {
             border-color: transparent;
             background: transparent;
             background-image: none;
             box-shadow: none;
             backdrop-filter: none;
           }
+          & .dock-project-trigger {
+            background: color-mix(in srgb, var(--color-river-deep) 12%, transparent);
+          }
         }
         & .stage-pane-chat[data-slot="primary"] {
           border-radius: 0 var(--radius-window) var(--radius-window) 0 !important;
           border: 1px solid var(--glass-border-strong) !important;
-          border-left: 1px solid color-mix(in srgb, var(--line-subtle) 50%, transparent) !important;
+          border-left: 1px solid rgb(var(--ink-rgb) / 6%) !important;
           background-color: var(--material-chrome) !important;
           background-image: var(--glass-sheen) !important;
           backdrop-filter: var(--backdrop-popover) !important;

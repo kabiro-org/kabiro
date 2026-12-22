@@ -13,6 +13,7 @@ import {
 import type { ConversationEntry, InterviewQuestion } from "#domain/conversation";
 import { requirementContentInput } from "#domain/requirement";
 import { asRecord } from "#domain/schema-primitives";
+import { AgentBlockers } from "../../agents/agent/configuration";
 import { interviewOptions } from "../../agents/conversations/client";
 import { conversationQuestion } from "../../agents/conversations/conversation-components";
 import { InlineCodeText } from "../../agents/conversations/conversation-message-parts";
@@ -1381,6 +1382,13 @@ export function KabiroIsland() {
               aria-label={t("desktop.askOrchestratorAria")}
               onSubmit={handleSubmit}
             >
+              <AgentBlockers
+                projectID={selectedProjectID()}
+                mode={presentation.conversationMode()}
+                settingsOpen={windowState.desktopSpace() === "settings"}
+                onSettings={() => shell.nav.openSettings()}
+                turn={conversationState.current()?.turn}
+              />
               <Show when={mode() === "idle"}>
                 <IslandContextStrip
                   ticketID={contextualTicketID()}
