@@ -120,7 +120,7 @@ function DockProjectMenu() {
     <div class="top-dock-project relative max-w-full min-w-0 max-[640px]:static">
       <DockControlledPopover menu="project-menu">
         <PopoverTrigger
-          class={`dock-project-trigger ${DOCK_GLASS_BTN} group inline-grid size-9 min-h-0 min-w-0 flex-none place-items-center rounded-[11px] p-0 text-xs font-semibold text-ink data-[active=true]:border-line-accent data-[active=true]:bg-chrome-hover data-[active=true]:shadow-[var(--shadow-control-active),var(--shadow-selection-ring)]`}
+          class={`dock-project-trigger ${DOCK_GLASS_BTN} group inline-grid size-9 min-h-0 min-w-0 flex-none place-items-center rounded-full border-line-accent/55 bg-accent p-0 text-xs font-semibold text-river-deep data-[active=true]:border-line-accent data-[active=true]:bg-accent-strong data-[active=true]:shadow-[var(--shadow-control-active),var(--shadow-selection-ring)]`}
           aria-label={t("desktop.openProjectMenu", {
             project: board.selectedProject()?.name ?? t("common.desktopEmptyChooseProject"),
           })}

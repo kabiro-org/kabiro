@@ -1203,11 +1203,11 @@ export function KabiroIsland() {
           )}
         </Show>
 
-        {/* Compact Corner Pill in IDE / Settings / Trash (zero collision with bottom terminals or forms!) */}
+        {/* Compact Centered Pill in IDE / Settings / Trash (shrinks in place at the exact Dynamic Island anchor!) */}
         <Show
           when={!compactPillOnly()}
           fallback={
-            <div class="pointer-events-auto self-start max-[640px]:hidden">
+            <div class="pointer-events-auto self-center max-[640px]:hidden">
               <div class="kabiro-island-shell flex items-center rounded-pill border border-glass-border-strong bg-chrome [background-image:var(--glass-sheen)] p-1 shadow-float [backdrop-filter:var(--backdrop-popover)] animate-[island-bloom-in_220ms_cubic-bezier(0.22,1,0.36,1)]">
                 <IslandTriggerButton
                   mode={mode()}
@@ -1224,7 +1224,7 @@ export function KabiroIsland() {
           <div
             class={[
               "kabiro-island-shell pointer-events-auto flex w-[min(640px,100%)] flex-col overflow-hidden border border-glass-border-strong bg-chrome [background-image:var(--glass-sheen)] text-ink shadow-float [backdrop-filter:var(--backdrop-popover)] animate-[island-bloom-in_220ms_cubic-bezier(0.22,1,0.36,1)] focus-within:border-line-accent focus-within:bg-chrome-hover focus-within:shadow-[var(--shadow-float),var(--shadow-selection-ring)]",
-              mode() === "idle" ? "rounded-[26px]" : "rounded-[22px]",
+              mode() === "idle" ? "rounded-xl" : "rounded-window",
               dragOffset() ? "cursor-grabbing select-none" : "",
             ]}
             data-island-mode={mode()}

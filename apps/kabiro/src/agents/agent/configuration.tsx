@@ -76,19 +76,22 @@ export function AgentBlockers(props: {
     <>
       <Show when={blocked() || error()}>
         <div
-          class="agent-configuration-note flex w-full flex-col gap-2 rounded-[8px] border border-line-subtle bg-subpane px-3.5 py-2.5 text-xs shadow-control"
+          class="agent-configuration-note flex w-full flex-wrap items-center justify-between gap-2 rounded-md border border-line-subtle/75 bg-[color-mix(in_srgb,var(--color-ink)_4%,transparent)] px-3 py-2 text-xs"
           role={blocked() ? "status" : "alert"}
         >
           <p
-            class={["m-0 leading-[var(--leading-body)]", error() ? "text-danger" : "text-ink-soft"]}
+            class={[
+              "m-0 min-w-0 flex-1 leading-[var(--leading-body)]",
+              error() ? "text-danger" : "text-ink-muted",
+            ]}
           >
             {blocked() ?? error()}
           </p>
-          <div class="agent-configuration-actions flex items-center justify-end gap-2">
+          <div class="agent-configuration-actions flex flex-none items-center gap-1.5">
             <Button
-              variant="quiet"
-              size="sm"
-              class="h-7 px-2.5 text-xs"
+              variant="ghost"
+              size="xs"
+              class="h-6 min-h-6 px-2 text-xs"
               onClick={() => {
                 void modelsQuery.reload();
                 void skillsQuery.reload();
@@ -98,8 +101,8 @@ export function AgentBlockers(props: {
             </Button>
             <Button
               variant="primary"
-              size="sm"
-              class="h-7 px-3 text-xs"
+              size="xs"
+              class="h-6 min-h-6 px-2.5 text-xs"
               onClick={(event) => props.onSettings(event.currentTarget)}
             >
               {t("workspace.agentOpenSettings")}
@@ -111,7 +114,7 @@ export function AgentBlockers(props: {
         {(notice) => (
           <div
             class={[
-              "agent-configuration-note flex w-full items-start justify-between gap-2 rounded-[8px] border px-3.5 py-2 text-xs leading-[var(--leading-body)]",
+              "agent-configuration-note flex w-full items-start justify-between gap-2 rounded-md border px-3 py-2 text-xs leading-[var(--leading-body)]",
               notice().tone === "danger"
                 ? "border-line-danger bg-danger-surface text-danger"
                 : "border-line-subtle bg-subpane text-ink-muted",
