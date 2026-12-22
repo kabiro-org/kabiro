@@ -279,7 +279,7 @@ jobs:
       RUNTIME_ARTIFACTS: ${{ needs.manifests.outputs.artifacts }}
     steps:
       - *checkout-release
-      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01
         with:
           version: 2026.10.3
       - *install-cosign
