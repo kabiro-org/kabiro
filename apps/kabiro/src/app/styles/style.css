@@ -226,9 +226,6 @@
             inset 0 1.5px 0 var(--glass-specular-top),
             inset 0 -1px 0 var(--glass-specular-inner);
           padding-block: 10px;
-          transition:
-            border-radius 240ms cubic-bezier(0.22, 1, 0.36, 1),
-            background-color 220ms ease-out;
           & .top-dock-pill {
             border-color: transparent;
             background: transparent;
