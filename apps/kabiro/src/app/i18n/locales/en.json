@@ -336,6 +336,7 @@
   "desktop.islandBackToCurrent": "Back to current",
   "desktop.islandCollapseAria": "Collapse assistant",
   "desktop.islandDockLeft": "Dock left",
+  "desktop.islandDropToDock": "Release to dock left",
   "desktop.islandEarlierMessages": "{{ count }} earlier",
   "desktop.islandGroupActive": "Active",
   "desktop.islandGroupActiveCount": "Active ({{ count }})",

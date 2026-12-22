@@ -12,6 +12,7 @@ import {
 import type { EpicEdit } from "../../planning/tickets/epic-controls";
 import { rpc } from "../../platform/rpc/client";
 import { t } from "../i18n/client";
+import { morphDockToIsland, morphIslandToDock } from "../ui/island-morph";
 import { optimisticMoveTicket } from "../realtime/planning-queries";
 import type { createAssistantPresentation } from "./assistant-presentation";
 import { createChatCommands, type OrchestratorOpenViewHint } from "./conversation-commands";
@@ -277,7 +278,11 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
         windowState.openSolo("chat");
         return refreshAndFocus(projectID, null);
       }
-      if (options?.toggle && windowState.agentOpen()) return windowState.closeChat();
+      if (options?.toggle && windowState.agentOpen()) {
+        morphDockToIsland();
+        return windowState.closeChat();
+      }
+      if (!windowState.agentOpen()) morphIslandToDock();
       const wasPeekingOrchestrator =
         store.islandMode === "peek" && store.chatTarget.kind === "orchestrator";
       setStore((s) => {

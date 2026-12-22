@@ -336,6 +336,7 @@
   "desktop.islandBackToCurrent": "Zurück zum aktuellen Stand",
   "desktop.islandCollapseAria": "Assistent einklappen",
   "desktop.islandDockLeft": "Links andocken",
+  "desktop.islandDropToDock": "Loslassen zum Links-Andocken",
   "desktop.islandEarlierMessages": "{{ count }} frühere",
   "desktop.islandGroupActive": "Aktiv",
   "desktop.islandGroupActiveCount": "Aktiv ({{ count }})",

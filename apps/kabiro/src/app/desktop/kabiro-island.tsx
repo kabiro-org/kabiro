@@ -33,6 +33,7 @@ import {
   resizeComposer,
 } from "../ui/client";
 import { Icon } from "../ui/icon";
+import { morphIslandToDock } from "../ui/island-morph";
 import { AssistantThread } from "./assistant-thread";
 import {
   ChatInput,
@@ -857,7 +858,9 @@ export function KabiroIsland() {
   const [interim, setInterim] = createSignal("");
   const [dismissedTicketChip, setDismissedTicketChip] = createSignal<string | undefined>();
   const [showHistory, setShowHistory] = createSignal(false);
+  const [dragOffset, setDragOffset] = createSignal<{ x: number; y: number; dockReady: boolean }>();
   let islandHostEl: HTMLDivElement | undefined;
+  let islandShellEl: HTMLDivElement | undefined;
 
   const visible = () =>
     Boolean(
@@ -1021,11 +1024,44 @@ export function KabiroIsland() {
   };
 
   const dockLeft = (fromLeitstand = false) => {
+    morphIslandToDock(islandShellEl);
     setStore((s) => {
       s.islandMode = "idle";
       if (fromLeitstand) s.chatTarget = { kind: "orchestrator" };
     });
     windowState.dockChat();
+  };
+
+  const onShellPointerDown = (e: PointerEvent) => {
+    if (e.button !== 0 || window.innerWidth <= 640) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest("button, a, input, textarea, select, label, [role='tab']")) return;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let dragging = false;
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      if (!dragging && Math.hypot(dx, dy) < 16) return;
+      dragging = true;
+      const dockReady = dx < -96 || ev.clientX < 280;
+      setDragOffset({
+        x: Math.max(-420, Math.min(180, dx)),
+        y: Math.max(-180, Math.min(60, dy)),
+        dockReady,
+      });
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      const offset = untrack(dragOffset);
+      setDragOffset(undefined);
+      if (offset?.dockReady) dockLeft(mode() === "leitstand");
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp, { once: true });
+    window.addEventListener("pointercancel", onUp, { once: true });
   };
 
   const runSlashCommand = (raw: string): boolean => {
@@ -1153,13 +1189,46 @@ export function KabiroIsland() {
           )}
         </Show>
 
+        {/* Glowing Left-Edge Liquid Glass Dock Halo while dragging Island left */}
+        <Show when={dragOffset()}>
+          {(drag) => (
+            <div
+              class={[
+                "pointer-events-none fixed top-2.5 bottom-2.5 left-[62px] z-[64] flex w-[340px] items-center justify-center rounded-r-window border transition-[opacity,background-color,border-color,transform] duration-150 ease-standard [backdrop-filter:blur(12px)]",
+                drag().dockReady
+                  ? "border-line-accent bg-[color-mix(in_srgb,var(--color-river-deep)_16%,var(--material-chrome))] opacity-100 shadow-float"
+                  : "border-dashed border-glass-border-strong bg-[color-mix(in_srgb,var(--material-chrome)_32%,transparent)] opacity-75",
+              ]}
+              aria-hidden="true"
+            >
+              <span class="glass-chrome inline-flex items-center gap-2 rounded-pill px-3.5 py-1.5 text-xs font-semibold text-river-deep shadow-control">
+                <Icon name="agent-panel" />
+                <span>{t("desktop.islandDropToDock")}</span>
+              </span>
+            </div>
+          )}
+        </Show>
+
         {/* ONE unified Liquid Glass Dynamic Island vessel — Peek & Leitstand morph smoothly out of this same body */}
         <div
           class={[
             "kabiro-island-shell pointer-events-auto flex w-[min(640px,100%)] flex-col overflow-hidden border border-glass-border-strong bg-chrome [background-image:var(--glass-sheen)] text-ink shadow-window [backdrop-filter:var(--backdrop-popover)] focus-within:border-line-accent focus-within:bg-chrome-hover focus-within:shadow-[var(--shadow-window),var(--shadow-selection-ring)]",
             mode() === "idle" ? "rounded-[26px]" : "rounded-[22px]",
+            dragOffset() ? "cursor-grabbing select-none" : "",
           ]}
           data-island-mode={mode()}
+          style={
+            dragOffset()
+              ? {
+                  transform: `translate3d(${dragOffset()?.x ?? 0}px, ${dragOffset()?.y ?? 0}px, 0) scale(0.985)`,
+                  transition: "none",
+                }
+              : undefined
+          }
+          ref={(el) => {
+            islandShellEl = el;
+          }}
+          onPointerDown={onShellPointerDown}
         >
           <div class="kabiro-island-drawer" data-open={mode() !== "idle" ? "true" : "false"}>
             <div class="min-h-0 overflow-hidden">

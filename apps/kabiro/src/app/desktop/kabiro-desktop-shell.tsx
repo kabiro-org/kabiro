@@ -319,6 +319,7 @@ export function KabiroDesktopShell(props: {
           class="kabiro-desktop"
           data-background={windowState.desktopBackgroundKey()}
           data-space={windowState.desktopSpace()}
+          data-chat-docked={windowState.agentOpen() ? "true" : undefined}
         >
           <h1 class="sr-only">{t("desktop.kabiroWorkspaceHeading")}</h1>
           <Show when={!windowState.workspaceVisible()}>

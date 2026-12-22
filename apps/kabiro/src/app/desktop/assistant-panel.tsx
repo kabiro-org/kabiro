@@ -10,6 +10,7 @@ import { browserOnline, createAsyncRead } from "../realtime/reads";
 import { Button } from "../ui/button";
 import { NotificationBadge } from "../ui/feedback";
 import { Icon, IconBox } from "../ui/icon";
+import { morphDockToIsland } from "../ui/island-morph";
 import { HEADER_TRIGGER_CHEVRON_CLASS } from "../ui/menu";
 import { WindowChromeBar, WindowControlCluster } from "../ui/workspace-chrome";
 import { AssistantComposer } from "./assistant-composer";
@@ -563,13 +564,12 @@ export function AssistantPanel(props: {
         split={props.split}
         onExpand={props.onExpand}
         onReturnToStage={props.onReturnToStage}
-        onClose={() =>
-          props.onCloseWindow
-            ? props.onCloseWindow()
-            : windowState.narrowViewport()
-              ? windowState.setNarrowSplitPane("primary")
-              : windowState.closeChat()
-        }
+        onClose={() => {
+          morphDockToIsland();
+          if (props.onCloseWindow) props.onCloseWindow();
+          else if (windowState.narrowViewport()) windowState.setNarrowSplitPane("primary");
+          else windowState.closeChat();
+        }}
       />
       <Show when={store.islandNotification}>
         {(pulse) => (
