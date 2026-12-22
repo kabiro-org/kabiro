@@ -15,4 +15,3 @@ __pycache__/
 .agents/
 .opencode/
 .tanstack/
-deploy/theia-ide/browser-app/gen-esbuild.browser.mjs

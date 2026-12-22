@@ -48,7 +48,6 @@ import { createIdleCompute } from "../../coding/runtime/idle";
 import { configuredSubstrateInstallation } from "../../coding/runtime/substrate-config";
 import { createSystemTopologyController } from "../../coding/system-topology/controller";
 import { createEnsureWorkspaceReady } from "../../coding/workspace/compute-access";
-import { createDeveloperIDEEdge } from "../../coding/workspace/developer-ide-edge";
 import { createDeveloperIDERuntime } from "../../coding/workspace/developer-ide-runtime";
 import { createPersonalCoding } from "../../coding/workspace/personal-coding";
 import {
@@ -236,22 +235,18 @@ async function createKabiroCore() {
       }),
   });
   const userSSHKeys = createUserSSHKeys(database);
-  const developerIDEEdge = createDeveloperIDEEdge(
+  const developerIDERuntime = createDeveloperIDERuntime(
     database,
-    config.developerIDEDir,
-    workspaceSources,
-    kabiroOrigin,
-    createDeveloperIDERuntime(database, runtimeController, runtimeHub, runtimeAccess),
-    { policy },
+    runtimeController,
+    runtimeHub,
+    runtimeAccess,
   );
   refs.onSessionInvalidation(async () => {
     runtimeAccess.revokeAll();
-    await developerIDEEdge.sweep();
   });
   const accessRevocation = createAccessRevocation({
     database,
     revokeRuntime: (uid) => runtimeAccess.revokeUser(uid),
-    reconcileEditor: (uid) => developerIDEEdge.sweep(uid),
     reconcileSources: (uid) => workspaceSources.reconcileUserAccess(uid),
     stopRuntime: (aid) => runtimeController.stop(aid),
     stopAgent: (cid) => refs.stopCoding(cid, true),
@@ -552,7 +547,6 @@ async function createKabiroCore() {
         async revokeMember(projectID, userID) {
           await runtimeAccess.revokeMember(projectID, userID);
           await workspaceSources.revokeMember(projectID, userID);
-          await developerIDEEdge.revokeUser(userID);
         },
         revokeAccount: accessRevocation.revokeAccount,
       }),
@@ -630,7 +624,7 @@ async function createKabiroCore() {
     releaseController,
     sourceProtocol: createWorkspaceSourceProtocol(workspaceSources),
     idleCompute: createIdleCompute(database, runtimeHub, runtimeController),
-    developerIDEEdge,
+    developerIDERuntime,
     observeRecoveredRuntimes,
     async runtimeReady(attemptID: string) {
       const [ws] = await database.db

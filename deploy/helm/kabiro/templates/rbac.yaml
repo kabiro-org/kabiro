@@ -3,7 +3,7 @@ Least-privilege RBAC derived from scripts/kubernetes/start.ts.
 Kabiro requires ZERO cluster-wide RBAC and ZERO Pod or exec access: only a namespace-scoped Role
 inside the release Namespace for its pre-created bootstrap-state Secret. Forgejo token bootstrap
 uses HTTP Basic Auth over the Forgejo REST API, native execution uses the Substrate API, and
-Static Theia IDE assets are served directly by Kabiro.
+Static browser IDE assets are bundled directly into Kabiro's Solid 2 SPA.
 No watch, update, list, wildcard, escalate, bind or impersonate verbs.
 */ -}}
 {{- $name := include "kabiro.name" . }}

@@ -13,7 +13,6 @@ import {
   serveRuntimeRepository,
   validRuntimeSourceCapability,
 } from "../../coding/runtime/git-http";
-import { IDE_ACCENT_PATTERN, IDE_SURFACE_PATTERN } from "../../coding/workspace/developer-ide-edge";
 import { personalGitRepository } from "../../coding/workspace/personal-git";
 import { CommandError } from "../../shared/command-error";
 import { appRuntimeOrigin, runtimeAppOriginRoute } from "../../shared/runtime-origins";
@@ -44,44 +43,6 @@ const redirect = (location: string) =>
     status: 302,
     headers: { location, "cache-control": "private, no-store", "referrer-policy": "no-referrer" },
   });
-const paramMatch = (url: URL, name: string, re: RegExp) => {
-  const v = url.searchParams.get(name)?.trim();
-  return v && re.test(v) ? v : undefined;
-};
-
-async function handleDeveloperIdeAccess(
-  edge: KabiroApplication["developerIDEEdge"],
-  session: AuthSession,
-  url: URL,
-) {
-  const workspaceID = url.searchParams.get("workspace") ?? undefined;
-  if (workspaceID && !UUID_RE.test(workspaceID))
-    return json({ error: "Workspace identity is invalid" }, 400);
-  const projectID = workspaceID ? undefined : paramMatch(url, "project", UUID_RE);
-  const t = url.searchParams.get("theme");
-  const accent = paramMatch(url, "accent", IDE_ACCENT_PATTERN);
-  const surface = paramMatch(url, "surface", IDE_SURFACE_PATTERN);
-  const extras =
-    accent || surface || projectID
-      ? {
-          ...(accent ? { accent } : {}),
-          ...(surface ? { surface } : {}),
-          ...(projectID ? { projectID } : {}),
-        }
-      : undefined;
-  return redirect(
-    (
-      await edge.issue(
-        session.user.id,
-        session.session.id,
-        url.searchParams.get("embed") === "1",
-        workspaceID,
-        t === "dark" || t === "light" ? t : undefined,
-        extras,
-      )
-    ).toString(),
-  );
-}
 
 async function handleRuntimeAccess(
   services: KabiroApplication,
@@ -118,7 +79,6 @@ function createApiProtocol(services: KabiroApplication) {
   const prefixes: ReadonlyArray<
     readonly [string, ((req: Request, uid: string) => Promise<Response | undefined>) | undefined]
   > = [
-    ["/api/workspaces/", services.sourceProtocol],
     ["/api/changes/", services.reviewMediaRoutes],
     ["/api/voice/", services.voiceRoutes],
   ];
@@ -131,10 +91,16 @@ function createApiProtocol(services: KabiroApplication) {
     if (pathname === "/api/events/invalidation")
       return services.readInvalidationRoutes?.(request, uid);
     if (pathname === "/api/mcp/oauth/callback") return services.mcpOAuthCallback(request, uid);
-    if (request.method === "GET" && pathname === "/api/developer-ide/access")
-      return handleDeveloperIdeAccess(services.developerIDEEdge, session, url);
     if (request.method === "GET" && pathname === "/api/runtime-access")
       return handleRuntimeAccess(services, session, url);
+    if (pathname.startsWith("/api/workspaces/")) {
+      const source = await services.sourceProtocol(request, uid);
+      if (source) return source;
+      return services.developerIDERuntime.route(pathname, request, {
+        userID: uid,
+        sessionID: session.session.id,
+      });
+    }
     for (const [prefix, handler] of prefixes)
       if (pathname.startsWith(prefix)) return handler?.(request, uid);
     return undefined;
@@ -408,5 +374,4 @@ export const createKabiroProtocols = (app: KabiroApplication) => ({
     app.kabiroOrigin,
     async (req) => (await app.monitoringRoutes.intake(req)) ?? notFound(),
   ),
-  editor: wrapProtocolHandler(app.kabiroOrigin, (req) => app.developerIDEEdge.route(req)),
 });

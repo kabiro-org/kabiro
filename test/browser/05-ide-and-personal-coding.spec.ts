@@ -38,12 +38,12 @@ test.afterEach(async ({ page }) => {
   await session?.dispose(page);
 });
 
-test("Static Theia IDE boots directly from Kabiro, opens and saves real workspace files, updates Git status, and opens a live terminal", async ({
+test("Native Solid 2 IDE boots directly in Kabiro, opens and saves real workspace files, searches, updates Git status, and opens a live terminal", async ({
   page,
 }) => {
   const { projectId: projectID } = await session.addProject({
-    name: "Live Static Theia",
-    slugPrefix: "live-theia",
+    name: "Live Native IDE",
+    slugPrefix: "live-ide",
     membership: { role: "developer", manageProject: true },
   });
 
@@ -55,35 +55,38 @@ test("Static Theia IDE boots directly from Kabiro, opens and saves real workspac
   await ideBtn.click();
 
   const idePane = page.getByRole("region", { name: "IDE" });
-  const frame = idePane.frameLocator("iframe").first();
-  await expect(frame.locator("#theia-app-shell")).toBeVisible();
-  await expect(frame.getByText("README.md").first()).toBeVisible();
-  await expect(frame.getByText("package.json").first()).toBeVisible();
+  await expect(idePane.locator('[data-kabiro-ide="native"]')).toBeVisible();
+  await expect(idePane.locator('[data-ide-path="README.md"]')).toBeVisible();
+  await expect(idePane.locator('[data-ide-path="package.json"]')).toBeVisible();
 
   // Open README.md in real Monaco editor and verify its live file contents.
-  await frame.getByText("README.md").first().click();
-  await expect(frame.getByText("Live Static Theia workspace repository.").first()).toBeVisible();
+  await idePane.locator('[data-ide-path="README.md"]').click();
+  await expect(idePane.getByText("Live Native IDE workspace repository.").first()).toBeVisible();
 
-  // Edit and save README.md via Monaco keyboard input -> persisted to disk via RuntimeHub /source/write.
-  const editor = frame.locator(".monaco-editor .view-lines").first();
+  // Edit and save README.md via Monaco keyboard input -> persisted to disk via /api/workspaces/:id/source/write.
+  const editor = idePane.locator(".monaco-editor .view-lines").first();
   await editor.click();
   await page.keyboard.press("End");
   await page.keyboard.press("Enter");
-  await page.keyboard.type("Edited live in Static Theia E2E.");
+  await page.keyboard.type("Edited live in Native Solid 2 IDE E2E.");
   await page.keyboard.press("ControlOrMeta+s");
-  await expect(frame.getByText("Edited live in Static Theia E2E.").first()).toBeVisible();
+  await expect(idePane.getByText("Edited live in Native Solid 2 IDE E2E.").first()).toBeVisible();
 
-  // Verify real Git status reflects the saved README.md change in Theia's Source Control view.
-  const scmTab = frame.locator("#shell-tab-scm-view-container");
-  await expect(scmTab).toBeVisible();
-  await scmTab.click();
-  await expect(frame.locator("#scm-view-container").getByText("README.md").first()).toBeVisible();
+  // Verify Quick Open (⌘P) finds nested src/app.ts.
+  await idePane.getByRole("button", { name: "Quick Open", exact: true }).click();
+  const quickInput = idePane.getByRole("textbox", { name: "Quick open file", exact: true });
+  await quickInput.fill("app.ts");
+  await quickInput.press("Enter");
+  await expect(idePane.getByText("Hello from Native IDE").first()).toBeVisible();
 
-  // Verify Terminal opens cleanly via real child WebSocket stream.
-  const newTermBtn = frame.getByText("New terminal").first();
-  await expect(newTermBtn).toBeVisible();
-  await newTermBtn.click();
-  await expect(frame.locator(".theia-terminal-container, .xterm").first()).toBeVisible();
+  // Verify real Git status reflects the saved README.md change in the Source Control sidebar.
+  await idePane.getByRole("button", { name: "Source Control", exact: true }).click();
+  await expect(idePane.getByText("README.md").first()).toBeVisible();
+
+  // Verify Terminal opens cleanly via first-party same-origin WebSocket stream.
+  await idePane.getByRole("button", { name: "Toggle Console", exact: true }).click();
+  await expect(idePane.locator('[data-connection-state="connected"]')).toBeVisible();
+  await expect(idePane.locator(".xterm").first()).toBeVisible();
 });
 
 test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inline diff, Undo/Ship, and SSE push refresh without polling", async ({

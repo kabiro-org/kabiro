@@ -9,10 +9,27 @@ import {
 import { json, readBoundedJSON, readBoundedRequestBody } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import type { createRuntimeController, RuntimeHub, RuntimeSocketData } from "../runtime/api";
-import type { DeveloperIDEGrant } from "./developer-ide-edge";
 import { createPersonalGit } from "./personal-git";
 
-type EditorAuthorization = { token: string; grant: DeveloperIDEGrant };
+type IDESession = { readonly userID: string; readonly sessionID: string };
+const LANGUAGE_ID_RE =
+  "typescript|python|go|rust|astro|vue|svelte|html|css|json|yaml|c|cpp|java|csharp|php|ruby|bash|dockerfile|terraform|sql";
+const GIT_ROUTE_RE =
+  /^\/api\/workspaces\/([0-9a-f-]{36})\/git\/(status|diff|show|stage|unstage|discard|commit|fetch|pull|push|branch-create|branch-switch)$/;
+const SEL_ROUTE_RE = /^\/api\/workspaces\/([0-9a-f-]{36})\/runtime(?:\/(ensure|activity|pause))?$/;
+const OP_ROUTE_RE =
+  /^\/api\/workspaces\/([0-9a-f-]{36})\/runtime\/([0-9a-f-]{36})\/(processes(?:\/events|\/(app(?:-[a-z][a-z0-9-]{0,26})?)\/(start|stop|restart))?|terminals\/([a-zA-Z0-9_-]{1,64}))$/;
+const WS_ROUTE_RE = new RegExp(
+  `^/api/workspaces/([0-9a-f-]{36})/runtime/([0-9a-f-]{36})/(?:terminal/([a-zA-Z0-9_-]{1,64})|language/(${LANGUAGE_ID_RE}))$`,
+);
+const EXECUTION_TTL_MS = 4 * 60 * 60 * 1_000;
+type EditorAuthorization = IDESession;
+const authOf = (a: EditorAuthorization) => ({
+  userID: a.userID,
+  sessionID: a.sessionID,
+  ownerToken: `session:${a.sessionID}`,
+  expires: Date.now() + EXECUTION_TTL_MS,
+});
 const diffSchema = z.strictObject({
   path: z.string().min(1).max(4096),
   scope: z.enum(["working", "staged", "unstaged", "base"]).optional(),
@@ -91,19 +108,21 @@ export function createDeveloperIDERuntime(
       );
   }
 
-  const executionToken = (authorized: EditorAuthorization, attemptID: string) =>
-    Promise.resolve(
-      access.findOwner(authorized.token, attemptID, "ide") ??
+  const executionToken = (authorized: EditorAuthorization, attemptID: string) => {
+    const a = authOf(authorized);
+    return Promise.resolve(
+      access.findOwner(a.ownerToken, attemptID, "ide") ??
         access.issue({
           attemptID,
           channel: "ide",
-          userID: authorized.grant.userID,
-          sessionID: authorized.grant.sessionID,
-          ownerToken: authorized.token,
-          expires: authorized.grant.expires,
+          userID: a.userID,
+          sessionID: a.sessionID,
+          ownerToken: a.ownerToken,
+          expires: a.expires,
           mode: "embedded",
         }),
     );
+  };
 
   const readBody = async (request: Request) => {
     const parsed = await readBoundedJSON(request, { maxBytes: 64 * 1024, timeoutMs: 15_000 });
@@ -215,7 +234,7 @@ export function createDeveloperIDERuntime(
   ) {
     const [, wsID, attemptID, resource, process, action, terminalID] = op;
     if (!wsID || !attemptID) return new Response(null, { status: 404 });
-    const userID = authorized.grant.userID;
+    const { userID } = authOf(authorized);
     if (resource === "processes/events" && req.method === "GET") {
       await exactAttempt(wsID, attemptID, userID);
       return hub.processEvents.subscribe(
@@ -242,30 +261,24 @@ export function createDeveloperIDERuntime(
   }
 
   return {
+    matchesSocket: (pathname: string) => WS_ROUTE_RE.test(pathname),
     async route(suffix: string, req: Request, authorized: EditorAuthorization) {
-      const gitM = suffix.match(
-        /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/git\/(status|diff|show|stage|unstage|discard|commit|fetch|pull|push|branch-create|branch-switch)$/,
-      );
-      if (gitM?.[1] && gitM[2]) return handleGit(gitM[1], gitM[2], req, authorized.grant.userID);
-      const selM = suffix.match(
-        /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/runtime(?:\/(ensure|activity|pause))?$/,
-      );
-      if (selM?.[1]) return handleSelection(selM[1], selM[2], req, authorized.grant.userID);
-      const opM = suffix.match(
-        /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/runtime\/([0-9a-f-]{36})\/(processes(?:\/events|\/(app(?:-[a-z][a-z0-9-]{0,26})?)\/(start|stop|restart))?|terminals\/([a-zA-Z0-9_-]{1,64}))$/,
-      );
+      const { userID } = authOf(authorized);
+      const gitM = suffix.match(GIT_ROUTE_RE);
+      if (gitM?.[1] && gitM[2]) return handleGit(gitM[1], gitM[2], req, userID);
+      const selM = suffix.match(SEL_ROUTE_RE);
+      if (selM?.[1]) return handleSelection(selM[1], selM[2], req, userID);
+      const opM = suffix.match(OP_ROUTE_RE);
       return opM?.[1] && opM[2] ? handleOperation(opM, req, authorized) : undefined;
     },
     async socketData(
       suffix: string,
       authorized: EditorAuthorization,
     ): Promise<RuntimeSocketData | undefined> {
-      const m = suffix.match(
-        /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/runtime\/([0-9a-f-]{36})\/(?:terminal\/([a-zA-Z0-9_-]{1,64})|language\/(typescript|python))$/,
-      );
+      const m = suffix.match(WS_ROUTE_RE);
       if (!m?.[1] || !m[2] || (!m[3] && !m[4])) return undefined;
       const [, wsID, attemptID, terminalID, language] = m;
-      await exactAttempt(wsID, attemptID, authorized.grant.userID, true);
+      await exactAttempt(wsID, attemptID, authOf(authorized).userID, true);
       return {
         attemptID,
         channel: language ? "language" : "terminal",
@@ -273,6 +286,5 @@ export function createDeveloperIDERuntime(
         accessToken: await executionToken(authorized, attemptID),
       };
     },
-    revokeEditor: (editorToken: string) => access.revokeOwner(editorToken),
   };
 }

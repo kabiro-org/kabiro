@@ -45,8 +45,8 @@ async function initWorktree(dir: string) {
   if (seedRepo && (await runGit(dirname(dir), ["clone", seedRepo, dir])) === 0) return;
   await mkdir(join(dir, "src"), { recursive: true });
   await runGit(dir, ["init", "-b", "main"]);
-  await writeFile(join(dir, "README.md"), "# Kabiro Workspace\n\nLive Static Theia E2E fixture.\n");
-  await writeFile(join(dir, "src/app.ts"), 'export const greeting = "Hello from Static Theia";\n');
+  await writeFile(join(dir, "README.md"), "# Kabiro Workspace\n\nLive Native IDE E2E fixture.\n");
+  await writeFile(join(dir, "src/app.ts"), 'export const greeting = "Hello from Native IDE";\n');
   await writeFile(
     join(dir, "package.json"),
     JSON.stringify({ name: "workspace-e2e", private: true }, null, 2),

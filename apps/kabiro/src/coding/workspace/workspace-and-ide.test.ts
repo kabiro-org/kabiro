@@ -1,16 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import {
-  isTreeTouchClick,
-  treeTouchGesture,
-} from "../../../../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-dom";
-import {
-  kabiroDarkTheme,
-  kabiroTheme,
-  kabiroThemeIDForMode,
-  parseKabiroThemeSyncMessage,
-} from "../../../../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-theme";
-import { luminance } from "../../../../../test/fixtures/visual-contrast";
-import {
   isThemePreference,
   readStoredThemePreference,
   resolveThemePreference,
@@ -19,18 +8,20 @@ import {
 } from "../../app/ui/theme";
 import { forgejoSsoURL, sourceReviewURL } from "../../shared/source-review";
 import {
+  applyProcessEvent,
+  fuzzyMatchFiles,
+  joinPath,
+  normalizePath,
+  parentDir,
+} from "../ide/ide-client";
+import { detectLanguage, extractFallbackSymbols } from "../ide/ide-languages";
+import { monacoThemeName, xtermThemeForMode } from "../ide/ide-theme";
+import {
   appResponseNotice,
   boundedCause,
   previewRuntimeURL,
   previewStatus,
 } from "../runtime/runtime-workspace-state";
-import { isEditorApplicationFile } from "./developer-ide-edge";
-import { developmentPreviewMessage, handleEditorFrameMessage } from "./ide-messages";
-
-const [ATTEMPT_ID, WORKSPACE_ID] = [
-  "01994a7d-0000-7000-8000-000000000001",
-  "01994a7d-0000-7000-8000-000000000002",
-];
 
 describe("preview-status, previewRuntimeURL, and source-review", () => {
   const app = { label: "App", port: 3000, state: "ready" };
@@ -151,70 +142,60 @@ describe("preview-status, previewRuntimeURL, and source-review", () => {
   });
 });
 
-describe("editor file guard, themes, touch gestures, and preview messages", () => {
+describe("Native Solid 2 IDE languages, search, processes, outline, and themes", () => {
   test.each([
-    ["/bundle.js", true],
-    ["/chunks/editor.mjs", true],
-    ["/styles/main.css", true],
-    ["/tree-sitter.wasm", true],
-    ["/fonts/codicon.woff2", true],
-    ["/icons/logo.svg", true],
-    ["/index.html", false],
-    ["/__kabiro/context.json", false],
-    ["/../secret.js", false],
-  ])("isEditorApplicationFile(%s) === %s", (path, expected) =>
-    expect(isEditorApplicationFile(path)).toBe(expected),
-  );
+    ["src/app.ts", "typescript", "typescript"],
+    ["apps/web/Page.astro", "astro", "astro"],
+    ["components/Card.vue", "vue", "vue"],
+    ["ui/Button.svelte", "svelte", "svelte"],
+    ["cmd/main.go", "go", "go"],
+    ["src/lib.rs", "rust", "rust"],
+    ["scripts/train.py", "python", "python"],
+    ["infra/main.tf", "hcl", "terraform"],
+    ["Dockerfile.forms-api", "dockerfile", "dockerfile"],
+    [".env.local", "dotenv", undefined],
+    ["Cargo.toml", "toml", undefined],
+  ] as const)("detectLanguage(%s) -> %s / lsp=%s", (path, monacoId, lspId) => {
+    const lang = detectLanguage(path);
+    expect([lang.monacoId, lang.lspId]).toEqual([monacoId, lspId]);
+  });
 
-  test("IDE messages, themes, touch gestures, and app theme preference", () => {
-    const valid = {
-      type: "kabiro:open-development-preview" as const,
-      attemptID: ATTEMPT_ID,
-      workspaceID: WORKSPACE_ID,
-      process: "app-worker",
-      label: "Worker monitor",
-    };
-    expect([
-      developmentPreviewMessage(valid),
-      developmentPreviewMessage({ ...valid, process: "ide" }),
-    ]).toEqual([valid, undefined]);
-
-    const colors: Readonly<Record<string, string>> = kabiroTheme.json.colors;
-    const lum = (k: string) => {
-      const hex = colors[k] ?? "#000000";
-      return luminance([1, 3, 5].map((s) => Number.parseInt(hex.slice(s, s + 2), 16)));
-    };
-    const contrast = (a: number, b: number) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+  test("fuzzy file search, process events, fallback outline, themes, and app theme preference", () => {
+    expect([normalizePath("/src//a/"), parentDir("src/a/b.ts"), joinPath("src", "c.ts")]).toEqual([
+      "src//a",
+      "src/a",
+      "src/c.ts",
+    ]);
     expect(
-      contrast(lum("activityBar.background"), lum("activityBar.foreground")),
-    ).toBeGreaterThanOrEqual(3);
-    expect(
-      contrast(lum("editor.background"), lum("editorLineNumber.foreground")),
-    ).toBeGreaterThanOrEqual(4.5);
-    expect([
-      kabiroTheme.json.semanticHighlighting,
-      kabiroDarkTheme.uiTheme,
-      kabiroThemeIDForMode("dark"),
-      parseKabiroThemeSyncMessage({ type: "kabiro:set-theme", theme: "dark" })?.mode,
-      parseKabiroThemeSyncMessage({ type: "kabiro:set-theme", theme: "sepia" }),
-    ]).toEqual([true, "vs-dark", "kabiro-dark", "dark", undefined]);
+      fuzzyMatchFiles(
+        ["README.md", "src/index.ts", "src/invoice-export.ts", "test/app.ts"],
+        "invexp",
+      ),
+    ).toEqual(["src/invoice-export.ts"]);
 
-    const ptr = {
-      pointerId: 1,
-      pointerType: "touch",
-      isPrimary: true,
-      button: 0,
-      clientX: 12,
-      clientY: 24,
-    };
-    const g = treeTouchGesture();
-    g.down(ptr, "kabiro-workspace://owned/package.json");
-    expect([
-      g.up({ ...ptr, clientX: 14 }),
-      g.up(ptr),
-      isTreeTouchClick({ pointerType: "touch" } as unknown as Event),
-      isTreeTouchClick({ pointerType: "mouse" } as unknown as Event),
-    ]).toEqual(["kabiro-workspace://owned/package.json", undefined, true, false]);
+    const procs = applyProcessEvent(
+      [{ name: "app", label: "Web", state: "running", output: "boot\n" }],
+      "output",
+      { name: "app", chunk: "ready\n" },
+    );
+    expect(procs[0]?.output).toBe("boot\nready\n");
+    const updated = applyProcessEvent(procs, "state", { name: "app-api", state: "starting" });
+    expect(updated.map((p) => p.name)).toEqual(["app", "app-api"]);
+
+    const syms = extractFallbackSymbols(
+      "export function buildHealth() {}\nexport class ApiClient {}\nexport const run = async () => {};\n",
+    );
+    expect(syms.map((s) => `${s.kind}:${s.name}:${s.line}`)).toEqual([
+      "function:buildHealth:1",
+      "class:ApiClient:2",
+      "function:run:3",
+    ]);
+
+    expect([monacoThemeName("light"), monacoThemeName("dark")]).toEqual([
+      "kabiro-light",
+      "kabiro-dark",
+    ]);
+    expect(xtermThemeForMode("dark").background).not.toBe(xtermThemeForMode("light").background);
 
     const store = new Map<string, string>();
     const storage = {
@@ -232,28 +213,5 @@ describe("editor file guard, themes, touch gestures, and preview messages", () =
     ]).toEqual([true, false, "dark", "dark", "dark"]);
     writeStoredThemePreference("system", storage);
     expect(store.has(THEME_STORAGE_KEY)).toBe(false);
-
-    const failed: Array<[string, string]> = [];
-    handleEditorFrameMessage(
-      {
-        type: "kabiro:workspace-failed",
-        workspaceID: WORKSPACE_ID,
-        error: "Saved .kabiro/actor-template.json is required for Workspace Start",
-      },
-      {
-        workspaceID: WORKSPACE_ID,
-        selectedWorkspaceID: undefined,
-        navigation: undefined,
-        parsePreview: developmentPreviewMessage,
-        onPreview: () => {},
-        onNavigationOutcome: undefined,
-        onReady: () => {},
-        onWorkspaceSelected: () => {},
-        onWorkspaceFailed: (id, err) => failed.push([id, err]),
-      },
-    );
-    expect(failed).toEqual([
-      [WORKSPACE_ID, "Saved .kabiro/actor-template.json is required for Workspace Start"],
-    ]);
   });
 });

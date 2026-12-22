@@ -12,7 +12,6 @@
   "include": [
     "apps/**/*.ts",
     "apps/**/*.tsx",
-    "deploy/theia-ide/test/**/*.test.ts",
     "packages/**/*.ts",
     "scripts/**/*.ts",
     "test/**/*.ts"

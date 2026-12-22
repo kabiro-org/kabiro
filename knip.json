@@ -14,7 +14,6 @@
         "scripts/**/*.test.ts",
         "test/browser/**/*.spec.ts",
         "test/integration/**/*.test.ts",
-        "deploy/theia-ide/test/**/*.test.ts",
         "apps/**/*.test.{ts,tsx}",
         "packages/**/*.test.{ts,tsx}"
       ],
@@ -34,6 +33,5 @@
     }
   },
   "ignore": ["apps/kabiro/src/routeTree.gen.ts"],
-  "ignoreDependencies": ["@theia/*", "vscode-oniguruma", "vscode-textmate"],
   "ignoreBinaries": ["mise"]
 }

@@ -103,7 +103,6 @@ async function stopRevokedWork(
 export function createAccessRevocation(options: {
   database: Database;
   revokeRuntime?: (userID: string) => unknown;
-  reconcileEditor?: (userID: string) => Promise<unknown>;
   reconcileSources?: (userID: string) => Promise<unknown>;
   stopRuntime?: (attemptID: string) => Promise<unknown>;
   stopAgent?: (changeID: string) => Promise<unknown>;
@@ -111,7 +110,6 @@ export function createAccessRevocation(options: {
   return {
     async revokeAccount(userID: string, disabled: boolean): Promise<void> {
       await options.revokeRuntime?.(userID);
-      await options.reconcileEditor?.(userID);
       await options.reconcileSources?.(userID);
       await stopRevokedWork(
         options.database.db,

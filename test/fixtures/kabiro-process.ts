@@ -84,8 +84,8 @@ export async function kabiroProcess(modelOverrides?: KabiroProcessOverrides) {
         ];
         await mkdir(workRoot, { recursive: true });
         await initGitRepo(repoDir, {
-          "README.md": "# Kabiro E2E Workspace\n\nLive Static Theia workspace repository.\n",
-          "src/app.ts": 'export const greeting = "Hello from Static Theia";\n',
+          "README.md": "# Kabiro E2E Workspace\n\nLive Native IDE workspace repository.\n",
+          "src/app.ts": 'export const greeting = "Hello from Native IDE";\n',
           "package.json": JSON.stringify({ name: "kabiro-e2e-workspace", private: true }, null, 2),
           [nativeProjectTemplate.path]: nativeProjectTemplate.content,
           ".kabiro/system.json": JSON.stringify({
@@ -173,9 +173,6 @@ export async function kabiroProcess(modelOverrides?: KabiroProcessOverrides) {
       KABIRO_MODEL_API_KEY: "owned-unused-model-token",
       KABIRO_PLANNING_MODEL_BASE_URL: "",
       KABIRO_PLANNING_MODEL_API_KEY: "",
-      ...(process.env["KABIRO_DEVELOPER_IDE_DIR"] && {
-        KABIRO_DEVELOPER_IDE_DIR: process.env["KABIRO_DEVELOPER_IDE_DIR"],
-      }),
       ...runtimeForgeOverrides,
       ...envOverrides,
       ...(enableLocalRuntime ? { KABIRO_ALLOW_LOOPBACK_ACTORS: "1" } : {}),

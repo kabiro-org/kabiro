@@ -138,10 +138,7 @@ async function runParallel(
 if (import.meta.main) {
   const [lane = "unit", ...requested] = process.argv.slice(2);
   if (!["unit", "controllers", "native"].includes(lane)) throw new Error("Unknown test lane");
-  const roots =
-    lane === "unit"
-      ? ["apps/kabiro/src", "packages", "scripts", "deploy/theia-ide/test"]
-      : ["test/integration"];
+  const roots = lane === "unit" ? ["apps/kabiro/src", "packages", "scripts"] : ["test/integration"];
   const paths: string[] = [];
   for (const r of roots)
     for await (const p of new Bun.Glob("**/*.test.ts").scan(r)) {

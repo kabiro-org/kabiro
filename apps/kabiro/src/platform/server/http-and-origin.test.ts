@@ -16,7 +16,6 @@ import {
 } from "../../shared/command-error";
 import {
   appRuntimeOrigin,
-  developerIDEOrigin,
   isolatedRuntimeOrigin,
   runtimeAppOriginRoute,
 } from "../../shared/runtime-origins";
@@ -238,11 +237,7 @@ describe("static-assets, origin, bounded reads, and compression", () => {
     }));
 
   test("kabiroRequestURL, runtime origins, and requireKabiroOrigin", () => {
-    for (const pub of [
-      ORIGIN,
-      appRuntimeOrigin(ORIGIN, ID, "app"),
-      developerIDEOrigin(ORIGIN, ID, 1),
-    ]) {
+    for (const pub of [ORIGIN, appRuntimeOrigin(ORIGIN, ID, "app")]) {
       const inc = new URL("/p?v=1", pub);
       inc.protocol = "http:";
       expect(

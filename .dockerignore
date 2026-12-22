@@ -13,6 +13,3 @@ core.[0-9]*
 **/*.tsbuildinfo
 playwright-report
 test-results
-deploy/theia-ide/*/lib
-deploy/theia-ide/browser-app/src-gen
-deploy/theia-ide/browser-app/gen-esbuild*.mjs

@@ -76,11 +76,6 @@ export async function prepareTestPrerequisites(
   }
 
   const targets = [
-    ...(imports.some((p) =>
-      /(?:\/deploy\/theia-ide|\.\.)\/(?:node_modules\/|kabiro-ide-extension\/lib\/)/.test(p),
-    )
-      ? [{ name: "theia", dir: "deploy/theia-ide", probe: "node_modules/@theia/core/package.json" }]
-      : []),
     ...(selected.some((p) => p.endsWith("/starter-preview-auth.test.ts"))
       ? [
           {
@@ -101,13 +96,7 @@ export async function prepareTestPrerequisites(
     const prev = await readFile(manifest, "utf8")
       .then((v) => JSON.parse(v) as { dependencies: string; build: string })
       .catch(() => undefined);
-    const manifests = [
-      "package.json",
-      "package-lock.json",
-      ...(t.name === "theia"
-        ? ["browser-app/package.json", "kabiro-ide-extension/package.json"]
-        : []),
-    ];
+    const manifests = ["package.json", "package-lock.json"];
     const dependencies = await fingerprint(dir, manifests);
     const installed =
       prev?.dependencies === dependencies && (await Bun.file(resolve(dir, t.probe)).exists());
@@ -115,32 +104,7 @@ export async function prepareTestPrerequisites(
       console.log(`Preparing locked ${t.name} dependencies for the selected tests`);
       await runCmd(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], dir, env, signal);
     }
-    let build = dependencies;
-    if (t.name === "theia") {
-      const extSrc: string[] = [];
-      for await (const p of new Bun.Glob("kabiro-ide-extension/src/**/*").scan({
-        cwd: dir,
-        onlyFiles: true,
-      }))
-        extSrc.push(p);
-      build = await fingerprint(dir, [
-        ...manifests,
-        "kabiro-ide-extension/tsconfig.json",
-        ...extSrc,
-      ]);
-      const built = await Bun.file(
-        resolve(dir, "kabiro-ide-extension/lib/browser/kabiro-workspace-files.js"),
-      ).exists();
-      if (!installed || prev?.build !== build || !built) {
-        console.log("Compiling the pinned Kabiro editor adapter for its tests");
-        await runCmd(
-          ["npm", "run", "build", "--workspace", "kabiro-ide-extension"],
-          dir,
-          env,
-          signal,
-        );
-      }
-    }
+    const build = dependencies;
     signal?.throwIfAborted();
     await writeFile(manifest, JSON.stringify({ dependencies, build }));
   }

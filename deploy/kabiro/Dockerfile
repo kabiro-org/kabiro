@@ -65,21 +65,6 @@ RUN --mount=type=cache,target=/root/.bun/install/cache bun install --production 
        -o -name '*.md' -o -name 'README*' -o -name 'CHANGELOG*' -o -name 'LICENSE*' \
      \) -delete
 
-FROM docker.io/library/node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS theia
-ENV PUPPETEER_SKIP_DOWNLOAD=true
-WORKDIR /src/deploy/theia-ide
-RUN apt-get update \
-  && apt-get install --yes --no-install-recommends git python3 make g++ \
-  && rm -rf /var/lib/apt/lists/*
-COPY deploy/theia-ide/package.json deploy/theia-ide/package-lock.json ./
-COPY deploy/theia-ide/browser-app/package.json ./browser-app/package.json
-COPY deploy/theia-ide/browser-app/esbuild.mjs ./browser-app/esbuild.mjs
-COPY deploy/theia-ide/kabiro-ide-extension/package.json ./kabiro-ide-extension/package.json
-RUN npm ci --no-audit --no-fund
-COPY deploy/theia-ide/kabiro-ide-extension ./kabiro-ide-extension
-RUN npm run build \
-  && chmod -R u=rwX,go=rX /src/deploy/theia-ide/browser-app/lib/frontend
-
 FROM runtime-base AS kabiro
 COPY --from=substrate-control /kabiro-substrate-control /usr/local/bin/kabiro-substrate-control
 COPY --from=runtime-connector /kabiro-runtime-connector /usr/local/bin/kabiro-runtime-connector
@@ -89,11 +74,10 @@ COPY package.json upstream.json LICENSE ./
 COPY --from=build /opt/kabiro/kabiro.aot ./kabiro.aot
 COPY apps/kabiro/public ./apps/kabiro/public
 COPY --from=build /opt/kabiro/apps/kabiro/dist ./apps/kabiro/dist
-COPY --from=theia /src/deploy/theia-ide/browser-app/lib/frontend ./deploy/theia-ide/browser-app/lib/frontend
 COPY packages/db/migrations ./packages/db/migrations
 COPY deploy/helm/kabiro/image-pins.json ./deploy/helm/kabiro/image-pins.json
 COPY templates ./templates
-# Runtime ships the Bun 1.5 AOT binary + static Vite SPA client bundle + migrations + starter templates,
+# Runtime ships the Bun 1.5 AOT binary + static Vite SPA client bundle (including native Solid 2 IDE) + migrations + starter templates,
 # keeping all TypeScript source and test suites out of the production image.
 RUN chmod -R u=rwX,go=rX kabiro.aot apps packages templates deploy package.json upstream.json LICENSE
 ENV NODE_ENV=production

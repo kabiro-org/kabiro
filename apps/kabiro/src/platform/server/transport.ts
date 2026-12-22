@@ -3,7 +3,13 @@ import { appRuntimeSocketContext, type RuntimeSocketData } from "../../coding/ru
 import { CommandError } from "../../shared/command-error";
 import type { KabiroApplication } from "./application";
 import { logFailure } from "./failure-log";
-import { json, maximumHTTPRequestBytes, parseKabiroOrigin, resolveTransportRequest } from "./http";
+import {
+  json,
+  maximumHTTPRequestBytes,
+  parseKabiroOrigin,
+  requireKabiroOrigin,
+  resolveTransportRequest,
+} from "./http";
 import { createKabiroProtocols, RUNTIME_ROUTE_RE } from "./protocols";
 
 const IPV6_UNAVAILABLE = new Set(["EADDRNOTAVAIL", "EAFNOSUPPORT", "EPROTONOSUPPORT"]);
@@ -144,7 +150,7 @@ function renderMetrics(c: {
 }
 
 function createUpgradeDispatcher(app: KabiroApplication) {
-  const { developerIDEEdge, runtimeAccess, runtimeHub, runtimeReady, workspaceSSHGateway } = app;
+  const { runtimeAccess, runtimeHub, runtimeReady, workspaceSSHGateway } = app;
   const finish = (
     req: UpgradeReq,
     opts: { data: RuntimeSocketData; headers?: Record<string, string> },
@@ -159,14 +165,19 @@ function createUpgradeDispatcher(app: KabiroApplication) {
     return json({ error: "Workspace SSH upgrade failed" }, 500);
   }
 
-  async function upgradeEditor(req: UpgradeReq) {
-    if (!req.url.pathname.includes("/__kabiro/"))
-      return json({ error: "Editor socket is unavailable" }, 404);
+  async function upgradeWorkspaceIDE(req: UpgradeReq) {
+    const badOrigin = requireKabiroOrigin(req.request, app.kabiroOrigin);
+    if (badOrigin) return badOrigin;
+    const session = await app.requireSession(req.request);
+    if (!session) return json({ error: "Authentication required" }, 401);
     try {
-      const data = await developerIDEEdge.executionSocketData(req.request);
-      return data instanceof Response
-        ? data
-        : finish(req, { data }, json({ error: "Editor connection failed" }, 500));
+      const data = await app.developerIDERuntime.socketData(req.url.pathname, {
+        userID: session.user.id,
+        sessionID: session.session.id,
+      });
+      return data
+        ? finish(req, { data }, json({ error: "Editor connection failed" }, 500))
+        : json({ error: "Editor socket is unavailable" }, 404);
     } catch (cause) {
       return cause instanceof CommandError
         ? json({ error: cause.message }, cause.status)
@@ -224,7 +235,7 @@ function createUpgradeDispatcher(app: KabiroApplication) {
         ? finish(req, upgraded, new Response("Upgrade failed", { status: 500 }))
         : new Response("Forbidden", { status: 403 });
     }
-    if (developerIDEEdge.matches(pathname)) return upgradeEditor(req);
+    if (app.developerIDERuntime.matchesSocket(pathname)) return upgradeWorkspaceIDE(req);
     const match = pathname.match(RUNTIME_ROUTE_RE);
     return match ? upgradeApp(req, match) : undefined;
   };
@@ -246,7 +257,6 @@ export function startKabiroTransport(app: KabiroApplication) {
     ["/_rpc", app.rpcEndpoint],
     ["/api", protocols.api],
     ["/runtime", protocols.runtime],
-    ["/editor", protocols.editor],
     ["/internal", protocols.internal],
     ["/health", protocols.health],
     ["/hooks", protocols.hooks],

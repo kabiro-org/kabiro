@@ -39,11 +39,6 @@
     "image": "docker.io/library/golang:1.27.5-alpine3.25@sha256:5f45016684b61f62471a0fb44e9f5db16a4583df2cd2897c8e601123415c124d",
     "testImage": "docker.io/library/golang:1.27.5-trixie@sha256:0927a69e8e51ee2a7c8a9eebd81faf0dc9b363f3192a7e84f8c9b41635565f3c"
   },
-  "theia": {
-    "version": "1.77.0",
-    "source": "https://github.com/eclipse-theia/theia/tree/v1.77.0",
-    "lockfile": "deploy/theia-ide/package-lock.json"
-  },
   "openCode": {
     "version": "2.5.1"
   },

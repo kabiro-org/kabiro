@@ -44,8 +44,7 @@ jobs:
         run: mise exec -- bun run format:check
       - name: Check lint and architecture
         run: mise exec -- bun run lint
-      # The existing typecheck owner installs locked Starter dependencies and compiles
-      # only the Theia extension needed by support tests. No browser bundle or image.
+      # Typecheck installs locked Starter dependencies without building browser bundles or images.
       - name: Prepare development adapters and check types
         run: mise exec -- bun run typecheck
       - name: Build production web bundle

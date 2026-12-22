@@ -31,11 +31,6 @@ const LazyDeveloperIDEWorkspace = definePanel(
     (await import("../../coding/workspace/developer-ide-workspace")).DeveloperIDEWorkspace,
 );
 
-const ideExternalURL = (workspaceID: string | undefined) =>
-  workspaceID
-    ? `/api/developer-ide/access?workspace=${encodeURIComponent(workspaceID)}`
-    : undefined;
-
 const matchesPreview = (
   pane: PreviewPaneState | undefined,
   target: TypedRuntimeTarget | undefined,
@@ -271,12 +266,16 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
 
 const PANE_META: Record<
   "ide" | "preview",
-  Record<"title" | "picker" | "external" | "close", TranslationKey>
+  {
+    readonly title: TranslationKey;
+    readonly picker: TranslationKey;
+    readonly external?: TranslationKey;
+    readonly close: TranslationKey;
+  }
 > = {
   ide: {
     title: "desktop.ide",
     picker: "desktop.ideContextAria",
-    external: "desktop.openIdeNewTab",
     close: "desktop.closeIde",
   },
   preview: {
@@ -342,7 +341,7 @@ function RuntimePaneShell(props: {
               <a
                 class="workspace-action"
                 data-icon-only="true"
-                aria-label={t(meta().external)}
+                aria-label={t(meta().external ?? "desktop.openInNewTab")}
                 data-tip={t("desktop.openInNewTab")}
                 href={url()}
                 target="_blank"
@@ -478,11 +477,10 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
           const target = agentState.ideTargets().find((c) => c.id === id);
           if (target) void openSelectedIDE(target);
         }}
-        externalURL={ideExternalURL(panes.ide()?.workspaceID)}
+        externalURL={undefined}
         onSwap={windowState.swapPanes}
       >
         <LazyDeveloperIDEWorkspace
-          userID={bootstrap.session.user.id}
           projectID={selectedProjectID()}
           allowed={permissions.canDevelopProject()}
           preparingSelection={windowState.projectMenuOpen()}
@@ -491,10 +489,6 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
           onRetrySelection={() => {
             const target = ideTarget();
             if (target) void openSelectedIDE(target);
-          }}
-          onStartSelection={async () => {
-            const target = agentState.ideTargets().find((i) => i.kind === "personal");
-            if (target) await openSelectedIDE(target);
           }}
           active={props.paneVisible("ide")}
           onDevelopmentPreview={(msg) => {
@@ -516,13 +510,6 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
           onFocusServiceLogsHandled={(id) =>
             setIDEFocusLogs((cur) => (cur?.id === id ? undefined : cur))
           }
-          onSubmitTicket={() => {
-            const change = changes().find((c) => c.id === panes.ide()?.changeID);
-            if (change) {
-              nav.selectTicket(change.id);
-              windowState.dockChat();
-            }
-          }}
           onConfigureRuntime={() => {
             void space.selectChatTarget({ kind: "orchestrator" }, { openDock: true }).then(() => {
               requestComposer({
@@ -530,6 +517,11 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
                 replace: true,
                 focus: true,
               });
+            });
+          }}
+          onAskCoding={(prompt) => {
+            void space.selectChatTarget({ kind: "coding" }, { openDock: true }).then(() => {
+              requestComposer({ text: prompt, replace: true, focus: true });
             });
           }}
         />

@@ -33,9 +33,39 @@ const (
 	maxLanguageBytes = 1 << 20
 )
 
-var languageScripts = map[string]string{
-	"typescript": "typescript-language-server/lib/cli.mjs",
-	"python":     "pyright/langserver.index.js",
+type languageSpec struct {
+	packagedScript string
+	candidates     [][]string
+}
+
+var languageSpecs = map[string]languageSpec{
+	"typescript": {
+		packagedScript: "typescript-language-server/lib/cli.mjs",
+		candidates:     [][]string{{"typescript-language-server", "--stdio"}},
+	},
+	"python": {
+		packagedScript: "pyright/langserver.index.js",
+		candidates:     [][]string{{"pyright-langserver", "--stdio"}, {"ruff", "server"}},
+	},
+	"go":         {candidates: [][]string{{"gopls"}}},
+	"rust":       {candidates: [][]string{{"rust-analyzer"}}},
+	"astro":      {candidates: [][]string{{"astro-ls", "--stdio"}}},
+	"vue":        {candidates: [][]string{{"vue-language-server", "--stdio"}}},
+	"svelte":     {candidates: [][]string{{"svelteserver", "--stdio"}}},
+	"html":       {candidates: [][]string{{"vscode-html-language-server", "--stdio"}}},
+	"css":        {candidates: [][]string{{"vscode-css-language-server", "--stdio"}}},
+	"json":       {candidates: [][]string{{"vscode-json-language-server", "--stdio"}}},
+	"yaml":       {candidates: [][]string{{"yaml-language-server", "--stdio"}}},
+	"c":          {candidates: [][]string{{"clangd"}}},
+	"cpp":        {candidates: [][]string{{"clangd"}}},
+	"java":       {candidates: [][]string{{"jdtls"}}},
+	"csharp":     {candidates: [][]string{{"csharp-ls"}}},
+	"php":        {candidates: [][]string{{"intelephense", "--stdio"}}},
+	"ruby":       {candidates: [][]string{{"ruby-lsp"}}},
+	"bash":       {candidates: [][]string{{"bash-language-server", "start"}}},
+	"dockerfile": {candidates: [][]string{{"docker-langserver", "--stdio"}}},
+	"terraform":  {candidates: [][]string{{"terraform-ls", "serve"}}},
+	"sql":        {candidates: [][]string{{"sqls"}}},
 }
 
 func nativeLibcOrder() []string {
@@ -45,27 +75,73 @@ func nativeLibcOrder() []string {
 	return []string{"glibc", "musl"}
 }
 
+func isExecutableFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular() && info.Mode()&0111 != 0
+}
+
+func resolveCandidateBinary(workspaceRoot string, env []string, name string) (string, bool) {
+	if workspaceRoot != "" {
+		localBin := filepath.Join(workspaceRoot, "node_modules", ".bin", name)
+		if isExecutableFile(localBin) {
+			return localBin, true
+		}
+	}
+	pathEnv := ""
+	for _, entry := range env {
+		if val, ok := strings.CutPrefix(entry, "PATH="); ok {
+			pathEnv = val
+			break
+		}
+	}
+	for _, dir := range filepath.SplitList(pathEnv) {
+		if dir == "" {
+			continue
+		}
+		full := filepath.Join(dir, name)
+		if isExecutableFile(full) {
+			return full, true
+		}
+	}
+	return "", false
+}
+
 func nativeLanguageCommand(ctx context.Context, a protocol.Assignment, toolsRoot, bunRoot, lang string) (*exec.Cmd, error) {
-	rel, ok := languageScripts[lang]
+	spec, ok := languageSpecs[lang]
 	if !ok {
 		return nil, errors.New("unsupported language")
 	}
-	script := filepath.Join(toolsRoot, "node_modules", rel)
-	if info, err := os.Stat(script); err != nil || !info.Mode().IsRegular() {
-		return nil, errors.New("language server is not packaged")
+	env := procutil.FilterLanguageEnvironment(procutil.AssignedEnvironment(os.Environ(), a.RuntimeEnvironment))
+	if spec.packagedScript != "" {
+		script := filepath.Join(toolsRoot, "node_modules", spec.packagedScript)
+		if info, err := os.Stat(script); err == nil && info.Mode().IsRegular() {
+			for _, libc := range nativeLibcOrder() {
+				bun := filepath.Join(bunRoot, libc, "bun")
+				if isExecutableFile(bun) {
+					cmd := exec.CommandContext(ctx, bun, "--config=/dev/null", "--no-env-file", "--no-install", script, "--stdio")
+					cmd.Dir = a.WorkspaceFolder
+					cmd.Env = env
+					cmd.Stderr = procutil.NewCappedWriter(os.Stderr, 8<<10)
+					procutil.PrepareAssignedProcess(cmd)
+					return cmd, nil
+				}
+			}
+		}
 	}
-	for _, libc := range nativeLibcOrder() {
-		bun := filepath.Join(bunRoot, libc, "bun")
-		if info, err := os.Stat(bun); err == nil && info.Mode().IsRegular() && info.Mode()&0111 != 0 {
-			cmd := exec.CommandContext(ctx, bun, "--config=/dev/null", "--no-env-file", "--no-install", script, "--stdio")
+	for _, candidate := range spec.candidates {
+		if len(candidate) == 0 {
+			continue
+		}
+		if bin, found := resolveCandidateBinary(a.WorkspaceFolder, env, candidate[0]); found {
+			cmd := exec.CommandContext(ctx, bin, candidate[1:]...)
 			cmd.Dir = a.WorkspaceFolder
-			cmd.Env = procutil.FilterLanguageEnvironment(procutil.AssignedEnvironment(os.Environ(), a.RuntimeEnvironment))
+			cmd.Env = env
 			cmd.Stderr = procutil.NewCappedWriter(os.Stderr, 8<<10)
 			procutil.PrepareAssignedProcess(cmd)
 			return cmd, nil
 		}
 	}
-	return nil, errors.New("packaged Bun runtime is unavailable")
+	return nil, errors.New("language server is not installed in this workspace")
 }
 
 func readLanguageMessage(r *bufio.Reader) ([]byte, error) {
@@ -191,10 +267,18 @@ func NewManager(ctx context.Context, a protocol.Assignment) *Manager {
 
 func (m *Manager) ServeWebSocket(w http.ResponseWriter, r *http.Request, lang, workspaceID string) {
 	ch, ok := m.assignment.Channel("ide")
-	if !ok || ch.Kind != "ide" || languageScripts[lang] == "" || !protocol.IdentityPattern.MatchString(workspaceID) {
+	if _, supported := languageSpecs[lang]; !ok || ch.Kind != "ide" || !supported || !protocol.IdentityPattern.MatchString(workspaceID) {
 		http.Error(w, "Language tools are unavailable for this Workspace.", http.StatusForbidden)
 		return
 	}
+	m.mutex.Lock()
+	if m.stopping || m.ctx.Err() != nil || len(m.sessions) >= 6 {
+		m.mutex.Unlock()
+		http.Error(w, "Close unused language tools before opening another connection.", http.StatusTooManyRequests)
+		return
+	}
+	m.mutex.Unlock()
+
 	cmd, err := nativeLanguageCommand(m.ctx, m.assignment, NativeToolsRoot, NativeBunRoot, lang)
 	if err != nil {
 		http.Error(w, "Language tools are unavailable in this Project.", http.StatusServiceUnavailable)
@@ -218,18 +302,7 @@ func (m *Manager) ServeWebSocket(w http.ResponseWriter, r *http.Request, lang, w
 		http.Error(w, "Language tools could not start in this Project.", http.StatusServiceUnavailable)
 		return
 	}
-	sess := &languageSession{command: cmd, input: input, workspaceID: workspaceID, root: m.assignment.WorkspaceFolder, queue: procutil.NewWriteQueue[any](16)}
-	m.mutex.Lock()
-	if m.stopping || m.ctx.Err() != nil || len(m.sessions) >= 4 {
-		m.mutex.Unlock()
-		_ = input.Close()
-		_ = output.Close()
-		procutil.StopAssignedProcess(cmd)
-		_ = cmd.Wait()
-		http.Error(w, "Close unused language tools before opening another connection.", http.StatusTooManyRequests)
-		return
-	}
-	m.mutex.Unlock()
+	sess := &languageSession{command: cmd, input: input, workspaceID: workspaceID, root: m.assignment.WorkspaceFolder, queue: procutil.NewWriteQueue[any](128)}
 
 	conn, err := wsUpgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -242,7 +315,7 @@ func (m *Manager) ServeWebSocket(w http.ResponseWriter, r *http.Request, lang, w
 	conn.SetReadLimit(maxLanguageBytes)
 	_ = conn.SetCompressionLevel(flate.BestSpeed)
 	m.mutex.Lock()
-	if m.stopping || m.ctx.Err() != nil {
+	if m.stopping || m.ctx.Err() != nil || len(m.sessions) >= 6 {
 		m.mutex.Unlock()
 		_ = conn.Close()
 		_ = input.Close()
@@ -252,12 +325,12 @@ func (m *Manager) ServeWebSocket(w http.ResponseWriter, r *http.Request, lang, w
 		return
 	}
 	m.sessions[sess] = conn
+	m.readers.Go(func() { m.read(sess, conn, output) })
+	m.readers.Go(func() { m.writeLoop(sess) })
 	m.mutex.Unlock()
 
 	stop := func() { m.closeSession(sess) }
 	defer stop()
-	m.readers.Go(func() { m.read(sess, conn, output) })
-	m.readers.Go(func() { m.writeLoop(sess) })
 	for {
 		mt, body, err := conn.ReadMessage()
 		if err != nil {
@@ -275,7 +348,14 @@ func (m *Manager) ServeWebSocket(w http.ResponseWriter, r *http.Request, lang, w
 			rootURI := (&url.URL{Scheme: "kabiro-workspace", Host: sess.workspaceID, Path: "/"}).String()
 			params["processId"], params["rootPath"], params["rootUri"] = nil, sess.root, rootURI
 			params["workspaceFolders"] = []any{map[string]any{"uri": rootURI, "name": "Workspace"}}
-			params["initializationOptions"] = map[string]any{"disableAutomaticTypingAcquisition": true, "tsserver": map[string]any{"useSyntaxServer": "auto"}}
+			if lang == "typescript" {
+				params["initializationOptions"] = map[string]any{"disableAutomaticTypingAcquisition": true, "tsserver": map[string]any{"useSyntaxServer": "auto"}}
+			} else if lang == "astro" || lang == "vue" {
+				tsdk := filepath.Join(sess.root, "node_modules", "typescript", "lib")
+				if st, err := os.Stat(tsdk); err == nil && st.IsDir() {
+					params["initializationOptions"] = map[string]any{"typescript": map[string]any{"tsdk": tsdk}}
+				}
+			}
 		}
 		mapped, err := mapLanguageURIs(value, func(raw string) (string, error) { return workspaceToFileURI(sess.workspaceID, sess.root, raw) }, false)
 		if err != nil || sess.queue.Enqueue(mapped) != nil {

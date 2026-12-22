@@ -1,68 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
-import { developerIDEOrigin } from "../../shared/runtime-origins";
 import { deriveWorkspaceID } from "./client";
-import {
-  classifyWorkspaceSource,
-  editorFrameOverlayMessage,
-  sourceWaitDetailMessage,
-} from "./ide-messages";
 import { boundedSourceBody, createWorkspaceSourceProtocol } from "./source-controller";
 
-describe("developer IDE state, session, origin, and workspace ID derivation", () => {
-  test("editor/source phase machines, session slots, wait timers, selection messages, origin, and workspace IDs", async () => {
-    expect(
-      editorFrameOverlayMessage({ kind: "loading-frame", slow: false, reconnecting: false }),
-    ).toBe("Opening your editor…");
-    expect(
-      editorFrameOverlayMessage({ kind: "loading-frame", slow: false, reconnecting: true }),
-    ).toBe("Reconnecting…");
-    expect(
-      editorFrameOverlayMessage({ kind: "loading-frame", slow: true, reconnecting: false }),
-    ).toContain("still opening");
-
-    const paused = classifyWorkspaceSource({
-      workspaceID: "ws-1",
-      state: "paused",
-      failure: null,
-    });
-    expect(paused).toEqual({ available: true, state: "paused", error: "" });
-    expect(sourceWaitDetailMessage("paused")).toContain("resume compute");
-    const preparing = classifyWorkspaceSource({
-      workspaceID: "ws-1",
-      state: "preparing",
-      failure: null,
-    });
-    expect(preparing).toEqual({ available: false, state: "preparing", error: "" });
-    const stopped = classifyWorkspaceSource({
-      workspaceID: "ws-1",
-      state: "stopped",
-      failure: null,
-    });
-    expect({
-      available: stopped.available,
-      state: stopped.state,
-      hasError: Boolean(stopped.error),
-    }).toEqual({
-      available: false,
-      state: "stopped",
-      hasError: true,
-    });
-
-    const owner = "01994a7d-0000-7000-8000-000000000001";
-    expect(developerIDEOrigin("http://127.0.0.1:3000", owner, 1)).toBe(
-      "http://01994a7d000070008000000000000001-1-h3000-editor.runtime.localhost:3000",
-    );
-    expect(developerIDEOrigin("http://127.0.0.1", owner, 1)).toBe(
-      developerIDEOrigin("http://127.0.0.1:80", owner, 1),
-    );
-    expect(developerIDEOrigin("https://127.0.0.1", owner, 1)).toBe(
-      developerIDEOrigin("https://127.0.0.1:443", owner, 1),
-    );
-    expect(new URL(developerIDEOrigin("http://127.0.0.1:443", owner, 1)).hostname).not.toBe(
-      new URL(developerIDEOrigin("https://127.0.0.1:443", owner, 1)).hostname,
-    );
-
+describe("workspace ID derivation", () => {
+  test("derives deterministic personal and ticket workspace IDs", async () => {
     const projectID = "11111111-2222-3333-4444-555555555555";
     const userID = "66666666-7777-8888-9999-aaaaaaaaaaaa";
     const changeID = "bbbbbbbb-cccc-dddd-eeee-ffffffffffff";

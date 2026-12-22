@@ -31,7 +31,7 @@ const statFile = (path: string) => {
   return s?.isFile() ? { path, size: s.size, mtimeMs: s.mtimeMs } : undefined;
 };
 
-export function servePrecompressedFile(
+function servePrecompressedFile(
   rootDir: string,
   rawSuffix: string,
   request: Request,

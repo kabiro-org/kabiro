@@ -58,9 +58,3 @@ export type PersonalCodingView = {
   branch: string | null;
   canUndoLast: boolean;
 };
-
-export type WorkspaceSourceView = {
-  workspaceID: string;
-  state: "preparing" | "ready" | "paused" | "failed" | "stopped";
-  failure: string | null;
-};

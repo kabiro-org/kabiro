@@ -66,6 +66,16 @@ export default defineConfig(() => ({
               test: /node_modules\/(?:@tiptap\/|prosemirror-[^/]+\/)/,
             },
             {
+              name: "ide-monaco",
+              test: /node_modules\/monaco-editor\//,
+              includeDependenciesRecursively: false,
+            },
+            {
+              name: "ide-xterm",
+              test: /node_modules\/@xterm\//,
+              includeDependenciesRecursively: false,
+            },
+            {
               name: "framework-vendor",
               test: /node_modules\/(?:@tanstack\/|solid-js|@solidjs\/|zod)\//,
             },

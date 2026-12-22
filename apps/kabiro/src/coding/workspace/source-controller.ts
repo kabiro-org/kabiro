@@ -30,7 +30,7 @@ export async function boundedSourceBody(
   throw new DOMException("The operation timed out.", "TimeoutError");
 }
 
-export function linkAbortSignal(source: AbortSignal) {
+function linkAbortSignal(source: AbortSignal) {
   const controller = new AbortController();
   const onAbort = () => controller.abort();
   source.addEventListener("abort", onAbort, { once: true });
@@ -38,7 +38,7 @@ export function linkAbortSignal(source: AbortSignal) {
   return { controller, unlink: () => source.removeEventListener("abort", onAbort) };
 }
 
-export function trackStreamingResponse(
+function trackStreamingResponse(
   response: Response,
   controller: AbortController,
   finish: () => void,

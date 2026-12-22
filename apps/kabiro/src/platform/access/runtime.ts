@@ -25,7 +25,7 @@ export type RuntimeIdentityPolicyReader = () => { readonly companySignIn: boolea
 const DEFAULT_COOKIE_TTL_MS = 15 * 60 * 1_000;
 const MAX_GRANTS = 8_192;
 
-export function readGrantCookies(request: Request, cookieName: string): string[] {
+function readGrantCookies(request: Request, cookieName: string): string[] {
   const header = request.headers.get("cookie");
   if (!header) return [];
   const prefix = `${cookieName}=`;
@@ -36,7 +36,7 @@ export function readGrantCookies(request: Request, cookieName: string): string[]
     .map((p) => p.slice(prefix.length));
 }
 
-export function buildGrantRedeemResponse(options: {
+function buildGrantRedeemResponse(options: {
   url: URL;
   cookieName: string;
   accessToken: string;
@@ -60,7 +60,7 @@ export function buildGrantRedeemResponse(options: {
   return new Response(null, { status: 302, headers });
 }
 
-export function createBoundedGrantMap<T extends { expires: number }>(options: {
+function createBoundedGrantMap<T extends { expires: number }>(options: {
   max: number;
   now: () => number;
   mintToken: () => string;

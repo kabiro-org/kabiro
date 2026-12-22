@@ -32,7 +32,7 @@ export function isolatedRuntimeOrigin(kabiroOrigin: string, label: string) {
 export function appRuntimeOrigin(kabiroOrigin: string, attemptID: string, channel: string) {
   if (
     !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(attemptID) ||
-    !/^(?:ide|app(?:-[a-z][a-z0-9-]{0,26})?)$/.test(channel)
+    !/^app(?:-[a-z][a-z0-9-]{0,26})?$/.test(channel)
   )
     throw new Error("Invalid runtime App identity");
   const identity = attemptID.replaceAll("-", "");
@@ -49,15 +49,4 @@ export function runtimeAppOriginRoute(kabiroOrigin: string, url: URL) {
   if (!parsed || url.origin !== appRuntimeOrigin(kabiroOrigin, parsed.attemptID, parsed.channel))
     return undefined;
   return parsed;
-}
-
-export function developerIDEOrigin(kabiroOrigin: string, userID: string, epoch = 1) {
-  const origin = new URL(kabiroOrigin);
-  const secure = origin.protocol === "https:";
-  const port = origin.port || (secure ? "443" : "80");
-  const listener = secure && port === "443" ? "" : `-${secure ? "s" : "h"}${port}`;
-  return isolatedRuntimeOrigin(
-    kabiroOrigin,
-    `${userID.replaceAll("-", "")}-${epoch}${listener}-editor`,
-  );
 }

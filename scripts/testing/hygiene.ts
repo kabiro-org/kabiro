@@ -220,9 +220,7 @@ async function checkBoundaries(v: string[]) {
   const unitGlobs = "{apps,packages}/**/*.test.{ts,tsx}";
   const [units, fixtures, starter, goFiles, dockers, ints, specs, browserSupport, sql] =
     await Promise.all([
-      Promise.all(
-        [unitGlobs, "scripts/**/*.test.ts", "deploy/theia-ide/test/**/*.test.ts"].map(glob),
-      ).then((a) => a.flat()),
+      Promise.all([unitGlobs, "scripts/**/*.test.ts"].map(glob)).then((a) => a.flat()),
       glob("test/fixtures/**/*.ts"),
       glob("templates/starter-app/src/**/*.{ts,tsx}").then((a) => a.filter((f) => !isTestOrGen(f))),
       glob("services/**/*.go").then((a) => a.filter((f) => !f.endsWith("_test.go"))),

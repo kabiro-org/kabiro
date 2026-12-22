@@ -36,7 +36,6 @@ export function startKabiroLifecycle(app: KabiroApplication) {
   for (const [failure, run] of startup) track(failure, run);
 
   const periodic: ReadonlyArray<readonly [string, () => Promise<unknown>, number]> = [
-    ["Editor access refresh failed", () => app.developerIDEEdge.sweep(), 5 * MINUTE],
     ["Review media retention is unavailable", () => app.reviewMedia.sweep(), HOUR],
     ["Attachment cleanup is unavailable", () => app.attachmentStore.sweep(), HOUR],
     ["Wiki reconciliation failed", () => app.knowledgeController.reconcile(), HOUR],

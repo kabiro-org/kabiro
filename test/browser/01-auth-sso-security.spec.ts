@@ -1,7 +1,5 @@
 import { expect } from "@playwright/test";
-import { developerIDEPath } from "../../apps/kabiro/src/coding/workspace/developer-ide-edge";
 import type { KabiroServices } from "../../apps/kabiro/src/platform/rpc/server";
-import { developerIDEOrigin } from "../../apps/kabiro/src/shared/runtime-origins";
 import { chooseSettingsPage, test } from "../fixtures/browser-test";
 import { signInCookie } from "../fixtures/integration-helpers";
 import { signIn } from "../fixtures/kabiro-fixture";
@@ -24,36 +22,6 @@ const nextPassword = "new-fixture-secret-1234";
 const typoPassword = "typo-fixture-secret-9999";
 
 type ClipboardProbeWindow = Window & { __copiedTexts?: string[] };
-
-test("local installations with the same editor owner and epoch cannot overwrite each other's cookies", async ({
-  context,
-}) => {
-  const userID = "01994a7d-0000-7000-8000-000000000001";
-  const first = new URL(developerIDEOrigin("http://127.0.0.1:3000", userID, 1));
-  const second = new URL(developerIDEOrigin("http://127.0.0.1:3100", userID, 1));
-  const path = developerIDEPath(userID, 1);
-  const name = "kabiro_editor_access";
-  for (const [host, tag] of [
-    [first, "first"],
-    [second, "second"],
-  ] as const) {
-    await context.addCookies([
-      {
-        name,
-        value: `${name}-${tag}`,
-        domain: host.hostname,
-        path,
-        httpOnly: true,
-        sameSite: "Lax",
-      },
-    ]);
-  }
-  const cookieVal = async (host: URL) =>
-    (await context.cookies(new URL(path, host).href)).find((c) => c.name === name)?.value;
-  expect(await cookieVal(first)).toBe(`${name}-first`);
-  expect(await cookieVal(second)).toBe(`${name}-second`);
-  expect(first.hostname).not.toBe(second.hostname);
-});
 
 for (const width of [1440, 390]) {
   test(`signed-out supporting text has a contrast floor at ${width}px`, async ({ page }) => {

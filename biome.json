@@ -16,11 +16,6 @@
       "!**/.impeccable",
       "!.agents",
       "!.opencode",
-      "!deploy/theia-ide/kabiro-ide-extension/lib",
-      "!deploy/theia-ide/browser-app/lib",
-      "!deploy/theia-ide/browser-app/src-gen",
-      "!deploy/theia-ide/browser-app/esbuild.mjs",
-      "!deploy/theia-ide/browser-app/gen-esbuild.browser.mjs",
       "!test-results",
       "!playwright-report"
     ]
@@ -258,14 +253,6 @@
               }
             }
           }
-        }
-      }
-    },
-    {
-      "includes": ["deploy/theia-ide/kabiro-ide-extension/src/**/*.ts"],
-      "javascript": {
-        "parser": {
-          "unsafeParameterDecoratorsEnabled": true
         }
       }
     },

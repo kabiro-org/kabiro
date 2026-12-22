@@ -1,6 +1,5 @@
 export type { createRuntimeController } from "./controller";
 export { ensureAttemptReady } from "./demand";
-export { scopeRuntimeEmbedding } from "./embedding";
 export {
   NO_CHANGES_TO_COMMIT,
   prepareAndPushChangeCommit,

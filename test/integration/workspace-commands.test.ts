@@ -1,6 +1,4 @@
 import { expect, test } from "bun:test";
-import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import { emergencyAdministratorID } from "#auth/policy";
 import { personalWorkspaceIdentity } from "#domain/digests";
 import { hashConnectorToken, runtimeConnectorToken } from "#domain/runtime";
@@ -9,7 +7,6 @@ import {
   type RuntimeHub,
   RuntimeParentOperationError,
 } from "../../apps/kabiro/src/coding/runtime/hub";
-import { createDeveloperIDEEdge } from "../../apps/kabiro/src/coding/workspace/developer-ide-edge";
 import { createDeveloperIDERuntime } from "../../apps/kabiro/src/coding/workspace/developer-ide-runtime";
 import {
   createPersonalGit,
@@ -29,7 +26,6 @@ import {
   uid,
   withEnv,
   withOwnedResource,
-  withTempDir,
   withTestDb,
 } from "../fixtures/integration-helpers";
 import { createMockSubstrateStore, substrateFixture } from "../fixtures/substrate";
@@ -39,189 +35,160 @@ const noCompute = async (): Promise<never> => {
 };
 
 test(
-  "Workspace IDE edge grants, pause route, and SSH SSO identity policy",
+  "Workspace IDE runtime routes, multi-language LSP sockets, pause route, and SSH SSO identity policy",
   () =>
-    withOwnedResource(substrateFixture, (f) =>
-      withTempDir("kabiro-ide-int-", async (bundleDir) => {
-        const sql = f.database.client;
-        const actor = await f.createdActor();
-        const store = createMockSubstrateStore(f.config.runtime, { onCreateActor: () => actor });
-        const b = store.bucket(f.atespace);
-        b.set("Atespace", structuredClone(f.space));
-        b.set(`ActorTemplate:${f.template.metadata.name}`, structuredClone(f.template));
-        b.set(`Actor:${actor.metadata.name}`, structuredClone(actor));
-        const runtime = await f.controller(store.call);
-        await sql`UPDATE kabiro.workspace SET actor_uid=${actor.metadata.uid}::uuid WHERE id=${f.attemptID}`;
-        await runtime.start(f.projectID, f.userID);
-        const fakeActor = Bun.serve({
-          port: 0,
-          hostname: "127.0.0.1",
-          async fetch(req) {
-            const u = new URL(req.url);
-            if (u.pathname === "/events") {
-              const enc = new TextEncoder();
-              return new Response(
-                new ReadableStream({
-                  start(c) {
-                    const send = (m: unknown) =>
-                      c.enqueue(enc.encode(`data: ${JSON.stringify(m)}\n\n`));
-                    send({
-                      type: "hello",
-                      channels: [
-                        { name: "source", kind: "source" },
-                        { name: "ide", kind: "ide" },
-                      ],
-                    });
-                    send({ type: "status", phase: "ready" });
-                  },
-                }),
-                { headers: { "content-type": "text/event-stream" } },
-              );
-            }
-            return new Response("not found", { status: 404 });
-          },
-        });
-        const tok = runtimeConnectorToken(f.secret, f.attemptID, 1);
-        await f.hub.registerReady(
-          {
-            attemptID: f.attemptID,
-            token: tok,
-            actorUID: actor.metadata.uid,
-            listenURL: `http://127.0.0.1:${fakeActor.port}`,
-          },
-          hashConnectorToken,
-        );
-        for (let i = 0; i < 20 && !f.hub.ready(f.attemptID); i++) await Bun.sleep(10);
-        await sql`UPDATE kabiro.workspace SET state='ready', ready_at=now() WHERE id=${f.attemptID}`;
-
-        const sources = createWorkspaceSourceController(f.database, f.hub);
-        try {
-          await writeFile(
-            join(bundleDir, "index.html"),
-            "<html><head></head><body>ok</body></html>",
-          );
-          await writeFile(join(bundleDir, "chunk-ABCD1234.js"), "export const ok = 1;");
-          const ideRuntime = createDeveloperIDERuntime(
-            f.database,
-            {
-              ...runtime,
-              processOutput: noCompute,
-              processAction: noCompute,
-              closeTerminal: noCompute,
-            },
-            f.hub,
-            createRuntimeAccess(f.database, () => {}),
-          );
-          const edge = createDeveloperIDEEdge(
-            f.database,
-            bundleDir,
-            sources,
-            "https://kabiro.test",
-            ideRuntime,
-          );
-          const sessionID = uid();
-          await sql`INSERT INTO auth.session(id,token,user_id,login_method,authenticated_at,expires_at) VALUES(${sessionID},${uid()},${f.userID},'password',now(),now()+interval '1 hour')`;
-          const grantURL = new URL(
-            await edge.issue(f.userID, sessionID, true, f.workspaceID, "dark"),
-          );
-          const redeemed = await edge.route(new Request(grantURL.href));
-          const cookie = redeemed.headers.get("set-cookie")?.split(";")[0] ?? "";
-          expect([redeemed.status, cookie.includes("kabiro_editor_access=")]).toEqual([302, true]);
-
-          const base = new URL(`/editor/${f.userID}/1/`, grantURL.origin);
-          const doc = await edge.route(
-            new Request(base.href, { headers: { cookie, accept: "text/html" } }),
-          );
-          expect([
-            doc.status,
-            (await doc.text()).includes(
-              '<meta name="kabiro-origin" content="https://kabiro.test">',
-            ),
-          ]).toEqual([200, true]);
-          expect(
-            (
-              await edge.route(
-                new Request(`${base.href}%2e%2e/package.json`, { headers: { cookie } }),
-              )
-            ).status,
-          ).toBe(404);
-          const pauseRes = await ideRuntime.route(
-            `/__kabiro/workspaces/${f.workspaceID}/runtime/pause`,
-            new Request(
-              `http://editor.invalid/__kabiro/workspaces/${f.workspaceID}/runtime/pause`,
-              {
-                method: "POST",
-                headers: { "content-type": "application/json" },
-                body: JSON.stringify({ requestID: uid() }),
-              },
-            ),
-            {
-              token: "tok",
-              grant: { userID: f.userID, sessionID, expires: Date.now() + 60_000, embedded: true },
-            },
-          );
-          expect(pauseRes?.status).toBe(202);
-          await edge.revokeUser(f.userID);
-          expect((await edge.route(new Request(base.href, { headers: { cookie } }))).status).toBe(
-            401,
-          );
-
-          await sql`UPDATE kabiro.workspace SET state='ready' WHERE id=${f.attemptID}`;
-          await seedUser(sql, {
-            id: emergencyAdministratorID,
-            name: "Emergency",
-            email: "em@kabiro.local",
-            admin: true,
-          });
-          await seedMember(sql, f.projectID, emergencyAdministratorID, { updatedBy: f.userID });
-          const emWorkspaceID = personalWorkspaceIdentity(
-            f.projectID,
-            emergencyAdministratorID,
-          ).workspaceID;
-          await sql`INSERT INTO kabiro.workspace(id,project_id,kind,owner_user_id,branch,revision,state,atespace,actor_name,actor_uid,ready_at,created_by)
-            VALUES(${emWorkspaceID},${f.projectID},'personal',${emergencyAdministratorID},'main',${sha("a")},'ready',${f.atespace},${`runtime-${emWorkspaceID.replaceAll("-", "")}`},${uid()},now(),${emergencyAdministratorID})`;
-          await sql`INSERT INTO kabiro.user_ssh_key(id,user_id,title,key_type,fingerprint) VALUES (${uid()},${f.userID},'reg','ssh-ed25519','SHA256:reg'),(${uid()},${emergencyAdministratorID},'em','ssh-ed25519','SHA256:em')`;
-          const policy = { companySignIn: true };
-          const sshGateway = createWorkspaceSSHGateway({
-            database: f.database,
-            sshKeys: createUserSSHKeys(f.database),
-            runtimeHub: { ready: () => true, sourceConnected: () => true },
-            runtimeController: {
-              start: noCompute,
-              startPersisted: noCompute,
-              resumeForSource: noCompute,
-              get: async () => null,
-            },
-            runtimeAccess: createRuntimeAccess(f.database, () => {}),
-            kabiroOrigin: "https://kabiro.test",
-            policy: () => policy,
-          });
-          try {
-            const authSsh = (fingerprint: string, wsID = f.workspaceID) =>
-              sshGateway.authorize(
-                new Request("http://127.0.0.1/internal/ssh-gateway/authorize", {
-                  method: "POST",
-                  headers: { "x-kabiro-ssh-gateway-secret": sshGateway.secret },
-                  body: JSON.stringify({
-                    username: workspaceSSHUsername(wsID),
-                    fingerprint,
-                  }),
-                }),
-              );
-            expect((await authSsh("SHA256:reg")).status).toBe(401);
-            await sql`UPDATE auth.session SET login_method='sso', authenticated_at=now()-interval '1 hour' WHERE id=${sessionID}`;
-            expect((await authSsh("SHA256:reg")).status).toBe(200);
-            await sql`INSERT INTO auth.session(id,token,user_id,login_method,authenticated_at,expires_at) VALUES(${uid()},${uid()},${emergencyAdministratorID},'password',now(),now()+interval '1 hour')`;
-            expect((await authSsh("SHA256:em", emWorkspaceID)).status).toBe(200);
-          } finally {
-            await sshGateway.close();
+    withOwnedResource(substrateFixture, async (f) => {
+      const sql = f.database.client;
+      const actor = await f.createdActor();
+      const store = createMockSubstrateStore(f.config.runtime, { onCreateActor: () => actor });
+      const b = store.bucket(f.atespace);
+      b.set("Atespace", structuredClone(f.space));
+      b.set(`ActorTemplate:${f.template.metadata.name}`, structuredClone(f.template));
+      b.set(`Actor:${actor.metadata.name}`, structuredClone(actor));
+      const runtime = await f.controller(store.call);
+      await sql`UPDATE kabiro.workspace SET actor_uid=${actor.metadata.uid}::uuid WHERE id=${f.attemptID}`;
+      await runtime.start(f.projectID, f.userID);
+      const fakeActor = Bun.serve({
+        port: 0,
+        hostname: "127.0.0.1",
+        async fetch(req) {
+          const u = new URL(req.url);
+          if (u.pathname === "/events") {
+            const enc = new TextEncoder();
+            return new Response(
+              new ReadableStream({
+                start(c) {
+                  const send = (m: unknown) =>
+                    c.enqueue(enc.encode(`data: ${JSON.stringify(m)}\n\n`));
+                  send({
+                    type: "hello",
+                    channels: [
+                      { name: "source", kind: "source" },
+                      { name: "ide", kind: "ide" },
+                    ],
+                  });
+                  send({ type: "status", phase: "ready" });
+                },
+              }),
+              { headers: { "content-type": "text/event-stream" } },
+            );
           }
+          return new Response("not found", { status: 404 });
+        },
+      });
+      const tok = runtimeConnectorToken(f.secret, f.attemptID, 1);
+      await f.hub.registerReady(
+        {
+          attemptID: f.attemptID,
+          token: tok,
+          actorUID: actor.metadata.uid,
+          listenURL: `http://127.0.0.1:${fakeActor.port}`,
+        },
+        hashConnectorToken,
+      );
+      for (let i = 0; i < 20 && !f.hub.ready(f.attemptID); i++) await Bun.sleep(10);
+      await sql`UPDATE kabiro.workspace SET state='ready', ready_at=now() WHERE id=${f.attemptID}`;
+
+      const sources = createWorkspaceSourceController(f.database, f.hub);
+      try {
+        const ideRuntime = createDeveloperIDERuntime(
+          f.database,
+          {
+            ...runtime,
+            processOutput: noCompute,
+            processAction: noCompute,
+            closeTerminal: noCompute,
+          },
+          f.hub,
+          createRuntimeAccess(f.database, () => {}),
+        );
+        const sessionID = uid();
+        await sql`INSERT INTO auth.session(id,token,user_id,login_method,authenticated_at,expires_at) VALUES(${sessionID},${uid()},${f.userID},'password',now(),now()+interval '1 hour')`;
+
+        const ctxRes = await ideRuntime.route(
+          `/api/workspaces/${f.workspaceID}/runtime`,
+          new Request(`https://kabiro.test/api/workspaces/${f.workspaceID}/runtime`),
+          { userID: f.userID, sessionID },
+        );
+        expect(ctxRes?.status).toBe(200);
+        const ctxBody = (await ctxRes?.json()) as { state: string; attemptID: string };
+        expect([ctxBody.state, ctxBody.attemptID]).toEqual(["ready", f.attemptID]);
+
+        const astroSock = await ideRuntime.socketData(
+          `/api/workspaces/${f.workspaceID}/runtime/${f.attemptID}/language/astro`,
+          { userID: f.userID, sessionID },
+        );
+        expect([astroSock?.channel, astroSock?.path]).toEqual([
+          "language",
+          `/astro/${f.workspaceID}`,
+        ]);
+
+        const pauseRes = await ideRuntime.route(
+          `/api/workspaces/${f.workspaceID}/runtime/pause`,
+          new Request(`https://kabiro.test/api/workspaces/${f.workspaceID}/runtime/pause`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ requestID: uid() }),
+          }),
+          { userID: f.userID, sessionID },
+        );
+        expect(pauseRes?.status).toBe(202);
+
+        await sql`UPDATE kabiro.workspace SET state='ready' WHERE id=${f.attemptID}`;
+        await seedUser(sql, {
+          id: emergencyAdministratorID,
+          name: "Emergency",
+          email: "em@kabiro.local",
+          admin: true,
+        });
+        await seedMember(sql, f.projectID, emergencyAdministratorID, { updatedBy: f.userID });
+        const emWorkspaceID = personalWorkspaceIdentity(
+          f.projectID,
+          emergencyAdministratorID,
+        ).workspaceID;
+        await sql`INSERT INTO kabiro.workspace(id,project_id,kind,owner_user_id,branch,revision,state,atespace,actor_name,actor_uid,ready_at,created_by)
+            VALUES(${emWorkspaceID},${f.projectID},'personal',${emergencyAdministratorID},'main',${sha("a")},'ready',${f.atespace},${`runtime-${emWorkspaceID.replaceAll("-", "")}`},${uid()},now(),${emergencyAdministratorID})`;
+        await sql`INSERT INTO kabiro.user_ssh_key(id,user_id,title,key_type,fingerprint) VALUES (${uid()},${f.userID},'reg','ssh-ed25519','SHA256:reg'),(${uid()},${emergencyAdministratorID},'em','ssh-ed25519','SHA256:em')`;
+        const policy = { companySignIn: true };
+        const sshGateway = createWorkspaceSSHGateway({
+          database: f.database,
+          sshKeys: createUserSSHKeys(f.database),
+          runtimeHub: { ready: () => true, sourceConnected: () => true },
+          runtimeController: {
+            start: noCompute,
+            startPersisted: noCompute,
+            resumeForSource: noCompute,
+            get: async () => null,
+          },
+          runtimeAccess: createRuntimeAccess(f.database, () => {}),
+          kabiroOrigin: "https://kabiro.test",
+          policy: () => policy,
+        });
+        try {
+          const authSsh = (fingerprint: string, wsID = f.workspaceID) =>
+            sshGateway.authorize(
+              new Request("http://127.0.0.1/internal/ssh-gateway/authorize", {
+                method: "POST",
+                headers: { "x-kabiro-ssh-gateway-secret": sshGateway.secret },
+                body: JSON.stringify({
+                  username: workspaceSSHUsername(wsID),
+                  fingerprint,
+                }),
+              }),
+            );
+          expect((await authSsh("SHA256:reg")).status).toBe(401);
+          await sql`UPDATE auth.session SET login_method='sso', authenticated_at=now()-interval '1 hour' WHERE id=${sessionID}`;
+          expect((await authSsh("SHA256:reg")).status).toBe(200);
+          await sql`INSERT INTO auth.session(id,token,user_id,login_method,authenticated_at,expires_at) VALUES(${uid()},${uid()},${emergencyAdministratorID},'password',now(),now()+interval '1 hour')`;
+          expect((await authSsh("SHA256:em", emWorkspaceID)).status).toBe(200);
         } finally {
-          await fakeActor.stop(true);
-          await sources.close();
+          await sshGateway.close();
         }
-      }),
-    ),
+      } finally {
+        await fakeActor.stop(true);
+        await sources.close();
+      }
+    }),
   60_000,
 );
 
