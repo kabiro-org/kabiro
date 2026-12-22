@@ -67,10 +67,10 @@
   --shadow-segment-active: var(--shadow-control);
 
   --surface-rgb: 250 250 247;
-  --material-chrome: light-dark(rgb(var(--surface-rgb) / 58%), rgb(var(--surface-rgb) / 56%));
-  --material-chrome-hover: light-dark(rgb(var(--surface-rgb) / 76%), rgb(var(--surface-rgb) / 72%));
-  --material-window: rgb(var(--surface-rgb) / 90%);
-  --material-document: rgb(var(--surface-rgb) / 95%);
+  --material-chrome: light-dark(rgb(var(--surface-rgb) / 54%), rgb(var(--surface-rgb) / 50%));
+  --material-chrome-hover: light-dark(rgb(var(--surface-rgb) / 70%), rgb(var(--surface-rgb) / 66%));
+  --material-window: rgb(var(--surface-rgb) / 76%);
+  --material-document: rgb(var(--surface-rgb) / 84%);
   --material-popover: rgb(var(--surface-rgb) / 78%);
   --material-document-popover: rgb(var(--surface-rgb) / 84%);
   --material-panel: rgb(var(--surface-rgb) / 58%);
@@ -127,7 +127,7 @@
   --backdrop-control: blur(18px) saturate(1.88) brightness(1.05);
   --backdrop-chrome: blur(26px) saturate(1.92) brightness(1.06);
   --backdrop-popover: blur(34px) saturate(1.98) brightness(1.06);
-  --backdrop-window: blur(28px) saturate(1.52) brightness(1.03);
+  --backdrop-window: blur(30px) saturate(1.78) brightness(1.04);
   --backdrop-backdrop: blur(8px);
 
   --shadow-control:

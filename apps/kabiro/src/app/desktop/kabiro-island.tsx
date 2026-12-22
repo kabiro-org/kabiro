@@ -33,7 +33,6 @@ import {
   resizeComposer,
 } from "../ui/client";
 import { Icon } from "../ui/icon";
-import { morphIslandToDock } from "../ui/island-morph";
 import { AssistantThread } from "./assistant-thread";
 import {
   ChatInput,
@@ -860,15 +859,11 @@ export function KabiroIsland() {
   const [showHistory, setShowHistory] = createSignal(false);
   const [dragOffset, setDragOffset] = createSignal<{ x: number; y: number; dockReady: boolean }>();
   let islandHostEl: HTMLDivElement | undefined;
-  let islandShellEl: HTMLDivElement | undefined;
 
-  const visible = () =>
-    Boolean(
-      selectedProjectID() &&
-        !windowState.agentOpen() &&
-        !["settings", "trash", "ide"].includes(windowState.desktopSpace()),
-    );
+  const compactSpace = () => ["settings", "trash", "ide"].includes(windowState.desktopSpace());
+  const visible = () => Boolean(selectedProjectID() && !windowState.agentOpen());
   const mode = () => store.islandMode;
+  const compactPillOnly = () => compactSpace() && mode() === "idle";
   const setMode = (next: "idle" | "peek" | "leitstand") =>
     setStore((s) => {
       s.islandMode = next;
@@ -1024,7 +1019,6 @@ export function KabiroIsland() {
   };
 
   const dockLeft = (fromLeitstand = false) => {
-    morphIslandToDock(islandShellEl);
     setStore((s) => {
       s.islandMode = "idle";
       if (fromLeitstand) s.chatTarget = { kind: "orchestrator" };
@@ -1209,279 +1203,294 @@ export function KabiroIsland() {
           )}
         </Show>
 
-        {/* ONE unified Liquid Glass Dynamic Island vessel — Peek & Leitstand morph smoothly out of this same body */}
-        <div
-          class={[
-            "kabiro-island-shell pointer-events-auto flex w-[min(640px,100%)] flex-col overflow-hidden border border-glass-border-strong bg-chrome [background-image:var(--glass-sheen)] text-ink shadow-window [backdrop-filter:var(--backdrop-popover)] focus-within:border-line-accent focus-within:bg-chrome-hover focus-within:shadow-[var(--shadow-window),var(--shadow-selection-ring)]",
-            mode() === "idle" ? "rounded-[26px]" : "rounded-[22px]",
-            dragOffset() ? "cursor-grabbing select-none" : "",
-          ]}
-          data-island-mode={mode()}
-          style={
-            dragOffset()
-              ? {
-                  transform: `translate3d(${dragOffset()?.x ?? 0}px, ${dragOffset()?.y ?? 0}px, 0) scale(0.985)`,
-                  transition: "none",
-                }
-              : undefined
-          }
-          ref={(el) => {
-            islandShellEl = el;
-          }}
-          onPointerDown={onShellPointerDown}
-        >
-          <div class="kabiro-island-drawer" data-open={mode() !== "idle" ? "true" : "false"}>
-            <div class="min-h-0 overflow-hidden">
-              <Show when={mode() !== "idle"}>
-                <section
-                  class="kabiro-island-sheet flex max-h-[min(54vh,460px)] flex-col overflow-hidden border-b border-line-subtle/75"
-                  aria-label={
-                    mode() === "leitstand"
-                      ? t("desktop.islandLeitstandAria")
-                      : t("desktop.kabiroAssistant")
-                  }
-                >
-                  <Errored
-                    fallback={(_err, retry) => (
-                      <div class="flex items-center justify-between gap-3 px-4 py-3 text-xs text-ink-muted">
-                        <span>{t("desktop.errConversationUpdatesUnavailable")}</span>
-                        <Button variant="quiet" size="xs" onClick={retry}>
-                          {t("common.retry")}
-                        </Button>
-                      </div>
-                    )}
-                  >
-                    <Show
-                      when={mode() === "leitstand"}
-                      fallback={
-                        <>
-                          <IslandPeekHeader
-                            title={currentPeekTitle()}
-                            canSettle={Boolean(
-                              !hasNativeSurface() &&
-                                !assistantTicketID() &&
-                                (store.activeSessionID || conversationState.current()?.id),
-                            )}
-                            onAllSessions={() => {
-                              setShowHistory(false);
-                              setMode("leitstand");
-                            }}
-                            onSettle={() => {
-                              const id = store.activeSessionID ?? conversationState.current()?.id;
-                              if (id) void commands.space.settleSession(id, true);
-                            }}
-                            onDockLeft={() => dockLeft(false)}
-                            onClose={() => {
-                              setShowHistory(false);
-                              setMode("idle");
-                            }}
-                          />
-                          <Show
-                            when={!showHistory() && activeThinking()}
-                            fallback={
-                              <Show
-                                when={!showHistory() && activeReply()}
-                                fallback={
-                                  <Show
-                                    when={!showHistory() && latestProposal()}
-                                    fallback={
-                                      <div class="flex min-h-0 flex-1 flex-col">
-                                        <Show when={showHistory() && hasNativeSurface()}>
-                                          <button
-                                            type="button"
-                                            class="flex w-full flex-none cursor-pointer items-center justify-center gap-1.5 border-0 border-b border-line-subtle/55 bg-[color-mix(in_srgb,var(--color-ink)_2%,transparent)] px-4 py-1.5 text-xs font-medium text-river-deep transition-colors hover:bg-row-hover"
-                                            onClick={() => setShowHistory(false)}
-                                          >
-                                            <span aria-hidden="true">↓</span>
-                                            <span>{t("desktop.islandBackToCurrent")}</span>
-                                          </button>
-                                        </Show>
-                                        <div class="flex min-h-0 flex-1 flex-col [&_.agent-messages]:[mask-image:linear-gradient(to_bottom,transparent,black_18px)]">
-                                          <AssistantThread coding={undefined} />
-                                        </div>
-                                      </div>
-                                    }
-                                  >
-                                    {(prop) => (
-                                      <>
-                                        <IslandEarlierStrip
-                                          count={earlierCount()}
-                                          onReveal={() => setShowHistory(true)}
-                                        />
-                                        <IslandProposalSurface
-                                          kind={prop().kind}
-                                          title={prop().title}
-                                          summary={prop().summary}
-                                          ctaLabel={prop().ctaLabel}
-                                          pending={assistantPending()}
-                                          onOpen={() => openIslandProposal(prop())}
-                                        />
-                                      </>
-                                    )}
-                                  </Show>
-                                }
-                              >
-                                {(reply) => (
-                                  <>
-                                    <IslandEarlierStrip
-                                      count={earlierCount()}
-                                      onReveal={() => setShowHistory(true)}
-                                    />
-                                    <IslandQuestionSurface
-                                      entryID={reply().entryID}
-                                      prompt={reply().prompt}
-                                      context={reply().context}
-                                      question={reply().question}
-                                      pending={assistantPending()}
-                                      onSubmit={(ans) =>
-                                        void commands.conversation.submitInterviewAnswer(
-                                          reply().entryID,
-                                          reply().question,
-                                          ans,
-                                        )
-                                      }
-                                    />
-                                  </>
-                                )}
-                              </Show>
-                            }
-                          >
-                            {(thinking) => (
-                              <IslandThinkingSurface
-                                label={thinking().label}
-                                steps={thinking().steps}
-                              />
-                            )}
-                          </Show>
-                        </>
-                      }
-                    >
-                      <IslandLeitstand
-                        filterQuery={draft()}
-                        onDockLeft={() => dockLeft(true)}
-                        onClose={() => setMode("idle")}
-                      />
-                    </Show>
-                  </Errored>
-                </section>
-              </Show>
-            </div>
-          </div>
-
-          <form
-            class="kabiro-island-capsule flex w-full flex-col"
-            aria-label={t("desktop.askOrchestratorAria")}
-            onSubmit={handleSubmit}
-          >
-            <Show when={mode() === "idle"}>
-              <IslandContextStrip
-                ticketID={contextualTicketID()}
-                ticketTitle={
-                  contextualTicketID() && detail()?.ticket.id === contextualTicketID()
-                    ? detail()?.ticket.title
-                    : undefined
-                }
-                waitingQuestion={Boolean(waitingItemForCurrentTicket())}
-                studioFocus={studio.activeStudioFocus()}
-                onAnswerWaiting={() => {
-                  const item = waitingItemForCurrentTicket();
-                  if (item) void inbox.open(item, false);
-                }}
-                onDismissTicket={(tid) => setDismissedTicketChip(tid)}
-                onClearStudio={() => studio.setActiveStudioFocus(undefined)}
-              />
-            </Show>
-
-            <div class="flex w-full min-w-0 items-center gap-2 px-2 py-1.5">
-              <IslandTriggerButton
-                mode={mode()}
-                needsYouCount={needsYouCount()}
-                anyLiveWork={anyLiveWork()}
-                tip={liveProgressText() ?? t("desktop.islandLeitstandTip")}
-                onClick={() => setMode(mode() === "leitstand" ? "idle" : "leitstand")}
-              />
-
-              <div class="min-w-0 flex-1 [&_.attachment-insert]:flex [&_.attachment-insert]:items-center [&_.attachment-insert]:gap-1.5 [&_.attachment-text-entry]:min-w-0 [&_.attachment-text-entry]:flex-1 [&_.attachment-toolbar]:flex-none">
-                <ChatInput
-                  name="island-message"
-                  replaceClass
-                  class={`${COMPOSER_TEXTAREA_CLASS} min-h-8 py-1 text-md`}
-                  ariaLabel={t("desktop.askOrchestratorAria")}
-                  placeholder={placeholderText()}
-                  disabled={assistantContextLoading() || !selectedProjectID()}
-                  value={draft()}
-                  attachments={{
-                    scopeKey: draftScope(),
-                    privacy: contextualTicketID() ? "send" : "personal",
-                  }}
-                  onValueChange={(next) => {
-                    setDraft(next);
-                    const el = textareaEl();
-                    if (el) resizeComposer(el);
-                  }}
-                  onKeyDown={composerKeyDown}
-                  ref={setTextareaEl}
-                />
-                <ChatSkillPicker
-                  projectID={selectedProjectID()}
-                  workType="planning"
-                  scope={conversationScopeKey()}
-                  textarea={textareaEl}
-                  disabled={assistantPending()}
+        {/* Compact Corner Pill in IDE / Settings / Trash (zero collision with bottom terminals or forms!) */}
+        <Show
+          when={!compactPillOnly()}
+          fallback={
+            <div class="pointer-events-auto self-start max-[640px]:hidden">
+              <div class="kabiro-island-shell flex items-center rounded-pill border border-glass-border-strong bg-chrome [background-image:var(--glass-sheen)] p-1 shadow-float [backdrop-filter:var(--backdrop-popover)] animate-[island-bloom-in_220ms_cubic-bezier(0.22,1,0.36,1)]">
+                <IslandTriggerButton
+                  mode={mode()}
+                  needsYouCount={needsYouCount()}
+                  anyLiveWork={anyLiveWork()}
+                  tip={liveProgressText() ?? t("desktop.islandLeitstandTip")}
+                  onClick={() => setMode("leitstand")}
                 />
               </div>
-
-              <div class="flex flex-none items-center gap-1.5">
-                <VoiceInputButton
-                  compact
-                  disabled={assistantPending() || !selectedProjectID()}
-                  contextHint={
-                    board.selectedProject()?.name
-                      ? t("voice.contextHintProject", {
-                          project: board.selectedProject()?.name ?? "",
-                        })
-                      : t("voice.contextHintDefault")
+            </div>
+          }
+        >
+          {/* ONE unified Liquid Glass Dynamic Island vessel — Peek & Leitstand morph smoothly out of this same body */}
+          <div
+            class={[
+              "kabiro-island-shell pointer-events-auto flex w-[min(640px,100%)] flex-col overflow-hidden border border-glass-border-strong bg-chrome [background-image:var(--glass-sheen)] text-ink shadow-float [backdrop-filter:var(--backdrop-popover)] animate-[island-bloom-in_220ms_cubic-bezier(0.22,1,0.36,1)] focus-within:border-line-accent focus-within:bg-chrome-hover focus-within:shadow-[var(--shadow-float),var(--shadow-selection-ring)]",
+              mode() === "idle" ? "rounded-[26px]" : "rounded-[22px]",
+              dragOffset() ? "cursor-grabbing select-none" : "",
+            ]}
+            data-island-mode={mode()}
+            style={
+              dragOffset()
+                ? {
+                    transform: `translate3d(${dragOffset()?.x ?? 0}px, ${dragOffset()?.y ?? 0}px, 0) scale(0.985)`,
+                    transition: "none",
                   }
-                  onTranscript={(tr) => {
-                    setInterim("");
-                    dictateIntoTextarea(textareaEl(), tr, {
-                      fallback: draft(),
-                      onValue: setDraft,
-                    });
-                  }}
-                  onInterim={setInterim}
-                />
-                <Show
-                  when={!assistantPending()}
-                  fallback={
-                    <button
-                      type="button"
-                      class={STOP_PILL_CLASS}
-                      aria-label={t("desktop.stopResponse")}
-                      data-tip={t("desktop.stopResponse")}
-                      onClick={() => void commands.conversation.stopProjectTurn()}
-                    >
-                      <Icon name="stop" />
-                      <span class="sr-only">{t("desktop.stopResponse")}</span>
-                    </button>
-                  }
-                >
-                  <button
-                    type="submit"
-                    class={COMPOSER_PRIMARY_BUTTON_CLASS}
-                    aria-label={t("desktop.sendMessage")}
-                    data-tip={t("desktop.sendMessage")}
-                    data-tip-kbd="Enter"
-                    disabled={!draft().trim() || !browserOnline() || !selectedProjectID()}
+                : undefined
+            }
+            onPointerDown={onShellPointerDown}
+          >
+            <div class="kabiro-island-drawer" data-open={mode() !== "idle" ? "true" : "false"}>
+              <div class="min-h-0 overflow-hidden">
+                <Show when={mode() !== "idle"}>
+                  <section
+                    class="kabiro-island-sheet flex max-h-[min(54vh,460px)] flex-col overflow-hidden border-b border-line-subtle/75"
+                    aria-label={
+                      mode() === "leitstand"
+                        ? t("desktop.islandLeitstandAria")
+                        : t("desktop.kabiroAssistant")
+                    }
                   >
-                    <Icon name="send" />
-                    <span class="sr-only">{t("common.send")}</span>
-                  </button>
+                    <Errored
+                      fallback={(_err, retry) => (
+                        <div class="flex items-center justify-between gap-3 px-4 py-3 text-xs text-ink-muted">
+                          <span>{t("desktop.errConversationUpdatesUnavailable")}</span>
+                          <Button variant="quiet" size="xs" onClick={retry}>
+                            {t("common.retry")}
+                          </Button>
+                        </div>
+                      )}
+                    >
+                      <Show
+                        when={mode() === "leitstand"}
+                        fallback={
+                          <>
+                            <IslandPeekHeader
+                              title={currentPeekTitle()}
+                              canSettle={Boolean(
+                                !hasNativeSurface() &&
+                                  !assistantTicketID() &&
+                                  (store.activeSessionID || conversationState.current()?.id),
+                              )}
+                              onAllSessions={() => {
+                                setShowHistory(false);
+                                setMode("leitstand");
+                              }}
+                              onSettle={() => {
+                                const id = store.activeSessionID ?? conversationState.current()?.id;
+                                if (id) void commands.space.settleSession(id, true);
+                              }}
+                              onDockLeft={() => dockLeft(false)}
+                              onClose={() => {
+                                setShowHistory(false);
+                                setMode("idle");
+                              }}
+                            />
+                            <Show
+                              when={!showHistory() && activeThinking()}
+                              fallback={
+                                <Show
+                                  when={!showHistory() && activeReply()}
+                                  fallback={
+                                    <Show
+                                      when={!showHistory() && latestProposal()}
+                                      fallback={
+                                        <div class="flex min-h-0 flex-1 flex-col">
+                                          <Show when={showHistory() && hasNativeSurface()}>
+                                            <button
+                                              type="button"
+                                              class="flex w-full flex-none cursor-pointer items-center justify-center gap-1.5 border-0 border-b border-line-subtle/55 bg-[color-mix(in_srgb,var(--color-ink)_2%,transparent)] px-4 py-1.5 text-xs font-medium text-river-deep transition-colors hover:bg-row-hover"
+                                              onClick={() => setShowHistory(false)}
+                                            >
+                                              <span aria-hidden="true">↓</span>
+                                              <span>{t("desktop.islandBackToCurrent")}</span>
+                                            </button>
+                                          </Show>
+                                          <div class="flex min-h-0 flex-1 flex-col [&_.agent-messages]:[mask-image:linear-gradient(to_bottom,transparent,black_18px)]">
+                                            <AssistantThread coding={undefined} />
+                                          </div>
+                                        </div>
+                                      }
+                                    >
+                                      {(prop) => (
+                                        <>
+                                          <IslandEarlierStrip
+                                            count={earlierCount()}
+                                            onReveal={() => setShowHistory(true)}
+                                          />
+                                          <IslandProposalSurface
+                                            kind={prop().kind}
+                                            title={prop().title}
+                                            summary={prop().summary}
+                                            ctaLabel={prop().ctaLabel}
+                                            pending={assistantPending()}
+                                            onOpen={() => openIslandProposal(prop())}
+                                          />
+                                        </>
+                                      )}
+                                    </Show>
+                                  }
+                                >
+                                  {(reply) => (
+                                    <>
+                                      <IslandEarlierStrip
+                                        count={earlierCount()}
+                                        onReveal={() => setShowHistory(true)}
+                                      />
+                                      <IslandQuestionSurface
+                                        entryID={reply().entryID}
+                                        prompt={reply().prompt}
+                                        context={reply().context}
+                                        question={reply().question}
+                                        pending={assistantPending()}
+                                        onSubmit={(ans) =>
+                                          void commands.conversation.submitInterviewAnswer(
+                                            reply().entryID,
+                                            reply().question,
+                                            ans,
+                                          )
+                                        }
+                                      />
+                                    </>
+                                  )}
+                                </Show>
+                              }
+                            >
+                              {(thinking) => (
+                                <IslandThinkingSurface
+                                  label={thinking().label}
+                                  steps={thinking().steps}
+                                />
+                              )}
+                            </Show>
+                          </>
+                        }
+                      >
+                        <IslandLeitstand
+                          filterQuery={draft()}
+                          onDockLeft={() => dockLeft(true)}
+                          onClose={() => setMode("idle")}
+                        />
+                      </Show>
+                    </Errored>
+                  </section>
                 </Show>
               </div>
             </div>
-          </form>
-        </div>
+
+            <form
+              class="kabiro-island-capsule flex w-full flex-col"
+              aria-label={t("desktop.askOrchestratorAria")}
+              onSubmit={handleSubmit}
+            >
+              <Show when={mode() === "idle"}>
+                <IslandContextStrip
+                  ticketID={contextualTicketID()}
+                  ticketTitle={
+                    contextualTicketID() && detail()?.ticket.id === contextualTicketID()
+                      ? detail()?.ticket.title
+                      : undefined
+                  }
+                  waitingQuestion={Boolean(waitingItemForCurrentTicket())}
+                  studioFocus={studio.activeStudioFocus()}
+                  onAnswerWaiting={() => {
+                    const item = waitingItemForCurrentTicket();
+                    if (item) void inbox.open(item, false);
+                  }}
+                  onDismissTicket={(tid) => setDismissedTicketChip(tid)}
+                  onClearStudio={() => studio.setActiveStudioFocus(undefined)}
+                />
+              </Show>
+
+              <div class="flex w-full min-w-0 items-center gap-2 px-2 py-1.5">
+                <IslandTriggerButton
+                  mode={mode()}
+                  needsYouCount={needsYouCount()}
+                  anyLiveWork={anyLiveWork()}
+                  tip={liveProgressText() ?? t("desktop.islandLeitstandTip")}
+                  onClick={() => setMode(mode() === "leitstand" ? "idle" : "leitstand")}
+                />
+
+                <div class="min-w-0 flex-1 [&_.attachment-insert]:flex [&_.attachment-insert]:items-center [&_.attachment-insert]:gap-1.5 [&_.attachment-text-entry]:min-w-0 [&_.attachment-text-entry]:flex-1 [&_.attachment-toolbar]:flex-none">
+                  <ChatInput
+                    name="island-message"
+                    replaceClass
+                    class={`${COMPOSER_TEXTAREA_CLASS} min-h-8 py-1 text-md`}
+                    ariaLabel={t("desktop.askOrchestratorAria")}
+                    placeholder={placeholderText()}
+                    disabled={assistantContextLoading() || !selectedProjectID()}
+                    value={draft()}
+                    attachments={{
+                      scopeKey: draftScope(),
+                      privacy: contextualTicketID() ? "send" : "personal",
+                    }}
+                    onValueChange={(next) => {
+                      setDraft(next);
+                      const el = textareaEl();
+                      if (el) resizeComposer(el);
+                    }}
+                    onKeyDown={composerKeyDown}
+                    ref={setTextareaEl}
+                  />
+                  <ChatSkillPicker
+                    projectID={selectedProjectID()}
+                    workType="planning"
+                    scope={conversationScopeKey()}
+                    textarea={textareaEl}
+                    disabled={assistantPending()}
+                  />
+                </div>
+
+                <div class="flex flex-none items-center gap-1.5">
+                  <VoiceInputButton
+                    compact
+                    disabled={assistantPending() || !selectedProjectID()}
+                    contextHint={
+                      board.selectedProject()?.name
+                        ? t("voice.contextHintProject", {
+                            project: board.selectedProject()?.name ?? "",
+                          })
+                        : t("voice.contextHintDefault")
+                    }
+                    onTranscript={(tr) => {
+                      setInterim("");
+                      dictateIntoTextarea(textareaEl(), tr, {
+                        fallback: draft(),
+                        onValue: setDraft,
+                      });
+                    }}
+                    onInterim={setInterim}
+                  />
+                  <Show
+                    when={!assistantPending()}
+                    fallback={
+                      <button
+                        type="button"
+                        class={STOP_PILL_CLASS}
+                        aria-label={t("desktop.stopResponse")}
+                        data-tip={t("desktop.stopResponse")}
+                        onClick={() => void commands.conversation.stopProjectTurn()}
+                      >
+                        <Icon name="stop" />
+                        <span class="sr-only">{t("desktop.stopResponse")}</span>
+                      </button>
+                    }
+                  >
+                    <button
+                      type="submit"
+                      class={COMPOSER_PRIMARY_BUTTON_CLASS}
+                      aria-label={t("desktop.sendMessage")}
+                      data-tip={t("desktop.sendMessage")}
+                      data-tip-kbd="Enter"
+                      disabled={!draft().trim() || !browserOnline() || !selectedProjectID()}
+                    >
+                      <Icon name="send" />
+                      <span class="sr-only">{t("common.send")}</span>
+                    </button>
+                  </Show>
+                </div>
+              </div>
+            </form>
+          </div>
+        </Show>
       </div>
     </Show>
   );
