@@ -16,7 +16,7 @@ const VARIANT_CLASSES: Readonly<Record<ButtonVariant, string>> = {
   ghost: `${BASE_BUTTON} rounded-sm border border-transparent bg-transparent text-ink-muted shadow-none transition-[background-color,color,scale] duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-row-hover hover:not-disabled:text-ink active:not-disabled:scale-[0.97]`,
   danger: "danger-button rounded-pill",
   icon: "inline-grid flex-none place-items-center rounded-sm border border-transparent bg-transparent p-0 text-ink-muted shadow-none transition-[background-color,color,scale] duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-row-hover hover:not-disabled:text-ink active:not-disabled:scale-[0.97] disabled:opacity-35",
-  pill: `${BASE_BUTTON} rounded-pill border border-line-subtle bg-glass-subtle text-ink shadow-none transition-[background-color,border-color,color,scale] duration-[var(--duration-fast)] ease-standard hover:not-disabled:border-line-accent hover:not-disabled:text-river-deep active:not-disabled:scale-[0.97]`,
+  pill: `${BASE_BUTTON} glass-lift rounded-pill border border-glass-border bg-chrome [background-image:var(--glass-sheen)] text-ink shadow-control hover:not-disabled:border-line-accent hover:not-disabled:bg-chrome-hover hover:not-disabled:text-river-deep`,
 };
 
 const SIZE_CLASSES: Readonly<Record<ButtonSize, string>> = {

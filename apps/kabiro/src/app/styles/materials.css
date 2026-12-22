@@ -73,7 +73,6 @@
         box-shadow 140ms ease-out,
         opacity var(--duration-fast) var(--ease-standard);
       &:not(
-        .home-dump-send,
         .lane-add-ticket,
         .primary-button,
         .danger-button,
@@ -90,7 +89,7 @@
           ),
           var(--glass-sheen-hover);
       }
-      &:is(.primary-button, .home-dump-send) {
+      &.primary-button {
         background-image:
           radial-gradient(
             120px circle at var(--glass-px, 50%) var(--glass-py, 20%),
@@ -143,20 +142,88 @@
     }
   }
   @media (hover: hover) and (pointer: fine) {
+    .kabiro-island-shell[data-island-mode="idle"]:not(:focus-within):is(
+      :hover,
+      [data-glass-hover="true"]
+    ) {
+      transform: perspective(900px)
+        translate3d(var(--glass-mx, 0px), calc(var(--glass-my, 0px) - 2px), 0)
+        rotateX(var(--glass-rx, 0deg)) rotateY(var(--glass-ry, 0deg));
+      scale: 1.008;
+      box-shadow: var(--shadow-float), var(--glass-edge);
+      transition:
+        transform 95ms ease-out,
+        scale 220ms var(--ease-glass-spring),
+        border-radius 260ms cubic-bezier(0.32, 0.72, 0, 1),
+        border-color var(--duration-fast) var(--ease-standard),
+        box-shadow 180ms ease-out,
+        background-color var(--duration-fast) var(--ease-standard);
+    }
+    .kabiro-island-shell {
+      transition:
+        transform 240ms var(--ease-glass-spring),
+        scale 240ms var(--ease-glass-spring),
+        border-radius 280ms cubic-bezier(0.32, 0.72, 0, 1),
+        border-color var(--duration-fast) var(--ease-standard),
+        box-shadow 220ms ease-out,
+        background-color var(--duration-fast) var(--ease-standard);
+    }
+    .kabiro-island-drawer {
+      display: grid;
+      grid-template-rows: 0fr;
+      opacity: 0;
+      filter: blur(2px);
+      transition:
+        grid-template-rows 280ms cubic-bezier(0.32, 0.72, 0, 1),
+        opacity 200ms ease-out,
+        filter 220ms ease-out;
+      &[data-open="true"] {
+        grid-template-rows: 1fr;
+        opacity: 1;
+        filter: blur(0);
+      }
+    }
     :is(
       [data-glass-interactive="sheen"],
       .top-dock-pill,
       .ticket-card,
       .epic-stack,
-      .home-brain-dump
+      .kabiro-island-shell,
+      .kabiro-island-pulse,
+      .user-bubble-surface,
+      .spec-proposal-card,
+      .conversation-question
     )[data-glass-hover="true"] {
       background-image:
         radial-gradient(
-          220px circle at var(--glass-px, 50%) var(--glass-py, 0%),
-          var(--glass-specular-glow) 0%,
-          transparent 70%
+          260px circle at var(--glass-px, 50%) var(--glass-py, 0%),
+          var(--glass-specular-glow-strong) 0%,
+          transparent 68%
         ),
         var(--glass-sheen);
+    }
+  }
+  @media (not (hover: hover)) or (not (pointer: fine)) {
+    .kabiro-island-drawer {
+      display: grid;
+      grid-template-rows: 0fr;
+      opacity: 0;
+      transition:
+        grid-template-rows 240ms cubic-bezier(0.32, 0.72, 0, 1),
+        opacity 180ms ease-out;
+      &[data-open="true"] {
+        grid-template-rows: 1fr;
+        opacity: 1;
+      }
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .kabiro-island-shell,
+    .kabiro-island-drawer {
+      transform: none;
+      scale: 1;
+      filter: none;
+      transition-duration: var(--duration-reduced);
     }
   }
 }

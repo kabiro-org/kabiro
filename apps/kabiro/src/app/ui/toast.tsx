@@ -70,18 +70,18 @@ const iconForToast = (type: ToastType, icon?: IconName): IconName =>
   (type === "error" || type === "warning" ? "alert-circle" : type === "success" ? "check" : "info");
 
 const TOAST_CLASS =
-  "kabiro-toast glass-document-popover [--y:calc(var(--toast-index,0)*-10px)] pointer-events-auto absolute inset-x-0 bottom-0 z-[calc(100-var(--toast-index,0))] flex h-[var(--toast-height)] origin-bottom select-none items-start gap-2.5 overflow-hidden rounded-md border-glass-border-strong bg-popover px-3 py-[11px] text-ink [translate:var(--toast-swipe-x,0px)_calc(var(--y)+var(--toast-swipe-y,0px))] [scale:calc(1-var(--toast-index,0)*0.045)] transition-[translate,scale,opacity,height] duration-[280ms] ease-enter data-[type=error]:border-line-danger data-[type=warning]:border-[color-mix(in_srgb,var(--color-warning)_36%,var(--glass-border))] data-[type=success]:border-[color-mix(in_srgb,var(--color-success)_34%,var(--glass-border))] [&:not([data-front],[data-expanded])]:h-[var(--toast-front-height)] [&:not([data-front],[data-expanded])]:opacity-[calc(1-var(--toast-index,0)*0.14)] data-[expanded]:[--y:calc(-1*(var(--toast-offset,0px)+var(--toast-index,0)*10px))] data-[expanded]:scale-100 data-[expanded]:opacity-100 data-[starting-style]:transition-none data-[swiping]:transition-none [&[data-starting-style][data-front]]:[--y:100%] [&[data-starting-style][data-front]]:opacity-0 [&[data-starting-style]:not([data-front])]:opacity-0 data-[ending-style]:opacity-0 motion-reduce:transition-opacity motion-reduce:duration-[var(--duration-reduced)]";
+  "kabiro-toast glass-document-popover [--y:calc(var(--toast-index,0)*10px)] pointer-events-auto absolute inset-x-0 top-0 z-[calc(100-var(--toast-index,0))] flex h-[var(--toast-height)] origin-top select-none items-start gap-2.5 overflow-hidden rounded-md border-glass-border-strong bg-popover px-3 py-[11px] text-ink [translate:var(--toast-swipe-x,0px)_calc(var(--y)+var(--toast-swipe-y,0px))] [scale:calc(1-var(--toast-index,0)*0.045)] transition-[translate,scale,opacity,height] duration-[280ms] ease-enter data-[type=error]:border-line-danger data-[type=warning]:border-[color-mix(in_srgb,var(--color-warning)_36%,var(--glass-border))] data-[type=success]:border-[color-mix(in_srgb,var(--color-success)_34%,var(--glass-border))] [&:not([data-front],[data-expanded])]:h-[var(--toast-front-height)] [&:not([data-front],[data-expanded])]:opacity-[calc(1-var(--toast-index,0)*0.14)] data-[expanded]:[--y:calc(var(--toast-offset,0px)+var(--toast-index,0)*10px)] data-[expanded]:scale-100 data-[expanded]:opacity-100 data-[starting-style]:transition-none data-[swiping]:transition-none [&[data-starting-style][data-front]]:[--y:-100%] [&[data-starting-style][data-front]]:opacity-0 [&[data-starting-style]:not([data-front])]:opacity-0 data-[ending-style]:opacity-0 motion-reduce:transition-opacity motion-reduce:duration-[var(--duration-reduced)]";
 
 export function KabiroToastHost() {
   onCleanup(() => kabiroToaster.dismiss());
   return (
     <ToastRegion
       toaster={kabiroToaster}
-      side="bottom"
+      side="top"
       align="end"
       maxVisible={4}
       aria-label={t("desktop.notificationsAria")}
-      class="desktop-notices kabiro-toast-region pointer-events-none z-[var(--layer-toast)] m-[0_14px_14px_0] h-[var(--toast-front-height,0px)] w-[min(376px,calc(100vw-24px))] data-[expanded]:h-[calc(var(--toast-stack-height,0px)+max(0,var(--toast-count,1)-1)*10px)] max-[640px]:m-[0_10px_10px] max-[640px]:w-[calc(100vw-20px)] [&_[data-slot=toast-list]]:relative [&_[data-slot=toast-list]]:size-full"
+      class="desktop-notices kabiro-toast-region pointer-events-none z-[var(--layer-toast)] m-[14px_14px_0_0] h-[var(--toast-front-height,0px)] w-[min(376px,calc(100vw-24px))] data-[expanded]:h-[calc(var(--toast-stack-height,0px)+max(0,var(--toast-count,1)-1)*10px)] max-[640px]:m-[10px_10px_0] max-[640px]:w-[calc(100vw-20px)] [&_[data-slot=toast-list]]:relative [&_[data-slot=toast-list]]:size-full"
     >
       {(toastItem) => {
         const meta = () =>

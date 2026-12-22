@@ -19,7 +19,11 @@ export const feedbackAcknowledgementMs = 2_400;
 
 export const hasOpenDialog = () =>
   typeof document !== "undefined" &&
-  Boolean(document.querySelector('dialog[open], [role="dialog"]'));
+  Boolean(
+    document.querySelector(
+      'dialog[open]:not([data-exiting="true"]):not([data-ending-style]), [role="dialog"]:not([hidden]):not([data-exiting="true"]):not([data-ending-style])',
+    ),
+  );
 export const joinClass = (base: string, extra: unknown) =>
   typeof extra === "string" && extra.trim() ? `${base} ${extra}` : base;
 export const mergePartClass = <State>(
@@ -140,9 +144,9 @@ export const COMPOSER_FORM_CLASS = [
   "[&_.attachment-file]:rounded-xs [&_.attachment-add_svg]:size-[14px] [&_.attachment-add:hover:not(:disabled)]:bg-accent [&_.attachment-insert>button]:col-span-full [&_.attachment-insert>button]:mt-2 [&_.attachment-insert>.inline-error]:col-span-full [&_.attachment-insert>.inline-error]:mt-2 [&_.attachment-insert>.attachment-transfer-list]:col-span-full [&_.attachment-insert>.attachment-transfer-list]:mt-2 [&_.attachment-strip_.attachment-pending-list]:p-0.5 [&_.attachment-insert-strip_.attachment-add]:size-8 [&_.attachment-insert-strip_.attachment-add]:min-w-8 [&_.attachment-insert-strip_.attachment-add]:min-h-8 [&_.attachment-insert-strip_.attachment-add]:p-0 [&_.attachment-insert-strip_.attachment-add]:rounded-xs [&_.attachment-insert-strip_.attachment-add]:border-transparent [&_.attachment-insert-strip_.attachment-add]:bg-transparent max-[760px]:[&_.attachment-insert-strip_.attachment-add]:min-w-11 max-[760px]:[&_.attachment-insert-strip_.attachment-add]:min-h-11 pointer-coarse:[&_.attachment-insert-strip_.attachment-add]:min-w-11 pointer-coarse:[&_.attachment-insert-strip_.attachment-add]:min-h-11",
 ].join(" ");
 export const COMPOSER_TEXTAREA_CLASS =
-  "w-full min-h-[1.5rem] max-h-[var(--agent-composer-max-height)] py-0.5 px-0 overflow-y-auto resize-none border-0 rounded-none outline-0 text-ink bg-transparent shadow-none font-[inherit] leading-[var(--leading-body)] caret-focus placeholder:text-ink-muted placeholder:opacity-100 max-[760px]:min-h-11 max-[760px]:text-lg pointer-coarse:min-h-11 pointer-coarse:text-lg";
+  "w-full min-h-[1.5rem] max-h-[var(--agent-composer-max-height)] py-0.5 px-0 overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden resize-none border-0 rounded-none outline-0 text-md text-ink bg-transparent shadow-none font-sans leading-[var(--leading-body)] caret-focus placeholder:text-ink-faint placeholder:opacity-100 max-[760px]:min-h-11 max-[760px]:text-lg pointer-coarse:min-h-11 pointer-coarse:text-lg";
 export const COMPOSER_PRIMARY_BUTTON_CLASS =
-  "agent-control primary inline-flex items-center justify-center gap-1.5 min-w-[var(--control-height)] h-[var(--control-height)] px-2 border border-[color-mix(in_srgb,var(--color-river-deep)_64%,white_36%)] rounded-pill text-ink-inverse bg-river-deep [background-image:var(--material-primary-sheen)] shadow-primary text-xs transition-[background,transform,opacity] duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-river-deep hover:not-disabled:[background-image:var(--material-primary-sheen-hover)] active:not-disabled:scale-[0.96] motion-reduce:active:not-disabled:transform-none disabled:opacity-45 [&>svg]:size-[var(--control-icon-size)] max-[760px]:min-w-11 max-[760px]:h-11 pointer-coarse:min-w-11 pointer-coarse:h-11";
+  "agent-control primary primary-button glass-lift inline-flex items-center justify-center gap-1.5 min-w-[var(--control-height)] h-[var(--control-height)] px-2 rounded-pill text-ink-inverse text-xs disabled:opacity-40 [&>svg]:size-[var(--control-icon-size)] max-[760px]:min-w-11 max-[760px]:h-11 pointer-coarse:min-w-11 pointer-coarse:h-11";
 export const COMPOSER_INPUT_SHELL_BASE_CLASS =
   "agent-input-shell pointer-events-auto flex flex-col shrink-0 border border-glass-border-strong rounded-md bg-chrome [background-image:var(--glass-sheen)] shadow-float [backdrop-filter:var(--backdrop-popover)] transition-[border-color,background-color,box-shadow] duration-[var(--duration-fast)] ease-standard has-[textarea:focus-visible]:outline-2 has-[textarea:focus-visible]:outline-focus has-[textarea:focus-visible]:outline-offset-0 has-[textarea:focus-visible]:border-line-accent has-[textarea:focus-visible]:bg-chrome-hover has-[textarea:focus-visible]:[box-shadow:var(--shadow-float),var(--shadow-selection-ring)]";
 

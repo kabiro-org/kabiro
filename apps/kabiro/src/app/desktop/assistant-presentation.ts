@@ -118,9 +118,7 @@ export function createAssistantPresentation(deps: {
         (conversation()?.entries ?? []).some(
           (e) =>
             e.kind === "question" ||
-            (e.kind === "user-message" &&
-              (e.payload?.["intent"] === "requirements-interview" ||
-                e.payload?.["intent"] === "full-planning")),
+            (e.kind === "user-message" && e.payload?.["intent"] === "requirements-interview"),
         )
       );
     },

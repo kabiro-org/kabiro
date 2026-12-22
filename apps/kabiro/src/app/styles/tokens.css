@@ -41,27 +41,27 @@
   );
   --line-danger: light-dark(rgb(148 85 77 / 28%), rgb(242 139 126 / 34%));
 
-  /* Apple Liquid Glass optical edge & specular sheen grammar */
+  /* Apple iOS 26 Liquid Glass optical lens rim & convex specular sheen grammar */
   --glass-subtle: light-dark(rgb(var(--surface-rgb) / 42%), rgb(255 255 255 / 7%));
-  --glass-border: light-dark(rgb(255 255 255 / 58%), rgb(255 255 255 / 18%));
-  --glass-border-strong: light-dark(rgb(255 255 255 / 72%), rgb(255 255 255 / 26%));
-  --glass-specular-top: light-dark(rgb(255 255 255 / 82%), rgb(255 255 255 / 22%));
-  --glass-specular-inner: light-dark(rgb(255 255 255 / 42%), rgb(255 255 255 / 8%));
-  --glass-specular-glow: light-dark(rgb(255 255 255 / 26%), rgb(255 255 255 / 11%));
-  --glass-specular-glow-strong: light-dark(rgb(255 255 255 / 46%), rgb(255 255 255 / 20%));
+  --glass-border: light-dark(rgb(255 255 255 / 68%), rgb(255 255 255 / 22%));
+  --glass-border-strong: light-dark(rgb(255 255 255 / 86%), rgb(255 255 255 / 32%));
+  --glass-specular-top: light-dark(rgb(255 255 255 / 94%), rgb(255 255 255 / 30%));
+  --glass-specular-inner: light-dark(rgb(255 255 255 / 54%), rgb(255 255 255 / 12%));
+  --glass-specular-glow-strong: light-dark(rgb(255 255 255 / 62%), rgb(255 255 255 / 26%));
   --glass-edge:
-    inset 0 1px 0 var(--glass-specular-top), inset 0 0 0 0.5px var(--glass-specular-inner);
+    inset 0 1.5px 0 var(--glass-specular-top), inset 0 -1px 0 var(--glass-specular-inner),
+    inset 0 0 0 0.75px var(--glass-specular-inner);
   --glass-sheen: linear-gradient(
     180deg,
-    light-dark(rgb(255 255 255 / 34%), rgb(255 255 255 / 11%)) 0%,
-    light-dark(rgb(255 255 255 / 8%), rgb(255 255 255 / 3%)) 42%,
-    rgb(255 255 255 / 0%) 100%
+    light-dark(rgb(255 255 255 / 48%), rgb(255 255 255 / 15%)) 0%,
+    light-dark(rgb(255 255 255 / 10%), rgb(255 255 255 / 3%)) 48%,
+    light-dark(rgb(255 255 255 / 20%), rgb(255 255 255 / 6%)) 100%
   );
   --glass-sheen-hover: linear-gradient(
     180deg,
-    light-dark(rgb(255 255 255 / 46%), rgb(255 255 255 / 17%)) 0%,
-    light-dark(rgb(255 255 255 / 14%), rgb(255 255 255 / 6%)) 46%,
-    light-dark(rgb(255 255 255 / 2%), rgb(255 255 255 / 1%)) 100%
+    light-dark(rgb(255 255 255 / 60%), rgb(255 255 255 / 22%)) 0%,
+    light-dark(rgb(255 255 255 / 16%), rgb(255 255 255 / 7%)) 46%,
+    light-dark(rgb(255 255 255 / 26%), rgb(255 255 255 / 10%)) 100%
   );
   --material-segment-active: light-dark(var(--material-chrome-hover), rgb(255 255 255 / 16%));
   --shadow-segment-active: var(--shadow-control);
@@ -69,8 +69,8 @@
   --surface-rgb: 250 250 247;
   --material-chrome: light-dark(rgb(var(--surface-rgb) / 58%), rgb(var(--surface-rgb) / 56%));
   --material-chrome-hover: light-dark(rgb(var(--surface-rgb) / 76%), rgb(var(--surface-rgb) / 72%));
-  --material-window: rgb(var(--surface-rgb) / 68%);
-  --material-document: rgb(var(--surface-rgb) / 76%);
+  --material-window: rgb(var(--surface-rgb) / 90%);
+  --material-document: rgb(var(--surface-rgb) / 95%);
   --material-popover: rgb(var(--surface-rgb) / 78%);
   --material-document-popover: rgb(var(--surface-rgb) / 84%);
   --material-panel: rgb(var(--surface-rgb) / 58%);
@@ -124,27 +124,31 @@
     light-dark(rgb(247 245 239 / 26%), rgb(14 19 17 / 28%)) 100%
   );
 
-  --backdrop-control: blur(16px) saturate(1.72) brightness(1.04);
-  --backdrop-chrome: blur(24px) saturate(1.72) brightness(1.04);
-  --backdrop-popover: blur(32px) saturate(1.85) brightness(1.04);
-  --backdrop-window: blur(28px) saturate(1.48) brightness(1.02);
+  --backdrop-control: blur(18px) saturate(1.88) brightness(1.05);
+  --backdrop-chrome: blur(26px) saturate(1.92) brightness(1.06);
+  --backdrop-popover: blur(34px) saturate(1.98) brightness(1.06);
+  --backdrop-window: blur(28px) saturate(1.52) brightness(1.03);
   --backdrop-backdrop: blur(8px);
 
-  --shadow-control: 0 6px 22px rgb(25 32 27 / 9%), 0 1px 2px rgb(25 32 27 / 6%), var(--glass-edge);
+  --shadow-control:
+    0 8px 24px rgb(20 28 22 / 11%), 0 1.5px 3px rgb(20 28 22 / 8%), var(--glass-edge);
   --shadow-control-hover:
-    0 12px 28px rgb(25 32 27 / 14%), 0 3px 8px rgb(25 32 27 / 8%),
-    inset 0 1px 0 var(--glass-specular-top), inset 0 0 0 0.5px var(--glass-border-strong);
-  --shadow-control-active: 0 3px 12px rgb(25 32 27 / 11%), inset 0 1px 0 var(--glass-specular-top);
+    0 14px 32px rgb(20 28 22 / 16%), 0 3px 9px rgb(20 28 22 / 10%),
+    inset 0 1.5px 0 var(--glass-specular-top), inset 0 -1px 0 var(--glass-specular-inner),
+    inset 0 0 0 0.75px var(--glass-border-strong);
+  --shadow-control-active: 0 3px 12px rgb(20 28 22 / 12%), inset 0 1px 0 var(--glass-specular-top);
   --shadow-primary:
-    0 6px 18px color-mix(in srgb, var(--color-river-deep) 24%, transparent),
-    inset 0 1px 0 rgb(255 255 255 / 34%), inset 0 -1px 0 rgb(0 0 0 / 12%);
-  --shadow-card: 0 6px 20px rgb(20 26 22 / 9%), 0 1px 2px rgb(20 26 22 / 5%), var(--glass-edge);
+    0 8px 22px color-mix(in srgb, var(--color-river-deep) 28%, transparent),
+    0 1px 3px rgb(15 23 20 / 12%), inset 0 1.5px 0 rgb(255 255 255 / 42%),
+    inset 0 -1px 0 rgb(0 0 0 / 16%);
+  --shadow-card: 0 8px 24px rgb(20 26 22 / 10%), 0 1.5px 3px rgb(20 26 22 / 6%), var(--glass-edge);
   --shadow-card-hover:
-    0 12px 30px rgb(20 26 22 / 13%), 0 2px 4px rgb(20 26 22 / 6%),
-    inset 0 1px 0 var(--glass-specular-top), inset 0 0 0 0.5px var(--glass-border);
-  --shadow-float: 0 18px 50px rgb(25 32 27 / 16%), 0 2px 6px rgb(25 32 27 / 7%), var(--glass-edge);
+    0 14px 34px rgb(20 26 22 / 15%), 0 3px 6px rgb(20 26 22 / 8%),
+    inset 0 1.5px 0 var(--glass-specular-top), inset 0 -1px 0 var(--glass-specular-inner),
+    inset 0 0 0 0.75px var(--glass-border);
+  --shadow-float: 0 20px 54px rgb(20 28 22 / 18%), 0 3px 8px rgb(20 28 22 / 9%), var(--glass-edge);
   --shadow-window:
-    0 26px 84px rgb(25 32 27 / 19%), 0 4px 12px rgb(25 32 27 / 7%), var(--glass-edge);
+    0 28px 86px rgb(20 28 22 / 20%), 0 4px 12px rgb(20 28 22 / 9%), var(--glass-edge);
   --shadow-focus: 0 0 0 3px var(--color-river-soft);
   --shadow-selection-ring: var(--shadow-focus);
   --shadow-success-ring: 0 0 0 3px light-dark(rgb(71 115 93 / 14%), rgb(121 201 158 / 22%));
@@ -182,7 +186,7 @@
   --document-tail-space: max(var(--space-8), 28vh);
   --palette-top-offset: min(13vh, 108px);
 
-  --text-xs: 11px;
+  --text-xs: 12px;
   --text-sm: 13px;
   --text-md: 14px;
   --text-lg: 16px;

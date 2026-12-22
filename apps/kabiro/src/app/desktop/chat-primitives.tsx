@@ -1,6 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createStickToBottom } from "@ui-sdk/core";
-import { type Accessor, createSignal, onCleanup, Show, untrack, useContext } from "solid-js";
+import { type Accessor, createSignal, For, onCleanup, Show, untrack, useContext } from "solid-js";
 import type { TicketDeliverySummary } from "../../coding/delivery/contracts";
 import { insertDictatedText } from "../../integrations/voice/voice-input";
 import { attachmentText, replaceAttachmentText } from "../../planning/attachments/composer";
@@ -16,11 +15,12 @@ import {
   MentionContext,
   resizeComposer,
 } from "../ui/client";
-import { IconBox, type IconName } from "../ui/icon";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
+import { Icon, IconBox, type IconName } from "../ui/icon";
 import { Textarea } from "../ui/input";
 
 export const STOP_PILL_CLASS =
-  "agent-control inline-flex items-center justify-center gap-1 h-7 min-h-7 flex-none rounded-pill border border-line-subtle bg-subpane px-2 text-xs text-ink-muted cursor-pointer transition-colors hover:border-line-danger hover:bg-danger-surface hover:text-danger [&>svg]:size-3 max-[760px]:min-w-11 max-[760px]:min-h-11 pointer-coarse:min-w-11 pointer-coarse:min-h-11";
+  "agent-control glass-lift inline-flex items-center justify-center gap-1 min-w-[var(--control-height)] h-[var(--control-height)] flex-none rounded-pill border border-line-default bg-chrome [background-image:var(--glass-sheen)] shadow-control px-2 text-xs text-ink cursor-pointer transition-colors hover:border-line-danger hover:bg-danger-surface hover:text-danger [&>svg]:size-3.5 max-[760px]:min-w-11 max-[760px]:min-h-11 pointer-coarse:min-w-11 pointer-coarse:min-h-11";
 
 const draftListeners = new Set<() => void>();
 export function clearDraftText(scopeKey: string) {
@@ -70,16 +70,60 @@ export const ComposerShell = (props: { class?: string | undefined; children: JSX
   </div>
 );
 
-export const ChatWorkingBubble = (props: { label: string; ariaLabel?: string | undefined }) => (
-  <div
-    class="agent-message assistant is-working-bubble inline-flex items-center gap-2 self-start mt-2 first:mt-0 px-1 py-0.5 text-xs"
-    role="status"
-    aria-label={props.ariaLabel}
-    aria-busy="true"
-  >
-    <span class="chat-working-label text-shimmer font-medium">{props.label}</span>
-  </div>
-);
+export const ChatWorkingBubble = (props: {
+  label: string;
+  ariaLabel?: string | undefined;
+  steps?: readonly string[] | undefined;
+}) => {
+  const hasSteps = () => (props.steps?.length ?? 0) > 0;
+  return (
+    <div
+      class="agent-message assistant is-working-bubble mt-2 first:mt-0 flex min-h-7 w-full flex-col self-start px-1 py-0.5 text-sm select-none"
+      role="status"
+      aria-label={props.ariaLabel}
+      aria-busy="true"
+    >
+      <Show
+        when={hasSteps()}
+        fallback={
+          <span class="chat-working-label text-shimmer inline-flex items-center gap-1.5 font-medium">
+            {props.label}
+          </span>
+        }
+      >
+        <Collapsible class="group/thinking min-w-0">
+          <CollapsibleTrigger class="inline-flex min-h-6 cursor-pointer items-center gap-1.5 rounded-xs border-0 bg-transparent px-1 py-0.5 text-left text-xs font-medium text-ink-muted hover:bg-row-hover hover:text-ink [&_svg]:size-3 [&_svg]:flex-none [&_svg]:-rotate-90 [&_svg]:transition-transform group-data-[open]/thinking:[&_svg]:rotate-0">
+            <Icon name="chevron" />
+            <span class="chat-working-label text-shimmer font-medium">{props.label}</span>
+          </CollapsibleTrigger>
+          <CollapsiblePanel class="mt-1 ml-3.5 border-l border-line-subtle pl-2.5">
+            <ul class="m-0 grid list-none gap-1 p-0">
+              <For
+                each={(props.steps ?? []).map((text, idx) => ({ key: `${idx}:${text}`, text }))}
+                keyed={(item) => item.key}
+              >
+                {(step, i) => (
+                  <li class="flex items-center gap-1.5 font-mono text-xs text-ink-muted">
+                    <span
+                      class={[
+                        "size-1.5 flex-none rounded-full",
+                        i() === (props.steps?.length ?? 1) - 1
+                          ? "bg-river-deep animate-pulse motion-reduce:animate-none"
+                          : "bg-success",
+                      ]}
+                      aria-hidden="true"
+                    />
+                    <span class="min-w-0 truncate">{step().text}</span>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </CollapsiblePanel>
+        </Collapsible>
+      </Show>
+    </div>
+  );
+};
 
 export const ChatEmptyState = (props: {
   icon?: IconName | undefined;
@@ -104,6 +148,7 @@ export const ChatEmptyState = (props: {
 
 export function ChatScrollViewport(props: {
   resetKey: string;
+  scrollSignal?: Accessor<number> | undefined;
   ariaLive?: "polite" | "off" | undefined;
   class?: string | undefined;
   children: JSX.Element;
@@ -112,6 +157,10 @@ export function ChatScrollViewport(props: {
     void props.resetKey;
     return true;
   });
+  const [unseen, setUnseen] = createSignal(() => {
+    void props.resetKey;
+    return false;
+  });
   let scroller:
     | { scrollToBottom: (behavior?: ScrollBehavior) => void; dispose: () => void }
     | undefined;
@@ -119,45 +168,142 @@ export function ChatScrollViewport(props: {
     scroller?.dispose();
     scroller = undefined;
   });
+  createChangeEffect(
+    () => props.scrollSignal?.() ?? 0,
+    (sig) => {
+      if (sig > 0) scroller?.scrollToBottom("smooth");
+    },
+    { defer: true },
+  );
   return (
     <div class="relative flex min-h-0 flex-1 flex-col">
       <Show when={props.resetKey || "default"} keyed>
         {(_k) => (
           <div
             class={[
-              "agent-messages conversation-history flex min-h-0 flex-1 flex-col gap-0.5 overflow-auto overflow-x-hidden overscroll-y-contain pt-2.5 px-2.5 pb-3.5 [scrollbar-gutter:stable] [scrollbar-width:thin] [scrollbar-color:var(--line-strong)_transparent]",
+              "agent-messages conversation-history flex min-h-0 flex-1 flex-col gap-1 overflow-auto overflow-x-hidden overscroll-y-contain pt-3 px-3.5 pb-4 [scrollbar-gutter:stable] [scrollbar-width:thin] [scrollbar-color:var(--line-strong)_transparent]",
               props.class,
             ]}
             aria-live={props.ariaLive}
             ref={(el) => {
               scroller?.dispose();
-              const stick = createStickToBottom({
-                threshold: 24,
-                initial: true,
-                onChange: (s) => setAtBottom(s.following || s.atBottom),
-              });
-              const dispose = stick.connect(el);
-              stick.scrollToBottom({ behavior: "instant" });
+              el.style.setProperty("overflow-anchor", "none");
+              const THRESHOLD = 36;
+              let following = true;
+              let touchStartY = 0;
+              let lastTop = 0;
+              let lastHeight = 0;
+              let programmatic = false;
+              let rafID: number | undefined;
+              const distance = () => el.scrollHeight - el.clientHeight - el.scrollTop;
+              const syncState = () => {
+                const nearBottom = distance() <= THRESHOLD;
+                if (nearBottom) {
+                  following = true;
+                  setUnseen(false);
+                }
+                setAtBottom(following || nearBottom);
+              };
+              const stickToEnd = (behavior: ScrollBehavior = "instant") => {
+                const top = Math.max(0, el.scrollHeight - el.clientHeight);
+                programmatic = true;
+                if (behavior === "smooth") el.scrollTo({ top, behavior });
+                else el.scrollTop = top;
+                lastTop = el.scrollTop;
+                lastHeight = el.scrollHeight;
+                setAtBottom(true);
+                setUnseen(false);
+                queueMicrotask(() => {
+                  programmatic = false;
+                });
+              };
+              const scheduleFollow = () => {
+                if (rafID !== undefined) return;
+                rafID = requestAnimationFrame(() => {
+                  rafID = undefined;
+                  if (following) stickToEnd("instant");
+                  else if (distance() > THRESHOLD) {
+                    setAtBottom(false);
+                    setUnseen(true);
+                  }
+                  lastHeight = el.scrollHeight;
+                });
+              };
+              const onWheel = (e: WheelEvent) => {
+                if (e.deltaY < 0 && el.scrollHeight > el.clientHeight) {
+                  following = false;
+                  syncState();
+                }
+              };
+              const onTouchStart = (e: TouchEvent) => {
+                touchStartY = e.touches[0]?.clientY ?? 0;
+              };
+              const onTouchMove = (e: TouchEvent) => {
+                const y = e.touches[0]?.clientY ?? touchStartY;
+                if (y > touchStartY + 6 && el.scrollHeight > el.clientHeight) {
+                  following = false;
+                  syncState();
+                }
+              };
+              const onKeyDown = (e: KeyboardEvent) => {
+                if (
+                  ["ArrowUp", "PageUp", "Home"].includes(e.key) &&
+                  el.scrollHeight > el.clientHeight
+                ) {
+                  following = false;
+                  syncState();
+                }
+              };
+              const onScroll = () => {
+                const curTop = el.scrollTop;
+                const shrank = el.scrollHeight < lastHeight;
+                if (!programmatic && !shrank && curTop < lastTop - 2 && distance() > THRESHOLD)
+                  following = false;
+                lastTop = curTop;
+                lastHeight = el.scrollHeight;
+                syncState();
+              };
+              const ro = new ResizeObserver(scheduleFollow);
+              ro.observe(el);
+              const inner = el.firstElementChild;
+              if (inner) ro.observe(inner);
+              el.addEventListener("wheel", onWheel, { passive: true });
+              el.addEventListener("touchstart", onTouchStart, { passive: true });
+              el.addEventListener("touchmove", onTouchMove, { passive: true });
+              el.addEventListener("keydown", onKeyDown);
+              el.addEventListener("scroll", onScroll, { passive: true });
+              stickToEnd("instant");
               scroller = {
                 scrollToBottom(behavior: ScrollBehavior = "smooth") {
-                  setAtBottom(true);
-                  stick.scrollToBottom({ behavior });
+                  following = true;
+                  stickToEnd(behavior);
                 },
-                dispose,
+                dispose() {
+                  if (rafID !== undefined) cancelAnimationFrame(rafID);
+                  ro.disconnect();
+                  el.removeEventListener("wheel", onWheel);
+                  el.removeEventListener("touchstart", onTouchStart);
+                  el.removeEventListener("touchmove", onTouchMove);
+                  el.removeEventListener("keydown", onKeyDown);
+                  el.removeEventListener("scroll", onScroll);
+                },
               };
             }}
           >
-            {props.children}
+            <div class="flex min-w-0 flex-1 flex-col gap-1">{props.children}</div>
           </div>
         )}
       </Show>
       <Show when={!atBottom()}>
         <button
           type="button"
-          class="chat-scroll-bottom-fab absolute right-3 bottom-2.5 z-[3] inline-flex items-center justify-center min-w-8 h-8 max-[760px]:min-w-11 max-[760px]:h-11 pointer-coarse:min-w-11 pointer-coarse:h-11 px-2 rounded-pill border border-glass-border-strong bg-popover [backdrop-filter:var(--backdrop-chrome)] text-ink shadow-control cursor-pointer transition-colors hover:border-line-accent hover:bg-chrome-hover active:scale-95"
+          class="chat-scroll-bottom-fab glass-lift absolute right-3 bottom-3 z-[3] inline-flex items-center justify-center gap-1.5 min-w-8 h-8 max-[760px]:min-w-11 max-[760px]:h-11 pointer-coarse:min-w-11 pointer-coarse:h-11 px-2.5 rounded-pill border border-glass-border-strong bg-popover [backdrop-filter:var(--backdrop-chrome)] text-xs font-medium text-ink shadow-control cursor-pointer hover:border-line-accent hover:bg-chrome-hover"
           aria-label={t("desktop.scrollToBottomAria")}
           onClick={() => scroller?.scrollToBottom("smooth")}
         >
+          <Show when={unseen()}>
+            <span class="size-1.5 rounded-full bg-river-deep" aria-hidden="true" />
+          </Show>
           <IconBox name="arrow-left" class="text-ink-muted [&_svg]:size-3.5 [&_svg]:-rotate-90" />
         </button>
       </Show>

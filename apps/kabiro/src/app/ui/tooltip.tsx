@@ -6,6 +6,7 @@ type ActiveTooltip = {
   readonly element: HTMLElement;
   readonly anchor: HTMLElement | VirtualAnchor;
   readonly pointer: boolean;
+  readonly side: "top" | "bottom" | "right" | "left";
   readonly text: string;
   readonly shortcuts: readonly string[];
   readonly instant: boolean;
@@ -70,12 +71,26 @@ export function SmartTooltipHost() {
     const rect = text ? element.getBoundingClientRect() : undefined;
     if (!text || !rect || (!rect.width && !rect.height)) return hide();
     const pointer = element.getAttribute("data-tip-anchor") === "pointer";
+    const explicitSide = element.getAttribute("data-tip-side");
+    const onLeftRail = Boolean(element.closest(".top-dock-bar")) && window.innerWidth > 640;
+    const side =
+      explicitSide === "top" ||
+      explicitSide === "bottom" ||
+      explicitSide === "left" ||
+      explicitSide === "right"
+        ? explicitSide
+        : onLeftRail
+          ? "right"
+          : pointer
+            ? "top"
+            : "bottom";
     shownAt = { top: rect.top, left: rect.left };
     describe(element);
     setActive({
       element,
       anchor: pointer ? pointerAnchor(element, y) : element,
       pointer,
+      side,
       text,
       shortcuts: (element.getAttribute("data-tip-kbd") ?? "")
         .split(",")
@@ -176,8 +191,8 @@ export function SmartTooltipHost() {
           <TooltipContent
             id={tooltipId}
             anchor={tip().anchor}
-            side={tip().pointer ? "top" : "bottom"}
-            sideOffset={tip().pointer ? 14 : 8}
+            side={tip().side}
+            sideOffset={tip().side === "right" ? 10 : tip().pointer ? 14 : 8}
             collisionPadding={8}
             data-instant={tip().instant ? "true" : "false"}
             class="kabiro-smart-tooltip pointer-events-none z-[calc(var(--layer-modal)+40)] inline-flex max-w-[min(280px,calc(100vw-var(--space-4)))] select-none items-center gap-1.5 whitespace-nowrap rounded-sm border border-glass-border-strong bg-[var(--material-tooltip)] [background-image:var(--glass-sheen)] px-2 py-1 font-sans text-xs font-medium leading-[1.3] text-ink shadow-float [backdrop-filter:var(--backdrop-popover)] data-[instant=false]:animate-[glass-materialize_130ms_var(--ease-enter)] data-[side=bottom]:origin-top data-[side=top]:origin-bottom motion-reduce:animate-none"

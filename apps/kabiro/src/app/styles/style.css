@@ -204,7 +204,7 @@
     @apply relative isolate overflow-x-clip bg-[var(--color-paper-cool)] text-ink;
     &[data-space] {
       --top-dock-height: 44px;
-      @apply flex h-dvh min-h-0 w-full flex-col items-stretch gap-[var(--desktop-gutter)] overflow-clip max-[640px]:[--top-dock-height:40px];
+      @apply flex h-dvh min-h-0 w-full flex-row items-stretch gap-[var(--desktop-gutter)] overflow-clip max-[640px]:flex-col max-[640px]:[--top-dock-height:40px];
       padding: calc(var(--desktop-gutter) + env(safe-area-inset-top, 0))
         calc(var(--desktop-gutter) + env(safe-area-inset-right, 0))
         calc(var(--desktop-gutter) + env(safe-area-inset-bottom, 0))
@@ -298,6 +298,20 @@ main.loading[data-background] {
   @apply pointer-events-none invisible fixed inset-[4rem_1rem_1rem_1rem] -z-10 h-auto w-auto animate-none opacity-0;
 }
 
+/* Native IDE Git gutter indicators in Monaco left margin */
+.monaco-editor .ide-gutter-added {
+  border-left: 2.5px solid var(--color-success);
+  margin-left: 4px;
+}
+.monaco-editor .ide-gutter-modified {
+  border-left: 2.5px solid var(--color-warning);
+  margin-left: 4px;
+}
+.monaco-editor .ide-gutter-deleted {
+  border-left: 2.5px solid var(--color-danger);
+  margin-left: 4px;
+}
+
 :is(.kabiro-desktop, .loading, .signin) {
   &::before,
   &::after {
@@ -372,35 +386,6 @@ main.loading[data-background] {
         > .workspace-action-bar {
           @apply w-full flex-[1_0_100%];
         }
-      }
-    }
-  }
-
-  .home-brain-dump {
-    .attachment-insert {
-      @apply grid w-full min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-1.5 gap-y-0 py-0;
-    }
-    &:is([data-multiline="true"], :has(.attachment-file)) .attachment-insert {
-      @apply items-end;
-    }
-    &:has(.attachment-file) .attachment-insert {
-      @apply gap-y-1.5;
-    }
-    .attachment-files {
-      @apply col-span-full row-start-1 [&:not(:has(.attachment-file))]:hidden;
-    }
-    .attachment-toolbar {
-      @apply col-start-1 row-start-1 inline-flex items-center gap-1;
-    }
-    .attachment-text-entry {
-      @apply col-start-2 row-start-1 min-w-0;
-    }
-    &:has(.attachment-file) {
-      .attachment-toolbar {
-        @apply row-start-2;
-      }
-      .attachment-text-entry {
-        @apply row-start-2;
       }
     }
   }

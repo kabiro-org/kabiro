@@ -37,7 +37,7 @@ import { StudioFocusChip } from "./studio-focus-chip";
 const CODING_MODE_TRIGGER =
   "inline-flex h-7 min-h-7 flex-none cursor-pointer items-center gap-1 rounded-xs border border-transparent bg-transparent px-2 text-xs font-medium text-ink transition-colors hover:border-line-subtle hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] data-[open]:border-line-subtle data-[open]:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus [&_svg]:size-3 [&_svg]:text-ink-faint";
 const LABELED_SUBMIT_CLASS =
-  "composer-submit inline-flex h-7 min-h-7 flex-none cursor-pointer items-center justify-center gap-1 rounded-pill border-0 bg-river-deep [background-image:var(--material-primary-sheen)] px-2.5 font-sans text-xs font-medium text-ink-inverse shadow-none transition-[background-color,filter,transform] duration-150 ease-standard hover:not-disabled:[background-image:var(--material-primary-sheen-hover)] hover:not-disabled:brightness-95 active:not-disabled:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40 [&_svg]:size-3";
+  "composer-submit primary-button glass-lift inline-flex h-[var(--control-height)] min-h-[var(--control-height)] flex-none cursor-pointer items-center justify-center gap-1 rounded-pill px-3 font-sans text-xs font-medium text-ink-inverse disabled:cursor-not-allowed disabled:opacity-40 [&_svg]:size-3.5";
 const SHELL_EXTRA =
   "gap-0 [&:not(:has(>.assistant-context-row>*,>:not(.assistant-context-row)))]:hidden";
 
@@ -81,6 +81,11 @@ export function AssistantComposer(props: {
   } = useDesktopShell();
 
   const [textareaEl, setTextareaEl] = createSignal<HTMLTextAreaElement | undefined>();
+  const [skippedEntryID, setSkippedEntryID] = createSignal<string | undefined>();
+  const effectiveReply = () => {
+    const r = props.activeReply;
+    return r && r.entryID !== skippedEntryID() ? r : undefined;
+  };
   const isCoding = () => Boolean(props.coding);
   const isBuild = () => !isCoding() && presentation.conversationMode() === "build";
   const threadChange = () => presentation.threadChange();
@@ -163,7 +168,7 @@ export function AssistantComposer(props: {
   }
 
   function submitPlan(rawText: string) {
-    const reply = props.activeReply;
+    const reply = effectiveReply();
     if (reply) {
       if (!browserOnline() || (!rawText && !reply.selectedOptionIds.length)) return;
       clearThreadInput();
@@ -174,6 +179,7 @@ export function AssistantComposer(props: {
       });
     }
     if (!rawText || !browserOnline() || assistantPending() || assistantContextLoading()) return;
+    setSkippedEntryID(undefined);
     void commands.conversation.sendProjectMessage(rawText, undefined, undefined, () =>
       clearThreadInput(rawText),
     );
@@ -246,7 +252,7 @@ export function AssistantComposer(props: {
           ? "desktop.placeholderBuildFailed"
           : "desktop.placeholderBuildDefault",
       );
-    const reply = props.activeReply;
+    const reply = effectiveReply();
     if (!reply) return presentation.conversationPlaceholder();
     return reply.question.type === "free-text"
       ? reply.question.placeholder || t("desktop.writeYourAnswerPlaceholder")
@@ -276,14 +282,14 @@ export function AssistantComposer(props: {
   const threadSubmit = () => {
     if (!isBuild())
       return {
-        show: true,
+        show: !assistantPending(),
         cls: COMPOSER_PRIMARY_BUTTON_CLASS,
         icon: "send" as const,
         aria: t("desktop.sendMessage"),
         tip: t("desktop.sendMessage"),
         tipKbd: "Enter" as string | undefined,
         title: undefined as string | undefined,
-        disabled: inputDisabled() || !browserOnline(),
+        disabled: inputDisabled() || !browserOnline() || (!props.draft.trim() && !effectiveReply()),
         visibleLabel: undefined as string | undefined,
         srLabel: t("common.send"),
       };
@@ -455,6 +461,22 @@ export function AssistantComposer(props: {
             {readOnlyNotice()}
           </p>
         </Show>
+        <Show when={!isBuild() && effectiveReply()}>
+          {(reply) => (
+            <div class="flex items-center justify-between gap-2 border-b border-line-subtle bg-subpane px-3 py-1.5 text-xs text-ink-muted">
+              <span class="min-w-0 truncate">
+                <strong class="font-medium text-ink">{reply().label}</strong>
+              </span>
+              <button
+                type="button"
+                class="flex-none cursor-pointer border-0 bg-transparent px-1.5 py-0.5 text-xs font-medium text-ink-muted hover:text-ink"
+                onClick={() => setSkippedEntryID(reply().entryID)}
+              >
+                {t("common.skip")}
+              </button>
+            </div>
+          )}
+        </Show>
         <Show when={!isBuild() && !assistantTicketID() ? studio.activeStudioFocus() : undefined}>
           {(focus) => (
             <div class="flex items-center gap-1.5 border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-window)_42%,transparent)] px-3 py-1.5">
@@ -495,7 +517,7 @@ export function AssistantComposer(props: {
                   <ChatInput
                     class={isCoding() ? "text-sm" : undefined}
                     ariaLabel={t(
-                      !isCoding() && props.activeReply
+                      !isCoding() && effectiveReply()
                         ? "common.chatCustomAnswerAria"
                         : "desktop.messageConversationAria",
                     )}

@@ -117,9 +117,9 @@ export function setThemePreference(preference: ThemePreference): void {
 }
 
 const GLASS_LIFT_SELECTOR =
-  '.glass-lift, [data-glass-interactive="lift"], .primary-button, .quiet-button, .danger-button, .lane-add-ticket';
+  '.glass-lift, [data-glass-interactive="lift"], .primary-button, .quiet-button, .danger-button, .lane-add-ticket, .dock-app-item, .kabiro-island-shell[data-island-mode="idle"]:not(:focus-within)';
 const GLASS_SHEEN_SELECTOR =
-  '[data-glass-interactive="sheen"], .top-dock-pill, .ticket-card, .epic-stack, .home-brain-dump';
+  '[data-glass-interactive="sheen"], .top-dock-pill, .ticket-card, .epic-stack, .kabiro-island-shell, .kabiro-island-pulse, .user-bubble-surface, .spec-proposal-card, .conversation-question';
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 const softCurve = (n: number) => (n === 0 ? 0 : Math.sign(n) * Math.abs(n) ** 0.85);
 const isGlassDisabled = (el: HTMLElement) =>
@@ -165,14 +165,14 @@ export function attachGlassMotionListener(doc: Document = document): () => void 
     if (!lift) return;
     const nx = clamp((event.clientX - (r.left + r.width / 2)) / (r.width / 2), -1, 1);
     const ny = clamp((event.clientY - (r.top + r.height / 2)) / (r.height / 2), -1, 1);
-    const maxTilt = r.width > 140 ? 2.2 : 3.6;
+    const maxTilt = r.width > 360 ? 1.1 : r.width > 140 ? 2.2 : 3.6;
     el.style.setProperty(
       "--glass-mx",
-      `${Number((softCurve(nx) * 2 * (r.width > 120 ? 0.75 : 1)).toFixed(2))}px`,
+      `${Number((softCurve(nx) * 2 * (r.width > 360 ? 1.25 : r.width > 120 ? 0.75 : 1)).toFixed(2))}px`,
     );
     el.style.setProperty(
       "--glass-my",
-      `${Number((softCurve(ny) * 2 * (r.height > 64 ? 0.65 : 0.85)).toFixed(2))}px`,
+      `${Number((softCurve(ny) * 2 * (r.width > 360 ? 0.9 : r.height > 64 ? 0.65 : 0.85)).toFixed(2))}px`,
     );
     el.style.setProperty("--glass-rx", `${Number((-softCurve(ny) * maxTilt).toFixed(2))}deg`);
     el.style.setProperty("--glass-ry", `${Number((softCurve(nx) * maxTilt).toFixed(2))}deg`);

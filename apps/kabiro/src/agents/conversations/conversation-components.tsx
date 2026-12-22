@@ -12,7 +12,6 @@ import { Checkbox } from "../../app/ui/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
 import { Icon } from "../../app/ui/icon";
 import { markdownHTML } from "../../planning/editor/client";
-import { ticketReference } from "../../planning/projects/contracts";
 import type { AgentMessage } from "../agent/contracts";
 import {
   activeActivity,
@@ -44,16 +43,10 @@ const NAV_CLS =
   "p-1 border-transparent rounded-xs bg-transparent shadow-none text-xs translate-none hover:not-disabled:bg-accent max-[760px]:min-h-11 pointer-coarse:min-h-11";
 const OPTION_TEXT_CLS =
   "[&_strong]:text-sm [&_strong]:font-medium [&_small]:text-ink-muted [&_small]:font-sans [&_small]:text-xs [&_small]:font-normal [&_small]:leading-[1.4] [&_small]:tracking-normal [&_small]:normal-case";
-const INTERVIEW_OPTIONS_CLS = `interview-options grid min-w-0 -mx-3 mt-1 mb-0 p-0 border-0 border-t border-line-subtle/80 divide-y divide-line-subtle/75 gap-0 [&>label]:grid [&>label]:grid-cols-[auto_minmax(0,1fr)] [&>label]:items-start [&>label]:gap-2 [&>label]:py-2 [&>label]:px-3 [&>label]:border-0 [&>label]:rounded-none [&>label]:bg-transparent [&>label]:cursor-pointer [&>label]:transition-colors [&>label]:duration-[var(--duration-fast)] [&>label:hover]:bg-river-soft/45 [&>label]:font-[inherit] [&>label]:tracking-normal [&>label]:normal-case max-[760px]:[&>label]:min-w-11 max-[760px]:[&>label]:min-h-11 pointer-coarse:[&>label]:min-w-11 pointer-coarse:[&>label]:min-h-11 [&_input]:size-[0.9rem] [&_input]:mt-0.5 [&_input]:mb-0 [&_input]:mx-0 [&_input]:p-0 [&_input]:accent-river-deep [&>label>span]:grid [&>label>span]:gap-0.5 [&>label>span]:text-sm ${OPTION_TEXT_CLS}`;
+const INTERVIEW_OPTIONS_CLS = `interview-options grid min-w-0 -mx-3.5 mt-1 mb-0 p-0 border-0 border-t border-line-subtle/80 divide-y divide-line-subtle/75 gap-0 [&>label]:grid [&>label]:grid-cols-[auto_minmax(0,1fr)] [&>label]:items-start [&>label]:gap-2 [&>label]:py-2.5 [&>label]:px-3.5 [&>label]:border-0 [&>label]:rounded-none [&>label]:bg-transparent [&>label]:cursor-pointer [&>label]:transition-colors [&>label]:duration-[var(--duration-fast)] [&>label:hover]:bg-river-soft/45 [&>label]:font-[inherit] [&>label]:tracking-normal [&>label]:normal-case max-[760px]:[&>label]:min-w-11 max-[760px]:[&>label]:min-h-11 pointer-coarse:[&>label]:min-w-11 pointer-coarse:[&>label]:min-h-11 [&_input]:size-[0.9rem] [&_input]:mt-0.5 [&_input]:mb-0 [&_input]:mx-0 [&_input]:p-0 [&_input]:accent-river-deep [&>label>span]:grid [&>label>span]:gap-0.5 [&>label>span]:text-sm ${OPTION_TEXT_CLS}`;
 const CARD_BASE =
-  "agent-message assistant group/msg relative min-w-0 shrink-0 grid box-border max-w-[90%] self-start first:mt-0 px-3 text-ink animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none";
-const PANEL_CLS = `${CARD_BASE} w-[90%] gap-1.5 py-2.5 border border-line-subtle rounded-[14px_14px_14px_4px] bg-subpane transition-[border-color] duration-[var(--duration-fast)] ease-standard hover:border-line-default`;
-const CTA_BASE =
-  "inline-flex cursor-pointer items-center gap-1 rounded-pill px-2.5 py-1 font-sans text-xs font-semibold leading-[1.3] transition-[background-color,color,border-color] duration-[var(--duration-fast)] ease-standard max-[760px]:min-h-10 pointer-coarse:min-h-10 border";
-const CTA_ACCENT =
-  "border-line-accent bg-accent text-river-deep hover:not-disabled:bg-river-deep hover:not-disabled:text-ink-inverse";
-const CTA_MUTED =
-  "border-line-subtle bg-transparent text-ink hover:border-line-accent hover:bg-accent hover:text-river-deep";
+  "agent-message assistant group/msg relative min-w-0 shrink-0 grid box-border max-w-full self-start first:mt-0 px-3.5 text-ink animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none";
+const PANEL_CLS = `${CARD_BASE} w-full gap-2 py-3 border border-glass-border-strong rounded-md bg-chrome [background-image:var(--glass-sheen)] shadow-card transition-[border-color,box-shadow] duration-[var(--duration-fast)] ease-standard hover:border-line-accent hover:shadow-card-hover`;
 const COLLAPSIBLE_ERROR_TOOLS = new Set(["glob", "grep", "read", "list", "search"]);
 const PULSE_CLS =
   "bg-river-deep shadow-[var(--shadow-accent-ring)] animate-[activity-pulse_var(--duration-activity)_var(--ease-standard)_infinite] motion-reduce:animate-none";
@@ -70,19 +63,7 @@ const STATUS_KEY = {
   running: "common.chatActivityRunning",
   streaming: "common.chatActivityRunning",
 } as const;
-const GATE_META = {
-  "ready-for-review": [
-    "bg-success shadow-[var(--shadow-success-ring)]",
-    "common.chatGateReadyForReview",
-    "common.chatGateActionReview",
-    true,
-  ],
-  "needs-reply": ["bg-warning", "common.chatGateNeedsReply", "common.chatGateActionReply", true],
-  blocked: ["bg-danger", "common.chatGateBlocked", "common.openTicket", false],
-  delivered: ["bg-success", "common.chatGateDelivered", "common.openTicket", false],
-} as const;
 
-type WorkerBroadcastGate = keyof typeof GATE_META;
 type QuickAnswer = { selectedOptionIds: string[]; customText: string };
 type CardProps = {
   entry: ConversationEntry;
@@ -101,8 +82,6 @@ type CardProps = {
   requirementVisible: boolean;
   createdTicketId?: string | undefined;
   onReviewRequirements(): void;
-  resolveTicketTitle?: ((ticketId: string) => string | undefined) | undefined;
-  onOpenBroadcast?: ((ticketId: string, gate: WorkerBroadcastGate) => void) | undefined;
   onCitation(citation: ConversationEntry["citations"][number]): void;
 };
 
@@ -120,15 +99,16 @@ const CtaButton = (p: {
   disabled?: boolean | undefined;
   onClick: () => void;
 }) => (
-  <button
-    type="button"
-    class={[p.class, CTA_BASE, p.accent ? CTA_ACCENT : CTA_MUTED]}
-    disabled={p.disabled}
+  <Button
+    variant={p.accent ? "primary" : "quiet"}
+    size="sm"
+    class={p.class}
+    disabled={Boolean(p.disabled)}
     onClick={p.onClick}
   >
     <span>{p.label}</span>
     <span aria-hidden="true">→</span>
-  </button>
+  </Button>
 );
 
 const OptionLabel = (p: { label: string; description?: string }) => (
@@ -380,7 +360,7 @@ function MultiSelectForm(props: {
       <div class="interview-answer-actions flex flex-wrap items-center gap-2">
         <button
           type="submit"
-          class="agent-control primary ms-auto inline-flex h-8 items-center justify-center gap-1.5 px-2 border border-transparent rounded-xs text-ink-inverse bg-river-deep text-sm max-[760px]:min-w-11 max-[760px]:min-h-11 pointer-coarse:min-w-11 pointer-coarse:min-h-11"
+          class="agent-control primary primary-button glass-lift ms-auto inline-flex h-8 items-center justify-center gap-1.5 px-3 rounded-pill text-ink-inverse text-xs font-medium max-[760px]:min-w-11 max-[760px]:min-h-11 pointer-coarse:min-w-11 pointer-coarse:min-h-11"
           disabled={props.pending || selected().length === 0}
         >
           {t("common.chatSendAnswer")}
@@ -388,40 +368,6 @@ function MultiSelectForm(props: {
       </div>
     </form>
   );
-}
-
-function parseBroadcast(props: CardProps) {
-  const wb = asRecord(props.entry.payload["workerBroadcast"]);
-  const [ticketId, gate] = [trimStr(wb?.["ticketId"]), wb?.["gate"]];
-  if (!ticketId || typeof gate !== "string" || !(gate in GATE_META)) return undefined;
-  const raw = props.entry.body.trim();
-  const sep = raw.indexOf(": ");
-  const title =
-    props.resolveTicketTitle?.(ticketId)?.trim() ||
-    (sep > 0 ? raw.slice(0, sep).trim() : raw) ||
-    ticketReference(ticketId);
-  const summary = trimStr(wb?.["summary"]) || (sep > 0 ? raw.slice(sep + 2).trim() : "");
-  const [dot, labelKey, actionKey, accent] = GATE_META[gate as WorkerBroadcastGate];
-  const open = props.onOpenBroadcast;
-  return {
-    proposal: false,
-    epic: false,
-    gate: gate as WorkerBroadcastGate,
-    dot,
-    badge: t(labelKey),
-    tag: ticketReference(ticketId),
-    title,
-    summary: summary && summary.toLowerCase() !== title.toLowerCase() ? summary : undefined,
-    noteHTML: "",
-    bodyHTML: "",
-    cta: open && {
-      cls: "worker-broadcast-cta",
-      accent,
-      disabled: false,
-      label: t(actionKey),
-      onClick: () => open(ticketId, gate as WorkerBroadcastGate),
-    },
-  };
 }
 
 function parseProposal(props: CardProps) {
@@ -477,7 +423,7 @@ export function ConversationEntryCard(props: CardProps) {
   const question = createMemo(() =>
     props.entry.kind === "question" ? conversationQuestion(props.entry) : undefined,
   );
-  const panel = createMemo(() => parseBroadcast(props) ?? parseProposal(props));
+  const panel = createMemo(() => parseProposal(props));
   const actionCitation = createMemo(() =>
     props.entry.payload["kabiroAction"]
       ? props.entry.citations.find((c) => c.source === "ticket" || c.source === "epic")
@@ -537,13 +483,10 @@ export function ConversationEntryCard(props: CardProps) {
               tabindex="-1"
               title={clock() || undefined}
             >
-              <Show when={c().proposal}>
-                <MessageCopy text={props.entry.body} scope={props.entry.id} />
-              </Show>
               <header class="spec-proposal-top flex flex-wrap items-center gap-y-0.5 gap-x-2">
                 <span
                   class={[
-                    "inline-flex items-center gap-1.5 font-sans text-[11px] font-medium leading-[1.2] whitespace-nowrap [&>svg]:size-3 [&>svg]:flex-none",
+                    "inline-flex items-center gap-1.5 font-sans text-xs font-semibold leading-[1.2] whitespace-nowrap [&>svg]:size-3.5 [&>svg]:flex-none",
                     c().proposal ? "spec-proposal-badge text-river-deep" : "text-ink-muted",
                   ]}
                   data-kind={c().proposal ? (c().epic ? "epic" : "spec") : undefined}
@@ -565,15 +508,15 @@ export function ConversationEntryCard(props: CardProps) {
                   <span
                     class={
                       c().proposal
-                        ? "spec-proposal-count text-ink-faint font-sans text-[11px] font-medium whitespace-nowrap"
-                        : "font-mono text-[10.5px] font-semibold text-river-deep"
+                        ? "spec-proposal-count text-ink-faint font-sans text-xs font-medium whitespace-nowrap"
+                        : "font-mono text-xs font-semibold text-river-deep"
                     }
                   >
                     {c().tag}
                   </span>
                 </Show>
                 <Show when={c().title}>
-                  <h3 class="spec-proposal-title flex-[1_1_100%] mt-0.5 mb-0 mx-0 text-ink font-sans text-sm font-semibold leading-[1.35] [overflow-wrap:anywhere]">
+                  <h3 class="spec-proposal-title flex-[1_1_100%] mt-0.5 mb-0 mx-0 text-ink font-sans text-md font-semibold leading-[1.35] [overflow-wrap:anywhere]">
                     {c().title}
                   </h3>
                 </Show>
@@ -586,14 +529,14 @@ export function ConversationEntryCard(props: CardProps) {
                   </Show>
                 }
               >
-                <p class="spec-proposal-summary m-0 text-ink-muted text-xs leading-[1.5] [overflow-wrap:anywhere] line-clamp-3">
+                <p class="spec-proposal-summary m-0 text-ink-muted text-sm leading-[1.55] [overflow-wrap:anywhere] line-clamp-3">
                   <InlineCodeText text={c().summary ?? ""} />
                 </p>
               </Show>
-              <footer class="spec-proposal-footer flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle/80 pt-1.5">
+              <footer class="spec-proposal-footer flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle/80 pt-2">
                 <div class="spec-proposal-meta flex flex-wrap items-center gap-2">
                   <Show when={c().proposal && props.requirementApproved}>
-                    <span class="approved inline-flex items-center py-0.5 px-2 rounded-pill text-success bg-success-soft font-sans text-[11px] font-semibold leading-[1.3]">
+                    <span class="approved inline-flex items-center py-0.5 px-2 rounded-pill text-success bg-success-soft font-sans text-xs font-semibold leading-[1.3]">
                       {t("common.chatApproved")}
                     </span>
                   </Show>
@@ -602,12 +545,15 @@ export function ConversationEntryCard(props: CardProps) {
                       c().proposal && props.entry.requirementRevisionId && !props.requirementCurrent
                     }
                   >
-                    <small class="spec-proposal-superseded text-ink-faint font-sans text-[11px] font-medium tracking-normal normal-case">
+                    <small class="spec-proposal-superseded text-ink-faint font-sans text-xs font-medium tracking-normal normal-case">
                       {t("common.chatSupersededRevision")}
                     </small>
                   </Show>
+                  <Show when={c().proposal}>
+                    <MessageCopy text={props.entry.body} scope={props.entry.id} />
+                  </Show>
                   <Show when={clock()} fallback={!c().proposal ? <span /> : undefined}>
-                    <time class="font-sans text-[10px] tabular-nums text-ink-faint/80">
+                    <time class="font-sans text-xs tabular-nums text-ink-faint/80 select-none">
                       {clock()}
                     </time>
                   </Show>
@@ -641,10 +587,10 @@ export function ConversationEntryCard(props: CardProps) {
               <article
                 class={[
                   CARD_BASE,
-                  "conversation-question gap-1.5 mt-2.5 py-2 border rounded-[16px_16px_16px_4px] bg-subpane",
+                  "conversation-question gap-2 mt-2.5 py-3 border rounded-md bg-chrome [background-image:var(--glass-sheen)] shadow-card",
                   props.answered
-                    ? "is-answered w-fit border-line-subtle [&>p]:m-0 [&>p]:text-ink-muted [&>p]:text-sm [&>p]:leading-[var(--leading-body)] [&>strong]:text-sm [&>strong]:font-semibold [&>strong]:leading-[1.45]"
-                    : "w-[90%] border-line-accent",
+                    ? "is-answered w-full border-glass-border [&>p]:m-0 [&>p]:text-ink-muted [&>p]:text-sm [&>p]:leading-[var(--leading-body)] [&>strong]:text-md [&>strong]:font-semibold [&>strong]:leading-[1.45]"
+                    : "w-full border-line-accent",
                 ]}
                 id={`conversation-entry-${props.entry.id}`}
                 tabindex="-1"
@@ -718,20 +664,26 @@ export function ConversationEntryCard(props: CardProps) {
                           aria-label={t("common.chatAnswerOptionsAria")}
                         >
                           <For each={choices().options} keyed={(o) => o.id}>
-                            {(o) => (
+                            {(o, idx) => (
                               <button
                                 type="button"
-                                class="interview-choice-chip flex items-center justify-between gap-2 w-full py-2 px-3 max-[760px]:min-h-11 pointer-coarse:min-h-11 border-0 rounded-none bg-transparent text-ink text-left cursor-pointer transition-colors duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-river-soft/55 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus last:rounded-b-[14px]"
+                                class="interview-choice-chip flex items-center justify-between gap-2.5 w-full py-2.5 px-3.5 max-[760px]:min-h-11 pointer-coarse:min-h-11 border-0 rounded-none bg-transparent text-ink text-left cursor-pointer transition-colors duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-river-soft/55 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus last:rounded-b-md"
                                 disabled={props.pending}
                                 onClick={() =>
                                   quick()(q(), { selectedOptionIds: [o().id], customText: "" })
                                 }
                               >
+                                <span
+                                  class="inline-grid size-5 flex-none place-items-center rounded-xs border border-line-subtle bg-chrome/60 font-mono text-[11px] font-medium text-ink-faint select-none"
+                                  aria-hidden="true"
+                                >
+                                  {idx() + 1}
+                                </span>
                                 <span class="flex min-w-0 flex-1 flex-col gap-0.5">
                                   <OptionLabel label={o().label} description={o().description} />
                                 </span>
                                 <span
-                                  class="flex-none text-xs text-river-deep/70"
+                                  class="flex-none text-xs text-river-deep/70 select-none"
                                   aria-hidden="true"
                                 >
                                   →
