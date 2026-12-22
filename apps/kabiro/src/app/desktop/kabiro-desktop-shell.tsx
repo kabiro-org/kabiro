@@ -346,24 +346,9 @@ export function KabiroDesktopShell(props: {
           />
           <KabiroToastHost />
           <Show when={!windowState.agentOpen() || windowState.narrowViewport()}>
-            <TopDock
-              variant="rail"
-              onOpenShortcuts={() => setShortcutsOpen(true)}
-              onOpenCommandPalette={() => {
-                windowState.closeMenus();
-                setShortcutsOpen(false);
-                setCommandPaletteOpen(true);
-              }}
-            />
+            <TopDock variant="rail" onOpenShortcuts={() => setShortcutsOpen(true)} />
           </Show>
-          <DesktopStage
-            onOpenShortcuts={() => setShortcutsOpen(true)}
-            onOpenCommandPalette={() => {
-              windowState.closeMenus();
-              setShortcutsOpen(false);
-              setCommandPaletteOpen(true);
-            }}
-          />
+          <DesktopStage onOpenShortcuts={() => setShortcutsOpen(true)} />
           <KabiroIsland />
           <Show when={commandPaletteOpen()}>
             <Loading fallback={null}>

@@ -299,8 +299,7 @@ test("Linear craft interactions: smart warm-up tooltips, keyboard chords, optimi
   await page.getByRole("button", { name: "Home", exact: true }).click();
   await expect(page.getByRole("region", { name: "Ticket board" })).toBeVisible();
 
-  // 5. Natural empty Project Assistant welcome + 3 starters + ⌘K button + Thread Switcher keyboard navigation
-  await expect(page.locator(".dock-command-button")).toBeVisible();
+  // 5. Natural empty Project Assistant welcome + 3 starters + Thread Switcher keyboard navigation
   await page.keyboard.press("ControlOrMeta+j");
   await expect(
     page.getByText("Ask about the project, or describe what you want to build next."),

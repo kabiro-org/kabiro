@@ -288,7 +288,6 @@
   "desktop.codingModePlanHint": "Schreibgeschützte Analyse & Planung",
   "desktop.codingModeShiftTabTip": "Build / Plan wechseln (Shift+Tab)",
   "desktop.codingPlanPlaceholder": "{{ space }}-Änderungen planen…",
-  "desktop.commandPaletteAria": "Schnellsuche & Befehle",
   "desktop.connectModelBeforeImplement": "Verbinde zuerst ein KI-Modell in den Einstellungen",
   "desktop.contributorBuildObservingNotice": "Der Agent baut dieses Ticket — du wirst benachrichtigt, sobald es bereit fürs Review ist.",
   "desktop.customAnswerPlaceholder": "Oder schreibe deine eigene Antwort oder Frage…",

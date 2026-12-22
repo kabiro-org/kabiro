@@ -288,7 +288,6 @@
   "desktop.codingModePlanHint": "Read-only analysis & plan",
   "desktop.codingModeShiftTabTip": "Switch Build / Plan (Shift+Tab)",
   "desktop.codingPlanPlaceholder": "Plan {{ space }} changes…",
-  "desktop.commandPaletteAria": "Quick jump & commands",
   "desktop.connectModelBeforeImplement": "Connect an AI model in Settings before starting a build",
   "desktop.contributorBuildObservingNotice": "Agent is building this ticket — you'll be notified when it's ready for review.",
   "desktop.customAnswerPlaceholder": "Or type your own answer or question…",

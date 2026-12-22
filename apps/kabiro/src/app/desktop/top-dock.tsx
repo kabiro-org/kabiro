@@ -572,7 +572,7 @@ function DockOpenTicketsPopover(props: { horizontal?: boolean | undefined }) {
     <Show when={openPills().length > 0}>
       <Popover open={open()} onOpenChange={setOpen}>
         <PopoverTrigger
-          class={`dock-app-item ${DOCK_FLAT_BTN} relative z-10 inline-grid size-8 min-h-0 flex-none place-items-center rounded-pill p-0 text-ink-muted hover:not-data-[active=true]:text-ink data-[active=true]:bg-accent-strong data-[active=true]:text-river-deep [&_svg]:size-[15px]`}
+          class={`dock-app-item ${DOCK_FLAT_BTN} relative z-10 inline-grid size-8 min-h-0 flex-none place-items-center rounded-pill p-0 text-ink-muted hover:not-data-[active=true]:text-ink data-[active=true]:bg-[color-mix(in_srgb,var(--color-ink)_9%,transparent)] data-[active=true]:text-ink [&_svg]:size-[15px]`}
           aria-label={t("desktop.railOpenTicketsAria")}
           data-active={anyActive() ? "true" : "false"}
           data-tip={t("desktop.railOpenTicketsTip", { count: openPills().length })}
@@ -682,7 +682,6 @@ function DockOpenTicketsPopover(props: { horizontal?: boolean | undefined }) {
 export function TopDock(props: {
   variant?: "rail" | "sidebar-bar" | undefined;
   onOpenShortcuts?: (() => void) | undefined;
-  onOpenCommandPalette?: (() => void) | undefined;
 }) {
   const shell = useDesktopShell();
   const isSidebarBar = () => props.variant === "sidebar-bar";
@@ -720,12 +719,14 @@ export function TopDock(props: {
           <div
             class={
               isSidebarBar()
-                ? "flex flex-row items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                ? "flex flex-row items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
                 : "flex flex-col items-center gap-0.5 overflow-y-auto [scrollbar-width:none] max-[640px]:flex-row max-[640px]:overflow-x-auto max-[640px]:overflow-y-hidden [&::-webkit-scrollbar]:hidden"
             }
           >
             <For
-              each={DESKTOP_SPACES.filter((app) => app.isVisible?.(shell) !== false)}
+              each={DESKTOP_SPACES.filter(
+                (app) => app.showInDock !== false && app.isVisible?.(shell) !== false,
+              )}
               keyed={(app) => app.id}
             >
               {(app) => {
@@ -733,7 +734,7 @@ export function TopDock(props: {
                 const disabled = () => !app().isAvailable(shell);
                 return (
                   <Button
-                    class={`dock-app-item ${DOCK_FLAT_BTN} relative z-10 inline-grid size-8 min-h-0 flex-none place-items-center rounded-pill p-0 text-ink-muted hover:not-disabled:not-data-[active=true]:text-ink focus-visible:outline-offset-0 disabled:opacity-38 data-[active=true]:bg-accent-strong data-[active=true]:font-semibold data-[active=true]:text-river-deep [&_svg]:size-[15px] [&_svg]:flex-none`}
+                    class={`dock-app-item ${DOCK_FLAT_BTN} relative z-10 inline-grid size-8 min-h-0 flex-none place-items-center rounded-pill p-0 text-ink-muted hover:not-disabled:not-data-[active=true]:text-ink focus-visible:outline-offset-0 disabled:opacity-38 data-[active=true]:bg-[color-mix(in_srgb,var(--color-ink)_9%,transparent)] data-[active=true]:text-ink [&_svg]:size-[15px] [&_svg]:flex-none`}
                     aria-label={t(app().label)}
                     aria-current={active() ? "page" : undefined}
                     data-active={active() ? "true" : "false"}
@@ -769,20 +770,6 @@ export function TopDock(props: {
               : "top-dock-right relative flex flex-col items-center gap-1 max-[640px]:flex-row"
           }
         >
-          <Show when={props.onOpenCommandPalette}>
-            {(openPalette) => (
-              <Button
-                class={`dock-command-button ${DOCK_FLAT_BTN} inline-grid size-8 min-h-0 min-w-0 flex-none place-items-center rounded-full p-0 text-ink-muted hover:not-disabled:text-ink [&_svg]:size-[15px] [&_svg]:flex-none`}
-                aria-label={t("desktop.commandPaletteAria")}
-                data-tip={t("desktop.commandPaletteAria")}
-                data-tip-kbd={formatShortcut("mod+k")}
-                data-tip-side={tipSide()}
-                onClick={() => openPalette()()}
-              >
-                <Icon name="search" />
-              </Button>
-            )}
-          </Show>
           <DockProfileMenu horizontal={isSidebarBar()} onOpenShortcuts={props.onOpenShortcuts} />
         </div>
       </div>

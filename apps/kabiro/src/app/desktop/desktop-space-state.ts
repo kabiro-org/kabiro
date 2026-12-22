@@ -593,6 +593,7 @@ type SpaceDesc = {
   readonly isActive: (s: DesktopShellContextValue) => boolean;
   readonly isAvailable: (s: DesktopShellContextValue) => boolean;
   readonly isVisible?: ((s: DesktopShellContextValue) => boolean) | undefined;
+  readonly showInDock?: boolean | undefined;
   readonly open: (s: DesktopShellContextValue, beside: boolean) => void;
 };
 
@@ -606,7 +607,7 @@ export const DESKTOP_SPACES: readonly SpaceDesc[] = [
     keywords: "desktop.paletteKeywordsHome",
     chordKey: "h",
     kbd: "G,H",
-    icon: "home",
+    icon: "columns",
     isActive: (s) => s.windowState.desktopSpace() === "board",
     isAvailable: () => true,
     open: (s) => s.nav.openBoard(),
@@ -662,6 +663,7 @@ export const DESKTOP_SPACES: readonly SpaceDesc[] = [
   {
     id: "preview",
     paletteId: "space:preview",
+    showInDock: false,
     label: "common.preview",
     tooltip: "desktop.dockPreviewTooltip",
     shortcutLabel: "desktop.shortcutGoPreview",

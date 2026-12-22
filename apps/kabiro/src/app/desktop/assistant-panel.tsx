@@ -374,7 +374,6 @@ export function AssistantPanel(props: {
   split?: boolean | undefined;
   showSidebarDock?: boolean | undefined;
   onOpenShortcuts?: (() => void) | undefined;
-  onOpenCommandPalette?: (() => void) | undefined;
   onExpand?: (() => void) | undefined;
   onReturnToStage?: (() => void) | undefined;
   onCloseWindow?: () => void;
@@ -557,11 +556,7 @@ export function AssistantPanel(props: {
       }
     >
       <Show when={props.showSidebarDock}>
-        <TopDock
-          variant="sidebar-bar"
-          onOpenShortcuts={props.onOpenShortcuts}
-          onOpenCommandPalette={props.onOpenCommandPalette}
-        />
+        <TopDock variant="sidebar-bar" onOpenShortcuts={props.onOpenShortcuts} />
       </Show>
       <ChatPanelHeader
         switcherOpen={switcherOpen()}

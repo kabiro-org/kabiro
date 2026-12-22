@@ -212,10 +212,6 @@
     }
     /* Apple macOS Tahoe sidebarAdaptable: ONE single floating translucent Liquid Glass Sidebar */
     & .stage-pane-chat[data-slot="primary"] {
-      background-color: var(--material-chrome) !important;
-      background-image: var(--glass-sheen) !important;
-      backdrop-filter: var(--backdrop-popover) !important;
-      box-shadow: var(--shadow-float) !important;
       transform-origin: left center;
       animation: dock-panel-expand 240ms cubic-bezier(0.22, 1, 0.36, 1);
     }

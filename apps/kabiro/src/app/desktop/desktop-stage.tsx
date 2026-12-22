@@ -168,10 +168,7 @@ function DocumentWindowPanels() {
   );
 }
 
-export function DesktopStage(props: {
-  onOpenShortcuts?: (() => void) | undefined;
-  onOpenCommandPalette?: (() => void) | undefined;
-}) {
+export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined }) {
   const shell = useDesktopShell();
   const {
     permissions,
@@ -549,7 +546,7 @@ export function DesktopStage(props: {
 
         <section
           class={[
-            "tiled-split-pane stage-pane-chat",
+            "tiled-split-pane stage-pane-chat bg-chrome [background-image:var(--glass-sheen)] [backdrop-filter:var(--backdrop-popover)] shadow-float",
             !layout().split ? "is-full-chat" : "is-ticket-chat",
           ]}
           data-slot={slotFor("chat")}
@@ -562,7 +559,6 @@ export function DesktopStage(props: {
                 split={layout().split && !windowState.narrowViewport()}
                 showSidebarDock={!windowState.narrowViewport()}
                 onOpenShortcuts={props.onOpenShortcuts}
-                onOpenCommandPalette={props.onOpenCommandPalette}
                 onExpand={() => expandPane("chat")}
                 onReturnToStage={() => void spaceCmds.openOrchestrator(true)}
                 onCloseWindow={() => closePane("chat")}
