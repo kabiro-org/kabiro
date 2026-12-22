@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 FROM docker.io/oven/bun:1.5.0@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8 AS bun
 
-FROM docker.io/library/golang:1.27.5-alpine3.25@sha256:5f45016684b61f62471a0fb44e9f5db16a4583df2cd2897c8e601123415c124d AS substrate-control
+FROM docker.io/library/golang:1.27.5-alpine3.25@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS substrate-control
 WORKDIR /src
 COPY services/substrate-control/go.mod services/substrate-control/go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
