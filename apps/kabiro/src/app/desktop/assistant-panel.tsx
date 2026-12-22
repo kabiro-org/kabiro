@@ -30,6 +30,7 @@ import {
   createPersonalCodingController,
   type PersonalCodingController,
 } from "./personal-coding-state";
+import { TopDock } from "./top-dock";
 
 const targetRef = (tgt: Exclude<ChatTarget, { readonly kind: "orchestrator" }>) =>
   tgt.kind === "ticket" ? ticketReference(tgt.ticketID) : t("desktop.ide");
@@ -371,6 +372,9 @@ function ChatPanelHeader(props: {
 
 export function AssistantPanel(props: {
   split?: boolean | undefined;
+  showSidebarDock?: boolean | undefined;
+  onOpenShortcuts?: (() => void) | undefined;
+  onOpenCommandPalette?: (() => void) | undefined;
   onExpand?: (() => void) | undefined;
   onReturnToStage?: (() => void) | undefined;
   onCloseWindow?: () => void;
@@ -552,6 +556,13 @@ export function AssistantPanel(props: {
           : t("desktop.orchestratorChatAria")
       }
     >
+      <Show when={props.showSidebarDock}>
+        <TopDock
+          variant="sidebar-bar"
+          onOpenShortcuts={props.onOpenShortcuts}
+          onOpenCommandPalette={props.onOpenCommandPalette}
+        />
+      </Show>
       <ChatPanelHeader
         switcherOpen={switcherOpen()}
         onSwitcherOpenChange={setSwitcherOpen}

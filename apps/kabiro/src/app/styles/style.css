@@ -210,51 +210,14 @@
         calc(var(--desktop-gutter) + env(safe-area-inset-bottom, 0))
         calc(var(--desktop-gutter) + env(safe-area-inset-left, 0));
     }
-    /* Unified Left Liquid Glass Shell: when chat is docked left, Dock Rail melts seamlessly into the Sidebar as ONE glass slab */
-    @media (min-width: 641px) {
-      &[data-chat-docked="true"] {
-        gap: 0;
-        & > .top-dock-bar {
-          border-radius: var(--radius-window) 0 0 var(--radius-window);
-          border: 1px solid var(--glass-border-strong);
-          border-right: 0;
-          background-color: var(--material-chrome);
-          background-image: var(--glass-sheen);
-          backdrop-filter: var(--backdrop-popover);
-          box-shadow:
-            -10px 18px 42px -12px rgb(20 28 22 / 16%),
-            inset 0 1.5px 0 var(--glass-specular-top),
-            inset 0 -1px 0 var(--glass-specular-inner);
-          padding-block: 10px;
-          & .top-dock-pill,
-          & .dock-project-trigger,
-          & .dock-command-button,
-          & .dock-avatar-trigger {
-            border-color: transparent;
-            background: transparent;
-            background-image: none;
-            box-shadow: none;
-            backdrop-filter: none;
-          }
-          & .dock-project-trigger {
-            background: color-mix(in srgb, var(--color-river-deep) 12%, transparent);
-          }
-        }
-        & .stage-pane-chat[data-slot="primary"] {
-          border-radius: 0 var(--radius-window) var(--radius-window) 0 !important;
-          border: 1px solid var(--glass-border-strong) !important;
-          border-left: 1px solid rgb(var(--ink-rgb) / 6%) !important;
-          background-color: var(--material-chrome) !important;
-          background-image: var(--glass-sheen) !important;
-          backdrop-filter: var(--backdrop-popover) !important;
-          box-shadow:
-            10px 18px 42px -12px rgb(20 28 22 / 16%),
-            inset 0 1.5px 0 var(--glass-specular-top),
-            inset 0 -1px 0 var(--glass-specular-inner) !important;
-          transform-origin: left center;
-          animation: dock-panel-expand 240ms cubic-bezier(0.22, 1, 0.36, 1);
-        }
-      }
+    /* Apple macOS Tahoe sidebarAdaptable: ONE single floating translucent Liquid Glass Sidebar */
+    & .stage-pane-chat[data-slot="primary"] {
+      background-color: var(--material-chrome) !important;
+      background-image: var(--glass-sheen) !important;
+      backdrop-filter: var(--backdrop-popover) !important;
+      box-shadow: var(--shadow-float) !important;
+      transform-origin: left center;
+      animation: dock-panel-expand 240ms cubic-bezier(0.22, 1, 0.36, 1);
     }
   }
 

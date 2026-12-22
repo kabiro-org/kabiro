@@ -59,8 +59,8 @@ export function readDockDragPayload(event: DragEvent): DockDragPayload | undefin
 
 const ACCOUNT_ITEM_CLASS =
   "dock-account-item flex min-h-[34px] w-full items-center gap-2 rounded-popover-item border-0 bg-transparent px-2 text-left text-sm font-medium text-ink shadow-none transition-[color,background-color] duration-150 ease-standard hover:bg-accent hover:text-river-deep [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-ink-muted";
-const DOCK_GLASS_BTN =
-  "glass-lift relative border border-glass-border bg-chrome [background-image:var(--glass-sheen)] shadow-control [backdrop-filter:var(--backdrop-chrome)] hover:not-disabled:border-glass-border-strong hover:not-disabled:bg-chrome-hover";
+const DOCK_FLAT_BTN =
+  "relative border border-transparent bg-transparent shadow-none transition-[background-color,color,scale] duration-150 ease-standard hover:not-disabled:bg-[color-mix(in_srgb,var(--color-ink)_7%,transparent)] active:not-disabled:scale-[var(--glass-press-scale)]";
 
 const userInitials = (name: string) => {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -95,7 +95,7 @@ const DockControlledPopover = (props: {
   );
 };
 
-function DockProjectMenu() {
+function DockProjectMenu(props: { horizontal?: boolean | undefined }) {
   const shell = useDesktopShell();
   const {
     bootstrap,
@@ -115,12 +115,13 @@ function DockProjectMenu() {
   };
   const waitingFor = (id: string) => inbox.allNeedsYou().filter((i) => i.projectId === id).length;
   const projects = () => planning.projects() ?? [];
+  const menuSide = () => (props.horizontal || windowState.narrowViewport() ? "bottom" : "right");
 
   return (
     <div class="top-dock-project relative max-w-full min-w-0 max-[640px]:static">
       <DockControlledPopover menu="project-menu">
         <PopoverTrigger
-          class={`dock-project-trigger ${DOCK_GLASS_BTN} group inline-grid size-9 min-h-0 min-w-0 flex-none place-items-center rounded-full border-line-accent/55 bg-accent p-0 text-xs font-semibold text-river-deep data-[active=true]:border-line-accent data-[active=true]:bg-accent-strong data-[active=true]:shadow-[var(--shadow-control-active),var(--shadow-selection-ring)]`}
+          class={`dock-project-trigger ${DOCK_FLAT_BTN} group inline-grid size-8 min-h-0 min-w-0 flex-none place-items-center rounded-full bg-accent/80 p-0 text-xs font-semibold text-river-deep hover:not-disabled:bg-accent-strong data-[active=true]:bg-accent-strong`}
           aria-label={t("desktop.openProjectMenu", {
             project: board.selectedProject()?.name ?? t("common.desktopEmptyChooseProject"),
           })}
@@ -130,6 +131,7 @@ function DockProjectMenu() {
               ? `${board.selectedProject()?.name ?? t("desktop.switchProject")} · ${t("desktop.unreadAttentionCount", { count: otherWaiting() })}`
               : (board.selectedProject()?.name ?? t("desktop.switchProject"))
           }
+          data-tip-side={menuSide()}
         >
           <span class="dock-project-name font-mono text-[11px] font-bold tracking-tight text-river-deep">
             {userInitials(board.selectedProject()?.name ?? "K")}
@@ -144,7 +146,7 @@ function DockProjectMenu() {
         <PopoverContent
           class="floating-menu dock-project-menu grid max-h-[calc(100dvh-72px)] w-[min(22rem,calc(100vw-24px))] gap-2"
           id="project-popover"
-          side={windowState.narrowViewport() ? "bottom" : "right"}
+          side={menuSide()}
           align="start"
           sideOffset={10}
           aria-label={t("common.projects")}
@@ -298,7 +300,10 @@ function DockWallpaperSection() {
   );
 }
 
-function DockProfileMenu(props: { onOpenShortcuts?: (() => void) | undefined }) {
+function DockProfileMenu(props: {
+  horizontal?: boolean | undefined;
+  onOpenShortcuts?: (() => void) | undefined;
+}) {
   const { bootstrap, userProfile, windowState, setError, nav, inbox } = useDesktopShell();
   const [signingOut, setSigningOut] = createSignal(false);
   const currentUser = () => userProfile() ?? bootstrap.session.user;
@@ -315,12 +320,13 @@ function DockProfileMenu(props: { onOpenShortcuts?: (() => void) | undefined }) 
   );
   const mcpURL = () => `${window.location.origin}/api/mcp`;
   const mcpClipboard = createClipboardFeedback(() => windowState.activeMenu() === "profile-menu");
+  const menuSide = () => (props.horizontal || windowState.narrowViewport() ? "bottom" : "right");
 
   return (
     <div class="dock-profile-control relative inline-flex items-center">
       <DockControlledPopover menu="profile-menu">
         <PopoverTrigger
-          class={`dock-avatar-trigger ${DOCK_GLASS_BTN} inline-flex size-9 min-h-0 min-w-0 flex-none items-center justify-center rounded-full p-0 text-sm font-medium text-ink data-[active=true]:border-line-accent data-[active=true]:bg-chrome-hover data-[active=true]:shadow-[var(--shadow-control-active),var(--shadow-selection-ring)]`}
+          class={`dock-avatar-trigger ${DOCK_FLAT_BTN} inline-flex size-8 min-h-0 min-w-0 flex-none items-center justify-center rounded-full p-0 text-sm font-medium text-ink data-[active=true]:bg-accent`}
           aria-label={
             settingsAlertCount() > 0
               ? t("desktop.accountMenuForWithAlerts", {
@@ -335,6 +341,7 @@ function DockProfileMenu(props: { onOpenShortcuts?: (() => void) | undefined }) 
               : "false"
           }
           data-tip={currentUser().name}
+          data-tip-side={menuSide()}
         >
           <span
             class="dock-avatar-circle inline-grid size-[26px] place-items-center overflow-hidden rounded-full bg-accent-strong font-mono text-[10px] font-semibold leading-none text-river-deep max-[640px]:size-6"
@@ -357,7 +364,7 @@ function DockProfileMenu(props: { onOpenShortcuts?: (() => void) | undefined }) 
           </span>
           <Show when={settingsAlertCount() > 0}>
             <span
-              class="dock-alert-dot absolute top-1 right-1 size-[7px] rounded-full bg-warning shadow-[0_0_0_2px_var(--color-warning-soft)]"
+              class="dock-alert-dot absolute top-0.5 right-0.5 size-[7px] rounded-full bg-warning shadow-[0_0_0_2px_var(--color-warning-soft)]"
               aria-hidden="true"
             />
           </Show>
@@ -365,7 +372,7 @@ function DockProfileMenu(props: { onOpenShortcuts?: (() => void) | undefined }) 
         <PopoverContent
           class="floating-menu dock-account-menu grid max-h-[calc(100dvh-72px)] w-[min(17.5rem,calc(100vw-24px))] gap-2.5"
           id="profile-popover"
-          side={windowState.narrowViewport() ? "bottom" : "right"}
+          side={menuSide()}
           align="end"
           sideOffset={10}
           aria-label={t("common.account")}
@@ -515,7 +522,7 @@ function DockProfileMenu(props: { onOpenShortcuts?: (() => void) | undefined }) 
   );
 }
 
-function DockOpenTicketsPopover() {
+function DockOpenTicketsPopover(props: { horizontal?: boolean | undefined }) {
   const {
     panes,
     recentTickets,
@@ -541,6 +548,7 @@ function DockOpenTicketsPopover() {
   const anyActive = () =>
     windowState.desktopSpace() === "ticket" || windowState.desktopSpace() === "ticket-draft";
   const hasDraft = () => openPills().some((p) => p.kind === "draft");
+  const menuSide = () => (props.horizontal || windowState.narrowViewport() ? "bottom" : "right");
   const openPill = (ticketID: string, beside = false) => {
     setOpen(false);
     const draft = panes.drafts().find((d) => d.id === ticketID);
@@ -562,21 +570,18 @@ function DockOpenTicketsPopover() {
 
   return (
     <Show when={openPills().length > 0}>
-      <span
-        class="dock-divider relative z-10 my-1 h-px w-5 flex-none bg-line-default max-[640px]:mx-1 max-[640px]:my-0 max-[640px]:h-5 max-[640px]:w-px"
-        aria-hidden="true"
-      />
       <Popover open={open()} onOpenChange={setOpen}>
         <PopoverTrigger
-          class="dock-app-item glass-lift relative z-10 inline-grid size-9 min-h-0 flex-none place-items-center rounded-pill border border-transparent bg-transparent p-0 text-ink-muted shadow-none hover:not-data-[active=true]:border-glass-border hover:not-data-[active=true]:bg-chrome-hover hover:not-data-[active=true]:text-ink data-[active=true]:border-line-accent/55 data-[active=true]:bg-accent-strong data-[active=true]:[background-image:var(--glass-sheen)] data-[active=true]:text-river-deep data-[active=true]:shadow-control [&_svg]:size-[16px]"
+          class={`dock-app-item ${DOCK_FLAT_BTN} relative z-10 inline-grid size-8 min-h-0 flex-none place-items-center rounded-pill p-0 text-ink-muted hover:not-data-[active=true]:text-ink data-[active=true]:bg-accent-strong data-[active=true]:text-river-deep [&_svg]:size-[15px]`}
           aria-label={t("desktop.railOpenTicketsAria")}
           data-active={anyActive() ? "true" : "false"}
           data-tip={t("desktop.railOpenTicketsTip", { count: openPills().length })}
+          data-tip-side={menuSide()}
         >
           <Icon name="ticket" weight={anyActive() ? "duotone" : "regular"} />
           <span
             class={[
-              "pointer-events-none absolute top-1.5 right-1.5 size-1.5 rounded-full",
+              "pointer-events-none absolute top-1 right-1 size-1.5 rounded-full",
               hasDraft() ? "bg-warning" : "bg-river-deep",
             ]}
             aria-hidden="true"
@@ -584,7 +589,7 @@ function DockOpenTicketsPopover() {
         </PopoverTrigger>
         <PopoverContent
           class="floating-menu glass-menu grid w-[min(20rem,calc(100vw-24px))] gap-1.5 shadow-float"
-          side={windowState.narrowViewport() ? "bottom" : "right"}
+          side={menuSide()}
           align="center"
           sideOffset={10}
           aria-label={t("desktop.railOpenTicketsAria")}
@@ -675,67 +680,111 @@ function DockOpenTicketsPopover() {
 }
 
 export function TopDock(props: {
+  variant?: "rail" | "sidebar-bar" | undefined;
   onOpenShortcuts?: (() => void) | undefined;
   onOpenCommandPalette?: (() => void) | undefined;
 }) {
   const shell = useDesktopShell();
+  const isSidebarBar = () => props.variant === "sidebar-bar";
+  const tipSide = () => (isSidebarBar() ? "bottom" : undefined);
 
   return (
-    <header class="top-dock-bar relative z-[var(--layer-topbar)] flex h-full w-[52px] min-w-[52px] flex-none flex-col items-center justify-between gap-2 py-0.5 max-[640px]:h-10 max-[640px]:w-full max-[640px]:min-w-0 max-[640px]:flex-row max-[640px]:px-0.5 max-[640px]:py-0">
-      <div class="top-dock-left relative flex flex-col items-center gap-1.5 max-[640px]:flex-row">
-        <DockProjectMenu />
-      </div>
-      <nav
-        class="top-dock-center flex max-h-full min-h-0 items-center justify-center max-[640px]:max-w-full max-[640px]:min-w-0"
-        aria-label={t("desktop.workspaceDockAria")}
+    <header
+      class={
+        isSidebarBar()
+          ? "top-dock-bar top-dock-sidebar-bar relative z-[var(--layer-topbar)] flex h-[44px] min-h-[44px] w-full flex-none flex-row items-center justify-between gap-1.5 border-b border-line-subtle/65 px-2.5"
+          : "top-dock-bar relative z-[var(--layer-topbar)] flex h-full w-[48px] min-w-[48px] flex-none flex-col items-center justify-center max-[640px]:h-10 max-[640px]:w-full max-[640px]:min-w-0 max-[640px]:flex-row"
+      }
+      data-dock-variant={isSidebarBar() ? "sidebar-bar" : "rail"}
+    >
+      <div
+        class={
+          isSidebarBar()
+            ? "top-dock-pill flex w-full min-w-0 flex-row items-center justify-between gap-1"
+            : "top-dock-pill relative flex max-h-full w-[48px] flex-col items-center justify-between gap-1.5 rounded-pill border border-glass-border-strong bg-chrome [background-image:var(--glass-sheen)] px-1 py-1.5 shadow-float [backdrop-filter:var(--backdrop-popover)] max-[640px]:h-10 max-[640px]:w-full max-[640px]:flex-row max-[640px]:px-1.5 max-[640px]:py-0.5"
+        }
       >
-        <div class="top-dock-pill relative inline-flex flex-col items-center gap-1 overflow-y-auto rounded-pill border border-glass-border-strong bg-chrome [background-image:var(--glass-sheen)] p-1 shadow-float [backdrop-filter:var(--backdrop-chrome)] [scrollbar-width:none] max-[640px]:h-10 max-[640px]:flex-row max-[640px]:overflow-x-auto max-[640px]:overflow-y-hidden max-[640px]:p-0.5 [&::-webkit-scrollbar]:hidden">
-          <For
-            each={DESKTOP_SPACES.filter((app) => app.isVisible?.(shell) !== false)}
-            keyed={(app) => app.id}
-          >
-            {(app) => {
-              const active = () => app().isActive(shell);
-              const disabled = () => !app().isAvailable(shell);
-              return (
-                <Button
-                  class="dock-app-item glass-lift relative z-10 inline-grid size-9 min-h-0 flex-none place-items-center rounded-pill border border-transparent bg-transparent p-0 text-ink-muted shadow-none hover:not-disabled:not-data-[active=true]:border-glass-border hover:not-disabled:not-data-[active=true]:bg-chrome-hover hover:not-disabled:not-data-[active=true]:text-ink focus-visible:outline-offset-0 disabled:opacity-38 data-[active=true]:border-line-accent/55 data-[active=true]:bg-accent-strong data-[active=true]:[background-image:var(--glass-sheen)] data-[active=true]:font-semibold data-[active=true]:text-river-deep data-[active=true]:shadow-control [&_svg]:size-[16px] [&_svg]:flex-none"
-                  aria-label={t(app().label)}
-                  aria-current={active() ? "page" : undefined}
-                  data-active={active() ? "true" : "false"}
-                  disabled={disabled()}
-                  data-tip={t(app().tooltip)}
-                  data-tip-kbd={app().kbd}
-                  draggable={app().drag && !disabled() ? "true" : "false"}
-                  onDragStart={(e) => {
-                    const drag = app().drag;
-                    if (drag) writeDockDragPayload(e, drag);
-                  }}
-                  onClick={(e) => app().open(shell, e.altKey)}
-                >
-                  <Icon name={app().icon} weight={active() ? "duotone" : "regular"} />
-                </Button>
-              );
-            }}
-          </For>
-          <DockOpenTicketsPopover />
+        <div class="top-dock-left relative flex flex-col items-center gap-1 max-[640px]:flex-row">
+          <DockProjectMenu horizontal={isSidebarBar()} />
         </div>
-      </nav>
-      <div class="top-dock-right relative flex flex-col items-center gap-1.5 max-[640px]:flex-row">
-        <Show when={props.onOpenCommandPalette}>
-          {(openPalette) => (
-            <Button
-              class={`dock-command-button ${DOCK_GLASS_BTN} inline-grid size-9 min-h-0 min-w-0 flex-none place-items-center rounded-full p-0 text-ink-muted hover:not-disabled:text-ink [&_svg]:size-[15px] [&_svg]:flex-none`}
-              aria-label={t("desktop.commandPaletteAria")}
-              data-tip={t("desktop.commandPaletteAria")}
-              data-tip-kbd={formatShortcut("mod+k")}
-              onClick={() => openPalette()()}
-            >
-              <Icon name="search" />
-            </Button>
-          )}
+        <Show when={!isSidebarBar()}>
+          <span
+            class="h-px w-5 flex-none bg-line-subtle/80 max-[640px]:h-4 max-[640px]:w-px"
+            aria-hidden="true"
+          />
         </Show>
-        <DockProfileMenu onOpenShortcuts={props.onOpenShortcuts} />
+        <nav
+          class="top-dock-center flex min-h-0 min-w-0 items-center justify-center"
+          aria-label={t("desktop.workspaceDockAria")}
+        >
+          <div
+            class={
+              isSidebarBar()
+                ? "flex flex-row items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                : "flex flex-col items-center gap-0.5 overflow-y-auto [scrollbar-width:none] max-[640px]:flex-row max-[640px]:overflow-x-auto max-[640px]:overflow-y-hidden [&::-webkit-scrollbar]:hidden"
+            }
+          >
+            <For
+              each={DESKTOP_SPACES.filter((app) => app.isVisible?.(shell) !== false)}
+              keyed={(app) => app.id}
+            >
+              {(app) => {
+                const active = () => app().isActive(shell);
+                const disabled = () => !app().isAvailable(shell);
+                return (
+                  <Button
+                    class={`dock-app-item ${DOCK_FLAT_BTN} relative z-10 inline-grid size-8 min-h-0 flex-none place-items-center rounded-pill p-0 text-ink-muted hover:not-disabled:not-data-[active=true]:text-ink focus-visible:outline-offset-0 disabled:opacity-38 data-[active=true]:bg-accent-strong data-[active=true]:font-semibold data-[active=true]:text-river-deep [&_svg]:size-[15px] [&_svg]:flex-none`}
+                    aria-label={t(app().label)}
+                    aria-current={active() ? "page" : undefined}
+                    data-active={active() ? "true" : "false"}
+                    disabled={disabled()}
+                    data-tip={t(app().tooltip)}
+                    data-tip-kbd={app().kbd}
+                    data-tip-side={tipSide()}
+                    draggable={app().drag && !disabled() ? "true" : "false"}
+                    onDragStart={(e) => {
+                      const drag = app().drag;
+                      if (drag) writeDockDragPayload(e, drag);
+                    }}
+                    onClick={(e) => app().open(shell, e.altKey)}
+                  >
+                    <Icon name={app().icon} weight={active() ? "duotone" : "regular"} />
+                  </Button>
+                );
+              }}
+            </For>
+            <DockOpenTicketsPopover horizontal={isSidebarBar()} />
+          </div>
+        </nav>
+        <Show when={!isSidebarBar()}>
+          <span
+            class="h-px w-5 flex-none bg-line-subtle/80 max-[640px]:h-4 max-[640px]:w-px"
+            aria-hidden="true"
+          />
+        </Show>
+        <div
+          class={
+            isSidebarBar()
+              ? "top-dock-right relative flex flex-row items-center gap-1"
+              : "top-dock-right relative flex flex-col items-center gap-1 max-[640px]:flex-row"
+          }
+        >
+          <Show when={props.onOpenCommandPalette}>
+            {(openPalette) => (
+              <Button
+                class={`dock-command-button ${DOCK_FLAT_BTN} inline-grid size-8 min-h-0 min-w-0 flex-none place-items-center rounded-full p-0 text-ink-muted hover:not-disabled:text-ink [&_svg]:size-[15px] [&_svg]:flex-none`}
+                aria-label={t("desktop.commandPaletteAria")}
+                data-tip={t("desktop.commandPaletteAria")}
+                data-tip-kbd={formatShortcut("mod+k")}
+                data-tip-side={tipSide()}
+                onClick={() => openPalette()()}
+              >
+                <Icon name="search" />
+              </Button>
+            )}
+          </Show>
+          <DockProfileMenu horizontal={isSidebarBar()} onOpenShortcuts={props.onOpenShortcuts} />
+        </div>
       </div>
     </header>
   );

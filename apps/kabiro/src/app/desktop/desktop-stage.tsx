@@ -168,7 +168,10 @@ function DocumentWindowPanels() {
   );
 }
 
-export function DesktopStage() {
+export function DesktopStage(props: {
+  onOpenShortcuts?: (() => void) | undefined;
+  onOpenCommandPalette?: (() => void) | undefined;
+}) {
   const shell = useDesktopShell();
   const {
     permissions,
@@ -557,6 +560,9 @@ export function DesktopStage() {
             <PaneBoundary>
               <AssistantPanel
                 split={layout().split && !windowState.narrowViewport()}
+                showSidebarDock={!windowState.narrowViewport()}
+                onOpenShortcuts={props.onOpenShortcuts}
+                onOpenCommandPalette={props.onOpenCommandPalette}
                 onExpand={() => expandPane("chat")}
                 onReturnToStage={() => void spaceCmds.openOrchestrator(true)}
                 onCloseWindow={() => closePane("chat")}

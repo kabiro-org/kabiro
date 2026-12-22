@@ -39,7 +39,7 @@ const CODING_MODE_TRIGGER =
 const LABELED_SUBMIT_CLASS =
   "composer-submit primary-button glass-lift inline-flex h-[var(--control-height)] min-h-[var(--control-height)] flex-none cursor-pointer items-center justify-center gap-1 rounded-pill px-3 font-sans text-xs font-medium text-ink-inverse disabled:cursor-not-allowed disabled:opacity-40 [&_svg]:size-3.5";
 const SHELL_EXTRA =
-  "gap-0 [&:not(:has(>.assistant-context-row>*,>:not(.assistant-context-row)))]:hidden";
+  "gap-0 mx-0 mb-0 rounded-none border-x-0 border-b-0 border-t border-line-subtle/60 bg-transparent shadow-none backdrop-filter-none [&:not(:has(>.assistant-context-row>*,>:not(.assistant-context-row)))]:hidden";
 
 const CHANGE_STATE_KEYS: Readonly<Record<string, TranslationKey>> = {
   starting: "common.stateStarting",
