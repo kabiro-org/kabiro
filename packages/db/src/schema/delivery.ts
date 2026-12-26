@@ -50,6 +50,8 @@ export const verification = kabiroSchema.table(
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
     completedAt: timestamp("completed_at", { withTimezone: true }),
+    repairPromptedAt: timestamp("repair_prompted_at", { withTimezone: true }),
+    reviewRepairPromptedAt: timestamp("review_repair_prompted_at", { withTimezone: true }),
   },
   (t): PgTableExtraConfigValue[] => [
     index("verification_active_runner_idx").on(t.ticketId).where(sql`${t.runnerId} IS NOT NULL`),

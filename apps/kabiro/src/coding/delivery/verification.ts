@@ -15,7 +15,6 @@ import {
   activeDeliveryWhere,
   type AgentController,
   bounded,
-  createBoundedSet,
   type Database,
   type ForgeClient,
   isVerificationCleanedUp,
@@ -246,7 +245,6 @@ export function createDeliveryVerification(
   failedCorrections: (ticketID: string) => Promise<number>,
 ) {
   const db = database.db;
-  const promptedRepairs = createBoundedSet();
 
   const stopOne = (repository: ForgeRepository, v: VerStopRow) =>
     stopVerificationResources({ db, runtime, forge }, repository, v, {
@@ -402,16 +400,21 @@ export function createDeliveryVerification(
     v: VerificationRow,
     diagnosisRaw: unknown,
   ): Promise<boolean> {
-    if (promptedRepairs.has(v.id) || !isVerificationCleanedUp(v)) return false;
+    if (!isVerificationCleanedUp(v)) return false;
     const persisted = verificationDiagnosisInput.safeParse(diagnosisRaw).data;
     if (persisted?.kind !== "check-failed" || !(await isActive(v.id, candidate.id, true)))
       return false;
+    const [claimed] = await db
+      .update(verification)
+      .set({ repairPromptedAt: query`now()`, updatedAt: query`now()` })
+      .where(and(eq(verification.id, v.id), isNull(verification.repairPromptedAt)))
+      .returning({ id: verification.id });
+    if (!claimed) return false;
     if ((await failedCorrections(candidate.id)) >= 3) {
       throw new Error(
         "Automatic repair paused after three failed Verifications. Review the failures and resume Build manually.",
       );
     }
-    promptedRepairs.add(v.id);
     await agent.prompt(
       candidate.id,
       verificationRepairInstructions({

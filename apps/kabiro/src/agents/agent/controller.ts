@@ -670,7 +670,7 @@ export function createAgentController(
       nextState === "passed" ||
       (nextState === "incomplete" && !result?.findings.some((f) => f.severity === "blocking"))
         ? "ready"
-        : "verifying";
+        : "reviewing";
     await database.db.transaction(async (tx) => {
       await setReviewState(tx, reviewID, nextState);
       if (run.changeId) await setTicketState(tx, run.changeId, nextDelivery, null);

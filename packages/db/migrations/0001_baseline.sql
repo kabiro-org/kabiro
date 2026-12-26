@@ -523,6 +523,8 @@ CREATE TABLE "kabiro"."verification" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"completed_at" timestamp with time zone,
+	"repair_prompted_at" timestamp with time zone,
+	"review_repair_prompted_at" timestamp with time zone,
 	CONSTRAINT "verification_ticket_commit_sha_key" UNIQUE("ticket_id","commit_sha")
 );
 

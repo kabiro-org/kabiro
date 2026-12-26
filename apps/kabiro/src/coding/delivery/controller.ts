@@ -45,7 +45,6 @@ import {
   assertReadyForDelivery,
   buildDeliveryView,
   countFailedCorrections,
-  createBoundedSet,
   type Database,
   type DeliveryIntegration,
   type DeliveryState,
@@ -253,7 +252,6 @@ export function createDeliveryController(
   const db = database.db;
   const { client: forge, owner: allowedOwner } = forgeBinding;
   const { integration, onReady, protectNewBranch } = options ?? {};
-  const promptedReviewRepairs = createBoundedSet();
   const mergeQueue = createKeyedQueue();
   let sweeping = false;
   const checks = createDeliveryVerification(database, runtime, forge, agent, (id) =>
@@ -482,12 +480,17 @@ export function createDeliveryController(
         state.deliveryState = "ready";
       return;
     }
-    if (review.state !== "changes-requested" || promptedReviewRepairs.has(review.id)) return;
+    if (review.state !== "changes-requested") return;
     if ((await countFailedCorrections(db, state.id)) >= 3)
       throw new Error(
         "Automatic correction paused after three failed candidates. Review the findings and resume Build manually.",
       );
-    promptedReviewRepairs.add(review.id);
+    const [claimed] = await db
+      .update(verification)
+      .set({ reviewRepairPromptedAt: query`now()`, updatedAt: query`now()` })
+      .where(and(eq(verification.id, v.id), isNull(verification.reviewRepairPromptedAt)))
+      .returning({ id: verification.id });
+    if (!claimed) return;
     await agent.prompt(
       state.id,
       buildReviewRepairPrompt(state.commitSHA, review.result),
