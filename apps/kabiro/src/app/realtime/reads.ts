@@ -420,6 +420,8 @@ export function createAsyncRead<T, Scope = string>(
     },
   );
 
+  let coalesceTimer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(coalesceTimer));
   if (options.readSource) {
     owner?.subscribe(
       () => {
@@ -428,9 +430,14 @@ export function createAsyncRead<T, Scope = string>(
       },
       () => {
         if (disposed || untrack(targetState).scope === undefined) return;
-        initialConsumed = true;
-        setOverride(undefined);
-        void refresh(resource);
+        clearTimeout(coalesceTimer);
+        coalesceTimer = setTimeout(() => {
+          coalesceTimer = undefined;
+          if (disposed || untrack(targetState).scope === undefined) return;
+          initialConsumed = true;
+          setOverride(undefined);
+          void refresh(resource);
+        }, 80);
       },
       options.shouldRefresh ? { shouldRefresh: options.shouldRefresh } : undefined,
     );

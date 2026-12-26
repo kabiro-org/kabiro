@@ -40,10 +40,20 @@ import type { createTicketTrashController } from "./trash";
 const isoOpt = (v: Date | string | null | undefined): string | undefined =>
   v == null ? undefined : v instanceof Date ? v.toISOString() : v;
 
-const notifyTicketIn = (target: DbExecutor, projectId: string, ticketId: string) =>
+const notifyTicketIn = (
+  target: DbExecutor,
+  projectId: string,
+  ticketId: string,
+  opts: { planning: boolean; proposal?: boolean },
+) =>
   notifyInvalidation(
     target,
-    ticketInvalidationEvents({ projectId, ticketId, planning: true, conversation: true }),
+    ticketInvalidationEvents({
+      projectId,
+      ticketId,
+      planning: opts.planning,
+      ...(opts.proposal ? { conversation: true, inbox: true } : {}),
+    }),
   );
 
 export async function latestTicketRevisionIn(
@@ -110,6 +120,8 @@ const proposedDocument = z.object({
 type LockedTicket = {
   projectID: string;
   version: number;
+  title: string;
+  description: string;
   state: string;
   approvedRevisionID: string | null;
 };
@@ -195,6 +207,15 @@ async function resolveFollowUpCanonicalIn(
   return row?.canonical;
 }
 
+const hasBoardChange = (
+  ticket: LockedTicket,
+  input: { title: string; description: string },
+  completeSuccess: boolean,
+) =>
+  ticket.title !== input.title ||
+  ticket.description !== input.description ||
+  (completeSuccess && ticket.state === "inbox");
+
 async function writeDocumentSaveIn(
   db: DbExecutor,
   ticketID: string,
@@ -270,7 +291,10 @@ async function writeDocumentSaveIn(
     .returning({ projectId: ticketTable.projectId });
   if (!updated)
     throw new CommandError("conflict", "The document changed elsewhere. Your draft is retained.");
-  await notifyTicketIn(db, updated.projectId, ticketID);
+  await notifyTicketIn(db, updated.projectId, ticketID, {
+    planning: hasBoardChange(ticket, input, completeSuccess),
+    proposal: Boolean(input.proposalEntryId),
+  });
   return revisionID;
 }
 
@@ -546,6 +570,8 @@ export function createTicketService(options: {
             .select({
               projectID: ticketTable.projectId,
               version: ticketTable.version,
+              title: ticketTable.title,
+              description: ticketTable.description,
               state: ticketTable.state,
               approvedRevisionID: ticketTable.approvedRequirementRevisionId,
             })

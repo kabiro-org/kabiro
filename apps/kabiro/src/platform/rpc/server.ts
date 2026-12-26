@@ -275,6 +275,28 @@ async function readRpcInput(
   }
 }
 
+const GZIP_MIN_BYTES = 1536;
+
+function rpcJson(request: Request, value: unknown, status = 200): Response {
+  const raw = JSON.stringify(value);
+  const accept = request.headers.get("accept-encoding") ?? "";
+  if (raw.length >= GZIP_MIN_BYTES && /\bgzip\b/i.test(accept)) {
+    const compressed = Bun.gzipSync(new TextEncoder().encode(raw));
+    if (compressed.byteLength < raw.length) {
+      return new Response(compressed, {
+        status,
+        headers: {
+          ...RPC_HEADERS,
+          "content-type": "application/json; charset=utf-8",
+          "content-encoding": "gzip",
+          vary: "Accept-Encoding",
+        },
+      });
+    }
+  }
+  return json(value, status, RPC_HEADERS);
+}
+
 export function createRpcEndpoint(
   dependencies: KabiroContextBuilderDependencies & {
     origin: string;
@@ -312,10 +334,10 @@ export function createRpcEndpoint(
       );
       if (proc.kind === "stream")
         return streamResponse(output as AsyncIterable<unknown>, kabiro.signal);
-      return json(output === undefined ? {} : { result: output }, 200, RPC_HEADERS);
+      return rpcJson(request, output === undefined ? {} : { result: output }, 200);
     } catch (cause) {
       const err = toSafeServerError(cause);
-      return json({ error: err.message }, err.status, RPC_HEADERS);
+      return rpcJson(request, { error: err.message }, err.status);
     }
   };
 }

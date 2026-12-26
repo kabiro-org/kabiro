@@ -6,12 +6,7 @@ import { rpc } from "../../platform/rpc/client";
 import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
 import { createSettingsAction } from "../../shared/settings-action";
-import type {
-  PersonalCodingMessage,
-  PersonalCodingSessionSummary,
-  PersonalCodingTool,
-  PersonalCodingView,
-} from "./contracts";
+import type { PersonalCodingMessage, PersonalCodingTool, PersonalCodingView } from "./contracts";
 
 const VALID_TOOL_STATUSES = new Set(["pending", "streaming", "running", "completed", "error"]);
 export type PersonalThreadItem =
@@ -204,21 +199,6 @@ export function createPersonalCodingController(host: PersonalCodingHost, active:
     },
   });
 
-  const sessionsQuery = createAsyncRead<readonly PersonalCodingSessionSummary[], string>({
-    scope: () => {
-      const workspaceID = wsID();
-      return workspaceID && active() && enabled() ? workspaceID : undefined;
-    },
-    readSource: (workspaceID) => {
-      const pid = projectID();
-      return pid && workspaceID
-        ? { projectId: pid, scope: "personal-coding" as const, resourceId: workspaceID }
-        : null;
-    },
-    fetch: (workspaceID, signal) => rpc.listPersonalCodingSessions(workspaceID, signal),
-    fallbackError: "",
-  });
-
   const view = viewQuery.data;
   const error = () => cmd.error() || viewQuery.error();
   const sessionOpts = () => {
@@ -228,7 +208,6 @@ export function createPersonalCodingController(host: PersonalCodingHost, active:
   const applyView = (next: PersonalCodingView) => {
     viewQuery.mutate(next);
     if (next.sessionId) setSelectedSessionID(next.sessionId);
-    void sessionsQuery.reload();
   };
   async function exec(
     task: (ws: string) => Promise<void>,
@@ -248,7 +227,7 @@ export function createPersonalCodingController(host: PersonalCodingHost, active:
 
   return {
     view,
-    sessions: () => sessionsQuery.data() ?? [],
+    sessions: () => view()?.sessions ?? [],
     ui,
     patchUi,
     activeToolLabel: createMemo(() => {

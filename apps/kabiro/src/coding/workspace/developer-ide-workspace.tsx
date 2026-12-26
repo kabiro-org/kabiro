@@ -1401,9 +1401,10 @@ function WorkspaceIDESession(
 
   async function reloadFile(path: string, onlyIfClean = false) {
     const revBefore = editRevisions.get(path) ?? 0;
+    const prevTab = untrack(tabs).find((tab) => tab.id === path);
     try {
-      const file = await c.readFile(path);
-      if (disposed) return;
+      const file = await c.readFile(path, undefined, onlyIfClean ? prevTab?.version : undefined);
+      if (disposed || file.notModified) return;
       if (onlyIfClean) {
         const cur = untrack(tabs).find((tab) => tab.id === path);
         if (

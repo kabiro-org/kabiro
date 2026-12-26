@@ -61,7 +61,7 @@ export function createKnowledgeState(options: {
       const [projectId, pageId] = [options.projectID(), selectedPageID()];
       return projectId && pageId ? { projectId, pageId } : undefined;
     },
-    readSource: (t) => ({ projectId: t.projectId, scope: "knowledge", resourceId: t.projectId }),
+    readSource: (t) => ({ projectId: t.projectId, scope: "knowledge", resourceId: t.pageId }),
     fetch: (t, signal) =>
       rpc.getPlanningKnowledgePage({ projectId: t.projectId, id: t.pageId }, signal),
     fallbackError: "Unable to load planning data.",
@@ -71,7 +71,7 @@ export function createKnowledgeState(options: {
 
   const generationQuery = createAsyncRead<KnowledgeGeneration | undefined, string>({
     scope: options.projectID,
-    readSource: (projectId) => ({ projectId, scope: "knowledge", resourceId: "" }),
+    readSource: (projectId) => ({ projectId, scope: "knowledge", resourceId: projectId }),
     fetch: async (projectId, signal) =>
       (await rpc.getKnowledgeGeneration(projectId, signal)) ?? undefined,
     fallbackError: "Wiki status could not be loaded.",
@@ -79,7 +79,7 @@ export function createKnowledgeState(options: {
 
   const documentsQuery = createAsyncRead<RepositoryDocument[], string>({
     scope: () => (options.canDevelop() && docsRequested() ? options.projectID() : undefined),
-    readSource: (projectId) => ({ projectId, scope: "knowledge", resourceId: "" }),
+    readSource: (projectId) => ({ projectId, scope: "knowledge", resourceId: projectId }),
     fetch: async (projectId, signal) =>
       (await rpc.getRepositoryDocuments(projectId, signal)).documents,
     fallbackError: "Repository documents could not be loaded.",

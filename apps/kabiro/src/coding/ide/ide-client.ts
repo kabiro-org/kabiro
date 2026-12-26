@@ -318,15 +318,26 @@ export function createWorkspaceIDEClient(workspaceID: string) {
   const readFileBytes = async (
     path: string,
     signal?: AbortSignal,
-  ): Promise<{ buffer: ArrayBuffer; version: string }> => {
+    ifNoneMatch?: string,
+  ): Promise<{ buffer: ArrayBuffer; version: string; notModified?: boolean }> => {
     const clean = normalizePath(path);
     const res = await fetch(`${base}/source/read`, {
       method: "POST",
       credentials: "same-origin",
       cache: "no-store",
-      headers: { "x-kabiro-source-path": encodeURIComponent(clean) },
+      headers: {
+        "x-kabiro-source-path": encodeURIComponent(clean),
+        ...(ifNoneMatch ? { "if-none-match": ifNoneMatch } : {}),
+      },
       ...(signal ? { signal } : {}),
     });
+    if (res.status === 304) {
+      return {
+        buffer: new ArrayBuffer(0),
+        version: res.headers.get("x-kabiro-source-version") ?? ifNoneMatch ?? "",
+        notModified: true,
+      };
+    }
     if (!res.ok) {
       throw new IDERequestError(
         res.status,
@@ -370,8 +381,10 @@ export function createWorkspaceIDEClient(workspaceID: string) {
     readFile: async (
       path: string,
       signal?: AbortSignal,
-    ): Promise<{ content: string; version: string; binary: boolean }> => {
-      const { buffer, version } = await readFileBytes(path, signal);
+      ifNoneMatch?: string,
+    ): Promise<{ content: string; version: string; binary: boolean; notModified?: boolean }> => {
+      const { buffer, version, notModified } = await readFileBytes(path, signal, ifNoneMatch);
+      if (notModified) return { content: "", version, binary: false, notModified: true };
       const bytes = new Uint8Array(buffer);
       const binary = bytes.subarray(0, Math.min(bytes.length, 4096)).includes(0);
       return { content: binary ? "" : textDecoder.decode(bytes), version, binary };

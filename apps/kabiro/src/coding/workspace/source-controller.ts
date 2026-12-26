@@ -85,6 +85,7 @@ const FORWARDED_SOURCE_HEADERS = [
   "x-kabiro-source-path",
   "x-kabiro-source-version",
   "if-none-match",
+  "accept-encoding",
 ] as const;
 
 const MAX_RAW_SOURCE_BYTES = 32 << 20;

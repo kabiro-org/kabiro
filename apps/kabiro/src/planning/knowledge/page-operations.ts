@@ -68,7 +68,13 @@ export async function editKnowledgeIn(
     .where(and(active, eq(knowledgePage.version, input.expectedVersion)))
     .returning({ id: knowledgePage.id });
   if (!updated) throw new CommandError("conflict", "Wiki Page changed. Reload it before saving.");
-  await notifyInvalidation(db, { projectId: page.projectId, scope: "knowledge" });
+  const titleChanged = input.title !== page.title;
+  await notifyInvalidation(db, [
+    { projectId: page.projectId, scope: "knowledge", resourceId: pageID },
+    ...(titleChanged
+      ? [{ projectId: page.projectId, scope: "knowledge" as const, resourceId: page.projectId }]
+      : []),
+  ]);
   return {
     id: pageID,
     version: page.version + 1,
