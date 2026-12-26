@@ -15,6 +15,7 @@ import { playNotificationSound } from "../ui/notification-sound";
 import type { createAssistantPresentation } from "./assistant-presentation";
 import { clearDraftText } from "./chat-primitives";
 import { conversationScopeKey as buildConversationScopeKey } from "./conversation-state";
+import { selectedSessionId } from "./desktop-space-state";
 import type { DesktopCore } from "./kabiro";
 import type { createKabiroAgentState } from "./kabiro-agent-state";
 import type { DesktopReads } from "./reads";
@@ -137,11 +138,10 @@ export function createChatCommands(deps: {
     if (
       !value.ticketId &&
       value.id &&
-      (store.activeSessionID !== value.id || store.creatingSession)
+      (store.session.kind !== "session" || store.session.id !== value.id)
     ) {
       setStore((s) => {
-        s.activeSessionID = value.id;
-        s.creatingSession = false;
+        s.session = { kind: "session", id: value.id };
       });
     }
     conversationState.publish(value);
@@ -194,14 +194,19 @@ export function createChatCommands(deps: {
   }) => {
     const ticketID =
       options && "ticketId" in options ? (options.ticketId ?? undefined) : assistantTicketID();
-    const creatingNew = Boolean(!ticketID && (options?.createNew || store.creatingSession));
+    const creatingNew = Boolean(
+      !ticketID && (options?.createNew || store.session.kind === "draft"),
+    );
     const activeConvID =
       options?.conversationId ??
-      (creatingNew ? crypto.randomUUID() : ticketID ? undefined : conversationState.current()?.id);
+      (creatingNew
+        ? ((store.session.kind === "draft" ? store.session.id : undefined) ?? crypto.randomUUID())
+        : ticketID
+          ? undefined
+          : (selectedSessionId(store.session) ?? conversationState.current()?.id));
     if (creatingNew && activeConvID) {
       setStore((s) => {
-        s.activeSessionID = activeConvID;
-        s.creatingSession = true;
+        s.session = { kind: "draft", id: activeConvID };
       });
     }
     return { ticketID, creatingNew, activeConvID };
@@ -246,9 +251,9 @@ export function createChatCommands(deps: {
     };
     const onAdmittedEvent = (turnId: string) => {
       streamTurnId = turnId;
-      if (creatingNew)
+      if (creatingNew && activeConvID)
         setStore((s) => {
-          s.creatingSession = false;
+          s.session = { kind: "session", id: activeConvID };
         });
       clearDraft();
       if (isCurrent() && !creatingNew) void reads.refreshConversation().catch(() => undefined);

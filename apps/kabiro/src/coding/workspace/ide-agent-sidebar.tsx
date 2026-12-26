@@ -507,12 +507,10 @@ export function IDEAgentSidebar(props: {
   );
 
   // Auto-reload clean open Monaco tabs & Git status when a coding turn finishes
-  let wasWorking = false;
   createChangeEffect(
     () => coding.isWorking(),
-    (working) => {
-      if (wasWorking && !working) props.onAgentTurnComplete?.();
-      wasWorking = working;
+    (working, prev) => {
+      if (prev && !working) props.onAgentTurnComplete?.();
     },
     { defer: true },
   );

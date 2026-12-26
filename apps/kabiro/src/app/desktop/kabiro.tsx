@@ -28,6 +28,7 @@ import {
   createDesktopWorkspaceStore,
   type DesktopRouteTarget,
   DesktopShellContext,
+  sessionSelectionKey,
   type KabiroDesktopProps,
   type RecentTicketPill,
 } from "./desktop-space-state";
@@ -163,10 +164,7 @@ function createInboxController(deps: {
       s.chatTarget = item.ticketId
         ? { kind: "ticket", ticketID: item.ticketId }
         : { kind: "orchestrator" };
-      if (!item.ticketId && item.targetId) {
-        s.activeSessionID = item.targetId;
-        s.creatingSession = false;
-      }
+      if (!item.ticketId && item.targetId) s.session = { kind: "session", id: item.targetId };
       s.islandMode = keepDocked ? "idle" : "peek";
     });
     if (keepDocked) deps.windowState.dockChat();
@@ -335,8 +333,7 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
         s.chatTarget = saved.activeThreadTicketId
           ? { kind: "ticket", ticketID: saved.activeThreadTicketId }
           : { kind: "orchestrator" };
-        s.activeSessionID = undefined;
-        s.creatingSession = false;
+        s.session = { kind: "latest" };
         s.islandMode = "idle";
       });
       if (saved.chatOpen && !untrack(windowState.narrowViewport)) windowState.dockChat();
@@ -409,14 +406,13 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     conversationScopeKey(
       selectedProjectID(),
       assistantTicketID(),
-      assistantTicketID() ? undefined : store.activeSessionID,
+      assistantTicketID() ? undefined : sessionSelectionKey(store.session),
     );
   const conversationActive = () => windowState.agentOpen() || store.islandMode === "peek";
   const conversationQuery = createConversationRead({
     selectedProjectID,
     assistantTicketID,
-    activeSessionID: () => store.activeSessionID,
-    creatingSession: () => store.creatingSession,
+    session: () => store.session,
     conversationActive,
     setSyncError,
     onSuccess: (v) => conversationState.onPublished(v),

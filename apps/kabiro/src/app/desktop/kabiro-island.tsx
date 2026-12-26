@@ -46,6 +46,8 @@ import {
 import {
   type IslandNotification,
   isRunningProjectChange,
+  selectedSessionId,
+  sessionSelectionKey,
   useDesktopShell,
 } from "./desktop-space-state";
 import { StudioFocusChip } from "./studio-focus-chip";
@@ -871,8 +873,7 @@ export function KabiroIsland() {
     setStore((s) => {
       s.islandMode = next;
       if (next === "idle" && !untrack(assistantPending)) {
-        s.activeSessionID = undefined;
-        s.creatingSession = false;
+        s.session = { kind: "latest" };
       }
     });
 
@@ -974,7 +975,7 @@ export function KabiroIsland() {
   const draftScope = () =>
     contextualTicketID()
       ? `island:ticket:${contextualTicketID()}`
-      : `island:project:${selectedProjectID() ?? "none"}:${store.activeSessionID ?? "new"}`;
+      : `island:project:${selectedProjectID() ?? "none"}:${sessionSelectionKey(store.session) ?? "new"}`;
   const [draft, setDraft] = useDraftText(draftScope);
 
   const needsYouCount = () => inbox.allNeedsYou().length;
@@ -1042,7 +1043,7 @@ export function KabiroIsland() {
     }
     if (raw === "/settle") {
       clearInput();
-      const id = store.activeSessionID ?? conversationState.current()?.id;
+      const id = selectedSessionId(store.session) ?? conversationState.current()?.id;
       if (id && !assistantTicketID()) void commands.space.settleSession(id, true);
       return true;
     }
@@ -1076,14 +1077,13 @@ export function KabiroIsland() {
       });
       return;
     }
-    const startFresh = wasIdle || store.creatingSession;
-    const nextSessionID = startFresh ? crypto.randomUUID() : store.activeSessionID;
+    const startFresh = wasIdle || store.session.kind === "draft";
+    const nextSessionID = startFresh
+      ? ((store.session.kind === "draft" ? store.session.id : undefined) ?? crypto.randomUUID())
+      : selectedSessionId(store.session);
     setStore((s) => {
       s.chatTarget = { kind: "orchestrator" };
-      if (startFresh) {
-        s.activeSessionID = nextSessionID;
-        s.creatingSession = true;
-      }
+      if (startFresh) s.session = { kind: "draft", id: nextSessionID };
       s.islandMode = "peek";
     });
     if (startFresh) conversationState.replace(undefined);
@@ -1192,14 +1192,16 @@ export function KabiroIsland() {
                             canSettle={Boolean(
                               !hasNativeSurface() &&
                                 !assistantTicketID() &&
-                                (store.activeSessionID || conversationState.current()?.id),
+                                (selectedSessionId(store.session) ||
+                                  conversationState.current()?.id),
                             )}
                             onAllSessions={() => {
                               setShowHistory(false);
                               setMode("leitstand");
                             }}
                             onSettle={() => {
-                              const id = store.activeSessionID ?? conversationState.current()?.id;
+                              const id =
+                                selectedSessionId(store.session) ?? conversationState.current()?.id;
                               if (id) void commands.space.settleSession(id, true);
                             }}
                             onDockLeft={() => dockLeft(false)}

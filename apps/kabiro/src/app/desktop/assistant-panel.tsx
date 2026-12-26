@@ -18,6 +18,7 @@ import {
   type InterviewReplyTarget,
   isRunningProjectChange,
   resolveSmartFollowTarget,
+  selectedSessionId,
   useDesktopShell,
 } from "./desktop-space-state";
 import { latestAgentToolActivity } from "./kabiro-agent-state";
@@ -229,7 +230,7 @@ function ChatPanelHeader(props: {
           <Show
             when={
               target().kind === "orchestrator" &&
-              Boolean(store.activeSessionID || shell.conversationState.current()?.id)
+              Boolean(selectedSessionId(store.session) || shell.conversationState.current()?.id)
             }
           >
             <Button
@@ -240,7 +241,8 @@ function ChatPanelHeader(props: {
               data-tip={t("desktop.islandSettle")}
               data-tip-speed="quick"
               onClick={() => {
-                const id = store.activeSessionID ?? shell.conversationState.current()?.id;
+                const id =
+                  selectedSessionId(store.session) ?? shell.conversationState.current()?.id;
                 if (id) void commands.space.settleSession(id, true);
               }}
             >

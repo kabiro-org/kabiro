@@ -13,7 +13,7 @@ import { unavailableLink } from "../navigation/params";
 import { type AsyncRead, type AsyncReadOptions, createAsyncRead } from "../realtime/reads";
 import type { createAssistantPresentation } from "./assistant-presentation";
 import { conversationScopePayload } from "./conversation-commands";
-import type { TicketDetail } from "./desktop-space-state";
+import { selectedSessionId, type SessionSelection, type TicketDetail } from "./desktop-space-state";
 import type { DesktopCore } from "./kabiro";
 import type { createKabiroAgentState } from "./kabiro-agent-state";
 import type { ProjectPanes } from "./kabiro-window-state";
@@ -130,8 +130,7 @@ export function createPrimaryDesktopQueries(input: {
 export function createConversationRead(input: {
   selectedProjectID: () => string | undefined;
   assistantTicketID: () => string | undefined;
-  activeSessionID: () => string | undefined;
-  creatingSession: () => boolean;
+  session: () => SessionSelection;
   conversationActive: () => boolean;
   setSyncError: (message: string) => void;
   onSuccess: (v: ConversationView | undefined) => void;
@@ -148,11 +147,12 @@ export function createConversationRead(input: {
       const projectId = input.selectedProjectID();
       const ticketId = input.assistantTicketID();
       if (!projectId || !input.conversationActive()) return undefined;
-      if (!ticketId && input.creatingSession()) return undefined;
+      const sel = input.session();
+      if (!ticketId && sel.kind === "draft") return undefined;
       return {
         projectId,
         ticketId,
-        conversationId: ticketId ? undefined : input.activeSessionID(),
+        conversationId: ticketId ? undefined : selectedSessionId(sel),
       };
     },
     readSource: ({ projectId, ticketId }) => ({
@@ -234,7 +234,7 @@ export function createDesktopReads(deps: {
       if (conversationQuery.error()) throw new Error(conversationQuery.error());
       return;
     }
-    const activeSessionID = ticketID ? undefined : deps.core.store.activeSessionID;
+    const activeSessionID = ticketID ? undefined : selectedSessionId(deps.core.store.session);
     const value = await rpc.getConversation({
       projectId: projectID,
       input: conversationScopePayload(ticketID, activeSessionID),

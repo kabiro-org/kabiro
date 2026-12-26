@@ -131,9 +131,8 @@ export function KabiroDesktopShell(props: {
     ...(selectedProjectID() ? [planning.boardQuery] : []),
   ];
 
-  let baselinePrimed = false;
   let pulseTimer: ReturnType<typeof setTimeout> | undefined;
-  const seenInboxKeys = new Set<string>();
+  let seenInboxKeys: Set<string> | undefined;
   onCleanup(() => clearTimeout(pulseTimer));
   const publishInboxNotification = (
     top: NonNullable<ReturnType<typeof inbox.client.view>>["items"][number],
@@ -187,9 +186,8 @@ export function KabiroDesktopShell(props: {
   createChangeEffect(inbox.client.view, (inboxView) => {
     if (!inboxView) return;
     const items = inboxView.items.filter((i) => i.needsAction && i.target !== "inputs");
-    if (!baselinePrimed) {
-      for (const i of items) seenInboxKeys.add(`${i.id}:${i.eventId}`);
-      baselinePrimed = true;
+    if (!seenInboxKeys) {
+      seenInboxKeys = new Set(items.map((i) => `${i.id}:${i.eventId}`));
       return;
     }
     const pid = untrack(selectedProjectID);

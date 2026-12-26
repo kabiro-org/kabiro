@@ -125,10 +125,20 @@ export type IslandNotification = {
   readonly onOpen?: (() => void) | undefined;
 };
 
+export type SessionSelection =
+  | { readonly kind: "latest" }
+  | { readonly kind: "session"; readonly id: string }
+  | { readonly kind: "draft"; readonly id?: string | undefined };
+
+export const selectedSessionId = (sel: SessionSelection): string | undefined =>
+  sel.kind === "session" ? sel.id : undefined;
+
+export const sessionSelectionKey = (sel: SessionSelection): string | undefined =>
+  sel.kind === "latest" ? undefined : sel.id;
+
 export type DesktopWorkspaceStore = {
   chatTarget: ChatTarget;
-  activeSessionID: string | undefined;
-  creatingSession: boolean;
+  session: SessionSelection;
   islandMode: "idle" | "peek" | "leitstand";
   islandNotification: IslandNotification | undefined;
   crossProjectReturn:
@@ -151,8 +161,7 @@ export type DesktopWorkspaceStore = {
 export const createDesktopWorkspaceStore = () =>
   createStore<DesktopWorkspaceStore>({
     chatTarget: { kind: "orchestrator" },
-    activeSessionID: undefined,
-    creatingSession: false,
+    session: { kind: "latest" },
     islandMode: "idle",
     islandNotification: undefined,
     crossProjectReturn: undefined,

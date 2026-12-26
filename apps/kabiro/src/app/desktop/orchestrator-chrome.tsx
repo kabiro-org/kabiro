@@ -10,7 +10,12 @@ import { HEADER_SWITCHER_TRIGGER_CLASS } from "../ui/menu";
 import { notificationSoundEnabled, setNotificationSoundEnabled } from "../ui/notification-sound";
 import { navigatePopoverList, Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { changeStatusLabel } from "./chat-primitives";
-import { type ChatTarget, isRunningProjectChange, useDesktopShell } from "./desktop-space-state";
+import {
+  type ChatTarget,
+  isRunningProjectChange,
+  selectedSessionId,
+  useDesktopShell,
+} from "./desktop-space-state";
 
 const matchesSwitcherText = (query: string, ...fields: readonly (string | undefined)[]) => {
   const needle = query.trim().toLowerCase();
@@ -258,7 +263,8 @@ export function OrchestratorThreadSwitcher(props: {
             : s.needsReply
               ? "is-amber bg-warning"
               : "bg-line-strong",
-          active: store.chatTarget.kind === "orchestrator" && store.activeSessionID === s.id,
+          active:
+            store.chatTarget.kind === "orchestrator" && selectedSessionId(store.session) === s.id,
           title: s.title || t("desktop.islandUntitledSession"),
           subtitle: s.preview || undefined,
           shimmer: s.running,
@@ -369,7 +375,7 @@ export function OrchestratorThreadSwitcher(props: {
             item={{
               id: "main:orchestrator",
               rowClass: "is-main",
-              active: store.chatTarget.kind === "orchestrator" && !store.activeSessionID,
+              active: store.chatTarget.kind === "orchestrator" && !selectedSessionId(store.session),
               title: t("desktop.kabiroAssistant"),
               subtitle: board.selectedProject()?.name || t("desktop.projectAssistantRole"),
               onSelect: () => selectTarget({ kind: "orchestrator" }),
@@ -407,7 +413,7 @@ export function OrchestratorThreadSwitcher(props: {
                       id: `settled:${s().id}`,
                       active:
                         store.chatTarget.kind === "orchestrator" &&
-                        store.activeSessionID === s().id,
+                        selectedSessionId(store.session) === s().id,
                       title: s().title || t("desktop.islandUntitledSession"),
                       onSelect: () => {
                         close();

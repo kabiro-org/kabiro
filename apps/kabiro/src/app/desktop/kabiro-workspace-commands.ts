@@ -21,6 +21,7 @@ import {
   defaultStageSlot,
   resolvePersonalDraftOpen,
   resolveSmartFollowTarget,
+  selectedSessionId,
 } from "./desktop-space-state";
 import type { DesktopCore } from "./kabiro";
 import {
@@ -140,9 +141,13 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
     const projectID = options?.projectID ?? selectedProjectID();
     setStore((s) => {
       s.chatTarget = next;
-      s.creatingSession = false;
-      if (next.kind === "orchestrator" && "sessionID" in (options ?? {}))
-        s.activeSessionID = options?.sessionID;
+      if (next.kind === "orchestrator" && options && "sessionID" in options) {
+        s.session = options.sessionID
+          ? { kind: "session", id: options.sessionID }
+          : { kind: "latest" };
+      } else if (s.session.kind === "draft") {
+        s.session = { kind: "latest" };
+      }
     });
     if (next.kind === "orchestrator") studio.setActiveStudioFocus(undefined);
     if (options?.openDock) windowState.dockChat({ openOnlyIfClosed: true });
@@ -160,8 +165,7 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
       const projectID = selectedProjectID();
       setStore((s) => {
         s.chatTarget = { kind: "orchestrator" };
-        s.activeSessionID = sessionID;
-        s.creatingSession = false;
+        s.session = { kind: "session", id: sessionID };
         if (options?.dock) s.islandMode = "idle";
         else if (!windowState.agentOpen()) s.islandMode = "peek";
       });
@@ -171,8 +175,7 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
     startNewSession(options?: { dock?: boolean }) {
       setStore((s) => {
         s.chatTarget = { kind: "orchestrator" };
-        s.activeSessionID = undefined;
-        s.creatingSession = true;
+        s.session = { kind: "draft" };
         if (options?.dock) s.islandMode = "idle";
         else if (!windowState.agentOpen()) s.islandMode = "peek";
       });
@@ -187,10 +190,9 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
         id: projectID,
         input: { conversationId: sessionID, settled },
       });
-      if (settled && store.activeSessionID === sessionID) {
+      if (settled && selectedSessionId(store.session) === sessionID) {
         setStore((s) => {
-          s.activeSessionID = undefined;
-          s.creatingSession = false;
+          s.session = { kind: "latest" };
           if (s.islandMode === "peek") s.islandMode = "idle";
         });
         conversationState.replace(undefined);
@@ -405,10 +407,9 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
             ...(draft.conversationId ? { conversationId: draft.conversationId } : {}),
           });
           if (draft.conversationId) {
-            if (store.activeSessionID === draft.conversationId) {
+            if (selectedSessionId(store.session) === draft.conversationId) {
               setStore((s) => {
-                s.activeSessionID = undefined;
-                s.creatingSession = false;
+                s.session = { kind: "latest" };
               });
             }
             core.reloadSessions();
