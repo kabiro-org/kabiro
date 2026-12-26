@@ -1,8 +1,19 @@
+export type PersonalCodingTool = {
+  name: string;
+  status: string;
+  title?: string;
+  filePath?: string;
+  output?: string;
+  diff?: string;
+  error?: string;
+};
+
 export type PersonalCodingMessage = {
   id: string;
   role: "user" | "assistant";
   text: string;
-  tools: Array<{ name: string; status: string; title?: string; filePath?: string }>;
+  reasoning?: string;
+  tools: PersonalCodingTool[];
   createdAt?: number;
 };
 
@@ -57,4 +68,6 @@ export type PersonalCodingView = {
   dirtyFiles: PersonalCodingDirtyFile[];
   branch: string | null;
   canUndoLast: boolean;
+  codingReasoning?: "low" | "medium" | "high" | null;
+  contextTokens?: number | null;
 };

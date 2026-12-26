@@ -142,6 +142,49 @@ function tapRelayUsage(
   );
 }
 
+function applyRelayPayloadOverrides(
+  parsed: Record<string, unknown>,
+  rawBytes: Uint8Array<ArrayBuffer>,
+  opts: {
+    googleModel: string | null;
+    rewriteId?: string | null | undefined;
+    suffix: string;
+    reasoning?: "low" | "medium" | "high" | null | undefined;
+  },
+): Uint8Array<ArrayBuffer> {
+  let mutated = false;
+  const next: Record<string, unknown> = { ...parsed };
+  if (!opts.googleModel && opts.rewriteId && next["model"] !== opts.rewriteId) {
+    next["model"] = opts.rewriteId;
+    mutated = true;
+  }
+  if (opts.reasoning) {
+    if (opts.suffix.endsWith("responses")) {
+      const prev =
+        next["reasoning"] && typeof next["reasoning"] === "object"
+          ? (next["reasoning"] as Record<string, unknown>)
+          : {};
+      next["reasoning"] = { ...prev, effort: opts.reasoning };
+      mutated = true;
+    } else if (opts.suffix.endsWith("chat/completions") && "reasoning_effort" in next) {
+      next["reasoning_effort"] = opts.reasoning;
+      mutated = true;
+    } else if (
+      opts.suffix.endsWith("messages") &&
+      next["thinking"] &&
+      typeof next["thinking"] === "object"
+    ) {
+      const budget = opts.reasoning === "low" ? 4096 : opts.reasoning === "high" ? 24576 : 10240;
+      next["thinking"] = {
+        ...(next["thinking"] as Record<string, unknown>),
+        budget_tokens: budget,
+      };
+      mutated = true;
+    }
+  }
+  return mutated ? new TextEncoder().encode(JSON.stringify(next)) : rawBytes;
+}
+
 async function executeRelay(params: {
   request: Request;
   connections: ReturnType<typeof createModelConnections>;
@@ -149,6 +192,7 @@ async function executeRelay(params: {
   modelConnection: ModelConnectionReference | null;
   suffix: string;
   rewriteModelId?: string | null | undefined;
+  rewriteReasoning?: "low" | "medium" | "high" | null | undefined;
   modelLabel?: string | undefined;
   onUsage?: ((counters: UsageCounters) => Promise<void>) | undefined;
 }): Promise<Response> {
@@ -179,10 +223,12 @@ async function executeRelay(params: {
     googleModel && rewriteId && googleModel !== rewriteId
       ? params.suffix.replace(`models/${googleModel}:`, `models/${rewriteId}:`)
       : params.suffix;
-  const body =
-    !googleModel && rewriteId && parsed.payload.parsed["model"] !== rewriteId
-      ? new TextEncoder().encode(JSON.stringify({ ...parsed.payload.parsed, model: rewriteId }))
-      : parsed.payload.bytes;
+  const body = applyRelayPayloadOverrides(parsed.payload.parsed, parsed.payload.bytes, {
+    googleModel,
+    rewriteId,
+    suffix: effectiveSuffix,
+    reasoning: params.rewriteReasoning,
+  });
   const querySuffix =
     GOOGLE_RELAY_SUFFIX.test(effectiveSuffix) &&
     new URL(params.request.url).searchParams.get("alt") === "sse"
@@ -254,6 +300,7 @@ export function createModelRelay(
         id: workspaceCodingSession.id,
         activePromptId: workspaceCodingSession.activePromptId,
         modelId: workspaceCodingSession.modelId,
+        codingReasoning: workspaceCodingSession.codingReasoning,
         modelConnection: workspaceCodingSession.modelConnection,
       })
       .from(workspaceCodingSession)
@@ -266,10 +313,17 @@ export function createModelRelay(
       .orderBy(desc(workspaceCodingSession.updatedAt))
       .limit(1);
     if (!personal) return json({ error: "No active Personal Workspace coding turn" }, 403);
+    const reasoning =
+      personal.codingReasoning === "low" ||
+      personal.codingReasoning === "medium" ||
+      personal.codingReasoning === "high"
+        ? personal.codingReasoning
+        : undefined;
     return executeRelay({
       ...shared,
       modelConnection: personal.modelConnection as ModelConnectionReference | null,
       rewriteModelId: personal.modelId,
+      rewriteReasoning: reasoning,
       modelLabel: personal.modelId ?? undefined,
       ...(personal.activePromptId
         ? { onUsage: usageHandler(`personal:${personal.id}:${personal.activePromptId}`) }

@@ -1,4 +1,4 @@
-import { desc, eq, sql as query } from "drizzle-orm";
+import { and, desc, eq, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import {
@@ -43,11 +43,46 @@ import { createPersonalGit } from "./personal-git";
 export type { PersonalCodingView } from "./contracts";
 
 const formBase = { sessionId: z.string().min(1).optional(), formID: z.string().min(1) };
+const ALLOWED_IMAGE_DATA_URL = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/;
+
+const personalCodingImageInput = z.strictObject({
+  dataUrl: z
+    .string()
+    .min(1)
+    .max(500_000)
+    .regex(
+      ALLOWED_IMAGE_DATA_URL,
+      "Only PNG, JPEG, WebP, or GIF base64 image data URLs are allowed",
+    ),
+  name: z.string().trim().min(1).max(120).optional(),
+});
+
 export const personalCodingPromptInput = z.strictObject({
   text: z.string().trim().min(1).max(32_000),
   mode: z.enum(["build", "plan"]).default("build"),
+  reasoning: z.enum(["low", "medium", "high"]).optional(),
+  files: z.array(z.string().trim().min(1).max(400)).max(8).optional(),
+  images: z
+    .array(personalCodingImageInput)
+    .max(4)
+    .refine(
+      (imgs) => imgs.reduce((sum, img) => sum + img.dataUrl.length, 0) <= 1_600_000,
+      "Total image attachments must stay under 1.6 MB",
+    )
+    .optional(),
   sessionId: z.uuid().optional(),
   delivery: z.enum(["steer", "queue"]).optional(),
+});
+export const personalCodingRevertInput = z.strictObject({
+  sessionId: z.uuid().optional(),
+  messageId: z.string().min(1).max(200),
+});
+export const personalCodingRenameInput = z.strictObject({
+  sessionId: z.uuid(),
+  title: z.string().trim().min(1).max(120),
+});
+export const personalCodingDeleteInput = z.strictObject({
+  sessionId: z.uuid(),
 });
 export const personalCodingViewInput = z.strictObject({ sessionId: z.uuid().optional() });
 export const personalCodingShipInput = z.strictObject({
@@ -161,39 +196,78 @@ export async function readPendingForm(
   return null;
 }
 
-function toPersonalMessage(item: RawOpenCodeMessage): PersonalCodingMessage | null {
+const capText = (raw: unknown, max = 6_000): string | undefined => {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  return trimmed.length <= max ? trimmed : `${trimmed.slice(0, max)}\n…`;
+};
+
+function toPersonalMessage(
+  item: RawOpenCodeMessage,
+): { msg: PersonalCodingMessage; tokens: number } | null {
   const ex = extractOpenCodeMessageContent(item);
   if (!ex) return null;
-  const tools = ex.tools.map(({ name, status, filePath }) =>
-    filePath ? { name, status, title: filePath, filePath } : { name, status },
-  );
+  const tools = ex.tools.map(({ name, status, filePath, content, output, metadata, error }) => {
+    const contentText = content
+      ?.filter((part) => part.type === "text" && typeof part.text === "string" && part.text.trim())
+      .map((part) => (part.text as string).trim())
+      .join("\n");
+    const diff = capText(metadata?.["diff"]);
+    const out = capText(contentText || output);
+    const errStr =
+      typeof error === "string"
+        ? capText(error, 1_000)
+        : error && typeof error === "object" && "message" in error
+          ? capText((error as { message?: unknown }).message, 1_000)
+          : undefined;
+    return {
+      name,
+      status,
+      ...(filePath ? { title: filePath, filePath } : {}),
+      ...(out ? { output: out } : {}),
+      ...(diff ? { diff } : {}),
+      ...(errStr ? { error: errStr } : {}),
+    };
+  });
   const raw = ex.textParts.join("\n").trim();
+  const reasoning = capText(ex.reasoningParts.join("\n\n"), 8_000);
   const text = ex.role === "user" ? raw : raw || (ex.errorText ? `Error: ${ex.errorText}` : "");
-  if (!text && !tools.length) return null;
+  if (!text && !tools.length && !reasoning) return null;
   return {
-    id: item.id,
-    role: ex.role === "user" ? "user" : "assistant",
-    text,
-    tools,
-    createdAt: item.time?.created ?? Date.now(),
+    msg: {
+      id: item.id,
+      role: ex.role === "user" ? "user" : "assistant",
+      text,
+      ...(reasoning ? { reasoning } : {}),
+      tools,
+      createdAt: item.time?.created ?? Date.now(),
+    },
+    tokens: ex.tokens ?? 0,
   };
 }
 
 async function readLiveSession(
   client: OpenCodeClient,
   session: { opencodeSessionId: string; state: SessionState; lastCheckpointTree: string | null },
-): Promise<{ state: SessionState; messages: PersonalCodingMessage[]; checkpoint: string | null }> {
+): Promise<{
+  state: SessionState;
+  messages: PersonalCodingMessage[];
+  checkpoint: string | null;
+  contextTokens: number | null;
+}> {
   const { opencodeSessionId: sessionID, state: fallback, lastCheckpointTree: fallbackCp } = session;
   try {
     const [listed, active] = await Promise.all([
       client.message.list({ sessionID, limit: 80, order: "desc" }, sig(5_000)),
       client.session.active(sig(3_000)).catch(() => null),
     ]);
-    const messages = (listed.data as unknown as ReadonlyArray<RawOpenCodeMessage>)
+    const parsed = (listed.data as unknown as ReadonlyArray<RawOpenCodeMessage>)
       .map(toPersonalMessage)
-      .filter((m): m is PersonalCodingMessage => Boolean(m))
-      .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))
-      .slice(-50);
+      .filter((m): m is { msg: PersonalCodingMessage; tokens: number } => Boolean(m))
+      .sort((a, b) => (a.msg.createdAt ?? 0) - (b.msg.createdAt ?? 0));
+    const messages = parsed.map((p) => p.msg).slice(-50);
+    const latestTokens = parsed.findLast((p) => p.tokens > 0)?.tokens ?? null;
     const state: SessionState =
       active === null
         ? fallback
@@ -206,9 +280,10 @@ async function readLiveSession(
       state,
       messages,
       checkpoint: messages.findLast((m) => m.role === "user")?.id ?? fallbackCp,
+      contextTokens: latestTokens,
     };
   } catch {
-    return { state: fallback, messages: [], checkpoint: fallbackCp };
+    return { state: fallback, messages: [], checkpoint: fallbackCp, contextTokens: null };
   }
 }
 
@@ -447,6 +522,26 @@ export function createPersonalCoding(
       .where(eq(sess.workspaceId, wsID))
       .orderBy(desc(sess.updatedAt))
       .limit(20);
+  const loadExactSession = async (wsID: string, id?: string) => {
+    if (!id) return (await loadSessions(wsID))[0];
+    const [row] = await db
+      .select({
+        id: sess.id,
+        title: sess.title,
+        opencodeSessionId: sess.opencodeSessionId,
+        state: sess.state,
+        activePromptId: sess.activePromptId,
+        modelId: sess.modelId,
+        codingReasoning: sess.codingReasoning,
+        lastError: sess.lastError,
+        lastCheckpointTree: sess.lastCheckpointTree,
+        updatedAt: sess.updatedAt,
+      })
+      .from(sess)
+      .where(and(eq(sess.workspaceId, wsID), eq(sess.id, id)))
+      .limit(1);
+    return row;
+  };
   const pick = <T extends { id: string; opencodeSessionId: string }>(
     rows: readonly T[],
     id?: string,
@@ -488,6 +583,7 @@ export function createPersonalCoding(
       state: active?.state ?? ("idle" as const),
       messages: [] as PersonalCodingMessage[],
       checkpoint: active?.lastCheckpointTree ?? null,
+      contextTokens: null as number | null,
     };
     const [live, gitStatus, pendingForm] = client
       ? await Promise.all([
@@ -510,6 +606,13 @@ export function createPersonalCoding(
       dirtyFiles: gitStatus ? parseDirtyFiles(gitStatus.files) : [],
       branch: gitStatus?.branch ?? null,
       canUndoLast: Boolean(live.checkpoint),
+      codingReasoning:
+        active?.codingReasoning === "low" ||
+        active?.codingReasoning === "medium" ||
+        active?.codingReasoning === "high"
+          ? active.codingReasoning
+          : null,
+      contextTokens: live.contextTokens,
     };
   }
 
@@ -564,9 +667,30 @@ export function createPersonalCoding(
       const sessionID = existing?.opencodeSessionId ?? newId("ses");
       const promptID = newId("msg");
       const client = clientFor(t.attemptID);
+      const effectiveReasoning = input.reasoning ?? codingReasoning ?? "medium";
+      const filePrefix =
+        input.files && input.files.length > 0
+          ? `Context files:\n${input.files.map((f) => `- @${f}`).join("\n")}\n\n`
+          : "";
+      const composedText = `${filePrefix}${input.text}`;
       const sendPrompt = (delivery: "steer" | "queue") =>
         client.session.prompt(
-          { sessionID, id: promptID, text: input.text, delivery, resume: true },
+          {
+            sessionID,
+            id: promptID,
+            text: composedText,
+            ...(input.images?.length
+              ? {
+                  files: input.images.map((img, i) => ({
+                    uri: img.dataUrl,
+                    name: img.name ?? `paste-${i + 1}.png`,
+                    source: { type: "inline" as const },
+                  })),
+                }
+              : {}),
+            delivery,
+            resume: true,
+          },
           sig(10_000),
         );
       if (existing?.state === "working" && input.delivery === "steer") {
@@ -590,7 +714,7 @@ export function createPersonalCoding(
         state: "working" as const,
         activePromptId: promptID,
         modelId,
-        codingReasoning: codingReasoning ?? "medium",
+        codingReasoning: effectiveReasoning,
         modelConnection,
         lastError: null,
         lastCheckpointTree: promptID,
@@ -658,7 +782,7 @@ export function createPersonalCoding(
     },
     async undoLast(userID: string, wsID: string, options?: ViewInput) {
       const t = await requireAwake(wsID, userID, "undo the last turn");
-      const session = await loadSession(wsID, options?.sessionId);
+      const session = await loadExactSession(wsID, options?.sessionId);
       if (!session?.lastCheckpointTree)
         throw new CommandError("conflict", "No previous turn checkpoint is available to undo.");
       const { stage, commit } = clientFor(t.attemptID).session.revert;
@@ -667,6 +791,97 @@ export function createPersonalCoding(
       await commit({ sessionID }, opt);
       await updateSession(session.id, { lastCheckpointTree: null });
       return notifyAndRead(t, session.id, true);
+    },
+    async revertToMessage(
+      userID: string,
+      wsID: string,
+      input: z.output<typeof personalCodingRevertInput>,
+    ) {
+      const t = await requireAwake(wsID, userID, "revert to this checkpoint");
+      const session = await loadExactSession(wsID, input.sessionId);
+      if (!session) throw new CommandError("not-found", "Coding session not found.");
+      const { stage, commit } = clientFor(t.attemptID).session.revert;
+      const [sessionID, opt] = [session.opencodeSessionId, sig(10_000)];
+      await stage({ sessionID, messageID: input.messageId }, opt);
+      await commit({ sessionID }, opt);
+      await updateSession(session.id, { lastCheckpointTree: null, state: "idle" });
+      return notifyAndRead(t, session.id, true);
+    },
+    async renameSession(
+      userID: string,
+      wsID: string,
+      input: z.output<typeof personalCodingRenameInput>,
+    ) {
+      const t = await resolveWs(wsID, userID);
+      const session = await loadExactSession(wsID, input.sessionId);
+      if (!session) throw new CommandError("not-found", "Coding session not found.");
+      await updateSession(session.id, { title: input.title });
+      return notifyAndRead(t, session.id);
+    },
+    async deleteSession(
+      userID: string,
+      wsID: string,
+      input: z.output<typeof personalCodingDeleteInput>,
+    ) {
+      const t = await resolveWs(wsID, userID);
+      const session = await loadExactSession(wsID, input.sessionId);
+      if (!session) throw new CommandError("not-found", "Coding session not found.");
+      if (isReady(t, true)) {
+        await clientFor(t.attemptID)
+          .session.remove({ sessionID: session.opencodeSessionId }, sig(5_000))
+          .catch(() => undefined);
+      }
+      await db.delete(sess).where(eq(sess.id, session.id));
+      return notifyAndRead(t);
+    },
+    async compactSession(userID: string, wsID: string, options?: ViewInput) {
+      const t = await requireAwake(wsID, userID, "compact this session");
+      const session = await loadExactSession(wsID, options?.sessionId);
+      if (!session) throw new CommandError("not-found", "Coding session not found.");
+      const [modelId, modelConnection] = await Promise.all([
+        modelSettings.resolve("build", db, { projectID: t.projectID, userID, personal: true }),
+        readRoleConnectionReference(db, "build").then((r) => r ?? null),
+      ]);
+      if (!modelConnection)
+        throw new CommandError(
+          "unavailable",
+          "No Coding model is configured. Configure a Coding model in Settings → Models before continuing.",
+        );
+      const compactPromptId = newId("msg");
+      await usage
+        .preparePersonal({
+          operationID: opKey(session.id, compactPromptId),
+          projectID: t.projectID,
+          userID,
+          modelID: modelId,
+          modelConnection,
+        })
+        .catch(() => {});
+      await updateSession(session.id, {
+        state: "working",
+        activePromptId: compactPromptId,
+        modelId,
+        modelConnection,
+        lastError: null,
+      });
+      try {
+        await clientFor(t.attemptID).session.compact(
+          { sessionID: session.opencodeSessionId },
+          sig(20_000),
+        );
+        await settle(session.id, compactPromptId);
+        await updateSession(session.id, { state: "idle", activePromptId: null });
+      } catch (cause) {
+        const message = errMsg(cause, "Could not compact session context.");
+        await settle(session.id, compactPromptId);
+        await updateSession(session.id, {
+          state: "failed",
+          activePromptId: null,
+          lastError: message,
+        });
+        throw new CommandError("unavailable", message);
+      }
+      return notifyAndRead(t, session.id);
     },
     async diffFile(userID: string, wsID: string, path: string) {
       await resolveWs(wsID, userID);

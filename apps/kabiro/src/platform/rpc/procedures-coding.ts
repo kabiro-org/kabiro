@@ -13,9 +13,12 @@ import {
   verificationResumeInput,
 } from "#domain/review";
 import {
+  personalCodingDeleteInput,
   personalCodingFormCancelInput,
   personalCodingFormReplyInput,
   personalCodingPromptInput,
+  personalCodingRenameInput,
+  personalCodingRevertInput,
   personalCodingShipInput,
   personalCodingViewInput,
 } from "../../coding/workspace/personal-coding";
@@ -118,6 +121,18 @@ export const codingProcedures = {
   resetPersonalCoding: p(id, (k, a, d) => k.workspaces.personalCoding.reset(a, d)),
   undoPersonalCoding: p(pcView, (k, a, d) =>
     k.workspaces.personalCoding.undoLast(a, d.workspaceId, d.options),
+  ),
+  revertPersonalCoding: p(idWith(personalCodingRevertInput), (k, a, d) =>
+    k.workspaces.personalCoding.revertToMessage(a, d.id, d.input),
+  ),
+  renamePersonalCodingSession: p(idWith(personalCodingRenameInput), (k, a, d) =>
+    k.workspaces.personalCoding.renameSession(a, d.id, d.input),
+  ),
+  deletePersonalCodingSession: p(idWith(personalCodingDeleteInput), (k, a, d) =>
+    k.workspaces.personalCoding.deleteSession(a, d.id, d.input),
+  ),
+  compactPersonalCodingSession: p(pcView, (k, a, d) =>
+    k.workspaces.personalCoding.compactSession(a, d.workspaceId, d.options),
   ),
   diffPersonalCodingFile: p(idWith(filePath), (k, a, d) =>
     k.workspaces.personalCoding.diffFile(a, d.id, d.input),

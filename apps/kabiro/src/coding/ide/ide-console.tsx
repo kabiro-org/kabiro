@@ -526,6 +526,8 @@ export function IDEConsoleDrawer(props: {
   processes: readonly RuntimeProcess[];
   processStatus: string | null;
   onJumpDiagnostic: (path: string, line: number, col: number) => void;
+  onFixDiagnostic?: ((diag: IDEDiagnostic) => void) | undefined;
+  onFixProcessLogs?: ((processName: string, logs: string) => void) | undefined;
   onOpenPreview: (process: string, label: string) => void;
   onClose: () => void;
   onNotice: (msg: string, tone?: "info" | "success" | "error") => void;
@@ -1067,37 +1069,53 @@ export function IDEConsoleDrawer(props: {
               >
                 <For each={keyedDiagnostics()} keyed={(d) => d._key}>
                   {(d) => (
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      class="flex w-full justify-start gap-2 rounded-xs px-2.5 py-1 text-left font-mono text-[11.5px] font-normal"
-                      onClick={() => props.onJumpDiagnostic(d().path, d().line, d().column)}
-                    >
-                      <span
-                        class={[
-                          "inline-flex flex-none items-center [&_svg]:size-3.5",
-                          d().severity === "error"
-                            ? "text-danger"
-                            : d().severity === "warning"
-                              ? "text-warning"
-                              : "text-river-deep",
-                        ]}
+                    <div class="group/diag flex w-full items-center gap-1 rounded-xs px-1 transition-colors hover:bg-row-hover">
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        class="flex min-w-0 flex-1 justify-start gap-2 rounded-xs px-1.5 py-1 text-left font-mono text-[11.5px] font-normal hover:bg-transparent"
+                        onClick={() => props.onJumpDiagnostic(d().path, d().line, d().column)}
                       >
-                        <Icon
-                          name={
+                        <span
+                          class={[
+                            "inline-flex flex-none items-center [&_svg]:size-3.5",
                             d().severity === "error"
-                              ? "x-circle"
+                              ? "text-danger"
                               : d().severity === "warning"
-                                ? "warning"
-                                : "info"
-                          }
-                        />
-                      </span>
-                      <span class="min-w-0 flex-1 truncate text-ink">{d().message}</span>
-                      <span class="flex-none text-[10.5px] tabular-nums text-ink-faint">
-                        {d().path}:{d().line}:{d().column}
-                      </span>
-                    </Button>
+                                ? "text-warning"
+                                : "text-river-deep",
+                          ]}
+                        >
+                          <Icon
+                            name={
+                              d().severity === "error"
+                                ? "x-circle"
+                                : d().severity === "warning"
+                                  ? "warning"
+                                  : "info"
+                            }
+                          />
+                        </span>
+                        <span class="min-w-0 flex-1 truncate text-ink">{d().message}</span>
+                        <span class="flex-none text-[10.5px] tabular-nums text-ink-faint">
+                          {d().path}:{d().line}:{d().column}
+                        </span>
+                      </Button>
+                      <Show when={props.onFixDiagnostic}>
+                        {(fix) => (
+                          <Button
+                            variant="icon"
+                            size="xs"
+                            class="size-6 min-h-0 min-w-0 flex-none rounded-pill text-ink-muted opacity-0 transition-opacity group-hover/diag:opacity-100 focus-visible:opacity-100 hover:text-river-deep"
+                            aria-label={t("workspace.ideAgentFixDiagnostic")}
+                            data-tip={t("workspace.ideAgentFixDiagnostic")}
+                            onClick={() => fix()(d())}
+                          >
+                            <Icon name="agent" />
+                          </Button>
+                        )}
+                      </Show>
+                    </div>
                   )}
                 </For>
               </Show>
@@ -1159,6 +1177,28 @@ export function IDEConsoleDrawer(props: {
                         </span>
                       </div>
                       <div class="flex flex-none items-center gap-1">
+                        <Show when={serviceSpans().length > 0 ? props.onFixProcessLogs : undefined}>
+                          {(fixLogs) => (
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              class="h-6 min-h-6 gap-1 px-2 text-xs text-river-deep"
+                              data-tip={t("workspace.ideAgentFixLogs")}
+                              onClick={() =>
+                                fixLogs()(
+                                  svc().label ?? svc().name,
+                                  serviceSpans()
+                                    .map((s) => s.text)
+                                    .join("")
+                                    .slice(-2_400),
+                                )
+                              }
+                            >
+                              <Icon name="agent" />
+                              <span>{t("workspace.ideTabAgent")}</span>
+                            </Button>
+                          )}
+                        </Show>
                         <Input
                           type="text"
                           aria-label="Filter service logs"

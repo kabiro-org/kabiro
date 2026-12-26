@@ -55,6 +55,8 @@ type DiffScope = "staged" | "unstaged" | "working" | "base";
 type IDEPrefs = {
   sidebarOpen: boolean;
   sidebarWidth: number;
+  agentPosition: "left" | "right";
+  agentWidth: number;
   consoleHeight: number;
   wordWrap: boolean;
   autoSave: boolean;
@@ -76,6 +78,8 @@ type DiffPayload = {
 const DEFAULT_PREFS: IDEPrefs = {
   sidebarOpen: true,
   sidebarWidth: 248,
+  agentPosition: "left",
+  agentWidth: 340,
   consoleHeight: 230,
   wordWrap: false,
   autoSave: true,
@@ -133,6 +137,11 @@ function clampPrefs(saved: Partial<IDEPrefs>): IDEPrefs {
       typeof saved.sidebarWidth === "number"
         ? Math.min(440, Math.max(180, saved.sidebarWidth))
         : DEFAULT_PREFS.sidebarWidth,
+    agentPosition: saved.agentPosition === "right" ? "right" : "left",
+    agentWidth:
+      typeof saved.agentWidth === "number"
+        ? Math.min(540, Math.max(260, saved.agentWidth))
+        : DEFAULT_PREFS.agentWidth,
     consoleHeight:
       typeof saved.consoleHeight === "number"
         ? Math.min(540, Math.max(140, saved.consoleHeight))
@@ -1764,15 +1773,31 @@ function WorkspaceIDESession(
     }
   }
 
+  function openAgentWithPrompt(prompt?: string) {
+    if (prefs.agentPosition === "left") {
+      patchPrefs({ sidebarOpen: true });
+      setSidebarTab("agent");
+    }
+    if (prompt) {
+      agentDraftSeq += 1;
+      setAgentDraftRequest({ seq: agentDraftSeq, text: prompt });
+    }
+  }
+
   function handleAskCoding(path: string, startLine: number, endLine: number, snippet: string) {
     const loc = startLine === endLine ? `${path}:${startLine}` : `${path}:${startLine}-${endLine}`;
     const prompt = snippet.trim()
       ? `In \`${loc}\`:\n\`\`\`\n${snippet.trim()}\n\`\`\`\n`
       : `Regarding \`${path}\`: `;
-    patchPrefs({ sidebarOpen: true });
-    setSidebarTab("agent");
-    agentDraftSeq += 1;
-    setAgentDraftRequest({ seq: agentDraftSeq, text: prompt });
+    openAgentWithPrompt(prompt);
+  }
+
+  async function refreshCleanTabsAfterAgent() {
+    scheduleGitRefresh(true);
+    const openCleanPaths = untrack(tabs)
+      .filter((tab) => !tab.dirty && !tab.binary && !tab.loading)
+      .map((tab) => tab.path);
+    await Promise.all(openCleanPaths.map((p) => reloadFile(p, true)));
   }
 
   function beginDrag(onMove: (ev: PointerEvent) => void) {
@@ -1859,6 +1884,7 @@ function WorkspaceIDESession(
       ideNonTerm,
     ],
     ["mod+b", toggleSidebar, ideNonTerm],
+    ["mod+shift+a", () => openAgentWithPrompt(), ideNonTerm],
     ["ctrl+`", toggleConsole, ideShortcutsReady],
     ["alt+`", toggleConsole, ideShortcutsReady],
     ["mod+\\", toggleSplit, ideNonTerm],
@@ -2391,7 +2417,9 @@ function WorkspaceIDESession(
           >
             <nav
               aria-label="IDE views"
-              class="grid h-9 flex-none grid-cols-4 items-center gap-0.5 border-b border-line-subtle px-1.5"
+              class={`grid h-9 flex-none items-center gap-0.5 border-b border-line-subtle px-1.5 ${
+                prefs.agentPosition === "left" ? "grid-cols-4" : "grid-cols-3"
+              }`}
             >
               {(
                 [
@@ -2403,7 +2431,16 @@ function WorkspaceIDESession(
                     t("workspace.ideSourceControl"),
                     formatShortcut("ctrl+shift+g"),
                   ],
-                  ["agent", "agent", t("workspace.ideTabAgent"), formatShortcut("mod+shift+a")],
+                  ...(prefs.agentPosition === "left"
+                    ? ([
+                        [
+                          "agent",
+                          "agent",
+                          t("workspace.ideTabAgent"),
+                          formatShortcut("mod+shift+a"),
+                        ],
+                      ] as const)
+                    : []),
                 ] as const
               ).map(([id, icon, label, kbd]) => (
                 <Button
@@ -2491,26 +2528,36 @@ function WorkspaceIDESession(
                 onNotice={showNotice}
               />
             </div>
-            <div
-              class="flex min-h-0 flex-1 flex-col [&[hidden]]:hidden"
-              hidden={sidebarTab() !== "agent"}
-            >
-              <IDEAgentSidebar
-                projectID={() => props.projectID}
-                workspaceID={() => props.workspaceID}
-                canDevelop={() => props.allowed}
-                active={() => props.active && prefs.sidebarOpen && sidebarTab() === "agent"}
-                draftRequest={agentDraftRequest}
-                onOpenFile={(path, line, opts) => {
-                  void openFile(path, false, {
-                    ...(line !== undefined ? { line } : {}),
-                    ...(opts?.openDiff ? { openDiff: true } : {}),
-                  });
-                }}
-                onOpenTicket={props.onOpenTicket}
-                onWakeWorkspace={props.onRetrySelection}
-              />
-            </div>
+            <Show when={prefs.agentPosition === "left"}>
+              <div
+                class="flex min-h-0 flex-1 flex-col [&[hidden]]:hidden"
+                hidden={sidebarTab() !== "agent"}
+              >
+                <IDEAgentSidebar
+                  projectID={() => props.projectID}
+                  workspaceID={() => props.workspaceID}
+                  canDevelop={() => props.allowed}
+                  active={() => props.active && prefs.sidebarOpen && sidebarTab() === "agent"}
+                  activeFile={activeFocusedPath}
+                  workspaceFiles={allFiles}
+                  dockPosition={() => prefs.agentPosition}
+                  onToggleDockPosition={() => {
+                    patchPrefs({ agentPosition: "right" });
+                    if (sidebarTab() === "agent") setSidebarTab("explorer");
+                  }}
+                  draftRequest={agentDraftRequest}
+                  onOpenFile={(path, line, opts) => {
+                    void openFile(path, false, {
+                      ...(line !== undefined ? { line } : {}),
+                      ...(opts?.openDiff ? { openDiff: true } : {}),
+                    });
+                  }}
+                  onOpenTicket={props.onOpenTicket}
+                  onWakeWorkspace={props.onRetrySelection}
+                  onAgentTurnComplete={() => void refreshCleanTabsAfterAgent()}
+                />
+              </div>
+            </Show>
           </aside>
           <ResizeHandle
             orientation="vertical"
@@ -2635,6 +2682,16 @@ function WorkspaceIDESession(
                 onJumpDiagnostic={(p, line, col) =>
                   void openFile(p, undefined, { line, column: col })
                 }
+                onFixDiagnostic={(diag) =>
+                  openAgentWithPrompt(
+                    `Fix this ${diag.severity} in \`${diag.path}:${diag.line}:${diag.column}\`:\n${diag.message}`,
+                  )
+                }
+                onFixProcessLogs={(name, logs) =>
+                  openAgentWithPrompt(
+                    `Investigate these logs from service \`${name}\`:\n\`\`\`\n${logs}\n\`\`\``,
+                  )
+                }
                 onOpenPreview={(process, label) => {
                   const attemptID = runtimeCtx()?.attemptID;
                   if (attemptID) {
@@ -2652,6 +2709,58 @@ function WorkspaceIDESession(
               />
             </div>
           </div>
+
+          {/* Optional Right-Hand Coding Agent Column (Cursor / VS Code Secondary Side Bar) */}
+          <Show when={prefs.agentPosition === "right" && props.allowed}>
+            <ResizeHandle
+              orientation="vertical"
+              label="Resize agent sidebar"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                const startX = e.clientX;
+                const startW = prefs.agentWidth;
+                beginDrag((ev) =>
+                  patchPrefs({
+                    agentWidth: Math.min(540, Math.max(260, startW - (ev.clientX - startX))),
+                  }),
+                );
+              }}
+              onDblClick={() => patchPrefs({ agentWidth: DEFAULT_PREFS.agentWidth })}
+              onStep={(d) =>
+                patchPrefs({
+                  agentWidth: Math.min(540, Math.max(260, prefs.agentWidth - d * 20)),
+                })
+              }
+            />
+            <aside
+              class="flex min-h-0 flex-none flex-col overflow-hidden border-s border-line-subtle bg-subpane"
+              style={{ width: `${prefs.agentWidth}px` }}
+            >
+              <IDEAgentSidebar
+                projectID={() => props.projectID}
+                workspaceID={() => props.workspaceID}
+                canDevelop={() => props.allowed}
+                active={() => props.active && prefs.agentPosition === "right"}
+                activeFile={activeFocusedPath}
+                workspaceFiles={allFiles}
+                dockPosition={() => prefs.agentPosition}
+                onToggleDockPosition={() => {
+                  patchPrefs({ agentPosition: "left", sidebarOpen: true });
+                  setSidebarTab("agent");
+                }}
+                draftRequest={agentDraftRequest}
+                onOpenFile={(path, line, opts) => {
+                  void openFile(path, false, {
+                    ...(line !== undefined ? { line } : {}),
+                    ...(opts?.openDiff ? { openDiff: true } : {}),
+                  });
+                }}
+                onOpenTicket={props.onOpenTicket}
+                onWakeWorkspace={props.onRetrySelection}
+                onAgentTurnComplete={() => void refreshCleanTabsAfterAgent()}
+              />
+            </aside>
+          </Show>
         </div>
 
         {renderStatusBar()}

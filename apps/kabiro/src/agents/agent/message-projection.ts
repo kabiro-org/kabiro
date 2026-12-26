@@ -93,6 +93,7 @@ type ExtractedTool = {
   input?: unknown;
   filePath?: string;
   content?: ReadonlyArray<{ type?: unknown; text?: unknown }>;
+  output?: string;
   metadata?: Record<string, unknown>;
   error?: unknown;
   createdAt?: number;
@@ -133,6 +134,7 @@ function extractTool(part: Record<string, unknown>): ExtractedTool | null {
     asRecord(st?.["metadata"]),
   ];
   const filePath = objStr(st?.["input"], "filePath") ?? objStr(st?.["input"], "path");
+  const rawOutput = asStr(st?.["output"]);
   return {
     ...(id && { id }),
     name,
@@ -140,6 +142,7 @@ function extractTool(part: Record<string, unknown>): ExtractedTool | null {
     hasState: Boolean(st),
     ...(st?.["input"] !== undefined && { input: st["input"] }),
     ...(filePath && { filePath }),
+    ...(rawOutput && { output: rawOutput }),
     ...(Array.isArray(st?.["content"]) && { content: st["content"] }),
     ...(metadata && { metadata }),
     ...(st?.["error"] !== undefined && { error: st["error"] }),
@@ -147,16 +150,58 @@ function extractTool(part: Record<string, unknown>): ExtractedTool | null {
   };
 }
 
+function extractMessageTokens(item: RawOpenCodeMessage): number {
+  const fromUsage = (raw: unknown): number => {
+    const u = asRecord(raw);
+    if (!u) return 0;
+    const inp =
+      typeof u["input"] === "number"
+        ? u["input"]
+        : typeof u["inputTokens"] === "number"
+          ? u["inputTokens"]
+          : 0;
+    const out =
+      typeof u["output"] === "number"
+        ? u["output"]
+        : typeof u["outputTokens"] === "number"
+          ? u["outputTokens"]
+          : 0;
+    const cacheObj = asRecord(u["cache"]);
+    const cacheRead =
+      typeof cacheObj?.["read"] === "number"
+        ? cacheObj["read"]
+        : typeof u["cachedInputTokens"] === "number"
+          ? u["cachedInputTokens"]
+          : 0;
+    return inp + out + cacheRead;
+  };
+  const top =
+    fromUsage((item as Record<string, unknown>)["tokens"]) ||
+    fromUsage((item as Record<string, unknown>)["usage"]);
+  if (top > 0) return top;
+  let latest = 0;
+  for (const part of item.content ?? item.parts ?? []) {
+    if (part["type"] === "step-finish") {
+      const n = fromUsage(part["tokens"]) || fromUsage(part["usage"]);
+      if (n > 0) latest = n;
+    }
+  }
+  return latest;
+}
+
 export function extractOpenCodeMessageContent(item: RawOpenCodeMessage) {
   const role = item.type ?? item.role;
   if (role !== "user" && role !== "assistant") return null;
   const textParts = role === "user" && item.text?.trim() ? [item.text] : [];
+  const reasoningParts: string[] = [];
   const tools: ExtractedTool[] = [];
   const blocks: Array<{ type: "text"; text: string } | { type: "tool"; tool: ExtractedTool }> = [];
   for (const part of item.content ?? item.parts ?? []) {
     if (part["type"] === "text" && typeof part["text"] === "string") {
       textParts.push(part["text"]);
       blocks.push({ type: "text", text: part["text"] });
+    } else if (part["type"] === "reasoning" && typeof part["text"] === "string") {
+      if (part["text"].trim()) reasoningParts.push(part["text"]);
     } else if (part["type"] === "tool") {
       const tool = extractTool(part);
       if (tool) {
@@ -165,12 +210,15 @@ export function extractOpenCodeMessageContent(item: RawOpenCodeMessage) {
       }
     }
   }
+  const totalTokens = extractMessageTokens(item);
   return {
     role,
     textParts,
+    reasoningParts,
     tools,
     blocks,
     errorText: item.error?.data?.message ?? item.error?.message ?? "",
+    ...(totalTokens > 0 && { tokens: totalTokens }),
   };
 }
 
