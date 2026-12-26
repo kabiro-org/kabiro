@@ -148,7 +148,6 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
     if (options?.openDock) windowState.dockChat({ openOnlyIfClosed: true });
     windowState.persistDesktopState(next);
     if (!projectID) return;
-    if (next.kind === "coding") return focusComposer();
     await refreshAndFocus(projectID, next.kind === "ticket" ? next.ticketID : undefined).catch(
       () => undefined,
     );
@@ -288,17 +287,12 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
         return focusComposer();
       }
       if (!beside) return;
-      const ide = panes.ide();
       const follow = wasPeekingOrchestrator
         ? undefined
         : resolveSmartFollowTarget({
             splitChatOpen: true,
             space: windowState.desktopSpace(),
             selectedTicketID: selectedTicketID(),
-            ideIsTicketWorkspace: Boolean(
-              windowState.desktopSpace() === "ide" && (ide?.changeID || ide?.ticketID),
-            ),
-            canDevelop: permissions.canDevelopProject(),
             currentTarget: store.chatTarget,
             hasUnsentDraft: false,
             hasActiveReply: false,

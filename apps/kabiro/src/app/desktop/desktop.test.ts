@@ -4,7 +4,8 @@ import type { TurnObservation } from "#domain/conversation";
 import type { AgentView } from "../../agents/agent/contracts";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
 import { createSettingsAction } from "../../shared/settings-action";
-import { buildPersonalThreadItems, resolveChatHeaderIdentity } from "./assistant-presentation";
+import { buildPersonalThreadItems } from "../../coding/workspace/personal-coding-state";
+import { resolveChatHeaderIdentity } from "./assistant-presentation";
 import { conversationScopeKey, createConversationState } from "./conversation-state";
 import {
   type ChatTarget,
@@ -169,25 +170,11 @@ describe("desktop state", () => {
       { space: "board" as const, currentTarget: { kind: "ticket" as const, ticketID: "t1" } },
       { kind: "orchestrator" },
     ],
-    ["personal IDE", { space: "ide" as const, canDevelop: true }, { kind: "coding" }],
-    [
-      "ticket IDE keeps",
-      {
-        space: "ide" as const,
-        ideIsTicketWorkspace: true,
-        currentTarget: { kind: "ticket" as const, ticketID: "t1" },
-      },
-      undefined,
-    ],
+    ["IDE keeps orchestrator", { space: "ide" as const }, undefined],
     [
       "knowledge keeps ticket",
       { space: "knowledge" as const, currentTarget: { kind: "ticket" as const, ticketID: "t1" } },
       undefined,
-    ],
-    [
-      "non-ide leaves coding",
-      { space: "knowledge" as const, currentTarget: { kind: "coding" as const } },
-      { kind: "orchestrator" },
     ],
     [
       "draft blocks",
@@ -204,8 +191,6 @@ describe("desktop state", () => {
       splitChatOpen: true,
       space: "board",
       selectedTicketID: undefined,
-      ideIsTicketWorkspace: false,
-      canDevelop: true,
       currentTarget: { kind: "orchestrator" },
       hasUnsentDraft: false,
       hasActiveReply: false,
@@ -297,7 +282,6 @@ describe("desktop state", () => {
       resolveChatHeaderIdentity({
         target: { kind: "orchestrator" },
         companionVisible: false,
-        projectName: "Demo",
       }),
     ).toEqual({ icon: "agent", title: "Kabiro Assistant" });
 

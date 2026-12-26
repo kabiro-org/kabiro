@@ -558,11 +558,7 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
               });
             });
           }}
-          onAskCoding={(prompt) => {
-            void space.selectChatTarget({ kind: "coding" }, { openDock: true }).then(() => {
-              requestComposer({ text: prompt, replace: false, focus: true });
-            });
-          }}
+          onOpenTicket={(tid) => nav.selectTicket(tid)}
         />
       </RuntimePaneShell>
 

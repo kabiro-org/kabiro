@@ -1229,7 +1229,7 @@ export function KabiroIsland() {
                                           </button>
                                         </Show>
                                         <div class="flex min-h-0 flex-1 flex-col [&_.agent-messages]:[mask-image:linear-gradient(to_bottom,transparent,black_18px)]">
-                                          <AssistantThread coding={undefined} />
+                                          <AssistantThread />
                                         </div>
                                       </div>
                                     }

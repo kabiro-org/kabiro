@@ -1,11 +1,79 @@
 import { createMemo, createSignal, createStore, untrack } from "solid-js";
-import type { PersonalCodingView } from "../../coding/workspace/contracts";
+import type { AgentMessage } from "../../agents/agent/contracts";
+import { createAsyncRead } from "../../app/realtime/reads";
+import { readSessionText, writeSessionText } from "../../planning/local-draft";
 import { rpc } from "../../platform/rpc/client";
+import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
-import { createAsyncRead } from "../realtime/reads";
 import { createSettingsAction } from "../../shared/settings-action";
-import { useDraftText } from "./chat-primitives";
-import type { DesktopShellContextValue } from "./desktop-space-state";
+import type {
+  PersonalCodingMessage,
+  PersonalCodingSessionSummary,
+  PersonalCodingView,
+} from "./contracts";
+
+const VALID_TOOL_STATUSES = new Set(["pending", "streaming", "running", "completed", "error"]);
+export type PersonalThreadItem =
+  | { kind: "message"; id: string; message: PersonalCodingMessage; grouped: boolean }
+  | { kind: "activity-group"; id: string; messages: AgentMessage[] };
+
+export function buildPersonalThreadItems(
+  messages: readonly PersonalCodingMessage[],
+): PersonalThreadItem[] {
+  const items: PersonalThreadItem[] = [];
+  let pendingTools: AgentMessage[] = [];
+  let lastRole: PersonalCodingMessage["role"] | undefined;
+  const flush = () => {
+    if (!pendingTools[0]) return;
+    items.push({
+      kind: "activity-group",
+      id: `activity-group:${pendingTools[0].id}`,
+      messages: pendingTools,
+    });
+    pendingTools = [];
+  };
+  for (const msg of messages) {
+    if (msg.role === "user") {
+      flush();
+      items.push({ kind: "message", id: msg.id, message: msg, grouped: lastRole === "user" });
+      lastRole = "user";
+      continue;
+    }
+    for (const [i, tool] of msg.tools.entries()) {
+      const detail =
+        tool.title && tool.filePath && tool.filePath !== tool.title
+          ? `${tool.title} · ${tool.filePath}`
+          : (tool.title ?? tool.filePath);
+      pendingTools.push({
+        id: `${msg.id}:tool:${i}`,
+        role: "tool",
+        text: "",
+        at: msg.createdAt ?? 0,
+        activity: {
+          name: tool.name,
+          status: VALID_TOOL_STATUSES.has(tool.status)
+            ? (tool.status as NonNullable<AgentMessage["activity"]>["status"])
+            : "completed",
+          ...(detail ? { detail } : {}),
+          ...(tool.filePath ? { navigation: { path: tool.filePath } } : {}),
+        },
+      });
+    }
+    if (msg.text.trim()) {
+      const hadTools = pendingTools.length > 0;
+      flush();
+      items.push({
+        kind: "message",
+        id: msg.id,
+        message: msg,
+        grouped: lastRole === "assistant" || hadTools,
+      });
+      lastRole = "assistant";
+    }
+  }
+  flush();
+  return items;
+}
 
 export type CodingComposerMode = "build" | "plan";
 export const toggleCodingMode = (mode: CodingComposerMode): CodingComposerMode =>
@@ -30,18 +98,15 @@ const emptyUi = (): ScopeUi => ({
   shippedResult: null,
 });
 
-export function createPersonalCodingController(
-  shell: DesktopShellContextValue,
-  active: () => boolean,
-) {
-  const {
-    permissions,
-    selectedProjectID: projectID,
-    studio,
-    personalWorkspaceID: wsID,
-    bootstrap,
-  } = shell;
-  const userID = bootstrap.session.user.id;
+export type PersonalCodingHost = {
+  projectID: () => string | undefined;
+  workspaceID: () => string | undefined;
+  enabled: () => boolean;
+  onWakeWorkspace?: (() => void) | undefined;
+};
+
+export function createPersonalCodingController(host: PersonalCodingHost, active: () => boolean) {
+  const { projectID, workspaceID: wsID, enabled } = host;
   const scopeKey = createMemo(() => `${wsID() ?? ""}:${active() ? "1" : "0"}`);
   const [selectedSessionID, setSelectedSessionID] = createSignal<string | undefined>(() => {
     wsID();
@@ -56,7 +121,19 @@ export function createPersonalCodingController(
       Object.assign(s, partial);
     });
   const [mode, setMode] = createSignal<CodingComposerMode>("build");
-  const [draft, setDraft] = useDraftText(() => `${userID}:coding:project:${projectID() ?? "none"}`);
+  const draftStorageKey = () => `coding:workspace:${wsID() ?? "none"}`;
+  const [draft, setDraftRaw] = createSignal(readSessionText(untrack(draftStorageKey)));
+  createChangeEffect(
+    draftStorageKey,
+    (key) => {
+      setDraftRaw(readSessionText(key));
+    },
+    { defer: true },
+  );
+  const setDraft = (next: string) => {
+    setDraftRaw(next);
+    writeSessionText(untrack(draftStorageKey), next);
+  };
   const cmd = createSettingsAction({ scope: scopeKey, fallbackError: "" });
   const busyAction = (): BusyAction => BUSY_ACTIONS.find((k) => cmd.pending(k)) ?? "idle";
 
@@ -68,9 +145,7 @@ export function createPersonalCodingController(
   const viewQuery = createAsyncRead<PersonalCodingView, { workspaceID: string }>({
     scope: () => {
       const workspaceID = wsID();
-      return workspaceID && active() && permissions.canDevelopProject()
-        ? { workspaceID }
-        : undefined;
+      return workspaceID && active() && enabled() ? { workspaceID } : undefined;
     },
     readSource: ({ workspaceID }) => {
       const pid = projectID();
@@ -96,10 +171,25 @@ export function createPersonalCodingController(
       if (!next.available && next.workspaceState === "stopped") {
         if (wakeCount < 1 && sc.workspaceID !== lastWokenWs) {
           [lastWokenWs, wakeCount] = [sc.workspaceID, wakeCount + 1];
-          studio.wakePersonalWorkspace();
+          host.onWakeWorkspace?.();
         }
       } else lastWokenWs = undefined;
     },
+  });
+
+  const sessionsQuery = createAsyncRead<readonly PersonalCodingSessionSummary[], string>({
+    scope: () => {
+      const workspaceID = wsID();
+      return workspaceID && active() && enabled() ? workspaceID : undefined;
+    },
+    readSource: (workspaceID) => {
+      const pid = projectID();
+      return pid && workspaceID
+        ? { projectId: pid, scope: "personal-coding" as const, resourceId: workspaceID }
+        : null;
+    },
+    fetch: (workspaceID, signal) => rpc.listPersonalCodingSessions(workspaceID, signal),
+    fallbackError: "",
   });
 
   const view = viewQuery.data;
@@ -111,6 +201,7 @@ export function createPersonalCodingController(
   const applyView = (next: PersonalCodingView) => {
     viewQuery.mutate(next);
     if (next.sessionId) setSelectedSessionID(next.sessionId);
+    void sessionsQuery.reload();
   };
   async function exec(
     task: (ws: string) => Promise<void>,
@@ -130,6 +221,7 @@ export function createPersonalCodingController(
 
   return {
     view,
+    sessions: () => sessionsQuery.data() ?? [],
     ui,
     patchUi,
     activeToolLabel: createMemo(() => {
@@ -193,6 +285,8 @@ export function createPersonalCodingController(
       exec(async (ws) =>
         viewQuery.mutate(await rpc.stopPersonalCoding({ workspaceId: ws, options: sessionOpts() })),
       ),
+    submitForm: (run: (ws: string) => Promise<PersonalCodingView>) =>
+      exec(async (ws) => applyView(await run(ws)), "replying"),
     undoLast: () =>
       exec(async (ws) => {
         viewQuery.mutate(await rpc.undoPersonalCoding({ workspaceId: ws, options: sessionOpts() }));
@@ -238,9 +332,5 @@ export function createPersonalCodingController(
             });
             await viewQuery.reload();
           }, "shipping"),
-    submitForm: (run: (ws: string) => Promise<PersonalCodingView>) =>
-      exec(async (ws) => applyView(await run(ws)), "replying"),
   };
 }
-
-export type PersonalCodingController = ReturnType<typeof createPersonalCodingController>;

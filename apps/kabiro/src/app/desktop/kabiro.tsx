@@ -383,10 +383,7 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     scope: () => {
       const pid = selectedProjectID();
       if (!pid || !permissions.canDevelopProject()) return undefined;
-      return windowState.desktopSpace() === "ide" ||
-        (windowState.agentOpen() && store.chatTarget.kind === "coding")
-        ? pid
-        : undefined;
+      return windowState.desktopSpace() === "ide" ? pid : undefined;
     },
     fallbackError: "",
     fetch: async (pid, signal) => {

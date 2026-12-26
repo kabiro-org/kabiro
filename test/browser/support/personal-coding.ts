@@ -100,9 +100,12 @@ export async function openIdeCodingPanel(page: Page, projectID: string) {
     p.__activeCodingIntervals?.clear();
     p.__trackCodingIntervals = true;
   });
-  await page.keyboard.press("ControlOrMeta+j");
-  await expect(page.locator(".stage-pane-chat")).toBeVisible();
-  return page.locator(".agent-panel");
+  await page
+    .locator(".workspace-window-ide")
+    .getByRole("button", { name: "Agent", exact: true })
+    .click();
+  await expect(page.locator(".ide-agent-sidebar")).toBeVisible();
+  return page.locator(".ide-agent-sidebar");
 }
 
 export const notifyScope = (

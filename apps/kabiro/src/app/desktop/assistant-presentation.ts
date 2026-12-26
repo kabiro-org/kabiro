@@ -4,12 +4,10 @@ import {
   clarificationAction,
   unansweredClarification,
 } from "#domain/conversation";
-import type { AgentMessage } from "../../agents/agent/contracts";
 import {
   conversationTimeline,
   groupConversationActivities,
 } from "../../agents/conversations/client";
-import type { PersonalCodingMessage } from "../../coding/workspace/contracts";
 import { requirementContent, ticketReference } from "../../planning/projects/contracts";
 import { isActiveTurnState } from "../../planning/tickets/client";
 import { t } from "../i18n/client";
@@ -164,101 +162,9 @@ export function createAssistantPresentation(deps: {
   };
 }
 
-const VALID_TOOL_STATUSES = new Set(["pending", "streaming", "running", "completed", "error"]);
-type PersonalThreadItem =
-  | { kind: "message"; id: string; message: PersonalCodingMessage; grouped: boolean }
-  | { kind: "activity-group"; id: string; messages: AgentMessage[] };
-
-export function buildPersonalThreadItems(
-  messages: readonly PersonalCodingMessage[],
-): PersonalThreadItem[] {
-  const items: PersonalThreadItem[] = [];
-  let pendingTools: AgentMessage[] = [];
-  let lastRole: PersonalCodingMessage["role"] | undefined;
-  const flush = () => {
-    if (!pendingTools[0]) return;
-    items.push({
-      kind: "activity-group",
-      id: `activity-group:${pendingTools[0].id}`,
-      messages: pendingTools,
-    });
-    pendingTools = [];
-  };
-  for (const msg of messages) {
-    if (msg.role === "user") {
-      flush();
-      items.push({ kind: "message", id: msg.id, message: msg, grouped: lastRole === "user" });
-      lastRole = "user";
-      continue;
-    }
-    for (const [i, tool] of msg.tools.entries()) {
-      const detail =
-        tool.title && tool.filePath && tool.filePath !== tool.title
-          ? `${tool.title} · ${tool.filePath}`
-          : (tool.title ?? tool.filePath);
-      pendingTools.push({
-        id: `${msg.id}:tool:${i}`,
-        role: "tool",
-        text: "",
-        at: msg.createdAt ?? 0,
-        activity: {
-          name: tool.name,
-          status: VALID_TOOL_STATUSES.has(tool.status)
-            ? (tool.status as NonNullable<AgentMessage["activity"]>["status"])
-            : "completed",
-          ...(detail ? { detail } : {}),
-          ...(tool.filePath ? { navigation: { path: tool.filePath } } : {}),
-        },
-      });
-    }
-    if (msg.text.trim()) {
-      const hadTools = pendingTools.length > 0;
-      flush();
-      items.push({
-        kind: "message",
-        id: msg.id,
-        message: msg,
-        grouped: lastRole === "assistant" || hadTools,
-      });
-      lastRole = "assistant";
-    }
-  }
-  flush();
-  return items;
-}
-
-function codingHeaderIdentity(
-  companionVisible: boolean,
-  sessionTitle?: string | null,
-  rawBranch?: string | null,
-) {
-  const space = t("desktop.ide");
-  const raw = sessionTitle?.trim();
-  const title = raw && raw.toLowerCase() !== space.toLowerCase() ? raw : undefined;
-  const branch = rawBranch?.trim() || undefined;
-  return title
-    ? {
-        icon: "ide" as const,
-        title,
-        subtitle: companionVisible ? branch : branch ? `${space} · ${branch}` : space,
-        subtitleMono: companionVisible ? Boolean(branch) : false,
-      }
-    : {
-        icon: "ide" as const,
-        title: companionVisible
-          ? t("desktop.workspaceNewSession")
-          : t("desktop.spaceChatTitle", { space }),
-        subtitle: companionVisible ? branch : (branch ?? t("desktop.liveWorkspace")),
-        subtitleMono: Boolean(branch),
-      };
-}
-
 export function resolveChatHeaderIdentity(input: {
   readonly target: ChatTarget;
   readonly companionVisible: boolean;
-  readonly projectName?: string | undefined;
-  readonly sessionTitle?: string | null | undefined;
-  readonly branch?: string | null | undefined;
   readonly ticketRef?: string | undefined;
   readonly ticketTitle?: string | undefined;
   readonly ticketImplementationSelected?: boolean | undefined;
@@ -271,8 +177,6 @@ export function resolveChatHeaderIdentity(input: {
 } {
   if (input.target.kind === "orchestrator")
     return { icon: "agent", title: t("desktop.kabiroAssistant") };
-  if (input.target.kind === "coding")
-    return codingHeaderIdentity(input.companionVisible, input.sessionTitle, input.branch);
   const roleTitle = t(
     input.ticketImplementationSelected ? "desktop.codingAgent" : "desktop.ticketChat",
   );

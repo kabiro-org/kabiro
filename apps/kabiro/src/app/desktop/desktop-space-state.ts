@@ -112,9 +112,7 @@ export type ComposerRequest = {
 };
 export type DesktopSpaceKind = "board" | WorkspaceView;
 export type ChatTarget =
-  | { readonly kind: "orchestrator" }
-  | { readonly kind: "ticket"; readonly ticketID: string }
-  | { readonly kind: "coding" };
+  { readonly kind: "orchestrator" } | { readonly kind: "ticket"; readonly ticketID: string };
 export type SplitPaneSlot = "board" | "document" | "ide" | "preview" | "chat";
 export type StagePaneSlot = Exclude<SplitPaneSlot, "chat">;
 
@@ -256,8 +254,6 @@ export function resolveSmartFollowTarget(input: {
   readonly splitChatOpen: boolean;
   readonly space: DesktopSpaceKind;
   readonly selectedTicketID: string | undefined;
-  readonly ideIsTicketWorkspace: boolean;
-  readonly canDevelop: boolean;
   readonly currentTarget: ChatTarget;
   readonly hasUnsentDraft: boolean;
   readonly hasActiveReply: boolean;
@@ -270,11 +266,7 @@ export function resolveSmartFollowTarget(input: {
       ? { kind: "orchestrator" }
       : input.space === "ticket" && input.selectedTicketID
         ? { kind: "ticket", ticketID: input.selectedTicketID }
-        : input.space === "ide" && input.canDevelop && !input.ideIsTicketWorkspace
-          ? { kind: "coding" }
-          : input.currentTarget.kind === "coding"
-            ? { kind: "orchestrator" }
-            : undefined;
+        : undefined;
   return desired && !sameChatTarget(desired, input.currentTarget) ? desired : undefined;
 }
 

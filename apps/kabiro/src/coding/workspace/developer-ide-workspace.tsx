@@ -47,7 +47,9 @@ import { type IDECommandAction, IDEQuickOpen, type QuickOpenMode } from "../ide/
 import { IDEGitSidebar, IDESearchSidebar } from "../ide/ide-sidebars";
 import type { ActivityNavigationRequest, DevelopmentPreviewMessage } from "./ide-messages";
 
-type SidebarTab = "explorer" | "search" | "git";
+import { IDEAgentSidebar } from "./ide-agent-sidebar";
+
+type SidebarTab = "explorer" | "search" | "git" | "agent";
 type DiffScope = "staged" | "unstaged" | "working" | "base";
 
 type IDEPrefs = {
@@ -299,7 +301,7 @@ type DeveloperIDEProps = {
   onChromeState?: ((state: IDEChromeState) => void) | undefined;
   onOpenLocalIDE?: (() => void) | undefined;
   onConfigureRuntime?: (() => void) | undefined;
-  onAskCoding?: ((prompt: string) => void) | undefined;
+  onOpenTicket?: ((ticketID: string) => void) | undefined;
 };
 
 function EmptyIDEState(props: {
@@ -352,6 +354,7 @@ function EmptyIDEState(props: {
 export function DeveloperIDEWorkspace(props: DeveloperIDEProps) {
   const [monacoMod, setMonacoMod] = createSignal<typeof MonacoNS | undefined>(undefined);
   const [monacoError, setMonacoError] = createSignal("");
+  const [sidebarTab, setSidebarTab] = createSignal<SidebarTab>("explorer");
 
   const ensureMonaco = () => {
     if (untrack(monacoMod)) return;
@@ -375,12 +378,58 @@ export function DeveloperIDEWorkspace(props: DeveloperIDEProps) {
         when={props.allowed ? props.workspaceID : undefined}
         keyed
         fallback={
-          <EmptyIDEState
-            message={t("workspace.idePreparingEditor")}
-            error={plainErrorMessage(props.preparationFailure || monacoError() || "")}
-            onConfigureRuntime={props.onConfigureRuntime}
-            onRetry={props.onRetrySelection}
-          />
+          <div class="flex min-h-0 flex-1 overflow-hidden">
+            <Show when={props.allowed}>
+              <aside class="flex min-h-0 w-[260px] flex-none flex-col overflow-hidden border-e border-line-subtle bg-subpane">
+                <nav
+                  aria-label="IDE views"
+                  class="grid h-9 flex-none grid-cols-4 items-center gap-0.5 border-b border-line-subtle px-1.5"
+                >
+                  {(
+                    [
+                      ["explorer", "folder", t("workspace.ideExplorer")],
+                      ["search", "search", t("workspace.ideSearch")],
+                      ["git", "git-branch", t("workspace.ideSourceControl")],
+                      ["agent", "agent", t("workspace.ideTabAgent")],
+                    ] as const
+                  ).map(([id, icon, label]) => (
+                    <button
+                      type="button"
+                      aria-label={label}
+                      aria-pressed={sidebarTab() === id ? "true" : "false"}
+                      data-tip={label}
+                      disabled={id !== "agent"}
+                      class={`inline-flex h-7 cursor-pointer items-center justify-center rounded-sm border-0 bg-transparent text-ink-muted transition-colors hover:not-disabled:bg-row-hover hover:not-disabled:text-ink disabled:opacity-35 [&_svg]:size-4 ${sidebarTab() === id ? "bg-accent text-river-deep" : ""}`}
+                      onClick={() => setSidebarTab(id)}
+                    >
+                      <Icon name={icon} />
+                    </button>
+                  ))}
+                </nav>
+                <div
+                  class="flex min-h-0 flex-1 flex-col [&[hidden]]:hidden"
+                  hidden={sidebarTab() !== "agent"}
+                >
+                  <IDEAgentSidebar
+                    projectID={() => props.projectID}
+                    workspaceID={() => props.workspaceID}
+                    canDevelop={() => props.allowed}
+                    active={() => props.active && sidebarTab() === "agent"}
+                    onOpenTicket={props.onOpenTicket}
+                    onWakeWorkspace={props.onRetrySelection}
+                  />
+                </div>
+              </aside>
+            </Show>
+            <div class="flex min-h-0 min-w-0 flex-1 flex-col">
+              <EmptyIDEState
+                message={t("workspace.idePreparingEditor")}
+                error={plainErrorMessage(props.preparationFailure || monacoError() || "")}
+                onConfigureRuntime={props.onConfigureRuntime}
+                onRetry={props.onRetrySelection}
+              />
+            </div>
+          </div>
         }
       >
         {(wsID) => (
@@ -390,6 +439,8 @@ export function DeveloperIDEWorkspace(props: DeveloperIDEProps) {
             monaco={monacoMod()}
             monacoError={monacoError()}
             onEnsureMonaco={ensureMonaco}
+            sidebarTab={sidebarTab}
+            setSidebarTab={setSidebarTab}
           />
         )}
       </Show>
@@ -403,6 +454,8 @@ function WorkspaceIDESession(
     monaco: typeof MonacoNS | undefined;
     monacoError: string;
     onEnsureMonaco: () => void;
+    sidebarTab: () => SidebarTab;
+    setSidebarTab: (tab: SidebarTab) => void;
   },
 ) {
   const c = createWorkspaceIDEClient(props.workspaceID);
@@ -415,7 +468,12 @@ function WorkspaceIDESession(
       Object.assign(s, partial);
     });
 
-  const [sidebarTab, setSidebarTab] = createSignal<SidebarTab>("explorer");
+  const sidebarTab = () => props.sidebarTab();
+  const setSidebarTab = (tab: SidebarTab) => props.setSidebarTab(tab);
+  const [agentDraftRequest, setAgentDraftRequest] = createSignal<
+    { seq: number; text: string } | undefined
+  >();
+  let agentDraftSeq = 0;
   const [searchFocusNonce, setSearchFocusNonce] = createSignal(0);
   const [searchSeed, setSearchSeed] = createSignal("");
   const [consoleOpen, setConsoleOpen] = createSignal(false);
@@ -1711,7 +1769,10 @@ function WorkspaceIDESession(
     const prompt = snippet.trim()
       ? `In \`${loc}\`:\n\`\`\`\n${snippet.trim()}\n\`\`\`\n`
       : `Regarding \`${path}\`: `;
-    props.onAskCoding?.(prompt);
+    patchPrefs({ sidebarOpen: true });
+    setSidebarTab("agent");
+    agentDraftSeq += 1;
+    setAgentDraftRequest({ seq: agentDraftSeq, text: prompt });
   }
 
   function beginDrag(onMove: (ev: PointerEvent) => void) {
@@ -2048,7 +2109,7 @@ function WorkspaceIDESession(
           lastSelectionText = txt;
         }}
         onFocusPane={() => setFocusedPane(pane)}
-        onAskCoding={props.onAskCoding ? handleAskCoding : undefined}
+        onAskCoding={handleAskCoding}
         onQuickOpen={() => openQuickOpen("files")}
         onCopyPath={(p) =>
           void navigator.clipboard
@@ -2251,20 +2312,73 @@ function WorkspaceIDESession(
     <Show
       when={isReady()}
       fallback={
-        <EmptyIDEState
-          message={
-            booting() ? t("workspace.ideOpeningYourWorkspace") : t("workspace.idePreparingEditor")
-          }
-          subtext={bootSubtext()}
-          loading={
-            booting() ||
-            runtimeCtx()?.state === "starting" ||
-            runtimeCtx()?.state === "reconnecting"
-          }
-          error={effectiveError()}
-          onConfigureRuntime={props.onConfigureRuntime}
-          onRetry={startBoot}
-        />
+        <div class="flex min-h-0 flex-1 overflow-hidden">
+          <Show when={props.allowed}>
+            <aside
+              hidden={!prefs.sidebarOpen}
+              class="flex min-h-0 flex-none flex-col overflow-hidden border-e border-line-subtle bg-subpane [&[hidden]]:hidden"
+              style={{ width: `${prefs.sidebarWidth}px` }}
+            >
+              <nav
+                aria-label="IDE views"
+                class="grid h-9 flex-none grid-cols-4 items-center gap-0.5 border-b border-line-subtle px-1.5"
+              >
+                {(
+                  [
+                    ["explorer", "folder", t("workspace.ideExplorer")],
+                    ["search", "search", t("workspace.ideSearch")],
+                    ["git", "git-branch", t("workspace.ideSourceControl")],
+                    ["agent", "agent", t("workspace.ideTabAgent")],
+                  ] as const
+                ).map(([id, icon, label]) => (
+                  <button
+                    type="button"
+                    aria-label={label}
+                    aria-pressed={sidebarTab() === id ? "true" : "false"}
+                    data-tip={label}
+                    disabled={id !== "agent"}
+                    class={`inline-flex h-7 cursor-pointer items-center justify-center rounded-sm border-0 bg-transparent text-ink-muted transition-colors hover:not-disabled:bg-row-hover hover:not-disabled:text-ink disabled:opacity-35 [&_svg]:size-4 ${sidebarTab() === id ? "bg-accent text-river-deep" : ""}`}
+                    onClick={() => setSidebarTab(id)}
+                  >
+                    <Icon name={icon} />
+                  </button>
+                ))}
+              </nav>
+              <div
+                class="flex min-h-0 flex-1 flex-col [&[hidden]]:hidden"
+                hidden={sidebarTab() !== "agent"}
+              >
+                <IDEAgentSidebar
+                  projectID={() => props.projectID}
+                  workspaceID={() => props.workspaceID}
+                  canDevelop={() => props.allowed}
+                  active={() => props.active && prefs.sidebarOpen && sidebarTab() === "agent"}
+                  draftRequest={agentDraftRequest}
+                  onOpenTicket={props.onOpenTicket}
+                  onWakeWorkspace={props.onRetrySelection}
+                />
+              </div>
+            </aside>
+          </Show>
+          <div class="flex min-h-0 min-w-0 flex-1 flex-col">
+            <EmptyIDEState
+              message={
+                booting()
+                  ? t("workspace.ideOpeningYourWorkspace")
+                  : t("workspace.idePreparingEditor")
+              }
+              subtext={bootSubtext()}
+              loading={
+                booting() ||
+                runtimeCtx()?.state === "starting" ||
+                runtimeCtx()?.state === "reconnecting"
+              }
+              error={effectiveError()}
+              onConfigureRuntime={props.onConfigureRuntime}
+              onRetry={startBoot}
+            />
+          </div>
+        </div>
       }
     >
       <div class="relative flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -2277,7 +2391,7 @@ function WorkspaceIDESession(
           >
             <nav
               aria-label="IDE views"
-              class="grid h-9 flex-none grid-cols-3 items-center gap-0.5 border-b border-line-subtle px-1.5"
+              class="grid h-9 flex-none grid-cols-4 items-center gap-0.5 border-b border-line-subtle px-1.5"
             >
               {(
                 [
@@ -2289,6 +2403,7 @@ function WorkspaceIDESession(
                     t("workspace.ideSourceControl"),
                     formatShortcut("ctrl+shift+g"),
                   ],
+                  ["agent", "agent", t("workspace.ideTabAgent"), formatShortcut("mod+shift+a")],
                 ] as const
               ).map(([id, icon, label, kbd]) => (
                 <Button
@@ -2374,6 +2489,26 @@ function WorkspaceIDESession(
                 }
                 onOpenFile={(p) => void openFile(p, undefined)}
                 onNotice={showNotice}
+              />
+            </div>
+            <div
+              class="flex min-h-0 flex-1 flex-col [&[hidden]]:hidden"
+              hidden={sidebarTab() !== "agent"}
+            >
+              <IDEAgentSidebar
+                projectID={() => props.projectID}
+                workspaceID={() => props.workspaceID}
+                canDevelop={() => props.allowed}
+                active={() => props.active && prefs.sidebarOpen && sidebarTab() === "agent"}
+                draftRequest={agentDraftRequest}
+                onOpenFile={(path, line, opts) => {
+                  void openFile(path, false, {
+                    ...(line !== undefined ? { line } : {}),
+                    ...(opts?.openDiff ? { openDiff: true } : {}),
+                  });
+                }}
+                onOpenTicket={props.onOpenTicket}
+                onWakeWorkspace={props.onRetrySelection}
               />
             </div>
           </aside>

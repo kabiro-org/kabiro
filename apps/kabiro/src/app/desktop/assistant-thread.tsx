@@ -8,15 +8,12 @@ import {
 } from "../../agents/conversations/conversation-components";
 import { ChatMessageBubble } from "../../agents/conversations/conversation-message-parts";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
-import { PersonalCodingFormCard } from "../../coding/workspace/personal-coding-form-card";
 import { repositoryBrowserURL, repositoryLink } from "../../planning/knowledge/source-link";
 import { formatRequirementMarkdown } from "../../planning/tickets/ticket-workspace-draft";
-import { rpc } from "../../platform/rpc/client";
 import { t } from "../i18n/client";
 import { Button } from "../ui/button";
 import { hasOpenDialog } from "../ui/client";
 import type { IconName } from "../ui/icon";
-import { buildPersonalThreadItems } from "./assistant-presentation";
 import {
   ChatEmptyState,
   ChatScrollViewport,
@@ -29,7 +26,6 @@ import {
   useDesktopShell,
 } from "./desktop-space-state";
 import { buildAgentActivityStopped, buildAgentEmptyMessage } from "./kabiro-agent-state";
-import type { PersonalCodingController } from "./personal-coding-state";
 
 const PROGRESS_LABELS = {
   guidance: "desktop.progressGuidance",
@@ -137,21 +133,10 @@ const isEditableElement = (target: EventTarget | null) => {
   );
 };
 
-function resolveCodingWorkingBubble(c: PersonalCodingController) {
-  const msgs = c.view()?.messages ?? [];
-  const last = msgs.at(-1);
-  const activeTool =
-    last?.role === "assistant" &&
-    last.tools.some((tool) => tool.status === "running" || tool.status === "pending");
-  return (msgs.length > 0 || Boolean(c.view()?.pendingForm)) && c.isWorking() && !activeTool
-    ? { label: t("desktop.workspaceWorking"), aria: undefined, steps: undefined }
-    : undefined;
-}
-
 const isVisibleThreadHost = (el: HTMLDivElement | undefined) =>
   Boolean(el && el.offsetParent !== null && !el.closest("[hidden],[inert]") && !hasOpenDialog());
 
-export function AssistantThread(props: { coding: PersonalCodingController | undefined }) {
+export function AssistantThread() {
   const shell = useDesktopShell();
   const {
     bootstrap,
@@ -160,7 +145,6 @@ export function AssistantThread(props: { coding: PersonalCodingController | unde
     detail,
     board,
     windowState,
-    nav,
     conversationScopeKey,
     conversationState,
     requestComposer,
@@ -171,16 +155,13 @@ export function AssistantThread(props: { coding: PersonalCodingController | unde
     commands,
   } = shell;
 
-  const isBuild = () => !props.coding && presentation.conversationMode() === "build";
+  const isBuild = () => presentation.conversationMode() === "build";
   const navigateActivity = () =>
     permissions.canDevelopProject()
       ? (message: Parameters<typeof commands.runtime.openChatActivity>[0], kind: "file" | "diff") =>
           void commands.runtime.openChatActivity(message, kind)
       : undefined;
 
-  const personalItems = createMemo(() =>
-    buildPersonalThreadItems(props.coding?.view()?.messages ?? []),
-  );
   const threadItems = createMemo(() => {
     const items = presentation.visibleConversation();
     return items.map((item, idx) => {
@@ -205,8 +186,7 @@ export function AssistantThread(props: { coding: PersonalCodingController | unde
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || isEditableElement(e.target)) return;
       if (!isVisibleThreadHost(threadHostEl)) return;
-      if (props.coding || isBuild() || assistantPending() || !presentation.pendingInterview())
-        return;
+      if (isBuild() || assistantPending() || !presentation.pendingInterview()) return;
       const num = Number(e.key);
       if (!Number.isInteger(num) || num < 1 || num > 8) return;
       const entry = presentation.currentInterviewQuestion();
@@ -225,7 +205,6 @@ export function AssistantThread(props: { coding: PersonalCodingController | unde
   });
 
   const workingBubble = () => {
-    if (props.coding) return resolveCodingWorkingBubble(props.coding);
     if (assistantPending() && !conversationState.provisional()) {
       const p = conversationState.liveProgress() ?? conversationState.current()?.turn?.progress;
       const base = p?.step ? p.step : t(p ? PROGRESS_LABELS[p.phase] : "desktop.progressPreparing");
@@ -259,15 +238,6 @@ export function AssistantThread(props: { coding: PersonalCodingController | unde
   const emptyState = ():
     | { loading?: boolean; icon?: IconName; title?: string; body?: string; starters?: boolean }
     | undefined => {
-    const c = props.coding;
-    if (c)
-      return (c.view()?.messages.length ?? 0) > 0 || c.view()?.pendingForm
-        ? undefined
-        : {
-            icon: "ide",
-            title: t("desktop.codingEmptyIdeTitle"),
-            body: t("desktop.codingEmptyIdeBody"),
-          };
     const hasActivity =
       presentation.visibleConversation().length > 0 ||
       conversationState.provisionalUserMessages().length > 0 ||
@@ -298,248 +268,150 @@ export function AssistantThread(props: { coding: PersonalCodingController | unde
       }}
     >
       <ChatScrollViewport
-        resetKey={props.coding?.sessionKey() ?? conversationScopeKey()}
+        resetKey={conversationScopeKey()}
         scrollSignal={scrollPulse}
-        ariaLive={props.coding ? undefined : "polite"}
-        class={props.coding ? undefined : "scroll-auto"}
+        ariaLive="polite"
+        class="scroll-auto"
       >
-        <Show
-          when={props.coding}
-          fallback={
-            <>
-              <For each={threadItems()} keyed={(e) => e.item.id}>
-                {(entryItem) => {
-                  const item = () => entryItem().item;
-                  return (
-                    <Switch>
-                      <Match when={item().kind === "activity-group" ? item() : undefined}>
-                        {(cur) => (
-                          <ChangeAgentActivityGroup
-                            messages={
-                              (
-                                cur() as Extract<
-                                  ReturnType<typeof item>,
-                                  { kind: "activity-group" }
-                                >
-                              ).messages
-                            }
-                            stopped={buildAgentActivityStopped(agentState.agent())}
-                            onNavigate={navigateActivity()}
-                          />
-                        )}
-                      </Match>
-                      <Match when={item().kind === "change-agent"}>
-                        <ChangeAgentMessage
-                          message={
-                            (item() as Extract<ReturnType<typeof item>, { kind: "change-agent" }>)
-                              .message
-                          }
-                          stopped={buildAgentActivityStopped(agentState.agent())}
-                          onNavigate={navigateActivity()}
-                        />
-                      </Match>
-                      <Match when={item().kind === "conversation"}>
-                        {(() => {
-                          const entry = () =>
-                            (item() as Extract<ReturnType<typeof item>, { kind: "conversation" }>)
-                              .entry;
-                          return (
-                            <ConversationEntryCard
-                              entry={entry()}
-                              grouped={entryItem().grouped}
-                              answered={
-                                presentation.answeredQuestionIDs().has(entry().id) ||
-                                Boolean(presentation.answerSummary(entry().id))
-                              }
-                              answerSummary={presentation.answerSummary(entry().id)}
-                              selectedOptionIds={presentation.selectedOptionIds(entry().id)}
-                              requirementCurrent={
-                                presentation.latestRevision()?.id === entry().requirementRevisionId
-                              }
-                              requirementApproved={Boolean(
-                                detail()?.documentRevisions.find(
-                                  (r) =>
-                                    (r.kind === "requirement" ||
-                                      r.id === r.requirementRevisionId) &&
-                                    r.id === entry().requirementRevisionId,
-                                )?.approvedAt,
-                              )}
-                              requirementVisible={
-                                windowState.desktopSpace() === "ticket" &&
-                                Boolean(assistantTicketID())
-                              }
-                              pending={assistantPending()}
-                              answerStorageKey={`interview-answer:${bootstrap.session.user.id}:${entry().id}`}
-                              canAnswer={
-                                presentation.pendingInterview() &&
-                                presentation.currentInterviewQuestion()?.id === entry().id
-                              }
-                              onResume={() => {
-                                windowState.setAgentOpen(true);
-                                requestComposer({ focus: true });
-                              }}
-                              onAnswer={(e, q) =>
-                                void commands.conversation.answerInterview(e, entry().id, q)
-                              }
-                              onQuickAnswer={(q, a) => {
-                                bumpScroll();
-                                void commands.conversation.submitInterviewAnswer(entry().id, q, a);
-                              }}
-                              createdTicketId={proposalTicketID(entry(), board.ticketIndex().byID)}
-                              onReviewRequirements={() => reviewRequirements(shell, entry())}
-                              onCitation={(c) => openCitation(shell, c)}
-                            />
-                          );
-                        })()}
-                      </Match>
-                    </Switch>
-                  );
-                }}
-              </For>
-              <For each={conversationState.provisionalUserMessages()} keyed={(m) => m.commandId}>
-                {(msg) => (
-                  <ChatMessageBubble
-                    sender="user"
-                    text={msg().text}
-                    showCopy={false}
-                    articleClass={`first:mt-0 ${msg().state === "failed" ? "opacity-100" : "opacity-85"}`}
-                    surfaceClass={msg().state === "failed" ? "border-line-danger" : undefined}
-                    provisionalState={msg().state}
-                    ariaLabel={t("desktop.provisionalMessageAria")}
-                    ariaBusy={msg().state === "sending" ? "true" : undefined}
-                    footer={
-                      <div
-                        class={[
-                          "mt-1 flex items-center justify-end gap-2 font-sans text-xs font-medium leading-[1.2] select-none",
-                          msg().state === "failed" ? "text-danger" : "text-ink-faint",
-                        ]}
-                        role="status"
-                      >
-                        <span>
-                          {t(
-                            msg().state === "failed"
-                              ? "desktop.messageSendFailed"
-                              : "desktop.messageSending",
-                          )}
-                        </span>
-                        <Show when={msg().state === "failed"}>
-                          <button
-                            type="button"
-                            class="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-river-deep hover:underline"
-                            onClick={() => {
-                              const text = msg().text;
-                              conversationState.clearProvisionalUserMessage(
-                                conversationScopeKey(),
-                                msg().commandId,
-                              );
-                              bumpScroll();
-                              void commands.conversation.sendProjectMessage(text);
-                            }}
-                          >
-                            {t("common.retry")}
-                          </button>
-                        </Show>
-                      </div>
+        <For each={threadItems()} keyed={(e) => e.item.id}>
+          {(entryItem) => {
+            const item = () => entryItem().item;
+            return (
+              <Switch>
+                <Match when={item().kind === "activity-group" ? item() : undefined}>
+                  {(cur) => (
+                    <ChangeAgentActivityGroup
+                      messages={
+                        (cur() as Extract<ReturnType<typeof item>, { kind: "activity-group" }>)
+                          .messages
+                      }
+                      stopped={buildAgentActivityStopped(agentState.agent())}
+                      onNavigate={navigateActivity()}
+                    />
+                  )}
+                </Match>
+                <Match when={item().kind === "change-agent"}>
+                  <ChangeAgentMessage
+                    message={
+                      (item() as Extract<ReturnType<typeof item>, { kind: "change-agent" }>).message
                     }
+                    stopped={buildAgentActivityStopped(agentState.agent())}
+                    onNavigate={navigateActivity()}
                   />
-                )}
-              </For>
-              <Show when={conversationState.provisional()}>
-                {(prov) => (
-                  <ChatMessageBubble
-                    sender="assistant"
-                    text={prov().text}
-                    streaming
-                    showCopy={false}
-                    ariaLabel={t("desktop.assistantStreamingAria")}
-                    ariaBusy="true"
-                  />
-                )}
-              </Show>
-            </>
-          }
-        >
-          {(c) => (
-            <>
-              <Show when={c().ui.shippedResult}>
-                {(shipped) => (
-                  <div class="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-subtle bg-success-soft px-3 py-1.5 text-xs text-[var(--color-success)]">
-                    <span class="font-medium">
-                      {t("desktop.workspaceShippedReview")} ({shipped().branch})
-                    </span>
+                </Match>
+                <Match when={item().kind === "conversation"}>
+                  {(() => {
+                    const entry = () =>
+                      (item() as Extract<ReturnType<typeof item>, { kind: "conversation" }>).entry;
+                    return (
+                      <ConversationEntryCard
+                        entry={entry()}
+                        grouped={entryItem().grouped}
+                        answered={
+                          presentation.answeredQuestionIDs().has(entry().id) ||
+                          Boolean(presentation.answerSummary(entry().id))
+                        }
+                        answerSummary={presentation.answerSummary(entry().id)}
+                        selectedOptionIds={presentation.selectedOptionIds(entry().id)}
+                        requirementCurrent={
+                          presentation.latestRevision()?.id === entry().requirementRevisionId
+                        }
+                        requirementApproved={Boolean(
+                          detail()?.documentRevisions.find(
+                            (r) =>
+                              (r.kind === "requirement" || r.id === r.requirementRevisionId) &&
+                              r.id === entry().requirementRevisionId,
+                          )?.approvedAt,
+                        )}
+                        requirementVisible={
+                          windowState.desktopSpace() === "ticket" && Boolean(assistantTicketID())
+                        }
+                        pending={assistantPending()}
+                        answerStorageKey={`interview-answer:${bootstrap.session.user.id}:${entry().id}`}
+                        canAnswer={
+                          presentation.pendingInterview() &&
+                          presentation.currentInterviewQuestion()?.id === entry().id
+                        }
+                        onResume={() => {
+                          windowState.setAgentOpen(true);
+                          requestComposer({ focus: true });
+                        }}
+                        onAnswer={(e, q) =>
+                          void commands.conversation.answerInterview(e, entry().id, q)
+                        }
+                        onQuickAnswer={(q, a) => {
+                          bumpScroll();
+                          void commands.conversation.submitInterviewAnswer(entry().id, q, a);
+                        }}
+                        createdTicketId={proposalTicketID(entry(), board.ticketIndex().byID)}
+                        onReviewRequirements={() => reviewRequirements(shell, entry())}
+                        onCitation={(c) => openCitation(shell, c)}
+                      />
+                    );
+                  })()}
+                </Match>
+              </Switch>
+            );
+          }}
+        </For>
+        <For each={conversationState.provisionalUserMessages()} keyed={(m) => m.commandId}>
+          {(msg) => (
+            <ChatMessageBubble
+              sender="user"
+              text={msg().text}
+              showCopy={false}
+              articleClass={`first:mt-0 ${msg().state === "failed" ? "opacity-100" : "opacity-85"}`}
+              surfaceClass={msg().state === "failed" ? "border-line-danger" : undefined}
+              provisionalState={msg().state}
+              ariaLabel={t("desktop.provisionalMessageAria")}
+              ariaBusy={msg().state === "sending" ? "true" : undefined}
+              footer={
+                <div
+                  class={[
+                    "mt-1 flex items-center justify-end gap-2 font-sans text-xs font-medium leading-[1.2] select-none",
+                    msg().state === "failed" ? "text-danger" : "text-ink-faint",
+                  ]}
+                  role="status"
+                >
+                  <span>
+                    {t(
+                      msg().state === "failed"
+                        ? "desktop.messageSendFailed"
+                        : "desktop.messageSending",
+                    )}
+                  </span>
+                  <Show when={msg().state === "failed"}>
                     <button
                       type="button"
                       class="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-river-deep hover:underline"
-                      onClick={() => nav.selectTicket(shipped().ticketId)}
+                      onClick={() => {
+                        const text = msg().text;
+                        conversationState.clearProvisionalUserMessage(
+                          conversationScopeKey(),
+                          msg().commandId,
+                        );
+                        bumpScroll();
+                        void commands.conversation.sendProjectMessage(text);
+                      }}
                     >
-                      {t("desktop.openTicket")} →
+                      {t("common.retry")}
                     </button>
-                  </div>
-                )}
-              </Show>
-              <For each={personalItems()} keyed={(item) => item.id}>
-                {(item) => (
-                  <Show
-                    when={item().kind === "message"}
-                    fallback={
-                      <div class="mt-1.5 w-full min-w-0">
-                        <ChangeAgentActivityGroup
-                          messages={
-                            (item() as Extract<ReturnType<typeof item>, { kind: "activity-group" }>)
-                              .messages
-                          }
-                          stopped={!c().isWorking()}
-                        />
-                      </div>
-                    }
-                  >
-                    {(() => {
-                      const m = () =>
-                        item() as Extract<ReturnType<typeof item>, { kind: "message" }>;
-                      return (
-                        <ChatMessageBubble
-                          sender={m().message.role}
-                          text={m().message.text}
-                          copyScope={m().message.id}
-                          streaming={
-                            c().isWorking() &&
-                            m().message.role === "assistant" &&
-                            personalItems().at(-1)?.id === m().id
-                          }
-                          grouped={m().grouped}
-                          groupedAssistantMargin="mt-1"
-                          timestamp={m().message.createdAt}
-                        />
-                      );
-                    })()}
                   </Show>
-                )}
-              </For>
-              <Show when={c().view()?.pendingForm}>
-                {(form) => {
-                  const base = () => ({ sessionId: form().sessionId, formID: form().id });
-                  return (
-                    <PersonalCodingFormCard
-                      form={form()}
-                      submitting={c().busyAction() === "replying"}
-                      onReply={(answer) =>
-                        void c().submitForm((id) =>
-                          rpc.replyPersonalCodingForm({ id, input: { ...base(), answer } }),
-                        )
-                      }
-                      onCancel={(message) =>
-                        void c().submitForm((id) =>
-                          rpc.cancelPersonalCodingForm({
-                            id,
-                            input: { ...base(), ...(message ? { message } : {}) },
-                          }),
-                        )
-                      }
-                    />
-                  );
-                }}
-              </Show>
-            </>
+                </div>
+              }
+            />
+          )}
+        </For>
+        <Show when={conversationState.provisional()}>
+          {(prov) => (
+            <ChatMessageBubble
+              sender="assistant"
+              text={prov().text}
+              streaming
+              showCopy={false}
+              ariaLabel={t("desktop.assistantStreamingAria")}
+              ariaBusy="true"
+            />
           )}
         </Show>
 

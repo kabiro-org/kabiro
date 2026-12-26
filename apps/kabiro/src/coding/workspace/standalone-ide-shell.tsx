@@ -145,6 +145,13 @@ export function StandaloneIDEShell(props: {
             const url = previewRuntimeURL({ attemptID: msg.attemptID, appChannel: msg.process });
             if (url) window.open(url, "_blank", "noopener,noreferrer");
           }}
+          onOpenTicket={(tid) =>
+            window.open(
+              `/projects/${props.projectID}/tickets/${tid}`,
+              "_blank",
+              "noopener,noreferrer",
+            )
+          }
         />
       </div>
       <Show when={localIDEOpen()}>
