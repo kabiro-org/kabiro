@@ -30,13 +30,11 @@ import { StudioFocusChip } from "./studio-focus-chip";
 const CHANGE_STATE_KEYS: Readonly<Record<string, TranslationKey>> = {
   starting: "common.stateStarting",
   active: "common.stateActive",
-  cancelling: "desktop.changeStateCancelling",
   cancelled: "common.stateCancelled",
   failed: "common.stateFailed",
+  stopped: "common.stateStopped",
   delivering: "desktop.changeStateDelivering",
   delivered: "desktop.changeStateDelivered",
-  working: "desktop.changeStateWorking",
-  verifying: "desktop.changeStateVerifying",
 };
 
 const SHELL_EXTRA =

@@ -263,7 +263,7 @@ export function nextDeliveryAction(s: DeliveryState): "cancel" | "noop" | "verif
   if (s.trashed || s.ticketState === "cancelled" || s.deliveryState === null) return "cancel";
   if (
     !s.commitSHA ||
-    ["failed", "delivered", "delivering"].includes(s.deliveryState) ||
+    ["failed", "stopped", "delivered", "delivering"].includes(s.deliveryState) ||
     (s.activeRun && s.activeRun.kind !== "review") ||
     (s.latestReview?.state === "incomplete" &&
       (s.latestReview.hasBlockingFindings || s.deliveryState === "ready"))

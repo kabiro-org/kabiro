@@ -61,6 +61,7 @@ export type TicketDeliverySummary = {
     | "ready"
     | "delivering"
     | "delivered"
+    | "stopped"
     | "failed"
     | undefined;
   failure?: string | undefined;

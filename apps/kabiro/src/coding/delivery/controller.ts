@@ -221,7 +221,7 @@ function needsDeliveryFollowUp(state: DeliveryState | null): boolean {
   if (
     !state.commitSHA ||
     !state.deliveryState ||
-    ["delivered", "failed"].includes(state.deliveryState) ||
+    ["delivered", "failed", "stopped"].includes(state.deliveryState) ||
     state.ticketState === "cancelled" ||
     state.trashed ||
     nextDeliveryAction(state) === "noop"

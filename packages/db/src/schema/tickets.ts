@@ -22,7 +22,14 @@ import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 
 export type TicketDeliveryState =
-  "building" | "verifying" | "reviewing" | "ready" | "delivering" | "delivered" | "failed";
+  | "building"
+  | "verifying"
+  | "reviewing"
+  | "ready"
+  | "delivering"
+  | "delivered"
+  | "stopped"
+  | "failed";
 
 export const epic = kabiroSchema.table(
   "epic",

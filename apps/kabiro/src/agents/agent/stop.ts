@@ -48,7 +48,7 @@ export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
       }
       const updated = await database.db
         .update(ticket)
-        .set({ deliveryState: "failed", deliveryError: null, updatedAt: query`now()` })
+        .set({ deliveryState: "stopped", deliveryError: null, updatedAt: query`now()` })
         .where(
           and(eq(ticket.id, ticketID), inArray(ticket.deliveryState, ["building", "reviewing"])),
         )
