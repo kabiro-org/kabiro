@@ -22,7 +22,6 @@ import {
   SettingsCardSkeleton,
 } from "../../app/ui/settings-controls";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
-import { StudioChrome, type StudioWindowChrome } from "../../app/ui/workspace-chrome";
 import { rpc } from "../../platform/rpc/client";
 import { createChangeEffect } from "../../shared/change-effect";
 import { createSettingsAction } from "../../shared/settings-action";
@@ -31,7 +30,7 @@ type MonitoringHook = MonitoringView["hooks"][number];
 type MonitoringIncident = MonitoringView["incidents"][number];
 type MonitoringDraft = z.infer<typeof monitoringSave> & { editing: boolean };
 
-const INCIDENT_STATE_KEYS: Record<MonitoringIncident["state"], TranslationKey> = {
+const STATE_KEYS: Record<MonitoringIncident["state"], TranslationKey> = {
   queued: "settingsOps.releaseStatePending",
   diagnosing: "settingsOps.monitoringIncidentDiagnosing",
   prepared: "settingsOps.monitoringIncidentPrepared",
@@ -42,169 +41,9 @@ const INCIDENT_STATE_KEYS: Record<MonitoringIncident["state"], TranslationKey> =
 const fmtTime = (v: string) =>
   formatDateTime(v, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
-function HookRow(props: {
-  hook: MonitoringHook;
-  lastTs: string | null;
-  canManage: boolean;
-  busy: boolean;
-  sourceName: (id: string) => string;
-  onEdit: () => void;
-  onAct: (kind: "disable" | "rotate") => void;
-}) {
-  const menuAria = () => t("common.actionsForNamed", { name: props.hook.name });
-  return (
-    <article
-      class="input-row px-2 py-3.5 transition-colors hover:bg-row-hover"
-      aria-label={t("settingsOps.monitoringRowAria", { name: props.hook.name })}
-    >
-      <div class="flex items-center gap-3">
-        <div class="grid min-w-0 flex-1 gap-1">
-          <div class="flex flex-wrap items-center gap-2">
-            <span
-              class={[
-                "size-2 flex-none rounded-full",
-                props.hook.enabled ? "bg-[var(--color-success)]" : "bg-ink-faint",
-              ]}
-              title={t(props.hook.enabled ? "common.enabled" : "common.disabled")}
-            />
-            <h3 class="m-0 wrap-anywhere text-sm font-semibold text-ink">{props.hook.name}</h3>
-            <Show when={!props.hook.enabled}>
-              <span class="text-xs font-medium text-ink-muted" data-state="disabled">
-                {t("common.disabled")}
-              </span>
-            </Show>
-          </div>
-          <p class="m-0 wrap-anywhere text-xs text-ink-muted">
-            {props.hook.connectionIds.length
-              ? props.hook.connectionIds.map(props.sourceName).join(" · ")
-              : t("settingsOps.monitoringProjectContext")}{" "}
-            ·{" "}
-            <span class="tabular-nums">
-              {props.lastTs
-                ? t("settingsOps.monitoringLastReceived", { time: fmtTime(props.lastTs) })
-                : t("settingsOps.monitoringWaitingFirstRequest")}
-            </span>
-          </p>
-        </div>
-        <Show when={props.canManage}>
-          <Menu>
-            <MenuTrigger
-              class="quiet-button workspace-menu-trigger size-8 p-0"
-              aria-label={menuAria()}
-            >
-              <Icon name="more" />
-            </MenuTrigger>
-            <MenuContent class="w-[200px]" align="end" aria-label={menuAria()}>
-              <MenuItem
-                value="edit"
-                class="px-3 py-2"
-                disabled={props.busy}
-                onSelect={props.onEdit}
-              >
-                {t("settingsOps.monitoringEditInput")}
-              </MenuItem>
-              <Show when={props.hook.enabled}>
-                <MenuItem
-                  value="disable"
-                  class="px-3 py-2"
-                  disabled={props.busy}
-                  onSelect={() => props.onAct("disable")}
-                >
-                  {t("settingsOps.monitoringDisableInput")}
-                </MenuItem>
-              </Show>
-              <MenuItem
-                value="rotate"
-                class="px-3 py-2"
-                disabled={props.busy}
-                onSelect={() => props.onAct("rotate")}
-              >
-                {t("settingsOps.monitoringRotateKeyMenu")}
-              </MenuItem>
-            </MenuContent>
-          </Menu>
-        </Show>
-      </div>
-    </article>
-  );
-}
-
-function IncidentRow(props: {
-  event: MonitoringIncident;
-  hookName: string;
-  projectId: string | undefined;
-  onOpenTicket?: ((id: string, projectId: string) => void) | undefined;
-  onFixIncident?: ((event: MonitoringIncident, hookName: string) => void) | undefined;
-}) {
-  return (
-    <article class="input-event px-5 py-3.5" id={`input-event-${props.event.id}`}>
-      <div class="grid grid-cols-[minmax(0,1fr)_auto_auto] items-baseline gap-3">
-        <div>
-          <strong class="block text-sm font-medium text-ink">{props.event.title}</strong>
-          <small class="text-xs text-ink-muted">
-            {props.hookName} ·{" "}
-            {formatPlural(props.event.occurrences, {
-              one: "settingsOps.monitoringDeliveriesOne",
-              other: "settingsOps.monitoringDeliveriesOther",
-            })}
-          </small>
-        </div>
-        <span
-          class="text-xs text-ink-muted tabular-nums data-[state=prepared]:text-success data-[state=blocked]:text-danger"
-          data-state={props.event.state}
-        >
-          {t(INCIDENT_STATE_KEYS[props.event.state])}
-        </span>
-        <time class="text-xs text-ink-muted tabular-nums" datetime={props.event.lastSeenAt}>
-          {fmtTime(props.event.lastSeenAt)}
-        </time>
-      </div>
-      <Show
-        when={
-          props.event.reason || (props.event.ticketId && props.onOpenTicket) || props.onFixIncident
-        }
-      >
-        <div class="mt-2 grid justify-items-start gap-2">
-          <Show when={props.event.reason}>
-            <p class="m-0 text-xs text-ink-soft">{props.event.reason}</p>
-          </Show>
-          <div class="flex flex-wrap items-center gap-2">
-            <Show when={props.event.ticketId && props.onOpenTicket}>
-              <Button
-                variant="quiet"
-                size="sm"
-                class="h-7.5 px-3 text-xs"
-                onClick={() =>
-                  props.projectId &&
-                  props.onOpenTicket?.(props.event.ticketId as string, props.projectId)
-                }
-              >
-                {t("common.openTicket")}
-              </Button>
-            </Show>
-            <Show when={props.onFixIncident}>
-              <Button
-                variant="quiet"
-                size="sm"
-                class="h-7.5 px-3 text-xs"
-                onClick={() => props.onFixIncident?.(props.event, props.hookName)}
-              >
-                {t("desktop.systemFixInThread")}
-              </Button>
-            </Show>
-          </div>
-        </div>
-      </Show>
-    </article>
-  );
-}
-
 export function MonitoringSettings(props: {
   active: boolean;
   embedded?: boolean | undefined;
-  headerNav?: JSX.Element | undefined;
-  windowChrome?: StudioWindowChrome | undefined;
-  footer?: ((projectID: string) => JSX.Element) | undefined;
   project: { id: string; name: string } | undefined;
   navigation?: JSX.Element;
   onOpenTicket?: ((id: string, projectId: string) => void) | undefined;
@@ -234,28 +73,28 @@ export function MonitoringSettings(props: {
     scope: () => `${props.project?.id ?? ""}:${props.active}`,
   });
 
-  const reset = () => {
-    setDraft(null);
-    setSecret(null);
-  };
-  createChangeEffect(() => `${props.project?.id ?? ""}:${props.active}`, reset);
+  createChangeEffect(
+    () => `${props.project?.id ?? ""}:${props.active}`,
+    () => {
+      setDraft(null);
+      setSecret(null);
+    },
+  );
 
   const sources = () => mcpSources.data()?.entries ?? [];
   const available = () =>
     sources().filter((e) => monitoringSourceAvailable(e, props.project?.id ?? ""));
-  const selectedIds = () => draft()?.connectionIds ?? [];
   const editable = () => Boolean(inputs.data()?.canManage && !action.busy() && draft());
   const canSave = () =>
     editable() &&
     Boolean(draft()?.name.trim()) &&
     Boolean(draft()?.instructions.trim()) &&
-    selectedIds().every((id) => available().some((s) => s.id === id));
+    (draft()?.connectionIds ?? []).every((id) => available().some((s) => s.id === id));
   const sourceName = (id: string) =>
     sources().find((e) => e.id === id)?.current.content.name ??
     t("settingsOps.monitoringUnavailableSource");
   const loading = () => inputs.loading() || mcpSources.loading();
   const readError = () => inputs.error() || mcpSources.error();
-  const hasChrome = () => Boolean(props.windowChrome || props.headerNav);
 
   const openEditor = (hook?: MonitoringHook) => {
     if (!props.project || !inputs.data()?.canManage || action.busy()) return;
@@ -301,28 +140,30 @@ export function MonitoringSettings(props: {
     const project = props.project;
     if (!project || !inputs.data()?.canManage || action.busy()) return;
     const data = { projectId: project.id, id: hook.id };
-    void runOp(
-      project.id,
+    const notice =
       kind === "rotate"
         ? "Key rotated and Input disabled. Update the sender, then review and enable this Input."
-        : "Input disabled. Pending automatic work is stopped; retained Tickets are unchanged.",
-      kind === "rotate",
-      () =>
-        kind === "disable" ? rpc.disableProjectMonitoring(data) : rpc.rotateProjectMonitoring(data),
+        : "Input disabled. Pending automatic work is stopped; retained Tickets are unchanged.";
+    void runOp(project.id, notice, kind === "rotate", () =>
+      kind === "disable" ? rpc.disableProjectMonitoring(data) : rpc.rotateProjectMonitoring(data),
     );
   }
 
-  const addButton = (cls: string) => (
-    <Button
-      variant="primary"
-      size="sm"
-      class={`py-0 text-xs ${cls}`}
-      disabled={action.busy()}
-      onClick={() => openEditor()}
-    >
-      {t("settingsOps.monitoringAddInputBtn")}
-    </Button>
-  );
+  function submitDraft(event: SubmitEvent) {
+    event.preventDefault();
+    const [cur, projectId] = [draft(), props.project?.id];
+    if (!cur || !projectId || !canSave()) return;
+    const existing = inputs.data()?.hooks.find((i) => i.id === cur.id);
+    const notice = t(
+      cur.editing && !(existing?.enabled ?? false)
+        ? "settingsOps.monitoringNoticeReenabled"
+        : "settingsOps.monitoringNoticeEnabled",
+    );
+    const { editing: _, ...payload } = cur;
+    void runOp(projectId, notice, false, () =>
+      rpc.saveProjectMonitoring({ id: projectId, input: monitoringSave.parse(payload) }),
+    );
+  }
 
   return (
     <section
@@ -330,69 +171,55 @@ export function MonitoringSettings(props: {
       aria-label={t("settingsOps.monitoringSectionAria")}
       aria-busy={loading() || action.busy() ? "true" : "false"}
     >
-      <Show when={hasChrome()}>
-        <StudioChrome
-          windowChrome={props.windowChrome}
-          hasActions={Boolean(inputs.data()?.canManage)}
-          start={
-            <Show
-              when={props.headerNav}
-              fallback={
-                <div class="flex items-center gap-2">
-                  {props.navigation}
-                  <h2 class="m-0 text-sm font-semibold text-ink">
-                    {t("common.inputsAndPublishing")}
-                  </h2>
-                </div>
-              }
-            >
-              {props.headerNav}
-              <h2 class="sr-only">{t("common.inputsAndPublishing")}</h2>
-            </Show>
-          }
-          actions={<Show when={inputs.data()?.canManage}>{addButton("h-7 min-h-7 px-2.5")}</Show>}
-        />
-      </Show>
-
       <div
         class={
-          hasChrome() || props.embedded
+          props.embedded
             ? "min-h-0 flex-1 overflow-y-auto px-6 py-5"
             : "min-h-0 flex-1 px-[var(--settings-canvas-inline)] pt-2 pb-8 @max-[760px]/workspace:px-4"
         }
       >
         <div class="mx-auto w-full max-w-[var(--settings-canvas-max,52rem)]">
-          <Show when={!hasChrome() && props.embedded}>
+          {props.embedded ? (
             <h2 class="sr-only">{t("common.inputsAndPublishing")}</h2>
-          </Show>
-          <Show when={!hasChrome() && inputs.data()?.canManage}>
-            <div class="mb-4 flex justify-end">{addButton("h-8 min-h-8 px-3")}</div>
-          </Show>
-          <Show when={readError()}>
+          ) : (
+            props.navigation
+          )}
+          {inputs.data()?.canManage && (
+            <div class="mb-4 flex justify-end">
+              <Button
+                variant="primary"
+                size="sm"
+                class="h-8 min-h-8 px-3 py-0 text-xs"
+                disabled={action.busy()}
+                onClick={() => openEditor()}
+              >
+                {t("settingsOps.monitoringAddInputBtn")}
+              </Button>
+            </div>
+          )}
+          {readError() && (
             <div class="mb-3 text-danger" role="alert">
               <p class="m-0">{readError()}</p>
               <button
                 type="button"
                 class="workspace-action mt-2"
                 disabled={action.busy()}
-                onClick={() => {
-                  if (untrack(scope)) void inputs.reload();
-                }}
+                onClick={() => untrack(scope) && void inputs.reload()}
               >
                 {t("settingsOps.monitoringRetryLoading")}
               </button>
             </div>
-          </Show>
-          <Show when={action.error() && !draft()}>
+          )}
+          {action.error() && !draft() && (
             <p class="m-0 mb-3 text-danger" role="alert">
               {action.error()}
             </p>
-          </Show>
-          <Show when={(action.busy() || action.notice()) && !draft()}>
+          )}
+          {(action.busy() || action.notice()) && !draft() && (
             <p class="m-0 mb-3 text-xs text-ink-muted" role="status">
               {action.busy() ? t("settingsOps.monitoringSaving") : action.notice()}
             </p>
-          </Show>
+          )}
 
           <Show when={secret()}>
             {(cur) => (
@@ -452,22 +279,22 @@ export function MonitoringSettings(props: {
           <Show
             when={inputs.data()}
             fallback={
-              <Show when={loading()}>
+              loading() && (
                 <SettingsCardSkeleton
                   rows={2}
                   showHeader={false}
                   label={t("settingsOps.monitoringLoading")}
                 />
-              </Show>
+              )
             }
           >
             {(current) => (
               <>
-                <Show when={!current().canManage}>
+                {!current().canManage && (
                   <p class="m-0 mb-4 max-w-[70ch] text-xs text-ink-muted">
                     {t("settingsOps.monitoringViewerHint")}
                   </p>
-                </Show>
+                )}
                 <SettingsCard
                   title={t("settingsOps.monitoringEndpointsCardTitle")}
                   description={t("settingsOps.monitoringEndpointsCardDesc")}
@@ -476,7 +303,7 @@ export function MonitoringSettings(props: {
                   <div class="input-list settings-rows divide-y divide-line-subtle">
                     <For
                       each={current().hooks}
-                      keyed={(hook) => hook.id}
+                      keyed={(h) => h.id}
                       fallback={
                         <div class="input-empty px-2 py-5">
                           <h3 class="mt-0 mb-1.5 text-sm font-semibold text-ink">
@@ -488,25 +315,97 @@ export function MonitoringSettings(props: {
                         </div>
                       }
                     >
-                      {(hook) => (
-                        <HookRow
-                          hook={hook()}
-                          lastTs={
-                            current().incidents.find((i) => i.hookId === hook().id)?.lastSeenAt ??
-                            hook().lastReceivedAt
-                          }
-                          canManage={current().canManage}
-                          busy={action.busy()}
-                          sourceName={sourceName}
-                          onEdit={() => openEditor(hook())}
-                          onAct={(kind) => act(hook(), kind)}
-                        />
-                      )}
+                      {(hook) => {
+                        const lastTs = () =>
+                          current().incidents.find((i) => i.hookId === hook().id)?.lastSeenAt ??
+                          hook().lastReceivedAt;
+                        const aria = () => t("common.actionsForNamed", { name: hook().name });
+                        return (
+                          <article
+                            class="input-row flex items-center gap-3 px-2 py-3.5 transition-colors hover:bg-row-hover"
+                            aria-label={t("settingsOps.monitoringRowAria", { name: hook().name })}
+                          >
+                            <div class="grid min-w-0 flex-1 gap-1">
+                              <div class="flex flex-wrap items-center gap-2">
+                                <span
+                                  class={[
+                                    "size-2 flex-none rounded-full",
+                                    hook().enabled ? "bg-[var(--color-success)]" : "bg-ink-faint",
+                                  ]}
+                                  title={t(hook().enabled ? "common.enabled" : "common.disabled")}
+                                />
+                                <h3 class="m-0 wrap-anywhere text-sm font-semibold text-ink">
+                                  {hook().name}
+                                </h3>
+                                {!hook().enabled && (
+                                  <span
+                                    class="text-xs font-medium text-ink-muted"
+                                    data-state="disabled"
+                                  >
+                                    {t("common.disabled")}
+                                  </span>
+                                )}
+                              </div>
+                              <p class="m-0 wrap-anywhere text-xs text-ink-muted">
+                                {hook().connectionIds.length
+                                  ? hook().connectionIds.map(sourceName).join(" · ")
+                                  : t("settingsOps.monitoringProjectContext")}{" "}
+                                ·{" "}
+                                <span class="tabular-nums">
+                                  {lastTs()
+                                    ? t("settingsOps.monitoringLastReceived", {
+                                        time: fmtTime(lastTs() as string),
+                                      })
+                                    : t("settingsOps.monitoringWaitingFirstRequest")}
+                                </span>
+                              </p>
+                            </div>
+                            {current().canManage && (
+                              <Menu>
+                                <MenuTrigger
+                                  class="quiet-button workspace-menu-trigger size-8 p-0"
+                                  aria-label={aria()}
+                                >
+                                  <Icon name="more" />
+                                </MenuTrigger>
+                                <MenuContent class="w-[200px]" align="end" aria-label={aria()}>
+                                  <MenuItem
+                                    value="edit"
+                                    class="px-3 py-2"
+                                    disabled={action.busy()}
+                                    onSelect={() => openEditor(hook())}
+                                  >
+                                    {t("settingsOps.monitoringEditInput")}
+                                  </MenuItem>
+                                  {hook().enabled && (
+                                    <MenuItem
+                                      value="disable"
+                                      class="px-3 py-2"
+                                      disabled={action.busy()}
+                                      onSelect={() => act(hook(), "disable")}
+                                    >
+                                      {t("settingsOps.monitoringDisableInput")}
+                                    </MenuItem>
+                                  )}
+                                  <MenuItem
+                                    value="rotate"
+                                    class="px-3 py-2"
+                                    disabled={action.busy()}
+                                    onSelect={() => act(hook(), "rotate")}
+                                  >
+                                    {t("settingsOps.monitoringRotateKeyMenu")}
+                                  </MenuItem>
+                                </MenuContent>
+                              </Menu>
+                            )}
+                          </article>
+                        );
+                      }}
                     </For>
                   </div>
                 </SettingsCard>
 
-                <Show when={current().incidents.length > 0}>
+                {current().incidents.length > 0 && (
                   <SettingsCard
                     class="input-events mt-5"
                     title={t("settingsOps.monitoringRecentRequestsTitle")}
@@ -514,26 +413,85 @@ export function MonitoringSettings(props: {
                   >
                     <div class="settings-rows divide-y divide-line-subtle">
                       <For each={current().incidents} keyed={(e) => e.id}>
-                        {(event) => (
-                          <IncidentRow
-                            event={event()}
-                            hookName={
-                              current().hooks.find((h) => h.id === event().hookId)?.name ??
-                              t("settingsOps.monitoringInputFallbackName")
-                            }
-                            projectId={props.project?.id}
-                            onOpenTicket={props.onOpenTicket}
-                            onFixIncident={props.onFixIncident}
-                          />
-                        )}
+                        {(ev) => {
+                          const hookName = () =>
+                            current().hooks.find((h) => h.id === ev().hookId)?.name ??
+                            t("settingsOps.monitoringInputFallbackName");
+                          return (
+                            <article class="input-event px-5 py-3.5" id={`input-event-${ev().id}`}>
+                              <div class="grid grid-cols-[minmax(0,1fr)_auto_auto] items-baseline gap-3">
+                                <div>
+                                  <strong class="block text-sm font-medium text-ink">
+                                    {ev().title}
+                                  </strong>
+                                  <small class="text-xs text-ink-muted">
+                                    {hookName()} ·{" "}
+                                    {formatPlural(ev().occurrences, {
+                                      one: "settingsOps.monitoringDeliveriesOne",
+                                      other: "settingsOps.monitoringDeliveriesOther",
+                                    })}
+                                  </small>
+                                </div>
+                                <span
+                                  class="text-xs text-ink-muted tabular-nums data-[state=prepared]:text-success data-[state=blocked]:text-danger"
+                                  data-state={ev().state}
+                                >
+                                  {t(STATE_KEYS[ev().state])}
+                                </span>
+                                <time
+                                  class="text-xs text-ink-muted tabular-nums"
+                                  datetime={ev().lastSeenAt}
+                                >
+                                  {fmtTime(ev().lastSeenAt)}
+                                </time>
+                              </div>
+                              {(ev().reason ||
+                                (ev().ticketId && props.onOpenTicket) ||
+                                props.onFixIncident) && (
+                                <div class="mt-2 grid justify-items-start gap-2">
+                                  {ev().reason && (
+                                    <p class="m-0 text-xs text-ink-soft">{ev().reason}</p>
+                                  )}
+                                  <div class="flex flex-wrap items-center gap-2">
+                                    {ev().ticketId && props.onOpenTicket && (
+                                      <Button
+                                        variant="quiet"
+                                        size="sm"
+                                        class="h-7.5 px-3 text-xs"
+                                        onClick={() =>
+                                          props.project?.id &&
+                                          props.onOpenTicket?.(
+                                            ev().ticketId as string,
+                                            props.project.id,
+                                          )
+                                        }
+                                      >
+                                        {t("common.openTicket")}
+                                      </Button>
+                                    )}
+                                    {props.onFixIncident && (
+                                      <Button
+                                        variant="quiet"
+                                        size="sm"
+                                        class="h-7.5 px-3 text-xs"
+                                        onClick={() => props.onFixIncident?.(ev(), hookName())}
+                                      >
+                                        {t("desktop.systemFixInThread")}
+                                      </Button>
+                                    )}
+                                  </div>
+                                </div>
+                              )}
+                            </article>
+                          );
+                        }}
                       </For>
                     </div>
                   </SettingsCard>
-                </Show>
+                )}
               </>
             )}
           </Show>
-          <Show when={props.project?.id}>{(id) => <>{props.footer?.(id())}</>}</Show>
         </div>
       </div>
 
@@ -548,26 +506,11 @@ export function MonitoringSettings(props: {
         onClose={() => setDraft(null)}
       >
         <Show when={draft()}>
-          {(activeDraft) => (
+          {(cur) => (
             <form
               class="input-editor grid max-w-[680px] gap-4"
               aria-label={t("settingsOps.monitoringConfigAria")}
-              onSubmit={(event) => {
-                event.preventDefault();
-                const [cur, projectId] = [draft(), props.project?.id];
-                if (!cur || !projectId || !canSave()) return;
-                const existing = inputs.data()?.hooks.find((i) => i.id === cur.id);
-                const notice = t(
-                  cur.editing && !(existing?.enabled ?? false)
-                    ? "settingsOps.monitoringNoticeReenabled"
-                    : "settingsOps.monitoringNoticeEnabled",
-                );
-                const { editing: _editing, ...payload } = cur;
-                const parsed = monitoringSave.parse(payload);
-                void runOp(projectId, notice, false, () =>
-                  rpc.saveProjectMonitoring({ id: projectId, input: parsed }),
-                );
-              }}
+              onSubmit={submitDraft}
             >
               <fieldset class="m-0 grid min-w-0 gap-4 border-0 p-0" disabled={!editable()}>
                 <label class="control-field">
@@ -575,7 +518,7 @@ export function MonitoringSettings(props: {
                   <Input
                     required
                     maxlength={100}
-                    value={activeDraft().name}
+                    value={cur().name}
                     placeholder={t("settingsOps.monitoringNamePlaceholder")}
                     onValueChange={(name) => patchDraft({ name })}
                   />
@@ -587,7 +530,7 @@ export function MonitoringSettings(props: {
                     class="min-h-[140px]"
                     rows={4}
                     maxlength={6000}
-                    value={activeDraft().instructions}
+                    value={cur().instructions}
                     onValueChange={(instructions) => patchDraft({ instructions })}
                   />
                 </label>
@@ -604,29 +547,29 @@ export function MonitoringSettings(props: {
                       </p>
                     }
                   >
-                    {(source) => (
+                    {(src) => (
                       <label class="flex min-h-8 items-center gap-3 text-sm">
                         <Checkbox
-                          checked={selectedIds().includes(source().id)}
+                          checked={cur().connectionIds.includes(src().id)}
                           onCheckedChange={() =>
                             patchDraft({
-                              connectionIds: selectedIds().includes(source().id)
-                                ? selectedIds().filter((v) => v !== source().id)
-                                : [...selectedIds(), source().id],
+                              connectionIds: cur().connectionIds.includes(src().id)
+                                ? cur().connectionIds.filter((v) => v !== src().id)
+                                : [...cur().connectionIds, src().id],
                             })
                           }
                         />
-                        <span>{sourceName(source().id)}</span>
+                        <span>{sourceName(src().id)}</span>
                       </label>
                     )}
                   </For>
                 </fieldset>
               </fieldset>
-              <Show when={action.error()}>
+              {action.error() && (
                 <p class="m-0 text-danger" role="alert">
                   {action.error()}
                 </p>
-              </Show>
+              )}
               <footer class="flex items-center justify-end gap-3 border-t border-line-subtle pt-3">
                 <Button
                   variant="quiet"
@@ -638,7 +581,7 @@ export function MonitoringSettings(props: {
                 </Button>
                 <Button type="submit" variant="primary" size="md" disabled={!canSave()}>
                   {t(
-                    activeDraft().editing
+                    cur().editing
                       ? "settingsOps.monitoringSaveAndEnableBtn"
                       : "settingsOps.monitoringCreateInputBtn",
                   )}

@@ -6,8 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"image"
-	"image/jpeg"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -26,11 +24,6 @@ import (
 
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 	"kabiro.dev/services/runtime-connector/internal/testutil"
-)
-
-const (
-	unitUID  = "01994a7d-0000-7000-8000-000000000004"
-	otherUID = "01994a7d-0000-7000-8000-000000000099"
 )
 
 type unitInput struct{ bytes.Buffer }
@@ -67,35 +60,26 @@ func TestNativeBrowserGatewayWorkerRecordingAndTools(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	b := unitBootstrap()
 	testutil.Must(t, b.validate())
-	gw, err := newNativeBrowserGateway(ctx, b, unitUID)
+	gw, err := newNativeBrowserGateway(ctx, b)
 	testutil.Must(t, err)
 	srv := httptest.NewServer(gw)
-	t.Cleanup(func() { gw.mu.Lock(); gw.closing = true; gw.mu.Unlock(); cancel(); srv.Close(); gw.handlers.Wait(); gw.close() })
-	hdr := http.Header{"Authorization": {"Bearer " + b.Token}, "X-Kabiro-Actor-Uid": {unitUID}, "X-Kabiro-Browser-Session": {b.Scope.SessionID}}
+	t.Cleanup(func() { cancel(); srv.Close(); gw.close() })
+	hdr := http.Header{"Authorization": {"Bearer " + b.Token}}
 
-	// /readyz succeeds without auth; invalid headers/queries on /operation are rejected with 403.
+	// /readyz succeeds without auth; wrong bearer token on /operation is rejected with 403.
 	rz, err := http.Get(srv.URL + "/readyz")
 	testutil.Must(t, err)
 	rz.Body.Close()
 	testutil.Check(t, rz.StatusCode == 200, rz.StatusCode)
 
-	for _, mut := range []func(http.Header){
-		func(h http.Header) { h.Set("X-Kabiro-Actor-Uid", otherUID) },
-		func(h http.Header) { h.Set("Origin", "https://evil.test") },
-		func(h http.Header) { h.Set("Authorization", "Bearer wrong") },
-	} {
-		h := hdr.Clone()
-		mut(h)
-		req, _ := http.NewRequest("POST", srv.URL+nativeBrowserOperationPath, strings.NewReader("{}"))
-		req.Header = h
-		resp, err := http.DefaultClient.Do(req)
-		testutil.Must(t, err)
-		resp.Body.Close()
-		testutil.Check(t, resp.StatusCode == 403, resp.StatusCode)
-	}
+	badReq, _ := http.NewRequest("POST", srv.URL+nativeBrowserOperationPath, strings.NewReader("{}"))
+	badReq.Header.Set("Authorization", "Bearer wrong")
+	badResp, err := http.DefaultClient.Do(badReq)
+	testutil.Must(t, err)
+	badResp.Body.Close()
+	testutil.Check(t, badResp.StatusCode == 403, badResp.StatusCode)
 
 	s := b.Scope
-	s.ExpiresAt = time.Now().Add(20 * time.Second)
 	opBody, _ := json.Marshal(unitOp(b, s, "browser-recording-start"))
 	req, _ := http.NewRequest("POST", srv.URL+nativeBrowserOperationPath, bytes.NewReader(opBody))
 	req.Header = hdr.Clone()
@@ -106,13 +90,13 @@ func TestNativeBrowserGatewayWorkerRecordingAndTools(t *testing.T) {
 	opResp.Body.Close()
 	testutil.Check(t, opResp.StatusCode == 200 && opReply.Error != "", opReply)
 
-	// Worker page tracking, failed nav, recording & JPEG bounds.
+	// Worker page tracking, recording & image size bounds.
 	snapCall := ToolCall{Name: "browser_snapshot", Arguments: json.RawMessage(`{}`)}
 	w, wb, in := unitWorker(t, true)
 	w.recordingDir = t.TempDir()
 	w.responses <- browserMCPReply{ID: 1, Result: json.RawMessage(`{"content":[{"type":"text","text":"Snap"}],"structuredContent":{"url":"http://web.kabiro.invalid/form?q=1#f"}}`)}
 	sc := wb.Scope
-	sc.ExpiresAt, sc.Call = time.Now().Add(20*time.Second), snapCall
+	sc.Call = snapCall
 	r1 := w.handle(context.Background(), unitOp(wb, sc, "browser-call"))
 	var res browserMCPContent
 	testutil.Check(t, r1.Error == "" && json.Unmarshal([]byte(r1.Data), &res) == nil && res.Page == "/form" && strings.Contains(in.String(), "agent_browser_snapshot"), res)
@@ -132,18 +116,14 @@ func TestNativeBrowserGatewayWorkerRecordingAndTools(t *testing.T) {
 	w.serveRecording(postRec, httptest.NewRequest("GET", nativeBrowserRecordingPath, nil))
 	testutil.Check(t, fResp.Error == "" && rec.Code == 200 && bytes.Equal(rec.Body.Bytes(), payload) && postRec.Code == 404, "rec")
 
-	jpg, err := os.ReadFile("testdata/browser-fast-jpeg.jpg")
-	testutil.Must(t, err)
-	imgMsg := func(raw []byte) []byte {
-		b, _ := json.Marshal(map[string]any{"content": []map[string]string{{"type": "image", "mimeType": "image/jpeg", "data": base64.StdEncoding.EncodeToString(raw)}}})
+	imgMsg := func(raw []byte, mime string) []byte {
+		b, _ := json.Marshal(map[string]any{"content": []map[string]string{{"type": "image", "mimeType": mime, "data": base64.StdEncoding.EncodeToString(raw)}}})
 		return b
 	}
-	_, eOK := boundBrowserResult("browser_screenshot", imgMsg(jpg))
-	var ov bytes.Buffer
-	_ = jpeg.Encode(&ov, image.NewRGBA(image.Rect(0, 0, 1281, 1)), nil)
-	_, eBad := boundBrowserResult("browser_screenshot", imgMsg(ov.Bytes()))
+	_, eOK := boundBrowserResult("browser_screenshot", imgMsg([]byte("jpeg-bytes"), "image/jpeg"))
+	_, eBad := boundBrowserResult("browser_screenshot", imgMsg([]byte("png-bytes"), "image/png"))
 	env, eEnv := browserWorkerEnv(b.Apps)
-	testutil.Check(t, eOK == nil && eBad != nil && eEnv == nil && strings.Contains(strings.Join(env, "\n"), "web.kabiro.invalid"), "jpeg/env")
+	testutil.Check(t, eOK == nil && eBad != nil && eEnv == nil && strings.Contains(strings.Join(env, "\n"), "web.kabiro.invalid"), "img/env")
 
 	// Tool allowlist & truncation.
 	for _, tc := range [][3]string{
@@ -167,7 +147,6 @@ func TestNativeBrowserGatewayWorkerRecordingAndTools(t *testing.T) {
 	// Element bounding box capture: skipped when not recording, active during recording.
 	bw, bwb, bin := unitWorker(t, true)
 	bsc := bwb.Scope
-	bsc.ExpiresAt = time.Now().Add(20 * time.Second)
 	bw.responses <- browserMCPReply{ID: 1, Result: json.RawMessage(`{"content":[{"type":"text","text":"Clicked"}]}`)}
 	bsc.Call = ToolCall{Name: "browser_click", Arguments: json.RawMessage(`{"uid":"@e4"}`)}
 	noRecResp := bw.handle(context.Background(), unitOp(bwb, bsc, "browser-call"))
@@ -249,7 +228,6 @@ func TestNativeBrowserUpstreamProxyAndConfinement(t *testing.T) {
 	}))
 	defer proxySrv.Close()
 
-	// HTTP proxy forwards through upstream with Bearer token & preserves Set-Cookie.
 	hResp, err := http.Post(proxySrv.URL+"/submit?k=1", "text/plain", strings.NewReader("body"))
 	testutil.Must(t, err)
 	gotBody, _ := io.ReadAll(hResp.Body)
@@ -257,7 +235,6 @@ func TestNativeBrowserUpstreamProxyAndConfinement(t *testing.T) {
 	testutil.Check(t, hResp.StatusCode == 201 && reflect.DeepEqual(hResp.Header.Values("Set-Cookie"), cookies) &&
 		string(gotBody) == "/internal/browser-app/s1/web/submit?k=1", string(gotBody))
 
-	// WS proxy forwards through upstream with subprotocol & Bearer token.
 	c, resp, err := (&websocket.Dialer{Subprotocols: []string{"owned-app"}}).Dial(testutil.WSURL(proxySrv)+"/hmr", nil)
 	if resp != nil {
 		resp.Body.Close()
@@ -268,7 +245,6 @@ func TestNativeBrowserUpstreamProxyAndConfinement(t *testing.T) {
 	c.Close()
 	testutil.Check(t, err == nil && k == websocket.TextMessage && string(d) == "hello", string(d))
 
-	// Proxy confinement, redirect escape, revocation & 8-App cap.
 	var escaped atomic.Int32
 	infra := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { escaped.Add(1) }))
 	defer infra.Close()

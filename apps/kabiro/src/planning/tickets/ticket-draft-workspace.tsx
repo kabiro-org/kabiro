@@ -84,9 +84,6 @@ function TicketDraftBody(props: TicketDraftWorkspaceProps) {
       aria-label={t("tickets.draftWorkspaceAria")}
     >
       <WindowChromeBar
-        draggable={props.windowChrome?.draggable}
-        onDragStart={props.windowChrome?.onDragStart}
-        onContextMenu={props.windowChrome?.onContextMenu}
         start={
           <span class="inline-flex min-w-0 items-center gap-1.5">
             <Icon name="ticket" />
@@ -112,7 +109,6 @@ function TicketDraftBody(props: TicketDraftWorkspaceProps) {
         windowControls={
           <WindowControlCluster
             hasActions
-            onSwap={props.windowChrome?.onSwap}
             onClose={props.windowChrome?.onClose}
             closeLabel={props.windowChrome?.closeLabel}
           />

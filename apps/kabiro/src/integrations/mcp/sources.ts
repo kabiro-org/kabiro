@@ -17,7 +17,6 @@ export type MCPSourceTool = {
   run(args: Record<string, unknown>): Promise<{ content: string; isError: boolean }>;
 };
 
-const MAX_SCHEMA_CACHE = 512;
 const compiledSchemaCache = new Map<string, z.ZodType>();
 
 export const compileSourceToolSchema = (tool: MCPSourceTool): z.ZodType => {
@@ -26,10 +25,8 @@ export const compileSourceToolSchema = (tool: MCPSourceTool): z.ZodType => {
   let compiled = compiledSchemaCache.get(key);
   if (!compiled) {
     compiled = z.fromJSONSchema(tool.inputSchema as Parameters<typeof z.fromJSONSchema>[0]);
-    if (compiledSchemaCache.size >= MAX_SCHEMA_CACHE) {
-      const oldest = compiledSchemaCache.keys().next().value;
-      if (oldest !== undefined) compiledSchemaCache.delete(oldest);
-    }
+    if (compiledSchemaCache.size >= 512)
+      compiledSchemaCache.delete(compiledSchemaCache.keys().next().value as string);
     compiledSchemaCache.set(key, compiled);
   }
   return compiled;
@@ -54,9 +51,11 @@ export function defineZodMcpTool<T extends z.ZodType>(
     description: spec.description,
     get inputSchema() {
       if (!cachedJsonSchema) {
-        const json = z.toJSONSchema(spec.schema, { io: "input" }) as Record<string, unknown>;
-        delete json["$schema"];
-        cachedJsonSchema = json;
+        const { $schema: _, ...rest } = z.toJSONSchema(spec.schema, { io: "input" }) as Record<
+          string,
+          unknown
+        >;
+        cachedJsonSchema = rest;
       }
       return cachedJsonSchema;
     },
@@ -177,7 +176,6 @@ export async function mcpSourceTools(
     role,
     personal,
   );
-  if (!assignments.length) return [];
   const result: MCPSourceTool[] = [];
   const seenNames = new Set<string>();
   for (const assignment of assignments) {

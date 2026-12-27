@@ -173,7 +173,7 @@ function projectEntries(p: Props, s: DesktopShellContextValue, name: string): En
         icon: sp.icon,
         label: t(sp.label),
         keywords: t(sp.keywords),
-        run: () => sp.open(s, false),
+        run: () => sp.open(s),
         meta: name,
         shortcut: `G ${sp.chordKey.toUpperCase()}`,
       }),

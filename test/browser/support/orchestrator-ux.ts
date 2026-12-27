@@ -159,33 +159,3 @@ export async function selectDraftEditorRange(page: Page, start: number, end: num
     { from: start, to: end },
   );
 }
-
-export async function dispatchStageDockDrag(
-  page: Page,
-  kind: string,
-  xRatio: number,
-  events: ReadonlyArray<"dragenter" | "dragover" | "drop">,
-) {
-  await page.evaluate(
-    ({ itemKind, ratio, eventTypes }) => {
-      const stage = document.querySelector<HTMLElement>(".desktop-stage");
-      if (!stage) throw new Error("desktop-stage missing");
-      const rect = stage.getBoundingClientRect();
-      const dt = new DataTransfer();
-      dt.setData("application/x-kabiro-dock-item", JSON.stringify({ kind: itemKind }));
-      dt.setData("text/plain", itemKind);
-      for (const type of eventTypes) {
-        stage.dispatchEvent(
-          new DragEvent(type, {
-            bubbles: true,
-            cancelable: true,
-            dataTransfer: dt,
-            clientX: rect.left + rect.width * ratio,
-            clientY: rect.top + rect.height * 0.5,
-          }),
-        );
-      }
-    },
-    { itemKind: kind, ratio: xRatio, eventTypes: events },
-  );
-}

@@ -55,7 +55,7 @@ export function SettingsWorkspace(p: {
     | undefined;
 }) {
   const s = useDesktopShell();
-  const active = () => s.windowState.hasPane("document");
+  const active = () => s.windowState.desktopSpace() === "settings";
   const sysMgr = () => s.bootstrap.session.systemManager;
   const project = createMemo(() => {
     const f = p.projectId

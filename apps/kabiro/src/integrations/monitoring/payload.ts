@@ -1,4 +1,5 @@
 import { monitoringDigest } from "#domain/digests";
+import { redactSecrets } from "#domain/schema-primitives";
 
 export { monitoringDigest };
 
@@ -11,7 +12,6 @@ export type MonitoringSignal = {
 };
 
 type JsonRec = Record<string, unknown>;
-
 const asObj = (v: unknown): JsonRec =>
   v !== null && typeof v === "object" && !Array.isArray(v) ? (v as JsonRec) : {};
 
@@ -20,23 +20,14 @@ const PRIVATE_KEY =
 const TRANSIENT_KEY =
   /^(?:timestamp|time|date|first_seen|last_seen|firstSeen|lastSeen|count|event_id|eventId|occurred_at|received_at)$/i;
 
-const pickStr = (obj: JsonRec, keys: readonly string[]): string => {
+const pickStr = (obj: JsonRec, keys: readonly string[]) => {
   for (const key of keys) {
     const v = obj[key];
-    if ((typeof v === "string" || typeof v === "number") && String(v).trim()) {
+    if ((typeof v === "string" || typeof v === "number") && String(v).trim())
       return String(v).trim();
-    }
   }
   return "";
 };
-
-export function redactSensitiveText(raw: string): string {
-  return raw
-    .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, "Bearer [redacted-token]")
-    .replace(/\b(?:sk|pk|ghp|gho|xoxb|xoxp|api)[_-][A-Za-z0-9_-]{12,}\b/g, "[redacted-key]")
-    .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, "[redacted-email]")
-    .replace(/(https?:\/\/[^\s?#]+)\?[^\s#]+/gi, "$1?[redacted-query]");
-}
 
 function compact(value: unknown, depth = 0): unknown {
   if (depth > 7) return "[depth limit]";
@@ -46,7 +37,7 @@ function compact(value: unknown, depth = 0): unknown {
       url.username = url.password = url.search = url.hash = "";
       return url.href.slice(0, 2_000);
     }
-    return redactSensitiveText(value).slice(0, 2_000);
+    return redactSecrets(value).slice(0, 2_000);
   }
   if (typeof value === "number" || typeof value === "boolean" || value === null) return value;
   if (Array.isArray(value)) return value.slice(0, 20).map((item) => compact(item, depth + 1));
@@ -96,18 +87,14 @@ function normalizeSignal(item: JsonRec): MonitoringSignal {
 }
 
 export function monitoringSignals(value: unknown): MonitoringSignal[] {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
+  if (!value || typeof value !== "object" || Array.isArray(value))
     throw new Error("Send a JSON object containing the incoming request");
-  }
   const input = asObj(value);
-  if (Array.isArray(input["alerts"])) {
-    if (input["alerts"].length > 20) throw new Error("Send at most 20 alerts per webhook request");
-    return input["alerts"].map((alert) => {
-      if (!alert || typeof alert !== "object" || Array.isArray(alert)) {
-        throw new Error("Each alert must be a JSON object");
-      }
-      return normalizeSignal(asObj(alert));
-    });
-  }
-  return [normalizeSignal(input)];
+  if (!Array.isArray(input["alerts"])) return [normalizeSignal(input)];
+  if (input["alerts"].length > 20) throw new Error("Send at most 20 alerts per webhook request");
+  return input["alerts"].map((alert) => {
+    if (!alert || typeof alert !== "object" || Array.isArray(alert))
+      throw new Error("Each alert must be a JSON object");
+    return normalizeSignal(asObj(alert));
+  });
 }

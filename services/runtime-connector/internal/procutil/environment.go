@@ -7,8 +7,6 @@ import (
 	"errors"
 	"io"
 	"net"
-	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,13 +21,11 @@ import (
 )
 
 const (
-	GitOperationTimeout = 45 * time.Second
-	GitRemoteTimeout    = 3 * time.Minute
-	BrowserOpenTimeout  = 25 * time.Second
-	BrowserCallTimeout  = 15 * time.Second
-
+	GitOperationTimeout      = 45 * time.Second
+	GitRemoteTimeout         = 3 * time.Minute
+	BrowserOpenTimeout       = 25 * time.Second
+	BrowserCallTimeout       = 15 * time.Second
 	RuntimeTrustDir          = "/tmp/kabiro-trust"
-	RuntimeTrustFile         = "/tmp/kabiro-trust/trust.pem"
 	BootstrapTrustProjection = "/run/ate/egress-trust-bundle/trust-bundle.pem"
 	BootstrapTrustLimit      = 2 << 20
 )
@@ -58,8 +54,8 @@ type RuntimeEnvironment struct {
 }
 
 func matchesBlockedEnv(name string, names, prefixes []string) bool {
-	upper := strings.ToUpper(name)
-	return slices.Contains(names, upper) || slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(upper, p) })
+	u := strings.ToUpper(name)
+	return slices.Contains(names, u) || slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(u, p) })
 }
 
 func ValidateEnvironmentName(name string) bool {
@@ -120,7 +116,6 @@ func RetryRuntimeEnvironmentRead(err error) bool {
 		hostname  x509.HostnameError
 		certErr   x509.CertificateInvalidError
 		lookup    *net.DNSError
-		reqErr    *url.Error
 		transient net.Error
 	)
 	if errors.As(err, &untrusted) || errors.As(err, &hostname) || errors.As(err, &certErr) {
@@ -129,12 +124,6 @@ func RetryRuntimeEnvironmentRead(err error) bool {
 	if errors.As(err, &lookup) {
 		return !lookup.IsNotFound && (lookup.IsTemporary || lookup.IsTimeout)
 	}
-	if errors.As(err, &reqErr) {
-		switch reqErr.Err.Error() {
-		case "Unable to connect", http.StatusText(http.StatusInternalServerError), http.StatusText(http.StatusBadGateway), http.StatusText(http.StatusServiceUnavailable), http.StatusText(http.StatusGatewayTimeout):
-			return true
-		}
-	}
 	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) ||
 		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNREFUSED) || (errors.As(err, &transient) && transient.Timeout())
 }
@@ -142,11 +131,12 @@ func RetryRuntimeEnvironmentRead(err error) bool {
 func AssignedEnvironment(base []string, values map[string]string) []string {
 	out := make([]string, 0, len(base)+len(values))
 	for _, entry := range base {
-		if name, _, _ := strings.Cut(entry, "="); values[name] == "" {
-			if _, replace := values[name]; !replace {
-				out = append(out, entry)
+		if name, _, _ := strings.Cut(entry, "="); values != nil {
+			if _, replace := values[name]; replace {
+				continue
 			}
 		}
+		out = append(out, entry)
 	}
 	for k, v := range values {
 		out = append(out, k+"="+v)
@@ -194,8 +184,7 @@ func ResolveWorkspaceExecutable(workspace, name string) string {
 		return name
 	}
 	for _, dir := range WorkspaceToolDirs(workspace) {
-		c := filepath.Join(dir, name)
-		if info, err := os.Stat(c); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+		if c := filepath.Join(dir, name); func() bool { i, e := os.Stat(c); return e == nil && !i.IsDir() && i.Mode()&0o111 != 0 }() {
 			return c
 		}
 	}
@@ -204,10 +193,8 @@ func ResolveWorkspaceExecutable(workspace, name string) string {
 
 func DefaultShell() string {
 	for _, c := range []string{os.Getenv("SHELL"), "/bin/bash", "/bin/sh"} {
-		if filepath.IsAbs(c) {
-			if _, err := os.Stat(c); err == nil {
-				return c
-			}
+		if _, err := os.Stat(c); filepath.IsAbs(c) && err == nil {
+			return c
 		}
 	}
 	return "/bin/sh"
@@ -225,19 +212,16 @@ func WriteFileAtomic(p string, data []byte, mode os.FileMode) error {
 			_ = os.Remove(tmp)
 		}
 	}()
-	if err := f.Chmod(mode); err != nil {
+	if err = f.Chmod(mode); err != nil {
 		return err
 	}
-	if _, err := f.Write(data); err != nil {
+	if _, err = f.Write(data); err != nil {
 		return err
 	}
-	if err := f.Sync(); err != nil {
+	if err = errors.Join(f.Sync(), f.Close()); err != nil {
 		return err
 	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, p); err != nil {
+	if err = os.Rename(tmp, p); err != nil {
 		return err
 	}
 	ok = true
@@ -254,8 +238,7 @@ func OwnedCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
 
 func ValidCertificates(data []byte) bool {
 	return len(data) > 0 && len(data) <= BootstrapTrustLimit &&
-		!bytes.Contains(data, []byte("PRIVATE KEY")) &&
-		x509.NewCertPool().AppendCertsFromPEM(data)
+		!bytes.Contains(data, []byte("PRIVATE KEY")) && x509.NewCertPool().AppendCertsFromPEM(data)
 }
 
 func PrepareBootstrapTrustBundle(directory string, native []byte, kabiro string) (string, []byte, error) {
@@ -270,15 +253,15 @@ func PrepareBootstrapTrustBundle(directory string, native []byte, kabiro string)
 		}
 		expected = append(append(expected, '\n'), kabiro...)
 	}
-	if err := os.MkdirAll(directory, 0700); err != nil {
+	if os.MkdirAll(directory, 0700) != nil {
 		return "", nil, denied
 	}
-	path := filepath.Join(directory, "trust.pem")
-	if current, err := os.ReadFile(path); err == nil && bytes.Equal(current, expected) {
-		return path, expected, nil
+	p := filepath.Join(directory, "trust.pem")
+	if current, err := os.ReadFile(p); err == nil && bytes.Equal(current, expected) {
+		return p, expected, nil
 	}
-	if err := WriteFileAtomic(path, expected, 0600); err != nil {
+	if WriteFileAtomic(p, expected, 0600) != nil {
 		return "", nil, denied
 	}
-	return path, expected, nil
+	return p, expected, nil
 }

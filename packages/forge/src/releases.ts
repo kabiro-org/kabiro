@@ -8,18 +8,14 @@ import {
   segment,
 } from "./forge-http";
 
-const TOKEN_SCOPES = {
+const SCOPES = {
   git: "read:repository",
   publish: "write:package",
   packages: "read:package",
 } as const;
-const MANIFEST_ACCEPT = [
-  "application/vnd.oci.image.manifest.v1+json",
-  "application/vnd.oci.image.index.v1+json",
-  "application/vnd.docker.distribution.manifest.v2+json",
-  "application/vnd.docker.distribution.manifest.list.v2+json",
-].join(", ");
-const RESTRICTED_PATCH = {
+const MANIFEST_ACCEPT =
+  "application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json";
+const RESTRICTED = {
   active: true,
   prohibit_login: false,
   admin: false,
@@ -30,43 +26,38 @@ const RESTRICTED_PATCH = {
   max_repo_creation: 0,
   visibility: "private",
 } as const;
-const basicAuth = (u: string, s: string) => `Basic ${Buffer.from(`${u}:${s}`).toString("base64")}`;
+const basic = (u: string, s: string) => `Basic ${Buffer.from(`${u}:${s}`).toString("base64")}`;
 
 export function createForgejoReleases(
   options: ForgeClientOptions & { readonly adminToken?: string },
 ) {
-  const transport = createForgeTransport({
+  const http = createForgeTransport({
     ...options,
     timeoutMs: options.timeoutMs ?? 15_000,
     formatError: options.formatError ?? ((s) => `Forgejo publication operation failed (${s})`),
   });
-  const adminHeaders = () => {
+  const auth = () => {
     if (!options.adminToken)
       throw new Error("Forgejo machine access administration is unavailable");
     return { authorization: `Bearer ${options.adminToken}` };
   };
-  const admin = <T = unknown>(path: string, method = "GET", body?: unknown) =>
-    transport.json<T>(path, {
-      headers: adminHeaders(),
-      method,
-      ...(body !== undefined ? { body } : {}),
-    });
-  const adminVoid = (path: string, method = "GET", body?: unknown) =>
-    transport.response(path, {
-      headers: adminHeaders(),
-      method,
-      ...(body !== undefined ? { body } : {}),
-    });
+  const init = (method = "GET", body?: unknown) => ({
+    headers: auth(),
+    method,
+    ...(body !== undefined ? { body } : {}),
+  });
+  const admin = <T = unknown>(p: string, m = "GET", b?: unknown) => http.json<T>(p, init(m, b));
+  const adminRes = (p: string, m = "GET", b?: unknown) => http.response(p, init(m, b));
 
   return {
     configuredAccess: Boolean(options.adminToken),
-    dispatch: (repo: ForgeRepository, sha: string, id: string, version: string, owner: string) =>
-      transport.json<{ id: number; run_number: number; jobs: string[] }>(
+    dispatch: (repo: ForgeRepository, ref: string, id: string, version: string, owner: string) =>
+      http.json<{ id: number; run_number: number; jobs: string[] }>(
         actionsPath(repo, "/workflows/kabiro-release.yml/dispatches"),
         {
           method: "POST",
           body: {
-            ref: sha,
+            ref,
             return_run_info: true,
             inputs: { kabiro_release_id: id, version, package_owner: owner },
           },
@@ -74,30 +65,23 @@ export function createForgejoReleases(
       ),
     run: (repo: ForgeRepository, id: number) =>
       nullOnNotFound(() =>
-        transport.json<{ id: number; status: string; html_url: string }>(
+        http.json<{ id: number; status: string; html_url: string }>(
           actionsPath(repo, `/runs/${id}`),
         ),
       ),
     async jobs(repo: ForgeRepository, label: string) {
-      const labels =
-        label && label !== "kabiro-publication" ? `kabiro-publication,${label}` : label;
+      const l = label && label !== "kabiro-publication" ? `kabiro-publication,${label}` : label;
+      const q = l ? `?labels=${segment(l)}` : "";
       return (
-        (await transport.json<Array<{
-          id: number;
-          handle: string;
-          name: string;
-          task_id: number;
-          runs_on: string[];
-          status: string;
-        }> | null>(
-          actionsPath(repo, `/runners/jobs${labels ? `?labels=${segment(labels)}` : ""}`),
+        (await http.json<Array<{ id: number; handle: string; status: string }> | null>(
+          actionsPath(repo, `/runners/jobs${q}`),
         )) ?? []
       );
     },
     async ensureMachine(username: string, password: string) {
-      const user = segment(username);
-      const account =
-        (await nullOnNotFound(() => admin<{ id: number }>(`users/${user}`))) ??
+      const u = segment(username);
+      const acct =
+        (await nullOnNotFound(() => admin<{ id: number }>(`users/${u}`))) ??
         (await admin<{ id: number }>("admin/users", "POST", {
           username,
           password,
@@ -107,32 +91,33 @@ export function createForgejoReleases(
           send_notify: false,
           visibility: "private",
         }));
-      await adminVoid(`admin/users/${user}`, "PATCH", RESTRICTED_PATCH);
-      return account.id;
+      await adminRes(`admin/users/${u}`, "PATCH", RESTRICTED);
+      return acct.id;
     },
     async packageGrant(owner: string, username: string, write: boolean) {
       const org = `orgs/${segment(owner)}`;
-      if ((await nullOnNotFound(() => adminVoid(org))) === null)
-        await adminVoid("orgs", "POST", {
+      if ((await nullOnNotFound(() => adminRes(org))) === null)
+        await adminRes("orgs", "POST", {
           username: owner,
           visibility: "private",
           repo_admin_change_team_access: false,
         });
       const [route, name] = [`${org}/teams`, write ? "Publishers" : "Readers"];
-      const teams = await admin<Array<{ id: number; name: string }>>(`${route}?limit=50`);
       const team =
-        teams.find((v) => v.name === name) ??
-        (await admin<{ id: number; name: string }>(route, "POST", {
+        (await admin<Array<{ id: number; name: string }>>(`${route}?limit=50`)).find(
+          (v) => v.name === name,
+        ) ??
+        (await admin<{ id: number }>(route, "POST", {
           name,
           permission: write ? "write" : "read",
           includes_all_repositories: false,
           can_create_org_repo: false,
           units: ["repo.packages"],
         }));
-      await adminVoid(`teams/${team.id}/members/${segment(username)}`, "PUT");
+      await adminRes(`teams/${team.id}/members/${segment(username)}`, "PUT");
     },
     gitGrant: async (repo: ForgeRepository, username: string) =>
-      void (await adminVoid(repositoryPath(repo, `/collaborators/${segment(username)}`), "PUT", {
+      void (await adminRes(repositoryPath(repo, `/collaborators/${segment(username)}`), "PUT", {
         permission: "read",
       })),
     issueToken: (
@@ -142,95 +127,79 @@ export function createForgejoReleases(
       scope: "git" | "packages" | "publish",
       name: string,
     ) =>
-      transport.json<{ id: number; sha1: string }>(`users/${segment(username)}/tokens`, {
+      http.json<{ id: number; sha1: string }>(`users/${segment(username)}/tokens`, {
         method: "POST",
+        headers: { authorization: basic(username, password) },
         body: {
           name,
-          scopes: [TOKEN_SCOPES[scope]],
+          scopes: [SCOPES[scope]],
           ...(scope === "git" ? { repositories: [repo] } : {}),
         },
-        headers: { authorization: basicAuth(username, password) },
       }),
     async revokeMachine(repo: ForgeRepository, owner: string, username: string) {
-      const [headers, user] = [adminHeaders(), segment(username)];
+      const [headers, u] = [auth(), segment(username)];
       await Promise.all([
-        transport.del(repositoryPath(repo, `/collaborators/${user}`), { headers }),
-        transport.del(`orgs/${segment(owner)}/members/${user}`, { headers }),
+        http.del(repositoryPath(repo, `/collaborators/${u}`), { headers }),
+        http.del(`orgs/${segment(owner)}/members/${u}`, { headers }),
       ]);
-      await adminVoid(`admin/users/${user}`, "PATCH", { active: false, prohibit_login: true });
+      await adminRes(`admin/users/${u}`, "PATCH", { active: false, prohibit_login: true });
     },
     async protectReleaseTags(repo: ForgeRepository) {
       const route = repositoryPath(repo, "/tag_protections");
-      const rules = await transport.json<Array<{ name_pattern: string }>>(route);
-      if (!rules.some((v) => v.name_pattern === "v*"))
-        await transport.response(route, {
+      if (
+        !(await http.json<Array<{ name_pattern: string }>>(route)).some(
+          (v) => v.name_pattern === "v*",
+        )
+      )
+        await http.response(route, {
           method: "POST",
           body: { name_pattern: "v*", whitelist_usernames: [repo.owner], whitelist_teams: [] },
         });
     },
-    async ensureRelease(repo: ForgeRepository, version: string, sha: string, notes: string) {
+    async ensureRelease(repo: ForgeRepository, version: string, sha: string, body: string) {
       const tag = `v${version}`;
       await this.protectReleaseTags(repo);
-      const existingTag = await nullOnNotFound(() =>
-        transport.json<{ commit: { sha: string } }>(repositoryPath(repo, `/tags/${segment(tag)}`)),
+      const t = await nullOnNotFound(() =>
+        http.json<{ commit: { sha: string } }>(repositoryPath(repo, `/tags/${segment(tag)}`)),
       );
-      if (existingTag && existingTag.commit.sha !== sha)
+      if (t && t.commit.sha !== sha)
         throw new Error("Existing version identifies another source commit");
-      const existing = await nullOnNotFound(() =>
-        transport.json<{ html_url: string }>(
-          repositoryPath(repo, `/releases/tags/${segment(tag)}`),
-        ),
+      const cur = await nullOnNotFound(() =>
+        http.json<{ html_url: string }>(repositoryPath(repo, `/releases/tags/${segment(tag)}`)),
       );
-      if (existing !== null) return existing.html_url;
+      if (cur) return cur.html_url;
       return (
-        await transport.json<{ html_url: string }>(repositoryPath(repo, "/releases"), {
+        await http.json<{ html_url: string }>(repositoryPath(repo, "/releases"), {
           method: "POST",
           body: {
             tag_name: tag,
             target_commitish: sha,
             name: version,
-            body: notes,
+            body,
             draft: false,
             prerelease: false,
           },
         })
       ).html_url;
     },
-    async genericFile(
-      owner: string,
-      name: string,
-      version: string,
-      filename: string,
-      username: string,
-      token: string,
-    ) {
-      const files = await transport.json<Array<{ name: string; sha256: string }>>(
-        `packages/${segment(owner)}/generic/${segment(name)}/${segment(version)}/files`,
-        { headers: { authorization: basicAuth(username, token) } },
-      );
-      const file = files.find((v) => v.name === filename);
-      if (!file?.sha256) throw new Error("Expected release file is unavailable");
-      return `sha256:${file.sha256}`;
-    },
     async manifest(owner: string, name: string, version: string, username: string, token: string) {
-      const { token: bearer } = await transport.json<{ token: string }>(
+      const { token: bearer } = await http.json<{ token: string }>(
         `/v2/token?service=container_registry&scope=${segment(`repository:${owner}/${name}:pull`)}`,
-        { headers: { authorization: basicAuth(username, token) } },
+        { headers: { authorization: basic(username, token) } },
       );
-      const res = await transport.response(
+      const res = await http.response(
         `/v2/${segment(owner)}/${segment(name)}/manifests/${segment(version)}`,
-        { headers: { authorization: `Bearer ${bearer}`, accept: MANIFEST_ACCEPT } },
+        {
+          headers: { authorization: `Bearer ${bearer}`, accept: MANIFEST_ACCEPT },
+        },
       );
       const digest = res.headers.get("docker-content-digest");
       if (!digest) {
         await res.body?.cancel();
         throw new Error("Registry manifest digest is unavailable");
       }
-      const value = (await res.json()) as { config?: { mediaType?: string } };
-      return {
-        digest,
-        helm: value.config?.mediaType === "application/vnd.cncf.helm.config.v1+json",
-      };
+      const val = (await res.json()) as { config?: { mediaType?: string } };
+      return { digest, helm: val.config?.mediaType === "application/vnd.cncf.helm.config.v1+json" };
     },
   };
 }

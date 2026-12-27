@@ -298,9 +298,6 @@ export function KnowledgeWorkspace(props: { projectID: string }) {
       class="wiki-workspace-container workspace-navigation-container relative col-span-full flex h-full min-h-0 min-w-0 flex-col @max-[760px]/workspace:[&_.workspace-navigation-trigger]:inline-flex"
     >
       <WindowChromeBar
-        draggable={windowChrome()?.draggable}
-        onDragStart={windowChrome()?.onDragStart}
-        onContextMenu={windowChrome()?.onContextMenu}
         start={
           <>
             <span class="hidden max-[760px]:inline-flex">
@@ -475,7 +472,6 @@ export function KnowledgeWorkspace(props: { projectID: string }) {
             {(c) => (
               <WindowControlCluster
                 hasActions={Boolean(isEditable() || gitHref() || (openDocument() && canDevelop()))}
-                onSwap={c().onSwap}
                 onClose={c().onClose}
                 closeLabel={c().closeLabel}
               />

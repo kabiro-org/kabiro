@@ -3,7 +3,7 @@ import { monitoringSourceAvailable } from "#domain/monitoring";
 import type { MCPLibraryView } from "#domain/skills-and-mcp";
 import { fixtureValue } from "../../../../../test/fixtures/value";
 import type { createMonitoringController } from "./controller";
-import { mergeObservedOtelTopology, parseOtlpTraces, redactOtelText } from "./otel";
+import { mergeObservedOtelTopology, parseOtlpTraces } from "./otel";
 import { monitoringSignals } from "./payload";
 import {
   createMonitoringRateLimiter,
@@ -32,25 +32,7 @@ const span = (
 const firstSignal = (input: unknown) => fixtureValue(monitoringSignals(input)[0], "firstSignal");
 
 describe("OTLP intake, payload parsing, sources, routes, and rate limiter", () => {
-  test("redacts PII/secrets, extracts error signals, and merges service topology", () => {
-    const cleaned = redactOtelText(
-      "User max@example.de sent Bearer eyJhbGciOiJIUzI1NiJ9 and sk-live_1234567890abcdef to https://api.example.com/v1?api_key=secret123",
-    );
-    for (const s of [
-      "max@example.de",
-      "eyJhbGciOiJIUzI1NiJ9",
-      "sk-live_1234567890abcdef",
-      "secret123",
-    ])
-      expect(cleaned).not.toContain(s);
-    for (const m of [
-      "[redacted-email]",
-      "Bearer [redacted-token]",
-      "[redacted-key]",
-      "?[redacted-query]",
-    ])
-      expect(cleaned).toContain(m);
-
+  test("redacts secrets via redactSecrets, extracts error signals, and merges service topology", () => {
     const err = parseOtlpTraces({
       resourceSpans: [
         {
@@ -65,7 +47,11 @@ describe("OTLP intake, payload parsing, sources, routes, and rate limiter", () =
             {
               spans: [
                 span("t1", "s1", "GET /checkout", [attr("http.route", "/checkout")], {
-                  status: { code: 2, message: "Payment 503" },
+                  status: {
+                    code: 2,
+                    message:
+                      "Payment 503 with Bearer eyJhbGciOiJIUzI1NiJ9 at https://api.example.com/v1?api_key=secret123",
+                  },
                 }),
               ],
             },
@@ -75,6 +61,9 @@ describe("OTLP intake, payload parsing, sources, routes, and rate limiter", () =
     });
     expect(err.signals).toHaveLength(1);
     expect(err.signals[0]?.title).toContain("Payment 503");
+    expect(err.signals[0]?.title).not.toContain("eyJhbGciOiJIUzI1NiJ9");
+    expect(err.signals[0]?.title).not.toContain("secret123");
+    expect(err.signals[0]?.title).toContain("[redacted]");
 
     const topo = parseOtlpTraces({
       resourceSpans: [

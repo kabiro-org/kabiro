@@ -126,16 +126,6 @@ func fetchNoWriteArgs(repoURL, refspec string) []string {
 	return []string{"fetch", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodules", "--", repoURL, refspec}
 }
 
-func porcelainPushConfirmed(output, ref string) bool {
-	target := ":" + ref + "\t"
-	for line := range strings.SplitSeq(output, "\n") {
-		if len(line) > 0 && strings.Contains(line, target) && strings.ContainsRune(" \t=*", rune(line[0])) {
-			return true
-		}
-	}
-	return false
-}
-
 func PrepareCommit(ctx context.Context, workspace string, msg protocol.Message) (string, error) {
 	if msg.OperationID == "" || msg.ExpectedSHA == "" || msg.CommitMessage == "" || msg.AuthorName == "" || msg.AuthorEmail == "" {
 		return "", errors.New("commit operation is incomplete")
@@ -167,11 +157,8 @@ func PrepareCommit(ctx context.Context, workspace string, msg protocol.Message) 
 		return "", errors.New("workspace HEAD no longer matches the commit intent")
 	}
 	if msg.Action == "git-prepare-integration" {
-		if msg.MergeParentSHA == "" || msg.RepositoryURL == "" {
-			return "", errors.New("integration intent is incomplete")
-		}
-		if !protocol.ValidRepositoryURL(msg.RepositoryURL) {
-			return "", errors.New("integration source is not an admitted repository URL")
+		if msg.MergeParentSHA == "" || !protocol.ValidRepositoryURL(msg.RepositoryURL) {
+			return "", errors.New("integration intent or repository URL is invalid")
 		}
 		if status, err := git("status", "--porcelain"); err != nil || status != "" {
 			return "", errors.New("integration requires a clean checkout")
@@ -218,11 +205,10 @@ func PushCommit(ctx context.Context, workspace string, msg protocol.Message) (st
 	}
 	ctx, cancel := context.WithTimeout(ctx, procutil.GitRemoteTimeout)
 	defer cancel()
-	head, err := GitOutput(ctx, workspace, "rev-parse", "HEAD")
-	if err != nil {
-		return "", err
-	}
-	if head != msg.CommitSHA {
+	if head, err := GitOutput(ctx, workspace, "rev-parse", "HEAD"); err != nil || head != msg.CommitSHA {
+		if err != nil {
+			return "", err
+		}
 		return "", errors.New("workspace HEAD no longer matches the push intent")
 	}
 	if !protocol.ValidRepositoryURL(msg.RepositoryURL) {
@@ -256,8 +242,13 @@ func PushCommit(ctx context.Context, workspace string, msg protocol.Message) (st
 		return observeRemote(nil)
 	}
 	out, pushErr := runRemote("push", "--porcelain", "--force-with-lease="+ref+":"+msg.ExpectedSHA, "--", dest, msg.CommitSHA+":"+ref)
-	if pushErr == nil && porcelainPushConfirmed(out, ref) {
-		return msg.CommitSHA, nil
+	if pushErr == nil {
+		target := ":" + ref + "\t"
+		for line := range strings.SplitSeq(out, "\n") {
+			if len(line) > 0 && strings.Contains(line, target) && strings.ContainsRune(" \t=*", rune(line[0])) {
+				return msg.CommitSHA, nil
+			}
+		}
 	}
 	return observeRemote(pushErr)
 }

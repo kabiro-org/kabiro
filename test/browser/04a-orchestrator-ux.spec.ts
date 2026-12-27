@@ -10,7 +10,6 @@ import {
   signInAs,
 } from "./support/browser-seed";
 import {
-  dispatchStageDockDrag,
   seedLinearCraftProject,
   seedOrchestratorUxProject,
   selectDraftEditorRange,
@@ -395,7 +394,7 @@ test("Linear craft interactions: smart warm-up tooltips, keyboard chords, optimi
       .getByRole("button", { name: /Open Ticket chat|Close Ticket chat/ }),
   ).toHaveCount(0);
 
-  // 7. Slim Left Glass Rail, Dynamic Island, wallpaper cache, and Drag-to-Split Drop Left / Drop Right
+  // 7. Slim Left Glass Rail, Dynamic Island, wallpaper cache, and left-docked Companion resize divider
   await page.getByRole("button", { name: "Home", exact: true }).click();
   await expect(page.getByRole("region", { name: "Ticket board" })).toBeVisible();
   await expect(page.locator(".kabiro-island-capsule")).toBeVisible();
@@ -406,21 +405,11 @@ test("Linear craft interactions: smart warm-up tooltips, keyboard chords, optimi
   const cachedBg = await page.evaluate(() => localStorage.getItem("kabiro:bg:last"));
   expect(cachedBg).toBe("seaport-at-sunrise");
 
-  await dispatchStageDockDrag(page, "wiki", 0.8, ["dragenter", "dragover"]);
-  await expect(page.locator(".stage-drop-overlay")).toBeVisible();
-  await expect(page.locator(".stage-drop-overlay")).toHaveCSS("position", "absolute");
-  await expect(page.locator(".stage-drop-overlay")).toHaveCSS("pointer-events", "none");
-  await dispatchStageDockDrag(page, "wiki", 0.8, ["drop"]);
-  await expect(page.locator(".stage-drop-overlay")).toHaveCount(0);
+  await page.locator(".top-dock-pill").getByRole("button", { name: "Wiki", exact: true }).click();
+  await page.keyboard.press("ControlOrMeta+j");
+  await expect(page.locator(".chat-surface")).toBeVisible();
   await expect(page.locator(".desktop-stage")).toHaveAttribute("data-split", "true");
-  await expect(page.locator(".workspace-window-knowledge")).toHaveAttribute(
-    "data-slot",
-    "secondary",
-  );
-  await expect(page.locator(".workspace-window-knowledge .desktop-pane-header")).toHaveAttribute(
-    "data-draggable-header",
-    "true",
-  );
+  await expect(page.locator(".workspace-window-knowledge .window-swap-button")).toHaveCount(0);
 
   const divider = page.locator(".tiled-split-divider");
   const dividerBox = await divider.boundingBox();
@@ -433,20 +422,4 @@ test("Linear craft interactions: smart warm-up tooltips, keyboard chords, optimi
   expect(tipBox).toBeTruthy();
   expect(tipBox?.y ?? 0).toBeGreaterThan((dividerBox?.y ?? 0) + 100);
   expect(Math.abs((tipBox?.y ?? 0) - hoverY)).toBeLessThan(80);
-
-  await page.locator(".top-dock-pill").getByRole("button", { name: "Wiki", exact: true }).click();
-  await page.keyboard.press("ControlOrMeta+j");
-  await expect(page.locator(".chat-surface")).toBeVisible();
-  await expect(page.locator(".workspace-window-knowledge .desktop-pane-header")).toHaveAttribute(
-    "data-draggable-header",
-    "false",
-  );
-  await expect(page.locator(".workspace-window-knowledge .window-swap-button")).toHaveCount(0);
-
-  await page.getByRole("button", { name: "Home", exact: true }).click();
-  await expect(page.locator(".chat-surface")).toBeVisible();
-  await dispatchStageDockDrag(page, "wiki", 0.2, ["dragenter", "drop"]);
-  await expect(page.locator(".desktop-stage")).toHaveAttribute("data-split", "true");
-  await expect(page.locator(".workspace-window-knowledge")).toHaveAttribute("data-slot", "primary");
-  await expect(page.locator(".stage-pane-chat")).toBeHidden();
 });

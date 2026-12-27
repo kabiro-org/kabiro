@@ -43,7 +43,6 @@ export async function monitoringFixture(
   );
   const controller = createMonitoringController(
     database,
-    "owned-monitoring-secret",
     "https://kabiro.example",
     () => {},
     options.rateLimiter ? { rateLimiter: options.rateLimiter } : undefined,

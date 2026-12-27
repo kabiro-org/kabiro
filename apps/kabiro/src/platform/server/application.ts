@@ -316,12 +316,10 @@ async function createKabiroCore() {
     ...modelOpts,
     mcp: mcpConnections,
     code: knowledgeController,
-    signingKey: runtimeSecret,
     prepare: clarifyProjectInput,
   });
   const monitoringController = createMonitoringController(
     database,
-    runtimeSecret,
     kabiroOrigin,
     (id) => void monitoringWorker.project(id).catch(reportFailure("Monitoring project run")),
   );

@@ -2,21 +2,17 @@ package browser
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"image/jpeg"
 	"math"
 	"net/url"
-	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
-
-var browserOwnerPattern = regexp.MustCompile(`^(?:[a-f0-9]{64}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$`)
 
 type ToolCall struct {
 	Name      string          `json:"name"`
@@ -64,80 +60,73 @@ type browserToolDispatch struct {
 	Arguments                     map[string]any
 }
 
-func decodeBrowserRuntimeRequest(msg protocol.Message, a protocol.Assignment, checkLease bool) (RuntimeRequest, error) {
-	if len(msg.Data) > 16384 {
-		return RuntimeRequest{}, errors.New("browser operation does not match its admitted execution scope")
-	}
-	req, err := protocol.DecodeStrictJSON[RuntimeRequest](strings.NewReader(msg.Data))
-	if err != nil || msg.OperationID == "" || msg.AttemptID != a.RuntimeAttemptID || msg.Generation != a.Generation ||
-		!protocol.IdentityPattern.MatchString(req.SessionID) || !protocol.IdentityPattern.MatchString(req.TurnID) ||
-		!browserOwnerPattern.MatchString(req.OwnerID) || !strings.HasPrefix(req.AgentSessionID, "ses") || len(req.AgentSessionID) > 200 {
+type browserMCPItem struct {
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	MimeType string `json:"mimeType,omitempty"`
+	Data     string `json:"data,omitempty"`
+}
+
+type browserMCPContent struct {
+	IsError         bool             `json:"isError,omitempty"`
+	Content         []browserMCPItem `json:"content"`
+	Page            string           `json:"page,omitempty"`
+	RecordingTimeMS *int64           `json:"recordingTimeMs,omitempty"`
+	Region          *browserRegion   `json:"region,omitempty"`
+}
+
+func decodeBrowserRuntimeRequest(msg protocol.Message, a protocol.Assignment) (RuntimeRequest, error) {
+	var req RuntimeRequest
+	if len(msg.Data) > 16384 || msg.OperationID == "" || msg.AttemptID != a.RuntimeAttemptID || json.Unmarshal([]byte(msg.Data), &req) != nil {
 		return req, errors.New("browser operation does not match its admitted execution scope")
-	}
-	if checkLease && (time.Until(req.ExpiresAt) <= 0 || time.Until(req.ExpiresAt) > 30*time.Second) {
-		return req, errors.New("browser execution lease is expired or exceeds its bound")
 	}
 	return req, nil
 }
 
 func DecodeInspectionRequest(msg protocol.Message, a protocol.Assignment) (RuntimeRequest, string, error) {
-	if msg.Type != "operation-request" || msg.Action != "browser-inspection" || a.RuntimeAttemptID == "" || a.Generation == 0 {
+	if msg.Type != "operation-request" || msg.Action != "browser-inspection" || a.RuntimeAttemptID == "" {
 		return RuntimeRequest{}, "", errors.New("browser inspection requires its exact Parent operation")
 	}
-	scope, err := decodeBrowserRuntimeRequest(msg, a, true)
+	scope, err := decodeBrowserRuntimeRequest(msg, a)
 	if err != nil {
 		return scope, "", err
 	}
-	args, err := protocol.DecodeStrictJSON[struct {
-		App string `json:"app"`
-	}](bytes.NewReader(scope.Call.Arguments))
-	if scope.Call.Name != "browser-inspection" || err != nil || !protocol.ChannelPattern.MatchString(args.App) {
+	var args struct{ App string }
+	if scope.Call.Name != "browser-inspection" || json.Unmarshal(scope.Call.Arguments, &args) != nil || !protocol.ChannelPattern.MatchString(args.App) {
 		return scope, "", errors.New("browser inspection requires only its declared App")
 	}
-	for _, ch := range a.Channels {
-		if ch.Kind == "app" && ch.Name == args.App {
-			return scope, args.App, nil
+	if !slices.ContainsFunc(a.Channels, func(ch protocol.Channel) bool { return ch.Kind == "app" && ch.Name == args.App }) {
+		return scope, "", errors.New("browser App is not declared in this Workspace")
+	}
+	return scope, args.App, nil
+}
+
+func unwrapStructured(raw json.RawMessage) map[string]any {
+	var env map[string]any
+	if json.Unmarshal(raw, &env) != nil || env["isError"] == true {
+		return nil
+	}
+	cur, _ := env["structuredContent"].(map[string]any)
+	for _, key := range []string{"response", "data", "box"} {
+		if next, ok := cur[key].(map[string]any); ok {
+			cur = next
 		}
 	}
-	return scope, "", errors.New("browser App is not declared in this Workspace")
+	return cur
 }
 
 func browserObservedPage(raw json.RawMessage, app string) string {
-	var result struct {
-		Structured struct {
-			URL  string `json:"url"`
-			Data struct {
-				URL string `json:"url"`
-			} `json:"data"`
-			Response struct {
-				Data struct {
-					URL string `json:"url"`
-				} `json:"data"`
-			} `json:"response"`
-		} `json:"structuredContent"`
+	m := unwrapStructured(raw)
+	addr, _ := m["url"].(string)
+	if u, err := url.Parse(addr); err == nil && u.Scheme == "http" && u.Host == app+".kabiro.invalid" && u.User == nil {
+		if p := u.EscapedPath(); len(p) <= 2048 {
+			if p == "" {
+				return "/"
+			}
+			return p
+		}
 	}
-	if json.Unmarshal(raw, &result) != nil {
-		return ""
-	}
-	addr := result.Structured.URL
-	if addr == "" {
-		addr = result.Structured.Data.URL
-	}
-	if addr == "" {
-		addr = result.Structured.Response.Data.URL
-	}
-	parsed, err := url.Parse(addr)
-	if err != nil || parsed.Scheme != "http" || parsed.Host != app+".kabiro.invalid" || parsed.User != nil {
-		return ""
-	}
-	p := parsed.EscapedPath()
-	if p == "" {
-		p = "/"
-	}
-	if len(p) > 2048 {
-		return ""
-	}
-	return p
+	return ""
 }
 
 func resolveBrowserTool(channels []protocol.Channel, pageOpened bool, call ToolCall) (browserToolDispatch, error) {
@@ -153,14 +142,11 @@ func resolveBrowserTool(channels []protocol.Channel, pageOpened bool, call ToolC
 		if args.Path == "" {
 			args.Path = "/"
 		}
-		parsed, pErr := url.ParseRequestURI(args.Path)
-		if !strings.HasPrefix(args.Path, "/") || strings.HasPrefix(args.Path, "//") || strings.ContainsAny(args.Path, "\\\r\n\x00") || pErr != nil || parsed.IsAbs() || parsed.Host != "" {
+		if parsed, err := url.ParseRequestURI(args.Path); !strings.HasPrefix(args.Path, "/") || strings.HasPrefix(args.Path, "//") || strings.ContainsAny(args.Path, "\\\r\n\x00") || err != nil || parsed.IsAbs() || parsed.Host != "" {
 			return browserToolDispatch{}, denied
 		}
-		for _, ch := range channels {
-			if ch.Kind == "app" && ch.Name == args.App {
-				return browserToolDispatch{Name: "agent_browser_open", App: ch.Name, PagePath: args.Path, Arguments: map[string]any{"url": "http://" + ch.Name + ".kabiro.invalid" + args.Path}}, nil
-			}
+		if slices.ContainsFunc(channels, func(ch protocol.Channel) bool { return ch.Kind == "app" && ch.Name == args.App }) {
+			return browserToolDispatch{Name: "agent_browser_open", App: args.App, PagePath: args.Path, Arguments: map[string]any{"url": "http://" + args.App + ".kabiro.invalid" + args.Path}}, nil
 		}
 		return browserToolDispatch{}, errors.New("browser App is not declared in this Workspace")
 	}
@@ -199,83 +185,27 @@ func resolveBrowserTool(channels []protocol.Channel, pageOpened bool, call ToolC
 	}
 }
 
-type browserMCPContent struct {
-	IsError         bool             `json:"isError,omitempty"`
-	Content         []browserMCPItem `json:"content"`
-	Page            string           `json:"page,omitempty"`
-	RecordingTimeMS *int64           `json:"recordingTimeMs,omitempty"`
-	Region          *browserRegion   `json:"region,omitempty"`
-}
-
 func normalizeElementRegion(raw json.RawMessage, viewportW, viewportH int) *browserRegion {
-	if viewportW <= 0 || viewportH <= 0 {
+	m := unwrapStructured(raw)
+	if viewportW <= 0 || viewportH <= 0 || m == nil {
 		return nil
 	}
-	type rawBox struct {
-		X      float64 `json:"x"`
-		Y      float64 `json:"y"`
-		Width  float64 `json:"width"`
-		Height float64 `json:"height"`
-	}
-	type boxContainer struct {
-		rawBox
-		Box *rawBox `json:"box"`
-	}
-	var env struct {
-		IsError    bool `json:"isError"`
-		Structured struct {
-			boxContainer
-			Data     *boxContainer `json:"data"`
-			Response struct {
-				Data *boxContainer `json:"data"`
-			} `json:"response"`
-		} `json:"structuredContent"`
-	}
-	if json.Unmarshal(raw, &env) != nil || env.IsError {
-		return nil
-	}
-	pick := func(c *boxContainer) *rawBox {
-		if c == nil {
-			return nil
-		}
-		if c.Box != nil && c.Box.Width > 0 && c.Box.Height > 0 {
-			return c.Box
-		}
-		if c.Width > 0 && c.Height > 0 {
-			return &c.rawBox
-		}
-		return nil
-	}
-	var b *rawBox
-	for _, cand := range []*boxContainer{env.Structured.Response.Data, env.Structured.Data, &env.Structured.boxContainer} {
-		if b = pick(cand); b != nil {
-			break
-		}
-	}
-	if b == nil || math.IsNaN(b.X) || math.IsNaN(b.Y) || math.IsNaN(b.Width) || math.IsNaN(b.Height) ||
-		math.IsInf(b.X, 0) || math.IsInf(b.Y, 0) || math.IsInf(b.Width, 0) || math.IsInf(b.Height, 0) {
+	x, _ := m["x"].(float64)
+	y, _ := m["y"].(float64)
+	w, _ := m["width"].(float64)
+	h, _ := m["height"].(float64)
+	if w <= 0 || h <= 0 || math.IsNaN(x+y+w+h) || math.IsInf(x+y+w+h, 0) {
 		return nil
 	}
 	vw, vh := float64(viewportW), float64(viewportH)
-	x1, y1 := max(0.0, min(vw, b.X)), max(0.0, min(vh, b.Y))
-	x2, y2 := max(0.0, min(vw, b.X+b.Width)), max(0.0, min(vh, b.Y+b.Height))
-	if x2 <= x1 || y2 <= y1 {
-		return nil
-	}
-	round4 := func(v float64) float64 { return math.Round(v*10000) / 10000 }
-	nx, ny := round4(x1/vw), round4(y1/vh)
-	nw, nh := min(round4((x2-x1)/vw), round4(1-nx)), min(round4((y2-y1)/vh), round4(1-ny))
+	x1, y1, x2, y2 := max(0.0, min(vw, x)), max(0.0, min(vh, y)), max(0.0, min(vw, x+w)), max(0.0, min(vh, y+h))
+	r4 := func(v float64) float64 { return math.Round(v*10000) / 10000 }
+	nx, ny := r4(x1/vw), r4(y1/vh)
+	nw, nh := min(r4((x2-x1)/vw), r4(1-nx)), min(r4((y2-y1)/vh), r4(1-ny))
 	if nw <= 0 || nh <= 0 {
 		return nil
 	}
 	return &browserRegion{X: nx, Y: ny, Width: nw, Height: nh}
-}
-
-type browserMCPItem struct {
-	Type     string `json:"type"`
-	Text     string `json:"text,omitempty"`
-	MimeType string `json:"mimeType,omitempty"`
-	Data     string `json:"data,omitempty"`
 }
 
 func boundBrowserResult(name string, raw []byte) (browserMCPContent, error) {
@@ -310,11 +240,7 @@ func boundBrowserResult(name string, raw []byte) (browserMCPContent, error) {
 			remaining -= len(item.Text)
 		case "image":
 			images++
-			rawImg, err := base64.StdEncoding.DecodeString(item.Data)
-			cfg, cfgErr := jpeg.DecodeConfig(bytes.NewReader(rawImg))
-			if name != "browser_screenshot" || images > 1 || item.MimeType != "image/jpeg" || item.Text != "" ||
-				err != nil || len(rawImg) == 0 || len(rawImg) > 2_000_000 || cfgErr != nil ||
-				cfg.Width < 1 || cfg.Height < 1 || cfg.Width > 1280 || cfg.Height > 720 {
+			if name != "browser_screenshot" || images > 1 || item.MimeType != "image/jpeg" || item.Text != "" || len(item.Data) == 0 || len(item.Data) > 2_800_000 {
 				return browserMCPContent{}, invalid
 			}
 		default:

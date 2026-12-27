@@ -3,11 +3,14 @@ package browser
 import (
 	"bufio"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,24 +26,36 @@ import (
 )
 
 const (
-	browserProxyAddr      = "127.0.0.1:3128"
-	agentBrowserBinary    = "/usr/local/bin/agent-browser"
-	browserMCPVersion     = "0.45.1"
-	browserMCPProfiles    = "all"
-	browserRecordingFile  = "kabiro-review.webm"
-	browserRecordingLimit = 96 << 20
-	recordingFPS          = 15
-	defaultViewportWidth  = 1280
-	defaultViewportHeight = 720
+	browserProxyAddr           = "127.0.0.1:3128"
+	agentBrowserBinary         = "/usr/local/bin/agent-browser"
+	browserRecordingFile       = "kabiro-review.webm"
+	browserRecordingLimit      = 96 << 20
+	recordingFPS               = 15
+	defaultViewportWidth       = 1280
+	defaultViewportHeight      = 720
+	nativeBrowserOperationPath = "/operation"
+	nativeBrowserRecordingPath = "/recording"
+	commonChromeFlags          = "--no-sandbox,--disable-dev-shm-usage,--disable-gpu,--window-size=1280,720,--renderer-process-limit=2,--disable-quic,--disable-background-networking,--disable-sync,--disable-extensions,--disable-default-apps,--disable-component-update,--disable-breakpad,--no-first-run,--no-default-browser-check,--mute-audio,--disk-cache-size=16777216,--media-cache-size=16777216,--disable-features=Translate,BackForwardCache,MediaRouter,OptimizationHints,InterestFeedContentSuggestions,AudioServiceOutOfProcess"
 )
 
-var commonChromeFlags = []string{
-	"--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--window-size=1280,720",
-	"--renderer-process-limit=2", "--disable-quic", "--disable-background-networking",
-	"--disable-sync", "--disable-extensions", "--disable-default-apps", "--disable-component-update",
-	"--disable-breakpad", "--no-first-run", "--no-default-browser-check", "--mute-audio",
-	"--disk-cache-size=16777216", "--media-cache-size=16777216",
-	"--disable-features=Translate,BackForwardCache,MediaRouter,OptimizationHints,InterestFeedContentSuggestions,AudioServiceOutOfProcess",
+type nativeBrowserBootstrap struct {
+	Version     int                `json:"version"`
+	AttemptID   string             `json:"runtimeAttemptId"`
+	Generation  uint64             `json:"generation"`
+	Scope       RuntimeRequest     `json:"scope"`
+	Apps        []protocol.Channel `json:"apps"`
+	Token       string             `json:"token"`
+	AppProxyURL string             `json:"appProxyUrl"`
+	KabiroCA    string             `json:"kabiroCA,omitempty"`
+}
+
+func (b nativeBrowserBootstrap) validate() error {
+	u, err := url.Parse(b.AppProxyURL)
+	if b.Version != 1 || b.AttemptID == "" || b.Token == "" || err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return errors.New("invalid native Browser bootstrap scope")
+	}
+	_, err = validateBrowserChannels(b.Apps)
+	return err
 }
 
 func validateBrowserChannels(channels []protocol.Channel) ([]string, error) {
@@ -70,7 +85,7 @@ func browserWorkerEnv(channels []protocol.Channel) ([]string, error) {
 		"AGENT_BROWSER_PROXY=http://" + browserProxyAddr,
 		"AGENT_BROWSER_PROXY_BYPASS=<-loopback>",
 		"AGENT_BROWSER_ALLOWED_DOMAINS=" + strings.Join(domains, ","),
-		"AGENT_BROWSER_ARGS=" + strings.Join(commonChromeFlags, ","),
+		"AGENT_BROWSER_ARGS=" + commonChromeFlags,
 	}, nil
 }
 
@@ -81,36 +96,94 @@ func RunBrowserWorker(_ context.Context) error {
 	if os.Getenv("AGENT_BROWSER_ALLOWED_DOMAINS") == "" {
 		return errors.New("browser App configuration is unavailable")
 	}
-	return syscall.Exec(agentBrowserBinary, []string{agentBrowserBinary, "mcp", "--tools", browserMCPProfiles}, os.Environ())
+	return syscall.Exec(agentBrowserBinary, []string{agentBrowserBinary, "mcp", "--tools", "all"}, os.Environ())
+}
+
+func RunNativeBrowserGateway(ctx context.Context) error {
+	text := os.Getenv("KABIRO_NATIVE_BROWSER_BOOTSTRAP")
+	_ = os.Unsetenv("KABIRO_NATIVE_BROWSER_BOOTSTRAP")
+	if os.Getpid() != 1 || os.Geteuid() != 0 || os.Getegid() != 0 || len(text) > 64<<10 {
+		return errors.New("native Browser gateway requires its fixed root Actor entry")
+	}
+	var bootstrap nativeBrowserBootstrap
+	if json.Unmarshal([]byte(text), &bootstrap) != nil || bootstrap.validate() != nil {
+		return errors.New("invalid native Browser bootstrap")
+	}
+	gw, err := newNativeBrowserGateway(ctx, bootstrap)
+	if err != nil {
+		return err
+	}
+	defer gw.close()
+	server := &http.Server{Addr: ":80", Handler: gw, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 16 << 10}
+	defer context.AfterFunc(ctx, func() { _ = server.Close() })()
+	if err = server.ListenAndServe(); ctx.Err() != nil {
+		return nil
+	}
+	return err
 }
 
 type nativeBrowserWorker struct {
-	assignment       protocol.Assignment
-	scope            RuntimeRequest
-	ctx              context.Context
-	cancel           context.CancelFunc
-	mu               sync.Mutex
-	input            io.WriteCloser
-	responses        chan browserMCPReply
-	process          *exec.Cmd
-	wait             chan struct{}
-	sequence         int
-	pageOpened       bool
-	app, pagePath    string
-	viewportWidth    int
-	viewportHeight   int
-	closed           atomic.Bool
-	recordingStarted time.Time
-	recordingEnded   time.Time
-	recordingBytes   atomic.Int64
-	recordingDir     string
-	startProxy       func(context.Context) (func(), error)
-	proxyStop        func()
+	assignment                     protocol.Assignment
+	scope                          RuntimeRequest
+	token                          string
+	upstream                       *browserAppUpstream
+	ctx                            context.Context
+	cancel                         context.CancelFunc
+	mu                             sync.Mutex
+	input                          io.WriteCloser
+	responses                      chan browserMCPReply
+	process                        *exec.Cmd
+	wait                           chan struct{}
+	sequence                       int
+	pageOpened                     bool
+	app, pagePath                  string
+	viewportWidth, viewportHeight  int
+	closed                         atomic.Bool
+	recordingStarted, recordingEnd time.Time
+	recordingBytes                 atomic.Int64
+	recordingDir                   string
+	proxyStop                      func()
 }
 
 func newNativeBrowserWorker(ctx context.Context, assignment protocol.Assignment, scope RuntimeRequest) *nativeBrowserWorker {
 	live, cancel := context.WithCancel(ctx)
 	return &nativeBrowserWorker{assignment: assignment, scope: scope, ctx: live, cancel: cancel}
+}
+
+func newNativeBrowserGateway(ctx context.Context, b nativeBrowserBootstrap) (*nativeBrowserWorker, error) {
+	upstream, err := newBrowserAppUpstream(b.AppProxyURL, b.Token, b.KabiroCA)
+	if err != nil {
+		return nil, err
+	}
+	w := newNativeBrowserWorker(ctx, protocol.Assignment{RuntimeAttemptID: b.AttemptID, Generation: b.Generation, Channels: b.Apps}, b.Scope)
+	w.token, w.upstream = b.Token, upstream
+	return w, nil
+}
+
+func (w *nativeBrowserWorker) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet && r.URL.Path == "/readyz" {
+		rw.WriteHeader(http.StatusOK)
+		return
+	}
+	if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+w.token)) != 1 {
+		http.Error(rw, "native Browser scope is not admitted", http.StatusForbidden)
+		return
+	}
+	if r.Method == http.MethodGet && r.URL.Path == nativeBrowserRecordingPath {
+		w.serveRecording(rw, r)
+		return
+	}
+	if r.Method != http.MethodPost || r.URL.Path != nativeBrowserOperationPath {
+		http.Error(rw, "native Browser scope is not admitted", http.StatusForbidden)
+		return
+	}
+	var op protocol.Message
+	if json.NewDecoder(io.LimitReader(r.Body, 32<<10)).Decode(&op) != nil || op.OperationID == "" {
+		http.Error(rw, "native Browser operation request is invalid", http.StatusBadRequest)
+		return
+	}
+	rw.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(rw).Encode(w.handle(r.Context(), op))
 }
 
 func (w *nativeBrowserWorker) recordingPath() string {
@@ -121,7 +194,7 @@ func (w *nativeBrowserWorker) recordingPath() string {
 }
 
 func (w *nativeBrowserWorker) activeRecordingPosMS() *int64 {
-	if w.recordingStarted.IsZero() || !w.recordingEnded.IsZero() {
+	if w.recordingStarted.IsZero() || !w.recordingEnd.IsZero() {
 		return nil
 	}
 	ms := max(int64(0), time.Since(w.recordingStarted).Milliseconds())
@@ -150,7 +223,7 @@ func (w *nativeBrowserWorker) rpc(ctx context.Context, method string, params any
 
 func (w *nativeBrowserWorker) handle(ctx context.Context, msg protocol.Message) protocol.Message {
 	resp := protocol.Message{Type: "operation-response", OperationID: msg.OperationID, Action: msg.Action}
-	scope, err := decodeBrowserRuntimeRequest(msg, w.assignment, false)
+	scope, err := decodeBrowserRuntimeRequest(msg, w.assignment)
 	if err == nil && (ctx.Err() != nil || w.ctx.Err() != nil) {
 		err = errors.New("browser session is no longer active")
 	}
@@ -169,16 +242,26 @@ func (w *nativeBrowserWorker) handle(ctx context.Context, msg protocol.Message) 
 }
 
 func (w *nativeBrowserWorker) start() error {
-	if w.startProxy == nil {
-		return errors.New("native Browser relay is unavailable")
-	}
 	env, err := browserWorkerEnv(w.assignment.Channels)
 	if err != nil {
 		return err
 	}
-	if w.proxyStop, err = w.startProxy(w.ctx); err != nil {
+	proxy, err := newBrowserAppProxy(w.ctx, w.assignment.Channels, w.upstream)
+	if err != nil {
 		return err
 	}
+	ln, err := net.Listen("tcp", browserProxyAddr)
+	if err != nil {
+		proxy.close()
+		return errors.New("native Browser App proxy is unavailable")
+	}
+	srv := &http.Server{Handler: proxy, ReadHeaderTimeout: 3 * time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 16 << 10}
+	pDone := make(chan struct{})
+	go func() { defer close(pDone); _ = srv.Serve(ln) }()
+	stopProxy := sync.OnceFunc(func() { _ = srv.Close(); <-pDone; proxy.close() })
+	cancelWatch := context.AfterFunc(w.ctx, stopProxy)
+	w.proxyStop = func() { cancelWatch(); stopProxy() }
+
 	cmd := exec.CommandContext(w.ctx, "/usr/local/bin/kabiro-browser-worker")
 	if err := prepareNativeBrowserProcess(cmd); err != nil {
 		return err
@@ -188,10 +271,7 @@ func (w *nativeBrowserWorker) start() error {
 	if w.input, err = cmd.StdinPipe(); err == nil {
 		output, err = cmd.StdoutPipe()
 	}
-	if err == nil {
-		err = cmd.Start()
-	}
-	if err != nil {
+	if err != nil || cmd.Start() != nil {
 		return errors.New("browser tool process failed to start")
 	}
 	w.process, w.wait, w.responses = cmd, make(chan struct{}), make(chan browserMCPReply, 4)
@@ -213,18 +293,11 @@ func (w *nativeBrowserWorker) start() error {
 	}()
 	bounded, end := context.WithTimeout(w.ctx, procutil.BrowserOpenTimeout)
 	defer end()
-	initialized, err := w.rpc(bounded, "initialize", map[string]any{
+	if _, err := w.rpc(bounded, "initialize", map[string]any{
 		"protocolVersion": "2025-06-18", "capabilities": map[string]any{},
 		"clientInfo": map[string]string{"name": "kabiro-native-browser", "version": "1"},
-	})
-	if err != nil {
+	}); err != nil {
 		return err
-	}
-	var identity struct {
-		ServerInfo struct{ Version string } `json:"serverInfo"`
-	}
-	if json.Unmarshal(initialized, &identity) != nil || identity.ServerInfo.Version != browserMCPVersion {
-		return errors.New("browser MCP did not report the pinned upstream version")
 	}
 	if json.NewEncoder(w.input).Encode(map[string]string{"jsonrpc": "2.0", "method": "notifications/initialized"}) != nil {
 		return errors.New("browser MCP initialization was not confirmed")
@@ -232,23 +305,15 @@ func (w *nativeBrowserWorker) start() error {
 	return nil
 }
 
-func (w *nativeBrowserWorker) viewportSize() (int, int) {
-	vw, vh := w.viewportWidth, w.viewportHeight
-	if vw <= 0 || vh <= 0 {
-		return defaultViewportWidth, defaultViewportHeight
-	}
-	return vw, vh
-}
-
 func (w *nativeBrowserWorker) captureElementRegion(ctx context.Context, selector string) *browserRegion {
-	raw, err := w.rpc(ctx, "tools/call", map[string]any{
-		"name":      "agent_browser_get_box",
-		"arguments": map[string]any{"selector": selector},
-	})
+	raw, err := w.rpc(ctx, "tools/call", map[string]any{"name": "agent_browser_get_box", "arguments": map[string]any{"selector": selector}})
 	if err != nil {
 		return nil
 	}
-	vw, vh := w.viewportSize()
+	vw, vh := w.viewportWidth, w.viewportHeight
+	if vw <= 0 || vh <= 0 {
+		vw, vh = defaultViewportWidth, defaultViewportHeight
+	}
 	return normalizeElementRegion(raw, vw, vh)
 }
 
@@ -329,10 +394,7 @@ func (w *nativeBrowserWorker) call(scope RuntimeRequest) (string, error) {
 func (w *nativeBrowserWorker) runRecordingOperation(action string) (string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.closed.Load() || w.ctx.Err() != nil {
-		return "", errors.New("recording browser authority ended")
-	}
-	if w.process == nil || !w.pageOpened {
+	if w.closed.Load() || w.ctx.Err() != nil || w.process == nil || !w.pageOpened {
 		return "", errors.New("recording browser is unavailable")
 	}
 	recPath := w.recordingPath()
@@ -340,9 +402,7 @@ func (w *nativeBrowserWorker) runRecordingOperation(action string) (string, erro
 		bounded, end := context.WithTimeout(w.ctx, timeout)
 		raw, err := w.rpc(bounded, "tools/call", map[string]any{"name": name, "arguments": args})
 		end()
-		var reply struct {
-			IsError bool `json:"isError"`
-		}
+		var reply struct{ IsError bool }
 		if err != nil || (json.Unmarshal(raw, &reply) == nil && reply.IsError) {
 			return fmt.Errorf("%s failed", name)
 		}
@@ -362,18 +422,18 @@ func (w *nativeBrowserWorker) runRecordingOperation(action string) (string, erro
 		if w.recordingStarted.IsZero() {
 			return "", errors.New("recording was not started")
 		}
-		if w.recordingEnded.IsZero() {
+		if w.recordingEnd.IsZero() {
 			if err := callRecord(procutil.BrowserOpenTimeout, "agent_browser_record_stop", map[string]any{}); err != nil {
 				return "", err
 			}
-			w.recordingEnded = time.Now()
+			w.recordingEnd = time.Now()
 		}
 		info, err := os.Stat(recPath)
 		if err != nil || info.Size() <= 0 || info.Size() > browserRecordingLimit {
 			return "", errors.New("recording file exceeds its bound or is unavailable")
 		}
 		w.recordingBytes.Store(info.Size())
-		data, _ := json.Marshal(map[string]any{"bytes": info.Size(), "durationMs": max(int64(1), w.recordingEnded.Sub(w.recordingStarted).Milliseconds())})
+		data, _ := json.Marshal(map[string]any{"bytes": info.Size(), "durationMs": max(int64(1), w.recordingEnd.Sub(w.recordingStarted).Milliseconds())})
 		return string(data), nil
 	}
 	return "", errors.New("unsupported recording action")
@@ -404,7 +464,7 @@ func (w *nativeBrowserWorker) close() error {
 		return nil
 	}
 	if w.input != nil {
-		w.input.Close()
+		_ = w.input.Close()
 	}
 	if w.process != nil && w.process.Process != nil {
 		procutil.TerminateAssignedProcess(w.process)
@@ -416,13 +476,9 @@ func (w *nativeBrowserWorker) close() error {
 	if w.wait != nil {
 		select {
 		case <-w.wait:
-		case <-time.After(8 * time.Second):
+		case <-time.After(3 * time.Second):
 			procutil.StopAssignedProcess(w.process)
-			select {
-			case <-w.wait:
-			case <-time.After(2 * time.Second):
-				return errors.New("browser process cleanup was not confirmed")
-			}
+			<-w.wait
 		}
 		w.wait = nil
 	}

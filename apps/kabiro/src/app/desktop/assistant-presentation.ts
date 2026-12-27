@@ -12,6 +12,7 @@ import { ticketReference } from "../../planning/projects/contracts";
 import { isActiveTurnState } from "../../planning/tickets/client";
 import { t } from "../i18n/client";
 import type { IconName } from "../ui/icon";
+import { indexInterviewAnswers } from "./conversation-state";
 import type { ChatTarget } from "./desktop-space-state";
 import type { DesktopCore } from "./kabiro";
 import { buildAgentNeedsStart, type createKabiroAgentState } from "./kabiro-agent-state";
@@ -42,20 +43,7 @@ export function createAssistantPresentation(deps: {
         ? "build"
         : "plan";
 
-  const interviewAnswers = createMemo(() => {
-    const answers = new Map<string, { summary: string; selectedOptionIds: readonly string[] }>();
-    for (const e of conversation()?.entries ?? []) {
-      if (e.kind !== "answer" || !e.inReplyToEntryId || answers.has(e.inReplyToEntryId)) continue;
-      const rawIds = e.payload["selectedOptionIds"];
-      answers.set(e.inReplyToEntryId, {
-        summary: e.body,
-        selectedOptionIds: Array.isArray(rawIds)
-          ? rawIds.filter((v): v is string => typeof v === "string")
-          : [],
-      });
-    }
-    return answers;
-  });
+  const interviewAnswers = createMemo(() => indexInterviewAnswers(conversation()?.entries ?? []));
   const pendingAnswerFor = (qid: string) => {
     const p = c.store.pendingInterviewAnswer;
     return p?.key === c.conversationScopeKey() && p.questionID === qid ? p : undefined;
@@ -89,7 +77,7 @@ export function createAssistantPresentation(deps: {
       Boolean(currentInterviewQuestion()),
     isInterviewActive(ticketID?: string) {
       const targetID = ticketID ?? c.assistantTicketID();
-      if (!targetID || c.assistantTicketID() !== targetID || !c.windowState.hasPane("chat"))
+      if (!targetID || c.assistantTicketID() !== targetID || !c.windowState.agentOpen())
         return false;
       if (currentInterviewQuestion() && !c.assistantPending()) return true;
       return (

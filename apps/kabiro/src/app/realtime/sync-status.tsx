@@ -2,11 +2,21 @@ import { createMemo, createSignal, onCleanup } from "solid-js";
 import { createChangeEffect, shallowEqual } from "../../shared/change-effect";
 import { t } from "../i18n/client";
 import { notify } from "../ui/toast";
-import { createWaitElapsed } from "../ui/wait-elapsed";
 import { type AsyncRead, browserOnline, useKabiroReadStatus } from "./reads";
 
 const SYNC_TOAST_ID = "kabiro:sync-status";
 type SyncQuery = Pick<AsyncRead<unknown>, "loading" | "error" | "reload">;
+
+function createDelayedFlag(active: () => boolean, delayMs: number) {
+  const [ready, setReady] = createSignal(false);
+  createChangeEffect(active, (on) => {
+    setReady(false);
+    if (!on) return;
+    const timer = setTimeout(() => setReady(true), delayMs);
+    return () => clearTimeout(timer);
+  });
+  return ready;
+}
 
 function resolveSyncText(s: {
   state: string | undefined;
@@ -44,8 +54,8 @@ export function PlanningSyncStatus(props: {
     return state !== "needs-auth" && (state === "error" || partialErrors());
   };
 
-  const progressElapsed = createWaitElapsed(() => (progress() ? "progress" : undefined), 500);
-  const errorElapsed = createWaitElapsed(() => (hasError() ? "error" : undefined), 500);
+  const progressWaited = createDelayedFlag(() => Boolean(progress()), 5_000);
+  const errorWaited = createDelayedFlag(hasError, 1_500);
 
   async function retry() {
     if (retrying()) return;
@@ -65,12 +75,12 @@ export function PlanningSyncStatus(props: {
   const snapshot = createMemo(
     () => {
       const [state, online, prog] = [conn()?.name, browserOnline(), progress()];
-      const [waited, errorWaited] = [progressElapsed() >= 5_000, errorElapsed() >= 1_500];
+      const [waited, errWaited] = [progressWaited(), errorWaited()];
       const text = resolveSyncText({
         state,
         online,
         waited,
-        errorWaited,
+        errorWaited: errWaited,
         partialErrors: partialErrors(),
         readError: props.readError,
         prog,
@@ -82,7 +92,7 @@ export function PlanningSyncStatus(props: {
         canRetry:
           state !== "needs-auth" &&
           online &&
-          (Boolean(props.readError) || (hasError() && errorWaited)),
+          (Boolean(props.readError) || (hasError() && errWaited)),
         retrying: retrying(),
       };
     },

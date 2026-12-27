@@ -16,7 +16,6 @@ import { createChatCommands, type OrchestratorOpenViewHint } from "./conversatio
 import { createRuntimeNavigation } from "./desktop-runtime-panes";
 import {
   type ChatTarget,
-  defaultStageSlot,
   resolvePersonalDraftOpen,
   resolveSmartFollowTarget,
   selectedSessionId,
@@ -75,8 +74,8 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
     )
       c.requestComposer({ focus: true });
   };
-  const dockCodingIfWide = (beside: boolean) => {
-    if (beside || c.windowState.narrowViewport()) return;
+  const dockCodingIfWide = () => {
+    if (c.windowState.narrowViewport()) return;
     c.setStore((s) => {
       s.chatTarget = { kind: "coding" };
       s.islandMode = "idle";
@@ -91,32 +90,6 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
     if (!cur || cur.projectId !== pid || (cur.ticketId ?? undefined) !== expected)
       await reads.refreshConversation(pid, expected);
     focusComposer();
-  }
-  async function openRuntimeSpace(
-    kind: "ide" | "preview",
-    target: TypedRuntimeTarget,
-    bgTarget: TypedRuntimeTarget,
-    beside: boolean,
-  ) {
-    if (!beside || c.windowState.desktopSpace() === kind) {
-      c.windowState.clearStageSplit();
-      return openTarget(kind, target, true);
-    }
-    await openTarget(kind, bgTarget, false);
-    c.windowState.openBeside(defaultStageSlot(c.windowState.desktopSpace()), kind);
-  }
-  async function openTicketPane(
-    kind: "ide" | "preview",
-    target: TypedRuntimeTarget,
-    beside: boolean,
-  ) {
-    if (beside && c.windowState.desktopSpace() === "ticket")
-      c.windowState.openBeside("document", kind);
-    else
-      c.windowState.openSolo(kind, {
-        narrowPane: c.windowState.narrowViewport() ? "primary" : undefined,
-      });
-    await openTarget(kind, target, false);
   }
   async function selectChatTarget(
     next: ChatTarget,
@@ -181,32 +154,18 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
       }
       c.reloadSessions();
     },
-    async openPersonalIDE(beside = false) {
+    async openPersonalIDE(_beside?: boolean) {
       const target = personalIDETarget();
       if (!target) return;
-      const changeID = presentation.selectedChange()?.id;
-      const bg =
-        c.windowState.desktopSpace() === "ticket" && changeID
-          ? (agentState.ideTargets().find((t0) => t0.changeId === changeID) ?? target)
-          : target;
-      await openRuntimeSpace("ide", target, bg, beside);
-      dockCodingIfWide(beside);
+      await openTarget("ide", target, true);
+      dockCodingIfWide();
     },
-    async openLiveApp(beside = false, options?: { solo?: boolean }) {
+    async openLiveApp(_beside?: boolean) {
       const target = mainPreviewTarget();
       if (!target) return;
-      const sp = c.windowState.desktopSpace();
-      const bg =
-        sp === "ticket"
-          ? (runtime.ticketPreviewTarget(presentation.selectedChange()?.id) ?? target)
-          : target;
-      if (c.windowState.hasPane("ide") && !beside && !options?.solo) {
-        c.windowState.openBeside("ide", "preview");
-        return openTarget("preview", bg, !(sp === "ticket" || sp === "ide"));
-      }
-      await openRuntimeSpace("preview", target, bg, beside);
+      await openTarget("preview", target, true);
     },
-    async openTicketPreview(beside = false, options?: { solo?: boolean }) {
+    async openTicketPreview() {
       const change = presentation.selectedChange();
       let target = runtime.ticketPreviewTarget(change?.id);
       if (!target && change?.state === "active" && c.permissions.canDevelopProject()) {
@@ -225,27 +184,21 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
         };
       }
       if (!target) return;
-      if (c.windowState.hasPane("ide") && !beside && !options?.solo) {
-        c.windowState.openBeside("ide", "preview", {
-          narrowPane: c.windowState.narrowViewport() ? "secondary" : undefined,
-        });
-        return openTarget("preview", target, false);
-      }
-      await openTicketPane("preview", target, beside);
+      await openTarget("preview", target, true);
     },
-    async openTicketIDE(beside = false, explicitChangeID?: string) {
+    async openTicketIDE(_beside?: boolean, explicitChangeID?: string) {
       const target = agentState
         .ideTargets()
         .find((t0) => t0.changeId === (explicitChangeID ?? presentation.selectedChange()?.id));
       if (!target) return;
-      await openTicketPane("ide", target, beside);
-      dockCodingIfWide(beside);
+      await openTarget("ide", target, true);
+      dockCodingIfWide();
     },
-    async openOrchestrator(beside = true, options?: { toggle?: boolean; full?: boolean }) {
+    async openOrchestrator(dock = true, options?: { toggle?: boolean; full?: boolean }) {
       const projectID = c.selectedProjectID();
       if (!projectID) return;
       if (options?.full) {
-        c.windowState.openSolo("chat");
+        c.windowState.dockChat({ full: true });
         return refreshAndFocus(projectID, null);
       }
       if (options?.toggle && c.windowState.agentOpen()) return c.windowState.closeChat();
@@ -258,7 +211,7 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
         c.windowState.dockChat();
         return focusComposer();
       }
-      if (!beside) return;
+      if (!dock) return;
       const follow = wasPeeking
         ? undefined
         : resolveSmartFollowTarget({
@@ -406,18 +359,17 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
   };
 
   const onOpenView = (hint: OrchestratorOpenViewHint) => {
-    const split = Boolean(hint.split);
     if (hint.target === "board") nav.openBoard();
     else if (hint.target === "ticket" && hint.id) {
       nav.selectTicket(hint.id);
-      if (split) c.windowState.dockChat();
+      if (hint.split) c.windowState.dockChat();
     } else if (hint.target === "epic" && hint.id) {
       nav.openBoard();
       c.planning.setSelectedEpicID(hint.id);
-    } else if (hint.target === "wiki") nav.openWikiSpace(split);
+    } else if (hint.target === "wiki") nav.openWikiSpace();
     else if (hint.target === "ide" && c.permissions.canDevelopProject())
-      void space.openPersonalIDE(split);
-    else if (hint.target === "preview") void space.openLiveApp(split);
+      void space.openPersonalIDE();
+    else if (hint.target === "preview") void space.openLiveApp();
     else if (hint.target === "settings") nav.openSettings();
   };
 

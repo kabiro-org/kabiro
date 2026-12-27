@@ -118,7 +118,8 @@ export function checkFileAst(file: string, src: string, browser: boolean, v: str
   const isAppRpc = /^apps\/kabiro\/src\/platform\/rpc\/procedures(?:-[^/]+)?\.ts$/.test(file);
   const checkPoll = browser && src.includes("while") && /fetch|\brpc\./.test(src);
   const checkMut =
-    /^apps\/kabiro\/src\/.*\/controller[^/]*\.ts$/.test(file) && /new (?:Set|Map)/.test(src);
+    /^apps\/kabiro\/src\/.*\/(?:controller|worker)[^/]*\.ts$/.test(file) &&
+    /new (?:Set|Map)/.test(src);
   if (
     !isTsx &&
     !isAppRpc &&
@@ -155,7 +156,7 @@ export function checkFileAst(file: string, src: string, browser: boolean, v: str
   }
 
   const checkReads =
-    isTsx && /create(?:Change)?Effect/.test(src) && /platform\/rpc\/client/.test(src);
+    isTsx && /(?:create(?:Change)?Effect|onSettled)/.test(src) && /platform\/rpc\/client/.test(src);
   const rpcNames = checkReads
     ? collectNamedImports(sf, /(?:^|\/)platform\/rpc\/client$/, "rpc")
     : new Set<string>();
@@ -224,7 +225,9 @@ export function checkFileAst(file: string, src: string, browser: boolean, v: str
 
       if (checkReads) {
         const enter =
-          isId(n.expression, "createEffect") || isId(n.expression, "createChangeEffect");
+          isId(n.expression, "createEffect") ||
+          isId(n.expression, "createChangeEffect") ||
+          isId(n.expression, "onSettled");
         if (enter || isId(n.expression, "createAsyncRead")) {
           walk(n.expression, inEffect);
           for (const a of n.arguments) walk(a, enter);

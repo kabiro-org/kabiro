@@ -1,5 +1,6 @@
 import { Outlet } from "@tanstack/solid-router";
-import { createMemo, createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
+import { Resizable, ResizableHandle, ResizablePanel } from "@ui-sdk/solid/resizable";
+import { createMemo, createSignal, Match, Show, Switch } from "solid-js";
 import { ticketReference } from "../../planning/projects/contracts";
 import { isSparseInterviewMode } from "../../planning/tickets/client";
 import { readPersonalTicketDraft, type Ticket } from "../../planning/tickets/contracts";
@@ -9,22 +10,19 @@ import { t } from "../i18n/client";
 import { createAsyncRead } from "../realtime/reads";
 import { definePanel, PaneBoundary } from "../ui/feedback";
 import type { IconName } from "../ui/icon";
-import type { StudioWindowChrome } from "../ui/workspace-chrome";
+import { Toggle, ToggleGroup } from "../ui/tabs";
 import { DesktopRuntimePanes } from "./desktop-runtime-panes";
 import {
   type DesktopSpaceKind,
+  defaultStageSlot,
   desktopSpaceLabel,
-  isSplitSwappable,
-  planSplitDrop,
-  resolvePaneLayout,
-  type SplitPaneSlot,
-  StudioWindowChromeContext,
+  type StageRegion,
+  sidebarDefaultRatio,
   useDesktopShell,
   useStudioWindowChrome,
 } from "./desktop-space-state";
 import { ProjectBoard } from "./project-board";
-import { hasDockDragType, readDockDragPayload, writeDockDragPayload } from "./top-dock";
-import { TiledDesktopSplit, WindowHeader } from "./window-header";
+import { WindowHeader } from "./window-header";
 
 const AssistantPanel = definePanel(async () => (await import("./assistant-panel")).AssistantPanel);
 const EpicProposalPanel = definePanel(
@@ -39,6 +37,12 @@ const TrashPanel = definePanel(
 );
 
 const EPHEMERAL_VIEWS = new Set<DesktopSpaceKind>(["epic-proposal", "ticket-draft", "trash"]);
+const SELF_CHROME_VIEWS = new Set<DesktopSpaceKind>([
+  "system",
+  "knowledge",
+  "ticket-draft",
+  "epic-proposal",
+]);
 const DOCUMENT_SPACE_ICONS: Partial<Record<DesktopSpaceKind, IconName>> = {
   ticket: "ticket",
   system: "system",
@@ -46,14 +50,8 @@ const DOCUMENT_SPACE_ICONS: Partial<Record<DesktopSpaceKind, IconName>> = {
   settings: "settings",
   trash: "trash",
 };
-
-const sideFromPointer = (event: DragEvent, current: "left" | "right" | null): "left" | "right" => {
-  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-  const mid = rect.left + rect.width / 2;
-  if (current === "left") return event.clientX > mid + 32 ? "right" : "left";
-  if (current === "right") return event.clientX < mid - 32 ? "left" : "right";
-  return event.clientX < mid ? "left" : "right";
-};
+const NARROW_TAB_CLASS =
+  "min-h-9 cursor-pointer truncate rounded-sm border-0 bg-transparent px-3 py-1 text-center text-sm font-medium text-ink-muted shadow-none aria-pressed:bg-accent-strong aria-pressed:font-semibold aria-pressed:text-river-deep aria-pressed:shadow-control-active pointer-coarse:min-h-[var(--touch-target)]";
 
 function TrashView() {
   const s = useDesktopShell();
@@ -156,45 +154,25 @@ function DocumentWindowPanels() {
 
 export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined }) {
   const s = useDesktopShell();
-  const [dropSide, setDropSide] = createSignal<"left" | "right" | null>(null);
-  const [dockDragActive, setDockDragActive] = createSignal(false);
-  let dragLeaveTimer: ReturnType<typeof setTimeout> | undefined;
-  const resetDrag = () => {
-    clearTimeout(dragLeaveTimer);
-    dragLeaveTimer = undefined;
-    setDockDragActive(false);
-    setDropSide(null);
-  };
-
-  onSettled(() => {
-    const ac = new AbortController();
-    const { signal } = ac;
-    window.addEventListener("dragstart", (e) => hasDockDragType(e) && setDockDragActive(true), {
-      capture: true,
-      signal,
-    });
-    for (const [ev, cap] of [
-      ["dragend", true],
-      ["drop", false],
-      ["blur", false],
-      ["pointerdown", true],
-    ] as const)
-      window.addEventListener(ev, resetDrag, { capture: cap, signal });
-    window.addEventListener(
-      "pointermove",
-      (e) => (dockDragActive() || dropSide()) && e.buttons === 0 && resetDrag(),
-      { capture: true, signal },
-    );
-    return () => {
-      ac.abort();
-      clearTimeout(dragLeaveTimer);
-    };
-  });
+  const [ratios, setRatios] = createSignal<Record<string, number>>({});
 
   const space = () => s.windowState.desktopSpace();
+  const narrow = () => s.windowState.narrowViewport();
+  const chatOpen = () => s.windowState.agentOpen();
+  const chatFull = () => s.windowState.chatExpanded();
+  const hasCompanionSplit = () => chatOpen() && !chatFull();
+  const desktopSplit = () => hasCompanionSplit() && !narrow();
+
   const ticketRef = () => {
     const id = s.detail()?.ticket.id ?? s.selectedTicketID();
     return id ? ticketReference(id) : t("desktop.ticket");
+  };
+  const documentTitle = () => {
+    const active = s.windowState.activeEphemeral();
+    return desktopSpaceLabel(space(), {
+      ticketRef: ticketRef(),
+      draftTitle: active?.view === "ticket-draft" ? active.label : undefined,
+    });
   };
   const sparseInterviewMode = createMemo(() => {
     const cur = s.detail();
@@ -207,283 +185,130 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
         })
       : false;
   });
-  const layout = createMemo(() =>
-    resolvePaneLayout(s.windowState.layoutState(), space(), ticketRef(), sparseInterviewMode()),
-  );
-  const slotFor = (pane: SplitPaneSlot): "primary" | "secondary" | undefined =>
-    layout().primary === pane ? "primary" : layout().secondary === pane ? "secondary" : undefined;
-  const paneVisible = (pane: SplitPaneSlot) => {
-    const slot = slotFor(pane);
-    return Boolean(
-      slot &&
-        (!layout().split ||
-          !s.windowState.narrowViewport() ||
-          s.windowState.narrowSplitPane() === slot),
-    );
-  };
-  const canSwapSplit = () => isSplitSwappable(layout()) && !s.windowState.narrowViewport();
 
-  function expandPane(slot: SplitPaneSlot) {
-    if (slot === "board") {
-      s.windowState.openSolo("board", { workspaceVisible: false });
-      return s.nav.openBoard();
-    }
-    if (slot === "chat") return void s.commands.space.openOrchestrator(false, { full: true });
-    if (slot === "ide")
-      return space() === "ide"
-        ? s.windowState.openSolo("ide")
-        : space() === "ticket" &&
-            s.presentation.selectedChange() &&
-            s.permissions.canDevelopProject()
-          ? void s.commands.space.openTicketIDE(false)
-          : void s.commands.space.openPersonalIDE(false);
-    if (slot === "preview")
-      return space() === "preview"
-        ? s.windowState.openSolo("preview")
-        : space() === "ticket" &&
-            s.presentation.selectedChange() &&
-            s.commands.runtime.ticketPreviewTarget(s.presentation.selectedChange()?.id)
-          ? void s.commands.space.openTicketPreview(false, { solo: true })
-          : void s.commands.space.openLiveApp(false, { solo: true });
-    s.windowState.openSolo("document");
-  }
-
-  const closeDocTab = (hasSibling: boolean) => {
-    const active = s.windowState.activeEphemeral();
-    if (active && active.view !== "ide" && active.view !== "preview") {
-      s.nav.closeEphemeral(active.id, !hasSibling);
-      return { closedEphemeral: true, wasRouted: false };
-    }
-    const view = space();
-    const [tid, pid] = [
-      view === "ticket" ? s.selectedTicketID() : undefined,
-      s.selectedProjectID(),
-    ];
-    if (tid && pid) s.removeRecentTicket(pid, tid);
-    return {
-      closedEphemeral: false,
-      wasRouted:
-        view === "ticket" || view === "knowledge" || view === "system" || view === "settings",
-    };
-  };
-
-  const siblingOf = (slot: SplitPaneSlot) => {
-    const cur = layout();
-    return !cur.split
-      ? null
-      : cur.primary === slot
-        ? cur.secondary
-        : cur.secondary === slot
-          ? cur.primary
-          : null;
-  };
-
-  function closePane(slot: SplitPaneSlot) {
-    if (slot === "chat") return s.windowState.closeChat();
-    const remaining = siblingOf(slot);
-    const doc = slot === "document" ? closeDocTab(Boolean(remaining)) : undefined;
-    const pid = s.selectedProjectID();
-    const home = pid ? ({ view: "project", projectID: pid } as const) : ({ view: "home" } as const);
-    if (slot === "document" && remaining === "chat") {
-      s.windowState.openBeside("chat", "board", { workspaceVisible: false });
-      if (doc?.wasRouted) void s.nav.navigateTo(home);
-    } else if (remaining) {
-      expandPane(remaining);
-      if (doc?.wasRouted) void s.nav.navigateTo(home, true);
-    } else if (!doc?.closedEphemeral) s.nav.openBoard();
-  }
-
-  const updateDragHover = (e: DragEvent, setEffect: boolean) => {
-    if (!hasDockDragType(e) && !dockDragActive()) return;
+  const ratioKey = () => `${space()}${sparseInterviewMode() ? ":interview" : ""}`;
+  const defaultRatio = () => sidebarDefaultRatio(space(), sparseInterviewMode());
+  const sidebarRatio = () => ratios()[ratioKey()] ?? defaultRatio();
+  const setRatio = (next: number) => setRatios((prev) => ({ ...prev, [ratioKey()]: next }));
+  const resetRatio = (e: Event) => {
     e.preventDefault();
-    clearTimeout(dragLeaveTimer);
-    if (setEffect && e.dataTransfer) e.dataTransfer.dropEffect = "move";
-    else setDockDragActive(true);
-    setDropSide(sideFromPointer(e, dropSide()));
-  };
-  const positionExistingPane = (slot: SplitPaneSlot, side: "left" | "right"): boolean => {
-    const cur = layout();
-    if (!slotFor(slot)) return false;
-    if (isSplitSwappable(cur)) {
-      const plan = planSplitDrop(cur, slot, side);
-      s.windowState.openBeside(plan.desiredLeft, plan.desiredRight);
-    }
-    return true;
+    setRatio(defaultRatio());
   };
 
-  async function handleDrop(e: DragEvent) {
-    if (!hasDockDragType(e) && !dockDragActive()) return resetDrag();
-    e.preventDefault();
-    const [side, before] = [sideFromPointer(e, dropSide()), layout()];
-    resetDrag();
-    const payload = readDockDragPayload(e);
-    if (!payload) return;
-    if (payload.kind === "pane") return void positionExistingPane(payload.slot, side);
-    const drop = async (
-      slot: SplitPaneSlot,
-      alreadyVisible: boolean,
-      open: () => void | Promise<void>,
-    ) => {
-      if (alreadyVisible && positionExistingPane(slot, side)) return;
-      const plan = planSplitDrop(before, slot, side);
-      await open();
-      s.windowState.openBeside(plan.desiredLeft, plan.desiredRight, {
-        ...(slot !== "board" ? { workspaceVisible: true } : {}),
-      });
-    };
-    const active = s.windowState.activeEphemeral();
-    const actions: Record<Exclude<typeof payload.kind, "pane">, () => Promise<void>> = {
-      orchestrator: () => drop("chat", true, () => s.commands.space.openOrchestrator(true)),
-      ide: () => drop("ide", true, () => s.commands.space.openPersonalIDE(false)),
-      preview: () => drop("preview", true, () => s.commands.space.openLiveApp(false)),
-      system: () => drop("document", space() === "system", () => s.nav.openSystemSpace(false)),
-      wiki: () => drop("document", space() === "knowledge", () => s.nav.openWikiSpace(false)),
-      ticket: () => {
-        const tid = (payload as { kind: "ticket"; ticketID: string }).ticketID;
-        return drop("document", space() === "ticket" && s.selectedTicketID() === tid, () =>
-          s.nav.selectTicket(tid),
-        );
-      },
-      draft: () => {
-        const tabID = (payload as { kind: "draft"; tabID: string }).tabID;
-        return drop(
-          "document",
-          space() === "ticket-draft" && active?.view === "ticket-draft" && active.id === tabID,
-          () => {
-            const draft = s.panes.drafts().find((d) => d.id === tabID);
-            if (draft)
-              s.nav.openEphemeral({ view: "ticket-draft", id: draft.id, label: draft.label });
-          },
-        );
-      },
-    };
-    await actions[payload.kind]();
-  }
+  const chatVisible = () =>
+    chatOpen() && (!narrow() || chatFull() || s.windowState.narrowPane() === "chat");
+  const stageRegionVisible = () =>
+    !chatFull() && (!narrow() || !chatOpen() || s.windowState.narrowPane() === "stage");
+  const stageVisible = (region: StageRegion) =>
+    stageRegionVisible() && defaultStageSlot(space()) === region;
 
-  const documentTitle = () => {
-    const active = s.windowState.activeEphemeral();
-    return desktopSpaceLabel(space(), {
-      ticketRef: ticketRef(),
-      draftTitle: active?.view === "ticket-draft" ? active.label : undefined,
-    });
+  const companionLabel = () =>
+    t(space() === "ticket" ? "desktop.ticketChat" : "common.chatActorAssistant");
+  const stageLabel = () =>
+    space() === "board"
+      ? t("desktop.home")
+      : space() === "ide"
+        ? t("desktop.ide")
+        : space() === "preview"
+          ? t("common.preview")
+          : documentTitle();
+
+  const closeRuntimeStage = () => {
+    s.panes.clearActive();
+    s.windowState.showStage();
   };
-  const isBoardTransparent = () =>
-    (layout().primary === "board" && (!layout().split || layout().secondary === "chat")) ||
-    (layout().primary === "chat" && layout().secondary === "board");
-  const studioWindowChrome = (): StudioWindowChrome => ({
-    draggable: canSwapSplit(),
-    onDragStart: (e) => writeDockDragPayload(e, { kind: "pane", slot: "document" }),
-    onSwap: canSwapSplit() ? s.windowState.swapPanes : undefined,
-    onClose: () => closePane("document"),
-    closeLabel: t("desktop.closeWindow"),
-  });
-  const headerHandlers = (slot: SplitPaneSlot) => ({
-    slot,
-    draggable: canSwapSplit(),
-    onSwap: canSwapSplit() ? s.windowState.swapPanes : undefined,
-    onClose: () => closePane(slot),
-  });
 
   return (
-    /* biome-ignore lint/a11y/noStaticElementInteractions: Desktop stage acts as a drop target for drag-to-split tiles; keyboard users split via actions and shortcuts. */
     <div
-      class="desktop-stage data-[dock-dragging=true]:[&_iframe]:pointer-events-none"
+      class="desktop-stage flex size-full min-h-0 min-w-0 flex-1 flex-col gap-2 has-[[data-dragging]]:cursor-col-resize has-[[data-dragging]]:select-none"
       data-space={space()}
-      data-split={layout().split ? "true" : "false"}
-      data-dock-dragging={dockDragActive() || dropSide() ? "true" : undefined}
-      onDragEnter={(e) => updateDragHover(e, false)}
-      onDragOver={(e) => updateDragHover(e, true)}
-      onDragLeave={(e) => {
-        if (!hasDockDragType(e) && !dockDragActive()) return;
-        const el = e.currentTarget as HTMLElement;
-        if (e.relatedTarget instanceof Node && el.contains(e.relatedTarget)) return;
-        const r = el.getBoundingClientRect();
-        if (e.clientX > r.left && e.clientX < r.right && e.clientY > r.top && e.clientY < r.bottom)
-          return;
-        clearTimeout(dragLeaveTimer);
-        dragLeaveTimer = setTimeout(resetDrag, 90);
-      }}
-      onDragEnd={resetDrag}
-      onDrop={(e) => void handleDrop(e)}
+      data-split={desktopSplit() ? "true" : "false"}
+      style={{ "--split-primary": `${sidebarRatio() / 100}` }}
     >
-      <Show when={dropSide()}>
-        {(side) => (
-          <div
-            class="stage-drop-overlay pointer-events-none absolute inset-2 z-[var(--layer-modal)] grid grid-cols-2 gap-3"
-            aria-hidden="true"
-          >
-            <For each={["left", "right"] as const}>
-              {(zone) => (
-                <div
-                  class="stage-drop-zone group/drop grid place-items-center rounded-window border-[1.5px] border-dashed border-glass-border-strong bg-[color-mix(in_srgb,var(--material-chrome)_52%,transparent)] [backdrop-filter:var(--backdrop-control)] transition-[background-color,border-color,box-shadow,transform] duration-150 ease-standard data-[active=true]:border-solid data-[active=true]:border-river-deep data-[active=true]:bg-[color-mix(in_srgb,var(--color-river-deep)_18%,var(--material-chrome))] data-[active=true]:shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--color-river-deep)_34%,transparent),var(--shadow-window)]"
-                  data-active={side() === zone ? "true" : "false"}
-                >
-                  <span class="stage-drop-pill glass-popover glass-lift rounded-pill border-glass-border-strong px-4 py-2 font-sans text-sm font-semibold leading-[1.2] text-ink group-data-[active=true]/drop:scale-[1.04] group-data-[active=true]/drop:border-[color-mix(in_srgb,var(--color-river-deep)_64%,white_36%)] group-data-[active=true]/drop:bg-river-deep group-data-[active=true]/drop:[background-image:var(--material-primary-sheen)] group-data-[active=true]/drop:text-ink-inverse group-data-[active=true]/drop:shadow-primary">
-                    {t(zone === "left" ? "desktop.dropLeft" : "desktop.dropRight")}
-                  </span>
-                </div>
-              )}
-            </For>
-          </div>
-        )}
+      <Show when={hasCompanionSplit() && narrow()}>
+        <ToggleGroup
+          class="glass-chrome grid flex-none grid-cols-2 gap-1 rounded-md p-1"
+          aria-label={t("desktop.splitPanesAria")}
+          deselectable={false}
+          value={[s.windowState.narrowPane()]}
+          onValueChange={([next]) =>
+            next &&
+            next !== s.windowState.narrowPane() &&
+            s.windowState.setNarrowPane(next as "chat" | "stage")
+          }
+        >
+          <Toggle value="chat" class={NARROW_TAB_CLASS}>
+            {companionLabel()}
+          </Toggle>
+          <Toggle value="stage" class={NARROW_TAB_CLASS}>
+            {stageLabel()}
+          </Toggle>
+        </ToggleGroup>
       </Show>
 
-      <TiledDesktopSplit
-        split={layout().split}
-        narrow={s.windowState.narrowViewport()}
-        defaultRatio={layout().defaultRatio}
-        primaryLabel={layout().primaryLabel}
-        secondaryLabel={layout().secondaryLabel}
-        activeNarrowPane={s.windowState.narrowSplitPane()}
-        onNarrowPaneChange={s.windowState.setNarrowSplitPane}
-        ratioKey={`${space()}:${layout().primary}:${layout().secondary ?? ""}${sparseInterviewMode() ? ":interview" : ""}`}
+      <div
+        class={[
+          "relative grid min-h-0 min-w-0 flex-1 grid-rows-[minmax(0,1fr)] gap-0",
+          desktopSplit()
+            ? "grid-cols-[minmax(320px,calc((100%-10px)*var(--split-primary,0.34)))_10px_minmax(320px,1fr)]"
+            : "grid-cols-[minmax(0,1fr)]",
+        ]}
       >
-        <div
-          class={
-            isBoardTransparent()
-              ? "tiled-split-pane stage-pane-board is-solo-board"
-              : "tiled-split-pane workspace-window stage-pane-board is-tiled-board"
-          }
-          data-slot={slotFor("board")}
-          hidden={!paneVisible("board")}
-          inert={!paneVisible("board")}
-        >
-          <Show when={!isBoardTransparent() && paneVisible("board")}>
-            <WindowHeader
-              {...headerHandlers("board")}
-              icon="home"
-              title={t("desktop.home")}
-              split={canSwapSplit()}
-              closeLabel={t("desktop.closeHomePane")}
-            />
-          </Show>
-          <PaneBoundary>
-            <ProjectBoard visible={paneVisible("board")} />
-          </PaneBoundary>
-        </div>
-
         <section
-          class={`tiled-split-pane workspace-window workspace-window-${space() === "board" ? "minimized" : space()}`}
-          data-slot={slotFor("document")}
-          aria-label={documentTitle()}
-          hidden={!paneVisible("document")}
-          inert={!paneVisible("document")}
+          class={[
+            "stage-pane-chat glass-window relative col-start-1 row-start-1 m-0 flex size-full min-h-0 min-w-0 flex-col overflow-hidden bg-chrome [background-image:var(--glass-sheen)] [backdrop-filter:var(--backdrop-popover)] shadow-float [&[hidden]]:hidden",
+            chatFull() ? "is-full-chat" : "is-ticket-chat",
+          ]}
+          data-slot="primary"
+          hidden={!chatVisible()}
+          inert={!chatVisible()}
         >
-          <Show
-            when={
-              !["system", "knowledge", "ticket-draft", "epic-proposal"].includes(space()) &&
-              !(space() === "ticket" && s.detail())
-            }
-          >
-            <WindowHeader
-              {...headerHandlers("document")}
-              icon={DOCUMENT_SPACE_ICONS[space()] ?? "ticket"}
-              title={documentTitle()}
-              split={layout().split && !s.windowState.narrowViewport()}
-              closeLabel={t(space() === "ticket" ? "desktop.closeTicket" : "desktop.closeWindow")}
-            />
+          <Show when={chatVisible() || chatOpen() || space() === "ide"}>
+            <PaneBoundary>
+              <AssistantPanel
+                split={desktopSplit()}
+                showSidebarDock={!narrow()}
+                onOpenShortcuts={props.onOpenShortcuts}
+                onExpand={() => void s.commands.space.openOrchestrator(false, { full: true })}
+                onReturnToStage={() => void s.commands.space.openOrchestrator(true)}
+                onCloseWindow={s.windowState.closeChat}
+              />
+            </PaneBoundary>
           </Show>
-          <StudioWindowChromeContext value={studioWindowChrome}>
+        </section>
+
+        <div
+          class={[
+            "row-start-1 flex size-full min-h-0 min-w-0 flex-col [&[hidden]]:hidden",
+            desktopSplit() ? "col-start-3" : "col-start-1",
+          ]}
+          hidden={!stageRegionVisible()}
+          inert={!stageRegionVisible()}
+        >
+          <div
+            class="stage-pane-board is-solo-board flex size-full min-h-0 min-w-0 flex-col overflow-visible [&[hidden]]:hidden"
+            hidden={!stageVisible("board")}
+            inert={!stageVisible("board")}
+          >
+            <PaneBoundary>
+              <ProjectBoard visible={stageVisible("board")} />
+            </PaneBoundary>
+          </div>
+
+          <section
+            class={`workspace-window workspace-window-${space() === "board" ? "minimized" : space()} [&[hidden]]:hidden`}
+            aria-label={documentTitle()}
+            hidden={!stageVisible("document")}
+            inert={!stageVisible("document")}
+          >
+            <Show when={!SELF_CHROME_VIEWS.has(space()) && !(space() === "ticket" && s.detail())}>
+              <WindowHeader
+                icon={DOCUMENT_SPACE_ICONS[space()] ?? "ticket"}
+                title={documentTitle()}
+                onClose={s.nav.closeDocument}
+                closeLabel={t(space() === "ticket" ? "desktop.closeTicket" : "desktop.closeWindow")}
+              />
+            </Show>
             <div class="workspace-view-body" id="workspace-view-panel" tabindex="-1">
               <PaneBoundary
                 loadingOn={(() => {
@@ -504,41 +329,47 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
                 </Show>
               </PaneBoundary>
             </div>
-          </StudioWindowChromeContext>
-        </section>
+          </section>
 
-        <DesktopRuntimePanes
-          slotFor={slotFor}
-          paneVisible={paneVisible}
-          isSplit={canSwapSplit}
-          onClosePane={closePane}
-        />
+          <DesktopRuntimePanes stageVisible={stageVisible} onCloseStage={closeRuntimeStage} />
+        </div>
 
-        <section
-          class={[
-            "tiled-split-pane stage-pane-chat bg-chrome [background-image:var(--glass-sheen)] [backdrop-filter:var(--backdrop-popover)] shadow-float",
-            !layout().split ? "is-full-chat" : "is-ticket-chat",
-          ]}
-          data-slot={slotFor("chat")}
-          hidden={!paneVisible("chat")}
-          inert={!paneVisible("chat")}
-        >
-          <Show
-            when={paneVisible("chat") || s.windowState.agentOpen() || s.windowState.hasPane("ide")}
+        <Show when={desktopSplit()}>
+          <Resizable
+            class="pointer-events-none absolute inset-0 z-10 flex size-full"
+            orientation="horizontal"
+            step={5}
+            largeStep={10}
+            layout={[sidebarRatio(), 100 - sidebarRatio()]}
+            onLayoutChange={([primary]) => primary !== undefined && setRatio(primary)}
           >
-            <PaneBoundary>
-              <AssistantPanel
-                split={layout().split && !s.windowState.narrowViewport()}
-                showSidebarDock={!s.windowState.narrowViewport()}
-                onOpenShortcuts={props.onOpenShortcuts}
-                onExpand={() => expandPane("chat")}
-                onReturnToStage={() => void s.commands.space.openOrchestrator(true)}
-                onCloseWindow={() => closePane("chat")}
-              />
-            </PaneBoundary>
-          </Show>
-        </section>
-      </TiledDesktopSplit>
+            <ResizablePanel
+              id="primary"
+              minSize="320px"
+              class="pointer-events-none"
+              style={{ "--resizable-panel-size": `${sidebarRatio()}%` }}
+            />
+            <ResizableHandle
+              class="tiled-split-divider pointer-events-auto relative grid h-full w-[10px] flex-none cursor-col-resize touch-none place-items-center bg-transparent outline-none after:h-11 after:w-1 after:rounded-pill after:bg-[color-mix(in_srgb,var(--color-ink)_16%,transparent)] after:transition-[background-color,height,box-shadow] after:duration-150 after:ease-standard hover:after:h-[72px] hover:after:bg-river-deep focus-visible:after:h-[72px] focus-visible:after:bg-river-deep focus-visible:after:shadow-focus data-[dragging]:after:h-[72px] data-[dragging]:after:bg-river-deep"
+              aria-label={t("desktop.resizePanesAria", {
+                primary: companionLabel(),
+                secondary: stageLabel(),
+              })}
+              data-tip={t("desktop.resizeDividerTip")}
+              data-tip-anchor="pointer"
+              data-tip-speed="quick"
+              onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && resetRatio(e)}
+              onDblClick={resetRatio}
+            />
+            <ResizablePanel
+              id="secondary"
+              minSize="320px"
+              class="pointer-events-none"
+              style={{ "--resizable-panel-size": `${100 - sidebarRatio()}%` }}
+            />
+          </Resizable>
+        </Show>
+      </div>
     </div>
   );
 }

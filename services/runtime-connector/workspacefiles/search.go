@@ -1,25 +1,21 @@
 package workspacefiles
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path"
+	"path/filepath"
 	"regexp"
-	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
-	"golang.org/x/sys/unix"
-)
-
-const (
-	maxSearchVisited      = 10_000
-	maxSearchScannedBytes = 32 << 20
-	maxSearchLineBytes    = 8192
-	maxListedFiles        = 5_000
+	"kabiro.dev/services/runtime-connector/internal/gitops"
 )
 
 type FilesResult struct {
@@ -54,110 +50,13 @@ type SearchResult struct {
 	Truncated bool         `json:"truncated"`
 }
 
-var errStopWalk = errors.New("stop walk")
-
-func compileGlobs(patterns []string) ([]*regexp.Regexp, error) {
-	out := make([]*regexp.Regexp, 0, len(patterns))
-	for _, pat := range patterns {
-		if _, err := path.Match(pat, ""); len(pat) > 256 || strings.ContainsRune(pat, 0) || err != nil {
-			return nil, ErrPath
-		}
-		var b strings.Builder
-		if strings.Contains(pat, "/") {
-			b.WriteByte('^')
-		} else {
-			b.WriteString(`(?:^|/)`)
-		}
-		for i := 0; i < len(pat); i++ {
-			switch {
-			case strings.HasPrefix(pat[i:], "**/"):
-				b.WriteString(`(?:.*/)?`)
-				i += 2
-			case strings.HasPrefix(pat[i:], "**"):
-				b.WriteString(`.*`)
-				i++
-			case pat[i] == '*':
-				b.WriteString(`[^/]*`)
-			case pat[i] == '?':
-				b.WriteString(`[^/]`)
-			default:
-				b.WriteString(regexp.QuoteMeta(pat[i : i+1]))
-			}
-		}
-		b.WriteByte('$')
-		re, err := regexp.Compile(b.String())
-		if err != nil {
-			return nil, ErrPath
-		}
-		out = append(out, re)
-	}
-	return out, nil
-}
-
-func matchesGlobs(globs []*regexp.Regexp, name string) bool {
-	return slices.ContainsFunc(globs, func(re *regexp.Regexp) bool { return re.MatchString(name) })
-}
-
-func (s *Source) walk(ctx context.Context, exclude []*regexp.Regexp, ignoreAccess bool, truncated *bool, onFile func(string) error) error {
-	s.life.RLock()
-	defer s.life.RUnlock()
-	if s.root == nil {
-		return os.ErrClosed
-	}
-	skip := func(d fs.DirEntry) error {
-		if d != nil && d.IsDir() {
-			return fs.SkipDir
-		}
-		return nil
-	}
-	visited := 0
-	err := fs.WalkDir(s.root.FS(), ".", func(name string, d fs.DirEntry, wErr error) error {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if name == "." {
-			return wErr
-		}
-		if !validPath(name) || excludedWatchPath(name) || matchesGlobs(exclude, name) {
-			return skip(d)
-		}
-		if wErr != nil {
-			if errors.Is(wErr, os.ErrNotExist) || (ignoreAccess && errors.Is(wErr, os.ErrPermission)) {
-				return nil
-			}
-			return wErr
-		}
-		if !isPlainEntry(d) {
-			return skip(d)
-		}
-		if visited >= maxSearchVisited || strings.Count(name, "/") > 64 {
-			*truncated = true
-			return skip(d)
-		}
-		visited++
-		if d.IsDir() {
-			return nil
-		}
-		return onFile(name)
-	})
-	if err != nil && !errors.Is(err, errStopWalk) {
-		return err
-	}
-	return ctx.Err()
-}
-
 func (s *Source) Search(ctx context.Context, in Search) (SearchResult, error) {
 	res := SearchResult{Results: []SearchFile{}}
+	if s.ctx.Err() != nil {
+		return res, os.ErrClosed
+	}
 	if len(in.Query) == 0 || len(in.Query) > 256 || len(in.Include)+len(in.Exclude) > 16 {
 		return res, ErrPath
-	}
-	include, err := compileGlobs(in.Include)
-	var exclude []*regexp.Regexp
-	if err == nil {
-		exclude, err = compileGlobs(in.Exclude)
-	}
-	if err != nil {
-		return res, err
 	}
 	q := in.Query
 	if !in.Regex {
@@ -177,78 +76,136 @@ func (s *Source) Search(ctx context.Context, in Search) (SearchResult, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 500
 	}
-	var scanned, matches int
-	err = s.walk(ctx, exclude, false, &res.Truncated, func(name string) error {
-		if len(include) > 0 && !matchesGlobs(include, name) {
-			return nil
+	args := []string{"grep", "-n", "-I", "-z", "--no-color", "--no-index"}
+	if _, err := os.Lstat(filepath.Join(s.dir, ".git")); err == nil {
+		args[5] = "--untracked"
+	}
+	for flag, on := range map[string]bool{"-i": !in.MatchCase, "-w": in.WholeWord, "-E": in.Regex, "-F": !in.Regex} {
+		if on {
+			args = append(args, flag)
 		}
-		if scanned >= maxSearchScannedBytes || matches >= limit {
+	}
+	args = append(args, "-e", in.Query, "--")
+	if len(in.Include) == 0 {
+		args = append(args, ".")
+	}
+	addGlobs := func(pats []string, prefix string) error {
+		for _, pat := range pats {
+			if _, err := path.Match(pat, ""); len(pat) > 256 || strings.ContainsRune(pat, 0) || err != nil {
+				return ErrPath
+			}
+			if !strings.Contains(pat, "/") {
+				pat = "**/" + pat
+			}
+			args = append(args, prefix+pat)
+		}
+		return nil
+	}
+	if err := errors.Join(addGlobs(in.Include, ":(glob)"), addGlobs(in.Exclude, ":(exclude,glob)")); err != nil {
+		return res, ErrPath
+	}
+	for _, dir := range excludedDirNames {
+		args = append(args, ":(exclude,glob)**/"+dir+"/**")
+	}
+	args = append(args, ":(exclude,glob)**/"+savePrefix+"*")
+
+	searchCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := gitops.Command(searchCtx, gitops.RunOptions{Workspace: s.dir}, args...)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil || cmd.Start() != nil {
+		return res, err
+	}
+	byFile, matches := map[string]int{}, 0
+	sc := bufio.NewScanner(stdout)
+	sc.Buffer(make([]byte, 16<<10), 8704)
+	for sc.Scan() && !res.Truncated {
+		nameB, rest, ok1 := bytes.Cut(sc.Bytes(), []byte{0})
+		rowB, line, ok2 := bytes.Cut(rest, []byte{0})
+		name, row, rErr := string(nameB), 0, error(nil)
+		if ok1 && ok2 {
+			row, rErr = strconv.Atoi(string(rowB))
+		}
+		if !ok1 || !ok2 || rErr != nil || !validPath(name) || excludedWatchPath(name) || !utf8.Valid(line) {
+			continue
+		}
+		if len(line) > 8192 {
 			res.Truncated = true
-			return errStopWalk
+			continue
 		}
-		content, _, err := s.readBytes(name)
-		if errors.Is(err, ErrTooLarge) {
-			res.Truncated = true
-			return nil
-		}
-		if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.EISDIR) || errors.Is(err, ErrPath) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		scanned += len(content)
-		if len(content) == 0 || bytes.IndexByte(content, 0) >= 0 || !utf8.Valid(content) {
-			return nil
-		}
-		var found []SearchMatch
-		row := 0
-		for line := range bytes.SplitSeq(content, []byte{'\n'}) {
-			row++
-			if len(line) > maxSearchLineBytes {
-				res.Truncated = true
+		lineText := string(line)
+		for _, sp := range matcher.FindAllIndex(line, -1) {
+			if sp[0] == sp[1] {
 				continue
 			}
-			var lineText string
-			for _, sp := range matcher.FindAllIndex(line, -1) {
-				if sp[0] == sp[1] {
-					continue
-				}
-				if lineText == "" {
-					lineText = string(line)
-				}
-				found = append(found, SearchMatch{Line: row, Character: utf8.RuneCount(line[:sp[0]]) + 1, Length: utf8.RuneCount(line[sp[0]:sp[1]]), LineText: lineText})
-				if len(found)+matches >= limit {
-					res.Truncated = true
-					break
-				}
+			idx, ok := byFile[name]
+			if !ok {
+				idx = len(res.Results)
+				byFile[name] = idx
+				res.Results = append(res.Results, SearchFile{Path: name})
 			}
-			if len(found)+matches >= limit {
+			res.Results[idx].Matches = append(res.Results[idx].Matches, SearchMatch{
+				Line: row, Character: utf8.RuneCount(line[:sp[0]]) + 1, Length: utf8.RuneCount(line[sp[0]:sp[1]]), LineText: lineText,
+			})
+			if matches++; matches >= limit {
+				res.Truncated = true
+				cancel()
 				break
 			}
 		}
-		if len(found) == 0 {
-			return nil
-		}
-		res.Results = append(res.Results, SearchFile{Path: name, Matches: found})
-		if matches += len(found); matches >= limit {
-			res.Truncated = true
-			return errStopWalk
-		}
-		return nil
-	})
-	return res, err
+	}
+	waitErr := cmd.Wait()
+	if res.Truncated || ctx.Err() != nil {
+		return res, ctx.Err()
+	}
+	var exitErr *exec.ExitError
+	if waitErr != nil && (!errors.As(waitErr, &exitErr) || exitErr.ExitCode() != 1) {
+		return res, waitErr
+	}
+	return res, nil
 }
 
 func (s *Source) Files(ctx context.Context) (FilesResult, error) {
 	res := FilesResult{Files: []string{}}
-	err := s.walk(ctx, nil, true, &res.Truncated, func(name string) error {
-		if len(res.Files) >= maxListedFiles {
+	if s.ctx.Err() != nil {
+		return res, os.ErrClosed
+	}
+	visited, errStop := 0, errors.New("stop")
+	err := fs.WalkDir(s.root.FS(), ".", func(name string, d fs.DirEntry, wErr error) error {
+		if ctx.Err() != nil || name == "." {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return wErr
+		}
+		if wErr != nil {
+			if errors.Is(wErr, os.ErrNotExist) || errors.Is(wErr, os.ErrPermission) {
+				return nil
+			}
+			return wErr
+		}
+		if !validPath(name) || excludedWatchPath(name) || !isPlainEntry(d) || visited >= 10_000 || strings.Count(name, "/") > 64 {
+			if visited >= 10_000 || strings.Count(name, "/") > 64 {
+				res.Truncated = true
+			}
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		visited++
+		if d.IsDir() {
+			return nil
+		}
+		if len(res.Files) >= 5_000 {
 			res.Truncated = true
-			return errStopWalk
+			return errStop
 		}
 		res.Files = append(res.Files, name)
 		return nil
 	})
-	return res, err
+	if err != nil && !errors.Is(err, errStop) {
+		return res, err
+	}
+	return res, ctx.Err()
 }

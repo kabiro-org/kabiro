@@ -8,7 +8,6 @@ import {
   useStudioWindowChrome,
 } from "../../app/desktop/desktop-space-state";
 import { latestAgentToolActivity } from "../../app/desktop/kabiro-agent-state";
-import { writeDockDragPayload } from "../../app/desktop/top-dock";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { SaveFeedback } from "../../app/ui/feedback";
@@ -148,34 +147,14 @@ function TicketHeaderSwitcher(props: {
                     data-popover-option
                     class="flex w-full cursor-pointer items-center gap-2 rounded-menu-item border-0 bg-transparent px-2 py-1.5 text-left text-sm text-ink transition-colors hover:bg-row-hover data-[active=true]:bg-accent"
                     data-active={pill().active ? "true" : "false"}
-                    draggable="true"
-                    onDragStart={(e) => {
-                      writeDockDragPayload(
-                        e,
-                        isDraft()
-                          ? { kind: "draft", tabID: pill().id }
-                          : { kind: "ticket", ticketID: pill().ticketID },
-                      );
+                    onClick={() => {
                       setOpen(false);
-                    }}
-                    onClick={(e) => {
-                      setOpen(false);
-                      const beside = e.altKey;
                       if (isDraft())
-                        shell.windowState.openDocumentPane(
-                          () =>
-                            shell.nav.openEphemeral({
-                              view: "ticket-draft",
-                              id: pill().id,
-                              label: pill().title,
-                            }),
-                          { beside },
-                        );
-                      else if (beside)
-                        shell.windowState.openDocumentPane(
-                          () => shell.nav.selectTicket(pill().ticketID),
-                          { beside: true },
-                        );
+                        shell.nav.openEphemeral({
+                          view: "ticket-draft",
+                          id: pill().id,
+                          label: pill().title,
+                        });
                       else shell.nav.selectTicket(pill().ticketID);
                     }}
                   >
@@ -451,9 +430,6 @@ function TicketDocument(props: { current: TicketDetail }) {
   return (
     <div class="col-span-full flex h-full min-h-0 min-w-0 flex-col">
       <WindowChromeBar
-        draggable={windowChrome()?.draggable}
-        onDragStart={windowChrome()?.onDragStart}
-        onContextMenu={windowChrome()?.onContextMenu}
         start={
           <TicketHeaderSwitcher
             ticketID={tk().id}
@@ -586,7 +562,6 @@ function TicketDocument(props: { current: TicketDetail }) {
         windowControls={
           <WindowControlCluster
             hasActions
-            onSwap={windowChrome()?.onSwap}
             onClose={windowChrome()?.onClose}
             closeLabel={windowChrome()?.closeLabel}
           />

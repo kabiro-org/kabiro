@@ -18,6 +18,16 @@ const response = (value: unknown, status: number, headers?: HeadersInit) =>
 const rateLimited = () =>
   response({ error: "Webhook rate limit reached" }, 429, { "retry-after": "60" });
 
+function checkHeaders(request: Request): boolean | Response {
+  const ct = request.headers.get("content-type")?.split(";")[0]?.trim() ?? "";
+  if (!/^application\/(?:[a-z0-9.-]+\+)?json$/i.test(ct))
+    return response({ error: "Send application/json" }, 415);
+  const enc = request.headers.get("content-encoding")?.trim().toLowerCase() ?? "";
+  if (enc && enc !== "identity" && enc !== "gzip")
+    return response({ error: "Unsupported content-encoding; use identity or gzip" }, 415);
+  return enc === "gzip";
+}
+
 async function readPayloadBody(request: Request, maxBytes: number, gzip: boolean) {
   const body = await readBoundedRequestBody(request, { maxBytes, timeoutMs: 10_000 });
   if (!body.ok) {
@@ -48,46 +58,22 @@ async function dispatchPayload(
   auth: AuthenticatedHookPreview,
 ) {
   if (otlp) {
-    try {
-      const res = await controller.receiveOtel(hookId, credential, payload, auth);
-      return res.limited
-        ? rateLimited()
-        : response(
-            {
-              partialSuccess: {},
-              servicesObserved: res.servicesObserved,
-              incidentsAccepted: res.incidentsAccepted,
-            },
-            200,
-          );
-    } catch (cause) {
-      if (cause instanceof CommandError) throw cause;
-      return response(
-        { error: cause instanceof Error ? cause.message : "Invalid OTLP payload" },
-        400,
-      );
-    }
+    const res = await controller.receiveOtel(hookId, credential, payload, auth);
+    return res.limited
+      ? rateLimited()
+      : response(
+          {
+            partialSuccess: {},
+            servicesObserved: res.servicesObserved,
+            incidentsAccepted: res.incidentsAccepted,
+          },
+          200,
+        );
   }
-  let signals: ReturnType<typeof monitoringSignals>;
-  try {
-    signals = monitoringSignals(payload);
-  } catch (cause) {
-    return response({ error: cause instanceof Error ? cause.message : "Invalid alert" }, 400);
-  }
-  const res = await controller.receive(hookId, credential, signals, auth);
+  const res = await controller.receive(hookId, credential, monitoringSignals(payload), auth);
   return res.limited
     ? rateLimited()
     : response({ accepted: res.accepted, duplicates: res.duplicates, ignored: res.ignored }, 202);
-}
-
-function checkRequestHeaders(request: Request): boolean | Response {
-  const ct = request.headers.get("content-type")?.split(";")[0]?.trim() ?? "";
-  if (!/^application\/(?:[a-z0-9.-]+\+)?json$/i.test(ct))
-    return response({ error: "Send application/json" }, 415);
-  const enc = request.headers.get("content-encoding")?.trim().toLowerCase() ?? "";
-  if (enc && enc !== "identity" && enc !== "gzip")
-    return response({ error: "Unsupported content-encoding; use identity or gzip" }, 415);
-  return enc === "gzip";
 }
 
 const mapError = (cause: unknown) => {
@@ -95,6 +81,7 @@ const mapError = (cause: unknown) => {
     return response({ error: "Send a valid JSON payload" }, 400);
   if (cause instanceof CommandError)
     return response({ error: cause.message }, cause.code === "not-found" ? 404 : 409);
+  if (cause instanceof Error) return response({ error: cause.message }, 400);
   throw cause;
 };
 
@@ -116,7 +103,7 @@ export function createMonitoringRoutes(controller: MonitoringController) {
       const auth = await controller.authenticate(hookId, credential);
       if (!auth) return response({ error: "Webhook not found" }, 404);
       if (request.method !== "POST") return response({ error: "Use POST" }, 405, { allow: "POST" });
-      const gzip = checkRequestHeaders(request);
+      const gzip = checkHeaders(request);
       if (gzip instanceof Response) return gzip;
       try {
         const payload = await readPayloadBody(request, otlp ? 512 * 1024 : 128 * 1024, gzip);

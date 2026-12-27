@@ -12,20 +12,13 @@ import { conversationScopeKey, createConversationState } from "./conversation-st
 import {
   activeOrchestratorConversationId,
   type ChatTarget,
-  closePane,
-  createInitialDesktopLayout,
   defaultStageSlot,
   desktopSpaceLabel,
-  dockChat,
   isRunningProjectChange,
-  isSplitSwappable,
-  openLayout,
-  planSplitDrop,
-  resolvePaneLayout,
   resolvePersonalDraftOpen,
   resolveSmartFollowTarget,
   selectOpenTicketPills,
-  swapPanes,
+  sidebarDefaultRatio,
 } from "./desktop-space-state";
 import {
   buildAgentActivityStopped,
@@ -217,40 +210,13 @@ describe("desktop state", () => {
     );
   });
 
-  test("layout, split drop, drafts, pills, panes, and presentation", () => {
-    const initial = createInitialDesktopLayout();
-    const docked = dockChat(initial, "board");
-    expect([docked.primary, docked.secondary, isSplitSwappable(docked)]).toEqual([
-      "chat",
-      "board",
-      false,
-    ]);
-    expect(closePane(openLayout(docked, "chat", "solo"), "chat", "board").primary).toBe("board");
-    const idePrev = openLayout(initial, "ide", { beside: "preview" }, { workspaceVisible: true });
-    expect(swapPanes(idePrev)).toMatchObject({ primary: "preview", secondary: "ide" });
-    expect(
-      closePane(
-        openLayout(initial, "document", { beside: "chat" }, { workspaceVisible: true }),
-        "document",
-        "document",
-      ),
-    ).toMatchObject({ workspaceVisible: false, primary: "chat", secondary: "board" });
-    const stageChat = openLayout(docked, "document", "stage", { workspaceVisible: true });
+  test("sidebar ratio, drafts, pills, panes, and presentation", () => {
     expect([
-      resolvePaneLayout(stageChat, "ticket", "KAB-1", false).defaultRatio,
-      resolvePaneLayout(stageChat, "ticket", "KAB-1", true).defaultRatio,
-    ]).toEqual([36, 58]);
-    const soloBoard = resolvePaneLayout(initial, "board");
-    expect(planSplitDrop(soloBoard, "ide", "right")).toEqual({
-      companion: "board",
-      desiredLeft: "board",
-      desiredRight: "ide",
-    });
-    expect(planSplitDrop(soloBoard, "chat", "right")).toEqual({
-      companion: "board",
-      desiredLeft: "chat",
-      desiredRight: "board",
-    });
+      sidebarDefaultRatio("board", false),
+      sidebarDefaultRatio("ticket", false),
+      sidebarDefaultRatio("ticket", true),
+      sidebarDefaultRatio("ide", false),
+    ]).toEqual([32, 36, 58, 34]);
 
     expect(
       resolvePersonalDraftOpen({

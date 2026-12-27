@@ -1,4 +1,4 @@
-import { useLoaderData, useMatches, useRouter } from "@tanstack/solid-router";
+import { Outlet, useLoaderData, useMatches, useRouter } from "@tanstack/solid-router";
 import {
   createMemo,
   createSignal,
@@ -13,7 +13,7 @@ import { defaultDesktopBackgroundKey } from "#domain/interface";
 import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorFor } from "../../shared/command-error";
 import { attachSystemLocaleListener, t } from "../i18n/client";
-import { ideSearchSchema, parseProjectIDFromPath } from "../navigation/params";
+import { parseProjectIDFromPath } from "../navigation/params";
 import { Button } from "../ui/button";
 import { signOutSession } from "../ui/client";
 import { definePanel, tryChunkReload } from "../ui/feedback";
@@ -21,9 +21,6 @@ import { attachSystemThemeListener, readCachedDesktopBackground } from "../ui/th
 
 const MAX_BOOT_AUTO_RETRIES = 5;
 const AuthenticatedKabiro = definePanel(async () => (await import("./kabiro")).AuthenticatedKabiro);
-const StandaloneIDEShell = definePanel(
-  async () => (await import("../../coding/workspace/standalone-ide-shell")).StandaloneIDEShell,
-);
 const SignIn = definePanel(async () => (await import("../../platform/access/sign-in")).SignIn);
 
 export function OpeningFallback(props: {
@@ -128,16 +125,8 @@ export function Kabiro() {
     const value = bootstrap();
     return value?.session ? { ...value, session: value.session } : undefined;
   });
-  const standaloneIde = createMemo(() => {
-    const leaf = matches().at(-1);
-    const projectID =
-      (leaf?.staticData as { view?: string } | undefined)?.view === "ide"
-        ? (leaf?.params as { projectId?: string } | undefined)?.projectId
-        : undefined;
-    if (!projectID) return undefined;
-    const search = ideSearchSchema.parse(leaf?.search);
-    return { projectID, workspace: search.workspace, file: search.file };
-  });
+  const isStandaloneIde = () =>
+    (matches().at(-1)?.staticData as { view?: string } | undefined)?.view === "ide";
 
   onSettled(() => {
     const stops = [attachSystemThemeListener(), attachSystemLocaleListener()];
@@ -175,27 +164,8 @@ export function Kabiro() {
               background={defaultDesktopBackgroundKey}
             />
           </Match>
-          <Match when={authenticated() && standaloneIde()}>
-            {() => {
-              const auth = () => authenticated() as NonNullable<ReturnType<typeof authenticated>>;
-              const ide = () => standaloneIde() as NonNullable<ReturnType<typeof standaloneIde>>;
-              return (
-                <StandaloneIDEShell
-                  projectID={ide().projectID}
-                  project={auth().initialProjects?.projects.find((p) => p.id === ide().projectID)}
-                  initialWorkspaceID={ide().workspace}
-                  initialFile={ide().file}
-                  allowed={
-                    auth().session.systemManager ||
-                    Boolean(
-                      auth().initialProjects?.memberships.some(
-                        (m) => m.projectId === ide().projectID && m.role === "developer",
-                      ),
-                    )
-                  }
-                />
-              );
-            }}
+          <Match when={authenticated() && isStandaloneIde()}>
+            <Outlet />
           </Match>
           <Match when={authenticated()}>{(value) => <AuthenticatedKabiro {...value()} />}</Match>
         </Switch>

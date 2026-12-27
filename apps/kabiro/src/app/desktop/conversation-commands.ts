@@ -15,7 +15,10 @@ import { playNotificationSound } from "../ui/notification-sound";
 import type { createAssistantPresentation } from "./assistant-presentation";
 import { clearDraftText } from "./chat-primitives";
 import { normalizeContextItems, resolvePassiveContextItem } from "./companion-context";
-import { conversationScopeKey as buildConversationScopeKey } from "./conversation-state";
+import {
+  conversationScopeKey as buildConversationScopeKey,
+  type createConversationState,
+} from "./conversation-state";
 import {
   activeOrchestratorConversationId,
   selectedSessionId,
@@ -55,6 +58,50 @@ export const conversationScopePayload = (
   ticketID: string | undefined,
   conversationId?: string | undefined,
 ) => (ticketID ? { ticketId: ticketID } : conversationId ? { conversationId } : {});
+
+export function extractInterviewFormAnswer(event: SubmitEvent, question: InterviewQuestion) {
+  event.preventDefault();
+  const form = event.currentTarget as HTMLFormElement;
+  const data = new FormData(form);
+  const customText = String(data.get("custom") ?? "").trim();
+  return {
+    selectedOptionIds:
+      question.type === "free-text" || (question.type === "single-select" && customText)
+        ? []
+        : data.getAll("option").map(String),
+    customText,
+  };
+}
+
+export async function streamConversationTurn(opts: {
+  convState: ReturnType<typeof createConversationState>;
+  streamKey: string;
+  start: (
+    signal: AbortSignal,
+  ) => Parameters<typeof streamConversation>[0] extends (s: AbortSignal) => infer R ? R : never;
+  isDisposed?: (() => boolean) | undefined;
+  onAdmitted?: ((turnId: string) => void) | undefined;
+}) {
+  let turnId: string | undefined;
+  const ac = new AbortController();
+  const detach = opts.convState.trackStream(ac, () => turnId);
+  try {
+    const value = await streamConversation(opts.start, { signal: ac.signal }, (ev) => {
+      if (opts.isDisposed?.()) return;
+      if (ev.type === "admitted") {
+        turnId = ev.turnId;
+        opts.onAdmitted?.(ev.turnId);
+      } else if (ev.type === "complete") opts.convState.clearProvisional(opts.streamKey, turnId);
+      else if (ev.type === "progress" && ev.turnId === turnId)
+        opts.convState.publishProgress(opts.streamKey, ev.turnId, ev.progress);
+      else if (ev.type === "answer" && ev.turnId === turnId)
+        opts.convState.publishProvisional(opts.streamKey, ev.turnId, ev.text);
+    }).finally(detach);
+    return { value, turnId, aborted: ac.signal.aborted };
+  } finally {
+    opts.convState.clearProvisional(opts.streamKey, turnId);
+  }
+}
 
 function latestOpenViewHint(
   conversation: ConversationView,
@@ -129,42 +176,30 @@ export function createChatCommands(deps: {
     onAdmitted?: (turnId: string) => void;
     onBeforePublish?: () => void;
   }) {
-    let streamTurnId: string | undefined;
-    const ac = new AbortController();
-    const detach = c.conversationState.trackStream(ac, () => streamTurnId);
-    try {
-      const value = await streamConversation(opts.start, { signal: ac.signal }, (ev) => {
-        if (c.isDisposed()) return;
-        if (ev.type === "admitted") {
-          streamTurnId = ev.turnId;
-          opts.onAdmitted?.(ev.turnId);
-        } else if (ev.type === "complete")
-          c.conversationState.clearProvisional(opts.streamKey, streamTurnId);
-        else if (ev.type === "progress" && ev.turnId === streamTurnId)
-          c.conversationState.publishProgress(opts.streamKey, ev.turnId, ev.progress);
-        else if (ev.type === "answer" && ev.turnId === streamTurnId)
-          c.conversationState.publishProvisional(opts.streamKey, ev.turnId, ev.text);
-      }).finally(detach);
-      opts.onBeforePublish?.();
-      if (opts.isCurrent()) {
-        if (
-          !value.ticketId &&
-          value.id &&
-          (c.store.session.kind !== "session" || c.store.session.id !== value.id)
-        )
-          c.setStore((s) => {
-            s.session = { kind: "session", id: value.id };
-          });
-        c.conversationState.publish(value);
-        c.reloadSessions();
-        const hint = latestOpenViewHint(value, streamTurnId, handledOpenViews);
-        if (hint) deps.onOpenView?.(hint);
-        if (value.ticketId) await reads.refreshTicketDetail(value.ticketId);
-      }
-      if (value.turn?.state === "completed" && document.hidden) playNotificationSound("message");
-    } finally {
-      c.conversationState.clearProvisional(opts.streamKey, streamTurnId);
+    const { value, turnId } = await streamConversationTurn({
+      convState: c.conversationState,
+      streamKey: opts.streamKey,
+      start: opts.start,
+      isDisposed: c.isDisposed,
+      onAdmitted: opts.onAdmitted,
+    });
+    opts.onBeforePublish?.();
+    if (opts.isCurrent()) {
+      if (
+        !value.ticketId &&
+        value.id &&
+        (c.store.session.kind !== "session" || c.store.session.id !== value.id)
+      )
+        c.setStore((s) => {
+          s.session = { kind: "session", id: value.id };
+        });
+      c.conversationState.publish(value);
+      c.reloadSessions();
+      const hint = latestOpenViewHint(value, turnId, handledOpenViews);
+      if (hint) deps.onOpenView?.(hint);
+      if (value.ticketId) await reads.refreshTicketDetail(value.ticketId);
     }
+    if (value.turn?.state === "completed" && document.hidden) playNotificationSound("message");
   }
 
   const resolveSendTarget = (options?: {
@@ -492,17 +527,11 @@ export function createChatCommands(deps: {
         questionEntryID: string,
         question: InterviewQuestion,
       ) {
-        event.preventDefault();
-        const form = event.currentTarget as HTMLFormElement;
-        const customText =
-          form.querySelector<HTMLTextAreaElement>('textarea[name="custom"]')?.value.trim() ?? "";
-        await submitInterviewAnswer(questionEntryID, question, {
-          selectedOptionIds:
-            question.type === "single-select" && customText
-              ? []
-              : new FormData(form).getAll("option").map(String),
-          customText,
-        });
+        await submitInterviewAnswer(
+          questionEntryID,
+          question,
+          extractInterviewFormAnswer(event, question),
+        );
       },
     },
     coding: {

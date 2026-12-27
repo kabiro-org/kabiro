@@ -23,21 +23,12 @@ import (
 )
 
 const (
-	maxTerminalSessions    = 8
-	maxTerminalScrollback  = 64 << 10
-	terminalWriteQueueSize = 64
-	terminalWSWriteTimeout = 10 * time.Second
-	terminalWSPingInterval = 30 * time.Second
-	terminalWSReadTimeout  = 90 * time.Second
+	maxTerminalSessions   = 8
+	maxTerminalScrollback = 64 << 10
+	terminalWSReadTimeout = 90 * time.Second
 )
 
-var (
-	terminalIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
-	wsUpgrader = websocket.Upgrader{
-		CheckOrigin:       func(*http.Request) bool { return true },
-		EnableCompression: true,
-	}
-)
+var terminalIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
 type TerminalControl struct {
 	Type    string `json:"type"`
@@ -50,46 +41,9 @@ type terminalWrite struct {
 	resize *pty.Winsize
 }
 
-type terminalAttachment struct {
-	conn    *websocket.Conn
-	writeMu sync.Mutex
-}
-
-func (a *terminalAttachment) sendBinary(data []byte) error {
-	a.writeMu.Lock()
-	defer a.writeMu.Unlock()
-	_ = a.conn.SetWriteDeadline(time.Now().Add(terminalWSWriteTimeout))
-	return a.conn.WriteMessage(websocket.BinaryMessage, data)
-}
-
-func (a *terminalAttachment) sendPing() error {
-	a.writeMu.Lock()
-	defer a.writeMu.Unlock()
-	_ = a.conn.SetWriteDeadline(time.Now().Add(terminalWSWriteTimeout))
-	return a.conn.WriteMessage(websocket.PingMessage, nil)
-}
-
-func (a *terminalAttachment) closeWithCode(code int, reason string) {
-	a.writeMu.Lock()
-	_ = a.conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
-	_ = a.conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason))
-	a.writeMu.Unlock()
-	_ = a.conn.Close()
-}
-
-func (a *terminalAttachment) closeNormal() {
-	a.closeWithCode(websocket.CloseNormalClosure, "")
-}
-
-func (a *terminalAttachment) closeReplaced() {
-	a.closeWithCode(4000, "attached elsewhere")
-}
-
-func (a *terminalAttachment) close() { _ = a.conn.Close() }
-
 type terminalSession struct {
 	id          string
-	attachment  *terminalAttachment
+	attachment  *protocol.SafeWS
 	file        *os.File
 	command     *exec.Cmd
 	output      procutil.TailBuffer
@@ -133,10 +87,7 @@ type Manager struct {
 }
 
 func NewManager(ctx context.Context, a protocol.Assignment, emit func(protocol.Message)) *Manager {
-	return &Manager{
-		ctx: ctx, assignment: a, emit: emit,
-		sessions: map[string]*terminalSession{}, starting: map[string]chan struct{}{},
-	}
+	return &Manager{ctx: ctx, assignment: a, emit: emit, sessions: map[string]*terminalSession{}, starting: map[string]chan struct{}{}}
 }
 
 func (m *Manager) Observation() protocol.Message {
@@ -169,33 +120,55 @@ func (m *Manager) start(id string) (*terminalSession, error) {
 		return nil, err
 	}
 	execInfo, _ := os.Stat(cmd.Path)
-	return &terminalSession{id: id, file: file, command: cmd, executable: execInfo, queue: procutil.NewWriteQueue[terminalWrite](terminalWriteQueueSize), writeExited: make(chan struct{})}, nil
+	return &terminalSession{id: id, file: file, command: cmd, executable: execInfo, queue: procutil.NewWriteQueue[terminalWrite](64), writeExited: make(chan struct{})}, nil
 }
 
-func (m *Manager) startSession(id string) (*terminalSession, error) {
-	done := make(chan struct{})
-	m.starting[id] = done
-	m.mutex.Unlock()
-	created, err := m.start(id)
+func (m *Manager) getOrStart(id string) (*terminalSession, bool, int, error) {
 	m.mutex.Lock()
-	delete(m.starting, id)
-	close(done)
-	if err != nil {
-		return nil, err
-	}
-	if m.ctx.Err() != nil {
+	defer m.mutex.Unlock()
+	for {
+		if s := m.sessions[id]; s != nil {
+			return s, false, 0, nil
+		}
+		if wait := m.starting[id]; wait != nil {
+			m.mutex.Unlock()
+			select {
+			case <-wait:
+			case <-m.ctx.Done():
+				m.mutex.Lock()
+				return nil, false, http.StatusServiceUnavailable, errors.New("terminal execution is unavailable")
+			}
+			m.mutex.Lock()
+			continue
+		}
+		if len(m.sessions)+len(m.starting) >= maxTerminalSessions {
+			return nil, false, http.StatusTooManyRequests, errors.New("terminal session limit reached")
+		}
+		done := make(chan struct{})
+		m.starting[id] = done
 		m.mutex.Unlock()
-		created.queue.Close()
-		_ = created.file.Close()
-		created.killProcess()
-		_ = created.command.Wait()
+		created, err := m.start(id)
 		m.mutex.Lock()
-		return nil, errors.New("terminal execution is unavailable")
+		delete(m.starting, id)
+		close(done)
+		if err != nil {
+			return nil, false, http.StatusInternalServerError, err
+		}
+		if m.ctx.Err() != nil {
+			m.mutex.Unlock()
+			created.queue.Close()
+			_ = created.file.Close()
+			created.killProcess()
+			_ = created.command.Wait()
+			m.mutex.Lock()
+			return nil, false, http.StatusServiceUnavailable, errors.New("terminal execution is unavailable")
+		}
+		m.sessions[id] = created
+		m.revision++
+		go m.writeLoop(created)
+		go m.read(created)
+		return created, true, 0, nil
 	}
-	m.sessions[id] = created
-	m.revision++
-	go m.writeLoop(created)
-	return created, nil
 }
 
 func (m *Manager) ServeWebSocket(w http.ResponseWriter, r *http.Request, id string) {
@@ -203,62 +176,30 @@ func (m *Manager) ServeWebSocket(w http.ResponseWriter, r *http.Request, id stri
 		http.Error(w, "invalid terminal session", http.StatusBadRequest)
 		return
 	}
-	m.mutex.Lock()
-	var s *terminalSession
-	created := false
-	for {
-		if s = m.sessions[id]; s != nil {
-			break
-		}
-		if wait := m.starting[id]; wait != nil {
-			m.mutex.Unlock()
-			select {
-			case <-wait:
-			case <-m.ctx.Done():
-				http.Error(w, "terminal execution is unavailable", http.StatusServiceUnavailable)
-				return
-			}
-			m.mutex.Lock()
-			continue
-		}
-		if len(m.sessions)+len(m.starting) >= maxTerminalSessions {
-			m.mutex.Unlock()
-			http.Error(w, "terminal session limit reached", http.StatusTooManyRequests)
-			return
-		}
-		var err error
-		if s, err = m.startSession(id); err != nil {
-			m.mutex.Unlock()
-			http.Error(w, "start terminal", http.StatusInternalServerError)
-			return
-		}
-		created = true
-		go m.read(s)
-		break
+	s, created, status, err := m.getOrStart(id)
+	if err != nil {
+		http.Error(w, err.Error(), status)
+		return
 	}
-	m.mutex.Unlock()
 	if created {
 		m.Publish()
 	}
-
-	conn, err := wsUpgrader.Upgrade(w, r, nil)
+	conn, err := protocol.WSUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
 	conn.SetReadLimit(protocol.MaxMessageBytes)
 	_ = conn.SetReadDeadline(time.Now().Add(terminalWSReadTimeout))
-	conn.SetPongHandler(func(string) error {
-		return conn.SetReadDeadline(time.Now().Add(terminalWSReadTimeout))
-	})
+	conn.SetPongHandler(func(string) error { return conn.SetReadDeadline(time.Now().Add(terminalWSReadTimeout)) })
 	_ = conn.SetCompressionLevel(flate.BestSpeed)
-	att := &terminalAttachment{conn: conn}
-	// Hold att.writeMu before publishing att so replay always precedes live PTY output.
-	att.writeMu.Lock()
+	att := &protocol.SafeWS{Conn: conn, Timeout: 10 * time.Second}
+	// Hold att.Mu before publishing att so replay always precedes live PTY output.
+	att.Mu.Lock()
 	m.mutex.Lock()
 	if m.sessions[id] != s {
 		m.mutex.Unlock()
-		att.writeMu.Unlock()
-		att.close()
+		att.Mu.Unlock()
+		_ = conn.Close()
 		return
 	}
 	prev := s.attachment
@@ -267,12 +208,12 @@ func (m *Manager) ServeWebSocket(w http.ResponseWriter, r *http.Request, id stri
 	m.mutex.Unlock()
 	var replayErr error
 	if len(replay) > 0 {
-		_ = att.conn.SetWriteDeadline(time.Now().Add(terminalWSWriteTimeout))
-		replayErr = att.conn.WriteMessage(websocket.BinaryMessage, replay)
+		_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		replayErr = conn.WriteMessage(websocket.BinaryMessage, replay)
 	}
-	att.writeMu.Unlock()
+	att.Mu.Unlock()
 	if prev != nil {
-		prev.closeReplaced()
+		prev.CloseWithCode(4000, "attached elsewhere")
 	}
 	pingDone := make(chan struct{})
 	defer func() {
@@ -282,28 +223,12 @@ func (m *Manager) ServeWebSocket(w http.ResponseWriter, r *http.Request, id stri
 			s.attachment = nil
 		}
 		m.mutex.Unlock()
-		att.close()
+		_ = conn.Close()
 	}()
 	if replayErr != nil {
 		return
 	}
-	go func() {
-		ticker := time.NewTicker(terminalWSPingInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-pingDone:
-				return
-			case <-m.ctx.Done():
-				return
-			case <-ticker.C:
-				if att.sendPing() != nil {
-					att.close()
-					return
-				}
-			}
-		}
-	}()
+	go att.PingLoop(m.ctx, pingDone, 30*time.Second, func() { _ = conn.Close() })
 	for {
 		mt, data, err := conn.ReadMessage()
 		if err != nil {
@@ -312,10 +237,8 @@ func (m *Manager) ServeWebSocket(w http.ResponseWriter, r *http.Request, id stri
 		_ = conn.SetReadDeadline(time.Now().Add(terminalWSReadTimeout))
 		if mt == websocket.TextMessage {
 			var ctrl TerminalControl
-			if json.Unmarshal(data, &ctrl) != nil || ctrl.Type != "resize" || ctrl.Columns < 2 || ctrl.Rows < 1 {
-				return
-			}
-			if s.queue.Enqueue(terminalWrite{resize: &pty.Winsize{Cols: ctrl.Columns, Rows: ctrl.Rows}}) != nil {
+			if json.Unmarshal(data, &ctrl) != nil || ctrl.Type != "resize" || ctrl.Columns < 2 || ctrl.Rows < 1 ||
+				s.queue.Enqueue(terminalWrite{resize: &pty.Winsize{Cols: ctrl.Columns, Rows: ctrl.Rows}}) != nil {
 				return
 			}
 			continue
@@ -349,7 +272,7 @@ func (m *Manager) read(s *terminalSession) {
 			att := s.attachment
 			m.mutex.Unlock()
 			if att != nil {
-				_ = att.sendBinary(content)
+				_ = att.Write(websocket.BinaryMessage, content)
 			}
 		}
 		if err != nil {
@@ -370,7 +293,7 @@ func (m *Manager) read(s *terminalSession) {
 		m.Publish()
 	}
 	if att != nil {
-		att.closeNormal()
+		att.CloseWithCode(websocket.CloseNormalClosure, "")
 	}
 }
 
@@ -401,7 +324,7 @@ func (m *Manager) Close(id string) error {
 	s.killProcess()
 	s.closeFile()
 	if att != nil {
-		att.closeNormal()
+		att.CloseWithCode(websocket.CloseNormalClosure, "")
 	}
 	return nil
 }

@@ -23,26 +23,14 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
-func filterClientEnv(raw map[string]string) map[string]string {
-	out := map[string]string{}
-	for k, v := range raw {
-		if procutil.AllowedClientEnv(k, v) {
-			out[k] = v
-		}
-	}
-	return out
-}
-
 func findSFTPServer() string {
 	for _, p := range []string{"/usr/lib/openssh/sftp-server", "/usr/libexec/sftp-server", "/usr/lib/ssh/sftp-server"} {
 		if info, err := os.Stat(p); err == nil && !info.IsDir() {
 			return p
 		}
 	}
-	if p, err := exec.LookPath("sftp-server"); err == nil {
-		return p
-	}
-	return ""
+	p, _ := exec.LookPath("sftp-server")
+	return p
 }
 
 func (s *actorServer) serveSSHExec(w http.ResponseWriter, r *http.Request) {
@@ -57,13 +45,13 @@ func (s *actorServer) serveSSHExec(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "ssh session limit reached", http.StatusTooManyRequests)
 		return
 	}
-	conn, err := actorWSUpgrader.Upgrade(w, r, nil)
+	conn, err := protocol.WSUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
 	defer conn.Close()
-	s.notifySSHActivity(1)
-	defer s.notifySSHActivity(-1)
+	s.publishTerminalState(1)
+	defer s.publishTerminalState(-1)
 	conn.SetReadLimit(actorMaxSSHMessage)
 	_ = conn.SetCompressionLevel(flate.BestSpeed)
 	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
@@ -93,155 +81,22 @@ func (s *actorServer) serveSSHExec(w http.ResponseWriter, r *http.Request) {
 		cmd = exec.CommandContext(sessionCtx, procutil.DefaultShell(), "-l")
 	}
 	cmd.Cancel = func() error { procutil.StopAssignedProcess(cmd); return nil }
-	safeEnv := filterClientEnv(open.Env)
-
-	var writeMu sync.Mutex
-	sendText := func(v protocol.SSHExecControl) {
-		b, _ := json.Marshal(v)
-		writeMu.Lock()
-		_ = conn.SetWriteDeadline(time.Now().Add(actorWSWriteTimeout))
-		_ = conn.WriteMessage(websocket.TextMessage, b)
-		writeMu.Unlock()
-	}
-	sendClose := func() {
-		writeMu.Lock()
-		_ = conn.SetWriteDeadline(time.Now().Add(time.Second))
-		_ = conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""))
-		writeMu.Unlock()
-	}
-	sendBin := func(p []byte) error {
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		_ = conn.SetWriteDeadline(time.Now().Add(actorWSWriteTimeout))
-		return conn.WriteMessage(websocket.BinaryMessage, p)
+	safeEnv := map[string]string{}
+	for k, v := range open.Env {
+		if procutil.AllowedClientEnv(k, v) {
+			safeEnv[k] = v
+		}
 	}
 
-	if open.PTY && open.Subsystem == "" {
-		cols, rows := open.Cols, open.Rows
-		if cols < 2 {
-			cols = 100
-		}
-		if rows < 1 {
-			rows = 30
-		}
-		term := open.Term
-		if term == "" || len(term) > 64 || strings.ContainsAny(term, "\r\n\x00=") {
-			term = "xterm-256color"
-		}
-		ptyFile, err := procutil.StartWorkspacePTY(cmd, s.assignment.WorkspaceFolder, s.assignment.RuntimeEnvironment, safeEnv, term, pty.Winsize{Rows: rows, Cols: cols})
-		if err != nil {
-			sendText(protocol.SSHExecControl{Type: "exit", Code: 1})
-			sendClose()
-			return
-		}
-		defer ptyFile.Close()
-		doneRead := make(chan struct{})
-		go func() {
-			defer close(doneRead)
-			buf := make([]byte, 32<<10)
-			for {
-				n, rErr := ptyFile.Read(buf)
-				if n > 0 && sendBin(buf[:n]) != nil {
-					break
-				}
-				if rErr != nil {
-					break
-				}
-			}
-		}()
-		go func() {
-			for {
-				mt, data, rErr := conn.ReadMessage()
-				if rErr != nil {
-					cancel()
-					return
-				}
-				if mt == websocket.TextMessage {
-					var ctrl protocol.SSHExecControl
-					if json.Unmarshal(data, &ctrl) == nil && ctrl.Type == "resize" && ctrl.Cols >= 2 && ctrl.Rows >= 1 {
-						_ = pty.Setsize(ptyFile, &pty.Winsize{Cols: ctrl.Cols, Rows: ctrl.Rows})
-					}
-				} else if mt == websocket.BinaryMessage {
-					if _, wErr := ptyFile.Write(data); wErr != nil {
-						return
-					}
-				}
-			}
-		}()
-		waitErr := cmd.Wait()
-		select {
-		case <-doneRead:
-		case <-time.After(100 * time.Millisecond):
-			_ = ptyFile.Close()
-			<-doneRead
-		}
-		_ = ptyFile.Close()
-		sendText(protocol.SSHExecControl{Type: "exit", Code: exitStatusCode(waitErr)})
-		sendClose()
-		return
+	ws := &protocol.SafeWS{Conn: conn, Timeout: actorWSWriteTimeout}
+	finish := func(code int) {
+		_ = ws.WriteJSON(protocol.SSHExecControl{Type: "exit", Code: code})
+		ws.CloseWithCode(websocket.CloseNormalClosure, "")
 	}
-
-	// Non-PTY exec / SFTP.
-	cmd.Dir = s.assignment.WorkspaceFolder
-	cmd.Env = procutil.WorkspaceEnvironment(s.assignment.WorkspaceFolder, s.assignment.RuntimeEnvironment, safeEnv, "")
-	procutil.PrepareAssignedProcess(cmd)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		sendText(protocol.SSHExecControl{Type: "exit", Code: 1})
-		sendClose()
-		return
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		sendText(protocol.SSHExecControl{Type: "exit", Code: 1})
-		sendClose()
-		return
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		sendText(protocol.SSHExecControl{Type: "exit", Code: 1})
-		sendClose()
-		return
-	}
-	if err = cmd.Start(); err != nil {
-		sendText(protocol.SSHExecControl{Type: "exit", Code: 1})
-		sendClose()
-		return
-	}
-	var wg sync.WaitGroup
-	wg.Go(func() {
-		buf := make([]byte, 32<<10)
-		for {
-			n, rErr := stdout.Read(buf)
-			if n > 0 && sendBin(buf[:n]) != nil {
-				break
-			}
-			if rErr != nil {
-				break
-			}
+	readWS := func(onCtrl func(protocol.SSHExecControl), onBin func([]byte) bool, onDone func()) {
+		if onDone != nil {
+			defer onDone()
 		}
-	})
-	wg.Go(func() {
-		buf := make([]byte, 16<<10)
-		for {
-			n, rErr := stderr.Read(buf)
-			if n > 0 {
-				sendText(protocol.SSHExecControl{Type: "stderr", Data: base64.StdEncoding.EncodeToString(buf[:n])})
-			}
-			if rErr != nil {
-				break
-			}
-		}
-	})
-	go func() {
-		stdinClosed := false
-		closeStdin := func() {
-			if !stdinClosed {
-				stdinClosed = true
-				_ = stdin.Close()
-			}
-		}
-		defer closeStdin()
 		for {
 			mt, data, rErr := conn.ReadMessage()
 			if rErr != nil {
@@ -250,21 +105,95 @@ func (s *actorServer) serveSSHExec(w http.ResponseWriter, r *http.Request) {
 			}
 			if mt == websocket.TextMessage {
 				var ctrl protocol.SSHExecControl
-				if json.Unmarshal(data, &ctrl) == nil && ctrl.Type == "eof" {
-					closeStdin()
+				if json.Unmarshal(data, &ctrl) == nil {
+					onCtrl(ctrl)
 				}
-			} else if mt == websocket.BinaryMessage && !stdinClosed {
-				if _, wErr := stdin.Write(data); wErr != nil {
-					closeStdin()
-				}
+			} else if mt == websocket.BinaryMessage && !onBin(data) {
+				return
 			}
 		}
-	}()
-	// Per os/exec docs: drain stdout/stderr pipes BEFORE calling cmd.Wait().
+	}
+
+	if open.PTY && open.Subsystem == "" {
+		cols, rows, term := open.Cols, open.Rows, open.Term
+		if cols < 2 {
+			cols = 100
+		}
+		if rows < 1 {
+			rows = 30
+		}
+		if term == "" || len(term) > 64 || strings.ContainsAny(term, "\r\n\x00=") {
+			term = "xterm-256color"
+		}
+		ptyFile, err := procutil.StartWorkspacePTY(cmd, s.assignment.WorkspaceFolder, s.assignment.RuntimeEnvironment, safeEnv, term, pty.Winsize{Rows: rows, Cols: cols})
+		if err != nil {
+			finish(1)
+			return
+		}
+		defer ptyFile.Close()
+		doneRead := make(chan struct{})
+		go func() { defer close(doneRead); protocol.CopyStreamToWS(ptyFile, ws, nil) }()
+		go readWS(
+			func(c protocol.SSHExecControl) {
+				if c.Type == "resize" && c.Cols >= 2 && c.Rows >= 1 {
+					_ = pty.Setsize(ptyFile, &pty.Winsize{Cols: c.Cols, Rows: c.Rows})
+				}
+			},
+			func(d []byte) bool { _, err := ptyFile.Write(d); return err == nil },
+			nil,
+		)
+		waitErr := cmd.Wait()
+		select {
+		case <-doneRead:
+		case <-time.After(100 * time.Millisecond):
+			_ = ptyFile.Close()
+			<-doneRead
+		}
+		finish(exitStatusCode(waitErr))
+		return
+	}
+
+	cmd.Dir = s.assignment.WorkspaceFolder
+	cmd.Env = procutil.WorkspaceEnvironment(s.assignment.WorkspaceFolder, s.assignment.RuntimeEnvironment, safeEnv, "")
+	procutil.PrepareAssignedProcess(cmd)
+	stdin, errIn := cmd.StdinPipe()
+	stdout, errOut := cmd.StdoutPipe()
+	stderr, errErr := cmd.StderrPipe()
+	if errIn != nil || errOut != nil || errErr != nil || cmd.Start() != nil {
+		finish(1)
+		return
+	}
+	var wg sync.WaitGroup
+	wg.Go(func() { protocol.CopyStreamToWS(stdout, ws, nil) })
+	wg.Go(func() {
+		buf := make([]byte, 16<<10)
+		for {
+			n, rErr := stderr.Read(buf)
+			if n > 0 {
+				_ = ws.WriteJSON(protocol.SSHExecControl{Type: "stderr", Data: base64.StdEncoding.EncodeToString(buf[:n])})
+			}
+			if rErr != nil {
+				return
+			}
+		}
+	})
+	closeStdin := sync.OnceFunc(func() { _ = stdin.Close() })
+	go readWS(
+		func(c protocol.SSHExecControl) {
+			if c.Type == "eof" {
+				closeStdin()
+			}
+		},
+		func(d []byte) bool {
+			if _, err := stdin.Write(d); err != nil {
+				closeStdin()
+			}
+			return true
+		},
+		closeStdin,
+	)
 	wg.Wait()
-	waitErr := cmd.Wait()
-	sendText(protocol.SSHExecControl{Type: "exit", Code: exitStatusCode(waitErr)})
-	sendClose()
+	finish(exitStatusCode(cmd.Wait()))
 }
 
 func exitStatusCode(err error) int {
@@ -304,69 +233,28 @@ func (s *actorServer) serveSSHTCP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "ssh forwarding limit reached", http.StatusTooManyRequests)
 		return
 	}
-	dialHost := host
-	if dialHost == "localhost" {
-		dialHost = "127.0.0.1"
+	if host == "localhost" {
+		host = "127.0.0.1"
 	}
-	tcpConn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(r.Context(), "tcp", net.JoinHostPort(dialHost, strconv.Itoa(port)))
+	tcpConn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(r.Context(), "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 	if err != nil {
 		http.Error(w, "loopback target unavailable", http.StatusBadGateway)
 		return
 	}
 	defer tcpConn.Close()
-	wsConn, err := actorWSUpgrader.Upgrade(w, r, nil)
+	wsConn, err := protocol.WSUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
 	defer wsConn.Close()
-	s.notifySSHActivity(1)
-	defer s.notifySSHActivity(-1)
+	s.publishTerminalState(1)
+	defer s.publishTerminalState(-1)
 	wsConn.SetReadLimit(actorMaxSSHMessage)
 	_ = wsConn.SetCompressionLevel(flate.BestSpeed)
-	var writeMu sync.Mutex
-	var wg sync.WaitGroup
-	wg.Go(func() {
-		buf := make([]byte, 32<<10)
-		for {
-			n, rErr := tcpConn.Read(buf)
-			if n > 0 {
-				writeMu.Lock()
-				_ = wsConn.SetWriteDeadline(time.Now().Add(actorWSWriteTimeout))
-				wErr := wsConn.WriteMessage(websocket.BinaryMessage, buf[:n])
-				writeMu.Unlock()
-				if wErr != nil {
-					break
-				}
-			}
-			if rErr != nil {
-				writeMu.Lock()
-				_ = wsConn.SetWriteDeadline(time.Now().Add(actorWSWriteTimeout))
-				_ = wsConn.WriteMessage(websocket.TextMessage, []byte(`{"type":"eof"}`))
-				writeMu.Unlock()
-				break
-			}
-		}
-	})
-	for {
-		mt, data, rErr := wsConn.ReadMessage()
-		if rErr != nil {
-			break
-		}
-		if mt == websocket.TextMessage {
-			var ctrl protocol.SSHExecControl
-			if json.Unmarshal(data, &ctrl) == nil && ctrl.Type == "eof" {
-				if tc, ok := tcpConn.(*net.TCPConn); ok {
-					_ = tc.CloseWrite()
-				}
-			}
-			continue
-		}
-		if mt == websocket.BinaryMessage && len(data) > 0 {
-			if _, wErr := tcpConn.Write(data); wErr != nil {
-				break
-			}
+	closeWrite := func() {
+		if tc, ok := tcpConn.(*net.TCPConn); ok {
+			_ = tc.CloseWrite()
 		}
 	}
-	_ = tcpConn.Close()
-	wg.Wait()
+	protocol.BridgeStreamWS(tcpConn, closeWrite, &protocol.SafeWS{Conn: wsConn, Timeout: actorWSWriteTimeout})
 }

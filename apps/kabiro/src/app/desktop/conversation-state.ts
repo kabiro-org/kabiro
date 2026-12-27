@@ -31,6 +31,21 @@ const persistedCommandIds = (entries: ConversationView["entries"]) =>
     ),
   );
 
+export function indexInterviewAnswers(entries: readonly ConversationView["entries"][number][]) {
+  const answers = new Map<string, { summary: string; selectedOptionIds: string[] }>();
+  for (const e of entries) {
+    if (e.kind !== "answer" || !e.inReplyToEntryId || answers.has(e.inReplyToEntryId)) continue;
+    const raw = e.payload["selectedOptionIds"];
+    answers.set(e.inReplyToEntryId, {
+      summary: e.body,
+      selectedOptionIds: Array.isArray(raw)
+        ? raw.filter((v): v is string => typeof v === "string")
+        : [],
+    });
+  }
+  return answers;
+}
+
 export function createConversationState(input: {
   scopeKey: Accessor<string>;
   current: Accessor<ConversationView | undefined>;

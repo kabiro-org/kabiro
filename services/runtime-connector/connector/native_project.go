@@ -72,17 +72,10 @@ func controlHTTPOrigin(controlURL string) (*url.URL, error) {
 	if err != nil || ep.Host == "" || ep.User != nil {
 		return nil, errors.New("control URL is invalid")
 	}
-	switch ep.Scheme {
-	case "https":
-		return &url.URL{Scheme: "https", Host: ep.Host}, nil
-	case "http":
-		if !protocol.PrivateHost(ep.Hostname()) {
-			return nil, errors.New("control URL requires TLS outside private endpoints")
-		}
-		return &url.URL{Scheme: "http", Host: ep.Host}, nil
-	default:
-		return nil, errors.New("control URL scheme is unsupported")
+	if ep.Scheme == "https" || (ep.Scheme == "http" && protocol.PrivateHost(ep.Hostname())) {
+		return &url.URL{Scheme: ep.Scheme, Host: ep.Host}, nil
 	}
+	return nil, errors.New("control URL requires TLS outside private endpoints")
 }
 
 func decodeNativeProject(text string) (nativeProject, error) {
@@ -114,23 +107,25 @@ func nativeProjectVariable(name string) bool {
 	return true
 }
 
-func fetchControlJSON[T any](ctx context.Context, client *http.Client, controlURL, p string, headers map[string]string, label string) (T, error) {
-	var zero T
-	origin, err := controlHTTPOrigin(controlURL)
+func fetchRuntimeBootstrap(ctx context.Context, entry nativeProject, actorUID string, client *http.Client) (runtimeBootstrapResponse, error) {
+	origin, err := controlHTTPOrigin(entry.ControlURL)
 	if err != nil {
-		return zero, err
+		return runtimeBootstrapResponse{}, err
 	}
-	origin.Path = p
+	origin.Path = "/internal/runtime-bootstrap"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin.String(), nil)
 	if err != nil {
-		return zero, err
+		return runtimeBootstrapResponse{}, err
 	}
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
+	req.Header.Set("Authorization", "Bearer "+entry.EntryToken)
+	req.Header.Set("X-Kabiro-Project-ID", entry.ProjectID)
+	req.Header.Set("X-Kabiro-Runtime-Actor-UID", actorUID)
+	req.Header.Set("X-Kabiro-Runtime-Container", entry.Container)
+
+	var res runtimeBootstrapResponse
 	for delay := 100 * time.Millisecond; ; delay = min(2*delay, 500*time.Millisecond) {
 		if ctx.Err() != nil {
-			return zero, ctx.Err()
+			return runtimeBootstrapResponse{}, ctx.Err()
 		}
 		resp, err := client.Do(req.Clone(ctx))
 		if err == nil {
@@ -138,38 +133,27 @@ func fetchControlJSON[T any](ctx context.Context, client *http.Client, controlUR
 				content, readErr := io.ReadAll(io.LimitReader(resp.Body, (2<<20)+1))
 				resp.Body.Close()
 				if readErr != nil || len(content) > 2<<20 {
-					return zero, errors.New(label + " response exceeds its bound")
+					return runtimeBootstrapResponse{}, errors.New("native bootstrap response exceeds its bound")
 				}
-				res, decErr := protocol.DecodeStrictJSON[T](bytes.NewReader(content))
-				if decErr != nil {
-					return zero, errors.New(label + " response is invalid")
+				if res, err = protocol.DecodeStrictJSON[runtimeBootstrapResponse](bytes.NewReader(content)); err != nil {
+					return runtimeBootstrapResponse{}, errors.New("native bootstrap response is invalid")
 				}
-				return res, nil
+				break
 			}
 			resp.Body.Close()
 			switch resp.StatusCode {
 			case http.StatusConflict, http.StatusNotFound, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 			default:
-				return zero, errors.New(label + " was not authorized")
+				return runtimeBootstrapResponse{}, errors.New("native bootstrap was not authorized")
 			}
 		} else if !procutil.RetryRuntimeEnvironmentRead(err) {
-			return zero, errors.New(label + " endpoint is unavailable")
+			return runtimeBootstrapResponse{}, errors.New("native bootstrap endpoint is unavailable")
 		}
 		select {
 		case <-ctx.Done():
-			return zero, ctx.Err()
+			return runtimeBootstrapResponse{}, ctx.Err()
 		case <-time.After(delay):
 		}
-	}
-}
-
-func fetchRuntimeBootstrap(ctx context.Context, entry nativeProject, actorUID string, client *http.Client) (runtimeBootstrapResponse, error) {
-	res, err := fetchControlJSON[runtimeBootstrapResponse](ctx, client, entry.ControlURL, "/internal/runtime-bootstrap", map[string]string{
-		"Authorization": "Bearer " + entry.EntryToken, "X-Kabiro-Project-ID": entry.ProjectID,
-		"X-Kabiro-Runtime-Actor-UID": actorUID, "X-Kabiro-Runtime-Container": entry.Container,
-	}, "native bootstrap")
-	if err != nil {
-		return runtimeBootstrapResponse{}, err
 	}
 	expected := res.Environment.Version
 	if res.Assignment.EnvironmentVersion != nil {

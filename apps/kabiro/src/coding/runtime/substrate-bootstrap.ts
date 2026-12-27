@@ -338,10 +338,7 @@ async function resolveActorBootstrapIn(
       ...baseAssignment,
       workspaceFolder: `${sourceMount}/project`,
       repositoryUrl: repositoryURL,
-      repositoryIdentity: row.projectID,
       revision: row.revision,
-      actorTemplatePath: rawTpl.path,
-      connectorStateDir: "/tmp/kabiro-connector",
       channels: workload.channels,
       processes: workload.processes.map((p) => {
         const env = p.env

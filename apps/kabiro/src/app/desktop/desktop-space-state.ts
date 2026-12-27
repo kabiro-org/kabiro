@@ -14,7 +14,7 @@ import type { IconName } from "../ui/icon";
 import type { ThemePreference } from "../ui/theme";
 import type { StudioWindowChrome } from "../ui/workspace-chrome";
 import type { DesktopContext } from "./kabiro";
-import type { DockDragPayload, OpenTicketPill } from "./top-dock";
+import type { OpenTicketPill } from "./top-dock";
 
 export type WorkspaceView =
   | "ticket-draft"
@@ -27,8 +27,7 @@ export type WorkspaceView =
   | "settings"
   | "trash";
 export type DesktopSpaceKind = "board" | WorkspaceView;
-export type SplitPaneSlot = "board" | "document" | "ide" | "preview" | "chat";
-export type StagePaneSlot = Exclude<SplitPaneSlot, "chat">;
+export type StageRegion = "board" | "document" | "ide" | "preview";
 export type DesktopProject = ProjectSummary;
 export type { TicketDetail };
 
@@ -99,35 +98,16 @@ export type ChatTarget =
   | { readonly kind: "coding"; readonly workspaceID?: string | undefined };
 export type SessionSelection =
   { readonly kind: "latest" } | { readonly kind: "session" | "draft"; readonly id: string };
-export type DesktopLayoutState = {
-  readonly workspaceVisible: boolean;
-  readonly primary: SplitPaneSlot;
-  readonly secondary: SplitPaneSlot | null;
-  readonly narrowPane: "primary" | "secondary";
-};
 export type InterviewReplyTarget = {
   readonly entryID: string;
   readonly question: InterviewQuestion;
   readonly selectedOptionIds: string[];
   readonly label: string;
 };
-export type LayoutOptions = {
-  workspaceVisible?: boolean | undefined;
-  narrowPane?: "primary" | "secondary" | undefined;
-};
-export type OpenSlotMode = "solo" | "stage" | { readonly beside: SplitPaneSlot | null };
 export type RecentTicketPill = {
   readonly projectID: string;
   readonly ticketID: string;
   readonly title: string;
-};
-type SplitLayout = {
-  readonly split: boolean;
-  readonly primary: SplitPaneSlot;
-  readonly secondary: SplitPaneSlot | null;
-  readonly primaryLabel: string;
-  readonly secondaryLabel: string;
-  readonly defaultRatio: number;
 };
 
 export const selectedSessionId = (sel: SessionSelection) =>
@@ -184,14 +164,12 @@ export const createDesktopWorkspaceStore = () =>
 
 export type DesktopShellContextValue = DesktopContext;
 export const DesktopShellContext = createContext<DesktopShellContextValue>();
-export const StudioWindowChromeContext = createContext<Accessor<StudioWindowChrome> | null>(null);
 export const useDesktopShell = (): DesktopShellContextValue => useContext(DesktopShellContext);
-export const useStudioWindowChrome = (): Accessor<StudioWindowChrome | undefined> => {
-  const read = useContext(StudioWindowChromeContext);
-  return () => read?.();
+export const useStudioWindowChrome = (): Accessor<StudioWindowChrome> => {
+  const s = useDesktopShell();
+  return () => ({ onClose: s.nav.closeDocument, closeLabel: t("desktop.closeWindow") });
 };
 
-export const MIN_SPLIT_PANE_PX = 320;
 export const TERMINAL_CHANGE_STATES = new Set(["cancelled", "delivering", "delivered"]);
 
 const STATIC_SPACE_LABELS = {
@@ -215,24 +193,11 @@ export const desktopSpaceLabel = (
       ? opts?.draftTitle?.trim() || t("common.newTicket")
       : t(STATIC_SPACE_LABELS[space as keyof typeof STATIC_SPACE_LABELS]);
 
-const paneLabel = (slot: SplitPaneSlot, space: DesktopSpaceKind, ticketLabel?: string): string =>
-  slot === "board"
-    ? t("desktop.home")
-    : slot === "document"
-      ? desktopSpaceLabel(space, { ticketRef: ticketLabel })
-      : t(
-          slot === "chat"
-            ? space === "ticket"
-              ? "desktop.ticketChat"
-              : "common.chatActorAssistant"
-            : slot === "ide"
-              ? space === "ticket"
-                ? "desktop.branchIde"
-                : "desktop.ide"
-              : space === "ticket"
-                ? "desktop.branchPreview"
-                : "common.preview",
-        );
+export const defaultStageSlot = (space: DesktopSpaceKind): StageRegion =>
+  space === "board" || space === "ide" || space === "preview" ? space : "document";
+
+export const sidebarDefaultRatio = (space: DesktopSpaceKind, sparseInterview = false): number =>
+  space === "board" ? 32 : space === "ticket" ? (sparseInterview ? 58 : 36) : 34;
 
 export function resolveSmartFollowTarget(input: {
   readonly splitChatOpen: boolean;
@@ -262,142 +227,6 @@ export function resolveSmartFollowTarget(input: {
   return desired && !same ? desired : undefined;
 }
 
-export const isSplitSwappable = (l: Pick<SplitLayout, "primary" | "secondary">) =>
-  l.secondary !== null && l.primary !== "chat" && l.secondary !== "chat";
-export const defaultStageSlot = (space: DesktopSpaceKind): StagePaneSlot =>
-  space === "board" || space === "ide" || space === "preview" ? space : "document";
-export const createInitialDesktopLayout = (): DesktopLayoutState => ({
-  workspaceVisible: false,
-  primary: "board",
-  secondary: null,
-  narrowPane: "primary",
-});
-
-export function openLayout(
-  state: DesktopLayoutState,
-  slot: SplitPaneSlot,
-  mode: OpenSlotMode = "solo",
-  options?: LayoutOptions,
-): DesktopLayoutState {
-  const [workspaceVisible, narrowPane] = [
-    options?.workspaceVisible ?? state.workspaceVisible,
-    options?.narrowPane ?? "primary",
-  ];
-  if (mode === "stage")
-    return {
-      workspaceVisible,
-      primary: state.primary === "chat" ? "chat" : slot,
-      secondary: state.primary === "chat" && slot !== "chat" ? slot : null,
-      narrowPane,
-    };
-  if (mode === "solo" || !mode.beside || mode.beside === slot)
-    return { workspaceVisible, primary: slot, secondary: null, narrowPane };
-  return mode.beside === "chat"
-    ? { workspaceVisible, primary: "chat", secondary: slot, narrowPane }
-    : { workspaceVisible, primary: slot, secondary: mode.beside, narrowPane };
-}
-
-export const swapPanes = (s: DesktopLayoutState): DesktopLayoutState =>
-  isSplitSwappable(s) && s.secondary ? { ...s, primary: s.secondary, secondary: s.primary } : s;
-
-export function dockChat(
-  state: DesktopLayoutState,
-  stageSlot: StagePaneSlot,
-  options?: { narrow?: boolean | undefined; openOnlyIfClosed?: boolean | undefined },
-): DesktopLayoutState {
-  const narrowPane = options?.narrow ? "primary" : state.narrowPane;
-  if (state.primary === "chat")
-    return state.secondary !== null || options?.openOnlyIfClosed
-      ? narrowPane === state.narrowPane
-        ? state
-        : { ...state, narrowPane }
-      : { ...state, primary: "chat", secondary: stageSlot, narrowPane };
-  return {
-    ...state,
-    primary: "chat",
-    secondary: state.secondary !== null ? stageSlot : state.primary,
-    narrowPane,
-  };
-}
-
-export function closePane(
-  state: DesktopLayoutState,
-  slot: SplitPaneSlot,
-  stageSlot: StagePaneSlot,
-): DesktopLayoutState {
-  if (state.primary !== slot && state.secondary !== slot) return state;
-  if (slot === "chat") {
-    const next = state.secondary ?? stageSlot;
-    return {
-      workspaceVisible: state.workspaceVisible,
-      primary: next === "chat" ? stageSlot : next,
-      secondary: null,
-      narrowPane: "primary",
-    };
-  }
-  if (state.secondary === null) return createInitialDesktopLayout();
-  const remaining = state.primary === slot ? state.secondary : state.primary;
-  if (slot === "document" && remaining === "chat")
-    return { workspaceVisible: false, primary: "chat", secondary: "board", narrowPane: "primary" };
-  return {
-    workspaceVisible: remaining === "board" ? false : state.workspaceVisible,
-    primary: remaining,
-    secondary: null,
-    narrowPane: "primary",
-  };
-}
-
-const soloRatio = (primary: SplitPaneSlot, space: DesktopSpaceKind) =>
-  primary === "chat"
-    ? 50
-    : space === "ticket"
-      ? 58
-      : space === "ide" || space === "preview"
-        ? 54
-        : 50;
-
-function defaultSplitRatio(
-  primary: SplitPaneSlot,
-  secondary: SplitPaneSlot | null,
-  space: DesktopSpaceKind,
-  sparse = false,
-): number {
-  if (!secondary) return soloRatio(primary, space);
-  if (primary === "chat")
-    return secondary === "board" ? 32 : space === "ticket" ? (sparse ? 58 : 36) : 34;
-  if (secondary === "chat" && primary === "document" && space === "ticket" && sparse) return 42;
-  const pair = new Set<SplitPaneSlot>([primary, secondary]);
-  if (pair.has("ide") && pair.has("preview")) {
-    const ideLeft = space === "ticket" ? 52 : 54;
-    return primary === "ide" ? ideLeft : 100 - ideLeft;
-  }
-  const base = pair.has("document") && space === "ticket" ? 58 : 56;
-  return primary === defaultStageSlot(space) ? base : 100 - base;
-}
-
-export function resolvePaneLayout(
-  state: DesktopLayoutState,
-  space: DesktopSpaceKind,
-  ticketLabel?: string,
-  sparseInterview = false,
-): SplitLayout {
-  const stageSlot = defaultStageSlot(space);
-  const canShowDoc = space !== "board" && space !== "ide" && space !== "preview";
-  const sanitize = (s: SplitPaneSlot): SplitPaneSlot =>
-    s === "document" && !canShowDoc ? stageSlot : s;
-  const primary = sanitize(state.primary);
-  const rawSecondary = state.secondary ? sanitize(state.secondary) : null;
-  const secondary = rawSecondary === primary ? null : rawSecondary;
-  return {
-    split: secondary !== null,
-    primary,
-    secondary,
-    primaryLabel: paneLabel(primary, space, ticketLabel),
-    secondaryLabel: secondary ? paneLabel(secondary, space, ticketLabel) : "",
-    defaultRatio: defaultSplitRatio(primary, secondary, space, sparseInterview),
-  };
-}
-
 export function resolvePersonalDraftOpen(input: {
   readonly projectID: string;
   readonly userID: string;
@@ -424,38 +253,6 @@ export function resolvePersonalDraftOpen(input: {
     draft: input.stage ? { ...base, stage: input.stage } : base,
     keepPrimaryIntact,
   };
-}
-
-const keepOther = (a: SplitPaneSlot | null, b: SplitPaneSlot | null, ex: SplitPaneSlot) =>
-  a && a !== ex ? a : b && b !== ex ? b : null;
-const placeSplit = (slot: SplitPaneSlot, keep: SplitPaneSlot | null, side: "left" | "right") =>
-  side === "left"
-    ? { companion: keep, desiredLeft: slot, desiredRight: keep }
-    : { companion: keep, desiredLeft: keep ?? slot, desiredRight: keep ? slot : null };
-
-export function planSplitDrop(layout: SplitLayout, slot: SplitPaneSlot, side: "left" | "right") {
-  if (slot === "chat") {
-    const keep = keepOther(layout.primary, layout.secondary, "chat");
-    return { companion: keep, desiredLeft: "chat" as const, desiredRight: keep };
-  }
-  if (!layout.split) {
-    const cur = layout.primary;
-    if (!cur || cur === slot) return { companion: null, desiredLeft: slot, desiredRight: null };
-    return cur === "chat"
-      ? { companion: "chat" as const, desiredLeft: "chat" as const, desiredRight: slot }
-      : placeSplit(slot, cur, side);
-  }
-  if (layout.primary === "chat" && slot === layout.secondary)
-    return {
-      companion: "chat" as const,
-      desiredLeft: "chat" as const,
-      desiredRight: layout.secondary,
-    };
-  const keep =
-    side === "left"
-      ? keepOther(layout.secondary, layout.primary, slot)
-      : keepOther(layout.primary, layout.secondary, slot);
-  return placeSplit(slot, keep, side);
 }
 
 export async function resolveLocalConnectContext(input: {
@@ -535,12 +332,11 @@ const spaceDef = (
   icon: IconName,
   keys: readonly [TranslationKey, TranslationKey, TranslationKey, TranslationKey],
   opts: {
-    drag?: DockDragPayload;
     showInDock?: boolean;
     isActive: (s: DesktopShellContextValue) => boolean;
     isAvailable: (s: DesktopShellContextValue) => boolean;
     isVisible?: (s: DesktopShellContextValue) => boolean;
-    open: (s: DesktopShellContextValue, beside: boolean) => void;
+    open: (s: DesktopShellContextValue) => void;
   },
 ) => ({
   id,
@@ -580,12 +376,11 @@ export const DESKTOP_SPACES = [
       "desktop.paletteKeywordsSystem",
     ],
     {
-      drag: { kind: "system" },
       isActive: (s) => s.windowState.desktopSpace() === "system",
       isVisible: (s) => s.permissions.canDevelopProject() || s.permissions.canManageProject(),
       isAvailable: (s) =>
         hasProject(s) && (s.permissions.canDevelopProject() || s.permissions.canManageProject()),
-      open: (s, b) => s.nav.openSystemSpace(b),
+      open: (s) => s.nav.openSystemSpace(),
     },
   ),
   spaceDef(
@@ -600,10 +395,9 @@ export const DESKTOP_SPACES = [
       "desktop.paletteKeywordsWiki",
     ],
     {
-      drag: { kind: "wiki" },
       isActive: (s) => s.windowState.desktopSpace() === "knowledge",
       isAvailable: hasProject,
-      open: (s, b) => s.nav.openWikiSpace(b),
+      open: (s) => s.nav.openWikiSpace(),
     },
   ),
   spaceDef(
@@ -618,11 +412,10 @@ export const DESKTOP_SPACES = [
       "desktop.paletteKeywordsIde",
     ],
     {
-      drag: { kind: "ide" },
-      isActive: (s) => s.windowState.hasPane("ide"),
+      isActive: (s) => s.windowState.desktopSpace() === "ide",
       isVisible: (s) => s.permissions.canDevelopProject(),
       isAvailable: (s) => hasProject(s) && s.permissions.canDevelopProject(),
-      open: (s, b) => void s.commands.space.openPersonalIDE(b),
+      open: (s) => void s.commands.space.openPersonalIDE(),
     },
   ),
   spaceDef(
@@ -638,10 +431,9 @@ export const DESKTOP_SPACES = [
     ],
     {
       showInDock: false,
-      drag: { kind: "preview" },
-      isActive: (s) => s.windowState.hasPane("preview"),
+      isActive: (s) => s.windowState.desktopSpace() === "preview",
       isAvailable: (s) => hasProject(s) && Boolean(s.commands.space.mainPreviewTarget()),
-      open: (s, b) => void s.commands.space.openLiveApp(b),
+      open: (s) => void s.commands.space.openLiveApp(),
     },
   ),
 ] as const;

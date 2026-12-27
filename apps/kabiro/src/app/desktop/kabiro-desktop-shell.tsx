@@ -59,7 +59,6 @@ function KeyboardShortcutsDialog(props: { open: () => boolean; onClose: () => vo
     [t("desktop.shortcutNewManualTicket"), ["N"]],
     [t("desktop.shortcutMoveBoardCards"), ["J", "K"]],
     [t("desktop.shortcutOpenFocusedCard"), ["Enter"]],
-    [t("desktop.shortcutOpenBeside"), ["⌥", t("desktop.keyClick")]],
     [t("desktop.shortcutToggleBuildPlan"), ["Shift", "Tab"]],
     [t("desktop.shortcutResetSplit"), [t("desktop.keyDoubleClickDivider")]],
     ...(s.permissions.canDevelopProject()
@@ -295,7 +294,7 @@ export function KabiroDesktopShell(props: {
   for (const sp of DESKTOP_SPACES)
     bind(
       sp.chordKey,
-      () => sp.isAvailable(s) && sp.open(s, false),
+      () => sp.isAvailable(s) && sp.open(s),
       false,
       () => navEnabled() && gChordActive(),
     );

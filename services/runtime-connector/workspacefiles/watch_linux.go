@@ -14,12 +14,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const (
-	maxWatchDirectories = 2048
-	watchQueue          = 64
-	watchMask           = unix.IN_CREATE | unix.IN_MODIFY | unix.IN_CLOSE_WRITE | unix.IN_DELETE |
-		unix.IN_MOVED_FROM | unix.IN_MOVED_TO | unix.IN_MOVE_SELF | unix.IN_DELETE_SELF
-)
+const watchMask = unix.IN_CREATE | unix.IN_MODIFY | unix.IN_CLOSE_WRITE | unix.IN_DELETE |
+	unix.IN_MOVED_FROM | unix.IN_MOVED_TO | unix.IN_MOVE_SELF | unix.IN_DELETE_SELF
 
 type Change struct {
 	Path string `json:"path"`
@@ -31,18 +27,14 @@ type sourceWatch struct {
 	file        *os.File
 	raw         syscall.RawConn
 	directories map[int]string
-	paths       map[string]int
 	changes     chan Change
 }
 
 func (s *Source) Watch(ctx context.Context) (<-chan Change, error) {
-	s.life.RLock()
-	if s.root == nil {
-		s.life.RUnlock()
+	if s.ctx.Err() != nil {
 		return nil, os.ErrClosed
 	}
 	s.watchers.Add(1)
-	s.life.RUnlock()
 	fd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
 	if err != nil {
 		s.watchers.Done()
@@ -55,7 +47,7 @@ func (s *Source) Watch(ctx context.Context) (<-chan Change, error) {
 		s.watchers.Done()
 		return nil, err
 	}
-	w := &sourceWatch{source: s, file: f, raw: raw, directories: map[int]string{}, paths: map[string]int{}, changes: make(chan Change, watchQueue)}
+	w := &sourceWatch{source: s, file: f, raw: raw, directories: map[int]string{}, changes: make(chan Change, 64)}
 	if err := w.addSubtree(ctx, "", false); err != nil {
 		_ = f.Close()
 		s.watchers.Done()
@@ -65,24 +57,16 @@ func (s *Source) Watch(ctx context.Context) (<-chan Change, error) {
 	return w.changes, nil
 }
 
-func (w *sourceWatch) inotifyAdd(target string) (wd int, err error) {
-	if cErr := w.raw.Control(func(fd uintptr) { wd, err = unix.InotifyAddWatch(int(fd), target, watchMask) }); cErr != nil {
-		return 0, cErr
-	}
-	return wd, err
-}
-
-func (w *sourceWatch) inotifyRm(wd int) {
+func (w *sourceWatch) rmWatch(wd int) {
 	_ = w.raw.Control(func(fd uintptr) { _, _ = unix.InotifyRmWatch(int(fd), uint32(wd)) })
+	delete(w.directories, wd)
 }
 
-func isIgnorableChildWatchError(err error) bool {
+func ignorableWatchErr(err error) bool {
 	return errors.Is(err, unix.ENOENT) || errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, ErrPath)
 }
 
 func (w *sourceWatch) addDirWatch(name string) error {
-	w.source.life.RLock()
-	defer w.source.life.RUnlock()
 	f, st, err := w.source.descriptor(name)
 	if err != nil {
 		return err
@@ -91,21 +75,24 @@ func (w *sourceWatch) addDirWatch(name string) error {
 	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
 		return unix.ENOTDIR
 	}
-	if _, exists := w.paths[name]; !exists && len(w.directories) >= maxWatchDirectories {
+	if len(w.directories) >= 2048 {
 		return ErrTooLarge
 	}
-	wd, err := w.inotifyAdd(fmt.Sprintf("/proc/self/fd/%d", f.Fd()))
+	var wd int
+	if cErr := w.raw.Control(func(fd uintptr) {
+		wd, err = unix.InotifyAddWatch(int(fd), fmt.Sprintf("/proc/self/fd/%d", f.Fd()), watchMask)
+	}); cErr != nil {
+		return cErr
+	}
 	if err != nil {
 		return err
 	}
-	if old, ok := w.directories[wd]; ok && old != name {
-		delete(w.paths, old)
+	for oldWd, dir := range w.directories {
+		if dir == name && oldWd != wd {
+			w.rmWatch(oldWd)
+		}
 	}
-	if oldWd, ok := w.paths[name]; ok && oldWd != wd {
-		w.inotifyRm(oldWd)
-		delete(w.directories, oldWd)
-	}
-	w.directories[wd], w.paths[name] = name, wd
+	w.directories[wd] = name
 	return nil
 }
 
@@ -126,7 +113,7 @@ func (w *sourceWatch) addSubtree(ctx context.Context, name string, emitAdded boo
 			continue
 		}
 		if entry.Kind == "directory" {
-			if err := w.addSubtree(ctx, child, emitAdded); err != nil && !isIgnorableChildWatchError(err) {
+			if err := w.addSubtree(ctx, child, emitAdded); err != nil && !ignorableWatchErr(err) {
 				return err
 			}
 		}
@@ -135,27 +122,6 @@ func (w *sourceWatch) addSubtree(ctx context.Context, name string, emitAdded boo
 		}
 	}
 	return nil
-}
-
-func (w *sourceWatch) forgetWatch(wd int) {
-	if dir, ok := w.directories[wd]; ok {
-		delete(w.directories, wd)
-		if w.paths[dir] == wd {
-			delete(w.paths, dir)
-		}
-	}
-}
-
-func (w *sourceWatch) removeSubtreeWatches(prefix string) {
-	if prefix == "" {
-		return
-	}
-	for wd, dir := range w.directories {
-		if dir == prefix || strings.HasPrefix(dir, prefix+"/") {
-			w.inotifyRm(wd)
-			w.forgetWatch(wd)
-		}
-	}
 }
 
 func (w *sourceWatch) emit(change Change) {
@@ -174,10 +140,8 @@ func (w *sourceWatch) emit(change Change) {
 
 func (w *sourceWatch) reconcile(ctx context.Context) bool {
 	for wd := range w.directories {
-		w.inotifyRm(wd)
+		w.rmWatch(wd)
 	}
-	clear(w.directories)
-	clear(w.paths)
 	err := w.addSubtree(ctx, "", false)
 	w.emit(Change{Kind: "resync"})
 	return err == nil
@@ -217,7 +181,7 @@ func (w *sourceWatch) run(ctx context.Context) {
 				continue
 			}
 			if mask&unix.IN_IGNORED != 0 {
-				w.forgetWatch(wd)
+				delete(w.directories, wd)
 				continue
 			}
 			dir, known := w.directories[wd]
@@ -243,22 +207,27 @@ func (w *sourceWatch) run(ctx context.Context) {
 					return
 				}
 			case mask&unix.IN_DELETE_SELF != 0:
-				if dir == "" {
-					if !w.reconcile(ctx) {
-						return
+				if dir == "" && !w.reconcile(ctx) {
+					return
+				}
+				for k, d := range w.directories {
+					if dir != "" && (d == dir || strings.HasPrefix(d, dir+"/")) {
+						w.rmWatch(k)
 					}
-				} else {
-					w.removeSubtreeWatches(dir)
 				}
 			case mask&unix.IN_ISDIR != 0 && mask&unix.IN_CREATE != 0:
-				if err := w.addSubtree(ctx, res, true); err != nil && !isIgnorableChildWatchError(err) {
+				if err := w.addSubtree(ctx, res, true); err != nil && !ignorableWatchErr(err) {
 					if ctx.Err() == nil {
 						w.emit(Change{Kind: "resync"})
 					}
 					return
 				}
 			case mask&unix.IN_ISDIR != 0 && mask&unix.IN_DELETE != 0:
-				w.removeSubtreeWatches(res)
+				for k, d := range w.directories {
+					if res != "" && (d == res || strings.HasPrefix(d, res+"/")) {
+						w.rmWatch(k)
+					}
+				}
 			}
 			w.emit(Change{Path: res, Kind: kind})
 		}

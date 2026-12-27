@@ -24,7 +24,7 @@ import { t } from "../i18n/client";
 import { isUuid, type KabiroRouteView } from "../navigation/params";
 import { optimisticSetProjectBackground } from "../realtime/planning-queries";
 import { KabiroReadProvider } from "../realtime/read-provider";
-import { createAsyncRead, createKeyedListProjection } from "../realtime/reads";
+import { createAsyncRead } from "../realtime/reads";
 import { notify } from "../ui/toast";
 import { createAssistantPresentation } from "./assistant-presentation";
 import { createComposerQueueStore } from "./companion-context";
@@ -171,7 +171,6 @@ function createInboxController(
     convTarget: boolean,
     signal: AbortSignal,
     reads: DesktopReads,
-    beside: boolean,
   ) => {
     if (convTarget) await reads.refreshConversation(item.projectId, item.ticketId ?? undefined);
     else if (item.target === "review") setInboxFeedbackID(item.targetId ?? undefined);
@@ -179,10 +178,9 @@ function createInboxController(
     if (signal.aborted) return;
     await revealInboxSource(inboxSourceSelector(item), signal);
     if (item.unread) await inbox.mark(item, "read");
-    if (beside && item.ticketId) core.windowState.openBeside("chat", "document");
   };
 
-  async function startInboxItem(item: InboxItem, beside = false) {
+  async function startInboxItem(item: InboxItem) {
     if (opening) return;
     opening = true;
     navAbort?.abort();
@@ -201,7 +199,7 @@ function createInboxController(
         if (ac.signal.aborted) return;
       }
       await routeInbox(item, convTarget, nav);
-      if (!ac.signal.aborted) await loadInbox(item, convTarget, ac.signal, reads, beside);
+      if (!ac.signal.aborted) await loadInbox(item, convTarget, ac.signal, reads);
     } catch (cause) {
       if (!ac.signal.aborted)
         core.setError(
@@ -388,21 +386,16 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
   const changes = () => primaryQueries.lifecycleQuery.data()?.changes ?? [];
   const attempts = () => primaryQueries.lifecycleQuery.data()?.attempts ?? [];
   const appPreviews = () => primaryQueries.lifecycleQuery.data()?.previews ?? [];
-  const activeTickets = createKeyedListProjection<Ticket>(
-    () => (planning.tickets() as Ticket[] | undefined)?.slice(0, planning.ticketLimit()) ?? [],
-  );
-  const retainedTickets = createKeyedListProjection<Ticket>(
-    () => (planning.history() as Ticket[] | undefined)?.slice(0, planning.historyLimit()) ?? [],
-  );
-  const projectsStore = createKeyedListProjection(() => planning.projects() ?? []);
-  const epicsStore = createKeyedListProjection(() => planning.epics() ?? []);
+  const scopedTickets = createMemo<Ticket[]>(() => [
+    ...((planning.tickets() as Ticket[] | undefined)?.slice(0, planning.ticketLimit()) ?? []),
+    ...((planning.history() as Ticket[] | undefined)?.slice(0, planning.historyLimit()) ?? []),
+  ]);
   const ticketList = createMemo(() => {
     const selected = detail()?.ticket;
     return [
       ...new Map(
         [
-          ...activeTickets,
-          ...retainedTickets,
+          ...scopedTickets(),
           ...((planning.prerequisiteTickets() as Ticket[] | undefined) ?? []),
           ...(selected ? [selected] : []),
         ].map((tk) => [tk.id, tk]),
@@ -444,10 +437,11 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     };
   };
   const lane = (tk: Ticket): BoardStage | "history" => ticketBoardStage(stageInput(tk));
-  const scopedTickets = createMemo(() => [...activeTickets, ...retainedTickets]);
   const boardPageLoading = () => planning.boardQuery.loading();
   const board = {
-    selectedProject: createMemo(() => projectsStore.find((p) => p.id === selectedProjectID())),
+    selectedProject: createMemo(() =>
+      (planning.projects() ?? []).find((p) => p.id === selectedProjectID()),
+    ),
     ticketList,
     ticketIndex,
     changeFor,
@@ -459,7 +453,7 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
           a.currentStaging === true &&
           !["stopped", "failed"].includes(a.state),
       ),
-    epicList: () => epicsStore,
+    epicList: () => planning.epics() ?? [],
     prerequisitesFor,
     dependencyCandidates(ticketID: string) {
       const edges = planning.dependencies() ?? [];
@@ -780,11 +774,10 @@ function buildDesktopContext(
       const routedView = routeViewToWorkspaceView(view);
       if (routedView) {
         core.panes.clearActive();
-        if (!untrack(() => core.windowState.hasPane("document")))
-          core.windowState.openStageTab(routedView);
+        core.windowState.showStage();
       } else if (view === "home" || view === "project") {
-        const primary = untrack(core.windowState.layoutState).primary;
-        if (primary !== "ide" && primary !== "preview") core.windowState.openStageBoard();
+        const active = untrack(core.panes.active)?.view;
+        if (active !== "ide" && active !== "preview") core.windowState.openStageBoard();
       }
     },
   );
@@ -816,8 +809,8 @@ function buildDesktopContext(
       allNeedsYou: createMemo<InboxItem[]>(() =>
         (inboxCtrl.inbox.view()?.items ?? []).filter((i) => i.needsAction && i.target !== "inputs"),
       ),
-      open: (item: InboxItem, beside = false) => inboxCtrl.startInboxItem(item, beside),
-      async openCrossProject(item: InboxItem, beside = false) {
+      open: (item: InboxItem, _beside?: boolean) => inboxCtrl.startInboxItem(item),
+      async openCrossProject(item: InboxItem, _beside?: boolean) {
         const pid = core.selectedProjectID();
         if (pid && item.projectId !== pid)
           core.setStore((s) => {
@@ -827,7 +820,7 @@ function buildDesktopContext(
               target: core.store.chatTarget,
             };
           });
-        await inboxCtrl.startInboxItem(item, beside);
+        await inboxCtrl.startInboxItem(item);
       },
     },
     nav,

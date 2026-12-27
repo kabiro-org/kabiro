@@ -56,13 +56,7 @@
     &:hover:not(:disabled, [aria-disabled="true"], [role="menuitem"], .translate-none) {
       translate: 0 -1px;
       scale: var(--glass-lift-scale);
-      &:not(
-        .lane-add-ticket,
-        .primary-button,
-        .danger-button,
-        .stage-drop-pill,
-        [data-active="true"]
-      ) {
+      &:not(.lane-add-ticket, .primary-button, .danger-button, [data-active="true"]) {
         border-color: var(--glass-border-strong);
         box-shadow: var(--shadow-control-hover);
         background-image: var(--glass-sheen-hover);

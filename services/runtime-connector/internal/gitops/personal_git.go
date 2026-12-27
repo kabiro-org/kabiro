@@ -54,11 +54,9 @@ type PersonalGitCommit struct {
 }
 
 type PorcelainStatus struct {
-	Head   string
-	Branch string
-	Ahead  int
-	Behind int
-	Files  []PersonalGitFile
+	Head, Branch  string
+	Ahead, Behind int
+	Files         []PersonalGitFile
 }
 
 type personalGitStatus struct {
@@ -103,25 +101,19 @@ func ReadPorcelainStatus(ctx context.Context, workspace string) (PorcelainStatus
 	invalid := errors.New("Git status is too large or invalid")
 	entries := strings.Split(raw, "\x00")
 	for i := 0; i < len(entries); i++ {
-		entry := entries[i]
-		if entry == "" {
+		e := entries[i]
+		if e == "" {
 			continue
 		}
-		if strings.HasPrefix(entry, "# ") {
-			if oid, ok := strings.CutPrefix(entry, "# branch.oid "); ok {
-				if oid != "(initial)" {
-					status.Head = oid
-				}
-			} else if branch, ok := strings.CutPrefix(entry, "# branch.head "); ok && branch != "(detached)" {
-				status.Branch = branch
-			} else if ab, ok := strings.CutPrefix(entry, "# branch.ab "); ok {
+		if strings.HasPrefix(e, "# ") {
+			if oid, ok := strings.CutPrefix(e, "# branch.oid "); ok && oid != "(initial)" {
+				status.Head = oid
+			} else if br, ok := strings.CutPrefix(e, "# branch.head "); ok && br != "(detached)" {
+				status.Branch = br
+			} else if ab, ok := strings.CutPrefix(e, "# branch.ab "); ok {
 				if parts := strings.Fields(ab); len(parts) == 2 {
-					if ahead, err := strconv.Atoi(strings.TrimPrefix(parts[0], "+")); err == nil && ahead > 0 {
-						status.Ahead = ahead
-					}
-					if behind, err := strconv.Atoi(strings.TrimPrefix(parts[1], "-")); err == nil && behind > 0 {
-						status.Behind = behind
-					}
+					status.Ahead, _ = strconv.Atoi(strings.TrimPrefix(parts[0], "+"))
+					status.Behind, _ = strconv.Atoi(strings.TrimPrefix(parts[1], "-"))
 				}
 			}
 			continue
@@ -129,22 +121,22 @@ func ReadPorcelainStatus(ctx context.Context, workspace string) (PorcelainStatus
 		if len(status.Files) >= 1000 {
 			return status, invalid
 		}
-		switch entry[0] {
+		switch e[0] {
 		case '1', '2', 'u':
-			n := map[byte]int{'1': 9, '2': 10, 'u': 11}[entry[0]]
-			parts := strings.SplitN(entry, " ", n)
+			n := map[byte]int{'1': 9, '2': 10, 'u': 11}[e[0]]
+			parts := strings.SplitN(e, " ", n)
 			if len(parts) != n || len(parts[1]) != 2 || parts[n-1] == "" {
 				return status, invalid
 			}
 			status.Files = append(status.Files, PersonalGitFile{Path: parts[n-1], Status: strings.ReplaceAll(parts[1], ".", " ")})
-			if entry[0] == '2' {
+			if e[0] == '2' {
 				i++
 			}
 		case '?':
-			if len(entry) < 3 || entry[1] != ' ' {
+			if len(e) < 3 || e[1] != ' ' {
 				return status, invalid
 			}
-			status.Files = append(status.Files, PersonalGitFile{Path: entry[2:], Status: "??"})
+			status.Files = append(status.Files, PersonalGitFile{Path: e[2:], Status: "??"})
 		case '!':
 		default:
 			return status, invalid
@@ -176,10 +168,9 @@ func runPersonalGit(ctx context.Context, workspace string, args ...string) (stri
 }
 
 func ValidGitBranchName(branch string) bool {
-	if branch == "" || branch == "@" || strings.HasPrefix(branch, "-") ||
-		strings.HasPrefix(branch, "/") || strings.HasSuffix(branch, "/") || strings.HasSuffix(branch, ".") ||
-		strings.Contains(branch, "//") || strings.Contains(branch, "..") || strings.Contains(branch, "@{") ||
-		strings.ContainsAny(branch, " ~^:?*[\\") {
+	if branch == "" || branch == "@" || strings.HasPrefix(branch, "-") || strings.HasPrefix(branch, "/") ||
+		strings.HasSuffix(branch, "/") || strings.HasSuffix(branch, ".") || strings.Contains(branch, "//") ||
+		strings.Contains(branch, "..") || strings.Contains(branch, "@{") || strings.ContainsAny(branch, " ~^:?*[\\") {
 		return false
 	}
 	for i := range len(branch) {
@@ -220,17 +211,12 @@ func collectRequestPaths(p string, paths []string) ([]string, bool) {
 	return out, true
 }
 
-func hasStagedChanges(files []PersonalGitFile) bool {
-	return slices.ContainsFunc(files, func(f PersonalGitFile) bool { return len(f.Status) == 2 && f.Status[0] != ' ' && f.Status[0] != '?' })
-}
-
 func isUntracked(files []PersonalGitFile, p string) bool {
 	return slices.ContainsFunc(files, func(f PersonalGitFile) bool { return f.Path == p && f.Status == "??" })
 }
 
 func parseNameStatusZ(raw string, limit int, includeOldPath bool) []PersonalGitFile {
-	files := []PersonalGitFile{}
-	parts := strings.Split(raw, "\x00")
+	files, parts := []PersonalGitFile{}, strings.Split(raw, "\x00")
 	for i := 0; i+1 < len(parts) && len(files) < limit; {
 		if parts[i] == "" {
 			i++
@@ -242,11 +228,9 @@ func parseNameStatusZ(raw string, limit int, includeOldPath bool) []PersonalGitF
 			if includeOldPath {
 				entry.OldPath = parts[i+1]
 			}
-			files = append(files, entry)
-			i += 3
+			files, i = append(files, entry), i+3
 		} else {
-			files = append(files, PersonalGitFile{Path: parts[i+1], Status: letter + " "})
-			i += 2
+			files, i = append(files, PersonalGitFile{Path: parts[i+1], Status: letter + " "}), i+2
 		}
 	}
 	return files
@@ -257,58 +241,39 @@ func enrichPersonalGitStatus(ctx context.Context, workspace string, status *pers
 	wg.Go(func() {
 		if raw, err := runPersonalGit(ctx, workspace, "for-each-ref", "--format=%(refname:short)", "refs/heads"); err == nil {
 			for line := range strings.SplitSeq(strings.TrimSpace(raw), "\n") {
-				if len(status.Branches) >= 500 {
-					break
-				}
-				if name := strings.TrimSpace(line); name != "" {
+				if name := strings.TrimSpace(line); name != "" && len(status.Branches) < 500 {
 					status.Branches = append(status.Branches, name)
 				}
 			}
 		}
 	})
 	wg.Go(func() {
-		if raw, err := runPersonalGit(ctx, workspace, "log", "-n", "25", "--topo-order", "--format=%H%x1f%P%x1f%D%x1f%s%x1f%an%x1f%cr"); err == nil {
-			for line := range strings.SplitSeq(strings.TrimSpace(raw), "\n") {
-				parts := strings.SplitN(line, "\x1f", 6)
-				if len(parts) != 6 || !protocol.ValidCommitSHA(parts[0]) {
-					continue
-				}
-				var parents []string
-				for p := range strings.FieldsSeq(parts[1]) {
-					if len(parents) >= 16 {
-						break
-					}
-					if protocol.ValidCommitSHA(p) {
-						parents = append(parents, p)
-					}
-				}
-				var refs []string
-				for r := range strings.SplitSeq(parts[2], ",") {
-					if len(refs) >= 16 {
-						break
-					}
-					if clean := strings.TrimSpace(r); clean != "" {
-						refs = append(refs, clean)
-					}
-				}
-				status.Commits = append(status.Commits, PersonalGitCommit{
-					SHA:          parts[0],
-					Parents:      parents,
-					Refs:         refs,
-					Subject:      parts[3],
-					Author:       parts[4],
-					RelativeDate: parts[5],
-				})
+		raw, err := runPersonalGit(ctx, workspace, "log", "-n", "25", "--topo-order", "--format=%H%x1f%P%x1f%D%x1f%s%x1f%an%x1f%cr")
+		if err != nil {
+			return
+		}
+		for line := range strings.SplitSeq(strings.TrimSpace(raw), "\n") {
+			parts := strings.SplitN(line, "\x1f", 6)
+			if len(parts) != 6 || !protocol.ValidCommitSHA(parts[0]) {
+				continue
 			}
+			var parents, refs []string
+			for p := range strings.FieldsSeq(parts[1]) {
+				if protocol.ValidCommitSHA(p) && len(parents) < 16 {
+					parents = append(parents, p)
+				}
+			}
+			for r := range strings.SplitSeq(parts[2], ",") {
+				if clean := strings.TrimSpace(r); clean != "" && len(refs) < 16 {
+					refs = append(refs, clean)
+				}
+			}
+			status.Commits = append(status.Commits, PersonalGitCommit{SHA: parts[0], Parents: parents, Refs: refs, Subject: parts[3], Author: parts[4], RelativeDate: parts[5]})
 		}
 	})
 	wg.Go(func() {
-		if raw, err := runPersonalGit(ctx, workspace, "stash", "list", "--format=%gd"); err == nil {
-			for line := range strings.SplitSeq(strings.TrimSpace(raw), "\n") {
-				if strings.TrimSpace(line) != "" {
-					status.StashCount++
-				}
-			}
+		if raw, err := runPersonalGit(ctx, workspace, "stash", "list", "--format=%gd"); err == nil && strings.TrimSpace(raw) != "" {
+			status.StashCount = strings.Count(strings.TrimSpace(raw), "\n") + 1
 		}
 	})
 	if protocol.ValidCommitSHA(baseSha) {
@@ -321,10 +286,7 @@ func enrichPersonalGitStatus(ctx context.Context, workspace string, status *pers
 	wg.Wait()
 }
 
-func marshalJSONString(v any) (string, error) {
-	b, err := json.Marshal(v)
-	return string(b), err
-}
+func marshalJSONString(v any) (string, error) { b, err := json.Marshal(v); return string(b), err }
 
 func PersonalGit(ctx context.Context, assignment protocol.Assignment, message protocol.Message) (string, error) {
 	if !protocol.UUIDPattern.MatchString(message.OperationID) {
@@ -363,17 +325,14 @@ func PersonalGit(ctx context.Context, assignment protocol.Assignment, message pr
 			return "", errors.New("Invalid Git revision")
 		}
 		parent := ""
-		if pRaw, pErr := git("rev-parse", "--verify", input.Ref+"^"); pErr == nil {
-			if pSha := strings.TrimSpace(pRaw); protocol.ValidCommitSHA(pSha) {
-				parent = pSha
-			}
+		if pRaw, pErr := git("rev-parse", "--verify", input.Ref+"^"); pErr == nil && protocol.ValidCommitSHA(strings.TrimSpace(pRaw)) {
+			parent = strings.TrimSpace(pRaw)
 		}
-		raw, treeErr := git("diff-tree", "-m", "--first-parent", "-M", "--no-commit-id", "--name-status", "-r", "--root", "-z", input.Ref)
-		if treeErr != nil {
-			return "", treeErr
+		raw, err := git("diff-tree", "-m", "--first-parent", "-M", "--no-commit-id", "--name-status", "-r", "--root", "-z", input.Ref)
+		if err != nil {
+			return "", err
 		}
-		files := parseNameStatusZ(raw, 500, true)
-		return marshalJSONString(map[string]any{"sha": input.Ref, "parent": parent, "files": files})
+		return marshalJSONString(map[string]any{"sha": input.Ref, "parent": parent, "files": parseNameStatusZ(raw, 500, true)})
 	case "show":
 		if !validGitRelativePath(input.Path) {
 			return "", errors.New("Select one Project file to inspect")
@@ -450,11 +409,11 @@ func PersonalGit(ctx context.Context, assignment protocol.Assignment, message pr
 			return "", errors.New("Select one Project file to discard")
 		}
 		var untracked, tracked []string
-		for _, target := range targets {
-			if isUntracked(status.Files, target) {
-				untracked = append(untracked, target)
+		for _, t := range targets {
+			if isUntracked(status.Files, t) {
+				untracked = append(untracked, t)
 			} else {
-				tracked = append(tracked, target)
+				tracked = append(tracked, t)
 			}
 		}
 		if len(untracked) > 0 {
@@ -471,7 +430,7 @@ func PersonalGit(ctx context.Context, assignment protocol.Assignment, message pr
 		if !headMatches {
 			return "", errors.New("Workspace HEAD changed. Refresh Git status before switching branches")
 		}
-		if input.TargetBranch == "" || !ValidGitBranchName(input.TargetBranch) {
+		if !ValidGitBranchName(input.TargetBranch) {
 			return "", errors.New("Invalid branch name")
 		}
 		if input.Action == "branch-create" {
@@ -497,8 +456,8 @@ func PersonalGit(ctx context.Context, assignment protocol.Assignment, message pr
 			if len(status.Files) == 0 && !input.Amend {
 				return "", errors.New("There are no saved changes to commit")
 			}
-			// Auto-stage working changes for normal commits when nothing is staged; never silently stage WIP files on --amend.
-			if !input.Amend && len(status.Files) > 0 && !hasStagedChanges(status.Files) {
+			hasStaged := slices.ContainsFunc(status.Files, func(f PersonalGitFile) bool { return len(f.Status) == 2 && f.Status[0] != ' ' && f.Status[0] != '?' })
+			if !input.Amend && len(status.Files) > 0 && !hasStaged {
 				if _, err := git("add", "-A", "--", "."); err != nil {
 					return "", err
 				}

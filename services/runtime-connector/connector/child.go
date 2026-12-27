@@ -38,30 +38,12 @@ const (
 	actorMaxOperationBytes = 4 << 20
 	actorMaxSSHMessage     = 1 << 20
 	actorMaxWSMessage      = 12 << 20
-	actorMaxSSHSessions    = 8
-	actorMaxSSHTCPConns    = 64
 	actorMaxHeaderBytes    = 64 << 10
 )
 
 var (
-	actorWSUpgrader = websocket.Upgrader{
-		CheckOrigin:       func(*http.Request) bool { return true },
-		EnableCompression: true,
-	}
-	localTransport  = &http.Transport{
-		Proxy:                 nil,
-		DialContext:           (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		ResponseHeaderTimeout: 0,
-		MaxIdleConns:          64,
-		IdleConnTimeout:       60 * time.Second,
-	}
-	localHealthClient = &http.Client{
-		Timeout:   2 * time.Second,
-		Transport: localTransport,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	localTransport    = &http.Transport{DialContext: (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext, MaxIdleConns: 64, IdleConnTimeout: 60 * time.Second}
+	localHealthClient = &http.Client{Timeout: 2 * time.Second, Transport: localTransport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 )
 
 type actorServer struct {
@@ -82,9 +64,8 @@ type actorServer struct {
 	sshTCPSem  chan struct{}
 	sshActive  atomic.Int32
 	termMu     sync.Mutex
-
-	subMu sync.Mutex
-	subs  map[chan protocol.Message]struct{}
+	subMu      sync.Mutex
+	subs       map[chan protocol.Message]struct{}
 }
 
 func NewActorHandler(ctx context.Context, a protocol.Assignment, token string) (http.Handler, func()) {
@@ -95,22 +76,17 @@ func NewActorHandler(ctx context.Context, a protocol.Assignment, token string) (
 
 func newActorServer(ctx context.Context, a protocol.Assignment, token string) *actorServer {
 	s := &actorServer{
-		ctx:        ctx,
-		assignment: a,
-		token:      token,
-		lazyFlight: map[string]chan struct{}{},
-		lazyReady:  map[string]bool{},
-		sshExecSem: make(chan struct{}, actorMaxSSHSessions),
-		sshTCPSem:  make(chan struct{}, actorMaxSSHTCPConns),
-		subs:       map[chan protocol.Message]struct{}{},
+		ctx: ctx, assignment: a, token: token,
+		lazyFlight: map[string]chan struct{}{}, lazyReady: map[string]bool{},
+		sshExecSem: make(chan struct{}, 8), sshTCPSem: make(chan struct{}, 64),
+		subs: map[chan protocol.Message]struct{}{},
 	}
 	s.readyPhase.Store("starting")
 	s.readyErr.Store("")
-	emit := s.broadcast
 	s.procs = processes.NewManager(ctx, a)
-	s.procs.Connect(emit)
+	s.procs.Connect(s.broadcast)
 	if ch, ok := a.Channel("ide"); ok && ch.Kind == "ide" {
-		s.terminals = terminal.NewManager(ctx, a, func(protocol.Message) { s.publishTerminalState() })
+		s.terminals = terminal.NewManager(ctx, a, func(protocol.Message) { s.publishTerminalState(0) })
 		s.languages = language.NewManager(ctx, a)
 	}
 	return s
@@ -121,40 +97,30 @@ func (s *actorServer) terminalObservation() (protocol.Message, bool) {
 	if s.terminals == nil && sshCount == 0 {
 		return protocol.Message{}, false
 	}
-	var msg protocol.Message
+	zero := 0
+	msg := protocol.Message{Type: "terminal-state", TerminalCount: &zero, TerminalBusy: &zero}
 	if s.terminals != nil {
 		msg = s.terminals.Observation()
-	} else {
-		zero := 0
-		msg = protocol.Message{Type: "terminal-state", TerminalCount: &zero, TerminalBusy: &zero}
 	}
 	if sshCount > 0 {
-		count := sshCount
-		busy := sshCount
+		c, b := sshCount, sshCount
 		if msg.TerminalCount != nil {
-			count += *msg.TerminalCount
+			c += *msg.TerminalCount
 		}
 		if msg.TerminalBusy != nil {
-			busy += *msg.TerminalBusy
+			b += *msg.TerminalBusy
 		}
-		msg.TerminalCount = &count
-		msg.TerminalBusy = &busy
+		msg.TerminalCount, msg.TerminalBusy = &c, &b
 	}
 	return msg, true
 }
 
-func (s *actorServer) publishTerminalState() {
+func (s *actorServer) publishTerminalState(sshDelta int32) {
 	s.termMu.Lock()
 	defer s.termMu.Unlock()
-	if msg, ok := s.terminalObservation(); ok {
-		s.broadcast(msg)
+	if sshDelta != 0 {
+		s.sshActive.Add(sshDelta)
 	}
-}
-
-func (s *actorServer) notifySSHActivity(delta int32) {
-	s.termMu.Lock()
-	defer s.termMu.Unlock()
-	s.sshActive.Add(delta)
 	if msg, ok := s.terminalObservation(); ok {
 		s.broadcast(msg)
 	}
@@ -169,23 +135,18 @@ func (s *actorServer) broadcast(msg protocol.Message) {
 	isOutput := msg.Type == "process-output"
 	s.subMu.Lock()
 	for ch := range s.subs {
-		if isOutput {
-			select {
-			case ch <- msg:
-			default:
-			}
-			continue
-		}
 		select {
 		case ch <- msg:
 		default:
-			select {
-			case <-ch:
-			default:
-			}
-			select {
-			case ch <- msg:
-			default:
+			if !isOutput {
+				select {
+				case <-ch:
+				default:
+				}
+				select {
+				case ch <- msg:
+				default:
+				}
 			}
 		}
 	}
@@ -212,23 +173,8 @@ func (s *actorServer) close() {
 	}
 }
 
-func (s *actorServer) authorized(r *http.Request) bool {
-	if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+s.token)) != 1 {
-		return false
-	}
-	return r.Header.Get("X-Kabiro-Attempt-ID") == s.assignment.RuntimeAttemptID
-}
-
 func hasUnsafePath(p string) bool {
-	if strings.ContainsAny(p, "\\\r\n\x00") {
-		return true
-	}
-	for seg := range strings.SplitSeq(p, "/") {
-		if seg == ".." {
-			return true
-		}
-	}
-	return false
+	return strings.ContainsAny(p, "\\\r\n\x00") || slices.Contains(strings.Split(p, "/"), "..")
 }
 
 func (s *actorServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -240,7 +186,8 @@ func (s *actorServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	if !s.authorized(r) {
+	if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+s.token)) != 1 ||
+		r.Header.Get("X-Kabiro-Attempt-ID") != s.assignment.RuntimeAttemptID {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -254,7 +201,11 @@ func (s *actorServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && r.URL.Path == "/operation":
 		s.serveOperation(w, r)
 	case strings.HasPrefix(r.URL.Path, "/source"):
-		s.serveSource(w, r)
+		if h := s.assignment.NativeSource(); h != nil {
+			http.StripPrefix("/source", h).ServeHTTP(w, r)
+		} else {
+			http.Error(w, "source channel unavailable", http.StatusNotFound)
+		}
 	case strings.HasPrefix(r.URL.Path, "/channel/"):
 		s.serveChannel(w, r)
 	case strings.HasPrefix(r.URL.Path, "/ws/terminal/"):
@@ -264,11 +215,11 @@ func (s *actorServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.terminals.ServeWebSocket(w, r, strings.TrimPrefix(r.URL.Path, "/ws/terminal/"))
 	case strings.HasPrefix(r.URL.Path, "/ws/language/"):
+		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/ws/language/"), "/")
 		if s.languages == nil {
 			http.Error(w, "language tools unavailable", http.StatusForbidden)
 			return
 		}
-		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/ws/language/"), "/")
 		if len(parts) != 2 {
 			http.Error(w, "invalid language path", http.StatusBadRequest)
 			return
@@ -296,49 +247,32 @@ func (s *actorServer) serveEvents(w http.ResponseWriter, r *http.Request) {
 
 	writeSSE := func(msg protocol.Message) error {
 		b, err := json.Marshal(msg)
-		if err != nil {
-			return err
+		if err == nil {
+			_, err = fmt.Fprintf(w, "data: %s\n\n", b)
 		}
-		if _, err = fmt.Fprintf(w, "data: %s\n\n", b); err != nil {
-			return err
+		if err == nil {
+			flusher.Flush()
 		}
-		flusher.Flush()
-		return nil
+		return err
 	}
 
 	ch := make(chan protocol.Message, 512)
-	procMsgs := s.procs.Snapshot(func() {
-		s.subMu.Lock()
-		s.subs[ch] = struct{}{}
-		s.subMu.Unlock()
-	})
-	defer func() {
-		s.subMu.Lock()
-		delete(s.subs, ch)
-		s.subMu.Unlock()
-	}()
+	procMsgs := s.procs.Snapshot(func() { s.subMu.Lock(); s.subs[ch] = struct{}{}; s.subMu.Unlock() })
+	defer func() { s.subMu.Lock(); delete(s.subs, ch); s.subMu.Unlock() }()
 
-	if writeSSE(protocol.Message{
-		Type:       "hello",
-		AttemptID:  s.assignment.RuntimeAttemptID,
-		Generation: s.assignment.Generation,
-		Channels:   s.assignment.Channels,
-	}) != nil {
-		return
-	}
+	initMsgs := []protocol.Message{{Type: "hello", AttemptID: s.assignment.RuntimeAttemptID, Generation: s.assignment.Generation, Channels: s.assignment.Channels}}
 	if phase, _ := s.readyPhase.Load().(string); phase != "" && phase != "starting" {
 		errText, _ := s.readyErr.Load().(string)
-		if writeSSE(protocol.Message{Type: "status", Phase: phase, Error: errText}) != nil {
-			return
-		}
+		initMsgs = append(initMsgs, protocol.Message{Type: "status", Phase: phase, Error: errText})
 	}
-	for _, m := range procMsgs {
+	initMsgs = append(initMsgs, procMsgs...)
+	if msg, ok := s.terminalObservation(); ok {
+		initMsgs = append(initMsgs, msg)
+	}
+	for _, m := range initMsgs {
 		if writeSSE(m) != nil {
 			return
 		}
-	}
-	if msg, ok := s.terminalObservation(); ok && writeSSE(msg) != nil {
-		return
 	}
 
 	ticker := time.NewTicker(15 * time.Second)
@@ -365,41 +299,22 @@ func (s *actorServer) serveEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *actorServer) serveSource(w http.ResponseWriter, r *http.Request) {
-	handler := s.assignment.NativeSource()
-	if handler == nil {
-		http.Error(w, "source channel unavailable", http.StatusNotFound)
-		return
-	}
-	http.StripPrefix("/source", handler).ServeHTTP(w, r)
-}
-
-func stripInternalHeaders(h http.Header) {
-	h.Del("Authorization")
-	for k := range h {
-		lk := strings.ToLower(k)
-		if strings.HasPrefix(lk, "ate-") || strings.HasPrefix(lk, "x-kabiro-") {
-			h.Del(k)
-		}
-	}
-}
-
 func (s *actorServer) authorizeAgentHeader(h http.Header) {
-	for _, proc := range s.assignment.Processes {
-		if proc.Name == "agent" {
-			if pw := proc.Env["OPENCODE_PASSWORD"]; pw != "" {
-				h.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("opencode:"+pw)))
-			}
-			return
-		}
+	if proc, ok := s.assignment.Process("agent"); ok && proc.Env["OPENCODE_PASSWORD"] != "" {
+		h.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("opencode:"+proc.Env["OPENCODE_PASSWORD"])))
+	}
+}
+
+func (s *actorServer) applyChannelAuth(dst http.Header, ch protocol.Channel, appAuth string) {
+	if ch.Name == "agent" {
+		s.authorizeAgentHeader(dst)
+	} else if ch.Kind == "app" && appAuth != "" && !strings.ContainsAny(appAuth, "\r\n\x00") {
+		dst.Set("Authorization", appAuth)
 	}
 }
 
 func (s *actorServer) ensureLazyChannel(ctx context.Context, ch protocol.Channel) error {
-	needsLazy := ch.Name == "agent" || slices.ContainsFunc(s.assignment.Processes, func(p protocol.Process) bool {
-		return p.Name == ch.Name && !p.ShouldAutoStart()
-	})
-	if !needsLazy {
+	if ch.Name != "agent" && !slices.ContainsFunc(s.assignment.Processes, func(p protocol.Process) bool { return p.Name == ch.Name && !p.ShouldAutoStart() }) {
 		return nil
 	}
 	s.lazyMu.Lock()
@@ -443,8 +358,7 @@ func (s *actorServer) ensureLazyChannel(ctx context.Context, ch protocol.Channel
 }
 
 func (s *actorServer) serveChannel(w http.ResponseWriter, r *http.Request) {
-	rest := strings.TrimPrefix(r.URL.Path, "/channel/")
-	name, subPath, _ := strings.Cut(rest, "/")
+	name, subPath, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/channel/"), "/")
 	ch, ok := s.assignment.Channel(name)
 	if !ok || ch.Target == "" {
 		http.Error(w, "unknown channel", http.StatusNotFound)
@@ -459,32 +373,21 @@ func (s *actorServer) serveChannel(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid channel target", http.StatusBadGateway)
 		return
 	}
-	targetPath := "/" + subPath
+	targetPath, appAuth := "/"+subPath, r.Header.Get("X-Kabiro-App-Authorization")
 	if websocket.IsWebSocketUpgrade(r) {
-		s.proxyChannelWS(w, r, ch, target, targetPath)
+		s.proxyChannelWS(w, r, ch, target, targetPath, appAuth)
 		return
 	}
-	appAuth := ""
-	if ch.Kind == "app" {
-		appAuth = r.Header.Get("X-Kabiro-App-Authorization")
-	}
-	fwdHost := r.Header.Get("X-Forwarded-Host")
-	fwdProto := r.Header.Get("X-Forwarded-Proto")
-	fwdPrefix := r.Header.Get("X-Forwarded-Prefix")
-	rp := &httputil.ReverseProxy{
+	fwdHost, fwdProto, fwdPrefix := r.Header.Get("X-Forwarded-Host"), r.Header.Get("X-Forwarded-Proto"), r.Header.Get("X-Forwarded-Prefix")
+	(&httputil.ReverseProxy{
 		Transport:     localTransport,
 		FlushInterval: -1,
 		Rewrite: func(pr *httputil.ProxyRequest) {
-			pr.Out.URL.Scheme = target.Scheme
-			pr.Out.URL.Host = target.Host
-			pr.Out.URL.Path = targetPath
-			pr.Out.URL.RawPath = ""
-			pr.Out.URL.RawQuery = r.URL.RawQuery
+			pr.Out.URL.Scheme, pr.Out.URL.Host, pr.Out.URL.Path, pr.Out.URL.RawPath, pr.Out.URL.RawQuery = target.Scheme, target.Host, targetPath, "", r.URL.RawQuery
+			pr.Out.Host = target.Host
 			if fwdHost != "" && !strings.ContainsAny(fwdHost, " \t\r\n/\\@") {
 				pr.Out.Host = fwdHost
 				pr.Out.Header.Set("X-Forwarded-Host", fwdHost)
-			} else {
-				pr.Out.Host = target.Host
 			}
 			if fwdProto == "http" || fwdProto == "https" {
 				pr.Out.Header.Set("X-Forwarded-Proto", fwdProto)
@@ -492,46 +395,34 @@ func (s *actorServer) serveChannel(w http.ResponseWriter, r *http.Request) {
 			if fwdPrefix != "" && !strings.ContainsAny(fwdPrefix, "\r\n\x00") {
 				pr.Out.Header.Set("X-Forwarded-Prefix", fwdPrefix)
 			}
-			stripInternalHeaders(pr.Out.Header)
-			if ch.Name == "agent" {
-				s.authorizeAgentHeader(pr.Out.Header)
-			} else if appAuth != "" && !strings.ContainsAny(appAuth, "\r\n\x00") {
-				pr.Out.Header.Set("Authorization", appAuth)
+			pr.Out.Header.Del("Authorization")
+			for k := range pr.Out.Header {
+				if lk := strings.ToLower(k); strings.HasPrefix(lk, "ate-") || strings.HasPrefix(lk, "x-kabiro-") {
+					pr.Out.Header.Del(k)
+				}
 			}
+			s.applyChannelAuth(pr.Out.Header, ch, appAuth)
 		},
 		ErrorHandler: func(rw http.ResponseWriter, _ *http.Request, _ error) {
 			http.Error(rw, "channel unavailable", http.StatusBadGateway)
 		},
-	}
-	rp.ServeHTTP(w, r)
+	}).ServeHTTP(w, r)
 }
 
-func (s *actorServer) proxyChannelWS(w http.ResponseWriter, r *http.Request, ch protocol.Channel, target *url.URL, targetPath string) {
+func (s *actorServer) proxyChannelWS(w http.ResponseWriter, r *http.Request, ch protocol.Channel, target *url.URL, targetPath, appAuth string) {
 	u := *target
-	if u.Scheme == "https" {
-		u.Scheme = "wss"
-	} else {
-		u.Scheme = "ws"
-	}
-	u.Path, u.RawQuery = targetPath, r.URL.RawQuery
+	u.Scheme, u.Path, u.RawQuery = strings.Replace(u.Scheme, "http", "ws", 1), targetPath, r.URL.RawQuery
 	headers := http.Header{}
 	for _, k := range []string{"Cookie", "Origin", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Prefix"} {
 		if v := r.Header.Get(k); v != "" {
 			headers.Set(k, v)
 		}
 	}
-	if ch.Name == "agent" {
-		s.authorizeAgentHeader(headers)
-	} else if ch.Kind == "app" {
-		if appAuth := r.Header.Get("X-Kabiro-App-Authorization"); appAuth != "" && !strings.ContainsAny(appAuth, "\r\n\x00") {
-			headers.Set("Authorization", appAuth)
-		}
-	}
+	s.applyChannelAuth(headers, ch, appAuth)
 	if protos := websocket.Subprotocols(r); len(protos) > 0 {
 		headers.Set("Sec-WebSocket-Protocol", strings.Join(protos, ", "))
 	}
-	dialer := websocket.Dialer{HandshakeTimeout: 10 * time.Second, EnableCompression: true}
-	upConn, resp, err := dialer.DialContext(r.Context(), u.String(), headers)
+	upConn, resp, err := (&websocket.Dialer{HandshakeTimeout: 10 * time.Second, EnableCompression: true}).DialContext(r.Context(), u.String(), headers)
 	if resp != nil && resp.Body != nil {
 		_ = resp.Body.Close()
 	}
@@ -541,10 +432,7 @@ func (s *actorServer) proxyChannelWS(w http.ResponseWriter, r *http.Request, ch 
 	}
 	defer upConn.Close()
 	_ = upConn.SetCompressionLevel(flate.BestSpeed)
-	up := websocket.Upgrader{
-		CheckOrigin:       func(*http.Request) bool { return true },
-		EnableCompression: true,
-	}
+	up := protocol.WSUpgrader
 	if sp := upConn.Subprotocol(); sp != "" {
 		up.Subprotocols = []string{sp}
 	}
@@ -556,28 +444,7 @@ func (s *actorServer) proxyChannelWS(w http.ResponseWriter, r *http.Request, ch 
 	_ = downConn.SetCompressionLevel(flate.BestSpeed)
 	upConn.SetReadLimit(actorMaxWSMessage)
 	downConn.SetReadLimit(actorMaxWSMessage)
-	pipeWS(downConn, upConn)
-}
-
-func pipeWS(a, b *websocket.Conn) {
-	copyDir := func(dst, src *websocket.Conn) {
-		for {
-			mt, data, err := src.ReadMessage()
-			if err != nil {
-				_ = dst.Close()
-				return
-			}
-			_ = dst.SetWriteDeadline(time.Now().Add(actorWSWriteTimeout))
-			if dst.WriteMessage(mt, data) != nil {
-				_ = dst.Close()
-				return
-			}
-		}
-	}
-	var wg sync.WaitGroup
-	wg.Go(func() { copyDir(a, b) })
-	copyDir(b, a)
-	wg.Wait()
+	protocol.PipeWS(downConn, upConn, actorWSWriteTimeout)
 }
 
 func (s *actorServer) serveOperation(w http.ResponseWriter, r *http.Request) {
@@ -586,16 +453,34 @@ func (s *actorServer) serveOperation(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid operation payload", http.StatusBadRequest)
 		return
 	}
-	resp := s.executeOperation(r.Context(), msg)
-	w.Header().Set("Content-Type", "application/json")
+	var resp protocol.Message
+	switch msg.Action {
+	case "workspace-git", "skills-install", "git-prepare-commit", "git-prepare-integration", "git-push", "browser-inspection":
+		if !isReadOnlySourceOperation(msg) {
+			s.gitWriteMu.Lock()
+			defer s.gitWriteMu.Unlock()
+		}
+		resp = handleSourceOperation(r.Context(), s.assignment, msg)
+	case "process-start", "process-stop", "process-restart":
+		resp = protocol.Message{Type: "operation-response", OperationID: msg.OperationID, Action: msg.Action, Error: protocol.ErrorText(s.procs.Action(msg.Process, msg.Action))}
+	case "terminal-close":
+		errText := "terminal unavailable"
+		if s.terminals != nil {
+			errText = protocol.ErrorText(s.terminals.Close(msg.TerminalID))
+		}
+		resp = protocol.Message{Type: "operation-response", OperationID: msg.OperationID, Action: msg.Action, Error: errText}
+	default:
+		resp = protocol.Message{Type: "operation-response", OperationID: msg.OperationID, Action: msg.Action, Error: "unsupported operation"}
+	}
 	encoded, err := json.Marshal(resp)
 	if err != nil {
 		return
 	}
+	w.Header().Set("Content-Type", "application/json")
 	if len(encoded) >= 1024 && strings.Contains(strings.ToLower(r.Header.Get("Accept-Encoding")), "gzip") {
-		w.Header().Set("Vary", "Accept-Encoding")
-		w.Header().Set("Content-Encoding", "gzip")
 		if gz, gErr := gzip.NewWriterLevel(w, gzip.BestSpeed); gErr == nil {
+			w.Header().Set("Vary", "Accept-Encoding")
+			w.Header().Set("Content-Encoding", "gzip")
 			_, _ = gz.Write(encoded)
 			_ = gz.Close()
 			return
@@ -604,63 +489,32 @@ func (s *actorServer) serveOperation(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(encoded)
 }
 
-func (s *actorServer) executeOperation(ctx context.Context, msg protocol.Message) protocol.Message {
-	switch msg.Action {
-	case "workspace-git", "skills-install", "git-prepare-commit", "git-prepare-integration", "git-push", "browser-inspection":
-		if !isReadOnlySourceOperation(msg) {
-			s.gitWriteMu.Lock()
-			defer s.gitWriteMu.Unlock()
-		}
-		return handleSourceOperation(ctx, s.assignment, msg)
-	case "process-start", "process-stop", "process-restart":
-		return protocol.Message{
-			Type:        "operation-response",
-			OperationID: msg.OperationID,
-			Action:      msg.Action,
-			Error:       protocol.ErrorText(s.procs.Action(msg.Process, msg.Action)),
-		}
-	case "terminal-close":
-		if s.terminals == nil {
-			return protocol.Message{Type: "operation-response", OperationID: msg.OperationID, Action: msg.Action, Error: "terminal unavailable"}
-		}
-		return protocol.Message{Type: "operation-response", OperationID: msg.OperationID, Action: msg.Action, Error: protocol.ErrorText(s.terminals.Close(msg.TerminalID))}
-	default:
-		return protocol.Message{Type: "operation-response", OperationID: msg.OperationID, Action: msg.Action, Error: "unsupported operation"}
-	}
-}
-
 func (s *actorServer) probeChannelReady(ctx context.Context, ch protocol.Channel, timeout time.Duration) error {
 	u, err := url.Parse(ch.Target)
 	if err != nil || u.Host == "" {
 		return errors.New("invalid target")
 	}
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
+	for deadline := time.Now().Add(timeout); time.Now().Before(deadline); {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if ch.HealthPath != "" {
 			hp := *u
 			hp.Path = ch.HealthPath
-			req, rErr := http.NewRequestWithContext(ctx, http.MethodGet, hp.String(), nil)
-			if rErr == nil {
+			if req, rErr := http.NewRequestWithContext(ctx, http.MethodGet, hp.String(), nil); rErr == nil {
 				if ch.Name == "agent" || ch.Kind == "agent" {
 					s.authorizeAgentHeader(req.Header)
 				}
-				resp, dErr := localHealthClient.Do(req)
-				if dErr == nil {
+				if resp, dErr := localHealthClient.Do(req); dErr == nil {
 					_ = resp.Body.Close()
 					if resp.StatusCode >= 200 && resp.StatusCode < 400 {
 						return nil
 					}
 				}
 			}
-		} else {
-			c, dErr := net.DialTimeout("tcp", u.Host, 200*time.Millisecond)
-			if dErr == nil {
-				_ = c.Close()
-				return nil
-			}
+		} else if c, dErr := net.DialTimeout("tcp", u.Host, 200*time.Millisecond); dErr == nil {
+			_ = c.Close()
+			return nil
 		}
 		select {
 		case <-ctx.Done():
@@ -672,35 +526,23 @@ func (s *actorServer) probeChannelReady(ctx context.Context, ch protocol.Channel
 }
 
 func notifyKabiroReady(ctx context.Context, controlURL, token, attemptID, actorUID, listenURL string) {
-	if controlURL == "" {
-		return
-	}
 	u, err := controlHTTPOrigin(controlURL)
-	if err != nil {
+	if controlURL == "" || err != nil {
 		return
 	}
 	u.Path = "/internal/runtime-ready"
 	var tlsCfg *tls.Config
 	if caFile := os.Getenv("KABIRO_CONNECTOR_CA_FILE"); caFile != "" {
 		if pemBytes, rErr := os.ReadFile(caFile); rErr == nil {
-			pool := x509.NewCertPool()
-			if pool.AppendCertsFromPEM(pemBytes) {
+			if pool := x509.NewCertPool(); pool.AppendCertsFromPEM(pemBytes) {
 				tlsCfg = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool}
 			}
 		}
 	}
 	tr := &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: tlsCfg}
 	defer tr.CloseIdleConnections()
-	client := &http.Client{
-		Timeout:       10 * time.Second,
-		Transport:     tr,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	payload, _ := json.Marshal(map[string]string{
-		"runtimeAttemptId": attemptID,
-		"actorUid":         actorUID,
-		"listenUrl":        listenURL,
-	})
+	client := &http.Client{Timeout: 10 * time.Second, Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	payload, _ := json.Marshal(map[string]string{"runtimeAttemptId": attemptID, "actorUid": actorUID, "listenUrl": listenURL})
 	for attempt := range 12 {
 		if ctx.Err() != nil {
 			return
@@ -708,43 +550,21 @@ func notifyKabiroReady(ctx context.Context, controlURL, token, attemptID, actorU
 		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(payload))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+token)
-		resp, err := client.Do(req)
-		if err == nil {
+		if resp, err := client.Do(req); err == nil {
 			_ = resp.Body.Close()
 			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 				return
 			}
 		}
-		delay := min(time.Duration(100<<min(attempt, 5))*time.Millisecond, 3*time.Second)
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(delay):
+		case <-time.After(min(time.Duration(100<<min(attempt, 5))*time.Millisecond, 3*time.Second)):
 		}
 	}
 }
 
-func watchClockJumpWake(ctx context.Context, onWake func()) {
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-	lastWall := time.Now().Round(0)
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case now := <-ticker.C:
-			wall := now.Round(0)
-			if wall.Sub(lastWall) >= 2*time.Second {
-				onWake()
-			}
-			lastWall = wall
-		}
-	}
-}
-
-type swappableHandler struct {
-	target atomic.Pointer[http.Handler]
-}
+type swappableHandler struct{ target atomic.Pointer[http.Handler] }
 
 func (s *swappableHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h := s.target.Load(); h != nil {
@@ -779,24 +599,19 @@ func runConnector(ctx context.Context, a protocol.Assignment, token string, list
 	if a.NativeSource() != nil {
 		notify()
 	}
-
-	if err := runPreparation(ctx, a, preparation); err != nil {
-		srv.setPhase("failed", err.Error())
-		return err
-	}
-	if err := srv.procs.StartAll(); err != nil {
-		srv.setPhase("failed", err.Error())
-		return err
-	}
-	if err := srv.waitChannelsReady(ctx); err != nil {
-		srv.setPhase("failed", err.Error())
-		return err
+	for _, step := range []func() error{
+		func() error { return runPreparation(ctx, a, preparation) },
+		srv.procs.StartAll,
+		func() error { return srv.waitChannelsReady(ctx) },
+	} {
+		if err := step(); err != nil {
+			srv.setPhase("failed", err.Error())
+			return err
+		}
 	}
 	srv.procs.Supervise()
 	srv.setPhase("ready", "")
 	notify()
-
-	go watchClockJumpWake(ctx, notify)
 
 	select {
 	case <-ctx.Done():
@@ -816,21 +631,16 @@ func runConnector(ctx context.Context, a protocol.Assignment, token string, list
 
 func (s *actorServer) waitChannelsReady(ctx context.Context) error {
 	a, procs := s.assignment, s.procs
-	// Dev workspaces (IDE) NEVER block Source/IDE or crash PID 1 on broken user App health.
 	if slices.ContainsFunc(a.Channels, func(c protocol.Channel) bool { return c.Kind == "ide" }) {
 		return nil
 	}
-	deadline := time.Now().Add(180 * time.Second)
-	for {
+	for deadline := time.Now().Add(180 * time.Second); ; {
 		if err := procs.StartupFailure(a); err != nil {
 			return err
 		}
 		allReady := true
 		for _, ch := range a.Channels {
-			if ch.Target == "" || ch.Kind == "agent" {
-				continue
-			}
-			if slices.ContainsFunc(a.Processes, func(p protocol.Process) bool { return p.Name == ch.Name && !p.ShouldAutoStart() }) {
+			if ch.Target == "" || ch.Kind == "agent" || slices.ContainsFunc(a.Processes, func(p protocol.Process) bool { return p.Name == ch.Name && !p.ShouldAutoStart() }) {
 				continue
 			}
 			if s.probeChannelReady(ctx, ch, 250*time.Millisecond) != nil {

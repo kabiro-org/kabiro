@@ -35,7 +35,7 @@ func TestProcessLifecycleSupervisionDiagnosticsAndOutput(t *testing.T) {
 
 	// Wait failure policy + idle stop generation retirement.
 	for _, tc := range []struct {
-		proc                         string
+		proc                    string
 		dev, intentional, fatal bool
 	}{{"app", false, false, false}, {"ide", false, false, true}, {"agent", true, false, false}, {"ide", false, true, false}} {
 		a := testutil.ValidAssignment()

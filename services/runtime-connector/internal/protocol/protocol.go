@@ -1,26 +1,12 @@
 package protocol
 
 import (
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"io"
 )
 
 const MaxMessageBytes = 1 << 20
-
-func RandomHex(byteLength int) (string, error) {
-	raw := make([]byte, byteLength)
-	if _, err := rand.Read(raw); err != nil {
-		return "", err
-	}
-	const hexDigits = "0123456789abcdef"
-	out := make([]byte, len(raw)*2)
-	for i, b := range raw {
-		out[i*2], out[i*2+1] = hexDigits[b>>4], hexDigits[b&0x0f]
-	}
-	return string(out), nil
-}
 
 func DecodeStrictJSON[T any](r io.Reader) (T, error) {
 	var zero, value T

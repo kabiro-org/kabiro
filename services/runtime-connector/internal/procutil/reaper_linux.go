@@ -33,34 +33,30 @@ func StartPID1ZombieReaper(ctx context.Context) {
 			case <-ch:
 			case <-ticker.C:
 			}
-			seen = reapAgedPID1Zombies(seen)
+			entries, err := os.ReadDir("/proc")
+			if err != nil {
+				continue
+			}
+			next := map[int]string{}
+			for _, e := range entries {
+				pid, err := strconv.Atoi(e.Name())
+				if !e.IsDir() || err != nil || pid <= 1 {
+					continue
+				}
+				state, ppid, startTime, ok := readProcStatSummary(filepath.Join("/proc", e.Name(), "stat"))
+				if !ok || state != 'Z' || ppid != 1 {
+					continue
+				}
+				if seen[pid] == startTime {
+					var ws unix.WaitStatus
+					_, _ = unix.Wait4(pid, &ws, unix.WNOHANG, nil)
+				} else {
+					next[pid] = startTime
+				}
+			}
+			seen = next
 		}
 	}()
-}
-
-func reapAgedPID1Zombies(prev map[int]string) map[int]string {
-	entries, err := os.ReadDir("/proc")
-	if err != nil {
-		return prev
-	}
-	next := map[int]string{}
-	for _, entry := range entries {
-		pid, err := strconv.Atoi(entry.Name())
-		if !entry.IsDir() || err != nil || pid <= 1 {
-			continue
-		}
-		state, ppid, startTime, ok := readProcStatSummary(filepath.Join("/proc", entry.Name(), "stat"))
-		if !ok || state != 'Z' || ppid != 1 {
-			continue
-		}
-		if prev[pid] == startTime {
-			var ws unix.WaitStatus
-			_, _ = unix.Wait4(pid, &ws, unix.WNOHANG, nil)
-		} else {
-			next[pid] = startTime
-		}
-	}
-	return next
 }
 
 func readProcStatSummary(p string) (byte, int, string, bool) {

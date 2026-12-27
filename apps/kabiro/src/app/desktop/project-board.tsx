@@ -137,7 +137,7 @@ export function ProjectBoard(props: { visible?: boolean }) {
           needsYouItems={s.inbox
             .allNeedsYou()
             .filter((i) => !s.selectedProjectID() || i.projectId === s.selectedProjectID())}
-          onOpenInboxItem={(item, beside) => void s.inbox.open(item, beside)}
+          onOpenInboxItem={(item) => void s.inbox.open(item)}
           canMoveToStage={canMoveToStage}
           onMoveToStage={moveToStage}
           epicID={s.planning.selectedEpicID()}

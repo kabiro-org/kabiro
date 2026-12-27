@@ -23,17 +23,17 @@ var (
 )
 
 func ValidRepositoryURL(value string) bool {
-	parsed, err := url.Parse(value)
-	if err != nil || parsed.User != nil || strings.ContainsAny(value, "\r\n\x00") {
+	u, err := url.Parse(value)
+	if err != nil || u.User != nil || strings.ContainsAny(value, "\r\n\x00") {
 		return false
 	}
-	switch parsed.Scheme {
+	switch u.Scheme {
 	case "https":
-		return parsed.Host != ""
+		return u.Host != ""
 	case "file":
-		return parsed.Host == "" && filepath.IsAbs(parsed.Path)
+		return u.Host == "" && filepath.IsAbs(u.Path)
 	case "http":
-		return PrivateHost(parsed.Hostname())
+		return PrivateHost(u.Hostname())
 	default:
 		return false
 	}
@@ -56,24 +56,20 @@ type Assignment struct {
 	RuntimeAttemptID   string            `json:"runtimeAttemptId"`
 	Generation         uint64            `json:"generation"`
 	WorkspaceFolder    string            `json:"workspaceFolder"`
-	CheckoutFolder     string            `json:"checkoutFolder,omitempty"`
 	RepositoryURL      string            `json:"repositoryUrl"`
-	RepositoryIdentity string            `json:"repositoryIdentity"`
 	Revision           string            `json:"revision"`
-	ActorTemplatePath  string            `json:"actorTemplatePath"`
 	ControlURL         string            `json:"controlUrl"`
 	Channels           []Channel         `json:"channels"`
 	Processes          []Process         `json:"processes"`
-	ConnectorStateDir  string            `json:"connectorStateDir,omitempty"`
 	EnvironmentVersion *uint64           `json:"environmentVersion,omitempty"`
 	RuntimeEnvironment map[string]string `json:"-"`
 	nativeActorUID     string
 	nativeSource       http.Handler
 }
 
-func (a Assignment) NativeActorUID() string         { return a.nativeActorUID }
-func (a *Assignment) SetNativeActorUID(u string)    { a.nativeActorUID = u }
-func (a Assignment) NativeSource() http.Handler     { return a.nativeSource }
+func (a Assignment) NativeActorUID() string          { return a.nativeActorUID }
+func (a *Assignment) SetNativeActorUID(u string)     { a.nativeActorUID = u }
+func (a Assignment) NativeSource() http.Handler      { return a.nativeSource }
 func (a *Assignment) SetNativeSource(h http.Handler) { a.nativeSource = h }
 
 type Channel struct {
@@ -100,17 +96,8 @@ func (a Assignment) Validate() error {
 	if !filepath.IsAbs(a.WorkspaceFolder) || filepath.Clean(a.WorkspaceFolder) != a.WorkspaceFolder {
 		return errors.New("workspace folder must be a clean absolute path")
 	}
-	if a.CheckoutFolder != "" {
-		rel, err := filepath.Rel(a.CheckoutFolder, a.WorkspaceFolder)
-		if !filepath.IsAbs(a.CheckoutFolder) || filepath.Clean(a.CheckoutFolder) != a.CheckoutFolder || err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return errors.New("checkout folder must be a clean absolute ancestor of the workspace folder")
-		}
-	}
 	if !ValidRepositoryURL(a.RepositoryURL) {
 		return errors.New("repository URL must use HTTPS, file, or a private Kabiro endpoint without credentials")
-	}
-	if filepath.IsAbs(a.ActorTemplatePath) || filepath.Clean(a.ActorTemplatePath) != a.ActorTemplatePath || strings.HasPrefix(a.ActorTemplatePath, "..") {
-		return errors.New("Project ActorTemplate path must stay within the workspace")
 	}
 	ctrl, err := url.Parse(a.ControlURL)
 	if err != nil || (ctrl.Scheme != "http" && ctrl.Scheme != "https") || ctrl.Host == "" || ctrl.User != nil || (ctrl.Scheme == "http" && !PrivateHost(ctrl.Hostname())) {

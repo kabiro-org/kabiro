@@ -7,14 +7,9 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
-	"io"
 	"math/big"
 	"net"
-	"net/http"
 	"net/http/httptest"
-	"os"
-	"os/exec"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -52,16 +47,6 @@ func AwaitSig(t testing.TB, ch <-chan struct{}, d time.Duration, msg string) {
 	}
 }
 
-func AwaitErr(t testing.TB, ch <-chan error, d time.Duration, msg string) {
-	t.Helper()
-	select {
-	case err := <-ch:
-		Must(t, err)
-	case <-time.After(d):
-		t.Fatal(msg)
-	}
-}
-
 func WaitUntil(t testing.TB, timeout, interval time.Duration, cond func() bool, msg string) {
 	t.Helper()
 	for deadline := time.Now().Add(timeout); ; time.Sleep(interval) {
@@ -72,48 +57,16 @@ func WaitUntil(t testing.TB, timeout, interval time.Duration, cond func() bool, 
 	}
 }
 
-func WaitForMessage(t testing.TB, messages <-chan protocol.Message, accept func(protocol.Message) bool) protocol.Message {
-	t.Helper()
-	timer := time.NewTimer(5 * time.Second)
-	defer timer.Stop()
-	for {
-		select {
-		case msg := <-messages:
-			if accept(msg) {
-				return msg
-			}
-		case <-timer.C:
-			t.Fatal("timed out waiting for Connector message")
-		}
-	}
-}
-
-type RoundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f RoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
 func ValidAssignment() protocol.Assignment {
 	return protocol.Assignment{
 		Version: protocol.AssignmentVersion, RuntimeAttemptID: "runtime-test", Generation: 1,
 		WorkspaceFolder: "/workspace/outer", RepositoryURL: "file:///kabiro/source/project.bundle",
-		RepositoryIdentity: "20e65e28-8bad-4c05-a063-3b629808d549", Revision: "main",
-		ActorTemplatePath: ".devcontainer/devcontainer.json", ControlURL: "https://kabiro.example.test/internal/runtime-ready",
+		Revision: "main", ControlURL: "https://kabiro.example.test/internal/runtime-ready",
 		Channels: []protocol.Channel{{Name: "app", Kind: "app", Target: "http://127.0.0.1:4300", HealthPath: "/health"}},
 	}
 }
 
 func WSURL(srv *httptest.Server) string { return "ws" + strings.TrimPrefix(srv.URL, "http") }
-
-func StatusServer(t testing.TB, status int) *httptest.Server {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
-	t.Cleanup(srv.Close)
-	return srv
-}
-
-func CertPEM(cert *x509.Certificate) []byte {
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})
-}
 
 func SelfSignedCert(t testing.TB, cn string, forServer bool) ([]byte, *ecdsa.PrivateKey, []byte) {
 	t.Helper()
@@ -132,47 +85,4 @@ func SelfSignedCert(t testing.TB, cn string, forServer bool) ([]byte, *ecdsa.Pri
 	der, err := x509.CreateCertificate(rand.Reader, cert, cert, &key.PublicKey, key)
 	Must(t, err)
 	return der, key, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-}
-
-func StartCONNECTProxy(t testing.TB, targetAddr string) *httptest.Server {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodConnect || r.Header.Get("Authorization") != "" {
-			w.WriteHeader(http.StatusForbidden)
-			return
-		}
-		upstream, err := net.Dial("tcp", targetAddr)
-		if err != nil {
-			return
-		}
-		defer upstream.Close()
-		client, _, err := w.(http.Hijacker).Hijack()
-		if err != nil {
-			return
-		}
-		defer client.Close()
-		_, _ = io.WriteString(client, "HTTP/1.1 200 Connection Established\r\n\r\n")
-		done := make(chan struct{})
-		go func() { _, _ = io.Copy(upstream, client); close(done) }()
-		_, _ = io.Copy(client, upstream)
-		client.Close()
-		<-done
-	}))
-	t.Cleanup(srv.Close)
-	return srv
-}
-
-func RunTestSubprocess(t testing.TB, testName string, dropKeys []string, extraEnv ...string) {
-	t.Helper()
-	cmd := exec.Command(os.Args[0], "-test.run=^"+testName+"$")
-	for _, entry := range os.Environ() {
-		name, _, _ := strings.Cut(entry, "=")
-		if !strings.Contains(strings.ToLower(name), "proxy") && !slices.Contains(dropKeys, name) {
-			cmd.Env = append(cmd.Env, entry)
-		}
-	}
-	cmd.Env = append(cmd.Env, extraEnv...)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%s subprocess: %v\n%s", testName, err, out)
-	}
 }

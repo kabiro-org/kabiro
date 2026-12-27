@@ -13,13 +13,10 @@ type Change struct {
 }
 
 func (s *Source) Watch(ctx context.Context) (<-chan Change, error) {
-	s.life.RLock()
-	if s.root == nil {
-		s.life.RUnlock()
+	if s.ctx.Err() != nil {
 		return nil, os.ErrClosed
 	}
 	s.watchers.Add(1)
-	s.life.RUnlock()
 	ch := make(chan Change)
 	go func() {
 		defer s.watchers.Done()

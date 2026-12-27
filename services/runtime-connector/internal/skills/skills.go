@@ -70,9 +70,7 @@ func installSkillsToRoot(data, root string) error {
 		if err != nil {
 			return fmt.Errorf("read admitted skill manifest: %w", err)
 		}
-		var saved struct {
-			Digest string `json:"digest"`
-		}
+		var saved struct{ Digest string }
 		if json.Unmarshal(savedRaw, &saved) != nil || saved.Digest != manifest.Digest {
 			return errors.New("runtime is already bound to another admitted skill set")
 		}
@@ -80,7 +78,6 @@ func installSkillsToRoot(data, root string) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-
 	tempDir, err := os.MkdirTemp(filepath.Dir(root), filepath.Base(root)+".pending-")
 	if err != nil {
 		return err
@@ -91,14 +88,6 @@ func installSkillsToRoot(data, root string) error {
 			_ = os.RemoveAll(tempDir)
 		}
 	}()
-	writeExcl := func(p string, b []byte, mode fs.FileMode) error {
-		f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
-		if err != nil {
-			return err
-		}
-		_, wErr := f.Write(b)
-		return errors.Join(wErr, f.Close())
-	}
 	for i, f := range manifest.Files {
 		target := filepath.Join(tempDir, filepath.FromSlash(f.Path))
 		mode := fs.FileMode(0o644)
@@ -108,11 +97,11 @@ func installSkillsToRoot(data, root string) error {
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return err
 		}
-		if err := writeExcl(target, decoded[i], mode); err != nil {
+		if err := os.WriteFile(target, decoded[i], mode); err != nil {
 			return err
 		}
 	}
-	if err := writeExcl(filepath.Join(tempDir, ".manifest.json"), []byte(data), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(tempDir, ".manifest.json"), []byte(data), 0o644); err != nil {
 		return err
 	}
 	if err := os.Rename(tempDir, root); err != nil {

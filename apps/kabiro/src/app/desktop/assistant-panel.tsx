@@ -7,9 +7,8 @@ import { ticketReference } from "../../planning/projects/contracts";
 import { createChangeEffect } from "../../shared/change-effect";
 import { type TranslationKey, t } from "../i18n/client";
 import { Button } from "../ui/button";
-import { NotificationBadge } from "../ui/feedback";
 import { Icon, type IconName } from "../ui/icon";
-import { HEADER_TRIGGER_CHEVRON_CLASS, Menu, MenuContent, MenuItem, MenuTrigger } from "../ui/menu";
+import { Menu, MenuContent, MenuItem, MenuTrigger } from "../ui/menu";
 import { WindowChromeBar, WindowControlCluster } from "../ui/workspace-chrome";
 import { interviewReplyLabel, resolveChatHeaderIdentity } from "./assistant-presentation";
 import { AssistantThread } from "./assistant-thread";
@@ -24,6 +23,7 @@ import {
 import {
   CompanionActivityBanner,
   CompanionComposer,
+  CompanionSwitcherTrigger,
   CompanionThreadSwitcher,
   enqueueOrchestratorMessage,
   interviewQuestionPlaceholder,
@@ -219,36 +219,19 @@ function CompanionSidebarHeader(p: {
             runningBuilds={p.runningBuilds()}
             coding={p.coding}
             trigger={
-              <>
-                {headerIdentity().ref && (
-                  <span class="chat-header-back-ref flex-none font-mono text-xs text-river-deep">
-                    {headerIdentity().ref}
-                  </span>
-                )}
-                <span class="chat-header-title-stack flex min-w-0 flex-1 flex-col">
-                  <strong class="chat-header-title min-w-0 truncate text-sm font-semibold leading-tight text-ink">
-                    {headerIdentity().title}
-                  </strong>
-                  {(runningTicketStatus() ?? headerIdentity().subtitle) && (
-                    <span
-                      class={[
-                        "chat-header-subtitle truncate text-xs leading-tight text-ink-muted",
-                        runningTicketStatus()
-                          ? "text-shimmer"
-                          : headerIdentity().subtitleMono
-                            ? "font-mono"
-                            : "",
-                      ]}
-                    >
-                      {runningTicketStatus() ?? headerIdentity().subtitle}
-                    </span>
-                  )}
-                </span>
-                <NotificationBadge count={s.inbox.allNeedsYou().length} />
-                <span class={HEADER_TRIGGER_CHEVRON_CLASS} aria-hidden="true">
-                  <Icon name="chevron" />
-                </span>
-              </>
+              <CompanionSwitcherTrigger
+                refCode={headerIdentity().ref}
+                title={headerIdentity().title}
+                subtitle={runningTicketStatus() ?? headerIdentity().subtitle}
+                subtitleClass={
+                  runningTicketStatus()
+                    ? "text-shimmer"
+                    : headerIdentity().subtitleMono
+                      ? "font-mono"
+                      : undefined
+                }
+                badgeCount={s.inbox.allNeedsYou().length}
+              />
             }
           />
           {crossReturn() && (
@@ -378,7 +361,7 @@ export function AssistantPanel(p: {
     () =>
       Boolean(
         s.permissions.canDevelopProject() &&
-          (s.windowState.hasPane("ide") ||
+          (s.windowState.desktopSpace() === "ide" ||
             (s.windowState.agentOpen() && s.store.chatTarget.kind === "coding")),
       ),
   );
@@ -447,8 +430,12 @@ export function AssistantPanel(p: {
   );
 
   const turnBusy = () => (isBuild() ? s.presentation.agentTurnBusy() : s.assistantPending());
-  const stopShownAt = createMemo<number>((prev = 0) =>
-    isBuild() && s.presentation.agentTurnBusy() ? prev || Date.now() : 0,
+  let stopShownAt = 0;
+  createChangeEffect(
+    () => isBuild() && s.presentation.agentTurnBusy(),
+    (busy) => {
+      stopShownAt = busy ? Date.now() : 0;
+    },
   );
   const isStartBuild = () => isBuild() && !s.presentation.canPromptBuild();
   const showForm = () =>
@@ -517,13 +504,13 @@ export function AssistantPanel(p: {
   };
   const onStop = () => {
     if (!isBuild()) return void s.commands.conversation.stopProjectTurn();
-    if (Date.now() - stopShownAt() >= 350) void s.commands.coding.stopAgent();
+    if (Date.now() - stopShownAt >= 350) void s.commands.coding.stopAgent();
   };
   const onClose = () =>
     p.onCloseWindow
       ? p.onCloseWindow()
       : s.windowState.narrowViewport()
-        ? s.windowState.setNarrowSplitPane("primary")
+        ? s.windowState.setNarrowPane("stage")
         : s.windowState.closeChat();
   const composerDisabled = () =>
     isBuild()

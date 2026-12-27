@@ -3,16 +3,25 @@ import { and, asc, count, desc, eq, inArray, sql as query } from "drizzle-orm";
 import type { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
+import { getLibraryItemIn } from "#db/library-item";
 import { monitoringHook, monitoringIncident, project } from "#db/schema";
 import { defaultInputInstructions, type MonitoringView, monitoringSave } from "#domain/monitoring";
-import { projectAuthorityIn } from "../../platform/access/authority";
+import { resolveScopedChoice } from "#domain/schema-primitives";
+import type { MCPAssignment } from "#domain/skills-and-mcp";
+import { projectAccessIn, projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { createKeyedQueue } from "../../shared/singleflight";
-import { ACTIVE_INCIDENT_STATES, inputAssignmentsIn, monitoringAuthorityIn } from "./authority";
+import {
+  createMCPLibrary,
+  filterAllowedTools,
+  parseCurrentMCPDefinition,
+  toMCPConnection,
+} from "../mcp/library-service";
 import { mergeObservedOtelTopology, type OtelServiceTopologyDelta, parseOtlpTraces } from "./otel";
 import { type MonitoringSignal, monitoringDigest } from "./payload";
 import { createMonitoringRateLimiter, type MonitoringRateLimiter } from "./rate-limit";
 
+type Database = ReturnType<typeof createDatabase>;
 export type MonitoringControllerOptions = { rateLimiter?: MonitoringRateLimiter };
 export type AuthenticatedHookPreview = {
   readonly projectId: string;
@@ -21,104 +30,170 @@ export type AuthenticatedHookPreview = {
   readonly sourceAssignments: typeof monitoringHook.$inferSelect.sourceAssignments;
 };
 
+export const ACTIVE_INCIDENT_STATES = ["queued", "diagnosing"] as const;
 const ZERO_DIGEST = "0".repeat(64);
 const matchesDigest = (expectedHex: string, presented: string) =>
   timingSafeEqual(Buffer.from(expectedHex, "hex"), Buffer.from(monitoringDigest(presented), "hex"));
-const monitoringScopes = (projectId: string, scopes: readonly ("inbox" | "system" | "inputs")[]) =>
-  scopes.map((scope) => ({ projectId, scope }));
+export const monitoringScopes = (
+  projectId: string,
+  scopes: readonly ("inbox" | "system" | "inputs")[] = ["inbox", "system", "inputs"],
+) => scopes.map((scope) => ({ projectId, scope }));
 
-async function admitCandidates(
+async function resolveSharedAssignments(
+  database: Database,
   db: DbExecutor,
-  hookId: string,
-  candidates: ReadonlyArray<{ signal: MonitoringSignal; occurrences: number }>,
-  throwOnQueueFull: boolean,
+  connectionIds: readonly string[],
+  projectId: string,
+  userId: string,
+  skipUnavailable = false,
+): Promise<MCPAssignment[]> {
+  if (!connectionIds.length) return [];
+  const lib = createMCPLibrary(database);
+  const out: MCPAssignment[] = [];
+  for (const connectionId of connectionIds) {
+    try {
+      const row = await getLibraryItemIn(db, "mcp", connectionId);
+      if (!row || row.scope === "personal")
+        throw new CommandError(
+          "conflict",
+          "Inputs use Project or Kabiro connections, never personal credentials",
+        );
+      const [conn, def] = [toMCPConnection(row), parseCurrentMCPDefinition(row)];
+      if (!def) throw new CommandError("not-found", "MCP definition not found");
+      await lib.usableIn(db, conn, projectId, userId, row);
+      if (!def.content.roles.includes("planning") || !def.content.roles.includes("build"))
+        throw new CommandError("conflict", "Enable this source for both planning and Build work");
+      const tools = filterAllowedTools(conn.tools, conn.allowedTools);
+      if (!tools.length)
+        throw new CommandError("conflict", "Enable at least one source tool first");
+      out.push({ connectionId, name: def.content.name, tools });
+    } catch (cause) {
+      if (!skipUnavailable || !(cause instanceof CommandError)) throw cause;
+    }
+  }
+  return out;
+}
+
+export async function monitoringAuthorityIn(
+  database: Database,
+  db: DbExecutor,
+  incidentId: string,
 ) {
-  if (!candidates.length) return { admitted: [], extraDuplicates: 0 };
-  const [q] = await db
-    .select({ count: count() })
+  const [row] = await db
+    .select({
+      id: monitoringIncident.id,
+      projectId: monitoringIncident.projectId,
+      hookId: monitoringHook.id,
+      hookProjectId: monitoringHook.projectId,
+      hookEnabled: monitoringHook.enabled,
+      userId: monitoringHook.delegatedBy,
+      sourceAssignments: monitoringHook.sourceAssignments,
+      instructions: query<string>`coalesce(${monitoringHook.instructions},${defaultInputInstructions})`,
+    })
     .from(monitoringIncident)
+    .innerJoin(monitoringHook, eq(monitoringHook.id, monitoringIncident.hookId))
     .where(
       and(
-        eq(monitoringIncident.hookId, hookId),
+        eq(monitoringIncident.id, incidentId),
         inArray(monitoringIncident.state, [...ACTIVE_INCIDENT_STATES]),
       ),
     );
-  let queuedCount = Number(q?.count ?? 0);
-  let extraDuplicates = 0;
-  const admitted: Array<{ signal: MonitoringSignal; occurrences: number }> = [];
-  for (const candidate of candidates) {
-    if (queuedCount >= 50) {
-      if (throwOnQueueFull)
-        throw new CommandError(
-          "conflict",
-          "This Input has 50 unsettled requests. Resolve them before sending more",
-        );
-      break;
-    }
-    admitted.push(candidate);
-    extraDuplicates += candidate.occurrences - 1;
-    queuedCount++;
-  }
-  return { admitted, extraDuplicates };
+  if (!row) throw new CommandError("not-found", "Monitoring incident not found");
+  if (!row.hookId || row.hookProjectId !== row.projectId || !row.hookEnabled || !row.userId)
+    throw new CommandError("conflict", "Monitoring delegation changed or was disabled");
+  const access = await projectAccessIn(db, row.userId, row.projectId);
+  if (!access.manage) throw new CommandError("forbidden", "Project Manager access required");
+  const assignments = await resolveSharedAssignments(
+    database,
+    db,
+    (row.sourceAssignments ?? []).map((s) => s.connectionId),
+    row.projectId,
+    row.userId,
+  );
+  return {
+    id: row.id,
+    projectId: row.projectId,
+    userId: row.userId,
+    codeAccess: access.develop,
+    sourceIds: assignments.map((s) => s.connectionId),
+    instructions: row.instructions,
+    assignments,
+  };
 }
 
-async function ingestIncidentSignals(
+function selectUpsertBatch(
+  grouped: Map<string, { signal: MonitoringSignal; occurrences: number }>,
+  existing: Set<string>,
+  queuedStart: number,
+  throwOnQueueFull: boolean,
+) {
+  let [queued, duplicates] = [queuedStart, 0];
+  const toUpsert: Array<{ signal: MonitoringSignal; occurrences: number }> = [];
+  for (const [fp, entry] of grouped) {
+    if (existing.has(fp)) {
+      duplicates += entry.occurrences;
+      toUpsert.push(entry);
+    } else if (queued < 50) {
+      queued++;
+      duplicates += entry.occurrences - 1;
+      toUpsert.push(entry);
+    } else if (throwOnQueueFull) {
+      throw new CommandError(
+        "conflict",
+        "This Input has 50 unsettled requests. Resolve them before sending more",
+      );
+    }
+  }
+  return { toUpsert, duplicates };
+}
+
+async function ingestSignals(
   db: DbExecutor,
-  hook: AuthenticatedHookPreview,
+  projectId: string,
   hookId: string,
   signals: readonly MonitoringSignal[],
   throwOnQueueFull: boolean,
 ) {
-  const activeSignals = signals.filter((s) => !s.ignored);
-  const ignored = signals.length - activeSignals.length;
-  if (!activeSignals.length) return { accepted: 0, duplicates: 0, ignored };
-
+  const active = signals.filter((s) => !s.ignored);
+  const ignored = signals.length - active.length;
+  if (!active.length) return { accepted: 0, duplicates: 0, ignored };
   const grouped = new Map<string, { signal: MonitoringSignal; occurrences: number }>();
-  for (const signal of activeSignals) {
+  for (const signal of active) {
     const cur = grouped.get(signal.fingerprint);
     if (cur) cur.occurrences += 1;
     else grouped.set(signal.fingerprint, { signal, occurrences: 1 });
   }
-  const existingSet = new Set(
-    (
-      await db
-        .select({ fingerprint: monitoringIncident.fingerprint })
-        .from(monitoringIncident)
-        .where(
-          and(
-            eq(monitoringIncident.hookId, hookId),
-            inArray(monitoringIncident.fingerprint, [...grouped.keys()]),
-          ),
-        )
-    ).map((r) => r.fingerprint),
-  );
-  let duplicates = 0;
-  const toUpsert: Array<{ signal: MonitoringSignal; occurrences: number }> = [];
-  const newCandidates: Array<{ signal: MonitoringSignal; occurrences: number }> = [];
-  for (const [fp, entry] of grouped) {
-    if (existingSet.has(fp)) {
-      duplicates += entry.occurrences;
-      toUpsert.push(entry);
-    } else newCandidates.push(entry);
-  }
-  const { admitted, extraDuplicates } = await admitCandidates(
-    db,
-    hookId,
-    newCandidates,
-    throwOnQueueFull,
-  );
-  toUpsert.push(...admitted);
-  duplicates += extraDuplicates;
-
-  let accepted = 0;
-  if (toUpsert.length) {
+  const [existingRows, [q]] = await Promise.all([
+    db
+      .select({ fingerprint: monitoringIncident.fingerprint })
+      .from(monitoringIncident)
+      .where(
+        and(
+          eq(monitoringIncident.hookId, hookId),
+          inArray(monitoringIncident.fingerprint, [...grouped.keys()]),
+        ),
+      ),
+    db
+      .select({ count: count() })
+      .from(monitoringIncident)
+      .where(
+        and(
+          eq(monitoringIncident.hookId, hookId),
+          inArray(monitoringIncident.state, [...ACTIVE_INCIDENT_STATES]),
+        ),
+      ),
+  ]);
+  const existing = new Set(existingRows.map((r) => r.fingerprint));
+  const batch = selectUpsertBatch(grouped, existing, Number(q?.count ?? 0), throwOnQueueFull);
+  let [accepted, duplicates] = [0, batch.duplicates];
+  if (batch.toUpsert.length) {
     const rows = await db
       .insert(monitoringIncident)
       .values(
-        toUpsert.map(({ signal, occurrences }) => ({
+        batch.toUpsert.map(({ signal, occurrences }) => ({
           id: crypto.randomUUID(),
           hookId,
-          projectId: hook.projectId,
+          projectId,
           fingerprint: signal.fingerprint,
           title: signal.title,
           reference: signal.reference,
@@ -139,25 +214,21 @@ async function ingestIncidentSignals(
       });
     for (const row of rows) {
       if (row.inserted) accepted++;
-      else if (!existingSet.has(row.fingerprint)) duplicates++;
+      else if (!existing.has(row.fingerprint)) duplicates++;
     }
   }
-  if (accepted > 0 || duplicates > 0)
-    await notifyInvalidation(db, monitoringScopes(hook.projectId, ["inbox", "system", "inputs"]));
+  if (accepted > 0 || duplicates > 0) await notifyInvalidation(db, monitoringScopes(projectId));
   return { accepted, duplicates, ignored };
 }
 
 export function createMonitoringController(
-  database: ReturnType<typeof createDatabase>,
-  _signingKey: string,
+  database: Database,
   origin: string,
   wake: (projectId: string) => void,
   options?: MonitoringControllerOptions,
 ) {
   const hookLocks = createKeyedQueue();
   const rateLimiter = options?.rateLimiter ?? createMonitoringRateLimiter();
-  const authorityIn = (db: DbExecutor, incidentId: string) =>
-    monitoringAuthorityIn(database, db, incidentId);
   const newHookKey = () => randomBytes(32).toString("base64url");
   const hookUrl = (id: string, key: string) => `${origin}/hooks/inputs/${id}/${key}`;
 
@@ -181,19 +252,14 @@ export function createMonitoringController(
     return preview;
   }
 
-  const requireHookAuth = async (
-    id: string,
-    presented: string,
-    preauthenticated?: AuthenticatedHookPreview,
-  ) => {
-    const auth = preauthenticated ?? (await authenticate(id, presented));
+  const requireHookAuth = async (id: string, presented: string, pre?: AuthenticatedHookPreview) => {
+    const auth = pre ?? (await authenticate(id, presented));
     if (!auth) throw new CommandError("not-found", "Webhook not found");
     return auth;
   };
 
   return {
-    authorityIn,
-    authorize: (incidentId: string) => authorityIn(database.db, incidentId),
+    authorize: (incidentId: string) => monitoringAuthorityIn(database, database.db, incidentId),
     authenticate,
     resetRateLimit: (hookId?: string) => rateLimiter.reset(hookId),
 
@@ -250,17 +316,29 @@ export function createMonitoringController(
           .where(eq(monitoringHook.id, input.id));
         if (old && old.projectId !== projectId)
           throw new CommandError("not-found", "Webhook not found");
+        const ids = input.connectionIds.length
+          ? input.connectionIds
+          : await createMCPLibrary(database)
+              .viewIn(db, userId, projectId)
+              .then((v) =>
+                v.entries.flatMap((e) => {
+                  if (e.scope === "personal") return [];
+                  const c = resolveScopedChoice(v.choices, e.id, "planning", false);
+                  return c && c.state !== "disable" ? [e.id] : [];
+                }),
+              );
         const fields = {
           name: input.name,
           enabled: input.enabled,
           delegatedBy: userId,
           instructions: input.instructions,
-          sourceAssignments: await inputAssignmentsIn(
+          sourceAssignments: await resolveSharedAssignments(
             database,
             db,
-            input.connectionIds,
+            ids,
             projectId,
             userId,
+            !input.connectionIds.length,
           ),
         };
         let createdKey: string | null = null;
@@ -270,28 +348,15 @@ export function createMonitoringController(
             .set(fields)
             .where(and(eq(monitoringHook.id, input.id), eq(monitoringHook.projectId, projectId)));
         } else {
-          const key = newHookKey();
-          const [inserted] = await db
-            .insert(monitoringHook)
-            .values({
-              ...fields,
-              id: input.id,
-              projectId,
-              secretDigest: monitoringDigest(key),
-            })
-            .onConflictDoNothing({ target: monitoringHook.id })
-            .returning({ id: monitoringHook.id });
-          if (inserted) createdKey = key;
-          else {
-            const [updated] = await db
-              .update(monitoringHook)
-              .set(fields)
-              .where(and(eq(monitoringHook.id, input.id), eq(monitoringHook.projectId, projectId)))
-              .returning({ id: monitoringHook.id });
-            if (!updated) throw new CommandError("not-found", "Webhook not found");
-          }
+          createdKey = newHookKey();
+          await db.insert(monitoringHook).values({
+            ...fields,
+            id: input.id,
+            projectId,
+            secretDigest: monitoringDigest(createdKey),
+          });
         }
-        await notifyInvalidation(db, monitoringScopes(projectId, ["inbox", "system", "inputs"]));
+        await notifyInvalidation(db, monitoringScopes(projectId));
         return { url: createdKey ? hookUrl(input.id, createdKey) : null };
       });
     },
@@ -304,14 +369,12 @@ export function createMonitoringController(
           .update(monitoringHook)
           .set({
             enabled: false,
-            ...(rotatedKey && {
-              secretDigest: monitoringDigest(rotatedKey),
-            }),
+            ...(rotatedKey && { secretDigest: monitoringDigest(rotatedKey) }),
           })
           .where(and(eq(monitoringHook.id, id), eq(monitoringHook.projectId, projectId)))
           .returning({ id: monitoringHook.id });
         if (!updated) throw new CommandError("not-found", "Webhook not found");
-        await notifyInvalidation(db, monitoringScopes(projectId, ["inbox", "system", "inputs"]));
+        await notifyInvalidation(db, monitoringScopes(projectId));
         return { url: rotatedKey ? hookUrl(id, rotatedKey) : null };
       });
     },
@@ -320,16 +383,16 @@ export function createMonitoringController(
       id: string,
       presented: string,
       signals: MonitoringSignal[],
-      preauthenticated?: AuthenticatedHookPreview,
+      pre?: AuthenticatedHookPreview,
     ) {
-      const auth = await requireHookAuth(id, presented, preauthenticated);
+      const auth = await requireHookAuth(id, presented, pre);
       if (!rateLimiter.consume(id))
         return { projectId: auth.projectId, limited: true, accepted: 0, duplicates: 0, ignored: 0 };
       const result = await hookLocks.run(id, () =>
         database.db.transaction(async (db) => ({
           projectId: auth.projectId,
           limited: false,
-          ...(await ingestIncidentSignals(db, auth, id, signals, true)),
+          ...(await ingestSignals(db, auth.projectId, id, signals, true)),
         })),
       );
       if (result.accepted) wake(result.projectId);
@@ -340,9 +403,9 @@ export function createMonitoringController(
       id: string,
       presented: string,
       rawPayload: unknown,
-      preauthenticated?: AuthenticatedHookPreview,
+      pre?: AuthenticatedHookPreview,
     ) {
-      const preview = await requireHookAuth(id, presented, preauthenticated);
+      const preview = await requireHookAuth(id, presented, pre);
       if (!rateLimiter.consume(id))
         return {
           projectId: preview.projectId,
@@ -353,13 +416,7 @@ export function createMonitoringController(
       const parsed = parseOtlpTraces(rawPayload);
       const outcome = await hookLocks.run(preview.projectId, () =>
         database.db.transaction(async (db) => {
-          const incidentCounts = await ingestIncidentSignals(
-            db,
-            preview,
-            id,
-            parsed.signals,
-            false,
-          );
+          const counts = await ingestSignals(db, preview.projectId, id, parsed.signals, false);
           if (parsed.serviceTelemetry.services.length || parsed.serviceTelemetry.edges.length) {
             const [existing] = await db
               .select({ otelTopology: project.otelTopology })
@@ -381,7 +438,7 @@ export function createMonitoringController(
           return {
             projectId: preview.projectId,
             limited: false,
-            incidentsAccepted: incidentCounts.accepted,
+            incidentsAccepted: counts.accepted,
             servicesObserved: parsed.serviceTelemetry.services.length,
           };
         }),

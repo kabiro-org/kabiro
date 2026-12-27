@@ -14,17 +14,11 @@ import {
   DESKTOP_SPACES,
   DESKTOP_THEME_OPTIONS,
   type KabiroDesktopProps,
-  type SplitPaneSlot,
   selectOpenTicketPills,
   useDesktopShell,
 } from "./desktop-space-state";
 import { desktopBackgrounds } from "./kabiro-window-state";
 
-export type DockDragPayload =
-  | { kind: "orchestrator" | "system" | "wiki" | "ide" | "preview" }
-  | { kind: "ticket"; ticketID: string }
-  | { kind: "draft"; tabID: string }
-  | { kind: "pane"; slot: SplitPaneSlot };
 export type OpenTicketPill = {
   id: string;
   kind?: "ticket" | "draft";
@@ -33,28 +27,6 @@ export type OpenTicketPill = {
   title: string;
   active: boolean;
 };
-
-const DOCK_DRAG_MIME = "application/x-kabiro-dock-item";
-export const hasDockDragType = (e: DragEvent) =>
-  Boolean(
-    e.dataTransfer?.types &&
-      [...e.dataTransfer.types].some((v) => v.toLowerCase() === DOCK_DRAG_MIME),
-  );
-export function writeDockDragPayload(event: DragEvent, payload: DockDragPayload) {
-  if (!event.dataTransfer) return;
-  event.dataTransfer.effectAllowed = "move";
-  event.dataTransfer.setData(DOCK_DRAG_MIME, JSON.stringify(payload));
-  event.dataTransfer.setData("text/plain", payload.kind);
-}
-export function readDockDragPayload(event: DragEvent): DockDragPayload | undefined {
-  const raw = event.dataTransfer?.getData(DOCK_DRAG_MIME);
-  if (!raw) return undefined;
-  try {
-    return JSON.parse(raw) as DockDragPayload;
-  } catch {
-    return undefined;
-  }
-}
 
 const ACCOUNT_ITEM_CLASS =
   "dock-account-item flex min-h-[34px] w-full items-center gap-2 rounded-popover-item border-0 bg-transparent px-2 text-left text-sm font-medium text-ink shadow-none transition-[color,background-color] duration-150 ease-standard hover:bg-accent hover:text-river-deep [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-ink-muted";
@@ -488,16 +460,10 @@ function DockOpenTicketsPopover(p: { side: "bottom" | "right" }) {
   });
   const anyActive = () =>
     s.windowState.desktopSpace() === "ticket" || s.windowState.desktopSpace() === "ticket-draft";
-  const openPill = (ticketID: string, beside = false) => {
+  const openPill = (ticketID: string) => {
     setOpen(false);
     const draft = s.panes.drafts().find((d) => d.id === ticketID);
-    if (draft)
-      s.windowState.openDocumentPane(
-        () => s.nav.openEphemeral({ view: "ticket-draft", id: draft.id, label: draft.label }),
-        { beside },
-      );
-    else if (beside)
-      s.windowState.openDocumentPane(() => s.nav.selectTicket(ticketID), { beside: true });
+    if (draft) s.nav.openEphemeral({ view: "ticket-draft", id: draft.id, label: draft.label });
     else s.nav.selectTicket(ticketID);
   };
   const closePill = (ticketID: string) => {
@@ -567,17 +533,7 @@ function DockOpenTicketsPopover(p: { side: "bottom" | "right" }) {
                       type="button"
                       data-popover-option
                       class="flex min-w-0 flex-1 cursor-pointer items-center gap-2 border-0 bg-transparent px-1.5 py-1.5 text-left text-sm text-ink"
-                      draggable="true"
-                      onDragStart={(e) => {
-                        writeDockDragPayload(
-                          e,
-                          isDraft()
-                            ? { kind: "draft", tabID: pill().id }
-                            : { kind: "ticket", ticketID: pill().ticketID },
-                        );
-                        setOpen(false);
-                      }}
-                      onClick={(e) => openPill(pill().ticketID, e.altKey)}
+                      onClick={() => openPill(pill().ticketID)}
                     >
                       {isDraft() ? (
                         <span class="inline-flex flex-none items-center gap-1 font-mono text-xs font-semibold text-warning">
@@ -680,12 +636,7 @@ export function TopDock(p: {
                     data-tip={t(app().tooltip)}
                     data-tip-kbd={app().kbd}
                     data-tip-side={h() ? "bottom" : undefined}
-                    draggable={app().drag && !disabled() ? "true" : "false"}
-                    onDragStart={(e) => {
-                      const d = app().drag;
-                      if (d) writeDockDragPayload(e, d);
-                    }}
-                    onClick={(e) => app().open(s, e.altKey)}
+                    onClick={() => app().open(s)}
                   >
                     <Icon name={app().icon} weight={active() ? "duotone" : "regular"} />
                   </Button>

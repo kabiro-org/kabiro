@@ -6,10 +6,6 @@ import { Icon } from "./icon";
 
 type Opt<T> = T | undefined;
 export interface StudioWindowChrome {
-  readonly draggable?: Opt<boolean>;
-  readonly onDragStart?: Opt<(event: DragEvent) => void>;
-  readonly onContextMenu?: Opt<(event: MouseEvent) => void>;
-  readonly onSwap?: Opt<() => void>;
   readonly onClose?: Opt<() => void>;
   readonly closeLabel?: Opt<string>;
 }
@@ -21,30 +17,14 @@ export const WINDOW_HEADER_TAB_INDICATOR_CLASS =
 
 export const WindowControlCluster = (p: {
   hasActions?: Opt<boolean>;
-  onSwap?: Opt<() => void>;
   extra?: Opt<JSX.Element>;
   onClose?: Opt<() => void>;
   closeLabel?: Opt<string>;
 }) => (
-  <Show when={p.onSwap || p.extra || p.onClose}>
+  <Show when={p.extra || p.onClose}>
     {p.hasActions && <span class="mx-0.5 h-3.5 w-px flex-none bg-line-subtle" aria-hidden="true" />}
     <div class="window-control-cluster flex flex-none items-center gap-1">
       {p.extra}
-      {p.onSwap && (
-        <Button
-          variant="icon"
-          size="sm"
-          class="window-swap-button rounded-pill"
-          aria-label={t("desktop.swapLeftRight")}
-          data-tip={t("desktop.swapLeftRight")}
-          data-tip-speed="quick"
-          onClick={() => p.onSwap?.()}
-        >
-          <span aria-hidden="true" class="text-[13px] leading-none font-medium">
-            ⇄
-          </span>
-        </Button>
-      )}
       {p.onClose && (
         <Button
           variant="icon"
@@ -64,35 +44,18 @@ export const WindowControlCluster = (p: {
 
 export function WindowChromeBar(p: {
   class?: Opt<string>;
-  draggable?: Opt<boolean>;
-  onDragStart?: Opt<(event: DragEvent) => void>;
-  onContextMenu?: Opt<(event: MouseEvent) => void>;
   start: JSX.Element;
   center?: Opt<JSX.Element>;
   actions?: Opt<JSX.Element>;
   windowControls?: Opt<JSX.Element>;
 }) {
-  const canDrag = () => Boolean(p.draggable && p.onDragStart);
   return (
-    /* biome-ignore lint/a11y/noStaticElementInteractions: Window titlebar acts as a drag handle and context menu target; Swap and Close buttons provide keyboard parity. */
     <header
       class={[
-        "desktop-pane-header h-[42px] min-h-[42px] flex-none items-center gap-2 border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-chrome)_52%,transparent)] px-3 data-[draggable-header=true]:cursor-grab data-[draggable-header=true]:active:cursor-grabbing pointer-coarse:h-auto pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:py-0.5",
+        "desktop-pane-header h-[42px] min-h-[42px] flex-none items-center gap-2 border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-chrome)_52%,transparent)] px-3 pointer-coarse:h-auto pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:py-0.5",
         p.center ? "grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]" : "flex justify-between",
         p.class,
       ]}
-      data-draggable-header={canDrag() ? "true" : "false"}
-      draggable={canDrag() ? "true" : "false"}
-      onDragStart={(e) => {
-        if (!canDrag()) return;
-        if (
-          e.target instanceof HTMLElement &&
-          e.target.closest("button, a, select, input, textarea")
-        )
-          return e.preventDefault();
-        p.onDragStart?.(e);
-      }}
-      onContextMenu={(e) => p.onContextMenu?.(e)}
     >
       <div class="desktop-pane-header-start flex min-w-0 items-center gap-1.5">{p.start}</div>
       {p.center && (
@@ -116,9 +79,6 @@ export const StudioChrome = (p: {
   hasActions?: Opt<boolean>;
 }) => (
   <WindowChromeBar
-    draggable={p.windowChrome?.draggable}
-    onDragStart={p.windowChrome?.onDragStart}
-    onContextMenu={p.windowChrome?.onContextMenu}
     start={p.start}
     center={p.center}
     actions={p.actions}
@@ -126,7 +86,6 @@ export const StudioChrome = (p: {
       p.windowChrome && (
         <WindowControlCluster
           hasActions={p.hasActions ?? Boolean(p.actions)}
-          onSwap={p.windowChrome.onSwap}
           onClose={p.windowChrome.onClose}
           closeLabel={p.windowChrome.closeLabel}
         />

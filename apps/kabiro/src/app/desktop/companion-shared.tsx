@@ -1,14 +1,32 @@
-import { type ComponentProps, createMemo, createSignal, omit, untrack } from "solid-js";
-import type { ConversationEntry, InterviewQuestion } from "#domain/conversation";
+import { type ComponentProps, createMemo, createSignal, For, omit, Show, untrack } from "solid-js";
+import {
+  type ConversationEntry,
+  type InterviewQuestion,
+  unansweredClarification,
+} from "#domain/conversation";
 import { requirementContentInput } from "#domain/requirement";
 import { asRecord } from "#domain/schema-primitives";
 import { AgentBlockers } from "../../agents/agent/configuration";
+import { ConversationEntryCard } from "../../agents/conversations/conversation-components";
+import { ChatMessageBubble } from "../../agents/conversations/conversation-message-parts";
+import type { ConversationView } from "../../agents/orchestrator/contracts";
 import type { createPersonalCodingController } from "../../coding/workspace/personal-coding-state";
+import { isActiveTurnState } from "../../planning/tickets/client";
 import { formatRequirementMarkdown } from "../../planning/tickets/ticket-workspace-draft";
+import { rpc } from "../../platform/rpc/client";
 import { createChangeEffect } from "../../shared/change-effect";
-import { t } from "../i18n/client";
+import { plainErrorMessage } from "../../shared/command-error";
+import { resolvedLocale, t } from "../i18n/client";
+import { NotificationBadge } from "../ui/feedback";
 import { Icon } from "../ui/icon";
-import { applyDraftFocus, setTextareaValue, useDraftText } from "./chat-primitives";
+import { HEADER_TRIGGER_CHEVRON_CLASS } from "../ui/menu";
+import {
+  applyDraftFocus,
+  ChatScrollViewport,
+  ChatWorkingBubble,
+  setTextareaValue,
+  useDraftText,
+} from "./chat-primitives";
 import {
   buildComposerContextEntries,
   buildProjectMentionCatalog,
@@ -17,12 +35,23 @@ import {
   selectRunningBuilds,
 } from "./companion-context";
 import {
+  conversationScopePayload,
+  extractInterviewFormAnswer,
+  streamConversationTurn,
+} from "./conversation-commands";
+import {
+  conversationScopeKey,
+  createConversationState,
+  indexInterviewAnswers,
+} from "./conversation-state";
+import {
   activeOrchestratorConversationId,
   type DesktopShellContextValue,
   selectedSessionId,
   useDesktopShell,
 } from "./desktop-space-state";
 import { KabiroComposer } from "./kabiro-composer";
+import { createConversationRead } from "./reads";
 import { ThreadSwitcher } from "./thread-switcher";
 
 export type CompanionBannerActivity = {
@@ -381,8 +410,7 @@ export function CompanionThreadSwitcher(
                 s.setStore((st) => {
                   st.chatTarget = { kind: "coding" };
                 });
-              if (s.windowState.desktopSpace() !== "ide")
-                void s.commands.space.openPersonalIDE(false);
+              if (s.windowState.desktopSpace() !== "ide") void s.commands.space.openPersonalIDE();
             }
           : undefined
       }
@@ -472,5 +500,252 @@ export function CompanionComposer(
       voiceContextHint={p.controller.voiceContextHint()}
       onTextareaRef={p.controller.setTextareaEl}
     />
+  );
+}
+
+export const CompanionSwitcherTrigger = (p: {
+  title: string;
+  refCode?: string | undefined;
+  subtitle?: string | undefined;
+  subtitleClass?: string | undefined;
+  badgeCount: number;
+}) => (
+  <>
+    {p.refCode && (
+      <span class="chat-header-back-ref flex-none font-mono text-xs text-river-deep">
+        {p.refCode}
+      </span>
+    )}
+    <span class="chat-header-title-stack flex min-w-0 flex-1 flex-col">
+      <strong class="chat-header-title min-w-0 truncate text-sm font-semibold leading-tight text-ink">
+        {p.title}
+      </strong>
+      {p.subtitle && (
+        <span
+          class={[
+            "chat-header-subtitle truncate text-xs leading-tight text-ink-muted",
+            p.subtitleClass,
+          ]}
+        >
+          {p.subtitle}
+        </span>
+      )}
+    </span>
+    <NotificationBadge count={p.badgeCount} />
+    <span class={HEADER_TRIGGER_CHEVRON_CLASS} aria-hidden="true">
+      <Icon name="chevron" />
+    </span>
+  </>
+);
+
+export type StandaloneConversationTarget =
+  | {
+      readonly kind: "orchestrator";
+      readonly sessionID?: string | undefined;
+      readonly createNew?: boolean | undefined;
+    }
+  | { readonly kind: "ticket"; readonly ticketID: string };
+
+export function StandaloneConversationPane(p: {
+  projectID: string;
+  target: StandaloneConversationTarget;
+  onSessionCreated: (sessionID: string) => void;
+  onSessionsChanged: () => void;
+  onTitleChange?: ((title: string | undefined) => void) | undefined;
+  onOpenTicket: (ticketID: string) => void;
+  onOpenProject: () => void;
+}) {
+  const [error, setError] = createSignal("");
+  const ticketID = () => (p.target.kind === "ticket" ? p.target.ticketID : undefined);
+  const sessionID = () => (p.target.kind === "orchestrator" ? p.target.sessionID : undefined);
+  const creatingNew = () => p.target.kind === "orchestrator" && Boolean(p.target.createNew);
+  const scopeKey = () => conversationScopeKey(p.projectID, ticketID(), sessionID());
+  const convQuery = createConversationRead({
+    selectedProjectID: () => p.projectID,
+    assistantTicketID: ticketID,
+    session: () =>
+      creatingNew()
+        ? { kind: "draft", id: sessionID() ?? "new" }
+        : sessionID()
+          ? { kind: "session", id: sessionID() as string }
+          : { kind: "latest" },
+    conversationActive: () => true,
+    setSyncError: setError,
+    onSuccess: (v) => convState.onPublished(v),
+  });
+  const convState = createConversationState({
+    scopeKey,
+    current: convQuery.data,
+    setCurrent: convQuery.mutate,
+    onEntry: () => {},
+  });
+  const [draft, setDraft] = useDraftText(scopeKey);
+  const busy = () =>
+    Boolean(convState.activeStreamTurnId()) || isActiveTurnState(convQuery.data()?.turn?.state);
+  const entries = () => (creatingNew() ? [] : (convQuery.data()?.entries ?? []));
+  const answers = createMemo(() => indexInterviewAnswers(entries()));
+  const activeQuestion = createMemo(() => unansweredClarification(entries()));
+
+  createChangeEffect(
+    () => (creatingNew() ? undefined : convQuery.data()?.title?.trim()),
+    (title) => p.onTitleChange?.(title),
+  );
+
+  const runTurn = async (
+    invoke: (signal: AbortSignal) => ReturnType<typeof rpc.sendConversationMessage>,
+    opts?: {
+      userText?: string;
+      commandId?: string;
+      onAdmitted?: () => void;
+      onResult?: (v: ConversationView) => void;
+    },
+  ) => {
+    setError("");
+    const startKey = scopeKey();
+    if (opts?.userText && opts.commandId)
+      convState.publishProvisionalUserMessage(startKey, {
+        commandId: opts.commandId,
+        text: opts.userText,
+        createdAt: new Date().toISOString(),
+        state: "sending",
+      });
+    try {
+      const { value } = await streamConversationTurn({
+        convState,
+        streamKey: startKey,
+        start: invoke,
+        onAdmitted: () => opts?.onAdmitted?.(),
+      });
+      if (opts?.commandId) convState.clearProvisionalUserMessage(startKey, opts.commandId);
+      if (scopeKey() === startKey) {
+        opts?.onResult?.(value);
+        convState.publish(value);
+      }
+      p.onSessionsChanged();
+    } catch (cause) {
+      if (opts?.commandId) convState.clearProvisionalUserMessage(startKey, opts.commandId);
+      setError(
+        cause instanceof Error
+          ? plainErrorMessage(cause.message)
+          : t("desktop.errSavedAgentFailed"),
+      );
+    }
+  };
+
+  const send = (text: string) => {
+    if (!text || busy()) return;
+    const [isNew, commandId] = [creatingNew(), crypto.randomUUID()];
+    const scope = isNew
+      ? { createNew: true, conversationId: sessionID() ?? crypto.randomUUID() }
+      : conversationScopePayload(ticketID(), sessionID());
+    void runTurn(
+      (signal) =>
+        rpc.sendConversationMessage(
+          { id: p.projectID, input: { commandId, text, locale: resolvedLocale(), ...scope } },
+          signal,
+        ),
+      {
+        userText: text,
+        commandId,
+        onAdmitted: () => setDraft(""),
+        onResult: (r) => isNew && r.id && p.onSessionCreated(r.id),
+      },
+    );
+  };
+
+  const answerQ = (
+    questionEntryId: string,
+    answer: { selectedOptionIds: string[]; customText: string },
+  ) =>
+    !busy() &&
+    void runTurn((signal) =>
+      rpc.answerConversationQuestion(
+        {
+          id: p.projectID,
+          input: {
+            commandId: crypto.randomUUID(),
+            questionEntryId,
+            answer,
+            locale: resolvedLocale(),
+            ...conversationScopePayload(ticketID(), sessionID()),
+          },
+        },
+        signal,
+      ),
+    );
+
+  const stop = async () => {
+    const turnId = convQuery.data()?.turn?.id ?? convState.activeStreamTurnId();
+    if (!turnId) return;
+    try {
+      const res = await rpc.stopConversationTurn({
+        id: p.projectID,
+        input: { turnId, ...conversationScopePayload(ticketID(), sessionID()) },
+      });
+      convState.clearProvisional(scopeKey(), turnId);
+      convState.publish(res);
+    } catch (cause) {
+      setError(
+        cause instanceof Error
+          ? plainErrorMessage(cause.message)
+          : t("desktop.errSavedAgentStopped"),
+      );
+    }
+  };
+
+  return (
+    <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <ChatScrollViewport resetKey={scopeKey()} ariaLive="polite">
+        <For each={entries()} keyed={(e) => e.id}>
+          {(entry) => (
+            <ConversationEntryCard
+              entry={entry()}
+              answered={answers().has(entry().id)}
+              answerSummary={answers().get(entry().id)?.summary}
+              selectedOptionIds={answers().get(entry().id)?.selectedOptionIds}
+              requirementApproved={false}
+              requirementCurrent={true}
+              requirementVisible={false}
+              pending={busy()}
+              answerStorageKey={`standalone-interview:${entry().id}`}
+              canAnswer={activeQuestion()?.id === entry().id}
+              onResume={() => send(t("common.continue"))}
+              onAnswer={(ev, q: InterviewQuestion) =>
+                answerQ(entry().id, extractInterviewFormAnswer(ev, q))
+              }
+              onQuickAnswer={(_q, a) => answerQ(entry().id, a)}
+              onReviewRequirements={() => {
+                const tid = entry().payload["ticketId"];
+                if (typeof tid === "string") p.onOpenTicket(tid);
+                else p.onOpenProject();
+              }}
+              onCitation={(c) => c.source === "ticket" && p.onOpenTicket(c.id)}
+            />
+          )}
+        </For>
+        <For each={convState.provisionalUserMessages()} keyed={(m) => m.commandId}>
+          {(m) => <ChatMessageBubble sender="user" text={m().text} showCopy={false} />}
+        </For>
+        <Show when={convState.provisional()}>
+          {(prov) => (
+            <ChatMessageBubble sender="assistant" text={prov().text} streaming showCopy={false} />
+          )}
+        </Show>
+        <Show when={busy() && !convState.provisional()}>
+          <ChatWorkingBubble label={t("desktop.progressPreparing")} />
+        </Show>
+      </ChatScrollViewport>
+      <KabiroComposer
+        surface="sidebar"
+        ariaLabel={t("desktop.askOrchestratorAria")}
+        placeholder={t("desktop.askOrchestratorPlaceholder")}
+        draft={draft()}
+        onDraftChange={setDraft}
+        busy={busy()}
+        error={error() || undefined}
+        onStop={() => void stop()}
+        onSubmit={send}
+      />
+    </div>
   );
 }

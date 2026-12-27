@@ -63,13 +63,9 @@ func (f outputWriter) Write(p []byte) (int, error) { return f(p) }
 
 func NewManager(ctx context.Context, a protocol.Assignment) *Manager {
 	m := &Manager{
-		ctx:         ctx,
-		workspace:   a.WorkspaceFolder,
-		environment: a.RuntimeEnvironment,
-		fatal:       make(chan error, max(len(a.Processes), 1)),
-		supervised:  len(a.Channels) > 0,
-		processes:   make(map[string]*managedProcess, len(a.Processes)),
-		order:       make([]string, 0, len(a.Processes)),
+		ctx: ctx, workspace: a.WorkspaceFolder, environment: a.RuntimeEnvironment,
+		fatal: make(chan error, max(len(a.Processes), 1)), supervised: len(a.Channels) > 0,
+		processes: make(map[string]*managedProcess, len(a.Processes)), order: make([]string, 0, len(a.Processes)),
 	}
 	for _, ch := range a.Channels {
 		m.development = m.development || ch.Kind == "ide"
@@ -82,27 +78,27 @@ func NewManager(ctx context.Context, a protocol.Assignment) *Manager {
 	return m
 }
 
-func (m *Manager) Supervise()        { m.mutex.Lock(); m.supervising = m.supervised; m.mutex.Unlock() }
+func (m *Manager) Supervise()          { m.mutex.Lock(); m.supervising = m.supervised; m.mutex.Unlock() }
 func (m *Manager) Fatal() <-chan error { return m.fatal }
-func (m *Manager) Development() bool { m.mutex.Lock(); defer m.mutex.Unlock(); return m.development }
 func (m *Manager) process(name string) *managedProcess {
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
 	return m.processes[name]
 }
 
-func (m *Manager) State(name string) (state string, exitCode *int, done <-chan struct{}) {
+func (m *Manager) State(name string) (string, *int, <-chan struct{}) {
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
 	p := m.processes[name]
 	if p == nil {
 		return "", nil, nil
 	}
+	var code *int
 	if p.exitCode != nil {
-		code := *p.exitCode
-		exitCode = &code
+		v := *p.exitCode
+		code = &v
 	}
-	return p.state, exitCode, p.done
+	return p.state, code, p.done
 }
 
 func (m *Manager) WriteOutput(name string, data []byte) {
@@ -166,38 +162,15 @@ func (m *Manager) StartupFailure(a protocol.Assignment) error {
 		} else if p.exitCode != nil {
 			reason = fmt.Sprintf("exited with code %d", *p.exitCode)
 		}
+		raw := slices.Clone(p.recent.Data)
 		summary := fmt.Sprintf("channel %q process %q %s before readiness", ch.Name, p.spec.Name, reason)
 		m.mutex.Unlock()
-		if detail := m.StartupDiagnostic(ch.Name, a); detail != "" {
+		if detail := startupDiagnostic(raw, a); detail != "" {
 			summary += ": " + detail
 		}
 		return errors.New(summary)
 	}
 	return nil
-}
-
-func (m *Manager) StartupDiagnostic(name string, a protocol.Assignment) string {
-	m.mutex.Lock()
-	var raw []byte
-	if p := m.processes[name]; p != nil {
-		raw = slices.Clone(p.recent.Data)
-	}
-	m.mutex.Unlock()
-	output := string(raw)
-	if len(raw) >= processRecentLimitBytes {
-		_, output, _ = strings.Cut(output, "\n")
-	}
-	if detail := ProcessFailureDiagnostic(output, a); detail != "" {
-		return detail
-	}
-	lines := strings.Split(strings.TrimSpace(maskRuntimeDiagnostic(output, a)), "\n")
-	if len(lines) > 4 {
-		lines = lines[len(lines)-4:]
-	}
-	if detail := compactRuntimeDiagnostic(strings.Join(lines, " ")); detail != "" {
-		return "last App output: " + detail
-	}
-	return ""
 }
 
 func (m *Manager) Action(name, action string) error {
@@ -261,10 +234,7 @@ func (m *Manager) startProcess(name string, scheduled bool, failedGen uint64) er
 		m.mutex.Lock()
 		if p.generation == gen {
 			code := -1
-			p.state, p.exitCode, p.startError = "failed", &code, err.Error()
-			if len(p.startError) > 200 {
-				p.startError = p.startError[:200]
-			}
+			p.state, p.exitCode, p.startError = "failed", &code, err.Error()[:min(len(err.Error()), 200)]
 			close(p.done)
 		}
 		m.mutex.Unlock()
@@ -343,12 +313,6 @@ func (m *Manager) restartAfterFailure(name string, gen uint64, ranFor time.Durat
 	_ = m.startProcess(name, true, gen)
 }
 
-func (m *Manager) retireFailedRestartLocked(p *managedProcess) {
-	if p.state == "failed" && m.supervising && isAppProcess(p.spec.Name) {
-		p.generation++
-	}
-}
-
 func (m *Manager) Stop(name string) error {
 	p := m.process(name)
 	if p == nil {
@@ -360,7 +324,9 @@ func (m *Manager) Stop(name string) error {
 	m.mutex.Lock()
 	cmd, done, state := p.command, p.done, p.state
 	if cmd == nil {
-		m.retireFailedRestartLocked(p)
+		if p.state == "failed" && m.supervising && isAppProcess(p.spec.Name) {
+			p.generation++
+		}
 		m.mutex.Unlock()
 		if state == "stopped" || state == "failed" {
 			return nil
@@ -406,8 +372,8 @@ func (m *Manager) StopAll() {
 			if p.done != nil {
 				waits = append(waits, p.done)
 			}
-		} else {
-			m.retireFailedRestartLocked(p)
+		} else if p.state == "failed" && m.supervising && isAppProcess(p.spec.Name) {
+			p.generation++
 		}
 		m.mutex.Unlock()
 		p.opMu.Unlock()
@@ -440,15 +406,10 @@ func (m *Manager) Connect(emit func(protocol.Message)) {
 	}
 }
 
-// Snapshot atomically captures each managed process's state and buffered output
-// under its emit lock, optionally invoking onLocked while those locks are held
-// (for example, to register a live subscriber without missing or duplicating
-// output), then releases all locks before formatting output chunks.
 func (m *Manager) Snapshot(onLocked func()) []protocol.Message {
 	m.mutex.Lock()
-	names := slices.Clone(m.order)
-	procs := make([]*managedProcess, 0, len(names))
-	for _, name := range names {
+	procs := make([]*managedProcess, 0, len(m.order))
+	for _, name := range m.order {
 		if p := m.processes[name]; p != nil {
 			procs = append(procs, p)
 		}
@@ -458,11 +419,9 @@ func (m *Manager) Snapshot(onLocked func()) []protocol.Message {
 		p.emitMu.Lock()
 	}
 	m.mutex.Lock()
-	states := make([]protocol.Message, len(procs))
-	replays := make([][]byte, len(procs))
+	states, replays := make([]protocol.Message, len(procs)), make([][]byte, len(procs))
 	for i, p := range procs {
-		states[i] = m.stateMessageLocked(p)
-		replays[i] = slices.Clone(p.recent.Data)
+		states[i], replays[i] = m.stateMessageLocked(p), slices.Clone(p.recent.Data)
 	}
 	m.mutex.Unlock()
 	if onLocked != nil {
@@ -504,8 +463,7 @@ func (m *Manager) emitState(name string) {
 	p.emitMu.Lock()
 	defer p.emitMu.Unlock()
 	m.mutex.Lock()
-	emit := m.emit
-	msg := m.stateMessageLocked(p)
+	emit, msg := m.emit, m.stateMessageLocked(p)
 	m.mutex.Unlock()
 	if emit != nil {
 		emit(msg)
@@ -513,42 +471,51 @@ func (m *Manager) emitState(name string) {
 }
 
 func isAppProcess(name string) bool { return name == "app" || strings.HasPrefix(name, "app-") }
+
 func (m *Manager) failureIsFatal(name string) bool {
-	return !isAppProcess(name) && !(m.Development() && name == "agent")
+	m.mutex.Lock()
+	dev := m.development
+	m.mutex.Unlock()
+	return !isAppProcess(name) && !(dev && name == "agent")
 }
 
-func ProcessFailureDiagnostic(output string, a protocol.Assignment) string {
+func startupDiagnostic(raw []byte, a protocol.Assignment) string {
+	output := string(raw)
+	if len(raw) >= processRecentLimitBytes {
+		_, output, _ = strings.Cut(output, "\n")
+	}
+	clean := ansiEscape.ReplaceAllString(strings.ReplaceAll(output, "\r", "\n"), "")
+	values := slices.Collect(maps.Values(a.RuntimeEnvironment))
+	for _, p := range a.Processes {
+		values = slices.AppendSeq(values, maps.Values(p.Env))
+	}
+	slices.SortFunc(values, func(x, y string) int { return len(y) - len(x) })
+	for _, v := range values {
+		if len(v) >= 6 {
+			clean = strings.ReplaceAll(clean, v, "[REDACTED]")
+		}
+	}
 	var failures []string
-	for line := range strings.SplitSeq(ansiEscape.ReplaceAllString(strings.ReplaceAll(output, "\r", "\n"), ""), "\n") {
+	for line := range strings.SplitSeq(clean, "\n") {
 		lower := strings.ToLower(line)
 		if slices.ContainsFunc(failureTokens, func(tok string) bool { return strings.Contains(lower, tok) }) {
 			failures = append(failures, line)
 		}
 	}
-	if len(failures) > 4 {
-		failures = failures[len(failures)-4:]
-	}
-	slices.Reverse(failures)
-	return compactRuntimeDiagnostic(maskRuntimeDiagnostic(strings.Join(failures, " "), a))
-}
-
-func maskRuntimeDiagnostic(text string, a protocol.Assignment) string {
-	text = ansiEscape.ReplaceAllString(text, "")
-	values := slices.Collect(maps.Values(a.RuntimeEnvironment))
-	for _, p := range a.Processes {
-		values = slices.AppendSeq(values, maps.Values(p.Env))
-	}
-	slices.SortFunc(values, func(a, b string) int { return len(b) - len(a) })
-	for _, v := range values {
-		if len(v) >= 6 {
-			text = strings.ReplaceAll(text, v, "[REDACTED]")
+	prefix := ""
+	if len(failures) > 0 {
+		if len(failures) > 4 {
+			failures = failures[len(failures)-4:]
+		}
+		slices.Reverse(failures)
+	} else {
+		prefix = "last App output: "
+		failures = strings.Split(strings.TrimSpace(clean), "\n")
+		if len(failures) > 4 {
+			failures = failures[len(failures)-4:]
 		}
 	}
-	return text
-}
-
-func compactRuntimeDiagnostic(text string) string {
-	text = strings.Join(strings.Fields(text), " ")
+	text := strings.Join(strings.Fields(strings.Join(failures, " ")), " ")
 	if len(text) > 1024 {
 		text = text[:1021]
 		for !utf8.ValidString(text) {
@@ -556,5 +523,8 @@ func compactRuntimeDiagnostic(text string) string {
 		}
 		text += "..."
 	}
-	return text
+	if text == "" {
+		return ""
+	}
+	return prefix + text
 }

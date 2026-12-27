@@ -93,9 +93,7 @@ func New(cfg Config) (*Gateway, error) {
 		return nil, err
 	}
 	return &Gateway{
-		cfg:          cfg,
-		hostSigner:   signer,
-		listener:     listener,
+		cfg: cfg, hostSigner: signer, listener: listener,
 		httpClient:   &http.Client{Timeout: authRequestTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		wsDialer:     &websocket.Dialer{HandshakeTimeout: streamDialTimeout},
 		maxActive:    cmp.Or(cfg.MaxActive, defaultMaxActive),
@@ -136,12 +134,7 @@ func (g *Gateway) Serve(ctx context.Context) error {
 			return err
 		}
 		g.mu.Lock()
-		if g.closed {
-			g.mu.Unlock()
-			_ = conn.Close()
-			return nil
-		}
-		admitted := len(g.conns) < g.maxActive
+		admitted := !g.closed && len(g.conns) < g.maxActive
 		if admitted {
 			select {
 			case g.handshakeSem <- struct{}{}:
@@ -150,16 +143,20 @@ func (g *Gateway) Serve(ctx context.Context) error {
 				admitted = false
 			}
 		}
+		closed := g.closed
 		g.mu.Unlock()
 		if !admitted {
 			_ = conn.Close()
+			if closed {
+				return nil
+			}
 			continue
 		}
 		g.wg.Go(func() {
-			releaseHandshake := sync.OnceFunc(func() { <-g.handshakeSem })
-			defer releaseHandshake()
+			release := sync.OnceFunc(func() { <-g.handshakeSem })
+			defer release()
 			defer func() { g.mu.Lock(); delete(g.conns, conn); g.mu.Unlock(); _ = conn.Close() }()
-			g.handleConn(ctx, conn, releaseHandshake)
+			g.handleConn(ctx, conn, release)
 		})
 	}
 }
@@ -183,12 +180,9 @@ func (g *Gateway) authorizePublicKey(ctx context.Context, username string, key s
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAuthBodyBytes))
-	if err != nil || resp.StatusCode != http.StatusOK {
-		return nil, errors.New("public key authorization rejected")
-	}
 	var parsed authorizeResponse
-	if json.Unmarshal(body, &parsed) != nil || strings.TrimSpace(parsed.StreamToken) == "" {
-		return nil, errors.New("invalid authorization response")
+	if err != nil || resp.StatusCode != http.StatusOK || json.Unmarshal(body, &parsed) != nil || strings.TrimSpace(parsed.StreamToken) == "" {
+		return nil, errors.New("public key authorization rejected")
 	}
 	return &parsed, nil
 }
@@ -205,12 +199,10 @@ func (g *Gateway) revokeStreamToken(token string) {
 	}
 	req.Header.Set(GatewaySecretHeader, g.cfg.Secret)
 	req.Header.Set(StreamTokenHeader, token)
-	resp, err := g.httpClient.Do(req)
-	if err != nil {
-		return
+	if resp, err := g.httpClient.Do(req); err == nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+		_ = resp.Body.Close()
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
-	_ = resp.Body.Close()
 }
 
 func (g *Gateway) dialChannel(ctx context.Context, token, subPath string, query url.Values) (*websocket.Conn, error) {
@@ -218,12 +210,8 @@ func (g *Gateway) dialChannel(ctx context.Context, token, subPath string, query 
 	if err != nil {
 		return nil, err
 	}
-	u.Path = strings.TrimRight(u.Path, "/") + subPath
-	if len(query) > 0 {
-		u.RawQuery = query.Encode()
-	}
-	h := http.Header{GatewaySecretHeader: {g.cfg.Secret}, StreamTokenHeader: {token}}
-	ws, resp, err := g.wsDialer.DialContext(ctx, u.String(), h)
+	u.Path, u.RawQuery = strings.TrimRight(u.Path, "/")+subPath, query.Encode()
+	ws, resp, err := g.wsDialer.DialContext(ctx, u.String(), http.Header{GatewaySecretHeader: {g.cfg.Secret}, StreamTokenHeader: {token}})
 	if resp != nil && resp.Body != nil {
 		_ = resp.Body.Close()
 	}
@@ -251,19 +239,14 @@ func (g *Gateway) handleConn(ctx context.Context, raw net.Conn, releaseHandshake
 	serverConn, newChannels, globalReqs, err := ssh.NewServerConn(raw, serverConfig)
 	releaseHandshake()
 	if err != nil {
-		if activeToken != "" {
-			g.revokeStreamToken(activeToken)
-		}
+		g.revokeStreamToken(activeToken)
 		return
 	}
 	defer func() { _ = serverConn.Close() }()
 	_ = raw.SetDeadline(time.Time{})
 	token := serverConn.Permissions.Extensions["streamToken"]
 	var connWG sync.WaitGroup
-	defer func() {
-		connWG.Wait()
-		g.revokeStreamToken(token)
-	}()
+	defer func() { connWG.Wait(); g.revokeStreamToken(token) }()
 
 	go ssh.DiscardRequests(globalReqs)
 	for nc := range newChannels {
@@ -286,18 +269,12 @@ func (g *Gateway) serveSession(ctx context.Context, token string, nc ssh.NewChan
 	defer func() { _ = ch.Close() }()
 
 	open := protocol.SSHExecOpen{Env: map[string]string{}}
-	var ws *websocket.Conn
-	var writeMu sync.Mutex
-	sendText := func(v protocol.SSHExecControl) {
-		if ws == nil {
-			return
+	var ws *protocol.SafeWS
+	defer func() {
+		if ws != nil {
+			_ = ws.Conn.Close()
 		}
-		b, _ := json.Marshal(v)
-		writeMu.Lock()
-		_ = ws.SetWriteDeadline(time.Now().Add(streamWriteTimeout))
-		_ = ws.WriteMessage(websocket.TextMessage, b)
-		writeMu.Unlock()
-	}
+	}()
 
 	start := func(command, subsystem string) bool {
 		if ws != nil {
@@ -309,18 +286,16 @@ func (g *Gateway) serveSession(ctx context.Context, token string, nc ssh.NewChan
 			return false
 		}
 		conn.SetReadLimit(maxStreamMessage)
-		ws = conn
-		b, _ := json.Marshal(open)
-		_ = ws.SetWriteDeadline(time.Now().Add(streamWriteTimeout))
-		if ws.WriteMessage(websocket.TextMessage, b) != nil {
-			_ = ws.Close()
+		ws = &protocol.SafeWS{Conn: conn, Timeout: streamWriteTimeout}
+		if ws.WriteJSON(open) != nil {
+			_ = conn.Close()
 			ws = nil
 			return false
 		}
 		go func() {
 			defer func() { _ = ch.Close() }()
 			for {
-				mt, data, rErr := ws.ReadMessage()
+				mt, data, rErr := conn.ReadMessage()
 				if rErr != nil {
 					return
 				}
@@ -345,34 +320,13 @@ func (g *Gateway) serveSession(ctx context.Context, token string, nc ssh.NewChan
 				}
 			}
 		}()
-		go func() {
-			buf := make([]byte, 32<<10)
-			for {
-				n, rErr := ch.Read(buf)
-				if n > 0 {
-					writeMu.Lock()
-					_ = ws.SetWriteDeadline(time.Now().Add(streamWriteTimeout))
-					wErr := ws.WriteMessage(websocket.BinaryMessage, buf[:n])
-					writeMu.Unlock()
-					if wErr != nil {
-						return
-					}
-				}
-				if rErr != nil {
-					if !open.PTY {
-						sendText(protocol.SSHExecControl{Type: "eof"})
-					}
-					return
-				}
+		go protocol.CopyStreamToWS(ch, ws, func() {
+			if !open.PTY {
+				_ = ws.WriteJSON(protocol.SSHExecControl{Type: "eof"})
 			}
-		}()
+		})
 		return true
 	}
-	defer func() {
-		if ws != nil {
-			_ = ws.Close()
-		}
-	}()
 
 	for req := range reqs {
 		switch req.Type {
@@ -401,25 +355,19 @@ func (g *Gateway) serveSession(ctx context.Context, token string, nc ssh.NewChan
 			var w struct{ Cols, Rows, Width, Height uint32 }
 			if ssh.Unmarshal(req.Payload, &w) == nil {
 				open.Cols, open.Rows = uint16(min(w.Cols, 65535)), uint16(min(w.Rows, 65535))
-				sendText(protocol.SSHExecControl{Type: "resize", Cols: open.Cols, Rows: open.Rows})
+				if ws != nil {
+					_ = ws.WriteJSON(protocol.SSHExecControl{Type: "resize", Cols: open.Cols, Rows: open.Rows})
+				}
 			}
 			_ = req.Reply(true, nil)
 		case "shell":
 			_ = req.Reply(start("", ""), nil)
 		case "exec":
 			var e struct{ Command string }
-			if ssh.Unmarshal(req.Payload, &e) == nil && strings.TrimSpace(e.Command) != "" {
-				_ = req.Reply(start(e.Command, ""), nil)
-			} else {
-				_ = req.Reply(false, nil)
-			}
+			_ = req.Reply(ssh.Unmarshal(req.Payload, &e) == nil && strings.TrimSpace(e.Command) != "" && start(e.Command, ""), nil)
 		case "subsystem":
 			var sub struct{ Name string }
-			if ssh.Unmarshal(req.Payload, &sub) == nil && sub.Name == "sftp" {
-				_ = req.Reply(start("", "sftp"), nil)
-			} else {
-				_ = req.Reply(false, nil)
-			}
+			_ = req.Reply(ssh.Unmarshal(req.Payload, &sub) == nil && sub.Name == "sftp" && start("", "sftp"), nil)
 		default:
 			_ = req.Reply(false, nil)
 		}
@@ -451,51 +399,7 @@ func (g *Gateway) serveDirectTCPIP(ctx context.Context, token string, nc ssh.New
 	defer func() { _ = ch.Close() }()
 	defer ws.Close()
 	go ssh.DiscardRequests(reqs)
-	var writeMu sync.Mutex
-	var wg sync.WaitGroup
-	wg.Go(func() {
-		for {
-			mt, data, rErr := ws.ReadMessage()
-			if rErr != nil {
-				break
-			}
-			if mt == websocket.TextMessage {
-				var ctrl protocol.SSHExecControl
-				if json.Unmarshal(data, &ctrl) == nil && ctrl.Type == "eof" {
-					_ = ch.CloseWrite()
-					return
-				}
-				continue
-			}
-			if mt == websocket.BinaryMessage && len(data) > 0 {
-				if _, wErr := ch.Write(data); wErr != nil {
-					break
-				}
-			}
-		}
-		_ = ch.CloseWrite()
-	})
-	buf := make([]byte, 32<<10)
-	for {
-		n, rErr := ch.Read(buf)
-		if n > 0 {
-			writeMu.Lock()
-			_ = ws.SetWriteDeadline(time.Now().Add(streamWriteTimeout))
-			wErr := ws.WriteMessage(websocket.BinaryMessage, buf[:n])
-			writeMu.Unlock()
-			if wErr != nil {
-				break
-			}
-		}
-		if rErr != nil {
-			writeMu.Lock()
-			_ = ws.SetWriteDeadline(time.Now().Add(streamWriteTimeout))
-			_ = ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"eof"}`))
-			writeMu.Unlock()
-			break
-		}
-	}
-	wg.Wait()
+	protocol.BridgeStreamWS(ch, func() { _ = ch.CloseWrite() }, &protocol.SafeWS{Conn: ws, Timeout: streamWriteTimeout})
 }
 
 func Run(ctx context.Context, stdin io.Reader, stdout io.Writer) error {

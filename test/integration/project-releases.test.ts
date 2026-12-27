@@ -37,7 +37,7 @@ const mockPub = (over: Record<string, unknown>) =>
   }) as unknown as Pub;
 
 test(
-  "releases enforce RBAC, recover publication, revoke grants/Actors, and enforce Staging parity & history isolation",
+  "releases enforce RBAC, recover publication, revoke grants/Actors, and publish from latest delivered default-branch revision",
   () =>
     withTestDb((database) =>
       withEnv(
@@ -114,7 +114,7 @@ test(
           });
           const pub = { version: "1.2.3", commitSHA: shaA, notes: "" };
           await expect(ctl.publish(viewerID, projectID, pub)).rejects.toThrow("Developer");
-          await expect(ctl.publish(userID, projectID, pub)).rejects.toThrow("Staging");
+          await expect(ctl.publish(userID, projectID, pub)).rejects.toThrow("delivered");
 
           await sql`INSERT INTO kabiro.project_release(id,project_id,version,commit_sha,notes,created_by) VALUES(${releaseID},${projectID},'1.2.3',${shaA},'n',${userID})`;
           await setAttempt(releaseID, "running");
@@ -215,8 +215,6 @@ test(
               JSON.stringify({ summary: "Delivered" }),
             );
             await sql`UPDATE kabiro.ticket SET branch_name=${`kabiro/change-${tkID.replaceAll("-", "").slice(0, 12)}`}, base_sha=${sha2}, delivery_state='ready' WHERE id=${tkID}`;
-            const staging = await execution.startStaging(userID, { revision: sha2 });
-            await sql`UPDATE kabiro.workspace SET state='ready' WHERE id=${staging}`;
             const adm = makeCtl({
               forge: {
                 getDefaultBranch: async () => ({ headSha: sha2 }),
@@ -234,7 +232,7 @@ test(
                 runs: async () => [],
               }),
             });
-            await expect(adm.publish(userID, projectID, cmd)).rejects.toThrow("Staging");
+            await expect(adm.publish(userID, projectID, cmd)).rejects.toThrow("delivered");
             await sql`UPDATE kabiro.ticket SET merge_sha=${sha2}, delivery_state='delivered', delivered_at=now(), state='done' WHERE id=${tkID}`;
             const accepted = await adm.publish(userID, projectID, cmd);
             expect(accepted.id).toBeTruthy();

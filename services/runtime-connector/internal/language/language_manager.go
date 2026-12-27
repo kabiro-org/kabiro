@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"os"
 	"os/exec"
@@ -27,13 +28,10 @@ import (
 )
 
 const (
-	ToolsRoot              = "/opt/kabiro/language-tools"
-	NativeToolsRoot        = "/opt/kabiro-tools" + ToolsRoot
+	NativeToolsRoot        = "/opt/kabiro-tools/opt/kabiro/language-tools"
 	NativeBunRoot          = "/opt/kabiro-tools/opt/kabiro/opencode"
 	maxLanguageClientBytes = 2 << 20
 	maxLanguageServerBytes = 8 << 20
-	languageWSPingInterval = 30 * time.Second
-	languageWSReadTimeout  = 90 * time.Second
 )
 
 type languageSpec struct {
@@ -41,72 +39,30 @@ type languageSpec struct {
 	candidates     [][]string
 }
 
-var languageSpecs = map[string]languageSpec{
-	"typescript": {
-		packagedScript: "typescript-language-server/lib/cli.mjs",
-		candidates:     [][]string{{"typescript-language-server", "--stdio"}},
-	},
-	"python": {
-		packagedScript: "pyright/langserver.index.js",
-		candidates:     [][]string{{"pyright-langserver", "--stdio"}, {"ruff", "server"}},
-	},
-	"go":         {candidates: [][]string{{"gopls"}}},
-	"rust":       {candidates: [][]string{{"rust-analyzer"}}},
-	"astro":      {candidates: [][]string{{"astro-ls", "--stdio"}}},
-	"vue":        {candidates: [][]string{{"vue-language-server", "--stdio"}}},
-	"svelte":     {candidates: [][]string{{"svelteserver", "--stdio"}}},
-	"html":       {candidates: [][]string{{"vscode-html-language-server", "--stdio"}}},
-	"css":        {candidates: [][]string{{"vscode-css-language-server", "--stdio"}}},
-	"json":       {candidates: [][]string{{"vscode-json-language-server", "--stdio"}}},
-	"yaml":       {candidates: [][]string{{"yaml-language-server", "--stdio"}}},
-	"c":          {candidates: [][]string{{"clangd"}}},
-	"cpp":        {candidates: [][]string{{"clangd"}}},
-	"java":       {candidates: [][]string{{"jdtls"}}},
-	"csharp":     {candidates: [][]string{{"csharp-ls"}}},
-	"php":        {candidates: [][]string{{"intelephense", "--stdio"}}},
-	"ruby":       {candidates: [][]string{{"ruby-lsp"}}},
-	"bash":       {candidates: [][]string{{"bash-language-server", "start"}}},
-	"dockerfile": {candidates: [][]string{{"docker-langserver", "--stdio"}}},
-	"terraform":  {candidates: [][]string{{"terraform-ls", "serve"}}},
-	"sql":        {candidates: [][]string{{"sqls"}}},
-}
+var (
+	tsSpec        = languageSpec{"typescript-language-server/lib/cli.mjs", [][]string{{"typescript-language-server", "--stdio"}}}
+	languageSpecs = map[string]languageSpec{
+		"typescript": tsSpec, "javascript": tsSpec, "tsx": tsSpec, "jsx": tsSpec,
+		"python": {"pyright/langserver.index.js", [][]string{{"pyright-langserver", "--stdio"}, {"ruff", "server"}}},
+		"go":     {candidates: [][]string{{"gopls"}}},
+		"rust":   {candidates: [][]string{{"rust-analyzer"}}},
+		"json":   {candidates: [][]string{{"vscode-json-language-server", "--stdio"}}},
+		"css":    {candidates: [][]string{{"vscode-css-language-server", "--stdio"}}},
+		"html":   {candidates: [][]string{{"vscode-html-language-server", "--stdio"}}},
+	}
+	uriFieldKeys = map[string]bool{"uri": true, "targetUri": true, "rootUri": true, "scopeUri": true, "oldUri": true, "newUri": true}
+)
 
 func nativeLibcOrder() []string {
-	if matches, err := filepath.Glob("/lib/ld-musl-*"); err == nil && len(matches) > 0 {
+	if m, _ := filepath.Glob("/lib/ld-musl-*"); len(m) > 0 {
 		return []string{"musl", "glibc"}
 	}
 	return []string{"glibc", "musl"}
 }
 
-func isExecutableFile(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && info.Mode().IsRegular() && info.Mode()&0111 != 0
-}
-
-func resolveCandidateBinary(workspaceRoot string, env []string, name string) (string, bool) {
-	if workspaceRoot != "" {
-		localBin := filepath.Join(workspaceRoot, "node_modules", ".bin", name)
-		if isExecutableFile(localBin) {
-			return localBin, true
-		}
-	}
-	pathEnv := ""
-	for _, entry := range env {
-		if val, ok := strings.CutPrefix(entry, "PATH="); ok {
-			pathEnv = val
-			break
-		}
-	}
-	for _, dir := range filepath.SplitList(pathEnv) {
-		if dir == "" {
-			continue
-		}
-		full := filepath.Join(dir, name)
-		if isExecutableFile(full) {
-			return full, true
-		}
-	}
-	return "", false
+func isExec(p string) bool {
+	i, err := os.Stat(p)
+	return err == nil && i.Mode().IsRegular() && i.Mode()&0111 != 0
 }
 
 func nativeLanguageCommand(ctx context.Context, a protocol.Assignment, toolsRoot, bunRoot, lang string) (*exec.Cmd, error) {
@@ -115,62 +71,52 @@ func nativeLanguageCommand(ctx context.Context, a protocol.Assignment, toolsRoot
 		return nil, errors.New("unsupported language")
 	}
 	env := procutil.FilterLanguageEnvironment(procutil.AssignedEnvironment(os.Environ(), a.RuntimeEnvironment))
+	mkCmd := func(bin string, args ...string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, bin, args...)
+		cmd.Dir, cmd.Env, cmd.Stderr = a.WorkspaceFolder, env, procutil.NewCappedWriter(os.Stderr, 8<<10)
+		procutil.PrepareAssignedProcess(cmd)
+		return cmd
+	}
 	if spec.packagedScript != "" {
-		script := filepath.Join(toolsRoot, "node_modules", spec.packagedScript)
-		if info, err := os.Stat(script); err == nil && info.Mode().IsRegular() {
+		if script := filepath.Join(toolsRoot, "node_modules", spec.packagedScript); func() bool { i, e := os.Stat(script); return e == nil && i.Mode().IsRegular() }() {
 			for _, libc := range nativeLibcOrder() {
-				bun := filepath.Join(bunRoot, libc, "bun")
-				if isExecutableFile(bun) {
-					cmd := exec.CommandContext(ctx, bun, "--config=/dev/null", "--no-env-file", "--no-install", script, "--stdio")
-					cmd.Dir = a.WorkspaceFolder
-					cmd.Env = env
-					cmd.Stderr = procutil.NewCappedWriter(os.Stderr, 8<<10)
-					procutil.PrepareAssignedProcess(cmd)
-					return cmd, nil
+				if bun := filepath.Join(bunRoot, libc, "bun"); isExec(bun) {
+					return mkCmd(bun, "--config=/dev/null", "--no-env-file", "--no-install", script, "--stdio"), nil
 				}
 			}
 		}
 	}
-	for _, candidate := range spec.candidates {
-		if len(candidate) == 0 {
-			continue
+	dirs := []string{}
+	if a.WorkspaceFolder != "" {
+		dirs = append(dirs, filepath.Join(a.WorkspaceFolder, "node_modules", ".bin"))
+	}
+	for _, entry := range env {
+		if pathEnv, ok := strings.CutPrefix(entry, "PATH="); ok {
+			dirs = append(dirs, filepath.SplitList(pathEnv)...)
+			break
 		}
-		if bin, found := resolveCandidateBinary(a.WorkspaceFolder, env, candidate[0]); found {
-			cmd := exec.CommandContext(ctx, bin, candidate[1:]...)
-			cmd.Dir = a.WorkspaceFolder
-			cmd.Env = env
-			cmd.Stderr = procutil.NewCappedWriter(os.Stderr, 8<<10)
-			procutil.PrepareAssignedProcess(cmd)
-			return cmd, nil
+	}
+	for _, cand := range spec.candidates {
+		for _, dir := range dirs {
+			if dir != "" && len(cand) > 0 && isExec(filepath.Join(dir, cand[0])) {
+				return mkCmd(filepath.Join(dir, cand[0]), cand[1:]...), nil
+			}
 		}
 	}
 	return nil, errors.New("language server is not installed in this workspace")
 }
 
 func readLanguageMessage(r *bufio.Reader) ([]byte, error) {
-	length, headers := -1, 0
-	for {
-		data, err := r.ReadSlice('\n')
-		if headers += len(data); err != nil || headers > 8<<10 {
-			return nil, errors.New("invalid language server headers")
-		}
-		if string(data) == "\r\n" {
-			break
-		}
-		if name, val, ok := strings.Cut(strings.TrimSpace(string(data)), ":"); ok && strings.EqualFold(name, "Content-Length") {
-			if length != -1 {
-				return nil, errors.New("duplicate Content-Length")
-			}
-			if length, err = strconv.Atoi(strings.TrimSpace(val)); err != nil {
-				return nil, errors.New("invalid Content-Length")
-			}
-		}
+	hdr, err := textproto.NewReader(r).ReadMIMEHeader()
+	if err != nil {
+		return nil, err
 	}
-	if length < 1 || length > maxLanguageServerBytes {
+	n, err := strconv.Atoi(hdr.Get("Content-Length"))
+	if err != nil || n < 1 || n > maxLanguageServerBytes {
 		return nil, errors.New("invalid language message size")
 	}
-	body := make([]byte, length)
-	_, err := io.ReadFull(r, body)
+	body := make([]byte, n)
+	_, err = io.ReadFull(r, body)
 	return body, err
 }
 
@@ -211,48 +157,38 @@ func mapLanguageURIs(value any, convert func(string) (string, error), dropFailed
 	case map[string]any:
 		for k, child := range node {
 			if k == "changes" {
-				if changeMap, ok := child.(map[string]any); ok {
-					remapped := make(map[string]any, len(changeMap))
-					for uriKey, edits := range changeMap {
-						if !strings.HasPrefix(uriKey, "file://") && !strings.HasPrefix(uriKey, "kabiro-workspace://") {
-							remapped[uriKey] = edits
-							continue
-						}
-						mappedKey, err := convert(uriKey)
-						if err != nil {
-							if dropFailed {
-								continue
+				if cm, ok := child.(map[string]any); ok {
+					out := make(map[string]any, len(cm))
+					for uk, edits := range cm {
+						if strings.HasPrefix(uk, "file://") || strings.HasPrefix(uk, "kabiro-workspace://") {
+							var err error
+							if uk, err = convert(uk); err == nil {
+								edits, err = mapLanguageURIs(edits, convert, dropFailed)
 							}
-							return nil, err
-						}
-						mappedEdits, err := mapLanguageURIs(edits, convert, dropFailed)
-						if err != nil {
-							if dropFailed {
-								continue
+							if err != nil {
+								if dropFailed {
+									continue
+								}
+								return nil, err
 							}
-							return nil, err
 						}
-						remapped[mappedKey] = mappedEdits
+						out[uk] = edits
 					}
-					node[k] = remapped
+					node[k] = out
 					continue
 				}
 			}
-			if k == "uri" || k == "targetUri" || k == "rootUri" || k == "scopeUri" || k == "oldUri" || k == "newUri" {
-				if text, ok := child.(string); ok {
-					mapped, err := convert(text)
-					if err != nil {
-						return nil, err
-					}
-					node[k] = mapped
-					continue
+			if text, ok := child.(string); ok && uriFieldKeys[k] {
+				mapped, err := convert(text)
+				if err != nil {
+					return nil, err
 				}
-			}
-			mapped, err := mapLanguageURIs(child, convert, dropFailed)
-			if err != nil {
+				node[k] = mapped
+			} else if mapped, err := mapLanguageURIs(child, convert, dropFailed); err != nil {
 				return nil, err
+			} else {
+				node[k] = mapped
 			}
-			node[k] = mapped
 		}
 		return node, nil
 	case []any:
@@ -265,9 +201,8 @@ func mapLanguageURIs(value any, convert func(string) (string, error), dropFailed
 			}
 		}
 		return out, nil
-	default:
-		return value, nil
 	}
+	return value, nil
 }
 
 type languageSession struct {
@@ -275,13 +210,8 @@ type languageSession struct {
 	input             io.WriteCloser
 	workspaceID, root string
 	queue             *procutil.WriteQueue[any]
-	writeMu           sync.Mutex
+	ws                *protocol.SafeWS
 	stopOnce          sync.Once
-}
-
-var wsUpgrader = websocket.Upgrader{
-	CheckOrigin:       func(*http.Request) bool { return true },
-	EnableCompression: true,
 }
 
 type Manager struct {
@@ -289,7 +219,6 @@ type Manager struct {
 	assignment protocol.Assignment
 	mutex      sync.Mutex
 	sessions   map[*languageSession]*websocket.Conn
-	starting   int
 	readers    sync.WaitGroup
 	stopping   bool
 }
@@ -304,40 +233,14 @@ func (m *Manager) ServeWebSocket(w http.ResponseWriter, r *http.Request, lang, w
 		http.Error(w, "Language tools are unavailable for this Workspace.", http.StatusForbidden)
 		return
 	}
-	m.mutex.Lock()
-	if m.stopping || m.ctx.Err() != nil || len(m.sessions)+m.starting >= 6 {
-		m.mutex.Unlock()
-		http.Error(w, "Close unused language tools before opening another connection.", http.StatusTooManyRequests)
-		return
-	}
-	m.starting++
-	m.mutex.Unlock()
-	reserved := true
-	releaseReservation := func() {
-		if !reserved {
-			return
-		}
-		reserved = false
-		m.mutex.Lock()
-		m.starting--
-		m.mutex.Unlock()
-	}
-	defer releaseReservation()
-
 	cmd, err := nativeLanguageCommand(m.ctx, m.assignment, NativeToolsRoot, NativeBunRoot, lang)
 	if err != nil {
 		http.Error(w, "Language tools are unavailable in this Project.", http.StatusServiceUnavailable)
 		return
 	}
-	input, err := cmd.StdinPipe()
-	var output io.ReadCloser
-	if err == nil {
-		output, err = cmd.StdoutPipe()
-	}
-	if err == nil {
-		err = cmd.Start()
-	}
-	if err != nil {
+	input, errIn := cmd.StdinPipe()
+	output, errOut := cmd.StdoutPipe()
+	if errIn != nil || errOut != nil || cmd.Start() != nil {
 		if input != nil {
 			_ = input.Close()
 		}
@@ -347,72 +250,41 @@ func (m *Manager) ServeWebSocket(w http.ResponseWriter, r *http.Request, lang, w
 		http.Error(w, "Language tools could not start in this Project.", http.StatusServiceUnavailable)
 		return
 	}
-	sess := &languageSession{command: cmd, input: input, workspaceID: workspaceID, root: m.assignment.WorkspaceFolder, queue: procutil.NewWriteQueue[any](128)}
-
-	conn, err := wsUpgrader.Upgrade(w, r, nil)
+	abortCmd := func() { _ = input.Close(); _ = output.Close(); procutil.StopAssignedProcess(cmd); _ = cmd.Wait() }
+	conn, err := protocol.WSUpgrader.Upgrade(w, r, nil)
 	if err != nil {
-		_ = input.Close()
-		_ = output.Close()
-		procutil.StopAssignedProcess(cmd)
-		_ = cmd.Wait()
+		abortCmd()
 		return
 	}
 	conn.SetReadLimit(maxLanguageClientBytes)
-	_ = conn.SetReadDeadline(time.Now().Add(languageWSReadTimeout))
-	conn.SetPongHandler(func(string) error {
-		return conn.SetReadDeadline(time.Now().Add(languageWSReadTimeout))
-	})
+	_ = conn.SetReadDeadline(time.Now().Add(90 * time.Second))
+	conn.SetPongHandler(func(string) error { return conn.SetReadDeadline(time.Now().Add(90 * time.Second)) })
 	_ = conn.SetCompressionLevel(flate.BestSpeed)
+	sess := &languageSession{
+		command: cmd, input: input, workspaceID: workspaceID, root: m.assignment.WorkspaceFolder,
+		queue: procutil.NewWriteQueue[any](128), ws: &protocol.SafeWS{Conn: conn, Timeout: 10 * time.Second},
+	}
 	m.mutex.Lock()
-	reserved = false
-	m.starting--
-	if m.stopping || m.ctx.Err() != nil {
+	if m.stopping || m.ctx.Err() != nil || len(m.sessions) >= 6 {
 		m.mutex.Unlock()
 		_ = conn.Close()
-		_ = input.Close()
-		_ = output.Close()
-		procutil.StopAssignedProcess(cmd)
-		_ = cmd.Wait()
+		abortCmd()
 		return
 	}
 	m.sessions[sess] = conn
 	pingDone := make(chan struct{})
-	m.readers.Go(func() { m.read(sess, conn, output) })
+	m.readers.Go(func() { m.read(sess, output) })
 	m.readers.Go(func() { m.writeLoop(sess) })
-	m.readers.Go(func() {
-		ticker := time.NewTicker(languageWSPingInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-pingDone:
-				return
-			case <-m.ctx.Done():
-				return
-			case <-ticker.C:
-				sess.writeMu.Lock()
-				_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-				err := conn.WriteMessage(websocket.PingMessage, nil)
-				sess.writeMu.Unlock()
-				if err != nil {
-					m.closeSession(sess)
-					return
-				}
-			}
-		}
-	})
+	m.readers.Go(func() { sess.ws.PingLoop(m.ctx, pingDone, 30*time.Second, func() { m.closeSession(sess) }) })
 	m.mutex.Unlock()
+	defer func() { close(pingDone); m.closeSession(sess) }()
 
-	stop := func() {
-		close(pingDone)
-		m.closeSession(sess)
-	}
-	defer stop()
 	for {
 		mt, body, err := conn.ReadMessage()
 		if err != nil {
 			return
 		}
-		_ = conn.SetReadDeadline(time.Now().Add(languageWSReadTimeout))
+		_ = conn.SetReadDeadline(time.Now().Add(90 * time.Second))
 		var value map[string]any
 		if len(body) > maxLanguageClientBytes || mt != websocket.TextMessage || json.Unmarshal(body, &value) != nil || value["jsonrpc"] != "2.0" {
 			return
@@ -425,13 +297,8 @@ func (m *Manager) ServeWebSocket(w http.ResponseWriter, r *http.Request, lang, w
 			rootURI := (&url.URL{Scheme: "kabiro-workspace", Host: sess.workspaceID, Path: "/"}).String()
 			params["processId"], params["rootPath"], params["rootUri"] = nil, sess.root, rootURI
 			params["workspaceFolders"] = []any{map[string]any{"uri": rootURI, "name": "Workspace"}}
-			if lang == "typescript" {
+			if lang == "typescript" || lang == "javascript" || lang == "tsx" || lang == "jsx" {
 				params["initializationOptions"] = map[string]any{"disableAutomaticTypingAcquisition": true, "tsserver": map[string]any{"useSyntaxServer": "auto"}}
-			} else if lang == "astro" || lang == "vue" {
-				tsdk := filepath.Join(sess.root, "node_modules", "typescript", "lib")
-				if st, err := os.Stat(tsdk); err == nil && st.IsDir() {
-					params["initializationOptions"] = map[string]any{"typescript": map[string]any{"tsdk": tsdk}}
-				}
 			}
 		}
 		mapped, err := mapLanguageURIs(value, func(raw string) (string, error) { return workspaceToFileURI(sess.workspaceID, sess.root, raw) }, false)
@@ -450,27 +317,28 @@ func (m *Manager) writeLoop(s *languageSession) {
 	}
 }
 
-func (m *Manager) read(s *languageSession, conn *websocket.Conn, output io.ReadCloser) {
+func (m *Manager) read(s *languageSession, output io.ReadCloser) {
 	defer func() { _ = output.Close(); _ = s.command.Wait(); m.closeSession(s) }()
 	reader := bufio.NewReaderSize(output, 8<<10)
 	for {
 		body, err := readLanguageMessage(reader)
 		var value map[string]any
 		if err != nil || json.Unmarshal(body, &value) != nil {
-			break
+			return
 		}
 		if method, ok := value["method"].(string); ok {
 			if id, req := value["id"]; req {
 				resp := map[string]any{"jsonrpc": "2.0", "id": id}
-				if method == "workspace/configuration" {
+				switch method {
+				case "workspace/configuration":
 					resp["result"] = s.configuration(value["params"])
-				} else if method == "client/registerCapability" || method == "window/workDoneProgress/create" {
+				case "client/registerCapability", "window/workDoneProgress/create":
 					resp["result"] = nil
-				} else {
+				default:
 					resp["error"] = map[string]any{"code": -32601, "message": "method unsupported"}
 				}
 				if s.queue.Enqueue(resp) != nil {
-					break
+					return
 				}
 				continue
 			}
@@ -479,33 +347,18 @@ func (m *Manager) read(s *languageSession, conn *websocket.Conn, output io.ReadC
 			}
 		}
 		mapped, err := mapLanguageURIs(value, func(raw string) (string, error) { return fileToWorkspaceURI(s.workspaceID, s.root, raw) }, true)
-		if err != nil {
-			if id, req := value["id"]; req {
-				mapped = map[string]any{"jsonrpc": "2.0", "id": id, "result": nil}
-			} else {
+		encoded, mErr := json.Marshal(mapped)
+		if err != nil || mErr != nil || len(encoded) > maxLanguageServerBytes {
+			id, req := value["id"]
+			if !req {
 				continue
 			}
-		}
-		encoded, err := json.Marshal(mapped)
-		if err != nil || m.ctx.Err() != nil {
-			break
-		}
-		if len(encoded) > maxLanguageServerBytes {
-			if id, req := value["id"]; req {
-				encoded, err = json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "result": nil})
-				if err != nil {
-					break
-				}
-			} else {
-				continue
+			if encoded, mErr = json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "result": nil}); mErr != nil {
+				return
 			}
 		}
-		s.writeMu.Lock()
-		_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-		writeErr := conn.WriteMessage(websocket.TextMessage, encoded)
-		s.writeMu.Unlock()
-		if writeErr != nil {
-			break
+		if m.ctx.Err() != nil || s.ws.Write(websocket.TextMessage, encoded) != nil {
+			return
 		}
 	}
 }
@@ -515,19 +368,17 @@ func (s *languageSession) configuration(params any) []any {
 	python := map[string]any{"analysis": analysis}
 	venv := ""
 	if s.command != nil {
-		for _, entry := range s.command.Env {
-			if val, ok := strings.CutPrefix(entry, "VIRTUAL_ENV="); ok {
-				venv = val
+		for _, e := range s.command.Env {
+			if v, ok := strings.CutPrefix(e, "VIRTUAL_ENV="); ok {
+				venv = v
 				break
 			}
 		}
 	}
 	for _, c := range []string{filepath.Join(venv, "bin/python"), filepath.Join(s.root, ".venv/bin/python")} {
-		if filepath.IsAbs(c) {
-			if st, err := os.Stat(c); err == nil && !st.IsDir() {
-				python["pythonPath"] = c
-				break
-			}
+		if st, err := os.Stat(c); filepath.IsAbs(c) && err == nil && !st.IsDir() {
+			python["pythonPath"] = c
+			break
 		}
 	}
 	root := map[string]any{"python": python, "pyright": map[string]any{}}

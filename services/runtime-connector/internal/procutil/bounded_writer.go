@@ -44,23 +44,16 @@ func (q *WriteQueue[T]) Pop() (T, bool) {
 	case <-q.done:
 		return zero, false
 	case item := <-q.items:
-		if q.Closed() {
+		select {
+		case <-q.done:
 			return zero, false
+		default:
+			return item, true
 		}
-		return item, true
 	}
 }
 
-func (q *WriteQueue[T]) Close()                { q.closeOnce.Do(func() { close(q.done) }) }
-func (q *WriteQueue[T]) Done() <-chan struct{} { return q.done }
-func (q *WriteQueue[T]) Closed() bool {
-	select {
-	case <-q.done:
-		return true
-	default:
-		return false
-	}
-}
+func (q *WriteQueue[T]) Close() { q.closeOnce.Do(func() { close(q.done) }) }
 
 type BoundedWriter struct {
 	mu             sync.Mutex
@@ -82,8 +75,7 @@ func NewCappedWriter(target io.Writer, limit int) *BoundedWriter {
 func (w *BoundedWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	rem := w.limit - w.written
-	dst := w.target
+	rem, dst := w.limit-w.written, w.target
 	if dst == nil {
 		dst = &w.buf
 	}
@@ -112,9 +104,7 @@ func (w *BoundedWriter) Write(p []byte) (int, error) {
 func (w *BoundedWriter) String() string  { w.mu.Lock(); defer w.mu.Unlock(); return w.buf.String() }
 func (w *BoundedWriter) Truncated() bool { w.mu.Lock(); defer w.mu.Unlock(); return w.truncated }
 
-type TailBuffer struct {
-	Data []byte
-}
+type TailBuffer struct{ Data []byte }
 
 func (t *TailBuffer) Append(data []byte, maxBytes int) {
 	if maxBytes <= 0 {

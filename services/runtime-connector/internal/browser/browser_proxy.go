@@ -1,20 +1,17 @@
 package browser
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"io"
-	"maps"
 	"net"
 	"net/http"
+	"net/http/httputil"
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -58,18 +55,10 @@ func newBrowserAppUpstream(rawBaseURL, token, caPEM string) (*browserAppUpstream
 		tlsCfg = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
 	}
 	tr := &http.Transport{
-		Proxy:                 nil,
 		DialContext:           (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		ResponseHeaderTimeout: 20 * time.Second,
-		MaxIdleConns:          16,
-		IdleConnTimeout:       30 * time.Second,
-		TLSClientConfig:       tlsCfg,
+		ResponseHeaderTimeout: 20 * time.Second, MaxIdleConns: 16, IdleConnTimeout: 30 * time.Second, TLSClientConfig: tlsCfg,
 	}
-	dialer := &websocket.Dialer{
-		HandshakeTimeout: 10 * time.Second,
-		TLSClientConfig:  tlsCfg,
-	}
-	return &browserAppUpstream{baseURL: u, token: token, transport: tr, wsDialer: dialer}, nil
+	return &browserAppUpstream{baseURL: u, token: token, transport: tr, wsDialer: &websocket.Dialer{HandshakeTimeout: 10 * time.Second, TLSClientConfig: tlsCfg}}, nil
 }
 
 type browserAppProxy struct {
@@ -123,19 +112,24 @@ func parseBrowserAppTarget(ch protocol.Channel) (*url.URL, error) {
 }
 
 func browserOrigin(v *url.URL) string {
-	host := strings.ToLower(v.Host)
-	if v.Port() == "80" {
-		host = strings.TrimSuffix(host, ":80")
-	}
-	return v.Scheme + "://" + host
+	return v.Scheme + "://" + strings.TrimSuffix(strings.ToLower(v.Host), ":80")
 }
 
 func (proxy *browserAppProxy) route(v *url.URL) (browserAppRoute, bool) {
 	if v.Scheme != "http" || v.User != nil || v.Opaque != "" || v.Host == "" {
 		return browserAppRoute{}, false
 	}
-	route, ok := proxy.routes[browserOrigin(v)]
-	return route, ok
+	r, ok := proxy.routes[browserOrigin(v)]
+	return r, ok
+}
+
+func (proxy *browserAppProxy) upstreamURL(r *http.Request, app string, ws bool) *url.URL {
+	u := *proxy.upstream.baseURL
+	if ws {
+		u.Scheme = strings.Replace(u.Scheme, "http", "ws", 1)
+	}
+	u.Path, u.RawPath, u.RawQuery = u.Path+"/"+app+"/"+strings.TrimPrefix(r.URL.Path, "/"), "", r.URL.RawQuery
+	return &u
 }
 
 func (proxy *browserAppProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -153,106 +147,63 @@ func (proxy *browserAppProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	ctx, cancel := context.WithCancel(r.Context())
-	stop := context.AfterFunc(proxy.authority, func() {
-		cancel()
-		if r.Body != nil {
-			r.Body.Close()
-		}
-	})
-	defer func() { stop(); cancel() }()
-	var body []byte
-	if r.Body != nil {
-		var err error
-		body, err = io.ReadAll(io.LimitReader(r.Body, maxBrowserRequestBytes+1))
-		r.Body.Close()
-		if len(body) > maxBrowserRequestBytes {
-			http.Error(w, "browser request exceeds 1 MiB", http.StatusRequestEntityTooLarge)
-			return
-		}
-		if err != nil {
-			if proxy.authority.Err() != nil {
-				http.Error(w, errBrowserAuthorityEnded.Error(), http.StatusGone)
-			} else {
-				http.Error(w, "browser request body unavailable", http.StatusBadRequest)
+	defer context.AfterFunc(proxy.authority, cancel)()
+	defer cancel()
+	r = r.WithContext(ctx)
+	r.Body = http.MaxBytesReader(w, r.Body, maxBrowserRequestBytes)
+	origOrigin, sentOrigin := r.Header.Get("Origin"), ""
+	(&httputil.ReverseProxy{
+		Transport: proxy.upstream.transport,
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			u := proxy.upstreamURL(r, route.app, false)
+			pr.Out.URL, pr.Out.Host = u, u.Host
+			pr.Out.Header.Del("Proxy-Authorization")
+			pr.Out.Header.Del("Proxy-Connection")
+			pr.Out.Header.Set("X-Kabiro-Browser-Token", proxy.upstream.token)
+			if origin, err := url.Parse(origOrigin); err == nil {
+				if originRoute, ok := proxy.route(origin); ok {
+					sentOrigin = browserOrigin(&originRoute.target)
+					pr.Out.Header.Set("Origin", sentOrigin)
+				}
 			}
-			return
-		}
-	}
-	outURL := *r.URL
-	outURL.Scheme = proxy.upstream.baseURL.Scheme
-	outURL.Host = proxy.upstream.baseURL.Host
-	suffix := r.URL.Path
-	if !strings.HasPrefix(suffix, "/") {
-		suffix = "/" + suffix
-	}
-	outURL.Path = proxy.upstream.baseURL.Path + "/" + route.app + suffix
-	outURL.RawPath = ""
-	outReq, err := http.NewRequestWithContext(ctx, r.Method, outURL.String(), bytes.NewReader(body))
-	if err != nil {
-		http.Error(w, "declared App unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	outReq.ContentLength = int64(len(body))
-	outReq.Header = r.Header.Clone()
-	outReq.Header.Del("Proxy-Authorization")
-	outReq.Header.Del("Proxy-Connection")
-	outReq.Header.Set("X-Kabiro-Browser-Token", proxy.upstream.token)
-	if origin, err := url.Parse(r.Header.Get("Origin")); err == nil {
-		if originRoute, ok := proxy.route(origin); ok {
-			outReq.Header.Set("Origin", browserOrigin(&originRoute.target))
-		}
-	}
-	resp, err := proxy.upstream.transport.RoundTrip(outReq)
-	if err != nil {
-		if proxy.authority.Err() != nil {
-			http.Error(w, errBrowserAuthorityEnded.Error(), http.StatusGone)
-		} else {
-			http.Error(w, "declared App unavailable", http.StatusServiceUnavailable)
-		}
-		return
-	}
-	defer resp.Body.Close()
-	if proxy.authority.Err() != nil {
-		http.Error(w, errBrowserAuthorityEnded.Error(), http.StatusGone)
-		return
-	}
-	if orig := r.Header.Get("Origin"); orig != "" && resp.Header.Get("Access-Control-Allow-Origin") == outReq.Header.Get("Origin") {
-		resp.Header.Set("Access-Control-Allow-Origin", orig)
-	}
-	if loc := resp.Header.Get("Location"); loc != "" && resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		redirect, rErr := url.Parse(loc)
-		if rErr != nil {
-			http.Error(w, errBrowserTargetDenied.Error(), http.StatusForbidden)
-			return
-		}
-		redirect = r.URL.ResolveReference(redirect)
-		redirectRoute, ok := proxy.route(redirect)
-		if !ok {
-			http.Error(w, errBrowserTargetDenied.Error(), http.StatusForbidden)
-			return
-		}
-		canonical, _ := url.Parse(redirectRoute.origin)
-		redirect.Host = canonical.Host
-		resp.Header.Set("Location", redirect.String())
-	}
-	maps.Copy(w.Header(), resp.Header)
-	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, resp.Body)
+		},
+		ModifyResponse: func(resp *http.Response) error {
+			if origOrigin != "" && resp.Header.Get("Access-Control-Allow-Origin") == sentOrigin {
+				resp.Header.Set("Access-Control-Allow-Origin", origOrigin)
+			}
+			if loc := resp.Header.Get("Location"); loc != "" && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+				redirect, err := url.Parse(loc)
+				if err != nil {
+					return errBrowserTargetDenied
+				}
+				redirect = r.URL.ResolveReference(redirect)
+				redirectRoute, ok := proxy.route(redirect)
+				if !ok {
+					return errBrowserTargetDenied
+				}
+				canonical, _ := url.Parse(redirectRoute.origin)
+				redirect.Host = canonical.Host
+				resp.Header.Set("Location", redirect.String())
+			}
+			return nil
+		},
+		ErrorHandler: func(rw http.ResponseWriter, _ *http.Request, err error) {
+			var maxErr *http.MaxBytesError
+			switch {
+			case errors.Is(err, errBrowserTargetDenied):
+				http.Error(rw, errBrowserTargetDenied.Error(), http.StatusForbidden)
+			case proxy.authority.Err() != nil:
+				http.Error(rw, errBrowserAuthorityEnded.Error(), http.StatusGone)
+			case errors.As(err, &maxErr):
+				http.Error(rw, "browser request exceeds 1 MiB", http.StatusRequestEntityTooLarge)
+			default:
+				http.Error(rw, "declared App unavailable", http.StatusServiceUnavailable)
+			}
+		},
+	}).ServeHTTP(w, r)
 }
 
 func (proxy *browserAppProxy) serveAppSocket(w http.ResponseWriter, r *http.Request, app string) {
-	u := *proxy.upstream.baseURL
-	if u.Scheme == "https" {
-		u.Scheme = "wss"
-	} else {
-		u.Scheme = "ws"
-	}
-	suffix := r.URL.Path
-	if !strings.HasPrefix(suffix, "/") {
-		suffix = "/" + suffix
-	}
-	u.Path = u.Path + "/" + app + suffix
-	u.RawQuery = r.URL.RawQuery
 	headers := http.Header{"X-Kabiro-Browser-Token": {proxy.upstream.token}}
 	if protos := websocket.Subprotocols(r); len(protos) > 0 {
 		headers.Set("Sec-WebSocket-Protocol", strings.Join(protos, ", "))
@@ -260,7 +211,7 @@ func (proxy *browserAppProxy) serveAppSocket(w http.ResponseWriter, r *http.Requ
 	if cookie := r.Header.Get("Cookie"); cookie != "" {
 		headers.Set("Cookie", cookie)
 	}
-	upstreamConn, resp, err := proxy.upstream.wsDialer.DialContext(r.Context(), u.String(), headers)
+	upConn, resp, err := proxy.upstream.wsDialer.DialContext(r.Context(), proxy.upstreamURL(r, app, true).String(), headers)
 	if resp != nil && resp.Body != nil {
 		_ = resp.Body.Close()
 	}
@@ -268,34 +219,20 @@ func (proxy *browserAppProxy) serveAppSocket(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "declared App unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	defer upstreamConn.Close()
-	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
-	if sp := upstreamConn.Subprotocol(); sp != "" {
-		upgrader.Subprotocols = []string{sp}
+	defer upConn.Close()
+	up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	if sp := upConn.Subprotocol(); sp != "" {
+		up.Subprotocols = []string{sp}
 	}
-	clientConn, err := upgrader.Upgrade(w, r, nil)
+	clientConn, err := up.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
 	defer clientConn.Close()
-	defer context.AfterFunc(proxy.authority, func() { _ = clientConn.Close(); _ = upstreamConn.Close() })()
+	defer context.AfterFunc(proxy.authority, func() { _ = clientConn.Close(); _ = upConn.Close() })()
 	clientConn.SetReadLimit(64 << 10)
-	upstreamConn.SetReadLimit(64 << 10)
-	pipe := func(dst, src *websocket.Conn) {
-		for {
-			mt, data, err := src.ReadMessage()
-			if err != nil || dst.WriteMessage(mt, data) != nil {
-				_ = dst.Close()
-				return
-			}
-		}
-	}
-	var wg sync.WaitGroup
-	wg.Go(func() { pipe(clientConn, upstreamConn) })
-	pipe(upstreamConn, clientConn)
-	wg.Wait()
+	upConn.SetReadLimit(64 << 10)
+	protocol.PipeWS(clientConn, upConn, 0)
 }
 
-func (proxy *browserAppProxy) close() {
-	proxy.upstream.transport.CloseIdleConnections()
-}
+func (proxy *browserAppProxy) close() { proxy.upstream.transport.CloseIdleConnections() }

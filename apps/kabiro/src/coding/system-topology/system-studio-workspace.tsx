@@ -74,8 +74,7 @@ export function SystemStudioWorkspace(props: {
   const canDevelop = () => permissions.canDevelopProject();
   const openIDE = (file?: { path: string; line?: number }) =>
     file?.path ? void runtime.openIDEFile(file.path, file.line) : void space.openPersonalIDE(false);
-  const openTicket = (ticketID: string) =>
-    windowState.openDocumentPane(() => nav.selectTicket(ticketID), { beside: true });
+  const openTicket = (ticketID: string) => nav.selectTicket(ticketID);
   const openStudioOrchestrator = async (req: { focus: ContextItem; message?: string }) => {
     if (!selectedProjectID()) return;
     const trimmed = req.message?.trim();

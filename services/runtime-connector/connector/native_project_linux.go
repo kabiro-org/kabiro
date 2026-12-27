@@ -26,26 +26,6 @@ import (
 	"kabiro.dev/services/runtime-connector/workspacefiles"
 )
 
-func newControlHTTPClient(tlsConfig *tls.Config) *http.Client {
-	return &http.Client{
-		Timeout:       15 * time.Second,
-		Transport:     &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: tlsConfig},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-}
-
-func readNativeActorUID() (string, error) {
-	raw, err := os.ReadFile("/run/ate/identity/uid")
-	if err != nil {
-		return "", err
-	}
-	uid := strings.TrimSpace(string(raw))
-	if !protocol.UUIDPattern.MatchString(uid) {
-		return "", errors.New("native Actor identity is invalid")
-	}
-	return uid, nil
-}
-
 func applyNativeProjectEnvironment(trustFile string, environment procutil.RuntimeEnvironment) (map[string]string, error) {
 	values := map[string]string{
 		"SSL_CERT_FILE": trustFile, "GIT_SSL_CAINFO": trustFile,
@@ -79,12 +59,9 @@ func dropNativeProjectToNonRoot(entry nativeProject) error {
 		}
 	} else {
 		candidates, joined := []string{entry.Container}, strings.ToLower(strings.Join(entry.Command, " "))
-		for _, pair := range []struct {
-			needle string
-			users  []string
-		}{{"postgres", []string{"postgres"}}, {"valkey", []string{"valkey", "redis"}}, {"redis", []string{"redis", "valkey"}}} {
-			if strings.Contains(joined, pair.needle) {
-				candidates = append(candidates, pair.users...)
+		for needle, users := range map[string][]string{"postgres": {"postgres"}, "valkey": {"valkey", "redis"}, "redis": {"redis", "valkey"}} {
+			if strings.Contains(joined, needle) {
+				candidates = append(candidates, users...)
 			}
 		}
 		for _, c := range candidates {
@@ -166,8 +143,9 @@ func RunSubstrateProject(ctx context.Context) error {
 	if _, _, errno := syscall.AllThreadsSyscall6(unix.SYS_PRCTL, unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0, 0); errno != 0 {
 		return errors.New("native Project privileges could not be bounded")
 	}
-	actorUID, err := readNativeActorUID()
-	if err != nil {
+	rawUID, err := os.ReadFile("/run/ate/identity/uid")
+	actorUID := strings.TrimSpace(string(rawUID))
+	if err != nil || !protocol.UUIDPattern.MatchString(actorUID) {
 		return errors.New("native Project Actor identity is unavailable")
 	}
 	nativeBundle, err := os.ReadFile(procutil.BootstrapTrustProjection)
@@ -182,7 +160,11 @@ func RunSubstrateProject(ctx context.Context) error {
 	if !roots.AppendCertsFromPEM(trustBytes) {
 		return errors.New("native Project serving trust is invalid")
 	}
-	client := newControlHTTPClient(&tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots})
+	client := &http.Client{
+		Timeout:       15 * time.Second,
+		Transport:     &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	reqCtx, cancelReq := context.WithTimeout(ctx, 3*time.Minute)
 	resp, err := fetchRuntimeBootstrap(reqCtx, entry, actorUID, client)
 	cancelReq()
@@ -231,6 +213,5 @@ func RunSubstrateProject(ctx context.Context) error {
 	resp.Assignment.RuntimeEnvironment = values
 	resp.Assignment.SetNativeActorUID(actorUID)
 	resp.Assignment.SetNativeSource(svc)
-
 	return runConnector(ctx, resp.Assignment, resp.Token, nil, swap, "", entry.Preparation)
 }

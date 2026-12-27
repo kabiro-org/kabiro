@@ -27,6 +27,8 @@ const isMtls = (f: string) =>
   f.startsWith("packages/forge/src/") ||
   [
     "apps/kabiro/src/platform/secrets/openbao.ts",
+    "apps/kabiro/src/coding/runtime/hub.ts",
+    "apps/kabiro/src/coding/runtime/substrate-browser.ts",
     "apps/kabiro/src/coding/runtime/substrate-control.ts",
     "apps/kabiro/src/coding/runtime/substrate-browser-relay.ts",
     "apps/kabiro/src/coding/workspace/commands.ts",
@@ -66,9 +68,11 @@ const PROD_RULES: readonly Rule[] = [
   ],
   [/from\s+["']zod(?:\/[^"']*)?["']/, "Zod forbidden over internal mTLS", isMtls],
   [
-    /\.execute\s*[<(]|\bdatabase\.client\b|\{\s*client\b[^}]*\}\s*=\s*database\b/,
-    "raw SQL forbidden in coding/runtime (use typed Drizzle queries)",
-    (f) => f.startsWith("apps/kabiro/src/coding/runtime/"),
+    /\.execute\s*[<(]|\bdatabase\.client\b|\{[^}]*\bclient\b[^}]*\}\s*=\s*database\b/,
+    "raw SQL forbidden in coding/ and integrations/monitoring/ (use typed Drizzle queries)",
+    (f) =>
+      f.startsWith("apps/kabiro/src/integrations/monitoring/") ||
+      (f.startsWith("apps/kabiro/src/coding/") && f !== "apps/kabiro/src/coding/review/media.ts"),
   ],
 ];
 

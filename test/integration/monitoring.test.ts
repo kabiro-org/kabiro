@@ -65,7 +65,6 @@ describe("monitoring", () => {
             const w = createMonitoringWorker(f.database, {
               mcp: f.mcp,
               code: { codePaths: fail, code: fail },
-              signingKey: "owned-worker-key",
               ...over,
             });
             workers.push(w);
@@ -316,7 +315,6 @@ describe("monitoring", () => {
           const worker = createMonitoringWorker(f.database, {
             mcp: f.mcp,
             code: { codePaths: fail, code: fail },
-            signingKey: "owned-worker-key",
             prepare: async (input) => {
               if (!input.signal) throw new Error("Missing signal");
               entered.resolve(input.signal);

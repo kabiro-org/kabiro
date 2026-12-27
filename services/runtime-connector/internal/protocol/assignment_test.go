@@ -9,24 +9,20 @@ import (
 func validAssignment() Assignment {
 	return Assignment{
 		Version: AssignmentVersion, RuntimeAttemptID: "runtime-test", Generation: 1, WorkspaceFolder: "/workspace/outer",
-		RepositoryURL: "file:///kabiro/source/project.bundle", RepositoryIdentity: "20e65e28-8bad-4c05-a063-3b629808d549",
-		Revision: "main", ActorTemplatePath: ".kabiro/actor-template.json", ControlURL: "https://kabiro.example.test/internal/runtime-ready",
-		Channels: []Channel{{Name: "app", Kind: "app", Target: "http://127.0.0.1:4300", HealthPath: "/health"}},
+		RepositoryURL: "file:///kabiro/source/project.bundle", Revision: "main",
+		ControlURL: "https://kabiro.example.test/internal/runtime-ready",
+		Channels:   []Channel{{Name: "app", Kind: "app", Target: "http://127.0.0.1:4300", HealthPath: "/health"}},
 	}
 }
 
 func TestAssignmentValidationURLsAndRoundTrip(t *testing.T) {
-	a := validAssignment()
-	a.CheckoutFolder = "/workspace"
-	if err := a.Validate(); err != nil {
+	if err := validAssignment().Validate(); err != nil {
 		t.Fatal(err)
 	}
 	for _, mut := range []func(*Assignment){
-		func(v *Assignment) { v.ActorTemplatePath = "../devcontainer.json" },
 		func(v *Assignment) { v.Channels[0].Target = "http://example.com:4300" },
-		func(v *Assignment) { v.CheckoutFolder = "workspace" },
-		func(v *Assignment) { v.CheckoutFolder = "/workspace/other/.." },
-		func(v *Assignment) { v.CheckoutFolder = "/another-checkout" },
+		func(v *Assignment) { v.WorkspaceFolder = "workspace" },
+		func(v *Assignment) { v.WorkspaceFolder = "/workspace/other/.." },
 		func(v *Assignment) { v.ControlURL = "https://token@kabiro.example.test/internal/runtime-ready" },
 		func(v *Assignment) { v.Channels = append(v.Channels, v.Channels[0]) },
 		func(v *Assignment) { v.Generation = 0 },

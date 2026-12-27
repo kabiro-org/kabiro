@@ -10,12 +10,10 @@ export type MonitoringRateLimitOptions = {
 export type MonitoringRateLimiter = ReturnType<typeof createMonitoringRateLimiter>;
 
 export function createMonitoringRateLimiter(opts: MonitoringRateLimitOptions = {}) {
-  const [windowMs, maxRequests, maxEntries, now] = [
-    opts.windowMs ?? MONITORING_RATE_LIMIT_WINDOW_MS,
-    opts.maxRequests ?? MONITORING_RATE_LIMIT_MAX_REQUESTS,
-    opts.maxEntries ?? 4_096,
-    opts.now ?? Date.now,
-  ];
+  const windowMs = opts.windowMs ?? MONITORING_RATE_LIMIT_WINDOW_MS;
+  const maxRequests = opts.maxRequests ?? MONITORING_RATE_LIMIT_MAX_REQUESTS;
+  const maxEntries = opts.maxEntries ?? 4_096;
+  const now = opts.now ?? Date.now;
   const map = new Map<string, { start: number; count: number; lastReceivedAt: string }>();
   const prune = (t: number) => {
     for (const [k, v] of map) if (t - v.start >= windowMs) map.delete(k);

@@ -15,9 +15,9 @@ import { createSettingsAction } from "../../shared/settings-action";
 type Release = ReleaseSettingsView["releases"][number];
 type Confirm = { title: string; label: string; run(): void };
 type Cred = { username: string; token: string | null };
+type AskFn = (title: string, label: string, fn: () => Promise<string | undefined>) => void;
 
-const NOTE = "m-0 max-w-[72ch] text-ink-muted";
-const ERR = "m-0 max-w-[72ch] text-danger";
+const [NOTE, ERR] = ["m-0 max-w-[72ch] text-ink-muted", "m-0 max-w-[72ch] text-danger"];
 const PANEL = "grid gap-3 rounded-sm border border-line-subtle bg-subpane p-4 min-w-0";
 const STATE_KEYS: Record<Release["state"], TranslationKey> = {
   running: "settingsOps.releaseStateRunning",
@@ -64,14 +64,221 @@ const CopyRow = (p: { value: string; display?: string }) => (
   </div>
 );
 
+function ReleaseRow(p: {
+  rel: Release;
+  data: ReleaseSettingsView;
+  projectID: string;
+  open: boolean;
+  busy: boolean;
+  onToggle: () => void;
+  ask: AskFn;
+}) {
+  const host = () => p.data.registryURL.replace(/^https?:\/\//, "");
+  const ts = () => p.rel.publishedAt ?? p.rel.createdAt;
+  return (
+    <li class="grid min-w-0 gap-2 border-b border-line-subtle py-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span class="flex flex-wrap items-baseline gap-3">
+          <strong class="tabular-nums">{p.rel.version}</strong>
+          <span
+            class="data-[state=failed]:text-danger data-[state=published]:text-success"
+            data-state={p.rel.state}
+          >
+            {t(STATE_KEYS[p.rel.state])}
+          </span>
+          <time class="tabular-nums text-ink-muted" datetime={ts()}>
+            {formatDate(ts(), { day: "numeric", month: "short", year: "numeric" })}
+          </time>
+        </span>
+        <Btn label={t("settingsOps.details")} onClick={p.onToggle} />
+      </div>
+      {p.open && (
+        <div class={PANEL}>
+          <CopyRow value={p.rel.commitSHA} display={p.rel.commitSHA.slice(0, 8)} />
+          <p class="m-0 whitespace-pre-wrap">{p.rel.notes || t("settingsOps.releaseNoNotes")}</p>
+          {p.rel.failure && <p class={ERR}>{plainErrorMessage(p.rel.failure)}</p>}
+          <For each={p.rel.artifacts} keyed={(a) => `${a.kind}:${a.name}:${a.digest}`}>
+            {(a) => (
+              <CopyRow
+                value={
+                  a().kind === "file"
+                    ? `${p.data.registryURL}/api/packages/${p.data.packageOwner}/generic/${a().name}/${p.rel.version}/${a().filename}`
+                    : `${host()}/${p.data.packageOwner}/${a().name}@${a().digest}`
+                }
+                display={`${a().name} · ${a().digest.slice(0, 18)}`}
+              />
+            )}
+          </For>
+          <div class="flex flex-wrap items-center gap-3">
+            {p.rel.releaseURL && (
+              <a href={p.rel.releaseURL} target="_blank" rel="noreferrer">
+                {t("settingsOps.releaseOpenInGit")}
+              </a>
+            )}
+            {p.rel.runURL && (
+              <a href={p.rel.runURL} target="_blank" rel="noreferrer">
+                {t("settingsOps.releaseViewBuildLog")}
+              </a>
+            )}
+            {p.rel.state === "running" && p.data.canPublish && (
+              <Btn
+                v="danger"
+                off={p.busy}
+                label={t("settingsOps.releaseEndAttemptBtn")}
+                onClick={() =>
+                  p.ask(
+                    t("settingsOps.releaseEndAttemptTitle"),
+                    t("settingsOps.releaseConfirmEndAttemptBtn"),
+                    () =>
+                      rpc
+                        .endProjectPublication({ projectId: p.projectID, id: p.rel.id })
+                        .then(() => undefined),
+                  )
+                }
+              />
+            )}
+          </div>
+        </div>
+      )}
+    </li>
+  );
+}
+
+function AccessSection(p: {
+  data: ReleaseSettingsView;
+  projectID: string;
+  active: boolean;
+  open: boolean;
+  busy: boolean;
+  onToggle: () => void;
+  run: (fn: () => Promise<string | undefined>) => void;
+  ask: AskFn;
+  onCred: (c: Cred) => void;
+}) {
+  const [name, setName] = createSignal("");
+  const [scope, setScope] = createSignal<"git" | "packages">("git");
+  return (
+    <SettingsCard
+      title={t("settingsOps.releaseExternalAccessTitle")}
+      description={t("settingsOps.releaseExternalAccessDesc")}
+      actions={
+        <Btn
+          off={p.busy || !p.data.configured}
+          label={t(p.open ? "common.cancel" : "settingsOps.releaseAddReadAccessBtn")}
+          onClick={p.onToggle}
+        />
+      }
+    >
+      <CopyRow value={p.data.repositoryURL} />
+      <CopyRow value={`${p.data.registryURL}/${p.data.packageOwner}`} />
+      {!p.data.configured && (
+        <p class={NOTE}>{t("settingsOps.releaseMachineAccessUnconfigured")}</p>
+      )}
+      {p.active && p.open && (
+        <form
+          class="flex flex-wrap items-end gap-2 rounded-sm border border-line-subtle bg-subpane p-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const input = { name: name(), scope: scope() };
+            p.run(async () => {
+              p.onCred(await rpc.createReleaseAccess({ id: p.projectID, input }));
+              setName("");
+              p.onToggle();
+              return undefined;
+            });
+          }}
+        >
+          <Input
+            class="min-w-40 flex-1"
+            value={name()}
+            onValueChange={setName}
+            maxlength={100}
+            required
+            disabled={p.busy}
+            placeholder={t("settingsOps.releaseAccessNamePlaceholder")}
+          />
+          <ChoiceSelect
+            aria-label={t("settingsOps.releaseReadScopeLabel")}
+            value={scope()}
+            options={[
+              { value: "git", label: t("settingsOps.releaseScopeOptionGit") },
+              { value: "packages", label: t("settingsOps.releaseScopeOptionPackages") },
+            ]}
+            onChange={(v) => setScope(v as "git" | "packages")}
+          />
+          <Btn
+            submit
+            v="primary"
+            off={p.busy || !p.data.configured || !name().trim()}
+            label={t("settingsOps.releaseCreateAccessTitle")}
+          />
+        </form>
+      )}
+      <Show
+        when={p.data.access.length}
+        fallback={<p class={NOTE}>{t("settingsOps.releaseNoExternalAccess")}</p>}
+      >
+        <ul class="m-0 grid list-none p-0">
+          <For each={p.data.access} keyed={(g) => g.id}>
+            {(g) => (
+              <li class="flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle py-2.5">
+                <span>
+                  <strong>{g().name}</strong> ·{" "}
+                  <span class="text-ink-muted">
+                    {t(
+                      g().scope === "git"
+                        ? "settingsOps.releaseScopeGit"
+                        : "settingsOps.releaseScopePackages",
+                    )}
+                  </span>
+                </span>
+                <div class="flex gap-2">
+                  <Btn
+                    off={p.busy}
+                    label={t("settingsOps.releaseRotateBtn")}
+                    onClick={() =>
+                      p.ask(
+                        t("settingsOps.releaseRotateConfirmTitle", { name: g().name }),
+                        t("settingsOps.releaseConfirmRotationBtn"),
+                        async () => {
+                          p.onCred(
+                            await rpc.rotateReleaseAccess({ projectId: p.projectID, id: g().id }),
+                          );
+                          return undefined;
+                        },
+                      )
+                    }
+                  />
+                  <Btn
+                    v="danger"
+                    off={p.busy}
+                    label={t("settingsOps.releaseRevokeBtn")}
+                    onClick={() =>
+                      p.ask(
+                        t("settingsOps.releaseRevokeConfirmTitle", { name: g().name }),
+                        t("settingsOps.releaseConfirmRevocationBtn"),
+                        () =>
+                          rpc
+                            .revokeReleaseAccess({ projectId: p.projectID, id: g().id })
+                            .then(() => undefined),
+                      )
+                    }
+                  />
+                </div>
+              </li>
+            )}
+          </For>
+        </ul>
+      </Show>
+    </SettingsCard>
+  );
+}
+
 export function ReleaseSettings(props: { projectID: string; active: boolean }) {
   const scope = () => `${props.projectID}:${props.active}`;
   const [version, setVersion] = createSignal("");
   const [notes, setNotes] = createSignal("");
-  const [publishOpen, setPublishOpen] = createSignal(false);
-  const [accessOpen, setAccessOpen] = createSignal(false);
-  const [grantName, setGrantName] = createSignal("");
-  const [grantScope, setGrantScope] = createSignal<"git" | "packages">("git");
+  const [openForm, setOpenForm] = createSignal<"publish" | "access" | null>(null);
   const [expandedID, setExpandedID] = createSignal<string | undefined>();
   const [confirm, setConfirm] = createSignal<Confirm | undefined>();
   const [cred, setCred] = createSignal<Cred | undefined>();
@@ -83,8 +290,7 @@ export function ReleaseSettings(props: { projectID: string; active: boolean }) {
       setCred(undefined);
       setVersion("");
       setNotes("");
-      setPublishOpen(false);
-      setAccessOpen(false);
+      setOpenForm(null);
       setExpandedID(undefined);
     },
     { defer: true },
@@ -101,7 +307,7 @@ export function ReleaseSettings(props: { projectID: string; active: boolean }) {
 
   const run = (fn: () => Promise<string | undefined>) =>
     void action.run(fn, { isCurrent: () => props.active, notice: (m) => m });
-  const ask = (title: string, label: string, fn: () => Promise<string | undefined>) =>
+  const ask: AskFn = (title, label, fn) =>
     setConfirm({
       title,
       label,
@@ -146,7 +352,7 @@ export function ReleaseSettings(props: { projectID: string; active: boolean }) {
         });
         setVersion("");
         setNotes("");
-        setPublishOpen(false);
+        setOpenForm(null);
         return t("settingsOps.releasePublicationRequested");
       },
     );
@@ -219,7 +425,6 @@ export function ReleaseSettings(props: { projectID: string; active: boolean }) {
         }
       >
         {(data) => {
-          const host = () => data().registryURL.replace(/^https?:\/\//, "");
           const contract = () => {
             const c = data().contract;
             return c
@@ -238,10 +443,14 @@ export function ReleaseSettings(props: { projectID: string; active: boolean }) {
                 actions={
                   data().canPublish && (
                     <Btn
-                      v={publishOpen() ? "quiet" : "primary"}
+                      v={openForm() === "publish" ? "quiet" : "primary"}
                       off={action.busy()}
-                      label={t(publishOpen() ? "common.cancel" : "settingsOps.releasePublishBtn")}
-                      onClick={() => setPublishOpen((o) => !o)}
+                      label={t(
+                        openForm() === "publish"
+                          ? "common.cancel"
+                          : "settingsOps.releasePublishBtn",
+                      )}
+                      onClick={() => setOpenForm((o) => (o === "publish" ? null : "publish"))}
                     />
                   )
                 }
@@ -270,7 +479,7 @@ export function ReleaseSettings(props: { projectID: string; active: boolean }) {
                 {!data().canPublish && (
                   <p class={NOTE}>{t("settingsOps.releaseDeveloperRequired")}</p>
                 )}
-                {props.active && data().canPublish && publishOpen() && (
+                {props.active && data().canPublish && openForm() === "publish" && (
                   <form
                     class={PANEL}
                     onSubmit={(e) => {
@@ -292,11 +501,11 @@ export function ReleaseSettings(props: { projectID: string; active: boolean }) {
                         />
                       </label>
                       <For each={BUMPS}>
-                        {(entry) => (
+                        {([kind, key]) => (
                           <Btn
-                            pressed={version() === data().suggestions[entry[0]]}
-                            label={t(entry[1], { version: data().suggestions[entry[0]] })}
-                            onClick={() => setVersion(data().suggestions[entry[0]])}
+                            pressed={version() === data().suggestions[kind]}
+                            label={t(key, { version: data().suggestions[kind] })}
+                            onClick={() => setVersion(data().suggestions[kind])}
                           />
                         )}
                       </For>
@@ -329,231 +538,35 @@ export function ReleaseSettings(props: { projectID: string; active: boolean }) {
                 >
                   <ul class="m-0 grid list-none p-0">
                     <For each={data().releases} keyed={(r) => r.id}>
-                      {(rel) => {
-                        const open = () => expandedID() === rel().id;
-                        const ts = () => rel().publishedAt ?? rel().createdAt;
-                        return (
-                          <li class="grid min-w-0 gap-2 border-b border-line-subtle py-3">
-                            <div class="flex flex-wrap items-center justify-between gap-2">
-                              <span class="flex flex-wrap items-baseline gap-3">
-                                <strong class="tabular-nums">{rel().version}</strong>
-                                <span
-                                  class="data-[state=failed]:text-danger data-[state=published]:text-success"
-                                  data-state={rel().state}
-                                >
-                                  {t(STATE_KEYS[rel().state])}
-                                </span>
-                                <time class="tabular-nums text-ink-muted" datetime={ts()}>
-                                  {formatDate(ts(), {
-                                    day: "numeric",
-                                    month: "short",
-                                    year: "numeric",
-                                  })}
-                                </time>
-                              </span>
-                              <Btn
-                                label={t("settingsOps.details")}
-                                onClick={() => setExpandedID(open() ? undefined : rel().id)}
-                              />
-                            </div>
-                            {open() && (
-                              <div class={PANEL}>
-                                <CopyRow
-                                  value={rel().commitSHA}
-                                  display={rel().commitSHA.slice(0, 8)}
-                                />
-                                <p class="m-0 whitespace-pre-wrap">
-                                  {rel().notes || t("settingsOps.releaseNoNotes")}
-                                </p>
-                                {rel().failure && (
-                                  <p class={ERR}>{plainErrorMessage(rel().failure as string)}</p>
-                                )}
-                                <For
-                                  each={rel().artifacts}
-                                  keyed={(a) => `${a.kind}:${a.name}:${a.digest}`}
-                                >
-                                  {(a) => (
-                                    <CopyRow
-                                      value={
-                                        a().kind === "file"
-                                          ? `${data().registryURL}/api/packages/${data().packageOwner}/generic/${a().name}/${rel().version}/${a().filename}`
-                                          : `${host()}/${data().packageOwner}/${a().name}@${a().digest}`
-                                      }
-                                      display={`${a().name} · ${a().digest.slice(0, 18)}`}
-                                    />
-                                  )}
-                                </For>
-                                <div class="flex flex-wrap items-center gap-3">
-                                  {rel().releaseURL && (
-                                    <a
-                                      href={rel().releaseURL as string}
-                                      target="_blank"
-                                      rel="noreferrer"
-                                    >
-                                      {t("settingsOps.releaseOpenInGit")}
-                                    </a>
-                                  )}
-                                  {rel().runURL && (
-                                    <a
-                                      href={rel().runURL as string}
-                                      target="_blank"
-                                      rel="noreferrer"
-                                    >
-                                      {t("settingsOps.releaseViewBuildLog")}
-                                    </a>
-                                  )}
-                                  {rel().state === "running" && data().canPublish && (
-                                    <Btn
-                                      v="danger"
-                                      off={action.busy()}
-                                      label={t("settingsOps.releaseEndAttemptBtn")}
-                                      onClick={() =>
-                                        ask(
-                                          t("settingsOps.releaseEndAttemptTitle"),
-                                          t("settingsOps.releaseConfirmEndAttemptBtn"),
-                                          () =>
-                                            rpc
-                                              .endProjectPublication({
-                                                projectId: props.projectID,
-                                                id: rel().id,
-                                              })
-                                              .then(() => undefined),
-                                        )
-                                      }
-                                    />
-                                  )}
-                                </div>
-                              </div>
-                            )}
-                          </li>
-                        );
-                      }}
+                      {(rel) => (
+                        <ReleaseRow
+                          rel={rel()}
+                          data={data()}
+                          projectID={props.projectID}
+                          open={expandedID() === rel().id}
+                          busy={action.busy()}
+                          onToggle={() =>
+                            setExpandedID((cur) => (cur === rel().id ? undefined : rel().id))
+                          }
+                          ask={ask}
+                        />
+                      )}
                     </For>
                   </ul>
                 </Show>
               </SettingsCard>
               {data().canManageAccess && (
-                <SettingsCard
-                  title={t("settingsOps.releaseExternalAccessTitle")}
-                  description={t("settingsOps.releaseExternalAccessDesc")}
-                  actions={
-                    <Btn
-                      off={action.busy() || !data().configured}
-                      label={t(
-                        accessOpen() ? "common.cancel" : "settingsOps.releaseAddReadAccessBtn",
-                      )}
-                      onClick={() => setAccessOpen((o) => !o)}
-                    />
-                  }
-                >
-                  <CopyRow value={data().repositoryURL} />
-                  <CopyRow value={`${data().registryURL}/${data().packageOwner}`} />
-                  {!data().configured && (
-                    <p class={NOTE}>{t("settingsOps.releaseMachineAccessUnconfigured")}</p>
-                  )}
-                  {props.active && accessOpen() && (
-                    <form
-                      class="flex flex-wrap items-end gap-2 rounded-sm border border-line-subtle bg-subpane p-3"
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        const input = { name: grantName(), scope: grantScope() };
-                        run(async () => {
-                          setCred(await rpc.createReleaseAccess({ id: props.projectID, input }));
-                          setGrantName("");
-                          setAccessOpen(false);
-                          return undefined;
-                        });
-                      }}
-                    >
-                      <Input
-                        class="min-w-40 flex-1"
-                        value={grantName()}
-                        onValueChange={setGrantName}
-                        maxlength={100}
-                        required
-                        disabled={action.busy()}
-                        placeholder={t("settingsOps.releaseAccessNamePlaceholder")}
-                      />
-                      <ChoiceSelect
-                        aria-label={t("settingsOps.releaseReadScopeLabel")}
-                        value={grantScope()}
-                        options={[
-                          { value: "git", label: t("settingsOps.releaseScopeOptionGit") },
-                          { value: "packages", label: t("settingsOps.releaseScopeOptionPackages") },
-                        ]}
-                        onChange={(v) => setGrantScope(v as "git" | "packages")}
-                      />
-                      <Btn
-                        submit
-                        v="primary"
-                        off={action.busy() || !data().configured || !grantName().trim()}
-                        label={t("settingsOps.releaseCreateAccessTitle")}
-                      />
-                    </form>
-                  )}
-                  <Show
-                    when={data().access.length}
-                    fallback={<p class={NOTE}>{t("settingsOps.releaseNoExternalAccess")}</p>}
-                  >
-                    <ul class="m-0 grid list-none p-0">
-                      <For each={data().access} keyed={(g) => g.id}>
-                        {(g) => (
-                          <li class="flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle py-2.5">
-                            <span>
-                              <strong>{g().name}</strong> ·{" "}
-                              <span class="text-ink-muted">
-                                {t(
-                                  g().scope === "git"
-                                    ? "settingsOps.releaseScopeGit"
-                                    : "settingsOps.releaseScopePackages",
-                                )}
-                              </span>
-                            </span>
-                            <div class="flex gap-2">
-                              <Btn
-                                off={action.busy()}
-                                label={t("settingsOps.releaseRotateBtn")}
-                                onClick={() =>
-                                  ask(
-                                    t("settingsOps.releaseRotateConfirmTitle", { name: g().name }),
-                                    t("settingsOps.releaseConfirmRotationBtn"),
-                                    async () => {
-                                      setCred(
-                                        await rpc.rotateReleaseAccess({
-                                          projectId: props.projectID,
-                                          id: g().id,
-                                        }),
-                                      );
-                                      return undefined;
-                                    },
-                                  )
-                                }
-                              />
-                              <Btn
-                                v="danger"
-                                off={action.busy()}
-                                label={t("settingsOps.releaseRevokeBtn")}
-                                onClick={() =>
-                                  ask(
-                                    t("settingsOps.releaseRevokeConfirmTitle", { name: g().name }),
-                                    t("settingsOps.releaseConfirmRevocationBtn"),
-                                    () =>
-                                      rpc
-                                        .revokeReleaseAccess({
-                                          projectId: props.projectID,
-                                          id: g().id,
-                                        })
-                                        .then(() => undefined),
-                                  )
-                                }
-                              />
-                            </div>
-                          </li>
-                        )}
-                      </For>
-                    </ul>
-                  </Show>
-                </SettingsCard>
+                <AccessSection
+                  data={data()}
+                  projectID={props.projectID}
+                  active={props.active}
+                  open={openForm() === "access"}
+                  busy={action.busy()}
+                  onToggle={() => setOpenForm((o) => (o === "access" ? null : "access"))}
+                  run={run}
+                  ask={ask}
+                  onCred={setCred}
+                />
               )}
             </>
           );

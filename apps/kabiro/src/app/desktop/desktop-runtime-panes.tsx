@@ -19,12 +19,7 @@ import { type TranslationKey, t } from "../i18n/client";
 import { definePanel, PaneBoundary } from "../ui/feedback";
 import { Icon } from "../ui/icon";
 import { ChoiceSelect } from "../ui/select";
-import {
-  type IDEPaneState,
-  type PreviewPaneState,
-  type SplitPaneSlot,
-  useDesktopShell,
-} from "./desktop-space-state";
+import { type IDEPaneState, type PreviewPaneState, useDesktopShell } from "./desktop-space-state";
 import type { TypedRuntimeTarget } from "./kabiro-agent-state";
 import type { KabiroWorkspaceCommandsDependencies } from "./kabiro-workspace-commands";
 import { CompanionCollapsedPill } from "./thread-switcher";
@@ -94,7 +89,7 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
     };
     const opening: IDEPaneState = { ...baseIDE, ...(workspaceID ? { workspaceID } : {}) };
     c.panes.setIDE(opening, activate, projectID);
-    if (activate) c.windowState.openStageTab("ide");
+    if (activate) c.windowState.showStage();
     await c.mutate(
       async () => {
         const source = await (target.workspaceId
@@ -140,7 +135,7 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
     ) {
       if (activate) {
         c.panes.setPreview(existing, true, projectID);
-        c.windowState.openStageTab("preview");
+        c.windowState.showStage();
       }
       return;
     }
@@ -151,7 +146,7 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
       ...(target.appChannel ? { appChannel: target.appChannel } : {}),
     };
     c.panes.setPreview(previewPane, activate, projectID);
-    if (activate) c.windowState.openStageTab("preview");
+    if (activate) c.windowState.showStage();
     if (target.attemptId || !target.projectId) return;
     const stagingProjectID = target.projectId;
     await withLock(target.tabID, () =>
@@ -190,12 +185,7 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
       ];
       const target = agentState.ideTargets().find((t0) => t0.changeId === changeID);
       if (!nav || !projectID || !changeID || !target || !c.permissions.canDevelopProject()) return;
-      if (c.windowState.desktopSpace() === "ticket") {
-        if (c.windowState.agentOpen()) c.windowState.openBeside("chat", "ide");
-        else c.windowState.openSolo("ide");
-        if (c.windowState.narrowViewport()) c.windowState.setNarrowSplitPane("primary");
-        await openIDETarget(target, { activate: false });
-      } else await openIDETarget(target);
+      await openIDETarget(target);
       const ide = c.panes.ide();
       setIDENav(projectID, ide?.changeID === changeID ? ide.workspaceID : undefined, {
         path: nav.path,
@@ -265,7 +255,7 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
         },
         activate,
       );
-      if (activate) c.windowState.openStageTab("preview");
+      if (activate) c.windowState.showStage();
       return true;
     },
   };
@@ -286,11 +276,12 @@ const PANE_META = {
   },
 } as const satisfies Record<"ide" | "preview", Record<string, TranslationKey>>;
 
+const PREWARMING_CLASS =
+  "data-[prewarming=true]:pointer-events-none data-[prewarming=true]:invisible data-[prewarming=true]:fixed data-[prewarming=true]:inset-[4rem_1rem_1rem_1rem] data-[prewarming=true]:-z-10 data-[prewarming=true]:h-auto data-[prewarming=true]:w-auto data-[prewarming=true]:animate-none data-[prewarming=true]:opacity-0";
+
 type PaneHostProps = {
-  slotFor: (pane: SplitPaneSlot) => "primary" | "secondary" | undefined;
-  paneVisible: (pane: SplitPaneSlot) => boolean;
-  isSplit: () => boolean;
-  onClosePane: (slot: SplitPaneSlot) => void;
+  stageVisible: (pane: "ide" | "preview") => boolean;
+  onCloseStage: () => void;
 };
 
 function RuntimePaneShell(props: {
@@ -305,16 +296,13 @@ function RuntimePaneShell(props: {
   extraActions?: JSX.Element;
   hasExtraActions?: boolean | undefined;
   externalURL: string | undefined;
-  onSwap: () => void;
   children: JSX.Element;
 }) {
-  const visible = () => props.host.paneVisible(props.slot);
-  const split = () => props.host.isSplit();
+  const visible = () => props.host.stageVisible(props.slot);
   const meta = () => PANE_META[props.slot];
   return (
     <section
-      class={`tiled-split-pane workspace-window workspace-window-${props.slot}`}
-      data-slot={props.host.slotFor(props.slot)}
+      class={`workspace-window workspace-window-${props.slot} ${PREWARMING_CLASS} [&[hidden]]:hidden`}
       data-prewarming={!visible() && props.prewarming ? "true" : undefined}
       aria-label={t(meta().title)}
       aria-hidden={!visible() ? "true" : undefined}
@@ -322,7 +310,6 @@ function RuntimePaneShell(props: {
       inert={!visible()}
     >
       <WindowHeader
-        slot={props.slot}
         icon={props.slot}
         title={t(meta().title)}
         context={
@@ -359,10 +346,7 @@ function RuntimePaneShell(props: {
           </>
         }
         hasActions={Boolean(props.externalURL || props.hasExtraActions)}
-        split={split()}
-        draggable={split()}
-        onSwap={split() ? props.onSwap : undefined}
-        onClose={() => props.host.onClosePane(props.slot)}
+        onClose={props.host.onCloseStage}
         closeLabel={t(meta().close)}
       />
       <div class="workspace-view-body runtime-pane-body flex min-h-0 min-w-0 flex-1 flex-col [&>.runtime-workspace-tab]:flex [&>.runtime-workspace-tab]:min-h-0 [&>.runtime-workspace-tab]:min-w-0 [&>.runtime-workspace-tab]:flex-1 [&>.runtime-workspace-tab[hidden]]:hidden">
@@ -383,10 +367,10 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
   const [ideForced, setIDEForced] = createSignal(false);
   const [ideChrome, setIDEChrome] = createSignal<IDEChromeState | undefined>(undefined);
   const ideMounted = createMemo<boolean>((prev) =>
-    Boolean(prev || ideForced() || props.paneVisible("ide") || s.panes.ide()),
+    Boolean(prev || ideForced() || props.stageVisible("ide") || s.panes.ide()),
   );
   const previewMounted = createMemo<boolean>((prev) =>
-    Boolean(prev || props.paneVisible("preview") || s.panes.preview()),
+    Boolean(prev || props.stageVisible("preview") || s.panes.preview()),
   );
 
   const ideTarget = createMemo(() => {
@@ -493,7 +477,6 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
         }
         hasExtraActions={Boolean(ideChrome()?.ready || !s.windowState.agentOpen())}
         externalURL={idePopoutURL()}
-        onSwap={s.windowState.swapPanes}
       >
         <LazyDeveloperIDEWorkspace
           projectID={s.selectedProjectID()}
@@ -504,11 +487,11 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
             const target = ideTarget();
             if (target) void openSelectedIDE(target);
           }}
-          active={props.paneVisible("ide")}
+          active={props.stageVisible("ide")}
           onDevelopmentPreview={(msg) =>
             s.commands.runtime.openDevelopmentPreview(msg.attemptID, msg.process, msg.label, {
-              activate: false,
-            }) && s.windowState.openBeside("ide", "preview")
+              activate: true,
+            })
           }
           navigation={s.store.ideNavigation}
           onNavigationOutcome={(id, err) => {
@@ -567,12 +550,11 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
         externalURL={
           s.panes.preview() ? previewRuntimeURL(s.panes.preview() as PreviewPaneState) : undefined
         }
-        onSwap={s.windowState.swapPanes}
       >
         <LazyRuntimePreviewPane
           projectID={s.selectedProjectID() ?? ""}
           preview={s.panes.preview()}
-          active={props.paneVisible("preview")}
+          active={props.stageVisible("preview")}
           prewarm={false}
           attempts={s.attempts()}
           previews={s.appPreviews()}
@@ -585,7 +567,7 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
               ? (process?: string) => {
                   setIDEForced(true);
                   setIDEFocusLogs({ id: crypto.randomUUID(), process });
-                  s.windowState.openBeside("ide", "preview");
+                  void s.commands.space.openPersonalIDE();
                 }
               : undefined
           }
