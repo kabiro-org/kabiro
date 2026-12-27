@@ -271,9 +271,11 @@ async function ensureSession(
     client.model.list(undefined, { signal }).then(
       (r) => {
         const m = r.data.filter((i) => i.providerID === "kabiro");
-        return m.some((i) => i.id === opts.modelId) ? opts.modelId : (m[0]?.id ?? DEFAULT_MODEL);
+        return m.some((i) => i.id === opts.modelId)
+          ? opts.modelId
+          : (m[0]?.id ?? (opts.modelId || DEFAULT_MODEL));
       },
-      () => DEFAULT_MODEL,
+      () => opts.modelId || DEFAULT_MODEL,
     ),
   ]);
   if (!location)
