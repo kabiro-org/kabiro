@@ -1,8 +1,7 @@
 import { createHash, createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { z } from "zod";
 import { canonicalJSON } from "#domain/schema-primitives";
-import type { SystemContract } from "#domain/system-contract";
+import { type SystemContract, systemContract } from "#domain/system-contract";
 import { CommandError } from "../../shared/command-error";
 import { appRuntimeOrigin } from "../../shared/runtime-origins";
 import { runtimeSourceCapability } from "./git-http";
@@ -16,8 +15,14 @@ import {
   substrateProjectSource,
 } from "./substrate-project-template";
 
+export function parseSpecSystemContract(raw: unknown): SystemContract | null {
+  if (!raw || typeof raw !== "object") return null;
+  const parsed = systemContract.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
+
 export function substrateTemplateSHA256(value: unknown) {
-  const { metadata: _m, status: _s, ...spec } = z.record(z.string(), z.unknown()).parse(value);
+  const { metadata: _m, status: _s, ...spec } = value as Record<string, unknown>;
   return createHash("sha256").update(canonicalJSON(spec)).digest("hex");
 }
 
@@ -195,7 +200,7 @@ export function renderSubstrateBrowserTemplate(v: {
   workerSelector: Record<string, string>;
   resources?: { cpuMilli: number; memoryMiB: number } | undefined;
   runtimeAttemptId: string;
-  generation: number;
+  generation?: number | undefined;
   sessionId: string;
   turnId: string;
   agentSessionId: string;
@@ -219,10 +224,6 @@ export function renderSubstrateBrowserTemplate(v: {
       t.protocol !== "http:" ||
       !["127.0.0.1", "localhost"].includes(t.hostname) ||
       !t.port ||
-      t.username ||
-      t.password ||
-      t.search ||
-      t.hash ||
       t.pathname !== "/" ||
       names.has(app.name) ||
       ports.has(t.port)
@@ -253,7 +254,7 @@ export function renderSubstrateBrowserTemplate(v: {
             value: JSON.stringify({
               version: 1,
               runtimeAttemptId: v.runtimeAttemptId,
-              generation: v.generation,
+              generation: v.generation ?? 1,
               scope: {
                 sessionId: v.sessionId,
                 turnId: v.turnId,

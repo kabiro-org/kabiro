@@ -1,23 +1,13 @@
 import { z } from "zod";
-import type { SourceCitation } from "#domain/conversation";
 import type { RequirementContent, TechnicalDesignContent } from "#domain/requirement";
 import type { PlanningTicket } from "../board/contracts";
 import { readLocalDraft } from "../local-draft";
-
-export type RequirementProposal = {
-  id: string;
-  ticket: { title: string; description: string };
-  requirement: RequirementContent;
-  base: { version: number; revisionId: string | null };
-};
 
 export type TicketDraft = {
   title: string;
   description: string;
   requirement: RequirementContent;
   expectedVersion?: number;
-  requirementRevisionId?: string | null;
-  proposalEntryId?: string | undefined;
 };
 
 const personalTicketDraftSchema = z.object({
@@ -40,46 +30,21 @@ export type Ticket = Pick<
   PlanningTicket,
   "id" | "projectId" | "epicId" | "title" | "description" | "state" | "version"
 > & {
+  currentContent?: string | null | undefined;
+  requirementApprovedAt?: string | number | null | undefined;
+  updatedAt?: string | undefined;
   trashedAt?: string | number | null | undefined;
   convertedToEpicId?: string | null | undefined;
 };
 
-export type RequirementRevision = {
-  id: string;
-  ordinal: number;
-  canonicalContent: string;
-  contentDigest: string;
-  createdAt?: string | undefined;
-  approvedAt?: string | undefined;
-  author?: string | undefined;
-  authorKind?: "human" | "ai" | undefined;
-};
-
-export type TicketDocumentRevision = RequirementRevision & {
-  kind?: "requirement" | undefined;
-  title: string;
-  description: string;
-  requirementRevisionId: string | null;
-  proposalEntryId?: string | null | undefined;
-};
-
-// Exact base for the next write, independent of delayed read projections.
 export type TicketDocumentSave = {
   id: string;
   ticketVersion: number;
-  requirementRevisionId: string | null;
 };
 
-export type TechnicalDesignRevision = {
-  id: string;
-  ordinal: number;
-  requirementRevisionId: string;
-  sourceCommit: string;
+export type TechnicalDesignView = {
   content: TechnicalDesignContent;
-  citations: SourceCitation[];
-  authorKind: "human" | "ai";
-  createdAt: string;
-  approved: boolean;
+  sourceCommit: string | null;
 };
 
 export type TicketDetail = {
@@ -95,12 +60,12 @@ export type TicketDetail = {
     version: number;
     updatedAt?: string | undefined;
     trashedAt?: string | undefined;
+    requirementApprovedAt?: string | undefined;
   };
-  documentRevisions: TicketDocumentRevision[];
-  proposal: RequirementProposal | null;
+  requirement: RequirementContent | null;
+  technicalDesign: TechnicalDesignView | null;
+  technicalDesignPresent: boolean;
+  technicalPlanningRunning: boolean;
   origin: { id: string; title: string } | null;
   followUps: Array<{ id: string; title: string }>;
-  technicalDesigns?: TechnicalDesignRevision[] | undefined;
-  technicalDesignPresent?: boolean | undefined;
-  technicalPlanningPending?: boolean | undefined;
 };

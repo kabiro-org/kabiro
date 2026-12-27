@@ -7,10 +7,10 @@ import { runtimePublicationToken } from "#domain/runtime";
 import type { createForgejoClient } from "#forge/forge";
 import type { createForgejoReleases } from "#forge/releases";
 import {
+  createReleaseController,
   publicationWorkflow,
   type ReleaseCredential,
-} from "../../apps/kabiro/src/coding/releases/access-grants";
-import { createReleaseController } from "../../apps/kabiro/src/coding/releases/controller";
+} from "../../apps/kabiro/src/coding/releases/controller";
 import {
   approveTicketRequirement,
   createMemorySecrets,
@@ -86,7 +86,7 @@ test(
                 runnerUuid: null,
                 runnerToken: null,
                 jobHandle: null,
-                attemptCompletedAt: null,
+                endedAt: null,
                 ...over,
               })
               .where(eq(projectRelease.id, id));

@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { technicalPlanningBaseInput } from "#domain/requirement";
 import { prepareBuildRunIn } from "../../apps/kabiro/src/agents/agent/prepare-run";
 import { createProjectAgentController } from "../../apps/kabiro/src/agents/orchestrator/controller";
 import { createDeliveryController } from "../../apps/kabiro/src/coding/delivery/controller";
@@ -18,16 +17,12 @@ import {
   withTestDb,
 } from "../fixtures/integration-helpers";
 import { eventually } from "../fixtures/kabiro-process";
-import {
-  planningDesign,
-  planningProduct,
-  seedStagedRequirementProposal,
-} from "../fixtures/technical-planning";
+import { planningDesign, planningProduct } from "../fixtures/technical-planning";
 import { fixtureValue } from "../fixtures/value";
 
 const must = <T>(v: T | undefined | null, label = "fixture") => fixtureValue(v, label);
 
-test("technical revisions, full Planning confirmation, Implement freeze, and Interview round advancement", () => {
+test("technical design permissions/coverage/invalidation, Implement freeze, and Interview round advancement", () => {
   const [commitSha, head] = [sha("a"), sha("b")];
   let requests = 0;
   const roundOutput = {
@@ -84,134 +79,72 @@ test("technical revisions, full Planning confirmation, Implement freeze, and Int
         try {
           const svc = createTicketService({ database: db });
 
-          // 1. Technical revisions: immutable, human-editable, developer-only, invalidated by scope edit.
+          // 1. Technical design: saved on ticket, coverage-validated, developer-only, cleared by scope edit.
           const tid1 = await seedTicket(db.client, o.projectID, o.userID, {
             title: "Export invoices",
             state: "ready",
           });
           const prod = await svc.save(o.userID, tid1, {
             expectedVersion: 1,
-            requirementRevisionId: null,
             title: "Export invoices",
             description: "",
             requirement: planningProduct,
           });
-          const id = uid();
-          const base = {
-            requirementRevisionId: must(prod.requirementRevisionId),
-            previousDesignId: null,
-            sourceCommit: commitSha,
-          };
-          const input = {
-            id,
-            ticketID: tid1,
-            userID: o.userID,
-            base,
-            content: planningDesign,
-            citations: [
-              {
-                source: "code" as const,
-                id: o.projectID,
-                label: "Inv",
-                path: "src/invoices.ts",
-                commitSha,
-              },
-            ],
-          };
-          await db.db.transaction((tx) => saveTechnicalDesignIn(tx, input));
-          const edited = { ...planningDesign, risks: [...planningDesign.risks, "Updated risk."] };
-          const savedEdit = await svc.saveTechnicalDesign(o.userID, tid1, {
-            expectedRevisionId: id,
-            content: edited,
-          });
-          expect((await svc.detail(o.userID, tid1)).technicalDesigns?.map((d) => d.id)).toEqual([
-            savedEdit.id,
-          ]);
-
-          await db.client`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${o.projectID} AND user_id=${o.userID}`;
-          expect(await svc.detail(o.userID, tid1)).toMatchObject({
-            technicalDesignPresent: true,
-            technicalDesigns: [],
-          });
-          await expect(
-            svc.saveTechnicalDesign(o.userID, tid1, {
-              expectedRevisionId: id,
+          await db.db.transaction((tx) =>
+            saveTechnicalDesignIn(tx, {
+              ticketID: tid1,
+              userID: o.userID,
+              sourceCommit: commitSha,
               content: planningDesign,
             }),
+          );
+          await expect(
+            svc.saveTechnicalDesign(o.userID, tid1, {
+              content: { ...planningDesign, validation: planningDesign.validation.slice(1) },
+            }),
+          ).rejects.toThrow("acceptance criterion");
+
+          const edited = { ...planningDesign, risks: [...planningDesign.risks, "Updated risk."] };
+          await svc.saveTechnicalDesign(o.userID, tid1, { content: edited });
+          expect(JSON.stringify(await svc.detail(o.userID, tid1))).toContain("Updated risk.");
+
+          await db.client`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${o.projectID} AND user_id=${o.userID}`;
+          const contribDetail = await svc.detail(o.userID, tid1);
+          expect(contribDetail.technicalDesignPresent).toBe(true);
+          expect(JSON.stringify(contribDetail)).not.toContain("Updated risk.");
+          await expect(
+            svc.saveTechnicalDesign(o.userID, tid1, { content: planningDesign }),
           ).rejects.toThrow();
 
           await db.client`UPDATE kabiro.project_membership SET role='developer' WHERE project_id=${o.projectID} AND user_id=${o.userID}`;
           await svc.save(o.userID, tid1, {
             expectedVersion: prod.ticketVersion,
-            requirementRevisionId: prod.requirementRevisionId,
             title: "Export invoices",
             description: "",
             requirement: { ...planningProduct, summary: "Different scope" },
           });
-          await expect(
-            db.db.transaction((tx) =>
-              saveTechnicalDesignIn(tx, {
-                ...input,
-                id: uid(),
-                base: { ...base, previousDesignId: id },
-              }),
-            ),
-          ).rejects.toThrow("Ticket changed");
+          const [afterScopeEdit] = await db.client<{ technicalDesign: string | null }[]>`
+            SELECT technical_design AS "technicalDesign" FROM kabiro.ticket WHERE id=${tid1}`;
+          expect(afterScopeEdit?.technicalDesign).toBeNull();
 
-          // 2. Spec confirmation + Technical Planning admission & Implement freezes approved design.
+          // 2. Implement freezes requirement + technical design and injects design into Build prompt.
           const tid2 = await seedTicket(db.client, o.projectID, o.userID, {
             title: "Export invoices",
             description: "Details",
             state: "ready",
           });
-          const { proposal } = await seedStagedRequirementProposal(db, {
-            projectId: o.projectID,
-            ticketId: tid2,
-            userId: o.userID,
-            intent: "requirements-interview",
-            text: "Plan",
-            output: {
-              kind: "requirement",
-              message: "Confirm.",
-              ticket: { title: "Export invoices", description: "Short summary." },
-              requirement: planningProduct,
-              citations: [],
-            },
-          });
-          const techSvc = createTicketService({ database: db });
-          const confirmInput = {
+          await svc.save(o.userID, tid2, {
             expectedVersion: 1,
-            requirementRevisionId: null,
-            proposalEntryId: proposal.id,
             title: "Export invoices",
-            description: proposal.payload.ticket.description,
+            description: "Short summary.",
             requirement: planningProduct,
-          };
-          const confirmed = await techSvc.save(o.userID, tid2, confirmInput);
-          await expect(techSvc.save(o.userID, tid2, confirmInput)).rejects.toMatchObject({
-            code: "conflict",
           });
           await db.db.transaction((tx) =>
-            ctrl.admitTechnicalIn(tx, {
-              commandID: confirmed.id,
-              projectID: o.projectID,
+            saveTechnicalDesignIn(tx, {
               ticketID: tid2,
               userID: o.userID,
               sourceCommit: commitSha,
-            }),
-          );
-          const [entry] = await db.client<
-            { payload: Record<string, unknown> }[]
-          >`SELECT payload FROM kabiro.conversation_entry WHERE payload->>'commandId'=${confirmed.id}`;
-          const design2ID = uid();
-          await db.db.transaction((tx) =>
-            saveTechnicalDesignIn(tx, {
-              id: design2ID,
-              ticketID: tid2,
-              userID: o.userID,
-              base: technicalPlanningBaseInput.parse(entry?.payload["technicalBase"]),
               content: planningDesign,
-              citations: [],
             }),
           );
 
@@ -247,9 +180,7 @@ test("technical revisions, full Planning confirmation, Implement freeze, and Int
                 },
               );
               let prepared: Awaited<ReturnType<typeof prepareBuildRunIn>> | undefined;
-              const startIn = {
-                revisionID: must(confirmed.requirementRevisionId),
-                technicalDesignRevisionID: design2ID,
+              const change = await delivery.start(tid2, o.userID, {
                 admitBuild: async (
                   sql: Parameters<typeof prepareBuildRunIn>[1],
                   changeID: string,
@@ -263,19 +194,26 @@ test("technical revisions, full Planning confirmation, Implement freeze, and Int
                     { model: "owned-coding-model" },
                   );
                 },
-              };
-              const { technicalDesignRevisionID: _d, ...withoutDesign } = startIn;
-              await expect(delivery.start(tid2, o.userID, withoutDesign)).rejects.toThrow(
-                "current technical design",
-              );
-              const change = await delivery.start(tid2, o.userID, startIn);
-              const [scope] = await db.client<{ technicalID: string | null }[]>`
-                SELECT approved_technical_design_revision_id AS "technicalID" FROM kabiro.ticket
-                WHERE id=${must(change).id}`;
+              });
+              const [scope] = await db.client<
+                {
+                  approvedAt: Date | null;
+                  technicalDesign: string | null;
+                  technicalCommit: string | null;
+                }[]
+              >`
+                SELECT requirement_approved_at AS "approvedAt", technical_design AS "technicalDesign",
+                       technical_design_commit AS "technicalCommit"
+                FROM kabiro.ticket WHERE id=${must(change).id}`;
               expect([
-                scope?.technicalID,
+                Boolean(scope?.approvedAt),
+                Boolean(scope?.technicalDesign?.includes("export command")),
+                scope?.technicalCommit,
                 prepared?.intent.text.includes("Approved technical design:"),
-              ]).toEqual([design2ID, true]);
+              ]).toEqual([true, true, commitSha, true]);
+              await expect(
+                svc.saveTechnicalDesign(o.userID, tid2, { content: planningDesign }),
+              ).rejects.toMatchObject({ code: "conflict" });
 
               // 3. Interview rounds advance locally without extra inference & reject superseded answers.
               const ivTicket = uid();

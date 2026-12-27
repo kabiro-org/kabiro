@@ -25,16 +25,13 @@ export type IDECommandAction = {
   readonly icon?: IconName | undefined;
   readonly run: () => void;
 };
-
 export type QuickOpenMode = "files" | "symbols" | "commands";
 
-function parseFileQuery(raw: string): { fileQuery: string; line?: number | undefined } {
-  const trimmed = raw.trim();
-  const m = /^(.*):(\d+)$/.exec(trimmed);
-  if (!m) return { fileQuery: trimmed };
-  const ln = Number.parseInt(m[2] ?? "", 10);
-  return { fileQuery: (m[1] ?? "").trim(), ...(ln > 0 ? { line: ln } : {}) };
-}
+const parseFileQuery = (raw: string) => {
+  const m = /^(.*):(\d+)$/.exec(raw.trim());
+  const ln = m ? Number.parseInt(m[2] ?? "", 10) : 0;
+  return { fileQuery: m ? (m[1] ?? "").trim() : raw.trim(), ...(ln > 0 ? { line: ln } : {}) };
+};
 
 export function IDEQuickOpen(props: {
   open: boolean;
@@ -52,114 +49,87 @@ export function IDEQuickOpen(props: {
   const [query, setQuery] = createSignal("");
   const [symbols, setSymbols] = createSignal<IDESymbolItem[]>([]);
   const [loadingSymbols, setLoadingSymbols] = createSignal(false);
-  let splitOnAction = false;
-  let symbolsLoadedForOpen = false;
-  let symbolReqID = 0;
+  let [splitOnAction, symbolsLoaded, symbolReqID] = [false, false, 0];
 
   createChangeEffect(
     () => (props.open ? (props.initialMode ?? "files") : null),
     (mode) => {
       symbolReqID += 1;
-      symbolsLoadedForOpen = false;
+      symbolsLoaded = false;
       setSymbols([]);
       setLoadingSymbols(false);
-      if (!mode) return;
-      setQuery(mode === "commands" ? ">" : mode === "symbols" ? "@" : "");
+      if (mode) setQuery(mode === "commands" ? ">" : mode === "symbols" ? "@" : "");
     },
   );
 
-  const activeMode = createMemo<QuickOpenMode>(() => {
-    const q = query();
-    if (q.startsWith(">")) return "commands";
-    if (q.startsWith("@")) return "symbols";
-    return "files";
-  });
+  const mode = createMemo<QuickOpenMode>(() =>
+    query().startsWith(">") ? "commands" : query().startsWith("@") ? "symbols" : "files",
+  );
 
   createChangeEffect(
-    () => Boolean(props.open && activeMode() === "symbols"),
-    (needsSymbols) => {
-      if (!needsSymbols || symbolsLoadedForOpen || !props.loadSymbols) return;
-      symbolsLoadedForOpen = true;
-      const reqID = ++symbolReqID;
+    () => Boolean(props.open && mode() === "symbols"),
+    (need) => {
+      if (!need || symbolsLoaded || !props.loadSymbols) return;
+      symbolsLoaded = true;
+      const id = ++symbolReqID;
       setLoadingSymbols(true);
       void props
         .loadSymbols()
-        .then((list) => {
-          if (reqID === symbolReqID) setSymbols(list);
-        })
-        .catch(() => {
-          if (reqID === symbolReqID) setSymbols([]);
-        })
-        .finally(() => {
-          if (reqID === symbolReqID) setLoadingSymbols(false);
-        });
+        .then((l) => id === symbolReqID && setSymbols(l))
+        .catch(() => id === symbolReqID && setSymbols([]))
+        .finally(() => id === symbolReqID && setLoadingSymbols(false));
     },
   );
 
   const parsedFile = createMemo(() => parseFileQuery(query()));
-
   const fileMatches = createMemo(() => {
-    if (!props.open || activeMode() !== "files") return [];
+    if (!props.open || mode() !== "files") return [];
     const { fileQuery, line } = parsedFile();
     if (!fileQuery && line && props.activeFile) return [props.activeFile];
     if (!fileQuery) {
       const recent = props.recentFiles ?? [];
       const seen = new Set(recent);
-      const rest = props.files.filter((f) => !seen.has(f));
-      return [...recent, ...rest].slice(0, 30);
+      return [...recent, ...props.files.filter((f) => !seen.has(f))].slice(0, 30);
     }
     return fuzzyMatchFiles(props.files, fileQuery, 30);
   });
-
   const symbolMatches = createMemo(() => {
-    if (!props.open || activeMode() !== "symbols") return [];
-    const needle = query().slice(1).trim().toLowerCase();
-    const list = symbols();
-    const filtered = !needle
-      ? list.slice(0, 50)
-      : list
-          .filter((s) => `${s.name} ${s.container ?? ""} ${s.kind}`.toLowerCase().includes(needle))
-          .slice(0, 50);
-    return filtered.map((sym, idx) => ({
-      ...sym,
-      key: `${idx}:${sym.line}:${sym.column}:${sym.name}`,
-    }));
+    if (!props.open || mode() !== "symbols") return [];
+    const q = query().slice(1).trim().toLowerCase();
+    return (
+      q
+        ? symbols().filter((s) =>
+            `${s.name} ${s.container ?? ""} ${s.kind}`.toLowerCase().includes(q),
+          )
+        : symbols()
+    )
+      .slice(0, 50)
+      .map((s, i) => ({ ...s, key: `${i}:${s.line}:${s.column}:${s.name}` }));
   });
-
   const commandMatches = createMemo(() => {
-    if (!props.open || activeMode() !== "commands") return [];
-    const needle = query().slice(1).trim().toLowerCase();
+    if (!props.open || mode() !== "commands") return [];
+    const q = query().slice(1).trim().toLowerCase();
     const list = props.commands ?? [];
-    if (!needle) return list;
-    return list.filter((c) => `${c.category ?? ""} ${c.label}`.toLowerCase().includes(needle));
+    return q
+      ? list.filter((c) => `${c.category ?? ""} ${c.label}`.toLowerCase().includes(q))
+      : list;
   });
 
   const close = () => {
     splitOnAction = false;
     props.onClose();
   };
-
   const handleAction = (value: string) => {
     const beside = splitOnAction;
     splitOnAction = false;
-    if (value.startsWith("cmd:")) {
-      const id = value.slice(4);
-      const cmd = (props.commands ?? []).find((c) => c.id === id);
-      close();
-      cmd?.run();
-      return;
-    }
-    if (value.startsWith("sym:")) {
-      const [, lnStr, colStr] = value.split(":");
-      const ln = Number.parseInt(lnStr ?? "1", 10);
-      const col = Number.parseInt(colStr ?? "1", 10);
-      close();
-      props.onJumpSymbol?.(ln, col);
-      return;
-    }
-    const line = parsedFile().line;
     close();
-    props.onSelectFile(value, beside, line);
+    if (value.startsWith("cmd:"))
+      return (props.commands ?? []).find((c) => c.id === value.slice(4))?.run();
+    if (value.startsWith("sym:")) {
+      const [, ln = "1", col = "1"] = value.split(":");
+      return props.onJumpSymbol?.(Number.parseInt(ln, 10), Number.parseInt(col, 10));
+    }
+    props.onSelectFile(value, beside, parsedFile().line);
   };
 
   return (
@@ -178,17 +148,17 @@ export function IDEQuickOpen(props: {
           onAction={handleAction}
         >
           <div class="flex items-center gap-2.5 border-b border-line-subtle px-3.5 py-2.5 [&_svg]:size-4 [&_svg]:flex-none [&_svg]:text-ink-muted">
-            <Icon name={activeMode() === "commands" ? "terminal" : "search"} />
+            <Icon name={mode() === "commands" ? "terminal" : "search"} />
             <CommandInput
               type="text"
               class="min-w-0 flex-1 border-0 bg-transparent p-0 font-mono text-xs leading-[1.4] text-ink shadow-none outline-none placeholder:text-ink-faint"
-              placeholder={
-                activeMode() === "commands"
-                  ? t("workspace.ideCommandPalettePlaceholder")
-                  : activeMode() === "symbols"
-                    ? t("workspace.ideGoToSymbolPlaceholder")
-                    : t("workspace.ideQuickOpenPlaceholder")
-              }
+              placeholder={t(
+                mode() === "commands"
+                  ? "workspace.ideCommandPalettePlaceholder"
+                  : mode() === "symbols"
+                    ? "workspace.ideGoToSymbolPlaceholder"
+                    : "workspace.ideQuickOpenPlaceholder",
+              )}
               aria-label="Quick open file"
               autocomplete="off"
               spellcheck={false}
@@ -196,7 +166,7 @@ export function IDEQuickOpen(props: {
                 splitOnAction = e.key === "Enter" && (e.metaKey || e.ctrlKey);
               }}
             />
-            <Show when={activeMode() === "files" && parsedFile().line}>
+            <Show when={mode() === "files" && parsedFile().line}>
               {(ln) => (
                 <span class="flex-none rounded-xs bg-accent px-1.5 py-0.5 font-mono text-[10.5px] text-river-deep">
                   :{ln()}
@@ -208,11 +178,11 @@ export function IDEQuickOpen(props: {
             </kbd>
           </div>
           <CommandEmpty class="m-0 hidden px-4 py-6 text-center text-xs text-ink-muted data-[empty]:block">
-            {activeMode() === "symbols"
+            {mode() === "symbols"
               ? loadingSymbols()
                 ? "Loading symbols…"
                 : "No symbols found in active file."
-              : activeMode() === "commands"
+              : mode() === "commands"
                 ? "No matching commands."
                 : "No matching files."}
           </CommandEmpty>
@@ -220,7 +190,7 @@ export function IDEQuickOpen(props: {
             class="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5"
             aria-label="Quick open results"
           >
-            <Show when={activeMode() === "files"}>
+            <Show when={mode() === "files"}>
               <For each={fileMatches()} keyed={(p) => p}>
                 {(path) => {
                   const lang = () => detectLanguage(path());
@@ -247,8 +217,7 @@ export function IDEQuickOpen(props: {
                 }}
               </For>
             </Show>
-
-            <Show when={activeMode() === "symbols"}>
+            <Show when={mode() === "symbols"}>
               <For each={symbolMatches()} keyed={(s) => s.key}>
                 {(sym) => (
                   <CommandItem
@@ -274,8 +243,7 @@ export function IDEQuickOpen(props: {
                 )}
               </For>
             </Show>
-
-            <Show when={activeMode() === "commands"}>
+            <Show when={mode() === "commands"}>
               <For each={commandMatches()} keyed={(c) => c.id}>
                 {(cmd) => (
                   <CommandItem
@@ -316,7 +284,7 @@ export function IDEQuickOpen(props: {
               <span class="text-ink-muted">&gt;</span> commands ·{" "}
               <span class="text-ink-muted">:line</span> go to line
             </span>
-            <Show when={props.truncated && activeMode() === "files"}>
+            <Show when={props.truncated && mode() === "files"}>
               <span>Indexed subset</span>
             </Show>
           </div>

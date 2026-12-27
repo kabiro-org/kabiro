@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, isNull, sql as expression } from "drizzle-orm";
+import { and, eq, sql as expression, inArray, isNotNull, isNull } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
 import {
@@ -10,17 +10,14 @@ import {
   workspace,
 } from "#db/schema";
 import type { ModelProvider } from "#domain/models";
-import type { EnvironmentBundle, ProjectEnvironment } from "#domain/project";
+import type { EnvironmentBundle } from "#domain/project";
 import {
   runtimeBuildBrowserToken,
   runtimeConnectorToken,
   runtimeModelToken,
   runtimeProjectEntryToken,
   runtimePublicationToken,
-  substrateKabiroURL,
-  substrateRepositoryCloneURL,
 } from "#domain/runtime";
-import { systemContract } from "#domain/system-contract";
 import { activeRuns, timingSafeEqualString } from "../../agents/active-runs";
 import {
   codingReasoningIn,
@@ -31,11 +28,12 @@ import { json } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import { type EnvironmentSecrets, emptyEnvironment } from "../environments/openbao";
 import { runtimeAgentProcess, runtimeVerificationProcess } from "./agent-process";
-import { isForbiddenTransportVar, substrateProjectSource } from "./substrate-project-template";
+import { forgeActorOrigin, kabiroCallbackURL } from "./app-headers";
+import { isForbiddenTransportVar } from "./substrate-project-template";
 import {
   buildDeclaredAppAssignment,
   buildRuntimeSourceURL,
-  parseVerifiedProjectTemplate,
+  parseSpecSystemContract,
   type SubstrateAssignmentChannel,
   type SubstrateAssignmentProcess,
   VERIFICATION_CHANNEL,
@@ -52,11 +50,11 @@ type ActorAssignmentRecord = {
   repository: string;
   spec: WorkspaceSpec;
 };
-type WorkloadResult = {
-  channels: SubstrateAssignmentChannel[];
-  processes: SubstrateAssignmentProcess[];
-  sourceWorkspaceID: string;
-  branch: string | undefined;
+type StoredTemplateShape = {
+  containers?: Array<{
+    name?: string;
+    volumeMounts?: Array<{ name?: string; mountPath?: string }>;
+  }>;
 };
 
 const uuidSchema = z.uuid();
@@ -70,11 +68,18 @@ const AGENT_CHANNEL: SubstrateAssignmentChannel = {
   target: "http://127.0.0.1:4096",
   healthPath: "/api/info",
 };
+// Go runtime-connector uses the empty "ide" channel marker to enable SSH, LSP, and terminal capabilities.
+const INTERACTIVE_CAPABILITY_CHANNEL: SubstrateAssignmentChannel = {
+  name: "ide",
+  kind: "ide",
+  target: "",
+  healthPath: "",
+};
 
 function parseActorAuthHeaders(
   request: Request,
   expectedToken: (projectID: string, container: string) => string,
-): { projectID: string; actorUID: string; container: string } | null {
+) {
   if (request.method !== "GET") return null;
   const token = request.headers.get("authorization")?.match(/^Bearer ([A-Za-z0-9_-]+)$/)?.[1];
   const projectID = request.headers.get("X-Kabiro-Project-ID") ?? "";
@@ -99,20 +104,18 @@ function parseActorAuthHeaders(
 
 async function loadSelectedBundle(
   secrets: EnvironmentSecrets,
-  verification: boolean,
+  isVerification: boolean,
   payload: Record<string, unknown>,
   signal: AbortSignal,
 ): Promise<{ version: number; selected: EnvironmentBundle } | null> {
   const secretKey = typeof payload["secretKey"] === "string" ? payload["secretKey"] : null;
   const rawEnv = payload["environment"];
-  const env: ProjectEnvironment | null =
-    rawEnv === "development" || rawEnv === "main-preview" ? rawEnv : null;
   const version = Number(payload["version"]);
   const filter = (b: EnvironmentBundle): EnvironmentBundle => ({
-    variables: b.variables.filter((v) => v.runtime && (!verification || v.verification)),
+    variables: b.variables.filter((v) => v.runtime && (!isVerification || v.verification)),
   });
   if (!secretKey) return { version, selected: filter(emptyEnvironment) };
-  if (!env) return null;
+  if (rawEnv !== "development" && rawEnv !== "main-preview") return null;
   const stored = await secrets.read(secretKey, signal);
   return stored ? { version, selected: filter(stored.bundle) } : null;
 }
@@ -144,10 +147,10 @@ async function workspaceAgentConfigIn(tx: DbExecutor, row: ActorAssignmentRecord
     (process.env["KABIRO_AGENT_MODEL_ID"]?.trim() || "kabiro-coding-model");
   const reasoningEffort = activeRun?.codingReasoning ?? fallback?.reasoningEffort;
   return runtimeAgentProcess({
-    modelBaseURL: substrateKabiroURL(`/internal/model/${row.id}/v1`, row.spec),
-    modelToken: runtimeModelToken(secret, row.id, 1),
-    browserURL: substrateKabiroURL(`/internal/build-browser/${row.id}`, row.spec),
-    browserToken: runtimeBuildBrowserToken(secret, row.id, 1),
+    modelBaseURL: kabiroCallbackURL(row.spec, `/internal/model/${row.id}/v1`),
+    modelToken: runtimeModelToken(secret, row.id),
+    browserURL: kabiroCallbackURL(row.spec, `/internal/build-browser/${row.id}`),
+    browserToken: runtimeBuildBrowserToken(secret, row.id),
     modelID,
     modelIDs: activeRun?.modelId || fallback?.modelID ? [modelID] : modelEnvironment().models,
     provider: admittedProvider ?? fallback?.provider ?? "openai",
@@ -159,17 +162,17 @@ async function buildWorkloadIn(
   tx: DbExecutor,
   secret: string,
   row: ActorAssignmentRecord,
-): Promise<WorkloadResult> {
+): Promise<{
+  channels: SubstrateAssignmentChannel[];
+  processes: SubstrateAssignmentProcess[];
+  branch: string | undefined;
+}> {
   const { spec } = row;
   if (row.kind === "personal" || row.kind === "ticket") {
-    const parsed = systemContract.safeParse(spec.systemContract);
-    const appSpec = parsed.success ? buildDeclaredAppAssignment(parsed.data, spec, row.id) : null;
+    const contract = parseSpecSystemContract(spec.systemContract);
+    const appSpec = contract ? buildDeclaredAppAssignment(contract, spec, row.id) : null;
     return {
-      channels: [
-        { name: "ide", kind: "ide", target: "", healthPath: "" },
-        ...(appSpec?.channels ?? []),
-        AGENT_CHANNEL,
-      ],
+      channels: [INTERACTIVE_CAPABILITY_CHANNEL, ...(appSpec?.channels ?? []), AGENT_CHANNEL],
       processes: [
         ...(appSpec?.processes ?? []),
         {
@@ -177,21 +180,19 @@ async function buildWorkloadIn(
           ...(row.kind === "personal" ? { autoStart: false } : {}),
         },
       ],
-      sourceWorkspaceID: row.id,
       branch: spec.branch ?? row.branch ?? undefined,
     };
   }
   if (row.kind === "staging") {
-    const parsed = systemContract.safeParse(spec.systemContract);
+    const contract = parseSpecSystemContract(spec.systemContract);
     return {
-      ...(parsed.success
-        ? buildDeclaredAppAssignment(parsed.data, spec, row.id)
+      ...(contract
+        ? buildDeclaredAppAssignment(contract, spec, row.id)
         : { channels: VERIFICATION_CHANNEL, processes: [] }),
-      sourceWorkspaceID: row.id,
       branch: undefined,
     };
   }
-  const forgeURL = new URL(substrateRepositoryCloneURL(row.repository, spec)).origin;
+  const forgeURL = forgeActorOrigin(row.repository);
   const isVerification = row.kind === "verification";
   const [creds] = isVerification
     ? await tx
@@ -245,7 +246,7 @@ async function buildWorkloadIn(
               publication: {
                 id: row.id,
                 version: releaseVersion,
-                credentialURL: substrateKabiroURL(`/internal/releases/${row.id}/credentials`, spec),
+                credentialURL: kabiroCallbackURL(spec, `/internal/releases/${row.id}/credentials`),
                 credentialToken: runtimePublicationToken(secret, row.id),
                 registryURL: forgeURL,
               },
@@ -253,16 +254,17 @@ async function buildWorkloadIn(
           : {}),
       }),
     ],
-    sourceWorkspaceID: row.id,
     branch: undefined,
   };
 }
 
-async function resolveActorRecordIn(
+async function resolveActorBootstrapIn(
   tx: DbExecutor,
+  secret: string,
   projectID: string,
   actorUID: string,
-): Promise<ActorAssignmentRecord | null> {
+  container: string,
+) {
   const [ws] = await tx
     .select({
       id: workspace.id,
@@ -286,59 +288,45 @@ async function resolveActorRecordIn(
       ),
     )
     .limit(1);
-  return ws?.spec ? { ...ws, spec: ws.spec } : null;
-}
-
-async function resolveActorBootstrapIn(
-  tx: DbExecutor,
-  secret: string,
-  projectID: string,
-  actorUID: string,
-  container: string,
-) {
-  const row = await resolveActorRecordIn(tx, projectID, actorUID);
-  if (!row?.spec?.environment) return { ok: false as const, status: 404 as const };
+  if (!ws?.spec?.environment) return { ok: false as const, status: 404 as const };
+  const environment = ws.spec.environment;
+  const row: ActorAssignmentRecord = { ...ws, spec: ws.spec };
   if (!row.spec.connectorURL)
     throw new CommandError("forbidden", "Native runtime configuration is missing");
   const rawTpl = row.spec.projectTemplate;
-  let template: ReturnType<typeof parseVerifiedProjectTemplate>;
-  try {
-    if (
-      !rawTpl ||
-      typeof rawTpl.path !== "string" ||
-      typeof rawTpl.content !== "string" ||
-      typeof rawTpl.sha256 !== "string"
-    )
-      throw new Error();
-    template = parseVerifiedProjectTemplate(rawTpl);
-  } catch {
+  const tpl = rawTpl?.content ? (JSON.parse(rawTpl.content) as StoredTemplateShape) : null;
+  if (!rawTpl?.path || !tpl?.containers)
     throw new CommandError("forbidden", "Native Project ActorTemplate is invalid");
-  }
-  if (!template.containers.some((e) => e.name === container))
+  if (!tpl.containers.some((e) => e.name === container))
     return { ok: false as const, status: 403 as const };
   const baseAssignment = {
     version: 1 as const,
     runtimeAttemptId: row.id,
-    generation: 1,
+    generation: 1, // Required >= 1 by Go runtime-connector Assignment.Validate()
     controlUrl: row.spec.connectorURL,
-    environmentVersion: Number(row.spec.environment.version ?? 0),
+    environmentVersion: Number(environment.version ?? 0),
   };
   if (container !== "work")
     return {
       ok: true as const,
       verification: row.kind === "verification",
-      environmentPayload: row.spec.environment,
+      environmentPayload: environment,
       assignment: baseAssignment,
     };
+  const sourceMount = tpl.containers
+    .find((c) => c.name === "work")
+    ?.volumeMounts?.find((m) => m.name === "source")?.mountPath;
+  if (!sourceMount)
+    throw new CommandError("forbidden", "The native work Source mount is unavailable");
   const workload = await buildWorkloadIn(tx, secret, row);
   const repositoryURL = buildRuntimeSourceURL(row.spec.connectorURL, row.id);
   return {
     ok: true as const,
     verification: row.kind === "verification",
-    environmentPayload: row.spec.environment,
-    token: runtimeConnectorToken(secret, row.id, 1),
+    environmentPayload: environment,
+    token: runtimeConnectorToken(secret, row.id),
     source: {
-      workspaceId: workload.sourceWorkspaceID,
+      workspaceId: row.id,
       projectId: row.projectID,
       revision: row.revision,
       ...(workload.branch !== undefined ? { branch: workload.branch } : {}),
@@ -348,7 +336,7 @@ async function resolveActorBootstrapIn(
     },
     assignment: {
       ...baseAssignment,
-      workspaceFolder: `${substrateProjectSource(template)}/project`,
+      workspaceFolder: `${sourceMount}/project`,
       repositoryUrl: repositoryURL,
       repositoryIdentity: row.projectID,
       revision: row.revision,

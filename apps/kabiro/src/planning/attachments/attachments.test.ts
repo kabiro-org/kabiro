@@ -7,7 +7,7 @@ import {
   scannedAttachmentPDF,
 } from "../../../../../test/fixtures/attachment-files";
 import { fixtureValue } from "../../../../../test/fixtures/value";
-import { markdownHTML } from "../editor/client";
+import { markdownHTML } from "../editor/markdown";
 import {
   appendAttachmentMarkdown,
   attachmentText,

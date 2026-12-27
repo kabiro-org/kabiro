@@ -1,13 +1,7 @@
 import { and, desc, eq, sql as expression, inArray, isNull, notInArray } from "drizzle-orm";
 import { z } from "zod";
 import type { DbExecutor } from "#db/client";
-import {
-  knowledgePage,
-  project as projectModel,
-  ticket,
-  ticketRevision,
-  verification,
-} from "#db/schema";
+import { knowledgePage, project as projectModel, ticket, verification } from "#db/schema";
 import { activeRuns } from "../active-runs";
 import { shortTicketRef } from "../conversations/api";
 import { ticketRelationshipsIn } from "./research-service";
@@ -18,8 +12,10 @@ const ticketContext = z
     version: z.number().int().positive(),
     title: z.string().max(200),
     description: z.string().max(10000),
-    revisionId: z.uuid().nullable(),
     requirement: z.string().max(12000).nullable(),
+    requirementApprovedAt: z.string().nullable(),
+    technicalDesign: z.string().max(16000).nullable(),
+    technicalDesignCommit: z.string().nullable(),
     truncated: z.boolean(),
     implementationAdmitted: z.boolean(),
   })
@@ -31,30 +27,26 @@ export async function admittedTicketContext(
   ticketID: string | null,
 ) {
   if (!ticketID) return undefined;
-  const revision = db
-    .select({ id: ticketRevision.id, content: ticketRevision.canonicalContent })
-    .from(ticketRevision)
-    .where(and(eq(ticketRevision.ticketId, ticket.id), eq(ticketRevision.kind, "requirement")))
-    .orderBy(desc(ticketRevision.ordinal))
-    .limit(1)
-    .as("revision");
-  const content = expression`COALESCE(${ticket.currentContent},${revision.content})`;
   const [row] = await db
     .select({
       id: ticket.id,
       version: expression<number>`${ticket.version}::integer`,
       title: expression<string>`left(${ticket.title},200)`,
       description: expression<string>`left(${ticket.description},10000)`,
-      revisionId: revision.id,
-      requirement: expression<string | null>`left(${content},12000)`,
+      requirement: expression<string | null>`left(${ticket.currentContent},12000)`,
+      requirementApprovedAt: ticket.requirementApprovedAt,
+      technicalDesign: expression<string | null>`left(${ticket.technicalDesign},16000)`,
+      technicalDesignCommit: ticket.technicalDesignCommit,
       implementationAdmitted: expression<boolean>`${ticket.branchName} IS NOT NULL OR ${ticket.deliveryState} IS NOT NULL`,
-      truncated: expression<boolean>`length(${ticket.description})>10000 OR COALESCE(length(${content})>12000,false)`,
+      truncated: expression<boolean>`length(${ticket.description})>10000 OR COALESCE(length(${ticket.currentContent})>12000,false) OR COALESCE(length(${ticket.technicalDesign})>16000,false)`,
     })
     .from(ticket)
-    .leftJoinLateral(revision, expression`true`)
     .where(and(eq(ticket.id, ticketID), eq(ticket.projectId, projectID)));
   if (!row) throw new Error("Selected Ticket context unavailable");
-  return ticketContext.parse(row);
+  return ticketContext.parse({
+    ...row,
+    requirementApprovedAt: row.requirementApprovedAt?.toISOString() ?? null,
+  });
 }
 
 const RUNNING_STATES = new Set(["building", "verifying", "reviewing", "delivering"]);

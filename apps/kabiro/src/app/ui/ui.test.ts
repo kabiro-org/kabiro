@@ -56,8 +56,8 @@ describe("UI notifications and icons", () => {
     ["ticket", "duotone", true],
     ["check", "regular", false],
     ["check", "duotone", false],
-    ["toggle", "regular", false],
-    ["minus-circle", "regular", false],
+    ["chevron-right", "regular", false],
+    ["alert-circle", "regular", false],
   ] as const)("iconSvgMarkup renders %s (%s)", (name: IconName, weight: IconWeight, duotone) => {
     const svg = iconSvgMarkup(name, weight);
     expect(svg).toContain('viewBox="0 0 256 256"');

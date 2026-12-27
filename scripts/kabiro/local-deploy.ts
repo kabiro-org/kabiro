@@ -28,9 +28,8 @@ const currentImage =
     .stdout;
 if (!currentImage)
   throw new Error(`Could not resolve current image for deployment/${dep} in ${namespace}`);
-const imageBase = stripTag(currentImage);
+const [imageBase, helmUpgrade] = [stripTag(currentImage), process.argv.includes("--upgrade")];
 const imageTag = `${imageBase}:local-dev`;
-const helmUpgrade = process.argv.includes("--upgrade");
 
 const buildStart = performance.now();
 const pull = process.env["KABIRO_BUILD_PULL"] === "1" ? "--pull" : "--pull=false";
@@ -47,9 +46,15 @@ console.log(`[local-deploy] Build + push finished in ${elapsedSeconds(buildStart
 const inspectStart = performance.now();
 const rawDigest = (
   await runLocal(
-    sh(`docker buildx imagetools inspect ${imageTag} --format {{json.Manifest.Digest}}`).map((t) =>
-      t === "{{json.Manifest.Digest}}" ? "{{json .Manifest.Digest}}" : t,
-    ),
+    [
+      "docker",
+      "buildx",
+      "imagetools",
+      "inspect",
+      imageTag,
+      "--format",
+      "{{json .Manifest.Digest}}",
+    ],
     { env: process.env },
   )
 ).stdout;
@@ -65,13 +70,10 @@ if (helmUpgrade) {
   );
   await helm(
     [
-      ...sh(`upgrade ${dep} deploy/helm/kabiro --reset-then-reuse-values --force-conflicts`),
-      "--set",
+      ...sh(`upgrade ${dep} deploy/helm/kabiro --reset-then-reuse-values --force-conflicts --set`),
       `image=${clusterImage}`,
       ...(rawArtifacts ? ["--set-json", `runtimeArtifacts=${rawArtifacts}`] : []),
-      "--wait",
-      "--timeout",
-      "5m",
+      ...sh("--wait --timeout 5m"),
     ],
     { stream: true },
   );

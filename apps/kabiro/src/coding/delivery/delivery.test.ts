@@ -14,9 +14,24 @@ test("Delivery shutdown joins admitted observation, refuses new work, and valida
     await finish.promise;
     return [];
   };
+  let selects = 0;
+  const chain = (): Record<string, unknown> => {
+    const isSubquery = ++selects % 2 === 1;
+    const obj: Record<string, unknown> = {
+      from: () => obj,
+      innerJoin: () => obj,
+      leftJoin: () => obj,
+      leftJoinLateral: () => obj,
+      where: () => obj,
+      orderBy: () => obj,
+      as: () => obj,
+      limit: () => (isSubquery ? obj : query()),
+    };
+    return obj;
+  };
   const controller = createDeliveryController(
     {
-      db: { execute: query },
+      db: { execute: query, select: () => chain() },
       client: Object.assign(query, { unsafe: () => ({ values: query }) }),
     } as unknown as ReturnType<typeof createDatabase>,
     {

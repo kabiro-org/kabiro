@@ -66,10 +66,7 @@ export function TicketAttentionControls(props: { ticketID: string; projectID?: s
             setOpen(false);
             if (responsibleId !== current().responsibleId)
               void change(() =>
-                rpc.setTicketResponsibility({
-                  id: props.ticketID,
-                  input: { responsibleId },
-                }),
+                rpc.setTicketResponsibility({ id: props.ticketID, input: { responsibleId } }),
               );
           };
           return (

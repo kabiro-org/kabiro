@@ -11,11 +11,9 @@ import type {
 import { createForgejoDiagnostics } from "./diagnostics";
 import {
   actionsPath,
-  coalesce,
   collectPages,
   createForgeTransport,
   encodeRepoFilePath,
-  ensureIdempotent,
   type ForgeClientOptions,
   ForgeConflictError,
   ForgeHttpError,
@@ -59,19 +57,12 @@ type PrFileRes = {
 };
 type TreeEntry = { path: string; type: string; size?: number; sha: string };
 
-const [MAX_TREE, MAX_PR_FILES, MAX_PATCH_BYTES, MAX_DIFF_BYTES] = [
-  100_000,
-  100,
-  64 * 1024,
-  4 * 1024 * 1024,
-];
-const SHA_RE = /^[0-9a-f]{40}$/;
+const [MAX_TREE, MAX_PR_FILES, MAX_PATCH_BYTES] = [100_000, 100, 64 * 1024];
 const MIGRATE_DISABLED = Object.fromEntries(
   ["mirror", "issues", "labels", "milestones", "pull_requests", "releases", "wiki", "lfs"].map(
     (k) => [k, false],
   ),
 );
-const RETRY_DELAYS = [100, 150, 250, 400, 500] as const;
 const FILE_STATUS: Record<string, PullRequestFileStatus> = {
   added: "added",
   deleted: "deleted",
@@ -79,7 +70,6 @@ const FILE_STATUS: Record<string, PullRequestFileStatus> = {
   renamed: "renamed",
 };
 
-const repoKey = (r: ForgeRepository) => `${r.owner}\0${r.name}`;
 const toBranch = (v: BranchRes): BranchState => ({ name: v.name, headSha: v.commit.id });
 const toSetupRepo = (v: SetupRepoRes) => ({
   defaultBranch: v.default_branch,
@@ -112,30 +102,8 @@ function toMirror(v: MirrorRes): RepositoryMirror {
   };
 }
 
-function splitUnifiedDiff(diff: string): Map<string, string> {
-  const patches = new Map<string, string>();
-  for (const section of diff.split(/^diff --git /m).slice(1)) {
-    const hunkStart = section.indexOf("\n@@ ");
-    if (hunkStart === -1) continue;
-    const header = section.slice(0, hunkStart);
-    const plus = /^\+\+\+ (?:b\/)?(.+)$/m.exec(header)?.[1]?.trim();
-    const minus = /^--- (?:a\/)?(.+)$/m.exec(header)?.[1]?.trim();
-    let path = plus && plus !== "/dev/null" ? plus : minus && minus !== "/dev/null" ? minus : "";
-    if (path.startsWith('"') && path.endsWith('"')) {
-      try {
-        const parsed: unknown = JSON.parse(path);
-        if (typeof parsed === "string") path = parsed;
-      } catch {}
-    }
-    const patch = path ? section.slice(hunkStart + 1).replace(/\n$/, "") : "";
-    if (path && patch) patches.set(path, patch);
-  }
-  return patches;
-}
-
-function toPrFile(raw: PrFileRes, fallbackPatch?: string): PullRequestFile {
-  const patch =
-    typeof raw.patch === "string" && raw.patch.length > 0 ? raw.patch : (fallbackPatch ?? "");
+function toPrFile(raw: PrFileRes): PullRequestFile {
+  const patch = typeof raw.patch === "string" ? raw.patch : "";
   const [additions, deletions] = [
     Math.max(0, Math.trunc(raw.additions ?? 0)),
     Math.max(0, Math.trunc(raw.deletions ?? 0)),
@@ -154,21 +122,8 @@ function toPrFile(raw: PrFileRes, fallbackPatch?: string): PullRequestFile {
   };
 }
 
-function createCommitCache<T>(max: number) {
-  const [cache, inFlight] = [new Map<string, T>(), new Map<string, Promise<T>>()];
-  return (ref: string, key: string, load: () => Promise<T>): Promise<T> => {
-    if (!SHA_RE.test(ref)) return load();
-    const hit = cache.get(key);
-    return hit !== undefined
-      ? Promise.resolve(hit)
-      : coalesce(inFlight, key, async () => {
-          const value = await load();
-          if (cache.size >= max) cache.delete(cache.keys().next().value as string);
-          cache.set(key, value);
-          return value;
-        });
-  };
-}
+const isConflict = (e: unknown) =>
+  e instanceof ForgeHttpError && (e.status === 409 || e.status === 422);
 
 const isLastTreePage = (
   res: Response,
@@ -190,9 +145,6 @@ const isTruncatedFinalTree = (
 
 export function createForgejoClient(options: ForgeClientOptions) {
   const transport = createForgeTransport(options);
-  const fileCache = createCommitCache<{ content: string; sha: string }>(256);
-  const treeCache = createCommitCache<Array<{ path: string; sha: string; size: number }>>(32);
-  const branchInFlight = new Map<string, Promise<BranchState>>();
 
   const getBranch = (repo: ForgeRepository, branch: string) =>
     nullOnNotFound(async () =>
@@ -200,30 +152,25 @@ export function createForgejoClient(options: ForgeClientOptions) {
         await transport.json<BranchRes>(repositoryPath(repo, `/branches/${segment(branch)}`)),
       ),
     );
-  const getDefaultBranch = (repo: ForgeRepository): Promise<BranchState> =>
-    coalesce(branchInFlight, repoKey(repo), async () => {
-      const { default_branch } = await transport.json<{ default_branch: string }>(
-        repositoryPath(repo),
-      );
-      const branch = await getBranch(repo, default_branch);
-      if (!branch) throw new Error("Forge default branch does not exist");
-      return branch;
-    });
+  const getDefaultBranch = async (repo: ForgeRepository): Promise<BranchState> => {
+    const { default_branch } = await transport.json<{ default_branch: string }>(
+      repositoryPath(repo),
+    );
+    const branch = await getBranch(repo, default_branch);
+    if (!branch) throw new Error("Forge default branch does not exist");
+    return branch;
+  };
 
-  const getFileInfo = (repo: ForgeRepository, path: string, ref: string) =>
-    fileCache(ref, `${repoKey(repo)}\0${ref}\0${path}`, async () => {
-      const v = await transport.json<{ content: string; sha: string }>(
-        repositoryPath(
-          repo,
-          `/contents/${encodeRepoFilePath(path)}?ref=${encodeURIComponent(ref)}`,
-        ),
-      );
-      return { content: Buffer.from(v.content, "base64").toString(), sha: v.sha };
-    });
+  const getFileInfo = async (repo: ForgeRepository, path: string, ref: string) => {
+    const v = await transport.json<{ content: string; sha: string }>(
+      repositoryPath(repo, `/contents/${encodeRepoFilePath(path)}?ref=${encodeURIComponent(ref)}`),
+    );
+    return { content: Buffer.from(v.content, "base64").toString(), sha: v.sha };
+  };
   const getFile = async (repo: ForgeRepository, path: string, ref: string) =>
     (await getFileInfo(repo, path, ref)).content;
 
-  async function fetchTree(repo: ForgeRepository, commitSha: string) {
+  async function listFiles(repo: ForgeRepository, commitSha: string) {
     const entries = new Map<string, TreeEntry>();
     for (let page = 1; page <= 1000; page++) {
       const res = await transport.response(
@@ -254,8 +201,6 @@ export function createForgejoClient(options: ForgeClientOptions) {
     }
     throw new Error("Forge repository inventory is incomplete: pagination bound");
   }
-  const listFiles = (repo: ForgeRepository, commitSha: string) =>
-    treeCache(commitSha, `${repoKey(repo)}\0${commitSha}`, () => fetchTree(repo, commitSha));
 
   const getPullRequest = (repo: ForgeRepository, base: string, head: string) =>
     nullOnNotFound(async () =>
@@ -430,19 +375,28 @@ export function createForgejoClient(options: ForgeClientOptions) {
     ) => saveHook(repo, id, url, secret, branch, events),
     getBranch,
     getDefaultBranch,
-    ensureBranch: (repo: ForgeRepository, branch: string, startSha: string) =>
-      ensureIdempotent(
-        () => getBranch(repo, branch),
-        (existing) => existing.headSha === startSha,
-        async () =>
-          toBranch(
-            await transport.json<BranchRes>(repositoryPath(repo, "/branches"), {
-              method: "POST",
-              body: { new_branch_name: branch, old_ref_name: startSha },
-            }),
-          ),
-        (existing) => `Branch ${branch} exists at ${existing.headSha}, expected ${startSha}`,
-      ),
+    async ensureBranch(repo: ForgeRepository, branch: string, startSha: string) {
+      try {
+        const created = toBranch(
+          await transport.json<BranchRes>(repositoryPath(repo, "/branches"), {
+            method: "POST",
+            body: { new_branch_name: branch, old_ref_name: startSha },
+          }),
+        );
+        if (created.headSha !== startSha)
+          throw new ForgeConflictError(
+            `Branch ${branch} exists at ${created.headSha}, expected ${startSha}`,
+          );
+        return created;
+      } catch (e) {
+        if (!isConflict(e)) throw e;
+        const existing = await getBranch(repo, branch);
+        if (existing?.headSha === startSha) return existing;
+        throw new ForgeConflictError(
+          `Branch ${branch} exists at ${existing?.headSha ?? "unknown"}, expected ${startSha}`,
+        );
+      }
+    },
     async protectBranch(input: {
       readonly repository: ForgeRepository;
       readonly branch: string;
@@ -489,61 +443,38 @@ export function createForgejoClient(options: ForgeClientOptions) {
           collected.push(...list);
           if (collected.length > MAX_PR_FILES || list.length < 50) break;
         }
-        const bounded = collected.slice(0, MAX_PR_FILES);
-        let fallbackPatches: Map<string, string> | undefined;
-        if (
-          bounded.some(
-            (f) =>
-              (!f.patch || f.patch.length === 0) &&
-              Math.max(0, Math.trunc(f.additions ?? 0)) +
-                Math.max(0, Math.trunc(f.deletions ?? 0)) >
-                0,
-          )
-        ) {
-          const diffRes = await nullOnNotFound(() =>
-            transport.response(repositoryPath(repo, `/pulls/${prNum}.diff`), {
-              headers: { accept: "text/plain" },
-            }),
-          ).catch(() => null);
-          if (diffRes) {
-            const rawDiff = await diffRes.text();
-            if (rawDiff.length > 0 && rawDiff.length <= MAX_DIFF_BYTES)
-              fallbackPatches = splitUnifiedDiff(rawDiff);
-          }
-        }
         return {
-          files: bounded.map((f) => toPrFile(f, fallbackPatches?.get(f.filename))),
+          files: collected.slice(0, MAX_PR_FILES).map(toPrFile),
           truncated: collected.length > MAX_PR_FILES,
         };
       }),
-    ensurePullRequest: (input: {
+    async ensurePullRequest(input: {
       repository: ForgeRepository;
       baseBranch: string;
       headBranch: string;
       expectedHeadSha: string;
       title: string;
       body: string;
-    }) =>
-      ensureIdempotent(
-        () => getPullRequest(input.repository, input.baseBranch, input.headBranch),
-        (existing) => existing.headSha === input.expectedHeadSha,
-        async () =>
-          toPR(
-            await transport.json<PrRes>(repositoryPath(input.repository, "/pulls"), {
-              method: "POST",
-              body: {
-                base: input.baseBranch,
-                head: input.headBranch,
-                title: input.title,
-                body: input.body,
-              },
-            }),
-          ),
-        (_v, recovered) =>
-          recovered
-            ? "Recovered pull request has an unexpected head commit"
-            : "Existing pull request does not match the Change commit",
-      ),
+    }) {
+      try {
+        return toPR(
+          await transport.json<PrRes>(repositoryPath(input.repository, "/pulls"), {
+            method: "POST",
+            body: {
+              base: input.baseBranch,
+              head: input.headBranch,
+              title: input.title,
+              body: input.body,
+            },
+          }),
+        );
+      } catch (e) {
+        if (!isConflict(e)) throw e;
+        const existing = await getPullRequest(input.repository, input.baseBranch, input.headBranch);
+        if (existing?.headSha === input.expectedHeadSha) return existing;
+        throw new ForgeConflictError("Existing pull request does not match the Change commit");
+      }
+    },
     async mergeFastForward(
       repo: ForgeRepository,
       prNum: number,
@@ -554,28 +485,15 @@ export function createForgejoClient(options: ForgeClientOptions) {
       const current =
         knownBranch !== undefined ? knownBranch : await getBranch(repo, defaultBranch);
       if (current?.headSha === expectedHeadSha) return current;
-      for (let attempt = 0, waitedMs = 0; ; attempt += 1) {
-        try {
-          await transport.response(repositoryPath(repo, `/pulls/${prNum}/merge`), {
-            method: "POST",
-            body: {
-              Do: "fast-forward-only",
-              head_commit_id: expectedHeadSha,
-              delete_branch_after_merge: false,
-            },
-          });
-          return { name: defaultBranch, headSha: expectedHeadSha };
-        } catch (error) {
-          const delayMs = RETRY_DELAYS[Math.min(attempt, RETRY_DELAYS.length - 1)] ?? 500;
-          if (
-            !(error instanceof ForgeHttpError && error.status === 405) ||
-            waitedMs + delayMs > 10_000
-          )
-            throw error;
-          waitedMs += delayMs;
-          await new Promise((r) => setTimeout(r, delayMs));
-        }
-      }
+      await transport.response(repositoryPath(repo, `/pulls/${prNum}/merge`), {
+        method: "POST",
+        body: {
+          Do: "fast-forward-only",
+          head_commit_id: expectedHeadSha,
+          delete_branch_after_merge: false,
+        },
+      });
+      return { name: defaultBranch, headSha: expectedHeadSha };
     },
     getFileInfo,
     getFile,

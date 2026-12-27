@@ -133,14 +133,15 @@ function isForbidden(e: Edge, b: "domain" | "browser") {
 }
 
 if (import.meta.main) {
-  const files = new Map<string, string>();
-  const abs = new Map<string, string>();
-  const dirs = new Set<string>();
+  const [files, abs, dirs] = [
+    new Map<string, string>(),
+    new Map<string, string>(),
+    new Set<string>(),
+  ];
   for (const base of ["packages", "apps/kabiro/src", "scripts", "templates/starter-app/src"])
     for await (const p of new Bun.Glob("**/*.{ts,tsx,mts,cts,json}").scan(resolve(root, base))) {
       if (/(?:^|\/)(?:node_modules|dist)\//.test(p)) continue;
-      const rel = `${base}/${p}`;
-      const full = resolve(root, rel);
+      const [rel, full] = [`${base}/${p}`, resolve(root, `${base}/${p}`)];
       const src = await readFile(full, "utf8");
       files.set(rel, src);
       abs.set(full, src);
@@ -249,7 +250,6 @@ if (import.meta.main) {
     }
   }
 
-  // Runtime dependency cycles
   const state = new Map<string, 1 | 2>();
   const [stack, steps]: [string[], Edge[]] = [[], []];
   const dfs = (f: string) => {
@@ -257,16 +257,17 @@ if (import.meta.main) {
     stack.push(f);
     for (const e of graph.get(f)?.edges ?? []) {
       const t = e.target;
-      const ok =
-        !e.typeOnly &&
-        t &&
-        graph.has(t) &&
-        product.test(f) &&
-        product.test(t) &&
-        !genTrees.has(f) &&
-        !genTrees.has(t) &&
-        !(f.startsWith("packages/db/src/schema/") && t.startsWith("packages/db/src/schema/"));
-      if (!ok) continue;
+      if (
+        e.typeOnly ||
+        !t ||
+        !graph.has(t) ||
+        !product.test(f) ||
+        !product.test(t) ||
+        genTrees.has(f) ||
+        genTrees.has(t) ||
+        (f.startsWith("packages/db/src/schema/") && t.startsWith("packages/db/src/schema/"))
+      )
+        continue;
       if (state.get(t) === 1) {
         const s = stack.indexOf(t);
         const chain = stack

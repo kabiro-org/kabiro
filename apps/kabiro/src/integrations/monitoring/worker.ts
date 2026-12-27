@@ -4,7 +4,6 @@ import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/cli
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import { monitoringIncident } from "#db/schema";
 import { insertInitialTicketIn } from "#db/ticket-authoring";
-import { requirementDigest } from "#domain/digests";
 import { canonicalRequirementContent } from "#domain/requirement";
 import { ensureConversationIn } from "../../agents/conversations/api";
 import {
@@ -133,7 +132,8 @@ export function createMonitoringWorker(
           authority,
           modelId,
           reference,
-          skillAssignment: { ...assigned, projectContext, codeAccess },
+          loadedSkills: assigned.revisions,
+          skillAssignment: { revisionIds: assigned.revisionIds, projectContext, codeAccess },
         };
       });
     } catch (cause) {
@@ -157,20 +157,14 @@ export function createMonitoringWorker(
             "Diagnosis did not establish the monitoring incident and exact application source",
           );
         ticketId = crypto.randomUUID();
-        const canonicalContent = canonicalRequirementContent(res.requirements);
         await insertInitialTicketIn(db, {
           id: ticketId,
           projectId: inc.projectId,
           title: res.title,
           description: `Prepared by the Project Harness from an external Input. Implementation requires approval.\n\n${res.explanation}${inc.reference ? `\n\nSource: ${inc.reference}` : ""}`,
+          currentContent: canonicalRequirementContent(res.requirements),
           state: "ready",
           createdBy: userId,
-          authoring: {
-            id: crypto.randomUUID(),
-            canonicalContent,
-            authorKind: "ai",
-            meta: { inputDigest: requirementDigest(canonicalContent) },
-          },
         });
         await ensureConversationIn(db, inc.projectId, ticketId, userId);
       }
@@ -197,7 +191,7 @@ export function createMonitoringWorker(
         const admitted = await claimNext(projectId);
         if (!admitted) break;
         if (admitted === "blocked") continue;
-        const { inc, authority, modelId, reference, skillAssignment } = admitted;
+        const { inc, authority, modelId, reference, loadedSkills, skillAssignment } = admitted;
         const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(600_000)]);
         try {
           if (!input.prepare)
@@ -205,12 +199,9 @@ export function createMonitoringWorker(
               "unavailable",
               "Monitoring input clarification is not configured",
             );
-          const [connection, loadedSkills] = await Promise.all([
-            reference
-              ? connections.resolve(reference.connectionID)
-              : installationPlanningConnection(),
-            skills.load(skillAssignment.revisionIds),
-          ]);
+          const connection = reference
+            ? await connections.resolve(reference.connectionID)
+            : await installationPlanningConnection();
           const result = inputClarification.parse(
             await input.prepare({
               ...authority,

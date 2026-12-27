@@ -1,0 +1,627 @@
+import type { JSX } from "@solidjs/web";
+import { formatShortcut } from "@ui-sdk/solid/shortcuts";
+import { createMemo, createSignal, For, Show } from "solid-js";
+import type { PersonalCodingSessionSummary } from "../../coding/workspace/contracts";
+import type { InboxItem } from "../../planning/inbox/contracts";
+import { ticketReference } from "../../planning/projects/contracts";
+import { formatPlural, t } from "../i18n/client";
+import { Button } from "../ui/button";
+import { Icon, IconBox, type IconName } from "../ui/icon";
+import { Input } from "../ui/input";
+import { HEADER_SWITCHER_TRIGGER_CLASS } from "../ui/menu";
+import { notificationSoundEnabled, setNotificationSoundEnabled } from "../ui/notification-sound";
+import { navigatePopoverList, Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
+import { changeStatusLabel } from "./chat-primitives";
+
+type Opt<T> = T | undefined;
+const matchesQuery = (query: string, ...fields: readonly (string | undefined | null)[]) => {
+  const needle = query.trim().toLowerCase();
+  return !needle || fields.some((f) => f?.toLowerCase().includes(needle));
+};
+
+const ROW_CLASS =
+  "chat-thread-row flex-auto flex items-center gap-2 min-w-0 py-1.5 px-2 rounded-menu-item text-ink text-left cursor-pointer hover:bg-accent data-[active=true]:bg-[color-mix(in_srgb,var(--material-accent)_72%,transparent)] data-[active=true]:text-river-deep";
+const META_CLASS =
+  "chat-thread-meta flex flex-col gap-0.5 min-w-0 flex-auto text-left [&>strong]:flex [&>strong]:items-center [&>strong]:gap-1.5 [&>strong]:min-w-0 [&>strong]:text-sm [&>strong]:font-medium [&>strong]:text-ink [&>strong>span:last-child]:truncate [&>small]:truncate [&>small]:text-xs [&>small]:text-ink-faint [&>small]:font-normal";
+const ROW_ACTION_CLASS =
+  "size-6 min-h-0 min-w-0 flex-none rounded-pill text-ink-faint opacity-0 transition-opacity group-hover/trow:opacity-100 focus-visible:opacity-100";
+const RUN_DOT = "is-running bg-river-deep shadow-[0_0_0_3px_var(--color-river-soft)]";
+
+type SessionSummary = {
+  id: string;
+  title: string;
+  preview?: Opt<string>;
+  running?: Opt<boolean>;
+  needsReply?: Opt<boolean>;
+  settledAt?: Opt<string | null>;
+};
+type TicketSummary = {
+  id: string;
+  title: string;
+  state: string;
+  trashedAt?: Opt<string | number | null>;
+  convertedToEpicId?: Opt<string | null>;
+};
+export type SwitcherBuildSummary = {
+  id: string;
+  title: string;
+  state: string;
+  deliveryState?: Opt<string | null>;
+  buildTurnState?: Opt<string | null>;
+};
+type ThreadRow = {
+  id: string;
+  icon?: Opt<IconName>;
+  dotClass?: Opt<string>;
+  rowClass?: Opt<string>;
+  active: boolean;
+  refCode?: Opt<string>;
+  title: string;
+  subtitle?: Opt<string>;
+  shimmer?: Opt<boolean>;
+  onSelect: () => void;
+  onArchive?: Opt<() => void>;
+  onRename?: Opt<(title: string) => void>;
+  onDelete?: Opt<() => void>;
+};
+
+function SwitcherRow(p: { item: ThreadRow }) {
+  const [renaming, setRenaming] = createSignal(false);
+  const [draft, setDraft] = createSignal("");
+  const commit = () => {
+    const next = draft().trim();
+    setRenaming(false);
+    if (next && next !== p.item.title) p.item.onRename?.(next);
+  };
+  const actions = (): readonly [IconName, string, string, () => void, string?][] => [
+    ...(p.item.onRename
+      ? [
+          [
+            "pencil",
+            t("workspace.ideAgentRenameSession"),
+            "hover:text-ink",
+            () => {
+              setDraft(p.item.title);
+              setRenaming(true);
+            },
+          ] as [IconName, string, string, () => void],
+        ]
+      : []),
+    ...(p.item.onDelete
+      ? [
+          ["trash", t("workspace.ideAgentDeleteSession"), "hover:text-danger", p.item.onDelete] as [
+            IconName,
+            string,
+            string,
+            () => void,
+          ],
+        ]
+      : []),
+    ...(p.item.onArchive
+      ? [
+          [
+            "check",
+            t("desktop.archiveItemAria", { title: p.item.title }),
+            "chat-thread-archive hover:text-success",
+            p.item.onArchive,
+            t("desktop.islandSettle"),
+          ] as [IconName, string, string, () => void, string],
+        ]
+      : []),
+  ];
+
+  return (
+    <Show
+      when={!renaming()}
+      fallback={
+        <form
+          class="flex flex-1 items-center gap-1 px-1 py-0.5"
+          onSubmit={(e) => {
+            e.preventDefault();
+            commit();
+          }}
+        >
+          <Input
+            value={draft()}
+            onValueChange={setDraft}
+            class="h-7 flex-1 text-xs"
+            aria-label={t("workspace.ideAgentRenameSession")}
+            ref={(el) =>
+              queueMicrotask(() => {
+                el.focus();
+                el.select();
+              })
+            }
+            onBlur={commit}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                setRenaming(false);
+              }
+            }}
+          />
+        </form>
+      }
+    >
+      <div class="group/trow flex items-center gap-0.5">
+        <Button
+          variant="ghost"
+          size="sm"
+          class={p.item.rowClass ? `${ROW_CLASS} ${p.item.rowClass}` : ROW_CLASS}
+          data-active={p.item.active ? "true" : "false"}
+          onClick={p.item.onSelect}
+        >
+          {p.item.icon ? (
+            <IconBox
+              name={p.item.icon}
+              class="chat-thread-icon size-4 text-ink-muted [&_svg]:size-[14px]"
+            />
+          ) : (
+            <span class="inline-grid size-4 flex-none place-items-center" aria-hidden="true">
+              <span class={["chat-thread-dot size-[7px] rounded-full", p.item.dotClass ?? ""]} />
+            </span>
+          )}
+          <span class={META_CLASS}>
+            <strong>
+              {p.item.refCode && (
+                <span class="chat-thread-ref flex-none font-mono text-xs font-semibold leading-none text-river-deep">
+                  {p.item.refCode}
+                </span>
+              )}
+              <span class="min-w-0 flex-1 truncate">{p.item.title}</span>
+            </strong>
+            {p.item.subtitle && (
+              <small class={p.item.shimmer ? "text-shimmer" : undefined}>{p.item.subtitle}</small>
+            )}
+          </span>
+          {p.item.active && (
+            <IconBox
+              name="check"
+              class="chat-thread-check ms-auto size-3.5 flex-none text-river-deep [&_svg]:size-[13px]"
+            />
+          )}
+        </Button>
+        <For each={actions()}>
+          {(act) => (
+            <Button
+              variant="icon"
+              size="xs"
+              class={`${ROW_ACTION_CLASS} ${act[2]}`}
+              aria-label={act[1]}
+              data-tip={act[4]}
+              data-tip-speed={act[4] ? "quick" : undefined}
+              onClick={(e) => {
+                e.stopPropagation();
+                act[3]();
+              }}
+            >
+              <Icon name={act[0]} />
+            </Button>
+          )}
+        </For>
+      </div>
+    </Show>
+  );
+}
+
+export function ThreadSwitcher(p: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  side?: Opt<"top" | "bottom">;
+  align?: Opt<"start" | "end" | "center">;
+  trigger: JSX.Element;
+  triggerClass?: Opt<string>;
+  triggerAriaLabel?: Opt<string>;
+  triggerTip?: Opt<string>;
+  triggerTipKbd?: Opt<string>;
+  projectID: Opt<string>;
+  projectName?: Opt<string>;
+  activeKind: "orchestrator" | "ticket" | "coding";
+  activeTicketID?: Opt<string>;
+  activeOrchestratorSessionID?: Opt<string>;
+  activeCodingSessionID?: Opt<string | null>;
+  needsYou: readonly InboxItem[];
+  runningBuilds?: Opt<readonly SwitcherBuildSummary[]>;
+  orchestratorSessions: readonly SessionSummary[];
+  codingSessions?: Opt<readonly PersonalCodingSessionSummary[]>;
+  codingAvailable?: Opt<boolean>;
+  tickets?: Opt<readonly TicketSummary[]>;
+  onSelectOrchestrator: (sessionID?: string) => void;
+  onNewOrchestrator: () => void;
+  onSettleOrchestrator?: Opt<(sessionID: string) => void>;
+  onSelectTicket: (ticketID: string) => void;
+  onSelectInboxItem: (item: InboxItem, crossProject: boolean) => void;
+  onArchiveInboxItem?: Opt<(item: InboxItem) => void>;
+  onSelectCoding?: Opt<(sessionID?: string) => void>;
+  onNewCoding?: Opt<() => void>;
+  onRenameCoding?: Opt<(sessionID: string, title: string) => void>;
+  onDeleteCoding?: Opt<(sessionID: string) => void>;
+  onDockSidebar?: Opt<() => void>;
+}) {
+  let filterRef: HTMLInputElement | undefined;
+  const [query, setQuery] = createSignal("");
+  const [settledOpen, setSettledOpen] = createSignal(false);
+  const q = () => query().trim().toLowerCase();
+  const setOpen = (next: boolean) => {
+    if (!next) setQuery("");
+    p.onOpenChange(next);
+  };
+  const pick = (fn: () => void) => () => {
+    setOpen(false);
+    fn();
+  };
+
+  const inboxRow = (item: InboxItem, cross: boolean): ThreadRow => {
+    const [isReview, preview] = [item.target === "review", item.preview.trim()];
+    return {
+      id: `${cross ? "other" : isReview ? "ready" : "needs"}:${item.id}`,
+      rowClass: isReview ? "is-ready" : "is-attention",
+      dotClass: isReview ? "is-ready bg-success" : "is-amber bg-warning",
+      active:
+        !cross &&
+        p.activeKind === "ticket" &&
+        Boolean(item.ticketId && p.activeTicketID === item.ticketId),
+      refCode: item.ticketId ? ticketReference(item.ticketId) : undefined,
+      title: item.ticketTitle || item.title,
+      subtitle: cross
+        ? `${item.projectName} · ${preview || t("common.actionNeeded")}`
+        : preview || t(isReview ? "desktop.readyToReview" : "common.actionNeeded"),
+      onSelect: pick(() => p.onSelectInboxItem(item, cross)),
+      onArchive:
+        !cross && !item.needsAction && p.onArchiveInboxItem
+          ? () => p.onArchiveInboxItem?.(item)
+          : undefined,
+    };
+  };
+
+  const groups = createMemo(() => {
+    const pid = p.projectID;
+    const localNeeds = p.needsYou.filter((i) => !pid || i.projectId === pid);
+    const otherNeeds = pid ? p.needsYou.filter((i) => i.projectId !== pid) : [];
+    const needsIDs = new Set(localNeeds.flatMap((i) => (i.ticketId ? [i.ticketId] : [])));
+    const builds = p.runningBuilds ?? [];
+    const buildIDs = new Set(builds.map((b) => b.id));
+    const attentionRows: ThreadRow[] = [
+      ...localNeeds
+        .filter((i) =>
+          matchesQuery(
+            q(),
+            i.ticketTitle || i.title,
+            i.ticketId ? ticketReference(i.ticketId) : undefined,
+            i.preview,
+          ),
+        )
+        .slice(0, 10)
+        .map((i) => inboxRow(i, false)),
+      ...builds
+        .filter((b) => !needsIDs.has(b.id) && matchesQuery(q(), b.title, ticketReference(b.id)))
+        .map(
+          (b): ThreadRow => ({
+            id: `run:${b.id}`,
+            dotClass: RUN_DOT,
+            active: p.activeKind === "ticket" && p.activeTicketID === b.id,
+            refCode: ticketReference(b.id),
+            title: b.title || t("desktop.activeBuild"),
+            subtitle: changeStatusLabel({
+              state: b.state as never,
+              deliveryState: (b.deliveryState ?? null) as never,
+              buildTurnState: (b.buildTurnState ?? null) as never,
+            }),
+            shimmer: true,
+            onSelect: pick(() => p.onSelectTicket(b.id)),
+          }),
+        ),
+    ];
+    const codingRows: ThreadRow[] = p.onSelectCoding
+      ? (p.codingSessions ?? [])
+          .filter((s) => matchesQuery(q(), s.title || t("desktop.workspaceNewSession")))
+          .slice(0, q() ? 10 : 5)
+          .map(
+            (s): ThreadRow => ({
+              id: `coding:${s.id}`,
+              icon: "ide",
+              active: p.activeKind === "coding" && p.activeCodingSessionID === s.id,
+              title: s.title || t("desktop.workspaceNewSession"),
+              subtitle:
+                s.state === "working"
+                  ? t("desktop.workspaceWorking")
+                  : s.state === "failed"
+                    ? t("common.stateFailed")
+                    : undefined,
+              shimmer: s.state === "working",
+              onSelect: pick(() => p.onSelectCoding?.(s.id)),
+              onRename: p.onRenameCoding ? (title) => p.onRenameCoding?.(s.id, title) : undefined,
+              onDelete: p.onDeleteCoding ? () => p.onDeleteCoding?.(s.id) : undefined,
+            }),
+          )
+      : [];
+    if (
+      p.onSelectCoding &&
+      !codingRows.length &&
+      matchesQuery(q(), t("desktop.adeCodingThread"), "code", "ide", "ade")
+    )
+      codingRows.push({
+        id: "coding:default",
+        icon: "ide",
+        active: p.activeKind === "coding",
+        title: t("desktop.adeCodingThread"),
+        subtitle: p.codingAvailable ? t("desktop.workspaceNewSession") : undefined,
+        onSelect: pick(() => p.onSelectCoding?.()),
+      });
+    const orchRows: ThreadRow[] = p.orchestratorSessions
+      .filter(
+        (s) =>
+          !s.settledAt &&
+          matchesQuery(q(), s.title || t("desktop.islandUntitledSession"), s.preview),
+      )
+      .slice(0, q() ? 12 : 6)
+      .map(
+        (s): ThreadRow => ({
+          id: `orch:${s.id}`,
+          dotClass: s.running ? RUN_DOT : s.needsReply ? "is-amber bg-warning" : "bg-line-strong",
+          active: p.activeKind === "orchestrator" && p.activeOrchestratorSessionID === s.id,
+          title: s.title || t("desktop.islandUntitledSession"),
+          subtitle: s.preview || undefined,
+          shimmer: s.running,
+          onSelect: pick(() => p.onSelectOrchestrator(s.id)),
+          onArchive: p.onSettleOrchestrator ? () => p.onSettleOrchestrator?.(s.id) : undefined,
+        }),
+      );
+    const ticketRows: ThreadRow[] = (p.tickets ?? [])
+      .filter(
+        (tk) =>
+          !tk.trashedAt &&
+          !tk.convertedToEpicId &&
+          tk.state !== "done" &&
+          tk.state !== "cancelled" &&
+          !buildIDs.has(tk.id) &&
+          !needsIDs.has(tk.id) &&
+          matchesQuery(q(), tk.title, ticketReference(tk.id)),
+      )
+      .slice(0, q() ? 10 : 4)
+      .map(
+        (tk): ThreadRow => ({
+          id: `tk:${tk.id}`,
+          icon: "ticket",
+          active: p.activeKind === "ticket" && p.activeTicketID === tk.id,
+          refCode: ticketReference(tk.id),
+          title: tk.title,
+          onSelect: pick(() => p.onSelectTicket(tk.id)),
+        }),
+      );
+    const otherRows = otherNeeds
+      .filter((i) =>
+        matchesQuery(
+          q(),
+          i.ticketTitle || i.title,
+          i.ticketId ? ticketReference(i.ticketId) : undefined,
+          i.projectName,
+        ),
+      )
+      .slice(0, 6)
+      .map((i) => inboxRow(i, true));
+    return [
+      {
+        id: "attention",
+        label: t("desktop.groupActiveAndAttention", { count: attentionRows.length }),
+        items: attentionRows,
+      },
+      { id: "coding", label: t("desktop.groupIdeSessions"), items: codingRows },
+      { id: "orchestrator", label: t("desktop.islandGroupActive"), items: orchRows },
+      { id: "tickets", label: t("common.tickets"), items: ticketRows },
+      {
+        id: "other",
+        label: t("desktop.groupOtherProjects", { count: otherRows.length }),
+        items: otherRows,
+      },
+    ].filter((g) => g.items.length > 0);
+  });
+
+  const settledRows = createMemo(() =>
+    p.orchestratorSessions
+      .filter(
+        (s) =>
+          Boolean(s.settledAt) && matchesQuery(q(), s.title || t("desktop.islandUntitledSession")),
+      )
+      .slice(0, 12),
+  );
+  const showMain = () =>
+    matchesQuery(
+      q(),
+      t("desktop.kabiroAssistant"),
+      p.projectName,
+      t("desktop.projectAssistant"),
+      t("desktop.orchestrator"),
+    );
+
+  return (
+    <Popover open={p.open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        class={
+          p.triggerClass ??
+          `chat-header-switcher-trigger ${HEADER_SWITCHER_TRIGGER_CLASS} font-semibold`
+        }
+        aria-label={p.triggerAriaLabel}
+        data-tip={p.triggerTip}
+        data-tip-kbd={p.triggerTipKbd}
+      >
+        {p.trigger}
+      </PopoverTrigger>
+      <PopoverContent
+        side={p.side ?? "bottom"}
+        align={p.align ?? "start"}
+        sideOffset={6}
+        initialFocus="input"
+        class="chat-thread-switcher glass-menu flex w-[min(350px,calc(100vw-24px))] max-h-[min(65vh,480px)] flex-col gap-0.5 overflow-y-auto shadow-float normal-case tracking-normal [&_.chat-thread-meta>small:empty]:hidden"
+        aria-label={t("desktop.threadsAndNotificationsAria")}
+        onKeyDown={(e) =>
+          navigatePopoverList(e.currentTarget as HTMLElement, ".chat-thread-row", e, {
+            allowFromInput: true,
+            searchInput: filterRef,
+            selectFirstOnEnter: true,
+          })
+        }
+      >
+        <div class="chat-thread-filter -mx-1.5 -mt-1.5 mb-0.5 flex items-center gap-1.5 border-b border-line-subtle px-3 py-1.5">
+          <IconBox name="search" class="size-3.5 text-ink-faint [&_svg]:size-3.5" />
+          <Input
+            ref={(el) => {
+              filterRef = el;
+            }}
+            type="search"
+            class="h-6 min-h-6 w-full border-0 bg-transparent px-0 py-0 text-xs text-ink shadow-none outline-none placeholder:text-ink-faint focus-visible:outline-none"
+            aria-label={t("desktop.filterThreadsAria")}
+            placeholder={t("desktop.filterThreadsPlaceholder")}
+            value={query()}
+            onValueChange={setQuery}
+          />
+        </div>
+        <div class="flex items-center justify-between gap-1.5 border-b border-line-subtle px-2 py-1">
+          <div class="flex items-center gap-1">
+            <Button
+              variant="ghost"
+              size="xs"
+              class="h-6 min-h-6 px-1.5 text-xs font-medium text-river-deep"
+              onClick={pick(() =>
+                p.activeKind === "coding" && p.onNewCoding
+                  ? p.onNewCoding()
+                  : p.onNewOrchestrator(),
+              )}
+            >
+              <Icon name="plus" />
+              <span>{t("desktop.islandNewSession")}</span>
+            </Button>
+            {p.onDockSidebar && (
+              <Button
+                variant="ghost"
+                size="xs"
+                class="h-6 min-h-6 px-1.5 text-xs text-ink-muted hover:text-ink"
+                onClick={pick(() => p.onDockSidebar?.())}
+              >
+                <Icon name="agent-panel" />
+                <span>{t("desktop.islandDockLeft")}</span>
+              </Button>
+            )}
+          </div>
+          <Button
+            variant="icon"
+            size="xs"
+            class="size-6 min-h-0 min-w-0 rounded-pill text-ink-muted hover:text-ink"
+            aria-label={t(
+              notificationSoundEnabled() ? "desktop.soundMuteAria" : "desktop.soundUnmuteAria",
+            )}
+            data-tip={t(
+              notificationSoundEnabled() ? "desktop.soundMuteAria" : "desktop.soundUnmuteAria",
+            )}
+            aria-pressed={notificationSoundEnabled() ? "true" : "false"}
+            onClick={() => setNotificationSoundEnabled(!notificationSoundEnabled())}
+          >
+            <Icon name={notificationSoundEnabled() ? "sound-on" : "sound-off"} />
+          </Button>
+        </div>
+        {showMain() && (
+          <SwitcherRow
+            item={{
+              id: "main:orchestrator",
+              icon: "agent",
+              rowClass: "is-main",
+              active: p.activeKind === "orchestrator" && !p.activeOrchestratorSessionID,
+              title: t("desktop.kabiroAssistant"),
+              subtitle: p.projectName || t("desktop.projectAssistantRole"),
+              onSelect: pick(() => p.onSelectOrchestrator()),
+            }}
+          />
+        )}
+        <For each={groups()} keyed={(g) => g.id}>
+          {(group) => (
+            <div class="chat-thread-group mt-1 flex flex-col gap-0.5 border-t border-line-subtle/75 pt-1.5 first:mt-0 first:border-t-0 first:pt-0">
+              <div class="chat-thread-group-label flex items-center justify-between gap-2 px-2 py-0.5 font-sans text-[11px] font-medium leading-[1.2] text-ink-faint">
+                <span>{group().label}</span>
+                {group().id === "coding" && p.onNewCoding && (
+                  <button
+                    type="button"
+                    class="inline-grid size-5 cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-muted hover:bg-row-hover hover:text-river-deep [&_svg]:size-3"
+                    aria-label={t("desktop.workspaceNewSession")}
+                    data-tip={t("desktop.workspaceNewSession")}
+                    onClick={pick(() => p.onNewCoding?.())}
+                  >
+                    <Icon name="plus" />
+                  </button>
+                )}
+              </div>
+              <For each={group().items} keyed={(i) => i.id}>
+                {(item) => <SwitcherRow item={item()} />}
+              </For>
+            </div>
+          )}
+        </For>
+        <Show when={settledRows().length > 0}>
+          <div class="chat-thread-group mt-1 flex flex-col gap-0.5 border-t border-line-subtle/75 pt-1.5">
+            <button
+              type="button"
+              class="flex w-full cursor-pointer items-center gap-1.5 border-0 bg-transparent px-2 py-1 text-left font-mono text-xs font-medium text-ink-faint hover:text-ink-muted [&_svg]:size-3"
+              aria-expanded={settledOpen() ? "true" : "false"}
+              onClick={() => setSettledOpen((v) => !v)}
+            >
+              <Icon name={settledOpen() ? "chevron" : "chevron-right"} />
+              <span>{t("desktop.islandGroupSettled", { count: settledRows().length })}</span>
+            </button>
+            <Show when={settledOpen()}>
+              <For each={settledRows()} keyed={(s) => s.id}>
+                {(s) => (
+                  <SwitcherRow
+                    item={{
+                      id: `settled:${s().id}`,
+                      active:
+                        p.activeKind === "orchestrator" && p.activeOrchestratorSessionID === s().id,
+                      title: s().title || t("desktop.islandUntitledSession"),
+                      onSelect: pick(() => p.onSelectOrchestrator(s().id)),
+                    }}
+                  />
+                )}
+              </For>
+            </Show>
+          </div>
+        </Show>
+        {!showMain() && !groups().length && !settledRows().length && q() && (
+          <p class="m-0 px-2.5 py-3 text-center text-xs text-ink-muted">
+            {t("desktop.noThreadsMatching", { query: q() })}
+          </p>
+        )}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+export const CompanionCollapsedPill = (p: {
+  working: boolean;
+  dirtyCount: number;
+  needsYouCount: number;
+  onOpen: () => void;
+}) => (
+  <button
+    type="button"
+    class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-pill border border-line-subtle bg-subpane px-2.5 text-xs font-medium text-ink transition-colors hover:border-line-accent hover:bg-accent hover:text-river-deep [&_svg]:size-3.5"
+    data-tip={t("desktop.shortcutToggleOrchestrator")}
+    data-tip-kbd={formatShortcut("mod+j")}
+    onClick={() => p.onOpen()}
+  >
+    <Icon name="agent" />
+    <span class={p.working ? "text-shimmer" : undefined}>
+      {p.working
+        ? t("desktop.workspaceWorking")
+        : p.dirtyCount > 0
+          ? formatPlural(p.dirtyCount, {
+              one: "common.attachmentFileOne",
+              other: "common.attachmentFileOther",
+            })
+          : t("desktop.kabiroAssistant")}
+    </span>
+    {p.needsYouCount > 0 && (
+      <span class="inline-flex min-w-4 items-center justify-center rounded-pill bg-warning px-1 font-mono text-[10px] font-semibold text-ink-inverse tabular-nums">
+        {p.needsYouCount}
+      </span>
+    )}
+  </button>
+);

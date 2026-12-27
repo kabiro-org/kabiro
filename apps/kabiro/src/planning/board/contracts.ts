@@ -34,10 +34,6 @@ export const planningTrashQueryInput = z.strictObject({
   projectId: z.uuid(),
   limit: limitField(51),
 });
-export const planningKnowledgePageQueryInput = z.strictObject({
-  projectId: z.uuid(),
-  pageId: z.uuid(),
-});
 
 export interface PlanningProject {
   id: string;
@@ -57,7 +53,6 @@ export interface PlanningEpic {
   parentId: string | null;
   title: string;
   description: string;
-  version: number;
   createdBy: string;
   createdAt: number;
   updatedAt: number;
@@ -77,8 +72,6 @@ export interface PlanningTicket {
   trashedAt: number | null;
   convertedToEpicId: string | null;
   responsibleUserId: string | null;
-  approvedRequirementRevisionId: string | null;
-  approvedTechnicalDesignRevisionId: string | null;
   requirementApprovedBy: string | null;
   requirementApprovedAt: number | null;
 }

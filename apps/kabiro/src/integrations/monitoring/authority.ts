@@ -25,10 +25,6 @@ export type MonitoringAuthority = {
 };
 
 export const ACTIVE_INCIDENT_STATES = ["queued", "diagnosing"] as const;
-export const manageMonitoringIn = (db: DbExecutor, userId: string, projectId: string) =>
-  projectAuthorityIn(db, userId, projectId, true);
-export const retainedInputAssignments = (value: { sourceAssignments: MCPAssignment[] | null }) =>
-  value.sourceAssignments ?? [];
 export const hasProjectDevelopmentAuthorityIn = (
   db: DbExecutor,
   userId: string,
@@ -45,15 +41,15 @@ export const hasProjectDevelopmentAuthorityIn = (
 async function resolveSharedAssignments(
   database: Database,
   db: DbExecutor,
-  specs: ReadonlyArray<{ connectionId: string; required: boolean }>,
+  connectionIds: readonly string[],
   projectId: string,
   userId: string,
-  skipOptional = false,
+  skipUnavailable = false,
 ): Promise<MCPAssignment[]> {
-  if (!specs.length) return [];
+  if (!connectionIds.length) return [];
   const lib = createMCPLibrary(database);
   const out: MCPAssignment[] = [];
-  for (const { connectionId, required } of specs) {
+  for (const connectionId of connectionIds) {
     try {
       const row = await getLibraryItemIn(db, "mcp", connectionId);
       if (!row || row.scope === "personal")
@@ -70,9 +66,9 @@ async function resolveSharedAssignments(
       const tools = filterAllowedTools(conn.tools, conn.allowedTools);
       if (!tools.length)
         throw new CommandError("conflict", "Enable at least one source tool first");
-      out.push({ connectionId, name: def.content.name, tools, required });
+      out.push({ connectionId, name: def.content.name, tools });
     } catch (cause) {
-      if (!skipOptional || !(cause instanceof CommandError) || required) throw cause;
+      if (!skipUnavailable || !(cause instanceof CommandError)) throw cause;
     }
   }
   return out;
@@ -85,23 +81,14 @@ export async function inputAssignmentsIn(
   projectId: string,
   userId: string,
 ) {
-  if (ids.length)
-    return resolveSharedAssignments(
-      database,
-      db,
-      ids.map((connectionId) => ({ connectionId, required: true })),
-      projectId,
-      userId,
-    );
+  if (ids.length) return resolveSharedAssignments(database, db, ids, projectId, userId);
   const view = await createMCPLibrary(database).viewIn(db, userId, projectId);
-  const specs = view.entries.flatMap((entry) => {
+  const enabledIds = view.entries.flatMap((entry) => {
     if (entry.scope === "personal") return [];
     const choice = resolveScopedChoice(view.choices, entry.id, "planning", false);
-    return choice && choice.state !== "disable"
-      ? [{ connectionId: entry.id, required: choice.state === "required" }]
-      : [];
+    return choice && choice.state !== "disable" ? [entry.id] : [];
   });
-  return resolveSharedAssignments(database, db, specs, projectId, userId, true);
+  return resolveSharedAssignments(database, db, enabledIds, projectId, userId, true);
 }
 
 export async function monitoringAuthorityIn(
@@ -131,11 +118,11 @@ export async function monitoringAuthorityIn(
   if (!row) throw new CommandError("not-found", "Monitoring incident not found");
   if (!row.hookId || row.hookProjectId !== row.projectId || !row.hookEnabled || !row.userId)
     throw new CommandError("conflict", "Monitoring delegation changed or was disabled");
-  await manageMonitoringIn(db, row.userId, row.projectId);
+  await projectAuthorityIn(db, row.userId, row.projectId, true);
   const assignments = await resolveSharedAssignments(
     database,
     db,
-    retainedInputAssignments(row),
+    (row.sourceAssignments ?? []).map((s) => s.connectionId),
     row.projectId,
     row.userId,
   );
@@ -143,7 +130,7 @@ export async function monitoringAuthorityIn(
     id: row.id,
     projectId: row.projectId,
     userId: row.userId,
-    sourceIds: assignments.filter((s) => s.required).map((s) => s.connectionId),
+    sourceIds: assignments.map((s) => s.connectionId),
     instructions: row.instructions,
     assignments,
   };

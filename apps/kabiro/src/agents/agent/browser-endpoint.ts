@@ -8,12 +8,10 @@ import {
   verificationToolCallInput,
 } from "#domain/agent-execution";
 import { attachmentToolCallInput, attachmentURL } from "#domain/conversation";
-import { candidateReviewCallInput, feedbackToolCallInput } from "#domain/review";
-import type { createVisualReviewController } from "../../coding/review/controller";
+import { candidateReviewCallInput } from "#domain/review";
 import {
   compileSourceToolSchema,
   type createMCPConnections,
-  type MCPSourceTool,
   mcpSourceTools,
 } from "../../integrations/mcp/api";
 import type { createAttachmentTools } from "../../planning/attachments/api";
@@ -47,8 +45,7 @@ export function browserMcpResult(result: BuildBrowserResult): BuildBrowserResult
   };
 }
 
-type ToolOption = z.ZodObject<{ name: z.ZodLiteral<string>; arguments: z.ZodType }>;
-type RegisteredTool = {
+type ToolDef = {
   name: string;
   description: string;
   inputSchema: z.ZodType;
@@ -71,27 +68,22 @@ const toolError = (cause: unknown): BuildBrowserResult => ({
   ],
 });
 
-const groupSchemaCache = new WeakMap<object, Map<string, z.ZodType>>();
+type DiscriminatedToolSchema<T> = z.ZodType<T> & {
+  options?: readonly z.ZodObject<{ name: z.ZodLiteral<string>; arguments: z.ZodType }>[];
+  shape?: { name: z.ZodLiteral<string>; arguments: z.ZodType };
+};
 
-function groupTools<T>(
+function bindToolGroup<T>(
   descriptors: readonly { name: string; description: string }[],
-  schema: z.ZodType<T> & { options?: readonly ToolOption[]; shape?: ToolOption["shape"] },
+  schema: DiscriminatedToolSchema<T>,
   run: (data: T) => Promise<BuildBrowserResult>,
-): RegisteredTool[] {
-  let byName = groupSchemaCache.get(schema);
-  if (!byName) {
-    byName = new Map(
-      (schema.options ?? (schema.shape ? [schema as unknown as ToolOption] : [])).map((o) => [
-        o.shape.name.value,
-        o.shape.arguments,
-      ]),
-    );
-    groupSchemaCache.set(schema, byName);
-  }
+): ToolDef[] {
+  const members = schema.options ?? (schema.shape ? [{ shape: schema.shape }] : []);
+  const schemas = new Map(members.map((o) => [o.shape.name.value, o.shape.arguments]));
   return descriptors.map(({ name, description }) => ({
     name,
     description,
-    inputSchema: byName.get(name) ?? z.strictObject({}),
+    inputSchema: schemas.get(name) ?? z.strictObject({}),
     execute: (rawArgs) => {
       const parsed = schema.safeParse({ name, arguments: rawArgs });
       if (!parsed.success)
@@ -107,7 +99,6 @@ function groupTools<T>(
 export function createBuildBrowserEndpoint(
   controller: Pick<ReturnType<typeof createBuildBrowserController>, "authorizeRuntime" | "call">,
   review?: ReturnType<typeof createCandidateReviewController>,
-  feedback?: ReturnType<typeof createVisualReviewController>,
   attachments?: ReturnType<typeof createAttachmentTools>,
   verification?: ReturnType<typeof createVerificationTools>,
   sources?: {
@@ -115,7 +106,7 @@ export function createBuildBrowserEndpoint(
     connections: ReturnType<typeof createMCPConnections>;
   },
 ) {
-  const handleMcp = createScopedMcpHandler<readonly RegisteredTool[]>(
+  const handleMcp = createScopedMcpHandler<readonly ToolDef[]>(
     (tools) => {
       const server = new McpServer(
         { name: "kabiro-build-browser", version: "1" },
@@ -154,9 +145,8 @@ export function createBuildBrowserEndpoint(
     const turnID = authorized.session.turnID;
     const run = activeRuns.get(turnID);
     const authorize = async () => request.signal.throwIfAborted();
-    const [reviewTools, feedbackTools, verificationTools, sourceTools] = await Promise.all([
+    const [reviewTools, verificationTools, externalTools] = await Promise.all([
       review?.tools(turnID) ?? [],
-      feedback?.tools(turnID) ?? [],
       verification?.tools(turnID) ?? [],
       sources && run && (run.kind === "build" || run.kind === "repair")
         ? mcpSourceTools(
@@ -166,7 +156,12 @@ export function createBuildBrowserEndpoint(
             "build",
             authorize,
             request.signal,
-          ).then((external): MCPSourceTool[] => [
+          )
+        : [],
+    ]);
+    const sourceTools =
+      sources && run && (run.kind === "build" || run.kind === "repair")
+        ? [
             ...projectResearchTools(sources.database, {
               projectID: run.projectId,
               userID: run.userId,
@@ -178,13 +173,12 @@ export function createBuildBrowserEndpoint(
                 },
               }),
             }),
-            ...external,
-          ])
-        : ([] as MCPSourceTool[]),
-    ]);
+            ...externalTools,
+          ]
+        : [];
 
     return handleMcp(request, [
-      ...groupTools(buildBrowserToolCatalogue, buildBrowserCallInput, async (call) => {
+      ...bindToolGroup(buildBrowserToolCatalogue, buildBrowserCallInput, async (call) => {
         if (authorized.session.state === "closed")
           throw new CommandError("forbidden", "No active Build browser authority");
         const result = await controller.call(authorized.session, call, request.signal);
@@ -192,23 +186,20 @@ export function createBuildBrowserEndpoint(
         return browserMcpResult(result);
       }),
       ...(review
-        ? groupTools(reviewTools, candidateReviewCallInput, (c) => review.call(turnID, c))
-        : []),
-      ...(feedback
-        ? groupTools(feedbackTools, feedbackToolCallInput, (c) => feedback.call(turnID, c))
+        ? bindToolGroup(reviewTools, candidateReviewCallInput, (c) => review.call(turnID, c))
         : []),
       ...(attachments
-        ? groupTools(attachments.tools(), attachmentToolCallInput, (c) =>
+        ? bindToolGroup(attachments.tools(), attachmentToolCallInput, (c) =>
             attachments.call(turnID, c),
           )
         : []),
       ...(verification
-        ? groupTools(verificationTools, verificationToolCallInput, (c) =>
+        ? bindToolGroup(verificationTools, verificationToolCallInput, (c) =>
             verification.call(turnID, c),
           )
         : []),
       ...sourceTools.map(
-        (tool): RegisteredTool => ({
+        (tool): ToolDef => ({
           name: tool.name,
           description: tool.description,
           inputSchema: compileSourceToolSchema(tool),

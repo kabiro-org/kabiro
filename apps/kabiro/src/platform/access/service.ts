@@ -34,7 +34,6 @@ import type {
 } from "./contracts";
 
 type Database = ReturnType<typeof createDatabase>;
-type Membership = { userId: string; role: ProjectRole; manageProject: boolean };
 type MembershipSetting = { email: string; role: ProjectRole; manageProject: boolean };
 
 const membershipFields = {
@@ -55,51 +54,6 @@ const activeOtherManagerWhere = (
     isNull(authUser.disabledAt),
   );
 
-async function stopRevokedWork(
-  db: DbExecutor,
-  userID: string,
-  disabled: boolean,
-  stopRuntime?: (attemptID: string) => Promise<unknown>,
-  stopAgent?: (changeID: string) => Promise<unknown>,
-) {
-  if (!disabled) {
-    const [admin] = await db
-      .select({ userID: authUser.id })
-      .from(authUser)
-      .where(and(eq(authUser.id, userID), isNotNull(authUser.administratorSince)));
-    if (admin) return;
-  }
-  const memberships = disabled
-    ? []
-    : await db
-        .select({ projectId: projectMembership.projectId, role: projectMembership.role })
-        .from(projectMembership)
-        .where(eq(projectMembership.userId, userID));
-  const memberProjects = new Set(memberships.map((m) => m.projectId));
-  const devProjects = new Set(
-    memberships.filter((m) => m.role === "developer").map((m) => m.projectId),
-  );
-  const workspaces = await db
-    .select({ id: workspace.id, projectId: workspace.projectId })
-    .from(workspace)
-    .where(
-      and(
-        notInArray(workspace.state, ["stopped", "failed"]),
-        or(
-          and(eq(workspace.kind, "personal"), eq(workspace.ownerUserId, userID)),
-          and(eq(workspace.kind, "ticket"), eq(workspace.createdBy, userID)),
-        ),
-      ),
-    );
-  for (const w of workspaces)
-    if (disabled || !devProjects.has(w.projectId)) await stopRuntime?.(w.id);
-  const activeChanges = new Map<string, string>();
-  for (const run of activeRuns.all())
-    if (run.userId === userID && run.changeId) activeChanges.set(run.changeId, run.projectId);
-  for (const [changeID, projectId] of activeChanges)
-    if (disabled || !memberProjects.has(projectId)) await stopAgent?.(changeID);
-}
-
 export function createAccessRevocation(options: {
   database: Database;
   revokeRuntime?: (userID: string) => unknown;
@@ -107,48 +61,76 @@ export function createAccessRevocation(options: {
   stopRuntime?: (attemptID: string) => Promise<unknown>;
   stopAgent?: (changeID: string) => Promise<unknown>;
 }) {
+  const { db } = options.database;
   return {
     async revokeAccount(userID: string, disabled: boolean): Promise<void> {
       await options.revokeRuntime?.(userID);
       await options.reconcileSources?.(userID);
-      await stopRevokedWork(
-        options.database.db,
-        userID,
-        disabled,
-        options.stopRuntime,
-        options.stopAgent,
+      if (!disabled) {
+        const [admin] = await db
+          .select({ id: authUser.id })
+          .from(authUser)
+          .where(and(eq(authUser.id, userID), isNotNull(authUser.administratorSince)));
+        if (admin) return;
+      }
+      const memberships = disabled
+        ? []
+        : await db
+            .select({ projectId: projectMembership.projectId, role: projectMembership.role })
+            .from(projectMembership)
+            .where(eq(projectMembership.userId, userID));
+      const memberProjects = new Set(memberships.map((m) => m.projectId));
+      const devProjects = new Set(
+        memberships.filter((m) => m.role === "developer").map((m) => m.projectId),
       );
+      const workspaces = await db
+        .select({ id: workspace.id, projectId: workspace.projectId })
+        .from(workspace)
+        .where(
+          and(
+            notInArray(workspace.state, ["stopped", "failed"]),
+            or(
+              and(eq(workspace.kind, "personal"), eq(workspace.ownerUserId, userID)),
+              and(eq(workspace.kind, "ticket"), eq(workspace.createdBy, userID)),
+            ),
+          ),
+        );
+      for (const w of workspaces)
+        if (disabled || !devProjects.has(w.projectId)) await options.stopRuntime?.(w.id);
+      const activeChanges = new Map<string, string>();
+      for (const run of activeRuns.all())
+        if (run.userId === userID && run.changeId) activeChanges.set(run.changeId, run.projectId);
+      for (const [changeID, projectId] of activeChanges)
+        if (disabled || !memberProjects.has(projectId)) await options.stopAgent?.(changeID);
     },
   };
 }
 
 async function changeMembershipIn(
   db: DbExecutor,
-  input: { projectID: string; actorID: string; target: MembershipSetting | { userID: string } },
-): Promise<Membership | null> {
-  await projectAuthorityIn(db, input.actorID, input.projectID, true);
-  const setting = "email" in input.target ? input.target : null;
+  projectID: string,
+  actorID: string,
+  input: MembershipSetting | { userID: string },
+) {
+  await projectAuthorityIn(db, actorID, projectID, true);
+  const setting = "email" in input ? input : null;
   const [target] = await db
     .select({ id: authUser.id })
     .from(authUser)
     .where(
-      setting
-        ? eq(authUser.email, setting.email.toLowerCase())
-        : eq(authUser.id, (input.target as { userID: string }).userID),
+      "email" in input
+        ? eq(authUser.email, input.email.toLowerCase())
+        : eq(authUser.id, input.userID),
     );
   if (!target) throw new CommandError("not-found", "Account not found");
   const memberWhere = and(
-    eq(projectMembership.projectId, input.projectID),
+    eq(projectMembership.projectId, projectID),
     eq(projectMembership.userId, target.id),
   );
   const [previous] = await db.select(membershipFields).from(projectMembership).where(memberWhere);
   if (setting) {
     await requireActiveAccountIn(db, target.id);
-    if (
-      target.id === input.actorID &&
-      setting.role === "developer" &&
-      previous?.role !== "developer"
-    )
+    if (target.id === actorID && setting.role === "developer" && previous?.role !== "developer")
       throw new CommandError("forbidden", "Another Project Manager must grant Developer access");
   }
   if (previous?.manageProject && !setting?.manageProject) {
@@ -156,7 +138,7 @@ async function changeMembershipIn(
       .select({ userId: projectMembership.userId })
       .from(projectMembership)
       .innerJoin(authUser, eq(authUser.id, projectMembership.userId))
-      .where(activeOtherManagerWhere(projectMembership, input.projectID, target.id))
+      .where(activeOtherManagerWhere(projectMembership, projectID, target.id))
       .limit(1);
     if (!other)
       throw new CommandError(
@@ -166,32 +148,31 @@ async function changeMembershipIn(
   }
   if (!setting) {
     await db.delete(projectMembership).where(memberWhere);
-    if (previous)
-      await notifyInvalidation(db, membershipInvalidationEvents(input.projectID, target.id));
+    if (previous) await notifyInvalidation(db, membershipInvalidationEvents(projectID, target.id));
     return null;
   }
   const [saved] = await db
     .insert(projectMembership)
     .values({
-      projectId: input.projectID,
+      projectId: projectID,
       userId: target.id,
       role: setting.role,
       manageProject: setting.manageProject,
-      updatedBy: input.actorID,
+      updatedBy: actorID,
     })
     .onConflictDoUpdate({
       target: [projectMembership.projectId, projectMembership.userId],
       set: {
         role: setting.role,
         manageProject: setting.manageProject,
-        updatedBy: input.actorID,
+        updatedBy: actorID,
         updatedAt: query`now()`,
       },
     })
     .returning(membershipFields);
   if (!saved) throw new CommandError("conflict", "Project membership was not saved");
   if (!previous || previous.role !== saved.role || previous.manageProject !== saved.manageProject)
-    await notifyInvalidation(db, membershipInvalidationEvents(input.projectID, target.id));
+    await notifyInvalidation(db, membershipInvalidationEvents(projectID, target.id));
   return saved;
 }
 
@@ -221,10 +202,6 @@ export function createAccessService(options: {
     if (!account) throw new CommandError("not-found", "Account not found");
     return account;
   };
-  const withActive = async <T>(userID: string, fn: () => Promise<T>) => {
-    await requireActiveAccountIn(db, userID);
-    return fn();
-  };
   const endSessions = async (actorID: string, userID: string, requireManager: boolean) => {
     await db.transaction(async (tx) => {
       await (requireManager
@@ -235,27 +212,28 @@ export function createAccessService(options: {
     });
     await options.revokeAccount(userID, false);
   };
-  const revokeMembership = async (projectID: string, targetID: string) => {
-    await options.revokeMember(projectID, targetID);
-    await options.revokeAccount(targetID, false);
-  };
 
   return {
-    listAccessTokens: (userID: string) =>
-      withActive(userID, () => identity.listPersonalAccessTokens(userID)),
-    createAccessToken: (
+    async listAccessTokens(userID: string) {
+      await requireActiveAccountIn(db, userID);
+      return identity.listPersonalAccessTokens(userID);
+    },
+    async createAccessToken(
       userID: string,
       input: {
         name: string;
         scopes?: readonly string[] | undefined;
         expiresInDays?: number | undefined;
       },
-    ) => withActive(userID, () => identity.createPersonalAccessToken({ userId: userID, ...input })),
-    revokeAccessToken: (userID: string, tokenID: string) =>
-      withActive(userID, async () => {
-        if (!(await identity.revokePersonalAccessToken(userID, tokenID)))
-          throw new CommandError("not-found", "Access token not found");
-      }),
+    ) {
+      await requireActiveAccountIn(db, userID);
+      return identity.createPersonalAccessToken({ userId: userID, ...input });
+    },
+    async revokeAccessToken(userID: string, tokenID: string) {
+      await requireActiveAccountIn(db, userID);
+      if (!(await identity.revokePersonalAccessToken(userID, tokenID)))
+        throw new CommandError("not-found", "Access token not found");
+    },
     async passwordChange(userID: string) {
       const [cred] = await db
         .select({ id: authAccount.id })
@@ -404,20 +382,20 @@ export function createAccessService(options: {
     },
     async setMember(userID: string, projectID: string, input: z.output<typeof memberInput>) {
       const saved = await membershipLocks.run(projectID, () =>
-        db.transaction((tx) =>
-          changeMembershipIn(tx, { projectID, actorID: userID, target: input }),
-        ),
+        db.transaction((tx) => changeMembershipIn(tx, projectID, userID, input)),
       );
-      if (saved) await revokeMembership(projectID, saved.userId);
+      if (saved) {
+        await options.revokeMember(projectID, saved.userId);
+        await options.revokeAccount(saved.userId, false);
+      }
       return saved;
     },
     async removeMember(userID: string, projectID: string, targetID: string) {
       await membershipLocks.run(projectID, () =>
-        db.transaction((tx) =>
-          changeMembershipIn(tx, { projectID, actorID: userID, target: { userID: targetID } }),
-        ),
+        db.transaction((tx) => changeMembershipIn(tx, projectID, userID, { userID: targetID })),
       );
-      await revokeMembership(projectID, targetID);
+      await options.revokeMember(projectID, targetID);
+      await options.revokeAccount(targetID, false);
     },
   };
 }

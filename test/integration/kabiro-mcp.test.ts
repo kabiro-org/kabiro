@@ -7,15 +7,12 @@ import type { MCPAssignment } from "#domain/skills-and-mcp";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import { createBuildBrowserEndpoint } from "../../apps/kabiro/src/agents/agent/browser-endpoint";
 import { prepareBuildRun } from "../../apps/kabiro/src/agents/agent/prepare-run";
+import { createKabiroTools } from "../../apps/kabiro/src/agents/orchestrator/tools";
 import {
   createMCPConnections,
   type MCPSecret,
   mcpSecretKey,
 } from "../../apps/kabiro/src/integrations/mcp/connections";
-import {
-  createKabiroTicketCommand,
-  createKabiroTools,
-} from "../../apps/kabiro/src/integrations/mcp/kabiro";
 import { mcpSourceAlias } from "../../apps/kabiro/src/integrations/mcp/sources";
 import { ownedMCPAuthorization } from "../fixtures/auth-providers";
 import { buildModelID, fixture as changeFixture } from "../fixtures/change-agent-turns";
@@ -43,7 +40,7 @@ const mcpVal = (res: Awaited<ReturnType<Client["callTool"]>>) => {
 };
 
 test(
-  "orchestrator MCP handles releases, planning mutations, ticket-scoped mode, revocation, and library scopes/CAS/OAuth",
+  "orchestrator MCP handles releases, planning mutations, ticket-scoped mode, revocation, and library scopes/OAuth",
   () =>
     withTestDb(async (database) => {
       const [mgr, author, reader] = [
@@ -121,15 +118,10 @@ test(
 
       const scoped = await admit(ticket["id"] as string, "requirements-interview");
       mcp = toolsFor(scoped);
-      await expect(
-        createKabiroTicketCommand(database)(
-          scoped.id,
-          { key: "x", title: "No" },
-          AbortSignal.timeout(5000),
-        ),
-      ).rejects.toThrow("personal Project chat");
+      expect(mcp["createTicket"]).toBeUndefined();
+      expect(mcp["readProjectReleases"]).toBeDefined();
 
-      // 2. MCP library saves, CAS, tool review, grants, disconnect fencing.
+      // 2. MCP library saves, tool review, grants, disconnect fencing.
       const stored = new Map<string, MCPSecret>();
       let calls = 0;
       const handler = await createMockMcpToolHandler("MCP fixture", {
@@ -157,7 +149,6 @@ test(
         };
         const pIn = {
           libraryId: uid(),
-          expectedRevision: 0,
           scope: "personal" as const,
           content: personalContent,
         };
@@ -167,19 +158,6 @@ test(
           (await lib.view(reader)).entries.length,
         ]).toEqual([1, 0]);
         await expect(lib.save({ ...pIn, scope: "system" }, author)).rejects.toThrow("Manager");
-        const race = await Promise.allSettled(
-          ["A", "B"].map((name) =>
-            lib.save(
-              {
-                ...pIn,
-                expectedRevision: 1,
-                content: { ...personalContent, name },
-              },
-              author,
-            ),
-          ),
-        );
-        expect(race.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
 
         const { id: libId, full } = await seedMcpSource(database, conns, mgr, {
           scope: "system",
@@ -196,7 +174,6 @@ test(
           connectionId: libId,
           name: "Shared",
           tools: [read],
-          required: true,
         };
         const checkUsable = () =>
           database.db.transaction(async (tx) =>
@@ -229,7 +206,6 @@ test(
         await lib.save(
           {
             libraryId: libId,
-            expectedRevision: 1,
             scope: "system",
             content: {
               name: "Shared",
@@ -339,7 +315,6 @@ test(
         await oconns.library.save(
           {
             libraryId: oid,
-            expectedRevision: 0,
             scope: "personal",
             content: {
               name: "OAuth MCP",
@@ -379,7 +354,7 @@ test(
         await oconns.library.review(oid, mgr, [otool.name]);
         const oread = () =>
           oconns.call(
-            { connectionId: oid, name: "OAuth", tools: [otool], required: true },
+            { connectionId: oid, name: "OAuth", tools: [otool] },
             "read_issue",
             { id: "7" },
             async () => {},
@@ -523,7 +498,7 @@ test(
           name: "Frozen",
           roles: ["build"],
         });
-        const choice = (state: "required" | "disable", expectedVersion: number) =>
+        const choice = (state: "enable" | "disable") =>
           lib.choose(
             {
               libraryId: id,
@@ -531,12 +506,11 @@ test(
               scope: "project",
               role: "build",
               state,
-              expectedVersion,
             },
             mgr.id,
           );
         await lib.grant(id, f.projectID, mgr.id, true);
-        await choice("required", 0);
+        await choice("enable");
         const first = await prepareBuildRun(
           f.database,
           f.changeID,
@@ -576,7 +550,6 @@ test(
           undefined,
           undefined,
           undefined,
-          undefined,
           { database: f.database, connections: conns },
         );
         const resp = await facade(
@@ -597,7 +570,7 @@ test(
           { attemptID: f.attemptID, turnID: first.run.id },
         );
         expect([resp.status, (await resp.text()).includes("Owned read")]).toEqual([200, true]);
-        await choice("disable", 1);
+        await choice("disable");
         expect(await lib.resolveAssignments(f.projectID, f.userID, "build", true)).toEqual([]);
         activeRuns.finish(first.run.id);
       } finally {

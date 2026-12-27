@@ -100,7 +100,6 @@ test(
             closeTerminal: noCompute,
           },
           f.hub,
-          createRuntimeAccess(f.database, () => {}),
         );
         const sessionID = uid();
         await sql`INSERT INTO auth.session(id,token,user_id,login_method,authenticated_at,expires_at) VALUES(${sessionID},${uid()},${f.userID},'password',now(),now()+interval '1 hour')`;
@@ -108,20 +107,40 @@ test(
         const ctxRes = await ideRuntime.route(
           `/api/workspaces/${f.workspaceID}/runtime`,
           new Request(`https://kabiro.test/api/workspaces/${f.workspaceID}/runtime`),
-          { userID: f.userID, sessionID },
+          f.userID,
         );
         expect(ctxRes?.status).toBe(200);
-        const ctxBody = (await ctxRes?.json()) as { state: string; attemptID: string };
-        expect([ctxBody.state, ctxBody.attemptID]).toEqual(["ready", f.attemptID]);
+        const ctxBody = (await ctxRes?.json()) as { state: string; workspaceID: string };
+        expect([ctxBody.state, ctxBody.workspaceID]).toEqual(["ready", f.workspaceID]);
 
         const astroSock = await ideRuntime.socketData(
-          `/api/workspaces/${f.workspaceID}/runtime/${f.attemptID}/language/astro`,
-          { userID: f.userID, sessionID },
+          `/api/workspaces/${f.workspaceID}/runtime/language/astro`,
+          f.userID,
         );
-        expect([astroSock?.channel, astroSock?.path]).toEqual([
+        expect([
+          astroSock?.channel,
+          astroSock?.path,
+          astroSock?.accessToken,
+          astroSock?.owner,
+        ]).toEqual([
           "language",
           `/astro/${f.workspaceID}`,
+          undefined,
+          { userID: f.userID, projectID: f.projectID },
         ]);
+
+        const eventsRes = await ideRuntime.route(
+          `/api/workspaces/${f.workspaceID}/runtime/processes/events`,
+          new Request(
+            `https://kabiro.test/api/workspaces/${f.workspaceID}/runtime/processes/events`,
+          ),
+          f.userID,
+        );
+        expect(eventsRes?.status).toBe(200);
+        const reader = eventsRes?.body?.getReader();
+        expect((await reader?.read())?.done).toBe(false);
+        f.hub.revokeSession({ projectID: f.projectID, userID: f.userID });
+        expect((await reader?.read())?.done).toBe(true);
 
         const pauseRes = await ideRuntime.route(
           `/api/workspaces/${f.workspaceID}/runtime/pause`,
@@ -130,7 +149,7 @@ test(
             headers: { "content-type": "application/json" },
             body: JSON.stringify({ requestID: uid() }),
           }),
-          { userID: f.userID, sessionID },
+          f.userID,
         );
         expect(pauseRes?.status).toBe(202);
 
@@ -246,9 +265,6 @@ test(
               code: "conflict",
               status: 409,
             });
-            await withEnv({ KABIRO_FORGEJO_PUBLIC_URL: "http://owned-build.kabiro.invalid" }, () =>
-              expect(service.submit(f.userID, submitInput())).rejects.toThrow("Native Git"),
-            );
             rejectNext = false;
             calls.length = 0;
             const req = submitInput("Submit reviewed shared source");
@@ -258,9 +274,12 @@ test(
               commitSHA: commit,
               submittedBy: peer,
             });
-            connected = false;
-            expect(await service.submit(peer, req)).toEqual(result);
             expect(calls).toEqual(["git-prepare-commit", "control-writer-confirmed", "git-push"]);
+            connected = false;
+            await expect(service.submit(peer, req)).rejects.toMatchObject({
+              code: "conflict",
+              status: 409,
+            });
           } finally {
             await service.close();
           }

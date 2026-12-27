@@ -155,20 +155,21 @@ async function readUsageSettingsView(input: {
     .groupBy(usageOperation.provider, usageOperation.model, usageOperation.purpose)
     .orderBy(asc(usageOperation.purpose), asc(usageOperation.provider), asc(usageOperation.model));
 
-  let [inTok, outTok, readTok, writeTok, steps] = [0n, 0n, 0n, 0n, 0];
-  for (const r of summary) {
-    inTok += BigInt(r.input);
-    outTok += BigInt(r.output);
-    readTok += BigInt(r.cacheRead);
-    writeTok += BigInt(r.cacheWrite);
-    steps += r.steps;
-  }
-  let [y, m] = currentMonth.split("-").map(Number) as [number, number];
-  const months: string[] = [];
-  for (let i = 0; i < 13; i++) {
-    months.push(fmtMonth(y, m));
-    if (--m === 0) [m, y] = [12, y - 1];
-  }
+  const totals = summary.reduce(
+    (a, r) => ({
+      input: a.input + BigInt(r.input),
+      output: a.output + BigInt(r.output),
+      cacheRead: a.cacheRead + BigInt(r.cacheRead),
+      cacheWrite: a.cacheWrite + BigInt(r.cacheWrite),
+      steps: a.steps + r.steps,
+    }),
+    { input: 0n, output: 0n, cacheRead: 0n, cacheWrite: 0n, steps: 0 },
+  );
+  const [cy, cm] = currentMonth.split("-").map(Number) as [number, number];
+  const months = Array.from({ length: 13 }, (_, i) => {
+    const total = cy * 12 + (cm - 1) - i;
+    return fmtMonth(Math.floor(total / 12), (total % 12) + 1);
+  });
   if (!months.includes(selectedMonth)) months.push(selectedMonth);
   months.sort((a, b) => (a > b ? -1 : a < b ? 1 : 0));
 
@@ -178,11 +179,11 @@ async function readUsageSettingsView(input: {
     availableMonths: months,
     isCurrentMonth: selectedMonth === currentMonth,
     totalTokens: {
-      input: inTok.toString(),
-      output: outTok.toString(),
-      cacheRead: readTok.toString(),
-      cacheWrite: writeTok.toString(),
-      steps,
+      input: totals.input.toString(),
+      output: totals.output.toString(),
+      cacheRead: totals.cacheRead.toString(),
+      cacheWrite: totals.cacheWrite.toString(),
+      steps: totals.steps,
     },
     kabiro: policy.kabiro,
     project: policy.project,

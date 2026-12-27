@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { parseSubstrateProjectTemplate } from "../../coding/runtime/substrate-project-template";
 import {
-  configurationPath,
   requiredConfiguration,
   SetupConfigurationError,
   scanRepositoryAdoption,
@@ -58,14 +57,6 @@ const validFiles = () => [
 ];
 
 describe("deterministic setup configuration and starter templates", () => {
-  test.each([
-    [tplPath, true],
-    [".kabiro/system.json", true],
-    [wfPath, true],
-    ["src/index.ts", false],
-    ["../escape.json", false],
-  ])("configurationPath(%s) === %s", (p, exp) => expect(configurationPath(p)).toBe(exp));
-
   test("validates factory files, actor template bounds, adoption batch, and repo scan", async () => {
     expect(() => validateConfiguration(validFiles())).not.toThrow();
     expect(() =>

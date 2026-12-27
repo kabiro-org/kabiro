@@ -2,201 +2,114 @@ import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  type NativeActor,
+  SubstrateRPCError,
+} from "../../apps/kabiro/src/coding/runtime/substrate-control";
+import { createMockSubstrateStore, fixtureRuntime, mkMeta } from "./substrate-store";
 
 export const LOCAL_RUNTIME_BRIDGE_PATH = fileURLToPath(import.meta.url);
-const [rawBase, rawRoot, rawBin, seedRepo] = process.argv.slice(2);
-const [kabiroBase, workRoot, connectorBin] = [rawBase ?? "", rawRoot ?? "", rawBin ?? ""];
+const [kabiroBase = "", workRoot = "", connectorBin = "", seedRepo] = process.argv.slice(2);
 
-type Meta = { name: string; uid: string; version: string; createTime: string; atespace?: string };
-type Template = { meta: Meta; projectId: string; entryToken: string };
-type Actor = {
-  meta: Meta;
-  templateKey: string;
-  state: string;
-  dir: string;
-  epoch: number;
-  proc?: ReturnType<typeof Bun.spawn> | undefined;
-};
-
-const atespaces = new Map<string, { metadata: Meta }>();
-const templates = new Map<string, Template>();
-const actors = new Map<string, Actor>();
-const keyOf = (r?: { atespace?: string; name?: string }) => `${r?.atespace ?? ""}/${r?.name ?? ""}`;
-
-async function runGit(cwd: string, args: string[]) {
-  const p = Bun.spawn(["git", ...args], {
-    cwd,
-    stdout: "pipe",
-    stderr: "pipe",
-    env: {
-      PATH: process.env["PATH"] ?? "/usr/bin:/bin",
-      GIT_AUTHOR_NAME: "Kabiro E2E",
-      GIT_AUTHOR_EMAIL: "e2e@kabiro.test",
-      GIT_COMMITTER_NAME: "Kabiro E2E",
-      GIT_COMMITTER_EMAIL: "e2e@kabiro.test",
-    },
-  });
-  return p.exited;
-}
+type Proc = { dir: string; epoch: number; proc?: ReturnType<typeof Bun.spawn> | undefined };
+const procs = new Map<string, Proc>();
+const keyOf = (space?: string, name?: string) => `${space ?? ""}/${name ?? ""}`;
 
 async function initWorktree(dir: string) {
   if (existsSync(join(dir, ".git"))) return;
   await mkdir(dirname(dir), { recursive: true });
-  if (seedRepo && (await runGit(dirname(dir), ["clone", seedRepo, dir])) === 0) return;
+  if (seedRepo && (await Bun.$`git clone ${seedRepo} ${dir}`.quiet().nothrow()).exitCode === 0)
+    return;
   await mkdir(join(dir, "src"), { recursive: true });
-  await runGit(dir, ["init", "-b", "main"]);
-  await writeFile(join(dir, "README.md"), "# Kabiro Workspace\n\nLive Native IDE E2E fixture.\n");
-  await writeFile(join(dir, "src/app.ts"), 'export const greeting = "Hello from Native IDE";\n');
-  await writeFile(
-    join(dir, "package.json"),
-    JSON.stringify({ name: "workspace-e2e", private: true }, null, 2),
-  );
-  await runGit(dir, ["add", "."]);
-  await runGit(dir, ["commit", "-m", "Initial workspace commit"]);
+  await Bun.$`git init -b main ${dir}`.quiet();
+  await Promise.all([
+    writeFile(join(dir, "README.md"), "# Kabiro Workspace\n\nLive Native IDE E2E fixture.\n"),
+    writeFile(join(dir, "src/app.ts"), 'export const greeting = "Hello from Native IDE";\n'),
+    writeFile(
+      join(dir, "package.json"),
+      JSON.stringify({ name: "workspace-e2e", private: true }, null, 2),
+    ),
+  ]);
+  await Bun.$`git -C ${dir} add . && git -C ${dir} -c user.name="Kabiro E2E" -c user.email=e2e@kabiro.test commit -m "Initial workspace commit"`.quiet();
 }
 
-function stopActor(actor: Actor) {
-  actor.epoch += 1;
-  if (!actor.proc) return;
+function stopActor(key: string) {
+  const entry = procs.get(key);
+  if (!entry) return;
+  entry.epoch += 1;
   try {
-    actor.proc.kill("SIGTERM");
+    entry.proc?.kill("SIGTERM");
   } catch {}
-  actor.proc = undefined;
+  entry.proc = undefined;
 }
 
-async function startActor(actor: Actor) {
-  const tpl = templates.get(actor.templateKey);
-  if (!tpl || actor.proc) return;
-  const epoch = ++actor.epoch;
-  await initWorktree(actor.dir);
-  if (actor.epoch !== epoch || actor.state !== "ACTOR_STATE_RUNNING") return;
-  const cfg = JSON.stringify({
-    controlUrl: `${kabiroBase}/internal/runtime-ready`,
-    projectId: tpl.projectId,
-    entryToken: tpl.entryToken,
-    actorUid: actor.meta.uid,
-    workspaceDir: actor.dir,
-  });
-  const proc = Bun.spawn([connectorBin], {
-    stdin: new TextEncoder().encode(cfg),
-    stdout: "ignore",
-    stderr: "inherit",
-  });
-  actor.proc = proc;
-  void proc.exited.then(() => {
-    if (actor.proc === proc) actor.proc = undefined;
-  });
-}
-
-const actorPayload = (a: Actor) => ({
-  metadata: a.meta,
-  actorTemplate: {
-    atespace: a.templateKey.split("/")[0] ?? "",
-    name: a.templateKey.split("/")[1] ?? "",
+const store = createMockSubstrateStore(fixtureRuntime, {
+  allowOverwrite: true,
+  allowMissingDelete: true,
+  onCreateActor(incoming) {
+    const meta = incoming["metadata"] as { atespace?: string; name: string };
+    const id = crypto.randomUUID();
+    procs.set(keyOf(meta.atespace, meta.name), { dir: join(workRoot, id), epoch: 0 });
+    return {
+      ...incoming,
+      metadata: mkMeta(meta.name, id, meta.atespace),
+      status: {
+        state: "ACTOR_STATE_RUNNING",
+        assignedNode: "local-e2e-node",
+        lastAssignedGeneration: 1,
+        snapshots: [],
+      },
+    };
   },
-  status: {
-    state: a.state,
-    assignedNode: "local-e2e-node",
-    lastAssignedGeneration: 1,
-    snapshots: [],
+  onSet(kind, name, value, space) {
+    if (kind !== "Actor") return;
+    const [actor, key] = [value as unknown as NativeActor, keyOf(space, name)];
+    if (actor.status.state !== "ACTOR_STATE_RUNNING") return stopActor(key);
+    if (!procs.get(key)?.proc) setTimeout(() => void startActor(key, actor), 40);
+  },
+  onDelete(kind, name, space) {
+    if (kind !== "Actor") return;
+    const key = keyOf(space, name);
+    stopActor(key);
+    procs.delete(key);
   },
 });
 
-function handleRpc(method: string, req: Record<string, unknown>) {
-  const now = new Date().toISOString();
-  const ref = (k: string) => keyOf(req[k] as { atespace?: string; name?: string });
-  const notFound = (k: string): never => {
-    throw { code: "NotFound", message: `${k} not found` };
-  };
-  if (method === "CreateAtespace") {
-    const name = (req["atespace"] as { metadata?: { name?: string } })?.metadata?.name ?? "default";
-    const res = { metadata: { name, uid: crypto.randomUUID(), version: "1", createTime: now } };
-    atespaces.set(name, res);
-    return res;
-  }
-  if (method === "GetAtespace")
-    return (
-      atespaces.get((req["atespace"] as { name?: string })?.name ?? "") ?? notFound("Atespace")
-    );
-  if (method === "CreateActorTemplate") {
-    const tpl = req["actorTemplate"] as {
-      metadata: { atespace: string; name: string };
-      containers?: Array<{ name?: string; env?: Array<{ name: string; value: string }> }>;
-    };
-    const envVal = tpl.containers
-      ?.find((c) => c.name === "work")
-      ?.env?.find((e) => e.name === "KABIRO_NATIVE_PROJECT")?.value;
-    const parsed = envVal
-      ? (JSON.parse(envVal) as { projectId?: string; entryToken?: string })
-      : {};
-    const meta: Meta = { ...tpl.metadata, uid: crypto.randomUUID(), version: "1", createTime: now };
-    templates.set(keyOf(tpl.metadata), {
-      meta,
-      projectId: parsed.projectId ?? "",
-      entryToken: parsed.entryToken ?? "",
-    });
-    return { metadata: meta };
-  }
-  if (method === "GetActorTemplate")
-    return { metadata: (templates.get(ref("actorTemplate")) ?? notFound("ActorTemplate")).meta };
-  if (method === "DeleteActorTemplate") {
-    templates.delete(ref("actorTemplate"));
-    return {};
-  }
-  if (method === "CreateActor") {
-    const input = req["actor"] as {
-      metadata: { atespace: string; name: string };
-      actorTemplate: { atespace: string; name: string };
-    };
-    const uid = crypto.randomUUID();
-    const actor: Actor = {
-      meta: { ...input.metadata, uid, version: "1", createTime: now },
-      templateKey: keyOf(input.actorTemplate),
-      state: "ACTOR_STATE_RUNNING",
-      dir: join(workRoot, uid),
-      epoch: 0,
-    };
-    actors.set(keyOf(input.metadata), actor);
-    setTimeout(() => void startActor(actor), 40);
-    return actorPayload(actor);
-  }
-  if (method === "GetActor" || method === "ResumeActor" || method === "SuspendActor") {
-    const actor = actors.get(ref("actor")) ?? notFound("Actor");
-    if (method === "GetActor") return actorPayload(actor);
-    if (method === "ResumeActor") {
-      actor.state = "ACTOR_STATE_RUNNING";
-      if (!actor.proc) setTimeout(() => void startActor(actor), 40);
-      return { actor: actorPayload(actor) };
-    }
-    actor.state = "ACTOR_STATE_SUSPENDED";
-    stopActor(actor);
-    const base = actorPayload(actor);
-    return {
-      actor: {
-        ...base,
-        status: {
-          ...base.status,
-          snapshots: [
-            {
-              durableSnapshot: {
-                state: "SNAPSHOT_STORAGE_STATE_COMPLETED",
-                fidelity: "SNAPSHOT_FIDELITY_ROOTFS",
-              },
-            },
-          ],
-        },
-      },
-    };
-  }
-  if (method === "DeleteActor") {
-    const key = ref("actor");
-    const actor = actors.get(key);
-    if (actor) stopActor(actor);
-    actors.delete(key);
-    return {};
-  }
-  if (method === "CreateAtespaceAccessPolicy" || method === "CreateActorEgressPolicy") return {};
-  throw { code: "Unimplemented", message: `Unsupported method ${method}` };
+async function startActor(key: string, actor: NativeActor) {
+  const entry = procs.get(key);
+  const tpl = store
+    .bucket(actor.actorTemplate?.atespace ?? "")
+    .get(`ActorTemplate:${actor.actorTemplate?.name ?? ""}`) as
+    | { containers?: Array<{ name?: string; env?: Array<{ name: string; value: string }> }> }
+    | undefined;
+  if (!entry || !tpl || entry.proc) return;
+  const epoch = ++entry.epoch;
+  await initWorktree(entry.dir);
+  const current = store.bucket(actor.metadata.atespace ?? "").get(`Actor:${actor.metadata.name}`) as
+    | NativeActor
+    | undefined;
+  if (entry.epoch !== epoch || current?.status.state !== "ACTOR_STATE_RUNNING") return;
+  const envVal = tpl.containers
+    ?.find((c) => c.name === "work")
+    ?.env?.find((e) => e.name === "KABIRO_NATIVE_PROJECT")?.value;
+  const parsed = envVal ? (JSON.parse(envVal) as { projectId?: string; entryToken?: string }) : {};
+  const proc = Bun.spawn([connectorBin], {
+    stdin: new TextEncoder().encode(
+      JSON.stringify({
+        controlUrl: `${kabiroBase}/internal/runtime-ready`,
+        projectId: parsed.projectId ?? "",
+        entryToken: parsed.entryToken ?? "",
+        actorUid: actor.metadata.uid,
+        workspaceDir: entry.dir,
+      }),
+    ),
+    stdout: "ignore",
+    stderr: "inherit",
+  });
+  entry.proc = proc;
+  void proc.exited.then(() => {
+    if (entry.proc === proc) entry.proc = undefined;
+  });
 }
 
 if (import.meta.main) {
@@ -207,38 +120,30 @@ if (import.meta.main) {
     process.exit(1);
   }
   const cleanupAll = () => {
-    for (const actor of actors.values()) stopActor(actor);
+    for (const key of procs.keys()) stopActor(key);
   };
   for (const sig of ["SIGTERM", "SIGINT"] as const)
     process.on(sig, () => {
       cleanupAll();
       process.exit(0);
     });
-  let buf = "";
-  const dec = new TextDecoder();
-  for await (const chunk of Bun.stdin.stream()) {
-    buf += dec.decode(chunk, { stream: true });
-    for (let nl = buf.indexOf("\n"); nl !== -1; nl = buf.indexOf("\n")) {
-      const line = buf.slice(0, nl).trim();
-      buf = buf.slice(nl + 1);
-      if (!line) continue;
-      let p: { id?: string; method?: string; request?: Record<string, unknown>; cancel?: boolean };
-      try {
-        p = JSON.parse(line) as typeof p;
-      } catch {
-        continue;
-      }
-      if (p.cancel || !p.id || !p.method) continue;
-      try {
-        process.stdout.write(
-          `${JSON.stringify({ id: p.id, result: handleRpc(p.method, p.request ?? {}) })}\n`,
-        );
-      } catch (e) {
-        const err = e as { code?: string; message?: string };
-        process.stdout.write(
-          `${JSON.stringify({ id: p.id, error: { code: err?.code ?? "Internal", message: err?.message ?? (e instanceof Error ? e.message : "Bridge error") } })}\n`,
-        );
-      }
+  for await (const raw of console) {
+    const line = raw.trim();
+    if (!line) continue;
+    let p: { id?: string; method?: string; request?: Record<string, unknown>; cancel?: boolean };
+    try {
+      p = JSON.parse(line) as typeof p;
+    } catch {
+      continue;
+    }
+    if (p.cancel || !p.id || !p.method) continue;
+    try {
+      const result = await store.call(p.method, p.request ?? {});
+      process.stdout.write(`${JSON.stringify({ id: p.id, result })}\n`);
+    } catch (e) {
+      const code = e instanceof SubstrateRPCError ? e.code : "Internal";
+      const message = e instanceof Error ? e.message : "Bridge error";
+      process.stdout.write(`${JSON.stringify({ id: p.id, error: { code, message } })}\n`);
     }
   }
   cleanupAll();

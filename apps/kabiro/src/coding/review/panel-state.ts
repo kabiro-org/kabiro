@@ -10,17 +10,14 @@ import { t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../shared/change-effect";
 
 type Scenario = VisualReview["scenarios"][number];
-
-const STANDARD_UNAVAILABLE_REASONS = new Set([
+const SPEEDS = [0.75, 1, 1.5, 2] as const;
+export type ReviewPlaybackSpeed = (typeof SPEEDS)[number];
+const STANDARD_UNAVAILABLE = new Set([
   "QA recording unavailable. App observations and review results are separate.",
   "Recording interrupted. App observations and QA results are retained separately.",
   "Recording interrupted. No App actions were repeated.",
   "Recording interrupted. Review results are separate.",
 ]);
-const SPEEDS = [0.75, 1, 1.5, 2] as const;
-export type ReviewPlaybackSpeed = (typeof SPEEDS)[number];
-const SPEED_KEY = "kabiro.review.speed.v1";
-
 const readyInput = z.object({ documentId: z.uuid(), page: z.string().startsWith("/").max(4096) });
 const selectionInput = z.object({
   type: z.literal("kabiro-review-selection"),
@@ -49,46 +46,28 @@ export function createObjectURL(source: () => Blob | undefined): () => string {
   return url;
 }
 
-export function resolveRecordingNotice(
-  recording: VisualReview["recording"] | undefined,
-): string | undefined {
-  if (!recording || recording.state === "complete") return undefined;
-  if (recording.state === "deleted") return t("workspace.recordingEmptyDeleted");
-  if (recording.state === "recording" || recording.state === "intended")
+export function resolveRecordingNotice(r: VisualReview["recording"] | undefined) {
+  if (!r || r.state === "complete") return undefined;
+  if (r.state === "deleted") return t("workspace.recordingEmptyDeleted");
+  if (r.state === "recording" || r.state === "intended")
     return t("workspace.recordingEmptyCapturing");
-  if (recording.state === "unavailable")
-    return !recording.reason || STANDARD_UNAVAILABLE_REASONS.has(recording.reason)
+  if (r.state === "unavailable")
+    return !r.reason || STANDARD_UNAVAILABLE.has(r.reason)
       ? t("workspace.recordingEmptyUnavailable")
-      : recording.reason;
+      : r.reason;
   return undefined;
 }
 
 export function reviewTime(seconds: number, precise = false) {
   const safe = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
-  const value = Math.floor(safe);
-  const hours = Math.floor(value / 3600);
-  const clock = `${hours ? `${hours}:` : ""}${String(Math.floor(value / 60) % 60).padStart(hours ? 2 : 1, "0")}:${String(value % 60).padStart(2, "0")}`;
+  const v = Math.floor(safe);
+  const h = Math.floor(v / 3600);
+  const clock = `${h ? `${h}:` : ""}${String(Math.floor(v / 60) % 60).padStart(h ? 2 : 1, "0")}:${String(v % 60).padStart(2, "0")}`;
   return precise ? `${clock}.${Math.floor(safe * 10) % 10}` : clock;
 }
 
 export const nextPlaybackSpeed = (current: ReviewPlaybackSpeed): ReviewPlaybackSpeed =>
   SPEEDS[(SPEEDS.indexOf(current) + 1) % SPEEDS.length] ?? 1;
-
-export function readPlaybackSpeed(): ReviewPlaybackSpeed {
-  try {
-    const speed = Number(window.localStorage.getItem(SPEED_KEY));
-    return SPEEDS.includes(speed as ReviewPlaybackSpeed) ? (speed as ReviewPlaybackSpeed) : 1;
-  } catch {
-    return 1;
-  }
-}
-
-export function writePlaybackSpeed(speed: ReviewPlaybackSpeed): void {
-  try {
-    window.localStorage.setItem(SPEED_KEY, String(speed));
-  } catch {}
-}
-
 export const timedScenarios = (scenarios: readonly Scenario[]) =>
   scenarios
     .filter((i) => i.observationKind !== "source" && i.hasRecordingPosition !== false)
@@ -100,29 +79,32 @@ export const shouldPreservePausedScenario = (selected: Scenario | undefined, sec
         selected.hasRecordingPosition === false ||
         Math.abs(selected.startedMs - seconds * 1000) <= 50),
   );
+
 export function resolveInitialPlayheadSeconds(scenarios: VisualReview["scenarios"]): number {
   const timed = timedScenarios(scenarios);
-  const firstFailed = timed.find((s) => s.status === "failed");
-  if (firstFailed) return firstFailed.startedMs / 1000;
+  const failed = timed.find((s) => s.status === "failed");
+  if (failed) return failed.startedMs / 1000;
   return timed[0] && timed[0].startedMs > 1000 ? timed[0].startedMs / 1000 : 0;
 }
 
 type ReviewStagePresentation = "video" | "live-progress" | "preview" | "collapsed";
-export function resolveReviewStagePresentation(input: {
+export function resolveReviewStagePresentation({
+  recording: r,
+  scenarios,
+  hasLivePreview,
+}: {
   recording: VisualReview["recording"] | undefined;
   scenarios: VisualReview["scenarios"];
   hasLivePreview: boolean;
 }): ReviewStagePresentation {
-  const { recording, scenarios, hasLivePreview } = input;
-  if (recording?.state === "complete") return "video";
+  if (r?.state === "complete") return "video";
   if (
-    recording?.state === "intended" ||
-    recording?.state === "recording" ||
+    r?.state === "intended" ||
+    r?.state === "recording" ||
     scenarios.some((s) => s.status === null)
   )
     return "live-progress";
-  return (!recording || recording.state === "unavailable" || recording.state === "deleted") &&
-    hasLivePreview
+  return (!r || r.state === "unavailable" || r.state === "deleted") && hasLivePreview
     ? "preview"
     : "collapsed";
 }
@@ -203,9 +185,9 @@ export function buildCriteriaMatrix(
       status: e.status,
       evidence: e.evidence,
     }));
-  const byNumber = new Map((reviewCriteria ?? []).map((e) => [e.criterion, e]));
+  const byNum = new Map((reviewCriteria ?? []).map((e) => [e.criterion, e]));
   return acceptanceCriteria.map((text, idx) => {
-    const m = byNumber.get(idx + 1);
+    const m = byNum.get(idx + 1);
     return { index: idx + 1, text, status: m?.status ?? "unverified", evidence: m?.evidence };
   });
 }
@@ -221,7 +203,7 @@ export function parseReviewBridgeMessage(raw: unknown): ReviewBridgeEvent | null
   if (d["type"] === "kabiro-review-cancel") return { type: "cancel" };
   if (d["type"] === "kabiro-review-ready") {
     const p = readyInput.safeParse(d);
-    return p.success ? { type: "ready", documentId: p.data.documentId, page: p.data.page } : null;
+    return p.success ? { type: "ready", ...p.data } : null;
   }
   if (d["type"] === "kabiro-review-selection") {
     const p = selectionInput.safeParse(d);
@@ -257,62 +239,53 @@ type DiffHunk = {
   readonly lines: readonly DiffLine[];
 };
 
-const HUNK_HEADER_RE = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@ ?(.*)$/;
+const HUNK_RE = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@ ?(.*)$/;
 const PREAMBLE_RE =
   /^(?:diff --git |index |--- |\+\+\+ |new file mode|deleted file mode|rename |similarity )/;
-const EXTENSION_LANGUAGE = new Map<string, string>(
-  (
-    [
-      ["typescript", ["ts", "tsx", "mts", "cts"]],
-      ["javascript", ["js", "jsx", "mjs", "cjs"]],
-      ["json", ["json", "jsonc"]],
-      ["bash", ["sh", "bash", "zsh"]],
-      ["css", ["css", "scss"]],
-      ["html", ["html", "htm"]],
-      ["xml", ["xml", "svg"]],
-      ["yaml", ["yml", "yaml"]],
-      ["python", ["py"]],
-      ["go", ["go"]],
-      ["sql", ["sql"]],
-    ] as const
-  ).flatMap(([lang, exts]) => exts.map((ext) => [ext, lang] as const)),
+const EXT_LANG: Record<string, string> = Object.fromEntries(
+  "ts,tsx,mts,cts:typescript js,jsx,mjs,cjs:javascript json,jsonc:json sh,bash,zsh:bash css,scss:css html,htm:html xml,svg:xml yml,yaml:yaml py:python go:go sql:sql"
+    .split(" ")
+    .flatMap((pair) => {
+      const [exts = "", lang = ""] = pair.split(":");
+      return exts.split(",").map((e) => [e, lang] as const);
+    }),
 );
 
 export function parseUnifiedPatch(patch: string): DiffHunk[] {
   if (!patch.trim()) return [];
   const rawLines = patch.split("\n");
   const hunks: Array<DiffHunk & { lines: DiffLine[] }> = [];
-  let current: (DiffHunk & { lines: DiffLine[] }) | null = null;
+  let cur: (DiffHunk & { lines: DiffLine[] }) | null = null;
   let [oldLine, newLine] = [0, 0];
   for (let i = 0; i < rawLines.length; i++) {
     const raw = rawLines[i] ?? "";
     if (i === rawLines.length - 1 && raw === "") continue;
-    const match = HUNK_HEADER_RE.exec(raw);
-    if (match) {
-      [oldLine, newLine] = [Number(match[1]), Number(match[2])];
-      current = {
+    const m = HUNK_RE.exec(raw);
+    if (m) {
+      [oldLine, newLine] = [Number(m[1]), Number(m[2])];
+      cur = {
         header: raw,
-        context: (match[3] ?? "").trim(),
+        context: (m[3] ?? "").trim(),
         oldStart: oldLine,
         newStart: newLine,
         lines: [],
       };
-      hunks.push(current);
+      hunks.push(cur);
       continue;
     }
-    if (!current) {
+    if (!cur) {
       if (PREAMBLE_RE.test(raw)) continue;
       [oldLine, newLine] = [1, 1];
-      current = { header: "", context: "", oldStart: 1, newStart: 1, lines: [] };
-      hunks.push(current);
+      cur = { header: "", context: "", oldStart: 1, newStart: 1, lines: [] };
+      hunks.push(cur);
     }
     if (raw.startsWith("+"))
-      current.lines.push({ kind: "add", content: raw.slice(1), newLine: newLine++ });
+      cur.lines.push({ kind: "add", content: raw.slice(1), newLine: newLine++ });
     else if (raw.startsWith("-"))
-      current.lines.push({ kind: "del", content: raw.slice(1), oldLine: oldLine++ });
-    else if (raw.startsWith("\\")) current.lines.push({ kind: "meta", content: raw });
+      cur.lines.push({ kind: "del", content: raw.slice(1), oldLine: oldLine++ });
+    else if (raw.startsWith("\\")) cur.lines.push({ kind: "meta", content: raw });
     else
-      current.lines.push({
+      cur.lines.push({
         kind: "context",
         content: raw.startsWith(" ") ? raw.slice(1) : raw,
         oldLine: oldLine++,
@@ -322,12 +295,10 @@ export function parseUnifiedPatch(patch: string): DiffHunk[] {
   return hunks;
 }
 
-export const formatCodeCommentBody = (filename: string, text: string, line?: number) =>
-  `\`${line ? `${filename}:L${line}` : filename}\`: ${text}`;
-export function codeLanguageForPath(filename: string): string | undefined {
+export const codeLanguageForPath = (filename: string): string | undefined => {
   const base = filename.slice(filename.lastIndexOf("/") + 1);
   const dot = base.lastIndexOf(".");
   return dot >= 0 && dot < base.length - 1
-    ? EXTENSION_LANGUAGE.get(base.slice(dot + 1).toLowerCase())
+    ? EXT_LANG[base.slice(dot + 1).toLowerCase()]
     : undefined;
-}
+};

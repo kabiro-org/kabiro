@@ -1,0 +1,718 @@
+import type { JSX } from "@solidjs/web";
+import { createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
+import type { ContextItem } from "#domain/conversation";
+import type { SkillRole } from "#domain/skills-and-mcp";
+import { ChatSkillPicker, type SlashQuickAction } from "../../agents/skills/chat-picker";
+import { VoiceInputButton } from "../../integrations/voice/voice-input";
+import {
+  attachmentCount,
+  attachmentText,
+  replaceAttachmentText,
+} from "../../planning/attachments/composer";
+import { t } from "../i18n/client";
+import { browserOnline } from "../realtime/reads";
+import {
+  COMPOSER_PRIMARY_BUTTON_CLASS,
+  COMPOSER_TEXTAREA_CLASS,
+  resizeComposer,
+} from "../ui/client";
+import { Icon, type IconName } from "../ui/icon";
+import {
+  ChatInput,
+  dictateIntoTextarea,
+  STOP_PILL_CLASS,
+  setTextareaValue,
+} from "./chat-primitives";
+import { ContextChip, contextItemIcon, contextItemKey } from "./context-chip";
+
+type Opt<T> = T | undefined;
+export type ContextChipEntry = { readonly item: ContextItem; readonly passive?: Opt<boolean> };
+export type PastedComposerImage = {
+  readonly id: string;
+  readonly dataUrl: string;
+  readonly name?: Opt<string>;
+};
+export type QueuedComposerMessage = {
+  readonly id: string;
+  readonly text: string;
+  readonly contextItems?: Opt<readonly ContextItem[]>;
+};
+export type StarterChip = {
+  readonly id: string;
+  readonly label: string;
+  readonly prompt: string;
+  readonly autoSend?: Opt<boolean>;
+};
+
+const STEER_SUBMIT_CLASS =
+  "composer-submit primary-button glass-lift inline-flex h-[var(--control-height)] min-h-[var(--control-height)] flex-none cursor-pointer items-center justify-center gap-1 rounded-pill px-3 font-sans text-xs font-medium text-ink-inverse disabled:cursor-not-allowed disabled:opacity-40 [&_svg]:size-3.5";
+const QUEUE_ACTION_BTN =
+  "inline-grid size-5 min-h-5 flex-none cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 hover:bg-row-hover [&_svg]:size-3";
+
+const extractAtQuery = (text: string, caret: number) => {
+  const m = /(?:^|\s)@([^\s@]{0,80})$/.exec(text.slice(0, caret));
+  return m?.[1] !== undefined
+    ? { start: caret - m[1].length - 1, end: caret, query: m[1] }
+    : undefined;
+};
+
+function readPastedImages(
+  files: readonly File[],
+  existing: readonly PastedComposerImage[],
+  onAdd: (img: PastedComposerImage) => void,
+  onError: (msg: string) => void,
+) {
+  let [count, totalChars] = [
+    existing.length,
+    existing.reduce((sum, img) => sum + img.dataUrl.length, 0),
+  ];
+  for (const file of files) {
+    if (count >= 4) return void onError(t("desktop.composerImageTooLargeError"));
+    if (!/^image\/(?:png|jpeg|webp|gif)$/.test(file.type)) {
+      onError(t("desktop.composerImageTypeError"));
+      continue;
+    }
+    if (file.size > 300_000) {
+      onError(t("desktop.composerImageTooLargeError"));
+      continue;
+    }
+    count += 1;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (
+        typeof reader.result !== "string" ||
+        reader.result.length > 420_000 ||
+        totalChars + reader.result.length > 1_600_000
+      )
+        return void onError(t("desktop.composerImageTooLargeError"));
+      totalChars += reader.result.length;
+      const name = file.name.trim().slice(0, 120);
+      onAdd({ id: crypto.randomUUID(), dataUrl: reader.result, ...(name ? { name } : {}) });
+    };
+    reader.readAsDataURL(file);
+  }
+}
+
+export function KabiroComposer(p: {
+  surface: "island" | "sidebar";
+  class?: Opt<string>;
+  formClass?: Opt<string>;
+  collapsible?: Opt<boolean>;
+  name?: Opt<string>;
+  ariaLabel: string;
+  placeholder: string;
+  draft: string;
+  onDraftChange: (value: string) => void;
+  disabled?: Opt<boolean>;
+  busy?: Opt<boolean>;
+  busyMode?: Opt<"queue" | "steer">;
+  queuedMessages?: Opt<readonly QueuedComposerMessage[]>;
+  editingQueuedId?: Opt<string>;
+  onEditingQueuedChange?: Opt<(id: Opt<string>) => void>;
+  onRemoveQueued?: Opt<(id: string) => void>;
+  onUpdateQueued?: Opt<(id: string, text: string) => void>;
+  onSendQueuedNow?: Opt<(id: string) => void>;
+  contextItems?: Opt<readonly ContextChipEntry[]>;
+  onRemoveContext?: Opt<(key: string) => void>;
+  onPinContext?: Opt<(item: ContextItem) => void>;
+  mentionItems?: Opt<readonly ContextItem[]>;
+  peopleMentions?: Opt<boolean>;
+  attachments?: Opt<{ readonly scopeKey: string; readonly privacy?: "send" | "personal" }>;
+  pastedImages?: Opt<readonly PastedComposerImage[]>;
+  onAddImage?: Opt<(img: PastedComposerImage) => void>;
+  onRemoveImage?: Opt<(id: string) => void>;
+  slashActions?: Opt<readonly SlashQuickAction[]>;
+  skillPicker?: Opt<{
+    readonly projectID: Opt<string>;
+    readonly workType: SkillRole;
+    readonly scope: string;
+    readonly changeID?: Opt<string>;
+  }>;
+  starterChips?: Opt<readonly StarterChip[]>;
+  onStarterChip?: Opt<(chip: StarterChip) => void>;
+  replyBanner?: Opt<{ readonly label: string; readonly onSkip: () => void }>;
+  topBanner?: Opt<JSX.Element>;
+  error?: Opt<string>;
+  leadingSlot?: Opt<JSX.Element>;
+  modeControls?: Opt<JSX.Element>;
+  voiceContextHint?: Opt<string>;
+  voiceDisabled?: Opt<boolean>;
+  allowEmptySubmit?: Opt<boolean>;
+  primaryAction?: Opt<{
+    icon?: Opt<"send" | "play">;
+    label?: Opt<string>;
+    ariaLabel?: Opt<string>;
+    tip?: Opt<string>;
+    title?: Opt<string>;
+    disabled?: Opt<boolean>;
+  }>;
+  onSubmit: (trimmedText: string) => void;
+  onStop?: Opt<() => void>;
+  stopDisabled?: Opt<boolean>;
+  stopAriaLabel?: Opt<string>;
+  onKeyDownExtra?: Opt<(e: KeyboardEvent) => boolean>;
+  onTextareaRef?: Opt<(el: HTMLTextAreaElement) => void>;
+}) {
+  const [textareaEl, setTextareaEl] = createSignal<HTMLTextAreaElement | undefined>();
+  const [focused, setFocused] = createSignal(false);
+  const [interim, setInterim] = createSignal("");
+  const [pasteError, setPasteError] = createSignal("");
+  const [atQuery, setAtQuery] = createSignal<{ start: number; end: number; query: string }>();
+  const [atIndex, setAtIndex] = createSignal(0);
+  const [editBuffer, setEditBuffer] = createSignal("");
+  let blurTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const editingQueued = () =>
+    p.editingQueuedId ? p.queuedMessages?.find((m) => m.id === p.editingQueuedId) : undefined;
+  const activeDraft = () => (editingQueued() ? editBuffer() : p.draft);
+  const setActiveDraft = (next: string) =>
+    editingQueued() ? setEditBuffer(next) : p.onDraftChange(next);
+
+  onCleanup(() => {
+    clearTimeout(blurTimer);
+    if (untrack(() => p.editingQueuedId)) p.onEditingQueuedChange?.(undefined);
+  });
+
+  const syncDom = (next: string, focusEnd: boolean) => {
+    const el = textareaEl();
+    if (!el) return;
+    setTextareaValue(el, p.attachments ? attachmentText(next, el) : next, {
+      moveCaretToEnd: focusEnd,
+    });
+    if (focusEnd && !el.disabled) el.focus({ preventScroll: true });
+  };
+  const beginEditQueued = (msg: QueuedComposerMessage) => {
+    setEditBuffer(msg.text);
+    p.onEditingQueuedChange?.(msg.id);
+    syncDom(msg.text, true);
+  };
+  const finishEditQueued = (commit: boolean) => {
+    const [current, edited] = [editingQueued(), untrack(editBuffer).trim()];
+    p.onEditingQueuedChange?.(undefined);
+    setEditBuffer("");
+    if (commit && current) p.onUpdateQueued?.(current.id, edited);
+    syncDom(
+      untrack(() => p.draft),
+      false,
+    );
+  };
+
+  const mentionMatches = createMemo(() => {
+    const [q, list] = [atQuery(), p.mentionItems];
+    if (!q || !list?.length) return [];
+    const needle = q.query.toLocaleLowerCase();
+    return (
+      needle
+        ? list.filter((i) =>
+            `${i.label} ${i.subtitle ?? ""} ${i.id}`.toLocaleLowerCase().includes(needle),
+          )
+        : list
+    ).slice(0, 8);
+  });
+
+  const hasTray = () => (p.contextItems?.length ?? 0) > 0 || (p.pastedImages?.length ?? 0) > 0;
+  const isExpanded = () =>
+    !p.collapsible ||
+    focused() ||
+    Boolean(p.draft.trim() || hasTray() || p.replyBanner || p.queuedMessages?.length || interim());
+  const showStarters = () =>
+    Boolean(
+      p.starterChips?.length &&
+        focused() &&
+        !p.draft.trim() &&
+        !p.busy &&
+        !p.disabled &&
+        !p.replyBanner,
+    );
+  const canSubmit = () =>
+    editingQueued()
+      ? !p.disabled
+      : !p.primaryAction?.disabled &&
+        !p.disabled &&
+        browserOnline() &&
+        Boolean(p.draft.trim() || p.allowEmptySubmit);
+
+  const pickMention = (item: ContextItem) => {
+    const m = atQuery();
+    if (!m) return;
+    const el = textareaEl();
+    const cur = el ? el.value : activeDraft();
+    const next = `${cur.slice(0, m.start)}${cur.slice(m.end)}`.replace(/^\s+/, "");
+    if (el) {
+      setTextareaValue(el, next);
+      const pos = Math.min(m.start, next.length);
+      el.setSelectionRange(pos, pos);
+      el.focus({ preventScroll: true });
+      setActiveDraft(p.attachments ? replaceAttachmentText(activeDraft(), el) : next);
+    } else setActiveDraft(next);
+    p.onPinContext?.(item);
+    setAtQuery(undefined);
+    setAtIndex(0);
+  };
+
+  const handleMentionKey = (e: KeyboardEvent, matches: readonly ContextItem[]): boolean => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      setAtIndex((i) => (i + (e.key === "ArrowDown" ? 1 : -1) + matches.length) % matches.length);
+      return true;
+    }
+    if (e.key === "Enter" || e.key === "Tab") {
+      e.preventDefault();
+      const pick = matches[atIndex()];
+      if (pick) pickMention(pick);
+      return true;
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      setAtQuery(undefined);
+      return true;
+    }
+    return false;
+  };
+
+  function handleKeyDown(e: KeyboardEvent) {
+    const matches = mentionMatches();
+    if (atQuery() && matches.length > 0 && handleMentionKey(e, matches)) return;
+    if (editingQueued() && e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      return finishEditQueued(false);
+    }
+    if (p.onKeyDownExtra?.(e)) return;
+    if (
+      !e.defaultPrevented &&
+      e.key === "Enter" &&
+      !e.shiftKey &&
+      !e.isComposing &&
+      e.keyCode !== 229
+    ) {
+      e.preventDefault();
+      if (canSubmit()) (e.currentTarget as HTMLTextAreaElement).form?.requestSubmit();
+    }
+  }
+
+  const handleSubmit = (e: SubmitEvent) => {
+    e.preventDefault();
+    if (!editingQueued() && !canSubmit()) return;
+    setPasteError("");
+    setInterim("");
+    setAtQuery(undefined);
+    if (editingQueued()) finishEditQueued(true);
+    else p.onSubmit(p.draft.trim());
+  };
+  const submitMeta = () => {
+    if (editingQueued()) {
+      const tip = t("desktop.composerSaveQueuedAria");
+      return { label: t("desktop.composerSaveShort"), aria: tip, tip };
+    }
+    const steer = (p.busyMode ?? "queue") === "steer";
+    return {
+      label:
+        p.primaryAction?.label ??
+        (p.busy ? t(steer ? "desktop.steerShort" : "desktop.composerQueueShort") : undefined),
+      aria:
+        p.primaryAction?.ariaLabel ??
+        (p.busy
+          ? t(steer ? "desktop.steerMessageAria" : "desktop.composerQueueAria")
+          : t("common.send")),
+      tip:
+        p.primaryAction?.tip ??
+        (p.busy
+          ? t(steer ? "desktop.steerMessageTip" : "desktop.composerQueueTip")
+          : t("desktop.sendMessage")),
+    };
+  };
+
+  const queueBtn = (icon: IconName, label: string, cls: string, onClick: () => void) => (
+    <button
+      type="button"
+      class={`${QUEUE_ACTION_BTN} ${cls}`}
+      aria-label={label}
+      data-tip={label}
+      onClick={onClick}
+    >
+      <Icon name={icon} />
+    </button>
+  );
+
+  return (
+    <div
+      class={
+        p.surface === "sidebar"
+          ? [
+              "kabiro-composer relative flex flex-col shrink-0 mx-2 mb-2 rounded-md border border-line-default bg-input transition-[border-color,box-shadow] duration-[var(--duration-fast)] ease-standard focus-within:border-line-accent focus-within:shadow-[var(--shadow-selection-ring)]",
+              p.class,
+            ]
+          : ["kabiro-composer relative flex w-full flex-col", p.class]
+      }
+      data-surface={p.surface}
+      data-expanded={isExpanded() ? "true" : "false"}
+      onFocusIn={(e) => {
+        if (e.target instanceof HTMLTextAreaElement) {
+          clearTimeout(blurTimer);
+          setFocused(true);
+        } else if (focused()) clearTimeout(blurTimer);
+      }}
+      onFocusOut={(e) => {
+        if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+        clearTimeout(blurTimer);
+        blurTimer = setTimeout(() => {
+          if (
+            !document.querySelector(
+              ":popover-open, [role='menu'][data-open], [role='listbox'], .chat-skill-picker",
+            )
+          )
+            setFocused(false);
+        }, 120);
+      }}
+    >
+      <Show when={mentionMatches().length > 0}>
+        <div
+          class="glass-menu absolute inset-x-2 bottom-full z-30 mb-1.5 grid max-h-56 overflow-y-auto rounded-md border border-glass-border-strong p-1 shadow-float"
+          role="listbox"
+          aria-label={t("desktop.composerMentionAria")}
+        >
+          <For each={mentionMatches()} keyed={contextItemKey}>
+            {(item, idx) => (
+              <button
+                type="button"
+                role="option"
+                aria-selected={idx() === atIndex() ? "true" : "false"}
+                data-selected={idx() === atIndex() ? "true" : "false"}
+                class="flex w-full cursor-pointer items-center gap-2 rounded-menu-item border-0 bg-transparent px-2 py-1.5 text-left text-xs text-ink transition-colors hover:bg-row-hover data-[selected=true]:bg-accent data-[selected=true]:text-river-deep [&_svg]:size-3.5 [&_svg]:flex-none"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  pickMention(item());
+                }}
+              >
+                <Icon name={contextItemIcon(item().kind)} />
+                <span class="min-w-0 flex-1 truncate font-medium">{item().label}</span>
+                {item().subtitle && (
+                  <span class="max-w-[120px] flex-none truncate font-mono text-[10.5px] text-ink-faint">
+                    {item().subtitle}
+                  </span>
+                )}
+              </button>
+            )}
+          </For>
+        </div>
+      </Show>
+
+      <div class="flex min-w-0 flex-col overflow-hidden rounded-[inherit]">
+        <Show when={showStarters()}>
+          <div class="flex flex-wrap items-center gap-1.5 border-b border-line-subtle/60 px-2.5 py-1.5">
+            <For each={p.starterChips ?? []} keyed={(c) => c.id}>
+              {(chip) => (
+                <button
+                  type="button"
+                  class="inline-flex h-6 min-h-6 cursor-pointer items-center rounded-pill border border-line-subtle bg-subpane px-2.5 text-xs font-medium text-ink-muted transition-colors hover:border-line-accent hover:bg-accent hover:text-river-deep"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => p.onStarterChip?.(chip())}
+                >
+                  {chip().label}
+                </button>
+              )}
+            </For>
+          </div>
+        </Show>
+
+        <Show when={p.topBanner}>
+          {(banner) => <div class="flex w-full flex-col [&:not(:has(>*))]:hidden">{banner()}</div>}
+        </Show>
+
+        <Show when={(p.queuedMessages?.length ?? 0) > 0}>
+          <section
+            class="flex max-h-28 flex-col divide-y divide-line-subtle/60 overflow-y-auto border-b border-line-subtle/70 bg-subpane/70 px-2.5 py-1"
+            aria-label={t("desktop.composerQueuedAria")}
+          >
+            <For each={p.queuedMessages ?? []} keyed={(m) => m.id}>
+              {(msg, index) => {
+                const [visible, files, isEditing] = [
+                  () => attachmentText(msg().text).trim(),
+                  () => attachmentCount(msg().text),
+                  () => p.editingQueuedId === msg().id,
+                ];
+                return (
+                  <div
+                    class={[
+                      "flex items-start gap-1.5 py-1 text-xs",
+                      isEditing() ? "-mx-1.5 rounded-xs bg-accent/45 px-1.5" : "",
+                    ]}
+                  >
+                    <span class="mt-0.5 flex-none rounded-pill bg-accent px-1.5 py-0.5 font-mono text-[var(--text-2xs)] leading-none font-semibold text-river-deep">
+                      {index() === 0 ? t("desktop.composerQueuedBadge") : `#${index() + 1}`}
+                    </span>
+                    <button
+                      type="button"
+                      class="min-w-0 min-h-0 flex-1 cursor-pointer border-0 bg-transparent p-0 text-left text-xs leading-snug text-ink hover:text-river-deep"
+                      data-tip={t("desktop.composerEditQueuedTip")}
+                      onClick={() => p.onUpdateQueued && beginEditQueued(msg())}
+                    >
+                      <span class="line-clamp-2 whitespace-pre-wrap break-words">
+                        {visible() ||
+                          t(
+                            files() === 1
+                              ? "common.attachmentFileOne"
+                              : "common.attachmentFileOther",
+                            { count: files() },
+                          )}
+                      </span>
+                      {files() > 0 && (
+                        <span class="ml-1 inline-flex items-center gap-0.5 rounded-pill bg-chrome-hover px-1.5 py-0.5 align-middle font-mono text-[var(--text-2xs)] leading-none text-ink-muted [&_svg]:size-2.5">
+                          <Icon name="attachment" />
+                          {files()}
+                        </span>
+                      )}
+                    </button>
+                    {p.onUpdateQueued &&
+                      queueBtn(
+                        "pencil",
+                        t("desktop.composerEditQueuedTip"),
+                        isEditing() ? "text-river-deep" : "text-ink-muted hover:text-ink",
+                        () => (isEditing() ? finishEditQueued(false) : beginEditQueued(msg())),
+                      )}
+                    {p.onSendQueuedNow &&
+                      queueBtn(
+                        "send",
+                        t("desktop.composerSendNowAria"),
+                        "text-ink-muted hover:text-river-deep",
+                        () => {
+                          if (isEditing()) finishEditQueued(false);
+                          p.onSendQueuedNow?.(msg().id);
+                        },
+                      )}
+                    {queueBtn(
+                      "close",
+                      t("common.remove"),
+                      "text-ink-faint hover:text-danger",
+                      () => {
+                        if (isEditing()) finishEditQueued(false);
+                        p.onRemoveQueued?.(msg().id);
+                      },
+                    )}
+                  </div>
+                );
+              }}
+            </For>
+          </section>
+        </Show>
+
+        <Show when={editingQueued()}>
+          <div class="flex items-center justify-between gap-2 border-b border-line-subtle/60 bg-accent/35 px-2.5 py-1 text-xs text-river-deep">
+            <span class="flex min-w-0 items-center gap-1.5 truncate font-medium [&_svg]:size-3">
+              <Icon name="pencil" />
+              <span class="truncate">{t("desktop.composerEditingQueued")}</span>
+            </span>
+            <button
+              type="button"
+              class="min-h-6 flex-none cursor-pointer border-0 bg-transparent px-1.5 py-0.5 text-xs font-medium text-ink-muted hover:text-ink"
+              onClick={() => finishEditQueued(false)}
+            >
+              {t("common.cancel")}
+            </button>
+          </div>
+        </Show>
+
+        <Show when={p.replyBanner}>
+          {(reply) => (
+            <div class="flex items-center justify-between gap-2 border-b border-line-subtle/60 bg-subpane/70 px-2.5 py-1 text-xs text-ink-muted">
+              <span class="min-w-0 truncate">
+                <strong class="font-medium text-ink">{reply().label}</strong>
+              </span>
+              <button
+                type="button"
+                class="min-h-6 flex-none cursor-pointer border-0 bg-transparent px-1.5 py-0.5 text-xs font-medium text-ink-muted hover:text-ink"
+                onClick={() => reply().onSkip()}
+              >
+                {t("common.skip")}
+              </button>
+            </div>
+          )}
+        </Show>
+
+        <Show when={hasTray()}>
+          <div class="flex max-h-24 flex-wrap items-center gap-1 overflow-y-auto border-b border-line-subtle/60 px-2.5 py-1.5">
+            <For each={p.contextItems ?? []} keyed={(c) => contextItemKey(c.item)}>
+              {(entry) => (
+                <ContextChip
+                  item={entry().item}
+                  passive={entry().passive}
+                  onClear={
+                    p.onRemoveContext
+                      ? () => p.onRemoveContext?.(contextItemKey(entry().item))
+                      : undefined
+                  }
+                />
+              )}
+            </For>
+            <For each={p.pastedImages ?? []} keyed={(img) => img.id}>
+              {(img) => (
+                <span class="inline-flex items-center gap-1 rounded-xs border border-line-subtle bg-subpane p-0.5 pr-1.5 text-[var(--text-2xs)] text-ink-muted">
+                  <img
+                    src={img().dataUrl}
+                    alt={img().name ?? "image"}
+                    class="size-5 rounded-xs object-cover"
+                  />
+                  <span class="max-w-[90px] truncate">{img().name ?? "image"}</span>
+                  {p.onRemoveImage && (
+                    <button
+                      type="button"
+                      class="inline-grid size-4 min-h-4 cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-faint hover:text-ink [&_svg]:size-2.5"
+                      aria-label={t("common.remove")}
+                      onClick={() => p.onRemoveImage?.(img().id)}
+                    >
+                      <Icon name="close" />
+                    </button>
+                  )}
+                </span>
+              )}
+            </For>
+          </div>
+        </Show>
+
+        <Show when={p.error || pasteError()}>
+          {(err) => (
+            <p
+              role="alert"
+              class="m-0 border-b border-line-subtle bg-danger-surface/70 px-2.5 py-1 text-xs text-danger"
+            >
+              {err()}
+            </p>
+          )}
+        </Show>
+        <Show when={interim()}>
+          {(live) => (
+            <p
+              aria-live="polite"
+              class="m-0 border-b border-line-subtle/60 bg-subpane/50 px-2.5 py-1 text-xs text-ink-muted"
+            >
+              {live()}
+            </p>
+          )}
+        </Show>
+
+        <form
+          class={[
+            "agent-composer relative flex flex-col",
+            isExpanded() ? "gap-1 px-2.5 py-1.5" : "px-2.5 py-1",
+            p.formClass,
+          ]}
+          aria-label={p.ariaLabel}
+          onSubmit={handleSubmit}
+          onReset={() =>
+            queueMicrotask(() => {
+              const el = textareaEl();
+              if (el) resizeComposer(el);
+            })
+          }
+          onPaste={(e) => {
+            if (!p.onAddImage || p.attachments) return;
+            const files = [...(e.clipboardData?.files ?? [])];
+            if (files.some((f) => f.type.startsWith("image/"))) {
+              e.preventDefault();
+              setPasteError("");
+              readPastedImages(files, p.pastedImages ?? [], p.onAddImage, setPasteError);
+            }
+          }}
+        >
+          <div
+            class={[
+              "grid min-w-0 items-center [&_.attachment-composer]:contents [&_.attachment-insert]:contents [&_.attachment-files]:[grid-area:files] [&_.attachment-files]:mb-1 [&_.attachment-text-entry]:[grid-area:input] [&_.attachment-text-entry]:min-w-0 [&_.attachment-toolbar]:[grid-area:attach] [&_.attachment-toolbar]:w-auto [&_.attachment-toolbar]:basis-auto [&_.attachment-toolbar]:flex-nowrap [&_.attachment-insert>.inline-error]:col-span-full [&>textarea]:[grid-area:input]",
+              isExpanded()
+                ? "grid-cols-[auto_auto_minmax(0,1fr)_auto] gap-x-1 gap-y-1 [grid-template-areas:'files_files_files_files'_'input_input_input_input'_'lead_attach_spacer_send']"
+                : "grid-cols-[auto_minmax(0,1fr)_auto_auto] gap-x-1.5 gap-y-0 [grid-template-areas:'files_files_files_files'_'lead_input_attach_send']",
+            ]}
+          >
+            <div class="[grid-area:lead] flex min-w-0 items-center gap-1 empty:hidden">
+              {p.leadingSlot}
+              <Show when={p.surface === "sidebar" || isExpanded()}>{p.modeControls}</Show>
+            </div>
+            <ChatInput
+              name={p.name ?? "message"}
+              replaceClass
+              class={`${COMPOSER_TEXTAREA_CLASS} [grid-area:input]`}
+              ariaLabel={p.ariaLabel}
+              placeholder={p.placeholder}
+              disabled={p.disabled}
+              value={activeDraft()}
+              mentions={p.peopleMentions}
+              attachments={p.attachments}
+              onValueChange={(next) => {
+                setActiveDraft(next);
+                const el = textareaEl();
+                if (el) resizeComposer(el);
+                if (p.peopleMentions || !p.mentionItems?.length || !el) {
+                  if (atQuery()) setAtQuery(undefined);
+                } else {
+                  setAtQuery(extractAtQuery(el.value, el.selectionStart ?? el.value.length));
+                  setAtIndex(0);
+                }
+              }}
+              onKeyDown={handleKeyDown}
+              ref={(el) => {
+                setTextareaEl(el);
+                p.onTextareaRef?.(el);
+              }}
+            />
+            <Show when={p.skillPicker || (p.slashActions?.length ?? 0) > 0}>
+              <ChatSkillPicker
+                projectID={p.skillPicker?.projectID}
+                workType={p.skillPicker?.workType ?? "planning"}
+                changeID={p.skillPicker?.changeID}
+                scope={p.skillPicker?.scope ?? "composer"}
+                actions={p.slashActions}
+                textarea={textareaEl}
+                disabled={Boolean(p.disabled)}
+              />
+            </Show>
+            <div class="[grid-area:send] flex flex-none items-center gap-1 justify-self-end">
+              <VoiceInputButton
+                compact
+                disabled={Boolean(p.disabled || p.voiceDisabled)}
+                contextHint={p.voiceContextHint ?? t("voice.contextHintDefault")}
+                onTranscript={(tr) => {
+                  setInterim("");
+                  dictateIntoTextarea(textareaEl(), tr, {
+                    fallback: untrack(activeDraft),
+                    onValue: setActiveDraft,
+                  });
+                }}
+                onInterim={setInterim}
+              />
+              <Show when={p.busy && p.onStop}>
+                <button
+                  type="button"
+                  class={STOP_PILL_CLASS}
+                  aria-label={p.stopAriaLabel ?? t("common.stop")}
+                  data-tip={p.stopAriaLabel ?? t("common.stop")}
+                  disabled={p.stopDisabled}
+                  onClick={() => p.onStop?.()}
+                >
+                  <Icon name="stop" />
+                  <span class="sr-only">{t("common.stop")}</span>
+                </button>
+              </Show>
+              <button
+                type="submit"
+                class={submitMeta().label ? STEER_SUBMIT_CLASS : COMPOSER_PRIMARY_BUTTON_CLASS}
+                aria-label={submitMeta().aria}
+                data-tip={submitMeta().tip}
+                data-tip-kbd={p.busy ? undefined : "Enter"}
+                title={p.primaryAction?.title}
+                disabled={!canSubmit()}
+              >
+                <Icon name={editingQueued() ? "check" : (p.primaryAction?.icon ?? "send")} />
+                <Show
+                  when={submitMeta().label}
+                  fallback={<span class="sr-only">{t("common.send")}</span>}
+                >
+                  {(lbl) => <span>{lbl()}</span>}
+                </Show>
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}

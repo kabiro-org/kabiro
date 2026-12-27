@@ -9,7 +9,6 @@ export type RuntimeAttempt = {
   ownerUserId?: string | undefined;
   state: string;
   failure?: string | undefined;
-  generation?: string | undefined;
   revision?: string | undefined;
   createdAt?: string | undefined;
   updatedAt?: string | undefined;

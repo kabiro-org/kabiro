@@ -1,14 +1,14 @@
-import { eq } from "drizzle-orm";
+import { and, eq, type SQL } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
-import { project as projectTable } from "#db/schema";
+import { project as P } from "#db/schema";
 import type { WikiGenerationProgress, WikiPageSnapshot } from "#domain/knowledge";
 import type { createForgejoClient } from "#forge/forge";
-import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
+import { projectDevelopmentAuthorityIn as requireDev } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import {
-  findReadableCodePaths,
-  maximumReadableCodeBytes,
+  findReadableCodePaths as findCodePaths,
+  maximumReadableCodeBytes as MAX_CODE_BYTES,
   readableCodePath,
   readCodePage,
 } from "./code-read";
@@ -16,25 +16,6 @@ import { codeReadInput, type codeReadResult } from "./contracts";
 import { kabiroForgeSource } from "./forge-source";
 
 type RepositoryFile = { path: string; sha: string; size: number };
-
-function createAsyncCache<T>(maxEntries: number) {
-  const entries = new Map<string, Promise<T>>();
-  return (key: string, load: () => Promise<T>): Promise<T> => {
-    const hit = entries.get(key);
-    if (hit) return hit;
-    const p = load().catch((err: unknown) => {
-      if (entries.get(key) === p) entries.delete(key);
-      throw err;
-    });
-    entries.set(key, p);
-    if (entries.size > maxEntries) {
-      const oldest = entries.keys().next().value;
-      if (oldest !== undefined) entries.delete(oldest);
-    }
-    return p;
-  };
-}
-
 export type KnowledgeDatabase = ReturnType<typeof createDatabase>;
 export type KnowledgeDb = DbExecutor;
 export type RepositoryReader = Pick<
@@ -80,112 +61,82 @@ export type KnowledgeGenerationRecord = {
   completedAt: string | null;
 };
 
-export type ProjectKnowledgeState = {
-  generation: KnowledgeGenerationRecord | null;
-  lastSucceededCommitSha: string | null;
-  sourceUpdate: { state: "ready" | "failed"; targetUrl: string; hookId: number | null } | null;
-};
-
-const isRec = (v: unknown): v is Record<string, unknown> =>
-  Boolean(v && typeof v === "object" && !Array.isArray(v));
-
 export const knowledgeStateColumns = {
-  wikiGenerationId: projectTable.wikiGenerationId,
-  wikiGenerationState: projectTable.wikiGenerationState,
-  wikiGeneration: projectTable.wikiGeneration,
-  wikiLastCommitSha: projectTable.wikiLastCommitSha,
-  wikiHookState: projectTable.wikiHookState,
-  wikiHookUrl: projectTable.wikiHookUrl,
-  wikiHookId: projectTable.wikiHookId,
+  wikiGenerationId: P.wikiGenerationId,
+  wikiGenerationState: P.wikiGenerationState,
+  wikiGeneration: P.wikiGeneration,
+  wikiLastCommitSha: P.wikiLastCommitSha,
 } as const;
 
-type KnowledgeStateRow = {
-  wikiGenerationId?: string | null;
-  wikiGenerationState?: KnowledgeGenerationRecord["state"] | null;
-  wikiGeneration?: Record<string, unknown> | null;
-  wikiLastCommitSha?: string | null;
-  wikiHookState?: "ready" | "failed" | null;
-  wikiHookUrl?: string | null;
-  wikiHookId?: number | null;
-};
-
 export function parseKnowledgeState(
-  raw: KnowledgeStateRow | null | undefined,
-): ProjectKnowledgeState {
-  const gen = isRec(raw?.wikiGeneration)
-    ? ({
-        ...(raw.wikiGeneration as KnowledgeGenerationRecord),
-        ...(raw.wikiGenerationId ? { id: raw.wikiGenerationId } : {}),
-        ...(raw.wikiGenerationState ? { state: raw.wikiGenerationState } : {}),
-      } satisfies KnowledgeGenerationRecord)
-    : null;
+  raw: Partial<Pick<typeof P.$inferSelect, keyof typeof knowledgeStateColumns>> | null | undefined,
+) {
+  const wg = raw?.wikiGeneration;
+  const gen =
+    wg && typeof wg === "object" && !Array.isArray(wg)
+      ? ({
+          ...(wg as KnowledgeGenerationRecord),
+          ...(raw?.wikiGenerationId && { id: raw.wikiGenerationId }),
+          ...(raw?.wikiGenerationState && { state: raw.wikiGenerationState }),
+        } satisfies KnowledgeGenerationRecord)
+      : null;
   return {
     generation: gen,
     lastSucceededCommitSha:
       raw?.wikiLastCommitSha ?? (gen?.state === "succeeded" ? gen.sourceCommitSha : null),
-    sourceUpdate:
-      raw?.wikiHookState && raw.wikiHookUrl
-        ? { state: raw.wikiHookState, targetUrl: raw.wikiHookUrl, hookId: raw.wikiHookId ?? null }
-        : null,
   };
 }
 
 export async function readProjectKnowledgeState(db: KnowledgeDb, projectID: string) {
-  const [row] = await db
-    .select(knowledgeStateColumns)
-    .from(projectTable)
-    .where(eq(projectTable.id, projectID));
+  const [row] = await db.select(knowledgeStateColumns).from(P).where(eq(P.id, projectID));
   return parseKnowledgeState(row);
 }
 
-export async function mutateProjectKnowledgeState<T>(
-  database: KnowledgeDatabase,
+export async function writeWikiGenerationIn(
+  db: KnowledgeDb,
   projectID: string,
-  mutate: (
-    state: ProjectKnowledgeState,
-    db: KnowledgeDb,
-  ) =>
-    | { state: ProjectKnowledgeState; result: T }
-    | { skip: true; result: T }
-    | Promise<{ state: ProjectKnowledgeState; result: T } | { skip: true; result: T }>,
-  options?: { tx?: KnowledgeDb },
-): Promise<T | undefined> {
-  const run = async (db: KnowledgeDb): Promise<T | undefined> => {
-    const [row] = await db
-      .select(knowledgeStateColumns)
-      .from(projectTable)
-      .where(eq(projectTable.id, projectID));
-    if (!row) return undefined;
-    const prev = parseKnowledgeState(row);
-    const out = await mutate(prev, db);
-    if ("skip" in out) return out.result;
-    const { generation, lastSucceededCommitSha, sourceUpdate } = out.state;
-    await db
-      .update(projectTable)
-      .set({
-        wikiGenerationId: generation?.id ?? null,
-        wikiGenerationState: generation?.state ?? null,
-        wikiGeneration: generation ? (generation as unknown as Record<string, unknown>) : null,
-        wikiLastCommitSha: lastSucceededCommitSha,
-        wikiHookState: sourceUpdate?.state ?? null,
-        wikiHookUrl: sourceUpdate?.targetUrl ?? null,
-        wikiHookId: sourceUpdate?.hookId ?? null,
-      })
-      .where(eq(projectTable.id, projectID));
-    const next = generation?.state;
-    const terminal = prev.generation?.state !== next && (next === "succeeded" || next === "failed");
-    await notifyInvalidation(
-      db,
-      terminal
-        ? [
-            { projectId: projectID, scope: "knowledge" },
-            { projectId: projectID, scope: "lifecycle" },
-          ]
-        : { projectId: projectID, scope: "knowledge" },
-    );
-    return out.result;
+  generation: KnowledgeGenerationRecord,
+  options?: {
+    lastSucceededCommitSha?: string | null | undefined;
+    where?: SQL | undefined;
+    notifyLifecycle?: boolean | undefined;
+  },
+): Promise<boolean> {
+  const where = options?.where ? and(eq(P.id, projectID), options.where) : eq(P.id, projectID);
+  const [updated] = await db
+    .update(P)
+    .set({
+      wikiGenerationId: generation.id,
+      wikiGenerationState: generation.state,
+      wikiGeneration: generation as unknown as Record<string, unknown>,
+      ...(options?.lastSucceededCommitSha !== undefined && {
+        wikiLastCommitSha: options.lastSucceededCommitSha,
+      }),
+    })
+    .where(where)
+    .returning({ id: P.id });
+  if (!updated) return false;
+  const ev = { projectId: projectID, scope: "knowledge" as const };
+  await notifyInvalidation(
+    db,
+    options?.notifyLifecycle ? [ev, { projectId: projectID, scope: "lifecycle" }] : ev,
+  );
+  return true;
+}
+
+function createAsyncCache<T>(maxEntries: number) {
+  const entries = new Map<string, Promise<T>>();
+  return (key: string, load: () => Promise<T>): Promise<T> => {
+    const hit = entries.get(key);
+    if (hit) return hit;
+    const p = load().catch((err: unknown) => {
+      if (entries.get(key) === p) entries.delete(key);
+      throw err;
+    });
+    entries.set(key, p);
+    if (entries.size > maxEntries) entries.delete(entries.keys().next().value as string);
+    return p;
   };
-  return options?.tx ? run(options.tx) : database.db.transaction(run);
 }
 
 function selectSeedFiles(candidates: readonly RepositoryFile[], native: ReadonlySet<string>) {
@@ -219,16 +170,14 @@ export function createKnowledgeRepository(database: KnowledgeDatabase, reader: R
   const contents = createAsyncCache<string>(256);
 
   async function inventory(projectID: string, commitSha?: string) {
-    const [value] = await database.db
-      .select({
-        id: projectTable.id,
-        name: projectTable.name,
-        repositoryURL: projectTable.repositoryUrl,
-        defaultBranch: projectTable.defaultBranch,
-        actorTemplatePath: projectTable.actorTemplatePath,
-      })
-      .from(projectTable)
-      .where(eq(projectTable.id, projectID));
+    const cols = {
+      id: P.id,
+      name: P.name,
+      repositoryURL: P.repositoryUrl,
+      defaultBranch: P.defaultBranch,
+      actorTemplatePath: P.actorTemplatePath,
+    };
+    const [value] = await database.db.select(cols).from(P).where(eq(P.id, projectID));
     if (!value) throw new Error("Project not found");
     const repository = kabiroForgeSource(value.repositoryURL);
     const branch = commitSha
@@ -248,7 +197,20 @@ export function createKnowledgeRepository(database: KnowledgeDatabase, reader: R
   }
 
   type InventorySnapshot = Awaited<ReturnType<typeof inventory>>;
-
+  const devInventory = async (projectID: string, userID: string, commitSha?: string) => {
+    await requireDev(database.db, userID, projectID);
+    return inventory(projectID, commitSha);
+  };
+  const requireFile = (
+    cur: InventorySnapshot,
+    path: string,
+    ok: (f: RepositoryFile) => boolean,
+    msg: string,
+  ) => {
+    const entry = cur.fileByPath.get(path);
+    if (!entry || !ok(entry)) throw new CommandError("not-found", msg);
+    return entry;
+  };
   const readBlob = (
     cur: InventorySnapshot,
     path: string,
@@ -265,13 +227,6 @@ export function createKnowledgeRepository(database: KnowledgeDatabase, reader: R
       return content;
     });
   };
-
-  async function documentContent(cur: InventorySnapshot, path: string) {
-    const entry = cur.fileByPath.get(path);
-    if (!entry || !isMarkdownDocument(entry))
-      throw new CommandError("not-found", "Repository document is unavailable at this revision.");
-    return { entry, body: await readBlob(cur, path, entry.sha) };
-  }
 
   async function sourceBundle(projectID: string, commitSha: string, pages: WikiPageSnapshot[]) {
     const curP = inventory(projectID, commitSha);
@@ -294,20 +249,18 @@ export function createKnowledgeRepository(database: KnowledgeDatabase, reader: R
     if (candidates.length > 16_000 || JSON.stringify(pages).length > 480_000)
       throw new Error("Project exceeds the bounded Wiki analysis size");
     const oldMap = new Map((prev?.files ?? []).map((f) => [f.path, f.sha]));
-    const newMap = new Map(cur.files.map((f) => [f.path, f.sha]));
     const changedPaths = [
       ...new Set([
         ...cur.files.filter((f) => oldMap.get(f.path) !== f.sha).map((f) => f.path),
-        ...(prev?.files ?? []).filter((f) => !newMap.has(f.path)).map((f) => f.path),
+        ...(prev?.files ?? []).filter((f) => !cur.fileByPath.has(f.path)).map((f) => f.path),
       ]),
     ];
     const byPath = new Map(candidates.map((f) => [f.path, f]));
     const read = new Map<string, { path: string; content: string }>();
     let bytes = 0;
+    const boundErr = "Wiki source read is unavailable or exceeds its analysis bound";
 
-    async function readFiles(paths: string[]) {
-      const boundErr = "Wiki source read is unavailable or exceeds its analysis bound";
-      if (paths.length > 16) throw new Error(boundErr);
+    const collectMissing = (paths: string[]) => {
       const missing: RepositoryFile[] = [];
       let [projBytes, projReads] = [bytes, read.size];
       for (const p of new Set(paths)) {
@@ -319,10 +272,19 @@ export function createKnowledgeRepository(database: KnowledgeDatabase, reader: R
         projBytes += entry.size;
         missing.push(entry);
       }
+      return missing;
+    };
+
+    async function readFiles(paths: string[]) {
+      if (paths.length > 16) throw new Error(boundErr);
       const fetched = await Promise.all(
-        missing.map(async (e) => ({ path: e.path, content: await readBlob(cur, e.path, e.sha) })),
+        collectMissing(paths).map(async (e) => ({
+          path: e.path,
+          content: await readBlob(cur, e.path, e.sha),
+        })),
       );
-      for (const v of fetched.filter((i) => !read.has(i.path))) {
+      for (const v of fetched) {
+        if (read.has(v.path)) continue;
         bytes += Buffer.byteLength(v.content);
         if (bytes > 2_000_000) throw new Error("Wiki analysis exceeds its total source bound");
         read.set(v.path, v);
@@ -344,61 +306,64 @@ export function createKnowledgeRepository(database: KnowledgeDatabase, reader: R
       changedPaths,
       sources: await readFiles(initial.map((f) => f.path)),
       readFiles,
-      readPaths: () => new Set(read.keys()),
     };
   }
 
   return {
     inventory,
-    documentContent,
     async verifyHead(repo: { owner: string; name: string }, expectedSha: string, message: string) {
       if ((await reader.getDefaultBranch(repo)).headSha !== expectedSha) throw new Error(message);
     },
     sourceBundle,
     async codePaths(projectID: string, query: string, userID: string, commitSha?: string) {
-      await projectDevelopmentAuthorityIn(database.db, userID, projectID);
-      const cur = await inventory(projectID, commitSha);
-      return { commitSha: cur.commitSha, ...findReadableCodePaths(cur.files, query) };
+      const cur = await devInventory(projectID, userID, commitSha);
+      return { commitSha: cur.commitSha, ...findCodePaths(cur.files, query) };
     },
     async code(
       projectID: string,
       value: unknown,
       userID: string,
     ): Promise<typeof codeReadResult._output> {
-      await projectDevelopmentAuthorityIn(database.db, userID, projectID);
       const input = codeReadInput.parse(value);
-      const cur = await inventory(projectID, input.commitSha);
-      const entry = cur.fileByPath.get(input.path);
-      if (!entry || entry.size > maximumReadableCodeBytes || !readableCodePath(input.path))
-        throw new CommandError("not-found", "Code source is unavailable");
+      const cur = await devInventory(projectID, userID, input.commitSha);
+      const entry = requireFile(
+        cur,
+        input.path,
+        (f) => f.size <= MAX_CODE_BYTES && readableCodePath(f.path),
+        "Code source is unavailable",
+      );
       const content = await readBlob(cur, input.path, entry.sha, {
         maxBytes: Math.max(250_000, entry.size),
         rejectNull: true,
       });
+      const encoded = input.path.split("/").map(encodeURIComponent).join("/");
       return {
         ...input,
         ...readCodePage(content, input),
-        url: `${cur.project.repositoryURL.replace(/\.git$/, "")}/src/commit/${input.commitSha}/${input.path.split("/").map(encodeURIComponent).join("/")}`,
+        url: `${cur.project.repositoryURL.replace(/\.git$/, "")}/src/commit/${input.commitSha}/${encoded}`,
       };
     },
     async documents(projectID: string) {
       const cur = await inventory(projectID);
-      return {
-        commitSha: cur.commitSha,
-        documents: cur.files
-          .filter(isMarkdownDocument)
-          .map((f) => ({ ...f, title: repositoryTitle(f.path) }))
-          .sort((l, r) => l.path.localeCompare(r.path)),
-      };
+      const documents = cur.files
+        .filter(isMarkdownDocument)
+        .map((f) => ({ ...f, title: repositoryTitle(f.path) }))
+        .sort((l, r) => l.path.localeCompare(r.path));
+      return { commitSha: cur.commitSha, documents };
     },
     async document(projectID: string, path: string) {
       if (!/\.mdx?$/i.test(path)) throw new Error("Repository Document must be Markdown");
       const cur = await inventory(projectID);
-      const { entry, body } = await documentContent(cur, path);
+      const entry = requireFile(
+        cur,
+        path,
+        isMarkdownDocument,
+        "Repository document is unavailable at this revision.",
+      );
       return {
         path,
         title: repositoryTitle(path),
-        body,
+        body: await readBlob(cur, path, entry.sha),
         blobSha: entry.sha,
         commitSha: cur.commitSha,
       };

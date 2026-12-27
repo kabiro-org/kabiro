@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { requirementContentInput } from "./requirement";
-import { hasUnique, nonNegInt, posInt, trimmed } from "./schema-primitives";
+import { hasUnique, trimmed } from "./schema-primitives";
 import type { MCPLibraryView } from "./skills-and-mcp";
 
 export const monitoringDiagnosis = z.strictObject({
@@ -16,7 +16,6 @@ export const defaultInputInstructions =
 
 export const monitoringSave = z.strictObject({
   id: z.uuid(),
-  expectedVersion: nonNegInt,
   name: trimmed(100),
   instructions: trimmed(6000).default(defaultInputInstructions),
   connectionIds: z
@@ -27,14 +26,11 @@ export const monitoringSave = z.strictObject({
   enabled: z.boolean(),
 });
 
-export const monitoringChange = z.strictObject({ expectedVersion: posInt });
-
 export type MonitoringView = {
   canManage: boolean;
   hooks: Array<{
     id: string;
     name: string;
-    version: number;
     enabled: boolean;
     lastReceivedAt: string | null;
     instructions: string;

@@ -38,7 +38,7 @@ test(
         return entryID;
       };
 
-      // 1. Indexed & fuzzy search, relations, versioned paging, and outsider 404.
+      // 1. Indexed & fuzzy search, relations, offset paging, and outsider 404.
       const epic = uid();
       await sql`INSERT INTO kabiro.epic(id,project_id,title,description,created_by) VALUES(${epic},${o.projectID},'Invoice workflow','Rechnungen',${o.userID})`;
       await sql`UPDATE kabiro.ticket SET title='Invoice export',description='Rechnungen exportieren',epic_id=${epic} WHERE id=${o.ticketID}`;
@@ -72,13 +72,8 @@ test(
       expect([first.body.length, first.nextOffset]).toEqual([16000, 16000]);
       expect(
         first.body +
-          (await readResearch(db, o.projectID, o.userID, "knowledge", wikiID, 16000, first.version))
-            .body,
+          (await readResearch(db, o.projectID, o.userID, "knowledge", wikiID, 16000)).body,
       ).toBe(longBody);
-      await sql`UPDATE kabiro.knowledge_page SET version=version+1 WHERE id=${wikiID}`;
-      await expect(
-        readResearch(db, o.projectID, o.userID, "knowledge", wikiID, 16000, first.version),
-      ).rejects.toThrow("changed");
       const stranger = await seedUser(sql, { name: "Stranger", email: `${uid()}@test.local` });
       await expect(searchResearch(db, o.projectID, stranger, "Invoice")).rejects.toThrow(
         "Project not found",
@@ -171,7 +166,7 @@ test(
       const entryID = await seedProposal(
         {
           epicProposal: proposal,
-          base: { id: origin, version: 1, documentId: null, revisionId: null },
+          base: { id: origin, version: 1 },
         },
         origin,
       );

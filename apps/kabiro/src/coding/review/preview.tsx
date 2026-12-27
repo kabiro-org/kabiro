@@ -2,12 +2,9 @@ import { createSignal, onSettled, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
-import { rpc } from "../../platform/rpc/client";
 import { createChangeEffect } from "../../shared/change-effect";
-import { createSettingsAction } from "../../shared/settings-action";
-import { ReviewComposer } from "./feedback-item";
+import { ReviewComposer, useReviewFeedback } from "./feedback-item";
 import {
-  buildFeedbackAnnotation,
   calculatePopoverPosition,
   createPreviewCapture,
   type PanelReviewCapture,
@@ -26,29 +23,28 @@ export function PreviewReview(props: {
   active: boolean;
   onOpenTicket?: (() => void) | undefined;
 }) {
-  const action = createSettingsAction({
-    fallbackError: t("workspace.reviewSaveFailedRetry"),
-    scope: () => props.changeID,
+  const review = useReviewFeedback({
+    changeID: () => props.changeID,
+    readOnly: () => Boolean(props.readOnly),
+    fetch: false,
   });
   const [mode, setMode] = createSignal<"idle" | "connecting" | "selecting">("idle");
   const [composerOpen, setComposerOpen] = createSignal(false);
-  const [capture, setCapture] = createSignal<PanelReviewCapture | undefined>(undefined);
+  const [capture, setCapture] = createSignal<PanelReviewCapture | undefined>();
   const [body, setBody] = createSignal("");
   const [error, setError] = createSignal("");
-  const [position, setPosition] = createSignal({ x: 16, y: 64 });
+  const [pos, setPos] = createSignal({ x: 16, y: 64 });
   const token = crypto.randomUUID();
-  let toggle: HTMLButtonElement | undefined;
   let readiness: ReturnType<typeof setTimeout> | undefined;
 
   const commenting = () => mode() !== "idle";
-  const hasDraft = () => Boolean(body().trim() || capture());
   const send = (data: Record<string, unknown>) =>
     props.runtimeOrigin &&
     props.frame()?.contentWindow?.postMessage({ ...data, token }, props.runtimeOrigin);
   const positionPopup = () => {
     const rect = props.frame()?.getBoundingClientRect();
     const pt = capture()?.region ?? { x: 0.5, y: 0.2 };
-    setPosition(calculatePopoverPosition(rect, rect, pt.x, pt.y));
+    setPos(calculatePopoverPosition(rect, rect, pt.x, pt.y));
   };
   const stop = () => {
     clearTimeout(readiness);
@@ -68,15 +64,6 @@ export function PreviewReview(props: {
     }, 3_000);
     props.frame()?.focus();
   };
-  const dismiss = (clearDraft: boolean) => {
-    if (clearDraft) {
-      setBody("");
-      setCapture(undefined);
-    }
-    setComposerOpen(false);
-    stop();
-    toggle?.focus({ preventScroll: true });
-  };
 
   function receive(event: MessageEvent) {
     if (event.source !== props.frame()?.contentWindow || event.origin !== props.runtimeOrigin)
@@ -92,10 +79,8 @@ export function PreviewReview(props: {
       clearTimeout(readiness);
       setError("");
       setMode((c) => (c === "connecting" ? "selecting" : c));
-    } else if (msg.type === "cancel") {
-      stop();
-      toggle?.focus({ preventScroll: true });
-    } else if (msg.type === "selection" && commenting() && props.active) {
+    } else if (msg.type === "cancel") stop();
+    else if (msg.type === "selection" && commenting() && props.active) {
       if (body().trim()) return void setError(t("workspace.previewFinishDraftFirst"));
       clearTimeout(readiness);
       setError("");
@@ -139,41 +124,42 @@ export function PreviewReview(props: {
         { "is-commenting": commenting() },
       ]}
     >
-      <div class="preview-review-toolbar pointer-events-auto absolute end-4 bottom-4 flex flex-wrap items-center gap-2">
-        <Show when={props.onOpenTicket}>
+      <div class="pointer-events-auto absolute end-4 bottom-4 flex flex-wrap gap-2">
+        {props.onOpenTicket && (
           <Button
             variant="quiet"
             size="md"
-            class="inline-flex items-center gap-2 rounded-sm bg-popover shadow-float"
+            class="rounded-sm bg-popover shadow-float"
             onClick={() => props.onOpenTicket?.()}
           >
             <Icon name="ticket" />
             {t("workspace.previewFeedbackInTicket")}
           </Button>
-        </Show>
-        <Show when={!props.readOnly}>
+        )}
+        {!props.readOnly && (
           <Button
-            ref={toggle}
             variant="quiet"
             size="md"
-            class="preview-comment-toggle inline-flex items-center gap-2 rounded-sm bg-popover shadow-float aria-pressed:bg-river-deep aria-pressed:text-ink-inverse"
+            class="rounded-sm bg-popover shadow-float aria-pressed:bg-river-deep aria-pressed:text-ink-inverse"
             aria-pressed={commenting() ? "true" : "false"}
-            onClick={() => (commenting() ? stop() : hasDraft() ? setComposerOpen(true) : start())}
+            onClick={() =>
+              commenting() ? stop() : body().trim() || capture() ? setComposerOpen(true) : start()
+            }
           >
             <Icon name="comment" />
             {t(
               commenting()
                 ? "workspace.previewDoneCommenting"
-                : hasDraft()
+                : body().trim() || capture()
                   ? "workspace.previewContinueFeedback"
                   : "workspace.recordingComment",
             )}
           </Button>
-        </Show>
+        )}
       </div>
-      <Show when={commenting() && !composerOpen()}>
+      {commenting() && !composerOpen() && (
         <p
-          class="preview-comment-hint absolute start-3 top-3 m-0 max-w-[calc(100%-var(--space-6))] rounded-xs bg-popover px-3 py-2 text-xs text-ink-muted"
+          class="absolute start-3 top-3 m-0 rounded-xs bg-popover px-3 py-2 text-xs text-ink-muted"
           role="status"
         >
           {t(
@@ -182,61 +168,53 @@ export function PreviewReview(props: {
               : "workspace.previewHintOpening",
           )}
         </p>
-      </Show>
-      <Show when={error()}>
+      )}
+      {error() && (
         <div
-          class="preview-comment-error pointer-events-auto absolute start-3 bottom-[4.5rem] flex max-w-[calc(100%-var(--space-6))] items-center gap-2 rounded-xs border border-line-danger bg-popover px-3 py-2 text-xs text-danger shadow-float"
+          class="pointer-events-auto absolute start-3 bottom-[4.5rem] flex items-center gap-2 rounded-xs border border-line-danger bg-popover px-3 py-2 text-xs text-danger shadow-float"
           role="alert"
         >
-          <span class="min-w-0 flex-1">{error()}</span>
+          <span>{error()}</span>
           <button
             type="button"
-            class="inline-grid size-5 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent p-0 text-danger/80 hover:bg-danger-surface hover:text-danger"
+            class="bare-icon size-5"
             aria-label={t("common.close")}
             onClick={() => setError("")}
           >
             <Icon name="close" />
           </button>
         </div>
-      </Show>
+      )}
       <Show when={props.active && composerOpen()}>
         <section
-          class="preview-comment-popover pointer-events-auto absolute left-[var(--review-popover-x)] top-[var(--review-popover-y)] max-h-[calc(100%-5rem)] w-80 max-w-[calc(100%-var(--space-6))] overflow-auto rounded-md bg-popover shadow-float max-[780px]:inset-x-3 max-[780px]:top-auto max-[780px]:bottom-[4.5rem] max-[780px]:max-h-[65%] max-[780px]:w-auto max-[780px]:max-w-none"
+          class="pointer-events-auto absolute w-80 max-w-[calc(100%-var(--space-6))] overflow-auto rounded-md bg-popover shadow-float max-[780px]:inset-x-3 max-[780px]:bottom-[4.5rem] max-[780px]:w-auto"
           aria-label={t("workspace.previewFeedbackAria")}
           tabindex="-1"
-          style={{
-            "--review-popover-x": `${position().x}px`,
-            "--review-popover-y": `${position().y}px`,
-          }}
+          style={{ left: `${pos().x}px`, top: `${pos().y}px` }}
         >
           <ReviewComposer
-            variant="popover"
+            popover
             attachmentScopeKey={`feedback:${props.changeID}:preview`}
             body={body()}
-            busy={action.busy() || Boolean(props.readOnly)}
+            busy={review.action.busy() || Boolean(props.readOnly)}
             active={props.active}
             source={capture()?.element ?? capture()?.page}
-            error={action.error() || undefined}
+            error={review.action.error() || undefined}
             onBody={setBody}
-            onDismiss={() => dismiss(false)}
-            onCancel={() => dismiss(true)}
+            onClose={() => {
+              setBody("");
+              setCapture(undefined);
+              setComposerOpen(false);
+              stop();
+            }}
             onSubmit={async (e) => {
               e.preventDefault();
               const text = body().trim();
-              if (!text || action.busy()) return;
-              const cur = capture();
-              const annotation = cur ? buildFeedbackAnnotation(cur, undefined) : undefined;
-              const res = await action.run(() =>
-                rpc.createReviewFeedback({
-                  id: props.changeID,
-                  input: {
-                    kind: "thread",
-                    body: text,
-                    ...(annotation ? { annotation } : {}),
-                  } as Parameters<typeof rpc.createReviewFeedback>[0]["input"],
-                }),
-              );
-              if (res.ok) {
+              if (
+                text &&
+                !review.action.busy() &&
+                (await review.createFeedback({ kind: "thread", body: text, capture: capture() }))
+              ) {
                 setBody("");
                 setCapture(undefined);
                 setComposerOpen(false);

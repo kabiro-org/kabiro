@@ -9,7 +9,7 @@ export function MarkdownReader(props: {
   label: string;
   scopeKey?: string | undefined;
   class: string;
-  html?: string | undefined;
+  citations?: readonly { reference: number; label: string }[] | undefined;
   onEdit?: (() => void) | undefined;
   onNavigate?: ((href: string) => boolean) | undefined;
   onCitation?: ((reference: number) => void) | undefined;
@@ -17,8 +17,8 @@ export function MarkdownReader(props: {
 }) {
   const scope = createMemo(() => ({ value: props.value, key: props.scopeKey }));
   const language = createMemo(() => documentationLanguage([props.value]));
-  const rendered = createMemo(
-    () => props.html ?? markdownHTML(props.value, true, [], props.wikiPages),
+  const rendered = createMemo(() =>
+    markdownHTML(props.value, true, props.citations ?? [], props.wikiPages),
   );
   let activeBtn: HTMLButtonElement | undefined;
   const clipboard = createClipboardFeedback(

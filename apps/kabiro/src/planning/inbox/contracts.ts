@@ -69,20 +69,3 @@ export const inboxStateInput = z
     action: z.enum(["read", "unread", "archive"]),
   })
   .strict();
-
-export type InboxSection = "action" | "activity" | "archive";
-
-export function inboxSectionItems(
-  items: readonly InboxItem[],
-  scope: { readonly section: InboxSection; readonly project: string },
-) {
-  return items.filter(
-    (item) =>
-      (!scope.project || item.projectId === scope.project) &&
-      (scope.section === "action"
-        ? item.needsAction
-        : scope.section === "archive"
-          ? item.archived
-          : !item.needsAction && !item.archived),
-  );
-}

@@ -23,7 +23,6 @@ export type ActiveRun = {
   verificationId?: string | undefined;
   commitSha?: string | undefined;
   baseSha?: string | undefined;
-  feedbackBatch?: Array<{ id: string; version: number }> | undefined;
   abort: AbortController;
   done?: Promise<void> | undefined;
   startedAt: number;

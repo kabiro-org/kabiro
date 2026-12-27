@@ -39,7 +39,6 @@ export type ConversationEntry = {
   payload: JsonObject;
   citations: Citation[];
   inReplyToEntryId: string | null;
-  requirementRevisionId: string | null;
   createdAt: string;
 };
 
@@ -62,7 +61,6 @@ const entryFields = {
   payload: conversationEntry.payload,
   citations: conversationEntry.citations,
   inReplyToEntryId: conversationEntry.inReplyToEntryId,
-  requirementRevisionId: conversationEntry.requirementRevisionId,
   createdAt: conversationEntry.createdAt,
 };
 
@@ -238,36 +236,24 @@ export async function appendConversationEntry(
     })
     .from(ticketConversation)
     .where(eq(ticketConversation.id, conversationID));
-  const ordinal = db
-    .select({ next: sql<number>`COALESCE(MAX(${conversationEntry.ordinal}), 0) + 1` })
-    .from(conversationEntry)
-    .where(eq(conversationEntry.conversationId, conversationID));
   const devOnly = entry.payload?.["visibility"] === "developer";
-  let created: typeof conversationEntry.$inferSelect | undefined;
-  for (let attempt = 0; attempt < 8 && !created; attempt++) {
-    const [row] = await db
-      .insert(conversationEntry)
-      .values({
-        id: crypto.randomUUID(),
-        conversationId: conversationID,
-        ordinal: sql<number>`(${ordinal})`,
-        kind: entry.kind,
-        actor: entry.actor,
-        mode: entry.mode,
-        body: entry.body,
-        visibility: devOnly ? "developer" : "all",
-        payload: entry.payload,
-        citations: entry.citations,
-        inReplyToEntryId: entry.inReplyToEntryId,
-        requirementRevisionId: entry.requirementRevisionId,
-        createdBy: entry.createdBy ?? null,
-      })
-      .onConflictDoNothing({
-        target: [conversationEntry.conversationId, conversationEntry.ordinal],
-      })
-      .returning(entryFields);
-    created = row as typeof conversationEntry.$inferSelect | undefined;
-  }
+  const [created] = await db
+    .insert(conversationEntry)
+    .values({
+      id: crypto.randomUUID(),
+      conversationId: conversationID,
+      ordinal: sql<number>`(SELECT COALESCE(MAX(ordinal), 0) + 1 FROM kabiro.conversation_entry WHERE conversation_id = ${conversationID})`,
+      kind: entry.kind,
+      actor: entry.actor,
+      mode: entry.mode,
+      body: entry.body,
+      visibility: devOnly ? "developer" : "all",
+      payload: entry.payload,
+      citations: entry.citations,
+      inReplyToEntryId: entry.inReplyToEntryId,
+      createdBy: entry.createdBy ?? null,
+    })
+    .returning(entryFields);
   if (!created) throw new Error("Conversation Entry could not be created");
   if (conv) {
     const nextTitle =

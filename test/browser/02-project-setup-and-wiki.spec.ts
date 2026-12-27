@@ -217,6 +217,7 @@ test.describe("document lazy loading and live Wiki editing", () => {
     await expect(page.locator(".workspace-window-knowledge")).toBeVisible();
     await page.getByRole("button", { name: "Operations Runbook", exact: true }).click();
     await expect(page.locator(".knowledge-article")).toContainText("Initial runbook procedure.");
+    await expect(page.locator('[data-context-kind="wiki"]')).toContainText("Operations Runbook");
 
     await page.locator(".knowledge-article").click();
     const editor = page.locator('.markdown-editor [contenteditable="true"]').first();

@@ -21,7 +21,6 @@ import {
   resolvePlanningKind,
   resolveResponseLocale,
 } from "./turn-execution";
-import { stripUnsupportedCitationReferences } from "./turn-publication";
 
 const mkEntry = (ordinal: number, over: Partial<ConversationEntry> = {}): ConversationEntry => ({
   id: uid(),
@@ -33,7 +32,6 @@ const mkEntry = (ordinal: number, over: Partial<ConversationEntry> = {}): Conver
   payload: {},
   citations: [],
   inReplyToEntryId: null,
-  requirementRevisionId: null,
   createdAt: "2026-10-13T00:00:00Z",
   ...over,
 });
@@ -48,24 +46,6 @@ describe("orchestrator citations, context bounds, schemas, and resolution", () =
     ['{"output":{"kind":"answer","message":"Arrow \\u2192 done","citations":[]}}', "Arrow → done"],
   ] as const)("extractStreamingOutputMessage %#", (raw, expected) => {
     expect(extractStreamingOutputMessage(raw)).toBe(expected);
-  });
-
-  test.each([
-    ["First.[^2] Second.[^5]", [2, 5], "First.[^2] Second.[^5]"],
-    ["Unsupported.[^1]", [], "Unsupported."],
-    ["Claim [^1] and two[^2].", [2], "Claim and two[^2]."],
-    [
-      "Line.[^1]\nUse `[^1]` and ```md\n[^1]\n```\nEnd.[^2]",
-      [2],
-      "Line.\nUse `[^1]` and ```md\n[^1]\n```\nEnd.[^2]",
-    ],
-  ] as const)("stripUnsupportedCitationReferences %#", (input, refs, expected) => {
-    expect(
-      stripUnsupportedCitationReferences(
-        input,
-        refs.map((reference) => ({ reference })),
-      ).trim(),
-    ).toBe(expected);
   });
 
   test("context projection enforces byte bounds and preserves pinned entries", () => {
@@ -83,6 +63,22 @@ describe("orchestrator citations, context bounds, schemas, and resolution", () =
       Buffer.byteLength(bounded) <= projectContextByteLimit,
       JSON.parse(bounded).conversation.some((e: { id: string }) => e.id === pinned.id),
     ]).toEqual([true, true]);
+    const withContext = mkEntry(12, {
+      actor: "user",
+      kind: "user-message",
+      body: "Check node latency",
+      payload: {
+        contextItems: [{ kind: "service", id: "api", label: "API Gateway" }],
+      },
+    });
+    const projected = JSON.parse(
+      buildProjectModelContext({
+        prompt: withContext.body,
+        history: [pinned, withContext],
+        inputEntryId: withContext.id,
+      }).json,
+    );
+    expect(projected.frozenContext).toEqual([{ kind: "service", id: "api", label: "API Gateway" }]);
     expect(() =>
       buildProjectModelContext({
         prompt: "Continue",

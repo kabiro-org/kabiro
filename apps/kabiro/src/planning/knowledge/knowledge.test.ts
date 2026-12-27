@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
+import { createRoot, createSignal } from "solid-js";
 import { documentationLanguage } from "#domain/knowledge";
 import { forgeRepositoryBindingMatrix } from "../../../../../test/fixtures/forge-repository-binding";
 import { ModelExecutionBoundError } from "../../agents/models/execution-policy";
 import { loadLocaleDictionary, setLocalePreference } from "../../app/i18n/client";
+import { createDocumentSync } from "../document-draft";
 import {
   findReadableCodePaths,
   maximumReadableCodeBytes,
@@ -11,14 +13,12 @@ import {
 } from "./code-read";
 import type { WikiFailureCode } from "./contracts";
 import {
-  acknowledgeDraft,
   defaultExpandedKeys,
-  draftDirty,
-  draftFrom,
   localizeWikiGenerationFailure,
   pageSnapshot,
   readDraft,
-  reconcileDraft,
+  type WikiDocBase,
+  type WikiDocValue,
   wikiGenerationProgress,
 } from "./draft";
 import { kabiroForgeSource } from "./forge-source";
@@ -28,31 +28,37 @@ import { repositoryBrowserURL, repositoryLink } from "./source-link";
 const SHA = "a".repeat(40);
 
 test("drafts, code-read, repositoryMap, progress, localization, failure codes, and forge links", async () => {
-  const base = { id: "page", version: 1, title: "Guide", body: "First.\nLast." };
-  const [clean, next] = [draftFrom(base), { ...base, version: 2, body: "First.\nRemote." }];
-  const dirty = { ...clean, body: "Local.\nLast." };
+  const stored = { base: { id: "page", version: 1 }, value: { title: "Guide", body: "Local." } };
   expect([
-    draftDirty(clean),
-    reconcileDraft(clean, next),
-    reconcileDraft(dirty, next).conflict,
     readDraft("page", { getItem: () => "broken" }),
-    readDraft("page", { getItem: () => JSON.stringify(dirty) }),
-    pageSnapshot({
-      id: "p",
-      version: 2,
-      title: "Guide",
-      body: "# Guide\n\nB.",
-    }).body,
+    readDraft("page", { getItem: () => JSON.stringify(stored) }),
+    pageSnapshot({ id: "p", version: 2, title: "Guide", body: "# Guide\n\nB." }).value.body,
     defaultExpandedKeys([
       { id: "r", parentId: null },
       { id: "c", parentId: "r" },
     ]),
-    acknowledgeDraft(draftFrom({ ...base, version: 3, body: "N" }), {
-      ...base,
-      version: 2,
-      body: "S",
-    }).base.version,
-  ]).toEqual([false, draftFrom(next), true, undefined, dirty, "B.", ["wiki", "r"], 3]);
+  ]).toEqual([undefined, stored, "B.", ["wiki", "r"]]);
+
+  await createRoot(async (dispose) => {
+    const [src, setSrc] = createSignal(
+      pageSnapshot({ id: "page", version: 1, title: "Guide", body: "First." }),
+    );
+    const sync = createDocumentSync<WikiDocValue, WikiDocBase>({
+      delayMs: 5000,
+      key: () => "page",
+      source: src,
+      isEqual: (a, b) => a.title === b.title && a.body === b.body,
+      isNewerBase: (n, c) => n.id === c.id && n.version > c.version,
+      sameBase: (a, b) => a.id === b.id && a.version === b.version,
+      save: async (_k, _v, b) => ({ ok: true, base: { id: b.id, version: b.version + 1 } }),
+    });
+    expect(sync.dirty()).toBe(false);
+    sync.edit({ title: "Guide", body: "Edited." }, false);
+    expect([sync.dirty(), sync.conflict()]).toEqual([true, false]);
+    setSrc(pageSnapshot({ id: "page", version: 2, title: "Guide", body: "Remote." }));
+    expect(sync.conflict()).toBe(true);
+    dispose();
+  });
 
   const ok =
     "README docs/readme .kabiro/system.json Dockerfile apps/web/src/pages/[...path].astro".split(

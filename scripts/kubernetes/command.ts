@@ -4,24 +4,24 @@ export type ProcessOptions = {
   cwd?: string;
   timeoutMS?: number;
   outputBytes?: number;
+  signal?: AbortSignal | undefined;
   stdin?: "ignore" | "inherit";
   stdout?: "pipe" | "inherit" | "ignore";
   stderr?: "pipe" | "inherit" | "ignore";
 };
 
 export async function runProcess(argv: readonly string[], opts: ProcessOptions = {}) {
+  opts.signal?.throwIfAborted();
   const [stdoutMode, stderrMode] = [opts.stdout ?? "pipe", opts.stderr ?? "pipe"];
   const child = Bun.spawn([...argv], {
-    ...(opts.cwd ? { cwd: opts.cwd } : {}),
+    ...(opts.cwd && { cwd: opts.cwd }),
     env: opts.env ?? process.env,
     stdin: opts.input === undefined ? (opts.stdin ?? "ignore") : "pipe",
     stdout: stdoutMode,
     stderr: stderrMode,
   });
-  const [out, err] = [
-    stdoutMode === "pipe" && child.stdout ? child.stdout.getReader() : null,
-    stderrMode === "pipe" && child.stderr ? child.stderr.getReader() : null,
-  ];
+  const out = stdoutMode === "pipe" && child.stdout ? child.stdout.getReader() : null;
+  const err = stderrMode === "pipe" && child.stderr ? child.stderr.getReader() : null;
   let bytes = 0;
   const read = async (r: ReadableStreamDefaultReader<Uint8Array> | null) => {
     if (!r) return "";
@@ -35,6 +35,15 @@ export async function runProcess(argv: readonly string[], opts: ProcessOptions =
     }
     return text + dec.decode();
   };
+  let killTimer: ReturnType<typeof setTimeout> | undefined;
+  const onAbort = () => {
+    if (child.exitCode === null)
+      child.kill(opts.signal?.reason === "SIGINT" ? "SIGINT" : "SIGTERM");
+    killTimer ??= setTimeout(() => {
+      if (child.exitCode === null) child.kill("SIGKILL");
+    }, 1000);
+  };
+  opts.signal?.addEventListener("abort", onAbort, { once: true });
   const deadline = opts.timeoutMS !== undefined ? Promise.withResolvers<never>() : null;
   const timer = deadline
     ? setTimeout(
@@ -55,9 +64,12 @@ export async function runProcess(argv: readonly string[], opts: ProcessOptions =
     const [stdout, stderr, exitCode] = deadline
       ? await Promise.race([work, deadline.promise])
       : await work;
+    opts.signal?.throwIfAborted();
     return { stdout, stderr, exitCode };
   } finally {
     if (timer) clearTimeout(timer);
+    if (killTimer) clearTimeout(killTimer);
+    opts.signal?.removeEventListener("abort", onAbort);
     if (child.exitCode === null) child.kill("SIGKILL");
     await Promise.all([out?.cancel().catch(() => {}), err?.cancel().catch(() => {})]);
     await child.exited;

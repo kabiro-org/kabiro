@@ -1,6 +1,7 @@
-import { createStore, For, Show, untrack } from "solid-js";
+import { createStore, For, Match, onSettled, Show, Switch, untrack } from "solid-js";
 import { formatPlural, t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
+import { hasOpenDialog } from "../../app/ui/client";
 import { Input } from "../../app/ui/input";
 import { CodeDiffFileBlock } from "../review/code-diff-file";
 import type {
@@ -15,55 +16,93 @@ const LINK_BTN =
 const DANGER_LINK =
   "cursor-pointer border-0 bg-transparent p-0 font-sans text-[10.5px] text-ink-faint hover:text-danger disabled:opacity-45";
 
+function initFormValues(fields: readonly PersonalCodingFormField[]) {
+  const [values, custom]: [Record<string, string | string[]>, Record<string, string>] = [{}, {}];
+  for (const f of fields) {
+    if (f.type === "multiselect") {
+      const defaults = Array.isArray(f.default) ? f.default : [];
+      const optSet = new Set((f.options ?? []).map((o) => o.value));
+      values[f.key] = optSet.size ? defaults.filter((d) => optSet.has(d)) : [];
+      custom[f.key] = (optSet.size ? defaults.filter((d) => !optSet.has(d)) : defaults).join(", ");
+    } else {
+      values[f.key] = typeof f.default === "string" ? f.default : "";
+    }
+  }
+  return { values, custom };
+}
+
 export function PersonalCodingFormCard(props: {
   form: PersonalCodingPendingForm;
   submitting?: boolean | undefined;
   onReply: (answer: PersonalCodingFormAnswer) => void;
   onCancel: (message?: string) => void;
 }) {
-  const [state, setState] = createStore<Record<string, string | string[]>>(() => {
-    props.form.id;
-    const init: Record<string, string | string[]> = {};
-    for (const f of untrack(() => props.form.fields)) {
-      if (f.type === "multiselect") {
-        const defaults = Array.isArray(f.default) ? f.default : [];
-        const optValues = new Set((f.options ?? []).map((o) => o.value));
-        init[f.key] = optValues.size ? defaults.filter((d) => optValues.has(d)) : [];
-      } else init[f.key] = typeof f.default === "string" ? f.default : "";
-    }
-    return init;
-  }, {});
-  const [customText, setCustomText] = createStore<Record<string, string>>(() => {
-    props.form.id;
-    const init: Record<string, string> = {};
-    for (const f of untrack(() => props.form.fields)) {
-      if (f.type !== "multiselect") continue;
-      const defaults = Array.isArray(f.default) ? f.default : [];
-      const optValues = new Set((f.options ?? []).map((o) => o.value));
-      const extra = optValues.size ? defaults.filter((d) => !optValues.has(d)) : defaults;
-      init[f.key] = extra.join(", ");
-    }
-    return init;
-  }, {});
+  const [formState, setFormState] = createStore<{
+    values: Record<string, string | string[]>;
+    custom: Record<string, string>;
+  }>(
+    () => {
+      props.form.id;
+      return initFormValues(untrack(() => props.form.fields));
+    },
+    { values: {}, custom: {} },
+  );
   const valOf = (f: PersonalCodingFormField) => {
     if (f.type === "multiselect") {
-      const checked = Array.isArray(state[f.key]) ? (state[f.key] as string[]) : [];
-      const extra = (customText[f.key] ?? "")
+      const checked = Array.isArray(formState.values[f.key])
+        ? (formState.values[f.key] as string[])
+        : [];
+      const extra = (formState.custom[f.key] ?? "")
         .split(",")
         .map((s) => s.trim())
         .filter(Boolean);
-      const list = [...new Set([...checked, ...extra])].filter(Boolean);
+      const list = [...new Set([...checked, ...extra])];
       return list.length ? list : undefined;
     }
-    const v = state[f.key];
-    const s = (typeof v === "string" ? v : "").trim();
-    return s || undefined;
+    const v = formState.values[f.key];
+    return (typeof v === "string" ? v.trim() : "") || undefined;
   };
   const valid = () => props.form.fields.every((f) => !f.required || valOf(f) !== undefined);
+  let formEl: HTMLFormElement | undefined;
+  const singleQuickField = () =>
+    props.form.fields.length === 1 &&
+    props.form.fields[0]?.type !== "multiselect" &&
+    (props.form.fields[0]?.options?.length ?? 0) > 0
+      ? props.form.fields[0]
+      : undefined;
+
+  onSettled(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const f = singleQuickField();
+      const el = e.target as HTMLElement | null;
+      if (
+        !f ||
+        !formEl ||
+        formEl.offsetParent === null ||
+        e.metaKey ||
+        e.ctrlKey ||
+        e.altKey ||
+        e.shiftKey ||
+        props.submitting ||
+        hasOpenDialog() ||
+        (el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) ||
+        el?.isContentEditable
+      )
+        return;
+      const num = Number(e.key);
+      const opt = Number.isInteger(num) && num >= 1 && num <= 8 ? f.options?.[num - 1] : undefined;
+      if (!opt) return;
+      e.preventDefault();
+      props.onReply({ [f.key]: opt.value });
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
 
   return (
     <form
-      class="agent-message assistant mt-2.5 flex w-[90%] max-w-[90%] flex-col self-start overflow-hidden rounded-[16px_16px_16px_4px] border border-[color-mix(in_srgb,var(--line-accent)_75%,var(--line-subtle))] bg-subpane text-ink"
+      ref={formEl}
+      class="agent-message assistant conversation-question mt-2.5 flex w-full max-w-full flex-col self-start overflow-hidden rounded-md border border-line-accent bg-subpane text-ink shadow-card"
       aria-label={props.form.title}
       onSubmit={(e) => {
         e.preventDefault();
@@ -106,61 +145,89 @@ export function PersonalCodingFormCard(props: {
                     class="m-0 -mx-3 flex flex-col divide-y divide-line-subtle/75 border-0 border-y border-line-subtle/80 p-0"
                   >
                     <For each={field().options ?? []} keyed={(o) => o.value}>
-                      {(opt) => {
+                      {(opt, optIdx) => {
                         const checked = () => {
-                          const v = state[field().key];
+                          const v = formState.values[field().key];
                           return multi()
                             ? Array.isArray(v) && v.includes(opt().value)
                             : v === opt().value;
                         };
                         const rowCls = () =>
-                          `flex cursor-pointer items-start gap-2 px-3 py-2 ${checked() ? "bg-river-soft/65" : "hover:bg-river-soft/35"}`;
-                        const copy = (
-                          <span class="flex min-w-0 flex-1 flex-col gap-0.5">
+                          `flex cursor-pointer items-center gap-2.5 px-3 py-2 transition-colors ${checked() ? "bg-river-soft/65" : "hover:bg-river-soft/35"}`;
+                        const copy = () => (
+                          <span class="flex min-w-0 flex-1 flex-col gap-0.5 text-left">
                             <span class="font-medium text-ink">{opt().label}</span>
-                            {opt().description && (
-                              <span class="text-[11px] text-ink-muted">{opt().description}</span>
-                            )}
+                            <Show when={opt().description}>
+                              {(desc) => <span class="text-[11px] text-ink-muted">{desc()}</span>}
+                            </Show>
                           </span>
                         );
-                        return multi() ? (
-                          <label class={rowCls()}>
-                            <input
-                              type="checkbox"
-                              class="mt-0.5 accent-river-deep"
-                              value={opt().value}
-                              checked={checked()}
-                              disabled={Boolean(props.submitting)}
-                              onChange={(e) =>
-                                setState((d) => {
-                                  const cur = Array.isArray(d[field().key])
-                                    ? (d[field().key] as string[])
-                                    : [];
-                                  d[field().key] = e.currentTarget.checked
-                                    ? [...new Set([...cur, opt().value])]
-                                    : cur.filter((x) => x !== opt().value);
-                                })
-                              }
-                            />
-                            {copy}
-                          </label>
-                        ) : (
-                          <label class={rowCls()}>
-                            <input
-                              type="radio"
-                              class="mt-0.5 accent-river-deep"
-                              name={`pc-${props.form.id}-${field().key}`}
-                              value={opt().value}
-                              checked={checked()}
-                              disabled={Boolean(props.submitting)}
-                              onChange={() =>
-                                setState((d) => {
-                                  d[field().key] = opt().value;
-                                })
-                              }
-                            />
-                            {copy}
-                          </label>
+                        return (
+                          <Switch
+                            fallback={
+                              <label class={rowCls()}>
+                                <input
+                                  type="radio"
+                                  class="mt-0.5 accent-river-deep"
+                                  name={`pc-${props.form.id}-${field().key}`}
+                                  value={opt().value}
+                                  checked={checked()}
+                                  disabled={Boolean(props.submitting)}
+                                  onChange={() =>
+                                    setFormState((d) => {
+                                      d.values[field().key] = opt().value;
+                                    })
+                                  }
+                                />
+                                {copy()}
+                              </label>
+                            }
+                          >
+                            <Match when={singleQuickField()?.key === field().key}>
+                              <button
+                                type="button"
+                                class={`${rowCls()} w-full border-0 bg-transparent`}
+                                disabled={Boolean(props.submitting)}
+                                onClick={() => props.onReply({ [field().key]: opt().value })}
+                              >
+                                <span
+                                  class="inline-grid size-5 flex-none place-items-center rounded-xs border border-line-subtle bg-chrome/60 font-mono text-[11px] font-medium text-ink-faint select-none"
+                                  aria-hidden="true"
+                                >
+                                  {optIdx() + 1}
+                                </span>
+                                {copy()}
+                                <span
+                                  class="flex-none text-xs text-river-deep/70"
+                                  aria-hidden="true"
+                                >
+                                  →
+                                </span>
+                              </button>
+                            </Match>
+                            <Match when={multi()}>
+                              <label class={rowCls()}>
+                                <input
+                                  type="checkbox"
+                                  class="mt-0.5 accent-river-deep"
+                                  value={opt().value}
+                                  checked={checked()}
+                                  disabled={Boolean(props.submitting)}
+                                  onChange={(e) =>
+                                    setFormState((d) => {
+                                      const cur = Array.isArray(d.values[field().key])
+                                        ? (d.values[field().key] as string[])
+                                        : [];
+                                      d.values[field().key] = e.currentTarget.checked
+                                        ? [...new Set([...cur, opt().value])]
+                                        : cur.filter((x) => x !== opt().value);
+                                    })
+                                  }
+                                />
+                                {copy()}
+                              </label>
+                            </Match>
+                          </Switch>
                         );
                       }}
                     </For>
@@ -188,19 +255,16 @@ export function PersonalCodingFormCard(props: {
                     }
                     value={
                       multi()
-                        ? (customText[field().key] ?? "")
-                        : typeof state[field().key] === "string"
-                          ? (state[field().key] as string)
+                        ? (formState.custom[field().key] ?? "")
+                        : typeof formState.values[field().key] === "string"
+                          ? (formState.values[field().key] as string)
                           : ""
                     }
                     onValueChange={(v) =>
-                      multi()
-                        ? setCustomText((d) => {
-                            d[field().key] = v;
-                          })
-                        : setState((d) => {
-                            d[field().key] = v;
-                          })
+                      setFormState((d) => {
+                        if (multi()) d.custom[field().key] = v;
+                        else d.values[field().key] = v;
+                      })
                     }
                   />
                 </Show>
@@ -218,9 +282,11 @@ export function PersonalCodingFormCard(props: {
         >
           {t("desktop.formSkip")}
         </Button>
-        <Button type="submit" variant="primary" size="xs" disabled={props.submitting || !valid()}>
-          {t(props.submitting ? "common.saving" : "common.continue")}
-        </Button>
+        <Show when={!singleQuickField() || Boolean(singleQuickField()?.custom)}>
+          <Button type="submit" variant="primary" size="xs" disabled={props.submitting || !valid()}>
+            {t(props.submitting ? "common.saving" : "common.continue")}
+          </Button>
+        </Show>
       </div>
     </form>
   );

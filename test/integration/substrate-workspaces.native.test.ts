@@ -218,11 +218,11 @@ test("fresh Workspace through authenticated KabiroApplication: native provisioni
       90_000,
     );
 
-    expect((await app.runtimeController.pause(attemptID))?.state).toBe("paused");
+    expect((await app.services.runtime.pause(attemptID))?.state).toBe("paused");
     expect(
       z.object({ id: z.uuid() }).parse(await callFn("startPersonalWorkspace", projectID)).id,
     ).toBe(attemptID);
-    expect((await app.runtimeController.stop(attemptID))?.state).toBe("stopped");
+    expect((await app.services.runtime.stop(attemptID))?.state).toBe("stopped");
     await expect(
       editor("GetActor", { actor: { atespace, name: `runtime-${attemptID.replaceAll("-", "")}` } }),
     ).rejects.toBeInstanceOf(SubstrateRPCError);

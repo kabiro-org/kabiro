@@ -5,7 +5,6 @@ import {
   isPlainUrl,
   jsonValueSchema,
   nonEmpty,
-  nonNegInt,
   posInt,
   resolveScopedChoice,
   trimmed,
@@ -124,10 +123,9 @@ export const canEditLibraryEntry = (
       ? access.canManageSystem
       : access.canManageProject;
 
-const choiceState = z.enum(["inherit", "enable", "disable", "required"]);
+const choiceState = z.enum(["inherit", "enable", "disable"]);
 const librarySaveBase = {
   libraryId: z.uuid(),
-  expectedRevision: nonNegInt,
   scope: skillScopeInput,
   projectId: z.uuid().optional(),
 };
@@ -176,7 +174,7 @@ export function librarySkillAssignments(
     if (!choice || choice.state === "disable") return [];
     if (!entry.current.content.roles.includes(role))
       throw new Error("An enabled skill version is unavailable");
-    return [{ id: entry.id, required: choice.state === "required" }];
+    return [entry.id];
   });
   if (assignments.length > 16) throw new Error("At most 16 skills can be enabled per role");
   return assignments;
@@ -275,14 +273,9 @@ export const mcpSaveContent = mcpDefinition.refine((d) => publicMCPHost(d.endpoi
   message: "Use a public HTTPS endpoint on port 443, not a local or private network address",
 });
 export const mcpSaveInput = z.strictObject({ ...librarySaveBase, content: mcpSaveContent });
-export const mcpChoiceInput = z.strictObject({
-  ...libraryChoiceBase,
-  expectedVersion: nonNegInt,
-});
+export const mcpChoiceInput = z.strictObject({ ...libraryChoiceBase });
 
-export type MCPChoice = Omit<z.infer<typeof mcpChoiceInput>, "expectedVersion" | "projectId"> & {
-  version: number;
-};
+export type MCPChoice = Omit<z.infer<typeof mcpChoiceInput>, "projectId">;
 export type MCPLibraryEntry = LibraryEntryBase & {
   current: z.infer<typeof mcpRevision>;
   connection: {
@@ -319,7 +312,6 @@ export type MCPAssignment = {
   connectionId: string;
   name: string;
   tools: MCPTool[];
-  required: boolean;
 };
 
 export const recommendedMCPs: MCPDefinition[] = [

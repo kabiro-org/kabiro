@@ -1,10 +1,11 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { eq } from "drizzle-orm";
+import { workspace } from "#db/schema";
 import { hashConnectorToken } from "#domain/runtime";
 import { authorizeRuntimeSourceIn, scopeAppCookies } from "../../coding/runtime/api";
 import { runtimeDocumentRequest } from "../../coding/runtime/demand";
 import {
-  appRequestFailureResponse,
   previewAttachmentFailure,
   previewBridgeResponse,
   scopeRuntimeEmbedding,
@@ -26,7 +27,7 @@ import {
   wrapProtocolHandler,
 } from "./http";
 
-type AuthSession = NonNullable<Awaited<ReturnType<KabiroApplication["requireSession"]>>>;
+type AuthSession = NonNullable<Awaited<ReturnType<KabiroApplication["kabiroAuth"]["session"]>>>;
 
 export const RUNTIME_ROUTE_RE =
   /^\/runtime\/([0-9a-f-]+)\/(?:(app)|preview\/(app(?:-[a-z][a-z0-9-]{0,26})?))(\/.*)?$/;
@@ -44,21 +45,32 @@ const redirect = (location: string) =>
     headers: { location, "cache-control": "private, no-store", "referrer-policy": "no-referrer" },
   });
 
+export async function isRuntimeReady(
+  database: KabiroApplication["database"],
+  attemptID: string,
+): Promise<boolean> {
+  const [ws] = await database.db
+    .select({ state: workspace.state })
+    .from(workspace)
+    .where(eq(workspace.id, attemptID));
+  return ws?.state === "ready";
+}
+
 async function handleRuntimeAccess(
-  services: KabiroApplication,
+  app: KabiroApplication,
   session: AuthSession,
   url: URL,
 ): Promise<Response> {
   const path = url.searchParams.get("path");
   const [, attemptID, route, previewChannel] = path?.match(RUNTIME_ACCESS_RE) ?? [];
   if (!path || !attemptID || !route) return json({ error: "Runtime path is invalid" }, 400);
-  const projectID = await requireRuntimeIn(services.database.db, session.user.id, attemptID, "app");
-  if (!(await services.demandRuntime(attemptID, session.user.id)))
+  const projectID = await requireRuntimeIn(app.database.db, session.user.id, attemptID, "app");
+  if (!(await app.demandRuntime(attemptID, session.user.id)))
     return json({ error: "Runtime is not ready" }, 409);
-  if (previewChannel && !services.runtimeHub.hasAppChannel(attemptID, previewChannel))
+  if (previewChannel && !app.runtimeHub.hasAppChannel(attemptID, previewChannel))
     return json({ error: "Declared App is not available" }, 404);
   const appChannel = previewChannel ?? "app";
-  const token = await services.runtimeAccess.issue({
+  const token = await app.runtimeAccess.issue({
     attemptID,
     authorizedProjectID: projectID,
     channel: "app",
@@ -68,77 +80,78 @@ async function handleRuntimeAccess(
     expires: Date.now() + 8 * 60 * 60 * 1_000,
     mode: url.searchParams.get("embed") === "1" ? "embedded" : "top-level",
   });
-  const dest = new URL(path, services.kabiroOrigin);
-  dest.host = new URL(appRuntimeOrigin(services.kabiroOrigin, attemptID, appChannel)).host;
+  const dest = new URL(path, app.kabiroOrigin);
+  dest.host = new URL(appRuntimeOrigin(app.kabiroOrigin, attemptID, appChannel)).host;
   dest.pathname = dest.pathname.slice(`/runtime/${attemptID}/${route}`.length) || "/";
   dest.searchParams.set("kabiro-grant", token);
   return redirect(dest.toString());
 }
 
-function createApiProtocol(services: KabiroApplication) {
-  const prefixes: ReadonlyArray<
-    readonly [string, ((req: Request, uid: string) => Promise<Response | undefined>) | undefined]
-  > = [
-    ["/api/changes/", services.reviewMediaRoutes],
-    ["/api/voice/", services.voiceRoutes],
-  ];
-
+function createApiProtocol(app: KabiroApplication) {
   async function dispatchAuthed(request: Request, url: URL, session: AuthSession) {
     const { pathname } = url;
     const uid = session.user.id;
     if (pathname.startsWith("/api/attachments/"))
-      return (await services.attachmentRoutes(request, uid)) ?? new Response(null, { status: 404 });
+      return (await app.attachmentRoutes(request, uid)) ?? new Response(null, { status: 404 });
     if (pathname === "/api/events/invalidation")
-      return services.readInvalidationRoutes?.(request, uid);
-    if (pathname === "/api/mcp/oauth/callback") return services.mcpOAuthCallback(request, uid);
+      return app.readInvalidationHub?.handleRoute(request, uid);
+    if (pathname === "/api/mcp/oauth/callback") return app.mcpOAuthCallback(request, uid);
     if (request.method === "GET" && pathname === "/api/runtime-access")
-      return handleRuntimeAccess(services, session, url);
-    if (pathname.startsWith("/api/workspaces/")) {
-      const source = await services.sourceProtocol(request, uid);
-      if (source) return source;
-      return services.developerIDERuntime.route(pathname, request, {
-        userID: uid,
-        sessionID: session.session.id,
-      });
-    }
-    for (const [prefix, handler] of prefixes)
-      if (pathname.startsWith(prefix)) return handler?.(request, uid);
+      return handleRuntimeAccess(app, session, url);
+    if (pathname.startsWith("/api/workspaces/"))
+      return (
+        (await app.sourceProtocol(request, uid)) ??
+        app.developerIDERuntime.route(pathname, request, uid)
+      );
+    if (pathname.startsWith("/api/changes/")) return app.reviewMediaRoutes(request, uid);
+    if (pathname.startsWith("/api/voice/")) return app.voiceRoutes(request, uid);
     return undefined;
   }
 
-  return wrapProtocolHandler(services.kabiroOrigin, async (request, url) => {
+  return wrapProtocolHandler(app.kabiroOrigin, async (request, url) => {
     const { pathname } = url;
     if (!pathname.startsWith("/api/")) return json({ error: "Not found" }, 404);
-    const isMutation = !READ_ONLY.has(request.method);
     const sourceEvent = pathname.match(WIKI_EVENT_RE);
-    if (sourceEvent?.[1]) return services.wikiSourceUpdates.receive(request, sourceEvent[1]);
-    if (pathname.startsWith("/api/auth/")) return services.kabiroAuth.handler(request);
-    if (pathname === "/api/mcp") return services.externalMCP(request);
-    if (isMutation) {
-      const badOrigin = requireKabiroOrigin(request, services.kabiroOrigin);
+    if (sourceEvent?.[1]) return app.wikiSourceUpdates.receive(request, sourceEvent[1]);
+    if (pathname.startsWith("/api/auth/")) return app.kabiroAuth.handler(request);
+    if (pathname === "/api/mcp") return app.externalMCP(request);
+    if (!READ_ONLY.has(request.method)) {
+      const badOrigin = requireKabiroOrigin(request, app.kabiroOrigin);
       if (badOrigin) return badOrigin;
     }
-    const session = await services.requireSession(request);
+    const session = await app.kabiroAuth.session(request);
     if (!session) return json({ error: "Authentication required" }, 401);
     return (await dispatchAuthed(request, url, session)) ?? json({ error: "Not found" }, 404);
   });
 }
 
-export function createInternalProtocol(services: KabiroApplication) {
+export function createInternalProtocol(app: KabiroApplication) {
   const {
     buildBrowserEndpoint,
     database,
     forgeConfig,
     kabiroOrigin,
     relayModel,
-    releaseController,
     runtimeBootstrapEndpoint,
     runtimeHub,
     substrateBrowsers,
-  } = services;
+  } = app;
+  const releaseController = app.services?.releases;
+  const workspaceSSHGateway = app.services?.sshGateway;
+
   const routes: ReadonlyArray<
     readonly [RegExp, (req: Request, m: RegExpMatchArray) => Promise<Response>]
   > = [
+    [
+      /^\/internal\/ssh-gateway\/authorize$/,
+      async (req) => {
+        if (!workspaceSSHGateway)
+          return json({ error: "Workspace SSH gateway is unavailable" }, 404);
+        if (req.method === "POST") return workspaceSSHGateway.authorize(req);
+        if (req.method === "DELETE") return workspaceSSHGateway.revoke(req);
+        return json({ error: "Method not allowed" }, 405);
+      },
+    ],
     [
       /^\/internal\/releases\/([0-9a-f-]{36})\/credentials$/,
       (req, m) =>
@@ -157,16 +170,16 @@ export function createInternalProtocol(services: KabiroApplication) {
         if (!body.ok || !body.value || typeof body.value !== "object")
           return json({ error: "Invalid payload" }, 400);
         const v = body.value as Record<string, unknown>;
-        const attemptID = typeof v["runtimeAttemptId"] === "string" ? v["runtimeAttemptId"] : "";
-        const actorUID = typeof v["actorUid"] === "string" ? v["actorUid"] : undefined;
-        const listenURL =
-          typeof v["listenUrl"] === "string" && v["listenUrl"] ? v["listenUrl"] : undefined;
         const ok = await runtimeHub.registerReady(
           {
-            attemptID,
+            attemptID: typeof v["runtimeAttemptId"] === "string" ? v["runtimeAttemptId"] : "",
             token,
-            ...(actorUID ? { actorUID } : {}),
-            ...(listenURL ? { listenURL } : {}),
+            ...(typeof v["actorUid"] === "string" && v["actorUid"]
+              ? { actorUID: v["actorUid"] }
+              : {}),
+            ...(typeof v["listenUrl"] === "string" && v["listenUrl"]
+              ? { listenURL: v["listenUrl"] }
+              : {}),
           },
           hashConnectorToken,
         );
@@ -175,15 +188,13 @@ export function createInternalProtocol(services: KabiroApplication) {
     ],
     [
       /^\/internal\/browser-app\/([0-9a-f-]{36})\/([a-z][a-z0-9-]{0,31})(\/.*)?$/,
-      (req, m) => {
-        const u = new URL(req.url);
-        return substrateBrowsers.proxyApp(
+      (req, m) =>
+        substrateBrowsers.proxyApp(
           req,
           m[1] as string,
           m[2] as string,
-          `${m[3] || "/"}${u.search}`,
-        );
-      },
+          `${m[3] || "/"}${new URL(req.url).search}`,
+        ),
     ],
     [
       /^\/internal\/build-browser\/([0-9a-f-]+)\/([0-9a-f-]+)$/,
@@ -197,30 +208,24 @@ export function createInternalProtocol(services: KabiroApplication) {
       /^\/internal\/(personal-git|runtime-source)\/([a-z0-9-]+)\/([0-9a-f]{64})(\/.*)?$/,
       async (req, m) => {
         const [, kind, id, cap] = m as [string, "personal-git" | "runtime-source", string, string];
-        if (kind === "personal-git") {
-          if (!UUID_RE.test(id) || !validRuntimeSourceCapability(`personal-git:${id}`, cap))
-            return notFound();
-          const target = await personalGitRepository(database, id);
-          return target
-            ? serveRuntimeRepository(
-                req,
-                target.repository,
-                `/internal/personal-git/${id}/${cap}`,
-                { allowPush: target.allowPush, ...(forgeConfig ? { forgeConfig } : {}) },
-              )
-            : notFound();
-        }
-        if (!validRuntimeSourceCapability(id, cap)) return notFound();
-        const repoUrl = await database.db
-          .transaction((tx) => authorizeRuntimeSourceIn(tx, id))
-          .catch(() => null);
-        return repoUrl
-          ? serveRuntimeRepository(
-              req,
-              repoUrl,
-              `/internal/runtime-source/${id}/${cap}`,
-              forgeConfig ? { forgeConfig } : undefined,
-            )
+        const capKey = kind === "personal-git" ? `personal-git:${id}` : id;
+        if (
+          (kind === "personal-git" && !UUID_RE.test(id)) ||
+          !validRuntimeSourceCapability(capKey, cap)
+        )
+          return notFound();
+        const target =
+          kind === "personal-git"
+            ? await personalGitRepository(database, id)
+            : await database.db
+                .transaction((tx) => authorizeRuntimeSourceIn(tx, id))
+                .then((repository) => (repository ? { repository, allowPush: false } : null))
+                .catch(() => null);
+        return target
+          ? serveRuntimeRepository(req, target.repository, `/internal/${kind}/${id}/${cap}`, {
+              ...(target.allowPush ? { allowPush: true } : {}),
+              ...(forgeConfig ? { forgeConfig } : {}),
+            })
           : notFound();
       },
     ],
@@ -236,13 +241,18 @@ export function createInternalProtocol(services: KabiroApplication) {
   });
 }
 
-function createRuntimeProtocol(services: KabiroApplication) {
-  const { demandRuntime, kabiroOrigin, runtimeAccess, runtimeHub, runtimeReady } = services;
+function createRuntimeProtocol(app: KabiroApplication) {
+  const { database, demandRuntime, kabiroOrigin, runtimeAccess, runtimeHub } = app;
   const hubReady = (id: string) => runtimeHub.ready(id) && runtimeHub.use(id);
-  const appAccessRequired = (req: Request, url: URL) => {
+  const ensureReady = async (req: Request, id: string, token: string) =>
+    hubReady(id) ||
+    (runtimeDocumentRequest(req) && (await demandRuntime(id, await runtimeAccess.user(token)))) ||
+    (await isRuntimeReady(database, id));
+
+  const requireAppAccess = (request: Request, url: URL) => {
     if (
-      runtimeDocumentRequest(req) &&
-      req.headers.get("sec-fetch-dest") === "document" &&
+      runtimeDocumentRequest(request) &&
+      request.headers.get("sec-fetch-dest") === "document" &&
       !url.searchParams.has("kabiro-grant")
     ) {
       const access = new URL("/api/runtime-access", kabiroOrigin);
@@ -251,12 +261,8 @@ function createRuntimeProtocol(services: KabiroApplication) {
     }
     return json({ error: "Runtime access required" }, 401);
   };
-  const ensureReady = async (req: Request, id: string, token: string) =>
-    hubReady(id) ||
-    (runtimeDocumentRequest(req) && (await demandRuntime(id, await runtimeAccess.user(token)))) ||
-    (await runtimeReady(id));
 
-  async function forwardToRuntime(
+  async function forwardApp(
     request: Request,
     url: URL,
     t: {
@@ -304,14 +310,14 @@ function createRuntimeProtocol(services: KabiroApplication) {
     const redeemed = await runtimeAccess.redeem(url, id, "app", scoped ? "/" : `${base}/`, ch);
     if (redeemed) return redeemed;
     const token = await runtimeAccess.authorize(request, id, "app", ch);
-    if (!token) return appAccessRequired(request, url);
+    if (!token) return requireAppAccess(request, url);
     if (suffix === "/__kabiro/activity" && request.method === "POST")
       return handleActivity(request, url, id, token);
     if (!(await ensureReady(request, id, token)))
       return json({ error: "Runtime is not ready" }, 409);
     if (previewCh && !runtimeHub.hasAppChannel(id, ch))
       return json({ error: "Declared App is not available" }, 404);
-    return forwardToRuntime(request, url, { id, ch, suffix, base, token, scoped });
+    return forwardApp(request, url, { id, ch, suffix, base, token, scoped });
   }
 
   return wrapProtocolHandler(
@@ -321,11 +327,7 @@ function createRuntimeProtocol(services: KabiroApplication) {
       return match ? handleApp(request, url, match) : notFound();
     },
     (request, cause) =>
-      previewAttachmentFailure(
-        request,
-        kabiroOrigin,
-        protocolFailure(request, cause, appRequestFailureResponse),
-      ),
+      previewAttachmentFailure(request, kabiroOrigin, protocolFailure(request, cause)),
   );
 }
 

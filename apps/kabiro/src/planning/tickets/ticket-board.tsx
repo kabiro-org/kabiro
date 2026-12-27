@@ -15,6 +15,7 @@ import type { Epic } from "../projects/contracts";
 import type { Ticket } from "./contracts";
 import { type EpicEdit, EpicEditor } from "./epic-controls";
 
+const BOARD_CARD_MIME = "application/x-kabiro-board-card";
 const CARD_BASE =
   "ticket-card glass-card m-0 mb-2 grid w-full gap-1.5 px-3 py-2.5 text-left text-ink transition-[translate,scale,color,border-color,background,box-shadow,opacity] duration-[var(--duration-fast)] ease-standard hover:border-line-accent hover:bg-[var(--material-board-card-hover)] hover:shadow-card-hover active:scale-[0.985] focus-within:border-line-accent data-[dragging=true]:scale-[0.985] data-[dragging=true]:opacity-55 data-[needs-you=true]:border-[color-mix(in_srgb,var(--color-warning)_44%,var(--glass-border))]";
 const CARD_SELECTED =
@@ -31,11 +32,8 @@ const STATUS_KEYS: Readonly<Record<TicketBoardStatusCode, TranslationKey>> = {
   cancelled: "common.cancelled",
   completed: "tickets.statusCompleted",
   delivering: "common.publishing",
-  cancelling: "tickets.statusCancelling",
   "review-needs-attention": "tickets.statusReviewNeedsAttention",
-  "preparing-review": "tickets.statusPreparingReview",
   "independent-review": "tickets.statusIndependentReview",
-  "change-starting": "tickets.statusChangeStarting",
   "change-failed": "tickets.statusChangeFailed",
   implementation: "common.building",
   "implementation-paused": "tickets.statusImplementationPaused",
@@ -53,15 +51,6 @@ export const localizeBoardStatus = (status: string): string => {
   const k = STATUS_KEYS[status as TicketBoardStatusCode];
   return k ? t(k) : status;
 };
-
-const needsYouCta = (item: InboxItem) =>
-  t(
-    item.target === "review" || item.target === "ticket"
-      ? "common.ctaReview"
-      : item.target === "coding"
-        ? "common.ctaCheckBuild"
-        : "common.ctaReply",
-  );
 
 type TicketBoardProps = {
   tickets: readonly Ticket[];
@@ -103,7 +92,6 @@ export function TicketBoardContents(props: TicketBoardProps) {
   let board: HTMLDivElement | undefined;
   let historyEl: HTMLDivElement | undefined;
 
-  const BOARD_CARD_MIME = "application/x-kabiro-board-card";
   const canDragTicket = (tk: Ticket) =>
     Boolean(
       props.onMoveToStage &&
@@ -232,7 +220,15 @@ export function TicketBoardContents(props: TicketBoardProps) {
               {(item) => (
                 <span class="ticket-needs-you-badge inline-flex flex-none items-center gap-1 whitespace-nowrap rounded-pill bg-warning-soft px-1.5 py-0.5 text-xs font-semibold text-warning">
                   <span class="size-1.5 rounded-full bg-warning" aria-hidden="true" />
-                  <span>{needsYouCta(item())}</span>
+                  <span>
+                    {t(
+                      item().target === "review" || item().target === "ticket"
+                        ? "common.ctaReview"
+                        : item().target === "coding"
+                          ? "common.ctaCheckBuild"
+                          : "common.ctaReply",
+                    )}
+                  </span>
                 </span>
               )}
             </Show>
@@ -394,9 +390,11 @@ export function TicketBoardContents(props: TicketBoardProps) {
                     if (hoverStage() !== stage.id) setHoverStage(stage.id);
                   }}
                   onDragLeave={(e) => {
-                    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-                      if (hoverStage() === stage.id) setHoverStage(undefined);
-                    }
+                    if (
+                      !e.currentTarget.contains(e.relatedTarget as Node | null) &&
+                      hoverStage() === stage.id
+                    )
+                      setHoverStage(undefined);
                   }}
                   onDrop={(e) => {
                     const tk = draggingTicket();
@@ -446,26 +444,19 @@ export function TicketBoardContents(props: TicketBoardProps) {
                         g.kind === "epic" ? `epic:${g.epic.id}` : `ticket:${g.ticket.id}`
                       }
                     >
-                      {(group) =>
-                        untrack(group).kind === "epic" ? (
+                      {(group) => {
+                        const g = untrack(group);
+                        return g.kind === "epic" ? (
                           <EpicCard
-                            epic={
-                              (group() as Extract<ReturnType<typeof group>, { kind: "epic" }>).epic
-                            }
-                            tickets={
-                              (group() as Extract<ReturnType<typeof group>, { kind: "epic" }>)
-                                .tickets
-                            }
+                            epic={(group() as Extract<typeof g, { kind: "epic" }>).epic}
+                            tickets={(group() as Extract<typeof g, { kind: "epic" }>).tickets}
                           />
                         ) : (
                           <TicketCard
-                            ticket={
-                              (group() as Extract<ReturnType<typeof group>, { kind: "ticket" }>)
-                                .ticket
-                            }
+                            ticket={(group() as Extract<typeof g, { kind: "ticket" }>).ticket}
                           />
-                        )
-                      }
+                        );
+                      }}
                     </For>
                     <Show when={stage.id === "ideas"}>
                       <For each={emptyRoots()} keyed={(e) => e.id}>

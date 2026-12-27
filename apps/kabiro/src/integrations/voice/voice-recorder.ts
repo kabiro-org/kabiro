@@ -24,8 +24,7 @@ type VoiceServerStatus = {
   maxSeconds: number;
 };
 
-const DEFAULT_MAX_SECONDS = 180;
-const DEFAULT_MAX_BYTES = 10 * 1024 * 1024;
+const [DEFAULT_MAX_SECONDS, DEFAULT_MAX_BYTES] = [180, 10 * 1024 * 1024];
 const OFFLINE: VoiceServerStatus = {
   available: false,
   mode: "none",
@@ -43,26 +42,32 @@ const MIC_ERR: Record<string, string> = {
   NotAllowedError: "voice.errPermissionDenied",
   NotFoundError: "voice.errNoMicrophone",
 };
+const PREFERRED_MIME = [
+  "audio/webm;codecs=opus",
+  "audio/webm",
+  "audio/mp4",
+  "audio/ogg;codecs=opus",
+];
 
 let cachedStatus: Promise<VoiceServerStatus> | undefined;
-
 function fetchVoiceServerStatus(): Promise<VoiceServerStatus> {
   if (typeof window === "undefined") return Promise.resolve(OFFLINE);
-  cachedStatus ??= fetch("/api/voice/status", { credentials: "same-origin", cache: "no-store" })
-    .then(async (res) => {
-      if (!res.ok) throw new Error("Voice status unavailable");
-      const d = (await res.json()) as Partial<VoiceServerStatus>;
-      return {
-        available: Boolean(d.available),
-        mode: d.mode === "cluster" || d.mode === "external" ? d.mode : ("none" as const),
-        maxBytes: typeof d.maxBytes === "number" ? d.maxBytes : DEFAULT_MAX_BYTES,
-        maxSeconds: typeof d.maxSeconds === "number" ? d.maxSeconds : DEFAULT_MAX_SECONDS,
-      };
-    })
-    .catch(() => {
-      cachedStatus = undefined;
-      return OFFLINE;
-    });
+  if (!cachedStatus)
+    cachedStatus = fetch("/api/voice/status", { credentials: "same-origin", cache: "no-store" })
+      .then(async (res) => {
+        if (!res.ok) throw new Error("Voice status unavailable");
+        const d = (await res.json()) as Partial<VoiceServerStatus>;
+        return {
+          available: Boolean(d.available),
+          mode: d.mode === "cluster" || d.mode === "external" ? d.mode : ("none" as const),
+          maxBytes: typeof d.maxBytes === "number" ? d.maxBytes : DEFAULT_MAX_BYTES,
+          maxSeconds: typeof d.maxSeconds === "number" ? d.maxSeconds : DEFAULT_MAX_SECONDS,
+        };
+      })
+      .catch(() => {
+        cachedStatus = undefined;
+        return OFFLINE;
+      });
   return cachedStatus;
 }
 
@@ -109,7 +114,12 @@ export function useVoiceDictation(opts: {
     clearTimeout(noticeTimer);
     noticeTimer = setTimeout(() => setNotice(""), 5_000);
   };
-
+  const stopAudio = () => {
+    clearTimeout(maxTimer);
+    maxTimer = undefined;
+    for (const tr of stream?.getTracks() ?? []) tr.stop();
+    stream = undefined;
+  };
   const setPhase = (next: "idle" | "recording" | "transcribing") => {
     const prevActive = phase() !== "idle";
     stopEsc?.();
@@ -130,14 +140,6 @@ export function useVoiceDictation(opts: {
     setPhaseRaw(next);
     if (prevActive !== (next !== "idle")) opts.onStateChange?.(next !== "idle");
   };
-
-  const stopAudio = () => {
-    clearTimeout(maxTimer);
-    maxTimer = undefined;
-    for (const tr of stream?.getTracks() ?? []) tr.stop();
-    stream = undefined;
-  };
-
   const resetToIdle = (msg?: string) => {
     stopAudio();
     emitInterim("");
@@ -153,8 +155,7 @@ export function useVoiceDictation(opts: {
       const form = new FormData();
       const ext = blob.type.includes("mp4") ? "m4a" : blob.type.includes("ogg") ? "ogg" : "webm";
       form.append("file", blob, `dictation.${ext}`);
-      const hint = opts.contextHint();
-      if (hint) form.append("prompt", hint);
+      if (opts.contextHint()) form.append("prompt", opts.contextHint() as string);
       const res = await fetch("/api/voice/transcribe", {
         method: "POST",
         credentials: "same-origin",
@@ -285,9 +286,7 @@ export function useVoiceDictation(opts: {
         const mimeType =
           typeof MediaRecorder !== "undefined" &&
           typeof MediaRecorder.isTypeSupported === "function"
-            ? (["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"].find(
-                (c) => MediaRecorder.isTypeSupported(c),
-              ) ?? "")
+            ? (PREFERRED_MIME.find((c) => MediaRecorder.isTypeSupported(c)) ?? "")
             : "audio/webm";
         const rec = new MediaRecorder(s, {
           audioBitsPerSecond: 24_000,
@@ -328,9 +327,7 @@ export function useVoiceDictation(opts: {
         typeof MediaRecorder !== "undefined" &&
         Boolean(navigator.mediaDevices?.getUserMedia),
     });
-    void fetchVoiceServerStatus().then((status) => {
-      if (active) setServerStatus(status);
-    });
+    void fetchVoiceServerStatus().then((status) => active && setServerStatus(status));
     return () => {
       active = false;
       clearTimeout(noticeTimer);

@@ -2,21 +2,22 @@ import type { VirtualAnchor } from "@ui-sdk/core";
 import { Tooltip, TooltipContent } from "@ui-sdk/solid/tooltip";
 import { createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
 
+type Side = "top" | "bottom" | "right" | "left";
 type ActiveTooltip = {
   readonly element: HTMLElement;
   readonly anchor: HTMLElement | VirtualAnchor;
   readonly pointer: boolean;
-  readonly side: "top" | "bottom" | "right" | "left";
+  readonly side: Side;
   readonly text: string;
   readonly shortcuts: readonly string[];
   readonly instant: boolean;
 };
 
-const tipTarget = (node: EventTarget | null): HTMLElement | null => {
+const SIDES = new Set<Side>(["top", "bottom", "left", "right"]);
+const tipTarget = (node: EventTarget | null) => {
   const el = node instanceof Element ? node.closest<HTMLElement>("[data-tip]") : null;
   return el?.getAttribute("data-tip")?.trim() ? el : null;
 };
-
 const pointerAnchor = (el: HTMLElement, y?: number): VirtualAnchor => ({
   getBoundingClientRect() {
     const r = el.getBoundingClientRect();
@@ -28,8 +29,7 @@ const pointerAnchor = (el: HTMLElement, y?: number): VirtualAnchor => ({
     };
   },
 });
-
-const toggleId = (el: HTMLElement | null, id: string, add: boolean) => {
+const setDescribed = (el: HTMLElement | null, id: string, add: boolean) => {
   if (!el) return;
   const ids = (el.getAttribute("aria-describedby") ?? "").split(/\s+/).filter((v) => v && v !== id);
   if (add) ids.push(id);
@@ -47,17 +47,15 @@ export function SmartTooltipHost() {
     { top: 0, left: 0 },
     0,
   ];
-
   const describe = (el: HTMLElement | null) => {
     if (describedEl === el) return;
-    toggleId(describedEl, tooltipId, false);
+    setDescribed(describedEl, tooltipId, false);
     describedEl = el;
-    toggleId(el, tooltipId, true);
+    setDescribed(el, tooltipId, true);
   };
   const clear = () => {
     clearTimeout(timer);
-    timer = undefined;
-    pending = null;
+    [timer, pending] = [undefined, null];
   };
   const hide = (keepWarm = false) => {
     clear();
@@ -71,14 +69,11 @@ export function SmartTooltipHost() {
     const rect = text ? element.getBoundingClientRect() : undefined;
     if (!text || !rect || (!rect.width && !rect.height)) return hide();
     const pointer = element.getAttribute("data-tip-anchor") === "pointer";
-    const explicitSide = element.getAttribute("data-tip-side");
+    const explicit = element.getAttribute("data-tip-side") as Side | null;
     const onLeftRail = Boolean(element.closest(".top-dock-bar")) && window.innerWidth > 640;
-    const side =
-      explicitSide === "top" ||
-      explicitSide === "bottom" ||
-      explicitSide === "left" ||
-      explicitSide === "right"
-        ? explicitSide
+    const side: Side =
+      explicit && SIDES.has(explicit)
+        ? explicit
         : onLeftRail
           ? "right"
           : pointer
@@ -157,9 +152,7 @@ export function SmartTooltipHost() {
     on("pointerdown", dismiss);
     on("focusin", (e) => {
       const target = tipTarget(e.target);
-      try {
-        if (target?.matches(":focus-visible")) scheduleShow(target);
-      } catch {}
+      if (target?.matches(":focus-visible")) scheduleShow(target);
     });
     on("focusout", () => (active() || pending) && hide());
     on("keydown", (e) => e.key === "Escape" && dismiss());
@@ -175,8 +168,8 @@ export function SmartTooltipHost() {
       },
       cap,
     );
-    window.addEventListener("resize", dismiss, { signal: ac.signal });
-    window.addEventListener("blur", dismiss, { signal: ac.signal });
+    for (const ev of ["resize", "blur"] as const)
+      window.addEventListener(ev, dismiss, { signal: ac.signal });
     return () => {
       ac.abort();
       clear();

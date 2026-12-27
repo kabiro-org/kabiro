@@ -44,7 +44,7 @@ async function serveLocalGitCgi(
       QUERY_STRING: search.slice(1),
       REQUEST_METHOD: request.method,
       CONTENT_TYPE: request.headers.get("content-type") ?? "",
-      CONTENT_LENGTH: body ? String(body.byteLength) : "0",
+      CONTENT_LENGTH: String(body?.byteLength ?? 0),
       REMOTE_USER: "kabiro-test",
     },
     stdin: body ? new Uint8Array(body) : "ignore",
@@ -85,12 +85,14 @@ export function startLocalForgeGitServer(
   const owner = options?.owner ?? process.env["KABIRO_FORGEJO_OWNER"] ?? "owned";
   const name = options?.name ?? "repository";
   const token = options?.token ?? process.env["KABIRO_FORGEJO_TOKEN"] ?? "test-forge-token";
+  const apiBase = `/api/v1/repos/${owner}/${name}`;
   const [gitPrefix, branchPrefix, contentPrefix, treePrefix] = [
     `/${owner}/${name}.git`,
-    `/api/v1/repos/${owner}/${name}/branches/`,
-    `/api/v1/repos/${owner}/${name}/contents/`,
-    `/api/v1/repos/${owner}/${name}/git/trees/`,
+    `${apiBase}/branches/`,
+    `${apiBase}/contents/`,
+    `${apiBase}/git/trees/`,
   ];
+  const git = (...args: string[]) => runGit(["-C", repoPath, ...args]);
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -98,47 +100,38 @@ export function startLocalForgeGitServer(
       const url = new URL(request.url);
       if (url.pathname.startsWith(branchPrefix)) {
         const branch = decodeURIComponent(url.pathname.slice(branchPrefix.length));
-        const { stdout, exitCode } = await runGit([
-          "-C",
-          repoPath,
-          "rev-parse",
-          "--verify",
-          `refs/heads/${branch}`,
-        ]);
+        const { stdout, exitCode } = await git("rev-parse", "--verify", `refs/heads/${branch}`);
         const sha = stdout.trim();
         return exitCode === 0 && /^[0-9a-f]{40,64}$/.test(sha)
           ? Response.json({ name: branch, commit: { id: sha } })
           : new Response(null, { status: 404 });
       }
       if (url.pathname.startsWith(treePrefix)) {
-        const { stdout, exitCode } = await runGit([
-          "-C",
-          repoPath,
+        const { stdout, exitCode } = await git(
           "ls-tree",
           "-r",
           "-l",
           decodeURIComponent(url.pathname.slice(treePrefix.length)),
-        ]);
+        );
         if (exitCode !== 0) return new Response(null, { status: 404 });
-        const tree = stdout
-          .split("\n")
-          .filter(Boolean)
-          .map((line) => {
-            const [meta = "", path = ""] = line.split("\t");
-            const [, type = "blob", sha = "", size = "0"] = meta.trim().split(/\s+/);
-            return { path, type, sha, size: Number(size) || 0 };
-          });
-        return Response.json({ tree, truncated: false });
+        return Response.json({
+          tree: stdout
+            .split("\n")
+            .filter(Boolean)
+            .map((line) => {
+              const [meta = "", path = ""] = line.split("\t");
+              const [, type = "blob", sha = "", size = "0"] = meta.trim().split(/\s+/);
+              return { path, type, sha, size: Number(size) || 0 };
+            }),
+          truncated: false,
+        });
       }
       if (url.pathname.startsWith(contentPrefix)) {
         const path = decodeURIComponent(url.pathname.slice(contentPrefix.length));
         const ref = url.searchParams.get("ref") ?? "HEAD";
-        if (
-          (await runGit(["-C", repoPath, "rev-parse", "--verify", `${ref}^{commit}`])).exitCode !==
-          0
-        )
+        if ((await git("rev-parse", "--verify", `${ref}^{commit}`)).exitCode !== 0)
           return new Response("Revision unavailable", { status: 422 });
-        const { stdout, exitCode } = await runGit(["-C", repoPath, "show", `${ref}:${path}`]);
+        const { stdout, exitCode } = await git("show", `${ref}:${path}`);
         if (exitCode !== 0) return new Response(null, { status: 404 });
         options?.onFileRead?.(path, stdout);
         return Response.json({
@@ -158,8 +151,6 @@ export function startLocalForgeGitServer(
     },
   });
   const [apiURL, publicURL] = [`${server.url.origin}/api/v1/`, server.url.origin];
-  const repositoryURL = `${publicURL}/${owner}/${name}.git`;
-  const forgeConfig = { apiURL, publicURL, owner, token };
   const restoreEnv =
     options?.bindEnv !== false
       ? applyEnv({
@@ -176,8 +167,8 @@ export function startLocalForgeGitServer(
     publicURL,
     owner,
     token,
-    repositoryURL,
-    forgeConfig,
+    repositoryURL: `${publicURL}/${owner}/${name}.git`,
+    forgeConfig: { apiURL, publicURL, owner, token },
     forge: createForgejoClient({ apiURL, token }),
     async close() {
       await server.stop(true);

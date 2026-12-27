@@ -94,8 +94,17 @@ test("Signals endpoint ingests OTLP traces and Monitoring webhooks into 3-tab Sy
   await expect(serviceNode).toBeVisible();
   await expect(page.locator('[data-system-node="datastore:postgres"]')).toBeVisible();
   await serviceNode.click();
-  await expect(page.getByRole("button", { name: "Edit with Coding Agent" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Discuss with Kabiro" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Draft Ticket" })).toBeVisible();
+  // Draft-First handoff: docks Companion + attaches service Context Chip + focuses composer without sending unsolicited inference
+  await page.getByRole("button", { name: "Discuss with Kabiro" }).click();
+  await expect(page.locator(".stage-pane-chat")).toBeVisible();
+  await expect(page.locator('.stage-pane-chat [data-context-kind="service"]')).toContainText(
+    "support-api",
+  );
+  await expect(page.locator('.stage-pane-chat textarea[name="message"]')).toBeFocused();
+  await expect(page.locator(".stage-pane-chat .agent-message")).toHaveCount(0);
+  await page.keyboard.press("ControlOrMeta+j");
 
   // 3. Releases tab shows OTLP observed live versions without cloud credentials
   const navAfterReload = page.getByRole("navigation", { name: "System studio navigation" });

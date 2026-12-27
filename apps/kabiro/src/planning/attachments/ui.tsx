@@ -28,8 +28,6 @@ import {
 } from "./mention-text";
 
 const DEFAULT_LIMITS: BootstrapAttachmentLimits = { ...defaultAttachmentLimits, configured: true };
-const DROP_CLASSES = ["outline-2", "outline-dashed", "outline-focus", "outline-offset-1"];
-
 const sha256Hex = async (bytes: ArrayBuffer) =>
   [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))]
     .map((v) => v.toString(16).padStart(2, "0"))
@@ -210,19 +208,13 @@ export function AttachmentPicker(props: {
   createChangeEffect(
     () => props.target?.() ?? rootEl,
     (bound) => {
-      const root = rootEl;
-      if (!root || !bound) return;
-      const host = root.closest("form, .rich-editor-host") ?? root;
-      const toggleDrag = (active: boolean) => {
-        for (const cls of DROP_CLASSES) host.classList.toggle(cls, active);
-        setDragging(active);
-      };
+      if (!bound) return;
       const onDrop = (e: DragEvent) => {
         const files = [...(e.dataTransfer?.files ?? [])];
         if (!files.length) return;
         e.preventDefault();
         e.stopPropagation();
-        toggleDrag(false);
+        setDragging(false);
         void upload(files);
       };
       const onPaste = (e: ClipboardEvent) => {
@@ -235,19 +227,19 @@ export function AttachmentPicker(props: {
       const onOver = (e: DragEvent) => {
         if (e.dataTransfer?.types.includes("Files")) {
           e.preventDefault();
-          toggleDrag(true);
+          setDragging(true);
         }
       };
       const onLeave = (e: DragEvent) => {
         if (!(e.relatedTarget instanceof Node) || !bound.contains(e.relatedTarget))
-          toggleDrag(false);
+          setDragging(false);
       };
       bound.addEventListener("drop", onDrop);
       bound.addEventListener("paste", onPaste);
       bound.addEventListener("dragover", onOver);
       bound.addEventListener("dragleave", onLeave);
       return () => {
-        host.classList.remove(...DROP_CLASSES);
+        setDragging(false);
         bound.removeEventListener("drop", onDrop);
         bound.removeEventListener("paste", onPaste);
         bound.removeEventListener("dragover", onOver);
@@ -258,23 +250,9 @@ export function AttachmentPicker(props: {
 
   onSettled(() => {
     props.ref?.({ choose });
-    const root = rootEl;
-    if (!root) return () => props.ref?.(undefined);
-    const form = root.closest("form");
-    const onSubmit = (e: Event) => {
-      if (!draft().busy) return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      drafts.update(identity(), { error: t("common.attachmentWaitBeforeSending") });
-    };
-    const onReset = () => drafts.clear(identity());
-    form?.addEventListener("submit", onSubmit, true);
-    form?.addEventListener("reset", onReset);
     return () => {
       disposed = true;
       props.ref?.(undefined);
-      form?.removeEventListener("submit", onSubmit, true);
-      form?.removeEventListener("reset", onReset);
     };
   });
 
@@ -286,7 +264,11 @@ export function AttachmentPicker(props: {
         props.compact
           ? "attachment-insert-compact py-2 has-[>input:only-child]:p-0"
           : "attachment-insert-strip p-0",
-        { "attachment-insert-drop": Boolean(dragging()) },
+        {
+          "attachment-insert-drop outline-2 outline-dashed outline-focus outline-offset-1": Boolean(
+            dragging(),
+          ),
+        },
       ]}
     >
       <input
@@ -413,7 +395,7 @@ export function TextareaAttachments(props: {
     <span class="attachment-composer block min-w-0 w-full basis-full" ref={root}>
       <AttachmentPicker
         textEntry={props.children}
-        target={() => root?.closest("form") ?? root}
+        target={() => root}
         disabled={props.disabled}
         draftId={props.draftId}
         scopeKey={props.scopeKey}

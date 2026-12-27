@@ -24,7 +24,6 @@ export const monitoringHook = kabiroSchema.table(
       .notNull()
       .references(() => project.id, { onDelete: "cascade" }),
     name: text("name").notNull(),
-    version: bigint("version", { mode: "number" }).default(1).notNull(),
     enabled: boolean("enabled").default(true).notNull(),
     secretDigest: text("secret_digest").notNull(),
     delegatedBy: uuid("delegated_by")

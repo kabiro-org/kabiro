@@ -30,24 +30,19 @@ async function ownedHost(env: Env, signal: AbortSignal) {
   };
   try {
     signal.throwIfAborted();
-    const [{ kabiroProcess }, { ownedPostgresServer }] = await Promise.all([
-      import("../../test/fixtures/kabiro-process"),
-      import("../../test/fixtures/postgres-server"),
-    ]);
-    signal.throwIfAborted();
+    const [{ kabiroProcess }, { ownedPostgresServer }, { seedProjectGraph, withEnv }] =
+      await Promise.all([
+        import("../../test/fixtures/kabiro-process"),
+        import("../../test/fixtures/postgres-server"),
+        import("../../test/fixtures/integration-helpers"),
+      ]);
     pg = await ownedPostgresServer();
     signal.throwIfAborted();
-    const prev = process.env;
-    try {
-      process.env = { ...env, KABIRO_TEST_POSTGRES: JSON.stringify(pg.identity) };
-      owned = await kabiroProcess({ enableLocalRuntime: true });
-    } finally {
-      process.env = prev;
-    }
+    owned = await withEnv({ ...env, KABIRO_TEST_POSTGRES: JSON.stringify(pg.identity) }, () =>
+      kabiroProcess({ enableLocalRuntime: true }),
+    );
     disposeChildren = ownClientProcesses(owned.processes, signal);
-    signal.throwIfAborted();
     await owned.start();
-    signal.throwIfAborted();
     const db = owned.connect();
     const email = `owned-${owned.id}@kabiro.local`;
     try {
@@ -55,14 +50,12 @@ async function ownedHost(env: Env, signal: AbortSignal) {
         { id: string }[]
       >`SELECT id FROM auth."user" WHERE email=${email}`;
       if (!admin) throw new Error("Owned browser administrator is unavailable");
-      signal.throwIfAborted();
-      const pid = crypto.randomUUID();
-      const repoURL = owned.forgeRepositoryURL ?? "https://example.invalid/owned-browser.git";
-      await db.client`INSERT INTO kabiro.project (id,slug,name,repository_url,default_branch,actor_template_path,created_by)
-        VALUES(${pid},'kabiro-starter','kabiro-starter',${repoURL},'main','.kabiro/actor-template.json',${admin.id})`;
-      signal.throwIfAborted();
-      await db.client`INSERT INTO kabiro.project_membership (project_id,user_id,role,manage_project,updated_by)
-        VALUES(${pid},${admin.id},'developer',true,${admin.id})`;
+      await seedProjectGraph(db.client, {
+        existingUserId: admin.id,
+        projectSlug: "kabiro-starter",
+        projectName: "kabiro-starter",
+        repositoryUrl: owned.forgeRepositoryURL ?? "https://example.invalid/owned-browser.git",
+      });
     } finally {
       await db.client.end({ timeout: 2 });
     }
@@ -85,8 +78,7 @@ async function ownedHost(env: Env, signal: AbortSignal) {
 if (import.meta.main) {
   await withSignalCancellation(
     async (signal) => {
-      const args = process.argv.slice(2);
-      const env = process.env;
+      const [args, env] = [process.argv.slice(2), process.env];
       const needsHost =
         !env["KABIRO_BROWSER_BASE_URL"] &&
         !args.some((a) => ["--list", "--help", "-h"].includes(a));
@@ -102,9 +94,7 @@ if (import.meta.main) {
           let host: Awaited<ReturnType<typeof ownedHost>> | undefined;
           try {
             disposeBuild = await prepareBrowserBuild(ownedEnv, undefined, signal);
-            signal.throwIfAborted();
             host = await ownedHost(ownedEnv, signal);
-            signal.throwIfAborted();
             code = await runPlaywright(
               args,
               {
@@ -113,9 +103,9 @@ if (import.meta.main) {
                 DATABASE_URL: host.databaseURL,
                 KABIRO_ADMIN_EMAIL: host.email,
                 KABIRO_ADMIN_PASSWORD: host.password,
-                ...(host.forgeRepositoryURL
-                  ? { KABIRO_BROWSER_FORGE_REPO_URL: host.forgeRepositoryURL }
-                  : {}),
+                ...(host.forgeRepositoryURL && {
+                  KABIRO_BROWSER_FORGE_REPO_URL: host.forgeRepositoryURL,
+                }),
               },
               signal,
             );

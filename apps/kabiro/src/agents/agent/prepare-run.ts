@@ -1,5 +1,4 @@
-import { and, desc, eq, inArray, isNull, ne, or, sql as query } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
+import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import type { DbExecutor } from "#db/client";
 import {
@@ -7,7 +6,6 @@ import {
   modelConnection as modelConnectionTable,
   ticket,
   ticketConversation,
-  ticketRevision,
   verification,
 } from "#db/schema";
 import {
@@ -33,7 +31,7 @@ import { createSkillController, nativeInputSkills, nativeSkillManifest } from ".
 import type { BuildIntent, Database, PreparedRun } from "./controller";
 
 export type BuildRunInput =
-  | { kind: "change-start"; codingReasoning?: CodingReasoning }
+  | { kind: "change-start"; codingReasoning?: CodingReasoning; text?: string }
   | { kind: "change-prompt"; commandId: string; text: string }
   | { kind: "change-repair"; commandId?: string; text: string };
 
@@ -54,12 +52,6 @@ const specSchema = z.object({
 const BUILD_REQUIRED = "Build requires an active Change and the latest approved Requirements";
 const PRESERVE_NOTICE =
   "Preserve existing human edits in this checkout. Inspect the diff before editing; do not discard unrelated work.";
-const techDesign = alias(ticketRevision, "tech_design");
-const techDesignJoin = () =>
-  and(
-    eq(techDesign.id, ticket.approvedTechnicalDesignRevisionId),
-    eq(techDesign.kind, "technical_design"),
-  );
 
 export function buildGoalInstructions(criteria: number) {
   if (!Number.isSafeInteger(criteria) || criteria < 1 || criteria > 100)
@@ -72,16 +64,9 @@ export function buildGoalInstructions(criteria: number) {
   ].join("\n");
 }
 
-const formatTechnicalDesign = (
-  content: string | null,
-  meta: typeof ticketRevision.$inferSelect.meta | null,
-) =>
+const formatTechnicalDesign = (content: string | null, sourceCommit: string | null) =>
   content
-    ? JSON.stringify({
-        sourceCommit: meta?.sourceCommit ?? null,
-        content: JSON.parse(content),
-        sources: meta?.citations ?? [],
-      })
+    ? JSON.stringify({ sourceCommit: sourceCommit ?? null, content: JSON.parse(content) })
     : null;
 
 function makePreparedRun(
@@ -175,20 +160,21 @@ async function loadAuthorizedBuildTicket(
       title: ticket.title,
       description: ticket.description,
       trashedAt: ticket.trashedAt,
-      reqId: ticket.approvedRequirementRevisionId,
+      currentContent: ticket.currentContent,
+      requirementApprovedAt: ticket.requirementApprovedAt,
+      technicalDesign: ticket.technicalDesign,
+      technicalDesignCommit: ticket.technicalDesignCommit,
       deliveryState: ticket.deliveryState,
       opencodeSessionId: ticket.opencodeSessionId,
-      tdContent: techDesign.canonicalContent,
-      tdMeta: techDesign.meta,
     })
     .from(ticket)
-    .leftJoin(techDesign, techDesignJoin())
     .where(eq(ticket.id, ticketID))
     .limit(1);
   if (
     !row ||
     row.trashedAt ||
-    !row.reqId ||
+    !row.requirementApprovedAt ||
+    !row.currentContent ||
     row.deliveryState === "delivered" ||
     row.deliveryState === "delivering"
   )
@@ -198,17 +184,24 @@ async function loadAuthorizedBuildTicket(
     userID,
     row.projectID,
   );
-  const [latestReq] = await tx
-    .select({ id: ticketRevision.id, canonicalContent: ticketRevision.canonicalContent })
-    .from(ticketRevision)
-    .where(and(eq(ticketRevision.ticketId, ticketID), eq(ticketRevision.kind, "requirement")))
-    .orderBy(desc(ticketRevision.ordinal))
-    .limit(1);
-  if (latestReq?.id !== row.reqId) throw new CommandError("conflict", BUILD_REQUIRED);
   const conversation = await ensureConversationIn(tx, row.projectID, ticketID, userID);
   if (conversation.mode !== "build") throw new CommandError("conflict", "Build mode is required");
   await requireDeliveredPrerequisites(tx, row.projectID, ticketID);
-  return { row, latestReq, conversation };
+  return { row, specification: row.currentContent, conversation };
+}
+
+function composeBuildUserPrompt(
+  input: BuildRunInput,
+  row: { title: string; description: string },
+  canonicalContent: string,
+): { userText: string | null; userPrompt: string } {
+  if (input.kind !== "change-start") return { userText: input.text, userPrompt: input.text };
+  const startGuidance = input.text?.trim() || null;
+  const base = `Implement the approved ticket: ${row.title}\n\n${row.description}\n\nApproved specification:\n${canonicalContent}\n\nWork only in the current checkout. Run local checks. Do not commit or push.`;
+  return {
+    userText: startGuidance,
+    userPrompt: startGuidance ? `${base}\n\nAdditional user guidance:\n${startGuidance}` : base,
+  };
 }
 
 export async function prepareBuildRunIn(
@@ -222,21 +215,15 @@ export async function prepareBuildRunIn(
   if (input.kind === "change-start")
     changeAgentStartInput.parse({
       codingReasoning: input.codingReasoning,
+      ...(input.text ? { text: input.text } : {}),
     });
-  else if (input.kind === "change-repair")
-    changeAgentRepairInput.parse({
-      text: input.text,
-    });
-  else
-    changeAgentPromptInput.parse({
-      commandId: input.commandId,
-      text: input.text,
-    });
+  else if (input.kind === "change-repair") changeAgentRepairInput.parse({ text: input.text });
+  else changeAgentPromptInput.parse({ commandId: input.commandId, text: input.text });
   if (activeRuns.hasActiveChange(ticketID))
     throw new CommandError("conflict", "The Change Agent already owns active Build work");
 
   const requestedReasoning = input.kind === "change-start" ? input.codingReasoning : undefined;
-  const { row, latestReq, conversation } = await loadAuthorizedBuildTicket(
+  const { row, specification, conversation } = await loadAuthorizedBuildTicket(
     tx,
     ticketID,
     userID,
@@ -253,30 +240,27 @@ export async function prepareBuildRunIn(
   ]);
   const runID = crypto.randomUUID();
   const isStart = input.kind === "change-start";
-  const userText = input.kind === "change-start" ? null : input.text;
-  const userPrompt =
-    userText ??
-    `Implement the approved ticket: ${row.title}\n\n${row.description}\n\nApproved specification:\n${latestReq.canonicalContent}\n\nWork only in the current checkout. Run local checks. Do not commit or push.`;
-  const spec = specSchema.parse(JSON.parse(latestReq.canonicalContent));
-  const [admittedSkills, knowledge] = await Promise.all([
-    skills.load(assigned.revisionIds, tx),
-    buildKnowledgeContext(
+  const { userText, userPrompt } = composeBuildUserPrompt(input, row, specification);
+  const spec = specSchema.parse(JSON.parse(specification));
+  const [admittedSkills, knowledge] = [
+    assigned.revisions,
+    await buildKnowledgeContext(
       tx,
       row.projectID,
       isStart
         ? [row.title, row.description, spec.summary, ...spec.acceptanceCriteria].join("\n")
         : userPrompt,
     ),
-  ]);
+  ];
   const isBootstrap = isStart || !existingSession;
-  const td = formatTechnicalDesign(row.tdContent, row.tdMeta);
+  const td = formatTechnicalDesign(row.technicalDesign, row.technicalDesignCommit);
   const text = (
     isBootstrap || input.kind === "change-repair"
       ? [
           userPrompt,
           ...(td ? ["Approved technical design:", td] : []),
           PRESERVE_NOTICE,
-          ...(isStart ? [] : ["Approved specification:", latestReq.canonicalContent]),
+          ...(isStart ? [] : ["Approved specification:", specification]),
           knowledge,
           buildBrowserInstructions(runID),
           buildGoalInstructions(spec.acceptanceCriteria.length),
@@ -289,7 +273,7 @@ export async function prepareBuildRunIn(
   return makePreparedRun(
     {
       id: runID,
-      commandId: input.kind === "change-start" ? runID : (input.commandId ?? runID),
+      commandId: isStart ? runID : (input.commandId ?? runID),
       kind: input.kind === "change-repair" ? "repair" : "build",
       projectId: row.projectID,
       ticketId: ticketID,
@@ -308,7 +292,7 @@ export async function prepareBuildRunIn(
       text,
       userText,
       skillManifest: nativeSkillManifest(admittedSkills),
-      skills: nativeInputSkills(userPrompt, admittedSkills, assigned.requiredRevisionIds),
+      skills: nativeInputSkills(userPrompt, admittedSkills),
       isReview: false,
     },
   );
@@ -344,31 +328,25 @@ export function prepareReviewRun(
         title: ticket.title,
         baseSHA: ticket.baseSha,
         deliveryState: ticket.deliveryState,
-        specification: ticketRevision.canonicalContent,
-        tdContent: techDesign.canonicalContent,
-        tdMeta: techDesign.meta,
+        specification: ticket.currentContent,
+        technicalDesign: ticket.technicalDesign,
+        technicalDesignCommit: ticket.technicalDesignCommit,
         conversationID: ticketConversation.id,
         commitSHA: verification.commitSha,
         verificationID: verification.id,
       })
       .from(ticket)
       .innerJoin(
-        ticketRevision,
-        and(
-          eq(ticketRevision.id, ticket.approvedRequirementRevisionId),
-          eq(ticketRevision.kind, "requirement"),
-        ),
-      )
-      .innerJoin(
         verification,
         and(eq(verification.ticketId, ticket.id), eq(verification.reviewId, reviewID)),
       )
-      .leftJoin(techDesign, techDesignJoin())
       .leftJoin(ticketConversation, eq(ticketConversation.ticketId, ticket.id))
       .where(
         and(
           eq(ticket.id, ticketID),
           isNull(ticket.trashedAt),
+          isNotNull(ticket.requirementApprovedAt),
+          isNotNull(ticket.currentContent),
           eq(verification.state, "succeeded"),
           isNull(verification.runnerId),
           eq(verification.commitSha, ticket.headSha),
@@ -376,7 +354,7 @@ export function prepareReviewRun(
         ),
       )
       .limit(1);
-    if (!row?.baseSHA)
+    if (!row?.baseSHA || !row.specification)
       throw new CommandError(
         "conflict",
         "Review needs the current verified candidate and confirmed Verification cleanup",
@@ -408,7 +386,7 @@ export function prepareReviewRun(
     const parsedPrev = prev?.reviewResult
       ? candidateReviewResultInput.safeParse(prev.reviewResult)
       : null;
-    const td = formatTechnicalDesign(row.tdContent, row.tdMeta);
+    const td = formatTechnicalDesign(row.technicalDesign, row.technicalDesignCommit);
     const text = [
       candidateReviewInstructions({
         commitSHA: row.commitSHA,
@@ -416,6 +394,7 @@ export function prepareReviewRun(
         verificationID: row.verificationID,
         specification: row.specification,
       }),
+      "Inspect the verified clean workspace checkout directly using OpenCode's native read-only file and search tools (read, glob, grep, list). Use review_scenario, review_scenario_result, and review_report for QA chapters and your final verdict.",
       ...(prev?.reviewId && parsedPrev?.success
         ? [
             correctionReviewInstructions({

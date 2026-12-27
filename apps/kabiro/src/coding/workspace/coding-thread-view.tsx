@@ -1,0 +1,573 @@
+import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
+import type { ContextItem } from "#domain/conversation";
+import { ChangeAgentActivityGroup } from "../../agents/conversations/conversation-components";
+import { ChatMessageBubble } from "../../agents/conversations/conversation-message-parts";
+import type { SlashQuickAction } from "../../agents/skills/chat-picker";
+import {
+  ChatScrollViewport,
+  ChatWorkingBubble,
+  setTextareaValue,
+} from "../../app/desktop/chat-primitives";
+import { normalizeContextEntries } from "../../app/desktop/companion-context";
+import { contextItemKey } from "../../app/desktop/context-chip";
+import {
+  type ContextChipEntry,
+  KabiroComposer,
+  type PastedComposerImage,
+  type StarterChip,
+} from "../../app/desktop/kabiro-composer";
+import { t } from "../../app/i18n/client";
+import { Button } from "../../app/ui/button";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
+import { Icon } from "../../app/ui/icon";
+import { Menu, MenuContent, MenuItem, MenuTrigger } from "../../app/ui/menu";
+import { rpc } from "../../platform/rpc/client";
+import { createChangeEffect } from "../../shared/change-effect";
+import { PersonalCodingChangeReceipt, PersonalCodingFormCard } from "./personal-coding-form-card";
+import {
+  buildPersonalThreadItems,
+  type CodingReasoningLevel,
+  type createPersonalCodingController,
+  isCodingModeShortcut,
+  type PersonalThreadItem,
+  toggleCodingMode,
+} from "./personal-coding-state";
+
+const MODE_TRIGGER_CLASS =
+  "inline-flex h-7 min-h-7 flex-none cursor-pointer items-center gap-1 rounded-xs border border-transparent bg-transparent px-2 text-xs font-medium text-ink-muted transition-colors hover:border-line-subtle hover:bg-chrome-hover hover:text-ink [&_svg]:size-3";
+
+const REASONING_LEVELS: readonly {
+  id: CodingReasoningLevel;
+  labelKey:
+    | "workspace.ideAgentReasoningLow"
+    | "workspace.ideAgentReasoningMedium"
+    | "workspace.ideAgentReasoningHigh";
+}[] = [
+  { id: "low", labelKey: "workspace.ideAgentReasoningLow" },
+  { id: "medium", labelKey: "workspace.ideAgentReasoningMedium" },
+  { id: "high", labelKey: "workspace.ideAgentReasoningHigh" },
+];
+
+const toFileContextItem = (path: string): ContextItem => ({
+  kind: "file",
+  id: path,
+  label: path.split("/").pop() ?? path,
+  subtitle: path,
+});
+
+export function CodingThreadView(props: {
+  coding: ReturnType<typeof createPersonalCodingController>;
+  projectID: string | undefined;
+  activeFile?: string | undefined;
+  workspaceFiles?: readonly string[] | undefined;
+  extraMentionItems?: readonly ContextItem[] | undefined;
+  draftRequest?: { readonly seq: number; readonly text: string } | undefined;
+  onConsumeDraftRequest?: ((seq: number) => void) | undefined;
+  onOpenFile?: ((path: string, line?: number, opts?: { openDiff?: boolean }) => void) | undefined;
+  onOpenTicket?: ((ticketID: string) => void) | undefined;
+  onAgentTurnComplete?: (() => void) | undefined;
+}) {
+  const [textareaEl, setTextareaEl] = createSignal<HTMLTextAreaElement | undefined>();
+  const [dismissedActiveFile, setDismissedActiveFile] = createSignal<string | undefined>(() => {
+    props.activeFile;
+    return undefined;
+  });
+  const [pinnedContext, setPinnedContext] = createSignal<ContextItem[]>(() => {
+    props.coding.sessionKey();
+    return [];
+  });
+  const [pastedImages, setPastedImages] = createSignal<PastedComposerImage[]>(() => {
+    props.coding.sessionKey();
+    return [];
+  });
+
+  createChangeEffect(
+    () => [props.draftRequest, textareaEl()] as const,
+    ([req, el]) => {
+      if (!req || !el?.isConnected) return;
+      props.onConsumeDraftRequest?.(req.seq);
+      if (req.text) {
+        props.coding.setDraft(req.text);
+        setTextareaValue(el, req.text, { moveCaretToEnd: true });
+      }
+      if (!el.disabled) el.focus({ preventScroll: true });
+    },
+  );
+
+  const view = props.coding.view;
+  const messages = () => view()?.messages ?? [];
+  const threadItems = createMemo(() => buildPersonalThreadItems(messages()));
+
+  const passiveFileItem = createMemo<ContextItem | undefined>(() => {
+    const cur = props.activeFile;
+    return cur && cur !== dismissedActiveFile() ? toFileContextItem(cur) : undefined;
+  });
+
+  const composerContextEntries = createMemo<ContextChipEntry[]>(() => {
+    const passive = passiveFileItem();
+    return normalizeContextEntries([
+      ...(passive ? [{ item: passive, passive: true }] : []),
+      ...pinnedContext().map((item) => ({ item, passive: false })),
+    ]);
+  });
+
+  const mentionItems = createMemo<ContextItem[]>(() => [
+    ...(props.workspaceFiles ?? []).map(toFileContextItem),
+    ...(props.extraMentionItems ?? []),
+  ]);
+
+  const slashActions = createMemo<SlashQuickAction[]>(() => [
+    {
+      id: "new",
+      command: "new",
+      label: t("desktop.workspaceNewSession"),
+      description: t("desktop.slashActionNewCodingDesc"),
+      run: () => void props.coding.newSession(),
+    },
+    {
+      id: "compact",
+      command: "compact",
+      label: t("desktop.slashActionCompactLabel"),
+      description: t("workspace.ideAgentCompactTip"),
+      run: () => void props.coding.compactSession(),
+    },
+    ...((view()?.dirtyFiles.length ?? 0) > 0
+      ? [
+          {
+            id: "ship",
+            command: "ship",
+            label: t("desktop.workspaceShipToReview"),
+            description: t("desktop.slashActionShipDesc"),
+            run: () => void props.coding.shipToReview(),
+          },
+        ]
+      : []),
+  ]);
+
+  const starterChips = createMemo<StarterChip[]>(() => {
+    const file = props.activeFile;
+    if (!file) return [];
+    const shortName = file.split("/").pop() ?? file;
+    return [
+      {
+        id: "explain-file",
+        label: t("desktop.starterExplainFile"),
+        prompt: t("desktop.starterExplainFilePrompt", { file: shortName }),
+        autoSend: true,
+      },
+      {
+        id: "tests-file",
+        label: t("desktop.starterWriteTests"),
+        prompt: t("desktop.starterWriteTestsPrompt", { file: shortName }),
+        autoSend: false,
+      },
+    ];
+  });
+
+  const workingLabel = () => {
+    const msgs = messages();
+    const last = msgs.at(-1);
+    const activeTool =
+      last?.role === "assistant" &&
+      last.tools.some((tool) => tool.status === "running" || tool.status === "pending");
+    return (msgs.length > 0 || Boolean(view()?.pendingForm)) &&
+      props.coding.isWorking() &&
+      !activeTool
+      ? t("desktop.workspaceWorking")
+      : undefined;
+  };
+
+  function submitText(text: string) {
+    if (!text || !props.coding.isAvailable()) return;
+    const startSessionKey = props.coding.sessionKey();
+    const delivery = props.coding.isWorking() ? "steer" : undefined;
+    const contextItems = composerContextEntries().map((e) => e.item);
+    const prevPinned = pinnedContext();
+    const prevImages = pastedImages();
+    const images = prevImages.map(({ dataUrl, name }) => ({
+      dataUrl,
+      ...(name ? { name } : {}),
+    }));
+    props.coding.setDraft("");
+    setPinnedContext([]);
+    setPastedImages([]);
+    void props.coding.sendPrompt(
+      {
+        text,
+        mode: props.coding.mode(),
+        reasoning: props.coding.reasoning(),
+        ...(contextItems.length ? { contextItems } : {}),
+        ...(images.length ? { images } : {}),
+        ...(delivery ? { delivery } : {}),
+      },
+      () => {
+        if (props.coding.sessionKey() !== startSessionKey || (props.coding.draft() ?? "").trim())
+          return;
+        props.coding.setDraft(text);
+        setPinnedContext(prevPinned);
+        setPastedImages(prevImages);
+      },
+    );
+  }
+
+  return (
+    <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <ChatScrollViewport resetKey={props.coding.sessionKey()} ariaLive="polite">
+        <Show when={props.coding.ui.shippedResult}>
+          {(shipped) => (
+            <div class="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-subtle bg-success-soft px-3 py-1.5 text-xs text-[var(--color-success)]">
+              <span>
+                {t("desktop.workspaceShippedReview")} ({shipped().branch})
+              </span>
+              <Show when={props.onOpenTicket}>
+                {(openTicket) => (
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    class="h-6 px-2 text-xs"
+                    onClick={() => openTicket()(shipped().ticketId)}
+                  >
+                    {t("desktop.openTicket")}
+                  </Button>
+                )}
+              </Show>
+            </div>
+          )}
+        </Show>
+
+        <Show when={view()?.state === "failed" && props.coding.lastError()}>
+          {(err) => (
+            <div class="mb-2 flex items-start gap-2 rounded-sm border border-[var(--color-danger)]/35 bg-danger-surface px-3 py-2 text-xs text-[var(--color-danger)]">
+              <span class="min-w-0 flex-1">{err()}</span>
+            </div>
+          )}
+        </Show>
+
+        <Show
+          when={messages().length > 0 || view()?.pendingForm}
+          fallback={
+            <div class="my-auto flex flex-col items-center gap-2 px-4 py-8 text-center">
+              <p class="m-0 text-sm font-medium text-ink">{t("desktop.codingEmptyIdeTitle")}</p>
+              <p class="m-0 max-w-[260px] text-xs leading-[1.5] text-ink-muted">
+                {props.coding.isAvailable()
+                  ? t("desktop.codingEmptyIdeBody")
+                  : t("desktop.openingWorkspace")}
+              </p>
+            </div>
+          }
+        >
+          <For each={threadItems()} keyed={(item) => item.id}>
+            {(item) => (
+              <Switch>
+                <Match when={item().kind === "reasoning" ? item() : undefined}>
+                  {(r) => (
+                    <Collapsible class="my-0.5 rounded-sm border border-line-subtle/60 bg-subpane px-2.5 py-1 text-xs">
+                      <CollapsibleTrigger class="flex w-full cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left font-medium text-ink-muted hover:text-ink [&_svg]:size-3">
+                        <Icon name="agent" />
+                        <span>{t("workspace.ideAgentThinking")}</span>
+                      </CollapsibleTrigger>
+                      <CollapsiblePanel>
+                        <pre class="mt-1.5 mb-0 max-h-48 overflow-auto whitespace-pre-wrap font-mono text-[11px] leading-[1.45] text-ink-muted">
+                          {(r() as Extract<PersonalThreadItem, { kind: "reasoning" }>).text}
+                        </pre>
+                      </CollapsiblePanel>
+                    </Collapsible>
+                  )}
+                </Match>
+                <Match when={item().kind === "activity-group" ? item() : undefined}>
+                  {(group) => (
+                    <ChangeAgentActivityGroup
+                      messages={
+                        (group() as Extract<PersonalThreadItem, { kind: "activity-group" }>)
+                          .messages
+                      }
+                      stopped={!props.coding.isWorking()}
+                      onNavigate={(message, kind) => {
+                        const target = message.activity?.navigation;
+                        if (target?.path)
+                          props.onOpenFile?.(
+                            target.path,
+                            undefined,
+                            kind === "diff" ? { openDiff: true } : undefined,
+                          );
+                      }}
+                    />
+                  )}
+                </Match>
+                <Match when={item().kind === "message" ? item() : undefined}>
+                  {(entry) => {
+                    const cur = () => entry() as Extract<PersonalThreadItem, { kind: "message" }>;
+                    const isUser = () => cur().message.role === "user";
+                    return (
+                      <div class="group/cmsg relative flex flex-col">
+                        <ChatMessageBubble
+                          sender={cur().message.role}
+                          text={cur().message.text}
+                          timestamp={cur().message.createdAt}
+                          streaming={
+                            props.coding.isWorking() &&
+                            !isUser() &&
+                            threadItems().at(-1)?.id === cur().id
+                          }
+                          grouped={cur().grouped}
+                          groupedAssistantMargin="mt-1"
+                          copyScope={cur().message.id}
+                          footer={
+                            isUser() && props.coding.isAvailable() && !props.coding.isWorking() ? (
+                              <div class="mt-0.5 flex justify-end px-1">
+                                <button
+                                  type="button"
+                                  class="inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-[11px] text-ink-faint opacity-0 transition-opacity group-hover/cmsg:opacity-100 focus-visible:opacity-100 hover:text-ink [&_svg]:size-3"
+                                  aria-label={t("workspace.ideAgentRevertHere")}
+                                  data-tip={t("workspace.ideAgentRevertHere")}
+                                  onClick={() =>
+                                    void props.coding
+                                      .revertToMessage(cur().message.id)
+                                      .then((ok) => ok && props.onAgentTurnComplete?.())
+                                  }
+                                >
+                                  <Icon name="undo" />
+                                  <span>{t("desktop.workspaceUndoLast")}</span>
+                                </button>
+                              </div>
+                            ) : undefined
+                          }
+                        />
+                      </div>
+                    );
+                  }}
+                </Match>
+              </Switch>
+            )}
+          </For>
+          <Show when={view()?.pendingForm}>
+            {(form) => {
+              const base = () => ({ sessionId: form().sessionId, formID: form().id });
+              return (
+                <PersonalCodingFormCard
+                  form={form()}
+                  submitting={props.coding.busyAction() === "replying"}
+                  onReply={(answer) =>
+                    void props.coding.submitForm((id) =>
+                      rpc.replyPersonalCodingForm({ id, input: { ...base(), answer } }),
+                    )
+                  }
+                  onCancel={(message) =>
+                    void props.coding.submitForm((id) =>
+                      rpc.cancelPersonalCodingForm({
+                        id,
+                        input: { ...base(), ...(message ? { message } : {}) },
+                      }),
+                    )
+                  }
+                />
+              );
+            }}
+          </Show>
+          <Show when={workingLabel()}>{(label) => <ChatWorkingBubble label={label()} />}</Show>
+        </Show>
+      </ChatScrollViewport>
+
+      <KabiroComposer
+        surface="sidebar"
+        ariaLabel={t("desktop.messageConversationAria")}
+        placeholder={
+          props.coding.isWorking()
+            ? t("desktop.steerPlaceholder")
+            : t(
+                props.coding.mode() === "plan"
+                  ? "desktop.codingPlanPlaceholder"
+                  : "desktop.codingBuildPlaceholder",
+                { space: t("desktop.ide") },
+              )
+        }
+        draft={props.coding.draft() ?? ""}
+        onDraftChange={props.coding.setDraft}
+        disabled={!props.coding.isAvailable()}
+        busy={props.coding.isWorking()}
+        busyMode="steer"
+        contextItems={composerContextEntries()}
+        onRemoveContext={(key) => {
+          const passive = passiveFileItem();
+          if (passive && contextItemKey(passive) === key) setDismissedActiveFile(passive.id);
+          setPinnedContext((prev) => prev.filter((item) => contextItemKey(item) !== key));
+        }}
+        onPinContext={(item) =>
+          setPinnedContext((prev) =>
+            prev.some((p) => contextItemKey(p) === contextItemKey(item))
+              ? prev
+              : [...prev, item].slice(-6),
+          )
+        }
+        mentionItems={mentionItems()}
+        peopleMentions={false}
+        pastedImages={pastedImages()}
+        onAddImage={(img) => {
+          const scope = props.coding.sessionKey();
+          setPastedImages((prev) => {
+            if (props.coding.sessionKey() !== scope || prev.length >= 4) return prev;
+            const total = prev.reduce((sum, cur) => sum + cur.dataUrl.length, 0);
+            return total + img.dataUrl.length > 1_600_000 ? prev : [...prev, img];
+          });
+        }}
+        onRemoveImage={(id) => setPastedImages((prev) => prev.filter((img) => img.id !== id))}
+        slashActions={slashActions()}
+        skillPicker={{
+          projectID: props.projectID,
+          workType: "build",
+          scope: props.coding.sessionKey(),
+        }}
+        starterChips={starterChips()}
+        onStarterChip={(chip) => {
+          if (chip.autoSend) return submitText(chip.prompt);
+          props.coding.setDraft(chip.prompt);
+          const el = textareaEl();
+          if (el) {
+            setTextareaValue(el, chip.prompt, { moveCaretToEnd: true });
+            el.focus({ preventScroll: true });
+          }
+        }}
+        error={props.coding.composerError() || undefined}
+        topBanner={
+          <Show
+            when={
+              !props.coding.isWorking() &&
+              !view()?.pendingForm &&
+              (view()?.dirtyFiles.length ?? 0) > 0
+            }
+          >
+            <PersonalCodingChangeReceipt
+              dirtyFiles={view()?.dirtyFiles ?? []}
+              canUndoLast={Boolean(view()?.canUndoLast)}
+              diffOpen={props.coding.ui.diffOpen}
+              activeDiff={props.coding.ui.activeDiff}
+              diffLoading={props.coding.ui.diffLoading}
+              actionBusy={props.coding.busyAction() !== "idle"}
+              shipping={props.coding.busyAction() === "shipping"}
+              onToggleDiff={() => props.coding.patchUi({ diffOpen: !props.coding.ui.diffOpen })}
+              onOpenFileDiff={(path) => {
+                if (props.onOpenFile) props.onOpenFile(path, undefined, { openDiff: true });
+                else void props.coding.openFileDiff(path);
+              }}
+              onUndoLast={() =>
+                void props.coding.undoLast().then((ok) => ok && props.onAgentTurnComplete?.())
+              }
+              onDiscard={(path) =>
+                void props.coding.discard(path).then((ok) => ok && props.onAgentTurnComplete?.())
+              }
+              onShipToReview={() => void props.coding.shipToReview()}
+            />
+          </Show>
+        }
+        modeControls={
+          <div class="flex items-center gap-0.5">
+            <Menu>
+              <MenuTrigger
+                type="button"
+                class={MODE_TRIGGER_CLASS}
+                aria-label={t("desktop.codingMode")}
+                data-tip={t("desktop.codingModeShiftTabTip")}
+                data-tip-speed="quick"
+                disabled={!props.coding.isAvailable()}
+              >
+                <span>
+                  {t(props.coding.mode() === "plan" ? "desktop.codingModePlan" : "common.build")}
+                </span>
+                <Icon name="chevron" />
+              </MenuTrigger>
+              <MenuContent
+                side="top"
+                align="start"
+                sideOffset={6}
+                class="w-56"
+                aria-label={t("desktop.codingMode")}
+              >
+                <For each={["build", "plan"] as const}>
+                  {(opt) => (
+                    <MenuItem
+                      value={opt}
+                      class="items-start justify-between gap-2 py-1.5"
+                      onSelect={() => {
+                        if (opt !== props.coding.mode()) props.coding.setMode(opt);
+                        textareaEl()?.focus({ preventScroll: true });
+                      }}
+                    >
+                      <span class="flex flex-col gap-0.5 text-left">
+                        <span class="text-xs font-semibold text-ink">
+                          {t(opt === "plan" ? "desktop.codingModePlan" : "common.build")}
+                        </span>
+                        <span class="text-xs text-ink-muted">
+                          {t(
+                            opt === "plan"
+                              ? "desktop.codingModePlanHint"
+                              : "desktop.codingModeBuildHint",
+                          )}
+                        </span>
+                      </span>
+                      <Show when={props.coding.mode() === opt}>
+                        <Icon name="check" />
+                      </Show>
+                    </MenuItem>
+                  )}
+                </For>
+              </MenuContent>
+            </Menu>
+
+            <Menu>
+              <MenuTrigger
+                type="button"
+                class={MODE_TRIGGER_CLASS}
+                aria-label={t("workspace.ideAgentReasoningAria")}
+                data-tip={t("workspace.ideAgentReasoningAria")}
+                data-tip-speed="quick"
+                disabled={!props.coding.isAvailable()}
+              >
+                <span>
+                  {t(
+                    REASONING_LEVELS.find((l) => l.id === props.coding.reasoning())?.labelKey ??
+                      "workspace.ideAgentReasoningMedium",
+                  )}
+                </span>
+                <Icon name="chevron" />
+              </MenuTrigger>
+              <MenuContent
+                side="top"
+                align="start"
+                sideOffset={6}
+                class="w-36"
+                aria-label={t("workspace.ideAgentReasoningAria")}
+              >
+                <For each={REASONING_LEVELS} keyed={(l) => l.id}>
+                  {(lvl) => (
+                    <MenuItem
+                      value={lvl().id}
+                      class="justify-between py-1"
+                      onSelect={() => {
+                        props.coding.setReasoning(lvl().id);
+                        textareaEl()?.focus({ preventScroll: true });
+                      }}
+                    >
+                      <span class="text-xs text-ink">{t(lvl().labelKey)}</span>
+                      <Show when={props.coding.reasoning() === lvl().id}>
+                        <Icon name="check" />
+                      </Show>
+                    </MenuItem>
+                  )}
+                </For>
+              </MenuContent>
+            </Menu>
+          </div>
+        }
+        onSubmit={submitText}
+        onStop={() => void props.coding.stop()}
+        onKeyDownExtra={(e) => {
+          if (!isCodingModeShortcut(e)) return false;
+          e.preventDefault();
+          props.coding.setMode(toggleCodingMode(props.coding.mode()));
+          return true;
+        }}
+        onTextareaRef={setTextareaEl}
+      />
+    </div>
+  );
+}

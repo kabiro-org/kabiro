@@ -57,7 +57,6 @@ export type SeedProjectGraphOptions = {
 };
 
 const defaultUsage: OpenAIUsage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 };
-
 export const uid = (): string => crypto.randomUUID();
 export const sha = (ch: string) => ch.repeat(40);
 export const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -124,13 +123,10 @@ export async function approveTicketRequirement(
   ticketId: string,
   userId: string,
   content: string,
-  ordinal = 1,
-  revisionId: string = uid(),
-): Promise<string> {
-  await sql`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by)
-    VALUES(${revisionId},${ticketId},'requirement',${ordinal},${content},${sha256(content)},${userId})`;
-  await sql`UPDATE kabiro.ticket SET current_content=${content},approved_requirement_revision_id=${revisionId},requirement_approved_by=${userId},requirement_approved_at=now() WHERE id=${ticketId}`;
-  return revisionId;
+): Promise<void> {
+  await sql`UPDATE kabiro.ticket
+    SET current_content = ${content}, requirement_approved_by = ${userId}, requirement_approved_at = now()
+    WHERE id = ${ticketId}`;
 }
 
 export async function subscribeInvalidationSse(
@@ -219,17 +215,10 @@ export function withEnvSync<T>(vars: Record<string, string | undefined>, fn: () 
   }
 }
 
-export async function withEnv<T>(
+export const withEnv = <T>(
   vars: Record<string, string | undefined>,
   fn: () => Promise<T> | T,
-): Promise<T> {
-  const restore = applyEnv(vars);
-  try {
-    return await fn();
-  } finally {
-    restore();
-  }
-}
+): Promise<T> => withOwnedResource(() => ({ dispose: applyEnv(vars) }), fn);
 
 export async function openOwnedDatabase(maxConnections = 10, endTimeout?: number) {
   const [{ createDatabase }, { ownedTestDatabase, resolveTestPostgres }] = await Promise.all([
@@ -312,7 +301,7 @@ export async function seedTicketWorkspace(
     withAdmin?: boolean;
   } = {},
 ) {
-  const [userID, projectID, ticketID, revisionID] = [uid(), uid(), uid(), uid()];
+  const [userID, projectID, ticketID] = [uid(), uid(), uid()];
   const workspaceID = ticketWorkspaceIdentity(ticketID).workspaceID;
   const suffix = projectID.replaceAll("-", "").slice(0, 12);
   const [sessionID, branch, baseSHA] = [
@@ -346,10 +335,9 @@ export async function seedTicketWorkspace(
       membership: { role: "developer", manageProject: false },
       ticket: { id: ticketID, title: "Owned Build regression" },
     });
-    await approveTicketRequirement(sql, ticketID, userID, canonical, 1, revisionID);
+    await approveTicketRequirement(sql, ticketID, userID, canonical);
     await sql`UPDATE kabiro.ticket
-      SET branch_name=${branch}, base_sha=${baseSHA}, opencode_session_id=${sessionID},
-          delivery_state='ready', updated_at=now()
+      SET branch_name=${branch}, base_sha=${baseSHA}, opencode_session_id=${sessionID}, delivery_state='ready', updated_at=now()
       WHERE id=${ticketID}`;
     const spec =
       '{"connectorURL":"https://owned-build.kabiro.invalid/internal/runtime-ready","egressHosts":[],"workerSelector":{},"environment":{"environment":"development","version":0,"secretKey":null}}';
@@ -361,7 +349,6 @@ export async function seedTicketWorkspace(
     userID,
     projectID,
     ticketID,
-    revisionID,
     changeID: ticketID,
     workspaceID,
     attemptID: workspaceID,
@@ -387,7 +374,7 @@ export async function signInCookie(
     .join("; ");
 }
 
-const sseChunkStr = (
+const sseChunk = (
   id: string,
   delta: Record<string, unknown>,
   finish_reason: string | null = null,
@@ -426,7 +413,7 @@ export function chatCompletionResponse(
       }
     : msg;
   return new Response(
-    `${sseChunkStr(common.id, delta, null, undefined, common.model, created)}${sseChunkStr(common.id, {}, finish, usage, common.model, created)}data: [DONE]\n\n`,
+    `${sseChunk(common.id, delta, null, undefined, common.model, created)}${sseChunk(common.id, {}, finish, usage, common.model, created)}data: [DONE]\n\n`,
     { headers: { "content-type": "text/event-stream" } },
   );
 }
@@ -507,7 +494,6 @@ export async function admitTestTurn(
       payload: { commandId, turnId },
       citations: [],
       inReplyToEntryId: null,
-      requirementRevisionId: null,
       createdBy: opts.userId,
     });
     return conv;
@@ -769,7 +755,6 @@ export async function seedMcpSource(
   await conns.library.save(
     {
       libraryId: id,
-      expectedRevision: 0,
       scope: opts.scope,
       ...(opts.projectId && { projectId: opts.projectId }),
       content: {
@@ -783,9 +768,7 @@ export async function seedMcpSource(
     },
     userId,
   );
-  await conns.connect(id, userId, {
-    ...(opts.token && { token: opts.token }),
-  });
+  await conns.connect(id, userId, { ...(opts.token && { token: opts.token }) });
   const full = await database.db.transaction((tx) => conns.library.connectionIn(tx, id));
   const tool = normalizeMCPTools(full.tools)[0];
   if (opts.reviewFirst !== false && tool) await conns.library.review(id, userId, [tool.name]);

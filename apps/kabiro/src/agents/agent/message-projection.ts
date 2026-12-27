@@ -17,22 +17,21 @@ export function truncateUtf8(text: string, maxBytes: number, notice: string) {
 export const bounded = (value: string, limit: number) =>
   value.length <= limit ? value : `${value.slice(0, limit - 1)}…`;
 
+const capTrimmed = (raw: unknown, max = 6_000): string | undefined => {
+  if (typeof raw !== "string") return undefined;
+  const t = raw.trim();
+  return !t ? undefined : t.length <= max ? t : `${t.slice(0, max)}\n…`;
+};
+
 export function readableError(value: unknown, context?: "tool" | "browser") {
-  const obj = value && typeof value === "object" ? (value as Record<string, unknown>) : null;
-  const data =
-    obj?.["data"] && typeof obj["data"] === "object"
-      ? (obj["data"] as Record<string, unknown>)
-      : null;
+  const obj = asRecord(value);
   const raw =
     value instanceof Error
       ? value.message
-      : typeof obj?.["message"] === "string"
-        ? obj["message"]
-        : typeof data?.["message"] === "string"
-          ? data["message"]
-          : typeof value === "string"
-            ? value
-            : "The agent stopped unexpectedly. Your work is safe. Retry to continue.";
+      : (asStr(obj?.["message"]) ??
+        asStr(asRecord(obj?.["data"])?.["message"]) ??
+        asStr(value) ??
+        "The agent stopped unexpectedly. Your work is safe. Retry to continue.");
   const failure = plainFailureMessage(raw);
   if (!context || raw.startsWith("Kabiro Coding allowance paused subsequent inference."))
     return failure;
@@ -69,7 +68,26 @@ export type AgentProjectedMessage = {
   };
 };
 
-export type RawOpenCodeMessage = {
+type ProjectedOpenCodeTool = {
+  name: string;
+  status: string;
+  title?: string;
+  filePath?: string;
+  output?: string;
+  diff?: string;
+  error?: string;
+};
+
+type ProjectedOpenCodeMessage = {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  reasoning?: string;
+  tools: ProjectedOpenCodeTool[];
+  createdAt?: number;
+};
+
+type RawOpenCodeMessage = {
   id: string;
   type?: string;
   role?: string;
@@ -92,8 +110,9 @@ type ExtractedTool = {
   hasState: boolean;
   input?: unknown;
   filePath?: string;
-  content?: ReadonlyArray<{ type?: unknown; text?: unknown }>;
+  contentText: string;
   output?: string;
+  diff?: string;
   metadata?: Record<string, unknown>;
   error?: unknown;
   createdAt?: number;
@@ -128,13 +147,23 @@ function extractTool(part: Record<string, unknown>): ExtractedTool | null {
   const name = asStr(part["name"]) ?? asStr(part["tool"]);
   if (!name) return null;
   const st = asRecord(part["state"]);
-  const [id, created, metadata] = [
-    asStr(part["id"]),
-    asRecord(part["time"])?.["created"],
-    asRecord(st?.["metadata"]),
-  ];
+  const metadata = asRecord(st?.["metadata"]);
+  const created = asRecord(part["time"])?.["created"];
   const filePath = objStr(st?.["input"], "filePath") ?? objStr(st?.["input"], "path");
-  const rawOutput = asStr(st?.["output"]);
+  const contentText = Array.isArray(st?.["content"])
+    ? st["content"]
+        .filter((i): i is { type: "text"; text: string } => {
+          const r = asRecord(i);
+          return (
+            r?.["type"] === "text" && typeof r["text"] === "string" && Boolean(r["text"].trim())
+          );
+        })
+        .map((i) => i.text.trim())
+        .join("\n")
+    : "";
+  const id = asStr(part["id"]);
+  const output = asStr(st?.["output"]);
+  const diff = asStr(metadata?.["diff"]);
   return {
     ...(id && { id }),
     name,
@@ -142,61 +171,36 @@ function extractTool(part: Record<string, unknown>): ExtractedTool | null {
     hasState: Boolean(st),
     ...(st?.["input"] !== undefined && { input: st["input"] }),
     ...(filePath && { filePath }),
-    ...(rawOutput && { output: rawOutput }),
-    ...(Array.isArray(st?.["content"]) && { content: st["content"] }),
+    contentText,
+    ...(output && { output }),
+    ...(diff && { diff }),
     ...(metadata && { metadata }),
     ...(st?.["error"] !== undefined && { error: st["error"] }),
     ...(typeof created === "number" && { createdAt: created }),
   };
 }
 
-function extractMessageTokens(item: RawOpenCodeMessage): number {
-  const fromUsage = (raw: unknown): number => {
-    const u = asRecord(raw);
-    if (!u) return 0;
-    const inp =
-      typeof u["input"] === "number"
-        ? u["input"]
-        : typeof u["inputTokens"] === "number"
-          ? u["inputTokens"]
-          : 0;
-    const out =
-      typeof u["output"] === "number"
-        ? u["output"]
-        : typeof u["outputTokens"] === "number"
-          ? u["outputTokens"]
-          : 0;
-    const cacheObj = asRecord(u["cache"]);
-    const cacheRead =
-      typeof cacheObj?.["read"] === "number"
-        ? cacheObj["read"]
-        : typeof u["cachedInputTokens"] === "number"
-          ? u["cachedInputTokens"]
-          : 0;
-    return inp + out + cacheRead;
-  };
-  const top =
-    fromUsage((item as Record<string, unknown>)["tokens"]) ||
-    fromUsage((item as Record<string, unknown>)["usage"]);
-  if (top > 0) return top;
-  let latest = 0;
-  for (const part of item.content ?? item.parts ?? []) {
-    if (part["type"] === "step-finish") {
-      const n = fromUsage(part["tokens"]) || fromUsage(part["usage"]);
-      if (n > 0) latest = n;
-    }
-  }
-  return latest;
+function usageTotal(raw: unknown): number {
+  const u = asRecord(raw);
+  if (!u) return 0;
+  const n = (k: string) => (typeof u[k] === "number" ? (u[k] as number) : 0);
+  const cache = asRecord(u["cache"]);
+  return (
+    (n("input") || n("inputTokens")) +
+    (n("output") || n("outputTokens")) +
+    (typeof cache?.["read"] === "number" ? (cache["read"] as number) : n("cachedInputTokens"))
+  );
 }
 
-export function extractOpenCodeMessageContent(item: RawOpenCodeMessage) {
+function extractContent(item: RawOpenCodeMessage) {
   const role = item.type ?? item.role;
   if (role !== "user" && role !== "assistant") return null;
   const textParts = role === "user" && item.text?.trim() ? [item.text] : [];
   const reasoningParts: string[] = [];
   const tools: ExtractedTool[] = [];
   const blocks: Array<{ type: "text"; text: string } | { type: "tool"; tool: ExtractedTool }> = [];
-  for (const part of item.content ?? item.parts ?? []) {
+  const parts = item.content ?? item.parts ?? [];
+  for (const part of parts) {
     if (part["type"] === "text" && typeof part["text"] === "string") {
       textParts.push(part["text"]);
       blocks.push({ type: "text", text: part["text"] });
@@ -210,7 +214,17 @@ export function extractOpenCodeMessageContent(item: RawOpenCodeMessage) {
       }
     }
   }
-  const totalTokens = extractMessageTokens(item);
+  const rec = item as Record<string, unknown>;
+  const topTokens = usageTotal(rec["tokens"]) || usageTotal(rec["usage"]);
+  const tokens =
+    topTokens ||
+    parts.reduce(
+      (acc, p) =>
+        p["type"] === "step-finish"
+          ? usageTotal(p["tokens"]) || usageTotal(p["usage"]) || acc
+          : acc,
+      0,
+    );
   return {
     role,
     textParts,
@@ -218,7 +232,7 @@ export function extractOpenCodeMessageContent(item: RawOpenCodeMessage) {
     tools,
     blocks,
     errorText: item.error?.data?.message ?? item.error?.message ?? "",
-    ...(totalTokens > 0 && { tokens: totalTokens }),
+    tokens,
   };
 }
 
@@ -296,7 +310,7 @@ export function extractOpenCodeTodos(page: unknown): AgentTodoItem[] {
   const assistantTools = readOpenCodePageMessages(page)
     .flatMap((entry, index) => {
       const raw = asRecord(entry) as RawOpenCodeMessage | null;
-      const ex = raw ? extractOpenCodeMessageContent(raw) : null;
+      const ex = raw ? extractContent(raw) : null;
       return ex?.role === "assistant"
         ? [{ created: raw?.time?.created ?? 0, index, tools: ex.tools }]
         : [];
@@ -319,7 +333,7 @@ export function extractOpenCodeTodos(page: unknown): AgentTodoItem[] {
 
 function toolSummary(name: string, input: unknown) {
   if (isTodoTool(name)) return "Updated plan";
-  const path = objStr(input, "path") ?? objStr(input, "file");
+  const path = objStr(input, "path") ?? objStr(input, "file") ?? objStr(input, "filePath");
   const cmd = objStr(input, "command");
   const q = objStr(input, "query") ?? objStr(input, "pattern");
   if (["write", "edit", "apply_patch"].includes(name) && path) return `Updated ${path}`;
@@ -368,16 +382,12 @@ function projectToolPart(
     ? tool.name.slice(23)
     : undefined;
   const input = status === "streaming" ? null : tool.input;
-  const output = tool.content
-    ?.filter((i) => i.type === "text" && typeof i.text === "string" && i.text.trim())
-    .map((i) => (i.text as string).trim())
-    .join("\n");
   const errText =
-    !output && status === "error" && tool.error
+    !tool.contentText && status === "error" && tool.error
       ? readableError(tool.error, browserAction ? "browser" : "tool")
       : "";
-  const detail = output
-    ? { text: bounded(output, 4_000), truncated: output.length > 4_000 }
+  const detail = tool.contentText
+    ? { text: bounded(tool.contentText, 4_000), truncated: tool.contentText.length > 4_000 }
     : errText
       ? { text: bounded(errText, 1_000), truncated: errText.length > 1_000 }
       : null;
@@ -422,7 +432,7 @@ function projectSingle(
       ),
     ];
   }
-  const ex = extractOpenCodeMessageContent(item);
+  const ex = extractContent(item);
   if (!ex) return [];
   if (ex.role === "user") {
     if (typeof item.text !== "string") return [];
@@ -464,3 +474,59 @@ export const projectMessages = (
     .slice(0, 100)
     .reverse()
     .flatMap((m) => projectSingle(m, admittedInputs, checkoutDirectory));
+
+function projectOpenCodeMessage(
+  item: RawOpenCodeMessage,
+  options?: { stripUserPrefix?: (raw: string) => string },
+): { msg: ProjectedOpenCodeMessage; tokens: number } | null {
+  const ex = extractContent(item);
+  if (!ex) return null;
+  const tools = ex.tools.map((tool): ProjectedOpenCodeTool => {
+    const out = capTrimmed(tool.contentText || tool.output);
+    const diff = capTrimmed(tool.diff);
+    const errStr = capTrimmed(asStr(tool.error) ?? asStr(asRecord(tool.error)?.["message"]), 1_000);
+    return {
+      name: tool.name,
+      status: tool.status,
+      ...(tool.filePath ? { title: tool.filePath, filePath: tool.filePath } : {}),
+      ...(out ? { output: out } : {}),
+      ...(diff ? { diff } : {}),
+      ...(errStr ? { error: errStr } : {}),
+    };
+  });
+  const raw = ex.textParts.join("\n").trim();
+  const reasoning = capTrimmed(ex.reasoningParts.join("\n\n"), 8_000);
+  const text =
+    ex.role === "user"
+      ? options?.stripUserPrefix
+        ? options.stripUserPrefix(raw)
+        : raw
+      : raw || (ex.errorText ? `Error: ${ex.errorText}` : "");
+  if (!text && !tools.length && !reasoning) return null;
+  return {
+    msg: {
+      id: item.id,
+      role: ex.role === "user" ? "user" : "assistant",
+      text,
+      ...(reasoning ? { reasoning } : {}),
+      tools,
+      createdAt: item.time?.created ?? Date.now(),
+    },
+    tokens: ex.tokens,
+  };
+}
+
+export function projectOpenCodeSessionPage(
+  page: unknown,
+  options?: { limit?: number; stripUserPrefix?: (raw: string) => string },
+) {
+  const parsed = readOpenCodePageMessages(page)
+    .filter((v): v is RawOpenCodeMessage => Boolean(v && typeof v === "object"))
+    .map((m) => projectOpenCodeMessage(m, options))
+    .filter((m): m is { msg: ProjectedOpenCodeMessage; tokens: number } => Boolean(m))
+    .sort((a, b) => (a.msg.createdAt ?? 0) - (b.msg.createdAt ?? 0));
+  return {
+    messages: parsed.map((p) => p.msg).slice(-(options?.limit ?? 50)),
+    contextTokens: parsed.findLast((p) => p.tokens > 0)?.tokens ?? null,
+  };
+}

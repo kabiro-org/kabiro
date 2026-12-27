@@ -3,8 +3,8 @@ export {
   createRecordedOpenCodeUsage,
   createUsageJournal,
   extractRelayUsage,
-  mergeUsageCounters,
   type ModelUsageSink,
+  mergeUsageCounters,
   recordedModelUsage,
   recordRelayUsage,
 } from "./journal";

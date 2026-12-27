@@ -1,14 +1,11 @@
 import { resolve } from "node:path";
-import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { createKabiroAuth } from "#auth/server";
 import { kabiroSigningSecret } from "#auth/signing-secret";
 import { createDatabase } from "#db/client";
 import { notifyPersonalWorkspaceInvalidation } from "#db/invalidation";
-import { project as projectTable, workspace } from "#db/schema";
-import { createForgejoClient, VERIFICATION_WORKFLOW_PATH } from "#forge/forge";
+import { createForgejoClient } from "#forge/forge";
 import { createForgejoReleases } from "#forge/releases";
-import { forgeRepositoryFromURL } from "#forge/repository";
 import { createBuildBrowserController } from "../../agents/agent/browser-controller";
 import { createBuildBrowserEndpoint } from "../../agents/agent/browser-endpoint";
 import { createCandidateReviewController } from "../../agents/agent/candidate-review";
@@ -31,8 +28,7 @@ import { createDeliveryController } from "../../coding/delivery/controller";
 import { createChangeIntegration } from "../../coding/delivery/integration";
 import { createEnvironmentController } from "../../coding/environments/controller";
 import { createOpenBaoEnvironmentSecrets } from "../../coding/environments/openbao";
-import { createReleaseSecrets } from "../../coding/releases/access-grants";
-import { createReleaseController } from "../../coding/releases/controller";
+import { createReleaseController, createReleaseSecrets } from "../../coding/releases/controller";
 import { createVisualReviewController } from "../../coding/review/controller";
 import { createReviewMedia } from "../../coding/review/media";
 import { createReviewMediaRoutes } from "../../coding/review/media-routes";
@@ -86,13 +82,8 @@ import { createAccessRevocation, createAccessService } from "../access/service";
 import { createUserSSHKeys } from "../access/ssh-keys";
 import { kabiroProcedures } from "../rpc/procedures";
 import { createRpcEndpoint } from "../rpc/server";
-import {
-  scanRepositoryAdoption,
-  validateAdoptionFiles,
-  validateRepositoryActorTemplate,
-} from "../setup/configuration";
+import { scanRepositoryAdoption, validateAdoptionFiles } from "../setup/configuration";
 import { createProjectSetupController } from "../setup/controller";
-import { createSetupInspection } from "../setup/inspection";
 import { createSetupReadiness } from "../setup/readiness";
 import { createUsagePolicy } from "../usage/policy";
 import { kabiroBuildDirectory } from "./build-directory";
@@ -100,33 +91,6 @@ import { readServerConfig } from "./config";
 import { logFailure, reportFailure } from "./failure-log";
 import { createReadInvalidationHub } from "./invalidation-hub";
 import { createStaticAssets } from "./static-assets";
-
-type AgentCycleHandlers = {
-  stopCoding: (changeID: string) => Promise<unknown>;
-  onRuntimeActivity: () => void;
-  onRuntimeReady: (attemptID: string) => Promise<void>;
-};
-
-function createWiringRefs() {
-  let agent: AgentCycleHandlers | undefined;
-  const invalidators: Array<() => Promise<void>> = [];
-  return {
-    bindAgent(handlers: AgentCycleHandlers) {
-      if (agent) throw new Error('Kabiro wiring hook "agent" is already registered');
-      agent = handlers;
-    },
-    onSessionInvalidation: (fn: () => Promise<void>) => void invalidators.push(fn),
-    onRuntimeActivity: () => agent?.onRuntimeActivity(),
-    onRuntimeReady: async (attemptID: string) => void (await agent?.onRuntimeReady(attemptID)),
-    async stopCoding(changeID: string, optional = false) {
-      if (agent) return agent.stopCoding(changeID);
-      if (optional) return undefined;
-      throw new CommandError("unavailable", "Coding Stop is not ready; compute was retained");
-    },
-    onSessionsInvalidated: async () =>
-      void (await Promise.allSettled(invalidators.map((fn) => fn()))),
-  };
-}
 
 async function createKabiroCore() {
   const config = readServerConfig();
@@ -138,13 +102,56 @@ async function createKabiroCore() {
   const database = createDatabase();
   const readInvalidationHub = createReadInvalidationHub(database);
   const runtimeSecret = kabiroSigningSecret();
-  const refs = createWiringRefs();
 
-  // Platform & secrets
+  let runtimeController: ReturnType<typeof createRuntimeController> | undefined;
+  let buildBrowserController: ReturnType<typeof createBuildBrowserController> | undefined;
+  let agentController: ReturnType<typeof createAgentController> | undefined;
+  let deliveryController: ReturnType<typeof createDeliveryController> | undefined;
+
+  const runtimeHub = new RuntimeHub(async (attemptID, phase, error) => {
+    if (!runtimeController)
+      throw new Error("Kabiro runtime controller was invoked before wiring completed");
+    await runtimeController.status(attemptID, phase, error);
+    try {
+      agentController?.runtimeActivityChanged();
+      if (phase === "ready" || phase === "failed" || phase === "stopped")
+        await Promise.allSettled([
+          agentController?.dispatchPending({ attemptID }),
+          deliveryController?.reconcileAttempt(attemptID),
+        ]);
+      if (phase === "ready") await buildBrowserController?.recover(attemptID);
+    } catch (cause) {
+      logFailure("Runtime work reconciliation needs another observation", cause, {
+        component: "runtime-hub",
+        attemptId: attemptID,
+      });
+    }
+  });
+  runtimeHub.onConnectivityChange((workspaceID, event) => {
+    if (
+      (event !== "connected" && event !== "disconnected") ||
+      !z.uuid().safeParse(workspaceID).success
+    )
+      return;
+    void notifyPersonalWorkspaceInvalidation(database.db, { workspaceId: workspaceID }).catch(
+      (cause) =>
+        logFailure("Runtime connectivity SSE invalidation failed", cause, {
+          component: "runtime-hub",
+          workspaceId: workspaceID,
+        }),
+    );
+  });
+
+  const runtimeAccess = createRuntimeAccess(database, (m) => runtimeHub.revokeAccess(m));
   const kabiroAuth = createKabiroAuth(database, undefined, {
-    onSessionsInvalidated: () => refs.onSessionsInvalidated(),
+    onSessionsInvalidated: () => {
+      runtimeAccess.revokeAll();
+      runtimeHub.revokeSession();
+    },
   });
   await kabiroAuth.bootstrap();
+  const policy = () => kabiroAuth.policy;
+
   const forgeClient = createForgejoClient({ apiURL, token });
   const forgeAccess = adminToken
     ? createForgeAccessReconciliation({
@@ -157,6 +164,12 @@ async function createKabiroCore() {
     if (!forgeAccess) throw new CommandError("unavailable", msg);
     await forgeAccess.protectChange(changeID, writers);
   };
+  const stopCoding = (changeID: string, optional = false) => {
+    if (agentController) return agentController.stop(changeID);
+    if (optional) return Promise.resolve();
+    throw new CommandError("unavailable", "Coding Stop is not ready; compute was retained");
+  };
+
   const modelSettings = createModelSettingsController(database);
   const modelConnections = createModelConnections(database, createOpenBaoModelSecrets(), [
     ...modelAllowedOrigins,
@@ -165,64 +178,22 @@ async function createKabiroCore() {
   const environmentSecrets = createOpenBaoEnvironmentSecrets();
   const environmentController = createEnvironmentController(database, environmentSecrets);
   const mcpConnections = createMCPConnections(database, createMCPSecrets(), kabiroOrigin);
-  const policy = () => kabiroAuth.policy;
-
-  // Runtime & workspaces
-  let runtimeControllerRef: ReturnType<typeof createRuntimeController> | undefined;
-  let browserRef: ReturnType<typeof createBuildBrowserController> | undefined;
-  const runtimeHub = new RuntimeHub(async (attemptID, phase, error) => {
-    if (!runtimeControllerRef)
-      throw new Error("Kabiro runtime controller was invoked before wiring completed");
-    await runtimeControllerRef.status(attemptID, phase, error);
-    try {
-      refs.onRuntimeActivity();
-      if (phase === "ready" || phase === "failed" || phase === "stopped")
-        await refs.onRuntimeReady(attemptID);
-      if (phase === "ready") await browserRef?.recover(attemptID);
-    } catch (cause) {
-      logFailure("Runtime work reconciliation needs another observation", cause, {
-        component: "runtime-hub",
-        attemptId: attemptID,
-      });
-    }
-  });
-  runtimeHub.onConnectivityChange((attemptID, event) => {
-    if (
-      (event !== "connected" && event !== "disconnected") ||
-      !z.uuid().safeParse(attemptID).success
-    )
-      return;
-    void notifyPersonalWorkspaceInvalidation(database.db, { attemptId: attemptID }).catch((cause) =>
-      logFailure("Runtime connectivity SSE invalidation failed", cause, {
-        component: "runtime-hub",
-        attemptId: attemptID,
-      }),
-    );
-  });
-
   const reviewMedia = createReviewMedia(database);
   const attachmentStore = createAttachmentStore(database);
-  const visualReview = createVisualReviewController(database, reviewMedia.bytes);
+  const visualReview = createVisualReviewController(database);
   const substrateBrowsers = createSubstrateBrowsers(
     database,
     runtimeHub,
     runtimeSecret,
     nativeSetup,
   );
-  const buildBrowserController = createBuildBrowserController(
-    database,
-    runtimeSecret,
-    substrateBrowsers,
-  );
-  browserRef = buildBrowserController;
-  const runtimeAccess = createRuntimeAccess(database, (m) => runtimeHub.revokeAccess(m));
-  const runtimeController = createRuntimeController(database, runtimeHub, runtimeSecret, {
+  buildBrowserController = createBuildBrowserController(database, runtimeSecret, substrateBrowsers);
+  runtimeController = createRuntimeController(database, runtimeHub, runtimeSecret, {
     configuration: nativeSetup,
-    stopCoding: async (changeID) => void (await refs.stopCoding(changeID)),
+    stopCoding: async (changeID) => void (await stopCoding(changeID)),
     forge: forgeClient,
     forgeConfig: { apiURL, publicURL: publicOrigin, owner },
   });
-  runtimeControllerRef = runtimeController;
 
   const ensureWorkspaceReady = createEnsureWorkspaceReady(database, runtimeHub, runtimeController);
   const workspaceSources = createWorkspaceSourceController(database, runtimeHub, {
@@ -235,21 +206,16 @@ async function createKabiroCore() {
       }),
   });
   const userSSHKeys = createUserSSHKeys(database);
-  const developerIDERuntime = createDeveloperIDERuntime(
-    database,
-    runtimeController,
-    runtimeHub,
-    runtimeAccess,
-  );
-  refs.onSessionInvalidation(async () => {
-    runtimeAccess.revokeAll();
-  });
+  const developerIDERuntime = createDeveloperIDERuntime(database, runtimeController, runtimeHub);
   const accessRevocation = createAccessRevocation({
     database,
-    revokeRuntime: (uid) => runtimeAccess.revokeUser(uid),
+    revokeRuntime: (uid) => {
+      runtimeAccess.revokeUser(uid);
+      runtimeHub.revokeSession({ userID: uid });
+    },
     reconcileSources: (uid) => workspaceSources.reconcileUserAccess(uid),
     stopRuntime: (aid) => runtimeController.stop(aid),
-    stopAgent: (cid) => refs.stopCoding(cid, true),
+    stopAgent: (cid) => stopCoding(cid, true),
   });
   const workspaceSubmission = createWorkspaceSubmission(
     database,
@@ -283,19 +249,14 @@ async function createKabiroCore() {
   });
   const observeRecoveredRuntimes = await runtimeController.recover();
 
-  // Agents, delivery, knowledge, monitoring, setup
-  const agentController = createAgentController(
+  agentController = createAgentController(
     database,
     runtimeHub,
     runtimeController,
     buildBrowserController,
-    {
-      settings: modelSettings,
-      connections: modelConnections,
-      allowedOrigins: modelAllowedOrigins,
-    },
+    { settings: modelSettings, connections: modelConnections, allowedOrigins: modelAllowedOrigins },
   );
-  const deliveryController = createDeliveryController(
+  deliveryController = createDeliveryController(
     database,
     runtimeController,
     agentController,
@@ -315,16 +276,7 @@ async function createKabiroCore() {
   const reconcileDelivery = (id: string) => void deliveryController.reconcile(id).catch(() => {});
   agentController.onCandidateCommitted(reconcileDelivery);
   workspaceSubmission.onCommitted(reconcileDelivery);
-  refs.bindAgent({
-    stopCoding: (id) => agentController.stop(id),
-    onRuntimeActivity: () => agentController.runtimeActivityChanged(),
-    onRuntimeReady: async (attemptID) => {
-      await Promise.allSettled([
-        agentController.dispatchPending({ attemptID }),
-        deliveryController.reconcileAttempt(attemptID),
-      ]);
-    },
-  });
+
   const ticketTrash = createTicketTrashController(
     database,
     runtimeController,
@@ -355,20 +307,19 @@ async function createKabiroCore() {
       coordinator: { promptWorker, stopWorker: (cid) => agentController.stop(cid) },
     },
   );
-  let monitoringWorker: ReturnType<typeof createMonitoringWorker> | undefined;
-  const monitoringController = createMonitoringController(
-    database,
-    runtimeSecret,
-    kabiroOrigin,
-    (id) => void monitoringWorker?.project(id).catch(reportFailure("Monitoring project run")),
-  );
-  monitoringWorker = createMonitoringWorker(database, {
+  const monitoringWorker = createMonitoringWorker(database, {
     ...modelOpts,
     mcp: mcpConnections,
     code: knowledgeController,
     signingKey: runtimeSecret,
     prepare: clarifyProjectInput,
   });
+  const monitoringController = createMonitoringController(
+    database,
+    runtimeSecret,
+    kabiroOrigin,
+    (id) => void monitoringWorker.project(id).catch(reportFailure("Monitoring project run")),
+  );
   await monitoringWorker.recover();
 
   const systemTopologyController = createSystemTopologyController({
@@ -406,66 +357,18 @@ async function createKabiroCore() {
     },
   });
 
-  const findProject = async (projectID: string) =>
-    (
-      await database.db
-        .select({
-          slug: projectTable.slug,
-          url: projectTable.repositoryUrl,
-          configuration: projectTable.actorTemplatePath,
-          branch: projectTable.defaultBranch,
-          wikiHookState: projectTable.wikiHookState,
-          intentKind: projectTable.repositoryKind,
-        })
-        .from(projectTable)
-        .where(eq(projectTable.id, projectID))
-        .limit(1)
-    )[0];
-  const loadProject = async (pid: string) => {
-    const row = await findProject(pid);
-    if (!row) throw new Error("Project not found");
-    return row;
-  };
   const setupReadiness = createSetupReadiness({
     database,
     environments: environmentController,
     signingKey: runtimeSecret,
-    validateActorTemplate: async (pid) => {
-      const p = await loadProject(pid);
-      const repo = { owner, name: p.slug };
-      const head = await forgeClient.getDefaultBranch(repo);
-      await validateRepositoryActorTemplate(p.configuration, (path) =>
-        forgeClient.getFile(repo, path, head.headSha),
-      );
-    },
-    protection: async (pid) => {
-      const p = await loadProject(pid);
-      await forgeClient.protectBranch({
-        repository: { owner, name: p.slug },
-        branch: p.branch,
-        protectedFiles: VERIFICATION_WORKFLOW_PATH,
-      });
-    },
-    hook: async (pid) => {
-      await wikiSourceUpdates.ensure(pid);
-      if ((await loadProject(pid)).wikiHookState !== "ready")
-        throw new Error("Repository hook needs retry");
-    },
-    wiki: async (pid, uid, auto) => {
-      const gen = await knowledgeController.generate(pid, uid, auto);
-      if (!gen) throw new Error("Wiki generation was not admitted");
-      return z.uuid().parse(gen["id"]);
-    },
-    preview: async (pid, uid) => (await runtimeController.ensureStaging(pid, uid)).id,
-  });
-  const setupInspection = createSetupInspection({
-    database,
     forge: forgeClient,
     forgeURL: apiURL,
     forgePublicURL: publicOrigin,
     forgeOwner: owner,
     resolveForgeSource: kabiroForgeSource,
-    ready: (pid, uid) => setupReadiness.markConfigurationReady(pid, uid),
+    ensureHook: (pid) => wikiSourceUpdates.ensure(pid),
+    generateWiki: (pid, uid, auto) => knowledgeController.generate(pid, uid, auto),
+    ensurePreview: (pid, uid) => runtimeController.ensureStaging(pid, uid),
   });
   const projectSetup = createProjectSetupController({
     database,
@@ -474,16 +377,7 @@ async function createKabiroCore() {
     forgeOrigin: transportOrigin,
     importOrigins: config.gitImportOrigins,
     createProjectIn,
-    onCreated: async (projectID, userID) => {
-      const kind = (await findProject(projectID))?.intentKind;
-      void setupReadiness
-        .start(projectID, userID, kind === "starter")
-        .catch(reportFailure("Project preparation needs attention"));
-      if (kind === "import")
-        void setupInspection
-          .start(projectID, userID, projectID)
-          .catch(reportFailure("Project configuration inspection needs attention"));
-    },
+    onCreated: setupReadiness.onCreated,
   });
 
   const ticketService = createTicketService({
@@ -493,8 +387,6 @@ async function createKabiroCore() {
     agent: agentController,
   });
   const planningService = createPlanningService(database);
-  const requireSession = (request: Request) => kabiroAuth.session(request);
-  const buildDir = kabiroBuildDirectory();
   const previews = createProjectAppPreviews(
     database,
     forgeClient,
@@ -506,92 +398,94 @@ async function createKabiroCore() {
         : undefined;
     },
   );
-  const contextDeps = {
-    session: requireSession,
-    services: {
-      repositoryMirrors: createRepositoryMirrorController({
-        database,
-        forge: forgeClient,
-        apiURL,
-        publicURL: publicOrigin,
-        owner,
-        allowedOrigins: config.gitImportOrigins,
-      }),
-      inbox: createInboxService(database),
-      planning: planningService,
-      releases: releaseController,
-      delivery: deliveryController,
-      runtime: runtimeController,
-      async projectLifecycle(userID: string, projectID: string) {
-        await projectAuthorityIn(database.db, userID, projectID);
-        const [changes, attempts, previewList] = await Promise.all([
-          deliveryController.listLifecycle(projectID),
-          runtimeController.list(projectID, userID),
-          previews(projectID, userID),
-        ]);
-        return { changes, attempts, previews: previewList };
-      },
-      agent: createAgentService({ database, controller: agentController }),
-      conversations: projectAgentController,
-      systemTopology: systemTopologyController,
-      tickets: ticketService,
-      usage: createUsagePolicy(database),
-      modelSettings,
-      modelConnections,
-      environments: environmentController,
-      access: createAccessService({
-        database,
-        identity: kabiroAuth,
-        async revokeMember(projectID, userID) {
-          await runtimeAccess.revokeMember(projectID, userID);
-          await workspaceSources.revokeMember(projectID, userID);
-        },
-        revokeAccount: accessRevocation.revokeAccount,
-      }),
-      sshKeys: userSSHKeys,
-      sshGateway: workspaceSSHGateway,
-      bootstrap: createBootstrapService({
-        policy,
-        forgeOrigins: { browser: publicOrigin, transport: transportOrigin },
-        modelAvailability: async () =>
-          config.fallbackModelConfigured ||
-          Boolean(await readRoleConnectionReference(database.db, "build")),
-        readInitialPlanning: createInitialPlanningReader(planningService),
-      }),
-      setup: { controller: projectSetup, inspection: setupInspection, readiness: setupReadiness },
-      skills: createSkillController(database),
-      mcp: mcpConnections,
-      monitoring: monitoringController,
-      review: {
-        get: visualReview.get,
-        create: visualReview.create,
-        update: visualReview.update,
-        async send(
-          userID: string,
-          changeID: string,
-          input: Parameters<typeof visualReview.dispatch>[2],
-        ) {
-          const result = await visualReview.dispatch(changeID, userID, input, (tx, t, c) =>
-            agentController.admitPromptIn(tx, changeID, userID, t, c),
-          );
-          void agentController
-            .dispatchPending({ changeID })
-            .catch(reportFailure("Review correction dispatch needs reconciliation"));
-          return result;
-        },
-      },
-      attachments: attachmentStore,
-      workspaces: {
-        sources: workspaceSources,
-        personalCoding: createPersonalCoding(database, runtimeHub, modelSettings),
-      },
-      knowledge: knowledgeController,
+
+  const services = {
+    repositoryMirrors: createRepositoryMirrorController({
+      database,
+      forge: forgeClient,
+      apiURL,
+      publicURL: publicOrigin,
+      owner,
+      allowedOrigins: config.gitImportOrigins,
+    }),
+    inbox: createInboxService(database),
+    planning: planningService,
+    releases: releaseController,
+    delivery: deliveryController,
+    runtime: runtimeController,
+    async projectLifecycle(userID: string, projectID: string) {
+      await projectAuthorityIn(database.db, userID, projectID);
+      const [changes, attempts, previewList] = await Promise.all([
+        deliveryController.listLifecycle(projectID),
+        runtimeController.list(projectID, userID),
+        previews(projectID, userID),
+      ]);
+      return { changes, attempts, previews: previewList };
     },
+    agent: createAgentService({ database, controller: agentController }),
+    conversations: projectAgentController,
+    systemTopology: systemTopologyController,
+    tickets: ticketService,
+    usage: createUsagePolicy(database),
+    modelSettings,
+    modelConnections,
+    environments: environmentController,
+    access: createAccessService({
+      database,
+      identity: kabiroAuth,
+      async revokeMember(projectID, userID) {
+        await runtimeAccess.revokeMember(projectID, userID);
+        runtimeHub.revokeSession({ projectID, userID });
+        await workspaceSources.revokeMember(projectID, userID);
+      },
+      revokeAccount: accessRevocation.revokeAccount,
+    }),
+    sshKeys: userSSHKeys,
+    sshGateway: workspaceSSHGateway,
+    bootstrap: createBootstrapService({
+      policy,
+      forgeOrigins: { browser: publicOrigin, transport: transportOrigin },
+      modelAvailability: async () =>
+        config.fallbackModelConfigured ||
+        Boolean(await readRoleConnectionReference(database.db, "build")),
+      readInitialPlanning: createInitialPlanningReader(planningService),
+    }),
+    setup: {
+      controller: projectSetup,
+      inspection: setupReadiness.inspection,
+      readiness: setupReadiness,
+    },
+    skills: createSkillController(database),
+    mcp: mcpConnections,
+    monitoring: monitoringController,
+    review: {
+      get: visualReview.get,
+      create: visualReview.create,
+      update: visualReview.update,
+      async send(
+        userID: string,
+        changeID: string,
+        input: Parameters<typeof visualReview.dispatch>[2],
+      ) {
+        const result = await visualReview.dispatch(changeID, userID, input, (tx, t, c) =>
+          agentController.admitPromptIn(tx, changeID, userID, t, c),
+        );
+        void agentController
+          .dispatchPending({ changeID })
+          .catch(reportFailure("Review correction dispatch needs reconciliation"));
+        return result;
+      },
+    },
+    attachments: attachmentStore,
+    workspaces: {
+      sources: workspaceSources,
+      personalCoding: createPersonalCoding(database, runtimeHub, modelSettings),
+    },
+    knowledge: knowledgeController,
   };
 
   return {
     kabiroAuth,
-    requireSession,
     environmentSecrets,
     mcpOAuthCallback: createMCPOAuthCallback(mcpConnections),
     runtimeHub,
@@ -603,44 +497,27 @@ async function createKabiroCore() {
     relayModel: createModelRelay(database, runtimeSecret, undefined, modelConnections),
     reviewMedia,
     reviewMediaRoutes: createReviewMediaRoutes(reviewMedia),
-    attachmentStore,
     attachmentRoutes: createAttachmentRoutes(attachmentStore),
     buildBrowserController,
     substrateBrowsers,
     buildBrowserEndpoint: createBuildBrowserEndpoint(
       buildBrowserController,
-      createCandidateReviewController(database, forgeClient),
-      visualReview,
+      createCandidateReviewController(database),
       createAttachmentTools(database, attachmentStore),
       createVerificationTools(database, forgeClient),
       { database, connections: mcpConnections },
     ),
     runtimeAccess,
-    workspaceSources,
     workspaceSubmission,
-    workspaceSSHGateway,
-    releaseController,
     sourceProtocol: createWorkspaceSourceProtocol(workspaceSources),
     idleCompute: createIdleCompute(database, runtimeHub, runtimeController),
     developerIDERuntime,
     observeRecoveredRuntimes,
-    async runtimeReady(attemptID: string) {
-      const [ws] = await database.db
-        .select({ state: workspace.state })
-        .from(workspace)
-        .where(eq(workspace.id, attemptID));
-      return ws?.state === "ready";
-    },
     demandRuntime: createRuntimeDemand(runtimeController, runtimeHub),
-    runtimeController,
     agentController,
-    deliveryController,
-    knowledgeController,
-    projectAgentController,
     monitoringWorker,
     monitoringRoutes: createMonitoringRoutes(monitoringController),
     wikiSourceUpdates,
-    setupReadiness,
     externalMCP: createExternalKabiroMCP({
       database,
       kabiroAuth,
@@ -660,27 +537,19 @@ async function createKabiroCore() {
         readiness: (uid: string, pid: string) => setupReadiness.status(pid, uid),
         scanAdoption: scanRepositoryAdoption,
         validateFiles: validateAdoptionFiles,
-        async listRepoPaths(_uid: string, pid: string): Promise<string[]> {
-          const url = (await findProject(pid))?.url;
-          const repository = url ? forgeRepositoryFromURL(url) : null;
-          if (!repository) return [];
-          const branch = await forgeClient.getDefaultBranch(repository);
-          return (await forgeClient.listFiles(repository, branch.headSha)).map((e) => e.path);
-        },
+        listRepoPaths: setupReadiness.listRepoPaths,
       },
     }),
-    services: contextDeps.services,
-    staticAssets: createStaticAssets(resolve(buildDir, "client"), { kabiroOrigin }),
+    services,
+    staticAssets: createStaticAssets(resolve(kabiroBuildDirectory(), "client"), { kabiroOrigin }),
     voiceRoutes: createVoiceRoutes({ config: config.voiceTranscription }),
     database,
     readInvalidationHub,
-    readInvalidationRoutes: readInvalidationHub.handleRoute,
     kabiroHost: config.kabiroHost,
     kabiroPort: config.kabiroPort,
     kabiroOrigin,
     startupID: config.startupID,
     forgeConfig: { apiURL, token, owner, publicURL: publicOrigin },
-    ...(config.helmRelease ? { helmRelease: config.helmRelease } : {}),
   };
 }
 
@@ -692,7 +561,7 @@ export async function createKabiroApplication() {
     ...core,
     rpcEndpoint: createRpcEndpoint({
       origin: core.kabiroOrigin,
-      session: core.requireSession,
+      session: (request) => core.kabiroAuth.session(request),
       services: core.services,
       procedures: kabiroProcedures,
     }),

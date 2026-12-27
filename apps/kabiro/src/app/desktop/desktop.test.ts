@@ -3,11 +3,14 @@ import { createRoot, createSignal, flush } from "solid-js";
 import type { TurnObservation } from "#domain/conversation";
 import type { AgentView } from "../../agents/agent/contracts";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
-import { createSettingsAction } from "../../shared/settings-action";
 import { buildPersonalThreadItems } from "../../coding/workspace/personal-coding-state";
+import { attachmentCount } from "../../planning/attachments/composer";
+import { createSettingsAction } from "../../shared/settings-action";
 import { resolveChatHeaderIdentity } from "./assistant-presentation";
+import { createComposerQueueStore, normalizeContextItems } from "./companion-context";
 import { conversationScopeKey, createConversationState } from "./conversation-state";
 import {
+  activeOrchestratorConversationId,
   type ChatTarget,
   closePane,
   createInitialDesktopLayout,
@@ -170,11 +173,24 @@ describe("desktop state", () => {
       { space: "board" as const, currentTarget: { kind: "ticket" as const, ticketID: "t1" } },
       { kind: "orchestrator" },
     ],
-    ["IDE keeps orchestrator", { space: "ide" as const }, undefined],
+    ["ADE switches to coding", { space: "ide" as const }, { kind: "coding" }],
     [
-      "knowledge keeps ticket",
+      "knowledge returns to orchestrator",
       { space: "knowledge" as const, currentTarget: { kind: "ticket" as const, ticketID: "t1" } },
-      undefined,
+      { kind: "orchestrator" },
+    ],
+    [
+      "system returns to orchestrator",
+      { space: "system" as const, currentTarget: { kind: "ticket" as const, ticketID: "t1" } },
+      { kind: "orchestrator" },
+    ],
+    [
+      "ticket-draft returns to orchestrator",
+      {
+        space: "ticket-draft" as const,
+        currentTarget: { kind: "ticket" as const, ticketID: "t1" },
+      },
+      { kind: "orchestrator" },
     ],
     [
       "draft blocks",
@@ -343,5 +359,63 @@ describe("desktop state", () => {
       if (prev) Object.defineProperty(globalThis, "localStorage", prev);
       else Reflect.deleteProperty(globalThis, "localStorage");
     }
+  });
+
+  test("session identity, queue store, and attachment-safe multiline queue edits", async () => {
+    expect(
+      activeOrchestratorConversationId({ kind: "latest" }, { id: "conv-t1", ticketId: "t1" }),
+    ).toBeUndefined();
+    expect(
+      activeOrchestratorConversationId({ kind: "latest" }, { id: "conv-p1", ticketId: null }),
+    ).toBe("conv-p1");
+    expect(
+      activeOrchestratorConversationId(
+        { kind: "session", id: "conv-explicit" },
+        { id: "conv-t1", ticketId: "t1" },
+      ),
+    ).toBe("conv-explicit");
+
+    const att = "![shot.png](/api/attachments/00000000-0000-4000-8000-000000000099)";
+    const rawWithAtt = `Line 1\nLine 2\n\n${att}`;
+    expect(attachmentCount(rawWithAtt)).toBe(1);
+
+    const normalized = normalizeContextItems([
+      { kind: "file", id: "dup.ts", label: "a".repeat(200), subtitle: "b".repeat(200) },
+      { kind: "file", id: "dup.ts", label: "duplicate" },
+      ...Array.from({ length: 8 }, (_, i) => ({
+        kind: "file" as const,
+        id: `f${i}.ts`,
+        label: `f${i}.ts`,
+      })),
+    ]);
+    expect(normalized).toHaveLength(6);
+    expect(normalized[0]?.label.length).toBeLessThanOrEqual(160);
+    expect(normalized[0]?.subtitle?.length).toBeLessThanOrEqual(160);
+
+    const queue = createComposerQueueStore();
+    for (let i = 0; i < 5; i += 1) {
+      expect(queue.enqueue("s1", { text: `msg-${i}` })).toBe(true);
+    }
+    expect(queue.enqueue("s1", { text: "overflow" })).toBe(false);
+    const first = queue.items("s1")[0];
+    expect(first).toBeDefined();
+    if (!first) return;
+    queue.setEditingId("s1", first.id);
+    expect(queue.editingId("s1")).toBe(first.id);
+    expect(queue.popNext("s1")).toBeUndefined();
+    queue.update("s1", first.id, "Line A\nLine B");
+    expect(queue.items("s1")[0]?.text).toBe("Line A\nLine B");
+    queue.remove("s1", first.id);
+    expect(queue.editingId("s1")).toBeUndefined();
+    const dispatched: string[] = [];
+    const second = queue.items("s1")[0];
+    expect(second).toBeDefined();
+    if (!second) return;
+    await queue.sendNow("s1", second.id, async (entry) => {
+      expect(queue.isDraining("s1")).toBe(true);
+      expect(queue.popNext("s1")).toBeUndefined();
+      dispatched.push(entry.text);
+    });
+    expect([queue.isDraining("s1"), dispatched]).toEqual([false, [second.text]]);
   });
 });

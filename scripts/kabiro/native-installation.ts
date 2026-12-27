@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import { substrateRepositoryCloneURL } from "#domain/runtime";
-import { nativeRuntimeArchitecture } from "../../apps/kabiro/src/coding/runtime/substrate-control";
 import {
   applyActorEdgeConfiguration,
   substrateInstallationConfiguration,
 } from "../../apps/kabiro/src/coding/runtime/substrate-config";
+import { nativeRuntimeArchitecture } from "../../apps/kabiro/src/coding/runtime/substrate-control";
 import { nativeStarterImages } from "../../apps/kabiro/src/platform/setup/starter";
 import type { RuntimeArtifacts } from "./artifacts";
 
@@ -18,12 +18,15 @@ export function requireNativeInstallation(
   const file = env["KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION"];
   if (!file) throw new Error("Kabiro startup requires KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION");
   const raw = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
-  const defaults = {
-    ...(expected?.workloadImage ? { workloadImage: expected.workloadImage } : {}),
-    ...(expected?.editorPrincipal ? { editorPrincipal: expected.editorPrincipal } : {}),
-  };
   const cfg = substrateInstallationConfiguration(
-    applyActorEdgeConfiguration({ ...defaults, ...raw }, env),
+    applyActorEdgeConfiguration(
+      {
+        ...(expected?.workloadImage && { workloadImage: expected.workloadImage }),
+        ...(expected?.editorPrincipal && { editorPrincipal: expected.editorPrincipal }),
+        ...raw,
+      },
+      env,
+    ),
   );
   nativeRuntimeArchitecture(cfg.runtime);
   if (expected?.editorPrincipal && cfg.editorPrincipal !== expected.editorPrincipal)

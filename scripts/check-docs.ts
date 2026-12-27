@@ -7,7 +7,7 @@ const generated = new Set(
   ),
 );
 const allowedRootDocs = new Set(
-  "README.md AGENTS.md SECURITY.md CHANGELOG.md CODE_OF_CONDUCT.md CONTRIBUTING.md GOVERNANCE.md".split(
+  "README.md AGENTS.md CONTEXT.md SECURITY.md CHANGELOG.md CODE_OF_CONDUCT.md CONTRIBUTING.md GOVERNANCE.md".split(
     " ",
   ),
 );
@@ -23,13 +23,12 @@ const decode = (v: string, ctx: string) => {
   }
 };
 
-function docs(dir: string): string[] {
-  return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+const docs = (dir: string): string[] =>
+  readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
     const p = resolve(dir, e.name);
     if (e.isDirectory()) return generated.has(e.name) ? [] : docs(p);
     return e.isFile() && e.name.endsWith(".md") ? [p] : [];
   });
-}
 
 function stripCode(doc: string) {
   const kept: string[] = [];
@@ -56,8 +55,7 @@ function stripCode(doc: string) {
 }
 
 function headings(doc: string) {
-  const used = new Map<string, number>();
-  const out = new Set<string>();
+  const [used, out] = [new Map<string, number>(), new Set<string>()];
   for (const [, h = ""] of stripCode(doc).text.matchAll(/^#{1,6}\s+(.+)$/gm)) {
     const base = h
       .trim()

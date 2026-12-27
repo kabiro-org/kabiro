@@ -41,7 +41,6 @@ export const projectRelease = kabiroSchema.table(
     runnerUuid: text("runner_uuid"),
     runnerToken: text("runner_token"),
     jobHandle: text("job_handle"),
-    attemptCompletedAt: timestamp("attempt_completed_at", { withTimezone: true }),
     failure: text("failure"),
   },
   (t) => [

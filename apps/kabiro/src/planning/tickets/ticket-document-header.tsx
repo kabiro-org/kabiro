@@ -1,4 +1,5 @@
 import { For, Show } from "solid-js";
+import { type TicketDetail, useDesktopShell } from "../../app/desktop/desktop-space-state";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
@@ -6,16 +7,12 @@ import type { ReviewActions } from "../../coding/review/panel";
 import { DocumentTitle } from "../editor/document-title";
 import {
   type BuildStatusView,
+  canEditTicketSpecification,
   effectiveOpenReviewThreads,
   type TicketModel,
   type TicketRecoveryAction,
 } from "./ticket-section-state";
 import type { TicketDraftController } from "./ticket-workspace-draft";
-import {
-  canEditTicketSpecification,
-  type RequirementRevisionView,
-  type TicketWorkspaceProps,
-} from "./ticket-workspace-types";
 
 const PROGRESS_BANNER =
   "ticket-progress mt-2 mb-0 min-w-0 border-t border-line-subtle pt-2 text-xs leading-[var(--leading-body)] text-ink-muted [overflow-wrap:anywhere] data-[actionable=true]:text-ink";
@@ -26,7 +23,6 @@ const RELATED_LINK =
 
 export function TicketBuildStatusCard(props: { status: BuildStatusView }) {
   const todos = () => props.status.todos ?? [];
-  const doneCount = () => todos().filter((i) => i.status === "completed").length;
   return (
     <section class="ticket-build-status grid gap-4 py-1" aria-label={t("tickets.buildStatusAria")}>
       <div class="flex flex-wrap items-center justify-between gap-3 border-b border-line-subtle pb-3">
@@ -62,7 +58,10 @@ export function TicketBuildStatusCard(props: { status: BuildStatusView }) {
       <Show when={todos().length > 0}>
         <div class="grid gap-2">
           <span class="font-mono text-[11px] font-medium text-ink-faint tabular-nums">
-            {t("tickets.buildPlanProgress", { done: doneCount(), total: todos().length })}
+            {t("tickets.buildPlanProgress", {
+              done: todos().filter((i) => i.status === "completed").length,
+              total: todos().length,
+            })}
           </span>
           <ul class="m-0 grid list-none gap-1.5 p-0">
             <For each={todos()} keyed={(item) => item.id}>
@@ -103,7 +102,11 @@ export function TicketBuildStatusCard(props: { status: BuildStatusView }) {
   );
 }
 
-function TicketRecoveryAlert(props: { recovery: TicketRecoveryAction; pending: boolean }) {
+function TicketRecoveryAlert(props: {
+  recovery: TicketRecoveryAction;
+  pending: boolean;
+  onAction: (kind: NonNullable<TicketRecoveryAction["actionKind"]>) => void;
+}) {
   const r = () => props.recovery;
   return (
     <div
@@ -131,20 +134,28 @@ function TicketRecoveryAlert(props: { recovery: TicketRecoveryAction; pending: b
             {r().actionLabel} ↗
           </a>
         </Show>
-        <Show when={!r().href && r().run && r().actionLabel}>
-          <Button variant="quiet" size="xs" disabled={props.pending} onClick={() => r().run?.()}>
+        <Show when={!r().href && r().actionKind && r().actionLabel}>
+          <Button
+            variant="quiet"
+            size="xs"
+            disabled={props.pending}
+            onClick={() => {
+              const kind = r().actionKind;
+              if (kind) props.onAction(kind);
+            }}
+          >
             <Show when={r().kind === "resume-checks" || r().kind === "retry-review"}>
               <Icon name="refresh" />
             </Show>
             <span>{r().actionLabel}</span>
           </Button>
         </Show>
-        <Show when={r().secondaryRun && r().secondaryLabel}>
+        <Show when={r().secondaryLabel}>
           <Button
             variant="quiet"
             size="xs"
             disabled={props.pending}
-            onClick={() => r().secondaryRun?.()}
+            onClick={() => props.onAction("ide")}
           >
             {r().secondaryLabel}
           </Button>
@@ -155,33 +166,33 @@ function TicketRecoveryAlert(props: { recovery: TicketRecoveryAction; pending: b
 }
 
 export function TicketDocumentHeader(props: {
-  workspace: TicketWorkspaceProps;
+  current: TicketDetail;
   draft: TicketDraftController;
   model: TicketModel;
   reviewActions: ReviewActions | undefined;
   openReviewThreads: number | undefined;
   compact?: boolean | undefined;
-  documentNotice: boolean;
-  implementationRevision: RequirementRevisionView | undefined;
   onEditTitle: (value: string) => void;
   onFocusBody: () => void;
   onEditorKeyDown: (event: KeyboardEvent) => void;
-  onOpenCurrentHistory: () => void;
-  onDismissDocumentNotice: () => void;
+  onRecoveryAction: (kind: NonNullable<TicketRecoveryAction["actionKind"]>) => void;
 }) {
-  const canEdit = () => canEditTicketSpecification(props.workspace.current.ticket);
+  const s = useDesktopShell();
+  const tk = () => props.current.ticket;
+  const change = () => s.presentation.selectedChange();
   const pillClass = () => `${props.compact ? "max-w-[14rem]" : "max-w-full"} text-ink-muted`;
   const relationPills = () => (
     <>
-      <Show
-        when={props.workspace.epics.find((e) => e.id === props.workspace.current.ticket.epicId)}
-      >
+      <Show when={s.board.epicList().find((e) => e.id === tk().epicId)}>
         {(epic) => (
           <Button
             variant="pill"
             size="xs"
             class={pillClass()}
-            onClick={() => props.workspace.onOpenEpic(epic().id)}
+            onClick={() => {
+              s.planning.setSelectedEpicID(epic().id);
+              s.nav.openBoard();
+            }}
           >
             <Icon name="epic" />
             <span class="truncate">
@@ -190,16 +201,13 @@ export function TicketDocumentHeader(props: {
           </Button>
         )}
       </Show>
-      <For
-        each={props.workspace.dependencies.prerequisites.filter((i) => !i.delivered)}
-        keyed={(b) => b.id}
-      >
+      <For each={s.board.prerequisitesFor(tk().id).filter((i) => !i.delivered)} keyed={(b) => b.id}>
         {(b) => (
           <Button
             variant="pill"
             size="xs"
             class={pillClass()}
-            onClick={() => props.workspace.dependencies.onOpen(b().id)}
+            onClick={() => s.nav.selectTicket(b().id)}
           >
             <Icon name="link" />
             <span class="truncate">{t("tickets.propertyBlockedBy", { title: b().title })}</span>
@@ -212,32 +220,24 @@ export function TicketDocumentHeader(props: {
   const notices = () => {
     const { status, canImplement, visibleDisabledReason } = props.model;
     const threads =
-      effectiveOpenReviewThreads(
-        props.openReviewThreads,
-        props.workspace.delivery?.openReviewThreads,
-      ) ?? 0;
-    return [
-      ...(status.banner
-        ? [
-            {
-              ...(status.banner.hasActionReasonId ? { id: "ticket-action-reason" } : {}),
-              text: status.banner.message,
-              actionable: status.banner.actionable,
-              status: true,
-            },
-          ]
-        : canImplement && visibleDisabledReason
-          ? [{ id: "ticket-action-reason", text: visibleDisabledReason, actionable: true }]
-          : []),
-      ...(!props.workspace.current.ticket.trashedAt &&
+      effectiveOpenReviewThreads(props.openReviewThreads, s.delivery()?.openReviewThreads) ?? 0;
+    const out: Array<{ id?: string; text: string; actionable?: boolean; status?: boolean }> = [];
+    if (status.banner)
+      out.push({
+        ...(status.banner.hasActionReasonId ? { id: "ticket-action-reason" } : {}),
+        text: status.banner.message,
+        actionable: status.banner.actionable,
+        status: true,
+      });
+    else if (canImplement && visibleDisabledReason)
+      out.push({ id: "ticket-action-reason", text: visibleDisabledReason, actionable: true });
+    if (
+      !tk().trashedAt &&
       props.reviewActions?.revision &&
       threads > props.reviewActions.revision.count
-        ? [{ text: t("tickets.revisionThreadsExcluded") }]
-        : []),
-      ...(props.workspace.current.proposal && !props.draft.proposal()
-        ? [{ text: t("tickets.proposalStaleNotice"), status: true }]
-        : []),
-    ] as Array<{ id?: string; text: string; actionable?: boolean; status?: boolean }>;
+    )
+      out.push({ text: t("tickets.revisionThreadsExcluded") });
+    return out;
   };
 
   return (
@@ -250,7 +250,7 @@ export function TicketDocumentHeader(props: {
           fallback={
             <div class="flex min-w-0 flex-wrap items-center justify-between gap-2">
               <h1 class="m-0 min-w-0 flex-1 truncate font-sans text-md font-semibold text-ink">
-                {props.draft.title().trim() || t("tickets.untitledTicket")}
+                {props.draft.fields().title.trim() || t("tickets.untitledTicket")}
               </h1>
               <div class="flex min-w-0 flex-wrap items-center gap-1.5 empty:hidden">
                 {relationPills()}
@@ -259,9 +259,9 @@ export function TicketDocumentHeader(props: {
           }
         >
           <DocumentTitle
-            value={props.draft.title()}
+            value={props.draft.fields().title}
             label={t("tickets.ticketTitleLabel")}
-            editable={canEdit()}
+            editable={canEditTicketSpecification(tk())}
             placeholder={t("tickets.untitledTicket")}
             class="ticket-inline-title"
             onChange={props.onEditTitle}
@@ -270,20 +270,23 @@ export function TicketDocumentHeader(props: {
           />
           <div class="ticket-property-pills mt-2 flex min-w-0 flex-wrap items-center gap-1.5 empty:hidden">
             {relationPills()}
-            <Show when={!props.workspace.change && props.model.status.technicalBadge}>
+            <Show when={!change() && props.model.status.technicalBadge}>
               {(b) => (
                 <span class={META_PILL} role={b().live ? "status" : undefined}>
                   {t(b().labelKey)}
                 </span>
               )}
             </Show>
-            <Show when={!props.workspace.change && props.draft.proposal()}>
-              <span class={META_PILL}>{t("tickets.reviewProposalPill")}</span>
-            </Show>
           </div>
         </Show>
         <Show when={props.model.status.recovery}>
-          {(r) => <TicketRecoveryAlert recovery={r()} pending={props.workspace.pending} />}
+          {(r) => (
+            <TicketRecoveryAlert
+              recovery={r()}
+              pending={s.pending()}
+              onAction={props.onRecoveryAction}
+            />
+          )}
         </Show>
         <For each={notices()} keyed={(n) => n.id ?? n.text}>
           {(n) => (
@@ -299,51 +302,24 @@ export function TicketDocumentHeader(props: {
           )}
         </For>
       </div>
-      <Show when={props.workspace.current.origin}>
+      <Show when={props.current.origin}>
         {(origin) => (
           <button
             type="button"
             class={RELATED_LINK}
-            onClick={() => props.workspace.onOpenTicket(origin().id)}
+            onClick={() => s.nav.selectTicket(origin().id)}
           >
             {t("tickets.followUpTo", { title: origin().title })}
           </button>
         )}
       </Show>
-      <For each={props.workspace.current.followUps} keyed={(tk) => tk.id}>
-        {(tk) => (
-          <button
-            type="button"
-            class={RELATED_LINK}
-            onClick={() => props.workspace.onOpenTicket(tk().id)}
-          >
-            ↳ {t("tickets.followUpLabel", { title: tk().title })}
+      <For each={props.current.followUps} keyed={(item) => item.id}>
+        {(item) => (
+          <button type="button" class={RELATED_LINK} onClick={() => s.nav.selectTicket(item().id)}>
+            ↳ {t("tickets.followUpLabel", { title: item().title })}
           </button>
         )}
       </For>
-      <Show when={props.documentNotice}>
-        <div
-          class="ticket-document-notice m-0 flex items-center gap-2 text-xs text-ink-muted"
-          role="status"
-        >
-          <button
-            type="button"
-            class="min-h-0 bg-transparent text-left hover:underline"
-            onClick={() => props.onOpenCurrentHistory()}
-          >
-            {t("tickets.docUpdatedSinceImpl")}
-          </button>
-          <button
-            type="button"
-            class="bare-icon"
-            aria-label={t("tickets.dismissDocUpdate")}
-            title={t("tickets.dismissDocUpdate")}
-            onClick={() => props.onDismissDocumentNotice()}
-          >
-            <Icon name="close" />
-          </button>
-        </div>
-      </Show>
     </header>
   );
 }

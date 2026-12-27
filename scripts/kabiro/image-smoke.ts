@@ -1,24 +1,20 @@
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
+import { runProcess } from "../kubernetes/command";
 
 const root = process.cwd();
 const aot = resolve(root, "kabiro.aot");
 statSync(aot);
 
-const startup = Bun.spawn([process.execPath, "--aot-program-file", aot], {
-  cwd: root,
-  env: { PATH: process.env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin" },
-  stdin: "ignore",
-  stdout: "pipe",
-  stderr: "pipe",
-});
-const [exit, stdout, stderr] = await Promise.all([
-  startup.exited,
-  new Response(startup.stdout).text(),
-  new Response(startup.stderr).text(),
-]);
+const { exitCode, stdout, stderr } = await runProcess(
+  [process.execPath, "--aot-program-file", aot],
+  {
+    cwd: root,
+    env: { PATH: process.env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin" },
+  },
+);
 if (
-  exit === 0 ||
+  exitCode === 0 ||
   stdout.trim() ||
   !stderr.includes("Configure KABIRO_STATE_DIRECTORY before Kubernetes startup")
 )

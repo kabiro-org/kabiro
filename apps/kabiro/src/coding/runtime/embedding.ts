@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
-import { json } from "../../platform/server/http";
 import { previewBridge } from "../review/preview-bridge";
 import { runtimeDocumentRequest } from "./demand";
 
@@ -16,28 +15,6 @@ const assertHttpOrigin = (kabiroOrigin: string, message: string) => {
   if (!["http:", "https:"].includes(origin.protocol) || origin.origin !== kabiroOrigin)
     throw new Error(message);
 };
-
-export function appRequestFailureResponse(request: Request, cause: unknown) {
-  if (
-    !(cause instanceof Error) ||
-    !["Runtime request timed out", "channel request failed"].includes(cause.message) ||
-    !APP_REQUEST_PATH_RE.test(new URL(request.url).pathname)
-  )
-    return undefined;
-  const timedOut = cause.message === "Runtime request timed out";
-  const readOnly = request.method === "GET" || request.method === "HEAD";
-  return json(
-    {
-      error: readOnly
-        ? timedOut
-          ? "The App response timed out. Check runtime status and try again."
-          : "The App could not be reached. Check runtime status before trying again."
-        : "The App did not confirm whether this change finished. Check the App before submitting it again.",
-    },
-    timedOut ? 504 : 503,
-    { "cache-control": "no-store" },
-  );
-}
 
 export function previewAttachmentFailure(
   request: Request,

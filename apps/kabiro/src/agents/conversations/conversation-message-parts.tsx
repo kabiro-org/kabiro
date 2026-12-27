@@ -1,11 +1,11 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, For, Show, untrack } from "solid-js";
-import { type ConversationEntry, type StudioFocus, studioFocusInput } from "#domain/conversation";
-import { StudioFocusChip } from "../../app/desktop/studio-focus-chip";
+import { type ContextItem, type ConversationEntry, contextItemInput } from "#domain/conversation";
+import { ContextChip, contextItemKey } from "../../app/desktop/context-chip";
 import { formatTime, t } from "../../app/i18n/client";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
 import { CopyButton } from "../../app/ui/feedback";
-import { markdownHTML, streamingMarkdownHTML } from "../../planning/editor/client";
+import { markdownHTML, streamingMarkdownHTML } from "../../planning/editor/markdown";
 
 function splitInlineCode(text: string): Array<{ code: boolean; text: string }> {
   const parts: Array<{ code: boolean; text: string }> = [];
@@ -99,7 +99,7 @@ export function ChatMessageBubble(props: {
   timestamp?: string | number | undefined;
   showTime?: boolean | undefined;
   actorLabel?: string | undefined;
-  focus?: StudioFocus | undefined;
+  contextItems?: readonly ContextItem[] | undefined;
   truncated?: boolean | undefined;
   citations?: ConversationEntry["citations"] | undefined;
   onCitation?: ((citation: ConversationEntry["citations"][number]) => void) | undefined;
@@ -215,7 +215,13 @@ export function ChatMessageBubble(props: {
         }
       >
         <div class={[USER_BUBBLE_SURFACE, props.surfaceClass ? ` ${props.surfaceClass}` : ""]}>
-          <Show when={props.focus}>{(focus) => <StudioFocusChip focus={focus()} inline />}</Show>
+          <Show when={(props.contextItems?.length ?? 0) > 0}>
+            <div class="mb-1.5 flex flex-wrap items-center gap-1">
+              <For each={props.contextItems ?? []} keyed={contextItemKey}>
+                {(item) => <ContextChip item={item()} inline />}
+              </For>
+            </div>
+          </Show>
           <div class={MARKDOWN_BODY_CLASS} innerHTML={rendered()} />
           <Show when={props.truncated}>
             <p class={TRUNCATION_NOTE_CLASS}>{t("common.chatShortenedMessagePreview")}</p>
@@ -242,9 +248,16 @@ export function ConversationMessageBubble(props: {
   footer?: JSX.Element | undefined;
   onCitation(citation: ConversationEntry["citations"][number]): void;
 }) {
-  const parsedFocus = createMemo(() =>
-    studioFocusInput.safeParse(props.entry.payload?.["studioFocus"]),
-  );
+  const parsedContext = createMemo<readonly ContextItem[]>(() => {
+    const raw = props.entry.payload?.["contextItems"];
+    if (!Array.isArray(raw)) return [];
+    const items: ContextItem[] = [];
+    for (const entry of raw) {
+      const parsed = contextItemInput.safeParse(entry);
+      if (parsed.success) items.push(parsed.data);
+    }
+    return items;
+  });
   return (
     <ChatMessageBubble
       sender={
@@ -267,7 +280,7 @@ export function ConversationMessageBubble(props: {
             : "common.chatActorYou"
           : "common.chatActorAssistant",
       )}
-      focus={parsedFocus().success ? parsedFocus().data : undefined}
+      contextItems={parsedContext().length ? parsedContext() : undefined}
       citations={props.entry.citations}
       footer={props.footer}
       onCitation={props.onCitation}

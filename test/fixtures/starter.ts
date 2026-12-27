@@ -2,7 +2,7 @@ import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { nativeRuntimeArchitecture } from "../../apps/kabiro/src/coding/runtime/substrate-control";
 import { starterFiles } from "../../apps/kabiro/src/platform/setup/starter";
-import { applyEnv } from "./integration-helpers";
+import { applyEnv, spawnText } from "./integration-helpers";
 import { ownedTestDatabase, resolveTestPostgres } from "./postgres-server";
 
 export const controlledStarterInput = {
@@ -61,31 +61,26 @@ export async function starterApplication() {
       resolve("templates/starter-app/node_modules"),
       resolve(directory, "node_modules"),
     );
-    const launch = (args: string[], extra: Record<string, string>) => {
-      const child = Bun.spawn(args, {
-        cwd: directory,
-        env: { ...env, ...extra },
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      children.push(child);
-      return child;
-    };
     return {
       directory,
       env,
       async command(args: string[]) {
-        const child = launch(args, { NODE_ENV: "production" });
-        const [stdout, stderr, status] = await Promise.all([
-          new Response(child.stdout).text(),
-          new Response(child.stderr).text(),
-          child.exited,
-        ]);
-        if (status !== 0) throw new Error(`Starter ${args.join(" ")} failed: ${stdout}\n${stderr}`);
-        return stdout;
+        const res = await spawnText(args, {
+          cwd: directory,
+          env: { ...env, NODE_ENV: "production" },
+        });
+        if (res.exitCode !== 0)
+          throw new Error(`Starter ${args.join(" ")} failed: ${res.stdout}\n${res.stderr}`);
+        return res.stdout;
       },
       spawn(args: string[], extra: Record<string, string>) {
-        const child = launch(args, extra);
+        const child = Bun.spawn(args, {
+          cwd: directory,
+          env: { ...env, ...extra },
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        children.push(child);
         for (const [name, stream] of [
           ["stdout", child.stdout],
           ["stderr", child.stderr],

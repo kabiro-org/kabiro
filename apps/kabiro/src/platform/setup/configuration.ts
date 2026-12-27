@@ -13,7 +13,6 @@ export const requiredConfiguration = [
   ".kabiro/system.json",
   ".forgejo/workflows/kabiro-verification.yml",
 ];
-export const configurationPath = (path: string) => setupFile.shape.path.safeParse(path).success;
 
 export class SetupConfigurationError extends Error {
   constructor(

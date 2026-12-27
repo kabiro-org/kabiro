@@ -1,8 +1,279 @@
+import type { JSX } from "@solidjs/web";
 import { formatShortcut } from "@ui-sdk/solid/shortcuts";
-import { Show } from "solid-js";
+import type * as MonacoNS from "monaco-editor";
+import { createContext, Show, useContext } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
-import { Icon } from "../../app/ui/icon";
+import { Icon, type IconName } from "../../app/ui/icon";
+import type {
+  GitGutterHunks,
+  RuntimeProcess,
+  WorkspaceGitStatus,
+  WorkspaceIDEClient,
+} from "./ide-client";
+import type { ConsoleTab } from "./ide-console";
+import type { IDEDiagnostic } from "./ide-lsp";
+import type { QuickOpenMode } from "./ide-quick-open";
+import type { IDEThemeMode } from "./ide-theme";
+
+export type IDEPrefs = {
+  sidebarOpen: boolean;
+  sidebarWidth: number;
+  consoleHeight: number;
+  wordWrap: boolean;
+  autoSave: boolean;
+  formatOnSave: boolean;
+  fontSize: number;
+  tabSize: number;
+  insertSpaces: boolean;
+};
+
+export type OpenEditorTab = {
+  readonly id: string;
+  readonly kind: "file" | "diff";
+  readonly path: string;
+  readonly version: string;
+  readonly dirty: boolean;
+  readonly binary: boolean;
+  readonly loading: boolean;
+  readonly saving: boolean;
+  readonly conflict: boolean;
+  readonly error?: string | undefined;
+  readonly diffOriginal?: string | undefined;
+  readonly diffModified?: string | undefined;
+  readonly diffReadOnly?: boolean | undefined;
+  readonly diffLabel?: string | undefined;
+  readonly diffMode?: boolean | undefined;
+};
+
+export type EditorHandle = {
+  readonly format: () => Promise<void>;
+  readonly goToLine: () => void;
+  readonly jumpTo: (tabId: string, line: number, column?: number) => void;
+  readonly navigateDiff: (dir: "next" | "previous") => void;
+  readonly getCursor: () => { line: number; column: number } | undefined;
+  readonly evictViewState: (tabId: string) => void;
+};
+
+export type DiffScope = "staged" | "unstaged" | "working" | "base";
+
+export type IDEWorkspaceState = {
+  tabs: OpenEditorTab[];
+  primaryTabIds: string[];
+  secondaryTabIds: string[];
+  primaryTabId: string | undefined;
+  secondaryTabId: string | undefined;
+  focusedPane: "primary" | "secondary";
+  splitOpen: boolean;
+  splitRatio: number;
+  pendingDiscardTabId: string | undefined;
+  navHistory: Array<{ readonly path: string; readonly line: number; readonly column: number }>;
+  navIndex: number;
+  mruPaths: string[];
+  gutterHunks: Record<string, GitGutterHunks>;
+  packageScripts: Record<string, string>;
+  cursor: {
+    readonly line: number;
+    readonly column: number;
+    readonly selectionStart?: number | undefined;
+    readonly selectionEnd?: number | undefined;
+  };
+  allFiles: string[];
+  filesTruncated: boolean;
+  gitStatus: WorkspaceGitStatus | undefined;
+  processes: RuntimeProcess[];
+  processStatus: string | null;
+  diagnostics: IDEDiagnostic[];
+  lspStatuses: Record<string, "connecting" | "ready" | "unavailable">;
+  consoleOpen: boolean;
+  consoleTab: ConsoleTab;
+  consoleMaximized: boolean;
+  focusedService: string | undefined;
+  quickOpenVisible: boolean;
+  quickOpenMode: QuickOpenMode;
+  searchFocusNonce: number;
+  searchSeed: string;
+  themeRevision: number;
+  refreshToken: number;
+  revealRequest: { readonly seq: number; readonly path: string } | undefined;
+  agentDraftRequest: { readonly seq: number; readonly text: string } | undefined;
+};
+
+export type IDEContextValue = {
+  readonly client: WorkspaceIDEClient;
+  readonly monaco: () => typeof MonacoNS | undefined;
+  readonly state: IDEWorkspaceState;
+  readonly setState: (fn: (s: IDEWorkspaceState) => void) => void;
+  readonly patchState: (partial: Partial<IDEWorkspaceState>) => void;
+  readonly prefs: IDEPrefs;
+  readonly patchPrefs: (partial: Partial<IDEPrefs>) => void;
+  readonly theme: () => IDEThemeMode;
+  readonly canWrite: () => boolean;
+  readonly runtimeReady: () => boolean;
+  readonly setGitStatus: (next: WorkspaceGitStatus, fast?: boolean) => void;
+  readonly gitModifiedPaths: () => ReadonlySet<string>;
+  readonly dirtyPaths: () => ReadonlySet<string>;
+  readonly activePath: () => string | undefined;
+  readonly getContent: (path: string) => string;
+  readonly registerHandle: (pane: "primary" | "secondary", h: EditorHandle | undefined) => void;
+  readonly selectPaneTab: (pane: "primary" | "secondary", tabId: string) => void;
+  readonly openFile: (
+    path: string,
+    beside?: boolean,
+    opts?: {
+      line?: number;
+      column?: number;
+      openDiff?: boolean;
+      diffScope?: DiffScope;
+      deleted?: boolean;
+      skipRecord?: boolean;
+    },
+  ) => Promise<void>;
+  readonly openTabBeside: (tabId: string) => void;
+  readonly openCommitFileDiff: (
+    path: string,
+    parentSha: string,
+    commitSha: string,
+    status: string,
+    oldPath?: string,
+  ) => Promise<void>;
+  readonly navigateHistory: (delta: -1 | 1) => void;
+  readonly closeTab: (tabId: string, pane?: "primary" | "secondary") => void;
+  readonly saveAndCloseTab: (tabId: string, pane: "primary" | "secondary") => void;
+  readonly forceCloseTab: (tabId: string, pane?: "primary" | "secondary") => void;
+  readonly closeTabs: (pane: "primary" | "secondary", ids: readonly string[]) => void;
+  readonly reorderTab: (pane: "primary" | "secondary", fromTabId: string, toTabId: string) => void;
+  readonly toggleSplit: () => void;
+  readonly toggleDiff: (tabId: string) => Promise<void>;
+  readonly onContentChange: (path: string, value: string) => void;
+  readonly saveFile: (path: string, forceOverwrite?: boolean) => Promise<boolean>;
+  readonly reloadFile: (path: string) => Promise<void>;
+  readonly setSelectionText: (text: string) => void;
+  readonly askCoding: (path: string, startLine: number, endLine: number, snippet: string) => void;
+  readonly openQuickOpen: (mode?: QuickOpenMode) => void;
+  readonly revealInExplorer: (path: string) => void;
+  readonly copyPath: (path: string) => void;
+  readonly onFileMutated: (
+    kind: "rename" | "delete" | "create",
+    path: string,
+    nextPath?: string,
+  ) => void;
+  readonly onFilesReplaced: (paths: readonly string[]) => void;
+  readonly showNotice: (msg: string, tone?: "info" | "success" | "error") => void;
+  readonly openAgentWithPrompt: (prompt?: string) => void;
+  readonly openPreview: (process: string, label: string) => void;
+};
+
+export const IDEContext = createContext<IDEContextValue>();
+export const useIDE = () => useContext(IDEContext);
+
+export function IDEIconBtn(props: {
+  icon: IconName;
+  label: string;
+  tip?: string | undefined;
+  kbd?: string | undefined;
+  size?: "xs" | "sm" | undefined;
+  active?: boolean | undefined;
+  pressed?: boolean | undefined;
+  disabled?: boolean | undefined;
+  class?: string | undefined;
+  type?: "button" | "submit" | undefined;
+  onClick?: ((e: MouseEvent) => void) | undefined;
+}) {
+  return (
+    <Button
+      type={props.type ?? "button"}
+      variant="icon"
+      size={props.size ?? "xs"}
+      disabled={Boolean(props.disabled)}
+      aria-label={props.label}
+      aria-pressed={props.pressed !== undefined ? (props.pressed ? "true" : "false") : undefined}
+      data-tip={props.tip ?? props.label}
+      data-tip-kbd={props.kbd}
+      data-tip-speed="quick"
+      class={[props.active ? "bg-accent text-river-deep" : "", props.class ?? ""]}
+      {...(props.onClick ? { onClick: props.onClick } : {})}
+    >
+      <Icon name={props.icon} />
+    </Button>
+  );
+}
+
+export function IDETinyBtn(props: {
+  tip?: string | undefined;
+  kbd?: string | undefined;
+  active?: boolean | undefined;
+  pressed?: boolean | undefined;
+  disabled?: boolean | undefined;
+  class?: string | undefined;
+  onClick: () => void;
+  children: JSX.Element;
+}) {
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="xs"
+      disabled={Boolean(props.disabled)}
+      aria-pressed={props.pressed !== undefined ? (props.pressed ? "true" : "false") : undefined}
+      data-tip={props.tip}
+      data-tip-kbd={props.kbd}
+      data-tip-speed="quick"
+      class={`h-5 min-h-0 rounded-xs px-1.5 font-mono text-[10px] font-normal ${props.active ? "bg-accent text-river-deep" : ""} ${props.class ?? ""}`}
+      onClick={props.onClick}
+    >
+      {props.children}
+    </Button>
+  );
+}
+
+export function IDEPanelHeader(props: { title: string; actions?: JSX.Element }) {
+  return (
+    <div class="flex h-9 flex-none items-center justify-between border-b border-line-subtle px-2.5">
+      <span class="font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-ink-faint">
+        {props.title}
+      </span>
+      <div class="flex items-center gap-0.5">{props.actions}</div>
+    </div>
+  );
+}
+
+export function InlineConfirm(props: {
+  confirmLabel: string;
+  cancelLabel?: string | undefined;
+  disabled?: boolean | undefined;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <span class="inline-flex flex-none items-center gap-0.5">
+      <Button
+        variant="danger"
+        size="xs"
+        disabled={Boolean(props.disabled)}
+        class="h-5 min-h-0 px-1.5 text-[10px]"
+        onClick={(e) => {
+          e.stopPropagation();
+          props.onConfirm();
+        }}
+      >
+        {props.confirmLabel}
+      </Button>
+      <Button
+        variant="icon"
+        size="xs"
+        aria-label={props.cancelLabel ?? t("common.cancel")}
+        class="size-5 min-h-0 [&_svg]:size-3"
+        onClick={(e) => {
+          e.stopPropagation();
+          props.onCancel();
+        }}
+      >
+        <Icon name="close" />
+      </Button>
+    </span>
+  );
+}
 
 export type IDEChromeState = {
   readonly ready: boolean;
@@ -84,43 +355,31 @@ export function IDEChromeLayoutToggles(props: { chrome: IDEChromeState | undefin
             </Button>
           </Show>
           <Show when={c().openLocalIDE}>
-            <Button
-              variant="icon"
+            <IDEIconBtn
               size="sm"
-              aria-label={t("workspace.localAgentTitle")}
-              data-tip={t("workspace.localAgentTitle")}
-              data-tip-speed="quick"
+              icon="monitor"
+              label={t("workspace.localAgentTitle")}
               onClick={() => c().openLocalIDE?.()}
-            >
-              <Icon name="monitor" />
-            </Button>
+            />
           </Show>
-          <Button
-            variant="icon"
+          <IDEIconBtn
             size="sm"
-            aria-label={t("workspace.ideToggleSidebar")}
-            aria-pressed={c().sidebarOpen ? "true" : "false"}
-            data-tip={t("workspace.ideToggleSidebar")}
-            data-tip-kbd={formatShortcut("mod+b")}
-            data-tip-speed="quick"
+            icon="sidebar-left"
+            label={t("workspace.ideToggleSidebar")}
+            kbd={formatShortcut("mod+b")}
+            pressed={c().sidebarOpen}
             class={c().sidebarOpen ? "text-ink" : undefined}
             onClick={() => c().toggleSidebar()}
-          >
-            <Icon name="sidebar-left" />
-          </Button>
-          <Button
-            variant="icon"
+          />
+          <IDEIconBtn
             size="sm"
-            aria-label={t("workspace.ideToggleConsole")}
-            aria-pressed={c().consoleOpen ? "true" : "false"}
-            data-tip={t("workspace.ideToggleConsole")}
-            data-tip-kbd={formatShortcut("ctrl+`")}
-            data-tip-speed="quick"
+            icon="terminal"
+            label={t("workspace.ideToggleConsole")}
+            kbd={formatShortcut("ctrl+`")}
+            pressed={c().consoleOpen}
             class={c().consoleOpen ? "text-ink" : undefined}
             onClick={() => c().toggleConsole()}
-          >
-            <Icon name="terminal" />
-          </Button>
+          />
         </div>
       )}
     </Show>

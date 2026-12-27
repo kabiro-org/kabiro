@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { ticket } from "#db/schema";
-import { appendTicketAuthoringIn } from "#db/ticket-authoring";
+import { insertInitialTicketIn } from "#db/ticket-authoring";
 import { attachmentIDs, attachmentMarkdown } from "#domain/conversation";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import {
@@ -150,13 +150,14 @@ test(
       ] as const) {
         await expect(
           f.database.db.transaction((tx) =>
-            appendTicketAuthoringIn(tx, {
-              ticketId: f.ticketID,
-              createdBy: actor,
+            insertInitialTicketIn(tx, {
+              id: uid(),
+              projectId: f.projectID,
               title: "Proof",
               description: "",
-              canonicalContent: attachmentMarkdown(item),
-              revision: { id: uid(), kind: "requirement", ordinal: 2 },
+              currentContent: attachmentMarkdown(item),
+              state: "ready",
+              createdBy: actor,
             }),
           ),
         ).rejects.toMatchObject({ code: "conflict", status: 409 });
@@ -277,16 +278,7 @@ test(
 
         const img = await up("negative.jpg", jpeg, "image/jpeg");
         const thread = await comment("thread", `Do NOT copy.\n\n${attachmentMarkdown(img)}`);
-        const view = await review.get(f.changeID, f.userID);
-        const fb = [
-          {
-            id: fixtureValue(thread.feedbackId, "fb"),
-            version: fixtureValue(
-              view.feedback.find((i) => i.id === thread.feedbackId),
-              "fb",
-            ).version,
-          },
-        ];
+        const fb = [{ id: fixtureValue(thread.feedbackId, "fb") }];
         const corr = await review.dispatch(
           f.changeID,
           f.userID,

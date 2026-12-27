@@ -3,6 +3,7 @@ import { t } from "../../app/i18n/client";
 
 export const grants = ["runtime", "verification"] as const;
 export type EnvironmentVariable = EnvironmentWrite["variables"][number];
+export type DraftEnvironmentVariable = EnvironmentVariable & { id: string };
 
 export const grantLabel = (grant: (typeof grants)[number]): string =>
   t(grant === "runtime" ? "settingsCore.envGrantRuntime" : "settingsCore.envGrantVerification");
@@ -26,27 +27,24 @@ export const isEnvironmentDirty = (
   );
 
 export function filterVariables(
-  variables: EnvironmentVariable[],
+  variables: DraftEnvironmentVariable[],
   search: string,
-  editingIndex: number | undefined,
-) {
+  editingID: string | undefined,
+): DraftEnvironmentVariable[] {
   const q = search.trim().toLowerCase();
   return variables
-    .map((variable, index) => ({ variable, index }))
-    .filter(
-      ({ variable, index }) => editingIndex === index || variable.name.toLowerCase().includes(q),
-    )
-    .sort((a, b) => a.variable.name.localeCompare(b.variable.name));
+    .filter((v) => editingID === v.id || v.name.toLowerCase().includes(q))
+    .sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export function mergeImportedVariables(
-  items: EnvironmentVariable[],
+  items: DraftEnvironmentVariable[],
   entries: Array<{ name: string; value: string }>,
-): EnvironmentVariable[] {
+): DraftEnvironmentVariable[] {
   const out = [...items];
   for (const e of entries) {
     const i = out.findIndex((item) => item.name === e.name);
-    if (i < 0) out.push({ ...e, runtime: true, verification: false });
+    if (i < 0) out.push({ id: crypto.randomUUID(), ...e, runtime: true, verification: false });
     else if (out[i]) out[i] = { ...out[i], value: e.value };
   }
   return out;

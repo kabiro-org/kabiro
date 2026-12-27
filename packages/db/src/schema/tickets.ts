@@ -17,7 +17,6 @@ import {
 } from "drizzle-orm/pg-core";
 import type { TicketState } from "#domain/ticket";
 import { authUser } from "./auth";
-import { conversationEntry } from "./conversations";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 
@@ -41,7 +40,6 @@ export const epic = kabiroSchema.table(
     parentId: uuid("parent_id"),
     title: text("title").notNull(),
     description: text("description").default("").notNull(),
-    version: bigint("version", { mode: "number" }).default(1).notNull(),
     createdBy: uuid("created_by")
       .notNull()
       .references(() => authUser.id),
@@ -60,58 +58,6 @@ export const epic = kabiroSchema.table(
   ],
 );
 
-type TicketRevisionMeta = {
-  title?: string;
-  description?: string;
-  inputDigest?: string;
-  sourceCommit?: string;
-  citations?: unknown[];
-  [key: string]: unknown;
-};
-
-export const ticketRevision = kabiroSchema.table(
-  "ticket_revision",
-  {
-    id: uuid("id").primaryKey().notNull(),
-    ticketId: uuid("ticket_id").notNull(),
-    kind: text("kind").$type<"requirement" | "technical_design">().notNull(),
-    ordinal: integer("ordinal").notNull(),
-    requirementRevisionId: uuid("requirement_revision_id"),
-    canonicalContent: text("canonical_content").notNull(),
-    contentDigest: text("content_digest").notNull(),
-    authorKind: text("author_kind").$type<"human" | "ai">().default("human").notNull(),
-    proposalEntryId: uuid("proposal_entry_id"),
-    meta: jsonb("meta").$type<TicketRevisionMeta>().default({}).notNull(),
-    createdBy: uuid("created_by")
-      .notNull()
-      .references(() => authUser.id),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-  },
-  (t): PgTableExtraConfigValue[] => [
-    foreignKey({
-      columns: [t.ticketId],
-      foreignColumns: [ticket.id],
-      name: "ticket_revision_ticket_id_fkey",
-    }),
-    foreignKey({
-      columns: [t.requirementRevisionId],
-      foreignColumns: [ticketRevision.id],
-      name: "ticket_revision_requirement_revision_id_fkey",
-    }),
-    foreignKey({
-      columns: [t.proposalEntryId],
-      foreignColumns: [conversationEntry.id],
-      name: "ticket_revision_proposal_entry_id_fkey",
-    }),
-    unique("ticket_revision_ticket_kind_ordinal_key").on(t.ticketId, t.kind, t.ordinal),
-    unique("ticket_revision_proposal_entry_id_key").on(t.proposalEntryId),
-    check(
-      "ticket_revision_requirement_kind_check",
-      sql`${t.kind} <> 'requirement'::text OR ${t.requirementRevisionId} IS NULL`,
-    ),
-  ],
-);
-
 export const ticket = kabiroSchema.table(
   "ticket",
   {
@@ -122,6 +68,8 @@ export const ticket = kabiroSchema.table(
     title: text("title").notNull(),
     description: text("description").default("").notNull(),
     currentContent: text("current_content"),
+    technicalDesign: text("technical_design"),
+    technicalDesignCommit: text("technical_design_commit"),
     state: text("state").$type<TicketState>().default("inbox").notNull(),
     version: bigint("version", { mode: "number" }).default(1).notNull(),
     createdBy: uuid("created_by")
@@ -134,8 +82,6 @@ export const ticket = kabiroSchema.table(
     trashedAt: timestamp("trashed_at", { withTimezone: true }),
     convertedToEpicId: uuid("converted_to_epic_id").references(() => epic.id),
     responsibleUserId: uuid("responsible_user_id").references(() => authUser.id),
-    approvedRequirementRevisionId: uuid("approved_requirement_revision_id"),
-    approvedTechnicalDesignRevisionId: uuid("approved_technical_design_revision_id"),
     requirementApprovedBy: uuid("requirement_approved_by").references(() => authUser.id),
     requirementApprovedAt: timestamp("requirement_approved_at", { withTimezone: true }),
     followerOverrides: jsonb("follower_overrides")
@@ -172,16 +118,6 @@ export const ticket = kabiroSchema.table(
       foreignColumns: [ticket.id],
       name: "ticket_source_ticket_id_fkey",
     }).onDelete("set null"),
-    foreignKey({
-      columns: [t.approvedRequirementRevisionId],
-      foreignColumns: [ticketRevision.id],
-      name: "ticket_approved_requirement_revision_id_fkey",
-    }),
-    foreignKey({
-      columns: [t.approvedTechnicalDesignRevisionId],
-      foreignColumns: [ticketRevision.id],
-      name: "ticket_approved_technical_design_revision_id_fkey",
-    }),
   ],
 );
 

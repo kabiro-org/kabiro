@@ -8,7 +8,6 @@ import {
   CommandError,
   type CommandErrorReason,
   genericFailure,
-  isUnreachable,
   plainErrorFor,
   plainErrorMessage,
   plainFailureMessage,
@@ -67,12 +66,6 @@ describe("command-error & failure-log", () => {
       cause: inner,
     });
     expect([err.reason, err.cause]).toEqual(["provider-network", inner]);
-    expect(isUnreachable(new CommandError("unavailable", "t", { reason: "unreachable" }))).toBe(
-      true,
-    );
-    expect(isUnreachable(new CommandError("unavailable", "t", { reason: "rate-limited" }))).toBe(
-      false,
-    );
     expect(plainFailureMessage("rate_limit_exceeded")).toContain("limiting requests");
     expect(plainFailureMessage("Kabiro Coding allowance paused subsequent inference.")).toContain(
       "allowance",

@@ -9,17 +9,7 @@ import { ticket, verification as verificationRecord, workspace } from "#db/schem
 import { activeRuns } from "../../agents/active-runs";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
-
-async function settleAll(tasks: Array<Promise<unknown>>): Promise<void> {
-  const failed = (await Promise.allSettled(tasks)).find((item) => item.status === "rejected");
-  if (failed) throw failed.reason;
-}
-
-const notifyTicketIn = (target: DbExecutor, projectId: string, ticketId: string) =>
-  notifyInvalidation(
-    target,
-    ticketInvalidationEvents({ projectId, ticketId, planning: true, conversation: true }),
-  );
+import { notifyTicketIn } from "./service";
 
 export function createTicketTrashController(
   database: ReturnType<typeof createDatabase>,
@@ -29,7 +19,6 @@ export function createTicketTrashController(
 ) {
   const running = new Set<string>();
   let closed = false;
-
   const unstoppedWorkspaces = (ticketID: string, executor: DbExecutor = database.db) =>
     executor
       .select({ id: workspace.id })
@@ -49,9 +38,9 @@ export function createTicketTrashController(
       const planningRun = activeRuns.byTicket(ticketID);
       if (planningRun && planningRun.changeId === null)
         planningRun.abort.abort("Ticket moved to Trash.");
-      await settleAll([agent.stop(ticketID)]);
-      await settleAll([verification.stopForTrash(ticketID)]);
-      await settleAll((await unstoppedWorkspaces(ticketID)).map((w) => runtime.stop(w.id)));
+      await agent.stop(ticketID);
+      await verification.stopForTrash(ticketID);
+      await Promise.all((await unstoppedWorkspaces(ticketID)).map((w) => runtime.stop(w.id)));
       if (closed) return;
       const [row] = await database.db
         .select({ projectId: ticket.projectId })
@@ -72,7 +61,6 @@ export function createTicketTrashController(
           .update(ticket)
           .set({
             trashedAt: sql<Date>`COALESCE(${ticket.trashedAt},now())`,
-            version: sql<number>`CASE WHEN ${ticket.trashedAt} IS NULL THEN ${ticket.version}+1 ELSE ${ticket.version} END`,
             updatedAt: sql<Date>`now()`,
           })
           .where(eq(ticket.id, ticketID))
@@ -84,7 +72,7 @@ export function createTicketTrashController(
             "conflict",
             "Wait for the approved Delivery to finish before moving this Ticket to Trash",
           );
-        const cancelledVerifications = await tx
+        const cancelled = await tx
           .update(verificationRecord)
           .set({
             state: "cancelled",
@@ -105,7 +93,7 @@ export function createTicketTrashController(
             planning: true,
             conversation: true,
           }),
-          ...(cancelledVerifications.length
+          ...(cancelled.length
             ? changeInvalidationEvents({
                 projectId: saved.projectID,
                 changeId: ticketID,
@@ -116,16 +104,15 @@ export function createTicketTrashController(
       });
       void reconcile(ticketID);
     },
-    restore: (ticketID: string, userID: string, expectedVersion: number) =>
+    restore: (ticketID: string, userID: string) =>
       database.db.transaction(async (tx) => {
         const [saved] = await tx
-          .select({ projectID: ticket.projectId, version: ticket.version })
+          .select({ projectID: ticket.projectId, trashedAt: ticket.trashedAt })
           .from(ticket)
           .where(eq(ticket.id, ticketID));
         if (!saved) throw new CommandError("not-found", "Ticket not found");
         await projectAuthorityIn(tx, userID, saved.projectID);
-        if (saved.version !== expectedVersion)
-          throw new CommandError("conflict", "Ticket changed. Refresh Trash before restoring.");
+        if (!saved.trashedAt) return;
         if ((await unstoppedWorkspaces(ticketID, tx)).length)
           throw new CommandError(
             "conflict",
@@ -133,27 +120,10 @@ export function createTicketTrashController(
           );
         const [restored] = await tx
           .update(ticket)
-          .set({
-            trashedAt: null,
-            version: sql<number>`${ticket.version}+1`,
-            updatedAt: sql<Date>`now()`,
-          })
-          .where(
-            and(
-              eq(ticket.id, ticketID),
-              eq(ticket.version, expectedVersion),
-              isNotNull(ticket.trashedAt),
-            ),
-          )
+          .set({ trashedAt: null, updatedAt: sql<Date>`now()` })
+          .where(and(eq(ticket.id, ticketID), isNotNull(ticket.trashedAt)))
           .returning({ id: ticket.id });
-        if (!restored) {
-          const [again] = await tx
-            .select({ trashedAt: ticket.trashedAt })
-            .from(ticket)
-            .where(eq(ticket.id, ticketID));
-          if (again?.trashedAt)
-            throw new CommandError("conflict", "Ticket changed. Refresh Trash before restoring.");
-        }
+        if (!restored) return;
         await notifyTicketIn(tx, saved.projectID, ticketID);
       }),
     async recover() {

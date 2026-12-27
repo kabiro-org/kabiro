@@ -58,7 +58,6 @@ export type TicketBoardInput = {
   verificationState?: string | undefined;
   buildTurnState?: string | undefined;
   buildTurnPurpose?: string | undefined;
-  implementationState?: string | undefined;
 };
 
 const BOARD_STATUS_LABELS = {
@@ -66,11 +65,8 @@ const BOARD_STATUS_LABELS = {
   cancelled: "Cancelled",
   completed: "Completed",
   delivering: "Delivering",
-  cancelling: "Cancelling",
   "review-needs-attention": "Review needs attention",
-  "preparing-review": "Preparing independent review",
   "independent-review": "Independent review",
-  "change-starting": "Change starting",
   "change-failed": "Change failed",
   implementation: "Implementation",
   "implementation-paused": "Implementation paused",
@@ -86,7 +82,7 @@ const BOARD_STATUS_LABELS = {
 export type TicketBoardStatusCode = keyof typeof BOARD_STATUS_LABELS;
 
 const REVIEW_CODES = new Set(
-  "delivering review-needs-attention preparing-review independent-review verified verification-running verification-starting verification-pending".split(
+  "delivering review-needs-attention independent-review verified verification-running verification-starting verification-pending".split(
     " ",
   ),
 );
@@ -98,49 +94,35 @@ const VERIFICATION_CODES: Record<string, TicketBoardStatusCode> = {
   pending: "verification-pending",
 };
 
-const reviewTurnStatus = (
-  i: TicketBoardInput,
-  allowPreparing: boolean,
-): TicketBoardStatusCode | undefined =>
+const reviewTurnStatus = (i: TicketBoardInput): TicketBoardStatusCode | undefined =>
   i.buildTurnPurpose !== "review" || i.buildTurnState === "completed"
     ? undefined
     : i.buildTurnState === "failed" || i.buildTurnState === "stopped"
       ? "review-needs-attention"
-      : allowPreparing && i.changeState === "starting"
-        ? "preparing-review"
-        : "independent-review";
+      : "independent-review";
 
 function activeImplStatus(i: TicketBoardInput): TicketBoardStatusCode | undefined {
-  if (
-    i.buildTurnPurpose === "review" &&
-    ["active", "starting", "failed"].includes(i.changeState ?? "")
-  )
-    return undefined;
-  const [turn, impl] = [i.buildTurnState ?? "", i.implementationState ?? ""];
+  if (i.buildTurnPurpose === "review") return undefined;
+  const turn = i.buildTurnState ?? "";
   if (["pending", "dispatching", "running"].includes(turn)) return "implementation";
-  if (turn === "failed" || impl === "failed") return "implementation-paused";
-  if (turn === "stopped" || impl === "stopped") return "stopped";
-  return ["starting", "working", "waiting"].includes(impl) ? "implementation" : undefined;
+  if (turn === "failed") return "implementation-paused";
+  if (turn === "stopped") return "stopped";
+  return undefined;
 }
 
 export function ticketBoardStatusCode(i: TicketBoardInput): TicketBoardStatusCode {
   if (
     i.changeState === "delivered" ||
     i.changeState === "cancelled" ||
-    i.changeState === "delivering" ||
-    i.changeState === "cancelling"
+    i.changeState === "delivering"
   )
     return i.changeState;
   if (i.ticketState === "cancelled") return "cancelled";
   if (i.ticketState === "done") return "completed";
-  if (["active", "starting", "failed"].includes(i.changeState ?? "")) {
-    const rev = reviewTurnStatus(i, true);
-    if (rev) return rev;
-  }
-  if (i.changeState === "starting") return "change-starting";
+  const rev = reviewTurnStatus(i);
+  if (rev) return rev;
   if (i.changeState === "failed") return "change-failed";
   return (
-    reviewTurnStatus(i, false) ??
     activeImplStatus(i) ??
     (i.verificationState ? VERIFICATION_CODES[i.verificationState] : undefined) ??
     (i.changeState || i.ticketState === "in-progress"
@@ -160,8 +142,6 @@ export function ticketBoardStage(input: TicketBoardInput): BoardStage | "history
 
 export const ticketBoardStatus = (input: TicketBoardInput): string =>
   BOARD_STATUS_LABELS[ticketBoardStatusCode(input)];
-
-export type DeliveryBlock = { title: string; reason: "in-progress" };
 
 export function deliveryBlocker(
   own: { id: string; deliveryState?: string | null | undefined },

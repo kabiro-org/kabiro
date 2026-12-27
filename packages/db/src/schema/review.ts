@@ -68,8 +68,7 @@ export const reviewFeedback = kabiroSchema.table(
       .notNull()
       .references(() => authUser.id),
     kind: text("kind").$type<"comment" | "thread">().notNull(),
-    state: text("state").$type<"open" | "implemented" | "resolved">().default("open").notNull(),
-    version: integer("version").default(1).notNull(),
+    state: text("state").$type<"open" | "resolved">().default("open").notNull(),
     commitSha: text("commit_sha").notNull(),
     annotation: jsonb("annotation"),
     mediaId: uuid("media_id").references(() => reviewMedia.id),

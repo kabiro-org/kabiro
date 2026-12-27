@@ -4,7 +4,6 @@ import { appRuntimeOrigin } from "../../shared/runtime-origins";
 import type { RuntimeAttempt } from "./contracts";
 import { createRuntimeDemand, runtimeDocumentRequest } from "./demand";
 import {
-  appRequestFailureResponse,
   previewAttachmentFailure,
   previewBridgeResponse,
   scopeRuntimeEmbedding,
@@ -256,40 +255,6 @@ describe("runtime workspace state, demand, origins, and embedding", () => {
       " ",
     ))
       expect(() => runtimePublicKabiroOrigin(o)).toThrow();
-  });
-
-  test.each([
-    ["Runtime request timed out", 504, "App response timed out"],
-    ["channel request failed", 503, "App could not be reached"],
-  ] as const)("appRequestFailureResponse translates %s", async (msg, status, readText) => {
-    const id = crypto.randomUUID();
-    const err = new Error(msg);
-    for (const ch of ["app", "preview/app", "preview/app-admin"]) {
-      const u = `http://app.test/runtime/${id}/${ch}/api/support-requests`;
-      const read = appRequestFailureResponse(R(u), err);
-      expect([read?.status, read?.headers.get("cache-control")]).toEqual([status, "no-store"]);
-      expect((await read?.json())?.error).toContain(readText);
-      const write = appRequestFailureResponse(R(u, { method: "POST", body: "{}" }), err);
-      expect((await write?.json())?.error).toContain(
-        "did not confirm whether this change finished",
-      );
-    }
-    expect([
-      appRequestFailureResponse(
-        R(`http://app.test/runtime/${id}/preview/app/api/x`),
-        new Error("private"),
-      ),
-      appRequestFailureResponse(R(`http://app.test/runtime/${id}/ide/api/file`), err),
-    ]).toEqual([undefined, undefined]);
-    expect(
-      appRequestFailureResponse(
-        R(`http://app.test/runtime/${id}/preview/app/api/support-requests`, {
-          method: "POST",
-          body: "{}",
-        }),
-        err,
-      )?.status,
-    ).toBe(status);
   });
 
   test("previewAttachmentFailure and scopeRuntimeEmbedding enforce CSP, bridge injection, and encodings", async () => {

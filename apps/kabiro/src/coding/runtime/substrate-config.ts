@@ -5,20 +5,13 @@ import type { DbExecutor } from "#db/client";
 import { project } from "#db/schema";
 import { runtimeIdentity } from "#domain/runtime";
 import { type ComputeSize, computeTierResources, type ExecutionPolicy } from "#domain/usage";
+import { withRuntimeSingleflight } from "../../shared/singleflight";
 import {
   createSubstrateControl,
   SUBSTRATE_CONTROL_DEFAULTS,
   type SubstrateControl,
 } from "./substrate-control";
 import { substrateDigestImageSchema } from "./substrate-project-template";
-import { withRuntimeSingleflight } from "../../shared/singleflight";
-
-const routerURLSchema = z.url().refine((v) => {
-  const u = new URL(v);
-  return (
-    u.protocol === "wss:" && u.pathname === "/" && !(u.username || u.password || u.search || u.hash)
-  );
-});
 
 const substrateConnection = z.strictObject({
   bridge: z.string().startsWith("/"),
@@ -37,7 +30,7 @@ export const nativeRuntime = z.object({
 
 export const substrateBrowserInstallationSchema = z.strictObject({
   image: substrateDigestImageSchema,
-  routerURL: routerURLSchema,
+  routerURL: z.url(),
   caFile: z.string().startsWith("/"),
   credentialFile: z.string().startsWith("/"),
 });
@@ -54,17 +47,10 @@ export function trackNativeOperation<T>(operation: Promise<T>) {
 export async function drainNativeOperations(timeoutMs: number) {
   const deadline = Date.now() + timeoutMs;
   while (inFlightOperations.size && Date.now() < deadline) {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await Promise.race([
-        Promise.allSettled([...inFlightOperations]),
-        new Promise<void>((r) => {
-          timer = setTimeout(r, Math.max(1, deadline - Date.now()));
-        }),
-      ]);
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
+    await Promise.race([
+      Promise.allSettled([...inFlightOperations]),
+      Bun.sleep(Math.max(1, deadline - Date.now())),
+    ]);
   }
   return inFlightOperations.size;
 }
@@ -81,37 +67,22 @@ export const projectAtespaceName = (projectID: string) => `proj-${projectID.repl
 export const freshActorName = (id: string) =>
   `ws-${id.slice(0, 8)}-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 6)}`;
 export const substrateStagingOwner = (projectID: string) =>
-  runtimeIdentity(`staging:${projectID}`, 1).attemptID;
+  runtimeIdentity(`staging:${projectID}`).attemptID;
 export const substrateBrowserResources = { cpuMilli: 1500, memoryMiB: 1536 } as const;
 
 const installationConfiguration = z.strictObject({
   connection: substrateConnection,
   provisioner: substrateConnection,
   editorPrincipal: z.string().regex(/^user:system:serviceaccount:[a-z0-9-]+:[a-z0-9-]+$/),
-  connectorURL: z.url().refine((v) => {
-    const u = new URL(v);
-    return (
-      u.protocol === "https:" &&
-      u.hostname !== "localhost" &&
-      !u.hostname.endsWith(".localhost") &&
-      !(u.username || u.password || u.search || u.hash) &&
-      u.pathname === "/internal/runtime-ready"
-    );
-  }, "Native runtime requires an exact HTTPS Kabiro endpoint"),
-  publicOrigin: z
-    .url()
-    .refine((v) => {
-      const u = new URL(v);
-      return ["http:", "https:"].includes(u.protocol) && u.origin === v;
-    })
-    .optional(),
+  connectorURL: z.url(),
+  publicOrigin: z.url().optional(),
   kabiroCAFile: z.string().startsWith("/").optional(),
   workloadImage: substrateDigestImageSchema,
   resources: substrateResources.optional(),
   browserResources: substrateResources.optional(),
   router: z
     .strictObject({
-      url: routerURLSchema.optional(),
+      url: z.url().optional(),
       caFile: z.string().startsWith("/").optional(),
       credentialFile: z.string().startsWith("/").optional(),
       browserImage: substrateDigestImageSchema.optional(),

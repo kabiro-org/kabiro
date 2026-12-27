@@ -10,10 +10,12 @@ import {
   sha1Hex,
   toolCall,
   trimmed,
+  trimmedOpt,
 } from "./schema-primitives";
 
 export const changeAgentStartInput = z.strictObject({
   codingReasoning: codingReasoningInput.optional(),
+  text: trimmedOpt(8_000).optional(),
 });
 export const changeAgentPromptInput = z.strictObject({
   commandId: z.uuid(),

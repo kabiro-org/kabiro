@@ -21,9 +21,7 @@ export const modelConnection = kabiroSchema.table(
 export const modelPreference = kabiroSchema.table(
   "model_preference",
   {
-    scopeType: text("scope_type")
-      .$type<"default" | "project" | "personal" | "role_connection">()
-      .notNull(),
+    scopeType: text("scope_type").$type<"project" | "personal" | "role_connection">().notNull(),
     scopeKey: text("scope_key").notNull(),
     projectId: uuid("project_id").references(() => project.id, { onDelete: "cascade" }),
     userId: uuid("user_id").references(() => authUser.id, { onDelete: "cascade" }),

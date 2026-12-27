@@ -46,15 +46,11 @@ test(
             await insertInitialTicketIn(tx, {
               ...input,
               createdBy: owned.userID,
-              authoring: {
-                id: uid(),
-                canonicalContent: canonicalRequirementContent({
-                  summary: "Save.",
-                  acceptanceCriteria: ["Ok."],
-                  nonGoals: [],
-                }),
-                authorKind: "ai",
-              },
+              currentContent: canonicalRequirementContent({
+                summary: "Save.",
+                acceptanceCriteria: ["Ok."],
+                nonGoals: [],
+              }),
             });
             throw new Error("Rejected");
           }),
@@ -75,26 +71,27 @@ test(
         });
         const partial = await tickets.save(owned.userID, ticketID, {
           expectedVersion: 1,
-          requirementRevisionId: null,
           title: "Inline",
           description: "Intent.",
           requirement: { summary: "Intent.", acceptanceCriteria: [], nonGoals: [] },
         });
-        expect(partial.requirementRevisionId).toBeNull();
+        expect(partial.ticketVersion).toBe(2);
+        await expect(
+          tickets.save(owned.userID, ticketID, {
+            expectedVersion: 1,
+            title: "Stale",
+            description: "Intent.",
+            requirement: null,
+          }),
+        ).rejects.toMatchObject({ code: "conflict" });
         const complete = await tickets.save(owned.userID, ticketID, {
           expectedVersion: 2,
-          requirementRevisionId: null,
           title: "Inline",
           description: "Intent.",
           requirement: { summary: "Intent.", acceptanceCriteria: ["One"], nonGoals: [] },
         });
-        const revID = complete.requirementRevisionId;
-        if (!revID) throw new Error("Expected revision");
-        await expect(
-          tickets.followUp(owned.userID, ticketID, {
-            requirementRevisionId: revID,
-          }),
-        ).rejects.toThrow("delivered Ticket");
+        expect(complete.ticketVersion).toBe(3);
+        await expect(tickets.followUp(owned.userID, ticketID)).rejects.toThrow("delivered Ticket");
 
         // 3. Write-time inbox_item tracks responsibility, mentions, questions, receipts, and membership revocation.
         const colleague = await seedUser(db.client, { name: "Colleague" });
@@ -119,7 +116,6 @@ test(
             payload: {},
             citations: [],
             inReplyToEntryId: null,
-            requirementRevisionId: null,
             createdBy: owned.userID,
           }),
         );
@@ -135,7 +131,6 @@ test(
             payload: {},
             citations: [],
             inReplyToEntryId: null,
-            requirementRevisionId: null,
           }),
         );
         await expect(
@@ -150,7 +145,6 @@ test(
             payload: {},
             citations: [],
             inReplyToEntryId: question.id,
-            requirementRevisionId: null,
             createdBy: owned.userID,
           }),
         );
@@ -189,14 +183,7 @@ test(
           `rt:${owned.workspaceID}`,
           `vr:${owned.ticketID}`,
         ]);
-        const [trashed] = await db.client<
-          { version: number }[]
-        >`SELECT version::int AS version FROM kabiro.ticket WHERE id=${owned.ticketID}`;
-        if (!trashed) throw new Error("Missing trashed ticket");
-        await expect(
-          trash.restore(owned.ticketID, owned.userID, trashed.version - 1),
-        ).rejects.toThrow("Refresh Trash");
-        await trash.restore(owned.ticketID, owned.userID, trashed.version);
+        await trash.restore(owned.ticketID, owned.userID);
 
         // 5. Dependencies reject cycles, require delivered prerequisites, and Epics reject cycles.
         const [t1, t2] = [
@@ -207,14 +194,12 @@ test(
           projectId: owned.projectID,
           ticketId: t2,
           prerequisiteId: t1,
-          expectedVersion: 1,
         });
         await expect(
           planning.addTicketDependency(owned.userID, {
             projectId: owned.projectID,
             ticketId: t1,
             prerequisiteId: t2,
-            expectedVersion: 1,
           }),
         ).rejects.toThrow("cycle");
         await expect(
@@ -224,13 +209,13 @@ test(
         await expect(
           db.db.transaction((tx) => requireDeliveredPrerequisites(tx, owned.projectID, t2)),
         ).rejects.toThrow("Prerequisites must be delivered");
-        const rev1 = await approveTicketRequirement(
+        await approveTicketRequirement(
           db.client,
           t1,
           owned.userID,
           canonicalRequirementContent({ summary: "S1", acceptanceCriteria: ["C1"], nonGoals: [] }),
         );
-        const { branchName: b1 } = changeIdentity(t1, rev1);
+        const { branchName: b1 } = changeIdentity(t1);
         await db.client`UPDATE kabiro.ticket
           SET branch_name=${b1}, base_sha=${sha("a")}, head_sha=${sha("b")}, pr_number=1,
               merge_sha=${sha("b")}, delivery_state='delivered',
@@ -258,7 +243,6 @@ test(
           planning.updateEpic(owned.userID, {
             projectId: owned.projectID,
             epicId: rootId,
-            expectedVersion: 1,
             parentId: childId,
           }),
         ).rejects.toThrow("cycle");

@@ -1,6 +1,6 @@
 import postgres from "postgres";
 import imagePins from "../../deploy/helm/kabiro/image-pins.json";
-import { runCommand } from "../../scripts/kubernetes/command";
+import { runCommand, runProcess } from "../../scripts/kubernetes/command";
 
 type PostgresIdentity = { owner: string; url: string };
 
@@ -37,12 +37,11 @@ export async function ownedPostgresServer() {
   };
   const dispose = async () => void (await docker(["rm", "--force", name]).catch(() => {}));
   try {
-    const migration = Bun.spawn([process.execPath, "--no-env-file", "packages/db/src/migrate.ts"], {
-      env: { ...process.env, DATABASE_URL: identity.url },
-      stdout: "ignore",
-      stderr: "ignore",
-    });
-    if (await migration.exited) throw new Error("Owned test baseline migration failed");
+    const migration = await runProcess(
+      [process.execPath, "--no-env-file", "packages/db/src/migrate.ts"],
+      { env: { ...process.env, DATABASE_URL: identity.url }, stdout: "ignore", stderr: "ignore" },
+    );
+    if (migration.exitCode) throw new Error("Owned test baseline migration failed");
     return { identity, dispose };
   } catch (cause) {
     await dispose();

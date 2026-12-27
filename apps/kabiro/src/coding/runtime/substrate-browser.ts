@@ -4,8 +4,7 @@ import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
 import { workspace } from "#db/schema";
 import { buildBrowserResultInput } from "#domain/agent-execution";
-import { resolveActorEgressRules, RuntimeParentOperationError } from "#domain/runtime";
-import { systemContract } from "#domain/system-contract";
+import { RuntimeParentOperationError, resolveActorEgressRules } from "#domain/runtime";
 import { type ComputeSize, computeTierResources } from "#domain/usage";
 import { timingSafeEqualString } from "../../agents/active-runs";
 import { reportFailure } from "../../platform/server/failure-log";
@@ -29,6 +28,7 @@ import {
 import { SUBSTRATE_CONTROL_DEFAULTS, type SubstrateControl } from "./substrate-control";
 import {
   buildAppChannels,
+  parseSpecSystemContract,
   renderSubstrateBrowserTemplate,
   substrateActorSelector,
   substrateBootstrapCA,
@@ -45,7 +45,7 @@ type BrowserExecutionScope = {
   turnID: string;
   changeID: string | null;
   attemptID: string;
-  generation: number;
+  generation?: number | undefined;
   agentSessionID: string;
   ownerID: string;
 };
@@ -57,9 +57,6 @@ const wireScope = ({ id, turnID, agentSessionID, ownerID }: BrowserExecutionScop
   agentSessionId: agentSessionID,
   ownerId: ownerID,
 });
-const assertDeclaredApp = (apps: readonly BrowserAppSpec[], app: string) => {
-  if (!apps.some((v) => v.name === app)) throw new Error("Native Browser App is not declared");
-};
 
 export function createSubstrateBrowsers(
   database: ReturnType<typeof createDatabase>,
@@ -85,16 +82,8 @@ export function createSubstrateBrowsers(
   >();
   const provisionedActors = new Map<
     string,
-    { atespace: string; actorName: string; attemptID: string; connected: boolean }
+    { atespace: string; actorName: string; attemptID: string }
   >();
-  const closedSessionIDs = new Set<string>();
-  const markSessionClosed = (id: string) => {
-    closedSessionIDs.add(id);
-    if (closedSessionIDs.size > 512) {
-      const oldest = closedSessionIDs.values().next().value;
-      if (oldest !== undefined) closedSessionIDs.delete(oldest);
-    }
-  };
   const control = options.call ?? cachedPersistentControl(installation.connection);
   const connect = options.connect ?? connectSubstrateBrowser;
   const token = (id: string) =>
@@ -102,20 +91,41 @@ export function createSubstrateBrowsers(
   const locked = <T>(id: string, work: () => Promise<T>) =>
     trackNativeOperation(withRuntimeSingleflight(`native-browser:${id}`, work));
 
+  const requireLive = (scope: BrowserExecutionScope, action: string, app?: string) => {
+    const live = connections.get(scope.id);
+    if (!live)
+      throw new RuntimeParentOperationError(
+        action,
+        "browser session requires owned cleanup after parent restart; do not replay a UI mutation",
+      );
+    if (app && !live.apps.some((v) => v.name === app))
+      throw new Error("Native Browser App is not declared");
+    return live;
+  };
+
+  const authorizeLive = (request: Request, sessionId: string, app: string) => {
+    const live = connections.get(sessionId);
+    const supplied = request.headers.get("x-kabiro-browser-token");
+    return live &&
+      timingSafeEqualString(supplied, live.token) &&
+      live.apps.some((v) => v.name === app)
+      ? live
+      : null;
+  };
+
   async function closeNativeSession(
     attemptID: string,
     sessionId: string,
     throwOnIncomplete = false,
   ) {
-    markSessionClosed(sessionId);
     const provisioned = provisionedActors.get(sessionId);
     if (!provisioned || provisioned.attemptID !== attemptID) return;
-    const completed = [...connections.values()].some((c) => c.actorName === provisioned.actorName)
-      ? false
-      : await deleteNativeActorAndTemplate(control, {
+    const completed = ![...connections.values()].some((c) => c.actorName === provisioned.actorName)
+      ? await deleteNativeActorAndTemplate(control, {
           atespace: provisioned.atespace,
           actorName: provisioned.actorName,
-        });
+        })
+      : false;
     if (completed) {
       provisionedActors.delete(sessionId);
       await notifyRuntimeAttemptById(database.db, attemptID);
@@ -124,8 +134,6 @@ export function createSubstrateBrowsers(
   }
 
   async function prepareSessionBinding(tx: DbExecutor, scope: BrowserExecutionScope) {
-    if (closedSessionIDs.has(scope.id) || provisionedActors.get(scope.id)?.connected)
-      throw new Error("Native Browser session cannot be reconnected after disconnect");
     const [a] = await tx
       .select({
         id: workspace.id,
@@ -137,8 +145,8 @@ export function createSubstrateBrowsers(
       })
       .from(workspace)
       .where(and(eq(workspace.id, scope.attemptID), eq(workspace.state, "ready")));
-    const parsed = a?.uid ? systemContract.safeParse(a.spec?.systemContract) : undefined;
-    const apps = parsed?.success ? buildAppChannels(parsed.data) : undefined;
+    const contract = a?.uid ? parseSpecSystemContract(a.spec?.systemContract) : null;
+    const apps = contract ? buildAppChannels(contract) : undefined;
     if (!a?.uid || !apps || a.kind === "staging")
       throw new Error("Native Browser requires its confirmed Workspace Actor");
     if (!apps.every((app) => hub.hasAppChannel(scope.attemptID, app.name)))
@@ -154,7 +162,6 @@ export function createSubstrateBrowsers(
       atespace: a.atespace,
       actorName,
       attemptID: scope.attemptID,
-      connected: false,
     });
     await notifyRuntimeAttemptById(tx, scope.attemptID);
     return {
@@ -168,16 +175,6 @@ export function createSubstrateBrowsers(
         substrateActorSelector(secret, scope.attemptID),
     };
   }
-
-  const requireLive = (scope: BrowserExecutionScope, action: string) => {
-    const live = connections.get(scope.id);
-    if (!live)
-      throw new RuntimeParentOperationError(
-        action,
-        "browser session requires owned cleanup after parent restart; do not replay a UI mutation",
-      );
-    return live;
-  };
 
   const resolveTransport = () => {
     const e = process.env;
@@ -212,7 +209,6 @@ export function createSubstrateBrowsers(
           const observer = createBrowserHttpObserver();
           const sessionToken = token(scope.id);
           const connectorParsed = new URL(installation.connectorURL);
-          const appProxyUrl = `${connectorParsed.origin}/internal/browser-app/${scope.id}`;
           const kabiroCA = substrateBootstrapCA(installation.kabiroCAFile);
           const ref = { atespace, name: actorName };
           await control.ensureActorTemplateExists(
@@ -223,10 +219,9 @@ export function createSubstrateBrowsers(
               workerSelector: actorSelector,
               resources,
               runtimeAttemptId: scope.attemptID,
-              generation: scope.generation,
               ...wireScope(scope),
               token: sessionToken,
-              appProxyUrl,
+              appProxyUrl: `${connectorParsed.origin}/internal/browser-app/${scope.id}`,
               ...(kabiroCA ? { kabiroCA } : {}),
               apps,
             }),
@@ -244,7 +239,7 @@ export function createSubstrateBrowsers(
           if (actor?.status.state !== "ACTOR_STATE_RUNNING")
             throw new Error("Native Actor did not enter running state");
           await control.ensureActorEgressPolicy(
-            { atespace, name: actorName },
+            ref,
             resolveActorEgressRules({
               connectorHost: connectorParsed.hostname,
               connectorPort: Number(connectorParsed.port || 443),
@@ -253,8 +248,6 @@ export function createSubstrateBrowsers(
             }),
             { signal },
           );
-          const tracked = provisionedActors.get(scope.id);
-          if (tracked) tracked.connected = true;
           const client = await connect(
             {
               ...transport,
@@ -262,7 +255,6 @@ export function createSubstrateBrowsers(
               actorName,
               actorUID: actor.metadata.uid,
               runtimeAttemptId: scope.attemptID,
-              generation: scope.generation,
               scope: wireScope(scope),
               token: sessionToken,
               apps: apps.map((app) => app.name),
@@ -297,20 +289,15 @@ export function createSubstrateBrowsers(
       requireLive(scope, "browser-recording-download").client.openRecordingStream(maxBytes, signal),
     downloadRecording: (scope: BrowserExecutionScope, maxBytes: number, signal?: AbortSignal) =>
       requireLive(scope, "browser-recording-download").client.downloadRecording(maxBytes, signal),
-    httpObservations(scope: BrowserExecutionScope, app: string, after: number) {
-      const live = requireLive(scope, "browser-http-observations");
-      assertDeclaredApp(live.apps, app);
-      return live.observer.page(app, after);
-    },
+    httpObservations: (scope: BrowserExecutionScope, app: string, after: number) =>
+      requireLive(scope, "browser-http-observations", app).observer.page(app, after),
     async inspect(scope: BrowserExecutionScope, app: string, signal?: AbortSignal) {
-      const live = requireLive(scope, "browser-inspection");
-      assertDeclaredApp(live.apps, app);
+      requireLive(scope, "browser-inspection", app);
       signal?.throwIfAborted();
       const res = await hub.parentOperation(scope.attemptID, {
         operationId: crypto.randomUUID(),
         action: "browser-inspection",
         runtimeAttemptId: scope.attemptID,
-        generation: scope.generation,
         data: JSON.stringify({
           ...wireScope(scope),
           expiresAt: new Date(Date.now() + 25_000).toISOString(),
@@ -318,39 +305,26 @@ export function createSubstrateBrowsers(
         }),
       });
       signal?.throwIfAborted();
-      const ctx = buildBrowserResultInput.shape.structuredContent
+      return buildBrowserResultInput.shape.structuredContent
         .unwrap()
         .parse(JSON.parse(res.data ?? ""));
-      if (ctx.sessionId !== scope.id || ctx.app !== app)
-        throw new Error("Native Browser Source observation changed execution scope");
-      return ctx;
     },
     async proxyApp(request: Request, sessionId: string, app: string, path: string) {
-      const live = connections.get(sessionId);
-      const supplied = request.headers.get("x-kabiro-browser-token");
-      if (!live || !timingSafeEqualString(supplied, live.token))
-        return new Response("Forbidden", { status: 403 });
-      if (!live.apps.some((v) => v.name === app)) return new Response("Forbidden", { status: 403 });
+      const live = authorizeLive(request, sessionId, app);
+      if (!live) return new Response("Forbidden", { status: 403 });
       const res = await hub.requestBrowserApp(live.attemptID, app, request, path);
       live.observer.observe(app, request, path, res);
       return res;
     },
     socketData(request: Request, sessionId: string, app: string, path: string) {
-      const live = connections.get(sessionId);
-      const supplied = request.headers.get("x-kabiro-browser-token");
-      if (!live || !timingSafeEqualString(supplied, live.token)) return null;
-      if (!live.apps.some((v) => v.name === app)) return null;
+      const live = authorizeLive(request, sessionId, app);
+      if (!live) return null;
       const socketCtx = appRuntimeSocketContext(request, path, false);
       return {
         ...(socketCtx.protocol
           ? { headers: { "sec-websocket-protocol": socketCtx.protocol } }
           : {}),
-        data: {
-          attemptID: live.attemptID,
-          channel: app,
-          path,
-          ...socketCtx,
-        },
+        data: { attemptID: live.attemptID, channel: app, path, ...socketCtx },
       };
     },
     close(scope: BrowserExecutionScope) {

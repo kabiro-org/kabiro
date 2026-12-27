@@ -35,7 +35,6 @@ type JsonSafe<T> = [T] extends [NonJsonLeaf]
         : T;
 
 type RpcValidator<TIn, TOut> = (input: TIn) => TOut;
-
 type RpcProcedure<
   TIn = unknown,
   TOut = unknown,
@@ -46,6 +45,12 @@ type RpcProcedure<
   readonly auth: "required" | "none";
   readonly validate: RpcValidator<TIn, TOut>;
   readonly run: (ctx: KabiroRpcContext, data: TOut) => TRes;
+};
+type AnyRpcProcedure = {
+  readonly kind: "call" | "stream";
+  readonly auth: "required" | "none";
+  readonly validate: (input: never) => unknown;
+  readonly run: (ctx: KabiroRpcContext, data: never) => unknown;
 };
 
 export type ProcedureInput<P> = P extends { readonly validate: (input: infer TIn) => unknown }
@@ -62,16 +67,9 @@ export type ProcedureResult<P> = P extends {
     ? Awaited<TRes>
     : never;
 
-type AnyRpcProcedure = {
-  readonly kind: "call" | "stream";
-  readonly auth: "required" | "none";
-  readonly validate: (input: never) => unknown;
-  readonly run: (ctx: KabiroRpcContext, data: never) => unknown;
-};
-
-// Environment commands have a 2 MiB input limit, plus the JSON envelope.
 const MAX_RPC_BODY_BYTES = 2_097_152 + 8192;
 const RPC_BODY_TIMEOUT_MS = 30_000;
+const GZIP_MIN_BYTES = 1536;
 const NO_STORE = { "cache-control": "no-store" } as const;
 const RPC_HEADERS = { "cache-control": "no-store", "x-accel-buffering": "no" } as const;
 
@@ -84,7 +82,7 @@ export const schemaInput =
     schema.parse(input);
 export const noInput: RpcValidator<undefined, undefined> = (input) => emptyInput.parse(input);
 export const idInput: RpcValidator<string, string> = (input) => uuidSchema.parse(input);
-export const twoIdsInput = schemaInput(z.strictObject({ projectId: uuidSchema, id: uuidSchema }));
+const twoIdsInput = schemaInput(z.strictObject({ projectId: uuidSchema, id: uuidSchema }));
 export const optionalProjectInput = schemaInput(
   z.strictObject({ projectId: uuidSchema.optional() }).optional(),
 );
@@ -101,11 +99,66 @@ export function procedure<TIn, TOut, TRes>(
     data: TOut,
   ) => Promise<TRes & NoInfer<JsonSafe<TRes>>> | (TRes & NoInfer<JsonSafe<TRes>>),
 ): RpcProcedure<TIn, TOut, Promise<TRes> | TRes, "call"> {
+  return { kind: "call", auth: "required", validate, run: (k, d) => run(k, k.actorID, d) };
+}
+
+export function byId<TRes>(
+  run: (
+    kabiro: KabiroRpcContext,
+    actor: string,
+    id: string,
+  ) => Promise<TRes & NoInfer<JsonSafe<TRes>>> | (TRes & NoInfer<JsonSafe<TRes>>),
+): RpcProcedure<string, string, Promise<TRes> | TRes, "call"> {
+  return { kind: "call", auth: "required", validate: idInput, run: (k, d) => run(k, k.actorID, d) };
+}
+
+export function byIdIn<T extends z.ZodType, TRes>(
+  schema: T,
+  run: (
+    kabiro: KabiroRpcContext,
+    actor: string,
+    id: string,
+    input: z.output<T>,
+  ) => Promise<TRes & NoInfer<JsonSafe<TRes>>> | (TRes & NoInfer<JsonSafe<TRes>>),
+): RpcProcedure<
+  { id: string; input: z.input<T> },
+  { id: string; input: z.output<T> },
+  Promise<TRes> | TRes,
+  "call"
+> {
+  const validate: RpcValidator<
+    { id: string; input: z.input<T> },
+    { id: string; input: z.output<T> }
+  > = (raw) => {
+    const parsed = z.strictObject({ id: uuidSchema, input: z.unknown() }).parse(raw);
+    return { id: parsed.id, input: schema.parse(parsed.input) };
+  };
   return {
     kind: "call",
     auth: "required",
     validate,
-    run: (kabiro, data) => run(kabiro, kabiro.actorID, data),
+    run: (k, d) => run(k, k.actorID, d.id, d.input),
+  };
+}
+
+export function byTwo<TRes>(
+  run: (
+    kabiro: KabiroRpcContext,
+    actor: string,
+    projectId: string,
+    id: string,
+  ) => Promise<TRes & NoInfer<JsonSafe<TRes>>> | (TRes & NoInfer<JsonSafe<TRes>>),
+): RpcProcedure<
+  { projectId: string; id: string },
+  { projectId: string; id: string },
+  Promise<TRes> | TRes,
+  "call"
+> {
+  return {
+    kind: "call",
+    auth: "required",
+    validate: twoIdsInput,
+    run: (k, d) => run(k, k.actorID, d.projectId, d.id),
   };
 }
 
@@ -127,12 +180,7 @@ export function streamProcedure<
   validate: RpcValidator<TIn, TOut>,
   run: (kabiro: KabiroRpcContext, actor: string, data: TOut) => Promise<TStream> | TStream,
 ): RpcProcedure<TIn, TOut, Promise<TStream> | TStream, "stream"> {
-  return {
-    kind: "stream",
-    auth: "required",
-    validate,
-    run: (kabiro, data) => run(kabiro, kabiro.actorID, data),
-  };
+  return { kind: "stream", auth: "required", validate, run: (k, d) => run(k, k.actorID, d) };
 }
 
 function toSafeServerError(cause: unknown): APIRequestError {
@@ -147,55 +195,48 @@ function toSafeServerError(cause: unknown): APIRequestError {
   );
 }
 
-type KabiroSession = {
-  user: { id: string };
-  session?: { id: string };
-} | null;
-
-type KabiroContextBuilderDependencies = {
+type KabiroSession = { user: { id: string }; session?: { id: string } } | null;
+type RpcDeps = {
   session(request: Request): Promise<KabiroSession>;
   services: KabiroServices;
 };
 
-function createKabiroContextBuilder(dependencies: KabiroContextBuilderDependencies) {
-  return async (request: Request): Promise<KabiroRpcContext> => {
-    const session = await dependencies.session(request);
-    const requireAuth = () => {
-      if (!session) throw new CommandError("unauthenticated", "Authentication required");
-    };
-    return Object.defineProperties(Object.create(dependencies.services) as KabiroRpcContext, {
-      actorID: {
-        get() {
-          requireAuth();
-          return (session as NonNullable<KabiroSession>).user.id;
-        },
-        enumerable: true,
-      },
-      sessionID: {
-        get() {
-          if (!session?.session)
-            throw new CommandError("unauthenticated", "Authentication required");
-          return session.session.id;
-        },
-        enumerable: true,
-      },
-      readBootstrap: {
-        value: (route: Parameters<KabiroServices["bootstrap"]["get"]>[1]) =>
-          dependencies.services.bootstrap.get(session, route),
-        enumerable: true,
-      },
-      signal: { value: request.signal, enumerable: true },
-      requireAuth: { value: requireAuth, enumerable: true },
-      assertSession: {
-        value: async () => {
-          const current = await dependencies.session(request);
-          if (!session || !current || current.user.id !== session.user.id)
-            throw new CommandError("forbidden", "Session access ended");
-        },
-        enumerable: true,
-      },
-    });
+async function buildContext(deps: RpcDeps, request: Request): Promise<KabiroRpcContext> {
+  const session = await deps.session(request);
+  const requireAuth = () => {
+    if (!session) throw new CommandError("unauthenticated", "Authentication required");
   };
+  return Object.defineProperties(Object.create(deps.services) as KabiroRpcContext, {
+    actorID: {
+      enumerable: true,
+      get() {
+        requireAuth();
+        return (session as NonNullable<KabiroSession>).user.id;
+      },
+    },
+    sessionID: {
+      enumerable: true,
+      get() {
+        if (!session?.session) throw new CommandError("unauthenticated", "Authentication required");
+        return session.session.id;
+      },
+    },
+    readBootstrap: {
+      enumerable: true,
+      value: (route: Parameters<KabiroServices["bootstrap"]["get"]>[1]) =>
+        deps.services.bootstrap.get(session, route),
+    },
+    signal: { enumerable: true, value: request.signal },
+    requireAuth: { enumerable: true, value: requireAuth },
+    assertSession: {
+      enumerable: true,
+      value: async () => {
+        const current = await deps.session(request);
+        if (!session || !current || current.user.id !== session.user.id)
+          throw new CommandError("forbidden", "Session access ended");
+      },
+    },
+  });
 }
 
 function streamResponse(source: AsyncIterable<unknown>, signal: AbortSignal): Response {
@@ -209,11 +250,14 @@ function streamResponse(source: AsyncIterable<unknown>, signal: AbortSignal): Re
   };
   const body = new ReadableStream<Uint8Array>({
     async start(controller) {
-      const onAbort = () => {
-        stop();
+      const close = () => {
         try {
           controller.close();
         } catch {}
+      };
+      const onAbort = () => {
+        stop();
+        close();
       };
       if (signal.aborted) return onAbort();
       signal.addEventListener("abort", onAbort, { once: true });
@@ -226,21 +270,15 @@ function streamResponse(source: AsyncIterable<unknown>, signal: AbortSignal): Re
         }
       } catch (cause) {
         if (!closed && !signal.aborted) {
-          const err = toSafeServerError(cause);
+          const { status, message } = toSafeServerError(cause);
           try {
-            controller.enqueue(
-              encoder.encode(
-                `${JSON.stringify({ e: { status: err.status, message: err.message } })}\n`,
-              ),
-            );
+            controller.enqueue(encoder.encode(`${JSON.stringify({ e: { status, message } })}\n`));
           } catch {}
         }
       } finally {
         signal.removeEventListener("abort", onAbort);
         stop();
-        try {
-          controller.close();
-        } catch {}
+        close();
       }
     },
     cancel: stop,
@@ -261,9 +299,10 @@ async function readRpcInput(
   });
   if (!body.ok) {
     if (body.reason === "missing") return { ok: true, data: undefined };
-    const status = body.reason === "too-large" ? 413 : 408;
-    const message =
-      body.reason === "too-large" ? "Request body is too large." : "Request body timed out.";
+    const [status, message] =
+      body.reason === "too-large"
+        ? [413, "Request body is too large."]
+        : [408, "Request body timed out."];
     return { ok: false, response: json({ error: message }, status, RPC_HEADERS) };
   }
   const text = new TextDecoder().decode(body.bytes).trim();
@@ -275,14 +314,14 @@ async function readRpcInput(
   }
 }
 
-const GZIP_MIN_BYTES = 1536;
-
 function rpcJson(request: Request, value: unknown, status = 200): Response {
   const raw = JSON.stringify(value);
-  const accept = request.headers.get("accept-encoding") ?? "";
-  if (raw.length >= GZIP_MIN_BYTES && /\bgzip\b/i.test(accept)) {
+  if (
+    raw.length >= GZIP_MIN_BYTES &&
+    /\bgzip\b/i.test(request.headers.get("accept-encoding") ?? "")
+  ) {
     const compressed = Bun.gzipSync(new TextEncoder().encode(raw));
-    if (compressed.byteLength < raw.length) {
+    if (compressed.byteLength < raw.length)
       return new Response(compressed, {
         status,
         headers: {
@@ -292,52 +331,40 @@ function rpcJson(request: Request, value: unknown, status = 200): Response {
           vary: "Accept-Encoding",
         },
       });
-    }
   }
   return json(value, status, RPC_HEADERS);
 }
 
 export function createRpcEndpoint(
-  dependencies: KabiroContextBuilderDependencies & {
-    origin: string;
-    procedures: Readonly<Record<string, AnyRpcProcedure>>;
-  },
+  deps: RpcDeps & { origin: string; procedures: Readonly<Record<string, AnyRpcProcedure>> },
 ) {
-  const buildKabiroContext = createKabiroContextBuilder(dependencies);
   return async (request: Request): Promise<Response> => {
     if (request.method !== "POST") return json({ error: "Method not allowed" }, 405, NO_STORE);
-    const invalidOrigin = requireKabiroOrigin(request, dependencies.origin, {
-      exact: true,
-      headers: NO_STORE,
-    });
-    if (invalidOrigin) return invalidOrigin;
+    const badOrigin = requireKabiroOrigin(request, deps.origin, { exact: true, headers: NO_STORE });
+    if (badOrigin) return badOrigin;
     const pathname = new URL(request.url).pathname;
-    const name = pathname.startsWith("/_rpc/") ? pathname.slice("/_rpc/".length) : "";
-    const proc =
-      name && Object.hasOwn(dependencies.procedures, name)
-        ? dependencies.procedures[name]
-        : undefined;
+    const name = pathname.startsWith("/_rpc/") ? pathname.slice(6) : "";
+    const proc = name && Object.hasOwn(deps.procedures, name) ? deps.procedures[name] : undefined;
     if (!proc)
       return json({ error: "Kabiro was updated. Reload before continuing." }, 404, {
         ...NO_STORE,
         "x-rpc-unknown": "true",
       });
     try {
-      const kabiro = await buildKabiroContext(request);
+      const kabiro = await buildContext(deps, request);
       if (proc.auth !== "none") kabiro.requireAuth();
       const input = await readRpcInput(request);
       if (!input.ok) return input.response;
-      const validated = (proc.validate as (input: unknown) => unknown)(input.data);
       const output = await (proc.run as (ctx: KabiroRpcContext, data: unknown) => unknown)(
         kabiro,
-        validated,
+        (proc.validate as (input: unknown) => unknown)(input.data),
       );
-      if (proc.kind === "stream")
-        return streamResponse(output as AsyncIterable<unknown>, kabiro.signal);
-      return rpcJson(request, output === undefined ? {} : { result: output }, 200);
+      return proc.kind === "stream"
+        ? streamResponse(output as AsyncIterable<unknown>, kabiro.signal)
+        : rpcJson(request, output === undefined ? {} : { result: output });
     } catch (cause) {
-      const err = toSafeServerError(cause);
-      return rpcJson(request, { error: err.message }, err.status);
+      const { status, message } = toSafeServerError(cause);
+      return rpcJson(request, { error: message }, status);
     }
   };
 }

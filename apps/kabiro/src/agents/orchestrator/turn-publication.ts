@@ -3,12 +3,12 @@ import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { ticket } from "#db/schema";
 import {
+  type ContextItem,
   type InterviewAnswer,
   type PlanningIntent,
   type ProjectAgentOutput,
   type ProjectAgentProgress,
   type ResponseLocale,
-  type StudioFocus,
   sourceCitationInput,
   type TurnObservation,
 } from "#domain/conversation";
@@ -62,7 +62,7 @@ type ProjectCommandBase = {
 type ProjectMessageCommand = ProjectCommandBase & {
   kind: "project-message";
   text: string;
-  studioFocus?: StudioFocus | undefined;
+  contextItems?: readonly ContextItem[] | undefined;
   intent?: PlanningIntent | undefined;
   sourceCommit?: string | undefined;
 };
@@ -85,7 +85,6 @@ export type ProjectTurn = {
     modelId: string;
     modelConnection?: ModelConnectionReference | undefined;
     skillRevisionIds: string[];
-    requiredSkillRevisionIds: string[];
   };
 };
 export type LiveTurnState = {
@@ -109,9 +108,8 @@ export const filterVisibleEntries = (history: ConversationEntry[], developer: bo
   developer
     ? history
     : history.filter(
-        (entry) =>
-          entry.payload["visibility"] !== "developer" &&
-          !entry.citations.some((c) => c.source === "code"),
+        (e) =>
+          e.payload["visibility"] !== "developer" && !e.citations.some((c) => c.source === "code"),
       );
 
 export type PlanningKind = "interview" | "technical" | "general";
@@ -144,7 +142,7 @@ async function resolveProposedTicket(
     : output.ticket;
 }
 
-export async function persistProjectOutput(
+async function persistProjectOutput(
   db: DbExecutor,
   turn: ProjectTurn,
   output: ProjectAgentOutput,
@@ -178,25 +176,18 @@ export async function persistProjectOutput(
       payload,
       citations: output.citations,
       inReplyToEntryId: null,
-      requirementRevisionId: null,
     });
 
   if (output.kind === "technical-design") {
     if (!technical || !command.ticketId)
       throw new Error("Technical designs require an admitted Technical Planning task.");
     await saveTechnicalDesignIn(db, {
-      id: turn.id,
       ticketID: command.ticketId,
       userID: command.createdBy,
-      base: technical.base,
+      sourceCommit: technical.base.sourceCommit,
       content: output.design,
-      citations: output.citations,
-      turnID: turn.id,
     });
-    return void (await append("agent-message", output.message, {
-      visibility: "developer",
-      technicalDesignRevisionId: turn.id,
-    }));
+    return void (await append("agent-message", output.message, { visibility: "developer" }));
   }
 
   const vis = developerOnly ? { visibility: "developer" } : {};
@@ -210,7 +201,7 @@ export async function persistProjectOutput(
   if (output.kind === "round" || output.kind === "question") {
     const q = output.kind === "round" ? output.questions[0] : output.question;
     if (!q) throw new Error("An Interview Round needs a question");
-    await append("question", q.prompt, {
+    return void (await append("question", q.prompt, {
       ...vis,
       planningKind,
       ...(technical && { technicalBase: technical.base }),
@@ -221,8 +212,7 @@ export async function persistProjectOutput(
         roundQuestions: output.questions,
         roundIndex: 0,
       }),
-    });
-    return;
+    }));
   }
   if (output.kind === "requirement") {
     const proposed = await resolveProposedTicket(
@@ -241,52 +231,6 @@ export async function persistProjectOutput(
     }));
   }
   await append("agent-message", output.message, vis);
-}
-
-const codeOrCitation =
-  /(?:^|\n)[ \t]*(?<fence>`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ \t]*\k<fence>[ \t]*(?=\n|$)|$)|(?<!`)(?<ticks>`+)(?!`)[\s\S]*?(?<!`)\k<ticks>(?!`)|([ \t]*)\[\^(\d+)\]([ \t]*)/g;
-
-export function stripUnsupportedCitationReferences(
-  message: string,
-  citations: readonly Pick<Citation, "reference">[],
-): string {
-  const supported = new Set(
-    citations.map((c) => c.reference).filter((r): r is number => typeof r === "number"),
-  );
-  return message.replace(
-    codeOrCitation,
-    (
-      match,
-      fence: string | undefined,
-      ticks: string | undefined,
-      before: string | undefined,
-      ref: string | undefined,
-      after: string | undefined,
-      offset: number,
-      src: string,
-    ) => {
-      if (
-        fence !== undefined ||
-        ticks !== undefined ||
-        ref === undefined ||
-        supported.has(Number(ref))
-      )
-        return match;
-      const [lead, trail] = [before ?? "", after ?? ""];
-      if (lead && trail) return " ";
-      if (lead) {
-        let rest = src.slice(offset + match.length);
-        for (
-          let m = /^\[\^(\d+)\]/.exec(rest);
-          m && !supported.has(Number(m[1]));
-          m = /^\[\^(\d+)\]/.exec(rest)
-        )
-          rest = rest.slice(m[0].length);
-        return rest[0] && !/[\n.,;:!?)\]}]/.test(rest[0]) ? lead : "";
-      }
-      return trail && (offset === 0 || src[offset - 1] === "\n") ? "" : trail;
-    },
-  );
 }
 
 export const citationSourceKey = (c: Citation) =>
@@ -394,8 +338,7 @@ export async function publishProjectOutput(
         ))
     )
       throw new ProjectAgentOutputError();
-    step = "citation reference validation";
-    output.message = stripUnsupportedCitationReferences(output.message, output.citations);
+    step = "message validation";
     if (!output.message.trim()) throw new ProjectAgentOutputError();
     step = "saving the response";
     await deps.database.db.transaction((tx) =>

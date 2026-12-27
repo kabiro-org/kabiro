@@ -1,8 +1,13 @@
 import { z } from "zod";
 import { withoutRepeatedTitle } from "#domain/knowledge";
 import { type TranslationKey, t } from "../../app/i18n/client";
+import type { DocumentSnapshot } from "../document-draft";
 import { readLocalDraft } from "../local-draft";
 import type { KnowledgeGeneration, KnowledgePageOutline, WikiFailureCode } from "./contracts";
+
+export type WikiDocValue = { title: string; body: string };
+export type WikiDocBase = { id: string; version: number };
+export type WikiDocSnapshot = DocumentSnapshot<WikiDocValue, WikiDocBase>;
 
 export const defaultExpandedKeys = (
   pages: readonly Pick<KnowledgePageOutline, "id" | "parentId">[],
@@ -80,63 +85,30 @@ export const localizeWikiGenerationFailure = (failure: string): string => {
   return key ? t(key) : failure;
 };
 
-export type PageSnapshot = { id: string; version: number; title: string; body: string };
-export type KnowledgeDraft = { base: PageSnapshot; title: string; body: string; conflict: boolean };
-
-export const acknowledgeDraft = (cur: KnowledgeDraft, saved: PageSnapshot): KnowledgeDraft =>
-  cur.base.id !== saved.id || cur.base.version > saved.version
-    ? cur
-    : { ...cur, base: saved, conflict: false };
-
 export const pageSnapshot = (page: {
   id: string;
   version: number;
   title: string;
   body: string;
-}): PageSnapshot => ({
-  id: page.id,
-  version: page.version,
-  title: page.title,
-  body: withoutRepeatedTitle(page.body, page.title),
+}): WikiDocSnapshot => ({
+  base: { id: page.id, version: page.version },
+  value: { title: page.title, body: withoutRepeatedTitle(page.body, page.title) },
 });
-
-export const draftFrom = (base: PageSnapshot): KnowledgeDraft => ({
-  base,
-  title: base.title,
-  body: base.body,
-  conflict: false,
-});
-
-export const draftDirty = (draft: KnowledgeDraft) =>
-  draft.title !== draft.base.title || draft.body !== draft.base.body;
-
-export function reconcileDraft(draft: KnowledgeDraft, next: PageSnapshot): KnowledgeDraft {
-  const hydrate = next.version === draft.base.version && draft.base.body === "" && next.body !== "";
-  if (draft.base.id !== next.id || (next.version <= draft.base.version && !hydrate)) return draft;
-  if (!draftDirty(draft)) return draftFrom(next);
-  return hydrate ? { ...draft, base: next } : { ...draft, conflict: true };
-}
 
 const storedDraftSchema = z.object({
-  base: z.object({
-    id: z.string(),
-    version: z.number().int().min(1),
-    title: z.string().max(200),
-    body: z.string().max(120_000),
-  }),
-  title: z.string().max(200),
-  body: z.string().max(120_000),
+  base: z.object({ id: z.string(), version: z.number().int().min(1) }),
+  value: z.object({ title: z.string().max(200), body: z.string().max(120_000) }),
 });
 
 export const readDraft = (
   key: string,
   storage?: Pick<Storage, "getItem">,
-): KnowledgeDraft | undefined =>
+): WikiDocSnapshot | undefined =>
   readLocalDraft(
     `wiki-draft:${key}`,
     (raw) => {
       const parsed = storedDraftSchema.safeParse(raw);
-      return parsed.success ? { ...parsed.data, conflict: false } : undefined;
+      return parsed.success ? parsed.data : undefined;
     },
     storage,
   );

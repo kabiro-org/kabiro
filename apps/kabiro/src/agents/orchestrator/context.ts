@@ -23,7 +23,7 @@ const CONTENT_KEYS = [
   "roundId",
   "roundIndex",
   "kabiroAction",
-  "studioFocus",
+  "contextItems",
 ] as const;
 
 const projectEntry = (e: ConversationEntry) => ({
@@ -37,7 +37,6 @@ const projectEntry = (e: ConversationEntry) => ({
   ),
   citations: e.citations,
   inReplyToEntryId: e.inReplyToEntryId,
-  requirementRevisionId: e.requirementRevisionId,
 });
 
 export function buildProjectModelContext(input: {
@@ -50,9 +49,7 @@ export function buildProjectModelContext(input: {
     ? ordered.find((e) => e.id === input.inputEntryId)
     : ordered.findLast((e) => e.actor === "user" && e.body === input.prompt);
   const earlier = ordered.filter((e) => e.id !== current?.id);
-  const decisions = earlier.filter(
-    (e) => e.actor === "user" || e.requirementRevisionId || e.payload["kabiroAction"],
-  );
+  const decisions = earlier.filter((e) => e.actor === "user" || e.payload["kabiroAction"]);
   const replyIds = new Set(
     [...decisions, ...(current ? [current] : [])].map((e) => e.inReplyToEntryId),
   );
@@ -69,7 +66,7 @@ export function buildProjectModelContext(input: {
   const data = {
     frozenProject: current?.payload["projectContext"] ?? null,
     frozenTicket: current?.payload["ticketContext"] ?? null,
-    ...(current?.payload["studioFocus"] ? { frozenStudio: current.payload["studioFocus"] } : {}),
+    ...(current?.payload["contextItems"] ? { frozenContext: current.payload["contextItems"] } : {}),
     conversation: selected.map(projectEntry),
     omittedBackgroundEntries: earlier.length - selected.length,
     currentInput: {

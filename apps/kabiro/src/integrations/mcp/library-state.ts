@@ -1,4 +1,4 @@
-import type { MCPDefinition, MCPLibraryEntry, MCPRole } from "#domain/skills-and-mcp";
+import type { MCPDefinition, MCPLibraryEntry } from "#domain/skills-and-mcp";
 import type { LibraryScope } from "../../agents/skills/library-ui";
 import { t } from "../../app/i18n/client";
 
@@ -54,21 +54,15 @@ export const mcpAuthOptions = () => [
 
 export const filterMCPEntries = (
   entries: readonly MCPLibraryEntry[],
-  opts: {
-    query: string;
-    scope: LibraryScope;
-    owner: "all" | "system" | "project" | "personal";
-    workType: "all" | MCPRole;
-  },
+  query: string,
+  scope: LibraryScope,
 ) => {
-  const q = opts.query.toLowerCase();
+  const q = query.trim().toLowerCase();
   return entries.filter((item) => {
-    const { name, description, endpoint, roles } = item.current.content;
+    const { name, description, endpoint } = item.current.content;
     return (
-      `${name} ${description} ${endpoint}`.toLowerCase().includes(q) &&
-      (opts.scope === "personal" || item.scope !== "personal") &&
-      (opts.owner === "all" || item.scope === opts.owner) &&
-      (opts.workType === "all" || roles.includes(opts.workType))
+      (scope === "personal" || item.scope !== "personal") &&
+      (!q || `${name} ${description} ${endpoint}`.toLowerCase().includes(q))
     );
   });
 };

@@ -98,7 +98,6 @@ test(
                 pageId: root,
                 parentId: child,
                 beforeId: null,
-                expectedVersion: 1,
               }),
             ),
           ).rejects.toThrow("cycle");
@@ -114,7 +113,7 @@ test(
               ),
             ).version,
           ).toBe(2);
-          await ctl.archive(root, 2, userId);
+          await ctl.archive(root, userId);
           expect(
             (
               await db.client`SELECT parent_id AS "parentId", state FROM kabiro.knowledge_page WHERE id=${child}`

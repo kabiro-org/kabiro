@@ -25,7 +25,6 @@ import {
   type NativeRuntime,
   type SubstrateCall,
   type SubstrateConnection,
-  SubstrateRPCError,
 } from "../../apps/kabiro/src/coding/runtime/substrate-control";
 import { parseSubstrateProjectTemplate } from "../../apps/kabiro/src/coding/runtime/substrate-project-template";
 import { createSubstrateProvisioner } from "../../apps/kabiro/src/coding/runtime/substrate-provision";
@@ -49,28 +48,9 @@ import {
   nativeProjectTemplate,
   ownedRuntimeConfiguration,
 } from "./native-project";
+import { createMockSubstrateStore, fixtureRuntime, mkMeta } from "./substrate-store";
 
-export { withEnv };
-
-function envForgejoClient(): ReturnType<typeof createForgejoClient> {
-  const [apiURL, token] = [
-    process.env["KABIRO_FORGEJO_API_URL"],
-    process.env["KABIRO_FORGEJO_TOKEN"],
-  ];
-  if (!apiURL || !token) throw new Error("Test Forgejo configuration is required");
-  return createForgejoClient({ apiURL, token });
-}
-
-export const fixtureRuntime: NativeRuntime = {
-  sandboxClass: "gvisor",
-  version: {
-    schemaVersion: "v1",
-    attributes: [
-      { key: "architecture", value: "amd64" },
-      { key: "sandbox_bundle_hash", value: `sha256:${"a".repeat(64)}` },
-    ],
-  },
-};
+export { createMockSubstrateStore, fixtureRuntime, withEnv };
 
 const SECRET = "owned-native-secret";
 const EDITOR_PRINCIPAL = "user:system:serviceaccount:owned:kabiro-control";
@@ -88,25 +68,19 @@ const DEFAULT_CONTRACT: SystemContract = {
   ],
 };
 
-const mkMeta = (
-  name: string,
-  id: string,
-  atespace?: string,
-  createTime = new Date().toISOString(),
-) => ({
-  name,
-  uid: id,
-  version: "1",
-  createTime,
-  ...(atespace && { atespace }),
-});
+function envForgejoClient(): ReturnType<typeof createForgejoClient> {
+  const [apiURL, token] = [
+    process.env["KABIRO_FORGEJO_API_URL"],
+    process.env["KABIRO_FORGEJO_TOKEN"],
+  ];
+  if (!apiURL || !token) throw new Error("Test Forgejo configuration is required");
+  return createForgejoClient({ apiURL, token });
+}
+
 export const dbClock = async (sql: ReturnType<typeof createDatabase>["client"]) =>
   new Date(
     (await sql<{ at: string }[]>`SELECT clock_timestamp()::text AS at`)[0]?.at ?? Date.now(),
   ).toISOString();
-const rpcErr = (code: ConstructorParameters<typeof SubstrateRPCError>[0], msg: string): never => {
-  throw new SubstrateRPCError(code, msg);
-};
 
 type FixtureConfig = {
   projectID: string;
@@ -144,36 +118,37 @@ export const buildInstallConfig = (
   ...over,
 });
 
-type RpcReq = Record<string, Record<string, unknown>>;
-function parseRpcTarget(method: string, req: RpcReq) {
-  const kind = method.replace(/^(Get|Create|Delete|Resume|Suspend)/, "");
-  const specKey =
-    kind === "AtespaceAccessPolicy"
-      ? "accessPolicy"
-      : kind === "ActorEgressPolicy"
-        ? "egressPolicy"
-        : `${kind[0]?.toLowerCase()}${kind.slice(1)}`;
-  const refObj = req["atespace"] ?? req["actorTemplate"] ?? req["actor"] ?? {};
-  const metaRef = (req[specKey]?.["metadata"] ?? refObj["metadata"]) as
-    | { name?: string; atespace?: string }
-    | undefined;
-  const rawScope =
-    (kind === "Atespace" ? (refObj["name"] ?? metaRef?.name) : undefined) ??
-    req["atespace"]?.["name"] ??
-    metaRef?.atespace ??
-    refObj["atespace"];
-  const space = typeof rawScope === "string" ? rawScope : "default";
-  const objectName = ["ActorTemplate", "Actor", "ActorEgressPolicy"].includes(kind)
-    ? String(refObj["name"] ?? metaRef?.name ?? "")
-    : "";
-  return {
-    kind,
-    specKey,
-    space,
-    rawScope,
-    objectName,
-    key: objectName ? `${kind}:${objectName}` : kind,
-  };
+function makeLifecycleOps(
+  database: ReturnType<typeof createDatabase>,
+  hub: RuntimeHub,
+  secret: string,
+  installation: SubstrateInstallationConfiguration,
+  call?: SubstrateCall,
+  extra?: {
+    shutdownCoding?: ReturnType<typeof createCodingRuntimeShutdown>;
+    readConfiguration?: ProjectConfigurationReader;
+    readContract?: () => Promise<SystemContract>;
+  },
+) {
+  const control = call ? createSubstrateControl(call) : undefined;
+  const lifecycle = createSubstrateLifecycle({
+    database,
+    hub,
+    secret,
+    installation,
+    editor: control,
+    owner: control,
+    ...(extra?.shutdownCoding && { shutdownCoding: extra.shutdownCoding }),
+  });
+  const provisioner = createSubstrateProvisioner({
+    database,
+    secret,
+    installation,
+    lifecycle,
+    ...(extra?.readConfiguration && { readConfiguration: extra.readConfiguration }),
+    ...(extra?.readContract && { readContract: extra.readContract }),
+  });
+  return { lifecycle, provisioner };
 }
 
 export async function substrateFixture(
@@ -183,7 +158,6 @@ export async function substrateFixture(
   const ownedDb = await openOwnedDatabase(10, 1);
   const { database } = ownedDb;
   const [userID, projectID, ticketID] = [uid(), uid(), uid()];
-  const changeID = ticketID;
   const workspaceID = (
     kind === "personal"
       ? personalWorkspaceIdentity(projectID, userID)
@@ -191,10 +165,9 @@ export async function substrateFixture(
   ).workspaceID;
   const branch =
     kind === "personal" ? "main" : `kabiro/change-${ticketID.replaceAll("-", "").slice(0, 12)}`;
-  const attemptID = workspaceID;
   const [atespace, name] = [
     `proj-${projectID.replaceAll("-", "")}`,
-    `runtime-${attemptID.replaceAll("-", "")}`,
+    `runtime-${workspaceID.replaceAll("-", "")}`,
   ];
 
   await database.client.begin(async (sql) => {
@@ -220,9 +193,7 @@ export async function substrateFixture(
           nonGoals: [],
         }),
       );
-      await sql`UPDATE kabiro.ticket
-        SET branch_name=${branch}, base_sha=${sourceRevision}, delivery_state='building', updated_at=now()
-        WHERE id=${ticketID}`;
+      await sql`UPDATE kabiro.ticket SET branch_name=${branch}, base_sha=${sourceRevision}, delivery_state='building', updated_at=now() WHERE id=${ticketID}`;
     }
     await sql`INSERT INTO kabiro.workspace(id,project_id,kind,owner_user_id,ticket_id,branch,revision,state,atespace,actor_name,created_by)
       VALUES(${workspaceID},${projectID},${kind},${kind === "personal" ? userID : null},${kind === "ticket" ? ticketID : null},${branch},${sourceRevision},'stopped',${atespace},${name},${userID})`;
@@ -250,7 +221,7 @@ export async function substrateFixture(
     metadata: mkMeta(name, uid(), atespace, await dbClock(database.client)),
     actorTemplate: { atespace, name: "runtime" },
     workerSelector: {
-      matchLabels: config.workerSelector ?? substrateActorSelector(SECRET, attemptID),
+      matchLabels: config.workerSelector ?? substrateActorSelector(SECRET, workspaceID),
     },
     status: { state: "ACTOR_STATE_SUSPENDED" },
   });
@@ -266,9 +237,9 @@ export async function substrateFixture(
     workspaceID,
     kind,
     branch,
-    changeID,
+    changeID: ticketID,
     ticketID,
-    attemptID,
+    attemptID: workspaceID,
     atespace,
     database,
     config,
@@ -277,30 +248,24 @@ export async function substrateFixture(
     createdActor,
     hub,
     secret: SECRET,
-    execution: (call?: SubstrateCall) => {
+    execution(call?: SubstrateCall) {
       const installation = buildInstallConfig(config, {
         tokenFile: "/unused/owner-token",
-        workerSelector: config.workerSelector ?? substrateActorSelector(SECRET, attemptID),
+        workerSelector: config.workerSelector ?? substrateActorSelector(SECRET, workspaceID),
       });
-      const control = call ? createSubstrateControl(call) : undefined;
-      const lifecycle = createSubstrateLifecycle({
+      const { lifecycle, provisioner } = makeLifecycleOps(
         database,
         hub,
-        secret: SECRET,
+        SECRET,
         installation,
-        editor: control,
-        owner: control,
-        shutdownCoding: createCodingRuntimeShutdown(database, hub),
-      });
-      const provisioner = createSubstrateProvisioner({
-        database,
-        secret: SECRET,
-        installation,
-        lifecycle,
-      });
+        call,
+        {
+          shutdownCoding: createCodingRuntimeShutdown(database, hub),
+        },
+      );
       return {
         start: async (uid_: string) => {
-          const existing = await lifecycle.findWorkspace(database.db, attemptID);
+          const existing = await lifecycle.findWorkspace(database.db, workspaceID);
           return existing && existing.state !== "stopped"
             ? lifecycle.ensureRunning(database.db, existing, template)
             : provisioner.startWorkspace({
@@ -309,15 +274,15 @@ export async function substrateFixture(
                 ticketID: kind === "ticket" ? ticketID : undefined,
               });
         },
-        get: () => lifecycle.get(attemptID),
-        resume: (_userID?: string) => lifecycle.resume(attemptID),
-        suspend: () => lifecycle.suspend(attemptID),
-        stop: () => lifecycle.stop(attemptID),
+        get: () => lifecycle.get(workspaceID),
+        resume: (_userID?: string) => lifecycle.resume(workspaceID),
+        suspend: () => lifecycle.suspend(workspaceID),
+        stop: () => lifecycle.stop(workspaceID),
       };
     },
-    async controller(call: SubstrateCall): Promise<ReturnType<typeof createRuntimeController>> {
+    async controller(call: SubstrateCall) {
       const workerSelector = {
-        ...substrateActorSelector(SECRET, attemptID),
+        ...substrateActorSelector(SECRET, workspaceID),
         "kabiro.runtime/profile": config.profile,
         "kabiro.dev/deployment": "owned",
       };
@@ -347,10 +312,7 @@ export async function substrateFixture(
           ],
         },
       };
-      await database.client`UPDATE kabiro.workspace
-        SET revision=${sourceRevision}, state='starting', actor_name=${name},
-            spec=${JSON.stringify(spec)}::text::jsonb, updated_at=now()
-        WHERE id=${attemptID}`;
+      await database.client`UPDATE kabiro.workspace SET revision=${sourceRevision}, state='starting', actor_name=${name}, spec=${JSON.stringify(spec)}::text::jsonb, updated_at=now() WHERE id=${workspaceID}`;
       const policy = {
         metadata: mkMeta("default", uid()),
         bindings: [{ role: "editor", members: [EDITOR_PRINCIPAL] }],
@@ -367,20 +329,20 @@ export async function substrateFixture(
         GetActorEgressPolicy: egress,
         CreateActorEgressPolicy: egress,
       };
-      const withEgress = createSubstrateControl((m, req) =>
+      const ctrl = createSubstrateControl((m, req) =>
         m in fixed ? Promise.resolve(structuredClone(fixed[m])) : call(m, req),
       );
       controller = createRuntimeController(database, hub, SECRET, {
         configuration: installation,
-        call: withEgress,
-        provisionerCall: withEgress,
+        call: ctrl,
+        provisionerCall: ctrl,
         forge: envForgejoClient(),
       });
       return controller;
     },
     async dispose() {
       activeRuns.clearProject(projectID);
-      hub.revoke(attemptID);
+      hub.revoke(workspaceID);
       restoreEnv();
       await ownedDb.dispose();
     },
@@ -421,22 +383,22 @@ export async function substrateTestTransport(path: string, port: number) {
   };
 }
 
+type AdapterKeys =
+  | "secret"
+  | "atespace"
+  | "attemptID"
+  | "workspaceID"
+  | "projectID"
+  | "revision"
+  | "branch"
+  | "connectorURL"
+  | "repositoryURL"
+  | "kabiroCA"
+  | "workloadImage"
+  | "projectTemplateContent";
+
 export function nativeAdapterTemplate(
-  input: Record<
-    | "secret"
-    | "atespace"
-    | "attemptID"
-    | "workspaceID"
-    | "projectID"
-    | "revision"
-    | "branch"
-    | "connectorURL"
-    | "repositoryURL"
-    | "kabiroCA"
-    | "workloadImage"
-    | "projectTemplateContent",
-    string
-  > & { workerSelector: Record<string, string> },
+  input: Record<AdapterKeys, string> & { workerSelector: Record<string, string> },
 ) {
   const proj = parseSubstrateProjectTemplate(input.projectTemplateContent);
   const boot = nativeProjectBootstrap({
@@ -465,160 +427,6 @@ export function nativeAdapterTemplate(
       sha256: sha256(input.projectTemplateContent),
     },
   };
-}
-
-type MockStoreOptions = {
-  before?: (
-    method: string,
-    input: Record<string, unknown>,
-    rawScope: unknown,
-  ) => Promise<void> | void;
-  shouldLose?: (method: string, kind: string) => string | undefined;
-  now?: () => Promise<string> | string;
-  allowOverwrite?: boolean;
-  onCreateActor?: (
-    incoming: Record<string, unknown>,
-  ) => Promise<Record<string, unknown> | undefined> | Record<string, unknown> | undefined;
-  onSet?: (kind: string, name: string, value: Record<string, unknown>) => void;
-  onDelete?: (kind: string, name: string) => void;
-  onResume?: (
-    actor: NativeActor,
-    save: (actor: NativeActor) => void,
-  ) => Promise<NativeActor | undefined> | NativeActor | undefined;
-};
-
-export function createMockSubstrateStore(
-  runtime: NativeRuntime = fixtureRuntime,
-  opts: MockStoreOptions = {},
-) {
-  const spaces = new Map<string, Map<string, Record<string, unknown>>>();
-  const creates = new Map<string, number>();
-  const methods: string[] = [];
-  const calls: Array<{ method: string; input: Record<string, unknown>; scope: string }> = [];
-  const now = async () => (opts.now ? await opts.now() : new Date().toISOString());
-  const bucket = (space: string) => {
-    let map = spaces.get(space);
-    if (!map) {
-      map = new Map();
-      spaces.set(space, map);
-    }
-    return map;
-  };
-  const setObj = (
-    objects: Map<string, Record<string, unknown>>,
-    kind: string,
-    name: string,
-    key: string,
-    value: Record<string, unknown>,
-  ) => {
-    objects.set(key, value);
-    if (name) opts.onSet?.(kind, name, value);
-  };
-  const call: SubstrateCall = async (method, rawInput) => {
-    const req = (rawInput ?? {}) as RpcReq;
-    const t = parseRpcTarget(method, req);
-    await opts.before?.(method, req as Record<string, unknown>, t.rawScope);
-    methods.push(method);
-    calls.push({
-      method,
-      input: structuredClone(req as Record<string, unknown>),
-      scope: typeof t.rawScope === "string" ? t.rawScope : t.space,
-    });
-    const objects = bucket(t.space);
-    if (method.startsWith("Get"))
-      return structuredClone(objects.get(t.key) ?? rpcErr("NotFound", "absent"));
-    if (method.startsWith("Create")) {
-      if (!opts.allowOverwrite && objects.has(t.key))
-        rpcErr("AlreadyExists", `${t.kind} already exists`);
-      creates.set(t.kind, (creates.get(t.kind) ?? 0) + 1);
-      const spec = req[t.specKey];
-      if (!spec) throw new Error(`Missing ${t.kind}`);
-      const value = (t.kind === "Actor" && opts.onCreateActor
-        ? await opts.onCreateActor(spec)
-        : undefined) ?? {
-        ...spec,
-        metadata: {
-          ...(spec["metadata"] as object),
-          uid: uid(),
-          version: "1",
-          createTime: await now(),
-        },
-        ...(t.kind === "Actor" && { status: { state: "ACTOR_STATE_SUSPENDED" } }),
-      };
-      setObj(objects, t.kind, t.objectName, t.key, value);
-      const lostMsg = opts.shouldLose?.(method, t.kind);
-      if (lostMsg) rpcErr("Unavailable", lostMsg);
-      return structuredClone(value);
-    }
-    if (method === "ResumeActor" || method === "SuspendActor") {
-      const raw = objects.get(t.key);
-      if (!raw) rpcErr("NotFound", `actor ${t.objectName} absent`);
-      const actor = structuredClone(raw) as NativeActor;
-      if (method === "ResumeActor" && opts.onResume) {
-        const handled = await opts.onResume(actor, (next) =>
-          setObj(objects, "Actor", t.objectName, t.key, next),
-        );
-        if (handled) return { actor: structuredClone(handled) };
-      }
-      actor.metadata.version = String(Number(actor.metadata.version) + 1);
-      if (method === "ResumeActor") {
-        actor.status = {
-          ...actor.status,
-          state: "ACTOR_STATE_RUNNING",
-          workerAssignment: { sandboxRuntime: runtime },
-        };
-      } else {
-        const generation = (actor.status.lastAssignedGeneration ?? 0) + 1;
-        const snapUID = uid();
-        const tplUid = (
-          bucket(actor.actorTemplate?.atespace ?? "").get(
-            `ActorTemplate:${actor.actorTemplate?.name ?? ""}`,
-          ) as { metadata?: { uid?: string } } | undefined
-        )?.metadata?.uid;
-        actor.status = {
-          state: "ACTOR_STATE_SUSPENDED",
-          lastAssignedGeneration: generation,
-          snapshots: [
-            ...(actor.status.snapshots ?? []),
-            {
-              uuid: snapUID,
-              generation,
-              owner: "SNAPSHOT_OWNER_ACTOR",
-              fidelity: "SNAPSHOT_FIDELITY_ROOTFS",
-              actorTemplateUid: tplUid ?? uid(),
-              sandboxRuntime: runtime,
-              durableSnapshot: {
-                state: "SNAPSHOT_STORAGE_STATE_COMPLETED",
-                object: {
-                  snapshotUri: `s3://owned/atespaces/${t.space}/actors/${actor.metadata.uid}/snapshots/${snapUID}`,
-                },
-              },
-            },
-          ],
-        };
-      }
-      setObj(objects, "Actor", t.objectName, t.key, actor);
-      return { actor: structuredClone(actor) };
-    }
-    if (method === "DeleteActor" || method === "DeleteActorTemplate") {
-      const raw = objects.get(t.key);
-      if (!raw && method === "DeleteActor") rpcErr("NotFound", `${t.objectName} absent`);
-      if (raw && method === "DeleteActor") {
-        const meta = (raw["metadata"] ?? {}) as { uid?: string; version?: string };
-        const o = req["options"] as { uid?: string; version?: string | number } | undefined;
-        if (
-          (o?.uid && o.uid !== meta.uid) ||
-          (o?.version !== undefined && String(o.version) !== meta.version)
-        )
-          rpcErr("FailedPrecondition", `Strict ${method} preconditions failed`);
-      }
-      objects.delete(t.key);
-      if (t.objectName) opts.onDelete?.(t.kind, t.objectName);
-      return {};
-    }
-    throw new Error(`Unexpected ${method}`);
-  };
-  return { bucket, creates, methods, calls, call, spaces };
 }
 
 export async function nativeJobsFixture(
@@ -653,10 +461,9 @@ export async function nativeJobsFixture(
     kabiroCAFile: ca,
     egressHosts: [forge.hostname],
   };
-  const secret = kabiroSigningSecret();
-  const hub = new RuntimeHub(async () => {});
+  const [secret, hub] = [kabiroSigningSecret(), new RuntimeHub(async () => {})];
   const projectReads: { repository: string; revision: string; actorTemplatePath: string }[] = [];
-  const projectConfiguration = {
+  const projectConfig = {
     systemContract: declaration,
     actorTemplate: { ...nativeProjectTemplate, path: scope.actorTemplatePath },
   };
@@ -674,7 +481,7 @@ export async function nativeJobsFixture(
         "Controlled native Project reads require their exact repository, commit and path",
       );
     projectReads.push({ repository, revision, actorTemplatePath });
-    return structuredClone(projectConfiguration);
+    return structuredClone(projectConfig);
   };
   const store = createMockSubstrateStore(configuration.runtime, {
     now: () => dbClock(database.client),
@@ -689,23 +496,17 @@ export async function nativeJobsFixture(
     attempts.add(id);
     return id;
   };
-  const control = createSubstrateControl(store.call);
-  const lifecycle = createSubstrateLifecycle({
+  const { lifecycle, provisioner } = makeLifecycleOps(
     database,
     hub,
     secret,
-    installation: configuration,
-    editor: control,
-    owner: control,
-  });
-  const provisioner = createSubstrateProvisioner({
-    database,
-    secret,
-    installation: configuration,
-    lifecycle,
-    readConfiguration,
-    readContract: async () => structuredClone(declaration),
-  });
+    configuration,
+    store.call,
+    {
+      readConfiguration,
+      readContract: async () => structuredClone(declaration),
+    },
+  );
   return {
     calls: store.calls,
     projectReads,

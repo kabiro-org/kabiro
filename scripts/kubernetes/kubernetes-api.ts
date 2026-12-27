@@ -37,17 +37,16 @@ export async function inClusterKubernetesRequest(
   ]);
   const token = rawToken.trim();
   if (!token) throw new Error("Projected Kubernetes ServiceAccount token is empty");
-  const headers = {
-    authorization: `Bearer ${token}`,
-    accept: "application/json",
-    ...(body !== undefined ? { "content-type": opts.contentType ?? "application/json" } : {}),
-  };
   const res = await (opts.fetchImpl ?? fetch)(`${base}${path}`, {
     method,
     redirect: "error",
     signal: AbortSignal.timeout(opts.timeoutMS ?? 10_000),
-    headers,
-    ...(body !== undefined ? { body: typeof body === "string" ? body : JSON.stringify(body) } : {}),
+    headers: {
+      authorization: `Bearer ${token}`,
+      accept: "application/json",
+      ...(body !== undefined && { "content-type": opts.contentType ?? "application/json" }),
+    },
+    ...(body !== undefined && { body: typeof body === "string" ? body : JSON.stringify(body) }),
     tls: { ca },
   } as RequestInit);
   const reader = res.body?.getReader();

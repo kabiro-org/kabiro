@@ -1,33 +1,29 @@
 import {
   and,
-  asc,
   eq,
   exists,
+  sql as expression,
   inArray,
   isNotNull,
   isNull,
   not,
   or,
-  sql as expression,
 } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { ticket, verification, workspace, workspaceCodingSession } from "#db/schema";
 import { activeRuns } from "../../agents/active-runs";
 import { reportFailure } from "../../platform/server/failure-log";
-import { runBounded } from "../../shared/run-bounded";
 import { withRuntimeSingleflight } from "../../shared/singleflight";
 import type { RuntimeHub } from "./hub";
 
 type Database = ReturnType<typeof createDatabase>;
 type Env = Readonly<Record<string, string | undefined>>;
-type IdleHub = Pick<RuntimeHub, "isIdle"> &
-  Partial<Pick<RuntimeHub, "hasConnectedAttempts" | "watchIdle">>;
+type IdleHub = Pick<RuntimeHub, "isIdle"> & Partial<Pick<RuntimeHub, "watchIdle">>;
 
 function minutes(env: Env, name: string, fallback: string) {
-  const configured = env[name] ?? fallback;
-  if (!/^\d+$/.test(configured) || Number(configured) > 1440)
-    throw new Error(`${name} requires 0–1440 minutes`);
-  return Number(configured) * 60_000;
+  const raw = env[name] ?? fallback;
+  if (!/^\d+$/.test(raw) || Number(raw) > 1440) throw new Error(`${name} requires 0–1440 minutes`);
+  return Number(raw) * 60_000;
 }
 
 export const executionIdleMS = (env: Env) => minutes(env, "KABIRO_EXECUTION_IDLE_MINUTES", "15");
@@ -47,14 +43,16 @@ export function createIdleCompute(
   quietMS = Math.min(executionQuietMS(process.env), idleMS),
   reviewMS = executionReviewMS(process.env),
 ) {
-  let running: Promise<boolean> | null = null;
   let closed = false;
-  const activeChecks = new Set<Promise<void>>();
+  const inflight = new Map<string, Promise<boolean>>();
   const pause = (id: string) => (runtimes.pauseUnlocked ?? runtimes.pause)(id);
   const reviewSec = reviewMS / 1000;
   const recentWindow = expression`now() - make_interval(secs => ${reviewSec})`;
-  const idleWhere = () =>
+  const db = database.db;
+
+  const isIdleWorkspace = (workspaceID: string) =>
     and(
+      eq(workspace.id, workspaceID),
       inArray(workspace.kind, ["personal", "ticket"]),
       eq(workspace.state, "ready"),
       or(
@@ -62,7 +60,7 @@ export function createIdleCompute(
           eq(workspace.kind, "personal"),
           not(
             exists(
-              database.db
+              db
                 .select({ one: expression`1` })
                 .from(workspaceCodingSession)
                 .where(
@@ -83,7 +81,7 @@ export function createIdleCompute(
             ? not(
                 or(
                   exists(
-                    database.db
+                    db
                       .select({ one: expression`1` })
                       .from(verification)
                       .where(
@@ -97,7 +95,7 @@ export function createIdleCompute(
                       ),
                   ),
                   exists(
-                    database.db
+                    db
                       .select({ one: expression`1` })
                       .from(ticket)
                       .where(
@@ -116,13 +114,16 @@ export function createIdleCompute(
       ),
     );
 
-  async function pauseIfIdle(workspaceID: string): Promise<boolean> {
-    if (!idleMS || closed || !hub.isIdle(workspaceID, idleMS, quietMS)) return false;
-    return withRuntimeSingleflight(`runtime:${workspaceID}`, async () => {
-      const [row] = await database.db
+  function check(workspaceID: string): Promise<boolean> {
+    if (!idleMS || closed || !hub.isIdle(workspaceID, idleMS, quietMS))
+      return Promise.resolve(false);
+    const existing = inflight.get(workspaceID);
+    if (existing) return existing;
+    const task = withRuntimeSingleflight(`runtime:${workspaceID}`, async () => {
+      const [row] = await db
         .select({ id: workspace.id, ticketID: workspace.ticketId })
         .from(workspace)
-        .where(and(eq(workspace.id, workspaceID), idleWhere()));
+        .where(isIdleWorkspace(workspaceID));
       if (
         !row ||
         (row.ticketID && activeRuns.byTicket(row.ticketID)) ||
@@ -131,62 +132,29 @@ export function createIdleCompute(
         return false;
       await pause(workspaceID);
       return true;
+    }).finally(() => {
+      if (inflight.get(workspaceID) === task) inflight.delete(workspaceID);
     });
-  }
-
-  async function reconcile(): Promise<boolean> {
-    if (!idleMS || closed || (hub.hasConnectedAttempts && !hub.hasConnectedAttempts()))
-      return false;
-    const candidates = await database.db
-      .select({ id: workspace.id, ticketID: workspace.ticketId })
-      .from(workspace)
-      .where(idleWhere())
-      .orderBy(asc(workspace.id))
-      .limit(64);
-    let firstError: unknown;
-    let [hasError, pausedAny] = [false, false];
-    await runBounded(
-      candidates,
-      8,
-      async (ws) => {
-        if (ws.ticketID && activeRuns.byTicket(ws.ticketID)) return;
-        try {
-          if (await pauseIfIdle(ws.id)) pausedAny = true;
-        } catch (cause) {
-          reportFailure("Idle compute candidate failed")(cause);
-          if (!hasError) [hasError, firstError] = [true, cause];
-        }
-      },
-      { shouldStop: () => closed },
-    );
-    if (hasError) throw firstError;
-    return pausedAny;
+    inflight.set(workspaceID, task);
+    return task;
   }
 
   const unwatchIdle =
     idleMS > 0 && hub.watchIdle
-      ? hub.watchIdle(idleMS, quietMS, (id) => {
-          if (closed) return Promise.resolve(false);
-          const p = pauseIfIdle(id).catch((cause) => {
+      ? hub.watchIdle(idleMS, quietMS, (id) =>
+          check(id).catch((cause) => {
             reportFailure("Idle compute candidate failed")(cause);
             return false;
-          });
-          const tracked = p.then(() => undefined).finally(() => activeChecks.delete(tracked));
-          activeChecks.add(tracked);
-          return p;
-        })
+          }),
+        )
       : () => {};
 
   return {
-    sweep: () =>
-      (running ??= reconcile().finally(() => {
-        running = null;
-      })),
-    start() {},
+    check,
     async close() {
       closed = true;
       unwatchIdle();
-      await Promise.allSettled([running, ...activeChecks]);
+      await Promise.allSettled([...inflight.values()]);
     },
   };
 }

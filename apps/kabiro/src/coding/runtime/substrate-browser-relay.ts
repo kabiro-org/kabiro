@@ -1,6 +1,5 @@
-import { readFile } from "node:fs/promises";
-import { setTimeout as delay } from "node:timers/promises";
 import { RuntimeParentOperationError } from "#domain/runtime";
+import { loadRouterTLS, routerHttpURL, sleepAbortable } from "./app-headers";
 
 const CONNECT_RETRY_DELAYS_MS = [50, 100, 200, 500] as const;
 const [HTTP_HISTORY_SIZE, HTTP_PAGE_SIZE, HTTP_PAGE_MAX_BYTES] = [64, 8, 24 << 10];
@@ -36,13 +35,8 @@ export type SubstrateBrowserConfiguration = {
   actorName: string;
   actorUID: string;
   runtimeAttemptId: string;
-  generation: number;
-  scope: {
-    sessionId: string;
-    turnId: string;
-    agentSessionId: string;
-    ownerId: string;
-  };
+  generation?: number | undefined;
+  scope: { sessionId: string; turnId: string; agentSessionId: string; ownerId: string };
   token: string;
   apps: string[];
 };
@@ -51,7 +45,7 @@ export type SubstrateBrowserOperation = {
   operationId: string;
   action: string;
   runtimeAttemptId: string;
-  generation: number;
+  generation?: number | undefined;
   data: string;
 };
 
@@ -128,24 +122,14 @@ export async function connectSubstrateBrowser(
   config: SubstrateBrowserConfiguration,
   signal?: AbortSignal,
 ) {
-  const [ca, credential] = await Promise.all([
-    readFile(config.caFile),
-    readFile(config.credentialFile),
-  ]);
+  const tls = await loadRouterTLS(config.caFile, config.credentialFile);
   const authHeaders = {
     "ate-target-actor": `${config.atespace}/${config.actorName}`,
     Authorization: `Bearer ${config.token}`,
     "X-Kabiro-Actor-UID": config.actorUID,
     "X-Kabiro-Browser-Session": config.scope.sessionId,
   };
-  const tls = {
-    ca,
-    cert: credential,
-    key: credential,
-    rejectUnauthorized: true,
-    serverName: "atenet-router.ate-system.svc",
-  };
-  const httpBaseURL = config.routerURL.replace(/^ws(s?):/, "http$1:");
+  const baseURL = routerHttpURL(config.routerURL);
   const sessionAbort = new AbortController();
   let closed = false;
   const combineSignal = (timeoutMS: number, callSignal?: AbortSignal) =>
@@ -155,11 +139,9 @@ export async function connectSubstrateBrowser(
       ...(callSignal ? [callSignal] : []),
     ]);
 
-  // Verify the Browser Actor HTTP endpoint is ready before dispatching operations.
   for (let attempt = 1; ; attempt++) {
     try {
-      const readyRes = await fetch(new URL("/readyz", httpBaseURL), {
-        method: "GET",
+      const readyRes = await fetch(`${baseURL}/readyz`, {
         headers: { "ate-target-actor": authHeaders["ate-target-actor"] },
         tls,
         signal: combineSignal(10_000, signal),
@@ -170,14 +152,15 @@ export async function connectSubstrateBrowser(
     } catch (cause) {
       if (signal?.aborted || attempt >= 5) throw cause;
     }
-    await delay(CONNECT_RETRY_DELAYS_MS[Math.min(attempt - 1, 3)] ?? 500, undefined, { signal });
+    await sleepAbortable(CONNECT_RETRY_DELAYS_MS[Math.min(attempt - 1, 3)] ?? 500, signal);
+    signal?.throwIfAborted();
   }
 
   return {
     async operation(operation: SubstrateBrowserOperation, callSignal?: AbortSignal) {
       if (closed)
         throw new Error("Native Browser connection ended; do not replay unknown operations");
-      const response = await fetch(new URL("/operation", httpBaseURL), {
+      const response = await fetch(`${baseURL}/operation`, {
         method: "POST",
         headers: { ...authHeaders, "content-type": "application/json" },
         body: JSON.stringify({ type: "operation-request", ...operation }),
@@ -186,22 +169,14 @@ export async function connectSubstrateBrowser(
       });
       if (!response.ok)
         throw new Error("Native Browser operation was not confirmed; do not replay it");
-      const parsed = (await response.json()) as {
-        operationId?: string;
-        action?: string;
-        data?: string;
-        error?: string;
-      };
-      if (parsed.operationId !== operation.operationId || parsed.action !== operation.action)
-        throw new Error("Native Browser response is invalid; do not replay unknown operations");
-      if (parsed.error) throw new RuntimeParentOperationError(parsed.action, parsed.error);
+      const parsed = (await response.json()) as { data?: string; error?: string };
+      if (parsed.error) throw new RuntimeParentOperationError(operation.action, parsed.error);
       return parsed.data === undefined ? {} : { data: parsed.data };
     },
     async openRecordingStream(maxBytes: number, callSignal?: AbortSignal) {
       if (closed)
         throw new Error("Native Browser connection ended; do not replay unknown operations");
-      const response = await fetch(new URL("/recording", httpBaseURL), {
-        method: "GET",
+      const response = await fetch(`${baseURL}/recording`, {
         headers: authHeaders,
         tls,
         signal: combineSignal(45_000, callSignal),

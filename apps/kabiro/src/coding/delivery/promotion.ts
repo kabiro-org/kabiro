@@ -1,12 +1,8 @@
 import { and, eq, inArray, isNotNull, isNull, ne, sql as query } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
-import {
-  changeInvalidationEvents,
-  notifyChangeById,
-  notifyInvalidation,
-  ticketInvalidationEvents,
-} from "#db/invalidation";
-import { ticket as ticketTable, verification, workspace } from "#db/schema";
+import { notifyChangeById } from "#db/invalidation";
+import { ticket as T, verification as V, workspace } from "#db/schema";
+import type { ForgeRepository } from "#forge/contracts";
 import { isTransientForgeError } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { activeRuns } from "../../agents/active-runs";
@@ -21,21 +17,16 @@ import {
   type DeliveryState,
   type ForgeClient,
   failureMessage,
-  notifyIf,
+  notifyTicketAndChange,
+  patchTicket,
   preDeliveryWhere,
   type RuntimeController,
 } from "./state";
 import { stopVerificationResources, verificationWorkflowPath } from "./verification";
 
-export async function ensurePullRequest(
-  db: DbExecutor,
-  forge: ForgeClient,
-  allowedOwner: string,
-  state: DeliveryState,
-) {
+export async function ensurePullRequest(db: DbExecutor, forge: ForgeClient, state: DeliveryState) {
   if (!state.branchName) throw new CommandError("conflict", "Ticket has no implementation branch");
   const repository = forgeRepositoryFromURL(state.repositoryURL);
-  if (repository.owner !== allowedOwner) throw new Error("Project Forge owner is not allowed");
   if (state.prNumber != null) {
     const pullRequest = await forge.getPullRequest(
       repository,
@@ -45,8 +36,6 @@ export async function ensurePullRequest(
     if (!pullRequest) throw new Error("Persisted pull request is missing in Forgejo");
     return { repository, pullRequest };
   }
-  if (!(await forge.getFile(repository, verificationWorkflowPath, state.defaultBranch)).trim())
-    throw new Error("Kabiro Verification workflow is empty");
   await forge.protectBranch({
     repository,
     branch: state.defaultBranch,
@@ -60,13 +49,10 @@ export async function ensurePullRequest(
     title: state.title,
     body: bounded(state.description, 10_000),
   });
-  await notifyIf(
+  await patchTicket(
     db,
-    await db
-      .update(ticketTable)
-      .set({ prNumber: pullRequest.number, prUrl: pullRequest.url, updatedAt: query`now()` })
-      .where(eq(ticketTable.id, state.id))
-      .returning({ id: ticketTable.id }),
+    eq(T.id, state.id),
+    { prNumber: pullRequest.number, prUrl: pullRequest.url },
     state.id,
   );
   state.prNumber = pullRequest.number;
@@ -79,25 +65,30 @@ export async function deliverApprovedTicket(
     database: Database;
     runtime: Pick<RuntimeController, "ensureStaging" | "pause" | "stop">;
     forge: ForgeClient;
-    allowedOwner: string;
     retireBranch: (id: string) => Promise<void>;
   },
   state: DeliveryState,
+  verified: {
+    repository: ForgeRepository;
+    pullRequest: NonNullable<Awaited<ReturnType<ForgeClient["getPullRequest"]>>>;
+    baseHeadSha: string;
+  },
   userID: string,
 ) {
-  const { commitSHA, baseSHA, branchName } = state;
-  if (!commitSHA || !baseSHA || !branchName)
+  const { commitSHA, baseSHA } = state;
+  if (!commitSHA || !baseSHA)
     throw new CommandError("conflict", "Current commit is not eligible for delivery");
+  const db = deps.database.db;
 
-  await deps.database.db.transaction(async (tx) => {
+  await db.transaction(async (tx) => {
     const [busy] = await tx
-      .select({ id: ticketTable.id })
-      .from(ticketTable)
+      .select({ id: T.id })
+      .from(T)
       .where(
         and(
-          eq(ticketTable.projectId, state.projectID),
-          eq(ticketTable.deliveryState, "delivering"),
-          ne(ticketTable.id, state.id),
+          eq(T.projectId, state.projectID),
+          eq(T.deliveryState, "delivering"),
+          ne(T.id, state.id),
         ),
       )
       .limit(1);
@@ -106,136 +97,82 @@ export async function deliverApprovedTicket(
         "conflict",
         "Another Change is currently delivering. Wait for its merge to finish before approving.",
       );
-    const transitioned = await notifyIf(
+    const ok = await patchTicket(
       tx,
-      await tx
-        .update(ticketTable)
-        .set({
-          deliveryState: "delivering",
-          deliveryError: null,
-          version: query`${ticketTable.version} + 1`,
-          updatedAt: query`now()`,
-        })
-        .where(
-          and(
-            eq(ticketTable.id, state.id),
-            inArray(ticketTable.deliveryState, [...ACTIVE_DELIVERY_STATES]),
-          ),
-        )
-        .returning({ id: ticketTable.id }),
+      and(eq(T.id, state.id), inArray(T.deliveryState, [...ACTIVE_DELIVERY_STATES])),
+      { deliveryState: "delivering", deliveryError: null, version: query`${T.version} + 1` },
       state.id,
     );
-    if (!transitioned)
+    if (!ok)
       throw new CommandError(
         "conflict",
         "Wait for the current implementation to finish before delivery.",
       );
   });
 
-  const revertDelivering = async (failure: string) =>
-    notifyIf(
-      deps.database.db,
-      await deps.database.db
-        .update(ticketTable)
-        .set({
-          deliveryState: "ready",
-          deliveryError: failure,
-          version: query`${ticketTable.version} + 1`,
-          updatedAt: query`now()`,
-        })
-        .where(and(eq(ticketTable.id, state.id), eq(ticketTable.deliveryState, "delivering")))
-        .returning({ id: ticketTable.id }),
-      state.id,
-    );
-
-  const { repository, pullRequest } = await ensurePullRequest(
-    deps.database.db,
-    deps.forge,
-    deps.allowedOwner,
-    state,
-  );
-  const base = await deps.forge.getDefaultBranch(repository);
-  const alreadyMerged =
-    base.headSha === commitSHA || Boolean(pullRequest.merged && pullRequest.headSha === commitSHA);
-  if (!alreadyMerged && (pullRequest.headSha !== commitSHA || base.headSha !== baseSHA)) {
-    await revertDelivering("Delivery basis changed before merge");
-    throw new CommandError("conflict", "Current commit is not eligible for delivery");
-  }
-
+  const { repository, pullRequest: pr, baseHeadSha } = verified;
+  const alreadyMerged = baseHeadSha === commitSHA || Boolean(pr.merged && pr.headSha === commitSHA);
   let mergedHeadSha: string;
   try {
     const prSha =
-      pullRequest.merged &&
-      "mergeCommitSha" in pullRequest &&
-      typeof pullRequest.mergeCommitSha === "string"
-        ? pullRequest.mergeCommitSha || null
+      pr.merged && "mergeCommitSha" in pr && typeof pr.mergeCommitSha === "string"
+        ? pr.mergeCommitSha || null
         : null;
     mergedHeadSha = alreadyMerged
-      ? base.headSha === commitSHA
-        ? base.headSha
+      ? baseHeadSha === commitSHA
+        ? baseHeadSha
         : (prSha ?? commitSHA)
       : (
           await deps.forge.mergeFastForward(
             repository,
-            Number(pullRequest.number),
+            Number(pr.number),
             commitSHA,
             state.defaultBranch,
           )
         ).headSha;
   } catch (cause) {
-    const message = failureMessage(cause, "Merge failed");
-    await revertDelivering(message);
+    const msg = failureMessage(cause, "Merge failed");
+    await patchTicket(
+      db,
+      and(eq(T.id, state.id), eq(T.deliveryState, "delivering")),
+      { deliveryState: "ready", deliveryError: msg, version: query`${T.version} + 1` },
+      state.id,
+    );
     if (isTransientForgeError(cause)) throw cause;
-    throw new CommandError("conflict", message);
+    throw new CommandError("conflict", msg);
   }
 
-  await deps.database.db.transaction(async (tx) => {
+  await db.transaction(async (tx) => {
     await tx
-      .update(ticketTable)
+      .update(T)
       .set({
         mergeSha: mergedHeadSha,
         deliveryState: "delivered",
         deliveryError: null,
         deliveredAt: query`now()`,
         state: "done",
-        version: query`${ticketTable.version} + 1`,
+        version: query`${T.version} + 1`,
         updatedAt: query`now()`,
       })
-      .where(eq(ticketTable.id, state.id));
-    await notifyInvalidation(tx, [
-      ...changeInvalidationEvents({
-        projectId: state.projectID,
-        changeId: state.id,
-        ticketId: state.id,
-        releases: true,
-      }),
-      ...ticketInvalidationEvents({
-        projectId: state.projectID,
-        ticketId: state.id,
-        planning: true,
-        conversation: true,
-      }),
-    ]);
+      .where(eq(T.id, state.id));
+    await notifyTicketAndChange(tx, state.projectID, state.id, true);
   });
 
-  const verRows = await deps.database.db
+  const verRows = await db
     .select({
-      id: verification.id,
+      id: V.id,
       actorName: workspace.actorName,
       actorState: workspace.state,
-      runnerID: query<string | null>`${verification.runnerId}::text`,
+      runnerID: query<string | null>`${V.runnerId}::text`,
     })
-    .from(verification)
-    .leftJoin(workspace, eq(workspace.id, verification.id))
-    .where(eq(verification.ticketId, state.id));
+    .from(V)
+    .leftJoin(workspace, eq(workspace.id, V.id))
+    .where(eq(V.ticketId, state.id));
   await Promise.allSettled([
     ...verRows.map((rec) =>
-      stopVerificationResources(
-        { db: deps.database.db, runtime: deps.runtime, forge: deps.forge },
-        repository,
-        rec,
-        { swallowErrors: true },
-      ),
+      stopVerificationResources({ db, runtime: deps.runtime, forge: deps.forge }, repository, rec, {
+        swallowErrors: true,
+      }),
     ),
     ...(state.workspaceID &&
     state.workspaceState &&
@@ -258,32 +195,6 @@ export type RetryDeliveryStep =
   | { kind: "resume-checks" }
   | { kind: "review"; previousReviewID: string; agent: AgentController };
 
-async function retryReviewIn(
-  tx: DbExecutor,
-  ticketID: string,
-  reviewID: string,
-  previousReviewID: string,
-) {
-  if (activeRuns.hasActiveChange(ticketID))
-    throw new CommandError("conflict", "Wait for active work to finish before retrying review");
-  const [updated] = await tx
-    .update(verification)
-    .set({
-      reviewId: reviewID,
-      reviewState: "pending",
-      reviewResult: null,
-      reviewScenarios: [],
-      updatedAt: query`now()`,
-    })
-    .where(and(eq(verification.ticketId, ticketID), eq(verification.reviewId, previousReviewID)))
-    .returning({ id: verification.id });
-  if (!updated) throw new CommandError("conflict", "A newer candidate review already exists");
-  await tx
-    .update(ticketTable)
-    .set({ deliveryState: "reviewing", deliveryError: null, updatedAt: query`now()` })
-    .where(and(eq(ticketTable.id, ticketID), preDeliveryWhere()));
-}
-
 export async function retryDeliveryStep(
   database: Database,
   ticketID: string,
@@ -296,11 +207,11 @@ export async function retryDeliveryStep(
   await database.db.transaction(async (tx) => {
     const [locked] = await tx
       .select({
-        projectID: ticketTable.projectId,
-        available: query<boolean>`(${and(isNotNull(ticketTable.branchName), isNull(ticketTable.trashedAt), ne(ticketTable.state, "cancelled"), preDeliveryWhere())})`,
+        projectID: T.projectId,
+        available: query<boolean>`(${and(isNotNull(T.branchName), isNull(T.trashedAt), ne(T.state, "cancelled"), preDeliveryWhere())})`,
       })
-      .from(ticketTable)
-      .where(eq(ticketTable.id, ticketID));
+      .from(T)
+      .where(eq(T.id, ticketID));
     if (!locked) throw new CommandError("not-found", "Change not found");
     await (step.kind === "review" ? projectAuthorityIn : projectDevelopmentAuthorityIn)(
       tx,
@@ -309,7 +220,7 @@ export async function retryDeliveryStep(
     );
     if (step.kind === "bootstrap") {
       const [reset] = await tx
-        .update(verification)
+        .update(V)
         .set({
           state: "pending",
           summary: null,
@@ -320,14 +231,8 @@ export async function retryDeliveryStep(
           runnerToken: null,
           diagnosis: null,
         })
-        .where(
-          and(
-            eq(verification.id, step.verificationID),
-            eq(verification.ticketId, ticketID),
-            eq(verification.state, "failed"),
-          ),
-        )
-        .returning({ id: verification.id });
+        .where(and(eq(V.id, step.verificationID), eq(V.ticketId, ticketID), eq(V.state, "failed")))
+        .returning({ id: V.id });
       if (!reset)
         throw new CommandError("conflict", "Verification is not in a retryable failed state");
       await tx
@@ -339,33 +244,44 @@ export async function retryDeliveryStep(
             inArray(workspace.state, ["stopped", "failed"]),
           ),
         );
-      await tx
-        .update(ticketTable)
-        .set({ deliveryState: "verifying", deliveryError: null, updatedAt: query`now()` })
-        .where(and(eq(ticketTable.id, ticketID), preDeliveryWhere()));
     } else if (step.kind === "resume-checks") {
       if (!locked.available)
         throw new CommandError("conflict", "Resume checks only for an active implementation");
-      const [resumed] = await tx
-        .update(ticketTable)
-        .set({ deliveryState: "verifying", deliveryError: null, updatedAt: query`now()` })
-        .where(
-          and(
-            eq(ticketTable.id, ticketID),
-            isNotNull(ticketTable.headSha),
-            isNull(ticketTable.trashedAt),
-            preDeliveryWhere(),
-          ),
-        )
-        .returning({ id: ticketTable.id });
-      if (!resumed)
-        throw new CommandError(
-          "conflict",
-          "Resume checks only after a candidate commit is present",
-        );
     } else {
-      await retryReviewIn(tx, ticketID, reviewID, step.previousReviewID);
+      if (activeRuns.hasActiveChange(ticketID))
+        throw new CommandError("conflict", "Wait for active work to finish before retrying review");
+      const [updated] = await tx
+        .update(V)
+        .set({
+          reviewId: reviewID,
+          reviewState: "pending",
+          reviewResult: null,
+          reviewScenarios: [],
+          updatedAt: query`now()`,
+        })
+        .where(and(eq(V.ticketId, ticketID), eq(V.reviewId, step.previousReviewID)))
+        .returning({ id: V.id });
+      if (!updated) throw new CommandError("conflict", "A newer candidate review already exists");
     }
+    const [saved] = await tx
+      .update(T)
+      .set({
+        deliveryState: step.kind === "review" ? "reviewing" : "verifying",
+        deliveryError: null,
+        updatedAt: query`now()`,
+      })
+      .where(
+        and(
+          eq(T.id, ticketID),
+          preDeliveryWhere(),
+          step.kind === "resume-checks"
+            ? and(isNotNull(T.headSha), isNull(T.trashedAt))
+            : undefined,
+        ),
+      )
+      .returning({ id: T.id });
+    if (step.kind === "resume-checks" && !saved)
+      throw new CommandError("conflict", "Resume checks only after a candidate commit is present");
     await notifyChangeById(tx, ticketID);
   });
   if (step.kind === "review" && step.agent.review)

@@ -6,12 +6,7 @@ import { ComputeCapacityError } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { classifyBrowserFailure } from "./browser-controller";
 import { browserMcpResult } from "./browser-endpoint";
-import {
-  type ActivityEvent,
-  type AgentView,
-  applyAgentViewPatch,
-  diffAgentView,
-} from "./contracts";
+import type { ActivityEvent, AgentView } from "./contracts";
 import { observeAgentStream } from "./observe-stream";
 import { agentActivityStream } from "./service";
 
@@ -90,7 +85,7 @@ test("agentActivityStream delivers snapshots, heartbeats, cancellation, single-p
   }
 });
 
-test("diffAgentView/applyAgentViewPatch stream compact deltas through observeAgentStream", async () => {
+test("agentActivityStream streams snapshots cleanly through observeAgentStream", async () => {
   const firstMsg = { id: "m1", role: "user" as const, text: "build feature", at: 1 };
   const base: AgentView = {
     state: "working",
@@ -112,16 +107,6 @@ test("diffAgentView/applyAgentViewPatch stream compact deltas through observeAge
       { id: "m3", role: "assistant", text: "done", at: 3 },
     ],
   };
-  expect(diffAgentView(base, base)).toBeNull();
-  const patch = diffAgentView(base, next);
-  expect(patch).toEqual({
-    state: "idle",
-    lastError: null,
-    commitSHA: "a".repeat(40),
-    messagesFrom: 1,
-    messages: next.messages.slice(1),
-  });
-  expect(patch && applyAgentViewPatch(base, patch)).toEqual(next);
 
   const views: AgentView[] = [];
   const abort = new AbortController();
@@ -150,7 +135,6 @@ test("diffAgentView/applyAgentViewPatch stream compact deltas through observeAge
           notify = fn;
           return () => {};
         },
-        diff: diffAgentView,
         reconcileMS: 60_000,
         coalesceMS: 0,
       }),

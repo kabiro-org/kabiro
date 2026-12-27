@@ -1,9 +1,8 @@
-import { and, eq, inArray, isNull, sql as expression } from "drizzle-orm";
+import { and, eq, sql as expression, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
-import { installationSetting, reviewMedia, workspace } from "#db/schema";
-import type { ReviewCue } from "#domain/review";
+import { installationSetting, reviewMedia as RM } from "#db/schema";
 import { activeRuns } from "../../agents/active-runs";
 import { createPrivateObjects, type PrivateObjects } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
@@ -11,24 +10,20 @@ import { runBounded } from "../../shared/run-bounded";
 import { reviewChangeIn } from "./controller";
 
 export const maximumRecordingBytes = 96 * 1024 * 1024;
-const stillContextInput = z.discriminatedUnion("source", [
-  z.strictObject({
-    source: z.literal("recording"),
-    recordingId: z.uuid(),
-    timestampMs: z.number().int().nonnegative(),
-  }),
-  z.strictObject({ source: z.literal("preview"), attemptId: z.uuid() }),
-]);
-const mediaContentType = (kind: string) => (kind === "still" ? "image/jpeg" : "video/webm");
+const stillContextInput = z.strictObject({
+  source: z.literal("recording"),
+  recordingId: z.uuid(),
+  timestampMs: z.number().int().nonnegative(),
+});
+const mediaTypeFor = (kind: string) => (kind === "still" ? "image/jpeg" : "video/webm");
 
 export function createReviewMedia(
   database: ReturnType<typeof createDatabase>,
   objects: PrivateObjects = createPrivateObjects(),
 ) {
-  const client = database.client;
-  const db = database.db;
+  const { client, db } = database;
   let cachedPrefix: string | null = null;
-  async function storagePrefix(): Promise<string> {
+  async function storagePrefix() {
     if (cachedPrefix) return cachedPrefix;
     const [row] = await db
       .select({ key: installationSetting.key, payload: installationSetting.payload })
@@ -49,9 +44,9 @@ export function createReviewMedia(
     if (bytes < 1 || bytes > maximumRecordingBytes)
       throw new CommandError("conflict", "Media publication exceeds its size bound");
     const [intent] = await db
-      .select({ state: reviewMedia.state, kind: reviewMedia.kind })
-      .from(reviewMedia)
-      .where(eq(reviewMedia.id, id))
+      .select({ state: RM.state, kind: RM.kind })
+      .from(RM)
+      .where(eq(RM.id, id))
       .limit(1);
     if (!intent || !["intended", "recording", "complete"].includes(intent.state))
       throw new CommandError("conflict", "Media publication is no longer current");
@@ -61,7 +56,7 @@ export function createReviewMedia(
   async function stage(id: string, data: Uint8Array) {
     const intent = await requireStageIntent(id, data.byteLength);
     if (intent.state !== "complete")
-      await objects.put(await key(id), data, mediaContentType(intent.kind));
+      await objects.put(await key(id), data, mediaTypeFor(intent.kind));
     return { id, bytes: data.byteLength };
   }
 
@@ -77,7 +72,7 @@ export function createReviewMedia(
         await body.cancel().catch(() => {});
         return { id, bytes };
       }
-      const [targetKey, mediaType] = [await key(id), mediaContentType(intent.kind)];
+      const [targetKey, mediaType] = [await key(id), mediaTypeFor(intent.kind)];
       if (objects.putStream)
         await objects.putStream(targetKey, body, {
           mediaType,
@@ -102,22 +97,18 @@ export function createReviewMedia(
     durationMs: number | undefined,
     tx: DbExecutor,
     note?: "Unchanged frames shortened.",
-    cues?: readonly ReviewCue[],
   ) {
-    const [completed] = await tx
-      .update(reviewMedia)
+    const [done] = await tx
+      .update(RM)
       .set({
         state: "complete",
         byteLength: proof.bytes,
         durationMs: durationMs ?? null,
         reason: note ?? null,
-        ...(cues?.length ? { sourceContext: { cues } } : {}),
       })
-      .where(
-        and(eq(reviewMedia.id, proof.id), inArray(reviewMedia.state, ["intended", "recording"])),
-      )
-      .returning({ ticketId: reviewMedia.ticketId });
-    if (completed) await notifyChangeById(tx, completed.ticketId, { reviewOnly: true });
+      .where(and(eq(RM.id, proof.id), inArray(RM.state, ["intended", "recording"])))
+      .returning({ ticketId: RM.ticketId });
+    if (done) await notifyChangeById(tx, done.ticketId, { reviewOnly: true });
   }
 
   return {
@@ -126,7 +117,7 @@ export function createReviewMedia(
     complete,
     async publish(id: string, data: Uint8Array, durationMs?: number) {
       const proof = await stage(id, data);
-      await database.db.transaction((tx) => complete(proof, durationMs, tx));
+      await db.transaction((tx) => complete(proof, durationMs, tx));
     },
     async still(
       ticketID: string,
@@ -144,64 +135,41 @@ export function createReviewMedia(
       )
         throw new CommandError("conflict", "Use a JPEG frame up to 2 MiB");
       const id = z.uuid().parse(uploadID).toLowerCase();
-      await reviewChangeIn(database.db, ticketID, userID, true);
-      let [commitSHA, workspaceID]: [string | undefined, string | null] = [undefined, null];
-      if (input.source === "preview") {
-        const [ws] = await db
-          .select({ commitSHA: workspace.revision })
-          .from(workspace)
-          .where(and(eq(workspace.id, input.attemptId), eq(workspace.ticketId, ticketID)))
-          .limit(1);
-        [commitSHA, workspaceID] = [ws?.commitSHA, input.attemptId];
-      } else {
-        const [rec] = await db
-          .select({
-            commitSHA: reviewMedia.commitSha,
-            workspaceID: reviewMedia.workspaceId,
-            duration: reviewMedia.durationMs,
-          })
-          .from(reviewMedia)
-          .where(
-            and(
-              eq(reviewMedia.id, input.recordingId),
-              eq(reviewMedia.ticketId, ticketID),
-              eq(reviewMedia.kind, "recording"),
-              inArray(reviewMedia.state, ["complete", "deleted"]),
-            ),
-          )
-          .limit(1);
-        if (rec && input.timestampMs > (rec.duration ?? 0) + 100)
-          throw new CommandError("conflict", "Frame timestamp exceeds the original recording");
-        [commitSHA, workspaceID] = [rec?.commitSHA, rec?.workspaceID ?? null];
-      }
-      if (!commitSHA)
+      await reviewChangeIn(db, ticketID, userID, true);
+      const [rec] = await db
+        .select({ commitSHA: RM.commitSha, workspaceID: RM.workspaceId, duration: RM.durationMs })
+        .from(RM)
+        .where(
+          and(
+            eq(RM.id, input.recordingId),
+            eq(RM.ticketId, ticketID),
+            eq(RM.kind, "recording"),
+            inArray(RM.state, ["complete", "deleted"]),
+          ),
+        )
+        .limit(1);
+      if (!rec)
         throw new CommandError("conflict", "Original review context is no longer available");
-      const sourceContext =
-        input.source === "preview"
-          ? {
-              ...input,
-              checkoutState: "unverified",
-              commitMeaning: "runtime-attempt-basis-not-a-clean-checkout-proof",
-            }
-          : input;
-      await objects.put(await key(id), data, mediaContentType("still"));
+      if (input.timestampMs > (rec.duration ?? 0) + 100)
+        throw new CommandError("conflict", "Frame timestamp exceeds the original recording");
+      await objects.put(await key(id), data, mediaTypeFor("still"));
       await db.transaction(async (tx) => {
-        const [inserted] = await tx
-          .insert(reviewMedia)
+        const [ins] = await tx
+          .insert(RM)
           .values({
             id,
             ticketId: ticketID,
             createdBy: userID,
             kind: "still",
-            commitSha: commitSHA as string,
-            workspaceId: workspaceID,
-            sourceContext,
+            commitSha: rec.commitSHA,
+            workspaceId: rec.workspaceID ?? null,
+            sourceContext: input,
             byteLength: data.byteLength,
             state: "complete",
           })
           .onConflictDoNothing()
-          .returning({ id: reviewMedia.id });
-        if (inserted) await notifyChangeById(tx, ticketID, { reviewOnly: true });
+          .returning({ id: RM.id });
+        if (ins) await notifyChangeById(tx, ticketID, { reviewOnly: true });
       });
       return { id };
     },
@@ -215,20 +183,14 @@ export function createReviewMedia(
       const mediaID = z.uuid().parse(id);
       await reviewChangeIn(db, ticketID, userID, false);
       const [media] = await db
-        .select({ kind: reviewMedia.kind, bytes: reviewMedia.byteLength })
-        .from(reviewMedia)
-        .where(
-          and(
-            eq(reviewMedia.id, mediaID),
-            eq(reviewMedia.ticketId, ticketID),
-            eq(reviewMedia.state, "complete"),
-          ),
-        )
+        .select({ kind: RM.kind, bytes: RM.byteLength })
+        .from(RM)
+        .where(and(eq(RM.id, mediaID), eq(RM.ticketId, ticketID), eq(RM.state, "complete")))
         .limit(1);
       if (!media || media.bytes === null) return new Response(null, { status: 404 });
       const etag = `"${mediaID}"`;
       const headers = new Headers({
-        "content-type": mediaContentType(media.kind),
+        "content-type": mediaTypeFor(media.kind),
         "cache-control": "private, max-age=31536000, immutable",
         etag,
         "x-content-type-options": "nosniff",
@@ -261,24 +223,15 @@ export function createReviewMedia(
         headers.set("content-length", String(end - start + 1));
         requested = { start, end };
       } else headers.set("content-length", String(media.bytes));
-      const response = await objects.open(await key(mediaID), requested);
-      if (response.status === 404) {
-        await response.body?.cancel();
+      const res = await objects.open(await key(mediaID), requested);
+      if (res.status === 404) {
+        await res.body?.cancel();
         return new Response(null, { status: 404 });
       }
-      return new Response(response.body, { status: requested ? 206 : 200, headers });
-    },
-    async bytes(id: string) {
-      const [media] = await db
-        .select({ id: reviewMedia.id })
-        .from(reviewMedia)
-        .where(and(eq(reviewMedia.id, z.uuid().parse(id)), eq(reviewMedia.state, "complete")))
-        .limit(1);
-      if (!media) throw new CommandError("unavailable", "Review media is unavailable.");
-      return objects.read(await key(id));
+      return new Response(res.body, { status: requested ? 206 : 200, headers });
     },
     async sweep() {
-      const activeTicketIDs = [
+      const activeIDs = [
         ...new Set(
           activeRuns
             .all()
@@ -300,50 +253,41 @@ export function createReviewMedia(
         ), interrupted AS (
           UPDATE kabiro.review_media m SET state='unavailable', reason='Recording interrupted. Review results are separate.'
           WHERE m.kind='recording' AND m.state IN ('intended','recording')
-            AND NOT (m.ticket_id = ANY(${activeTicketIDs}::uuid[]))
+            AND NOT (m.ticket_id = ANY(${activeIDs}::uuid[]))
           RETURNING m.ticket_id
         )
         SELECT DISTINCT ticket_id AS "ticketId" FROM (SELECT ticket_id FROM expired_rec UNION ALL SELECT ticket_id FROM expired_still UNION ALL SELECT ticket_id FROM interrupted) u`;
       for (const { ticketId } of affected)
-        await notifyChangeById(database.db, ticketId, { reviewOnly: true });
+        await notifyChangeById(db, ticketId, { reviewOnly: true });
       const deleted = await db
-        .select({ id: reviewMedia.id })
-        .from(reviewMedia)
-        .where(
-          and(
-            inArray(reviewMedia.state, ["deleted", "unavailable"]),
-            isNull(reviewMedia.objectDeletedAt),
-          ),
-        )
+        .select({ id: RM.id })
+        .from(RM)
+        .where(and(inArray(RM.state, ["deleted", "unavailable"]), isNull(RM.objectDeletedAt)))
         .limit(64);
-      let purgedCount = 0;
-      if (deleted.length) {
-        const prefix = await storagePrefix();
-        const purged: string[] = [];
-        let purgeError: unknown;
-        await runBounded(deleted, 8, async (item) => {
-          try {
-            await objects.remove(`${prefix}${z.uuid().parse(item.id).toLowerCase()}`);
-            purged.push(item.id);
-          } catch (cause) {
-            purgeError ??= cause;
-          }
-        });
-        if (purged.length)
-          await db
-            .update(reviewMedia)
-            .set({ objectDeletedAt: expression`now()` })
-            .where(
-              and(
-                inArray(reviewMedia.id, purged),
-                inArray(reviewMedia.state, ["deleted", "unavailable"]),
-                isNull(reviewMedia.objectDeletedAt),
-              ),
-            );
-        if (purgeError !== undefined) throw purgeError;
-        purgedCount = purged.length;
-      }
-      return purgedCount > 0 || affected.length > 0;
+      if (!deleted.length) return affected.length > 0;
+      const [prefix, purged] = [await storagePrefix(), [] as string[]];
+      let purgeError: unknown;
+      await runBounded(deleted, 8, async (item) => {
+        try {
+          await objects.remove(`${prefix}${z.uuid().parse(item.id).toLowerCase()}`);
+          purged.push(item.id);
+        } catch (cause) {
+          purgeError ??= cause;
+        }
+      });
+      if (purged.length)
+        await db
+          .update(RM)
+          .set({ objectDeletedAt: expression`now()` })
+          .where(
+            and(
+              inArray(RM.id, purged),
+              inArray(RM.state, ["deleted", "unavailable"]),
+              isNull(RM.objectDeletedAt),
+            ),
+          );
+      if (purgeError !== undefined) throw purgeError;
+      return purged.length > 0 || affected.length > 0;
     },
   };
 }

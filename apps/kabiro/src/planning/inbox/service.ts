@@ -2,14 +2,11 @@ import { and, asc, desc, eq, inArray, isNull, notInArray, or, sql } from "drizzl
 import type { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { upsertInboxItemsIn } from "#db/inbox";
-import {
-  notifyInvalidation,
-  notifyUserInboxInvalidation,
-  ticketInvalidationEvents,
-} from "#db/invalidation";
+import { notifyUserInboxInvalidation } from "#db/invalidation";
 import { authUser, inboxItem, project, projectMembership, ticket } from "#db/schema";
 import { projectAuthorityIn, requireActiveAccountIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
+import { liveTicketById, notifyTicketIn } from "../tickets/service";
 import type {
   AttentionPerson,
   InboxItem,
@@ -18,9 +15,6 @@ import type {
   inboxStateInput,
   responsibilityInput,
 } from "./contracts";
-
-const liveTicket = (id: string) =>
-  and(eq(ticket.id, id), isNull(ticket.trashedAt), isNull(ticket.convertedToEpicId));
 
 const peopleIn = (db: DbExecutor, projectID: string): Promise<AttentionPerson[]> =>
   db
@@ -47,10 +41,9 @@ async function readTicketAttentionIn(db: DbExecutor, userID: string, ticketID: s
       version: ticket.version,
     })
     .from(ticket)
-    .where(liveTicket(ticketID));
+    .where(liveTicketById(ticketID));
   if (!found) throw new CommandError("not-found", "Ticket not found");
   await projectAuthorityIn(db, userID, found.projectId);
-  const people = await peopleIn(db, found.projectId);
   return {
     projectID: found.projectId,
     title: found.title,
@@ -60,7 +53,7 @@ async function readTicketAttentionIn(db: DbExecutor, userID: string, ticketID: s
       following:
         found.followerOverrides[userID] ??
         (found.createdBy === userID || found.responsibleUserId === userID),
-      people,
+      people: await peopleIn(db, found.projectId),
     },
   };
 }
@@ -71,7 +64,7 @@ const setFollowIn = (db: DbExecutor, ticketID: string, userID: string, following
     .set({
       followerOverrides: sql`jsonb_set(${ticket.followerOverrides}, ARRAY[${userID}::text], to_jsonb(${following}::boolean), true)`,
     })
-    .where(liveTicket(ticketID))
+    .where(liveTicketById(ticketID))
     .returning({ id: ticket.id });
 
 export function createInboxService(database: ReturnType<typeof createDatabase>) {
@@ -163,12 +156,8 @@ export function createInboxService(database: ReturnType<typeof createDatabase>) 
           throw new CommandError("conflict", "Choose an active member of this Project.");
         const [updated] = await db
           .update(ticket)
-          .set({
-            responsibleUserId: input.responsibleId,
-            version: sql<number>`${ticket.version} + 1`,
-            updatedAt: sql`now()`,
-          })
-          .where(liveTicket(ticketID))
+          .set({ responsibleUserId: input.responsibleId, updatedAt: sql`now()` })
+          .where(liveTicketById(ticketID))
           .returning({ id: ticket.id, version: ticket.version });
         if (!updated) throw new CommandError("not-found", "Ticket not found");
         const assigned =
@@ -192,15 +181,7 @@ export function createInboxService(database: ReturnType<typeof createDatabase>) 
             await notifyUserInboxInvalidation(db, input.responsibleId);
           }
         }
-        await notifyInvalidation(
-          db,
-          ticketInvalidationEvents({
-            projectId: cur.projectID,
-            ticketId: ticketID,
-            planning: true,
-            conversation: true,
-          }),
-        );
+        await notifyTicketIn(db, cur.projectID, ticketID);
         return {
           ...cur.view,
           responsibleId: input.responsibleId,
@@ -213,10 +194,7 @@ export function createInboxService(database: ReturnType<typeof createDatabase>) 
         const cur = await readTicketAttentionIn(tx, userID, ticketID);
         const [updated] = await setFollowIn(tx, ticketID, userID, following);
         if (!updated) throw new CommandError("not-found", "Ticket not found");
-        await notifyInvalidation(
-          tx,
-          ticketInvalidationEvents({ projectId: cur.projectID, ticketId: ticketID }),
-        );
+        await notifyTicketIn(tx, cur.projectID, ticketID, {});
         return { ...cur.view, following };
       }),
     setState: (userID: string, input: z.output<typeof inboxStateInput>) =>

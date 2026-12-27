@@ -8,7 +8,7 @@ import {
   conversationTimeline,
   groupConversationActivities,
 } from "../../agents/conversations/client";
-import { requirementContent, ticketReference } from "../../planning/projects/contracts";
+import { ticketReference } from "../../planning/projects/contracts";
 import { isActiveTurnState } from "../../planning/tickets/client";
 import { t } from "../i18n/client";
 import type { IconName } from "../ui/icon";
@@ -25,35 +25,22 @@ export function createAssistantPresentation(deps: {
   core: DesktopCore;
   agentState: ReturnType<typeof createKabiroAgentState>;
 }) {
-  const {
-    store,
-    selectedTicketID,
-    assistantTicketID,
-    detail,
-    board,
-    windowState,
-    conversationScopeKey,
-    conversationState,
-    assistantPending,
-  } = deps.core;
-  const { agentState } = deps;
-  const conversation = conversationState.current;
+  const { core: c, agentState } = deps;
+  const conversation = c.conversationState.current;
   const selectedChange = () => {
-    const id = selectedTicketID();
-    return id ? board.changeFor(id) : undefined;
+    const id = c.selectedTicketID();
+    return id ? c.board.changeFor(id) : undefined;
   };
   const threadChange = () => {
-    const id = assistantTicketID();
-    return id ? board.changeFor(id) : undefined;
+    const id = c.assistantTicketID();
+    return id ? c.board.changeFor(id) : undefined;
   };
   const conversationMode = (): ConversationMode =>
-    !assistantTicketID()
+    !c.assistantTicketID()
       ? "plan"
-      : conversation()?.mode === "build"
+      : conversation()?.mode === "build" || threadChange()?.id
         ? "build"
-        : threadChange()?.id
-          ? "build"
-          : "plan";
+        : "plan";
 
   const interviewAnswers = createMemo(() => {
     const answers = new Map<string, { summary: string; selectedOptionIds: readonly string[] }>();
@@ -70,49 +57,43 @@ export function createAssistantPresentation(deps: {
     return answers;
   });
   const pendingAnswerFor = (qid: string) => {
-    const p = store.pendingInterviewAnswer;
-    return p?.key === conversationScopeKey() && p.questionID === qid ? p : undefined;
+    const p = c.store.pendingInterviewAnswer;
+    return p?.key === c.conversationScopeKey() && p.questionID === qid ? p : undefined;
   };
   const currentInterviewQuestion = createMemo(() =>
     unansweredClarification(conversation()?.entries ?? []),
   );
   const agentCanRun = () => {
-    const change = threadChange();
-    if (!change || (detail()?.ticket.id === assistantTicketID() && detail()?.ticket.trashedAt))
+    const ch = threadChange();
+    if (!ch || (c.detail()?.ticket.id === c.assistantTicketID() && c.detail()?.ticket.trashedAt))
       return false;
     return (
-      ["active", "starting"].includes(change.state) ||
-      (change.state === "failed" &&
-        (!change.runtimeState ||
-          ["ready", "paused", "failed", "stopped"].includes(change.runtimeState)) &&
+      ch.state === "active" ||
+      ch.state === "starting" ||
+      (ch.state === "failed" &&
+        (!ch.runtimeState || ["ready", "paused", "failed", "stopped"].includes(ch.runtimeState)) &&
         ["completed", "idle", "failed", "stopped"].includes(agentState.agent().state))
     );
   };
-  const latestRevision = () =>
-    detail()?.documentRevisions.find(
-      (r) => r.kind === "requirement" || r.id === r.requirementRevisionId,
-    );
-
   return {
     selectedChange,
     threadChange,
-    latestRevision,
     conversationMode,
     agentCanRun,
     currentInterviewQuestion,
     canPromptBuild: () =>
       conversationMode() === "build" && agentCanRun() && !buildAgentNeedsStart(agentState.agent()),
     pendingInterview: () =>
-      store.pendingInterviewAnswer?.key !== conversationScopeKey() &&
+      c.store.pendingInterviewAnswer?.key !== c.conversationScopeKey() &&
       conversationMode() === "plan" &&
       Boolean(currentInterviewQuestion()),
     isInterviewActive(ticketID?: string) {
-      const targetID = ticketID ?? assistantTicketID();
-      if (!targetID || assistantTicketID() !== targetID || !windowState.hasPane("chat"))
+      const targetID = ticketID ?? c.assistantTicketID();
+      if (!targetID || c.assistantTicketID() !== targetID || !c.windowState.hasPane("chat"))
         return false;
-      if (currentInterviewQuestion() && !assistantPending()) return true;
+      if (currentInterviewQuestion() && !c.assistantPending()) return true;
       return (
-        assistantPending() &&
+        c.assistantPending() &&
         (conversation()?.entries ?? []).some(
           (e) =>
             e.kind === "question" ||
@@ -123,16 +104,15 @@ export function createAssistantPresentation(deps: {
     ticketClarificationAction: () => ({
       ...clarificationAction({
         question: Boolean(currentInterviewQuestion()),
-        working: assistantPending(),
-        open: windowState.agentOpen(),
+        working: c.assistantPending(),
+        open: c.windowState.agentOpen(),
         started: Boolean(
           conversation()?.entries.some((e) => e.kind === "question" || e.kind === "requirement"),
         ),
       }),
-      question: Boolean(currentInterviewQuestion()) && !assistantPending(),
-      working: assistantPending(),
+      question: Boolean(currentInterviewQuestion()) && !c.assistantPending(),
+      working: c.assistantPending(),
     }),
-    latestRequirement: () => requirementContent(detail()?.documentRevisions[0] ?? latestRevision()),
     agentTurnBusy: () =>
       ["starting", "working"].includes(agentState.agent().state) ||
       isActiveTurnState(agentState.agent().turn?.state),
@@ -144,7 +124,7 @@ export function createAssistantPresentation(deps: {
       groupConversationActivities(
         conversationTimeline(
           conversation()?.entries ?? [],
-          assistantTicketID() && threadChange() && conversationMode() === "build"
+          c.assistantTicketID() && threadChange() && conversationMode() === "build"
             ? [...agentState.agent().messages, ...(agentState.agent().admittedMessages ?? [])]
             : [],
         ),
@@ -157,7 +137,9 @@ export function createAssistantPresentation(deps: {
       interviewAnswers().get(id)?.selectedOptionIds ?? pendingAnswerFor(id)?.selectedOptionIds,
     conversationPlaceholder: () =>
       t(
-        assistantTicketID() ? "desktop.placeholderClarifyTicket" : "desktop.placeholderPlanProject",
+        c.assistantTicketID()
+          ? "desktop.placeholderClarifyTicket"
+          : "desktop.placeholderPlanProject",
       ),
   };
 }
@@ -177,6 +159,7 @@ export function resolveChatHeaderIdentity(input: {
 } {
   if (input.target.kind === "orchestrator")
     return { icon: "agent", title: t("desktop.kabiroAssistant") };
+  if (input.target.kind === "coding") return { icon: "ide", title: t("desktop.adeCodingThread") };
   const roleTitle = t(
     input.ticketImplementationSelected ? "desktop.codingAgent" : "desktop.ticketChat",
   );

@@ -1,15 +1,15 @@
 import { and, desc, eq, exists, gt, inArray } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { DbExecutor } from "#db/client";
-import { conversationEntry, project, ticket, ticketConversation, ticketRevision } from "#db/schema";
+import { conversationEntry, project, ticket, ticketConversation } from "#db/schema";
 import {
+  type ContextItem,
   type InterviewAnswer,
   interviewQuestionInput,
   normalizeInterviewAnswer,
   type PlanningIntent,
   type ProjectAgentProgress,
   type ResponseLocale,
-  type StudioFocus,
   type TurnObservation,
 } from "#domain/conversation";
 import type { ModelConnectionReference } from "#domain/models";
@@ -61,37 +61,29 @@ import {
 
 export type { ProjectResponseObserver } from "./turn-publication";
 
-export type ProjectMessageInput = {
+type ScopeBase = {
   projectId: string;
   userId: string;
-  commandId: string;
-  text: string;
   ticketId?: string | undefined;
   conversationId?: string | undefined;
+};
+export type ProjectMessageInput = ScopeBase & {
+  commandId: string;
+  text: string;
   createNew?: boolean | undefined;
   intent?: PlanningIntent | undefined;
   observer?: ProjectResponseObserver | undefined;
-  studioFocus?: StudioFocus | undefined;
+  contextItems?: readonly ContextItem[] | undefined;
   locale?: ResponseLocale | undefined;
 };
-export type ProjectAnswerInput = {
-  projectId: string;
-  userId: string;
+export type ProjectAnswerInput = ScopeBase & {
   commandId: string;
   questionEntryId: string;
   answer: InterviewAnswer;
-  ticketId?: string | undefined;
-  conversationId?: string | undefined;
   observer?: ProjectResponseObserver | undefined;
   locale?: ResponseLocale | undefined;
 };
-export type ProjectTurnScopeInput = {
-  projectId: string;
-  userId: string;
-  turnId: string;
-  ticketId?: string | undefined;
-  conversationId?: string | undefined;
-};
+export type ProjectTurnScopeInput = ScopeBase & { turnId: string };
 export type ProjectObserveInput = ProjectTurnScopeInput & {
   observer: ProjectResponseObserver;
   signal: AbortSignal;
@@ -123,39 +115,6 @@ async function resolveTechnicalDesignModel(
   return { modelId, ...(planningConnection && { modelConnection: planningConnection }) };
 }
 
-async function hasCurrentTechnicalDesign(database: ProjectAgentDatabase, ticketID: string) {
-  const [[row], latest] = await Promise.all([
-    database.db
-      .select({ approvedId: ticket.approvedRequirementRevisionId, mode: ticketConversation.mode })
-      .from(ticket)
-      .leftJoin(ticketConversation, eq(ticketConversation.ticketId, ticket.id))
-      .where(eq(ticket.id, ticketID))
-      .limit(1),
-    database.db
-      .selectDistinctOn([ticketRevision.kind], {
-        kind: ticketRevision.kind,
-        id: ticketRevision.id,
-        reqId: ticketRevision.requirementRevisionId,
-      })
-      .from(ticketRevision)
-      .where(
-        and(
-          eq(ticketRevision.ticketId, ticketID),
-          inArray(ticketRevision.kind, ["requirement", "technical_design"]),
-        ),
-      )
-      .orderBy(ticketRevision.kind, desc(ticketRevision.ordinal)),
-  ]);
-  const req = latest.find((r) => r.kind === "requirement");
-  const design = latest.find((r) => r.kind === "technical_design");
-  return (
-    Boolean(req) &&
-    !row?.approvedId &&
-    (!row?.mode || row.mode === "plan") &&
-    design?.reqId === req?.id
-  );
-}
-
 async function resolveTechnicalPlanningBase(
   db: DbExecutor,
   ticketID: string | null,
@@ -168,30 +127,19 @@ async function resolveTechnicalPlanningBase(
     if (requireExistingDesign) return undefined;
     throw new Error("Technical Planning Ticket required");
   }
-  const [[latest], [scope]] = await Promise.all([
-    db
-      .select({ id: ticketRevision.id, reqId: ticketRevision.requirementRevisionId })
-      .from(ticketRevision)
-      .where(
-        and(eq(ticketRevision.ticketId, ticketID), eq(ticketRevision.kind, "technical_design")),
-      )
-      .orderBy(desc(ticketRevision.ordinal))
-      .limit(1),
-    db
-      .select({
-        id: ticket.approvedRequirementRevisionId,
-        currentContent: ticket.currentContent,
-      })
-      .from(ticket)
-      .where(eq(ticket.id, ticketID)),
-  ]);
-  const incompleteDraft =
-    scope?.currentContent != null && !isCompleteRequirement(scope.currentContent);
+  const [scope] = await db
+    .select({
+      approvedAt: ticket.requirementApprovedAt,
+      currentContent: ticket.currentContent,
+      technicalDesign: ticket.technicalDesign,
+    })
+    .from(ticket)
+    .where(eq(ticket.id, ticketID));
   if (
-    !ticketContext?.revisionId ||
-    ticketContext.implementationAdmitted ||
-    scope?.id ||
-    incompleteDraft
+    !scope?.currentContent ||
+    !isCompleteRequirement(scope.currentContent) ||
+    ticketContext?.implementationAdmitted ||
+    scope.approvedAt
   ) {
     if (requireExistingDesign) return undefined;
     throw new CommandError(
@@ -199,13 +147,8 @@ async function resolveTechnicalPlanningBase(
       "Save complete product requirements before Technical Planning.",
     );
   }
-  if (requireExistingDesign && latest?.reqId !== ticketContext.revisionId) return undefined;
-  return technicalPlanningBaseInput.parse({
-    requestId: turnID,
-    requirementRevisionId: ticketContext.revisionId,
-    previousDesignId: latest?.id ?? null,
-    sourceCommit,
-  });
+  if (requireExistingDesign && !scope.technicalDesign) return undefined;
+  return technicalPlanningBaseInput.parse({ requestId: turnID, sourceCommit });
 }
 
 async function validateAnswerIn(
@@ -276,12 +219,7 @@ async function appendTurnEntryIn(
   projectContext: Awaited<ReturnType<typeof admittedProjectContext>>,
   answer: Awaited<ReturnType<typeof validateAnswerIn>> | undefined,
 ) {
-  const base = {
-    actor: "user" as const,
-    citations: [],
-    requirementRevisionId: null,
-    createdBy: command.createdBy,
-  };
+  const base = { actor: "user" as const, citations: [], createdBy: command.createdBy };
   const commonPayload = {
     commandId: command.commandId,
     turnId,
@@ -311,7 +249,9 @@ async function appendTurnEntryIn(
       payload: {
         ...commonPayload,
         ...(command.intent && { intent: command.intent }),
-        ...(command.studioFocus && { studioFocus: command.studioFocus }),
+        ...(command.contextItems?.length && {
+          contextItems: command.contextItems.map((item) => ({ ...item })),
+        }),
         ...(command.sourceCommit && {
           sourceCommit: command.sourceCommit,
           visibility: "developer",
@@ -336,9 +276,9 @@ async function appendTurnEntryIn(
   });
 }
 
-async function waitForTurn(done: Promise<void>, signal: AbortSignal) {
-  if (signal.aborted) return;
-  await new Promise<void>((resolve) => {
+function waitForTurn(done: Promise<void>, signal: AbortSignal) {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise<void>((resolve) => {
     const finish = () => {
       signal.removeEventListener("abort", finish);
       resolve();
@@ -368,7 +308,6 @@ export function createProjectAgentController(
       ...(deps?.modelAllowedOrigins && { allowedOrigins: deps.modelAllowedOrigins }),
     });
   const skills = createSkillController(database);
-  // Planning-specific observer state (progress, listeners, loaded skills) keyed by ActiveRun.id.
   const turnMeta = new Map<string, LiveTurnState>();
   let closed = false;
   let closing: Promise<void> | undefined;
@@ -473,7 +412,6 @@ export function createProjectAgentController(
           ...(modelConnection && { modelConnection }),
           modelId,
           skillRevisionIds: assignedSkills.revisionIds,
-          requiredSkillRevisionIds: assignedSkills.requiredRevisionIds,
         },
       },
     };
@@ -512,7 +450,6 @@ export function createProjectAgentController(
         ...entry,
         ordinal: Number(entry.ordinal),
         inReplyToEntryId: entry.inReplyToEntryId ?? undefined,
-        requirementRevisionId: entry.requirementRevisionId ?? undefined,
       })),
       turn,
     };
@@ -585,13 +522,11 @@ export function createProjectAgentController(
       if (!running.conversationId) throw new Error("Project conversation required");
       return view(await readConversation(database.db, running.conversationId), userID);
     }
-
     const busy = activeRuns.all().some((r) => {
       if (r.projectId !== request.projectId) return false;
       if (request.ticketId !== null) return r.ticketId === request.ticketId;
       if (request.conversationId) return r.conversationId === request.conversationId;
-      if (request.createNew) return false;
-      return r.ticketId === null && r.userId === request.createdBy;
+      return !request.createNew && r.ticketId === null && r.userId === request.createdBy;
     });
     if (busy)
       throw new CommandError("conflict", "Another turn is already active for this conversation");
@@ -671,7 +606,21 @@ export function createProjectAgentController(
       !(await canDevelopIn(database.db, userId, projectId))
     )
       return undefined;
-    return (await hasCurrentTechnicalDesign(database, ticketId))
+    const [row] = await database.db
+      .select({
+        currentContent: ticket.currentContent,
+        approvedAt: ticket.requirementApprovedAt,
+        technicalDesign: ticket.technicalDesign,
+        mode: ticketConversation.mode,
+      })
+      .from(ticket)
+      .leftJoin(ticketConversation, eq(ticketConversation.ticketId, ticket.id))
+      .where(eq(ticket.id, ticketId))
+      .limit(1);
+    return row?.currentContent &&
+      !row.approvedAt &&
+      (!row.mode || row.mode === "plan") &&
+      row.technicalDesign
       ? resolveProjectHeadCommit(projectId, userId)
       : undefined;
   }
@@ -749,14 +698,12 @@ export function createProjectAgentController(
       const root = await findConversation(database, projectID, ticketID, userID, conversationID);
       return root ? view(root, userID) : null;
     },
-    listSessions(projectID: string, userID: string) {
-      return listProjectConversations(database, projectID, userID, (id) =>
+    listSessions: (projectID: string, userID: string) =>
+      listProjectConversations(database, projectID, userID, (id) =>
         Boolean(activeRuns.byConversation(id)),
-      );
-    },
-    settleSession(projectID: string, conversationID: string, userID: string, settled: boolean) {
-      return settleConversation(database, projectID, conversationID, userID, settled);
-    },
+      ),
+    settleSession: (projectID: string, conversationID: string, userID: string, settled: boolean) =>
+      settleConversation(database, projectID, conversationID, userID, settled),
     async message(input: ProjectMessageInput) {
       const sourceCommit = activeRuns.byCommand(input.commandId)
         ? undefined
@@ -771,7 +718,7 @@ export function createProjectAgentController(
           ...(input.createNew && { createNew: true }),
           createdBy: input.userId,
           text: input.text,
-          ...(input.studioFocus && { studioFocus: input.studioFocus }),
+          ...(input.contextItems?.length && { contextItems: input.contextItems }),
           ...(input.intent && { intent: input.intent }),
           ...(sourceCommit && { sourceCommit }),
           ...(input.locale && { locale: input.locale }),

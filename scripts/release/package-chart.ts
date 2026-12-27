@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import { runtimeArtifactsSchema, runtimeImageReference } from "../kabiro/artifacts";
+import { runProcess } from "../kubernetes/command";
 
 const releaseSchema = z.strictObject({
   version: z.string().regex(/^[0-9]+\.[0-9]+\.[0-9]+(-[a-z0-9.-]+)?$/),
@@ -36,8 +37,7 @@ if (import.meta.main) {
   const artifacts = runtimeArtifactsSchema.parse(
     JSON.parse(await readFile(values.artifacts, "utf8")),
   );
-  const root = resolve(import.meta.dir, "../..");
-  const output = resolve(values.output);
+  const [root, output] = [resolve(import.meta.dir, "../.."), resolve(values.output)];
   const staging = await mkdtemp(join(tmpdir(), "kabiro-native-chart-"));
   const chartDir = join(staging, "kabiro");
   try {
@@ -47,24 +47,28 @@ if (import.meta.main) {
       readFile(join(chartDir, "Chart.yaml"), "utf8"),
       readFile(join(chartDir, "values.yaml"), "utf8"),
     ]);
-    const chart = replaceOnce(
-      replaceOnce(rawChart, /^version: .*$/m, `version: ${release.version}`, "version"),
-      /^appVersion: .*$/m,
-      `appVersion: ${release.version}`,
-      "appVersion",
-    );
-    const vals = replaceOnce(rawValues, /^image: ""$/m, `image: "${release.kabiroImage}"`, "image");
     const catalog = `${JSON.stringify(artifacts, null, 2)}\n`;
     await Promise.all([
-      writeFile(join(chartDir, "Chart.yaml"), chart),
-      writeFile(join(chartDir, "values.yaml"), vals),
+      writeFile(
+        join(chartDir, "Chart.yaml"),
+        replaceOnce(
+          replaceOnce(rawChart, /^version: .*$/m, `version: ${release.version}`, "version"),
+          /^appVersion: .*$/m,
+          `appVersion: ${release.version}`,
+          "appVersion",
+        ),
+      ),
+      writeFile(
+        join(chartDir, "values.yaml"),
+        replaceOnce(rawValues, /^image: ""$/m, `image: "${release.kabiroImage}"`, "image"),
+      ),
       writeFile(join(chartDir, "runtime-artifacts.json"), catalog),
     ]);
-    const pkg = Bun.spawn(["helm", "package", chartDir, "--destination", output], {
+    const pkg = await runProcess(["helm", "package", chartDir, "--destination", output], {
       stdout: "inherit",
       stderr: "inherit",
     });
-    if ((await pkg.exited) !== 0) throw new Error("helm package failed");
+    if (pkg.exitCode !== 0) throw new Error("helm package failed");
     await writeFile(join(output, `kabiro-runtime-artifacts-${release.version}.json`), catalog);
   } finally {
     await rm(staging, { recursive: true, force: true });

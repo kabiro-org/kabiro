@@ -1,4 +1,4 @@
-import { createMemo, createSignal, onCleanup, untrack } from "solid-js";
+import { createMemo, createSignal, untrack } from "solid-js";
 
 export function scopedSignal<T>(scope: () => unknown, initial: () => T) {
   const key = createMemo(scope);
@@ -46,25 +46,6 @@ export const writeSessionText = (key: string, value: string): void =>
   tryStorage(() => sessionStorage.setItem(key, value), undefined);
 export const removeSessionText = (key: string): void =>
   tryStorage(() => sessionStorage.removeItem(key), undefined);
-
-export function createAutosaveTimer(delayMs: number, save: () => void | Promise<void>) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const cancel = () => {
-    clearTimeout(timer);
-    timer = undefined;
-  };
-  onCleanup(cancel);
-  return {
-    schedule() {
-      cancel();
-      timer = setTimeout(() => {
-        timer = undefined;
-        void save();
-      }, delayMs);
-    },
-    cancel,
-  };
-}
 
 const EDITABLE_RE =
   "input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='textbox']";

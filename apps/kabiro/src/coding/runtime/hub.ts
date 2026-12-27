@@ -1,5 +1,4 @@
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
 import type { ServerWebSocket } from "bun";
 import { RuntimeParentOperationError } from "#domain/runtime";
 import { timingSafeEqualString } from "../../agents/active-runs";
@@ -9,12 +8,17 @@ import {
   assertSafeChannelAndPath,
   filterRuntimeHeaders,
   isAppProcessName,
+  loadRouterTLS,
+  routerHttpURL,
   scopeAppCookies,
+  sleepAbortable,
   validateLocalListenURL,
 } from "./app-headers";
 import { SUBSTRATE_CONTROL_DEFAULTS } from "./substrate-control";
 
 export { appRuntimeHeaders, appRuntimeSocketContext, RuntimeParentOperationError, scopeAppCookies };
+
+export type RuntimeSessionOwner = { readonly userID: string; readonly projectID: string };
 
 export type RuntimeSocketData = {
   attemptID: string;
@@ -23,8 +27,8 @@ export type RuntimeSocketData = {
   headers?: Record<string, string>;
   protocol?: string;
   accessToken?: string;
+  owner?: RuntimeSessionOwner;
 };
-
 type RuntimeProcessSnapshot = {
   name: string;
   label?: string;
@@ -33,7 +37,6 @@ type RuntimeProcessSnapshot = {
   exitCode?: number;
   output: string;
 };
-
 export type RuntimeProcessEvent =
   | { type: "snapshot"; processes: RuntimeProcessSnapshot[] }
   | {
@@ -45,18 +48,8 @@ export type RuntimeProcessEvent =
       exitCode?: number;
     }
   | { type: "process-output"; process: string; chunk: string };
-
-export type ParentOperationResult = {
-  commitSHA?: string;
-  remoteSHA?: string;
-  data?: string;
-};
-
-export type ActorRouteConfig = {
-  routerURL: string;
-  caFile: string;
-  credentialFile: string;
-};
+export type ParentOperationResult = { commitSHA?: string; remoteSHA?: string; data?: string };
+export type ActorRouteConfig = { routerURL: string; caFile: string; credentialFile: string };
 
 type ConnectorMessage = {
   type?: string;
@@ -74,20 +67,17 @@ type ConnectorMessage = {
   commitSha?: string;
   remoteSha?: string;
 };
-
-type AttemptAuthority = {
-  tokenHash: string;
-  token: string;
-  actorUID: string;
-  atespace?: string;
-  actorName?: string;
-};
-
-type AttemptRecord = {
+type WorkspaceRuntimeRecord = {
   connected: boolean;
   sourceReady: boolean;
   channelsReady: boolean;
-  authority?: AttemptAuthority;
+  authority?: {
+    tokenHash: string;
+    token: string;
+    actorUID: string;
+    atespace?: string;
+    actorName?: string;
+  };
   listenURL?: string;
   sseAbort?: AbortController;
   processes: Map<string, RuntimeProcessSnapshot>;
@@ -102,61 +92,58 @@ type AttemptRecord = {
   awakeHTTP: number;
   updateWaiters: Set<() => void>;
 };
-
 type WS = ServerWebSocket<RuntimeSocketData>;
 type SocketEntry = {
   upstream: WebSocket | null;
   closed: boolean;
-  attemptID: string;
+  workspaceID: string;
   accessToken?: string | undefined;
+  owner?: RuntimeSessionOwner | undefined;
   pending: Array<string | Uint8Array<ArrayBuffer>>;
   pendingBytes: number;
 };
 type RuntimeConnectivityEvent = "connected" | "ready" | "source-ready" | "disconnected";
-type UpstreamTLS = {
-  ca: Buffer;
-  cert: Buffer;
-  key: Buffer;
-  rejectUnauthorized: boolean;
-  serverName: string;
-};
 
 const VALID_STATES = new Set(["starting", "running", "stopping", "stopped", "failed"]);
-const MAX_PENDING_WS_FRAMES = 64;
-const MAX_PENDING_WS_BYTES = 1 << 20;
-const MAX_SSE_BUFFER_BYTES = 2 << 20;
-const TLS_CACHE_TTL_MS = 60_000;
-
+const [MAX_PENDING_WS_FRAMES, MAX_PENDING_WS_BYTES, MAX_SSE_BUFFER_BYTES] = [64, 1 << 20, 2 << 20];
 const isBoundedInt = (v: unknown, max: number): v is number =>
   typeof v === "number" && Number.isSafeInteger(v) && v >= 0 && v <= max;
+const isInteractiveChannel = (ch: string) => ch === "terminal" || ch === "ssh";
+const closeSocket = (socket: WS, code: number, reason?: string) => {
+  try {
+    socket.close(code, reason || undefined);
+  } catch {}
+};
+const safeCloseCode = (c: number) =>
+  c === 1000 || (c >= 3000 && c <= 4999) || (c >= 1001 && c <= 1003) || (c >= 1007 && c <= 1011)
+    ? c
+    : 1011;
 const trimProcessOutput = (text: string) => {
   const buf = Buffer.from(text, "utf8");
   return buf.byteLength <= 32 << 10
     ? text
     : buf.subarray(buf.byteLength - (32 << 10)).toString("utf8");
 };
-
-function defaultRouterConfig(): ActorRouteConfig | undefined {
+const defaultRouterConfig = (): ActorRouteConfig | undefined => {
   const e = process.env;
   const routerURL = e["KABIRO_SUBSTRATE_ROUTER_URL"] ?? SUBSTRATE_CONTROL_DEFAULTS.routerURL;
   const caFile = e["KABIRO_SUBSTRATE_ROUTER_CA_FILE"] ?? SUBSTRATE_CONTROL_DEFAULTS.caFile;
   const credentialFile =
     e["KABIRO_SUBSTRATE_ROUTER_CREDENTIAL_FILE"] ?? SUBSTRATE_CONTROL_DEFAULTS.routerCredentialFile;
   return routerURL && caFile && credentialFile ? { routerURL, caFile, credentialFile } : undefined;
-}
+};
 
 export class RuntimeHub {
-  readonly #attempts = new Map<string, AttemptRecord>();
+  readonly #runtimes = new Map<string, WorkspaceRuntimeRecord>();
   readonly #processListeners = new Map<
     string,
-    Set<{ send: (ev: RuntimeProcessEvent) => void; close: () => void; accessToken: string }>
+    Set<{ send: (ev: RuntimeProcessEvent) => void; close: () => void; owner: RuntimeSessionOwner }>
   >();
   readonly #connListeners = new Set<(id: string, ev: RuntimeConnectivityEvent) => void>();
   readonly #sockets = new Map<WS, SocketEntry>();
   readonly #onStatus: (id: string, phase: string, error?: string) => Promise<void>;
   readonly #now: () => number;
   #routerConfig: ActorRouteConfig | undefined;
-  #tlsCache: { value: UpstreamTLS; loadedAt: number } | undefined;
   #idleWatcher:
     | { idleMS: number; quietMS: number; onIdle: (id: string) => Promise<boolean> }
     | undefined;
@@ -173,28 +160,10 @@ export class RuntimeHub {
 
   configureRouter(config: ActorRouteConfig) {
     this.#routerConfig = config;
-    this.#tlsCache = undefined;
   }
 
-  async #loadTLS(): Promise<UpstreamTLS | undefined> {
-    const cfg = this.#routerConfig;
-    if (!cfg) return undefined;
-    if (this.#tlsCache && this.#now() - this.#tlsCache.loadedAt < TLS_CACHE_TTL_MS)
-      return this.#tlsCache.value;
-    const [ca, cred] = await Promise.all([readFile(cfg.caFile), readFile(cfg.credentialFile)]);
-    const value: UpstreamTLS = {
-      ca,
-      cert: cred,
-      key: cred,
-      rejectUnauthorized: true,
-      serverName: "atenet-router.ate-system.svc",
-    };
-    this.#tlsCache = { value, loadedAt: this.#now() };
-    return value;
-  }
-
-  #attempt(id: string): AttemptRecord {
-    let r = this.#attempts.get(id);
+  #runtime(id: string): WorkspaceRuntimeRecord {
+    let r = this.#runtimes.get(id);
     if (!r) {
       r = {
         connected: false,
@@ -205,13 +174,13 @@ export class RuntimeHub {
         awakeHTTP: 0,
         updateWaiters: new Set(),
       };
-      this.#attempts.set(id, r);
+      this.#runtimes.set(id, r);
     }
     return r;
   }
 
-  #gcAttempt(id: string) {
-    const r = this.#attempts.get(id);
+  #gcRuntime(id: string) {
+    const r = this.#runtimes.get(id);
     if (
       r &&
       !r.authority &&
@@ -221,7 +190,7 @@ export class RuntimeHub {
       r.updateWaiters.size === 0 &&
       (this.#processListeners.get(id)?.size ?? 0) === 0
     )
-      this.#attempts.delete(id);
+      this.#runtimes.delete(id);
   }
 
   #localLoopbackAllowed() {
@@ -233,7 +202,7 @@ export class RuntimeHub {
   }
 
   async #endpoint(id: string) {
-    const r = this.#attempts.get(id);
+    const r = this.#runtimes.get(id);
     const auth = r?.authority;
     if (!r || !auth) throw new Error("Runtime is not connected");
     const headers: Record<string, string> = {
@@ -242,20 +211,21 @@ export class RuntimeHub {
     };
     if (r.listenURL && (!auth.atespace || this.#localLoopbackAllowed()))
       return { baseURL: r.listenURL, headers, tls: undefined };
-    // In-cluster Substrate actors ALWAYS route through mTLS atenet-router.
     if (auth.atespace && auth.actorName) {
-      if (!this.#routerConfig) throw new Error("Runtime Actor router is unavailable");
+      const cfg = this.#routerConfig;
+      if (!cfg) throw new Error("Runtime Actor router is unavailable");
       headers["ate-target-actor"] = `${auth.atespace}/${auth.actorName}`;
-      const baseURL = this.#routerConfig.routerURL
-        .replace(/^ws(s?):/, "http$1:")
-        .replace(/\/$/, "");
-      return { baseURL, headers, tls: await this.#loadTLS() };
+      return {
+        baseURL: routerHttpURL(cfg.routerURL),
+        headers,
+        tls: await loadRouterTLS(cfg.caFile, cfg.credentialFile, this.#now),
+      };
     }
     throw new Error("Runtime Actor route is unavailable");
   }
 
   #notifyUpdate(id: string) {
-    const waiters = this.#attempts.get(id)?.updateWaiters;
+    const waiters = this.#runtimes.get(id)?.updateWaiters;
     if (!waiters?.size) return;
     for (const wake of waiters) wake();
     waiters.clear();
@@ -269,30 +239,20 @@ export class RuntimeHub {
     for (const l of this.#processListeners.get(id) ?? []) l.send(ev);
   }
 
-  #touch(id: string) {
-    const r = this.#attempts.get(id);
+  #touch(id: string, throttleMS = 0) {
+    const r = this.#runtimes.get(id);
     if (!r) return;
     const now = this.#now();
     r.activity ??= { lastUse: now, terminalsIdle: false, terminalObservedAt: 0 };
     r.activity.lastUse = now;
-    r.activity.lastTimerReset = now;
-    this.#scheduleIdleCheck(id);
-  }
-
-  #touchThrottled(id: string) {
-    const r = this.#attempts.get(id);
-    if (!r) return;
-    const now = this.#now();
-    r.activity ??= { lastUse: now, terminalsIdle: false, terminalObservedAt: 0 };
-    r.activity.lastUse = now;
-    if (!r.idleTimer || now - (r.activity.lastTimerReset ?? 0) >= 5_000) {
+    if (throttleMS === 0 || !r.idleTimer || now - (r.activity.lastTimerReset ?? 0) >= throttleMS) {
       r.activity.lastTimerReset = now;
       this.#scheduleIdleCheck(id);
     }
   }
 
   #scheduleIdleCheck(id: string) {
-    const r = this.#attempts.get(id);
+    const r = this.#runtimes.get(id);
     if (!r) return;
     clearTimeout(r.idleTimer);
     delete r.idleTimer;
@@ -303,16 +263,15 @@ export class RuntimeHub {
     r.idleTimer = setTimeout(() => {
       delete r.idleTimer;
       if (!this.connected(id)) return;
-      if (this.isIdle(id, w.idleMS, w.quietMS)) {
-        void w
-          .onIdle(id)
-          .then((suspended) => {
-            if (!suspended && this.connected(id)) this.#scheduleIdleCheck(id);
-          })
-          .catch(() => {
-            if (this.connected(id)) this.#scheduleIdleCheck(id);
-          });
-      } else this.#scheduleIdleCheck(id);
+      if (!this.isIdle(id, w.idleMS, w.quietMS)) return this.#scheduleIdleCheck(id);
+      void w
+        .onIdle(id)
+        .then((suspended) => {
+          if (!suspended && this.connected(id)) this.#scheduleIdleCheck(id);
+        })
+        .catch(() => {
+          if (this.connected(id)) this.#scheduleIdleCheck(id);
+        });
     }, delay);
     r.idleTimer.unref?.();
   }
@@ -323,35 +282,25 @@ export class RuntimeHub {
     actorUID: string,
     route?: { token?: string; atespace?: string; actorName?: string; listenURL?: string },
   ) {
-    const r = this.#attempt(id);
-    const inCluster = Boolean(route?.atespace ?? r.authority?.atespace);
+    const r = this.#runtime(id);
+    const atespace = route?.atespace ?? r.authority?.atespace;
+    const actorName = route?.actorName ?? r.authority?.actorName;
     r.authority = {
       tokenHash,
       token: route?.token ?? r.authority?.token ?? "",
       actorUID,
-      ...(route?.atespace
-        ? { atespace: route.atespace }
-        : r.authority?.atespace
-          ? { atespace: r.authority.atespace }
-          : {}),
-      ...(route?.actorName
-        ? { actorName: route.actorName }
-        : r.authority?.actorName
-          ? { actorName: r.authority.actorName }
-          : {}),
+      ...(atespace ? { atespace } : {}),
+      ...(actorName ? { actorName } : {}),
     };
-    if (!inCluster && route?.listenURL) {
+    if (!atespace && route?.listenURL) {
       const valid = validateLocalListenURL(route.listenURL);
       if (valid) r.listenURL = valid;
     }
   }
 
-  /** Actively initiate/reconnect SSE to an authorized in-cluster Actor (e.g. after Resume/Recover). */
   connect(id: string) {
-    const r = this.#attempts.get(id);
-    if (!r?.authority?.token) return;
-    if (!r.authority.atespace && !r.listenURL) return;
-    if (r.sseAbort) return;
+    const r = this.#runtimes.get(id);
+    if (!r?.authority?.token || (!r.authority.atespace && !r.listenURL) || r.sseAbort) return;
     r.activity ??= { lastUse: this.#now(), terminalsIdle: true, terminalObservedAt: this.#now() };
     this.#startEventStream(id, r);
   }
@@ -360,7 +309,7 @@ export class RuntimeHub {
     input: { attemptID: string; token: string; actorUID?: string; listenURL?: string },
     hashToken: (raw: string) => string,
   ): Promise<boolean> {
-    const r = this.#attempts.get(input.attemptID);
+    const r = this.#runtimes.get(input.attemptID);
     const auth = r?.authority;
     if (!r || !auth || !timingSafeEqualString(hashToken(input.token), auth.tokenHash)) return false;
     if (auth.actorUID && (!input.actorUID || input.actorUID !== auth.actorUID)) return false;
@@ -369,25 +318,22 @@ export class RuntimeHub {
     if (input.listenURL) {
       const valid = validateLocalListenURL(input.listenURL);
       if (!valid) return false;
-      // Only honor 127.0.0.1:<port> in explicit host-local/test mode; in-cluster always uses atenet-router.
       if (!auth.atespace || this.#localLoopbackAllowed()) r.listenURL = valid;
     }
-    const alreadyStreaming = Boolean(r.sseAbort && r.connected && prevURL === r.listenURL);
     r.activity ??= { lastUse: this.#now(), terminalsIdle: true, terminalObservedAt: this.#now() };
-    if (!alreadyStreaming) this.#startEventStream(input.attemptID, r);
+    if (!(r.sseAbort && r.connected && prevURL === r.listenURL))
+      this.#startEventStream(input.attemptID, r);
     return true;
   }
 
-  #dispatchSSEBlock(id: string, r: AttemptRecord, block: string) {
-    for (const line of block.split("\n")) {
-      if (!line.startsWith("data: ")) continue;
-      try {
-        this.#handleEvent(id, r, JSON.parse(line.slice(6)) as ConnectorMessage);
-      } catch {}
-    }
+  #markDisconnected(id: string, r: WorkspaceRuntimeRecord) {
+    if (!r.connected) return;
+    r.connected = r.sourceReady = r.channelsReady = false;
+    this.#notifyUpdate(id);
+    this.#emitConnectivity(id, "disconnected");
   }
 
-  async #pumpSSE(id: string, r: AttemptRecord, body: ReadableStream<Uint8Array>) {
+  async #pumpSSE(id: string, r: WorkspaceRuntimeRecord, body: ReadableStream<Uint8Array>) {
     const reader = body.getReader();
     const decoder = new TextDecoder();
     let buf = "";
@@ -398,7 +344,12 @@ export class RuntimeHub {
         buf += decoder.decode(value, { stream: true });
         if (buf.length > MAX_SSE_BUFFER_BYTES) throw new Error("SSE buffer limit exceeded");
         for (let idx = buf.indexOf("\n\n"); idx !== -1; idx = buf.indexOf("\n\n")) {
-          this.#dispatchSSEBlock(id, r, buf.slice(0, idx));
+          for (const line of buf.slice(0, idx).split("\n")) {
+            if (!line.startsWith("data: ")) continue;
+            try {
+              this.#handleEvent(id, r, JSON.parse(line.slice(6)) as ConnectorMessage);
+            } catch {}
+          }
           buf = buf.slice(idx + 2);
         }
       }
@@ -407,31 +358,7 @@ export class RuntimeHub {
     }
   }
 
-  #markDisconnected(id: string, r: AttemptRecord) {
-    if (!r.connected) return;
-    r.connected = false;
-    r.sourceReady = false;
-    r.channelsReady = false;
-    this.#notifyUpdate(id);
-    this.#emitConnectivity(id, "disconnected");
-  }
-
-  #sleepAbortable(ms: number, signal: AbortSignal) {
-    return new Promise<void>((resolve) => {
-      const t = setTimeout(resolve, ms);
-      t.unref?.();
-      signal.addEventListener(
-        "abort",
-        () => {
-          clearTimeout(t);
-          resolve();
-        },
-        { once: true },
-      );
-    });
-  }
-
-  #startEventStream(id: string, r: AttemptRecord) {
+  #startEventStream(id: string, r: WorkspaceRuntimeRecord) {
     r.sseAbort?.abort();
     const abort = new AbortController();
     r.sseAbort = abort;
@@ -454,36 +381,20 @@ export class RuntimeHub {
           }
           this.#markDisconnected(id, r);
           if (abort.signal.aborted || !r.authority) break;
-          await this.#sleepAbortable(backoffMS, abort.signal);
+          await sleepAbortable(backoffMS, abort.signal);
           backoffMS = Math.min(backoffMS * 2, 5_000);
         }
       } finally {
         if (r.sseAbort === abort) {
           delete r.sseAbort;
           this.#markDisconnected(id, r);
-          this.#gcAttempt(id);
+          this.#gcRuntime(id);
         }
       }
     })();
   }
 
-  #handleStatusEvent(id: string, r: AttemptRecord, msg: ConnectorMessage) {
-    if (msg.phase === "source-ready") {
-      r.sourceReady = true;
-      this.#emitConnectivity(id, "source-ready");
-      void this.#onStatus(id, "source-ready").catch(() => {});
-    } else if (msg.phase === "ready") {
-      r.sourceReady = true;
-      r.channelsReady = true;
-      this.#emitConnectivity(id, "ready");
-      void this.#onStatus(id, "ready").catch(() => {});
-    } else if (msg.phase === "failed") {
-      void this.#onStatus(id, "failed", msg.error).catch(() => {});
-    }
-    this.#notifyUpdate(id);
-  }
-
-  #handleProcessStateEvent(id: string, msg: ConnectorMessage) {
+  #handleProcessState(id: string, msg: ConnectorMessage) {
     if (!msg.process || !VALID_STATES.has(msg.processState ?? "")) return;
     const proc = this.#process(id, msg.process);
     if (!proc) return;
@@ -502,75 +413,73 @@ export class RuntimeHub {
     this.#notifyUpdate(id);
   }
 
-  #handleEvent(id: string, r: AttemptRecord, msg: ConnectorMessage) {
-    switch (msg.type) {
-      case "hello": {
-        const reconnecting = r.processes.size > 0;
-        for (const proc of r.processes.values()) proc.output = "";
-        r.connected = true;
-        r.appChannels = new Set(
-          (msg.channels ?? [])
-            .filter((c) => c.kind === "app" && isAppProcessName(c.name))
-            .map((c) => c.name as string),
-        );
-        if (reconnecting)
-          this.#emitProcess(id, { type: "snapshot", processes: this.processes(id) });
-        this.#touch(id);
-        this.#emitConnectivity(id, "connected");
-        this.#notifyUpdate(id);
-        return;
+  #handleTerminalState(id: string, r: WorkspaceRuntimeRecord, msg: ConnectorMessage) {
+    if (!r.activity) return;
+    const { terminalCount: count, terminalBusy: busy } = msg;
+    const idle = isBoundedInt(count, 128) && isBoundedInt(busy, count) && count === 0 && busy === 0;
+    const now = this.#now();
+    if (!idle || !r.activity.terminalsIdle) r.activity.lastUse = now;
+    r.activity.terminalsIdle = idle;
+    r.activity.terminalObservedAt = now;
+    this.#scheduleIdleCheck(id);
+  }
+
+  #handleEvent(id: string, r: WorkspaceRuntimeRecord, msg: ConnectorMessage) {
+    if (msg.type === "hello") {
+      const reconnecting = r.processes.size > 0;
+      for (const proc of r.processes.values()) proc.output = "";
+      r.connected = true;
+      r.appChannels = new Set(
+        (msg.channels ?? [])
+          .filter((c) => c.kind === "app" && isAppProcessName(c.name))
+          .map((c) => c.name as string),
+      );
+      if (reconnecting) this.#emitProcess(id, { type: "snapshot", processes: this.processes(id) });
+      this.#touch(id);
+      this.#emitConnectivity(id, "connected");
+      this.#notifyUpdate(id);
+    } else if (msg.type === "status") {
+      if (msg.phase === "source-ready" || msg.phase === "ready") {
+        r.sourceReady = true;
+        if (msg.phase === "ready") r.channelsReady = true;
+        this.#emitConnectivity(id, msg.phase);
       }
-      case "status":
-        return this.#handleStatusEvent(id, r, msg);
-      case "process-state":
-        return this.#handleProcessStateEvent(id, msg);
-      case "process-output": {
-        if (!msg.process || typeof msg.data !== "string") return;
-        const proc = this.#process(id, msg.process);
-        if (!proc) return;
-        const chunk = Buffer.from(msg.data, "base64").toString("utf8");
-        proc.output = trimProcessOutput(proc.output + chunk);
-        this.#emitProcess(id, { type: "process-output", process: proc.name, chunk });
-        return;
-      }
-      case "terminal-state": {
-        const a = r.activity;
-        if (!a) return;
-        const { terminalCount: count, terminalBusy: busy } = msg;
-        const idle =
-          isBoundedInt(count, 128) && isBoundedInt(busy, count) && count === 0 && busy === 0;
-        const now = this.#now();
-        if (!idle || !a.terminalsIdle) a.lastUse = now;
-        a.terminalsIdle = idle;
-        a.terminalObservedAt = now;
-        this.#scheduleIdleCheck(id);
-        return;
-      }
+      if (msg.phase === "source-ready" || msg.phase === "ready" || msg.phase === "failed")
+        void this.#onStatus(id, msg.phase, msg.error).catch(() => {});
+      this.#notifyUpdate(id);
+    } else if (msg.type === "process-state") {
+      this.#handleProcessState(id, msg);
+    } else if (msg.type === "process-output" && msg.process && typeof msg.data === "string") {
+      const proc = this.#process(id, msg.process);
+      if (!proc) return;
+      const chunk = Buffer.from(msg.data, "base64").toString("utf8");
+      proc.output = trimProcessOutput(proc.output + chunk);
+      this.#emitProcess(id, { type: "process-output", process: proc.name, chunk });
+    } else if (msg.type === "terminal-state") {
+      this.#handleTerminalState(id, r, msg);
     }
   }
 
   #process(id: string, name: string) {
-    const procs = this.#attempt(id).processes;
+    const procs = this.#runtime(id).processes;
     let proc = procs.get(name);
-    if (!proc) {
-      if (procs.size >= 15) return;
+    if (!proc && procs.size < 15) {
       proc = { name, state: "starting", output: "" };
       procs.set(name, proc);
     }
     return proc;
   }
 
-  connected = (id: string) => Boolean(this.#attempts.get(id)?.connected);
-  sourceConnected = (id: string) => Boolean(this.#attempts.get(id)?.sourceReady);
-  ready = (id: string) => Boolean(this.#attempts.get(id)?.channelsReady);
-  hasConnectedAttempts = () => [...this.#attempts.values()].some((r) => r.connected);
+  connected = (id: string) => Boolean(this.#runtimes.get(id)?.connected);
+  sourceConnected = (id: string) => Boolean(this.#runtimes.get(id)?.sourceReady);
+  ready = (id: string) => Boolean(this.#runtimes.get(id)?.channelsReady);
   attended = (id: string) =>
-    [...this.#sockets.values()].some((s) => s.attemptID === id) ||
+    [...this.#sockets.values()].some((s) => s.workspaceID === id) ||
     (this.#processListeners.get(id)?.size ?? 0) > 0;
-  appChannels = (id: string) => [...(this.#attempts.get(id)?.appChannels ?? [])];
+  appChannels = (id: string) => [...(this.#runtimes.get(id)?.appChannels ?? [])];
   hasAppChannel = (id: string, name: string) =>
-    Boolean(this.#attempts.get(id)?.appChannels.has(name));
-  processes = (id: string) => [...(this.#attempts.get(id)?.processes.values() ?? [])];
+    Boolean(this.#runtimes.get(id)?.appChannels.has(name));
+  processes = (id: string) => [...(this.#runtimes.get(id)?.processes.values() ?? [])];
 
   use(id: string) {
     if (!this.connected(id)) return false;
@@ -579,7 +488,7 @@ export class RuntimeHub {
   }
 
   isIdle(id: string, idleMS: number, quietMS = idleMS) {
-    const r = this.#attempts.get(id);
+    const r = this.#runtimes.get(id);
     const a = r?.activity;
     return !(
       !r?.connected ||
@@ -592,10 +501,10 @@ export class RuntimeHub {
 
   watchIdle(idleMS: number, quietMS: number, onIdle: (id: string) => Promise<boolean>) {
     this.#idleWatcher = { idleMS, quietMS, onIdle };
-    for (const [id, r] of this.#attempts) if (r.connected) this.#scheduleIdleCheck(id);
+    for (const [id, r] of this.#runtimes) if (r.connected) this.#scheduleIdleCheck(id);
     return () => {
       this.#idleWatcher = undefined;
-      for (const r of this.#attempts.values()) {
+      for (const r of this.#runtimes.values()) {
         clearTimeout(r.idleTimer);
         delete r.idleTimer;
       }
@@ -603,13 +512,13 @@ export class RuntimeHub {
   }
 
   readonly processEvents = {
-    subscribe: (id: string, accessToken: string, signal?: AbortSignal): Response => {
+    subscribe: (id: string, owner: RuntimeSessionOwner, signal?: AbortSignal): Response => {
       if (signal?.aborted) return new Response(null, { status: 499 });
       const enc = new TextEncoder();
       let entry: {
         send: (ev: RuntimeProcessEvent) => void;
         close: () => void;
-        accessToken: string;
+        owner: RuntimeSessionOwner;
       };
       let heartbeat: ReturnType<typeof setTimeout> | undefined;
       let closed = false;
@@ -621,54 +530,48 @@ export class RuntimeHub {
         const set = this.#processListeners.get(id);
         set?.delete(entry);
         if (set?.size === 0) this.#processListeners.delete(id);
-        this.#gcAttempt(id);
+        this.#gcRuntime(id);
       };
-      const stream = new ReadableStream<Uint8Array>({
-        start: (controller) => {
-          const enqueue = (text: string) => {
-            if (closed) return;
-            try {
-              controller.enqueue(enc.encode(text));
-            } catch {
-              cleanup();
-            }
-          };
-          entry = {
-            accessToken,
-            send: (ev) => enqueue(`data: ${JSON.stringify(ev)}\n\n`),
-            close: () => {
-              cleanup();
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start: (controller) => {
+            const enqueue = (text: string) => {
+              if (closed) return;
               try {
-                controller.close();
-              } catch {}
-            },
-          };
-          let set = this.#processListeners.get(id);
-          if (!set) {
-            set = new Set();
+                controller.enqueue(enc.encode(text));
+              } catch {
+                cleanup();
+              }
+            };
+            entry = {
+              owner,
+              send: (ev) => enqueue(`data: ${JSON.stringify(ev)}\n\n`),
+              close: () => {
+                cleanup();
+                try {
+                  controller.close();
+                } catch {}
+              },
+            };
+            const set = this.#processListeners.get(id) ?? new Set();
             this.#processListeners.set(id, set);
-          }
-          set.add(entry);
-          entry.send({ type: "snapshot", processes: this.processes(id) });
-          const schedulePing = () => {
-            if (closed) return;
-            heartbeat = setTimeout(() => {
-              enqueue(": ping\n\n");
-              schedulePing();
-            }, 20_000);
-            heartbeat.unref?.();
-          };
-          schedulePing();
-          signal?.addEventListener("abort", entry.close, { once: true });
-        },
-        cancel: cleanup,
-      });
-      return new Response(stream, {
-        headers: {
-          "content-type": "text/event-stream",
-          "cache-control": "no-store",
-        },
-      });
+            set.add(entry);
+            entry.send({ type: "snapshot", processes: this.processes(id) });
+            const ping = () => {
+              if (closed) return;
+              heartbeat = setTimeout(() => {
+                enqueue(": ping\n\n");
+                ping();
+              }, 20_000);
+              heartbeat.unref?.();
+            };
+            ping();
+            signal?.addEventListener("abort", entry.close, { once: true });
+          },
+          cancel: cleanup,
+        }),
+        { headers: { "content-type": "text/event-stream", "cache-control": "no-store" } },
+      );
     },
   };
 
@@ -679,13 +582,13 @@ export class RuntimeHub {
 
   waitForUpdate(id: string, timeoutMS: number, signal?: AbortSignal): Promise<void> {
     if (signal?.aborted) return Promise.resolve();
-    const waiters = this.#attempt(id).updateWaiters;
+    const waiters = this.#runtime(id).updateWaiters;
     return new Promise((resolve) => {
       const done = () => {
         clearTimeout(timer);
         signal?.removeEventListener("abort", done);
         waiters.delete(done);
-        this.#gcAttempt(id);
+        this.#gcRuntime(id);
         resolve();
       };
       const timer = setTimeout(done, timeoutMS);
@@ -700,18 +603,12 @@ export class RuntimeHub {
     channel: string,
     req: Request,
     rawPath: string,
-    opts?: {
-      headers?: Record<string, string>;
-      originScoped?: boolean;
-      appAuthorization?: string;
-    },
+    opts?: { headers?: Record<string, string>; originScoped?: boolean; appAuthorization?: string },
   ): Promise<Response> {
     const path = assertSafeChannelAndPath(channel, rawPath);
-    const r = this.#attempts.get(id);
+    const r = this.#runtimes.get(id);
     if (!r?.connected) throw new Error("Runtime is not connected");
     const ep = await this.#endpoint(id);
-    const prefix = channel === "source" ? "/source" : `/channel/${channel}`;
-    const url = `${ep.baseURL}${prefix}${path}`;
     const isApp = isAppProcessName(channel);
     const fwdHeaders =
       opts?.headers ??
@@ -730,11 +627,6 @@ export class RuntimeHub {
                 .map(([k, v]) => [k.toLowerCase(), v]),
             )
           : filterRuntimeHeaders(req.headers, "runtime").headers);
-    const headers: Record<string, string> = {
-      ...fwdHeaders,
-      ...ep.headers,
-      ...(opts?.appAuthorization ? { "X-Kabiro-App-Authorization": opts.appAuthorization } : {}),
-    };
     const isAwake = channel === "agent" || isApp;
     if (isAwake) {
       r.awakeHTTP++;
@@ -742,14 +634,23 @@ export class RuntimeHub {
     }
     try {
       const hasBody = req.method !== "GET" && req.method !== "HEAD";
-      return await fetch(url, {
-        method: req.method,
-        headers,
-        ...(hasBody ? { body: req.body, duplex: "half" } : {}),
-        ...(ep.tls ? { tls: ep.tls } : {}),
-        redirect: "manual",
-        signal: req.signal,
-      });
+      return await fetch(
+        `${ep.baseURL}${channel === "source" ? "/source" : `/channel/${channel}`}${path}`,
+        {
+          method: req.method,
+          headers: {
+            ...fwdHeaders,
+            ...ep.headers,
+            ...(opts?.appAuthorization
+              ? { "X-Kabiro-App-Authorization": opts.appAuthorization }
+              : {}),
+          },
+          ...(hasBody ? { body: req.body, duplex: "half" } : {}),
+          ...(ep.tls ? { tls: ep.tls } : {}),
+          redirect: "manual",
+          signal: req.signal,
+        },
+      );
     } catch {
       return new Response("Runtime channel unavailable", {
         status: 502,
@@ -761,7 +662,7 @@ export class RuntimeHub {
   }
 
   async requestBrowserApp(id: string, ch: string, req: Request, path: string) {
-    if (!isAppProcessName(ch) || !this.#attempts.get(id)?.appChannels.has(ch))
+    if (!isAppProcessName(ch) || !this.#runtimes.get(id)?.appChannels.has(ch))
       throw new Error("Browser App channel is not declared");
     const { headers, appAuthorization } = filterRuntimeHeaders(req.headers, "browser-app");
     return this.request(id, ch, req, path, {
@@ -775,7 +676,7 @@ export class RuntimeHub {
     op: { operationId: string; action: string } & Record<string, unknown>,
     timeoutMS = 60_000,
   ): Promise<ParentOperationResult> {
-    if (!this.#attempts.get(id)?.connected) throw new Error("Runtime is not connected");
+    if (!this.#runtimes.get(id)?.connected) throw new Error("Runtime is not connected");
     const ep = await this.#endpoint(id);
     const res = await fetch(`${ep.baseURL}/operation`, {
       method: "POST",
@@ -794,81 +695,38 @@ export class RuntimeHub {
     };
   }
 
-  #wsPath(channel: string, rawPath: string) {
-    const clean = assertSafeChannelAndPath(channel, rawPath);
-    if (channel === "terminal") return `/ws/terminal${clean}`;
-    if (channel === "language") return `/ws/language${clean}`;
-    if (channel === "ssh") return `/ws/ssh${clean}`;
-    return `/channel/${channel}${clean}`;
-  }
-
-  #bindUpstreamWS(socket: WS, entry: SocketEntry, upstream: WebSocket) {
-    entry.upstream = upstream;
-    upstream.addEventListener("open", () => {
-      if (entry.closed) return void upstream.close();
-      for (const frame of entry.pending) upstream.send(frame);
-      entry.pending.length = 0;
-      entry.pendingBytes = 0;
-    });
-    upstream.addEventListener("message", (ev) => {
-      if (entry.closed) return;
-      if (socket.data.channel === "terminal" || socket.data.channel === "ssh")
-        this.#touchThrottled(entry.attemptID);
-      try {
-        if (typeof ev.data === "string") socket.sendText(ev.data);
-        else if (ev.data instanceof ArrayBuffer) socket.sendBinary(new Uint8Array(ev.data));
-      } catch {
-        upstream.close();
-      }
-    });
-    const safeCloseCode = (code: number) =>
-      code === 1000 ||
-      (code >= 3000 && code <= 4999) ||
-      (code >= 1001 && code <= 1003) ||
-      (code >= 1007 && code <= 1011)
-        ? code
-        : 1011;
-    const finish = (code: number, reason?: string) => {
-      if (entry.closed) return;
-      entry.closed = true;
-      this.#sockets.delete(socket);
-      try {
-        socket.close(code, reason || undefined);
-      } catch {}
-    };
-    upstream.addEventListener("close", (ev) => finish(safeCloseCode(ev.code), ev.reason));
-    upstream.addEventListener("error", () => {
-      try {
-        upstream.close();
-      } catch {}
-      finish(1011, "Runtime WebSocket error");
-    });
-  }
-
   open(socket: WS) {
-    const { attemptID, channel, path, headers, protocol, accessToken } = socket.data;
-    if (!this.#attempts.get(attemptID)?.connected) {
-      try {
-        socket.close(1011, "Runtime is not connected");
-      } catch {}
-      return;
-    }
+    const {
+      attemptID: workspaceID,
+      channel,
+      path,
+      headers,
+      protocol,
+      accessToken,
+      owner,
+    } = socket.data;
+    if (!this.#runtimes.get(workspaceID)?.connected)
+      return closeSocket(socket, 1011, "Runtime is not connected");
     const entry: SocketEntry = {
       upstream: null,
       closed: false,
-      attemptID,
+      workspaceID,
       accessToken,
+      owner,
       pending: [],
       pendingBytes: 0,
     };
     this.#sockets.set(socket, entry);
     void (async () => {
       try {
-        const wsPath = this.#wsPath(channel, path);
-        const ep = await this.#endpoint(attemptID);
+        const clean = assertSafeChannelAndPath(channel, path);
+        const wsPath =
+          channel === "terminal" || channel === "language" || channel === "ssh"
+            ? `/ws/${channel}${clean}`
+            : `/channel/${channel}${clean}`;
+        const ep = await this.#endpoint(workspaceID);
         if (entry.closed) return;
-        const wsBase = ep.baseURL.replace(/^http(s?):/, "ws$1:");
-        const upstream = new WebSocket(`${wsBase}${wsPath}`, {
+        const upstream = new WebSocket(`${ep.baseURL.replace(/^http(s?):/, "ws$1:")}${wsPath}`, {
           headers: {
             ...(headers ?? {}),
             ...ep.headers,
@@ -877,14 +735,40 @@ export class RuntimeHub {
           ...(ep.tls ? { tls: ep.tls } : {}),
         } as unknown as string[]);
         upstream.binaryType = "arraybuffer";
-        this.#bindUpstreamWS(socket, entry, upstream);
-        if (channel === "terminal" || channel === "ssh") this.#touch(attemptID);
+        entry.upstream = upstream;
+        upstream.addEventListener("open", () => {
+          if (entry.closed) return void upstream.close();
+          for (const frame of entry.pending) upstream.send(frame);
+          entry.pending.length = entry.pendingBytes = 0;
+        });
+        upstream.addEventListener("message", (ev) => {
+          if (entry.closed) return;
+          if (isInteractiveChannel(channel)) this.#touch(entry.workspaceID, 5_000);
+          try {
+            if (typeof ev.data === "string") socket.sendText(ev.data);
+            else if (ev.data instanceof ArrayBuffer) socket.sendBinary(new Uint8Array(ev.data));
+          } catch {
+            upstream.close();
+          }
+        });
+        const finish = (code: number, reason?: string) => {
+          if (entry.closed) return;
+          entry.closed = true;
+          this.#sockets.delete(socket);
+          closeSocket(socket, code, reason);
+        };
+        upstream.addEventListener("close", (ev) => finish(safeCloseCode(ev.code), ev.reason));
+        upstream.addEventListener("error", () => {
+          try {
+            upstream.close();
+          } catch {}
+          finish(1011, "Runtime WebSocket error");
+        });
+        if (isInteractiveChannel(channel)) this.#touch(workspaceID);
       } catch {
         entry.closed = true;
         this.#sockets.delete(socket);
-        try {
-          socket.close(1011, "Runtime WebSocket unavailable");
-        } catch {}
+        closeSocket(socket, 1011, "Runtime WebSocket unavailable");
       }
     })();
   }
@@ -892,23 +776,16 @@ export class RuntimeHub {
   message(socket: WS, data: string | Buffer) {
     const entry = this.#sockets.get(socket);
     if (!entry || entry.closed) return;
-    if (socket.data.channel === "terminal" || socket.data.channel === "ssh")
-      this.#touchThrottled(entry.attemptID);
+    if (isInteractiveChannel(socket.data.channel)) this.#touch(entry.workspaceID, 5_000);
     const frame = typeof data === "string" ? data : new Uint8Array(data);
-    if (entry.upstream?.readyState === WebSocket.OPEN) {
-      entry.upstream.send(frame);
-      return;
-    }
+    if (entry.upstream?.readyState === WebSocket.OPEN) return void entry.upstream.send(frame);
     const size = typeof frame === "string" ? Buffer.byteLength(frame) : frame.byteLength;
     if (
       entry.pending.length >= MAX_PENDING_WS_FRAMES ||
       entry.pendingBytes + size > MAX_PENDING_WS_BYTES
     ) {
       this.close(socket);
-      try {
-        socket.close(1009, "Pending WebSocket buffer limit exceeded");
-      } catch {}
-      return;
+      return closeSocket(socket, 1009, "Pending WebSocket buffer limit exceeded");
     }
     entry.pending.push(frame);
     entry.pendingBytes += size;
@@ -918,8 +795,7 @@ export class RuntimeHub {
     const entry = this.#sockets.get(socket);
     if (!entry) return;
     entry.closed = true;
-    entry.pending.length = 0;
-    entry.pendingBytes = 0;
+    entry.pending.length = entry.pendingBytes = 0;
     this.#sockets.delete(socket);
     try {
       entry.upstream?.close();
@@ -931,51 +807,56 @@ export class RuntimeHub {
     for (const [sock, entry] of [...this.#sockets]) {
       if (entry.accessToken && match(entry.accessToken)) {
         this.close(sock);
-        try {
-          sock.close(1008, "Access revoked");
-        } catch {}
+        closeSocket(sock, 1008, "Access revoked");
       }
     }
-    for (const set of [...this.#processListeners.values()]) {
-      for (const entry of [...set]) if (match(entry.accessToken)) entry.close();
+  }
+
+  revokeSession(filter?: { readonly userID?: string; readonly projectID?: string }) {
+    const match = (o: RuntimeSessionOwner | undefined) =>
+      Boolean(
+        o &&
+          (!filter?.userID || o.userID === filter.userID) &&
+          (!filter?.projectID || o.projectID === filter.projectID),
+      );
+    for (const [sock, entry] of [...this.#sockets]) {
+      if (match(entry.owner)) {
+        this.close(sock);
+        closeSocket(sock, 1008, "Access revoked");
+      }
     }
+    for (const set of [...this.#processListeners.values()])
+      for (const entry of [...set]) if (match(entry.owner)) entry.close();
   }
 
   revoke(id: string) {
-    const r = this.#attempts.get(id);
+    const r = this.#runtimes.get(id);
     if (r) delete r.authority;
     this.suspend(id);
-    this.#gcAttempt(id);
+    this.#gcRuntime(id);
   }
 
   suspend(id: string) {
-    const r = this.#attempts.get(id);
+    const r = this.#runtimes.get(id);
     if (!r) return;
     clearTimeout(r.idleTimer);
     delete r.idleTimer;
     r.sseAbort?.abort();
     delete r.sseAbort;
-    r.connected = false;
-    r.sourceReady = false;
-    r.channelsReady = false;
+    r.connected = r.sourceReady = r.channelsReady = false;
     for (const [sock, entry] of [...this.#sockets]) {
-      if (entry.attemptID === id) {
+      if (entry.workspaceID === id) {
         this.close(sock);
-        try {
-          sock.close(1012, "Runtime suspended");
-        } catch {}
+        closeSocket(sock, 1012, "Runtime suspended");
       }
     }
     this.#notifyUpdate(id);
     this.#emitConnectivity(id, "disconnected");
-    this.#gcAttempt(id);
+    this.#gcRuntime(id);
   }
 
-  stop(id: string) {
-    this.revoke(id);
-  }
-
-  closeAll() {
-    for (const id of [...this.#attempts.keys()]) this.stop(id);
-  }
+  stop = (id: string) => this.revoke(id);
+  closeAll = () => {
+    for (const id of [...this.#runtimes.keys()]) this.stop(id);
+  };
 }

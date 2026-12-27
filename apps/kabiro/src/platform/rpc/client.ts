@@ -5,56 +5,19 @@ import type { ProcedureInput, ProcedureResult } from "./server";
 
 const STALE_DEPLOYMENT_MESSAGE =
   "Kabiro was updated. Reload before continuing. An unconfirmed command is not repeated.";
+const UNEXPECTED_RESPONSE = "Kabiro received an unexpected response. Try again.";
 
-function httpRpcError(status: number, message = ""): APIRequestError {
-  return status === 401
-    ? new APIRequestError(401, sessionExpiredMessage)
-    : new APIRequestError(status, plainErrorMessage(message));
-}
+const httpRpcError = (status: number, message = "") =>
+  new APIRequestError(status, status === 401 ? sessionExpiredMessage : plainErrorMessage(message));
 
-function normalizeServerError(cause: unknown): unknown {
-  if (cause instanceof APIRequestError) return cause;
-  if (cause instanceof Error && plainErrorMessage(cause.message) !== cause.message)
-    return new APIRequestError(503, plainErrorMessage(cause.message));
-  return cause;
-}
+const normalizeError = (cause: unknown) =>
+  cause instanceof APIRequestError
+    ? cause
+    : cause instanceof Error && plainErrorMessage(cause.message) !== cause.message
+      ? new APIRequestError(503, plainErrorMessage(cause.message))
+      : cause;
 
-type NdjsonFrame = { d?: unknown; e?: { status: number; message: string } };
-
-function emitNdjsonLine(line: string, controller: ReadableStreamDefaultController<unknown>) {
-  const trimmed = line.trim();
-  if (!trimmed) return;
-  const frame = JSON.parse(trimmed) as NdjsonFrame;
-  if (frame.e) throw httpRpcError(frame.e.status, frame.e.message);
-  controller.enqueue(frame.d);
-}
-
-async function pumpNdjson(
-  reader: ReadableStreamDefaultReader<Uint8Array>,
-  controller: ReadableStreamDefaultController<unknown>,
-  isClosed: () => boolean,
-) {
-  const decoder = new TextDecoder();
-  let buffer = "";
-  while (!isClosed()) {
-    const { done, value } = await reader.read();
-    if (done || isClosed()) break;
-    buffer += decoder.decode(value, { stream: true });
-    for (let nl = buffer.indexOf("\n"); nl >= 0; nl = buffer.indexOf("\n")) {
-      emitNdjsonLine(buffer.slice(0, nl), controller);
-      buffer = buffer.slice(nl + 1);
-    }
-  }
-  if (!isClosed()) {
-    emitNdjsonLine(buffer + decoder.decode(), controller);
-    controller.close();
-  }
-}
-
-function decodeNdjsonStream(
-  body: ReadableStream<Uint8Array>,
-  signal?: AbortSignal,
-): ReadableStream<unknown> {
+function decodeNdjsonStream(body: ReadableStream<Uint8Array>, signal?: AbortSignal) {
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let closed = false;
   const close = () => {
@@ -62,23 +25,44 @@ function decodeNdjsonStream(
     closed = true;
     void reader?.cancel().catch(() => {});
   };
+  const emit = (line: string, ctrl: ReadableStreamDefaultController<unknown>) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    const frame = JSON.parse(trimmed) as { d?: unknown; e?: { status: number; message: string } };
+    if (frame.e) throw httpRpcError(frame.e.status, frame.e.message);
+    ctrl.enqueue(frame.d);
+  };
   return new ReadableStream<unknown>({
-    async start(controller) {
+    async start(ctrl) {
       const onAbort = () => {
         close();
         try {
-          controller.error(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+          ctrl.error(signal?.reason ?? new DOMException("Aborted", "AbortError"));
         } catch {}
       };
       if (signal?.aborted) return onAbort();
       reader = body.getReader();
       signal?.addEventListener("abort", onAbort, { once: true });
       try {
-        await pumpNdjson(reader, controller, () => closed || Boolean(signal?.aborted));
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (!closed && !signal?.aborted) {
+          const { done, value } = await reader.read();
+          if (done || closed || signal?.aborted) break;
+          buffer += decoder.decode(value, { stream: true });
+          for (let nl = buffer.indexOf("\n"); nl >= 0; nl = buffer.indexOf("\n")) {
+            emit(buffer.slice(0, nl), ctrl);
+            buffer = buffer.slice(nl + 1);
+          }
+        }
+        if (!closed && !signal?.aborted) {
+          emit(buffer + decoder.decode(), ctrl);
+          ctrl.close();
+        }
       } catch (cause) {
         if (!closed) {
           try {
-            controller.error(normalizeServerError(cause));
+            ctrl.error(normalizeError(cause));
           } catch {}
         }
       } finally {
@@ -94,17 +78,16 @@ function decodeNdjsonStream(
 async function invokeRpc(name: string, input?: unknown, signal?: AbortSignal): Promise<unknown> {
   let response: Response;
   try {
-    const hasData = input !== undefined;
     response = await fetch(`/_rpc/${encodeURIComponent(name)}`, {
       method: "POST",
       credentials: "same-origin",
-      ...(hasData
+      ...(input !== undefined
         ? { headers: { "content-type": "application/json" }, body: JSON.stringify(input) }
         : {}),
       ...(signal ? { signal } : {}),
     });
   } catch (cause) {
-    throw normalizeServerError(cause);
+    throw normalizeError(cause);
   }
   if (response.headers.get("x-rpc-unknown") === "true")
     throw new APIRequestError(409, STALE_DEPLOYMENT_MESSAGE);
@@ -112,21 +95,20 @@ async function invokeRpc(name: string, input?: unknown, signal?: AbortSignal): P
     const body = (await response.json().catch(() => undefined)) as { error?: string } | undefined;
     throw httpRpcError(response.status, body?.error ?? "");
   }
-  const contentType = response.headers.get("content-type") ?? "";
-  if (contentType.includes("application/x-ndjson")) {
-    if (!response.body) return new ReadableStream({ start: (c) => c.close() });
-    return decodeNdjsonStream(response.body, signal);
-  }
-  if (!contentType.includes("application/json"))
-    throw new APIRequestError(502, "Kabiro received an unexpected response. Try again.");
+  const ct = response.headers.get("content-type") ?? "";
+  if (ct.includes("application/x-ndjson"))
+    return response.body
+      ? decodeNdjsonStream(response.body, signal)
+      : new ReadableStream({ start: (c) => c.close() });
+  if (!ct.includes("application/json")) throw new APIRequestError(502, UNEXPECTED_RESPONSE);
   let payload: unknown;
   try {
     payload = await response.json();
   } catch (cause) {
-    throw normalizeServerError(cause);
+    throw normalizeError(cause);
   }
   if (!payload || typeof payload !== "object" || Array.isArray(payload))
-    throw new APIRequestError(502, "Kabiro received an unexpected response. Try again.");
+    throw new APIRequestError(502, UNEXPECTED_RESPONSE);
   return (payload as { result?: unknown }).result;
 }
 

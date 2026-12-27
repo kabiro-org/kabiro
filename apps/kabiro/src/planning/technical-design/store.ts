@@ -1,16 +1,10 @@
-import { createHash } from "node:crypto";
-import { and, asc, desc, eq, sql as expression, inArray } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
-import type { z } from "zod";
+import { eq, sql as expression } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
-import { ticket, ticketRevision } from "#db/schema";
-import type { sourceCitationInput } from "#domain/conversation";
+import { ticket } from "#db/schema";
 import {
-  isCompleteRequirement,
   requirementContentInput,
   type TechnicalDesignContent,
-  type TechnicalPlanningBase,
   technicalDesignContentInput,
   validateTechnicalDesignCoverage,
 } from "#domain/requirement";
@@ -21,60 +15,48 @@ import { CommandError } from "../../shared/command-error";
 export async function readPreviousTechnicalDesign(
   database: ReturnType<typeof createDatabase>,
   ticketID: string,
-  designID: string,
 ): Promise<{ design: string; previousRequirement: string | null } | undefined> {
-  const reqRev = alias(ticketRevision, "req_rev");
   const [row] = await database.db
     .select({
-      design: ticketRevision.canonicalContent,
-      previousRequirement: reqRev.canonicalContent,
+      design: ticket.technicalDesign,
+      previousRequirement: ticket.currentContent,
     })
-    .from(ticketRevision)
-    .leftJoin(
-      reqRev,
-      and(eq(reqRev.id, ticketRevision.requirementRevisionId), eq(reqRev.kind, "requirement")),
-    )
-    .where(
-      and(
-        eq(ticketRevision.id, designID),
-        eq(ticketRevision.ticketId, ticketID),
-        eq(ticketRevision.kind, "technical_design"),
-      ),
-    )
+    .from(ticket)
+    .where(eq(ticket.id, ticketID))
     .limit(1);
-  return row
+  return row?.design
     ? { design: row.design, previousRequirement: row.previousRequirement ?? null }
     : undefined;
 }
 
-export async function technicalPlanningOutstandingIn(
-  _db: DbExecutor,
-  ticketID: string,
-  _requirementRevisionID: string | null,
-) {
-  const active = activeRuns.byTicket(ticketID);
-  return active?.kind === "plan";
+export const technicalPlanningOutstandingIn = (ticketID: string) =>
+  activeRuns.byTicket(ticketID)?.kind === "plan";
+
+function parseCompleteRequirement(raw: string | null) {
+  if (!raw) return undefined;
+  try {
+    const parsed = requirementContentInput.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export async function saveTechnicalDesignIn(
   db: DbExecutor,
   input: {
-    id?: string;
     ticketID: string;
     userID: string;
-    base: TechnicalPlanningBase;
+    sourceCommit?: string | null;
     content: TechnicalDesignContent;
-    citations: z.infer<typeof sourceCitationInput>[];
-    turnID?: string;
   },
-): Promise<string> {
-  const id = input.id ?? crypto.randomUUID();
+): Promise<void> {
   const [savedTicket] = await db
     .select({
       projectID: ticket.projectId,
       currentContent: ticket.currentContent,
-      trashed: expression<boolean>`${ticket.trashedAt} IS NOT NULL OR ${ticket.convertedToEpicId} IS NOT NULL OR ${ticket.state} IN ('cancelled','done')`,
-      admitted: expression<boolean>`${ticket.approvedRequirementRevisionId} IS NOT NULL`,
+      technicalDesignCommit: ticket.technicalDesignCommit,
+      closed: expression<boolean>`${ticket.trashedAt} IS NOT NULL OR ${ticket.convertedToEpicId} IS NOT NULL OR ${ticket.state} IN ('cancelled','done') OR ${ticket.requirementApprovedAt} IS NOT NULL`,
     })
     .from(ticket)
     .where(eq(ticket.id, input.ticketID));
@@ -87,58 +69,29 @@ export async function saveTechnicalDesignIn(
       "conflict",
       "Shorten the technical design before saving. Your draft is retained.",
     );
-  const latestRows = await db
-    .selectDistinctOn([ticketRevision.kind], {
-      kind: ticketRevision.kind,
-      id: ticketRevision.id,
-      ordinal: ticketRevision.ordinal,
-      canonical: ticketRevision.canonicalContent,
-      revisionID: ticketRevision.requirementRevisionId,
-    })
-    .from(ticketRevision)
-    .where(
-      and(
-        eq(ticketRevision.ticketId, input.ticketID),
-        inArray(ticketRevision.kind, ["requirement", "technical_design"]),
-      ),
-    )
-    .orderBy(asc(ticketRevision.kind), desc(ticketRevision.ordinal));
-  const byKind = new Map(latestRows.map((row) => [row.kind, row]));
-  const [revision, previous] = [byKind.get("requirement"), byKind.get("technical_design")];
-  if (
-    savedTicket.admitted ||
-    savedTicket.trashed ||
-    revision?.id !== input.base.requirementRevisionId ||
-    (savedTicket.currentContent != null && !isCompleteRequirement(savedTicket.currentContent)) ||
-    (previous?.id ?? null) !== input.base.previousDesignId
-  )
+  const requirement = parseCompleteRequirement(savedTicket.currentContent);
+  if (savedTicket.closed || !requirement)
     throw new CommandError(
       "conflict",
       "The Ticket changed. Plan against the current product specification.",
     );
   try {
-    validateTechnicalDesignCoverage(
-      content,
-      requirementContentInput.parse(JSON.parse(revision.canonical)).acceptanceCriteria,
-    );
+    validateTechnicalDesignCoverage(content, requirement.acceptanceCriteria);
   } catch {
     throw new CommandError(
       "conflict",
       "Map every product acceptance criterion to a concrete validation check.",
     );
   }
-  await db.insert(ticketRevision).values({
-    id,
-    ticketId: input.ticketID,
-    kind: "technical_design",
-    requirementRevisionId: input.base.requirementRevisionId,
-    ordinal: (previous?.ordinal ?? 0) + 1,
-    canonicalContent: canonical,
-    contentDigest: createHash("sha256").update(canonical).digest("hex"),
-    createdBy: input.userID,
-    authorKind: input.turnID ? "ai" : "human",
-    meta: { sourceCommit: input.base.sourceCommit, citations: input.citations },
-  });
+  await db
+    .update(ticket)
+    .set({
+      technicalDesign: canonical,
+      technicalDesignCommit:
+        input.sourceCommit === undefined ? savedTicket.technicalDesignCommit : input.sourceCommit,
+      updatedAt: new Date(),
+    })
+    .where(eq(ticket.id, input.ticketID));
   await notifyInvalidation(
     db,
     ticketInvalidationEvents({
@@ -148,5 +101,4 @@ export async function saveTechnicalDesignIn(
       conversation: true,
     }),
   );
-  return id;
 }

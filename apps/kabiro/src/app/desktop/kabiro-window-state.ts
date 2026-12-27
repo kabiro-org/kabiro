@@ -2,6 +2,7 @@ import type { Accessor, Setter } from "solid-js";
 import { createMemo, createSignal, onSettled, untrack } from "solid-js";
 import { type DesktopBackgroundKey, defaultDesktopBackgroundKey } from "#domain/interface";
 import { plainErrorMessage } from "../../shared/command-error";
+import { createSettingsAction } from "../../shared/settings-action";
 import { t } from "../i18n/client";
 import {
   isUuid,
@@ -10,7 +11,6 @@ import {
   type SettingsRouteCategory,
   type SettingsRouteScope,
 } from "../navigation/params";
-import { createSettingsAction } from "../../shared/settings-action";
 import { readCachedDesktopBackground } from "../ui/theme";
 import {
   type ChatTarget,
@@ -31,7 +31,6 @@ import {
   type ProjectPaneState,
   resolvePaneLayout,
   type SplitPaneSlot,
-  type StagePaneSlot,
   swapPanes as swapLayoutPanes,
   type TicketDetail,
   type WorkspaceView,
@@ -47,13 +46,8 @@ export const desktopBackgrounds = (
     ["gulf-of-marseille", "The Gulf of Marseille", "Paul Cézanne", "c. 1885"],
     ["grand-canal-venice", "The Grand Canal, Venice", "Canaletto", "1730s"],
     ["keelmen-by-moonlight", "Keelmen Heaving in Coals by Moonlight", "J. M. W. Turner", "1835"],
-  ] as const
-).map(([key, title, artist, date]: readonly [DesktopBackgroundKey, string, string, string]) => ({
-  key,
-  title,
-  artist,
-  date,
-}));
+  ] as readonly [DesktopBackgroundKey, string, string, string][]
+).map(([key, title, artist, date]) => ({ key, title, artist, date }));
 
 const applyBackground = (key: DesktopBackgroundKey, projectID?: string) => {
   document.documentElement.dataset["background"] = key;
@@ -102,40 +96,40 @@ export function createProjectPanes(projectID: Accessor<string | undefined>) {
     active: () => current()?.active,
     hasKabiroEphemeral: () =>
       Boolean(byProject()["kabiro"]?.active || byProject()["kabiro"]?.drafts?.length),
-    setIDE(ide: IDEPaneState, activate = true, key?: string) {
+    setIDE: (ide: IDEPaneState, activate = true, key?: string) =>
       patch(keyOf(key), (cur) => ({
         ...cur,
         ide,
         ...(!ide.changeID && ide.workspaceID ? { personalWorkspaceID: ide.workspaceID } : {}),
         ...(activate ? { active: { view: "ide" as const } } : {}),
-      }));
-    },
-    setPreview(preview: PreviewPaneState, activate = true, key?: string) {
+      })),
+    setPreview: (preview: PreviewPaneState, activate = true, key?: string) =>
       patch(keyOf(key), (cur) => ({
         ...cur,
         preview,
         ...(activate ? { active: { view: "preview" as const } } : {}),
-      }));
-    },
-    openEphemeral(view: EphemeralDocumentView, key?: string) {
+      })),
+    openEphemeral: (view: EphemeralDocumentView, key?: string) =>
       patch(keyOf(key), (cur) => {
         if (view.view !== "ticket-draft") return { ...cur, active: view };
         const prev = cur.drafts ?? [];
-        const drafts = prev.some((d) => d.id === view.id)
-          ? prev.map((d) => (d.id === view.id ? { id: view.id, label: view.label } : d))
-          : [...prev, { id: view.id, label: view.label }];
-        return { ...cur, drafts, active: view };
-      });
-    },
-    updateDraftLabel(id: string, label: string, key?: string) {
+        const entry = { id: view.id, label: view.label };
+        return {
+          ...cur,
+          drafts: prev.some((d) => d.id === view.id)
+            ? prev.map((d) => (d.id === view.id ? entry : d))
+            : [...prev, entry],
+          active: view,
+        };
+      }),
+    updateDraftLabel: (id: string, label: string, key?: string) =>
       patch(keyOf(key), (cur) => ({
         ...cur,
         drafts: (cur.drafts ?? []).map((d) => (d.id === id ? { id, label } : d)),
         ...(cur.active?.view === "ticket-draft" && cur.active.id === id
           ? { active: { view: "ticket-draft" as const, id, label } }
           : {}),
-      }));
-    },
+      })),
     closeDraft(id: string, key?: string): boolean {
       const k = keyOf(key);
       if (!byProject()[k]?.drafts?.some((d) => d.id === id)) return false;
@@ -158,13 +152,11 @@ export function createProjectPanes(projectID: Accessor<string | undefined>) {
       const stagingID = `preview:staging:${targetProjectID}`;
       patch(targetProjectID, (cur) => {
         const p = cur.preview;
-        if (
-          !p ||
+        return !p ||
           !(p.id === stagingID || p.id.startsWith(`${stagingID}:`)) ||
           p.attemptID === readyAttemptID
-        )
-          return cur;
-        return { ...cur, preview: { ...p, attemptID: readyAttemptID } };
+          ? cur
+          : { ...cur, preview: { ...p, attemptID: readyAttemptID } };
       });
     },
   };
@@ -181,29 +173,22 @@ export function createKabiroWindowState(deps: {
   canManageProject: () => boolean;
   saveDesktopBackground: (projectId: string, key: DesktopBackgroundKey) => Promise<unknown>;
   setError: Setter<string>;
-  onPersistDesktopState: (
-    pid: string,
-    chatOpen: boolean,
-    activeThreadTicketId: string | null,
-  ) => void;
+  onPersistDesktopState: (pid: string, chatOpen: boolean, ticketId: string | null) => void;
 }) {
-  const [layoutState, setLayoutState] = createSignal<DesktopLayoutState>(
-    createInitialDesktopLayout(),
-  );
+  const [layoutState, setLayoutState] = createSignal(createInitialDesktopLayout());
   const [activeMenu, setActiveMenu] = createSignal<DesktopMenuOverlay>("none");
   const [narrowViewport, setNarrowViewport] = createSignal(false);
   const bgCmd = createSettingsAction();
 
   const workspaceVisible = () => layoutState().workspaceVisible;
   const agentOpen = () => layoutState().primary === "chat";
-  const activeEphemeral = () => (workspaceVisible() ? deps.panes.active() : undefined);
   const desktopSpace = createMemo<DesktopSpaceKind>(() =>
     !workspaceVisible()
       ? "board"
       : (deps.panes.active()?.view ?? routeViewToWorkspaceView(deps.routeView()) ?? "board"),
   );
   const layout = createMemo(() => resolvePaneLayout(layoutState(), desktopSpace()));
-  const currentStageSlot = (): StagePaneSlot => defaultStageSlot(untrack(desktopSpace));
+  const stageSlot = () => defaultStageSlot(untrack(desktopSpace));
 
   const persistState = (nextChatOpen = untrack(agentOpen), targetOverride?: ChatTarget) => {
     const pid = untrack(deps.selectedProjectID);
@@ -215,10 +200,8 @@ export function createKabiroWindowState(deps: {
       target.kind === "ticket" ? target.ticketID : null,
     );
   };
-
-  function updateLayout(updater: (cur: DesktopLayoutState) => DesktopLayoutState) {
-    let chatChanged = false;
-    let committed = untrack(layoutState);
+  const updateLayout = (updater: (cur: DesktopLayoutState) => DesktopLayoutState) => {
+    let [chatChanged, committed] = [false, untrack(layoutState)];
     setLayoutState((prev) => {
       const next = updater(prev);
       committed = next;
@@ -227,51 +210,26 @@ export function createKabiroWindowState(deps: {
       return next;
     });
     if (chatChanged) persistState(committed.primary === "chat");
-  }
-
+  };
   const open = (slot: SplitPaneSlot, mode: OpenSlotMode = "solo", options?: LayoutOptions) =>
     updateLayout((cur) => openLayout(cur, slot, mode, options));
-  const openStageTab = (view: WorkspaceView) =>
-    open(view === "ide" ? "ide" : view === "preview" ? "preview" : "document", "stage", {
-      workspaceVisible: true,
-    });
   const dockChat = (options?: { openOnlyIfClosed?: boolean | undefined }) =>
     updateLayout((cur) =>
-      dockLayoutChat(cur, currentStageSlot(), {
+      dockLayoutChat(cur, stageSlot(), {
         narrow: untrack(narrowViewport),
         openOnlyIfClosed: options?.openOnlyIfClosed,
       }),
     );
-  const closeChat = () => updateLayout((cur) => closeLayoutPane(cur, "chat", currentStageSlot()));
-  const clearStageSplit = () => open(currentStageSlot(), "stage");
-
-  function openDocumentPane(
-    openTab: () => void,
-    options?: { beside?: boolean | undefined; space?: DesktopSpaceKind | undefined },
-  ) {
-    const companion =
-      options?.beside && (!options.space || desktopSpace() !== options.space)
-        ? resolveBesideCompanion(layoutState())
-        : undefined;
-    if (companion === undefined) {
-      clearStageSplit();
-      openTab();
-      return;
-    }
-    openTab();
-    open("document", { beside: companion }, { workspaceVisible: true });
-  }
-
+  const closeChat = () => updateLayout((cur) => closeLayoutPane(cur, "chat", stageSlot()));
   const desktopBackgroundKey = () =>
     deps.selectedProject()?.desktopBackgroundKey ??
     readCachedDesktopBackground(
       deps.selectedProjectID() ?? parseProjectIDFromPath(window.location.pathname),
     ) ??
     defaultDesktopBackgroundKey;
-
   const syncBackground = (project?: DesktopProject) => {
-    const key = project?.desktopBackgroundKey ?? untrack(desktopBackgroundKey);
-    document.documentElement.dataset["background"] = key;
+    document.documentElement.dataset["background"] =
+      project?.desktopBackgroundKey ?? untrack(desktopBackgroundKey);
     if (project?.desktopBackgroundKey) applyBackground(project.desktopBackgroundKey, project.id);
   };
 
@@ -292,12 +250,15 @@ export function createKabiroWindowState(deps: {
     layout,
     hasPane: (slot: SplitPaneSlot) => layout().primary === slot || layout().secondary === slot,
     workspaceVisible,
-    activeEphemeral,
+    activeEphemeral: () => (workspaceVisible() ? deps.panes.active() : undefined),
     desktopSpace,
     agentOpen,
     chatExpanded: () => layoutState().primary === "chat" && layoutState().secondary === null,
     setAgentOpen: (value: boolean) => (value ? dockChat({ openOnlyIfClosed: true }) : closeChat()),
-    openStageTab,
+    openStageTab: (view: WorkspaceView) =>
+      open(view === "ide" ? "ide" : view === "preview" ? "preview" : "document", "stage", {
+        workspaceVisible: true,
+      }),
     openStageBoard: () => {
       deps.panes.clearActive();
       open("board", "stage", { workspaceVisible: false });
@@ -308,8 +269,22 @@ export function createKabiroWindowState(deps: {
     swapPanes: () => updateLayout(swapLayoutPanes),
     dockChat,
     closeChat,
-    clearStageSplit,
-    openDocumentPane,
+    clearStageSplit: () => open(stageSlot(), "stage"),
+    openDocumentPane(
+      openTab: () => void,
+      options?: { beside?: boolean | undefined; space?: DesktopSpaceKind | undefined },
+    ) {
+      const companion =
+        options?.beside && (!options.space || desktopSpace() !== options.space)
+          ? resolveBesideCompanion(layoutState())
+          : undefined;
+      if (companion === undefined) {
+        open(stageSlot(), "stage");
+        return openTab();
+      }
+      openTab();
+      open("document", { beside: companion }, { workspaceVisible: true });
+    },
     persistDesktopState: (targetOverride?: ChatTarget) => persistState(undefined, targetOverride),
     syncBackground,
     narrowSplitPane: () => layoutState().narrowPane,
@@ -347,20 +322,7 @@ export function createKabiroWindowState(deps: {
 }
 
 export function createKabiroNavigation(deps: {
-  core: Pick<
-    DesktopCore,
-    | "panes"
-    | "windowState"
-    | "store"
-    | "setStore"
-    | "selectedProjectID"
-    | "selectedTicketID"
-    | "setHomeProjectID"
-    | "assistantTicketID"
-    | "board"
-    | "conversationState"
-    | "projectSetup"
-  >;
+  core: DesktopCore;
   agentState: Pick<ReturnType<typeof createKabiroAgentState>, "resetAgentView">;
   abortInboxNav: () => void;
   setInboxFeedbackID: (value: string | undefined) => void;
@@ -368,23 +330,11 @@ export function createKabiroNavigation(deps: {
   refreshConversation: (projectID?: string, ticketID?: string) => Promise<unknown>;
   navigateTo: (target: DesktopRouteTarget, replace?: boolean) => Promise<void> | void;
 }) {
-  const {
-    panes,
-    windowState,
-    store,
-    setStore,
-    selectedProjectID,
-    selectedTicketID,
-    setHomeProjectID,
-    assistantTicketID,
-    board,
-    conversationState,
-    projectSetup,
-  } = deps.core;
+  const c = deps.core;
   const openBoard = (navigate = true, projectOverride?: string) => {
-    windowState.closeMenus();
-    windowState.openStageBoard();
-    const pid = projectOverride ?? selectedProjectID();
+    c.windowState.closeMenus();
+    c.windowState.openStageBoard();
+    const pid = projectOverride ?? c.selectedProjectID();
     if (navigate)
       return deps.navigateTo(pid ? { view: "project", projectID: pid } : { view: "home" });
   };
@@ -395,11 +345,11 @@ export function createKabiroNavigation(deps: {
   ): Promise<void> | undefined => {
     let navResult: Promise<void> | undefined;
     const enter = () => {
-      panes.clearActive();
-      if (!beside) windowState.openStageTab(space);
+      c.panes.clearActive();
+      if (!beside) c.windowState.openStageTab(space);
       if (target) navResult = deps.navigateTo(target) ?? undefined;
     };
-    if (beside !== undefined) windowState.openDocumentPane(enter, { beside, space });
+    if (beside !== undefined) c.windowState.openDocumentPane(enter, { beside, space });
     else enter();
     return navResult;
   };
@@ -407,43 +357,45 @@ export function createKabiroNavigation(deps: {
   return {
     navigateTo: deps.navigateTo,
     openBoard,
-    openSystemSpace(beside = false, initialTab?: "topology" | "releases" | "signals") {
-      const pid = selectedProjectID();
+    openSystemSpace: (beside = false, tab?: "topology" | "releases" | "signals") => {
+      const pid = c.selectedProjectID();
       return pid
         ? openRoutedDocument(
             "system",
-            { view: "system", projectID: pid, ...(initialTab ? { tab: initialTab } : {}) },
+            { view: "system", projectID: pid, ...(tab ? { tab } : {}) },
             beside,
           )
         : undefined;
     },
-    openWikiSpace(beside = false) {
-      const pid = selectedProjectID();
+    openWikiSpace: (beside = false) => {
+      const pid = c.selectedProjectID();
       return pid
         ? openRoutedDocument("knowledge", { view: "knowledge", projectID: pid }, beside)
         : undefined;
     },
     openEphemeral(view: EphemeralDocumentView) {
       deps.abortInboxNav();
-      panes.openEphemeral(view);
-      windowState.openStageTab(view.view);
-      if (view.view === "epic-proposal" && !store.epicProposals[view.proposalID])
+      c.panes.openEphemeral(view);
+      c.windowState.openStageTab(view.view);
+      if (view.view === "epic-proposal" && !c.store.epicProposals[view.proposalID])
         void deps.refreshConversation();
     },
     closeEphemeral(id: string, navigateToBoard = true) {
-      const active = windowState.activeEphemeral();
+      const active = c.windowState.activeEphemeral();
       const wasActive = Boolean(active && "id" in active && active.id === id);
-      const closed = panes.closeDraft(id) || panes.clearActive(id);
-      if (closed && wasActive && navigateToBoard) openBoard();
+      if ((c.panes.closeDraft(id) || c.panes.clearActive(id)) && wasActive && navigateToBoard)
+        openBoard();
     },
     openSettings(
       selection?: { scope: SettingsRouteScope; category: SettingsRouteCategory },
       projectOverride?: string,
     ) {
-      windowState.closeMenus();
+      c.windowState.closeMenus();
       const projectID =
         projectOverride ??
-        (projectSetup?.visible() ? projectSetup.created()?.projectID : board.selectedProject()?.id);
+        (c.projectSetup?.visible()
+          ? c.projectSetup.created()?.projectID
+          : c.board.selectedProject()?.id);
       return openRoutedDocument("settings", {
         view: "settings",
         ...(projectID ? { projectID } : {}),
@@ -453,37 +405,38 @@ export function createKabiroNavigation(deps: {
     selectTicket(ticketID: string, fromInbox = false, read = true, projectOverride?: string) {
       if (!fromInbox) deps.abortInboxNav();
       deps.setInboxFeedbackID(undefined);
-      const pid = projectOverride ?? selectedProjectID();
-      const same = selectedTicketID() === ticketID;
+      const pid = projectOverride ?? c.selectedProjectID();
+      const same = c.selectedTicketID() === ticketID;
       if (!same) deps.agentState.resetAgentView();
       const nav = openRoutedDocument(
         "ticket",
         pid ? { view: "ticket", projectID: pid, ticketID } : undefined,
       );
       if (read && same) void deps.refreshTicketDetail(ticketID).catch(() => undefined);
-      if (read && assistantTicketID() === ticketID)
+      if (read && c.assistantTicketID() === ticketID)
         void deps.refreshConversation(pid, ticketID).catch(() => undefined);
       return nav;
     },
     selectProject(projectID: string, fromInbox = false, navigate = true) {
       if (!fromInbox) {
         deps.abortInboxNav();
-        setStore((s) => {
+        c.setStore((s) => {
           s.crossProjectReturn = undefined;
         });
       }
-      if (navigate || fromInbox) projectSetup?.show(false);
+      if (navigate || fromInbox) c.projectSetup?.show(false);
       deps.agentState.resetAgentView();
-      const switching = selectedProjectID() !== projectID;
-      setStore((s) => {
-        if (!switching) s.chatTarget = { kind: "orchestrator" };
-      });
-      if (switching) setHomeProjectID(projectID);
-      windowState.openStageBoard();
-      conversationState.replace(undefined);
-      if (!switching && windowState.agentOpen())
-        void deps.refreshConversation(projectID, assistantTicketID()).catch(() => undefined);
-      windowState.closeMenus();
+      const switching = c.selectedProjectID() !== projectID;
+      if (!switching)
+        c.setStore((s) => {
+          s.chatTarget = { kind: "orchestrator" };
+        });
+      else c.setHomeProjectID(projectID);
+      c.windowState.openStageBoard();
+      c.conversationState.replace(undefined);
+      if (!switching && c.windowState.agentOpen())
+        void deps.refreshConversation(projectID, c.assistantTicketID()).catch(() => undefined);
+      c.windowState.closeMenus();
       if (navigate) return deps.navigateTo({ view: "project", projectID });
     },
   };
@@ -491,13 +444,13 @@ export function createKabiroNavigation(deps: {
 
 export type KabiroNavigation = ReturnType<typeof createKabiroNavigation>;
 
-const desktopStateStorageKey = (userID: string, projectID: string) =>
+const desktopStateKey = (userID: string, projectID: string) =>
   `kabiro:desktop-state:${userID}:${projectID}`;
 
 export function readStoredDesktopState(userID: string, projectID: string) {
   try {
     const p = JSON.parse(
-      globalThis.localStorage?.getItem(desktopStateStorageKey(userID, projectID)) ?? "null",
+      globalThis.localStorage?.getItem(desktopStateKey(userID, projectID)) ?? "null",
     ) as Record<string, unknown> | null;
     if (
       p &&
@@ -521,7 +474,7 @@ export function writeStoredDesktopState(
 ) {
   try {
     globalThis.localStorage?.setItem(
-      desktopStateStorageKey(userID, projectID),
+      desktopStateKey(userID, projectID),
       JSON.stringify({
         chatOpen: state.chatOpen,
         activeThreadTicketId: state.activeThreadTicketId,

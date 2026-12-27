@@ -9,6 +9,7 @@ import {
   synthesizeSystemTopology,
 } from "#domain/system-topology";
 import type { createForgejoClient } from "#forge/forge";
+import { forgeRepositoryFromURL } from "#forge/repository";
 import type { createMCPConnections } from "../../integrations/mcp/api";
 import { projectAccessIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
@@ -22,13 +23,11 @@ export function createSystemTopologyController(deps: {
   const { database, forge, forgeOwner, mcpConnections } = deps;
 
   async function readRepo(repositoryUrl: string | undefined) {
-    const repoName = repositoryUrl
-      ? (/\/([\w.-]+?)(?:\.git)?$/i.exec(repositoryUrl.trim())?.[1] ?? null)
-      : null;
-    if (!forge || !forgeOwner || !repoName)
+    if (!forge || !repositoryUrl)
       return { repoPaths: [] as string[], systemJson: undefined as string | undefined };
     try {
-      const repo = { owner: forgeOwner, name: repoName };
+      const parsed = forgeRepositoryFromURL(repositoryUrl.trim());
+      const repo = forgeOwner ? { owner: forgeOwner, name: parsed.name } : parsed;
       const { headSha } = await forge.getDefaultBranch(repo);
       const entries = await forge.listFiles(repo, headSha);
       const systemJson = entries.some((e) => e.path === ".kabiro/system.json")
@@ -62,8 +61,9 @@ export function createSystemTopologyController(deps: {
         .where(eq(project.id, projectID))
         .limit(1);
 
+      const includeRepo = options?.includeRepo ?? true;
       const [scan, incidents, releases, mcps] = await Promise.all([
-        (options?.includeRepo ?? true)
+        includeRepo
           ? readRepo(projRow?.repositoryUrl)
           : Promise.resolve({ repoPaths: [] as string[], systemJson: undefined }),
         database.db
@@ -94,7 +94,7 @@ export function createSystemTopologyController(deps: {
           )
           .orderBy(desc(projectRelease.publishedAt))
           .limit(12),
-        mcpConnections
+        includeRepo && mcpConnections
           ? mcpConnections.library
               .view(userID, projectID)
               .then((v) =>

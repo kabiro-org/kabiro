@@ -1,16 +1,16 @@
 import { Show } from "solid-js";
-import { ICONS, type IconName, type IconWeight } from "./icon-glyphs";
+import { type IconName, type IconWeight, iconPaths } from "./icon-glyphs";
 
 export type { IconName };
 
 export function Icon(props: { readonly name: IconName; readonly weight?: IconWeight | undefined }) {
-  const glyph = () => ICONS[props.name];
+  const paths = () => iconPaths(props.name);
   return (
     <svg viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
-      <Show when={props.weight === "duotone" ? glyph()[1] : undefined}>
-        {(fillPath) => <path d={fillPath()} opacity="0.2" />}
+      <Show when={props.weight === "duotone" ? paths()[1] : undefined}>
+        {(fill) => <path d={fill()} opacity="0.2" />}
       </Show>
-      <path d={glyph()[0]} />
+      <path d={paths()[0]} />
     </svg>
   );
 }

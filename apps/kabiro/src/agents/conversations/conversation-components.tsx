@@ -11,7 +11,7 @@ import { Button } from "../../app/ui/button";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
 import { Icon } from "../../app/ui/icon";
-import { markdownHTML } from "../../planning/editor/client";
+import { markdownHTML } from "../../planning/editor/markdown";
 import type { AgentMessage } from "../agent/contracts";
 import {
   activeActivity,
@@ -72,10 +72,12 @@ type CardProps = {
   answerSummary: string | undefined;
   selectedOptionIds?: readonly string[] | undefined;
   requirementApproved: boolean;
-  requirementCurrent: boolean;
+  requirementCurrent?: boolean | undefined;
   canAnswer: boolean;
   pending: boolean;
   answerStorageKey: string;
+  draftMultiSelected?: readonly string[] | undefined;
+  onDraftMultiChange?: ((ids: string[]) => void) | undefined;
   onAnswer(event: SubmitEvent, question: InterviewQuestion): void;
   onQuickAnswer?: ((question: InterviewQuestion, answer: QuickAnswer) => void) | undefined;
   onResume(): void;
@@ -163,7 +165,9 @@ export function ChangeAgentMessage(props: {
               ]}
             >
               <Icon name="chevron" />
-              <span class="activity-name sr-only">{activity().name}</span>
+              <Show when={props.message.text !== activity().name}>
+                <span class="activity-name sr-only">{activity().name}</span>
+              </Show>
               <span
                 class="activity-command min-w-0 overflow-hidden text-ink-muted font-mono text-[11.5px] leading-[1.3] text-ellipsis whitespace-nowrap"
                 title={props.message.text}
@@ -306,11 +310,15 @@ function MultiSelectForm(props: {
   customIds: readonly string[];
   pending: boolean;
   storageKey: string;
+  controlledSelected?: readonly string[] | undefined;
+  onSelectedChange?: ((ids: string[]) => void) | undefined;
   onSubmit(ev: SubmitEvent): void;
   onQuickAnswer?: ((a: QuickAnswer) => void) | undefined;
 }) {
-  const [selected, setSelected] = createSignal<string[]>(
+  const isControlled = () => props.controlledSelected !== undefined;
+  const [localSelected, setLocalSelected] = createSignal<string[]>(
     untrack(() => {
+      if (props.controlledSelected !== undefined) return [];
       try {
         return interviewAnswerInput
           .parse(JSON.parse(localStorage.getItem(props.storageKey) ?? "null"))
@@ -320,15 +328,19 @@ function MultiSelectForm(props: {
       }
     }),
   );
+  const selected = () => (isControlled() ? [...(props.controlledSelected ?? [])] : localSelected());
   const choose = (id: string, checked: boolean) => {
-    const ids = checked ? [...selected(), id] : selected().filter((v) => v !== id);
-    setSelected(ids);
-    try {
-      localStorage.setItem(
-        props.storageKey,
-        JSON.stringify({ selectedOptionIds: ids, customText: "" }),
-      );
-    } catch {}
+    const ids = checked ? [...new Set([...selected(), id])] : selected().filter((v) => v !== id);
+    if (!isControlled()) {
+      setLocalSelected(ids);
+      try {
+        localStorage.setItem(
+          props.storageKey,
+          JSON.stringify({ selectedOptionIds: ids, customText: "" }),
+        );
+      } catch {}
+    }
+    props.onSelectedChange?.(ids);
   };
   return (
     <form
@@ -389,10 +401,7 @@ function parseProposal(props: CardProps) {
       ? "common.chatOpenSpec"
       : "common.chatReviewCreateTicket";
   return {
-    proposal: true,
     epic: Boolean(ep),
-    gate: undefined,
-    dot: "",
     badge: t(ep ? "common.chatEpicProposal" : "common.chatSpecProposal"),
     tag: count
       ? `· ${formatPlural(count, { one: "common.ticketCountOne", other: "common.ticketCountOther" })}`
@@ -409,8 +418,6 @@ function parseProposal(props: CardProps) {
     cta:
       ep || !props.requirementVisible
         ? {
-            cls: "spec-proposal-cta",
-            accent: true,
             disabled: props.pending,
             label: t(ctaKey),
             onClick: () => props.onReviewRequirements(),
@@ -423,7 +430,7 @@ export function ConversationEntryCard(props: CardProps) {
   const question = createMemo(() =>
     props.entry.kind === "question" ? conversationQuestion(props.entry) : undefined,
   );
-  const panel = createMemo(() => parseProposal(props));
+  const proposal = createMemo(() => parseProposal(props));
   const actionCitation = createMemo(() =>
     props.entry.payload["kabiroAction"]
       ? props.entry.citations.find((c) => c.source === "ticket" || c.source === "epic")
@@ -454,7 +461,7 @@ export function ConversationEntryCard(props: CardProps) {
         />
       }
     >
-      <Match when={panel()}>
+      <Match when={proposal()}>
         {(c) => (
           <>
             <Show when={c().noteHTML}>
@@ -472,46 +479,24 @@ export function ConversationEntryCard(props: CardProps) {
             <article
               class={[
                 PANEL_CLS,
-                c().proposal
-                  ? "conversation-requirement spec-proposal-card"
-                  : "conversation-broadcast worker-broadcast-card",
+                "conversation-requirement spec-proposal-card",
                 { "is-epic": c().epic },
                 props.grouped || c().noteHTML ? "is-grouped mt-1" : "mt-2.5",
               ]}
               id={`conversation-entry-${props.entry.id}`}
-              data-gate={c().gate}
               tabindex="-1"
               title={clock() || undefined}
             >
               <header class="spec-proposal-top flex flex-wrap items-center gap-y-0.5 gap-x-2">
                 <span
-                  class={[
-                    "inline-flex items-center gap-1.5 font-sans text-xs font-semibold leading-[1.2] whitespace-nowrap [&>svg]:size-3.5 [&>svg]:flex-none",
-                    c().proposal ? "spec-proposal-badge text-river-deep" : "text-ink-muted",
-                  ]}
-                  data-kind={c().proposal ? (c().epic ? "epic" : "spec") : undefined}
+                  class="spec-proposal-badge inline-flex items-center gap-1.5 font-sans text-xs font-semibold leading-[1.2] text-river-deep whitespace-nowrap [&>svg]:size-3.5 [&>svg]:flex-none"
+                  data-kind={c().epic ? "epic" : "spec"}
                 >
-                  <Show
-                    when={c().proposal}
-                    fallback={
-                      <span
-                        class={["size-1.5 flex-none rounded-full", c().dot]}
-                        aria-hidden="true"
-                      />
-                    }
-                  >
-                    <Icon name={c().epic ? "epic" : "ticket"} />
-                  </Show>
+                  <Icon name={c().epic ? "epic" : "ticket"} />
                   <span>{c().badge}</span>
                 </span>
                 <Show when={c().tag}>
-                  <span
-                    class={
-                      c().proposal
-                        ? "spec-proposal-count text-ink-faint font-sans text-xs font-medium whitespace-nowrap"
-                        : "font-mono text-xs font-semibold text-river-deep"
-                    }
-                  >
+                  <span class="spec-proposal-count text-ink-faint font-sans text-xs font-medium whitespace-nowrap">
                     {c().tag}
                   </span>
                 </Show>
@@ -535,24 +520,13 @@ export function ConversationEntryCard(props: CardProps) {
               </Show>
               <footer class="spec-proposal-footer flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle/80 pt-2">
                 <div class="spec-proposal-meta flex flex-wrap items-center gap-2">
-                  <Show when={c().proposal && props.requirementApproved}>
+                  <Show when={props.requirementApproved}>
                     <span class="approved inline-flex items-center py-0.5 px-2 rounded-pill text-success bg-success-soft font-sans text-xs font-semibold leading-[1.3]">
                       {t("common.chatApproved")}
                     </span>
                   </Show>
-                  <Show
-                    when={
-                      c().proposal && props.entry.requirementRevisionId && !props.requirementCurrent
-                    }
-                  >
-                    <small class="spec-proposal-superseded text-ink-faint font-sans text-xs font-medium tracking-normal normal-case">
-                      {t("common.chatSupersededRevision")}
-                    </small>
-                  </Show>
-                  <Show when={c().proposal}>
-                    <MessageCopy text={props.entry.body} scope={props.entry.id} />
-                  </Show>
-                  <Show when={clock()} fallback={!c().proposal ? <span /> : undefined}>
+                  <MessageCopy text={props.entry.body} scope={props.entry.id} />
+                  <Show when={clock()}>
                     <time class="font-sans text-xs tabular-nums text-ink-faint/80 select-none">
                       {clock()}
                     </time>
@@ -561,8 +535,8 @@ export function ConversationEntryCard(props: CardProps) {
                 <Show when={c().cta}>
                   {(cta) => (
                     <CtaButton
-                      class={cta().cls}
-                      accent={cta().accent}
+                      class="spec-proposal-cta"
+                      accent
                       disabled={cta().disabled}
                       label={cta().label}
                       onClick={cta().onClick}
@@ -701,6 +675,8 @@ export function ConversationEntryCard(props: CardProps) {
                       customIds={choices().customOptionIds}
                       pending={props.pending}
                       storageKey={props.answerStorageKey}
+                      controlledSelected={props.draftMultiSelected}
+                      onSelectedChange={props.onDraftMultiChange}
                       onSubmit={(ev) => props.onAnswer(ev, q())}
                       onQuickAnswer={
                         props.onQuickAnswer ? (a) => props.onQuickAnswer?.(q(), a) : undefined

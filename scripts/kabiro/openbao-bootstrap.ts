@@ -3,7 +3,6 @@ import { resolve } from "node:path";
 
 type SealStatus = { initialized: boolean; sealed: boolean };
 type BootstrapMaterial = { keys_base64: string[]; root_token: string };
-type AppRoleLogin = { role_id: string; secret_id: string };
 type OpenBaoInput = {
   directory: string;
   address: string;
@@ -12,21 +11,17 @@ type OpenBaoInput = {
   onPersist?: () => Promise<void>;
 };
 
-export const openBaoPolicy = [
-  'path "kabiro/data/projects/*" { capabilities = ["create", "read", "update"] }',
-  'path "kabiro/data/models/*" { capabilities = ["create", "read", "update"] }',
-  'path "kabiro/data/mcp/*" { capabilities = ["create", "read", "update", "delete"] }',
-  'path "kabiro/metadata/mcp/*" { capabilities = ["delete"] }',
-  'path "kabiro/data/identity/*" { capabilities = ["create", "read", "update"] }',
-  'path "kabiro/data/release-access/*" { capabilities = ["create", "read"] }',
-  'path "kabiro/data/release-publish/*" { capabilities = ["create", "read"] }',
-  'path "auth/token/renew-self" { capabilities = ["update"] }',
-].join("\n");
-export const adminPolicy = [
-  'path "sys/policies/acl/kabiro-environments" { capabilities = ["create", "read", "update"] }',
-  'path "auth/approle/role/kabiro-environments" { capabilities = ["create", "read", "update"] }',
-  'path "auth/token/revoke-self" { capabilities = ["update"] }',
-].join("\n");
+export const openBaoPolicy = `path "kabiro/data/projects/*" { capabilities = ["create", "read", "update"] }
+path "kabiro/data/models/*" { capabilities = ["create", "read", "update"] }
+path "kabiro/data/mcp/*" { capabilities = ["create", "read", "update", "delete"] }
+path "kabiro/metadata/mcp/*" { capabilities = ["delete"] }
+path "kabiro/data/identity/*" { capabilities = ["create", "read", "update"] }
+path "kabiro/data/release-access/*" { capabilities = ["create", "read"] }
+path "kabiro/data/release-publish/*" { capabilities = ["create", "read"] }
+path "auth/token/renew-self" { capabilities = ["update"] }`;
+export const adminPolicy = `path "sys/policies/acl/kabiro-environments" { capabilities = ["create", "read", "update"] }
+path "auth/approle/role/kabiro-environments" { capabilities = ["create", "read", "update"] }
+path "auth/token/revoke-self" { capabilities = ["update"] }`;
 export const openBaoPolicyVersion = new Bun.CryptoHasher("sha256")
   .update(openBaoPolicy)
   .digest("hex");
@@ -65,19 +60,20 @@ async function createClient(input: OpenBaoInput) {
   const addr = new URL(input.address);
   if (addr.protocol !== "https:" || addr.username || addr.password)
     throw new Error("OpenBao requires authenticated TLS");
-  const ca = await readFile(input.caFile, "utf8");
-  const req = input.fetch ?? fetch;
-  async function api<T = unknown>(path: string, body?: unknown, token?: string): Promise<T> {
+  const [ca, req] = [await readFile(input.caFile, "utf8"), input.fetch ?? fetch];
+  return async function api<T = unknown>(
+    path: string,
+    body?: unknown,
+    token?: string,
+    timeoutMs = path === "sys/init" ? 120_000 : 10_000,
+  ): Promise<T> {
     const res = await req(new URL(`/v1/${path}`, addr), {
       method: body === undefined ? "GET" : "POST",
       redirect: "error",
-      signal: AbortSignal.timeout(path === "sys/init" ? 120_000 : 10_000),
+      signal: AbortSignal.timeout(timeoutMs),
       tls: { ca },
-      headers: {
-        "content-type": "application/json",
-        ...(token ? { "X-Vault-Token": token } : {}),
-      },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      headers: { "content-type": "application/json", ...(token && { "X-Vault-Token": token }) },
+      ...(body !== undefined && { body: JSON.stringify(body) }),
     } as RequestInit);
     if (!res.ok) {
       await res.body?.cancel();
@@ -88,33 +84,26 @@ async function createClient(input: OpenBaoInput) {
       return undefined as T;
     }
     return res.json() as Promise<T>;
-  }
-  const isActive = async () => {
-    const res = await req(new URL("/v1/sys/health", addr), {
-      tls: { ca },
-      signal: AbortSignal.timeout(1_000),
-    } as RequestInit).catch(() => null);
-    await res?.body?.cancel();
-    return res?.status === 200;
   };
-  return { api, isActive };
 }
 
 export async function unsealOpenBao(
   input: OpenBaoInput,
 ): Promise<"unsealed" | "already-unsealed" | "uninitialized"> {
-  const { api } = await createClient(input);
+  const api = await createClient(input);
   const s = await api<SealStatus>("sys/seal-status");
   if (!s.initialized) return "uninitialized";
   if (!s.sealed) return "already-unsealed";
-  const b = JSON.parse(await readFile(resolve(input.directory, "bootstrap.json"), "utf8"));
-  await api("sys/unseal", { key: (b as BootstrapMaterial).keys_base64[0] });
+  const b = JSON.parse(
+    await readFile(resolve(input.directory, "bootstrap.json"), "utf8"),
+  ) as BootstrapMaterial;
+  await api("sys/unseal", { key: b.keys_base64[0] });
   return "unsealed";
 }
 
 export async function bootstrapOpenBao(input: OpenBaoInput) {
   await mkdir(input.directory, { recursive: true, mode: 0o700 });
-  const { api, isActive } = await createClient(input);
+  const api = await createClient(input);
   const deadline = Date.now() + 120_000;
   const wait = async <T>(fn: () => Promise<T | undefined>, ms: number, msg: string) => {
     while (Date.now() < deadline) {
@@ -124,31 +113,34 @@ export async function bootstrapOpenBao(input: OpenBaoInput) {
     }
     throw new Error(msg);
   };
+  const persist = async (file: string, value: string) => {
+    await atomicWrite(file, value);
+    await input.onPersist?.();
+  };
   const health = await wait(
     () => api<SealStatus>("sys/seal-status").catch(() => undefined),
     150,
     "OpenBao did not become reachable over verified TLS",
   );
-  const p = (n: string) => resolve(input.directory, n);
   const [bootFile, loginFile, tokenFile, policyFile, adminFile] = [
-    p("bootstrap.json"),
-    p("kabiro-login.json"),
-    p("kabiro-token"),
-    p("kabiro-policy-version"),
-    p("kabiro-admin-login.json"),
-  ];
+    "bootstrap.json",
+    "kabiro-login.json",
+    "kabiro-token",
+    "kabiro-policy-version",
+    "kabiro-admin-login.json",
+  ].map((n) => resolve(input.directory, n)) as [string, string, string, string, string];
 
   if (!health.initialized) {
     if ((await retained(bootFile)) !== null)
       throw new Error(
         "OpenBao storage lost its initialized identity; retained keys were preserved",
       );
-    const init = await api<BootstrapMaterial>("sys/init", {
-      secret_shares: 1,
-      secret_threshold: 1,
-    });
-    await atomicWrite(bootFile, JSON.stringify(init));
-    await input.onPersist?.();
+    await persist(
+      bootFile,
+      JSON.stringify(
+        await api<BootstrapMaterial>("sys/init", { secret_shares: 1, secret_threshold: 1 }),
+      ),
+    );
   }
   const raw = await retained(bootFile);
   if (raw === null)
@@ -158,31 +150,32 @@ export async function bootstrapOpenBao(input: OpenBaoInput) {
   if (!unsealKey) throw new Error("OpenBao unseal key is missing");
   if (health.sealed) await api("sys/unseal", { key: unsealKey });
   await wait(
-    async () => ((await isActive()) ? true : undefined),
+    () =>
+      api("sys/health", undefined, undefined, 1_000).then(
+        () => true,
+        () => undefined,
+      ),
     100,
     "OpenBao did not establish active encrypted storage",
   );
 
-  if (boot.root_token) {
-    const ok = await api("auth/token/lookup-self", undefined, boot.root_token).then(
+  if (
+    boot.root_token &&
+    !(await api("auth/token/lookup-self", undefined, boot.root_token).then(
       () => true,
       (e: unknown) => (isHttp(e, 403) ? false : Promise.reject(e)),
-    );
-    if (!ok) {
-      boot.root_token = "";
-      await atomicWrite(bootFile, JSON.stringify(boot));
-      await input.onPersist?.();
-    }
+    ))
+  ) {
+    boot.root_token = "";
+    await persist(bootFile, JSON.stringify(boot));
   }
 
   const loginRole = async (file: string, errMsg: string) => {
     const rawLogin = await retained(file);
     if (!rawLogin) throw new Error(errMsg);
-    const { auth } = await api<{ auth: { client_token: string } }>(
-      "auth/approle/login",
-      JSON.parse(rawLogin) as AppRoleLogin,
-    );
-    return auth.client_token;
+    return (
+      await api<{ auth: { client_token: string } }>("auth/approle/login", JSON.parse(rawLogin))
+    ).auth.client_token;
   };
   const writeAppPolicy = (tok: string) =>
     Promise.all([

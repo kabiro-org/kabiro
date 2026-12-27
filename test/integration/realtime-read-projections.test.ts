@@ -104,7 +104,6 @@ test(
               payload,
               citations: [],
               inReplyToEntryId: null,
-              requirementRevisionId: null,
               createdBy: user,
             }),
           );
@@ -124,7 +123,6 @@ test(
         await planning.moveTicket(user, {
           projectId: project,
           ticketId: ticket,
-          expectedVersion: 1,
           state: "backlog",
         });
         await expectScopes(userEvents, ["ticket", "planning"]);
@@ -186,7 +184,6 @@ test(
         await planning.moveTicket(user, {
           projectId: project,
           ticketId: ticket,
-          expectedVersion: 2,
           state: "ready",
         });
         await expectQuiet(() => contribEvents);

@@ -1,17 +1,17 @@
-type Output = { stdout: string; stderr: string; code: number };
-type OwnedChild = Pick<ReturnType<typeof Bun.spawn>, "exitCode" | "signalCode" | "kill" | "exited">;
+import { runProcess as runRawProcess } from "./kubernetes/command";
 
+type OwnedChild = Pick<ReturnType<typeof Bun.spawn>, "exitCode" | "signalCode" | "kill" | "exited">;
 const live = (c: OwnedChild) => c.exitCode === null && c.signalCode === null;
 
-function cancellation(children: OwnedChild[], signal?: AbortSignal) {
+export function ownClientProcesses(children: OwnedChild[], signal?: AbortSignal) {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const signalled = new Set<OwnedChild>();
+  const sent = new Set<OwnedChild>();
   const stop = () => {
-    const fwd = signal?.reason === "SIGINT" ? "SIGINT" : "SIGTERM";
+    const sig = signal?.reason === "SIGINT" ? "SIGINT" : "SIGTERM";
     for (const c of children)
-      if (!signalled.has(c) && live(c)) {
-        c.kill(fwd);
-        signalled.add(c);
+      if (!sent.has(c) && live(c)) {
+        c.kill(sig);
+        sent.add(c);
       }
     timer ??= setTimeout(() => {
       for (const c of children) if (live(c)) c.kill("SIGKILL");
@@ -19,21 +19,24 @@ function cancellation(children: OwnedChild[], signal?: AbortSignal) {
   };
   signal?.addEventListener("abort", stop, { once: true });
   if (signal?.aborted) stop();
-  return {
-    async reap() {
-      stop();
-      let limit: ReturnType<typeof setTimeout> | undefined;
-      const expired = new Promise<never>((_, fail) => {
-        limit = setTimeout(() => fail(new Error("Owned client process cleanup unconfirmed")), 2000);
-      });
-      try {
-        await Promise.race([Promise.allSettled(children.map((c) => c.exited)), expired]);
-      } finally {
-        clearTimeout(limit);
-        clearTimeout(timer);
-        signal?.removeEventListener("abort", stop);
-      }
-    },
+  return async () => {
+    stop();
+    let limit: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        Promise.allSettled(children.map((c) => c.exited)),
+        new Promise<never>((_, fail) => {
+          limit = setTimeout(
+            () => fail(new Error("Owned client process cleanup unconfirmed")),
+            2000,
+          );
+        }),
+      ]);
+    } finally {
+      clearTimeout(limit);
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", stop);
+    }
   };
 }
 
@@ -66,11 +69,6 @@ export async function withSignalCancellation(
   }
 }
 
-export const ownClientProcesses = (children: OwnedChild[], signal?: AbortSignal) => {
-  const cleanup = cancellation(children, signal);
-  return () => cleanup.reap();
-};
-
 export async function runProcess(
   command: string[],
   options: {
@@ -80,32 +78,23 @@ export async function runProcess(
     env?: Record<string, string | undefined>;
     output?: "inherit" | "pipe";
   } = {},
-): Promise<Output> {
-  options.signal?.throwIfAborted();
+) {
   if (!command[0]) throw new Error("Owned client command is empty");
   const mode = options.output ?? "pipe";
-  const child = Bun.spawn(command, {
+  const {
+    stdout,
+    stderr,
+    exitCode: code,
+  } = await runRawProcess(command, {
     ...(options.cwd && { cwd: options.cwd }),
     ...(options.env && { env: options.env }),
-    stdin: "ignore",
+    signal: options.signal,
     stdout: mode,
     stderr: mode,
   });
-  const cleanup = cancellation([child], options.signal);
-  let [stdout, stderr, code] = ["", "", 1];
-  try {
-    [stdout, stderr, code] = await Promise.all([
-      mode === "pipe" && child.stdout ? new Response(child.stdout).text() : Promise.resolve(""),
-      mode === "pipe" && child.stderr ? new Response(child.stderr).text() : Promise.resolve(""),
-      child.exited,
-    ]);
-  } finally {
-    await cleanup.reap();
-  }
-  options.signal?.throwIfAborted();
-  if (code !== 0 && !options.allowFailure) {
-    const tail = stderr.trim().split("\n").slice(-3).join(" | ");
-    throw new Error(`${command.slice(0, 5).join(" ")} failed (${code}): ${tail}`);
-  }
+  if (code !== 0 && !options.allowFailure)
+    throw new Error(
+      `${command.slice(0, 5).join(" ")} failed (${code}): ${stderr.trim().split("\n").slice(-3).join(" | ")}`,
+    );
   return { stdout, stderr, code };
 }

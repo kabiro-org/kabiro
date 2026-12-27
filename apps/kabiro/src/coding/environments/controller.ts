@@ -61,13 +61,14 @@ export function createEnvironmentController(
       value: EnvironmentWriteInput,
     ): Promise<EnvironmentSettingsView> {
       const input = environmentWrite.parse(value);
+      const write = secrets.put ?? secrets.create;
+      if (!secrets.configured || !write)
+        throw new CommandError(
+          "unavailable",
+          "OpenBao is not configured. Ask a System Manager to connect the secret store.",
+        );
       const active = await database.db.transaction(async (tx) => {
         await projectAuthorityIn(tx, userID, projectID, true);
-        if (!secrets.configured)
-          throw new CommandError(
-            "unavailable",
-            "OpenBao is not configured. Ask a System Manager to connect the secret store.",
-          );
         return current(tx, projectID, environment);
       });
       if (active.version !== input.version) throw new CommandError("conflict", CONFLICT);
@@ -83,24 +84,24 @@ export function createEnvironmentController(
           "A new variable needs a value. Existing values remain masked.",
         );
       }
-      const secretKey = `projects/${projectID}/${environment}/${crypto.randomUUID()}`;
-      await secrets.create(secretKey, { bundle }).catch(() => {
+      const manifest = environmentMetadata(bundle);
+      const nextVersion = input.version + 1;
+      const secretKey = `projects/${projectID}/${environment}/v${nextVersion}-${crypto.randomUUID().slice(0, 8)}`;
+      await write(secretKey, { bundle }).catch(() => {
         throw new CommandError(
           "unavailable",
           "Could not save environment values. Existing settings remain active.",
         );
       });
-      const manifest = environmentMetadata(bundle);
-      const nextVersion = input.version + 1;
-      const saved = await database.db.transaction(async (tx) => {
+      const entry = {
+        version: nextVersion,
+        manifest,
+        secretKey,
+        updatedBy: userID,
+        updatedAt: new Date().toISOString(),
+      };
+      await database.db.transaction(async (tx) => {
         await projectAuthorityIn(tx, userID, projectID, true);
-        const entry = {
-          version: nextVersion,
-          manifest,
-          secretKey,
-          updatedBy: userID,
-          updatedAt: new Date().toISOString(),
-        };
         const [hit] = await tx
           .update(project)
           .set({
@@ -113,18 +114,16 @@ export function createEnvironmentController(
             ),
           )
           .returning({ id: project.id });
-        if (hit)
-          await notifyInvalidation(tx, [
-            {
-              projectId: projectID,
-              scope: "environments",
-              resourceId: projectID,
-              audience: "shared",
-            },
-          ]);
-        return Boolean(hit);
+        if (!hit) throw new CommandError("conflict", CONFLICT);
+        await notifyInvalidation(tx, [
+          {
+            projectId: projectID,
+            scope: "environments",
+            resourceId: projectID,
+            audience: "shared",
+          },
+        ]);
       });
-      if (!saved) throw new CommandError("conflict", CONFLICT);
       return {
         ...manifest,
         environment,

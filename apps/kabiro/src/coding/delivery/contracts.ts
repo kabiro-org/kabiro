@@ -49,7 +49,6 @@ export type DeliveryView = {
 export type TicketDeliverySummary = {
   id: string;
   projectId: string;
-  approvedRequirementRevisionId?: string | undefined;
   branchName: string;
   baseSha: string;
   headSha?: string | undefined;

@@ -1,4 +1,5 @@
 import { createMemo, createSignal, createStore, untrack } from "solid-js";
+import type { ContextItem } from "#domain/conversation";
 import type { AgentMessage } from "../../agents/agent/contracts";
 import { createAsyncRead } from "../../app/realtime/reads";
 import { readSessionText, writeSessionText } from "../../planning/local-draft";
@@ -9,30 +10,33 @@ import { createSettingsAction } from "../../shared/settings-action";
 import type { PersonalCodingMessage, PersonalCodingTool, PersonalCodingView } from "./contracts";
 
 const VALID_TOOL_STATUSES = new Set(["pending", "streaming", "running", "completed", "error"]);
+const BUSY_ACTIONS = ["sending", "replying", "undoing", "discarding", "shipping"] as const;
+type BusyAction = "idle" | (typeof BUSY_ACTIONS)[number];
+
 export type PersonalThreadItem =
   | { kind: "message"; id: string; message: PersonalCodingMessage; grouped: boolean }
   | { kind: "reasoning"; id: string; text: string }
-  | {
-      kind: "activity-group";
-      id: string;
-      messages: AgentMessage[];
-      richTools: PersonalCodingTool[];
-    };
+  | { kind: "activity-group"; id: string; messages: AgentMessage[] };
 
-function toActivityMessage(
+export type CodingComposerMode = "build" | "plan";
+export type CodingReasoningLevel = "low" | "medium" | "high";
+export const toggleCodingMode = (mode: CodingComposerMode): CodingComposerMode =>
+  mode === "build" ? "plan" : "build";
+export const isCodingModeShortcut = (
+  e: Pick<KeyboardEvent, "key" | "shiftKey" | "altKey" | "ctrlKey" | "metaKey">,
+): boolean => e.key === "Tab" && e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey;
+
+const toActivityMessage = (
   msgId: string,
   index: number,
   createdAt: number | undefined,
   tool: PersonalCodingTool,
-): AgentMessage {
-  const detail =
-    tool.title && tool.filePath && tool.filePath !== tool.title
-      ? `${tool.title} · ${tool.filePath}`
-      : (tool.title ?? tool.filePath);
+): AgentMessage => {
+  const detail = [tool.title, tool.error || tool.output || tool.diff].filter(Boolean).join("\n\n");
   return {
     id: `${msgId}:tool:${index}`,
     role: "tool",
-    text: "",
+    text: tool.name,
     at: createdAt ?? 0,
     activity: {
       name: tool.name,
@@ -40,17 +44,18 @@ function toActivityMessage(
         ? (tool.status as NonNullable<AgentMessage["activity"]>["status"])
         : "completed",
       ...(detail ? { detail } : {}),
-      ...(tool.filePath ? { navigation: { path: tool.filePath } } : {}),
+      ...(tool.filePath
+        ? { navigation: { path: tool.filePath, ...(tool.diff ? { diff: tool.diff } : {}) } }
+        : {}),
     },
   };
-}
+};
 
 export function buildPersonalThreadItems(
   messages: readonly PersonalCodingMessage[],
 ): PersonalThreadItem[] {
   const items: PersonalThreadItem[] = [];
   let pendingTools: AgentMessage[] = [];
-  let pendingRich: PersonalCodingTool[] = [];
   let lastRole: PersonalCodingMessage["role"] | undefined;
   const flush = () => {
     if (!pendingTools[0]) return;
@@ -58,10 +63,8 @@ export function buildPersonalThreadItems(
       kind: "activity-group",
       id: `activity-group:${pendingTools[0].id}`,
       messages: pendingTools,
-      richTools: pendingRich,
     });
     pendingTools = [];
-    pendingRich = [];
   };
   for (const msg of messages) {
     if (msg.role === "user") {
@@ -74,10 +77,8 @@ export function buildPersonalThreadItems(
       flush();
       items.push({ kind: "reasoning", id: `${msg.id}:reasoning`, text: msg.reasoning });
     }
-    for (const [i, tool] of msg.tools.entries()) {
+    for (const [i, tool] of msg.tools.entries())
       pendingTools.push(toActivityMessage(msg.id, i, msg.createdAt, tool));
-      if (tool.output || tool.diff || tool.error) pendingRich.push(tool);
-    }
     if (msg.text.trim()) {
       const hadTools = pendingTools.length > 0;
       flush();
@@ -94,17 +95,6 @@ export function buildPersonalThreadItems(
   return items;
 }
 
-export type CodingComposerMode = "build" | "plan";
-export type CodingReasoningLevel = "low" | "medium" | "high";
-export type PastedCodingImage = { id: string; dataUrl: string; name?: string };
-export const toggleCodingMode = (mode: CodingComposerMode): CodingComposerMode =>
-  mode === "build" ? "plan" : "build";
-export const isCodingModeShortcut = (
-  e: Pick<KeyboardEvent, "key" | "shiftKey" | "altKey" | "ctrlKey" | "metaKey">,
-): boolean => e.key === "Tab" && e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey;
-
-const BUSY_ACTIONS = ["sending", "replying", "undoing", "discarding", "shipping"] as const;
-type BusyAction = "idle" | (typeof BUSY_ACTIONS)[number];
 type ScopeUi = {
   diffOpen: boolean;
   activeDiff: { path: string; diff: string } | null;
@@ -144,14 +134,7 @@ export function createPersonalCodingController(host: PersonalCodingHost, active:
   const [mode, setMode] = createSignal<CodingComposerMode>("build");
   const [reasoning, setReasoning] = createSignal<CodingReasoningLevel | undefined>(undefined);
   const draftStorageKey = () => `coding:workspace:${wsID() ?? "none"}`;
-  const [draft, setDraftRaw] = createSignal(readSessionText(untrack(draftStorageKey)));
-  createChangeEffect(
-    draftStorageKey,
-    (key) => {
-      setDraftRaw(readSessionText(key));
-    },
-    { defer: true },
-  );
+  const [draft, setDraftRaw] = createSignal(() => readSessionText(draftStorageKey()));
   const setDraft = (next: string) => {
     setDraftRaw(next);
     writeSessionText(untrack(draftStorageKey), next);
@@ -159,11 +142,6 @@ export function createPersonalCodingController(host: PersonalCodingHost, active:
   const cmd = createSettingsAction({ scope: scopeKey, fallbackError: "" });
   const busyAction = (): BusyAction => BUSY_ACTIONS.find((k) => cmd.pending(k)) ?? "idle";
 
-  let [wakeCount, lastWakeProj, lastWokenWs] = [
-    0,
-    untrack(projectID),
-    undefined as string | undefined,
-  ];
   const viewQuery = createAsyncRead<PersonalCodingView, { workspaceID: string }>({
     scope: () => {
       const workspaceID = wsID();
@@ -185,19 +163,24 @@ export function createPersonalCodingController(host: PersonalCodingHost, active:
     fallbackError: "",
     formatError: (cause) =>
       plainErrorMessage(cause instanceof Error ? cause.message : String(cause)),
-    onSuccess: (next, sc) => {
+    onSuccess: (next) => {
       if (next.sessionId && !untrack(selectedSessionID)) setSelectedSessionID(next.sessionId);
       cmd.setError(next.lastError ?? "");
-      const pid = untrack(projectID);
-      if (pid !== lastWakeProj) [lastWakeProj, wakeCount, lastWokenWs] = [pid, 0, undefined];
-      if (!next.available && next.workspaceState === "stopped") {
-        if (wakeCount < 1 && sc.workspaceID !== lastWokenWs) {
-          [lastWokenWs, wakeCount] = [sc.workspaceID, wakeCount + 1];
-          host.onWakeWorkspace?.();
-        }
-      } else lastWokenWs = undefined;
     },
   });
+
+  createChangeEffect(
+    () => {
+      const v = viewQuery.data();
+      const ws = wsID();
+      return ws && v && !v.available && v.workspaceState === "stopped"
+        ? `${projectID() ?? ""}:${ws}`
+        : undefined;
+    },
+    (key) => {
+      if (key) host.onWakeWorkspace?.();
+    },
+  );
 
   const view = viewQuery.data;
   const error = () => cmd.error() || viewQuery.error();
@@ -224,6 +207,11 @@ export function createPersonalCodingController(host: PersonalCodingHost, active:
     if (!res.ok) onFail?.();
     return res.ok;
   }
+  const runView = (
+    fn: (ws: string) => Promise<PersonalCodingView>,
+    busy?: Exclude<BusyAction, "idle">,
+    onFail?: () => void,
+  ) => exec(async (ws) => applyView(await fn(ws)), busy, onFail);
 
   return {
     view,
@@ -266,69 +254,50 @@ export function createPersonalCodingController(host: PersonalCodingHost, active:
         mode: CodingComposerMode;
         reasoning?: CodingReasoningLevel | undefined;
         files?: string[] | undefined;
+        contextItems?: readonly ContextItem[] | undefined;
         images?: Array<{ dataUrl: string; name?: string }> | undefined;
         delivery?: "steer" | "queue" | undefined;
       },
       onFail?: () => void,
     ) =>
-      exec(
-        async (ws) => {
+      runView(
+        (ws) => {
           patchUi({ shippedResult: null });
-          applyView(
-            await rpc.sendPersonalCodingPrompt({
-              id: ws,
-              input: {
-                text: item.text,
-                mode: item.mode,
-                ...sessionOpts(),
-                ...(item.reasoning ? { reasoning: item.reasoning } : {}),
-                ...(item.files?.length ? { files: item.files } : {}),
-                ...(item.images?.length ? { images: item.images } : {}),
-                ...(item.delivery ? { delivery: item.delivery } : {}),
-              },
-            }),
-          );
+          return rpc.sendPersonalCodingPrompt({
+            id: ws,
+            input: {
+              text: item.text,
+              mode: item.mode,
+              ...sessionOpts(),
+              ...(item.reasoning ? { reasoning: item.reasoning } : {}),
+              ...(item.files?.length ? { files: item.files } : {}),
+              ...(item.contextItems?.length ? { contextItems: [...item.contextItems] } : {}),
+              ...(item.images?.length ? { images: item.images } : {}),
+              ...(item.delivery ? { delivery: item.delivery } : {}),
+            },
+          });
         },
         "sending",
         onFail,
       ),
     revertToMessage: (messageId: string) =>
-      exec(async (ws) => {
+      runView((ws) => {
         patchUi({ activeDiff: null, shippedResult: null });
-        applyView(
-          await rpc.revertPersonalCoding({
-            id: ws,
-            input: { ...sessionOpts(), messageId },
-          }),
-        );
+        return rpc.revertPersonalCoding({ id: ws, input: { ...sessionOpts(), messageId } });
       }, "undoing"),
     renameSession: (sessionId: string, title: string) =>
-      exec(async (ws) => {
-        applyView(
-          await rpc.renamePersonalCodingSession({
-            id: ws,
-            input: { sessionId, title },
-          }),
-        );
-      }),
+      runView((ws) => rpc.renamePersonalCodingSession({ id: ws, input: { sessionId, title } })),
     deleteSession: (sessionId: string) =>
       exec(async (ws) => {
-        const next = await rpc.deletePersonalCodingSession({
-          id: ws,
-          input: { sessionId },
-        });
+        const next = await rpc.deletePersonalCodingSession({ id: ws, input: { sessionId } });
         setSelectedSessionID(next.sessionId ?? undefined);
         applyView(next);
       }),
     compactSession: () =>
-      exec(async (ws) => {
-        applyView(
-          await rpc.compactPersonalCodingSession({
-            workspaceId: ws,
-            options: sessionOpts(),
-          }),
-        );
-      }, "sending"),
+      runView(
+        (ws) => rpc.compactPersonalCodingSession({ workspaceId: ws, options: sessionOpts() }),
+        "sending",
+      ),
     newSession: () =>
       exec(async (ws) => {
         patchUi({ shippedResult: null });
@@ -340,8 +309,7 @@ export function createPersonalCodingController(host: PersonalCodingHost, active:
       exec(async (ws) =>
         viewQuery.mutate(await rpc.stopPersonalCoding({ workspaceId: ws, options: sessionOpts() })),
       ),
-    submitForm: (run: (ws: string) => Promise<PersonalCodingView>) =>
-      exec(async (ws) => applyView(await run(ws)), "replying"),
+    submitForm: (run: (ws: string) => Promise<PersonalCodingView>) => runView(run, "replying"),
     undoLast: () =>
       exec(async (ws) => {
         viewQuery.mutate(await rpc.undoPersonalCoding({ workspaceId: ws, options: sessionOpts() }));

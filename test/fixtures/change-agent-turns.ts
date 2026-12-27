@@ -1,11 +1,12 @@
 import { expect } from "bun:test";
 import type { createDatabase, DbExecutor } from "#db/client";
-import { libraryChoice } from "#db/schema";
+import { libraryChoice, libraryItem } from "#db/schema";
 import { canonicalRequirementContent } from "#domain/requirement";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import { createAgentController } from "../../apps/kabiro/src/agents/agent/controller";
 import { changeOutcomeScope } from "../../apps/kabiro/src/agents/agent/turn-observation";
 import { createSkillController } from "../../apps/kabiro/src/agents/skills/controller";
+import { starterSkills } from "../../apps/kabiro/src/agents/skills/starters";
 import { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
 import upstream from "../../upstream.json";
 import { applyEnv, openOwnedDatabase, seedTicketWorkspace, uid } from "./integration-helpers";
@@ -19,20 +20,38 @@ export async function disableStarterSkillsIn(
   projectID: string,
   database: ReturnType<typeof createDatabase>,
 ) {
-  const rows = (await createSkillController(database).getLibraryIn(db, userID, projectID)).choices
-    .filter((i) => i.scope === "system" && i.state === "enable")
-    .map((c) => ({
-      id: crypto.randomUUID(),
-      itemId: c.libraryId,
-      scope: "project" as const,
-      projectId: projectID,
-      userId: null,
-      role: c.role,
-      state: "disable" as const,
-      version: 1,
-      createdBy: userID,
+  const choices = (
+    await createSkillController(database).getLibraryIn(db, userID, projectID)
+  ).choices.filter((i) => i.scope === "system" && i.state === "enable");
+  if (!choices.length) return;
+  const ids = new Set(choices.map((c) => c.libraryId));
+  const items = starterSkills
+    .filter((s) => ids.has(s.id))
+    .map((s) => ({
+      id: s.id,
+      kind: "skill" as const,
+      scope: "system" as const,
+      latestRevision: 1,
+      currentContent: s.content,
+      currentCreatedBy: userID,
     }));
-  if (rows.length) await db.insert(libraryChoice).values(rows).onConflictDoNothing();
+  if (items.length) await db.insert(libraryItem).values(items).onConflictDoNothing();
+  await db
+    .insert(libraryChoice)
+    .values(
+      choices.map((c) => ({
+        id: crypto.randomUUID(),
+        itemId: c.libraryId,
+        scope: "project" as const,
+        projectId: projectID,
+        userId: null,
+        role: c.role,
+        state: "disable" as const,
+        version: 1,
+        createdBy: userID,
+      })),
+    )
+    .onConflictDoNothing();
 }
 
 type PromptBody = {
@@ -63,14 +82,13 @@ export async function fixture(
     withAdmin: Boolean(ownedDb),
   }).catch(async (cause: unknown) => {
     try {
-      if (ownedDb) await ownedDb.dispose();
+      await ownedDb?.dispose();
     } finally {
       restoreEnvironment();
     }
     throw cause;
   });
-  const { userID, projectID, ticketID, revisionID, changeID, workspaceID, attemptID, sessionID } =
-    seeded;
+  const { userID, projectID, changeID, sessionID } = seeded;
   const suffix = projectID.replaceAll("-", "").slice(0, 12);
   if (ownedDb)
     await database.db.transaction((tx) => disableStarterSkillsIn(tx, userID, projectID, database));
@@ -93,9 +111,9 @@ export async function fixture(
     new Set<string>(),
   ];
   let installedSkills: string[] = [];
-  const nativeInstructions = new Map<string, unknown>();
-  const nativeSessions = new Set([sessionID]);
+  const [nativeInstructions, nativeSessions] = [new Map<string, unknown>(), new Set([sessionID])];
   const hub = new RuntimeHub(async () => {});
+  const json = (data: unknown) => Response.json({ data });
   const noContent = () => new Response(null, { status: 204 });
   const sse = (event: unknown) =>
     new Response(`data: ${JSON.stringify(event)}\n\n`, {
@@ -114,36 +132,38 @@ export async function fixture(
     },
   });
 
-  hub.connected = () => true;
-  hub.use = () => true;
-  hub.request = async (_attempt, _channel, request) => {
-    const path = new URL(request.url).pathname;
-    if (path === "/api/info") return Response.json({ version: upstream.openCode.version });
-    if (path === "/api/model")
-      return Response.json({ data: [{ providerID: "kabiro", id: buildModelID }] });
-    if (path === "/api/location")
-      return Response.json({
+  const staticRoutes: Record<string, () => Response> = {
+    "/api/info": () => Response.json({ version: upstream.openCode.version }),
+    "/api/model": () => json([{ providerID: "kabiro", id: buildModelID }]),
+    "/api/location": () =>
+      Response.json({
         directory: "/workspace/project",
         project: {
           id: "owned-controlled-project",
           directory: "/workspace/project",
           canonical: "/workspace/project",
         },
-      });
-    if (path === "/api/skill")
-      return Response.json({
-        data: installedSkills.map((id) => ({
+      }),
+    "/api/skill": () =>
+      json(
+        installedSkills.map((id) => ({
           id,
           name: id,
           path: `/opt/kabiro/admitted-skills/${id}/SKILL.md`,
           content: "",
         })),
-      });
+      ),
+    "/api/event": () => sse({ id: `evt_${uid()}`, type: "server.connected", data: {} }),
+  };
+
+  hub.connected = () => true;
+  hub.use = () => true;
+  hub.request = async (_attempt, _channel, request) => {
+    const path = new URL(request.url).pathname;
+    if (staticRoutes[path]) return staticRoutes[path]();
     if (path.includes("/instructions/entries")) {
       if (request.method === "GET")
-        return Response.json({
-          data: [...nativeInstructions].map(([key, value]) => ({ key, value })),
-        });
+        return json([...nativeInstructions].map(([key, value]) => ({ key, value })));
       const key = decodeURIComponent(path.slice(path.lastIndexOf("/") + 1));
       if (request.method === "PUT")
         nativeInstructions.set(key, ((await request.json()) as { value: unknown }).value);
@@ -155,15 +175,13 @@ export async function fixture(
       path.endsWith("/agent")
     )
       return noContent();
-    if (path === "/api/event")
-      return sse({ id: `evt_${uid()}`, type: "server.connected", data: {} });
     if (path.endsWith("/log"))
       return sse({ type: "log.synced", aggregateID: path.split("/").at(-2), seq: 1 });
     if (path === "/api/session") {
       if (request.method !== "POST") return Response.json({ data: [], cursor: {} });
       const body = await request.json();
       nativeSessions.add(body.id);
-      return Response.json({ data: body });
+      return json(body);
     }
     if (path.endsWith("/interrupt")) {
       interruptRequests++;
@@ -176,7 +194,7 @@ export async function fixture(
       requested.resolve();
       await release.promise;
       if (loseResponse) throw new Error("Injected response loss after acceptance");
-      return Response.json({ data: inboxEntry(body, path) });
+      return json(inboxEntry(body, path));
     }
     if (request.method === "DELETE" && path.includes("/inbox/")) {
       cancelledInputs.add(
@@ -186,49 +204,43 @@ export async function fixture(
     }
     if (path.endsWith("/inbox")) {
       const body = payloads.length > payloadStart ? payloads.at(-1) : undefined;
-      return Response.json({
-        data: !finished && body && !cancelledInputs.has(body.id) ? [inboxEntry(body, path)] : [],
-      });
+      return json(
+        !finished && body && !cancelledInputs.has(body.id) ? [inboxEntry(body, path)] : [],
+      );
     }
     const nativeID = path.match(/^\/api\/session\/([^/]+)$/)?.[1];
     if (nativeID && nativeSessions.has(nativeID))
       return request.method === "PATCH"
         ? noContent()
-        : Response.json({
-            data: {
-              id: nativeID,
-              location: { directory: "/workspace/project" },
-              model: { providerID: "kabiro", id: buildModelID },
-            },
+        : json({
+            id: nativeID,
+            location: { directory: "/workspace/project" },
+            model: { providerID: "kabiro", id: buildModelID },
           });
-    if (path.endsWith("/active")) return Response.json({ data: {} });
+    if (path.endsWith("/active")) return json({});
     if (path.endsWith("/message")) {
       if (!finished)
-        return Response.json({
-          data: [
-            {
-              id: `msg_owned_boundary_${suffix}`,
-              type: "agent-selected",
-              agent: "build",
-              time: { created: 0 },
-            },
-          ],
-        });
-      const prompt = payloads.at(-1);
-      return Response.json({
-        data: [
+        return json([
           {
-            id: `${prompt?.id}_assistant`,
-            type: "assistant",
-            time: { created: 2, completed: 3 },
-            finish: "stop",
-            content: [{ type: "text", text: completionText }],
+            id: `msg_owned_boundary_${suffix}`,
+            type: "agent-selected",
+            agent: "build",
+            time: { created: 0 },
           },
-          { id: prompt?.id, type: "user", time: { created: 1 }, text: prompt?.text },
-        ],
-      });
+        ]);
+      const prompt = payloads.at(-1);
+      return json([
+        {
+          id: `${prompt?.id}_assistant`,
+          type: "assistant",
+          time: { created: 2, completed: 3 },
+          finish: "stop",
+          content: [{ type: "text", text: completionText }],
+        },
+        { id: prompt?.id, type: "user", time: { created: 1 }, text: prompt?.text },
+      ]);
     }
-    return Response.json({ data: [] });
+    return json([]);
   };
   hub.parentOperation = async (_attempt, operation) => {
     const { operationId: operationID, action } = operation;
@@ -258,15 +270,7 @@ export async function fixture(
     return active;
   };
   return {
-    database,
-    userID,
-    projectID,
-    ticketID,
-    revisionID,
-    changeID,
-    attemptID,
-    workspaceID,
-    sessionID,
+    ...seeded,
     controller,
     payloads,
     hub,
@@ -302,7 +306,7 @@ export async function fixture(
           summary: null as string | null,
         };
       const last = activeRuns.lastOutcome(changeOutcomeScope(changeID));
-      return last && last.commandId === commandID
+      return last?.commandId === commandID
         ? { id: last.id, state: last.state, summary: last.summary ?? null }
         : undefined;
     },
@@ -316,7 +320,7 @@ export async function fixture(
       } finally {
         activeRuns.clearProject(projectID);
         try {
-          if (ownedDb) await ownedDb.dispose();
+          await ownedDb?.dispose();
         } finally {
           restoreEnvironment();
         }

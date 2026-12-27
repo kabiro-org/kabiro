@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import { asc, eq } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
+import { notifyInvalidation } from "#db/invalidation";
 import { project as projectTable } from "#db/schema";
 import type { createForgejoClient } from "#forge/forge";
 import { timingSafeEqualString } from "../../agents/active-runs";
@@ -11,7 +12,6 @@ import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import { createKeyedQueue } from "../../shared/singleflight";
 import { kabiroForgeSource } from "./forge-source";
-import { mutateProjectKnowledgeState } from "./repository-source";
 
 type Forge = Pick<
   ReturnType<typeof createForgejoClient>,
@@ -62,11 +62,30 @@ export function createWikiSourceUpdates(options: {
 
   async function project(projectID: string) {
     const [row] = await db
-      .select({ url: projectTable.repositoryUrl, branch: projectTable.defaultBranch })
+      .select({
+        url: projectTable.repositoryUrl,
+        branch: projectTable.defaultBranch,
+        hookState: projectTable.wikiHookState,
+        hookUrl: projectTable.wikiHookUrl,
+        hookId: projectTable.wikiHookId,
+      })
       .from(projectTable)
       .where(eq(projectTable.id, projectID));
     if (!row) throw new CommandError("not-found", "Project not found");
     return { ...row, repository: kabiroForgeSource(row.url) };
+  }
+
+  async function saveHookState(
+    projectID: string,
+    state: "ready" | "failed",
+    targetUrl: string,
+    hookId: number | null,
+  ) {
+    await db
+      .update(projectTable)
+      .set({ wikiHookState: state, wikiHookUrl: targetUrl, wikiHookId: hookId })
+      .where(eq(projectTable.id, projectID));
+    await notifyInvalidation(db, { projectId: projectID, scope: "knowledge" });
   }
 
   async function ensure(projectID: string) {
@@ -104,27 +123,10 @@ export function createWikiSourceUpdates(options: {
             branchFilter,
             desiredEvents,
           );
-      await mutateProjectKnowledgeState(options.database, projectID, (state) => {
-        const prev = state.sourceUpdate;
-        return prev?.state === "ready" && prev.targetUrl === target && prev.hookId === hookId
-          ? { skip: true, result: undefined }
-          : {
-              state: { ...state, sourceUpdate: { state: "ready", targetUrl: target, hookId } },
-              result: undefined,
-            };
-      });
+      if (cur.hookState !== "ready" || cur.hookUrl !== target || cur.hookId !== hookId)
+        await saveHookState(projectID, "ready", target, hookId);
     } catch {
-      await mutateProjectKnowledgeState(options.database, projectID, (state) => ({
-        state: {
-          ...state,
-          sourceUpdate: {
-            state: "failed",
-            targetUrl: target,
-            hookId: state.sourceUpdate?.hookId ?? null,
-          },
-        },
-        result: undefined,
-      }));
+      await saveHookState(projectID, "failed", target, cur.hookId ?? null);
     }
   }
 

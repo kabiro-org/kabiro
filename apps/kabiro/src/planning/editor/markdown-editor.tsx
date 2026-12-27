@@ -97,29 +97,29 @@ export function DocumentEditor(props: DocumentEditorProps) {
     (props.surfaceClass ? ` ${props.surfaceClass}` : "");
 
   createChangeEffect(
-    () => [editor(), props.value, isEditable(), label(), field(), props.placeholder] as const,
-    ([ed, value, editable, curLabel, curField, placeholder], prev) => {
+    () => [editor(), props.value] as const,
+    ([ed, value]) => {
+      if (!ed || value === publishedValue) return;
+      publishedValue = value;
+      syncEditorMarkdown(ed, value, host);
+    },
+  );
+  createChangeEffect(
+    () => [editor(), isEditable()] as const,
+    ([ed, editable]) => {
       if (!ed) return;
-      if ((!prev || prev[0] !== ed || prev[1] !== value) && value !== publishedValue) {
-        publishedValue = value;
-        syncEditorMarkdown(ed, value, host);
-      }
-      if (!prev || prev[0] !== ed || prev[2] !== editable) {
-        ed.setEditable(editable, false);
-        ed.view.dom.setAttribute("aria-readonly", editable ? "false" : "true");
-        ed.view.dom.classList.toggle("inline-editor-surface", editable);
-      }
-      if (
-        !prev ||
-        prev[0] !== ed ||
-        prev[3] !== curLabel ||
-        prev[4] !== curField ||
-        prev[5] !== placeholder
-      ) {
-        ed.view.dom.setAttribute("aria-label", curLabel);
-        ed.view.dom.dataset["field"] = curField;
-        ed.view.dom.dataset["placeholder"] = placeholder ?? "";
-      }
+      ed.setEditable(editable, false);
+      ed.view.dom.setAttribute("aria-readonly", editable ? "false" : "true");
+      ed.view.dom.classList.toggle("inline-editor-surface", editable);
+    },
+  );
+  createChangeEffect(
+    () => [editor(), label(), field(), props.placeholder] as const,
+    ([ed, curLabel, curField, placeholder]) => {
+      if (!ed) return;
+      ed.view.dom.setAttribute("aria-label", curLabel);
+      ed.view.dom.dataset["field"] = curField;
+      ed.view.dom.dataset["placeholder"] = placeholder ?? "";
     },
   );
 

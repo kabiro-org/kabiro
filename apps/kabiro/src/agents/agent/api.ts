@@ -1,8 +1,5 @@
 export type { createAgentController } from "./controller";
-export {
-  extractOpenCodeMessageContent,
-  type RawOpenCodeMessage,
-} from "./message-projection";
+export { projectOpenCodeSessionPage } from "./message-projection";
 export {
   createAttemptOpenCodeClient,
   createOpenCodeClient,

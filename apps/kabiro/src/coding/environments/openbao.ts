@@ -5,20 +5,11 @@ import {
   type TypedOpenBaoStore,
 } from "../../platform/secrets/openbao";
 
-export type StoredEnvironment = {
-  fingerprint?: string | undefined;
-  bundle: EnvironmentBundle;
-};
-export type EnvironmentSecrets = Pick<
-  TypedOpenBaoStore<StoredEnvironment>,
-  "configured" | "read" | "create"
-> & { renew?(): Promise<void> };
+export type StoredEnvironment = { bundle: EnvironmentBundle };
+export type EnvironmentSecrets = Pick<TypedOpenBaoStore<StoredEnvironment>, "configured" | "read"> &
+  Partial<Pick<TypedOpenBaoStore<StoredEnvironment>, "put" | "create" | "renew">>;
 
 export const createOpenBaoEnvironmentSecrets = (input?: OpenBaoOptions): EnvironmentSecrets =>
-  createTypedOpenBaoStore<StoredEnvironment>((key) => {
-    if (!/^projects\/[0-9a-f-]{36}\/(development|main-preview)\/[0-9a-f-]{36}$/.test(key))
-      throw new Error("Invalid environment secret identity");
-    return key;
-  }, input);
+  createTypedOpenBaoStore<StoredEnvironment>(undefined, input);
 
 export const emptyEnvironment: EnvironmentBundle = { variables: [] };

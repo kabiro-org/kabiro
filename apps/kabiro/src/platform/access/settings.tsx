@@ -1,11 +1,9 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
-import { type TranslationKey, t } from "../../app/i18n/client";
+import { t } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
 import { Checkbox } from "../../app/ui/checkbox";
-import { Icon } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
-import { Menu, MenuContent, MenuItem, MenuItemIcon, MenuTrigger } from "../../app/ui/menu";
 import { ChoiceSelect } from "../../app/ui/select";
 import {
   SettingsCard,
@@ -32,31 +30,6 @@ const roleOptions = () => [
 const FORM_CLS = "grid gap-3! rounded-sm border border-line-subtle bg-subpane p-4 min-w-0";
 const ROW_CLS =
   "flex items-center flex-wrap gap-y-2 gap-x-3 py-3 px-2 transition-colors duration-[var(--duration-fast)] ease-standard hover:bg-row-hover";
-const ACCOUNT_FIELDS: ReadonlyArray<
-  readonly [
-    string,
-    string,
-    TranslationKey,
-    "text" | "email" | "password",
-    number,
-    string,
-    number?,
-    TranslationKey?,
-  ]
-> = [
-  ["account-name", "name", "common.name", "text", 200, "name"],
-  ["account-email", "email", "common.email", "email", 320, "email"],
-  [
-    "account-password",
-    "password",
-    "settingsCore.accessInitialPasswordLabel",
-    "password",
-    128,
-    "new-password",
-    12,
-    "settingsCore.accessInitialPasswordHint",
-  ],
-];
 
 const Person = (p: { name: string; email: string }) => (
   <div class="flex-1 min-w-0 max-[480px]:basis-full">
@@ -81,7 +54,6 @@ function AccountRow(p: {
         ? t("settingsCore.accessProtectedEmergencyAdmin")
         : undefined;
   const locked = () => !p.user.disabled && Boolean(reason());
-  const label = () => t("settingsCore.accessActionsFor", { name: p.user.name });
 
   return (
     <li class={ROW_CLS}>
@@ -98,48 +70,28 @@ function AccountRow(p: {
       <Show
         when={p.pending}
         fallback={
-          <div class="relative ml-auto">
-            <Menu>
-              <MenuTrigger
-                class="bare-icon size-8 p-1! pointer-coarse:size-11"
-                aria-label={label()}
-              >
-                <Icon name="more" />
-              </MenuTrigger>
-              <MenuContent
-                class="w-[min(17rem,calc(100vw-var(--space-12)))] gap-1"
-                align="end"
-                aria-label={label()}
-              >
-                <MenuItem value="sessions" disabled={p.busy} onSelect={() => p.onStart("sessions")}>
-                  <MenuItemIcon>
-                    <Icon name="close" />
-                  </MenuItemIcon>
-                  <span>{t("settingsCore.accessEndBrowserSessions")}</span>
-                </MenuItem>
-                <MenuItem
-                  value="toggle-enabled"
-                  disabled={p.busy || locked()}
-                  onSelect={() =>
-                    p.user.disabled ? p.onRun("access", false) : p.onStart("disable")
-                  }
-                >
-                  <MenuItemIcon>
-                    <Icon name={p.user.disabled ? "check" : "stop"} />
-                  </MenuItemIcon>
-                  <span>
-                    {t(
-                      p.user.disabled
-                        ? "settingsCore.accessEnableAccount"
-                        : "settingsCore.accessDisableAccount",
-                    )}
-                  </span>
-                </MenuItem>
-                <Show when={locked()}>
-                  <small class="px-3 pt-0 pb-2 text-ink-muted text-xs">{reason()}</small>
-                </Show>
-              </MenuContent>
-            </Menu>
+          <div class="ml-auto flex flex-wrap items-center gap-1.5">
+            <Button
+              variant="quiet"
+              size="md"
+              disabled={p.busy}
+              onClick={() => p.onStart("sessions")}
+            >
+              {t("settingsCore.accessEndBrowserSessions")}
+            </Button>
+            <Button
+              variant="quiet"
+              size="md"
+              disabled={p.busy || locked()}
+              title={locked() ? reason() : undefined}
+              onClick={() => (p.user.disabled ? p.onRun("access", false) : p.onStart("disable"))}
+            >
+              {t(
+                p.user.disabled
+                  ? "settingsCore.accessEnableAccount"
+                  : "settingsCore.accessDisableAccount",
+              )}
+            </Button>
           </div>
         }
       >
@@ -241,30 +193,6 @@ export function AccessSettings(props: {
       );
     });
 
-  const renderField = ([
-    id,
-    name,
-    labelKey,
-    type,
-    maxlength,
-    autocomplete,
-    minlength,
-    hintKey,
-  ]: (typeof ACCOUNT_FIELDS)[number]) => (
-    <SettingsField for={id} label={t(labelKey)} hint={hintKey ? t(hintKey) : undefined}>
-      <Input
-        id={id}
-        name={name}
-        type={type}
-        required
-        minlength={minlength}
-        maxlength={maxlength}
-        autocomplete={autocomplete}
-        disabled={busy()}
-      />
-    </SettingsField>
-  );
-
   const members = () => query.data()?.members ?? [];
   const users = () => query.data()?.users ?? [];
   const companySignIn = () => query.data()?.companySignIn ?? false;
@@ -317,9 +245,45 @@ export function AccessSettings(props: {
               }
             >
               <div class="grid grid-cols-2 gap-3 max-[640px]:grid-cols-1">
-                {ACCOUNT_FIELDS.slice(0, 2).map(renderField)}
+                <SettingsField for="account-name" label={t("common.name")}>
+                  <Input
+                    id="account-name"
+                    name="name"
+                    type="text"
+                    required
+                    maxlength={200}
+                    autocomplete="name"
+                    disabled={busy()}
+                  />
+                </SettingsField>
+                <SettingsField for="account-email" label={t("common.email")}>
+                  <Input
+                    id="account-email"
+                    name="email"
+                    type="email"
+                    required
+                    maxlength={320}
+                    autocomplete="email"
+                    disabled={busy()}
+                  />
+                </SettingsField>
               </div>
-              {renderField(ACCOUNT_FIELDS[2] as (typeof ACCOUNT_FIELDS)[number])}
+              <SettingsField
+                for="account-password"
+                label={t("settingsCore.accessInitialPasswordLabel")}
+                hint={t("settingsCore.accessInitialPasswordHint")}
+              >
+                <Input
+                  id="account-password"
+                  name="password"
+                  type="password"
+                  required
+                  minlength={12}
+                  maxlength={128}
+                  autocomplete="new-password"
+                  disabled={busy()}
+                />
+              </SettingsField>
               <Show when={error()}>
                 <p role="alert" class="m-0 text-sm text-danger">
                   {error()}
@@ -446,10 +410,10 @@ export function AccessSettings(props: {
                 <li class={ROW_CLS}>
                   <Person name={member().name} email={member().email} />
                   <Show
-                    when={
-                      ui().kind === "remove-member" &&
-                      (ui() as { id: string }).id === member().userId
-                    }
+                    when={(() => {
+                      const s = ui();
+                      return s.kind === "remove-member" && s.id === member().userId;
+                    })()}
                     fallback={
                       <>
                         <ChoiceSelect

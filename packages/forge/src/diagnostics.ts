@@ -20,20 +20,11 @@ const mapStatus = (v: string): VerificationReceipt["status"] =>
       : "unknown";
 
 const sanitizeOutput = (text: string, credential: string) =>
-  redactSecrets(credential ? text.replaceAll(credential, "[redacted]") : text)
-    .replace(
-      // biome-ignore lint/suspicious/noControlCharactersInRegex: Strip native ANSI escape sequences and control chars.
-      /\u001b\[[0-?]*[ -/]*[@-~]|[\u0000-\u0008\u000b-\u001f\u007f]/g,
-      "",
-    )
-    .replace(
-      /-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/g,
-      "[redacted private key]",
-    )
-    .replace(
-      /(["']?[\w.-]+_(?:token|password|secret|api[_-]?key|credential)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi,
-      "$1[redacted]",
-    );
+  redactSecrets(credential ? text.replaceAll(credential, "[redacted]") : text).replace(
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: Strip native ANSI escape sequences and control chars.
+    /\u001b\[[0-?]*[ -/]*[@-~]|[\u0000-\u0008\u000b-\u001f\u007f]/g,
+    "",
+  );
 
 function tailUtf8(text: string, maxBytes: number) {
   const buf = Buffer.from(text);

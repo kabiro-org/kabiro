@@ -1,4 +1,3 @@
-import type { LanguageModel } from "@opencode/ai";
 import { z } from "zod";
 import { isStructuredOutputFailure } from "#domain/conversation";
 import {
@@ -90,12 +89,10 @@ export function repositoryMap(
   return {
     files: files.length,
     paths: paths.slice(0, 200),
-    ...(paths.length > 200 ? { truncated: true as const } : {}),
+    ...(paths.length > 200 && { truncated: true as const }),
     note: "Key files are preloaded in initialSources. Use readSource, listDirectory, and findFiles to explore deeper paths.",
   };
 }
-
-type RepositoryMap = ReturnType<typeof repositoryMap>;
 
 export function listDirectory(
   files: readonly InventoryFile[],
@@ -166,7 +163,7 @@ export type WikiGenerationInput = {
   inventory: Array<{ path: string; sha: string; size: number }>;
   changedPaths: string[];
   sources: SourceFile[];
-  repositoryMap?: RepositoryMap;
+  repositoryMap?: ReturnType<typeof repositoryMap>;
   contextBounds?: { softLimitBytes: number; hardLimitBytes: number };
   readFiles(paths: string[]): Promise<SourceFile[]>;
   publish?(output: WikiGenerationOutput): Promise<WikiPageSnapshot[]>;
@@ -174,16 +171,6 @@ export type WikiGenerationInput = {
   progress?(progress: WikiGenerationProgress): Promise<void>;
   usageSink?(callID: string): ModelUsageSink;
   signal: AbortSignal;
-};
-
-type AskRuntime = {
-  connection: ResolvedModelConnection;
-  modelId: string;
-  requests?: { remaining: number } | undefined;
-  contextBounds: { softLimitBytes: number; hardLimitBytes: number };
-  usageSink?: WikiGenerationInput["usageSink"];
-  signal: AbortSignal;
-  stats: { modelSteps: number; toolRounds: number; pausedMs: number };
 };
 
 const topicSchema = z.object({
@@ -197,13 +184,16 @@ const topicSchema = z.object({
 });
 const planSchema = z.object({ topics: z.array(topicSchema).max(8) });
 type Topic = z.infer<typeof topicSchema>;
-type WikiPlan = z.infer<typeof planSchema>;
 
-const isRetryable = (c: unknown) =>
-  isStructuredOutputFailure(c) ||
-  (c instanceof WikiGenerationError && ["plan", "quality", "evidence"].includes(c.code));
-const excerpt = (s: string, n: number) =>
-  s.trim().length <= n ? s.trim() : `${s.trim().slice(0, n)}…`;
+const hasCode = (c: unknown, codes: readonly WikiErrorCode[]) =>
+  c instanceof WikiGenerationError && codes.includes(c.code);
+const errorIssues = (c: unknown) =>
+  c instanceof WikiGenerationError ? c.issues : c instanceof Error ? [c.message] : undefined;
+const summaryOf = (slug: string, title: string, text: string) => ({
+  slug,
+  title,
+  excerpt: text.trim().length <= 600 ? text.trim() : `${text.trim().slice(0, 600)}…`,
+});
 
 function sliceSource(file: SourceFile, maxChars: number, startLine = 1) {
   if (startLine <= 1 && file.content.length <= maxChars) return file;
@@ -216,11 +206,26 @@ function sliceSource(file: SourceFile, maxChars: number, startLine = 1) {
   return {
     path: file.path,
     content: page.body,
-    ...(page.truncated
-      ? { truncated: true as const, nextStartLine: page.nextStartLine ?? undefined }
-      : {}),
-    ...(page.truncated || startLine > 1 ? { totalLines: page.totalLines } : {}),
+    ...(page.truncated && {
+      truncated: true as const,
+      nextStartLine: page.nextStartLine ?? undefined,
+    }),
+    ...((page.truncated || startLine > 1) && { totalLines: page.totalLines }),
   };
+}
+
+function sliceWithinBudget(
+  files: readonly SourceFile[],
+  maxPerFile: number,
+  totalBudget: number,
+  startLine = 1,
+) {
+  let rem = totalBudget;
+  return files.map((f) => {
+    const ex = sliceSource(f, Math.min(maxPerFile, rem), startLine);
+    rem = Math.max(0, rem - ex.content.length);
+    return ex;
+  });
 }
 
 function createWritingSchema(topic: Topic) {
@@ -228,27 +233,25 @@ function createWritingSchema(topic: Topic) {
   const content = z.object({ body, sources });
   return !topic.pageIDs.length
     ? z.object({ pages: z.array(content).length(1) })
-    : z
-        .object({
-          pages: z
-            .array(
-              content
-                .extend({ id: z.enum(topic.pageIDs as [string, ...string[]]), title })
-                .strict(),
-            )
-            .max(2),
-        })
-        .strict();
+    : z.strictObject({
+        pages: z
+          .array(
+            content.extend({ id: z.enum(topic.pageIDs as [string, ...string[]]), title }).strict(),
+          )
+          .max(2),
+      });
 }
 
 function validatePlan(
-  plan: WikiPlan,
+  plan: z.infer<typeof planSchema>,
   pages: readonly WikiPageSnapshot[],
   known: ReadonlySet<string>,
 ) {
   const active = pages.filter((p) => p.state === "active");
-  const activeIds = new Set(active.map((p) => p.id));
-  const activeSlugs = new Set(active.map((p) => p.slug));
+  const [activeIds, activeSlugs] = [
+    new Set(active.map((p) => p.id)),
+    new Set(active.map((p) => p.slug)),
+  ];
   const [slugs, ids] = [new Set<string>(), new Set<string>()];
   const fail = (msg: string): never => {
     throw new WikiGenerationError("plan", msg);
@@ -274,65 +277,57 @@ function validatePlan(
   }
 }
 
-function openSourceScope(
+function createSourceTools(
   inventory: WikiGenerationInput["inventory"],
-  known: ReadonlySet<string>,
   fetchFiles: WikiGenerationInput["readFiles"],
   signal: AbortSignal,
-  seed: SourceFile[] = [],
+  seed: readonly SourceFile[] = [],
 ) {
-  const read = new Map(seed.map((f) => [f.path, f]));
+  const cited = new Set(seed.map((f) => f.path));
   const readFiles = async (paths: string[]) => {
     signal.throwIfAborted();
-    const missing = [...new Set(paths)].filter((p) => !read.has(p));
-    if (missing.some((p) => !known.has(p))) throw new Error("Source unavailable");
-    for (const f of missing.length ? await fetchFiles(missing) : []) read.set(f.path, f);
-    return paths.map((p) => {
-      const f = read.get(p);
-      if (!f) throw new Error("Source unavailable");
-      return f;
-    });
+    const files = await fetchFiles(paths);
+    for (const f of files) cited.add(f.path);
+    return files;
   };
+  const tool = <T extends z.ZodType>(
+    description: string,
+    inputSchema: T,
+    run: (args: z.output<T>) => Promise<unknown> | unknown,
+  ): ModelToolDef => ({
+    description,
+    inputSchema,
+    execute: async (raw) => {
+      signal.throwIfAborted();
+      return run(inputSchema.parse(raw));
+    },
+  });
   return {
-    read,
+    cited,
     readFiles,
     tools: {
-      readSource: {
-        description: "Read source files.",
-        inputSchema: z.object({
+      readSource: tool(
+        "Read source files.",
+        z.object({
           paths: z.array(z.string().min(1).max(500)).min(1).max(8),
           startLine: z.number().int().min(1).max(1_000_000).optional(),
         }),
-        execute: async (raw) => {
-          const { paths, startLine } = raw as { paths: string[]; startLine?: number };
-          let budget = 24_000;
-          return (await readFiles(paths)).map((f) => {
-            const ex = sliceSource(f, Math.min(12_000, budget), startLine ?? 1);
-            budget = Math.max(0, budget - ex.content.length);
-            return ex;
-          });
-        },
-      },
-      listDirectory: {
-        description: "List one repository directory level.",
-        inputSchema: z.object({
+        async ({ paths, startLine }) =>
+          sliceWithinBudget(await readFiles(paths), 12_000, 24_000, startLine ?? 1),
+      ),
+      listDirectory: tool(
+        "List one repository directory level.",
+        z.object({
           path: z.string().max(500),
           offset: z.number().int().min(0).max(100_000).optional(),
         }),
-        execute: async (raw) => {
-          signal.throwIfAborted();
-          const { path, offset } = raw as { path: string; offset?: number };
-          return listDirectory(inventory, path, offset ?? 0);
-        },
-      },
-      findFiles: {
-        description: "Find source and documentation paths.",
-        inputSchema: z.object({ query: z.string().min(1).max(200) }),
-        execute: async (raw) => {
-          signal.throwIfAborted();
-          return findReadableCodePaths(inventory, (raw as { query: string }).query);
-        },
-      },
+        ({ path, offset }) => listDirectory(inventory, path, offset ?? 0),
+      ),
+      findFiles: tool(
+        "Find source and documentation paths.",
+        z.object({ query: z.string().min(1).max(200) }),
+        ({ query }) => findReadableCodePaths(inventory, query),
+      ),
     } satisfies Record<string, ModelToolDef>,
   };
 }
@@ -342,7 +337,7 @@ function validateTopicDraft(
   pages: readonly WikiPageSnapshot[],
   topic: Topic,
   isRoot: boolean,
-  readPaths: ReadonlyMap<string, SourceFile>,
+  cited: ReadonlySet<string>,
 ): WikiGenerationOutput {
   const output: WikiGenerationOutput = {
     pages: draftPages.map((p) => {
@@ -371,7 +366,7 @@ function validateTopicDraft(
   };
   const issues: string[] = [];
   try {
-    validateWikiGeneration(output, pages, new Set(readPaths.keys()));
+    validateWikiGeneration(output, pages, cited);
   } catch (cause) {
     issues.push(cause instanceof Error ? cause.message : "Invalid Wiki output");
   }
@@ -388,15 +383,69 @@ function validateTopicDraft(
   return output;
 }
 
-const retryDetail = (cause: unknown) =>
-  cause instanceof WikiGenerationError && cause.issues?.length
-    ? cause.issues.join(" ")
-    : cause instanceof Error
-      ? cause.message
-      : "Respect every declared bound.";
+type StageRuntime = {
+  connection: ResolvedModelConnection;
+  modelId: string;
+  maxInputBytes: number;
+  requests?: { remaining: number } | undefined;
+  usageSink?: WikiGenerationInput["usageSink"];
+  signal: AbortSignal;
+  stats: { modelSteps: number; toolRounds: number; pausedMs: number };
+};
+
+async function runStageAttempt<T extends z.ZodType>(
+  rt: StageRuntime,
+  cfg: {
+    model: ReturnType<typeof createNativeModel>;
+    system: string;
+    schema: T;
+    tools: Record<string, ModelToolDef>;
+    rounds: number;
+    maxOutputTokens: number;
+  },
+  payload: unknown,
+) {
+  const usage = createModelUsage(
+    rt.usageSink?.(crypto.randomUUID()),
+    rt.connection.provider ?? "openai",
+    rt.signal,
+  );
+  await usage.begin();
+  let failed = true;
+  try {
+    const res = await runModelLoop({
+      model: cfg.model,
+      system: cfg.system,
+      prompt: JSON.stringify(payload),
+      tools: cfg.tools,
+      outputSchema: cfg.schema,
+      maxSteps: cfg.rounds + 1,
+      maxOutputTokens: cfg.maxOutputTokens,
+      maxInputBytes: rt.maxInputBytes,
+      abortSignal: rt.signal,
+      onStepFinish: async (step) => {
+        rt.stats.modelSteps++;
+        if (step.toolCalls.some((c) => c.toolName !== "generate_object")) rt.stats.toolRounds++;
+        await usage.onStepFinish(step);
+      },
+      prepareStep: async () => {
+        rt.signal.throwIfAborted();
+        if (rt.requests) {
+          if (rt.requests.remaining <= 0) throw new ModelExecutionBoundError("requests");
+          rt.requests.remaining--;
+        }
+      },
+    });
+    rt.signal.throwIfAborted();
+    failed = false;
+    return cfg.schema.safeParse(res.object);
+  } finally {
+    await usage.finish(failed);
+  }
+}
 
 async function askStage<T extends z.ZodType>(
-  rt: AskRuntime,
+  rt: StageRuntime,
   role: "planner" | "writer",
   schema: T,
   prompt: Record<string, unknown>,
@@ -405,74 +454,41 @@ async function askStage<T extends z.ZodType>(
 ): Promise<z.output<T>> {
   const [rounds, maxOutputTokens, task] =
     role === "writer" ? [6, 12_000, WIKI_WRITER_TASK] : [8, 8_000, WIKI_PLANNER_TASK];
-  const model: LanguageModel = createNativeModel(rt.connection, rt.modelId);
-  const system = `${WIKI_INSTRUCTIONS}\n${task}\nYou have at most ${rounds} rounds of tool calls.`;
+  const cfg = {
+    model: createNativeModel(rt.connection, rt.modelId),
+    system: `${WIKI_INSTRUCTIONS}\n${task}\nYou have at most ${rounds} rounds of tool calls.`,
+    schema,
+    tools,
+    rounds,
+    maxOutputTokens,
+  };
   let firstCause: unknown;
-
   for (let attempt = 0; attempt < 2; attempt++) {
     rt.signal.throwIfAborted();
+    const detail = errorIssues(firstCause)?.join(" ") || "Respect every declared bound.";
     const payload =
-      attempt === 0
-        ? prompt
-        : { input: prompt, correction: `Previous attempt failed: ${retryDetail(firstCause)}` };
-    const usage = createModelUsage(
-      rt.usageSink?.(crypto.randomUUID()),
-      rt.connection.provider ?? "openai",
-      rt.signal,
-    );
-    await usage.begin();
-    let failed = true;
+      attempt === 0 ? prompt : { input: prompt, correction: `Previous attempt failed: ${detail}` };
     try {
-      const res = await runModelLoop({
-        model,
-        system,
-        prompt: JSON.stringify(payload),
-        tools,
-        outputSchema: schema,
-        maxSteps: rounds + 1,
-        maxOutputTokens,
-        maxInputBytes: rt.contextBounds.hardLimitBytes,
-        abortSignal: rt.signal,
-        onStepFinish: async (step) => {
-          rt.stats.modelSteps++;
-          if (step.toolCalls.some((c) => c.toolName !== "generate_object")) rt.stats.toolRounds++;
-          await usage.onStepFinish(step);
-        },
-        prepareStep: async () => {
-          rt.signal.throwIfAborted();
-          if (rt.requests) {
-            if (rt.requests.remaining <= 0) throw new ModelExecutionBoundError("requests");
-            rt.requests.remaining--;
-          }
-        },
-      });
-      rt.signal.throwIfAborted();
-      failed = false;
-      const checked = schema.safeParse(res.object);
+      const checked = await runStageAttempt(rt, cfg, payload);
       if (checked.success) {
         validate?.(checked.data);
         return checked.data;
       }
       firstCause ??= checked.error;
     } catch (err) {
-      if (!isStructuredOutputFailure(err) && (attempt > 0 || !isRetryable(err))) throw err;
+      const retryable =
+        isStructuredOutputFailure(err) || hasCode(err, ["plan", "quality", "evidence"]);
+      if (!isStructuredOutputFailure(err) && (attempt > 0 || !retryable)) throw err;
       if (attempt === 0) firstCause = err;
-    } finally {
-      await usage.finish(failed);
     }
   }
-  const firstIssues =
-    firstCause instanceof WikiGenerationError
-      ? firstCause.issues
-      : firstCause instanceof Error
-        ? [firstCause.message]
-        : undefined;
+  const issues = errorIssues(firstCause);
   throw new WikiGenerationError(
     "structured",
-    firstIssues?.length
-      ? `Structured output validation failed for the Wiki result: ${firstIssues.join("; ")}`
+    issues?.length
+      ? `Structured output validation failed for the Wiki result: ${issues.join("; ")}`
       : "Structured output validation failed for the Wiki result",
-    firstIssues,
+    issues,
   );
 }
 
@@ -505,16 +521,11 @@ export async function generateWiki(input: WikiGenerationInput): Promise<WikiGene
   ]);
   const emptyWiki = !pages.some((p) => p.state === "active");
   const known = new Set(input.inventory.map((f) => f.path));
-  const openScope = (seed?: SourceFile[]) =>
-    openSourceScope(input.inventory, known, input.readFiles, signal, seed);
-  const rt: AskRuntime = {
+  const rt: StageRuntime = {
     connection: input.connection ?? installationPlanningConnection(),
     modelId: input.modelId,
+    maxInputBytes: input.contextBounds?.hardLimitBytes ?? WIKI_MAX_INPUT_BYTES,
     requests: input.providerRequests,
-    contextBounds: input.contextBounds ?? {
-      softLimitBytes: WIKI_MAX_INPUT_BYTES / 2,
-      hardLimitBytes: WIKI_MAX_INPUT_BYTES,
-    },
     usageSink: input.usageSink,
     signal,
     stats,
@@ -529,13 +540,11 @@ export async function generateWiki(input: WikiGenerationInput): Promise<WikiGene
         project: input.name,
         repository,
         changedPaths: input.changedPaths.slice(0, 200),
-        ...(input.changedPaths.length > 200
-          ? { changedPathsTotal: input.changedPaths.length }
-          : {}),
+        ...(input.changedPaths.length > 200 && { changedPathsTotal: input.changedPaths.length }),
         currentPages: pages,
         initialSources: input.sources.map((f) => sliceSource(f, 6_000)),
       },
-      openScope(input.sources).tools,
+      createSourceTools(input.inventory, input.readFiles, signal, input.sources).tools,
       (c) => validatePlan(c, pages, known),
     );
     const overview = plan.topics[0];
@@ -564,22 +573,14 @@ export async function generateWiki(input: WikiGenerationInput): Promise<WikiGene
       }
       report({ currentTopic: topic.title });
       try {
-        const sources = openScope();
-        await sources.readFiles(topic.paths);
-        let rem = 60_000;
-        const promptSources = [...sources.read.values()].map((f) => {
-          const ex = sliceSource(f, Math.min(8_000, rem));
-          rem = Math.max(0, rem - ex.content.length);
-          return ex;
-        });
+        const scope = createSourceTools(input.inventory, input.readFiles, signal);
+        const seedFiles = await scope.readFiles(topic.paths);
         const otherPages = [
           ...pages
             .filter((p) => p.state === "active" && !topic.pageIDs.includes(p.id))
-            .map((p) => ({ slug: p.slug, title: p.title, excerpt: excerpt(p.body, 600) })),
+            .map((p) => summaryOf(p.slug, p.title, p.body)),
           ...(emptyWiki && topic === topics[0]
-            ? topics
-                .slice(1)
-                .map((t) => ({ slug: t.slug, title: t.title, excerpt: excerpt(t.purpose, 600) }))
+            ? topics.slice(1).map((t) => summaryOf(t.slug, t.title, t.purpose))
             : []),
         ];
         let validated: WikiGenerationOutput | undefined;
@@ -591,20 +592,20 @@ export async function generateWiki(input: WikiGenerationInput): Promise<WikiGene
             topic,
             plannedTopics: topics,
             repository,
-            ...(language ? { language } : {}),
+            ...(language && { language }),
             currentPages: pages.filter((p) => topic.pageIDs.includes(p.id)),
             otherPages,
-            sources: promptSources,
-            readPaths: [...sources.read.keys()],
+            sources: sliceWithinBudget(seedFiles, 8_000, 60_000),
+            readPaths: [...scope.cited],
           },
-          sources.tools,
+          scope.tools,
           (draft) => {
             validated = validateTopicDraft(
               draft.pages,
               pages,
               topic,
               emptyWiki && topic.slug === topics[0]?.slug,
-              sources.read,
+              scope.cited,
             );
           },
         );
@@ -619,10 +620,7 @@ export async function generateWiki(input: WikiGenerationInput): Promise<WikiGene
         publishQueue = pub.catch(() => undefined);
         await pub;
       } catch (cause) {
-        const local =
-          cause instanceof WikiGenerationError &&
-          ["quality", "structured", "evidence"].includes(cause.code);
-        if (signal.aborted || !local) {
+        if (signal.aborted || !hasCode(cause, ["quality", "structured", "evidence"])) {
           if (!fatal) {
             fatal = { cause };
             stop.abort(cause);
@@ -633,16 +631,12 @@ export async function generateWiki(input: WikiGenerationInput): Promise<WikiGene
       }
     };
 
-    const root = emptyWiki ? topics[0] : undefined;
-    const rest = root ? topics.slice(1) : topics;
-    if (root) await runTopic(root);
-    if (!fatal && rest.length) {
-      const restSlugs = new Set(rest.map((t) => t.slug));
-      const immediate = rest.filter((t) => !t.parentSlug || !restSlugs.has(t.parentSlug));
-      const nested = rest.filter((t) => t.parentSlug && restSlugs.has(t.parentSlug));
-      await runBounded(immediate, 6, runTopic, { shouldStop: () => Boolean(fatal) });
-      if (!fatal && nested.length)
-        await runBounded(nested, 6, runTopic, { shouldStop: () => Boolean(fatal) });
+    for (let rem = topics; !fatal && rem.length; ) {
+      const slugs = new Set(rem.map((t) => t.slug));
+      const wave = rem.filter((t) => !t.parentSlug || !slugs.has(t.parentSlug));
+      const batch = wave.length ? wave : rem;
+      rem = rem.filter((t) => !batch.includes(t));
+      await runBounded(batch, 6, runTopic, { shouldStop: () => Boolean(fatal) });
     }
     if (fatal || failed.size) {
       const [firstFailure] = failed.values();

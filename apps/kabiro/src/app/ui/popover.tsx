@@ -1,7 +1,6 @@
 import { bindLayer } from "@ui-sdk/core";
 import {
   Popover,
-  PopoverClose,
   PopoverTrigger,
   PopoverContent as PrimitivePopoverContent,
 } from "@ui-sdk/solid/popover";
@@ -9,7 +8,7 @@ import type { ComponentProps } from "solid-js";
 import { omit } from "solid-js";
 import { FLOATING_SURFACE_CLASS, mergePartClass } from "./client";
 
-export { Popover, PopoverClose, PopoverTrigger };
+export { Popover, PopoverTrigger };
 
 const FOCUSABLE = "button:not(:disabled), a[href]";
 const focusNoScroll = (el: HTMLElement | null | undefined) => el?.focus({ preventScroll: true });
@@ -92,6 +91,7 @@ export function bindSurfaceLayer(
   },
 ) {
   let disposed = false;
+  const ac = new AbortController();
   const unbindLayer = bindLayer(element, {
     contains: (target) => Boolean(options.opener?.contains(target)),
     onDismiss: (reason) => {
@@ -99,7 +99,6 @@ export function bindSurfaceLayer(
       if (reason === "escape-key") focusNoScroll(options.opener);
     },
   });
-  const ac = new AbortController();
   element.addEventListener(
     "keydown",
     (e) => navigatePopoverList(element, FOCUSABLE, e, { allowFromInput: true }),

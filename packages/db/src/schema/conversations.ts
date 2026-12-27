@@ -16,7 +16,7 @@ import type { JsonObject } from "#domain/schema-primitives";
 import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
-import { ticket, ticketRevision } from "./tickets";
+import { ticket } from "./tickets";
 
 type ConversationActor = "user" | "project-agent" | "change-agent" | "system";
 type ConversationEntryKind =
@@ -66,9 +66,6 @@ export const conversationEntry = kabiroSchema.table(
     payload: jsonb("payload").$type<JsonObject>().default({}).notNull(),
     citations: jsonb("citations").$type<SourceCitation[]>().default([]).notNull(),
     inReplyToEntryId: uuid("in_reply_to_entry_id"),
-    requirementRevisionId: uuid("requirement_revision_id").references(() => ticketRevision.id, {
-      onDelete: "restrict",
-    }),
     createdBy: uuid("created_by").references(() => authUser.id),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
@@ -84,9 +81,6 @@ export const conversationEntry = kabiroSchema.table(
     uniqueIndex("conversation_entry_question_answer_uidx")
       .on(t.inReplyToEntryId)
       .where(sql`${t.kind} = 'answer'::text AND ${t.inReplyToEntryId} IS NOT NULL`),
-    uniqueIndex("conversation_entry_requirement_uidx")
-      .on(t.requirementRevisionId)
-      .where(sql`${t.requirementRevisionId} IS NOT NULL`),
     foreignKey({
       columns: [t.inReplyToEntryId],
       foreignColumns: [conversationEntry.id],

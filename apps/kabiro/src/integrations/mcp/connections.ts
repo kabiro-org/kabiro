@@ -53,7 +53,6 @@ type Material = {
   bearer?: string;
   clients?: Record<string, StoredOAuthClientInformation>;
   tokens?: StoredOAuthTokens;
-  verifier?: string;
   discovery?: OAuthDiscoveryState;
 };
 type OAuthFlow = {
@@ -162,6 +161,8 @@ function createRemoteMCP(
   };
 }
 
+type RemoteMCP = ReturnType<typeof createRemoteMCP>;
+
 export function createMCPConnections(
   database: MCPDatabase,
   secrets: MCPSecrets,
@@ -170,9 +171,20 @@ export function createMCPConnections(
   now: () => number = Date.now,
 ) {
   const baseLibrary = createMCPLibrary(database);
+  const pool = new WeakMap<AbortSignal, Map<string, Promise<RemoteMCP>>>();
+  const activeByConn = new Map<string, Set<() => void>>();
+
+  const evictConnection = (id: string) => {
+    const cleaners = activeByConn.get(id);
+    if (!cleaners) return;
+    activeByConn.delete(id);
+    for (const close of cleaners) close();
+  };
+
   const library: typeof baseLibrary = {
     ...baseLibrary,
     disconnect: async (id, userId) => {
+      evictConnection(id);
       const res = await baseLibrary.disconnect(id, userId);
       if (secrets.configured) await secrets.delete?.(mcpSecretKey(id)).catch(() => {});
       return res;
@@ -272,9 +284,8 @@ export function createMCPConnections(
             );
           }
         }
-        const { verifier: _, ...rest } = data;
         data = {
-          ...rest,
+          ...data,
           tokens:
             tokens.scope === undefined && data.tokens?.scope
               ? { ...tokens, scope: data.tokens.scope }
@@ -288,14 +299,12 @@ export function createMCPConnections(
           throw new Error("OAuth authorization requires a secure URL");
         redirect = url.href;
       },
-      saveCodeVerifier: async (verifier) => {
+      saveCodeVerifier: (verifier) => {
         if (flow) flow.verifier = verifier;
-        await patch({ verifier });
       },
       codeVerifier: () => {
-        const v = flow?.verifier ?? data.verifier;
-        if (!v) throw new CommandError("conflict", "OAuth authorization has expired");
-        return v;
+        if (!flow?.verifier) throw new CommandError("conflict", "OAuth authorization has expired");
+        return flow.verifier;
       },
       saveDiscoveryState: (discovery) => patch({ discovery }),
       discoveryState: () => data.discovery,
@@ -309,15 +318,11 @@ export function createMCPConnections(
         return expected;
       },
       invalidateCredentials: async (scope) => {
-        const fields = {
-          tokens: "tokens",
-          client: "clients",
-          verifier: "verifier",
-          discovery: "discovery",
-        } as const;
+        const fields = { tokens: "tokens", client: "clients", discovery: "discovery" } as const;
         const next: Material = { ...data };
         for (const [k, f] of Object.entries(fields))
           if (scope === "all" || scope === k) delete next[f];
+        if (scope === "all" || scope === "verifier") if (flow) delete flow.verifier;
         await persistMaterial(id, next);
         data = next;
         if (!state && (scope === "all" || scope === "tokens")) await markReconnect(database.db, id);
@@ -361,6 +366,52 @@ export function createMCPConnections(
     };
   }
 
+  function acquirePooledClient(connectionId: string, signal: AbortSignal): Promise<RemoteMCP> {
+    let map = pool.get(signal);
+    if (!map) {
+      map = new Map();
+      pool.set(signal, map);
+      const owned = map;
+      signal.addEventListener(
+        "abort",
+        () => {
+          for (const pending of owned.values()) void pending.then((r) => r.close()).catch(() => {});
+          owned.clear();
+        },
+        { once: true },
+      );
+    }
+    const existing = map.get(connectionId);
+    if (existing) return existing;
+    const owned = map;
+    const cleanup = () => {
+      const p = owned.get(connectionId);
+      if (!p) return;
+      owned.delete(connectionId);
+      activeByConn.get(connectionId)?.delete(cleanup);
+      void p.then((r) => r.close()).catch(() => {});
+    };
+    const timer = setTimeout(cleanup, 30_000);
+    timer.unref?.();
+    const pending = openRemote(connectionId, undefined, signal).then(async (remote) => {
+      try {
+        await remote.connect();
+        return remote;
+      } catch (cause) {
+        clearTimeout(timer);
+        owned.delete(connectionId);
+        activeByConn.get(connectionId)?.delete(cleanup);
+        await remote.close().catch(() => {});
+        throw cause;
+      }
+    });
+    owned.set(connectionId, pending);
+    (
+      activeByConn.get(connectionId) ?? activeByConn.set(connectionId, new Set()).get(connectionId)
+    )?.add(cleanup);
+    return pending;
+  }
+
   async function discoverAndMarkReady(id: string, client: Awaited<ReturnType<typeof openRemote>>) {
     await client.connect();
     const tools = await client.tools();
@@ -390,6 +441,7 @@ export function createMCPConnections(
   }
 
   async function runConnect(id: string, userId: string, input: z.output<typeof mcpConnectInput>) {
+    evictConnection(id);
     const auth = await database.db.transaction(async (db) => {
       const rev = parseCurrentMCPDefinition(await library.authorizeIn(db, id, userId));
       if (!rev) throw new CommandError("not-found", "MCP definition not found");
@@ -497,10 +549,8 @@ export function createMCPConnections(
       await authorize();
       signal.throwIfAborted();
       const callSignal = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
-      let remote: Awaited<ReturnType<typeof openRemote>> | undefined;
       try {
-        remote = await openRemote(assignment.connectionId, undefined, callSignal);
-        await remote.connect();
+        const remote = await acquirePooledClient(assignment.connectionId, signal);
         const result = await remote.client.callTool(
           { name, arguments: args },
           { signal: callSignal },
@@ -513,13 +563,12 @@ export function createMCPConnections(
           throw new CommandError("conflict", "MCP result exceeds the context limit");
         return { content: text, isError: result.isError === true };
       } catch (cause) {
+        evictConnection(assignment.connectionId);
         if (cause instanceof CommandError) throw cause;
         throw new CommandError(
           "unavailable",
           "MCP lookup failed. Check connection status in Settings",
         );
-      } finally {
-        if (remote) void remote.close().catch(() => {});
       }
     },
   };

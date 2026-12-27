@@ -129,12 +129,11 @@ async function loadVisibleIn(db: DbExecutor, userId: string, projectId?: string)
       userId,
       projectId,
     )
-  ).map(({ libraryId, choice: { scope, role, state, version } }) => ({
+  ).map(({ libraryId, choice: { scope, role, state } }) => ({
     libraryId,
     scope,
     role,
     state,
-    version,
   }));
   return { rows, choices };
 }
@@ -314,21 +313,13 @@ export function createMCPLibrary(database: MCPDatabase) {
           if (!def) continue;
           const choice = resolveScopedChoice(choices, row.id, role, personal);
           if (!choice || choice.state === "disable") continue;
-          if (row.connectionState !== "ready" || !row.authorizedBy) {
-            if (choice.state === "required")
-              throw new CommandError(
-                "conflict",
-                `Required MCP connection "${def.content.name}" is unavailable`,
-              );
-            continue;
-          }
+          if (row.connectionState !== "ready" || !row.authorizedBy) continue;
           const full = toMCPConnection(row);
           await usableIn(db, full, projectId, userId, row);
           assignments.push({
             connectionId: full.id,
             name: def.content.name,
             tools: filterAllowedTools(full.tools, full.allowedTools),
-            required: choice.state === "required",
           });
         }
         return assignments.sort((a, b) => a.connectionId.localeCompare(b.connectionId));

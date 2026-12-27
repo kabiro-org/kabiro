@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { WikiGenerationProgress } from "#domain/knowledge";
-import type { PlanningKnowledgePage, PlanningKnowledgePageOutline } from "../board/contracts";
+import type { PlanningKnowledgePageOutline } from "../board/contracts";
 
 const codeReference = z
   .object({
@@ -22,16 +22,12 @@ export const codeReadResult = codeReadInput.extend({
 
 export type KnowledgePageOutline = PlanningKnowledgePageOutline;
 
-export type KnowledgePage = PlanningKnowledgePage;
-
 export const knowledgeSaveSchema = z.object({
   id: z.uuid(),
   version: z.number().int().positive(),
   title: z.string(),
   body: z.string(),
 });
-
-export type KnowledgeSave = z.infer<typeof knowledgeSaveSchema>;
 
 export type RepositoryDocument = {
   path: string;

@@ -100,7 +100,7 @@ export function resolveScopedChoice<
     const choice = choices.find(
       (i) => i.libraryId === libraryId && i.scope === scope && i.role === role,
     );
-    if (effective?.state !== "required" && choice && choice.state !== "inherit") effective = choice;
+    if (choice && choice.state !== "inherit") effective = choice;
   }
   return effective;
 }

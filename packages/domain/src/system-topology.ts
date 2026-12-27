@@ -37,7 +37,7 @@ export type ObservedOtelEdge = {
   lastSeenAt: string;
 };
 
-type SystemTopologyIncidentRef = {
+type IncidentRef = {
   id: string;
   title: string;
   status: string;
@@ -62,7 +62,7 @@ export type SystemTopologyNode = {
   version?: string | undefined;
   evidencePaths: string[];
   metrics: { runs: number; errors: number; openIncidents: number; avgDurationMs: number | null };
-  recentIncidents: SystemTopologyIncidentRef[];
+  recentIncidents: IncidentRef[];
 };
 
 type SystemTopologyEdge = {
@@ -73,7 +73,7 @@ type SystemTopologyEdge = {
   label?: string | undefined;
 };
 
-type SystemTopologyReleaseSummary = {
+type ReleaseSummary = {
   id: string;
   version: string;
   commitSha: string;
@@ -85,11 +85,11 @@ export type SystemTopologySnapshot = {
   projectId: string;
   mode: "declared" | "observed";
   architecture: SystemArchitecture | null;
-  latestRelease: SystemTopologyReleaseSummary | null;
-  releases: SystemTopologyReleaseSummary[];
+  latestRelease: ReleaseSummary | null;
+  releases: ReleaseSummary[];
   observedServices: ObservedOtelService[];
   deliveryArtifacts: SystemDeliveryArtifact[];
-  recentIncidents: SystemTopologyIncidentRef[];
+  recentIncidents: IncidentRef[];
   nodes: SystemTopologyNode[];
   edges: SystemTopologyEdge[];
   summary: { openIncidents: number };
@@ -100,7 +100,7 @@ type SystemTopologyInput = {
   projectName: string;
   contract?: SystemContract | null | undefined;
   repoPaths: readonly string[];
-  releases?: readonly SystemTopologyReleaseSummary[] | undefined;
+  releases?: readonly ReleaseSummary[] | undefined;
   observedServices?: readonly ObservedOtelService[] | undefined;
   observedEdges?: readonly ObservedOtelEdge[] | undefined;
   incidents: ReadonlyArray<{
@@ -197,36 +197,86 @@ const tierFor = (k: SystemNodeKind): SystemTopologyNode["tier"] =>
   k === "app" ? "edge" : isCompute(k) ? "compute" : k === "pipeline" ? "delivery" : "data";
 const escalate = (a: SystemNodeHealth, b: SystemNodeHealth) =>
   HEALTH_RANK[b] > HEALTH_RANK[a] ? b : a;
-const addMetrics = (
-  n: SystemTopologyNode,
-  runs: number,
-  errors: number,
-  avgMs: number | null | undefined,
-) => {
+const addMetrics = (n: SystemTopologyNode, runs: number, errors: number, avgMs?: number | null) => {
   n.metrics.runs += runs;
   n.metrics.errors += errors;
-  if (typeof avgMs === "number" && Number.isFinite(avgMs) && avgMs > 0) {
+  if (typeof avgMs === "number" && Number.isFinite(avgMs) && avgMs > 0)
     n.metrics.avgDurationMs =
       n.metrics.avgDurationMs === null ? avgMs : Math.round((n.metrics.avgDurationMs + avgMs) / 2);
-  }
 };
 
-type GraphCtx = {
-  nodes: Map<string, SystemTopologyNode>;
-  edges: Map<string, SystemTopologyEdge>;
-  ensure: (
+function createGraph() {
+  const nodes = new Map<string, SystemTopologyNode>();
+  const edges = new Map<string, SystemTopologyEdge>();
+  const ensure = (
     spec: Omit<
       SystemTopologyNode,
       "metrics" | "recentIncidents" | "health" | "tier" | "evidencePaths"
     > &
       Partial<Pick<SystemTopologyNode, "health" | "tier" | "evidencePaths">>,
-  ) => SystemTopologyNode;
-  addEdge: (from: string, to: string, kind: SystemTopologyEdge["kind"], label?: string) => void;
-  resolveId: (kind: "service" | "datastore", name: string) => string;
-};
+  ) => {
+    const cur = nodes.get(spec.id);
+    if (cur) return cur;
+    const n: SystemTopologyNode = {
+      tier: spec.tier ?? tierFor(spec.kind),
+      health: "unknown",
+      evidencePaths: spec.evidencePaths ?? [],
+      metrics: { runs: 0, errors: 0, openIncidents: 0, avgDurationMs: null },
+      recentIncidents: [],
+      ...spec,
+    };
+    nodes.set(n.id, n);
+    return n;
+  };
+  const addEdge = (from: string, to: string, kind: SystemTopologyEdge["kind"], label?: string) => {
+    if (from !== to && nodes.has(from) && nodes.has(to))
+      edges.set(`${from}->${to}`, {
+        id: `${from}->${to}`,
+        from,
+        to,
+        kind,
+        ...(label ? { label } : {}),
+      });
+  };
+  const resolveId = (kind: "service" | "datastore", name: string) => {
+    const slug = slugify(name);
+    const direct = `${kind}:${slug}`;
+    if (nodes.has(direct)) return direct;
+    const hay = name.toLowerCase();
+    for (const n of nodes.values()) {
+      if (kind === "service" && isCompute(n.kind) && slugify(n.label) === slug) return n.id;
+      if (
+        kind === "datastore" &&
+        n.kind === "datastore" &&
+        (slugify(n.label) === slug ||
+          `${n.id} ${n.label} ${n.tech ?? ""}`.toLowerCase().includes(hay))
+      )
+        return n.id;
+    }
+    return direct;
+  };
+  const ensureOtel = (
+    kind: "service" | "datastore",
+    name: string,
+    health: SystemNodeHealth = "healthy",
+    extra?: { environment?: string | undefined; version?: string | undefined },
+  ) =>
+    ensure({
+      id: resolveId(kind, name),
+      kind,
+      label: name,
+      subtitle: "Observed via OTLP",
+      health,
+      source: "otel",
+      ...extra,
+    });
+  return { nodes, edges, ensure, addEdge, resolveId, ensureOtel };
+}
 
-function addContractOrRepoNodes(g: GraphCtx, input: SystemTopologyInput) {
-  const architecture = input.contract?.architecture ?? null;
+type Graph = ReturnType<typeof createGraph>;
+
+function addDeclaredOrRepo(g: Graph, input: SystemTopologyInput) {
+  const architecture = input.contract?.architecture;
   if (architecture) {
     const idMap = new Map<string, string>();
     for (const c of architecture.components) {
@@ -254,7 +304,9 @@ function addContractOrRepoNodes(g: GraphCtx, input: SystemTopologyInput) {
         [conn.label, conn.protocol].filter(Boolean).join(" · "),
       );
     }
-  } else if (input.contract?.apps.length) {
+    return;
+  }
+  if (input.contract?.apps.length) {
     for (const app of input.contract.apps)
       g.ensure({
         id: `service:${slugify(app.id)}`,
@@ -275,59 +327,35 @@ function addContractOrRepoNodes(g: GraphCtx, input: SystemTopologyInput) {
   }
 }
 
-function applyOtelObservations(g: GraphCtx, input: SystemTopologyInput) {
+function applyOtel(g: Graph, input: SystemTopologyInput) {
   for (const svc of input.observedServices ?? []) {
-    const n = g.ensure({
-      id: g.resolveId("service", svc.name),
-      kind: "service",
-      label: svc.name,
-      subtitle: "Observed via OTLP",
-      health: "healthy",
-      source: "otel",
+    const n = g.ensureOtel("service", svc.name, "healthy", {
       environment: svc.environment,
       version: svc.version,
     });
     addMetrics(n, svc.runs, svc.errors, svc.avgDurationMs);
     if (svc.version) n.version = svc.version;
     if (svc.environment) n.environment = svc.environment;
-    n.health = escalate(
-      n.health,
+    const obs: SystemNodeHealth =
       svc.runs > 0 && svc.errors / svc.runs >= 0.15
         ? "error"
         : svc.errors > 0
           ? "degraded"
-          : "healthy",
-    );
+          : "healthy";
+    n.health = escalate(n.health, obs);
   }
   for (const e of input.observedEdges ?? []) {
-    const fromId = g.resolveId("service", e.fromService);
-    g.ensure({
-      id: fromId,
-      kind: "service",
-      label: e.fromService,
-      subtitle: "Observed via OTLP",
-      health: "healthy",
-      source: "otel",
-    });
+    const from = g.ensureOtel("service", e.fromService);
     const toId = g.resolveId(e.targetKind, e.toTarget);
-    const health = e.errors > 0 ? "degraded" : "healthy";
-    const target = g.nodes.get(toId);
-    if (!target || e.targetKind === "datastore") {
-      const n =
-        target ??
-        g.ensure({
-          id: toId,
-          kind: e.targetKind,
-          label: e.toTarget,
-          subtitle: "Observed via OTLP",
-          health,
-          source: "otel",
-        });
-      n.health = escalate(n.health, health);
-      addMetrics(n, e.count, e.errors, e.avgDurationMs);
+    const health: SystemNodeHealth = e.errors > 0 ? "degraded" : "healthy";
+    const existing = g.nodes.get(toId);
+    if (!existing || e.targetKind === "datastore") {
+      const target = existing ?? g.ensureOtel(e.targetKind, e.toTarget, health);
+      target.health = escalate(target.health, health);
+      addMetrics(target, e.count, e.errors, e.avgDurationMs);
     }
     g.addEdge(
-      fromId,
+      from.id,
       toId,
       e.kind,
       [e.label || e.kind, e.avgDurationMs > 0 ? `${e.avgDurationMs} ms` : ""]
@@ -337,47 +365,44 @@ function applyOtelObservations(g: GraphCtx, input: SystemTopologyInput) {
   }
 }
 
-function parseIncidentContext(rawContext: string) {
+function parseOtelContext(rawContext: string) {
   try {
     const raw = JSON.parse(rawContext) as Record<string, unknown>;
     if (raw["source"] !== "opentelemetry") return null;
+    const str = (k: string) => (typeof raw[k] === "string" ? (raw[k] as string) : undefined);
     return {
-      ...(typeof raw["service"] === "string" ? { service: raw["service"] } : {}),
-      ...(typeof raw["version"] === "string" ? { version: raw["version"] } : {}),
-      ...(typeof raw["environment"] === "string" ? { environment: raw["environment"] } : {}),
-      ...(typeof raw["route"] === "string" ? { route: raw["route"] } : {}),
+      service: str("service"),
+      version: str("version"),
+      environment: str("environment"),
+      route: str("route"),
     };
   } catch {
     return null;
   }
 }
 
-function applyIncidents(g: GraphCtx, incidents: SystemTopologyInput["incidents"]) {
+function applyIncidents(g: Graph, incidents: SystemTopologyInput["incidents"]) {
   let openIncidents = 0;
-  const recentIncidents: SystemTopologyIncidentRef[] = [];
+  const recentIncidents: IncidentRef[] = [];
   for (const inc of incidents) {
     const isOpen = OPEN_INCIDENTS.has(inc.status);
     if (isOpen) openIncidents += 1;
-    const parsed = parseIncidentContext(inc.context);
+    const parsed = parseOtelContext(inc.context);
     const service = parsed?.service || "app";
-    const ref: SystemTopologyIncidentRef = {
+    const ref: IncidentRef = {
       id: inc.id,
       title: inc.title,
       status: inc.status,
       service,
-      ...parsed,
+      ...(parsed?.environment ? { environment: parsed.environment } : {}),
+      ...(parsed?.version ? { version: parsed.version } : {}),
+      ...(parsed?.route ? { route: parsed.route } : {}),
       ticketId: inc.ticketId,
       createdAt: inc.createdAt,
     };
     if (recentIncidents.length < 25) recentIncidents.push(ref);
     if (!parsed) continue;
-    const n = g.ensure({
-      id: g.resolveId("service", service),
-      kind: "service",
-      label: service,
-      subtitle: "Observed via OTLP",
-      health: isOpen ? "error" : "degraded",
-      source: "otel",
+    const n = g.ensureOtel("service", service, isOpen ? "error" : "degraded", {
       environment: parsed.environment,
       version: parsed.version,
     });
@@ -393,54 +418,9 @@ function applyIncidents(g: GraphCtx, incidents: SystemTopologyInput["incidents"]
 }
 
 export function synthesizeSystemTopology(input: SystemTopologyInput): SystemTopologySnapshot {
-  const nodes = new Map<string, SystemTopologyNode>();
-  const edges = new Map<string, SystemTopologyEdge>();
+  const g = createGraph();
   const architecture = input.contract?.architecture ?? null;
-  const g: GraphCtx = {
-    nodes,
-    edges,
-    ensure: (spec) => {
-      const cur = nodes.get(spec.id);
-      if (cur) return cur;
-      const n: SystemTopologyNode = {
-        tier: spec.tier ?? tierFor(spec.kind),
-        health: "unknown",
-        evidencePaths: spec.evidencePaths ?? [],
-        metrics: { runs: 0, errors: 0, openIncidents: 0, avgDurationMs: null },
-        recentIncidents: [],
-        ...spec,
-      };
-      nodes.set(n.id, n);
-      return n;
-    },
-    addEdge: (from, to, kind, label) => {
-      if (from !== to && nodes.has(from) && nodes.has(to))
-        edges.set(`${from}->${to}`, {
-          id: `${from}->${to}`,
-          from,
-          to,
-          kind,
-          ...(label ? { label } : {}),
-        });
-    },
-    resolveId: (kind, name) => {
-      const slug = slugify(name);
-      const direct = `${kind}:${slug}`;
-      if (nodes.has(direct)) return direct;
-      const hay = name.toLowerCase();
-      return (
-        [...nodes.values()].find((n) =>
-          kind === "service"
-            ? isCompute(n.kind) && slugify(n.label) === slug
-            : n.kind === "datastore" &&
-              (slugify(n.label) === slug ||
-                `${n.id} ${n.label} ${n.tech ?? ""}`.toLowerCase().includes(hay)),
-        )?.id ?? direct
-      );
-    },
-  };
-
-  addContractOrRepoNodes(g, input);
+  addDeclaredOrRepo(g, input);
   for (const mcp of input.mcps)
     g.ensure({
       id: `mcp:${mcp.id}`,
@@ -450,9 +430,8 @@ export function synthesizeSystemTopology(input: SystemTopologyInput): SystemTopo
       health: mcp.connected ? "healthy" : "degraded",
       source: "mcp",
     });
-  applyOtelObservations(g, input);
+  applyOtel(g, input);
   const { openIncidents, recentIncidents } = applyIncidents(g, input.incidents);
-
   const releases = [...(input.releases ?? [])];
   return {
     projectId: input.projectId,
@@ -463,8 +442,8 @@ export function synthesizeSystemTopology(input: SystemTopologyInput): SystemTopo
     observedServices: [...(input.observedServices ?? [])],
     deliveryArtifacts: detectRepoDeliveryArtifacts(input.repoPaths),
     recentIncidents,
-    nodes: [...nodes.values()],
-    edges: [...edges.values()],
+    nodes: [...g.nodes.values()],
+    edges: [...g.edges.values()],
     summary: { openIncidents },
   };
 }

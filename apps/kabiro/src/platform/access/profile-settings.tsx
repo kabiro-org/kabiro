@@ -64,25 +64,19 @@ export const ListBody = (p: {
 async function encodeAvatarDataURL(file: File): Promise<string> {
   if (!/^image\/(?:png|jpeg|webp)$/i.test(file.type))
     throw new Error(t("settingsCore.profileInvalidImageType"));
-  const url = URL.createObjectURL(file);
+  const bitmap = await createImageBitmap(file).catch(() => {
+    throw new Error(t("settingsCore.profileUnreadableImage"));
+  });
   try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = Object.assign(new Image(), {
-        onload: () => resolve(el),
-        onerror: () => reject(new Error(t("settingsCore.profileUnreadableImage"))),
-        src: url,
-      });
-    });
     const canvas = Object.assign(document.createElement("canvas"), { width: 96, height: 96 });
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error(t("settingsCore.profileImageProcessingUnavailable"));
-    const [w, h] = [img.naturalWidth || img.width, img.naturalHeight || img.height];
-    if (!w || !h) throw new Error(t("settingsCore.profileUnreadableImage"));
-    const side = Math.min(w, h);
+    const side = Math.min(bitmap.width, bitmap.height);
+    if (!side) throw new Error(t("settingsCore.profileUnreadableImage"));
     ctx.drawImage(
-      img,
-      Math.floor((w - side) / 2),
-      Math.floor((h - side) / 2),
+      bitmap,
+      Math.floor((bitmap.width - side) / 2),
+      Math.floor((bitmap.height - side) / 2),
       side,
       side,
       0,
@@ -97,7 +91,7 @@ async function encodeAvatarDataURL(file: File): Promise<string> {
     ctx.fillRect(0, 0, 96, 96);
     return canvas.toDataURL("image/jpeg", 0.78);
   } finally {
-    URL.revokeObjectURL(url);
+    bitmap.close();
   }
 }
 

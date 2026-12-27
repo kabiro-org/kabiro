@@ -67,11 +67,11 @@ describe("skill library, native input, starters, and content hashing", () => {
     expect(
       skillAvailability(
         entry,
-        [ch("system", "enable"), ch("project", "required"), ch("personal", "disable")],
+        [ch("system", "enable"), ch("project", "disable"), ch("personal", "inherit")],
         "personal",
         "build",
       ),
-    ).toMatchObject({ enabled: true, required: true, locked: true });
+    ).toMatchObject({ enabled: false, compatible: true });
     const scoped = [ch("system", "disable"), ch("project", "enable"), ch("personal", "disable")];
     expect([
       skillAvailability(entry, scoped, "project", "build").enabled,
@@ -104,24 +104,24 @@ describe("skill library, native input, starters, and content hashing", () => {
       revision: 1,
       content: { ...reqSkill, key, roles: ["build"], manualOnly },
     });
-    const [req, opt, man] = [
-      mkRev("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "required-rule"),
+    const [guide, opt, man] = [
+      mkRev("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "design-guide"),
       mkRev("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "optional-guidance"),
       mkRev("cccccccc-cccc-4ccc-8ccc-cccccccccccc", "manual-review", true),
     ];
     expect([
-      nativeInputSkills("Do work.", [req, opt], [req.id]),
-      nativeInputSkills("Do work.", [man], [man.id]),
-      nativeInputSkills("Use /manual-review.", [man], [man.id]),
-      nativeInputSkills("Use /required-rule and /manual-review.", [req, opt, man], [req.id]),
-      invokedSkills("Please /required-rule now", [req, opt]).map((r) => r.id),
-      invokedSkills("Read https://example.test/required-rule", [req, opt]),
+      nativeInputSkills("Do work.", [guide, opt]),
+      nativeInputSkills("Do work.", [man]),
+      nativeInputSkills("Use /manual-review.", [man]),
+      nativeInputSkills("Use /design-guide and /manual-review.", [guide, opt, man]),
+      invokedSkills("Please /design-guide now", [guide, opt]).map((r) => r.id),
+      invokedSkills("Read https://example.test/design-guide", [guide, opt]),
     ]).toEqual([
-      [{ id: nativeSkillId(req) }],
+      [],
       [],
       [{ id: nativeSkillId(man) }],
-      [{ id: nativeSkillId(req) }, { id: nativeSkillId(man) }],
-      [req.id],
+      [{ id: nativeSkillId(guide) }, { id: nativeSkillId(man) }],
+      [guide.id],
       [],
     ]);
 

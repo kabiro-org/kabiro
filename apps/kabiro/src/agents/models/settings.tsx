@@ -65,21 +65,23 @@ const SelectField = (p: {
 
 function ModelRoleRow(props: {
   role: ModelRole;
-  reloadSeq: number;
   data: Catalogue;
   settings: ModelSettingsView;
   disabled: boolean;
   checking: boolean;
+  registerReset: (fn: () => void) => () => void;
   onSave: (selection: RoleSelection) => Promise<ModelProbeResult | undefined>;
   onStop: () => void;
 }) {
   const base = createMemo(() => initialRoleDraft(props.data, props.settings, props.role));
   const form = createSettingsDraftStore({
-    scope: () => `${props.role}:${props.reloadSeq}`,
+    scope: () => props.role,
     source: base,
     toDraft: (v) => (v ? { ...v } : initialRoleDraft(props.data, props.settings, props.role)),
     isDirty: (d) => d.dirty,
   });
+  onCleanup(props.registerReset(() => form.sync(base())));
+
   const label = () =>
     t(props.role === "build" ? "common.coding" : "settingsCore.modelsRolePlanningKnowledge");
   const active = () => props.data.roles.find((e) => e.role === props.role);
@@ -248,7 +250,11 @@ function SystemModelSettings(props: {
     fallbackError: t("settingsCore.modelsLoadFailed"),
   });
   const action = createSettingsAction({ fallbackError: t("settingsCore.modelsCheckFailed") });
-  const [reloadSeq, setReloadSeq] = createSignal(0);
+  const resetters = new Set<() => void>();
+  const registerReset = (fn: () => void) => {
+    resetters.add(fn);
+    return () => resetters.delete(fn);
+  };
   const [draft, setDraft] = createSignal<ConnectionDraft | null>(null);
   const [probing, setProbing] = createSignal<{ role: ModelRole; abort: AbortController } | null>(
     null,
@@ -363,11 +369,11 @@ function SystemModelSettings(props: {
                   {(role) => (
                     <ModelRoleRow
                       role={role()}
-                      reloadSeq={reloadSeq()}
                       data={cur().data}
                       settings={cur().settings}
                       disabled={disabled()}
                       checking={probing()?.role === role()}
+                      registerReset={registerReset}
                       onSave={(sel) => selectRole(role(), sel)}
                       onStop={() => probing()?.abort.abort()}
                     />
@@ -522,7 +528,9 @@ function SystemModelSettings(props: {
           disabled={disabled()}
           onRetry={() => {
             action.clearError();
-            void sysQ.reload().then(() => !action.disposed() && setReloadSeq((n) => n + 1));
+            void sysQ.reload().then(() => {
+              if (!action.disposed()) for (const fn of resetters) fn();
+            });
           }}
         />
       </section>

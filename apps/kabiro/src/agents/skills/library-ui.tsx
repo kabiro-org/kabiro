@@ -1,14 +1,17 @@
+import type { JSX } from "@solidjs/web";
+import { For, Show } from "solid-js";
+import type { SkillRole } from "#domain/skills-and-mcp";
 import { t } from "../../app/i18n/client";
-import { LibraryFilterSelect } from "../../app/ui/library-chrome";
+import {
+  LibraryFilterSelect,
+  libraryAvailabilityHeading,
+  localizedLibraryRole,
+} from "../../app/ui/library-chrome";
 import type { createSettingsAction } from "../../shared/settings-action";
 
 export type LibraryScope = "personal" | "project" | "system";
 
-export const libraryChoiceOptions = (
-  scope: LibraryScope,
-  inheritLabel: string,
-  disableEnable = false,
-) => [
+const libraryChoiceOptions = (inheritLabel: string, disableEnable = false) => [
   { value: "inherit", label: inheritLabel },
   {
     value: "enable",
@@ -16,15 +19,6 @@ export const libraryChoiceOptions = (
     ...(disableEnable ? { disabled: true } : {}),
   },
   { value: "disable", label: t("settingsOps.optionDisable") },
-  ...(scope !== "personal"
-    ? [
-        {
-          value: "required",
-          label: t("settingsOps.optionRequired"),
-          ...(disableEnable ? { disabled: true } : {}),
-        },
-      ]
-    : []),
 ];
 
 export const LibraryScopeField = (props: {
@@ -53,6 +47,59 @@ export const LibraryScopeField = (props: {
     onChange={(value) => props.onChange(value as LibraryScope)}
   />
 );
+
+export function LibraryAvailabilitySection(props: {
+  class: string;
+  ariaLabel: string;
+  scope: LibraryScope;
+  projectId?: string | undefined;
+  projectName?: string | undefined;
+  selectProjectHint: string;
+  roles: readonly SkillRole[];
+  itemName: string;
+  roleLabel?: (role: SkillRole) => string;
+  rowState: (role: SkillRole) => {
+    value: string;
+    disabled: boolean;
+    inheritLabel: string;
+    disableEnable?: boolean;
+    below?: JSX.Element;
+  };
+  onChoose: (role: SkillRole, state: string) => void;
+  footer?: JSX.Element;
+}) {
+  return (
+    <section class={props.class} aria-label={props.ariaLabel}>
+      <h4>{libraryAvailabilityHeading(props.scope, props.projectName)}</h4>
+      <Show when={props.scope !== "system" && !props.projectId}>
+        <p class="mt-2 text-ink-muted">{props.selectProjectHint}</p>
+      </Show>
+      <For each={props.roles} keyed={(r) => r}>
+        {(role) => {
+          const st = () => props.rowState(role());
+          return (
+            <div class="skill-choice mt-3 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 [&>small]:text-xs [&>small]:text-ink-muted">
+              <LibraryFilterSelect
+                class="col-span-full"
+                label={props.roleLabel ? props.roleLabel(role()) : localizedLibraryRole(role())}
+                ariaLabel={t("settingsOps.skillsChoiceAria", {
+                  name: props.itemName,
+                  role: localizedLibraryRole(role()),
+                })}
+                value={st().value}
+                disabled={st().disabled}
+                options={libraryChoiceOptions(st().inheritLabel, st().disableEnable)}
+                onChange={(v) => props.onChoose(role(), v)}
+                below={st().below}
+              />
+            </div>
+          );
+        }}
+      </For>
+      {props.footer}
+    </section>
+  );
+}
 
 export const createLibraryMutator =
   (

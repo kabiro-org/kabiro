@@ -1,6 +1,5 @@
 import type { DbExecutor } from "#db/client";
 import { getLibraryItemIn, saveLibraryChoiceIn, upsertLibraryItemIn } from "#db/library-item";
-import { resolveScopedChoice } from "#domain/schema-primitives";
 import {
   canEditLibraryEntry,
   canManageLibraryScope,
@@ -56,7 +55,6 @@ export async function saveLibraryItemIn(
   kind: "skill" | "mcp",
   p: {
     libraryId: string;
-    expectedRevision?: number;
     scope: SkillScope;
     projectId?: string | undefined;
     userId: string;
@@ -73,21 +71,14 @@ export async function saveLibraryItemIn(
   );
   const existing = await getLibraryItemIn(db, kind, p.libraryId);
   if (existing) assertEditableExisting(kind, existing, p, access);
-  const saved = await upsertLibraryItemIn(db, kind, {
+  return upsertLibraryItemIn(db, kind, {
     libraryId: p.libraryId,
-    expectedRevision: p.expectedRevision ?? existing?.latestRevision ?? 0,
     scope: p.scope,
     projectId: p.projectId,
     userId: p.userId,
     storedContent: p.storedContent,
     ...(p.reconnectOnChange ? { reconnectOnChange: true } : {}),
   });
-  if (saved.status === "conflict")
-    throw new CommandError(
-      "conflict",
-      `${kind === "skill" ? "Skill" : "MCP entry"} changed elsewhere. Reload before saving.`,
-    );
-  return saved.item;
 }
 
 function assertChoiceScope(
@@ -121,39 +112,17 @@ export async function chooseLibraryItemIn(
     scope: SkillScope;
     projectId?: string | undefined;
     role: SkillRole;
-    state: "inherit" | "enable" | "disable" | "required";
-    expectedVersion?: number;
-    deleteOnInherit?: boolean;
+    state: "inherit" | "enable" | "disable";
     entry: { id: string; scope: SkillScope; roles: readonly SkillRole[] } | undefined;
-    choices?: ReadonlyArray<{
-      libraryId: string;
-      scope: SkillScope;
-      role: SkillRole;
-      state: string;
-    }>;
     onEnable?: () => Promise<void>;
   },
 ) {
   if (!p.projectId && p.scope !== "system")
     throw new CommandError("conflict", "Select a Project before saving choices");
   await authorizeLibraryScopeIn(db, p.userId, p.scope, p.projectId);
-  if (p.scope === "personal" && p.state === "required")
-    throw new CommandError(
-      kind === "mcp" ? "forbidden" : "conflict",
-      "Only managers can require this item",
-    );
   assertChoiceScope(kind, p.scope, p.entry, p.role);
-  if (p.choices && p.entry) {
-    const parents = p.choices.filter(
-      (i) => i.scope !== p.scope && (p.scope === "personal" || i.scope === "system"),
-    );
-    if (resolveScopedChoice(parents, p.entry.id, p.role)?.state === "required")
-      throw new CommandError("conflict", "This item is required by an inherited rule");
-  }
-  if ((p.state === "enable" || p.state === "required") && p.onEnable) await p.onEnable();
-  const res = await saveLibraryChoiceIn(db, { ...p, userId: p.userId });
-  if (res === "conflict")
-    throw new CommandError("conflict", "The choice changed. Reload before saving");
+  if (p.state === "enable" && p.onEnable) await p.onEnable();
+  await saveLibraryChoiceIn(db, p);
 }
 
 export { canEditLibraryEntry };

@@ -11,7 +11,7 @@ import type {
   OpenRepositoryDocument,
   RepositoryDocument,
 } from "./contracts";
-import type { KnowledgeDraft } from "./draft";
+import type { WikiDocSnapshot } from "./draft";
 
 export function createKnowledgeState(options: {
   projectID: Accessor<string | undefined>;
@@ -20,7 +20,7 @@ export function createKnowledgeState(options: {
   mutate(operation: () => Promise<unknown>): Promise<unknown>;
   onError(message: string): void;
 }) {
-  const drafts = new Map<string, KnowledgeDraft>();
+  const drafts = new Map<string, WikiDocSnapshot>();
   const accessScope = createMemo(() => `${options.projectID() ?? ""}:${options.canDevelop()}`);
 
   const [docsRequested, setDocsRequested] = scopedSignal(accessScope, () => false);
@@ -99,7 +99,6 @@ export function createKnowledgeState(options: {
     pages,
     page,
     loading: () => outlineQuery.loading() || Boolean(selectedPageID() && pageQuery.loading()),
-    selectedPageID,
     documents: () => documentsQuery.data() ?? [],
     document,
     generation: generationQuery.data,
@@ -127,7 +126,7 @@ export function createKnowledgeState(options: {
       if (!current) return false;
       let archived = false;
       await options.mutate(async () => {
-        await rpc.archiveKnowledgePage({ id: current.id, input: current.version });
+        await rpc.archiveKnowledgePage(current.id);
         archived = true;
       });
       return archived;

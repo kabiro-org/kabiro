@@ -3,14 +3,19 @@ import { eq } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import { project, workspace } from "#db/schema";
-import type { SetupTask, SetupTaskView } from "#domain/project";
+import type { SetupInspectionView, SetupTask, SetupTaskView } from "#domain/project";
+import type { ForgeRepository } from "#forge/contracts";
+import { type createForgejoClient, VERIFICATION_WORKFLOW_PATH } from "#forge/forge";
+import { forgeRepositoryFromURL } from "#forge/repository";
 import type { createEnvironmentController } from "../../coding/environments/controller";
-import { plainErrorMessage } from "../../shared/command-error";
+import { CommandError } from "../../shared/command-error";
 import { projectAuthorityIn } from "../access/authority";
-import { logFailure } from "../server/failure-log";
-
-type StepState = "pending" | "running" | "ready" | "failed";
-type LiveStep = { state: StepState; operationId?: string | null; failure?: string | null };
+import { logFailure, reportFailure } from "../server/failure-log";
+import {
+  requiredConfiguration,
+  validateAdoptionFiles,
+  validateRepositoryActorTemplate,
+} from "./configuration";
 
 const TASK_ORDER: readonly SetupTask[] = [
   "configuration",
@@ -21,155 +26,134 @@ const TASK_ORDER: readonly SetupTask[] = [
   "wiki",
   "main-preview",
 ];
-
-type ProjectReadinessRow = {
-  configurationReady: boolean | null;
-  protectionReady: boolean;
-  devSecretsReady: boolean;
-  previewSecretsReady: boolean;
-  wikiHookState: "ready" | "failed" | null;
-  wikiGenerationId: string | null;
-  wikiGenerationState: "pending" | "running" | "succeeded" | "failed" | null;
-  stagingWorkspaceId: string | null;
-  previewState: string | null;
-};
-
-const READY_COLUMN: Partial<Record<SetupTask, keyof ProjectReadinessRow>> = {
+const READY_COL = {
   protection: "protectionReady",
   "development-secrets": "devSecretsReady",
   "preview-secrets": "previewSecretsReady",
-};
+} as const;
 
-function observeAsyncTask(
-  task: "wiki" | "main-preview",
-  row: ProjectReadinessRow,
-): { state: StepState; failure: string | null; operationID: string } | undefined {
-  if (task === "wiki" && row.wikiGenerationId && row.wikiGenerationState) {
-    const s = row.wikiGenerationState;
-    const state: StepState = s === "succeeded" ? "ready" : s === "failed" ? "failed" : "running";
-    return {
-      state,
-      failure: state === "failed" ? "Wiki generation needs retry." : null,
-      operationID: row.wikiGenerationId,
-    };
-  }
-  if (task === "main-preview" && row.stagingWorkspaceId && row.previewState) {
-    const s = row.previewState;
-    const state: StepState =
-      s === "ready" ? "ready" : s === "failed" || s === "stopped" ? "failed" : "running";
-    return {
-      state,
-      failure: state === "failed" ? "Main-Preview startup needs retry." : null,
-      operationID: row.stagingWorkspaceId,
-    };
-  }
-  return undefined;
-}
-
-function observeTask(
+const asyncTaskView = (
   task: SetupTask,
-  row: ProjectReadinessRow,
-  live: LiveStep | undefined,
-): SetupTaskView {
-  const mk = (
-    state: StepState,
-    failure: string | null = null,
-    operationID: string | null = live?.operationId ?? null,
-  ): SetupTaskView => ({ task, state, operationID, failure });
-
-  if (task === "configuration") return mk(row.configurationReady ? "ready" : "pending");
-  const flag = READY_COLUMN[task];
-  if (flag && row[flag]) return mk("ready");
-  if (task === "hook") {
-    if (row.wikiHookState === "ready") return mk("ready");
-    if (!live && row.wikiHookState === "failed")
-      return mk("failed", "Repository hook needs retry.");
-  }
-  if (task === "wiki" || task === "main-preview") {
-    const observed = observeAsyncTask(task, row);
-    if (observed) return mk(observed.state, observed.failure, observed.operationID);
-  }
-  return mk(live?.state ?? "pending", live?.failure ?? null);
-}
+  id: string | null,
+  rawState: string | null,
+  readyVal: string,
+  failedVals: readonly string[],
+  failMsg: string,
+): SetupTaskView => {
+  if (!id || !rawState) return { task, state: "pending", operationID: null, failure: null };
+  const state =
+    rawState === readyVal ? "ready" : failedVals.includes(rawState) ? "failed" : "running";
+  return { task, state, operationID: id, failure: state === "failed" ? failMsg : null };
+};
 
 export function createSetupReadiness(input: {
   database: ReturnType<typeof createDatabase>;
   environments: ReturnType<typeof createEnvironmentController>;
   signingKey: string;
-  protection(projectID: string): Promise<void>;
-  hook(projectID: string): Promise<void>;
-  wiki(projectID: string, userID: string, automatic: boolean): Promise<string>;
-  preview(projectID: string, userID: string): Promise<string>;
-  validateActorTemplate?(projectID: string): Promise<void>;
+  forge: ReturnType<typeof createForgejoClient>;
+  forgeURL: string;
+  forgePublicURL?: string;
+  forgeOwner: string;
+  resolveForgeSource: (
+    value: string,
+    apiURL: string,
+    allowedOwner: string,
+    publicURL?: string,
+  ) => ForgeRepository;
+  ensureHook(projectID: string): Promise<void>;
+  generateWiki(projectID: string, userID: string, automatic: boolean): Promise<unknown>;
+  ensurePreview(projectID: string, userID: string): Promise<unknown>;
 }) {
   const { db } = input.database;
-  const liveSteps = new Map<string, Partial<Record<SetupTask, LiveStep>>>();
 
-  const setLive = (projectID: string, name: SetupTask, step: LiveStep | undefined) => {
-    const map = liveSteps.get(projectID) ?? {};
-    if (step) map[name] = step;
-    else delete map[name];
-    if (Object.keys(map).length) liveSteps.set(projectID, map);
-    else liveSteps.delete(projectID);
-  };
+  const loadRow = async (projectID: string) =>
+    (
+      await db
+        .select({
+          slug: project.slug,
+          url: project.repositoryUrl,
+          configuration: project.actorTemplatePath,
+          branch: project.defaultBranch,
+          kind: project.repositoryKind,
+          configurationReady: project.configurationReady,
+          protectionReady: project.protectionReady,
+          devSecretsReady: project.devSecretsReady,
+          previewSecretsReady: project.previewSecretsReady,
+          wikiHookState: project.wikiHookState,
+          wikiGenerationId: project.wikiGenerationId,
+          wikiGenerationState: project.wikiGenerationState,
+          stagingWorkspaceId: project.stagingWorkspaceId,
+          previewState: workspace.state,
+          inspectionCommitSha: project.inspectionCommitSha,
+          inspectionState: project.inspectionState,
+          inspectionFailure: project.inspectionFailure,
+        })
+        .from(project)
+        .leftJoin(workspace, eq(workspace.id, project.stagingWorkspaceId))
+        .where(eq(project.id, projectID))
+        .limit(1)
+    )[0];
 
-  async function loadRow(projectID: string): Promise<ProjectReadinessRow | undefined> {
-    const [row] = await db
-      .select({
-        configurationReady: project.configurationReady,
-        protectionReady: project.protectionReady,
-        devSecretsReady: project.devSecretsReady,
-        previewSecretsReady: project.previewSecretsReady,
-        wikiHookState: project.wikiHookState,
-        wikiGenerationId: project.wikiGenerationId,
-        wikiGenerationState: project.wikiGenerationState,
-        stagingWorkspaceId: project.stagingWorkspaceId,
-        previewState: workspace.state,
-      })
-      .from(project)
-      .leftJoin(workspace, eq(workspace.id, project.stagingWorkspaceId))
-      .where(eq(project.id, projectID));
-    return row;
+  type Row = NonNullable<Awaited<ReturnType<typeof loadRow>>>;
+
+  function observeTask(task: SetupTask, r: Row): SetupTaskView {
+    if (task === "wiki")
+      return asyncTaskView(
+        task,
+        r.wikiGenerationId,
+        r.wikiGenerationState,
+        "succeeded",
+        ["failed"],
+        "Wiki generation needs retry.",
+      );
+    if (task === "main-preview")
+      return asyncTaskView(
+        task,
+        r.stagingWorkspaceId,
+        r.previewState,
+        "ready",
+        ["failed", "stopped"],
+        "Main-Preview startup needs retry.",
+      );
+    if (task === "hook") {
+      const state = r.wikiHookState ?? "pending";
+      return {
+        task,
+        state,
+        operationID: null,
+        failure: state === "failed" ? "Repository hook needs retry." : null,
+      };
+    }
+    const ready =
+      task === "configuration"
+        ? Boolean(r.configurationReady)
+        : r[READY_COL[task as keyof typeof READY_COL]];
+    return { task, state: ready ? "ready" : "pending", operationID: null, failure: null };
   }
 
   async function status(projectID: string, userID: string): Promise<SetupTaskView[]> {
     await projectAuthorityIn(db, userID, projectID);
     const row = await loadRow(projectID);
-    if (!row || row.configurationReady === null) return [];
-    const live = liveSteps.get(projectID);
-    return TASK_ORDER.map((task) => observeTask(task, row, live?.[task]));
+    return !row || row.configurationReady === null
+      ? []
+      : TASK_ORDER.map((t) => observeTask(t, row));
   }
 
   async function runStep(
     projectID: string,
     userID: string,
     name: SetupTask,
-    currentState: StepState,
+    currentState: SetupTaskView["state"],
     work: () => Promise<unknown>,
-    failure = "This step needs attention. Other work stays available.",
   ) {
-    if (currentState !== "pending" || liveSteps.get(projectID)?.[name]?.state === "running")
-      return currentState === "ready";
-    setLive(projectID, name, { state: "running" });
-    await notifyInvalidation(db, { projectId: projectID, scope: "lifecycle" });
+    if (currentState !== "pending") return currentState === "ready";
     try {
-      const outcome = await work();
-      if (name === "protection")
-        await db.update(project).set({ protectionReady: true }).where(eq(project.id, projectID));
-      else if (name === "development-secrets")
-        await db.update(project).set({ devSecretsReady: true }).where(eq(project.id, projectID));
-      else if (name === "preview-secrets")
+      await work();
+      if (name in READY_COL)
         await db
           .update(project)
-          .set({ previewSecretsReady: true })
+          .set({ [READY_COL[name as keyof typeof READY_COL]]: true })
           .where(eq(project.id, projectID));
-      setLive(
-        projectID,
-        name,
-        typeof outcome === "string"
-          ? { state: "running", operationId: outcome }
-          : { state: "ready" },
-      );
       await notifyInvalidation(db, { projectId: projectID, scope: "lifecycle" });
       return true;
     } catch (cause) {
@@ -179,59 +163,40 @@ export function createSetupReadiness(input: {
         component: "setup.readiness",
         task: name,
       });
-      const raw = cause instanceof Error ? plainErrorMessage(cause.message).trim() : "";
-      const detail = raw && raw !== failure ? `${failure} (${raw.slice(0, 180)})` : failure;
-      setLive(projectID, name, { state: "failed", failure: detail });
       await notifyInvalidation(db, { projectId: projectID, scope: "lifecycle" });
       return false;
     }
   }
 
-  function provisionEnv(
+  async function provisionEnv(
     projectID: string,
     userID: string,
-    name: SetupTask,
-    currentState: StepState,
     environment: "development" | "main-preview",
     starter: boolean,
     validateTemplate: () => Promise<void>,
   ) {
-    return runStep(
-      projectID,
-      userID,
-      name,
-      currentState,
-      async () => {
-        if (!starter) {
-          await validateTemplate();
-          await input.environments.get(projectID, userID, environment);
-          return;
-        }
-        if ((await input.environments.get(projectID, userID, environment)).version > 0) return;
-        const seed = crypto.randomUUID();
-        const derive = (field: string) =>
-          createHmac("sha256", input.signingKey)
-            .update(`starter:${projectID}:${environment}:${seed}:${field}`)
-            .digest("hex");
-        const pw = derive("postgres");
-        await input.environments.save(projectID, userID, environment, {
-          version: 0,
-          variables: (
-            [
-              ["POSTGRES_PASSWORD", pw],
-              ["DATABASE_URL", `postgresql://app:${pw}@127.0.0.1:5432/app`],
-              ["BETTER_AUTH_SECRET", derive("auth")],
-            ] as const
-          ).map(([varName, value]) => ({
-            name: varName,
-            value,
-            runtime: true,
-            verification: true,
-          })),
-        });
-      },
-      starter ? undefined : "Check required environment values in Settings, then retry this step.",
-    );
+    if (!starter) {
+      await validateTemplate();
+      await input.environments.get(projectID, userID, environment);
+      return;
+    }
+    if ((await input.environments.get(projectID, userID, environment)).version > 0) return;
+    const seed = crypto.randomUUID();
+    const derive = (f: string) =>
+      createHmac("sha256", input.signingKey)
+        .update(`starter:${projectID}:${environment}:${seed}:${f}`)
+        .digest("hex");
+    const pw = derive("postgres");
+    await input.environments.save(projectID, userID, environment, {
+      version: 0,
+      variables: (
+        [
+          ["POSTGRES_PASSWORD", pw],
+          ["DATABASE_URL", `postgresql://app:${pw}@127.0.0.1:5432/app`],
+          ["BETTER_AUTH_SECRET", derive("auth")],
+        ] as const
+      ).map(([name, value]) => ({ name, value, runtime: true, verification: true })),
+    });
   }
 
   async function ensureProjectReady(
@@ -251,51 +216,47 @@ export function createSetupReadiness(input: {
       await notifyInvalidation(db, { projectId: projectID, scope: "lifecycle" });
     }
     const row = (await loadRow(projectID)) ?? before;
-    const live = liveSteps.get(projectID);
-    const stateOf = (t: SetupTask) => observeTask(t, row, live?.[t]).state;
-    const configured = starter || row.configurationReady === true;
+    const stateOf = (t: SetupTask) => (retryTask === t ? "pending" : observeTask(t, row).state);
+    const repo = { owner: input.forgeOwner, name: row.slug };
     let tplCheck: Promise<void> | undefined;
-    const validateTemplate = () => {
-      if (!input.validateActorTemplate) return Promise.resolve();
-      tplCheck ??= input.validateActorTemplate(projectID);
-      return tplCheck;
-    };
+    const validateTemplate = () =>
+      (tplCheck ??= input.forge
+        .getDefaultBranch(repo)
+        .then((head) =>
+          validateRepositoryActorTemplate(row.configuration, (path) =>
+            input.forge.getFile(repo, path, head.headSha),
+          ),
+        ));
+
     const tasks: Promise<unknown>[] = [
-      runStep(projectID, userID, "hook", stateOf("hook"), () => input.hook(projectID)),
-      runStep(projectID, userID, "wiki", retryTask === "wiki" ? "pending" : stateOf("wiki"), () =>
-        input.wiki(projectID, userID, retryTask !== "wiki"),
-      ),
+      runStep(projectID, userID, "hook", stateOf("hook"), async () => {
+        await input.ensureHook(projectID);
+        if ((await loadRow(projectID))?.wikiHookState !== "ready")
+          throw new Error("Repository hook needs retry");
+      }),
+      runStep(projectID, userID, "wiki", stateOf("wiki"), async () => {
+        if (!(await input.generateWiki(projectID, userID, retryTask !== "wiki")))
+          throw new Error("Wiki generation was not admitted");
+      }),
     ];
-    if (configured) {
+    if (starter || row.configurationReady === true) {
       tasks.push(
         runStep(projectID, userID, "protection", stateOf("protection"), () =>
-          input.protection(projectID),
+          input.forge.protectBranch({
+            repository: repo,
+            branch: row.branch,
+            protectedFiles: VERIFICATION_WORKFLOW_PATH,
+          }),
         ),
-        provisionEnv(
-          projectID,
-          userID,
-          "development-secrets",
-          stateOf("development-secrets"),
-          "development",
-          starter,
-          validateTemplate,
+        runStep(projectID, userID, "development-secrets", stateOf("development-secrets"), () =>
+          provisionEnv(projectID, userID, "development", starter, validateTemplate),
         ),
-        provisionEnv(
-          projectID,
-          userID,
-          "preview-secrets",
-          stateOf("preview-secrets"),
-          "main-preview",
-          starter,
-          validateTemplate,
+        runStep(projectID, userID, "preview-secrets", stateOf("preview-secrets"), () =>
+          provisionEnv(projectID, userID, "main-preview", starter, validateTemplate),
         ).then(async (ok) => {
           if (ok || row.previewSecretsReady)
-            await runStep(
-              projectID,
-              userID,
-              "main-preview",
-              retryTask === "main-preview" ? "pending" : stateOf("main-preview"),
-              () => input.preview(projectID, userID),
+            await runStep(projectID, userID, "main-preview", stateOf("main-preview"), () =>
+              input.ensurePreview(projectID, userID),
             );
         }),
       );
@@ -306,36 +267,101 @@ export function createSetupReadiness(input: {
     if (rejected) throw rejected.reason;
   }
 
-  async function retry(projectID: string, userID: string, name: SetupTask, starter: boolean) {
+  async function inspect(projectID: string, userID: string): Promise<SetupInspectionView> {
     await projectAuthorityIn(db, userID, projectID, true);
-    const observed = (await status(projectID, userID)).find((r) => r.task === name);
-    if (observed?.state === "failed") setLive(projectID, name, { state: "pending" });
-    await ensureProjectReady(projectID, userID, starter, name);
+    const row = await loadRow(projectID);
+    if (!row) throw new CommandError("not-found", "Project not found");
+    const repository = input.resolveForgeSource(
+      row.url,
+      input.forgeURL,
+      input.forgeOwner,
+      input.forgePublicURL,
+    );
+    const branch = await input.forge.getBranch(repository, row.branch);
+    if (!branch) throw new CommandError("conflict", "Project default branch is not available");
+
+    const paths = new Set(
+      (await input.forge.listFiles(repository, branch.headSha)).map((f) => f.path),
+    );
+    const missing = requiredConfiguration.filter((p) => !paths.has(p));
+    let failure: string | null = null;
+    if (missing.length > 0) {
+      failure = `Missing required configuration files: ${missing.join(", ")}. Open Kabiro's Orchestrator to author them.`;
+    } else {
+      const checked = validateAdoptionFiles(
+        await Promise.all(
+          requiredConfiguration.map(async (path) => ({
+            path,
+            content: await input.forge.getFile(repository, path, branch.headSha),
+          })),
+        ),
+      );
+      if (!checked.valid)
+        failure = `Invalid project configuration (${checked.errors.map((e) => `${e.path}: ${e.message}`).join("; ")}). Open Kabiro's Orchestrator to update them.`;
+    }
+    const state = failure ? "failed" : "complete";
+    await db
+      .update(project)
+      .set({
+        inspectionCommitSha: branch.headSha,
+        inspectionState: state,
+        inspectionFailure: failure,
+        ...(!failure ? { configurationReady: true } : {}),
+      })
+      .where(eq(project.id, projectID));
+    await notifyInvalidation(db, [
+      { projectId: projectID, scope: "lifecycle" },
+      ...(!failure ? [{ projectId: projectID, scope: "system" as const }] : []),
+    ]);
+    if (!failure) await ensureProjectReady(projectID, userID, false);
+    return { id: projectID, projectID, sourceCommit: branch.headSha, state, failure };
   }
 
   return {
     status,
     ensureProjectReady,
-    start: ensureProjectReady,
-    retry,
     async retryTask(userID: string, projectID: string, task: SetupTask) {
       await projectAuthorityIn(db, userID, projectID);
-      const [intent] = await db
-        .select({ kind: project.repositoryKind })
-        .from(project)
-        .where(eq(project.id, projectID))
-        .limit(1);
-      await retry(projectID, userID, task, intent?.kind === "starter");
+      await ensureProjectReady(
+        projectID,
+        userID,
+        (await loadRow(projectID))?.kind === "starter",
+        task,
+      );
       return status(projectID, userID);
     },
-    async markConfigurationReady(projectID: string, userID: string) {
-      await db.update(project).set({ configurationReady: true }).where(eq(project.id, projectID));
-      await notifyInvalidation(db, { projectId: projectID, scope: "lifecycle" });
-      await ensureProjectReady(projectID, userID, false);
+    inspection: {
+      start: inspect,
+      async view(projectID: string, userID: string): Promise<SetupInspectionView | null> {
+        await projectAuthorityIn(db, userID, projectID);
+        const row = await loadRow(projectID);
+        return row?.inspectionState
+          ? {
+              id: projectID,
+              projectID,
+              sourceCommit: row.inspectionCommitSha ?? "",
+              state: row.inspectionState,
+              failure: row.inspectionFailure ?? null,
+            }
+          : null;
+      },
     },
-    close: () => {
-      liveSteps.clear();
-      return Promise.resolve();
+    async onCreated(projectID: string, userID: string) {
+      const kind = (await loadRow(projectID))?.kind;
+      void ensureProjectReady(projectID, userID, kind === "starter").catch(
+        reportFailure("Project preparation needs attention"),
+      );
+      if (kind === "import")
+        void inspect(projectID, userID).catch(
+          reportFailure("Project configuration inspection needs attention"),
+        );
+    },
+    async listRepoPaths(_uid: string, projectID: string): Promise<string[]> {
+      const url = (await loadRow(projectID))?.url;
+      const repository = url ? forgeRepositoryFromURL(url) : null;
+      if (!repository) return [];
+      const branch = await input.forge.getDefaultBranch(repository);
+      return (await input.forge.listFiles(repository, branch.headSha)).map((e) => e.path);
     },
   };
 }

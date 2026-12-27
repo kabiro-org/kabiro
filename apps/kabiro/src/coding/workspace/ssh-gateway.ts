@@ -138,10 +138,7 @@ export function createWorkspaceSSHGateway(services: {
         if (
           policy?.companySignIn &&
           keyOwner.userID !== emergencyAdministratorID &&
-          !(await hasActivePolicySession(services.database.db, {
-            userId: keyOwner.userID,
-            policy,
-          }))
+          !(await hasActivePolicySession(services.database.db, { userId: keyOwner.userID, policy }))
         )
           return json(
             {
@@ -175,14 +172,12 @@ export function createWorkspaceSSHGateway(services: {
       const entry = token ? services.runtimeAccess.get(token) : undefined;
       if (entry?.channel !== "ide" || entry.ownerToken !== SSH_GRANT_OWNER)
         return json({ error: "Unauthorized" }, 401);
-      if (!services.runtimeHub.ready(entry.attemptID)) {
+      if (!services.runtimeHub.ready(entry.attemptID))
         return json({ error: "Workspace SSH runtime is not connected" }, 503);
-      }
-      const search = subPath === "/tcp" ? new URL(request.url).search : "";
       return {
         attemptID: entry.attemptID,
         channel: "ssh",
-        path: `${subPath}${search}`,
+        path: `${subPath}${subPath === "/tcp" ? new URL(request.url).search : ""}`,
         accessToken: token,
       };
     },

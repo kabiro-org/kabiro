@@ -1,11 +1,11 @@
 import { createHmac } from "node:crypto";
 import { z } from "zod";
 import { kabiroSigningSecret } from "#auth/signing-secret";
-import { substrateKabiroURL } from "#domain/runtime";
 import { personalGitStatus } from "#domain/workspace";
 import { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { timingSafeEqualString } from "../../agents/active-runs";
+import { kabiroCallbackURL } from "./app-headers";
 import type { RuntimeHub } from "./hub";
 
 export const NO_CHANGES_TO_COMMIT = "workspace has no changes to commit";
@@ -44,9 +44,9 @@ export const releaseRuntimeGitGrant = (id: string) => {
   activeGitGrants.delete(id);
 };
 export const scopedGitProxyURL = (grantID: string, binding: unknown) =>
-  substrateKabiroURL(
-    `/internal/personal-git/${grantID}/${runtimeSourceCapability(`personal-git:${grantID}`)}`,
+  kabiroCallbackURL(
     binding,
+    `/internal/personal-git/${grantID}/${runtimeSourceCapability(`personal-git:${grantID}`)}`,
   );
 
 type RuntimeForgeConfig = { apiURL: string; token: string; owner: string; publicURL?: string };
@@ -104,19 +104,17 @@ export async function serveRuntimeRepository(
     `/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.name)}.git${suffix}${requestURL.search}`,
     new URL(cfg.apiURL).origin,
   );
-  const contentEncoding = request.headers.get("content-encoding");
-  const acceptEncoding = request.headers.get("accept-encoding");
-  const gitProtocol = request.headers.get("git-protocol");
+  const headers: Record<string, string> = {
+    authorization: `Basic ${Buffer.from(`kabiro:${cfg.token}`).toString("base64")}`,
+    "content-type": request.headers.get("content-type") ?? "application/x-git-upload-pack-request",
+  };
+  for (const h of ["content-encoding", "accept-encoding", "git-protocol"] as const) {
+    const v = request.headers.get(h);
+    if (v !== null) headers[h] = v;
+  }
   const response = await fetch(target, {
     method: request.method,
-    headers: {
-      authorization: `Basic ${Buffer.from(`kabiro:${cfg.token}`).toString("base64")}`,
-      "content-type":
-        request.headers.get("content-type") ?? "application/x-git-upload-pack-request",
-      ...(contentEncoding !== null ? { "content-encoding": contentEncoding } : {}),
-      ...(acceptEncoding !== null ? { "accept-encoding": acceptEncoding } : {}),
-      ...(gitProtocol !== null ? { "git-protocol": gitProtocol } : {}),
-    },
+    headers,
     ...(request.method === "POST" ? { body: request.body } : {}),
     redirect: "manual",
     signal: AbortSignal.timeout(60_000),
@@ -179,7 +177,6 @@ export async function prepareAndPushChangeCommit(
   },
 ): Promise<string> {
   const grantID = crypto.randomUUID();
-  const proxyURL = scopedGitProxyURL(grantID, input.binding);
   const common = {
     operationId: input.operationId,
     commitMessage: input.commitMessage,
@@ -187,7 +184,10 @@ export async function prepareAndPushChangeCommit(
     authorEmail: input.authorEmail,
     ...(input.mergeParentSha !== undefined ? { mergeParentSha: input.mergeParentSha } : {}),
   };
-  const remote = { repositoryURL: proxyURL, branch: input.branch };
+  const remote = {
+    repositoryURL: scopedGitProxyURL(grantID, input.binding),
+    branch: input.branch,
+  };
   registerRuntimeGitGrant(grantID, {
     kind: "ticket",
     workspaceID: input.attemptID,

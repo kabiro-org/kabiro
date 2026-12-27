@@ -24,7 +24,7 @@ export const retryableMainPreview = (attempt: RuntimeAttempt | undefined, projec
     attempt?.projectId === projectID &&
       attempt.runtimeKind === "staging" &&
       attempt.currentStaging &&
-      ["failed", "stopped"].includes(attempt.state),
+      (attempt.state === "failed" || attempt.state === "stopped"),
   );
 
 export const runtimeReconnecting = (attempt: RuntimeAttempt | undefined) =>
@@ -46,7 +46,7 @@ export function subscribeIframeMessages(
   getFrame: () => HTMLIFrameElement | undefined,
   getOrigin: () => string | undefined,
   onMessage: (data: unknown, event: MessageEvent<unknown>) => void,
-): () => void {
+) {
   const receive = (event: MessageEvent<unknown>) => {
     const origin = getOrigin();
     if (origin && event.origin === origin && event.source === getFrame()?.contentWindow)
@@ -65,34 +65,29 @@ export function runtimeWorkspaceURL(
   active = true,
   prewarm = false,
 ) {
-  const attempt = attempts.find((c) => c.id === target.attemptID && c.projectId === projectID);
-  const projection = previews.find(
+  const workspaceID = target.attemptID;
+  const runtime = attempts.find((c) => c.id === workspaceID && c.projectId === projectID);
+  const proj = previews.find(
     (p) =>
-      p.attemptID === target.attemptID &&
-      p.projectID === projectID &&
-      p.channel === target.appChannel,
+      p.attemptID === workspaceID && p.projectID === projectID && p.channel === target.appChannel,
   );
   const canPrewarm =
     prewarm &&
-    attempt?.runtimeKind === "staging" &&
-    attempt.state === "ready" &&
-    (!target.appChannel || projection?.state === "ready");
+    runtime?.runtimeKind === "staging" &&
+    runtime.state === "ready" &&
+    (!target.appChannel || proj?.state === "ready");
   if (!active && !attachedURL && !canPrewarm) return undefined;
   const url = previewRuntimeURL(target, true);
-  const isAvailable = (state: string | undefined) =>
-    Boolean(
-      state &&
-        (state === "ready" ||
-          state === "paused" ||
-          (runtimeReconnecting(attempt) && attachedURL === url)),
-    );
-  if (target.appChannel && projection && isAvailable(attempt?.state ?? projection.state))
-    return url;
-  if (!attempt) return undefined;
-  const dev = attempt.runtimeKind === "personal" || attempt.runtimeKind === "ticket";
-  if (target.appChannel ? !dev || !attempt.workspaceId : attempt.runtimeKind !== "staging")
+  const avail = (s: string | undefined) =>
+    s === "ready" ||
+    s === "paused" ||
+    Boolean(s && runtimeReconnecting(runtime) && attachedURL === url);
+  if (target.appChannel && proj && avail(runtime?.state ?? proj.state)) return url;
+  if (!runtime) return undefined;
+  const dev = runtime.runtimeKind === "personal" || runtime.runtimeKind === "ticket";
+  if (target.appChannel ? !dev || !runtime.workspaceId : runtime.runtimeKind !== "staging")
     return undefined;
-  return isAvailable(attempt.state) ? url : undefined;
+  return avail(runtime.state) ? url : undefined;
 }
 
 const STATE_LABELS: Record<string, string> = {
@@ -102,19 +97,10 @@ const STATE_LABELS: Record<string, string> = {
   stopped: "Stopped",
   failed: "Failed",
 };
-
 export const runtimeStateLabel = (state: string | undefined) =>
   !state
     ? "Preparing"
     : (STATE_LABELS[state] ?? `${state.charAt(0).toUpperCase()}${state.slice(1)}`);
-
-type PreviewStatusInput = {
-  attempt?: Pick<RuntimeAttempt, "state" | "failure"> | undefined;
-  app?: Pick<AppPreview, "port" | "process" | "state"> | undefined;
-  waited: number;
-  phase: "loading" | "failed";
-  unreachable?: boolean;
-};
 
 export function boundedCause(cause: string, limit = 240) {
   const text = cause.replace(/\s+/g, " ").trim();
@@ -124,15 +110,23 @@ export function boundedCause(cause: string, limit = 240) {
 }
 
 export const appProcessCause = (process: AppPreview["process"]) =>
-  !process || (process.state !== "failed" && process.state !== "stopped")
-    ? undefined
-    : process.exitCode === undefined
+  process?.state === "failed" || process?.state === "stopped"
+    ? process.exitCode === undefined
       ? t("workspace.previewProcessNotRunning")
-      : t("workspace.previewProcessExited", { code: process.exitCode });
+      : t("workspace.previewProcessExited", { code: process.exitCode })
+    : undefined;
 
-const failedPreviewStatus = (input: PreviewStatusInput, processCause: string | undefined) => {
+type PreviewStatusInput = {
+  attempt?: Pick<RuntimeAttempt, "state" | "failure"> | undefined;
+  app?: Pick<AppPreview, "port" | "process" | "state"> | undefined;
+  waited: number;
+  phase: "loading" | "failed";
+  unreachable?: boolean;
+};
+
+const failedStatus = (input: PreviewStatusInput, processCause: string | undefined) => {
   const { attempt, app } = input;
-  const fallbackCause = attempt?.failure
+  const fallback = attempt?.failure
     ? boundedCause(attempt.failure)
     : attempt?.state === "starting"
       ? t("workspace.previewStillStarting")
@@ -145,7 +139,7 @@ const failedPreviewStatus = (input: PreviewStatusInput, processCause: string | u
         : t("workspace.previewRefused");
   return {
     headline: t("workspace.previewCouldNotOpen"),
-    cause: processCause ?? fallbackCause,
+    cause: processCause ?? fallback,
     detail: t(
       processCause ? "workspace.previewReloadCrashDetail" : "workspace.previewReloadRetryDetail",
     ),
@@ -159,15 +153,14 @@ export function previewStatus(input: PreviewStatusInput): {
 } {
   const { attempt, app } = input;
   const processCause = appProcessCause(app?.process);
-  if (input.phase === "failed") return failedPreviewStatus(input, processCause);
-  if (attempt?.state === "starting")
+  if (input.phase === "failed") return failedStatus(input, processCause);
+  if (attempt?.state === "starting" || attempt?.state === "paused")
     return {
-      headline: t("workspace.previewStartingHeadline"),
-      detail: t("workspace.previewStartingDetail"),
-    };
-  if (attempt?.state === "paused")
-    return {
-      headline: t("workspace.previewResumingHeadline"),
+      headline: t(
+        attempt.state === "starting"
+          ? "workspace.previewStartingHeadline"
+          : "workspace.previewResumingHeadline",
+      ),
       detail: t("workspace.previewStartingDetail"),
     };
   if (processCause)
@@ -184,21 +177,21 @@ export function previewStatus(input: PreviewStatusInput): {
         : t("workspace.previewDelayedGeneric"),
       detail: t("workspace.previewDelayedDetail"),
     };
-  return !app?.port
-    ? { headline: t("workspace.previewOpeningHeadline") }
-    : {
+  return app?.port
+    ? {
         headline: t("workspace.previewWaitingPort", { port: app.port }),
         detail: t("workspace.previewEnvRunningWaiting"),
-      };
+      }
+    : { headline: t("workspace.previewOpeningHeadline") };
 }
 
 export const appResponseNotice = (status: number | undefined, app: PreviewStatusInput["app"]) =>
-  !status || status < 500
-    ? undefined
-    : t("workspace.previewAppHttpNotice", {
+  status && status >= 500
+    ? t("workspace.previewAppHttpNotice", {
         portSuffix: app?.port ? ` (:${app.port})` : "",
         status,
-      });
+      })
+    : undefined;
 
 export function parsePreviewBridgeMessage(
   event: MessageEvent,

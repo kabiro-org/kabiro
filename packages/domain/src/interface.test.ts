@@ -23,29 +23,13 @@ test.each<[BoardIn, ReturnType<typeof I.ticketBoardStage>, string]>([
   [act({ changeState: "delivered" }), "history", "Delivered"],
   [act({ changeState: "cancelled" }), "history", "Cancelled"],
   [act({ changeState: "delivering", buildTurnState: "pending" }), "review", "Delivering"],
-  [
-    act({ changeState: "cancelling", verificationState: "succeeded" }),
-    "implementation",
-    "Cancelling",
-  ],
-  [
-    rv({ changeState: "starting", buildTurnState: "pending" }),
-    "review",
-    "Preparing independent review",
-  ],
+  [rv({ buildTurnState: "pending" }), "review", "Independent review"],
   [rv({ changeState: "failed", buildTurnState: "failed" }), "review", "Review needs attention"],
-  [rv({ buildTurnState: "completed", implementationState: "committed" }), "review", "Verified"],
-  [
-    act({ buildTurnState: "failed", implementationState: "working" }),
-    "implementation",
-    "Implementation paused",
-  ],
-  [act({ buildTurnState: "stopped", implementationState: "working" }), "implementation", "Stopped"],
-  [
-    act({ buildTurnState: "running", implementationState: "stopped" }),
-    "implementation",
-    "Implementation",
-  ],
+  [act({ changeState: "failed" }), "implementation", "Change failed"],
+  [rv({ buildTurnState: "completed" }), "review", "Verified"],
+  [act({ buildTurnState: "failed" }), "implementation", "Implementation paused"],
+  [act({ buildTurnState: "stopped" }), "implementation", "Stopped"],
+  [act({ buildTurnState: "running" }), "implementation", "Implementation"],
 ])("board stage/status precedence %j -> %s", (inp, stage, label) => {
   expect([I.ticketBoardStage(inp), I.ticketBoardStatus(inp)]).toEqual([stage, label]);
 });

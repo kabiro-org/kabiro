@@ -1,25 +1,14 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { and, asc, count, desc, eq, inArray, sql as query } from "drizzle-orm";
 import type { z } from "zod";
-import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import { monitoringHook, monitoringIncident, project } from "#db/schema";
-import {
-  defaultInputInstructions,
-  type MonitoringView,
-  monitoringChange,
-  monitoringSave,
-} from "#domain/monitoring";
+import { defaultInputInstructions, type MonitoringView, monitoringSave } from "#domain/monitoring";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { createKeyedQueue } from "../../shared/singleflight";
-import {
-  ACTIVE_INCIDENT_STATES,
-  inputAssignmentsIn,
-  manageMonitoringIn,
-  monitoringAuthorityIn,
-  retainedInputAssignments,
-} from "./authority";
+import { ACTIVE_INCIDENT_STATES, inputAssignmentsIn, monitoringAuthorityIn } from "./authority";
 import { mergeObservedOtelTopology, type OtelServiceTopologyDelta, parseOtlpTraces } from "./otel";
 import { type MonitoringSignal, monitoringDigest } from "./payload";
 import { createMonitoringRateLimiter, type MonitoringRateLimiter } from "./rate-limit";
@@ -27,7 +16,6 @@ import { createMonitoringRateLimiter, type MonitoringRateLimiter } from "./rate-
 export type MonitoringControllerOptions = { rateLimiter?: MonitoringRateLimiter };
 export type AuthenticatedHookPreview = {
   readonly projectId: string;
-  readonly version: number;
   readonly delegatedBy: string;
   readonly instructions: string | null;
   readonly sourceAssignments: typeof monitoringHook.$inferSelect.sourceAssignments;
@@ -180,7 +168,6 @@ export function createMonitoringController(
     const [hook] = await database.db
       .select({
         projectId: monitoringHook.projectId,
-        version: monitoringHook.version,
         digest: monitoringHook.secretDigest,
         enabled: monitoringHook.enabled,
         delegatedBy: monitoringHook.delegatedBy,
@@ -217,7 +204,6 @@ export function createMonitoringController(
           .select({
             id: monitoringHook.id,
             name: monitoringHook.name,
-            version: monitoringHook.version,
             enabled: monitoringHook.enabled,
             delegatedBy: monitoringHook.delegatedBy,
             sourceAssignments: monitoringHook.sourceAssignments,
@@ -248,7 +234,7 @@ export function createMonitoringController(
         hooks: hooks.map(({ sourceAssignments, ...hook }) => ({
           ...hook,
           lastReceivedAt: rateLimiter.lastReceivedAt(hook.id),
-          connectionIds: retainedInputAssignments({ sourceAssignments }).map((s) => s.connectionId),
+          connectionIds: (sourceAssignments ?? []).map((s) => s.connectionId),
         })),
         incidents,
       };
@@ -257,15 +243,13 @@ export function createMonitoringController(
     async save(projectId: string, userId: string, value: z.input<typeof monitoringSave>) {
       const input = monitoringSave.parse(value);
       return database.db.transaction(async (db) => {
-        await manageMonitoringIn(db, userId, projectId);
+        await projectAuthorityIn(db, userId, projectId, true);
         const [old] = await db
-          .select({ projectId: monitoringHook.projectId, version: monitoringHook.version })
+          .select({ projectId: monitoringHook.projectId })
           .from(monitoringHook)
           .where(eq(monitoringHook.id, input.id));
         if (old && old.projectId !== projectId)
           throw new CommandError("not-found", "Webhook not found");
-        if ((old?.version ?? 0) !== input.expectedVersion)
-          throw new CommandError("conflict", "Webhook changed. Reload before saving");
         const fields = {
           name: input.name,
           enabled: input.enabled,
@@ -281,48 +265,38 @@ export function createMonitoringController(
         };
         let createdKey: string | null = null;
         if (old) {
-          const [updated] = await db
-            .update(monitoringHook)
-            .set({ ...fields, version: query<number>`${monitoringHook.version}+1` })
-            .where(
-              and(
-                eq(monitoringHook.id, input.id),
-                eq(monitoringHook.projectId, projectId),
-                eq(monitoringHook.version, input.expectedVersion),
-              ),
-            )
-            .returning({ id: monitoringHook.id });
-          if (!updated) throw new CommandError("conflict", "Webhook changed. Reload before saving");
-        } else {
-          createdKey = newHookKey();
           await db
+            .update(monitoringHook)
+            .set(fields)
+            .where(and(eq(monitoringHook.id, input.id), eq(monitoringHook.projectId, projectId)));
+        } else {
+          const key = newHookKey();
+          const [inserted] = await db
             .insert(monitoringHook)
             .values({
               ...fields,
               id: input.id,
               projectId,
-              version: 1,
-              secretDigest: monitoringDigest(createdKey),
+              secretDigest: monitoringDigest(key),
             })
-            .catch((cause) => {
-              if (isUniqueViolation(cause))
-                throw new CommandError("conflict", "Webhook changed. Reload before saving");
-              throw cause;
-            });
+            .onConflictDoNothing({ target: monitoringHook.id })
+            .returning({ id: monitoringHook.id });
+          if (inserted) createdKey = key;
+          else {
+            const [updated] = await db
+              .update(monitoringHook)
+              .set(fields)
+              .where(and(eq(monitoringHook.id, input.id), eq(monitoringHook.projectId, projectId)))
+              .returning({ id: monitoringHook.id });
+            if (!updated) throw new CommandError("not-found", "Webhook not found");
+          }
         }
         await notifyInvalidation(db, monitoringScopes(projectId, ["inbox", "system", "inputs"]));
         return { url: createdKey ? hookUrl(input.id, createdKey) : null };
       });
     },
 
-    change(
-      projectId: string,
-      id: string,
-      userId: string,
-      action: "disable" | "rotate",
-      value: z.input<typeof monitoringChange>,
-    ) {
-      const input = monitoringChange.parse(value);
+    change(projectId: string, id: string, userId: string, action: "disable" | "rotate") {
       return database.db.transaction(async (db) => {
         await projectAuthorityIn(db, userId, projectId, true);
         const rotatedKey = action === "rotate" ? newHookKey() : null;
@@ -330,27 +304,13 @@ export function createMonitoringController(
           .update(monitoringHook)
           .set({
             enabled: false,
-            version: query<number>`${monitoringHook.version}+1`,
             ...(rotatedKey && {
               secretDigest: monitoringDigest(rotatedKey),
             }),
           })
-          .where(
-            and(
-              eq(monitoringHook.id, id),
-              eq(monitoringHook.projectId, projectId),
-              eq(monitoringHook.version, input.expectedVersion),
-            ),
-          )
+          .where(and(eq(monitoringHook.id, id), eq(monitoringHook.projectId, projectId)))
           .returning({ id: monitoringHook.id });
-        if (!updated) {
-          const [existing] = await db
-            .select({ id: monitoringHook.id })
-            .from(monitoringHook)
-            .where(and(eq(monitoringHook.id, id), eq(monitoringHook.projectId, projectId)));
-          if (!existing) throw new CommandError("not-found", "Webhook not found");
-          throw new CommandError("conflict", "Webhook changed. Reload before changing it");
-        }
+        if (!updated) throw new CommandError("not-found", "Webhook not found");
         await notifyInvalidation(db, monitoringScopes(projectId, ["inbox", "system", "inputs"]));
         return { url: rotatedKey ? hookUrl(id, rotatedKey) : null };
       });

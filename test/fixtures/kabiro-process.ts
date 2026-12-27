@@ -3,13 +3,17 @@ import { resolve } from "node:path";
 import { createDatabase } from "#db/client";
 import { verificationEnvironment } from "../../scripts/testing/test-prerequisites";
 import { startLocalForgeGitServer } from "./file-git";
-import { initGitRepo, signInCookie, withEnvSync, writeFixtureCa } from "./integration-helpers";
+import {
+  initGitRepo,
+  signInCookie,
+  spawnText,
+  withEnvSync,
+  writeFixtureCa,
+} from "./integration-helpers";
 import { LOCAL_RUNTIME_BRIDGE_PATH } from "./local-runtime-bridge";
-import { nativeProjectTemplate } from "./native-project";
+import { nativeInstallationFixture, nativeProjectTemplate } from "./native-project";
 import { ownedTestDatabase, resolveTestPostgres } from "./postgres-server";
-import { fixtureRuntime } from "./substrate";
-
-const ownedKabiroSigningSecret = "owned-process-auth-secret-not-a-production-credential";
+import { fixtureRuntime } from "./substrate-store";
 
 export async function eventually<T>(
   read: () => Promise<T>,
@@ -110,18 +114,12 @@ export async function kabiroProcess(modelOverrides?: KabiroProcessOverrides) {
           KABIRO_FORGEJO_OWNER: "owned",
         });
         const connectorBin = resolve(stateDirectory, "kabiro-local-connector");
-        const buildRes = Bun.spawnSync(
+        const buildRes = await spawnText(
           ["go", "build", "-o", connectorBin, "./cmd/kabiro-local-connector"],
-          {
-            cwd: resolve(process.cwd(), "services/runtime-connector"),
-            stdout: "pipe",
-            stderr: "pipe",
-          },
+          { cwd: resolve(process.cwd(), "services/runtime-connector") },
         );
         if (buildRes.exitCode !== 0)
-          throw new Error(
-            `Failed to build kabiro-local-connector: ${Buffer.from(buildRes.stderr).toString("utf8")}`,
-          );
+          throw new Error(`Failed to build kabiro-local-connector: ${buildRes.stderr}`);
         bridgePath = resolve(stateDirectory, "local-substrate-bridge.sh");
         await writeFile(
           bridgePath,
@@ -136,9 +134,11 @@ export async function kabiroProcess(modelOverrides?: KabiroProcessOverrides) {
         caFile,
         tokenFile: resolve(stateDirectory, "unavailable-native-token"),
       };
+      const baseCfg = nativeInstallationFixture();
       await writeFile(
         nativeConfiguration,
         JSON.stringify({
+          ...baseCfg,
           connection,
           provisioner: connection,
           editorPrincipal: "user:system:serviceaccount:owned:kabiro-control",
@@ -165,7 +165,7 @@ export async function kabiroProcess(modelOverrides?: KabiroProcessOverrides) {
       KABIRO_STATE_DIRECTORY: `.kabiro/test-results/kabiro-process/${id}`,
       KABIRO_ADMIN_EMAIL: `owned-${id}@kabiro.local`,
       KABIRO_ADMIN_PASSWORD: "owned-process-password-not-a-secret",
-      KABIRO_AUTH_SECRET: ownedKabiroSigningSecret,
+      KABIRO_AUTH_SECRET: "owned-process-auth-secret-not-a-production-credential",
       KABIRO_FORGEJO_API_URL: "http://127.0.0.1:9/api/v1/",
       KABIRO_FORGEJO_TOKEN: "owned-unused-forge-token",
       KABIRO_FORGEJO_OWNER: "owned-process-fixture",
@@ -175,7 +175,7 @@ export async function kabiroProcess(modelOverrides?: KabiroProcessOverrides) {
       KABIRO_PLANNING_MODEL_API_KEY: "",
       ...runtimeForgeOverrides,
       ...envOverrides,
-      ...(enableLocalRuntime ? { KABIRO_ALLOW_LOOPBACK_ACTORS: "1" } : {}),
+      ...(enableLocalRuntime && { KABIRO_ALLOW_LOOPBACK_ACTORS: "1" }),
       KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION: nativeConfiguration,
     };
     return {

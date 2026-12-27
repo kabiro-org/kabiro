@@ -13,8 +13,6 @@ import { commitProjectRegistrationIn, requireSystemManagerIn } from "../access/a
 import { logFailure } from "../server/failure-log";
 import { starterFiles } from "./starter";
 
-type Database = ReturnType<typeof createDatabase>;
-
 export type SetupCreateProjectIn = (
   db: DbExecutor,
   input: {
@@ -51,22 +49,8 @@ function formatSetupFailure(error: unknown, kind: "starter" | "import"): string 
     : "Repository setup could not finish. Check repository access and try again.";
 }
 
-function resolveSourceURL(draft: { kind: string; sourceURL: string }, origins: readonly string[]) {
-  if (draft.kind !== "import") return "";
-  try {
-    return projectImportURL(draft.sourceURL, origins);
-  } catch (cause) {
-    throw new CommandError(
-      "invalid",
-      cause instanceof Error && cause.message.startsWith("Use ")
-        ? cause.message
-        : "Enter a valid HTTPS Git URL.",
-    );
-  }
-}
-
 export function createProjectSetupController(options: {
-  database: Database;
+  database: ReturnType<typeof createDatabase>;
   forge: ReturnType<typeof createForgejoClient>;
   forgeOwner: string;
   forgeOrigin: string;
@@ -75,17 +59,8 @@ export function createProjectSetupController(options: {
   onCreated(projectID: string, userID: string): Promise<void>;
 }) {
   const { db } = options.database;
-  const toView = (
-    row: { id: string; name: string; slug: string; kind: string | null },
-    fallback: "starter" | "import",
-  ): ProjectSetupView => ({
-    projectID: row.id,
-    name: row.name,
-    slug: row.slug,
-    kind: row.kind === "import" || row.kind === "starter" ? row.kind : fallback,
-  });
 
-  async function createOrImportRepo(
+  async function createRepo(
     repository: { owner: string; name: string },
     input: { setupID: string; kind: "starter" | "import"; sourceURL: string },
     importToken?: string,
@@ -119,7 +94,7 @@ export function createProjectSetupController(options: {
       await options.forge.deleteRepository(repository).catch(() => undefined);
       observed = null;
     }
-    observed ??= await createOrImportRepo(repository, input, importToken);
+    observed ??= await createRepo(repository, input, importToken);
     if (isStarterProjectKind(input.kind)) {
       if (!(await options.forge.getBranch(repository, observed.defaultBranch || "main")))
         await options.forge.createSetupFiles({
@@ -156,15 +131,26 @@ export function createProjectSetupController(options: {
     async create(userID: string, input: unknown): Promise<ProjectSetupView> {
       await requireSystemManagerIn(db, userID);
       const value = projectSetupCreate.parse(input);
-      const sourceURL = resolveSourceURL(value, options.importOrigins);
+      let sourceURL = "";
+      if (value.kind === "import") {
+        try {
+          sourceURL = projectImportURL(value.sourceURL, options.importOrigins);
+        } catch (cause) {
+          throw new CommandError(
+            "invalid",
+            cause instanceof Error && cause.message.startsWith("Use ")
+              ? cause.message
+              : "Enter a valid HTTPS Git URL.",
+          );
+        }
+      }
       if (value.importToken && value.kind !== "import")
         throw new CommandError(
           "invalid",
           "Access tokens are only used when importing a repository.",
         );
 
-      const setupID = crypto.randomUUID();
-      const projectID = crypto.randomUUID();
+      const [setupID, projectID] = [crypto.randomUUID(), crypto.randomUUID()];
       await assertSlugAvailable(value.slug);
 
       try {
@@ -202,10 +188,7 @@ export function createProjectSetupController(options: {
           );
         });
         await options.onCreated(projectID, userID);
-        return toView(
-          { id: projectID, name: value.name, slug: value.slug, kind: value.kind },
-          value.kind,
-        );
+        return { projectID, name: value.name, slug: value.slug, kind: value.kind };
       } catch (error) {
         if (isUniqueViolation(error)) await assertSlugAvailable(value.slug);
         logFailure("Project setup failed", error, {

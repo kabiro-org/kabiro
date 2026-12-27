@@ -24,13 +24,13 @@ describe("environments settings, OpenBao validation, and runtime selection", () 
     expect(
       filterVariables(
         [
-          { name: "ZZZ_RENAMED", runtime: true, verification: false },
-          { name: "BETA", runtime: false, verification: true },
+          { id: "v1", name: "ZZZ_RENAMED", runtime: true, verification: false },
+          { id: "v2", name: "BETA", runtime: false, verification: true },
         ],
         "beta",
-        0,
-      ).map((e) => e.index),
-    ).toEqual([1, 0]);
+        "v1",
+      ).map((e) => e.id),
+    ).toEqual(["v2", "v1"]);
 
     expect(
       isVariableChanged({ name: "ALPHA", runtime: true, verification: false }, savedView),
@@ -44,12 +44,12 @@ describe("environments settings, OpenBao validation, and runtime selection", () 
     expect(isEnvironmentDirty(savedView.variables, savedView)).toBe(false);
     expect(
       mergeImportedVariables(
-        [{ name: "ALPHA", runtime: false, verification: true }],
+        [{ id: "v1", name: "ALPHA", runtime: false, verification: true }],
         [
           { name: "ALPHA", value: "updated" },
           { name: "NEW_VAR", value: "hello" },
         ],
-      ),
+      ).map(({ id: _id, ...rest }) => rest),
     ).toEqual([
       { name: "ALPHA", value: "updated", runtime: false, verification: true },
       { name: "NEW_VAR", value: "hello", runtime: true, verification: false },
@@ -71,8 +71,8 @@ describe("environments settings, OpenBao validation, and runtime selection", () 
       },
     });
     expect(adapter.configured).toBe(false);
-    await expect(
-      adapter.read(`projects/${crypto.randomUUID()}/development/${crypto.randomUUID()}`),
-    ).rejects.toThrow("unavailable");
+    await expect(adapter.read(`projects/${crypto.randomUUID()}/development/v1`)).rejects.toThrow(
+      "unavailable",
+    );
   });
 });

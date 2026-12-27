@@ -1,72 +1,64 @@
-import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, Show } from "solid-js";
-import type { RequirementContent } from "#domain/requirement";
-import type { CandidateReviewResult } from "#domain/review";
 import { formatPlural, t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
 import { Icon } from "../../app/ui/icon";
 import { Toggle, ToggleGroup } from "../../app/ui/tabs";
 import { forgejoSsoURL } from "../../shared/source-review";
-import type { VerificationJobView } from "../delivery/contracts";
-import { buildCriteriaMatrix, type ReviewCriterionItem } from "./panel-state";
+import type { ChangeCodeDiff, DeliveryView } from "../delivery/contracts";
+import type { ReviewCriterionItem } from "./panel-state";
 
-export interface ChangeGuideDelivery {
-  readonly reviewState?: string | undefined;
-  readonly reviewSummary?: string | undefined;
-  readonly reviewUi?: "checked" | "not-applicable" | "unverified" | undefined;
-  readonly reviewCriteria?: CandidateReviewResult["criteria"] | undefined;
-  readonly reviewFindings?: CandidateReviewResult["findings"] | undefined;
-  readonly verificationState?: string | undefined;
-  readonly verificationSummary?: string | undefined;
-  readonly verificationJobs?: readonly VerificationJobView[] | undefined;
-  readonly actionRunUrl?: string | undefined;
-  readonly pullRequestUrl?: string | undefined;
-  readonly pullRequestNumber?: number | undefined;
-}
+export type ChangeGuideDelivery = DeliveryView;
 export type CodeChecksDrawerTab = "ci" | "criteria";
 
-const GLYPH: Record<VerificationJobView["status"], readonly [string, string]> = {
-  success: ["✓", "text-success"],
-  failure: ["✕", "text-danger"],
-  cancelled: ["–", "text-ink-faint"],
-  skipped: ["○", "text-ink-faint"],
-  pending: ["●", "text-river-deep"],
-  unknown: ["○", "text-ink-muted"],
+const MARK: Record<string, string> = {
+  success: "✓ text-success",
+  passed: "✓ text-success",
+  failure: "✕ text-danger",
+  failed: "! text-danger",
+  cancelled: "– text-ink-faint",
+  skipped: "○ text-ink-faint",
+  pending: "● text-river-deep",
+  unverified: "○ text-ink-muted",
+  unknown: "○ text-ink-muted",
 };
 const DOT = {
   passed: "bg-success",
   failed: "bg-danger",
-  running:
-    "bg-river-deep animate-[activity-pulse_1.8s_ease-in-out_infinite] motion-reduce:animate-none",
+  running: "bg-river-deep animate-pulse",
   neutral: "bg-ink-faint",
 } as const;
-const DRAWER_TAB =
-  "cursor-pointer rounded-pill border-0 bg-transparent px-2.5 py-1 font-sans text-xs font-medium text-ink-muted shadow-none transition-colors hover:text-ink aria-pressed:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] aria-pressed:text-ink";
-const STRIP_BTN =
-  "inline-flex cursor-pointer items-center gap-1.5 rounded-pill border-0 bg-transparent px-2 py-0.5 font-sans text-xs font-medium shadow-none transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] aria-expanded:bg-[color-mix(in_srgb,var(--color-ink)_9%,transparent)]";
+const TAB =
+  "cursor-pointer rounded-pill border-0 bg-transparent px-2.5 py-1 text-xs font-medium text-ink-muted hover:text-ink aria-pressed:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] aria-pressed:text-ink";
+const BTN =
+  "inline-flex cursor-pointer items-center gap-1.5 rounded-pill border-0 bg-transparent px-2 py-0.5 text-xs font-medium hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)]";
 const LIST = "m-0 grid list-none divide-y divide-line-subtle/60 p-0";
 
-const ExternalLink = (p: { url: string | undefined; label: string; class?: string }) => (
-  <Show when={p.url}>
-    {(url) => (
-      <a
-        class={`inline-flex items-center gap-1 rounded-pill py-0.5 font-mono text-[11px] font-medium text-ink-muted no-underline transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:text-ink ${p.class ?? "px-2"}`}
-        href={url()}
-        target="_blank"
-        rel="noopener noreferrer"
-      >
-        <span>{p.label}</span>
-        <span aria-hidden="true">↗</span>
-      </a>
-    )}
-  </Show>
-);
+const ExtLink = (p: { href?: string | undefined; label: string }) =>
+  p.href && (
+    <a
+      class="px-2 font-mono text-[11px] text-ink-muted no-underline hover:text-ink"
+      href={p.href}
+      target="_blank"
+      rel="noopener noreferrer"
+    >
+      {p.label} ↗
+    </a>
+  );
 
-function ciBadge(d: ChangeGuideDelivery | undefined): { label: string; tone: keyof typeof DOT } {
-  const [state, jobs] = [d?.verificationState, d?.verificationJobs ?? []];
+const StatusGlyph = (p: { status: string }) => {
+  const [glyph, cls] = (MARK[p.status] ?? "○ text-ink-muted").split(" ");
+  return (
+    <span class={`font-mono text-[11px] font-semibold ${cls}`} aria-hidden="true">
+      {glyph}
+    </span>
+  );
+};
+
+function ciBadge(d: DeliveryView | undefined): { label: string; tone: keyof typeof DOT } {
+  const [st, jobs] = [d?.verificationState, d?.verificationJobs ?? []];
   const failed = jobs.filter((j) => j.status === "failure").length;
-  if (state === "failed" || failed > 0)
+  if (st === "failed" || failed > 0)
     return {
       label: failed
         ? formatPlural(failed, {
@@ -76,9 +68,9 @@ function ciBadge(d: ChangeGuideDelivery | undefined): { label: string; tone: key
         : t("workspace.guideBadgeCiFailed"),
       tone: "failed",
     };
-  if (state === "running" || state === "pending")
+  if (st === "running" || st === "pending")
     return { label: t("workspace.guideBadgeRunningCi"), tone: "running" };
-  if (state === "succeeded")
+  if (st === "succeeded")
     return {
       label: jobs.length
         ? formatPlural(jobs.length, {
@@ -93,115 +85,36 @@ function ciBadge(d: ChangeGuideDelivery | undefined): { label: string; tone: key
     : { label: t("workspace.guideBadgeInProgress"), tone: "neutral" };
 }
 
-function JobRow(props: { job: VerificationJobView }) {
-  const hasDetails = () => Boolean(props.job.steps.length || props.job.failureOutput);
-  const g = () => GLYPH[props.job.status];
-  return (
-    <li class="py-2.5 first:pt-0 last:pb-0">
-      <Collapsible defaultOpen={props.job.status === "failure"}>
-        <CollapsibleTrigger
-          class="group/job flex w-full min-w-0 cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-left text-xs shadow-none disabled:cursor-default"
-          disabled={!hasDetails()}
-        >
-          <span class={`w-3.5 flex-none text-center font-mono text-[11px] font-semibold ${g()[1]}`}>
-            {g()[0]}
-          </span>
-          <span class="min-w-0 flex-1 truncate font-medium text-ink">{props.job.name}</span>
-          {props.job.failedStepName && (
-            <span class="max-w-[8rem] truncate font-mono text-[11px] text-ink-muted">
-              {props.job.failedStepName}
-            </span>
-          )}
-          {hasDetails() && (
-            <span
-              class="inline-flex size-3.5 flex-none items-center justify-center text-ink-faint transition-transform duration-[var(--duration-fast)] -rotate-90 group-aria-expanded/job:rotate-0 [&_svg]:size-3"
-              aria-hidden="true"
-            >
-              <Icon name="chevron" />
-            </span>
-          )}
-        </CollapsibleTrigger>
-        <Show when={hasDetails()}>
-          <CollapsiblePanel class="mt-2 grid gap-2 ps-5.5">
-            <Show when={props.job.steps.length > 0}>
-              <ol class="m-0 grid list-none gap-1 p-0">
-                <For each={props.job.steps} keyed={(s) => `${s.number}:${s.name}`}>
-                  {(step) => (
-                    <li class="flex items-center gap-2 text-[11.5px] leading-[1.35]">
-                      <span
-                        class={`w-3 flex-none text-center font-mono text-[10.5px] font-semibold ${GLYPH[step().status][1]}`}
-                        aria-hidden="true"
-                      >
-                        {GLYPH[step().status][0]}
-                      </span>
-                      <span
-                        class={
-                          step().status === "failure"
-                            ? "font-medium text-ink"
-                            : step().status === "skipped"
-                              ? "text-ink-faint"
-                              : "text-ink-muted"
-                        }
-                      >
-                        {step().name}
-                      </span>
-                    </li>
-                  )}
-                </For>
-              </ol>
-            </Show>
-            {props.job.failureOutput && (
-              <pre class="m-0 max-h-60 overflow-auto whitespace-pre-wrap rounded-md border border-line-subtle bg-[color-mix(in_srgb,var(--color-ink)_3.5%,transparent)] px-3 py-2 font-mono text-[11px] leading-[1.55] text-ink-soft">
-                {props.job.failureOutput}
-              </pre>
-            )}
-          </CollapsiblePanel>
-        </Show>
-      </Collapsible>
-    </li>
-  );
-}
-
 function ChecksBody(props: {
   tab: CodeChecksDrawerTab;
-  delivery: ChangeGuideDelivery | undefined;
+  delivery: DeliveryView | undefined;
   criteria: readonly ReviewCriterionItem[];
   showFindings?: boolean;
   canDevelop?: boolean | undefined;
 }) {
   return (
     <Show
-      when={props.tab === "ci"}
+      when={props.tab !== "criteria"}
       fallback={
         <ul class={LIST}>
           <For each={props.criteria} keyed={(i) => i.index}>
             {(item) => (
-              <li
-                class="group/criterion grid grid-cols-[18px_minmax(0,1fr)] items-start gap-2 py-2.5 text-xs first:pt-0 last:pb-0"
-                data-status={item().status}
-              >
-                <span
-                  class="mt-0.5 inline-grid size-[16px] place-items-center rounded-full bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] font-mono text-[10px] font-semibold leading-none text-ink-muted group-data-[status=passed]/criterion:text-success group-data-[status=failed]/criterion:text-danger"
-                  aria-hidden="true"
-                >
-                  {item().status === "passed" ? "✓" : item().status === "failed" ? "!" : "○"}
-                </span>
+              <li class="grid grid-cols-[18px_minmax(0,1fr)] items-start gap-2 py-2.5 text-xs first:pt-0">
+                <StatusGlyph status={item().status} />
                 <div class="grid min-w-0 gap-1">
-                  <span class="leading-[1.45] text-ink">{item().text}</span>
-                  <Show when={item().evidence}>
-                    {(ev) => (
-                      <Collapsible class="text-xs">
-                        <CollapsibleTrigger class="cursor-pointer select-none text-[11px] font-medium text-ink-faint hover:text-ink-muted">
-                          {t("workspace.guideEvidence")}
-                        </CollapsibleTrigger>
-                        <CollapsiblePanel>
-                          <p class="m-0 mt-1 rounded-md bg-[color-mix(in_srgb,var(--color-ink)_3.5%,transparent)] px-2.5 py-1.5 text-[11.5px] leading-[1.5] text-ink-muted [overflow-wrap:anywhere]">
-                            {ev()}
-                          </p>
-                        </CollapsiblePanel>
-                      </Collapsible>
-                    )}
-                  </Show>
+                  <span>{item().text}</span>
+                  {item().evidence && (
+                    <Collapsible>
+                      <CollapsibleTrigger class="cursor-pointer text-[11px] font-medium text-ink-faint hover:text-ink-muted">
+                        {t("workspace.guideEvidence")}
+                      </CollapsibleTrigger>
+                      <CollapsiblePanel>
+                        <p class="m-0 mt-1 rounded-md bg-subpane px-2.5 py-1.5 text-[11.5px] text-ink-muted">
+                          {item().evidence}
+                        </p>
+                      </CollapsiblePanel>
+                    </Collapsible>
+                  )}
                 </div>
               </li>
             )}
@@ -210,41 +123,69 @@ function ChecksBody(props: {
       }
     >
       <div class="grid gap-3">
-        {props.canDevelop !== false && props.delivery?.actionRunUrl && (
-          <div class="flex justify-end">
-            <ExternalLink
-              url={forgejoSsoURL(props.delivery.actionRunUrl)}
-              label={t("common.viewCiLogs")}
-              class="px-1.5"
-            />
-          </div>
+        {props.canDevelop !== false && (
+          <ExtLink
+            href={forgejoSsoURL(props.delivery?.actionRunUrl)}
+            label={t("common.viewCiLogs")}
+          />
         )}
-        <Show when={(props.delivery?.verificationJobs?.length ?? 0) > 0}>
+        {(props.delivery?.verificationJobs?.length ?? 0) > 0 && (
           <ul class={LIST}>
             <For each={props.delivery?.verificationJobs ?? []} keyed={(j) => j.id}>
-              {(job) => <JobRow job={job()} />}
+              {(job) => (
+                <li class="py-2 first:pt-0">
+                  <Collapsible defaultOpen={job().status === "failure"}>
+                    <CollapsibleTrigger
+                      class="flex w-full cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-left text-xs"
+                      disabled={!job().steps.length && !job().failureOutput}
+                    >
+                      <StatusGlyph status={job().status} />
+                      <span class="min-w-0 flex-1 truncate font-medium text-ink">{job().name}</span>
+                      {job().failedStepName && (
+                        <span class="truncate font-mono text-[11px] text-ink-muted">
+                          {job().failedStepName}
+                        </span>
+                      )}
+                    </CollapsibleTrigger>
+                    {(job().steps.length > 0 || job().failureOutput) && (
+                      <CollapsiblePanel class="mt-2 grid gap-2 ps-5">
+                        <ol class="m-0 grid list-none gap-1 p-0">
+                          <For each={job().steps} keyed={(s) => `${s.number}:${s.name}`}>
+                            {(s) => (
+                              <li class="flex items-center gap-2 text-[11.5px] text-ink-muted">
+                                <StatusGlyph status={s().status} />
+                                <span>{s().name}</span>
+                              </li>
+                            )}
+                          </For>
+                        </ol>
+                        {job().failureOutput && (
+                          <pre class="m-0 max-h-60 overflow-auto whitespace-pre-wrap rounded-md border border-line-subtle px-3 py-2 font-mono text-[11px] text-ink-soft">
+                            {job().failureOutput}
+                          </pre>
+                        )}
+                      </CollapsiblePanel>
+                    )}
+                  </Collapsible>
+                </li>
+              )}
             </For>
           </ul>
-        </Show>
-        {props.delivery?.verificationSummary && (
-          <p class="m-0 text-xs leading-[1.55] text-ink-muted [overflow-wrap:anywhere]">
-            {props.delivery.verificationSummary}
-          </p>
         )}
-        <Show when={props.showFindings && (props.delivery?.reviewFindings?.length ?? 0) > 0}>
+        {props.delivery?.verificationSummary && (
+          <p class="m-0 text-xs text-ink-muted">{props.delivery.verificationSummary}</p>
+        )}
+        {props.showFindings && (props.delivery?.reviewFindings?.length ?? 0) > 0 && (
           <ul class={LIST}>
             <For
               each={props.delivery?.reviewFindings ?? []}
               keyed={(f) => `${f.severity}:${f.title}:${f.path ?? ""}:${f.line ?? ""}`}
             >
               {(f) => (
-                <li
-                  class="grid gap-1 py-2 text-xs first:pt-0 last:pb-0"
-                  data-severity={f().severity}
-                >
+                <li class="grid gap-1 py-2 text-xs">
                   <div class="flex flex-wrap items-center gap-2">
                     <span
-                      class={`rounded-xs px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase leading-[1.2] ${f().severity === "blocking" ? "bg-danger-surface text-danger" : "bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] text-ink-muted"}`}
+                      class={`rounded-xs px-1.5 py-0.5 font-mono text-[10px] uppercase ${f().severity === "blocking" ? "bg-danger-surface text-danger" : "bg-subpane text-ink-muted"}`}
                     >
                       {t(
                         f().severity === "blocking"
@@ -252,15 +193,15 @@ function ChecksBody(props: {
                           : "workspace.guideSeverityAdvisory",
                       )}
                     </span>
-                    <strong class="min-w-0 flex-1 font-medium text-ink">{f().title}</strong>
+                    <strong class="font-medium text-ink">{f().title}</strong>
                     {props.canDevelop !== false && f().path && (
-                      <span class="font-mono text-[11px] tabular-nums text-ink-faint">
+                      <span class="font-mono text-[11px] text-ink-faint">
                         {f().path}
                         {f().line ? `:${f().line}` : ""}
                       </span>
                     )}
                   </div>
-                  <p class="m-0 leading-[1.5] text-ink-soft">{f().explanation}</p>
+                  <p class="m-0 text-ink-soft">{f().explanation}</p>
                   {f().reproduction && (
                     <p class="m-0 text-ink-muted">
                       <strong>{t("workspace.guideCheckLabel")}</strong> {f().reproduction}
@@ -270,41 +211,27 @@ function ChecksBody(props: {
               )}
             </For>
           </ul>
-        </Show>
+        )}
       </div>
     </Show>
   );
 }
 
 export function CodeChecksStrip(props: {
-  delivery: ChangeGuideDelivery | undefined;
-  requirement: RequirementContent | undefined;
+  delivery: DeliveryView | undefined;
   criteria?: readonly ReviewCriterionItem[] | undefined;
   canDevelop?: boolean | undefined;
   diffMeta?:
-    | {
-        readonly totalAdditions: number;
-        readonly totalDeletions: number;
-        readonly headBranch: string;
-        readonly headSha?: string | undefined;
-        readonly pullRequestNumber?: number | undefined;
-        readonly pullRequestUrl?: string | undefined;
-      }
+    | Pick<
+        ChangeCodeDiff,
+        "totalAdditions" | "totalDeletions" | "pullRequestNumber" | "pullRequestUrl"
+      >
     | undefined;
-  leading?: JSX.Element | undefined;
-  trailing?: JSX.Element | undefined;
   activeDrawer?: CodeChecksDrawerTab | null | undefined;
   onToggleDrawer?: ((tab: CodeChecksDrawerTab) => void) | undefined;
 }) {
   const badge = createMemo(() => ciBadge(props.delivery));
-  const criteria = createMemo(
-    () =>
-      props.criteria ??
-      buildCriteriaMatrix(
-        props.requirement?.acceptanceCriteria ?? [],
-        props.delivery?.reviewCriteria,
-      ),
-  );
+  const criteria = () => props.criteria ?? [];
   const hasCiDetail = () =>
     Boolean(
       props.delivery?.verificationJobs?.length ||
@@ -324,90 +251,62 @@ export function CodeChecksStrip(props: {
     );
   const prNumber = () => props.delivery?.pullRequestNumber ?? props.diffMeta?.pullRequestNumber;
   return (
-    <Show when={Boolean(hasChecks() || props.diffMeta || props.leading || props.trailing)}>
-      <section
-        class="code-checks-strip border-b border-line-subtle bg-transparent"
-        aria-label={t("workspace.codeChecksAria")}
-      >
-        <div class="flex min-h-[36px] flex-wrap items-center justify-between gap-x-3 gap-y-1.5 pb-2 text-xs">
-          <div class="flex min-w-0 flex-wrap items-center gap-1.5">
-            {props.leading}
-            <Show when={hasChecks() && props.delivery}>
-              <button
-                type="button"
-                class={`${STRIP_BTN} text-ink disabled:cursor-default disabled:hover:bg-transparent`}
-                disabled={!hasCiDetail() || !props.onToggleDrawer}
-                aria-expanded={
-                  hasCiDetail() && props.onToggleDrawer
-                    ? props.activeDrawer === "ci"
-                      ? "true"
-                      : "false"
-                    : undefined
-                }
-                onClick={() => hasCiDetail() && props.onToggleDrawer?.("ci")}
-              >
-                <span
-                  class={`size-[6px] flex-none rounded-full ${DOT[badge().tone]}`}
-                  aria-hidden="true"
-                />
-                <span>{badge().label}</span>
-              </button>
-              <Show when={criteria().length > 0}>
-                <span class="text-ink-faint" aria-hidden="true">
-                  ·
-                </span>
+    <Show when={Boolean(hasChecks() || props.diffMeta)}>
+      <section class="border-b border-line-subtle" aria-label={t("workspace.codeChecksAria")}>
+        <div class="flex min-h-9 flex-wrap items-center justify-between gap-2 pb-2 text-xs">
+          <div class="flex flex-wrap items-center gap-1.5">
+            {hasChecks() && props.delivery && (
+              <>
                 <button
                   type="button"
-                  class={`${STRIP_BTN} text-ink-muted hover:text-ink aria-expanded:text-ink`}
-                  aria-expanded={props.activeDrawer === "criteria" ? "true" : "false"}
-                  onClick={() => props.onToggleDrawer?.("criteria")}
+                  class={`${BTN} text-ink`}
+                  disabled={!hasCiDetail() || !props.onToggleDrawer}
+                  aria-expanded={
+                    hasCiDetail() && props.onToggleDrawer
+                      ? props.activeDrawer === "ci"
+                        ? "true"
+                        : "false"
+                      : undefined
+                  }
+                  onClick={() => hasCiDetail() && props.onToggleDrawer?.("ci")}
                 >
-                  <span
-                    class={
-                      criteria().some((c) => c.status === "failed")
-                        ? "tabular-nums text-danger"
-                        : "tabular-nums"
-                    }
+                  <span class={`size-1.5 rounded-full ${DOT[badge().tone]}`} aria-hidden="true" />
+                  {badge().label}
+                </button>
+                {criteria().length > 0 && (
+                  <button
+                    type="button"
+                    class={`${BTN} text-ink-muted hover:text-ink`}
+                    aria-expanded={props.activeDrawer === "criteria" ? "true" : "false"}
+                    onClick={() => props.onToggleDrawer?.("criteria")}
                   >
                     {t("workspace.guideCriteriaVerified", {
                       passed: criteria().filter((c) => c.status === "passed").length,
                       total: criteria().length,
                     })}
-                  </span>
-                </button>
-              </Show>
-            </Show>
-            <Show when={props.diffMeta}>
-              {(meta) => (
-                <span class="hidden items-center gap-1.5 font-mono text-[11px] tabular-nums sm:inline-flex">
-                  {hasChecks() && (
-                    <span class="text-ink-faint" aria-hidden="true">
-                      ·
-                    </span>
-                  )}
-                  <span class="text-success">+{meta().totalAdditions}</span>
-                  <span class="text-danger">-{meta().totalDeletions}</span>
-                  <span class="hidden text-ink-faint xl:inline">
-                    {meta().headBranch}
-                    {meta().headSha ? ` · ${meta().headSha?.slice(0, 7)}` : ""}
-                  </span>
-                </span>
-              )}
-            </Show>
+                  </button>
+                )}
+              </>
+            )}
+            {props.diffMeta && (
+              <span class="hidden items-center gap-1.5 font-mono text-[11px] tabular-nums sm:inline-flex">
+                <span class="text-success">+{props.diffMeta.totalAdditions}</span>
+                <span class="text-danger">-{props.diffMeta.totalDeletions}</span>
+              </span>
+            )}
           </div>
-          <div class="flex flex-none flex-wrap items-center gap-1.5">
-            {props.trailing}
-            <Show when={props.canDevelop !== false}>
-              <ExternalLink
-                url={
+          {props.canDevelop !== false && (
+            <div class="flex items-center gap-1.5">
+              <ExtLink
+                href={
                   hasCiDetail() && props.onToggleDrawer
                     ? undefined
                     : forgejoSsoURL(props.delivery?.actionRunUrl)
                 }
                 label={t("common.viewCiLogs")}
               />
-              <ExternalLink
-                url={forgejoSsoURL(
+              <ExtLink
+                href={forgejoSsoURL(
                   props.delivery?.pullRequestUrl ?? props.diffMeta?.pullRequestUrl,
                 )}
                 label={
@@ -416,97 +315,74 @@ export function CodeChecksStrip(props: {
                     : t("workspace.guidePullRequest")
                 }
               />
-            </Show>
-          </div>
+            </div>
+          )}
         </div>
       </section>
     </Show>
   );
 }
 
-export function ReviewChecksDisclosure(props: {
-  delivery: ChangeGuideDelivery | undefined;
-  requirement: RequirementContent | undefined;
-  criteria?: readonly ReviewCriterionItem[] | undefined;
+export function CodeChecksPanel(props: {
+  variant: "inline" | "drawer";
+  tab?: CodeChecksDrawerTab | undefined;
+  delivery: DeliveryView | undefined;
+  criteria: readonly ReviewCriterionItem[];
   canDevelop?: boolean | undefined;
+  onSelectTab?: ((tab: CodeChecksDrawerTab) => void) | undefined;
+  onClose?: (() => void) | undefined;
 }) {
-  const criteria = createMemo(
-    () =>
-      props.criteria ??
-      buildCriteriaMatrix(
-        props.requirement?.acceptanceCriteria ?? [],
-        props.delivery?.reviewCriteria,
-      ),
-  );
   const [manual, setManual] = createSignal<CodeChecksDrawerTab | null | undefined>(undefined);
-  const active = () => {
+  const inlineTab = () => {
     if (manual() !== undefined) return manual();
     const d = props.delivery;
     return d &&
       ((d.reviewFindings ?? []).some((f) => f.severity === "blocking") ||
-        criteria().some((c) => c.status === "failed") ||
+        props.criteria.some((c) => c.status === "failed") ||
         d.verificationState === "failed" ||
         d.reviewState === "failed" ||
         d.reviewState === "changes-requested")
       ? "ci"
       : null;
   };
-  return (
-    <Show when={props.delivery}>
-      {(delivery) => (
-        <div class="mb-4 grid gap-3">
-          <CodeChecksStrip
-            delivery={delivery()}
-            requirement={props.requirement}
-            criteria={criteria()}
-            canDevelop={props.canDevelop}
-            activeDrawer={active()}
-            onToggleDrawer={(tab) => setManual(active() === tab ? null : tab)}
-          />
-          <Show when={active()}>
-            {(tab) => (
-              <div class="border-b border-line-subtle pb-3 text-xs">
-                <ChecksBody
-                  tab={tab()}
-                  delivery={delivery()}
-                  criteria={criteria()}
-                  canDevelop={props.canDevelop}
-                  showFindings
-                />
-              </div>
-            )}
-          </Show>
-        </div>
-      )}
-    </Show>
-  );
-}
-
-export function CodeChecksDrawer(props: {
-  tab: CodeChecksDrawerTab;
-  delivery: ChangeGuideDelivery | undefined;
-  requirement: RequirementContent | undefined;
-  criteria?: readonly ReviewCriterionItem[] | undefined;
-  onSelectTab(tab: CodeChecksDrawerTab): void;
-  onClose(): void;
-}) {
-  const criteria = createMemo(
-    () =>
-      props.criteria ??
-      buildCriteriaMatrix(
-        props.requirement?.acceptanceCriteria ?? [],
-        props.delivery?.reviewCriteria,
-      ),
-  );
+  if (props.variant !== "drawer")
+    return (
+      <Show when={props.delivery}>
+        {(delivery) => (
+          <div class="mb-4 grid gap-3">
+            <CodeChecksStrip
+              delivery={delivery()}
+              criteria={props.criteria}
+              canDevelop={props.canDevelop}
+              activeDrawer={inlineTab()}
+              onToggleDrawer={(tab) => setManual(inlineTab() === tab ? null : tab)}
+            />
+            <Show when={inlineTab()}>
+              {(tab) => (
+                <div class="border-b border-line-subtle pb-3 text-xs">
+                  <ChecksBody
+                    tab={tab()}
+                    delivery={delivery()}
+                    criteria={props.criteria}
+                    canDevelop={props.canDevelop}
+                    showFindings
+                  />
+                </div>
+              )}
+            </Show>
+          </div>
+        )}
+      </Show>
+    );
   return (
     <aside
       tabindex="-1"
-      class="code-checks-drawer flex min-h-0 flex-col border-s border-line-subtle bg-subpane outline-none"
+      class="flex min-h-0 flex-col border-s border-line-subtle bg-subpane outline-none"
       aria-label={t("workspace.codeChecksAria")}
       onKeyDown={(e) => {
         if (e.key === "Escape") {
           e.preventDefault();
-          props.onClose();
+          props.onClose?.();
         }
       }}
     >
@@ -514,31 +390,30 @@ export function CodeChecksDrawer(props: {
         <ToggleGroup
           class="inline-flex items-center gap-0.5"
           deselectable={false}
-          value={[props.tab]}
-          onValueChange={(v) => v[0] && props.onSelectTab(v[0] as CodeChecksDrawerTab)}
+          value={[props.tab ?? "ci"]}
+          onValueChange={(v) => v[0] && props.onSelectTab?.(v[0] as CodeChecksDrawerTab)}
         >
-          <Toggle value="ci" class={DRAWER_TAB}>
+          <Toggle value="ci" class={TAB}>
             {t("workspace.codeDrawerTabChecks")}
           </Toggle>
-          <Show when={criteria().length > 0}>
-            <Toggle value="criteria" class={DRAWER_TAB}>
+          {props.criteria.length > 0 && (
+            <Toggle value="criteria" class={TAB}>
               {t("workspace.codeDrawerTabCriteria")}
             </Toggle>
-          </Show>
+          )}
         </ToggleGroup>
         <Button
           variant="icon"
           size="xs"
           class="rounded-pill"
           aria-label={t("workspace.codeDrawerClose")}
-          title={t("workspace.codeDrawerClose")}
-          onClick={() => props.onClose()}
+          onClick={() => props.onClose?.()}
         >
           <Icon name="close" />
         </Button>
       </header>
       <div class="min-h-0 flex-1 overflow-y-auto px-3.5 py-3">
-        <ChecksBody tab={props.tab} delivery={props.delivery} criteria={criteria()} />
+        <ChecksBody tab={props.tab ?? "ci"} delivery={props.delivery} criteria={props.criteria} />
       </div>
     </aside>
   );

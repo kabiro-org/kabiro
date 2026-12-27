@@ -8,7 +8,7 @@ import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
 import { RuntimeParentOperationError } from "../../apps/kabiro/src/coding/runtime/hub";
 import { createUsageJournal } from "../../apps/kabiro/src/platform/usage/journal";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
-import { sha, sha256, uid, withOwnedResource } from "../fixtures/integration-helpers";
+import { sha, uid, withOwnedResource } from "../fixtures/integration-helpers";
 import { eventually } from "../fixtures/kabiro-process";
 
 describe("Agent outcomes, stop fencing & transcript archives", () => {
@@ -179,7 +179,7 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
           owned.hub.connected = origConnected;
         }
 
-        // 4. 503 fallback retains admitted human messages; unapproved newer requirement blocks admission.
+        // 4. 503 fallback retains admitted human messages; unapproved requirement blocks admission.
         await sql`UPDATE kabiro.ticket SET coding_transcript = NULL WHERE id = ${owned.changeID}`;
         const origReq = owned.hub.request.bind(owned.hub);
         try {
@@ -206,14 +206,7 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
           owned.hub.request = origReq;
         }
 
-        const newer = canonicalRequirementContent({
-          summary: "New",
-          acceptanceCriteria: ["Approval"],
-          nonGoals: [],
-        });
-        await sql`INSERT INTO kabiro.ticket_revision(id, ticket_id, kind, ordinal, canonical_content, content_digest, created_by)
-          SELECT ${uid()}, ticket_id, 'requirement', ordinal + 1, ${newer}, ${sha256(newer)}, created_by
-          FROM kabiro.ticket_revision WHERE id = ${owned.revisionID} AND kind = 'requirement'`;
+        await sql`UPDATE kabiro.ticket SET requirement_approved_at = NULL WHERE id = ${owned.changeID}`;
         await expect(
           prepare({ kind: "change-prompt", commandId: uid(), text: "Blocked" }),
         ).rejects.toMatchObject({ code: "conflict" });

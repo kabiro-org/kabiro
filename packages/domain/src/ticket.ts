@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { desktopBackgroundKeys } from "./interface";
 import { codingReasoningInput } from "./models";
-import { posInt, trimmed, UUID_PATTERN } from "./schema-primitives";
+import { trimmed, UUID_PATTERN } from "./schema-primitives";
 
 export type TicketState = "inbox" | "backlog" | "ready" | "in-progress" | "cancelled" | "done";
 
@@ -11,7 +11,7 @@ const ticketBase = {
   title: trimmed(200),
   description: z.string().max(10_000).default(""),
 };
-const ticketMutation = { projectId: z.uuid(), ticketId: z.uuid(), expectedVersion: posInt };
+const ticketMutation = { projectId: z.uuid(), ticketId: z.uuid() };
 
 export const createTicketInput = z.strictObject({
   ...ticketBase,
@@ -48,7 +48,6 @@ export const updateEpicInput = z
   .strictObject({
     projectId: z.uuid(),
     epicId: z.uuid(),
-    expectedVersion: posInt,
     title: trimmed(200).optional(),
     description: z.string().max(10_000).optional(),
     parentId: z.uuid().nullable().optional(),
@@ -60,8 +59,6 @@ export const updateEpicInput = z
   );
 
 export const implementationInput = z.strictObject({
-  revisionId: z.uuid(),
-  technicalDesignRevisionId: z.uuid().optional(),
   codingReasoning: codingReasoningInput.optional(),
 });
 

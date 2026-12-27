@@ -92,13 +92,9 @@ async function persistMembersAndDeps(
         epicId: epicID,
         title: m.title,
         description: m.description,
+        currentContent: canonicalRequirementContent(m.requirement),
         state: "ready",
         createdBy: userID,
-        authoring: {
-          id: crypto.randomUUID(),
-          canonicalContent: canonicalRequirementContent(m.requirement),
-          authorKind: "ai",
-        },
       });
     }
   }

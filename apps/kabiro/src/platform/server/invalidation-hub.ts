@@ -9,12 +9,9 @@ import {
 import { authUser, projectMembership } from "#db/schema";
 import { json } from "./http";
 
-const [KEEPALIVE_MS, MAX_SSE_PER_USER, MAX_SSE_TOTAL, REPLAY_BUFFER_SIZE] = [25_000, 16, 1024, 256];
+const [KEEPALIVE_MS, MAX_SSE_PER_USER, MAX_SSE_TOTAL] = [25_000, 16, 1024];
 export const SYSTEM_SCOPE_PROJECT_ID = SYSTEM_PROJECT_ID;
-const sseFrame = (id: number, event: string, data: string) =>
-  `id: ${id}\nevent: ${event}\ndata: ${data}\n\n`;
-const invalidateJson = (e: ReadInvalidationEvent) =>
-  JSON.stringify({ projectId: e.projectId, scope: e.scope, resourceId: e.resourceId });
+const sseFrame = (event: string, data: string) => `event: ${event}\ndata: ${data}\n\n`;
 
 export type ReadInvalidationEvent = {
   readonly projectId: string;
@@ -48,8 +45,7 @@ type Subscriber = {
 
 function isAuthorized(userID: string, auth: UserAuthority, e: ReadNotification): boolean {
   if (!auth.active) return false;
-  if (e.projectId === SYSTEM_SCOPE_PROJECT_ID)
-    return e.audience === "shared" || e.audience === userID;
+  if (e.projectId === SYSTEM_PROJECT_ID) return e.audience === "shared" || e.audience === userID;
   if (e.scope === "projects" && e.audience === userID) return true;
   const role = auth.projects.get(e.projectId);
   if (!auth.systemManager && role === undefined) return false;
@@ -101,10 +97,9 @@ export function createReadInvalidationHub(
   options: { readonly loadAuthority?: (userID: string) => Promise<UserAuthority> } = {},
 ) {
   const subscribers = new Map<string, Set<Subscriber>>();
-  const replayBuffer: Array<{ seq: number; event: ReadNotification }> = [];
   let listenMeta: Pick<postgres.ListenMeta, "unlisten"> | undefined;
   let starting: Promise<void> | undefined;
-  let [listening, closed, eventSeq, totalSubscribers] = [false, false, 0, 0];
+  let [listening, closed, totalSubscribers] = [false, false, 0];
 
   const gate = (userID: string) =>
     closed
@@ -125,10 +120,10 @@ export function createReadInvalidationHub(
       for (const sub of [...(subscribers.get(ev.userId) ?? [])]) sub.close();
       return;
     }
-    const seq = ++eventSeq;
-    replayBuffer.push({ seq, event: ev });
-    if (replayBuffer.length > REPLAY_BUFFER_SIZE) replayBuffer.shift();
-    const frame = sseFrame(seq, "invalidate", invalidateJson(ev));
+    const frame = sseFrame(
+      "invalidate",
+      JSON.stringify({ projectId: ev.projectId, scope: ev.scope, resourceId: ev.resourceId }),
+    );
     const targets =
       ev.audience !== "shared" && ev.audience !== "developer"
         ? [subscribers.get(ev.audience)].filter((s): s is Set<Subscriber> => Boolean(s))
@@ -145,11 +140,7 @@ export function createReadInvalidationHub(
       listenMeta = await database.client.listen(INVALIDATION_CHANNEL, handleNotification, () => {
         if (closed) return;
         listening = true;
-        if (connectedOnce) {
-          ++eventSeq;
-          replayBuffer.length = 0;
-          closeAll();
-        }
+        if (connectedOnce) closeAll();
         connectedOnce = true;
       });
       if (closed) {
@@ -181,24 +172,6 @@ export function createReadInvalidationHub(
     const post = gate(userID);
     if (post) return post;
     if (!authority.active) return json({ error: "Account access is disabled" }, 403);
-
-    const lastIdRaw = request.headers.get("last-event-id")?.trim();
-    const parsedId = lastIdRaw ? Number(lastIdRaw) : Number.NaN;
-    const oldest = replayBuffer[0];
-    const hasReplayGap = Boolean(
-      lastIdRaw &&
-        (!Number.isSafeInteger(parsedId) ||
-          parsedId <= 0 ||
-          parsedId > eventSeq ||
-          (parsedId < eventSeq && (!oldest || parsedId < oldest.seq - 1))),
-    );
-    const replayed = Boolean(lastIdRaw && !hasReplayGap);
-    const replay =
-      !replayed || parsedId === eventSeq
-        ? []
-        : replayBuffer.filter(
-            (item) => item.seq > parsedId && isAuthorized(userID, authority, item.event),
-          );
 
     const encoder = new TextEncoder();
     let cleanup: (() => void) | undefined;
@@ -238,15 +211,7 @@ export function createReadInvalidationHub(
           totalSubscribers += 1;
           subscribers.set(userID, set);
           request.signal.addEventListener("abort", finish, { once: true });
-          eventSeq ||= 1;
-          if (hasReplayGap) {
-            enqueue(sseFrame(eventSeq, "ready", "{}"));
-            enqueue(sseFrame(eventSeq, "resync", '{"reason":"gap"}'));
-          } else {
-            for (const item of replay)
-              enqueue(sseFrame(item.seq, "invalidate", invalidateJson(item.event)));
-            enqueue(sseFrame(eventSeq, "ready", replayed ? '{"replayed":true}' : "{}"));
-          }
+          enqueue(sseFrame("ready", "{}"));
         },
         cancel: () => cleanup?.(),
       },

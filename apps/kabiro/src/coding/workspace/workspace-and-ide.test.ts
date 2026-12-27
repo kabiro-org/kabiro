@@ -9,12 +9,12 @@ import {
 import { forgejoSsoURL, sourceReviewURL } from "../../shared/source-review";
 import {
   applyProcessEvent,
+  computeGitGutterHunks,
   fuzzyMatchFiles,
   joinPath,
   normalizePath,
   parentDir,
 } from "../ide/ide-client";
-import { computeGitGutterHunks, layoutGitGraph } from "../ide/ide-git-graph";
 import { detectLanguage, imageMimeType, isMarkdownPath, isSvgPath } from "../ide/ide-languages";
 import {
   monacoThemeName,
@@ -151,16 +151,16 @@ describe("preview-status, previewRuntimeURL, and source-review", () => {
 describe("Native Solid 2 IDE languages, search, processes, ANSI logs, and themes", () => {
   test.each([
     ["src/app.ts", "typescript", "typescript"],
-    ["apps/web/Page.astro", "astro", "astro"],
-    ["components/Card.vue", "vue", "vue"],
-    ["ui/Button.svelte", "svelte", "svelte"],
+    ["apps/web/Page.astro", "html", "astro"],
+    ["components/Card.vue", "html", "vue"],
+    ["ui/Button.svelte", "html", "svelte"],
     ["cmd/main.go", "go", "go"],
     ["src/lib.rs", "rust", "rust"],
     ["scripts/train.py", "python", "python"],
     ["infra/main.tf", "hcl", "terraform"],
     ["Dockerfile.forms-api", "dockerfile", "dockerfile"],
-    [".env.local", "dotenv", undefined],
-    ["Cargo.toml", "toml", undefined],
+    [".env.local", "ini", undefined],
+    ["Cargo.toml", "ini", undefined],
   ] as const)("detectLanguage(%s) -> %s / lsp=%s", (path, monacoId, lspId) => {
     const lang = detectLanguage(path);
     expect([lang.monacoId, lang.lspId]).toEqual([monacoId, lspId]);
@@ -216,38 +216,6 @@ describe("Native Solid 2 IDE languages, search, processes, ANSI logs, and themes
       "typescriptreact",
       "javascriptreact",
     ]);
-
-    const graph = layoutGitGraph(
-      [
-        {
-          sha: "a".repeat(40),
-          parents: ["b".repeat(40), "c".repeat(40)],
-          refs: ["HEAD -> main"],
-          subject: "Merge feat",
-          author: "Dev",
-          relativeDate: "2m ago",
-        },
-        {
-          sha: "c".repeat(40),
-          parents: ["b".repeat(40)],
-          subject: "Feat commit",
-          author: "Dev",
-          relativeDate: "5m ago",
-        },
-        {
-          sha: "b".repeat(40),
-          parents: [],
-          subject: "Initial",
-          author: "Dev",
-          relativeDate: "1h ago",
-        },
-      ],
-      "a".repeat(40),
-    );
-    expect([
-      graph.map((r) => `${r.lane}:${r.isHead}:${r.isMerge}`),
-      graph[0]?.outgoing.length,
-    ]).toEqual([["0:true:true", "1:false:false", "0:false:false"], 2]);
 
     const hunks = computeGitGutterHunks("a\nb\nc\nd\n", "a\nB\nc\nd\ne\n");
     expect(hunks).toEqual({

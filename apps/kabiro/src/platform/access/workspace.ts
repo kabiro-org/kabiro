@@ -23,10 +23,11 @@ export type AuthorizedWorkspaceRow = WorkspaceAuthority & {
   available: boolean;
   authorName: string | null;
   authorEmail: string | null;
+  state: string;
+  failure: string | null;
   attemptID: string | null;
   attemptState: string | null;
   attemptFailure: string | null;
-  attemptReady: boolean;
   attemptReadable: boolean;
   attemptBinding: unknown;
 };
@@ -35,30 +36,16 @@ const ticketChangeActiveSql = expression<boolean>`(${ticket.branchName} IS NOT N
 
 export async function resolveAuthorizedWorkspaceIn(
   sql: WorkspaceDb,
-  target:
-    | { workspaceID: string; userID: string }
-    | { projectID: string; userID: string; kind: "personal" },
+  target: { workspaceID: string; userID: string },
   options: {
     write?: boolean;
     kind?: "personal" | "ticket";
-    attempt?: "none" | "latest" | "ready" | "active-change";
+    attempt?: "latest" | "ready";
     includeBinding?: boolean;
     notFoundMessage?: string;
   } = {},
 ): Promise<AuthorizedWorkspaceRow> {
-  const { userID } = target;
-  const whereClause =
-    "workspaceID" in target
-      ? and(
-          eq(workspace.id, target.workspaceID),
-          ...(options.kind ? [eq(workspace.kind, options.kind)] : []),
-        )
-      : and(
-          eq(workspace.projectId, target.projectID),
-          eq(workspace.kind, "personal"),
-          eq(workspace.ownerUserId, userID),
-        );
-
+  const { workspaceID, userID } = target;
   const [raw] = await workspaceAccountQuery(sql, userID, {
     workspaceID: workspace.id,
     projectID: workspace.projectId,
@@ -79,7 +66,12 @@ export async function resolveAuthorizedWorkspaceIn(
     spec: options.includeBinding ? workspace.spec : expression<unknown>`NULL`,
   })
     .leftJoin(ticket, eq(ticket.id, workspace.ticketId))
-    .where(whereClause)
+    .where(
+      and(
+        eq(workspace.id, workspaceID),
+        ...(options.kind ? [eq(workspace.kind, options.kind)] : []),
+      ),
+    )
     .limit(1);
 
   const row = assertWorkspaceAccess(raw, userID, true, options.notFoundMessage);
@@ -90,9 +82,7 @@ export async function resolveAuthorizedWorkspaceIn(
       "Coding agent is working on this Ticket. Stop Coding before editing.",
     );
 
-  const attemptMode = options.attempt ?? "none";
-  const includeAttempt =
-    attemptMode !== "none" && (attemptMode !== "ready" || row.state === "ready");
+  const includeAttempt = options.attempt !== "ready" || row.state === "ready";
   const liveActor = row.actorUid !== null && row.state !== "stopped";
   return {
     workspaceID: row.workspaceID,
@@ -108,10 +98,11 @@ export async function resolveAuthorizedWorkspaceIn(
     available: row.available,
     authorName: row.authorName,
     authorEmail: row.authorEmail,
+    state: row.state,
+    failure: row.failure,
     attemptID: includeAttempt ? row.workspaceID : null,
     attemptState: includeAttempt ? row.state : null,
     attemptFailure: includeAttempt ? row.failure : null,
-    attemptReady: includeAttempt && row.state === "ready" && liveActor,
     attemptReadable:
       includeAttempt && (row.state === "starting" || row.state === "ready") && liveActor,
     attemptBinding: includeAttempt ? row.spec : null,

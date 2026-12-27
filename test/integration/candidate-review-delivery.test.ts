@@ -322,7 +322,6 @@ describe("Candidate review, visual review, integration, delivery & verification 
           await expect(ctl.approve(f.changeID, f.userID)).rejects.toThrow("open review Threads");
           await human.update(f.changeID, f.userID, {
             feedbackId: fixtureValue(thread.feedbackId, "feedbackId"),
-            expectedVersion: 1,
             action: "resolve",
           });
 
@@ -362,11 +361,12 @@ describe("Candidate review, visual review, integration, delivery & verification 
           }),
         });
         const media = createReviewMedia(f.database, memoryPrivateObjects());
-        const visual = createVisualReviewController(f.database, (id) => media.bytes(id));
-        const reviewCtl = createCandidateReviewController(f.database, forge);
+        const visual = createVisualReviewController(f.database);
+        const reviewCtl = createCandidateReviewController(f.database);
         const vTools = createVerificationTools(f.database, forge);
 
-        // 1. Visual feedback server functions, optimistic versioning, revision dispatch & tools.
+        // 1. Visual feedback server functions & revision dispatch.
+        let dispatchedText = "";
         const native = await createNativeServerCaller(
           {
             origin: "https://review.test",
@@ -377,6 +377,7 @@ describe("Candidate review, visual review, integration, delivery & verification 
                 update: visual.update,
                 send: (userID, changeID, input) =>
                   visual.dispatch(changeID, userID, input, async (tx, text, commandId) => {
+                    dispatchedText = text;
                     const prepared = await prepareBuildRunIn(
                       f.database,
                       tx,
@@ -416,85 +417,63 @@ describe("Candidate review, visual review, integration, delivery & verification 
           id: f.changeID,
           input: {
             feedbackId,
-            expectedVersion: 1,
             action: "reply",
             body: "Keep inputs.",
           },
         });
-        await expect(
-          native("updateReviewFeedback", {
-            id: f.changeID,
-            input: { feedbackId, expectedVersion: 1, action: "resolve" },
-          }),
-        ).rejects.toThrow("Reload");
         const revTurnId = fixtureValue(
           outcome.parse(
             await native("sendReviewRevision", {
               id: f.changeID,
-              input: { feedback: [{ id: feedbackId, version: 2 }] },
+              input: { feedback: [{ id: feedbackId }] },
             }),
           ).turnId,
           "turnId",
         );
-        expect(await visual.tools(revTurnId)).toHaveLength(3);
-        const readRes = await visual.call(revTurnId, {
-          name: "feedback_read",
-          arguments: { feedbackId },
-        });
-        expect(readRes.content[0]?.type === "text" && readRes.content[0].text).toContain(
-          "empty state",
-        );
-        await visual.call(revTurnId, { name: "feedback_implemented", arguments: { feedbackId } });
+        expect(dispatchedText).toContain("The empty state loses the form.");
+        expect(dispatchedText).toContain("Keep inputs.");
         await native("updateReviewFeedback", {
           id: f.changeID,
-          input: { feedbackId, expectedVersion: 3, action: "resolve" },
+          input: { feedbackId, action: "resolve" },
         });
         expect((await visual.get(f.changeID, f.userID)).feedback[0]?.state).toBe("resolved");
         activeRuns.finish(revTurnId);
 
-        // 2. Review source reads, scenario timeline, recording range reads/stills/sweep, and browser recording capture.
+        // 2. Review tool surface (native read/grep/glob/list + scenario/report MCP tools), recording range reads/stills/sweep, and browser recording capture.
         const turn = await f.activeReview();
-        expect(
-          JSON.stringify(
-            (
-              await reviewCtl.call(turn.id, {
-                name: "review_read",
-                arguments: { path: "src/app.ts", revision: "candidate", startLine: 1, lines: 20 },
-              })
-            ).content,
-          ),
-        ).toContain("a + b");
+        expect((await reviewCtl.tools(turn.id)).map((t) => t.name)).toEqual([
+          "review_scenario",
+          "review_scenario_result",
+          "review_report",
+        ]);
+        await expect(
+          reviewCtl.call(turn.id, {
+            name: "review_read",
+            arguments: { path: "src/app.ts", revision: "candidate", startLine: 1, lines: 20 },
+          }),
+        ).rejects.toThrow();
         expect(await vTools.tools(turn.id)).toEqual([]);
 
         const [browserSessionID, recID, orphanID] = [uid(), uid(), uid()];
-        const cues = [
-          {
-            tMs: 120,
-            kind: "click" as const,
-            region: { x: 0.1, y: 0.2, width: 0.15, height: 0.08 },
-            label: "Save",
-          },
-        ];
         await sql`INSERT INTO kabiro.review_media(id,ticket_id,review_id,kind,commit_sha,state,duration_ms,created_at) VALUES(${uid()},${f.changeID},${f.reviewID},'recording',${f.commit},'complete',1000,now() - interval '1 hour')`;
         for (const mid of [recID, orphanID])
           await sql`INSERT INTO kabiro.review_media(id,ticket_id,review_id,browser_session_id,kind,commit_sha,state) VALUES(${mid},${f.changeID},${f.reviewID},${mid === recID ? browserSessionID : null},'recording',${f.commit},'intended')`;
         const proof = await media.stage(recID, webmHeader);
         await f.database.db.transaction((tx) =>
-          media.complete(proof, 8000, tx, "Unchanged frames shortened.", cues),
+          media.complete(proof, 8000, tx, "Unchanged frames shortened."),
         );
         expect([
           (await media.read(f.changeID, f.userID, recID, null)).status,
           (await media.read(f.changeID, f.userID, recID, "bytes=0-3")).status,
           (await media.read(f.changeID, f.userID, recID, "bytes=999-1000")).status,
         ]).toEqual([200, 206, 416]);
-        expect((await visual.get(f.changeID, f.userID)).cues).toEqual(cues);
         const [stillID, jpeg] = [uid(), sampleJpeg()];
         await Promise.all(
           [0, 1].map(() =>
             media.still(
               f.changeID,
               f.userID,
-              { source: "preview", attemptId: f.attemptID },
+              { source: "recording", recordingId: recID, timestampMs: 1000 },
               jpeg,
               stillID,
             ),
@@ -608,12 +587,6 @@ describe("Candidate review, visual review, integration, delivery & verification 
         expect(recActions).toEqual(
           expect.arrayContaining(["browser-recording-start", "browser-recording-finish"]),
         );
-        expect((await visual.get(f.changeID, f.userID)).cues).toEqual([
-          { tMs: 420, kind: "click", region: clickRegion },
-          { tMs: 540, kind: "navigate", label: "/submitted" },
-          { tMs: 850, kind: "fill", region: fillRegion },
-          { tMs: 1200, kind: "navigate", label: "/checkout" },
-        ]);
 
         // 3. Repair turn binds verification_read strictly to exact failed job + bootstrap/promotion retries.
         await sql`UPDATE kabiro.verification SET review_state='incomplete', updated_at=now() WHERE review_id=${f.reviewID}`;

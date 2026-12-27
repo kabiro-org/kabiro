@@ -24,102 +24,7 @@ export type RuntimeIdentityPolicyReader = () => { readonly companySignIn: boolea
 
 const DEFAULT_COOKIE_TTL_MS = 15 * 60 * 1_000;
 const MAX_GRANTS = 8_192;
-
-function readGrantCookies(request: Request, cookieName: string): string[] {
-  const header = request.headers.get("cookie");
-  if (!header) return [];
-  const prefix = `${cookieName}=`;
-  return header
-    .split(";")
-    .map((p) => p.trim())
-    .filter((p) => p.startsWith(prefix) && p.length > prefix.length)
-    .map((p) => p.slice(prefix.length));
-}
-
-function buildGrantRedeemResponse(options: {
-  url: URL;
-  cookieName: string;
-  accessToken: string;
-  cookiePath: string;
-  embedded: boolean;
-  maxAgeSeconds?: number | undefined;
-  clearPaths?: readonly string[] | undefined;
-  noStore?: boolean | undefined;
-}): Response {
-  const attrs = options.embedded
-    ? "HttpOnly; SameSite=None; Secure; Partitioned"
-    : `HttpOnly; SameSite=Lax${options.url.protocol === "https:" ? "; Secure" : ""}`;
-  const headers = new Headers({
-    location: options.url.toString(),
-    "referrer-policy": "no-referrer",
-    ...(options.noStore ? { "cache-control": "no-store" } : {}),
-    "set-cookie": `${options.cookieName}=${options.accessToken}; Path=${options.cookiePath}; ${attrs}; Max-Age=${options.maxAgeSeconds ?? 28800}`,
-  });
-  for (const path of options.clearPaths ?? [])
-    headers.append("set-cookie", `${options.cookieName}=; Path=${path}; ${attrs}; Max-Age=0`);
-  return new Response(null, { status: 302, headers });
-}
-
-function createBoundedGrantMap<T extends { expires: number }>(options: {
-  max: number;
-  now: () => number;
-  mintToken: () => string;
-  onRemove?: (token: string) => void;
-}) {
-  const map = new Map<string, T>();
-  const remove = (token: string) => {
-    if (!map.delete(token)) return false;
-    options.onRemove?.(token);
-    return true;
-  };
-  return {
-    get(token: string): T | undefined {
-      const entry = map.get(token);
-      if (!entry) return undefined;
-      if (entry.expires <= options.now()) {
-        remove(token);
-        return undefined;
-      }
-      return entry;
-    },
-    mint(entry: T): string {
-      const t = options.now();
-      if (map.size >= options.max) {
-        for (const [k, g] of [...map]) if (g.expires <= t) remove(k);
-        while (map.size >= options.max) {
-          const oldest = map.keys().next().value;
-          if (oldest === undefined) break;
-          remove(oldest);
-        }
-      }
-      const token = options.mintToken();
-      map.set(token, entry);
-      return token;
-    },
-    take(token: string): T | undefined {
-      const entry = map.get(token);
-      if (!entry) return undefined;
-      map.delete(token);
-      return entry;
-    },
-    remove,
-    removeWhere(predicate: (entry: T) => boolean): boolean {
-      let removed = false;
-      for (const [k, v] of [...map]) if (predicate(v) && remove(k)) removed = true;
-      return removed;
-    },
-    entries: () => [...map],
-    find(predicate: (entry: T) => boolean): string | undefined {
-      const t = options.now();
-      for (const [k, v] of [...map]) {
-        if (v.expires <= t) remove(k);
-        else if (predicate(v)) return k;
-      }
-      return undefined;
-    },
-    clear: () => map.clear(),
-  };
-}
+const COOKIE_NAME = "kabiro_runtime_access";
 
 export function createRuntimeAccess(
   database: ReturnType<typeof createDatabase>,
@@ -128,14 +33,37 @@ export function createRuntimeAccess(
 ) {
   const now = options?.now ?? Date.now;
   const cookieTtlMs = options?.cookieTtlMs ?? DEFAULT_COOKIE_TTL_MS;
-  const grants = createBoundedGrantMap<StoredGrant>({
-    max: MAX_GRANTS,
-    now,
-    mintToken: () => randomBytes(24).toString("base64url"),
-    onRemove: (token) => onRevoke(token),
-  });
+  const map = new Map<string, StoredGrant>();
 
-  const matchesScope = (
+  const drop = (token: string) => {
+    if (!map.delete(token)) return false;
+    onRevoke(token);
+    return true;
+  };
+  const get = (token: string): StoredGrant | undefined => {
+    const entry = map.get(token);
+    if (!entry) return undefined;
+    if (entry.expires <= now()) {
+      drop(token);
+      return undefined;
+    }
+    return entry;
+  };
+  const mint = (entry: StoredGrant): string => {
+    const t = now();
+    if (map.size >= MAX_GRANTS) {
+      for (const [k, g] of [...map]) if (g.expires <= t) drop(k);
+      while (map.size >= MAX_GRANTS) {
+        const oldest = map.keys().next().value;
+        if (oldest === undefined) break;
+        drop(oldest);
+      }
+    }
+    const token = randomBytes(24).toString("base64url");
+    map.set(token, entry);
+    return token;
+  };
+  const matches = (
     g: StoredGrant | undefined,
     attemptID: string,
     channel: "app" | "ide",
@@ -147,10 +75,8 @@ export function createRuntimeAccess(
         g.channel === channel &&
         (channel !== "app" || (g.appChannel ?? "app") === appChannel),
     );
-
-  const has = (token: string) => Boolean(grants.get(token));
-  const revokeWhere = (predicate: (grant: StoredGrant) => boolean) => {
-    grants.removeWhere(predicate);
+  const revokeWhere = (pred: (g: StoredGrant) => boolean) => {
+    for (const [k, g] of [...map]) if (pred(g)) drop(k);
   };
 
   return {
@@ -172,7 +98,7 @@ export function createRuntimeAccess(
           throw cause;
         }
       }
-      return grants.mint({
+      return mint({
         attemptID: grant.attemptID,
         projectID,
         channel: grant.channel,
@@ -183,20 +109,30 @@ export function createRuntimeAccess(
         expires: grant.expires,
       });
     },
-    get: (token: string) => grants.get(token),
-    findOwner: (ownerToken: string, attemptID: string, channel: "app" | "ide") =>
-      grants.find(
-        (g) => g.ownerToken === ownerToken && g.attemptID === attemptID && g.channel === channel,
-      ),
+    get,
+    findOwner(ownerToken: string, attemptID: string, channel: "app" | "ide") {
+      const t = now();
+      for (const [k, g] of [...map]) {
+        if (g.expires <= t) drop(k);
+        else if (g.ownerToken === ownerToken && g.attemptID === attemptID && g.channel === channel)
+          return k;
+      }
+      return undefined;
+    },
     async authorize(
       request: Request,
       attemptID: string,
       channel: "app" | "ide",
       appChannel = "app",
     ) {
-      return readGrantCookies(request, "kabiro_runtime_access").find((token) =>
-        matchesScope(grants.get(token), attemptID, channel, appChannel),
-      );
+      const prefix = `${COOKIE_NAME}=`;
+      for (const raw of (request.headers.get("cookie") ?? "").split(";")) {
+        const part = raw.trim();
+        if (!part.startsWith(prefix) || part.length <= prefix.length) continue;
+        const token = part.slice(prefix.length);
+        if (matches(get(token), attemptID, channel, appChannel)) return token;
+      }
+      return undefined;
     },
     async redeem(
       url: URL,
@@ -206,12 +142,12 @@ export function createRuntimeAccess(
       appChannel = "app",
     ) {
       const token = url.searchParams.get("kabiro-grant");
-      const entry = token ? grants.get(token) : undefined;
-      if (!token || !matchesScope(entry, attemptID, channel, appChannel)) return undefined;
-      grants.take(token);
-      const currentNow = now();
-      const cookieExp = Math.min(entry.expires, currentNow + cookieTtlMs);
-      const accessToken = grants.mint({ ...entry, expires: cookieExp });
+      const entry = token ? get(token) : undefined;
+      if (!token || !matches(entry, attemptID, channel, appChannel)) return undefined;
+      map.delete(token);
+      const t = now();
+      const cookieExp = Math.min(entry.expires, t + cookieTtlMs);
+      const accessToken = mint({ ...entry, expires: cookieExp });
       url.searchParams.delete("kabiro-grant");
       const isRootApp = channel === "app" && cookiePath === "/";
       if (isRootApp) {
@@ -221,35 +157,39 @@ export function createRuntimeAccess(
         ].find((p) => url.pathname === p || url.pathname.startsWith(`${p}/`));
         if (hit) url.pathname = url.pathname.slice(hit.length) || "/";
       }
-      return buildGrantRedeemResponse({
-        url,
-        cookieName: "kabiro_runtime_access",
-        accessToken,
-        cookiePath,
-        embedded: entry.mode === "embedded",
-        maxAgeSeconds: Math.max(1, Math.floor((cookieExp - currentNow) / 1_000)),
-        noStore: true,
-        clearPaths: isRootApp
-          ? [`/runtime/${attemptID}/app/`, `/runtime/${attemptID}/preview/${appChannel}/`]
-          : undefined,
+      const attrs =
+        entry.mode === "embedded"
+          ? "HttpOnly; SameSite=None; Secure; Partitioned"
+          : `HttpOnly; SameSite=Lax${url.protocol === "https:" ? "; Secure" : ""}`;
+      const maxAge = Math.max(1, Math.floor((cookieExp - t) / 1_000));
+      const headers = new Headers({
+        location: url.toString(),
+        "referrer-policy": "no-referrer",
+        "cache-control": "no-store",
+        "set-cookie": `${COOKIE_NAME}=${accessToken}; Path=${cookiePath}; ${attrs}; Max-Age=${maxAge}`,
       });
+      if (isRootApp) {
+        for (const p of [
+          `/runtime/${attemptID}/app/`,
+          `/runtime/${attemptID}/preview/${appChannel}/`,
+        ])
+          headers.append("set-cookie", `${COOKIE_NAME}=; Path=${p}; ${attrs}; Max-Age=0`);
+      }
+      return new Response(null, { status: 302, headers });
     },
-    has,
+    has: (token: string) => Boolean(get(token)),
     async user(token: string) {
-      const entry = grants.get(token);
+      const entry = get(token);
       if (!entry) throw new CommandError("forbidden", "Runtime access revoked");
       return entry.userID;
     },
-    revoke(token: string) {
-      if (!grants.remove(token)) onRevoke(token);
-    },
+    revoke: (token: string) => void (drop(token) || onRevoke(token)),
     revokeOwner: (ownerToken: string) => revokeWhere((g) => g.ownerToken === ownerToken),
     revokeUser: (userID: string) => revokeWhere((g) => g.userID === userID),
-    async revokeMember(projectID: string, userID: string) {
-      revokeWhere((g) => g.projectID === projectID && g.userID === userID);
-    },
+    revokeMember: async (projectID: string, userID: string) =>
+      revokeWhere((g) => g.projectID === projectID && g.userID === userID),
     revokeAll() {
-      grants.clear();
+      map.clear();
       onRevoke(() => true);
     },
   };

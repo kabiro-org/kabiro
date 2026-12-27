@@ -17,26 +17,6 @@ export const productionBuildEnvironment = (env: Record<string, string | undefine
   NODE_ENV: "production",
 });
 
-async function fingerprint(dir: string, paths: string[]) {
-  const files = await Promise.all(
-    [...paths].sort().map(async (p) => [p, await readFile(resolve(dir, p), "utf8")] as const),
-  );
-  const hash = new Bun.CryptoHasher("sha256");
-  for (const [p, content] of files) hash.update(p).update("\0").update(content).update("\0");
-  return hash.digest("hex");
-}
-
-async function runCmd(
-  args: string[],
-  cwd: string,
-  env: Record<string, string | undefined>,
-  signal?: AbortSignal,
-) {
-  const { runProcess } = await import("../owned-client-process");
-  const child = await runProcess(args, { cwd, env, signal, output: "inherit", allowFailure: true });
-  if (child.code !== 0) throw new Error(`Test prerequisite ${args[0]} failed in ${cwd}`);
-}
-
 export async function prepareTestPrerequisites(
   selected: string[],
   env: Record<string, string | undefined>,
@@ -75,37 +55,35 @@ export async function prepareTestPrerequisites(
     }
   }
 
-  const targets = [
-    ...(selected.some((p) => p.endsWith("/starter-preview-auth.test.ts"))
-      ? [
-          {
-            name: "starter",
-            dir: "templates/starter-app",
-            probe: "node_modules/better-auth/package.json",
-          },
-        ]
-      : []),
-  ];
-  if (!targets.length) return;
+  if (!selected.some((p) => p.endsWith("/starter-preview-auth.test.ts"))) return;
   await mkdir(cache, { recursive: true });
-
-  for (const t of targets) {
-    signal?.throwIfAborted();
-    const dir = resolve(root, t.dir);
-    const manifest = resolve(cache, `${t.name}.json`);
-    const prev = await readFile(manifest, "utf8")
-      .then((v) => JSON.parse(v) as { dependencies: string; build: string })
-      .catch(() => undefined);
-    const manifests = ["package.json", "package-lock.json"];
-    const dependencies = await fingerprint(dir, manifests);
-    const installed =
-      prev?.dependencies === dependencies && (await Bun.file(resolve(dir, t.probe)).exists());
-    if (!installed) {
-      console.log(`Preparing locked ${t.name} dependencies for the selected tests`);
-      await runCmd(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], dir, env, signal);
-    }
-    const build = dependencies;
-    signal?.throwIfAborted();
-    await writeFile(manifest, JSON.stringify({ dependencies, build }));
+  const [dir, manifest] = [resolve(root, "templates/starter-app"), resolve(cache, "starter.json")];
+  const prev = await readFile(manifest, "utf8")
+    .then((v) => JSON.parse(v) as { dependencies: string })
+    .catch(() => undefined);
+  const hash = new Bun.CryptoHasher("sha256");
+  for (const p of ["package-lock.json", "package.json"])
+    hash
+      .update(p)
+      .update("\0")
+      .update(await readFile(resolve(dir, p), "utf8"))
+      .update("\0");
+  const dependencies = hash.digest("hex");
+  if (
+    prev?.dependencies !== dependencies ||
+    !(await Bun.file(resolve(dir, "node_modules/better-auth/package.json")).exists())
+  ) {
+    console.log("Preparing locked starter dependencies for the selected tests");
+    const { runProcess } = await import("../owned-client-process");
+    const child = await runProcess(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], {
+      cwd: dir,
+      env,
+      signal,
+      output: "inherit",
+      allowFailure: true,
+    });
+    if (child.code !== 0) throw new Error(`Test prerequisite npm failed in ${dir}`);
   }
+  signal?.throwIfAborted();
+  await writeFile(manifest, JSON.stringify({ dependencies, build: dependencies }));
 }

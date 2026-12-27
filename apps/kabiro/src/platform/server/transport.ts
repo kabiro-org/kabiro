@@ -10,10 +10,11 @@ import {
   requireKabiroOrigin,
   resolveTransportRequest,
 } from "./http";
-import { createKabiroProtocols, RUNTIME_ROUTE_RE } from "./protocols";
+import { createKabiroProtocols, isRuntimeReady, RUNTIME_ROUTE_RE } from "./protocols";
 
 const IPV6_UNAVAILABLE = new Set(["EADDRNOTAVAIL", "EAFNOSUPPORT", "EPROTONOSUPPORT"]);
 const BUILD_BROWSER_RE = /^\/internal\/build-browser\/[0-9a-f-]{36}\/[0-9a-f-]{36}$/;
+const BROWSER_APP_RE = /^\/internal\/browser-app\/([0-9a-f-]{36})\/([a-z][a-z0-9-]{0,31})(\/.*)?$/;
 
 function isIPv6UnavailableError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
@@ -118,71 +119,56 @@ function isInternalMetricsRequest(request: Request, publicHostname: string): boo
   );
 }
 
-function renderMetrics(c: {
-  httpRequestsTotal: number;
-  httpErrorsTotal: number;
-  activeWebSockets: number;
-}) {
+function renderMetrics(c: { http: number; errors: number; ws: number }) {
   const { rss, heapUsed } = process.memoryUsage();
-  const rows = [
-    ["kabiro_up", "gauge", "Whether Kabiro HTTP server is running.", 1],
-    [
-      "kabiro_process_uptime_seconds",
-      "gauge",
-      "Process uptime in seconds.",
-      process.uptime().toFixed(3),
-    ],
-    ["kabiro_process_resident_memory_bytes", "gauge", "Resident set size in bytes.", rss],
-    ["kabiro_process_heap_used_bytes", "gauge", "JS heap used in bytes.", heapUsed],
-    ["kabiro_http_requests_total", "counter", "Total HTTP requests handled.", c.httpRequestsTotal],
-    ["kabiro_http_errors_total", "counter", "Total 5xx HTTP responses.", c.httpErrorsTotal],
-    ["kabiro_websockets_active", "gauge", "Active WebSocket connections.", c.activeWebSockets],
-  ] as const;
-  return new Response(
-    `${rows.map(([n, t, h, v]) => `# HELP ${n} ${h}\n# TYPE ${n} ${t}\n${n} ${v}`).join("\n")}\n`,
-    {
-      headers: {
-        "content-type": "text/plain; version=0.0.4; charset=utf-8",
-        "cache-control": "no-store",
-      },
+  const body = `# HELP kabiro_up Whether Kabiro HTTP server is running.
+# TYPE kabiro_up gauge
+kabiro_up 1
+# HELP kabiro_process_uptime_seconds Process uptime in seconds.
+# TYPE kabiro_process_uptime_seconds gauge
+kabiro_process_uptime_seconds ${process.uptime().toFixed(3)}
+# HELP kabiro_process_resident_memory_bytes Resident set size in bytes.
+# TYPE kabiro_process_resident_memory_bytes gauge
+kabiro_process_resident_memory_bytes ${rss}
+# HELP kabiro_process_heap_used_bytes JS heap used in bytes.
+# TYPE kabiro_process_heap_used_bytes gauge
+kabiro_process_heap_used_bytes ${heapUsed}
+# HELP kabiro_http_requests_total Total HTTP requests handled.
+# TYPE kabiro_http_requests_total counter
+kabiro_http_requests_total ${c.http}
+# HELP kabiro_http_errors_total Total 5xx HTTP responses.
+# TYPE kabiro_http_errors_total counter
+kabiro_http_errors_total ${c.errors}
+# HELP kabiro_websockets_active Active WebSocket connections.
+# TYPE kabiro_websockets_active gauge
+kabiro_websockets_active ${c.ws}
+`;
+  return new Response(body, {
+    headers: {
+      "content-type": "text/plain; version=0.0.4; charset=utf-8",
+      "cache-control": "no-store",
     },
-  );
+  });
 }
 
 function createUpgradeDispatcher(app: KabiroApplication) {
-  const { runtimeAccess, runtimeHub, runtimeReady, workspaceSSHGateway } = app;
+  const { database, runtimeAccess, runtimeHub } = app;
+  const workspaceSSHGateway = app.services.sshGateway;
   const finish = (
     req: UpgradeReq,
     opts: { data: RuntimeSocketData; headers?: Record<string, string> },
     fail: Response,
   ): true | Response => (req.server.upgrade(req.connectionRequest, opts) ? true : fail);
 
-  function upgradeSSH(req: UpgradeReq, subPath: "/exec" | "/tcp"): true | Response {
-    if (!workspaceSSHGateway) return json({ error: "Workspace SSH gateway is unavailable" }, 404);
-    const authorized = workspaceSSHGateway.authorizeStream(req.request, subPath);
-    if (authorized instanceof Response) return authorized;
-    if (req.server.upgrade(req.connectionRequest, { data: authorized })) return true;
-    return json({ error: "Workspace SSH upgrade failed" }, 500);
-  }
-
   async function upgradeWorkspaceIDE(req: UpgradeReq) {
     const badOrigin = requireKabiroOrigin(req.request, app.kabiroOrigin);
     if (badOrigin) return badOrigin;
-    const session = await app.requireSession(req.request);
+    const session = await app.kabiroAuth.session(req.request);
     if (!session) return json({ error: "Authentication required" }, 401);
-    try {
-      const data = await app.developerIDERuntime.socketData(req.url.pathname, {
-        userID: session.user.id,
-        sessionID: session.session.id,
-      });
-      return data
-        ? finish(req, { data }, json({ error: "Editor connection failed" }, 500))
-        : json({ error: "Editor socket is unavailable" }, 404);
-    } catch (cause) {
-      return cause instanceof CommandError
-        ? json({ error: cause.message }, cause.status)
-        : json({ error: "Editor connection unavailable" }, 503);
-    }
+    const data = await app.developerIDERuntime.socketData(req.url.pathname, session.user.id);
+    return data
+      ? finish(req, { data }, json({ error: "Editor connection failed" }, 500))
+      : json({ error: "Editor socket is unavailable" }, 404);
   }
 
   async function upgradeApp(req: UpgradeReq, match: RegExpMatchArray) {
@@ -194,7 +180,7 @@ function createUpgradeDispatcher(app: KabiroApplication) {
         : undefined;
     if (!attemptID || !channel || !accessToken)
       return new Response("Runtime access required", { status: 401 });
-    if (!(await runtimeReady(attemptID)))
+    if (!(await isRuntimeReady(database, attemptID)))
       return new Response("Runtime is not ready", { status: 409 });
     if (previewCh && !runtimeHub.hasAppChannel(attemptID, channel))
       return new Response("Declared App is not available", { status: 404 });
@@ -217,13 +203,19 @@ function createUpgradeDispatcher(app: KabiroApplication) {
   }
 
   return async (req: UpgradeReq): Promise<true | Response | undefined> => {
-    const { pathname } = req.url;
     if (req.request.headers.get("upgrade")?.toLowerCase() !== "websocket") return undefined;
-    if (pathname === "/internal/ssh-gateway/exec") return upgradeSSH(req, "/exec");
-    if (pathname === "/internal/ssh-gateway/tcp") return upgradeSSH(req, "/tcp");
-    const browserApp = pathname.match(
-      /^\/internal\/browser-app\/([0-9a-f-]{36})\/([a-z][a-z0-9-]{0,31})(\/.*)?$/,
-    );
+    const { pathname } = req.url;
+    if (pathname === "/internal/ssh-gateway/exec" || pathname === "/internal/ssh-gateway/tcp") {
+      if (!workspaceSSHGateway) return json({ error: "Workspace SSH gateway is unavailable" }, 404);
+      const auth = workspaceSSHGateway.authorizeStream(
+        req.request,
+        pathname.endsWith("/exec") ? "/exec" : "/tcp",
+      );
+      return auth instanceof Response
+        ? auth
+        : finish(req, { data: auth }, json({ error: "Workspace SSH upgrade failed" }, 500));
+    }
+    const browserApp = pathname.match(BROWSER_APP_RE);
     if (browserApp) {
       const upgraded = app.substrateBrowsers.socketData(
         req.request,
@@ -242,8 +234,8 @@ function createUpgradeDispatcher(app: KabiroApplication) {
 }
 
 export function startKabiroTransport(app: KabiroApplication) {
-  const { kabiroHost, kabiroOrigin, kabiroPort, runtimeAccess, runtimeHub, workspaceSSHGateway } =
-    app;
+  const { kabiroHost, kabiroOrigin, kabiroPort, runtimeAccess, runtimeHub } = app;
+  const workspaceSSHGateway = app.services.sshGateway;
   const parsedOrigin = parseKabiroOrigin(kabiroOrigin);
   void app.readInvalidationHub
     ?.start()
@@ -251,9 +243,9 @@ export function startKabiroTransport(app: KabiroApplication) {
       logFailure("Read invalidation hub failed to start", cause, { component: "transport" }),
     );
   const protocols = createKabiroProtocols(app);
-  const counters = { httpRequestsTotal: 0, httpErrorsTotal: 0, activeWebSockets: 0 };
+  const counters = { http: 0, errors: 0, ws: 0 };
   const tryUpgrade = createUpgradeDispatcher(app);
-  const protocolRoutes: ReadonlyArray<readonly [string, (req: Request) => Promise<Response>]> = [
+  const routes: ReadonlyArray<readonly [string, (req: Request) => Promise<Response>]> = [
     ["/_rpc", app.rpcEndpoint],
     ["/api", protocols.api],
     ["/runtime", protocols.runtime],
@@ -263,59 +255,44 @@ export function startKabiroTransport(app: KabiroApplication) {
   ];
   const isRevoked = (d: RuntimeSocketData) =>
     d.accessToken !== undefined && !runtimeAccess.has(d.accessToken);
-  const tryDirect = async (req: Request, connReq: Request, url: URL) => {
-    if (req.method === "GET" && url.pathname === "/metrics")
-      return isInternalMetricsRequest(connReq, parsedOrigin.hostname)
-        ? renderMetrics(counters)
-        : new Response("Not found", { status: 404 });
-    if (url.pathname === "/internal/ssh-gateway/authorize" && req.method === "POST") {
-      return workspaceSSHGateway
-        ? workspaceSSHGateway.authorize(req)
-        : json({ error: "Workspace SSH gateway is unavailable" }, 404);
-    }
-    if (url.pathname === "/internal/ssh-gateway/authorize" && req.method === "DELETE") {
-      return workspaceSSHGateway
-        ? workspaceSSHGateway.revoke(req)
-        : json({ error: "Workspace SSH gateway is unavailable" }, 404);
-    }
-    return undefined;
-  };
 
   const servers = serveKabiro<RuntimeSocketData>(kabiroHost, {
     port: Number(kabiroPort ?? process.env["KABIRO_PORT"] ?? 3000),
     maxRequestBodySize: maximumHTTPRequestBytes,
     idleTimeout: 180,
     async fetch(connectionRequest, server) {
-      counters.httpRequestsTotal++;
+      counters.http++;
       const { request, url, originApp } = resolveTransportRequest(connectionRequest, parsedOrigin);
       if (BUILD_BROWSER_RE.test(url.pathname)) server.timeout(request, 270);
-      const direct = await tryDirect(request, connectionRequest, url);
-      if (direct) return direct;
+      if (request.method === "GET" && url.pathname === "/metrics")
+        return isInternalMetricsRequest(connectionRequest, parsedOrigin.hostname)
+          ? renderMetrics(counters)
+          : new Response("Not found", { status: 404 });
       try {
         const up = await tryUpgrade({ request, connectionRequest, url, server, originApp });
         if (up === true) return undefined;
         if (up) return up;
       } catch (cause) {
         if (cause instanceof CommandError) return json({ error: cause.message }, cause.status);
-        counters.httpErrorsTotal++;
+        counters.errors++;
         logFailure("WebSocket upgrade failed", cause, {
           component: "transport",
           path: url.pathname,
         });
         return json({ error: "WebSocket upgrade failed" }, 500);
       }
-      const route = protocolRoutes.find(
+      const route = routes.find(
         ([prefix]) => url.pathname === prefix || url.pathname.startsWith(`${prefix}/`),
       );
       const response = await (route ? route[1](request) : app.staticAssets(request));
-      if (response.status >= 500) counters.httpErrorsTotal++;
+      if (response.status >= 500) counters.errors++;
       return response;
     },
     websocket: {
       maxPayloadLength: 12 << 20,
       perMessageDeflate: true,
       open(s: ServerWebSocket<RuntimeSocketData>) {
-        counters.activeWebSockets++;
+        counters.ws++;
         if (isRevoked(s.data)) return s.close(1008, "Runtime access revoked");
         runtimeHub.open(s);
       },
@@ -327,7 +304,7 @@ export function startKabiroTransport(app: KabiroApplication) {
         runtimeHub.message(s, m);
       },
       close(s: ServerWebSocket<RuntimeSocketData>) {
-        counters.activeWebSockets = Math.max(0, counters.activeWebSockets - 1);
+        counters.ws = Math.max(0, counters.ws - 1);
         runtimeHub.close(s);
       },
     },

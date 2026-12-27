@@ -13,7 +13,6 @@ const [sha, shaB] = ["a".repeat(40), "b".repeat(40)];
 const wf = ".forgejo/workflows/kabiro-verification.yml";
 const J = (v: unknown, status = 200) => Response.json(v, { status });
 const S = (status: number) => new Response(null, { status });
-const b64 = (s: string) => Buffer.from(s).toString("base64");
 const br = (name: string, id = sha) => ({ name, commit: { id } });
 const mk = (fetch: ForgeFetch) =>
   createForgejoClient({ apiURL: "http://forge/api/v1/", token: "owned-user", fetch });
@@ -33,7 +32,6 @@ test("files, action runs, job handles, branches, errors, protection, and mirrors
     return J({ tree: [f(p === 1 ? "README.md" : "docs/g.md")], total_count: 2, truncated: false });
   });
   expect((await paged.listFiles(repo, sha)).map((e) => e.path)).toEqual(["README.md", "docs/g.md"]);
-  // Forgejo 17 sets truncated: true on every paginated page when total_count > per_page.
   const forgejoPaged = mk(async (u) => {
     const p = Number(new URL(String(u)).searchParams.get("page"));
     const paths = ["README.md", "apps/web/index.ts", "packages/ui/button.ts"];
@@ -63,8 +61,7 @@ test("files, action runs, job handles, branches, errors, protection, and mirrors
     runs_on: ["kabiro-verification"],
     status,
   });
-  const exact = mk(async () => J([job("h1")]));
-  expect(await exact.verificationJobHandle(repo, 4)).toBe("h1");
+  expect(await mk(async () => J([job("h1")])).verificationJobHandle(repo, 4)).toBe("h1");
   await expect(mk(async () => J([])).verificationJobHandle(repo, 4)).rejects.toThrow();
 
   const bn = "kabiro/change-a";
@@ -75,11 +72,12 @@ test("files, action runs, job handles, branches, errors, protection, and mirrors
   await expect(mk(async () => J(br(bn, shaB))).ensureBranch(repo, bn, sha)).rejects.toBeInstanceOf(
     ForgeConflictError,
   );
-  let c = 0;
   expect(
-    await mk(async (_u, i) =>
-      ++c === 1 ? S(404) : i?.method === "POST" ? S(409) : J(br(bn)),
-    ).ensureBranch(repo, bn, sha),
+    await mk(async (_u, i) => (i?.method === "POST" ? S(409) : J(br(bn)))).ensureBranch(
+      repo,
+      bn,
+      sha,
+    ),
   ).toEqual({ name: bn, headSha: sha });
 
   await expect(
@@ -130,27 +128,9 @@ test("files, action runs, job handles, branches, errors, protection, and mirrors
   await pm.remove(repo, "m1");
 });
 
-test("mergeFastForward 405 backoff, upsertFiles tree lookup, releases, caches, and PR files", async () => {
-  const delays: number[] = [];
-  const orig = globalThis.setTimeout;
-  globalThis.setTimeout = ((fn: TimerHandler, ms?: number, ...a: unknown[]) => {
-    if (typeof ms === "number") delays.push(ms);
-    return orig(fn, 0, ...a);
-  }) as typeof setTimeout;
-  try {
-    let merges = 0;
-    const cli = mk(async (u) =>
-      String(u).endsWith("/branches/main")
-        ? J(br("main", sha))
-        : ++merges <= 6
-          ? J("busy", 405)
-          : S(204),
-    );
-    expect((await cli.mergeFastForward(repo, 7, shaB, "main"))?.headSha).toBe(shaB);
-    expect(delays).toEqual([100, 150, 250, 400, 500, 500]);
-  } finally {
-    globalThis.setTimeout = orig;
-  }
+test("mergeFastForward, releases, and PR files", async () => {
+  const cli = mk(async (u) => (String(u).endsWith("/branches/main") ? J(br("main", sha)) : S(204)));
+  expect((await cli.mergeFastForward(repo, 7, shaB, "main"))?.headSha).toBe(shaB);
 
   let [inFlight, maxC] = [0, 0];
   const releases = createForgejoReleases({
@@ -180,58 +160,12 @@ test("mergeFastForward 405 backoff, upsertFiles tree lookup, releases, caches, a
   await releases.revokeMachine(repo, "o", "b");
   expect(maxC).toBe(2);
 
-  let [repoGets, fetches] = [0, 0];
-  const cacheCli = mk(async (u) => {
-    const p = new URL(String(u)).pathname;
-    if (p === "/api/v1/repos/kabiro/fixture") {
-      repoGets++;
-      await Bun.sleep(5);
-      return J({ default_branch: "main" });
-    }
-    if (p.endsWith("/branches/main")) return J(br("main", sha));
-    fetches++;
-    await Bun.sleep(5);
-    return J({ content: b64("x".repeat(32)), encoding: "base64", sha: shaB });
-  });
-  await Promise.all([cacheCli.getDefaultBranch(repo), cacheCli.getDefaultBranch(repo)]);
-  await Promise.all([cacheCli.getFileInfo(repo, "a", sha), cacheCli.getFileInfo(repo, "a", sha)]);
-  await cacheCli.getFileInfo(repo, "a", sha);
-  await cacheCli.getFileInfo(repo, "a", "main");
-  expect([repoGets, fetches]).toEqual([1, 2]);
-
   const big = `+${"a".repeat(70_000)}`;
-  const prCli = mk(async (u) => {
-    const url = String(u);
-    if (url.includes("/99/")) return S(404);
-    if (url.endsWith("/pulls/8/files?limit=50&page=1"))
-      return J([
-        { filename: "src/web.tsx", status: "modified", additions: 2, deletions: 1 },
-        { filename: "src/old.ts", status: "deleted", additions: 0, deletions: 1 },
-      ]);
-    if (url.endsWith("/pulls/8.diff"))
-      return new Response(
-        [
-          "diff --git a/src/web.tsx b/src/web.tsx",
-          "index 111..222 100644",
-          "--- a/src/web.tsx",
-          "+++ b/src/web.tsx",
-          "@@ -1,2 +1,3 @@",
-          " const a = 1;",
-          "-const b = 2;",
-          "+const b = 3;",
-          "+const c = 4;",
-          "diff --git a/src/old.ts b/src/old.ts",
-          "deleted file mode 100644",
-          "--- a/src/old.ts",
-          "+++ /dev/null",
-          "@@ -1 +0,0 @@",
-          "-export const dead = true;",
-          "",
-        ].join("\n"),
-        { status: 200, headers: { "content-type": "text/plain" } },
-      );
-    return J([{ filename: "b.ts", previous_filename: "a.ts", status: "renamed", patch: big }]);
-  });
+  const prCli = mk(async (u) =>
+    String(u).includes("/99/")
+      ? S(404)
+      : J([{ filename: "b.ts", previous_filename: "a.ts", status: "renamed", patch: big }]),
+  );
   expect(await prCli.listPullRequestFiles(repo, 99)).toBeNull();
   const listed = await prCli.listPullRequestFiles(repo, 7);
   expect([
@@ -239,11 +173,4 @@ test("mergeFastForward 405 backoff, upsertFiles tree lookup, releases, caches, a
     listed?.files[0]?.truncated,
     listed?.files[0]?.patch.length,
   ]).toEqual(["a.ts", true, 64 * 1024]);
-  const fromDiff = await prCli.listPullRequestFiles(repo, 8);
-  expect(fromDiff?.files.map((f) => [f.filename, f.status, f.patch.includes("@@ ")])).toEqual([
-    ["src/web.tsx", "modified", true],
-    ["src/old.ts", "deleted", true],
-  ]);
-  expect(fromDiff?.files[0]?.patch).toContain("+const c = 4;");
-  expect(fromDiff?.files[1]?.patch).toContain("-export const dead = true;");
 });

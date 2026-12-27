@@ -58,10 +58,6 @@ export class CommandError extends Error {
   }
 }
 
-export const isUnreachable = (cause: unknown) =>
-  (cause instanceof CommandError && cause.reason === "unreachable") ||
-  (cause instanceof Error && cause.message === unreachableMessage);
-
 const NETWORK_FETCH_RE = /failed to fetch|networkerror|load failed|network request failed/i;
 const reasonText = (reason?: CommandErrorReason) =>
   reason && Object.hasOwn(reasonMessages, reason) ? reasonMessages[reason] : undefined;

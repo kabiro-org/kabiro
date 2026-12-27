@@ -1,10 +1,13 @@
 import { expect } from "@playwright/test";
+import { z } from "zod";
 import { test } from "../fixtures/browser-test";
+import { browserRpc, unwrapRpc } from "../fixtures/rpc";
 import {
   createBrowserSession,
   expectNoHorizontalOverflow,
   openSettingsFromDock,
   selectProjectFromMenu,
+  signInAs,
 } from "./support/browser-seed";
 import {
   dispatchStageDockDrag,
@@ -28,19 +31,12 @@ test.beforeEach(async ({ page }) => {
 });
 
 test.afterEach(async () => {
-  try {
-    if (session) {
-      await session.database.client`
-        UPDATE auth."user" SET name = 'Kabiro Administrator', image = NULL WHERE id = ${session.userID}
-      `;
-    }
-  } finally {
-    await session?.dispose();
-  }
+  await session?.dispose();
 });
 
 test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state persistence, Draft voice toolbar, and Account profile", async ({
   page,
+  browser,
 }) => {
   const { projectID, slug, questionTicketID } = await seedOrchestratorUxProject(
     session.database,
@@ -57,18 +53,35 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
   await expect(page.locator(".kabiro-island-trigger")).toContainText("1");
   await expect(page.locator(".kabiro-island-capsule")).toBeVisible();
 
-  // Clicking ✦ opens Leitstand peek sheet with Needs You + New Session
+  // Clicking ✦ opens unified ThreadSwitcher with Needs You + New Session + Dock left
   await page.locator(".kabiro-island-trigger").click();
-  await expect(page.locator(".kabiro-island-sheet")).toBeVisible();
-  await expect(page.locator(".kabiro-island-sheet")).toContainText("Clarify billing flow");
+  await expect(page.locator(".chat-thread-switcher")).toBeVisible();
+  await expect(page.locator(".chat-thread-switcher")).toContainText("Clarify billing flow");
   await expect(
-    page.locator(".kabiro-island-sheet").getByRole("button", { name: "New session", exact: true }),
+    page.locator(".chat-thread-switcher").getByRole("button", { name: "New session", exact: true }),
   ).toBeVisible();
 
-  // 2. Docking Left unmounts floating Dynamic Island -> never two visible composers simultaneously
-  await page.locator(".kabiro-island-sheet").getByRole("button", { name: "Dock left" }).click();
+  // 2. Draft survives Island -> Docked Companion morph & Docking Left unmounts Island
+  await page.keyboard.press("Escape");
+  await page
+    .locator('.kabiro-island-capsule textarea[name="island-message"]')
+    .fill("Draft preserved across morph");
+  await page.locator(".kabiro-island-trigger").click();
+  await page.locator(".chat-thread-switcher").getByRole("button", { name: "Dock left" }).click();
   await expect(page.locator(".stage-pane-chat")).toBeVisible();
   await expect(page.locator(".kabiro-island-capsule")).toHaveCount(0);
+  await expect(page.locator('.stage-pane-chat textarea[name="message"]')).toHaveValue(
+    "Draft preserved across morph",
+  );
+  await page.locator('.stage-pane-chat textarea[name="message"]').fill("");
+  // Visible '/' Quick Actions palette
+  await page.locator('.stage-pane-chat textarea[name="message"]').click();
+  await page.keyboard.type("/");
+  await expect(page.locator(".chat-skill-picker")).toBeVisible();
+  await expect(page.locator(".chat-skill-picker")).toContainText("/new");
+  await expect(page.locator(".chat-skill-picker")).toContainText("/ticket");
+  await page.keyboard.press("Escape");
+  await page.locator('.stage-pane-chat textarea[name="message"]').fill("");
   await expect(page.locator(".chat-header-switcher-trigger")).toContainText("Kabiro Assistant");
   await page.locator(".chat-header-switcher-trigger").click();
   const attentionRow = page
@@ -76,11 +89,8 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
     .filter({ hasText: "Clarify billing flow" });
   await expect(attentionRow).toBeVisible();
   await expect(
-    page.locator(
-      ".chat-thread-switcher .chat-thread-item-wrap:has(.is-attention) .chat-thread-archive",
-    ),
+    page.locator(".chat-thread-switcher .chat-thread-row.is-attention ~ .chat-thread-archive"),
   ).toHaveCount(0);
-  await expect(page.locator(".chat-thread-switcher")).not.toContainText("IDE sessions");
   await page.keyboard.press("Escape");
 
   // 3. Closing docked Chat restores floating Island; Ticket click keeps Chat collapsed to Island
@@ -98,7 +108,6 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
   await page.keyboard.press("ControlOrMeta+j");
   await expect(page.locator(".chat-composer-context-strip.is-viewing")).toHaveCount(0);
   await expect(page.locator(".chat-header-back")).toBeVisible();
-  await expect(page.locator(".chat-header-spec-link")).toHaveCount(0);
 
   // Switch back to Kabiro Assistant, then switch to the interview Ticket thread via the switcher
   await page.locator(".chat-header-back").click();
@@ -108,8 +117,9 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
     .locator(".chat-thread-switcher .chat-thread-row")
     .filter({ hasText: "Clarify billing flow" })
     .click();
-  await expect(page.locator(".chat-header-spec-link")).toBeVisible();
-  await expect(page.locator(".chat-header-spec-link")).toContainText("Ticket");
+  await expect(
+    page.locator(".agent-panel").getByRole("button", { name: "More actions" }),
+  ).toBeVisible();
 
   // Unified Interview Reply Flow
   await expect(page.locator(".agent-message.assistant.conversation-question")).toContainText(
@@ -195,34 +205,66 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
   await expect(page.getByRole("article", { name: "Ticket document", exact: true })).toBeVisible();
 
   // 8. Account Profile & Avatar upload in Settings -> Account persists to auth.user & Top Dock
-  await openSettingsFromDock(page);
-  await expect(page.getByRole("region", { name: "Settings", exact: true }).first()).toBeVisible();
-  await page
-    .getByRole("navigation", { name: "Settings navigation" })
-    .getByRole("button", { name: "Profile & security", exact: true })
-    .click();
-  const profileSection = page.locator(".access-profile-section");
-  await expect(profileSection).toBeVisible();
-  await profileSection.getByLabel("Display name").fill("Ada Lovelace");
-  await profileSection.locator('input[type="file"]').setInputFiles({
-    name: "avatar.png",
-    mimeType: "image/png",
-    buffer: Buffer.from(ONE_PIXEL_PNG_BASE64, "base64"),
-  });
-  await profileSection.getByRole("button", { name: "Save profile", exact: true }).click();
-  await expect(profileSection.getByRole("status")).toHaveText("Profile saved.");
-  await expect(page.locator(".dock-avatar-image")).toBeVisible();
-  await expect(page.locator(".dock-avatar-trigger")).toHaveAttribute(
-    "aria-label",
-    /Account menu for Ada Lovelace/,
+  // Use a dedicated test user in an isolated browser context so parallel workers sharing the
+  // default administrator account never race on auth.user display name or avatar.
+  const profileEmail = `profile-${crypto.randomUUID().slice(0, 8)}@orchestrator-ux.test`;
+  const profilePassword = "profile-ux-password-123";
+  const profileUser = z.object({ id: z.uuid() }).parse(
+    await unwrapRpc(
+      browserRpc(page, "createAccount", {
+        name: "Profile Tester",
+        email: profileEmail,
+        password: profilePassword,
+      }),
+    ),
   );
+  session.trackUser(profileUser.id);
+  await session.addMember(projectID, profileUser.id, "developer", false);
 
-  await page.reload();
-  await expect(page.locator(".dock-avatar-image")).toBeVisible();
-  await expect(page.locator(".dock-avatar-trigger")).toHaveAttribute(
-    "aria-label",
-    /Account menu for Ada Lovelace/,
-  );
+  const profileContext = await browser.newContext({
+    viewport: { width: 1440, height: 920 },
+    reducedMotion: "reduce",
+  });
+  try {
+    const profilePage = await profileContext.newPage();
+    await signInAs(profilePage, {
+      email: profileEmail,
+      password: profilePassword,
+      waitFor: "dock",
+    });
+    await openSettingsFromDock(profilePage);
+    await expect(
+      profilePage.getByRole("region", { name: "Settings", exact: true }).first(),
+    ).toBeVisible();
+    await profilePage
+      .getByRole("navigation", { name: "Settings navigation" })
+      .getByRole("button", { name: "Profile & security", exact: true })
+      .click();
+    const profileSection = profilePage.locator(".access-profile-section");
+    await expect(profileSection).toBeVisible();
+    await profileSection.getByLabel("Display name").fill("Ada Lovelace");
+    await profileSection.locator('input[type="file"]').setInputFiles({
+      name: "avatar.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(ONE_PIXEL_PNG_BASE64, "base64"),
+    });
+    await profileSection.getByRole("button", { name: "Save profile", exact: true }).click();
+    await expect(profileSection.getByRole("status")).toHaveText("Profile saved.");
+    await expect(profilePage.locator(".dock-avatar-image")).toBeVisible();
+    await expect(profilePage.locator(".dock-avatar-trigger")).toHaveAttribute(
+      "aria-label",
+      /Account menu for Ada Lovelace/,
+    );
+
+    await profilePage.reload();
+    await expect(profilePage.locator(".dock-avatar-image")).toBeVisible();
+    await expect(profilePage.locator(".dock-avatar-trigger")).toHaveAttribute(
+      "aria-label",
+      /Account menu for Ada Lovelace/,
+    );
+  } finally {
+    await profileContext.close();
+  }
 
   // 9. Narrow viewport check: zero horizontal overflow on Home & Chat
   await page.setViewportSize({ width: 390, height: 844 });

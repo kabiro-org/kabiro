@@ -2,6 +2,7 @@ import { generateKeyPairSync, sign } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { spawnText } from "./integration-helpers";
 import { callRpc, unwrapRpc } from "./rpc";
 
 export async function ownedMCPAuthorization(base: string, cookie: string, work = true) {
@@ -43,23 +44,22 @@ export async function oidcProviderFixture(
   if (tls) {
     directory = await mkdtemp(join(tmpdir(), "kabiro-owned-oidc-"));
     const [cert, key] = [join(directory, "cert.pem"), join(directory, "key.pem")];
-    if (
-      (await Bun.spawn(
-        [
-          "mise",
-          "exec",
-          "--",
-          "mkcert",
-          "-cert-file",
-          cert,
-          "-key-file",
-          key,
-          "localhost",
-          "127.0.0.1",
-        ],
-        { stdout: "ignore", stderr: "ignore" },
-      ).exited) !== 0
-    ) {
+    const mk = await spawnText(
+      [
+        "mise",
+        "exec",
+        "--",
+        "mkcert",
+        "-cert-file",
+        cert,
+        "-key-file",
+        key,
+        "localhost",
+        "127.0.0.1",
+      ],
+      { stderr: "ignore" },
+    );
+    if (mk.exitCode !== 0) {
       await rm(directory, { recursive: true });
       throw new Error("Owned OIDC TLS certificate unavailable");
     }
@@ -100,30 +100,25 @@ export async function oidcProviderFixture(
         return Response.json({ error: "invalid_grant" }, { status: 400 });
       exchanges++;
       const now = Math.floor(Date.now() / 1000);
-      const [header, payload] = [
-        b64url({ alg: "RS256", kid }),
-        b64url({
-          iss: url.origin,
-          aud: clientID,
-          sub: code.subject,
-          email: code.email,
-          name: "Owned company member",
-          nonce: code.nonce,
-          auth_time: now - (code.oldAuthentication ? 600 : 0),
-          iat: now,
-          exp: now + 300,
-        }),
-      ];
+      const tokenBody = `${b64url({ alg: "RS256", kid })}.${b64url({
+        iss: url.origin,
+        aud: clientID,
+        sub: code.subject,
+        email: code.email,
+        name: "Owned company member",
+        nonce: code.nonce,
+        auth_time: now - (code.oldAuthentication ? 600 : 0),
+        iat: now,
+        exp: now + 300,
+      })}`;
       const signingKey = code.wrongSignature
         ? generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey
         : keys.privateKey;
-      const sig = sign("RSA-SHA256", Buffer.from(`${header}.${payload}`), signingKey).toString(
-        "base64url",
-      );
+      const sig = sign("RSA-SHA256", Buffer.from(tokenBody), signingKey).toString("base64url");
       return Response.json({
         token_type: "Bearer",
         access_token: "owned-token-never-store",
-        id_token: `${header}.${payload}.${sig}`,
+        id_token: `${tokenBody}.${sig}`,
         expires_in: 300,
       });
     },

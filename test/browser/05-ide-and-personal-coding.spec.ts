@@ -56,6 +56,16 @@ test("Native Solid 2 IDE boots directly in Kabiro, opens and saves real workspac
 
   const idePane = page.getByRole("region", { name: "IDE" });
   await expect(idePane.locator('[data-kabiro-ide="native"]')).toBeVisible();
+  // ADE opens Agent-First (Companion visible, File Explorer collapsed by default -> Toggle sidebar opens Explorer)
+  await expect(page.locator('[data-companion-mode="coding"]')).toBeVisible();
+  // Collapsing Companion in ADE via Cmd+J shows CompanionCollapsedPill; clicking restores Companion
+  await page.keyboard.press("ControlOrMeta+j");
+  await expect(page.locator('[data-companion-mode="coding"]')).toBeHidden();
+  const reopenPill = idePane.getByRole("button", { name: /Kabiro Assistant/i });
+  await expect(reopenPill).toBeVisible();
+  await reopenPill.click();
+  await expect(page.locator('[data-companion-mode="coding"]')).toBeVisible();
+  await idePane.getByRole("button", { name: "Toggle sidebar" }).click();
   await expect(idePane.locator('[data-ide-path="README.md"]')).toBeVisible();
   await expect(idePane.locator('[data-ide-path="package.json"]')).toBeVisible();
 

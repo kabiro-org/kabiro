@@ -17,15 +17,13 @@ test(
     withTestDb(
       async (database) => {
         const owned = await seedTicketWorkspace(database);
-        let [claims, pauses] = [0, 0];
+        let [pauses, watchedIdle] = [
+          0,
+          undefined as ((id: string) => Promise<boolean>) | undefined,
+        ];
         const guard = createIdleCompute(
           database,
-          {
-            isIdle: () => {
-              claims++;
-              return true;
-            },
-          },
+          { isIdle: () => true },
           {
             pause: async () => {
               throw new Error("Active work must not stop");
@@ -37,7 +35,15 @@ test(
         );
         const idle = createIdleCompute(
           database,
-          { isIdle: () => true },
+          {
+            isIdle: () => true,
+            watchIdle: (_idle, _quiet, onIdle) => {
+              watchedIdle = onIdle;
+              return () => {
+                watchedIdle = undefined;
+              };
+            },
+          },
           {
             pause: async (id) => {
               expect(id).toBe(owned.attemptID);
@@ -58,12 +64,12 @@ test(
             { model: buildModelID },
           );
           activeRuns.start(prepared.run);
-          await guard.sweep();
-          expect(claims).toBe(0);
+          expect(await guard.check(owned.attemptID)).toBe(false);
           activeRuns.finish(prepared.run.id);
 
-          // Singleflight pause leaves workspace source & approval intact.
-          await Promise.all([idle.sweep(), idle.sweep()]);
+          // Event-driven hub.watchIdle + singleflight pause leaves workspace source & approval intact.
+          expect(watchedIdle).toBeDefined();
+          await Promise.all([watchedIdle?.(owned.attemptID), idle.check(owned.attemptID)]);
           expect(pauses).toBe(1);
           expect([
             executionIdleMS({}),
@@ -86,7 +92,7 @@ test(
 );
 
 test(
-  "submitted Change idle sweep enforces review warmth, pending verification retention, and failed-pause retry",
+  "submitted Change idle check enforces review warmth, pending verification retention, and failed-pause retry",
   () =>
     withTestDb(async (database) => {
       const f = await seedTicketWorkspace(database);
@@ -111,7 +117,7 @@ test(
         );
       const [warm, cold] = [makeIdle(30 * 60_000), makeIdle(0)];
       try {
-        await warm.sweep();
+        expect(await warm.check(f.attemptID)).toBe(false);
         expect(paused).toEqual([]);
         await f.database
           .client`UPDATE kabiro.ticket SET updated_at=now()-interval '31 minutes' WHERE id=${f.changeID}`;
@@ -119,21 +125,21 @@ test(
           .client`UPDATE kabiro.verification SET updated_at=now()-interval '31 minutes' WHERE ticket_id=${f.changeID}`;
         await f.database
           .client`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,pr_number,created_by,state) SELECT ${uid()},${f.changeID},${sha("a")},1,created_by,'pending' FROM kabiro.ticket WHERE id=${f.changeID}`;
-        await warm.sweep();
+        expect(await warm.check(f.attemptID)).toBe(false);
         expect(paused).toEqual([]);
         await f.database
           .client`UPDATE kabiro.verification SET state='cancelled',completed_at=now(),updated_at=now()-interval '31 minutes' WHERE ticket_id=${f.changeID}`;
 
         rejectPause = true;
-        await expect(cold.sweep()).rejects.toThrow("Pause unavailable");
+        await expect(cold.check(f.attemptID)).rejects.toThrow("Pause unavailable");
         rejectPause = false;
         paused.length = 0;
-        await Promise.all([cold.sweep(), cold.sweep()]);
+        await Promise.all([cold.check(f.attemptID), cold.check(f.attemptID)]);
         expect(paused).toEqual([f.attemptID]);
 
         paused.length = 0;
         activeUse = true;
-        await cold.sweep();
+        expect(await cold.check(f.attemptID)).toBe(false);
         expect(paused).toEqual([]);
       } finally {
         await warm.close();

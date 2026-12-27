@@ -16,13 +16,6 @@ export const modelReasoningInput = z.strictObject({
   build: codingReasoningInput.default("medium"),
 });
 
-export const modelDefaultsInput = z.strictObject({
-  version: safeNonNegInt,
-  planningModelId: modelIdInput,
-  buildModelId: modelIdInput,
-  reasoning: modelReasoningInput.optional(),
-});
-
 export type ModelSettingsView = {
   version: number;
   planningModelId: string;

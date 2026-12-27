@@ -22,9 +22,10 @@ try {
   await writeFile(valuesFile, (await helm(sh(`get values ${release} -o yaml`))).stdout);
 
   console.log("[local-reset] Cleaning up owned Substrate Actors before uninstall…");
-  const sql =
-    "SELECT atespace || '|' || actor_name FROM kabiro.workspace WHERE state <> 'stopped';";
-  const q = await kubectlPsql(sql, soft);
+  const q = await kubectlPsql(
+    "SELECT atespace || '|' || actor_name FROM kabiro.workspace WHERE state <> 'stopped';",
+    soft,
+  );
   const actors = q.ok
     ? q.stdout
         .split("\n")
@@ -77,7 +78,9 @@ try {
   console.log("[local-reset] Installing fresh Greenfield release…");
   await helm(
     [...sh(`install ${release} deploy/helm/kabiro -f`), valuesFile, ...sh("--wait --timeout 5m")],
-    { stream: true },
+    {
+      stream: true,
+    },
   );
   await helm(["test", release], { stream: true });
   console.log(`[local-reset] Ready in ${elapsedSeconds(startedAt)} — ${baseURL}`);

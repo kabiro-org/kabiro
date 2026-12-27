@@ -15,93 +15,58 @@ import { DesktopEmpty } from "../ui/workspace-chrome";
 import { useDesktopShell } from "./desktop-space-state";
 
 export function ProjectBoard(props: { visible?: boolean }) {
-  const shell = useDesktopShell();
-  const {
-    store,
-    setStore,
-    selectedProjectID,
-    selectedTicketID,
-    planning,
-    board,
-    permissions,
-    changes,
-    projectSetup,
-    windowState,
-    pending,
-    routeProjectID,
-    inbox,
-    nav,
-    commands: { project },
-  } = shell;
-
-  const hasActiveBuild = (ticketID: string) => changes().some((c) => c.id === ticketID);
+  const s = useDesktopShell();
   const canMoveToStage = (tk: Ticket, target: BoardStage): boolean => {
-    if (pending() || hasActiveBuild(tk.id)) return false;
-    const from = board.lane(tk);
+    if (s.pending() || s.changes().some((c) => c.id === tk.id)) return false;
+    const from = s.board.lane(tk);
     if (from === target || from === "implementation" || from === "review") return false;
     if (target === "ideas") return from === "requirements" && tk.state === "ready";
     if (target === "requirements") return from === "ideas";
-    if (target === "implementation")
-      return (
-        from === "requirements" &&
-        permissions.canDevelopProject() &&
-        board.blockersFor(tk.id).length === 0
-      );
-    return false;
+    return (
+      target === "implementation" &&
+      from === "requirements" &&
+      s.permissions.canDevelopProject() &&
+      s.board.blockersFor(tk.id).length === 0
+    );
   };
   const moveToStage = async (tk: Ticket, target: BoardStage) => {
-    const projectId = selectedProjectID();
+    const projectId = s.selectedProjectID();
     if (!projectId || !canMoveToStage(tk, target)) return;
     try {
       if (target === "ideas" || target === "requirements") {
         await rpc.movePlanningTicket({
           projectId,
           ticketId: tk.id,
-          expectedVersion: tk.version,
           state: target === "ideas" ? "inbox" : "ready",
         });
-        await planning.boardQuery.reload();
-        return;
-      }
-      if (target === "implementation") {
-        const current = await rpc.getTicketDetail(tk.id);
-        const latestRev = current.documentRevisions.find((r) => r.kind === "requirement");
-        if (!latestRev) {
-          nav.selectTicket(tk.id);
-          setStore((s) => {
-            s.islandNotification = {
+      } else if (target === "implementation") {
+        if (!(await rpc.getTicketDetail(tk.id)).requirement) {
+          s.nav.selectTicket(tk.id);
+          return void s.setStore((st) => {
+            st.islandNotification = {
               id: `spec-incomplete:${tk.id}:${Date.now()}`,
               badge: ticketReference(tk.id),
               title: t("tickets.incompleteRequirementsReason"),
               tone: "info",
             };
           });
-          return;
         }
-        const technicalDesignRevisionId = current.technicalDesigns?.[0]?.id;
-        await rpc.implementTicket({
-          id: tk.id,
-          input: {
-            revisionId: latestRev.id,
-            ...(technicalDesignRevisionId ? { technicalDesignRevisionId } : {}),
-          },
-        });
-        await planning.boardQuery.reload();
+        await rpc.implementTicket({ id: tk.id });
       }
+      await s.planning.boardQuery.reload();
     } catch (err) {
       notify.error(plainErrorMessage(err instanceof Error ? err.message : String(err)));
     }
   };
 
   const isVisible = () =>
-    props.visible !== undefined ? props.visible : !windowState.workspaceVisible();
-
-  useShortcut("n", () => project.openTicketDraft(), {
+    props.visible !== undefined ? props.visible : !s.windowState.workspaceVisible();
+  useShortcut("n", () => s.commands.project.openTicketDraft(), {
     allowInInput: false,
     when: () =>
       isVisible() &&
-      Boolean(board.selectedProject()) &&
-      windowState.activeMenu() === "none" &&
+      Boolean(s.board.selectedProject()) &&
+      s.windowState.activeMenu() === "none" &&
       !hasOpenDialog(),
   });
 
@@ -114,17 +79,17 @@ export function ProjectBoard(props: { visible?: boolean }) {
       inert={!isVisible()}
     >
       <Show
-        when={board.selectedProject()}
+        when={s.board.selectedProject()}
         fallback={
-          planning.projectsQuery.loading() || routeProjectID() ? null : (
+          s.planning.projectsQuery.loading() || s.routeProjectID() ? null : (
             <DesktopEmpty
-              hasProjects={(planning.projects()?.length ?? 0) > 0}
-              onChoose={() => windowState.setActiveMenu("project-menu")}
+              hasProjects={(s.planning.projects()?.length ?? 0) > 0}
+              onChoose={() => s.windowState.setActiveMenu("project-menu")}
               onCreate={
-                projectSetup
+                s.projectSetup
                   ? () => {
-                      windowState.closeMenus();
-                      projectSetup.open();
+                      s.windowState.closeMenus();
+                      s.projectSetup?.open();
                     }
                   : undefined
               }
@@ -132,7 +97,7 @@ export function ProjectBoard(props: { visible?: boolean }) {
           )
         }
       >
-        <Show when={store.boardHistoryOpen}>
+        {s.store.boardHistoryOpen && (
           <div class="home-history-bar-wrap flex justify-center px-4 pt-2">
             <div
               class="home-history-bar glass-chrome inline-flex items-center gap-2 rounded-pill bg-window px-3 py-1 text-xs text-ink-muted"
@@ -144,70 +109,70 @@ export function ProjectBoard(props: { visible?: boolean }) {
               <button
                 type="button"
                 class="home-history-return cursor-pointer border-0 bg-transparent p-0 font-semibold text-river-deep shadow-none"
-                onClick={() => {
-                  setStore((s) => {
-                    s.boardHistoryOpen = false;
-                  });
-                }}
+                onClick={() =>
+                  s.setStore((st) => {
+                    st.boardHistoryOpen = false;
+                  })
+                }
               >
                 {t("desktop.returnToActiveWork")}
               </button>
             </div>
           </div>
-        </Show>
+        )}
 
         <TicketBoardContents
-          tickets={board.scopedTickets()}
-          epics={board.epicList()}
-          archivedTickets={board.historyTickets()}
-          historyOpen={store.boardHistoryOpen}
-          pending={pending()}
-          selectedTicketID={selectedTicketID()}
-          stage={board.lane}
-          status={board.boardStatus}
-          blockers={board.blockersFor}
+          tickets={s.board.scopedTickets()}
+          epics={s.board.epicList()}
+          archivedTickets={s.board.historyTickets()}
+          historyOpen={s.store.boardHistoryOpen}
+          pending={s.pending()}
+          selectedTicketID={s.selectedTicketID()}
+          stage={s.board.lane}
+          status={s.board.boardStatus}
+          blockers={s.board.blockersFor}
           reference={ticketReference}
-          onSelect={nav.selectTicket}
-          onCreateTicket={() => project.openTicketDraft()}
-          needsYouItems={inbox
+          onSelect={s.nav.selectTicket}
+          onCreateTicket={() => s.commands.project.openTicketDraft()}
+          needsYouItems={s.inbox
             .allNeedsYou()
-            .filter((i) => !selectedProjectID() || i.projectId === selectedProjectID())}
-          onOpenInboxItem={(item, beside) => void inbox.open(item, beside)}
+            .filter((i) => !s.selectedProjectID() || i.projectId === s.selectedProjectID())}
+          onOpenInboxItem={(item, beside) => void s.inbox.open(item, beside)}
           canMoveToStage={canMoveToStage}
           onMoveToStage={moveToStage}
-          epicID={planning.selectedEpicID()}
-          onEpic={planning.setSelectedEpicID}
-          onSaveEpic={project.saveEpic}
+          epicID={s.planning.selectedEpicID()}
+          onEpic={s.planning.setSelectedEpicID}
+          onSaveEpic={s.commands.project.saveEpic}
           canCreateEpic={false}
           ticketsIncomplete={
-            planning.boardQuery.loading() ||
-            (planning.tickets()?.length ?? 0) > planning.ticketLimit() ||
-            (planning.history()?.length ?? 0) > planning.historyLimit()
+            s.planning.boardQuery.loading() ||
+            (s.planning.tickets()?.length ?? 0) > s.planning.ticketLimit() ||
+            (s.planning.history()?.length ?? 0) > s.planning.historyLimit()
           }
-          loadingMore={planning.boardQuery.loading()}
+          loadingMore={s.planning.boardQuery.loading()}
           onLoadMore={() => {
-            planning.setTicketLimit((l) => l + 200);
-            planning.setHistoryLimit((l) => l + 50);
+            s.planning.setTicketLimit((l) => l + 200);
+            s.planning.setHistoryLimit((l) => l + 50);
           }}
         />
 
-        <Show when={board.boardHasMore()}>
+        {s.board.boardHasMore() && (
           <div class="home-board-more flex justify-center pt-2 pb-24">
             <Button
               variant="quiet"
               size="md"
               class="home-board-more-button"
-              disabled={Boolean(board.boardPageLoading())}
+              disabled={Boolean(s.board.boardPageLoading())}
               onClick={() =>
-                store.boardHistoryOpen
-                  ? planning.setHistoryLimit((l) => l + 50)
-                  : planning.setTicketLimit((l) => l + 200)
+                s.store.boardHistoryOpen
+                  ? s.planning.setHistoryLimit((l) => l + 50)
+                  : s.planning.setTicketLimit((l) => l + 200)
               }
             >
-              {board.boardPageLabel()}
+              {s.board.boardPageLabel()}
             </Button>
           </div>
-        </Show>
+        )}
       </Show>
     </section>
   );

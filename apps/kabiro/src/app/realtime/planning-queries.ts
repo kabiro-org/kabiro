@@ -76,7 +76,6 @@ export const optimisticMoveTicket = (
         ? moveInBoard(before, {
             ...found,
             state: args.state,
-            version: args.expectedVersion + 1,
             updatedAt: Date.now(),
           })
         : undefined;

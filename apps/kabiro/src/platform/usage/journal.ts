@@ -35,13 +35,6 @@ export type ModelUsageSink = {
 
 type Database = Pick<ReturnType<typeof createDatabase>, "db">;
 
-const zeroTotals = (): UsageTotals => ({
-  steps: 0,
-  input: 0,
-  output: 0,
-  cacheRead: 0,
-  cacheWrite: 0,
-});
 const toBigInt = (v: number | undefined) =>
   BigInt(typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.trunc(v) : 0);
 const int = (v: unknown) =>
@@ -49,13 +42,6 @@ const int = (v: unknown) =>
 const obj = (v: unknown) =>
   v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
 const pickInt = (...vals: unknown[]) => vals.map(int).find((n) => n !== undefined);
-const addCounters = (t: UsageTotals, c: UsageCounters, step: number): UsageTotals => ({
-  steps: t.steps + step,
-  input: t.input + (c.input ?? 0),
-  output: t.output + (c.output ?? 0),
-  cacheRead: t.cacheRead + (c.cacheRead ?? 0),
-  cacheWrite: t.cacheWrite + (c.cacheWrite ?? 0),
-});
 
 const notifyUsage = (db: Database["db"], projectId: string | null | undefined) =>
   notifyInvalidation(db, [
@@ -118,14 +104,11 @@ export function createUsageJournal({ db }: Database) {
     settle: (operationID: string) => settleUsage(db, operationID),
     async prune(now = new Date()): Promise<boolean> {
       const cutoff = expression`${now.toISOString()}::timestamptz - interval '13 months'`;
-      return (
-        (
-          await db
-            .delete(usageOperation)
-            .where(and(isNotNull(usageOperation.settledAt), lt(usageOperation.createdAt, cutoff)))
-            .returning({ id: usageOperation.id })
-        ).length > 0
-      );
+      const deleted = await db
+        .delete(usageOperation)
+        .where(and(isNotNull(usageOperation.settledAt), lt(usageOperation.createdAt, cutoff)))
+        .returning({ id: usageOperation.id });
+      return deleted.length > 0;
     },
   };
 }
@@ -192,14 +175,20 @@ function modelCounters(usage: unknown, provider: string): UsageCounters {
 
 export function recordedModelUsage({ db }: Database, input: UsageOperation): ModelUsageSink {
   const seen = new Set<string>();
-  let totals = zeroTotals();
+  let totals: UsageTotals = { steps: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
   return {
     begin: () => upsertUsage(db, input),
-    async record(value) {
-      if (value.source === "unobserved" || seen.has(value.eventID)) return;
-      const next = addCounters(totals, value.counters, 1);
+    async record({ source, eventID, counters: c }) {
+      if (source === "unobserved" || seen.has(eventID)) return;
+      const next: UsageTotals = {
+        steps: totals.steps + 1,
+        input: totals.input + (c.input ?? 0),
+        output: totals.output + (c.output ?? 0),
+        cacheRead: totals.cacheRead + (c.cacheRead ?? 0),
+        cacheWrite: totals.cacheWrite + (c.cacheWrite ?? 0),
+      };
       await upsertUsage(db, input, next);
-      seen.add(value.eventID);
+      seen.add(eventID);
       totals = next;
     },
     settle: () => upsertUsage(db, input, totals, true),
@@ -235,23 +224,6 @@ export function createModelUsage(
   };
 }
 
-function googleCounters(cur: Record<string, unknown>): UsageCounters | null {
-  const [prompt, cand, thoughts, cached] = [
-    int(cur["promptTokenCount"]),
-    int(cur["candidatesTokenCount"]),
-    int(cur["thoughtsTokenCount"]),
-    int(cur["cachedContentTokenCount"]),
-  ];
-  if (prompt === undefined && cand === undefined && thoughts === undefined) return null;
-  return {
-    input: prompt !== undefined ? Math.max(0, prompt - (cached ?? 0)) : null,
-    output: cand !== undefined || thoughts !== undefined ? (cand ?? 0) + (thoughts ?? 0) : null,
-    cacheRead: cached ?? null,
-    cacheWrite: 0,
-    reasoning: thoughts ?? null,
-  };
-}
-
 export function mergeUsageCounters(prev: UsageCounters | null, next: UsageCounters): UsageCounters {
   return {
     input: next.input ?? prev?.input ?? null,
@@ -265,43 +237,26 @@ export function mergeUsageCounters(prev: UsageCounters | null, next: UsageCounte
   };
 }
 
-function sliceBalancedJsonObject(raw: string, start: number): string | null {
-  let [depth, inStr, esc] = [0, false, false];
-  for (let i = start; i < raw.length; i++) {
-    const ch = raw[i];
-    if (inStr) {
-      if (esc) esc = false;
-      else if (ch === "\\") esc = true;
-      else if (ch === '"') inStr = false;
-      continue;
-    }
-    if (ch === '"') inStr = true;
-    else if (ch === "{") depth++;
-    else if (ch === "}" && --depth === 0) return raw.slice(start, i + 1);
-  }
-  return null;
-}
-
-function extractTrailingUsageObject(raw: string): Record<string, unknown> | null {
-  for (const key of ['"usageMetadata"', '"usage"'] as const) {
-    const idx = raw.lastIndexOf(key);
-    const start = idx >= 0 ? raw.indexOf("{", idx + key.length) : -1;
-    const slice = start >= 0 ? sliceBalancedJsonObject(raw, start) : null;
-    if (!slice) continue;
-    try {
-      const parsed = JSON.parse(slice);
-      if (obj(parsed))
-        return key === '"usageMetadata"' ? { usageMetadata: parsed } : { usage: parsed };
-    } catch {}
-  }
-  return null;
-}
-
 function countersFromPayload(payload: unknown, provider: string): UsageCounters | null {
   const root = obj(payload);
   if (!root) return null;
   const google = obj(root["usageMetadata"]);
-  if (google) return googleCounters(google);
+  if (google) {
+    const [prompt, cand, thoughts, cached] = [
+      int(google["promptTokenCount"]),
+      int(google["candidatesTokenCount"]),
+      int(google["thoughtsTokenCount"]),
+      int(google["cachedContentTokenCount"]),
+    ];
+    if (prompt === undefined && cand === undefined && thoughts === undefined) return null;
+    return {
+      input: prompt !== undefined ? Math.max(0, prompt - (cached ?? 0)) : null,
+      output: cand !== undefined || thoughts !== undefined ? (cand ?? 0) + (thoughts ?? 0) : null,
+      cacheRead: cached ?? null,
+      cacheWrite: 0,
+      reasoning: thoughts ?? null,
+    };
+  }
   const raw =
     obj(root["usage"]) ??
     obj(obj(root["response"])?.["usage"]) ??
@@ -313,13 +268,26 @@ function countersFromPayload(payload: unknown, provider: string): UsageCounters 
     : null;
 }
 
+function extractTrailingUsage(raw: string): Record<string, unknown> | null {
+  for (const key of ['"usageMetadata"', '"usage"'] as const) {
+    const idx = raw.lastIndexOf(key);
+    const start = idx >= 0 ? raw.indexOf("{", idx + key.length) : -1;
+    if (start < 0) continue;
+    for (let end = raw.lastIndexOf("}"); end > start; end = raw.lastIndexOf("}", end - 1)) {
+      try {
+        const parsed = obj(JSON.parse(raw.slice(start, end + 1)));
+        if (parsed)
+          return key === '"usageMetadata"' ? { usageMetadata: parsed } : { usage: parsed };
+      } catch {}
+    }
+  }
+  return null;
+}
+
 export function extractRelayUsage(raw: string, provider: string): UsageCounters | null {
   let acc: UsageCounters | null = null;
   const consume = (value: unknown) => {
-    if (Array.isArray(value)) {
-      for (const item of value) consume(item);
-      return;
-    }
+    if (Array.isArray(value)) return void value.forEach(consume);
     const next = countersFromPayload(value, provider);
     if (next) acc = mergeUsageCounters(acc, next);
   };
@@ -327,25 +295,24 @@ export function extractRelayUsage(raw: string, provider: string): UsageCounters 
     try {
       consume(JSON.parse(text));
     } catch {
-      const trailing = extractTrailingUsageObject(text);
+      const trailing = extractTrailingUsage(text);
       if (trailing) consume(trailing);
     }
   };
   const trimmed = raw.trim();
   if (!trimmed) return null;
-  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
-    consumeText(trimmed);
-    return acc;
-  }
-  if (!raw.includes("\n") && !trimmed.startsWith("data:")) {
+  if (
+    trimmed.startsWith("{") ||
+    trimmed.startsWith("[") ||
+    (!raw.includes("\n") && !trimmed.startsWith("data:"))
+  ) {
     consumeText(trimmed);
     return acc;
   }
   for (const line of raw.split("\n")) {
     if (!line.startsWith("data:") || !line.includes("usage")) continue;
     const data = line.slice(5).trim();
-    if (!data || data === "[DONE]") continue;
-    consumeText(data);
+    if (data && data !== "[DONE]") consumeText(data);
   }
   return acc;
 }
@@ -368,46 +335,41 @@ export async function recordRelayUsage(
 }
 
 export function createRecordedOpenCodeUsage({ db }: Database) {
-  const attemptOps = (attemptID: string) =>
-    activeRuns
-      .all()
-      .filter((r) => Boolean(r.attemptId === attemptID && r.promptId))
-      .sort((a, b) => a.startedAt - b.startedAt)
-      .map((r) => ({ id: `turn:${r.id}`, turnID: r.id }));
-
-  const resolveProvider = async (conn?: { connectionID: string }, fallback = "openai") => {
-    if (!conn) return fallback;
-    const [row] = await db
-      .select({ provider: modelConnection.provider })
-      .from(modelConnection)
-      .where(eq(modelConnection.id, conn.connectionID));
-    return row?.provider || fallback;
-  };
-
   return {
     settle: (turnID: string) => settleUsage(db, `turn:${turnID}`),
     settleOperation: (operationID: string) => settleUsage(db, operationID),
-    preparePersonal: async (input: {
+    async preparePersonal(input: {
       operationID: string;
       projectID: string;
       userID: string | null;
       purpose?: "coding" | undefined;
       modelID: string;
       modelConnection?: { connectionID: string } | undefined;
-    }) =>
-      upsertUsage(db, {
+    }) {
+      const fallback = process.env["KABIRO_MODEL_PROVIDER"]?.trim() || "openai";
+      const provider = input.modelConnection
+        ? (
+            await db
+              .select({ provider: modelConnection.provider })
+              .from(modelConnection)
+              .where(eq(modelConnection.id, input.modelConnection.connectionID))
+          )[0]?.provider || fallback
+        : fallback;
+      await upsertUsage(db, {
         id: input.operationID,
         projectID: input.projectID,
         userID: input.userID,
         purpose: input.purpose ?? "coding",
-        provider: await resolveProvider(
-          input.modelConnection,
-          process.env["KABIRO_MODEL_PROVIDER"]?.trim() || "openai",
-        ),
+        provider,
         model: input.modelID,
-      }),
+      });
+    },
     async markUnavailable(attemptID: string) {
-      for (const op of attemptOps(attemptID)) await settleUsage(db, op.id);
+      const runs = activeRuns
+        .all()
+        .filter((r) => Boolean(r.attemptId === attemptID && r.promptId))
+        .sort((a, b) => a.startedAt - b.startedAt);
+      for (const r of runs) await settleUsage(db, `turn:${r.id}`);
     },
   };
 }

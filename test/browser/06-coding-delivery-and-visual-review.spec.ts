@@ -34,7 +34,6 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
   });
 
   const ticketID = crypto.randomUUID();
-  const reqRevID = crypto.randomUUID();
   const changeID = ticketID;
   const verificationID = crypto.randomUUID();
   const reviewID = crypto.randomUUID();
@@ -56,8 +55,6 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
       acceptanceCriteria: ["Duplicate checkout requests return the original receipt."],
       nonGoals: ["No billing provider migration."],
     }),
-    1,
-    reqRevID,
   );
   await sql`
     UPDATE kabiro.ticket SET
@@ -167,26 +164,10 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
   await sql`
     INSERT INTO kabiro.review_media (
       id, ticket_id, review_id, browser_session_id, kind, state,
-      commit_sha, duration_ms, source_context
+      commit_sha, duration_ms
     ) VALUES (
       ${recordingID}, ${ticketID}, ${reviewID}, ${browserSessionID},
-      'recording', 'complete', ${headSha}, 12000,
-      ${JSON.stringify({
-        cues: [
-          {
-            tMs: 2_000,
-            kind: "click",
-            label: "Submit checkout",
-            region: { x: 0.45, y: 0.55, width: 0.14, height: 0.06 },
-          },
-          {
-            tMs: 8_000,
-            kind: "fill",
-            label: "Idempotency key",
-            region: { x: 0.3, y: 0.35, width: 0.4, height: 0.1 },
-          },
-        ],
-      })}::text::jsonb
+      'recording', 'complete', ${headSha}, 12000
     )`;
 
   await mockKabiroRpc(page, {
@@ -300,13 +281,10 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
     reviewPanel.getByRole("button", { name: /Reject missing idempotency key/ }),
   ).toBeVisible();
 
-  // Verify Focus camera activates zoom on a cue with real region and toggles cleanly to Full.
-  const timeline = reviewPanel.getByRole("slider", { name: "QA timeline" });
-  const focusBtn = reviewPanel.getByRole("button", { name: "Toggle focus camera zoom" });
-  const cameraViewport = reviewPanel.locator(".review-camera-viewport");
-  await expect(focusBtn).toBeEnabled();
   // Verify <video> actually loaded metadata cleanly (guards against Solid template-clone URL safety rejection)
   // and player transport controls stay strictly inside .review-recording with zero horizontal overflow.
+  const commentBtn = reviewPanel.getByRole("button", { name: "Comment", exact: true });
+  await expect(commentBtn).toBeEnabled();
   const mediaAndLayout = await reviewPanel.evaluate((el) => {
     const v = el.querySelector("video");
     const rec = el.querySelector(".review-recording");
@@ -330,31 +308,9 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
   expect(mediaAndLayout.recOverflow).toBeLessThanOrEqual(2);
   expect(mediaAndLayout.transportDelta).toBeLessThanOrEqual(2);
   expect(mediaAndLayout.commentDelta).toBeLessThanOrEqual(2);
-  await expect(focusBtn).toHaveAttribute("aria-pressed", "true");
-  await expect(focusBtn).toHaveText("Focus");
-  await timeline.fill("2");
-  await expect(cameraViewport).toHaveAttribute("data-camera-mode", "focus");
-  await expect
-    .poll(async () => Number(await cameraViewport.getAttribute("data-camera-scale")))
-    .toBeGreaterThan(1.2);
-  await expect(cameraViewport).toHaveCSS("transform", /^matrix\(/);
 
-  await focusBtn.click();
-  await expect(focusBtn).toHaveAttribute("aria-pressed", "false");
-  await expect(focusBtn).toHaveText("Full");
-  await expect(cameraViewport).toHaveAttribute("data-camera-mode", "full");
-  await expect(cameraViewport).toHaveAttribute("data-camera-scale", "1.000");
-  await expect(cameraViewport).toHaveCSS("transform", "none");
-
-  await focusBtn.click();
-  await expect(focusBtn).toHaveAttribute("aria-pressed", "true");
-  await expect(focusBtn).toHaveText("Focus");
-  await expect
-    .poll(async () => Number(await cameraViewport.getAttribute("data-camera-scale")))
-    .toBeGreaterThan(1.2);
-
-  // Pin a frame comment while zoomed in and verify screen -> frame coordinate unprojection + popover placement.
-  await reviewPanel.getByRole("button", { name: "Comment", exact: true }).click();
+  // Pin a frame comment on the paused recording and verify normalized coordinates + popover placement.
+  await commentBtn.click();
   const markOverlay = reviewPanel.getByRole("button", {
     name: "Choose a point on the paused QA frame",
   });
@@ -372,17 +328,16 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
   const popoverBox = await floatingComposer.boundingBox();
   const stageBox = await reviewPanel.locator(".review-stage-shell").boundingBox();
   expect(popoverBox && stageBox && popoverBox.x >= stageBox.x).toBe(true);
-  await floatingComposer.getByRole("textbox").fill("Pinned while zoomed in.");
+  await floatingComposer.getByRole("textbox").fill("Pinned on paused QA frame.");
   await floatingComposer.getByRole("button", { name: "Post comment", exact: true }).click();
   await expect(floatingComposer).toHaveCount(0);
-  await expect(reviewPanel.getByText("Pinned while zoomed in.")).toBeVisible();
+  await expect(reviewPanel.getByText("Pinned on paused QA frame.")).toBeVisible();
   const pinnedRows = await sql<Array<{ annotation: { region?: { x: number; y: number } } | null }>>`
     SELECT annotation FROM kabiro.review_feedback WHERE ticket_id = ${ticketID}`;
   const pinnedRegion = pinnedRows.find((r) => r.annotation?.region)?.annotation?.region;
   expect(pinnedRegion).toBeDefined();
-  // At t=2s (cue region x=0.45,y=0.55,w=0.14,h=0.06 -> scale=2, tx=-0.54, ty=-0.66), screen (0.25,0.25) unprojects to (0.395,0.455).
-  expect(pinnedRegion?.x).toBeCloseTo(0.395, 1);
-  expect(pinnedRegion?.y).toBeCloseTo(0.455, 1);
+  expect(pinnedRegion?.x).toBeCloseTo(0.25, 1);
+  expect(pinnedRegion?.y).toBeCloseTo(0.25, 1);
 
   // Cycle playback speed.
   const speedBtn = reviewPanel.getByRole("button", { name: /Playback speed/i });
@@ -392,10 +347,10 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
 
   // Post general review feedback and verify it renders in the review thread list.
   const generalInput = reviewPanel.getByRole("textbox", { name: "Review comment" });
-  await generalInput.fill("Looks great — focus zoom cleanly highlighted the validation alert.");
+  await generalInput.fill("Looks great — validation alert renders cleanly.");
   await reviewPanel.getByRole("button", { name: "Post comment", exact: true }).click();
   await expect(
-    reviewPanel.getByText("Looks great — focus zoom cleanly highlighted the validation alert."),
+    reviewPanel.getByText("Looks great — validation alert renders cleanly."),
   ).toBeVisible();
 
   // 2. Code Review: verify core file auto-expanded, test file expandable, inline comment & Checks drawer.
@@ -414,14 +369,23 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
   await inlineInput.fill("Cap key length at 128 chars.");
   await codePanel.getByRole("button", { name: "Post comment", exact: true }).click();
   await expect(codePanel.getByText("Cap key length at 128 chars.")).toBeVisible();
-  const persistedFeedback = await sql<Array<{ messages: Array<{ body: string }> }>>`
-    SELECT messages FROM kabiro.review_feedback WHERE ticket_id = ${ticketID}`;
+  const persistedFeedback = await sql<
+    Array<{
+      messages: Array<{ body: string }>;
+      annotation: { source?: string; path?: string; line?: number } | null;
+    }>
+  >`SELECT messages, annotation FROM kabiro.review_feedback WHERE ticket_id = ${ticketID}`;
   expect(persistedFeedback.flatMap((r) => r.messages.map((m) => m.body))).toEqual(
     expect.arrayContaining([
-      "Looks great — focus zoom cleanly highlighted the validation alert.",
-      "`src/checkout.ts:L11`: Cap key length at 128 chars.",
+      "Looks great — validation alert renders cleanly.",
+      "Cap key length at 128 chars.",
     ]),
   );
+  expect(persistedFeedback.map((r) => r.annotation)).toContainEqual({
+    source: "code",
+    path: "src/checkout.ts",
+    line: 11,
+  });
   // Test file must stay expanded after posting comment (no SSE reset regression).
   await expect(codePanel.getByText("replays return original receipt")).toBeVisible();
 

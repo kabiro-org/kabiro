@@ -20,18 +20,31 @@ import {
 export const responseLocaleInput = z.enum(["en", "de"]);
 export type ResponseLocale = z.infer<typeof responseLocaleInput>;
 
-export const studioFocusInput = z.strictObject({
-  studio: z.literal("system"),
-  kind: z.enum(["topology", "service", "datastore", "release", "incident"]),
-  id: trimmed(160),
-  label: trimmed(120),
+const contextItemKindInput = z.enum([
+  "ticket",
+  "draft",
+  "epic",
+  "wiki",
+  "service",
+  "datastore",
+  "topology",
+  "release",
+  "incident",
+  "file",
+]);
+export type ContextItemKind = z.infer<typeof contextItemKindInput>;
+
+export const contextItemInput = z.strictObject({
+  kind: contextItemKindInput,
+  id: trimmed(400),
+  label: trimmed(160),
   subtitle: trimmedOpt(160).optional(),
   meta: z
     .record(nonEmpty(40), z.string().max(240))
-    .refine((o) => Object.keys(o).length <= 12, "Too many focus metadata entries")
+    .refine((o) => Object.keys(o).length <= 12, "Too many context metadata entries")
     .optional(),
 });
-export type StudioFocus = z.infer<typeof studioFocusInput>;
+export type ContextItem = z.infer<typeof contextItemInput>;
 
 const memberKey = z.string().regex(/^[a-z][a-z0-9-]{0,39}$/);
 const workText = z.strictObject({
@@ -152,7 +165,7 @@ export const conversationMessageInput = z
     ...conversationTargetFields,
     text: trimmed(12_000),
     intent: planningIntentInput.optional(),
-    studioFocus: studioFocusInput.optional(),
+    contextItems: z.array(contextItemInput).max(6).optional(),
     locale: responseLocaleInput.optional(),
   })
   .refine((v) => !v.intent || !!v.ticketId, { message: "An Interview requires a Ticket" });
@@ -376,7 +389,6 @@ export const projectReadInput = z.strictObject({
   source: researchSource,
   id: z.uuid(),
   offset: nonNegInt.max(2_000_000).default(0),
-  expectedVersion: nonNegInt.optional(),
 });
 
 export function isStructuredOutputFailure(cause: unknown) {
@@ -420,7 +432,6 @@ export type ConversationEntry = {
   payload: JsonObject;
   citations: SourceCitation[];
   inReplyToEntryId?: string | undefined;
-  requirementRevisionId?: string | undefined;
   createdAt: string;
 };
 export type ConversationView = {

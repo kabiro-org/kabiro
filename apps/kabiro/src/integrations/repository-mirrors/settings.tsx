@@ -12,6 +12,7 @@ import {
   SettingsConfirmInline,
 } from "../../app/ui/settings-controls";
 import { rpc } from "../../platform/rpc/client";
+import { createChangeEffect } from "../../shared/change-effect";
 import { createSettingsAction, readableSettingsError } from "../../shared/settings-action";
 
 type Draft = { open: boolean; target: string; username: string; token: string; confirmed: boolean };
@@ -23,7 +24,9 @@ export function RepositoryMirrorSettings(props: {
 }) {
   const tokenHelpID = `mirror-token-${createUniqueId()}`;
   const [selectedOverride, setSelectedOverride] = createSignal("");
-  const [syncing, setSyncing] = createSignal(false);
+  const [confirmRemote, setConfirmRemote] = createSignal<string | undefined>();
+  const [draft, setDraft] = createSignal<Draft>({ ...EMPTY });
+  const [busyKind, setBusyKind] = createSignal<"sync" | "other" | null>(null);
 
   const projectsQ = createAsyncRead<RepositoryMirrorProject[], string | null>({
     scope: () => (props.active ? (props.projectID ?? null) : undefined),
@@ -40,15 +43,14 @@ export function RepositoryMirrorSettings(props: {
       ""
     );
   });
-  const [confirmRemote, setConfirmRemote] = createSignal<string | undefined>(() => {
-    selectedID();
-    return undefined;
-  });
-  const [draft, setDraft] = createSignal<Draft>(() => {
-    selectedID();
-    props.active;
-    return { ...EMPTY };
-  });
+  createChangeEffect(
+    () => `${selectedID()}:${props.active}`,
+    () => {
+      setConfirmRemote(undefined);
+      setDraft({ ...EMPTY });
+    },
+  );
+
   const patchDraft = (patch: Partial<Draft>) => setDraft((cur) => ({ ...cur, ...patch }));
   const action = createSettingsAction({
     fallbackError: t("settingsOps.mirrorOperationUnconfirmed"),
@@ -72,7 +74,7 @@ export function RepositoryMirrorSettings(props: {
   ) {
     const pid = selectedID();
     if (!pid || busy() || action.disposed()) return;
-    if (opts.sync) setSyncing(true);
+    setBusyKind(opts.sync ? "sync" : "other");
     setConfirmRemote(opts.remote);
     await action.run(
       async () => {
@@ -87,7 +89,7 @@ export function RepositoryMirrorSettings(props: {
         notice,
         isCurrent: () => untrack(selectedID) === pid,
         onFinally: () => {
-          if (opts.sync) setSyncing(false);
+          setBusyKind(null);
           patchDraft({ token: "" });
         },
       },
@@ -173,7 +175,9 @@ export function RepositoryMirrorSettings(props: {
                         }
                       >
                         {t(
-                          syncing() ? "settingsOps.mirrorSyncing" : "settingsOps.mirrorSyncNowBtn",
+                          busyKind() === "sync"
+                            ? "settingsOps.mirrorSyncing"
+                            : "settingsOps.mirrorSyncNowBtn",
                         )}
                       </Button>
                     </Show>

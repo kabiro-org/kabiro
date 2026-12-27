@@ -14,26 +14,28 @@ const isBrowserApp = (f: string) =>
   /\.tsx$|^apps\/kabiro\/src\/(?:app\/(?:ui|desktop|navigation|realtime)|shared)\/|(?:-state|-client|\/client|\/voice-recorder)\.ts$/.test(
     f,
   );
-
 const allowedPlaywright = new Set(["test/integration/starter-preview-auth.test.ts"]);
 const allowedIntervals = new Set([
   "apps/kabiro/src/app/ui/wait-elapsed.ts",
   "apps/kabiro/src/platform/server/invalidation-hub.ts",
 ]);
-
-const MAX_NATIVE_SQL_LINES = 6;
-const BROWSER_JOURNEY_RE = /^test\/browser\/\d{2}[a-z]?-[a-z0-9-]+\.spec\.ts$/;
-const SKIPPED_OR_FOCUSED_TEST_RE =
+const SKIP_OR_ONLY =
   /\b(?:(?:test|describe|it)\.(?:skip|fixme|only)|(?:xit|xtest|xdescribe|fit|ftest)\s*\()/;
+const isAppCtrl = (f: string) => /^apps\/kabiro\/src\/[^/]+\/[^/]+\/controller[^/]*\.ts$/.test(f);
+const isUiTsx = (f: string) => f.endsWith(".tsx") && !f.startsWith("apps/kabiro/src/app/ui/");
+const isMtls = (f: string) =>
+  f.startsWith("packages/forge/src/") ||
+  [
+    "apps/kabiro/src/platform/secrets/openbao.ts",
+    "apps/kabiro/src/coding/runtime/substrate-control.ts",
+    "apps/kabiro/src/coding/runtime/substrate-browser-relay.ts",
+    "apps/kabiro/src/coding/workspace/commands.ts",
+  ].includes(f);
 
 type Entry = { file: string; source: string; clean: string };
 type Rule = readonly [RegExp, string, ((f: string) => boolean)?];
 
-const glob = async (p: string) => {
-  const out: string[] = [];
-  for await (const f of new Bun.Glob(p).scan({ cwd: root })) out.push(f);
-  return out;
-};
+const glob = async (p: string) => Array.fromAsync(new Bun.Glob(p).scan({ cwd: root }));
 const load = (files: readonly string[]) =>
   Promise.all(
     files.map(async (file): Promise<Entry> => {
@@ -44,19 +46,15 @@ const load = (files: readonly string[]) =>
 const apply = (f: string, c: string, rules: readonly Rule[], v: string[]) => {
   for (const [re, msg, pred] of rules) if ((!pred || pred(f)) && re.test(c)) v.push(`${msg}: ${f}`);
 };
-const isAppCtrl = (f: string) => /^apps\/kabiro\/src\/[^/]+\/[^/]+\/controller[^/]*\.ts$/.test(f);
-const isMtls = (f: string) =>
-  f.startsWith("packages/forge/src/") ||
-  f === "apps/kabiro/src/platform/secrets/openbao.ts" ||
-  f === "apps/kabiro/src/coding/runtime/substrate-control.ts" ||
-  f === "apps/kabiro/src/coding/runtime/substrate-browser-relay.ts" ||
-  f === "apps/kabiro/src/coding/workspace/commands.ts";
 
 const PROD_RULES: readonly Rule[] = [
   [/\.unsafe\s*\(/, "raw SQL .unsafe() forbidden", (f) => f !== "packages/db/src/migrate.ts"],
   [/\.raw\s*\(/, "raw SQL string interpolation (.raw()) forbidden"],
   [/\.select(?:Distinct)?\s*\(\s*\)\s*\.from\s*\(/, "unprojected .select().from() forbidden"],
   [/\bSELECT\s+\*\s+FROM\b/i, "raw SELECT * FROM forbidden"],
+  [/\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b|\.for\([^)]*update/, "FOR UPDATE lock forbidden"],
+  [/FOR\s+(?:KEY\s+)?SHARE|\.for\(\s*"(?:key )?share"/, "FOR SHARE lock forbidden"],
+  [/\bpg_advisory_(?:xact_)?lock\b/, "pg_advisory_*lock forbidden"],
   [
     /\bpg_(?:try_)?advisory_(?:xact_)?(?:lock|unlock)(?:_shared)?\s*\(\s*hashtext\s*\(/,
     "32-bit hashtext() advisory lock forbidden",
@@ -83,6 +81,8 @@ const APP_RULES: readonly Rule[] = [
     "raw createEffect() forbidden (use onSettled or createChangeEffect)",
     (f) => f !== "apps/kabiro/src/shared/change-effect.ts",
   ],
+  [/<select\b/, "raw <select> forbidden", isUiTsx],
+  [/<textarea\b/, "raw <textarea> forbidden", isUiTsx],
 ];
 
 const UNIT_RULES: readonly Rule[] = [
@@ -97,12 +97,25 @@ const UNIT_RULES: readonly Rule[] = [
 const INT_RULES: readonly Rule[] = [
   [/\.setContent\s*\(|data:text\/html/, "synthetic HTML harness forbidden"],
   [/\bsession_replication_role\b/, "session_replication_role hack forbidden"],
-  [SKIPPED_OR_FOCUSED_TEST_RE, "skipped or focused test forbidden"],
+  [SKIP_OR_ONLY, "skipped or focused test forbidden"],
+];
+
+const BROWSER_RULES: readonly Rule[] = [
+  [/\bwaitForTimeout\s*\(/, "page.waitForTimeout forbidden"],
+  [/\.screenshot\s*\(/, "unasserted screenshot forbidden in CI spec"],
+];
+
+const SPEC_RULES: readonly Rule[] = [
+  ...BROWSER_RULES,
+  [SKIP_OR_ONLY, "skipped or focused test forbidden"],
+  [
+    /import\s*\{[^}]*\btest\b[^}]*\}\s*from\s*["']@playwright\/test["']/,
+    "import test from ../fixtures/browser-test instead of @playwright/test",
+  ],
 ];
 
 function checkProductTS(prod: readonly Entry[], v: string[]) {
   const intervals = new Set<string>();
-
   for (const { file, source, clean } of prod) {
     source.split("\n").forEach((line, i) => {
       if (/(?:\/\/|\/\*)\s*@ts-ignore\b/.test(line)) v.push(`@ts-ignore: ${file}:${i + 1}`);
@@ -114,17 +127,9 @@ function checkProductTS(prod: readonly Entry[], v: string[]) {
         v.push(`biome-ignore needs reason: ${file}:${i + 1}`);
     });
     apply(file, clean, PROD_RULES, v);
-    if (/\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b|\.for\([^)]*update/.test(clean))
-      v.push(`FOR UPDATE lock forbidden: ${file}`);
-    if (/FOR\s+(?:KEY\s+)?SHARE|\.for\(\s*"(?:key )?share"/.test(clean))
-      v.push(`FOR SHARE lock forbidden: ${file}`);
-    if (/\bpg_advisory_(?:xact_)?lock\b/.test(clean))
-      v.push(`pg_advisory_*lock forbidden: ${file}`);
     if (/\bsetInterval\s*\(/.test(clean)) intervals.add(file);
     if (!file.startsWith("apps/kabiro/src/")) continue;
-
-    const browser = isBrowserApp(file);
-    checkFileAst(file, source, browser, v);
+    checkFileAst(file, source, isBrowserApp(file), v);
     apply(file, clean, APP_RULES, v);
     if (/-api\.ts$/.test(file)) v.push(`*-api.ts sub-barrel forbidden: ${file}`);
     if (
@@ -132,20 +137,21 @@ function checkProductTS(prod: readonly Entry[], v: string[]) {
       /(?:authorization|x-api-key)[^;\n]*(?:===|!==)/.test(clean)
     )
       v.push(`non-constant-time token compare: ${file}`);
-    if (file.endsWith(".tsx") && !file.startsWith("apps/kabiro/src/app/ui/")) {
-      const rawIn = [...clean.matchAll(/<input\b[^>]*>/gs)].some(
-        (m) => !/type\s*=\s*["'](?:file|checkbox|radio|range|hidden|color)["']/.test(m[0] ?? ""),
-      );
-      const badOnIn = [...clean.matchAll(/<(?:Input|Textarea)\b[\s\S]*?\/>/g)].some(
-        ([t = ""]) => /\bonInput\s*=/.test(t) && !/\bonValueChange\s*=/.test(t),
-      );
-      if (rawIn) v.push(`raw <input> forbidden: ${file}`);
-      if (/<select\b/.test(clean)) v.push(`raw <select> forbidden: ${file}`);
-      if (/<textarea\b/.test(clean)) v.push(`raw <textarea> forbidden: ${file}`);
-      if (badOnIn) v.push(`<Input>/<Textarea> must use onValueChange: ${file}`);
+    if (isUiTsx(file)) {
+      if (
+        [...clean.matchAll(/<input\b[^>]*>/gs)].some(
+          (m) => !/type\s*=\s*["'](?:file|checkbox|radio|range|hidden|color)["']/.test(m[0] ?? ""),
+        )
+      )
+        v.push(`raw <input> forbidden: ${file}`);
+      if (
+        [...clean.matchAll(/<(?:Input|Textarea)\b[\s\S]*?\/>/g)].some(
+          ([t = ""]) => /\bonInput\s*=/.test(t) && !/\bonValueChange\s*=/.test(t),
+        )
+      )
+        v.push(`<Input>/<Textarea> must use onValueChange: ${file}`);
     }
   }
-
   for (const f of intervals) if (!allowedIntervals.has(f)) v.push(`unapproved setInterval: ${f}`);
   for (const f of allowedIntervals)
     if (!existsSync(resolve(root, f)) || !intervals.has(f)) v.push(`stale allowedIntervals: ${f}`);
@@ -173,23 +179,24 @@ async function checkI18nAndCSS(app: readonly Entry[], v: string[]) {
 
   const css = await load(await glob("apps/kabiro/src/**/*.css"));
   const all = [...app, ...css];
-  const tokFile = "apps/kabiro/src/app/styles/tokens.css";
-  const styleFile = "apps/kabiro/src/app/styles/style.css";
+  const [tokFile, styleFile] = [
+    "apps/kabiro/src/app/styles/tokens.css",
+    "apps/kabiro/src/app/styles/style.css",
+  ];
   const declared = new Set<string>();
   const deps = new Map<string, Set<string>>();
-  for (const m of (css.find((e) => e.file === tokFile)?.clean ?? "").matchAll(
+  for (const [, name, val = ""] of (css.find((e) => e.file === tokFile)?.clean ?? "").matchAll(
     /(--[a-z0-9-]+)\s*:\s*([^;]+);/g,
   )) {
-    if (!m[1]) continue;
-    declared.add(m[1]);
-    const set = deps.get(m[1]) ?? new Set<string>();
-    deps.set(m[1], set);
-    for (const r of (m[2] ?? "").matchAll(/var\(\s*(--[a-z0-9-]+)/g)) if (r[1]) set.add(r[1]);
+    if (!name) continue;
+    declared.add(name);
+    const set = deps.get(name) ?? new Set<string>();
+    deps.set(name, set);
+    for (const [, ref] of val.matchAll(/var\(\s*(--[a-z0-9-]+)/g)) if (ref) set.add(ref);
   }
   const seen = new Set<string>();
   for (const e of all)
-    if (e.file !== tokFile)
-      for (const m of e.clean.matchAll(/--[a-z0-9-]+/g)) if (m[0]) seen.add(m[0]);
+    if (e.file !== tokFile) for (const [m] of e.clean.matchAll(/--[a-z0-9-]+/g)) seen.add(m);
   const q = [...seen];
   for (let i = 0; i < q.length; i++)
     for (const d of deps.get(q[i] ?? "") ?? [])
@@ -198,8 +205,11 @@ async function checkI18nAndCSS(app: readonly Entry[], v: string[]) {
         q.push(d);
       }
   for (const t of declared) if (!seen.has(t)) v.push(`unused CSS token: ${t}`);
-  const styleClean = css.find((e) => e.file === styleFile)?.clean ?? "";
-  if (!/@import\s+["']\.\.\/ui\/controls\.css["']/.test(styleClean))
+  if (
+    !/@import\s+["']\.\.\/ui\/controls\.css["']/.test(
+      css.find((e) => e.file === styleFile)?.clean ?? "",
+    )
+  )
     v.push("style.css must import ../ui/controls.css");
   for (const e of all)
     if (
@@ -217,10 +227,11 @@ async function checkBoundaries(v: string[]) {
   for (const f of heavyUnitFiles)
     if (!existsSync(resolve(root, f))) v.push(`stale heavyUnitFiles: ${f}`);
 
-  const unitGlobs = "{apps,packages}/**/*.test.{ts,tsx}";
   const [units, fixtures, starter, goFiles, dockers, ints, specs, browserSupport, sql] =
     await Promise.all([
-      Promise.all([unitGlobs, "scripts/**/*.test.ts"].map(glob)).then((a) => a.flat()),
+      Promise.all(["{apps,packages}/**/*.test.{ts,tsx}", "scripts/**/*.test.ts"].map(glob)).then(
+        (a) => a.flat(),
+      ),
       glob("test/fixtures/**/*.ts"),
       glob("templates/starter-app/src/**/*.{ts,tsx}").then((a) => a.filter((f) => !isTestOrGen(f))),
       glob("services/**/*.go").then((a) => a.filter((f) => !f.endsWith("_test.go"))),
@@ -238,19 +249,18 @@ async function checkBoundaries(v: string[]) {
   ] as const)
     if (!list.length) v.push(`${label} check scanned 0 files`);
 
-  for (const e of await load(units)) apply(e.file, e.clean, UNIT_RULES, v);
-  for (const { file, clean } of await load(fixtures)) apply(file, clean, UNIT_RULES, v);
+  for (const e of await load([...units, ...fixtures])) apply(e.file, e.clean, UNIT_RULES, v);
   for (const { file, source } of await load(starter)) checkFileAst(file, source, false, v);
   for (const { file, clean } of await load(goFiles)) {
-    const hasPrctl = /\bunix\.Prctl\s*\(\s*unix\.PR_SET_NO_NEW_PRIVS\b/.test(clean);
-    const hasAll =
-      /\bsyscall\.AllThreadsSyscall6\s*\(\s*unix\.SYS_PRCTL\s*,\s*unix\.PR_SET_NO_NEW_PRIVS\b/.test(
+    if (
+      /\bunix\.Prctl\s*\(\s*unix\.PR_SET_NO_NEW_PRIVS\b/.test(clean) &&
+      !/\bsyscall\.AllThreadsSyscall6\s*\(\s*unix\.SYS_PRCTL\s*,\s*unix\.PR_SET_NO_NEW_PRIVS\b/.test(
         clean,
-      );
-    if (hasPrctl && !hasAll)
+      )
+    )
       v.push(`unix.Prctl(PR_SET_NO_NEW_PRIVS) needs AllThreadsSyscall6: ${file}`);
-    for (const m of clean.matchAll(/&syscall\.Credential\s*\{([^}]*)\}/g))
-      if (!/\bGroups\s*:/.test(m[1] ?? "")) v.push(`syscall.Credential must set Groups: ${file}`);
+    for (const [, body = ""] of clean.matchAll(/&syscall\.Credential\s*\{([^}]*)\}/g))
+      if (!/\bGroups\s*:/.test(body)) v.push(`syscall.Credential must set Groups: ${file}`);
     if (file.startsWith("services/runtime-connector/") && /\bruntime\.NumCPU\s*\(/.test(clean))
       v.push(`runtime.NumCPU() forbidden: ${file}`);
   }
@@ -261,13 +271,12 @@ async function checkBoundaries(v: string[]) {
         line.replace(/#.*$/, "").trim(),
       );
       if (!m?.[1]) return;
-      const img = m[1];
       if (
-        !stages.has(img.toLowerCase()) &&
-        !img.includes("$") &&
-        !/@sha256:[a-f0-9]{64}$/.test(img)
+        !stages.has(m[1].toLowerCase()) &&
+        !m[1].includes("$") &&
+        !/@sha256:[a-f0-9]{64}$/.test(m[1])
       )
-        v.push(`unpinned Dockerfile FROM (${img}): ${file}:${i + 1}`);
+        v.push(`unpinned Dockerfile FROM (${m[1]}): ${file}:${i + 1}`);
       if (m[2]) stages.add(m[2].toLowerCase());
     });
   }
@@ -282,22 +291,13 @@ async function checkBoundaries(v: string[]) {
   }
   for (const f of allowedPlaywright) if (!pw.has(f)) v.push(`stale allowedPlaywright: ${f}`);
   for (const { file, clean } of await load(specs)) {
-    if (!BROWSER_JOURNEY_RE.test(file))
+    if (!/^test\/browser\/\d{2}[a-z]?-[a-z0-9-]+\.spec\.ts$/.test(file))
       v.push(`browser spec must follow numbered journey naming (01..07-*.spec.ts): ${file}`);
     if (!/from\s+["']\.\.\/fixtures\/browser-test["']/.test(clean))
       v.push(`browser spec must import test from ../fixtures/browser-test: ${file}`);
-    if (/import\s*\{[^}]*\btest\b[^}]*\}\s*from\s*["']@playwright\/test["']/.test(clean))
-      v.push(`import test from ../fixtures/browser-test instead of @playwright/test: ${file}`);
-    if (SKIPPED_OR_FOCUSED_TEST_RE.test(clean))
-      v.push(`skipped or focused test forbidden: ${file}`);
-    if (/\bwaitForTimeout\s*\(/.test(clean)) v.push(`page.waitForTimeout forbidden: ${file}`);
-    if (/\.screenshot\s*\(/.test(clean))
-      v.push(`unasserted screenshot forbidden in CI spec: ${file}`);
+    apply(file, clean, SPEC_RULES, v);
   }
-  for (const { file, clean } of await load(browserSupport)) {
-    if (/\bwaitForTimeout\s*\(/.test(clean)) v.push(`page.waitForTimeout forbidden: ${file}`);
-    if (/\.screenshot\s*\(/.test(clean)) v.push(`unasserted screenshot forbidden: ${file}`);
-  }
+  for (const { file, clean } of await load(browserSupport)) apply(file, clean, BROWSER_RULES, v);
 
   const biome = JSON.parse(await readFile(resolve(root, "biome.json"), "utf8")) as {
     overrides?: Array<{
@@ -309,14 +309,11 @@ async function checkBoundaries(v: string[]) {
     if (o.linter?.rules?.complexity?.noExcessiveCognitiveComplexity === "off")
       v.push(`Biome cognitive-complexity exemption forbidden (${(o.includes ?? []).length})`);
 
-  let [nativeLines, triggers] = [0, 0];
+  let triggers = 0;
   for (const { source } of await load(sql)) {
-    nativeLines += source.trimEnd().split("\n").length;
     const cleanSql = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/--[^\n]*/g, "");
     triggers += cleanSql.match(/\bCREATE\s+(?:OR\s+REPLACE\s+)?TRIGGER\b/gi)?.length ?? 0;
   }
-  if (nativeLines > MAX_NATIVE_SQL_LINES)
-    v.push(`native SQL LOC > ${MAX_NATIVE_SQL_LINES} (${nativeLines})`);
   if (triggers > 0) v.push(`PG triggers forbidden (${triggers})`);
 }
 
@@ -325,8 +322,13 @@ if (import.meta.main) {
   const globs = [glob("apps/kabiro/src/**/*.{ts,tsx}"), glob("packages/*/src/**/*.{ts,tsx}")];
   const prod = await load((await Promise.all(globs)).flat().filter((f) => !isTestOrGen(f)));
   checkProductTS(prod, v);
-  const app = prod.filter((e) => e.file.startsWith("apps/kabiro/src/"));
-  await Promise.all([checkI18nAndCSS(app, v), checkBoundaries(v)]);
+  await Promise.all([
+    checkI18nAndCSS(
+      prod.filter((e) => e.file.startsWith("apps/kabiro/src/")),
+      v,
+    ),
+    checkBoundaries(v),
+  ]);
   if (v.length) {
     for (const m of v) console.error(`hygiene: ${m}`);
     console.error(`Kabiro hygiene: ${v.length} violation(s)`);

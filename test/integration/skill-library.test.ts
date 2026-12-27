@@ -77,7 +77,7 @@ test(
         actor: string,
         libraryId: string,
         scope: "personal" | "project",
-        state: "enable" | "disable" | "inherit" | "required",
+        state: "enable" | "disable" | "inherit",
       ) =>
         skills.chooseLibrary(
           { libraryId, scope, state, projectId: project, role: "planning" },
@@ -85,7 +85,7 @@ test(
           project,
         );
 
-      // 1. Personal/project/system scoping & required inheritance.
+      // 1. Personal/project/system scoping & override inheritance.
       const libraryId = uid();
       const content: SkillContent = {
         key: "corporate-design",
@@ -97,7 +97,6 @@ test(
       };
       const save = {
         libraryId,
-        expectedRevision: 0,
         scope: "personal" as const,
         content,
       };
@@ -119,17 +118,16 @@ test(
       await skills.library.save(
         {
           libraryId: sharedLibraryId,
-          expectedRevision: 0,
           scope: "project",
           projectId: project,
           content,
         },
         collaborator,
       );
-      await choosePlan(collaborator, sharedLibraryId, "project", "required");
-      await expect(choosePlan(author, sharedLibraryId, "personal", "disable")).rejects.toThrow(
-        "required",
-      );
+      await choosePlan(collaborator, sharedLibraryId, "project", "enable");
+      expect(await resolvePlan(project)).toContain(sharedLibraryId);
+      await choosePlan(author, sharedLibraryId, "personal", "disable");
+      expect(await resolvePlan(project)).not.toContain(sharedLibraryId);
 
       // 2. Build installs native skill manifest and freezes selection across follow-up prompts.
       await withOwnedResource(
@@ -149,14 +147,13 @@ test(
           await skills.library.save(
             {
               libraryId: sysLibId,
-              expectedRevision: 0,
               scope: "system",
               content: buildContent,
             },
             admin,
           );
           await skills.chooseLibrary(
-            { libraryId: sysLibId, scope: "system", role: "build", state: "required" },
+            { libraryId: sysLibId, scope: "system", role: "build", state: "enable" },
             admin,
           );
           const cmdID = uid();
@@ -248,14 +245,13 @@ test(
         await skills.library.save(
           {
             libraryId: sysPlanLib,
-            expectedRevision: 0,
             scope: "system",
             content: reqSkillContent,
           },
           admin,
         );
         await skills.chooseLibrary(
-          { libraryId: sysPlanLib, scope: "system", role: "planning", state: "required" },
+          { libraryId: sysPlanLib, scope: "system", role: "planning", state: "enable" },
           admin,
         );
         await agent.message({
@@ -269,7 +265,6 @@ test(
         await skills.library.save(
           {
             libraryId: sysPlanLib,
-            expectedRevision: 1,
             scope: "system",
             content: {
               ...reqSkillContent,

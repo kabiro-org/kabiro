@@ -8,62 +8,25 @@ export function previewBridge(origin: string) {
 function installPreviewBridge(kabiroOrigin: string) {
   const scriptSource = (document.currentScript as HTMLScriptElement | null)?.src;
   let phase: "disconnected" | "attached" | "waiting" | "selected" = "disconnected";
-  let token = "";
-  let documentId = crypto.randomUUID();
+  let [token, documentId, lastActivityAt, scheduled] = ["", crypto.randomUUID(), -Infinity, false];
   let selected: Element | null = null;
-  let lastActivityAt = -Infinity;
-  let frameScheduled = false;
-
   const isActive = () => phase === "waiting" || phase === "selected";
+
   const outline = document.createElement("div");
   outline.dataset["kabiroReview"] = "";
   outline.setAttribute("aria-hidden", "true");
-  Object.assign(outline.style, {
-    position: "fixed",
-    pointerEvents: "none",
-    border: "2px solid Highlight",
-    background: "color-mix(in srgb, Highlight 8%, transparent)",
-    zIndex: "2147483646",
-    display: "none",
-    boxSizing: "border-box",
-    borderRadius: "4px",
-  });
+  outline.style.cssText =
+    "position:fixed;pointer-events:none;border:2px solid Highlight;background:color-mix(in srgb,Highlight 8%,transparent);z-index:2147483646;display:none;box-sizing:border-box;border-radius:4px";
 
-  const label = (node: Element) => {
-    const field =
-      node instanceof HTMLInputElement ||
-      node instanceof HTMLSelectElement ||
-      node instanceof HTMLTextAreaElement;
-    const name = (
-      node.getAttribute("aria-label") ||
-      (node.getAttribute("aria-labelledby") ?? "")
-        .split(/\s+/)
-        .slice(0, 5)
-        .map((id) => document.getElementById(id)?.textContent ?? "")
-        .join(" ")
-        .trim() ||
-      (field ? [...(node.labels ?? [])].map((i) => i.textContent).join(" ") : "") ||
-      node.getAttribute("alt") ||
-      node.textContent ||
-      ""
-    )
+  const label = (n: Element) =>
+    (n.getAttribute("aria-label") || n.getAttribute("alt") || n.textContent || "Selected area")
       .trim()
-      .replace(/\s+/g, " ");
-    const role = field
-      ? node instanceof HTMLInputElement && node.type === "checkbox"
-        ? "checkbox"
-        : "field"
-      : node.matches("button,[role=button]")
-        ? "button"
-        : node.matches("a[href]")
-          ? "link"
-          : "";
-    return (name ? `${name}${role ? ` ${role}` : ""}` : "Selected area").trim().slice(0, 1_000);
-  };
+      .replace(/\s+/g, " ")
+      .slice(0, 1_000);
 
   const selector = (node: Element) => {
     const path: string[] = [];
-    for (let cur: Element | null = node; cur && path.length < 12; cur = cur.parentElement) {
+    for (let cur: Element | null = node; cur && path.length < 10; cur = cur.parentElement) {
       if (cur === document.documentElement) {
         path.unshift("html");
         break;
@@ -81,8 +44,8 @@ function installPreviewBridge(kabiroOrigin: string) {
     return v.length <= 1_000 ? v : undefined;
   };
 
-  const showOutline = (node: Element) => {
-    const r = node.getBoundingClientRect();
+  const showOutline = (n: Element) => {
+    const r = n.getBoundingClientRect();
     Object.assign(outline.style, {
       display: "block",
       left: `${r.x}px`,
@@ -91,10 +54,9 @@ function installPreviewBridge(kabiroOrigin: string) {
       height: `${r.height}px`,
     });
   };
-
   const send = (data: Record<string, unknown>) =>
     parent.postMessage({ ...data, token, documentId }, kabiroOrigin);
-  const reportLocation = () =>
+  const reportLoc = () =>
     parent.postMessage(
       {
         type: "kabiro-preview-location",
@@ -106,33 +68,31 @@ function installPreviewBridge(kabiroOrigin: string) {
     const now = Date.now();
     if (document.hidden || !scriptSource || now - lastActivityAt < 15_000) return;
     lastActivityAt = now;
-    const target = new URL(scriptSource);
-    if (target.origin !== location.origin) return;
-    target.pathname = target.pathname.replace(/[^/]+$/, "activity");
-    target.search = "";
-    void fetch(target, {
+    const u = new URL(scriptSource);
+    if (u.origin !== location.origin) return;
+    u.pathname = u.pathname.replace(/[^/]+$/, "activity");
+    u.search = "";
+    void fetch(u, {
       method: "POST",
       credentials: "same-origin",
       signal: AbortSignal.timeout(420_000),
     }).catch(() => undefined);
   };
+
   for (const name of ["pointerdown", "wheel", "keydown"] as const)
     document.addEventListener(
       name,
       (e) => void (e.isTrusted && reportUse()),
       name === "keydown" ? undefined : { passive: true },
     );
-
-  if (typeof history !== "undefined") {
-    for (const method of ["pushState", "replaceState"] as const) {
-      const original = history[method];
-      if (typeof original !== "function") continue;
-      history[method] = function (this: History, ...args: Parameters<History["pushState"]>) {
-        const res = original.apply(this, args);
-        reportLocation();
+  for (const m of ["pushState", "replaceState"] as const) {
+    const orig = typeof history !== "undefined" ? history[m] : undefined;
+    if (typeof orig === "function")
+      history[m] = function (this: History, ...args: Parameters<History["pushState"]>) {
+        const res = orig.apply(this, args);
+        reportLoc();
         return res;
       };
-    }
   }
 
   function choose(node: Element) {
@@ -160,12 +120,13 @@ function installPreviewBridge(kabiroOrigin: string) {
     });
   }
 
-  function handleNavigate(d: Record<string, unknown>) {
-    if (d["action"] === "back") history.back();
-    else if (d["action"] === "forward") history.forward();
-    else if (d["action"] === "reload") location.reload();
+  function handleNav(d: Record<string, unknown>) {
+    const a = d["action"];
+    if (a === "back") history.back();
+    else if (a === "forward") history.forward();
+    else if (a === "reload") location.reload();
     else if (
-      d["action"] === "goto" &&
+      a === "goto" &&
       typeof d["path"] === "string" &&
       d["path"].startsWith("/") &&
       !d["path"].startsWith("//")
@@ -173,28 +134,27 @@ function installPreviewBridge(kabiroOrigin: string) {
       location.assign(d["path"]);
   }
 
+  function handleSelect(d: Record<string, unknown>) {
+    outline.style.display = "none";
+    if (!outline.isConnected) document.documentElement.append(outline);
+    token = d["token"] as string;
+    phase = d["mode"] === "element" ? "waiting" : "attached";
+    selected = phase === "waiting" ? document.body : null;
+    if (phase === "waiting") send({ type: "kabiro-review-ready", page: location.pathname });
+  }
+
   window.addEventListener("message", (event) => {
-    if (event.source !== parent || event.origin !== kabiroOrigin) return;
-    const d = event.data as Record<string, unknown> | null;
+    const d =
+      event.source === parent && event.origin === kabiroOrigin
+        ? (event.data as Record<string, unknown> | null)
+        : null;
     if (!d) return;
     if (event.isTrusted && d["type"] === "kabiro-runtime-use") {
       reportUse();
-      reportLocation();
-    } else if (event.isTrusted && d["type"] === "kabiro-preview-navigate") {
-      handleNavigate(d);
-    } else if (d["type"] === "kabiro-review-select" && typeof d["token"] === "string") {
-      outline.style.display = "none";
-      if (!outline.isConnected) document.documentElement.append(outline);
-      token = d["token"];
-      if (d["mode"] === "element") {
-        phase = "waiting";
-        selected = document.body;
-        send({ type: "kabiro-review-ready", page: location.pathname });
-      } else {
-        phase = "attached";
-        selected = null;
-      }
-    }
+      reportLoc();
+    } else if (event.isTrusted && d["type"] === "kabiro-preview-navigate") handleNav(d);
+    else if (d["type"] === "kabiro-review-select" && typeof d["token"] === "string")
+      handleSelect(d);
   });
 
   window.addEventListener(
@@ -234,26 +194,26 @@ function installPreviewBridge(kabiroOrigin: string) {
   );
 
   const reposition = () => {
-    if (frameScheduled || !isActive()) return;
-    frameScheduled = true;
+    if (scheduled || !isActive()) return;
+    scheduled = true;
     requestAnimationFrame(() => {
-      frameScheduled = false;
+      scheduled = false;
       if (selected && isActive()) showOutline(selected);
     });
   };
-  const onRouteChange = () => {
+  const onRoute = () => {
     outline.style.display = "none";
     documentId = crypto.randomUUID();
     if (token) send({ type: "kabiro-review-ready", page: location.pathname });
-    reportLocation();
+    reportLoc();
   };
   window.addEventListener("scroll", reposition, true);
   window.addEventListener("resize", reposition);
-  window.addEventListener("popstate", onRouteChange);
-  window.addEventListener("hashchange", onRouteChange);
+  window.addEventListener("popstate", onRoute);
+  window.addEventListener("hashchange", onRoute);
   (window as unknown as { navigation?: EventTarget }).navigation?.addEventListener(
     "currententrychange",
-    onRouteChange,
+    onRoute,
   );
   const nav = performance.getEntriesByType("navigation")[0] as
     | { responseStatus?: number }

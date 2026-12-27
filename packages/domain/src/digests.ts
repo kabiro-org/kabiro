@@ -15,15 +15,9 @@ export const ticketWorkspaceIdentity = (changeID: string) => ({
 export const monitoringDigest = (value: unknown) =>
   createHash("sha256").update(canonicalJSON(value)).digest("hex");
 
-export const requirementDigest = (canonicalContent: string) =>
-  createHash("sha256").update(canonicalContent).digest("hex");
-
-export function changeIdentity(ticketID: string, approvedRequirementRevisionID: string) {
-  const digest = createHash("sha256")
-    .update(`${ticketID}:${approvedRequirementRevisionID}`)
-    .digest();
+export function changeIdentity(ticketID: string) {
   return {
-    changeID: formatUuidV5(digest, true),
-    branchName: `kabiro/change-${digest.subarray(0, 6).toString("hex")}`,
+    changeID: ticketID,
+    branchName: `kabiro/change-${ticketID.replace(/-/g, "").slice(0, 12)}`,
   };
 }

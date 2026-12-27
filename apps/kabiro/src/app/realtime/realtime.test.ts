@@ -94,86 +94,6 @@ describe("SSE invalidation hub & routing", () => {
     }
   });
 
-  test("replays missed authorized events via Last-Event-ID and requests resync only on gaps", async () => {
-    const [pA, pB, alice] = [uid(), uid(), uid()];
-    let onNotify: ((p: string) => void) | undefined;
-    const hub = createReadInvalidationHub(
-      {
-        client: {
-          async listen(_ch, notify, listen) {
-            onNotify = notify;
-            listen?.();
-            return { async unlisten() {} };
-          },
-        },
-      },
-      { loadAuthority: async () => auth([[pA, "developer"]]) },
-    );
-    await hub.start();
-    const readInitial = async (lastEventId?: string) => {
-      const ac = new AbortController();
-      const res = await hub.handleRoute(
-        new Request("http://kabiro.invalid/api/events/invalidation", {
-          ...(lastEventId ? { headers: { "last-event-id": lastEventId } } : {}),
-          signal: ac.signal,
-        }),
-        alice,
-      );
-      expect(res?.status).toBe(200);
-      const reader = res?.body?.getReader();
-      let text = "";
-      while (reader) {
-        const chunk = await Promise.race([
-          reader.read(),
-          Bun.sleep(30).then(() => ({ done: true, value: undefined })),
-        ]);
-        if (chunk.value) text += new TextDecoder().decode(chunk.value);
-        if (chunk.done || text.includes("event: resync") || text.includes("event: ready")) {
-          if (text.includes("event: ready") && !text.includes("event: resync")) {
-            const extra = await Promise.race([
-              reader.read(),
-              Bun.sleep(15).then(() => ({ done: true, value: undefined })),
-            ]);
-            if (extra.value) text += new TextDecoder().decode(extra.value);
-          }
-          break;
-        }
-      }
-      ac.abort();
-      await reader?.cancel().catch(() => {});
-      return text;
-    };
-    try {
-      const first = await readInitial();
-      const firstId = /id: (\d+)/.exec(first)?.[1];
-      expect(firstId).toBe("1");
-
-      // Reconnect with zero missed events -> replayed=true, no resync.
-      const clean = await readInitial(firstId);
-      expect(clean).toContain('"replayed":true');
-      expect(clean).not.toContain("event: resync");
-
-      // Missed events: one for pA (authorized), one for pB (unauthorized) -> replays only pA.
-      onNotify?.(
-        JSON.stringify({ projectId: pA, scope: "planning", resourceId: pA, audience: "shared" }),
-      );
-      onNotify?.(
-        JSON.stringify({ projectId: pB, scope: "planning", resourceId: pB, audience: "shared" }),
-      );
-      const replayed = await readInitial(firstId);
-      expect(replayed).toContain(pA);
-      expect(replayed).not.toContain(pB);
-      expect(replayed).toContain('"replayed":true');
-      expect(replayed).not.toContain("event: resync");
-
-      // Stale/future Last-Event-ID -> emits resync gap.
-      const gap = await readInitial("9999");
-      expect(gap).toContain("event: resync");
-    } finally {
-      await hub.close();
-    }
-  });
-
   test.each([
     [100, 0, 375, 1_000],
     [2_000, 0.5, 2_000, 4_000],
@@ -232,12 +152,12 @@ globalThis.document = { hidden: false, addEventListener() {}, removeEventListene
 globalThis.window = { addEventListener() {}, removeEventListener() {} };
 const mkCell = (init) => { let c; const dispose = createRoot((e) => { const [r, sr] = createSignal(init); const [d, so] = createOptimistic(() => r()); c = { data: d, mutate: (v) => sr(() => v), optimistic: (v) => so(() => v) }; return e; }); return { ...c, dispose }; };
 const [U, P, T1, T2] = ["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","11111111-1111-4111-8111-111111111111","33333333-3333-4333-8333-333333333333","44444444-4444-4444-8444-444444444444"];
-const tk = (id, state) => ({ id, projectId: P, title: "T", description: "", state, version: 1, createdBy: U, createdAt: 1, updatedAt: 1, epicId: null, trashedAt: null, convertedToEpicId: null, responsibleUserId: null, approvedRequirementRevisionId: null, approvedTechnicalDesignRevisionId: null, requirementApprovedBy: null, requirementApprovedAt: null });
+const tk = (id, state) => ({ id, projectId: P, title: "T", description: "", state, version: 1, createdBy: U, createdAt: 1, updatedAt: 1, epicId: null, trashedAt: null, convertedToEpicId: null, responsibleUserId: null, requirementApprovedBy: null, requirementApprovedAt: null });
 const pCell = mkCell({ projects: [{ id: P, slug: "c", name: "C", repositoryUrl: "https://f/o/c.git", defaultBranch: "main", actorTemplatePath: ".kabiro/actor-template.json", createdAt: 1, updatedAt: 1, desktopBackgroundKey: "seaport-at-sunrise" }], memberships: [] });
 await assert.rejects(optimisticSetProjectBackground(pCell, { projectId: P, desktopBackgroundKey: "the-harvesters" }, async () => { await Bun.sleep(0); assert.equal(untrack(pCell.data)?.projects[0]?.desktopBackgroundKey, "the-harvesters"); throw new CommandError("conflict", "Save rejected"); }), /Save rejected/);
 await Bun.sleep(0); flush(); assert.equal(untrack(pCell.data)?.projects[0]?.desktopBackgroundKey, "seaport-at-sunrise"); pCell.dispose();
 const bCell = mkCell({ activeTickets: [tk(T1, "inbox"), tk(T2, "ready")], historyTickets: [], prerequisiteTickets: [], epics: [], dependencies: [] });
-await assert.rejects(optimisticMoveTicket(bCell, { projectId: P, ticketId: T1, expectedVersion: 1, state: "ready" }, async () => { await Bun.sleep(0); assert.equal(untrack(bCell.data)?.activeTickets[0]?.state, "ready"); throw new CommandError("conflict", "Conflict"); }), /Conflict/);
+await assert.rejects(optimisticMoveTicket(bCell, { projectId: P, ticketId: T1, state: "ready" }, async () => { await Bun.sleep(0); assert.equal(untrack(bCell.data)?.activeTickets[0]?.state, "ready"); throw new CommandError("conflict", "Conflict"); }), /Conflict/);
 await Bun.sleep(0); flush(); assert.equal(untrack(bCell.data)?.activeTickets[0]?.state, "inbox"); bCell.dispose();
 const gates = new Map(), sigs = []; let calls = 0, mode = "gate", q, setScope, proj, setRows;
 const dispose = createRoot((end) => {

@@ -38,7 +38,6 @@ export type ServerConfig = {
     readonly apiKey?: string;
     readonly mode: "cluster" | "external";
   };
-  readonly helmRelease?: string;
 };
 
 export function readServerConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
@@ -74,7 +73,6 @@ export function readServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
     : undefined;
   const adminToken = env["KABIRO_FORGEJO_ADMIN_TOKEN"];
   const webhookSecret = env["KABIRO_WIKI_WEBHOOK_SECRET"];
-  const helmRelease = env["KABIRO_HELM_RELEASE"];
 
   return {
     kabiroHost,
@@ -100,6 +98,5 @@ export function readServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
     },
     fallbackModelConfigured: Boolean(env["KABIRO_MODEL_BASE_URL"] && env["KABIRO_MODEL_API_KEY"]),
     ...(voiceTranscription ? { voiceTranscription } : {}),
-    ...(helmRelease ? { helmRelease } : {}),
   };
 }

@@ -161,9 +161,13 @@ export function KnowledgeTree(props: {
                   setDropTarget(page().id);
                 }}
                 onDragLeave={(e) => {
-                  if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))
-                    return;
-                  if (dropTarget() === page().id) setDropTarget("");
+                  if (
+                    !(
+                      e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)
+                    ) &&
+                    dropTarget() === page().id
+                  )
+                    setDropTarget("");
                 }}
                 onDrop={(e) => dropOnPage(e, page())}
               >

@@ -1,26 +1,32 @@
 import { and, desc, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
-import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { authUser, project, ticket, workspace } from "#db/schema";
-import { parseSystemContract } from "#domain/system-contract";
+import { parseSystemContract, type SystemContract } from "#domain/system-contract";
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { projectAccessIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
+import { declaredAppName, parseSpecSystemContract } from "./substrate-template";
 
 export type PreviewProcess = { state: string; exitCode?: number };
-const declaredApps = z.array(z.string().regex(/^app(?:-[a-z][a-z0-9-]{0,26})?$/)).max(64);
 type PreviewForge = Pick<
   ReturnType<typeof createForgejoClient>,
   "getFile" | "getDefaultBranch" | "getBranch"
 >;
 
+const appsFromContract = (c: SystemContract) =>
+  c.apps.map((app) => ({
+    channel: declaredAppName(app.id, c.primaryApp),
+    label: app.label,
+    port: app.port,
+  }));
+
 export function createProjectAppPreviews(
   database: ReturnType<typeof createDatabase>,
   forge: PreviewForge,
-  channels: (attemptID: string) => readonly string[],
-  processes: (attemptID: string, channel: string) => PreviewProcess | undefined = () => undefined,
+  channels: (workspaceID: string) => readonly string[],
+  processes: (workspaceID: string, channel: string) => PreviewProcess | undefined = () => undefined,
 ) {
   const repositoryFor = (url: string) =>
     forgeRepositoryFromURL(
@@ -31,20 +37,9 @@ export function createProjectAppPreviews(
           "Project source must belong to the configured Kabiro Forgejo.",
         ),
     );
-  const appsFromContract = (c: ReturnType<typeof parseSystemContract>) =>
-    c.apps.map((app) => ({
-      channel: app.id === c.primaryApp ? "app" : `app-${app.id}`,
-      label: app.label,
-      port: app.port,
-    }));
   const appsFromSpec = (spec: typeof workspace.$inferSelect.spec) => {
-    const raw = spec?.systemContract;
-    if (!raw || typeof raw !== "object") return undefined;
-    try {
-      return appsFromContract(parseSystemContract(JSON.stringify(raw)));
-    } catch {
-      return undefined;
-    }
+    const parsed = parseSpecSystemContract(spec?.systemContract);
+    return parsed ? appsFromContract(parsed) : undefined;
   };
   const contractApps = async (url: string, rev: string) =>
     appsFromContract(
@@ -55,13 +50,13 @@ export function createProjectAppPreviews(
     const { develop: canDevelop } = await projectAccessIn(database.db, userID, projectID);
     const db = database.db;
     const ticketPreview = and(eq(workspace.kind, "ticket"), isNull(ticket.trashedAt));
-    const [[staging], attempts] = await Promise.all([
+    const [[staging], workspaces] = await Promise.all([
       db
         .select({
           repositoryURL: project.repositoryUrl,
           defaultBranch: project.defaultBranch,
           revision: workspace.revision,
-          attemptID: workspace.id,
+          workspaceID: workspace.id,
           state: workspace.state,
           spec: workspace.spec,
         })
@@ -135,30 +130,28 @@ export function createProjectAppPreviews(
         port?: number;
         process?: PreviewProcess;
       }>
-    > = Array.from({ length: attempts.length }, () => []);
-    await runBounded(attempts, 4, async (attempt, index) => {
-      const retained = declaredApps.parse(attempt.apps);
-      const visible = retained.length ? retained : channels(attempt.id);
+    > = Array.from({ length: workspaces.length }, () => []);
+    await runBounded(workspaces, 4, async (ws, index) => {
+      const retained = Array.isArray(ws.apps) ? (ws.apps as string[]) : [];
+      const visible = retained.length ? retained : channels(ws.id);
       if (!visible.length) return;
-      const fromSpec = appsFromSpec(attempt.spec);
-      let labels = fromSpec;
+      let labels = appsFromSpec(ws.spec);
       if (!labels) {
-        const key = `${attempt.repositoryURL}:${attempt.revision}`;
+        const key = `${ws.repositoryURL}:${ws.revision}`;
         const names =
-          nameReads.get(key) ??
-          contractApps(attempt.repositoryURL, attempt.revision).catch(() => []);
+          nameReads.get(key) ?? contractApps(ws.repositoryURL, ws.revision).catch(() => []);
         nameReads.set(key, names);
         labels = await names;
       }
       grouped[index] = visible.map((channel) => {
         const declared = labels.find((app) => app.channel === channel);
-        const proc = processes(attempt.id, channel);
+        const proc = processes(ws.id, channel);
         return {
-          attemptID: attempt.id,
+          attemptID: ws.id,
           projectID,
           channel,
-          label: `${declared?.label ?? (channel === "app" ? "App" : channel.slice(4))} · ${attempt.title ?? attempt.owner ?? "Development"}`,
-          state: attempt.state,
+          label: `${declared?.label ?? (channel === "app" ? "App" : channel.slice(4))} · ${ws.title ?? ws.owner ?? "Development"}`,
+          state: ws.state,
           ...(declared ? { port: declared.port } : {}),
           ...(proc ? { process: proc } : {}),
         };
@@ -170,9 +163,9 @@ export function createProjectAppPreviews(
     return [
       ...(await stagingRead).map(({ channel, label, port }) => {
         const proc =
-          usable && staging.attemptID ? processes(staging.attemptID, channel) : undefined;
+          usable && staging.workspaceID ? processes(staging.workspaceID, channel) : undefined;
         return {
-          ...(usable && staging.attemptID ? { attemptID: staging.attemptID } : {}),
+          ...(usable && staging.workspaceID ? { attemptID: staging.workspaceID } : {}),
           projectID,
           channel,
           label: `Staging · ${label}`,

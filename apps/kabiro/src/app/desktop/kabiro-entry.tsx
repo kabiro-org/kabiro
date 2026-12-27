@@ -17,11 +17,7 @@ import { ideSearchSchema, parseProjectIDFromPath } from "../navigation/params";
 import { Button } from "../ui/button";
 import { signOutSession } from "../ui/client";
 import { definePanel, tryChunkReload } from "../ui/feedback";
-import {
-  attachGlassMotionListener,
-  attachSystemThemeListener,
-  readCachedDesktopBackground,
-} from "../ui/theme";
+import { attachSystemThemeListener, readCachedDesktopBackground } from "../ui/theme";
 
 const MAX_BOOT_AUTO_RETRIES = 5;
 const AuthenticatedKabiro = definePanel(async () => (await import("./kabiro")).AuthenticatedKabiro);
@@ -38,8 +34,6 @@ export function OpeningFallback(props: {
   const [showSlowNotice, setShowSlowNotice] = createSignal(false);
   const [autoRetrying, setAutoRetrying] = createSignal(false);
   const [signingOut, setSigningOut] = createSignal(false);
-  const background = () =>
-    readCachedDesktopBackground(parseProjectIDFromPath(window.location.pathname));
   let localAttempts = 0;
 
   createChangeEffect(
@@ -60,14 +54,10 @@ export function OpeningFallback(props: {
       return () => clearTimeout(timer);
     },
   );
-
   createChangeEffect(
     () => props.cause !== undefined,
     (hasCause) => {
-      if (hasCause) {
-        setShowSlowNotice(false);
-        return;
-      }
+      if (hasCause) return void setShowSlowNotice(false);
       const timer = setTimeout(() => setShowSlowNotice(true), 1_400);
       return () => clearTimeout(timer);
     },
@@ -76,7 +66,9 @@ export function OpeningFallback(props: {
   return (
     <main
       class="loading relative isolate grid min-h-screen place-items-center overflow-hidden font-mono text-sm font-medium tracking-[var(--tracking-label)] uppercase"
-      data-background={background()}
+      data-background={readCachedDesktopBackground(
+        parseProjectIDFromPath(window.location.pathname),
+      )}
     >
       <h1 class="sr-only">{t("common.brandName")}</h1>
       <Show
@@ -86,11 +78,11 @@ export function OpeningFallback(props: {
             <span class="sr-only" role="status">
               {t("common.openingKabiro")}
             </span>
-            <Show when={showSlowNotice()}>
+            {showSlowNotice() && (
               <span class="glass-chrome relative z-10 rounded-pill px-5 py-3 text-sm font-medium text-ink animate-[glass-materialize_180ms_var(--ease-enter)] motion-reduce:animate-none">
                 {t("common.openingKabiro")}
               </span>
-            </Show>
+            )}
           </>
         }
       >
@@ -100,9 +92,7 @@ export function OpeningFallback(props: {
               ? plainErrorFor(props.cause)
               : t("common.kabiroOpenError")}
           </p>
-          <Show when={autoRetrying()}>
-            <p role="status">{t("common.reconnectingAutomatically")}</p>
-          </Show>
+          {autoRetrying() && <p role="status">{t("common.reconnectingAutomatically")}</p>}
           <div class="flex flex-wrap items-center justify-center gap-2 pt-1">
             <Button variant="primary" size="md" onClick={() => window.location.reload()}>
               {t("common.reloadPage")}
@@ -127,9 +117,11 @@ export function OpeningFallback(props: {
 }
 
 export function Kabiro() {
-  const router = useRouter();
-  const matches = useMatches();
-  const bootstrap = useLoaderData({ from: "__root__" });
+  const [router, matches, bootstrap] = [
+    useRouter(),
+    useMatches(),
+    useLoaderData({ from: "__root__" }),
+  ];
   const [error, setError] = createSignal("");
   let [bootRetries, bootBackoff] = [0, 1_500];
   const authenticated = createMemo(() => {
@@ -138,20 +130,17 @@ export function Kabiro() {
   });
   const standaloneIde = createMemo(() => {
     const leaf = matches().at(-1);
-    const view = (leaf?.staticData as { view?: string } | undefined)?.view;
-    if (view !== "ide") return undefined;
-    const projectID = (leaf?.params as { projectId?: string } | undefined)?.projectId;
+    const projectID =
+      (leaf?.staticData as { view?: string } | undefined)?.view === "ide"
+        ? (leaf?.params as { projectId?: string } | undefined)?.projectId
+        : undefined;
     if (!projectID) return undefined;
     const search = ideSearchSchema.parse(leaf?.search);
     return { projectID, workspace: search.workspace, file: search.file };
   });
 
   onSettled(() => {
-    const stops = [
-      attachSystemThemeListener(),
-      attachSystemLocaleListener(),
-      attachGlassMotionListener(),
-    ];
+    const stops = [attachSystemThemeListener(), attachSystemLocaleListener()];
     return () => {
       for (const stop of stops) stop();
     };
@@ -190,22 +179,20 @@ export function Kabiro() {
             {() => {
               const auth = () => authenticated() as NonNullable<ReturnType<typeof authenticated>>;
               const ide = () => standaloneIde() as NonNullable<ReturnType<typeof standaloneIde>>;
-              const project = () =>
-                auth().initialProjects?.projects.find((p) => p.id === ide().projectID);
-              const allowed = () =>
-                auth().session.systemManager ||
-                Boolean(
-                  auth().initialProjects?.memberships.some(
-                    (m) => m.projectId === ide().projectID && m.role === "developer",
-                  ),
-                );
               return (
                 <StandaloneIDEShell
                   projectID={ide().projectID}
-                  project={project()}
+                  project={auth().initialProjects?.projects.find((p) => p.id === ide().projectID)}
                   initialWorkspaceID={ide().workspace}
                   initialFile={ide().file}
-                  allowed={allowed()}
+                  allowed={
+                    auth().session.systemManager ||
+                    Boolean(
+                      auth().initialProjects?.memberships.some(
+                        (m) => m.projectId === ide().projectID && m.role === "developer",
+                      ),
+                    )
+                  }
                 />
               );
             }}

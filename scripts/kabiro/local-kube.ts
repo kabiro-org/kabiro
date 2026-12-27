@@ -4,7 +4,7 @@ import { runProcess } from "../kubernetes/command";
 export const namespace = process.env["KABIRO_LOCAL_NAMESPACE"] ?? "kabiro-local";
 export const release = process.env["KABIRO_LOCAL_DEPLOYMENT"] ?? "kabiro";
 export const localBaseURL = process.env["KABIRO_LOCAL_URL"] ?? "https://kabiro.local";
-const kenv: Record<string, string | undefined> = {
+const kenv = {
   ...process.env,
   KUBECONFIG: process.env["KUBECONFIG"] ?? resolve(".kabiro/local-cluster.kubeconfig"),
 };
@@ -31,10 +31,10 @@ export async function run(cmd: readonly string[], opts: Opts = {}) {
     stdout: stream ? "inherit" : "pipe",
     stderr: !stream && captureStderr ? "pipe" : "inherit",
   });
-  if (exitCode !== 0 && !opts.allowFailure) {
-    const err = stderr.trim();
-    throw new Error(`Command failed (${exitCode}): ${cmd.join(" ")}${err ? `\n${err}` : ""}`);
-  }
+  if (exitCode !== 0 && !opts.allowFailure)
+    throw new Error(
+      `Command failed (${exitCode}): ${cmd.join(" ")}${stderr.trim() ? `\n${stderr.trim()}` : ""}`,
+    );
   return { ok: exitCode === 0, stdout: stdout.trim(), stderr: stderr.trim() };
 }
 

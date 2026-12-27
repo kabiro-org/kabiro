@@ -88,7 +88,7 @@ export async function listOpenCodeSessionTree(
       for (let cursor: string | undefined; ; ) {
         const page = await client.session.list(
           { parentID, limit: 100, ...(cursor ? { cursor } : {}) },
-          { signal: AbortSignal.timeout(5_000) },
+          t(),
         );
         for (const child of page.data)
           if (!seen.has(child.id)) {

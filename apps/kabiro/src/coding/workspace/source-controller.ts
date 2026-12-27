@@ -14,6 +14,13 @@ const SOURCE_OPERATIONS = new Set(
   "stat list files read write mkdir rename delete search events".split(" "),
 );
 const SOURCE_MUTATIONS = new Set(["write", "mkdir", "rename", "delete"]);
+const FORWARDED_SOURCE_HEADERS = [
+  "x-kabiro-source-path",
+  "x-kabiro-source-version",
+  "if-none-match",
+  "accept-encoding",
+] as const;
+const MAX_RAW_SOURCE_BYTES = 32 << 20;
 
 export async function boundedSourceBody(
   request: Request,
@@ -30,19 +37,10 @@ export async function boundedSourceBody(
   throw new DOMException("The operation timed out.", "TimeoutError");
 }
 
-function linkAbortSignal(source: AbortSignal) {
-  const controller = new AbortController();
-  const onAbort = () => controller.abort();
-  source.addEventListener("abort", onAbort, { once: true });
-  if (source.aborted) controller.abort();
-  return { controller, unlink: () => source.removeEventListener("abort", onAbort) };
-}
-
 function trackStreamingResponse(
   response: Response,
   controller: AbortController,
   finish: () => void,
-  options?: { errorMessage?: string },
 ) {
   if (!response.body) {
     finish();
@@ -59,8 +57,7 @@ function trackStreamingResponse(
             finish();
           } else target.enqueue(chunk.value);
         } catch {
-          if (options?.errorMessage) target.error(new Error(options.errorMessage));
-          else target.close();
+          target.close();
           finish();
         }
       },
@@ -80,15 +77,6 @@ interface SourceWorkspaceView {
   readonly state: WorkspaceSourceState;
   readonly failure: string | null;
 }
-
-const FORWARDED_SOURCE_HEADERS = [
-  "x-kabiro-source-path",
-  "x-kabiro-source-version",
-  "if-none-match",
-  "accept-encoding",
-] as const;
-
-const MAX_RAW_SOURCE_BYTES = 32 << 20;
 
 async function buildAdmittedSourceRequest(
   request: Request,
@@ -149,7 +137,6 @@ export function createWorkspaceSourceController(
     const ready = Boolean(
       current.attemptReadable && current.attemptID && hub.sourceConnected(current.attemptID),
     );
-    const preparing = current.attemptState === "starting";
     const paused =
       !current.attemptID || current.attemptState === "paused" || current.attemptState === "stopped";
     return {
@@ -160,7 +147,7 @@ export function createWorkspaceSourceController(
           : `Ticket · ${current.ticketTitle ?? current.projectName}`,
       state: ready ? "ready" : paused ? "paused" : "preparing",
       failure:
-        ready || preparing || paused
+        ready || current.attemptState === "starting" || paused
           ? null
           : "File access is not ready. The Workspace may still be starting or reconnecting. Keep your unsaved edits.",
     };
@@ -200,23 +187,7 @@ export function createWorkspaceSourceController(
     return ensure(workspaceID, userID);
   }
 
-  const disconnectedError = (
-    state: string | null,
-    resumed: string | undefined,
-    mutation: boolean,
-  ) =>
-    new CommandError(
-      resumed && mutation ? "conflict" : "unavailable",
-      !mutation
-        ? "Actor Source is not ready; compute was not started"
-        : !resumed && state === "paused"
-          ? "Compute is not resumed. Keep your editor buffer and retry after it settles."
-          : resumed
-            ? "Source resume is unconfirmed or Workspace compute changed. Keep your editor buffer."
-            : "Current files are still connecting. Your editor buffer and writing authority are retained.",
-    );
-
-  async function wakeWorkspaceSource(
+  async function wakeForForward(
     current: AuthorizedWorkspaceRow,
     workspaceID: string,
     userID: string,
@@ -249,6 +220,22 @@ export function createWorkspaceSourceController(
     }
   }
 
+  const disconnectedError = (
+    state: string | null,
+    resumed: string | undefined,
+    mutation: boolean,
+  ) =>
+    new CommandError(
+      resumed && mutation ? "conflict" : "unavailable",
+      !mutation
+        ? "Actor Source is not ready; compute was not started"
+        : !resumed && state === "paused"
+          ? "Compute is not resumed. Keep your editor buffer and retry after it settles."
+          : resumed
+            ? "Source resume is unconfirmed or Workspace compute changed. Keep your editor buffer."
+            : "Current files are still connecting. Your editor buffer and writing authority are retained.",
+    );
+
   async function resolveForwardTarget(
     workspaceID: string,
     userID: string,
@@ -271,9 +258,10 @@ export function createWorkspaceSourceController(
       current.attemptState === "paused" ||
       current.attemptState === "stopped" ||
       (current.attemptState === "starting" && wakeCompute && Boolean(options?.wakeForAccess));
+
     const resumed =
       operation !== "events" && !liveConnected && needsWake
-        ? await wakeWorkspaceSource(current, workspaceID, userID, mutation, wakeCompute, controller)
+        ? await wakeForForward(current, workspaceID, userID, mutation, wakeCompute, controller)
         : undefined;
     assertOpen(controller);
     const attemptID = resumed ?? current.attemptID;
@@ -303,14 +291,16 @@ export function createWorkspaceSourceController(
       if (!SOURCE_OPERATIONS.has(operation)) return new Response(null, { status: 404 });
       if (request.method !== (operation === "events" ? "GET" : "POST"))
         return new Response(null, { status: 405 });
-      const { controller, unlink } = linkAbortSignal(request.signal);
+      const controller = new AbortController();
+      const onAbort = () => controller.abort();
+      request.signal.addEventListener("abort", onAbort, { once: true });
+      if (request.signal.aborted) controller.abort();
       const cleanup = () => {
         streams.delete(controller);
-        unlink();
+        request.signal.removeEventListener("abort", onAbort);
       };
       let retained = false;
       try {
-        const isEvents = operation === "events";
         const admittedRequest = await buildAdmittedSourceRequest(
           request,
           operation,
@@ -332,7 +322,7 @@ export function createWorkspaceSourceController(
           admittedRequest,
           `/v1/workspaces/${workspaceID}/${operation}`,
         );
-        if (!isEvents || !result.ok || !result.body) return result;
+        if (operation !== "events" || !result.ok || !result.body) return result;
         retained = true;
         return trackStreamingResponse(
           new Response(result.body, {

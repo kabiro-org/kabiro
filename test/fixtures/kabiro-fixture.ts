@@ -2,11 +2,11 @@ import { expect, type Page } from "@playwright/test";
 import { createDatabase } from "#db/client";
 
 export async function signIn(page: Page) {
-  const email = process.env["KABIRO_ADMIN_EMAIL"] ?? "admin@kabiro.local";
-  const password = process.env["KABIRO_ADMIN_PASSWORD"] ?? "kabiro-local-password";
   await page.goto("/", { waitUntil: "networkidle" });
-  await page.getByLabel("Email").fill(email);
-  await page.getByLabel("Password").fill(password);
+  await page.getByLabel("Email").fill(process.env["KABIRO_ADMIN_EMAIL"] ?? "admin@kabiro.local");
+  await page
+    .getByLabel("Password")
+    .fill(process.env["KABIRO_ADMIN_PASSWORD"] ?? "kabiro-local-password");
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page.locator("main.kabiro-desktop")).toBeVisible();
   await expect(
@@ -30,21 +30,10 @@ export async function deleteKabiroProject(
       const [external] =
         await tx`SELECT id FROM kabiro.workspace WHERE project_id = ${projectID} AND (actor_uid IS NOT NULL OR spec IS NOT NULL) AND COALESCE(spec->>'connectorURL', '') <> 'https://owned-kabiro.test/internal/runtime-ready' LIMIT 1`;
       if (external) throw Error("UI fixture has native execution or retained Source");
-      for (const table of ["review_feedback", "review_media"] as const)
+      // Break non-cascading FKs; remaining project children cascade via ON DELETE CASCADE.
+      for (const table of ["review_feedback", "review_media", "verification"] as const)
         await tx`DELETE FROM kabiro.${tx(table)} WHERE ticket_id IN (SELECT id FROM kabiro.ticket WHERE project_id = ${projectID})`;
-      await tx`UPDATE kabiro.project SET staging_workspace_id = NULL WHERE id = ${projectID}`;
-      await tx`UPDATE kabiro.conversation_entry SET in_reply_to_entry_id = NULL, requirement_revision_id = NULL WHERE conversation_id IN (SELECT id FROM kabiro.ticket_conversation WHERE project_id = ${projectID})`;
-      await tx`UPDATE kabiro.ticket SET approved_requirement_revision_id = NULL, approved_technical_design_revision_id = NULL, requirement_approved_by = NULL, requirement_approved_at = NULL WHERE project_id = ${projectID}`;
-      await tx`DELETE FROM kabiro.verification WHERE ticket_id IN (SELECT id FROM kabiro.ticket WHERE project_id = ${projectID})`;
-      await tx`DELETE FROM kabiro.workspace WHERE project_id = ${projectID}`;
-      await tx`DELETE FROM kabiro.ticket_revision WHERE ticket_id IN (SELECT id FROM kabiro.ticket WHERE project_id = ${projectID})`;
-      for (const table of [
-        "monitoring_incident",
-        "monitoring_hook",
-        "ticket_conversation",
-        "ticket",
-        "knowledge_page",
-      ] as const)
+      for (const table of ["workspace", "ticket", "library_item"] as const)
         await tx`DELETE FROM kabiro.${tx(table)} WHERE project_id = ${projectID}`;
       await tx`DELETE FROM kabiro.project WHERE id = ${projectID}`;
     });

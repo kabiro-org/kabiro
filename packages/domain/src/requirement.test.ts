@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { planningDesign, planningProduct } from "../../../test/fixtures/technical-planning";
-import { requirementDigest } from "./digests";
 import {
   canonicalRequirementContent,
   requirementFormattingKey,
@@ -14,7 +13,11 @@ test("requirement canonicalization, formatting key, and technical design criteri
     acceptanceCriteria: ["CSV downloads"],
     nonGoals: [],
   });
-  expect(/^[0-9a-f]{64}$/.test(requirementDigest(canonical))).toBe(true);
+  expect(JSON.parse(canonical)).toEqual({
+    summary: "Export audit data",
+    acceptanceCriteria: ["CSV downloads"],
+    nonGoals: [],
+  });
   expect(() =>
     canonicalRequirementContent({
       summary: "Export",

@@ -42,12 +42,7 @@ export async function editKnowledgeIn(
   if (!page) throw new CommandError("not-found", "Wiki page not found");
   await projectAuthorityIn(db, userID, page.projectId);
   if (page.title === input.title && page.body === input.body)
-    return {
-      id: pageID,
-      version: page.version,
-      title: page.title,
-      body: page.body,
-    };
+    return { id: pageID, version: page.version, title: page.title, body: page.body };
   if (page.version !== input.expectedVersion)
     throw new CommandError("conflict", "Wiki Page changed. Reload it before saving.");
   await bindAttachmentReferencesIn(db, {
@@ -68,19 +63,13 @@ export async function editKnowledgeIn(
     .where(and(active, eq(knowledgePage.version, input.expectedVersion)))
     .returning({ id: knowledgePage.id });
   if (!updated) throw new CommandError("conflict", "Wiki Page changed. Reload it before saving.");
-  const titleChanged = input.title !== page.title;
   await notifyInvalidation(db, [
     { projectId: page.projectId, scope: "knowledge", resourceId: pageID },
-    ...(titleChanged
+    ...(input.title !== page.title
       ? [{ projectId: page.projectId, scope: "knowledge" as const, resourceId: page.projectId }]
       : []),
   ]);
-  return {
-    id: pageID,
-    version: page.version + 1,
-    title: input.title,
-    body: input.body,
-  };
+  return { id: pageID, version: page.version + 1, title: input.title, body: input.body };
 }
 
 export async function moveKnowledgePage(
@@ -91,12 +80,9 @@ export async function moveKnowledgePage(
   const args = moveKnowledgePageInput.parse(rawArgs);
   await projectAuthorityIn(db, userID, args.projectId);
   const pages = await db.query.knowledgePage.findMany({
-    columns: { id: true, parentId: true, sortOrder: true, version: true, title: true },
+    columns: { id: true, parentId: true, sortOrder: true, title: true },
     where: { projectId: args.projectId, state: "active" },
   });
-  const current = pages.find((p) => p.id === args.pageId);
-  if (!current || current.version !== args.expectedVersion)
-    throw new CommandError("conflict", "Wiki page order changed. Try again.");
   let order: string[];
   try {
     order = movePageOrder(pages, args.pageId, args.parentId, args.beforeId);
@@ -114,32 +100,25 @@ export async function moveKnowledgePage(
     .filter(
       (u) => u.page && (u.page.sortOrder !== u.sortOrder || u.page.parentId !== args.parentId),
     );
-  let nextVersion = current.version;
   if (updates.length) {
     const now = new Date();
     await Promise.all(
-      updates.map((u) => {
-        if (u.id === args.pageId && u.page) nextVersion = u.page.version + 1;
-        return db
+      updates.map((u) =>
+        db
           .update(knowledgePage)
-          .set({
-            parentId: args.parentId,
-            sortOrder: u.sortOrder,
-            version: expression`${knowledgePage.version} + 1`,
-            updatedAt: now,
-          })
+          .set({ parentId: args.parentId, sortOrder: u.sortOrder, updatedAt: now })
           .where(
             and(
               eq(knowledgePage.id, u.id),
               eq(knowledgePage.projectId, args.projectId),
               eq(knowledgePage.state, "active"),
             ),
-          );
-      }),
+          ),
+      ),
     );
     await notifyInvalidation(db, { projectId: args.projectId, scope: "knowledge" });
   }
-  return { pageId: args.pageId, parentId: args.parentId, version: nextVersion };
+  return { pageId: args.pageId, parentId: args.parentId };
 }
 
 const STOP_WORDS = new Set(["about", "from", "have", "that", "this", "what", "which"]);
@@ -170,33 +149,10 @@ function searchSnippet(body: string, terms: readonly string[]) {
 }
 
 export function createKnowledgePages(database: KnowledgeDatabase, repository: KnowledgeRepository) {
-  async function searchDocuments(projectID: string, terms: string[]) {
-    const current = await repository.inventory(projectID);
-    return current.files
-      .filter(isMarkdownDocument)
-      .flatMap((file) => {
-        const title = repositoryTitle(file.path);
-        return terms.every((t) => `${file.path} ${title}`.toLocaleLowerCase().includes(t))
-          ? [
-              {
-                id: `document:${file.path}`,
-                kind: "document" as const,
-                title,
-                path: file.path,
-                snippet: file.path,
-                rank: terms.every((t) => title.toLocaleLowerCase().includes(t)) ? 2 : 1,
-              },
-            ]
-          : [];
-      })
-      .sort((a, b) => b.rank - a.rank || a.path.localeCompare(b.path))
-      .slice(0, 50);
-  }
-
   return {
     edit: (pageID: string, input: KnowledgeEdit, userID: string) =>
       database.db.transaction((tx) => editKnowledgeIn(tx, pageID, input, userID)),
-    archive: (pageID: string, expectedVersion: number, userID: string) =>
+    archive: (pageID: string, userID: string) =>
       database.db.transaction(async (tx) => {
         const [scope] = await tx
           .select({ projectId: knowledgePage.projectId })
@@ -204,26 +160,15 @@ export function createKnowledgePages(database: KnowledgeDatabase, repository: Kn
           .where(and(eq(knowledgePage.id, pageID), eq(knowledgePage.state, "active")));
         if (!scope) throw new CommandError("not-found", "Wiki page not found");
         await projectAuthorityIn(tx, userID, scope.projectId);
-        const bump = {
-          version: expression`${knowledgePage.version}+1`,
-          updatedAt: expression`now()`,
-        };
         const [archived] = await tx
           .update(knowledgePage)
-          .set({ state: "archived", ...bump })
-          .where(
-            and(
-              eq(knowledgePage.id, pageID),
-              eq(knowledgePage.version, expectedVersion),
-              eq(knowledgePage.state, "active"),
-            ),
-          )
+          .set({ state: "archived", updatedAt: expression`now()` })
+          .where(and(eq(knowledgePage.id, pageID), eq(knowledgePage.state, "active")))
           .returning({ id: knowledgePage.id, parentId: knowledgePage.parentId });
-        if (!archived)
-          throw new CommandError("conflict", "Wiki page changed. Refresh before archiving.");
+        if (!archived) throw new CommandError("not-found", "Wiki page not found");
         await tx
           .update(knowledgePage)
-          .set({ parentId: archived.parentId, ...bump })
+          .set({ parentId: archived.parentId, updatedAt: expression`now()` })
           .where(and(eq(knowledgePage.parentId, pageID), eq(knowledgePage.state, "active")));
         await notifyInvalidation(tx, { projectId: scope.projectId, scope: "knowledge" });
         return { id: archived.id };
@@ -269,13 +214,29 @@ export function createKnowledgePages(database: KnowledgeDatabase, repository: Kn
         kind: "page" as const,
         title: p.title,
         path: p.slug,
-        snippet: searchSnippet(
-          p.headline ?? (p as { currentBody?: string }).currentBody ?? "",
-          terms,
-        ),
+        snippet: searchSnippet(p.headline ?? "", terms),
         rank: Number(p.rank),
       }));
-      return (develop ? [...results, ...(await searchDocuments(projectID, terms))] : results)
+      const docs = develop
+        ? (await repository.inventory(projectID)).files
+            .filter(isMarkdownDocument)
+            .flatMap((file) => {
+              const title = repositoryTitle(file.path);
+              return terms.every((t) => `${file.path} ${title}`.toLocaleLowerCase().includes(t))
+                ? [
+                    {
+                      id: `document:${file.path}`,
+                      kind: "document" as const,
+                      title,
+                      path: file.path,
+                      snippet: file.path,
+                      rank: terms.every((t) => title.toLocaleLowerCase().includes(t)) ? 2 : 1,
+                    },
+                  ]
+                : [];
+            })
+        : [];
+      return [...results, ...docs]
         .sort(
           (a, b) =>
             Number(b.kind === "page") - Number(a.kind === "page") ||

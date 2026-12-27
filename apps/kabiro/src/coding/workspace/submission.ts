@@ -1,13 +1,12 @@
 import { and, eq, isNotNull, isNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
-import type { createDatabase, DbExecutor } from "#db/client";
+import type { createDatabase } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
 import { authUser, project, ticket, workspace } from "#db/schema";
-import { substrateRepositoryCloneURL } from "#domain/runtime";
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { activeRuns } from "../../agents/active-runs";
-import { workspaceAuthorityIn, workspaceWriteAuthorityIn } from "../../platform/access/workspace";
+import { workspaceWriteAuthorityIn } from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";
 import { createKeyedQueue } from "../../shared/singleflight";
 import { NO_CHANGES_TO_COMMIT, prepareAndPushChangeCommit, type RuntimeHub } from "../runtime/api";
@@ -25,17 +24,6 @@ const KNOWN_REJECTIONS = new Set([
   "workspace HEAD no longer matches the commit intent",
   "an ordinary commit cannot accept an unadmitted merge",
 ]);
-const MAX_SUBMISSION_RECEIPTS = 500;
-
-type SubmissionReceipt = {
-  requestID: string;
-  workspaceID: string;
-  changeID: string;
-  attemptID: string;
-  submittedBy: string;
-  state: "succeeded";
-  commitSHA: string;
-};
 
 export function createWorkspaceSubmission(
   database: ReturnType<typeof createDatabase>,
@@ -47,132 +35,88 @@ export function createWorkspaceSubmission(
   const pending = new Set<Promise<unknown>>();
   const queue = createKeyedQueue();
   const committedListeners = new Set<(changeID: string) => void>();
-  const completedSubmissions = new Map<string, SubmissionReceipt>();
   let closing = false;
-
-  const rememberReceipt = (receipt: SubmissionReceipt) => {
-    completedSubmissions.set(receipt.requestID, receipt);
-    if (completedSubmissions.size > MAX_SUBMISSION_RECEIPTS) {
-      const oldest = completedSubmissions.keys().next().value;
-      if (oldest !== undefined) completedSubmissions.delete(oldest);
-    }
-  };
-
-  async function loadAuthorizedScopeIn(tx: DbExecutor, userID: string, workspaceID: string) {
-    await workspaceWriteAuthorityIn(tx, workspaceID, userID);
-    const [row] = await tx
-      .select({
-        workspaceID: workspace.id,
-        ticketID: ticket.id,
-        attemptID: workspace.id,
-        repositoryURL: project.repositoryUrl,
-        nativeIntent: workspace.spec,
-        branch: ticket.branchName,
-        deliveryState: ticket.deliveryState,
-        authorName: authUser.name,
-        authorEmail: authUser.email,
-      })
-      .from(workspace)
-      .innerJoin(ticket, eq(ticket.id, workspace.ticketId))
-      .innerJoin(project, eq(project.id, workspace.projectId))
-      .innerJoin(authUser, eq(authUser.id, userID))
-      .where(
-        and(
-          eq(workspace.id, workspaceID),
-          eq(workspace.kind, "ticket"),
-          eq(workspace.state, "ready"),
-          isNull(ticket.trashedAt),
-          isNotNull(ticket.branchName),
-        ),
-      );
-    if (!row?.branch || !hub.connected(row.attemptID))
-      throw new CommandError(
-        "conflict",
-        "Start the selected Ticket Workspace before submitting saved source",
-      );
-    if (row.deliveryState === "delivered" || activeRuns.byTicket(row.ticketID))
-      throw new CommandError("conflict", "Shared submission authority changed");
-    return {
-      ...row,
-      branch: row.branch,
-      changeID: row.ticketID,
-      cloneURL: substrateRepositoryCloneURL(row.repositoryURL, row.nativeIntent),
-    };
-  }
 
   return {
     async submit(userID: string, raw: z.infer<typeof workspaceSubmissionInput>) {
       if (closing) throw new CommandError("unavailable", "Kabiro is stopping");
-      const pushCandidate = async (
-        saved: Awaited<ReturnType<typeof loadAuthorizedScopeIn>>,
-        input: z.infer<typeof workspaceSubmissionInput>,
-      ) => {
-        const repository = forgeRepositoryFromURL(saved.cloneURL);
-        try {
-          return await prepareAndPushChangeCommit(
-            (attemptID, op) => hub.parentOperation(attemptID, op),
-            {
-              attemptID: saved.attemptID,
-              operationId: input.requestID,
-              prepareAction: "git-prepare-commit",
-              expectedPrepareSha: input.expectedHead,
-              expectedPushSha: input.expectedRemoteHead,
-              commitMessage: input.message,
-              authorName: saved.authorName,
-              authorEmail: saved.authorEmail,
-              branch: saved.branch,
-              repositoryURL: saved.cloneURL,
-              binding: saved.nativeIntent,
-              beforePush: async (shaValue) => {
-                const remoteHead = (await forge.getBranch(repository, saved.branch))?.headSha;
-                if (remoteHead === shaValue) return "already-pushed";
-                if (remoteHead !== input.expectedRemoteHead)
-                  throw new CommandError(
-                    "conflict",
-                    "Ticket branch changed outside this submission. Nothing was force-pushed.",
-                  );
-                await writing.protect(saved.changeID, [credentials.username]);
-                return "push";
-              },
-              confirmRemote: async (shaValue, remoteSHA) => {
-                const remoteHead =
-                  remoteSHA === shaValue
-                    ? remoteSHA
-                    : (await forge.getBranch(repository, saved.branch))?.headSha;
-                if (remoteHead !== shaValue)
-                  throw new CommandError(
-                    "unavailable",
-                    "Exact submitted commit is not confirmed on the Ticket branch",
-                  );
-                return true;
-              },
-            },
-          );
-        } catch (cause) {
-          const msg = cause instanceof Error ? cause.message : "";
-          if (KNOWN_REJECTIONS.has(msg)) throw new CommandError("conflict", msg);
-          throw cause;
-        }
-      };
       const task = (async () => {
         const input = workspaceSubmissionInput.parse(raw);
         return queue.run(input.workspaceID, async () => {
-          const existing = completedSubmissions.get(input.requestID);
-          if (existing) {
-            if (existing.workspaceID !== input.workspaceID || existing.submittedBy !== userID)
+          const saved = await database.db.transaction(async (tx) => {
+            await workspaceWriteAuthorityIn(tx, input.workspaceID, userID);
+            const [row] = await tx
+              .select({
+                workspaceID: workspace.id,
+                ticketID: ticket.id,
+                repositoryURL: project.repositoryUrl,
+                nativeIntent: workspace.spec,
+                branch: ticket.branchName,
+                deliveryState: ticket.deliveryState,
+                authorName: authUser.name,
+                authorEmail: authUser.email,
+              })
+              .from(workspace)
+              .innerJoin(ticket, eq(ticket.id, workspace.ticketId))
+              .innerJoin(project, eq(project.id, workspace.projectId))
+              .innerJoin(authUser, eq(authUser.id, userID))
+              .where(
+                and(
+                  eq(workspace.id, input.workspaceID),
+                  eq(workspace.kind, "ticket"),
+                  eq(workspace.state, "ready"),
+                  isNull(ticket.trashedAt),
+                  isNotNull(ticket.branchName),
+                ),
+              );
+            if (!row?.branch || !hub.connected(row.workspaceID))
               throw new CommandError(
                 "conflict",
-                "Submission request ID belongs to a different workspace or user",
+                "Start the selected Ticket Workspace before submitting saved source",
               );
-            await database.db.transaction((tx) =>
-              workspaceAuthorityIn(tx, existing.workspaceID, userID),
+            if (row.deliveryState === "delivered" || activeRuns.byTicket(row.ticketID))
+              throw new CommandError("conflict", "Shared submission authority changed");
+            return { ...row, branch: row.branch };
+          });
+
+          const repository = forgeRepositoryFromURL(saved.repositoryURL);
+          let commitSHA: string;
+          try {
+            commitSHA = await prepareAndPushChangeCommit(
+              (attemptID, op) => hub.parentOperation(attemptID, op),
+              {
+                attemptID: saved.workspaceID,
+                operationId: input.requestID,
+                prepareAction: "git-prepare-commit",
+                expectedPrepareSha: input.expectedHead,
+                expectedPushSha: input.expectedRemoteHead,
+                commitMessage: input.message,
+                authorName: saved.authorName,
+                authorEmail: saved.authorEmail,
+                branch: saved.branch,
+                repositoryURL: saved.repositoryURL,
+                binding: saved.nativeIntent,
+                unconfirmedPushError:
+                  "Exact submitted commit is not confirmed on the Ticket branch",
+                beforePush: async (shaValue) => {
+                  const remoteHead = (await forge.getBranch(repository, saved.branch))?.headSha;
+                  if (remoteHead === shaValue) return "already-pushed";
+                  if (remoteHead !== input.expectedRemoteHead)
+                    throw new CommandError(
+                      "conflict",
+                      "Ticket branch changed outside this submission. Nothing was force-pushed.",
+                    );
+                  await writing.protect(saved.ticketID, [credentials.username]);
+                  return "push";
+                },
+              },
             );
-            return existing;
+          } catch (cause) {
+            const msg = cause instanceof Error ? cause.message : "";
+            if (KNOWN_REJECTIONS.has(msg)) throw new CommandError("conflict", msg);
+            throw cause;
           }
-          const saved = await database.db.transaction((tx) =>
-            loadAuthorizedScopeIn(tx, userID, input.workspaceID),
-          );
-          const commitSHA = await pushCandidate(saved, input);
+
           await database.db.transaction(async (tx) => {
             await tx
               .update(ticket)
@@ -185,18 +129,16 @@ export function createWorkspaceSubmission(
               .where(eq(ticket.id, saved.ticketID));
             await notifyChangeById(tx, saved.ticketID);
           });
-          const receipt: SubmissionReceipt = {
+          for (const l of committedListeners) l(saved.ticketID);
+          return {
             requestID: input.requestID,
             workspaceID: input.workspaceID,
-            changeID: saved.changeID,
-            attemptID: saved.attemptID,
-            state: "succeeded",
+            changeID: saved.ticketID,
+            attemptID: saved.workspaceID,
+            state: "succeeded" as const,
             commitSHA,
             submittedBy: userID,
           };
-          rememberReceipt(receipt);
-          for (const l of committedListeners) l(saved.changeID);
-          return receipt;
         });
       })();
       pending.add(task);

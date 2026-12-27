@@ -1,12 +1,10 @@
 import type { JSX } from "@solidjs/web";
 import { createSignal, For, Show } from "solid-js";
 import { checkPasswordChange, passwordChangeMessage, passwordPolicy } from "#domain/identity";
-import type { UserSSHKeyView } from "#domain/workspace";
 import {
   isLocalePreference,
   localePreference,
   setLocalePreference,
-  type TranslationKey,
   t,
 } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
@@ -25,53 +23,49 @@ import { rpc } from "../rpc/client";
 import { FormBar, ListBody, ProfileSettings, type UserProfileSnapshot } from "./profile-settings";
 
 const FIELD_CLS = "gap-1 text-xs font-medium text-ink";
-const PW_FIELDS = [
-  [
-    "password-current",
-    "currentPassword",
-    "settingsCore.passwordCurrentLabel",
-    "current-password",
-    false,
-  ],
-  ["password-newPassword", "newPassword", "settingsCore.passwordNewLabel", "new-password", true],
-  [
-    "password-confirmPassword",
-    "confirmPassword",
-    "settingsCore.passwordConfirmLabel",
-    "new-password",
-    true,
-  ],
-] as const;
 
-type CredSpec<T extends { id: string }> = {
-  copy: readonly [TranslationKey, TranslationKey, TranslationKey, TranslationKey];
-  submitKey: readonly [idle: TranslationKey, busy: TranslationKey];
-  errors: readonly [TranslationKey, TranslationKey, TranslationKey];
+function CredentialCard<T extends { id: string }>(props: {
+  userKey: string;
+  text: {
+    title: string;
+    desc: string;
+    add: string;
+    empty: string;
+    submit: string;
+    busy: string;
+    loadErr: string;
+    saveErr: string;
+    rmErr: string;
+  };
   canSubmit: () => boolean;
   load: (signal?: AbortSignal) => Promise<T[]>;
-  create: () => Promise<T>;
-  remove: (id: string) => Promise<unknown>;
-  reset: () => void;
+  onCreate: () => Promise<T>;
+  onRemove: (id: string) => Promise<unknown>;
+  onReset: () => void;
   banner?: () => JSX.Element;
   fields: (busy: () => boolean) => JSX.Element;
   summary: (item: () => T) => JSX.Element;
-};
-
-function CredentialCard<T extends { id: string }>(props: { userKey: string; spec: CredSpec<T> }) {
+}) {
   const [adding, setAdding] = createSignal(false);
   const action = createSettingsAction();
   const query = createAsyncRead<T[], string>({
     scope: () => props.userKey,
-    fetch: (_s, signal) => props.spec.load(signal),
-    fallbackError: t(props.spec.errors[0]),
+    fetch: (_s, signal) => props.load(signal),
+    fallbackError: props.text.loadErr,
   });
   const items = () => query.data() ?? [];
   const error = () => action.error() || query.error();
 
+  const cancel = () => {
+    setAdding(false);
+    props.onReset();
+    action.reset();
+  };
+
   return (
     <SettingsCard
-      title={t(props.spec.copy[0])}
-      description={t(props.spec.copy[1])}
+      title={props.text.title}
+      description={props.text.desc}
       actions={
         <Show when={!adding()}>
           <Button
@@ -83,7 +77,7 @@ function CredentialCard<T extends { id: string }>(props: { userKey: string; spec
               setAdding(true);
             }}
           >
-            {t(props.spec.copy[2])}
+            {props.text.add}
           </Button>
         </Show>
       }
@@ -99,33 +93,29 @@ function CredentialCard<T extends { id: string }>(props: { userKey: string; spec
             </Show>
           </div>
         </Show>
-        {props.spec.banner?.()}
+        {props.banner?.()}
         <Show when={adding()}>
           <form
             class="grid gap-3 rounded-sm border border-line-subtle bg-subpane p-3.5"
             onSubmit={(e) => {
               e.preventDefault();
-              if (!props.spec.canSubmit()) return;
+              if (!props.canSubmit()) return;
               void action.run(
                 async () => {
-                  query.mutate([await props.spec.create(), ...items()]);
-                  props.spec.reset();
+                  query.mutate([await props.onCreate(), ...items()]);
+                  props.onReset();
                   setAdding(false);
                 },
-                { fallbackError: t(props.spec.errors[1]) },
+                { fallbackError: props.text.saveErr },
               );
             }}
           >
-            {props.spec.fields(action.busy)}
+            {props.fields(action.busy)}
             <FormBar
               busy={action.busy()}
-              canSubmit={props.spec.canSubmit()}
-              label={t(action.busy() ? props.spec.submitKey[1] : props.spec.submitKey[0])}
-              onCancel={() => {
-                setAdding(false);
-                props.spec.reset();
-                action.reset();
-              }}
+              canSubmit={props.canSubmit()}
+              label={action.busy() ? props.text.busy : props.text.submit}
+              onCancel={cancel}
             />
           </form>
         </Show>
@@ -134,12 +124,12 @@ function CredentialCard<T extends { id: string }>(props: { userKey: string; spec
           count={items().length}
           rows={2}
           showEmpty={query.data() !== undefined}
-          emptyText={t(props.spec.copy[3])}
+          emptyText={props.text.empty}
         >
           <For each={items()} keyed={(item) => item.id}>
             {(item) => (
               <li class="flex flex-wrap items-center justify-between gap-2 px-2 py-2.5 transition-colors hover:bg-row-hover">
-                {props.spec.summary(item)}
+                {props.summary(item)}
                 <Button
                   variant="quiet"
                   class="text-xs"
@@ -147,10 +137,10 @@ function CredentialCard<T extends { id: string }>(props: { userKey: string; spec
                   onClick={() =>
                     void action.run(
                       async () => {
-                        await props.spec.remove(item().id);
-                        query.mutate(items().filter((entry) => entry.id !== item().id));
+                        await props.onRemove(item().id);
+                        query.mutate(items().filter((e) => e.id !== item().id));
                       },
-                      { fallbackError: t(props.spec.errors[2]) },
+                      { fallbackError: props.text.rmErr },
                     )
                   }
                 >
@@ -165,31 +155,66 @@ function CredentialCard<T extends { id: string }>(props: { userKey: string; spec
   );
 }
 
+const PwInput = (p: {
+  id: string;
+  name: string;
+  label: string;
+  ac: string;
+  bounded?: boolean;
+  busy: boolean;
+}) => (
+  <SettingsField for={p.id} label={p.label}>
+    <Input
+      id={p.id}
+      name={p.name}
+      type="password"
+      autocomplete={p.ac}
+      required
+      minlength={p.bounded ? passwordPolicy.minLength : undefined}
+      maxlength={p.bounded ? passwordPolicy.maxLength : 1024}
+      disabled={p.busy}
+    />
+  </SettingsField>
+);
+
 function PasswordChange() {
   const [open, setOpen] = createSignal(false);
   const save = createSettingsAction({ fallbackError: t("settingsCore.passwordChangeFailed") });
-  const policyVars = { min: passwordPolicy.minLength, max: passwordPolicy.maxLength };
+  const vars = { min: passwordPolicy.minLength, max: passwordPolicy.maxLength };
   const title = () => t("settingsCore.passwordChangeTitle");
-  const pw = ([id, name, labelKey, ac, bounded]: (typeof PW_FIELDS)[number]) => (
-    <SettingsField for={id} label={t(labelKey)}>
-      <Input
-        id={id}
-        name={name}
-        type="password"
-        autocomplete={ac}
-        required
-        minlength={bounded ? passwordPolicy.minLength : undefined}
-        maxlength={bounded ? passwordPolicy.maxLength : 1024}
-        disabled={save.busy()}
-      />
-    </SettingsField>
-  );
+
+  const submit = (e: SubmitEvent) => {
+    e.preventDefault();
+    if (save.busy()) return;
+    const form = e.currentTarget as HTMLFormElement;
+    const fd = new FormData(form);
+    const input = {
+      currentPassword: String(fd.get("currentPassword") ?? ""),
+      newPassword: String(fd.get("newPassword") ?? ""),
+      confirmPassword: String(fd.get("confirmPassword") ?? ""),
+    };
+    const refusal = checkPasswordChange(input);
+    if (refusal) return save.setError(passwordChangeMessage(refusal));
+    void save.run(
+      async () => {
+        await rpc.changeOwnPassword(input);
+        if (save.disposed()) return;
+        form.reset();
+        setOpen(false);
+      },
+      {
+        notice: t("settingsCore.passwordChangeDone"),
+        onError: () =>
+          form.querySelector<HTMLInputElement>('input[name="currentPassword"]')?.select(),
+      },
+    );
+  };
 
   return (
     <SettingsCard
       ariaLabel={title()}
       title={title()}
-      description={t("settingsCore.passwordChangeHint", policyVars)}
+      description={t("settingsCore.passwordChangeHint", vars)}
       actions={
         <Show when={!open()}>
           <Button
@@ -211,39 +236,35 @@ function PasswordChange() {
           class="access-password-form grid gap-3! min-w-0 rounded-sm border border-line-subtle bg-subpane p-4"
           aria-label={title()}
           novalidate
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (save.busy()) return;
-            const form = e.currentTarget;
-            const fd = new FormData(form);
-            const input = {
-              currentPassword: String(fd.get("currentPassword") ?? ""),
-              newPassword: String(fd.get("newPassword") ?? ""),
-              confirmPassword: String(fd.get("confirmPassword") ?? ""),
-            };
-            const refusal = checkPasswordChange(input);
-            if (refusal) return save.setError(passwordChangeMessage(refusal));
-            void save.run(
-              async () => {
-                await rpc.changeOwnPassword(input);
-                if (save.disposed()) return;
-                form.reset();
-                setOpen(false);
-              },
-              {
-                notice: t("settingsCore.passwordChangeDone"),
-                onError: () =>
-                  form.querySelector<HTMLInputElement>('input[name="currentPassword"]')?.select(),
-              },
-            );
-          }}
+          onSubmit={submit}
         >
           <p class="m-0 text-xs text-ink-muted">
-            {t("settingsCore.passwordChangeDialogSubtitle", policyVars)}
+            {t("settingsCore.passwordChangeDialogSubtitle", vars)}
           </p>
-          {pw(PW_FIELDS[0])}
+          <PwInput
+            id="password-current"
+            name="currentPassword"
+            label={t("settingsCore.passwordCurrentLabel")}
+            ac="current-password"
+            busy={save.busy()}
+          />
           <div class="grid grid-cols-2 gap-3 max-[640px]:grid-cols-1">
-            {PW_FIELDS.slice(1).map(pw)}
+            <PwInput
+              id="password-newPassword"
+              name="newPassword"
+              label={t("settingsCore.passwordNewLabel")}
+              ac="new-password"
+              bounded
+              busy={save.busy()}
+            />
+            <PwInput
+              id="password-confirmPassword"
+              name="confirmPassword"
+              label={t("settingsCore.passwordConfirmLabel")}
+              ac="new-password"
+              bounded
+              busy={save.busy()}
+            />
           </div>
           <Show when={save.error()}>
             <p role="alert" class="mt-1 mb-0 mx-0 text-danger text-sm">
@@ -298,137 +319,6 @@ export function SecuritySettings(props: {
       { fallbackError },
     );
 
-  const sshSpec: CredSpec<UserSSHKeyView> = {
-    copy: [
-      "settingsCore.sshKeysTitle",
-      "settingsCore.sshKeysDescription",
-      "settingsCore.sshKeysAddToggle",
-      "settingsCore.sshKeysEmpty",
-    ],
-    submitKey: ["settingsCore.sshKeysAddAction", "settingsCore.sshKeysAdding"],
-    errors: [
-      "settingsCore.sshKeysLoadFailed",
-      "settingsCore.sshKeysSaveFailed",
-      "settingsCore.sshKeysRemoveFailed",
-    ],
-    canSubmit: () => Boolean(sshPublicKey().trim()),
-    load: (signal) => rpc.listSSHKeys(undefined, signal),
-    create: () =>
-      rpc.addSSHKey({ title: sshTitle().trim() || undefined, publicKey: sshPublicKey().trim() }),
-    remove: (id) => rpc.removeSSHKey(id),
-    reset: () => {
-      setSshTitle("");
-      setSshPublicKey("");
-    },
-    fields: (busy) => (
-      <>
-        <SettingsField
-          for="ssh-key-title"
-          label={t("settingsCore.sshKeysTitleLabel")}
-          class={FIELD_CLS}
-        >
-          <Input
-            id="ssh-key-title"
-            type="text"
-            maxlength={80}
-            value={sshTitle()}
-            placeholder={t("settingsCore.sshKeysTitlePlaceholder")}
-            disabled={busy()}
-            onValueChange={setSshTitle}
-          />
-        </SettingsField>
-        <SettingsField
-          for="ssh-key-public"
-          label={t("settingsCore.sshKeysPublicKeyLabel")}
-          class={FIELD_CLS}
-        >
-          <Textarea
-            id="ssh-key-public"
-            rows={3}
-            required
-            value={sshPublicKey()}
-            placeholder={t("settingsCore.sshKeysPublicKeyPlaceholder")}
-            disabled={busy()}
-            class="font-mono text-xs"
-            onValueChange={setSshPublicKey}
-          />
-        </SettingsField>
-      </>
-    ),
-    summary: (item) => (
-      <div class="grid min-w-0 gap-0.5">
-        <div class="flex items-center gap-2">
-          <span class="truncate text-sm font-medium text-ink">{item().title}</span>
-          <span class="rounded bg-metadata px-1.5 py-0.5 font-mono text-[11px] text-ink-muted">
-            {item().keyType}
-          </span>
-        </div>
-        <code class="truncate font-mono text-xs text-ink-muted">{item().fingerprint}</code>
-      </div>
-    ),
-  };
-
-  const patSpec: CredSpec<Awaited<ReturnType<typeof rpc.listAccessTokens>>[number]> = {
-    copy: [
-      "settingsCore.patTitle",
-      "settingsCore.patDescription",
-      "settingsCore.patAddToggle",
-      "settingsCore.patEmpty",
-    ],
-    submitKey: ["settingsCore.patCreateBtn", "common.saving"],
-    errors: [
-      "settingsCore.patLoadFailed",
-      "settingsCore.patActionFailed",
-      "settingsCore.patActionFailed",
-    ],
-    canSubmit: () => Boolean(patName().trim()),
-    load: (signal) => rpc.listAccessTokens(undefined, signal),
-    create: async () => {
-      const { token, ...summary } = await rpc.createAccessToken({ name: patName().trim() });
-      setCreatedToken(token);
-      return summary;
-    },
-    remove: (id) => rpc.revokeAccessToken(id),
-    reset: () => setPatName(""),
-    banner: () => (
-      <Show when={createdToken()}>
-        {(raw) => (
-          <div class="grid gap-2 rounded-md border border-line-subtle bg-metadata/40 p-3 text-xs">
-            <p class="m-0 font-medium text-ink">{t("settingsCore.patCreatedOnce")}</p>
-            <code class="break-all rounded-xs bg-code px-2 py-1 font-mono text-[11px] text-ink">
-              {raw()}
-            </code>
-            <div class="flex justify-end">
-              <Button variant="quiet" size="md" onClick={() => setCreatedToken(null)}>
-                {t("common.done")}
-              </Button>
-            </div>
-          </div>
-        )}
-      </Show>
-    ),
-    fields: (busy) => (
-      <SettingsField for="pat-name" label={t("settingsCore.patNameLabel")} class={FIELD_CLS}>
-        <Input
-          id="pat-name"
-          type="text"
-          maxlength={120}
-          required
-          value={patName()}
-          placeholder={t("settingsCore.patNamePlaceholder")}
-          disabled={busy()}
-          onValueChange={setPatName}
-        />
-      </SettingsField>
-    ),
-    summary: (item) => (
-      <div class="grid gap-0.5 text-xs">
-        <span class="font-medium text-ink">{item().name}</span>
-        <code class="font-mono text-[11px] text-ink-muted">{item().prefix}…</code>
-      </div>
-    ),
-  };
-
   return (
     <section
       class="model-settings-body grid gap-5"
@@ -479,8 +369,139 @@ export function SecuritySettings(props: {
         <Show when={overview.data()?.canChangePassword}>
           <PasswordChange />
         </Show>
-        <CredentialCard userKey={userKey()} spec={sshSpec} />
-        <CredentialCard userKey={userKey()} spec={patSpec} />
+        <CredentialCard
+          userKey={userKey()}
+          text={{
+            title: t("settingsCore.sshKeysTitle"),
+            desc: t("settingsCore.sshKeysDescription"),
+            add: t("settingsCore.sshKeysAddToggle"),
+            empty: t("settingsCore.sshKeysEmpty"),
+            submit: t("settingsCore.sshKeysAddAction"),
+            busy: t("settingsCore.sshKeysAdding"),
+            loadErr: t("settingsCore.sshKeysLoadFailed"),
+            saveErr: t("settingsCore.sshKeysSaveFailed"),
+            rmErr: t("settingsCore.sshKeysRemoveFailed"),
+          }}
+          canSubmit={() => Boolean(sshPublicKey().trim())}
+          load={(signal) => rpc.listSSHKeys(undefined, signal)}
+          onCreate={() =>
+            rpc.addSSHKey({
+              title: sshTitle().trim() || undefined,
+              publicKey: sshPublicKey().trim(),
+            })
+          }
+          onRemove={(id) => rpc.removeSSHKey(id)}
+          onReset={() => {
+            setSshTitle("");
+            setSshPublicKey("");
+          }}
+          fields={(busy) => (
+            <>
+              <SettingsField
+                for="ssh-key-title"
+                label={t("settingsCore.sshKeysTitleLabel")}
+                class={FIELD_CLS}
+              >
+                <Input
+                  id="ssh-key-title"
+                  type="text"
+                  maxlength={80}
+                  value={sshTitle()}
+                  placeholder={t("settingsCore.sshKeysTitlePlaceholder")}
+                  disabled={busy()}
+                  onValueChange={setSshTitle}
+                />
+              </SettingsField>
+              <SettingsField
+                for="ssh-key-public"
+                label={t("settingsCore.sshKeysPublicKeyLabel")}
+                class={FIELD_CLS}
+              >
+                <Textarea
+                  id="ssh-key-public"
+                  rows={3}
+                  required
+                  value={sshPublicKey()}
+                  placeholder={t("settingsCore.sshKeysPublicKeyPlaceholder")}
+                  disabled={busy()}
+                  class="font-mono text-xs"
+                  onValueChange={setSshPublicKey}
+                />
+              </SettingsField>
+            </>
+          )}
+          summary={(item) => (
+            <div class="grid min-w-0 gap-0.5">
+              <div class="flex items-center gap-2">
+                <span class="truncate text-sm font-medium text-ink">{item().title}</span>
+                <span class="rounded bg-metadata px-1.5 py-0.5 font-mono text-[11px] text-ink-muted">
+                  {item().keyType}
+                </span>
+              </div>
+              <code class="truncate font-mono text-xs text-ink-muted">{item().fingerprint}</code>
+            </div>
+          )}
+        />
+        <CredentialCard
+          userKey={userKey()}
+          text={{
+            title: t("settingsCore.patTitle"),
+            desc: t("settingsCore.patDescription"),
+            add: t("settingsCore.patAddToggle"),
+            empty: t("settingsCore.patEmpty"),
+            submit: t("settingsCore.patCreateBtn"),
+            busy: t("common.saving"),
+            loadErr: t("settingsCore.patLoadFailed"),
+            saveErr: t("settingsCore.patActionFailed"),
+            rmErr: t("settingsCore.patActionFailed"),
+          }}
+          canSubmit={() => Boolean(patName().trim())}
+          load={(signal) => rpc.listAccessTokens(undefined, signal)}
+          onCreate={async () => {
+            const { token, ...summary } = await rpc.createAccessToken({ name: patName().trim() });
+            setCreatedToken(token);
+            return summary;
+          }}
+          onRemove={(id) => rpc.revokeAccessToken(id)}
+          onReset={() => setPatName("")}
+          banner={() => (
+            <Show when={createdToken()}>
+              {(raw) => (
+                <div class="grid gap-2 rounded-md border border-line-subtle bg-metadata/40 p-3 text-xs">
+                  <p class="m-0 font-medium text-ink">{t("settingsCore.patCreatedOnce")}</p>
+                  <code class="break-all rounded-xs bg-code px-2 py-1 font-mono text-[11px] text-ink">
+                    {raw()}
+                  </code>
+                  <div class="flex justify-end">
+                    <Button variant="quiet" size="md" onClick={() => setCreatedToken(null)}>
+                      {t("common.done")}
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </Show>
+          )}
+          fields={(busy) => (
+            <SettingsField for="pat-name" label={t("settingsCore.patNameLabel")} class={FIELD_CLS}>
+              <Input
+                id="pat-name"
+                type="text"
+                maxlength={120}
+                required
+                value={patName()}
+                placeholder={t("settingsCore.patNamePlaceholder")}
+                disabled={busy()}
+                onValueChange={setPatName}
+              />
+            </SettingsField>
+          )}
+          summary={(item) => (
+            <div class="grid gap-0.5 text-xs">
+              <span class="font-medium text-ink">{item().name}</span>
+              <code class="font-mono text-[11px] text-ink-muted">{item().prefix}…</code>
+            </div>
+          )}
+        />
         <SettingsCard
           title={t("settingsCore.securitySessionsTitle")}
           description={t("settingsCore.securitySessionsDescription")}

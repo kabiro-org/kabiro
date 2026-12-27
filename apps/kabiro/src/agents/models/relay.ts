@@ -17,6 +17,16 @@ import { isRecord } from "./inference-contracts";
 import { providerAuthHeaders } from "./native";
 
 const GOOGLE_RELAY_SUFFIX = /^models\/([A-Za-z0-9._-]+):(streamGenerateContent|generateContent)$/;
+const MAX_TAP_BUFFER = 131_072;
+const ROLLING_TAIL = 16_384;
+
+type RelayTarget = {
+  modelConnection: ModelConnectionReference | null;
+  rewriteModelId?: string | null | undefined;
+  rewriteReasoning?: "low" | "medium" | "high" | null | undefined;
+  modelLabel?: string | undefined;
+  usageOperationId?: string | undefined;
+};
 
 function safeProviderError(raw: string, status: number, label?: string): string {
   if (status === 429) return "Model provider rate limit reached";
@@ -80,9 +90,6 @@ async function readModelRequest(request: Request) {
   }
 }
 
-const MAX_TAP_BUFFER = 131_072;
-const ROLLING_TAIL = 16_384;
-
 function tapRelayUsage(
   body: ReadableStream<Uint8Array>,
   contentType: string,
@@ -98,9 +105,7 @@ function tapRelayUsage(
     if (next) acc = mergeUsageCounters(acc, next);
   };
   const onLine = (line: string, truncated = false) => {
-    if (!truncated && !line.startsWith("data:")) return;
-    if (!line.includes("usage")) return;
-    consume(truncated ? line : line);
+    if ((truncated || line.startsWith("data:")) && line.includes("usage")) consume(line);
   };
   return body.pipeThrough(
     new TransformStream<Uint8Array, Uint8Array>({
@@ -160,52 +165,89 @@ function applyRelayPayloadOverrides(
   }
   if (opts.reasoning) {
     if (opts.suffix.endsWith("responses")) {
-      const prev =
-        next["reasoning"] && typeof next["reasoning"] === "object"
-          ? (next["reasoning"] as Record<string, unknown>)
-          : {};
+      const prev = isRecord(next["reasoning"]) ? next["reasoning"] : {};
       next["reasoning"] = { ...prev, effort: opts.reasoning };
       mutated = true;
     } else if (opts.suffix.endsWith("chat/completions") && "reasoning_effort" in next) {
       next["reasoning_effort"] = opts.reasoning;
       mutated = true;
-    } else if (
-      opts.suffix.endsWith("messages") &&
-      next["thinking"] &&
-      typeof next["thinking"] === "object"
-    ) {
+    } else if (opts.suffix.endsWith("messages") && isRecord(next["thinking"])) {
       const budget = opts.reasoning === "low" ? 4096 : opts.reasoning === "high" ? 24576 : 10240;
-      next["thinking"] = {
-        ...(next["thinking"] as Record<string, unknown>),
-        budget_tokens: budget,
-      };
+      next["thinking"] = { ...next["thinking"], budget_tokens: budget };
       mutated = true;
     }
   }
   return mutated ? new TextEncoder().encode(JSON.stringify(next)) : rawBytes;
 }
 
-async function executeRelay(params: {
-  request: Request;
-  connections: ReturnType<typeof createModelConnections>;
-  fallbackConnection: { baseURL: string | undefined; apiKey: string | undefined };
-  modelConnection: ModelConnectionReference | null;
-  suffix: string;
-  rewriteModelId?: string | null | undefined;
-  rewriteReasoning?: "low" | "medium" | "high" | null | undefined;
-  modelLabel?: string | undefined;
-  onUsage?: ((counters: UsageCounters) => Promise<void>) | undefined;
-}): Promise<Response> {
-  const googleModel = GOOGLE_RELAY_SUFFIX.exec(params.suffix)?.[1] ?? null;
+async function resolveWorkspaceRelayTarget(
+  database: ReturnType<typeof createDatabase>,
+  ws: { id: string; kind: "personal" | "ticket"; ticketId: string | null },
+  attemptID: string,
+): Promise<RelayTarget | Response> {
+  if (ws.kind === "personal") {
+    const [personal] = await database.db
+      .select({
+        id: workspaceCodingSession.id,
+        activePromptId: workspaceCodingSession.activePromptId,
+        modelId: workspaceCodingSession.modelId,
+        codingReasoning: workspaceCodingSession.codingReasoning,
+        modelConnection: workspaceCodingSession.modelConnection,
+      })
+      .from(workspaceCodingSession)
+      .where(
+        and(
+          eq(workspaceCodingSession.workspaceId, ws.id),
+          eq(workspaceCodingSession.state, "working"),
+        ),
+      )
+      .orderBy(desc(workspaceCodingSession.updatedAt))
+      .limit(1);
+    if (!personal) return json({ error: "No active Personal Workspace coding turn" }, 403);
+    const r = personal.codingReasoning;
+    return {
+      modelConnection: personal.modelConnection as ModelConnectionReference | null,
+      rewriteModelId: personal.modelId,
+      rewriteReasoning: r === "low" || r === "medium" || r === "high" ? r : undefined,
+      modelLabel: personal.modelId ?? undefined,
+      usageOperationId: personal.activePromptId
+        ? `personal:${personal.id}:${personal.activePromptId}`
+        : undefined,
+    };
+  }
+  const active =
+    activeRuns
+      .all()
+      .find(
+        (r) =>
+          r.kind !== "plan" &&
+          (r.attemptId === attemptID || (ws.ticketId !== null && r.ticketId === ws.ticketId)),
+      ) ?? null;
+  if (!active) return json({ error: "No active Build authority for model inference" }, 403);
+  return {
+    modelConnection: active.modelConnection ?? null,
+    usageOperationId: `turn:${active.id}`,
+  };
+}
+
+async function executeRelay(
+  database: ReturnType<typeof createDatabase>,
+  connections: ReturnType<typeof createModelConnections>,
+  fallbackConnection: { baseURL: string | undefined; apiKey: string | undefined },
+  request: Request,
+  suffix: string,
+  target: RelayTarget,
+): Promise<Response> {
+  const googleModel = GOOGLE_RELAY_SUFFIX.exec(suffix)?.[1] ?? null;
   const fallbackProvider = (process.env["KABIRO_MODEL_PROVIDER"]?.trim() ||
     "openai") as ModelProvider;
   const [parsed, resolvedOutcome] = await Promise.all([
-    readModelRequest(params.request),
+    readModelRequest(request),
     (async () => {
-      if (!params.modelConnection)
-        return { ...params.fallbackConnection, provider: fallbackProvider };
-      const ref = modelConnectionReference.parse(params.modelConnection);
-      const r = await params.connections.resolve(ref.connectionID);
+      if (!target.modelConnection) return { ...fallbackConnection, provider: fallbackProvider };
+      const r = await connections.resolve(
+        modelConnectionReference.parse(target.modelConnection).connectionID,
+      );
       return { ...r, provider: (r.provider || "openai") as ModelProvider };
     })().then(
       (value) => ({ ok: true as const, value }),
@@ -218,20 +260,19 @@ async function executeRelay(params: {
   if (!resolved.baseURL || !resolved.apiKey)
     return json({ error: "Kabiro model relay is not configured" }, 503);
 
-  const rewriteId = params.rewriteModelId;
   const effectiveSuffix =
-    googleModel && rewriteId && googleModel !== rewriteId
-      ? params.suffix.replace(`models/${googleModel}:`, `models/${rewriteId}:`)
-      : params.suffix;
+    googleModel && target.rewriteModelId && googleModel !== target.rewriteModelId
+      ? suffix.replace(`models/${googleModel}:`, `models/${target.rewriteModelId}:`)
+      : suffix;
   const body = applyRelayPayloadOverrides(parsed.payload.parsed, parsed.payload.bytes, {
     googleModel,
-    rewriteId,
+    rewriteId: target.rewriteModelId,
     suffix: effectiveSuffix,
-    reasoning: params.rewriteReasoning,
+    reasoning: target.rewriteReasoning,
   });
   const querySuffix =
     GOOGLE_RELAY_SUFFIX.test(effectiveSuffix) &&
-    new URL(params.request.url).searchParams.get("alt") === "sse"
+    new URL(request.url).searchParams.get("alt") === "sse"
       ? "?alt=sse"
       : "";
   try {
@@ -244,33 +285,32 @@ async function executeRelay(params: {
           "content-type": "application/json",
         },
         body,
-        signal: params.request.signal,
+        signal: request.signal,
         redirect: "error",
       },
     ).catch(() => null);
     if (!response) return json({ error: "Model provider is unavailable" }, 502);
     if (!response.ok) {
       const errText = await response.text().catch(() => "");
-      if (params.modelLabel)
+      if (target.modelLabel)
         console.error(
-          `[kabiro] Model relay ${response.status} (${effectiveSuffix}, model=${params.modelLabel}): ${errText.slice(0, 300)}`,
+          `[kabiro] Model relay ${response.status} (${effectiveSuffix}, model=${target.modelLabel}): ${errText.slice(0, 300)}`,
         );
       return json(
-        { error: safeProviderError(errText, response.status, params.modelLabel) },
+        { error: safeProviderError(errText, response.status, target.modelLabel) },
         response.status,
       );
     }
     const contentType = response.headers.get("content-type") ?? "application/json";
     const responseBody =
-      response.body && params.onUsage
-        ? tapRelayUsage(response.body, contentType, resolved.provider, params.onUsage)
+      response.body && target.usageOperationId
+        ? tapRelayUsage(response.body, contentType, resolved.provider, (counters) =>
+            recordRelayUsage(database, target.usageOperationId as string, counters),
+          )
         : response.body;
     return new Response(responseBody, {
       status: response.status,
-      headers: {
-        "content-type": contentType,
-        "cache-control": "no-store",
-      },
+      headers: { "content-type": contentType, "cache-control": "no-store" },
     });
   } catch {
     return json({ error: "Model provider is unavailable" }, 502);
@@ -280,56 +320,10 @@ async function executeRelay(params: {
 export function createModelRelay(
   database: ReturnType<typeof createDatabase>,
   secret: string,
-  connection: { baseURL: string | undefined; apiKey: string | undefined } = readModelEnv(),
+  fallbackConnection: { baseURL: string | undefined; apiKey: string | undefined } = readModelEnv(),
   connectionsOverride?: ReturnType<typeof createModelConnections>,
 ) {
   const connections = connectionsOverride ?? createDefaultModelConnections(database);
-  const usageHandler = (operationID: string) => (counters: UsageCounters) =>
-    recordRelayUsage(database, operationID, counters);
-  const relayPersonal = async (
-    workspaceID: string,
-    shared: {
-      request: Request;
-      connections: ReturnType<typeof createModelConnections>;
-      fallbackConnection: { baseURL: string | undefined; apiKey: string | undefined };
-      suffix: string;
-    },
-  ) => {
-    const [personal] = await database.db
-      .select({
-        id: workspaceCodingSession.id,
-        activePromptId: workspaceCodingSession.activePromptId,
-        modelId: workspaceCodingSession.modelId,
-        codingReasoning: workspaceCodingSession.codingReasoning,
-        modelConnection: workspaceCodingSession.modelConnection,
-      })
-      .from(workspaceCodingSession)
-      .where(
-        and(
-          eq(workspaceCodingSession.workspaceId, workspaceID),
-          eq(workspaceCodingSession.state, "working"),
-        ),
-      )
-      .orderBy(desc(workspaceCodingSession.updatedAt))
-      .limit(1);
-    if (!personal) return json({ error: "No active Personal Workspace coding turn" }, 403);
-    const reasoning =
-      personal.codingReasoning === "low" ||
-      personal.codingReasoning === "medium" ||
-      personal.codingReasoning === "high"
-        ? personal.codingReasoning
-        : undefined;
-    return executeRelay({
-      ...shared,
-      modelConnection: personal.modelConnection as ModelConnectionReference | null,
-      rewriteModelId: personal.modelId,
-      rewriteReasoning: reasoning,
-      modelLabel: personal.modelId ?? undefined,
-      ...(personal.activePromptId
-        ? { onUsage: usageHandler(`personal:${personal.id}:${personal.activePromptId}`) }
-        : {}),
-    });
-  };
   return async (request: Request, attemptID: string, suffix: string) => {
     if (request.headers.has("origin"))
       return json({ error: "Browser-origin model relay requests are not permitted" }, 403);
@@ -341,11 +335,7 @@ export function createModelRelay(
       return new Response("Not found", { status: 404 });
 
     const [ws] = await database.db
-      .select({
-        id: workspace.id,
-        kind: workspace.kind,
-        ticketId: workspace.ticketId,
-      })
+      .select({ id: workspace.id, kind: workspace.kind, ticketId: workspace.ticketId })
       .from(workspace)
       .where(and(eq(workspace.id, attemptID), eq(workspace.state, "ready")));
     const token = ws ? runtimeModelToken(secret, attemptID, 1) : "";
@@ -357,22 +347,13 @@ export function createModelRelay(
     )
       return new Response("Unauthorized", { status: 401 });
 
-    const shared = { request, connections, fallbackConnection: connection, suffix };
-    if (ws.kind === "personal") return relayPersonal(ws.id, shared);
-
-    const active =
-      activeRuns
-        .all()
-        .find(
-          (r) =>
-            r.kind !== "plan" &&
-            (r.attemptId === attemptID || (ws.ticketId !== null && r.ticketId === ws.ticketId)),
-        ) ?? null;
-    if (!active) return json({ error: "No active Build authority for model inference" }, 403);
-    return executeRelay({
-      ...shared,
-      modelConnection: active.modelConnection ?? null,
-      onUsage: usageHandler(`turn:${active.id}`),
-    });
+    const target = await resolveWorkspaceRelayTarget(
+      database,
+      { id: ws.id, kind: ws.kind, ticketId: ws.ticketId },
+      attemptID,
+    );
+    return target instanceof Response
+      ? target
+      : executeRelay(database, connections, fallbackConnection, request, suffix, target);
   };
 }

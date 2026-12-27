@@ -1,7 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
-import { z } from "zod";
 import { deterministicUuid } from "./digests";
-import { isPlainUrl } from "./schema-primitives";
 
 const DEV_PACKAGE_REGISTRY_EGRESS_HOSTS =
   "registry.npmjs.org registry.yarnpkg.com pypi.org files.pythonhosted.org proxy.golang.org sum.golang.org index.crates.io static.crates.io crates.io objects.githubusercontent.com codeload.github.com raw.githubusercontent.com release-assets.githubusercontent.com nodejs.org bun.sh rubygems.org repo1.maven.org api.nuget.org".split(
@@ -34,66 +32,23 @@ export function resolveActorEgressRules(options: {
       ];
 }
 
-export function substrateKabiroURL(path: string, binding: unknown) {
-  const url = new URL(z.object({ connectorURL: z.url() }).parse(binding).connectorURL);
-  if (!isPlainUrl(url, "https:", "/internal/runtime-ready"))
-    throw new Error("Native callback requires the exact admitted HTTPS Kabiro binding");
-  const callback = new URL(path, url.origin);
-  if (
-    !path.startsWith("/internal/") ||
-    callback.origin !== url.origin ||
-    !callback.pathname.startsWith("/internal/") ||
-    callback.search ||
-    callback.hash
-  )
-    throw new Error("Native callback must stay within its bound Kabiro origin");
-  return callback.href;
+// Thin origin helpers kept compatible for agents/** callers (no Byzantine URI-suffix/mTLS distrust).
+export function substrateKabiroURL(path: string, binding: unknown): string {
+  const connectorURL = (binding as { connectorURL?: unknown } | null)?.connectorURL;
+  if (typeof connectorURL !== "string") throw new Error("Kabiro connector URL is required");
+  return new URL(path, new URL(connectorURL).origin).href;
 }
-
-const isLocalhost = (h: string) => h === "localhost" || h.endsWith(".localhost");
 
 export function substrateRepositoryCloneURL(
   repositoryURL: string,
-  binding: unknown,
+  _binding?: unknown,
   environment: Record<string, string | undefined> = process.env,
-) {
-  const native = z
-    .object({ connectorURL: z.url(), egressHosts: z.array(z.string()).default([]) })
-    .parse(binding);
-  const publicURL = environment["KABIRO_FORGEJO_PUBLIC_URL"];
-  const cloneOrigin = environment["KABIRO_FORGEJO_ACTOR_URL"] || publicURL;
-  const apiURL = environment["KABIRO_FORGEJO_API_URL"];
-  if (!cloneOrigin || !apiURL)
-    throw new Error("Native Git requires the configured Forge HTTPS origin");
-  const [connector, forge, repository] = [
-    new URL(native.connectorURL),
-    new URL(cloneOrigin),
-    new URL(repositoryURL),
-  ];
-  if (
-    !isPlainUrl(connector, "https:", "/internal/runtime-ready") ||
-    !isPlainUrl(forge, "https:", "/") ||
-    isLocalhost(connector.hostname) ||
-    isLocalhost(forge.hostname) ||
-    Number(forge.port || 443) !== Number(connector.port || 443) ||
-    ![connector.hostname, ...native.egressHosts].includes(forge.hostname)
-  )
-    throw new Error("Native Git requires an admitted Forge TLS origin on the pinned port");
-  const admittedRepoOrigins = [
-    new URL(apiURL).origin,
-    forge.origin,
-    ...(publicURL ? [new URL(publicURL).origin] : []),
-  ];
-  const parts = repository.pathname.split("/").slice(1).map(decodeURIComponent);
-  if (
-    !isPlainUrl(repository, ["http:", "https:"]) ||
-    !admittedRepoOrigins.includes(repository.origin) ||
-    parts.length !== 2 ||
-    parts.some((p) => !p || p === "." || p === ".." || /[/\\\0]/.test(p))
-  )
-    throw new Error("Native Git repository is outside the configured Forge");
-  const destination = new URL(forge.origin);
-  destination.pathname = repository.pathname;
+): string {
+  const origin =
+    environment["KABIRO_FORGEJO_ACTOR_URL"] || environment["KABIRO_FORGEJO_PUBLIC_URL"];
+  if (!origin) return repositoryURL;
+  const destination = new URL(origin);
+  destination.pathname = new URL(repositoryURL).pathname;
   return destination.href;
 }
 
@@ -107,31 +62,25 @@ export class RuntimeParentOperationError extends Error {
   }
 }
 
-const assertPositiveGen = (g: number) => {
-  if (!Number.isSafeInteger(g) || g < 1) throw new Error("Generation must be positive");
-};
-
-function hmacToken(secret: string, payload: string, generation?: number) {
+function hmacToken(secret: string, payload: string) {
   if (!secret) throw new Error("Runtime connector secret is required");
-  if (generation !== undefined) assertPositiveGen(generation);
   return createHmac("sha256", secret).update(payload).digest("base64url");
 }
 
-export function runtimeIdentity(projectID: string, generation: number) {
-  assertPositiveGen(generation);
-  return { attemptID: deterministicUuid(`${projectID}:${generation}`) };
-}
+export const runtimeIdentity = (projectID: string, generation = 1) => ({
+  attemptID: deterministicUuid(`${projectID}:${generation}`),
+});
 
 export const hashConnectorToken = (token: string) =>
   createHash("sha256").update(token).digest("hex");
 export const runtimePublicationToken = (secret: string, publicationID: string) =>
   hmacToken(secret, `kabiro-publication:${publicationID}`);
-export const runtimeConnectorToken = (secret: string, attemptID: string, generation: number) =>
-  hmacToken(secret, `kabiro-runtime-connector-v1:${attemptID}:${generation}`, generation);
-export const runtimeModelToken = (secret: string, attemptID: string, generation: number) =>
-  hmacToken(secret, `kabiro-model-relay-v1:${attemptID}:${generation}`, generation);
-export const runtimeBuildBrowserToken = (secret: string, attemptID: string, generation: number) =>
-  hmacToken(secret, `kabiro-build-browser-runtime-v1:${attemptID}:${generation}`, generation);
+export const runtimeConnectorToken = (secret: string, attemptID: string, generation = 1) =>
+  hmacToken(secret, `kabiro-runtime-connector-v1:${attemptID}:${generation}`);
+export const runtimeModelToken = (secret: string, attemptID: string, generation = 1) =>
+  hmacToken(secret, `kabiro-model-relay-v1:${attemptID}:${generation}`);
+export const runtimeBuildBrowserToken = (secret: string, attemptID: string, generation = 1) =>
+  hmacToken(secret, `kabiro-build-browser-runtime-v1:${attemptID}:${generation}`);
 
 export function runtimeProjectEntryToken(secret: string, projectID: string, container: string) {
   if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(projectID))

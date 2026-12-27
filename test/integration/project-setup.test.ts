@@ -10,7 +10,6 @@ import { kabiroForgeSource } from "../../apps/kabiro/src/planning/knowledge/forg
 import { createProjectIn } from "../../apps/kabiro/src/planning/projects/creation";
 import { requireSetupReady } from "../../apps/kabiro/src/platform/access/authority";
 import { createProjectSetupController } from "../../apps/kabiro/src/platform/setup/controller";
-import { createSetupInspection } from "../../apps/kabiro/src/platform/setup/inspection";
 import { createSetupReadiness } from "../../apps/kabiro/src/platform/setup/readiness";
 import { starterFiles } from "../../apps/kabiro/src/platform/setup/starter";
 import {
@@ -115,8 +114,12 @@ test(
         const forge = createForgejoClient({
           apiURL: "https://forge.test/api/v1/",
           token: "owned-token",
-          fetch: async (input) => {
+          fetch: async (input, init) => {
             const { pathname } = requestUrl(input);
+            if (pathname.includes("/branch_protections"))
+              return init?.method === "GET" ? Response.json([]) : Response.json({});
+            if (/\/repos\/kabiro\/[^/]+$/.test(pathname))
+              return Response.json({ default_branch: "main", empty: false });
             if (pathname.includes("/branches/main"))
               return Response.json({ name: "main", commit: { id: head } });
             if (pathname.includes("/git/trees/"))
@@ -149,25 +152,22 @@ test(
           database: db,
           environments,
           signingKey: "test-signing-secret",
-          protection: async () => {},
-          hook: async () => {},
-          wiki: async () => uid(),
-          preview: async () => uid(),
-        });
-        await readiness.ensureProjectReady(projectID, adminID, false);
-        await expect(requireSetupReady(db.db, projectID)).rejects.toThrow("Confirm this Project");
-        const inspection = createSetupInspection({
-          database: db,
           forge,
           forgeURL: "https://forge.test/api/v1/",
           forgeOwner: "kabiro",
           resolveForgeSource: kabiroForgeSource,
-          ready: (pid, uidVal) => readiness.markConfigurationReady(pid, uidVal),
+          ensureHook: async (pid) => {
+            await db.client`UPDATE kabiro.project SET wiki_hook_state = 'ready' WHERE id = ${pid}`;
+          },
+          generateWiki: async () => ({ id: uid() }),
+          ensurePreview: async () => ({ id: uid() }),
         });
-        expect((await inspection.start(projectID, adminID, uid())).state).toBe("failed");
+        await readiness.ensureProjectReady(projectID, adminID, false);
+        await expect(requireSetupReady(db.db, projectID)).rejects.toThrow("Confirm this Project");
+        expect((await readiness.inspection.start(projectID, adminID)).state).toBe("failed");
         for (const f of await starterFiles(controlledStarterInput)) files.set(f.path, f.content);
         head = sha("c");
-        expect((await inspection.start(projectID, adminID, uid())).state).toBe("complete");
+        expect((await readiness.inspection.start(projectID, adminID)).state).toBe("complete");
         await expect(requireSetupReady(db.db, projectID)).resolves.toBeUndefined();
 
         // 3. Environment secrets masking/CAS/RBAC and Project background allowlist.

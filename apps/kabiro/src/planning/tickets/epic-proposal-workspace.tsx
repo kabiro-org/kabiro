@@ -1,5 +1,6 @@
-import { createSignal, For, Show, untrack } from "solid-js";
+import { createMemo, createSignal, For, Show, untrack } from "solid-js";
 import { type EpicProposal, epicProposalInput } from "#domain/conversation";
+import { dependencyWouldCycle } from "#domain/ticket";
 import { epicProposalProblem } from "../../agents/conversations/client";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
@@ -35,19 +36,6 @@ export const EpicProposalWorkspace = (props: EpicProposalWorkspaceProps) => (
   </Show>
 );
 
-function wouldCycle(members: EpicProposal["members"], fromKey: string, candidateKey: string) {
-  const byKey = new Map(members.map((m) => [m.key, m.dependsOn]));
-  const [stack, seen] = [[candidateKey], new Set<string>()];
-  while (stack.length) {
-    const cur = stack.pop();
-    if (!cur || seen.has(cur)) continue;
-    if (cur === fromKey) return true;
-    seen.add(cur);
-    for (const dep of byKey.get(cur) ?? []) stack.push(dep);
-  }
-  return false;
-}
-
 function EpicProposalBody(props: EpicProposalWorkspaceProps) {
   const [proposal, setProposal] = createSignal<EpicProposal>(
     untrack(
@@ -68,6 +56,11 @@ function EpicProposalBody(props: EpicProposalWorkspaceProps) {
   let outcomeEditor: DocumentEditorHandle | undefined;
   const memberEditors = new Map<string, DocumentEditorHandle>();
   const locked = () => props.pending || saving();
+  const depEdges = createMemo(() =>
+    proposal().members.flatMap((m) =>
+      m.dependsOn.map((prerequisiteId) => ({ ticketId: m.key, prerequisiteId })),
+    ),
+  );
   const update = (next: EpicProposal) => {
     setProposal(next);
     writeLocalDraft(props.storageKey, next);
@@ -240,7 +233,8 @@ function EpicProposalBody(props: EpicProposalWorkspaceProps) {
                           const selected = () => item().dependsOn.includes(cand().key);
                           const disabled = () =>
                             locked() ||
-                            (!selected() && wouldCycle(proposal().members, item().key, cand().key));
+                            (!selected() &&
+                              dependencyWouldCycle(depEdges(), item().key, cand().key));
                           return (
                             <label class="epic-dependency-choice flex items-center gap-2 p-1">
                               <Checkbox

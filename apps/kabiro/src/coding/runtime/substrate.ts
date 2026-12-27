@@ -2,12 +2,12 @@ import {
   and,
   asc,
   eq,
+  sql as expression,
   inArray,
   isNotNull,
   isNull,
   ne,
   or,
-  sql as expression,
   type SQL,
 } from "drizzle-orm";
 import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
@@ -26,13 +26,6 @@ import {
   resolveActorEgressRules,
   runtimeConnectorToken,
 } from "#domain/runtime";
-import {
-  isNativeActor,
-  isSubstrateRPCError,
-  type NativeActor,
-  SUBSTRATE_CONTROL_DEFAULTS,
-  type SubstrateControl,
-} from "./substrate-control";
 import { activeRuns } from "../../agents/active-runs";
 import {
   type CodingRuntimeShutdown,
@@ -52,6 +45,13 @@ import {
   substrateActorView,
   trackNativeOperation,
 } from "./substrate-config";
+import {
+  isNativeActor,
+  isSubstrateRPCError,
+  type NativeActor,
+  SUBSTRATE_CONTROL_DEFAULTS,
+  type SubstrateControl,
+} from "./substrate-control";
 import { substrateActorSelector } from "./substrate-template";
 
 export { substrateStagingOwner } from "./substrate-config";
@@ -94,7 +94,10 @@ const WORKSPACE_COLUMNS = {
   readyAt: workspace.readyAt,
 };
 
-export async function authorizeRuntimeSourceIn(tx: DbExecutor, attemptID: string): Promise<string> {
+export async function authorizeRuntimeSourceIn(
+  tx: DbExecutor,
+  workspaceID: string,
+): Promise<string> {
   const [ws] = await tx
     .select({ repository: project.repositoryUrl })
     .from(workspace)
@@ -102,7 +105,7 @@ export async function authorizeRuntimeSourceIn(tx: DbExecutor, attemptID: string
     .leftJoin(ticketTable, eq(ticketTable.id, workspace.ticketId))
     .where(
       and(
-        eq(workspace.id, attemptID),
+        eq(workspace.id, workspaceID),
         isNotNull(workspace.spec),
         isNotNull(workspace.actorUid),
         inArray(workspace.state, ["starting", "ready"]),
@@ -133,6 +136,15 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
   const owner = deps.owner ?? cachedPersistentControl(installation.provisioner);
   const shutdownCoding = deps.shutdownCoding ?? createCodingRuntimeShutdown(database, hub);
 
+  if (installation.router && (installation.router.caFile ?? installation.connection.caFile)) {
+    hub.configureRouter({
+      routerURL: installation.router.url ?? SUBSTRATE_CONTROL_DEFAULTS.routerURL,
+      caFile: (installation.router.caFile ?? installation.connection.caFile) as string,
+      credentialFile:
+        installation.router.credentialFile ?? SUBSTRATE_CONTROL_DEFAULTS.routerCredentialFile,
+    });
+  }
+
   const refOf = (r: { atespace: string; actorName: string }) => ({
     atespace: r.atespace,
     name: r.actorName,
@@ -146,10 +158,6 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
     if (!row) throw new CommandError("not-found", "Workspace not found");
     return row;
   };
-  const withWorkspaceLock = <T>(
-    id: string,
-    fn: (db: DbExecutor, r: WorkspaceActorRow) => Promise<T>,
-  ) => lockOwner(id, async (db) => fn(db, await loadWorkspace(db, id)));
   const updateWorkspace = async (
     db: DbExecutor,
     id: string,
@@ -163,32 +171,20 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
       .returning({ id: workspace.id });
     if (updated.length) await notifyRuntimeAttemptById(db, id);
   };
-  if (installation.router && (installation.router.caFile ?? installation.connection.caFile)) {
-    hub.configureRouter({
-      routerURL: installation.router.url ?? SUBSTRATE_CONTROL_DEFAULTS.routerURL,
-      caFile: (installation.router.caFile ?? installation.connection.caFile) as string,
-      credentialFile:
-        installation.router.credentialFile ?? SUBSTRATE_CONTROL_DEFAULTS.routerCredentialFile,
-    });
-  }
-  const allow = (row: Pick<WorkspaceActorRow, "id" | "atespace" | "actorName">, uid: string) => {
-    const token = runtimeConnectorToken(secret, row.id, 1);
+  const allow = (
+    row: Pick<WorkspaceActorRow, "id" | "atespace" | "actorName">,
+    uid: string,
+    connectNow = false,
+  ) => {
+    const token = runtimeConnectorToken(secret, row.id);
     hub.allow(row.id, hashConnectorToken(token), uid, {
       token,
       atespace: row.atespace,
       actorName: row.actorName,
     });
+    if (connectNow) hub.connect(row.id);
   };
-  const maybeConnect = (id: string, actor: NativeActor) => {
-    if (actor.status.state !== "ACTOR_STATE_CRASHED") hub.connect(id);
-  };
-  const allowAndConnect = (
-    row: Pick<WorkspaceActorRow, "id" | "atespace" | "actorName">,
-    uid: string,
-  ) => {
-    allow(row, uid);
-    hub.connect(row.id);
-  };
+
   const ensureEgress = (
     ref: { atespace: string; name: string },
     spec: WorkspaceSpec | null,
@@ -207,28 +203,6 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
         isolated,
       }),
     );
-  };
-  const createActor = async (
-    atespace: string,
-    projectID: string,
-    name: string,
-    template: { metadata: { name: string } } & Record<string, unknown>,
-    matchLabels: Record<string, string>,
-  ) => {
-    await ensureSubstrateResources({
-      atespace,
-      projectID,
-      editorPrincipal: installation.editorPrincipal,
-      template,
-      editor,
-      owner,
-    });
-    const ref = { atespace, name };
-    return editor.ensureActor(ref, {
-      metadata: ref,
-      actorTemplate: { atespace, name: template.metadata.name },
-      workerSelector: { matchLabels },
-    });
   };
 
   async function remember(
@@ -329,7 +303,6 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
     if (row.state === "stopped") return;
     if (row.kind !== "staging") await requireStoppedAgentInputsIn(db, row.id);
     await shutdownCoding(row.id);
-    hub.suspend(row.id);
     hub.revoke(row.id);
     await editor.deleteActor(refOf(row), { uid: row.actorUID ?? undefined, throwOnError: true });
     await updateWorkspace(
@@ -340,14 +313,14 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
     );
   }
 
-  async function onResumeError(
+  async function handleResumeError(
     db: DbExecutor,
     row: WorkspaceActorRow,
     cause: unknown,
     canWait: boolean,
   ): Promise<never> {
     if (isSubstrateRPCError(cause, "ResourceExhausted")) {
-      if (canWait && row.kind !== "staging")
+      if (canWait)
         throw new CommandError(
           "unavailable",
           "Waiting for available compute capacity — will start automatically when a slot frees up.",
@@ -375,44 +348,36 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
     hasUser: boolean,
     egressEnsured = false,
   ) {
-    if (before.status.state === "ACTOR_STATE_RUNNING") {
-      allowAndConnect(row, before.metadata.uid);
+    const state = before.status.state;
+    if (state === "ACTOR_STATE_RUNNING" || (state === "ACTOR_STATE_RESUMING" && !hasUser)) {
+      allow(row, before.metadata.uid, true);
       return before;
     }
-    if (before.status.state === "ACTOR_STATE_RESUMING") {
-      if (!hasUser) {
-        allowAndConnect(row, before.metadata.uid);
-        return before;
-      }
-      if (!egressEnsured) await ensureEgress(refOf(row), row.spec, row.readyAt);
-      allow(row, before.metadata.uid);
-      const res = await editor.resumeActor(refOf(row));
-      hub.connect(row.id);
-      return res ? remember(db, row, res) : observe(db, row);
-    }
-    if (before.status.state === "ACTOR_STATE_CRASHED") await recordCrash(db, row, before);
-    if (before.status.state !== "ACTOR_STATE_SUSPENDED")
+    if (state === "ACTOR_STATE_CRASHED") await recordCrash(db, row, before);
+    if (state !== "ACTOR_STATE_SUSPENDED" && state !== "ACTOR_STATE_RESUMING")
       throw new CommandError(
         "unavailable",
         "Native Actor is not suspended; cannot resume right now",
       );
     if (!egressEnsured) await ensureEgress(refOf(row), row.spec, row.readyAt);
-    await updateWorkspace(
-      db,
-      row.id,
-      { state: "starting", failure: null, updatedAt: expression`now()` },
-      ne(workspace.state, "stopped"),
-    );
+    if (state === "ACTOR_STATE_SUSPENDED") {
+      await updateWorkspace(
+        db,
+        row.id,
+        { state: "starting", failure: null, updatedAt: expression`now()` },
+        ne(workspace.state, "stopped"),
+      );
+    }
     allow(row, before.metadata.uid);
     let res: NativeActor | null = null;
     try {
       res = await editor.resumeActor(refOf(row));
     } catch (cause) {
-      return await onResumeError(db, row, cause, Boolean(row.kind !== "staging" && hasUser));
+      return await handleResumeError(db, row, cause, hasUser && row.kind !== "staging");
     }
     const observed = res ? await remember(db, row, res) : await observe(db, row);
     await recordCrash(db, row, observed);
-    maybeConnect(row.id, observed);
+    if (observed.status.state !== "ACTOR_STATE_CRASHED") hub.connect(row.id);
     return observed;
   }
 
@@ -428,16 +393,25 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
     let actor: NativeActor;
     if (!row.actorUID) {
       if (!template) throw new Error("ActorTemplate is required to create a native Actor");
+      await ensureSubstrateResources({
+        atespace: row.atespace,
+        projectID: row.projectID,
+        editorPrincipal: installation.editorPrincipal,
+        template,
+        editor,
+        owner,
+      });
+      const ref = refOf(row);
       actor = await remember(
         db,
         row,
-        await createActor(
-          row.atespace,
-          row.projectID,
-          row.actorName,
-          template,
-          row.spec?.workerSelector ?? substrateActorSelector(secret, row.id),
-        ),
+        await editor.ensureActor(ref, {
+          metadata: ref,
+          actorTemplate: { atespace: row.atespace, name: template.metadata.name },
+          workerSelector: {
+            matchLabels: row.spec?.workerSelector ?? substrateActorSelector(secret, row.id),
+          },
+        }),
       );
       row = { ...row, actorUID: actor.metadata.uid };
     } else actor = await observe(db, row);
@@ -462,23 +436,8 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
     } else if (
       actor.status.state === "ACTOR_STATE_RUNNING" &&
       (row.state === "starting" || row.state === "ready" || (row.kind !== "staging" && row.readyAt))
-    ) {
-      allow(row, actor.metadata.uid);
-      hub.connect(row.id);
-    }
-  }
-
-  async function observeWorkspace(
-    db: DbExecutor,
-    row: WorkspaceActorRow,
-  ): Promise<SubstrateActorObservation> {
-    if (row.state === "stopped") return { engine: "substrate", state: "deleted" };
-    const actor = row.actorUID
-      ? await observe(db, row)
-      : await editor.getActor(refOf(row)).then((v) => (v ? remember(db, row, v) : null));
-    if (!actor) return { engine: "substrate", state: "pending" };
-    await recordCrash(db, row, actor);
-    return substrateActorView(actor);
+    )
+      allow(row, actor.metadata.uid, true);
   }
 
   return {
@@ -492,14 +451,23 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
     get: (id: string): Promise<SubstrateActorObservation | null> =>
       lockOwner(id, async (db) => {
         const row = await findWorkspace(db, id);
-        return row ? observeWorkspace(db, row) : null;
+        if (!row) return null;
+        if (row.state === "stopped") return { engine: "substrate", state: "deleted" };
+        const actor = row.actorUID
+          ? await observe(db, row)
+          : await editor.getActor(refOf(row)).then((v) => (v ? remember(db, row, v) : null));
+        if (!actor) return { engine: "substrate", state: "pending" };
+        await recordCrash(db, row, actor);
+        return substrateActorView(actor);
       }),
     resume: (id: string) =>
-      withWorkspaceLock(id, async (db, row) => {
+      lockOwner(id, async (db) => {
+        const row = await loadWorkspace(db, id);
         if (row.state === "stopped") throw new Error("Native Actor is stopped");
         return substrateActorView(await resumeActor(db, row, await observe(db, row), true));
       }),
-    suspend: (id: string) => withWorkspaceLock(id, suspendIn),
+    suspend: (id: string) =>
+      lockOwner(id, async (db) => suspendIn(db, await loadWorkspace(db, id))),
     suspendUnlocked: (id: string) =>
       loadWorkspace(database.db, id).then((r) => suspendIn(database.db, r)),
     stop: (id: string) =>
@@ -507,7 +475,7 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
         const row = await findWorkspace(db, id);
         if (row) await stopIn(db, row);
       }),
-    recoverAttempt: (id: string) =>
+    recoverWorkspace: (id: string) =>
       lockOwner(id, async (db) => {
         const row = await findWorkspace(db, id);
         if (row) await recoverIn(db, row);

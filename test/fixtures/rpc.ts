@@ -24,7 +24,6 @@ type DeepPartial<T> = {
       ? DeepPartial<T[K]>
       : T[K];
 };
-type ServiceDoubles = DeepPartial<KabiroServices>;
 type RpcOutput<N extends KabiroProcedureName> = ProcedureResult<KabiroProcedures[N]>;
 type RpcInput<N extends KabiroProcedureName> = ProcedureInput<KabiroProcedures[N]>;
 
@@ -39,33 +38,22 @@ export async function unwrapRpc<T>(call: Promise<RpcResult<T>>): Promise<T> {
   return result.value;
 }
 
-class UnmockedProcedureError extends APIRequestError {
-  constructor() {
-    super(501, "Unmocked RPC service method");
-  }
-}
-
 function createFallbackServicesProxy(
   target: Record<string, unknown>,
   onUnmocked: () => void,
 ): Record<string, unknown> {
-  const missingProxy = (): unknown =>
+  const missing = (): unknown =>
     new Proxy(
       () => {
         onUnmocked();
-        throw new UnmockedProcedureError();
+        throw new APIRequestError(501, "Unmocked RPC service method");
       },
-      {
-        get(_t, prop) {
-          if (prop === "then") return undefined;
-          return missingProxy();
-        },
-      },
+      { get: (_t, prop) => (prop === "then" ? undefined : missing()) },
     );
   return new Proxy(target, {
     get(obj, prop) {
       if (typeof prop !== "string" || prop === "then") return undefined;
-      if (!(prop in obj) || obj[prop] === undefined) return missingProxy();
+      if (!(prop in obj) || obj[prop] === undefined) return missing();
       const val = Reflect.get(obj, prop, obj);
       return val && typeof val === "object"
         ? createFallbackServicesProxy(val as Record<string, unknown>, onUnmocked)
@@ -74,28 +62,25 @@ function createFallbackServicesProxy(
   });
 }
 
-export function kabiroRpcEndpoint(
+export const kabiroRpcEndpoint = (
   options: Omit<Parameters<typeof createRpcEndpoint>[0], "procedures">,
-) {
-  return createRpcEndpoint({ ...options, procedures: kabiroProcedures });
-}
+) => createRpcEndpoint({ ...options, procedures: kabiroProcedures });
 
-export async function mockKabiroRpc(page: Page, services: ServiceDoubles) {
+export async function mockKabiroRpc(page: Page, services: DeepPartial<KabiroServices>) {
   const handler = async (route: Route) => {
     const input = route.request();
     const target = new URL(input.url());
-    const name = target.pathname.startsWith("/_rpc/") ? target.pathname.slice("/_rpc/".length) : "";
+    const name = target.pathname.startsWith("/_rpc/") ? target.pathname.slice(6) : "";
     if (!name || !Object.hasOwn(kabiroProcedures, name)) return route.fallback();
-    const body = input.postDataBuffer();
     let unmocked = false;
-    const proxiedServices = createFallbackServicesProxy(services as Record<string, unknown>, () => {
-      unmocked = true;
-    }) as unknown as KabiroServices;
     const endpoint = kabiroRpcEndpoint({
       origin: target.origin,
-      services: proxiedServices,
+      services: createFallbackServicesProxy(services as Record<string, unknown>, () => {
+        unmocked = true;
+      }) as unknown as KabiroServices,
       session: FIXTURE_SESSION,
     });
+    const body = input.postDataBuffer();
     const response = await endpoint(
       new Request(target, {
         method: input.method(),
@@ -111,9 +96,7 @@ export async function mockKabiroRpc(page: Page, services: ServiceDoubles) {
     });
   };
   await page.route("**/_rpc/**", handler);
-  return async () => {
-    await page.unroute("**/_rpc/**", handler);
-  };
+  return () => page.unroute("**/_rpc/**", handler);
 }
 
 export async function browserBootstrap(page: Page) {
@@ -135,7 +118,7 @@ export function rpcRequest(
   return new Request(`${base}/_rpc/${encodeURIComponent(name)}`, {
     method: "POST",
     headers: h,
-    ...(data !== undefined ? { body: JSON.stringify(data) } : {}),
+    ...(data !== undefined && { body: JSON.stringify(data) }),
     ...(signal && { signal }),
   });
 }
@@ -159,21 +142,20 @@ export async function browserRpc<N extends KabiroProcedureName>(
   name: N,
   data?: RpcInput<N>,
 ): Promise<RpcResult<RpcOutput<N>>> {
-  const request = rpcRequest(new URL(page.url()).origin, name, data);
-  const body = data !== undefined ? await request.text() : undefined;
-  const response = await page.request
-    .fetch(request.url, {
-      method: request.method,
-      headers: Object.fromEntries(request.headers),
-      ...(body !== undefined ? { data: body } : {}),
+  const req = rpcRequest(new URL(page.url()).origin, name, data);
+  const res = await page.request
+    .fetch(req.url, {
+      method: req.method,
+      headers: Object.fromEntries(req.headers),
+      ...(data !== undefined && { data: await req.text() }),
     })
     .catch(() => {
       throw new Error(`Kabiro RPC response is unconfirmed: ${name}`);
     });
   const result = await decodeRpcResponse<RpcOutput<N>>(
-    new Response(new Uint8Array(await response.body()).buffer, {
-      status: response.status(),
-      headers: response.headers(),
+    new Response(new Uint8Array(await res.body()).buffer, {
+      status: res.status(),
+      headers: res.headers(),
     }),
   );
   if (result === undefined) throw new Error("Kabiro RPC returned no result");
@@ -181,19 +163,21 @@ export async function browserRpc<N extends KabiroProcedureName>(
 }
 
 export async function decodeRpcResponse<T>(response: Response): Promise<RpcResult<T> | undefined> {
-  if (response.headers.get("x-rpc-unknown") === "true") {
+  if (response.headers.get("x-rpc-unknown") === "true")
     return {
       ok: false,
       status: 409,
       message:
         "Kabiro was updated. Reload before continuing. An unconfirmed command is not repeated.",
     };
-  }
   if (!response.ok) {
     const body = (await response.json().catch(() => undefined)) as { error?: string } | undefined;
-    const message =
-      response.status === 401 ? sessionExpiredMessage : plainErrorMessage(body?.error ?? "");
-    return { ok: false, status: response.status, message };
+    return {
+      ok: false,
+      status: response.status,
+      message:
+        response.status === 401 ? sessionExpiredMessage : plainErrorMessage(body?.error ?? ""),
+    };
   }
   const payload = (await response.json().catch(() => undefined)) as { result?: T } | undefined;
   return payload !== undefined ? { ok: true, value: payload.result as T } : undefined;

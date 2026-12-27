@@ -10,7 +10,6 @@ import {
 import { logFailure } from "./failure-log";
 
 export const maximumHTTPRequestBytes = 128 * 1024 * 1024;
-
 export const json = (value: unknown, status = 200, headers?: HeadersInit) =>
   Response.json(value, headers ? { status, headers } : { status });
 
@@ -21,12 +20,10 @@ export type ClassifiedCommandFailure = {
 };
 
 export function classifyCommandFailure(cause: unknown): ClassifiedCommandFailure | undefined {
-  if (cause instanceof CommandError)
+  if (cause instanceof CommandError || cause instanceof AttachmentBindingError)
     return { status: cause.status, message: cause.message, code: cause.code };
   if (cause instanceof z.ZodError)
     return { status: 400, message: "Invalid command. Check the entered values." };
-  if (cause instanceof AttachmentBindingError)
-    return { status: cause.status, message: cause.message, code: cause.code };
   if (cause instanceof SystemContractError) return { status: 422, message: cause.message };
   return undefined;
 }
@@ -64,16 +61,6 @@ export type BoundedBodyResult =
   | { readonly ok: true; readonly bytes: Uint8Array<ArrayBuffer> }
   | { readonly ok: false; readonly reason: "missing" | "too-large" | "timeout" };
 
-const concatChunks = (chunks: Uint8Array[], total: number) => {
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return bytes;
-};
-
 export async function readBoundedRequestBody(
   request: Pick<Request, "headers" | "body">,
   {
@@ -103,7 +90,10 @@ export async function readBoundedRequestBody(
     while (true) {
       const { done, value } = await reader.read();
       if (stop?.aborted) throw stop.reason;
-      if (done) return { ok: true, bytes: concatChunks(chunks, total) };
+      if (done) {
+        const buf = Buffer.concat(chunks, total);
+        return { ok: true, bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) };
+      }
       if (!value?.byteLength) continue;
       total += value.byteLength;
       if (total > maxBytes) {
@@ -200,14 +190,14 @@ export function requireKabiroOrigin(
     if (options?.exact) return reject();
     const actual = new URL(origin);
     const loopback = (h: string) => h === "localhost" || h === "127.0.0.1";
-    const ok =
-      actual.origin === expected.origin ||
+    return actual.origin === expected.origin ||
       (process.env["NODE_ENV"] !== "production" &&
         actual.protocol === expected.protocol &&
         actual.port === expected.port &&
         loopback(actual.hostname) &&
-        loopback(expected.hostname));
-    return ok ? undefined : reject();
+        loopback(expected.hostname))
+      ? undefined
+      : reject();
   } catch {
     return reject();
   }

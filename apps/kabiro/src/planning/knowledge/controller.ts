@@ -1,4 +1,14 @@
-import { and, asc, eq, sql as expression, inArray, isNotNull, isNull } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  sql as expression,
+  inArray,
+  isNotNull,
+  isNull,
+  notInArray,
+  or,
+} from "drizzle-orm";
 import { authUser, projectMembership, project as projectTable, usageOperation } from "#db/schema";
 import { createModelSettingsController } from "../../agents/models/api";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
@@ -16,10 +26,10 @@ import {
   type KnowledgeDatabase,
   type KnowledgeGenerationRecord,
   knowledgeStateColumns,
-  mutateProjectKnowledgeState,
   parseKnowledgeState,
   type RepositoryReader,
   readProjectKnowledgeState,
+  writeWikiGenerationIn,
 } from "./repository-source";
 
 export function createKnowledgeController(
@@ -95,47 +105,35 @@ export function createKnowledgeController(
         .select({ id: projectTable.id, ...knowledgeStateColumns })
         .from(projectTable)
         .where(inArray(projectTable.wikiGenerationState, ["pending", "running"]));
-      const [runningIds, runningProjects, allIds] = [
-        [] as string[],
-        [] as string[],
-        [] as string[],
-      ];
+      const runningProjects: string[] = [];
+      const allIds: string[] = [];
       for (const row of rows) {
         const gen = parseKnowledgeState(row).generation;
         if (!gen || (gen.state !== "pending" && gen.state !== "running")) continue;
+        allIds.push(gen.id);
         if (gen.state === "running") {
           runningProjects.push(row.id);
-          runningIds.push(gen.id);
+          await writeWikiGenerationIn(
+            database.db,
+            row.id,
+            { ...gen, state: "pending", attemptId: null, updatedAt: new Date().toISOString() },
+            { where: eq(projectTable.wikiGenerationState, "running") },
+          );
         }
-        allIds.push(gen.id);
       }
-      if (runningIds.length) {
-        const runningSet = new Set(runningIds);
+      if (runningProjects.length) {
         const unsettled = await database.db
           .select({ id: usageOperation.id })
           .from(usageOperation)
-          .where(and(eq(usageOperation.purpose, "wiki"), isNull(usageOperation.settledAt)));
-        const journal = createUsageJournal(database);
-        for (const op of unsettled) {
-          if (runningSet.has(op.id.split(":")[1] ?? "")) await journal.settle(op.id);
-        }
-        for (const projectID of runningProjects)
-          await mutateProjectKnowledgeState(database, projectID, (state) =>
-            state.generation?.state !== "running"
-              ? { skip: true, result: undefined }
-              : {
-                  state: {
-                    ...state,
-                    generation: {
-                      ...state.generation,
-                      state: "pending",
-                      attemptId: null,
-                      updatedAt: new Date().toISOString(),
-                    },
-                  },
-                  result: undefined,
-                },
+          .where(
+            and(
+              eq(usageOperation.purpose, "wiki"),
+              isNull(usageOperation.settledAt),
+              inArray(usageOperation.projectId, runningProjects),
+            ),
           );
+        const journal = createUsageJournal(database);
+        for (const op of unsettled) await journal.settle(op.id);
       }
       for (const id of allIds) void runGeneration(id);
     },
@@ -147,47 +145,46 @@ export function createKnowledgeController(
       const current = await repository.inventory(projectID, commitSha);
       const id = await database.db.transaction(async (tx) => {
         await projectAuthorityIn(tx, userID, projectID);
-        return mutateProjectKnowledgeState(
-          database,
+        const state = await readProjectKnowledgeState(tx, projectID);
+        const prev = state.generation;
+        if (
+          prev?.state === "pending" ||
+          prev?.state === "running" ||
+          (automatic &&
+            (prev?.sourceCommitSha === current.commitSha ||
+              state.lastSucceededCommitSha === current.commitSha))
+        )
+          return undefined;
+        const [nextId, now] = [crypto.randomUUID(), new Date().toISOString()];
+        const ok = await writeWikiGenerationIn(
+          tx,
           projectID,
-          async (state) => {
-            const prev = state.generation;
-            if (
-              prev?.state === "pending" ||
-              prev?.state === "running" ||
-              (automatic &&
-                (prev?.sourceCommitSha === current.commitSha ||
-                  state.lastSucceededCommitSha === current.commitSha))
-            )
-              return { skip: true, result: undefined };
-            const [nextId, now] = [crypto.randomUUID(), new Date().toISOString()];
-            return {
-              state: {
-                ...state,
-                generation: {
-                  id: nextId,
-                  projectId: projectID,
-                  state: "pending",
-                  sourceCommitSha: current.commitSha,
-                  pageCount: null,
-                  failure: null,
-                  createdBy: userID,
-                  ...(automatic ? { automatic: true } : {}),
-                  modelId: settings.projectEffective.planning.modelId,
-                  attemptId: null,
-                  modelConnectionId: null,
-                  modelConnectionVersion: null,
-                  progress: null,
-                  createdAt: now,
-                  updatedAt: now,
-                  completedAt: null,
-                },
-              },
-              result: nextId,
-            };
+          {
+            id: nextId,
+            projectId: projectID,
+            state: "pending",
+            sourceCommitSha: current.commitSha,
+            pageCount: null,
+            failure: null,
+            createdBy: userID,
+            ...(automatic ? { automatic: true } : {}),
+            modelId: settings.projectEffective.planning.modelId,
+            attemptId: null,
+            modelConnectionId: null,
+            modelConnectionVersion: null,
+            progress: null,
+            createdAt: now,
+            updatedAt: now,
+            completedAt: null,
           },
-          { tx },
+          {
+            where: or(
+              isNull(projectTable.wikiGenerationState),
+              notInArray(projectTable.wikiGenerationState, ["pending", "running"]),
+            ),
+          },
         );
+        return ok ? nextId : undefined;
       });
       if (id) void runGeneration(id);
       return this.generation(projectID);

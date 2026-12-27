@@ -12,21 +12,19 @@ const aOk = (annotation: unknown) =>
 test("candidate review permission allowlist, path/ref injection rejection, and verdict invariants", () => {
   expect(R.candidateReviewPermissions[0]).toEqual({ action: "*", resource: "*", effect: "deny" });
   expect(
-    R.candidateReviewPermissions.slice(1).every((r) => r.action.startsWith("kabiro_browser_")),
+    R.candidateReviewPermissions
+      .slice(1)
+      .every(
+        (r) =>
+          ["read", "glob", "grep", "list"].includes(r.action) ||
+          r.action.startsWith("kabiro_browser_"),
+      ),
   ).toBe(true);
 
-  for (const n of "review_execution shell subagent edit write eval".split(" "))
+  for (const n of "review_execution shell subagent edit write eval review_read review_diff".split(
+    " ",
+  ))
     expect(cOk(n, {})).toBe(false);
-  for (const path of ["../secrets", "/etc/passwd", "src/../s", "src\\s", "src/\0"])
-    expect(cOk("review_read", { path })).toBe(false);
-
-  const sha = "9b2bfe41945557d6e0a260d91090579d7504e3f5";
-  expect(cOk("review_read", { path: "src/sum.ts", revision: sha })).toBe(true);
-  for (const bad of ["main", "HEAD", sha.slice(0, 7), `${sha}~1`, `${sha}:src`, `../${sha}`])
-    expect(cOk("review_read", { path: "src/sum.ts", revision: bad })).toBe(false);
-  expect(
-    cOk("review_diff", { path: "src/sum.ts", comparison: sha, repository: "other/repo" }),
-  ).toBe(false);
 
   const baseRes = {
     verdict: "passed",
@@ -59,13 +57,15 @@ test("visual feedback bounds, pending review threads, and verification CI/test s
     aOk({ ...anc, region: { x: 0.9, y: 0, width: 0.5, height: 0.1 } }),
     aOk({ source: "recording", page: "/f", mediaId: uid(), timestampMs: 1000 }),
     aOk({ source: "recording", page: "/f", timestampMs: 1000 }),
-  ]).toEqual([true, false, false, true, false]);
+    aOk({ source: "code", path: "src/app.ts", line: 42 }),
+    aOk({ source: "code", path: "src/app.ts" }),
+    aOk({ source: "code", path: "../secrets" }),
+  ]).toEqual([true, false, false, true, false, true, true, false]);
 
   const th: R.ReviewFeedback = {
     id: uid(),
     kind: "thread",
     state: "open",
-    version: 1,
     authorId: "a",
     author: "M",
     commitSha: "d".repeat(40),
@@ -73,22 +73,9 @@ test("visual feedback bounds, pending review threads, and verification CI/test s
     createdAt: new Date().toISOString(),
     messages: [],
   };
-  const [pend, ret] = [
-    { ...th, id: uid(), correctionState: "pending" as const },
-    { ...th, id: uid(), correctionState: "retry" as const },
-  ];
   expect(
-    R.pendingReviewThreads([
-      th,
-      pend,
-      ret,
-      { ...th, kind: "comment" },
-      { ...th, state: "resolved" },
-      { ...th, state: "implemented" },
-      { ...th, correctionState: "running" },
-      { ...th, correctionState: "sent" },
-    ]),
-  ).toEqual([th, pend, ret]);
+    R.pendingReviewThreads([th, { ...th, kind: "comment" }, { ...th, state: "resolved" }]),
+  ).toEqual([th]);
 
   const sha = "b".repeat(40);
   expect(

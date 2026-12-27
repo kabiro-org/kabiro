@@ -29,16 +29,16 @@ export function startKabiroLifecycle(app: KabiroApplication) {
   };
 
   const startup: ReadonlyArray<readonly [string, () => Promise<unknown>]> = [
-    ["Delivery startup recovery failed", () => app.deliveryController.sweep()],
+    ["Delivery startup recovery failed", () => app.services.delivery.sweep()],
     ["Input startup recovery failed", () => app.monitoringWorker.sweep()],
-    ["Release startup recovery failed", () => app.releaseController.recover()],
+    ["Release startup recovery failed", () => app.services.releases.recover()],
   ];
   for (const [failure, run] of startup) track(failure, run);
 
   const periodic: ReadonlyArray<readonly [string, () => Promise<unknown>, number]> = [
     ["Review media retention is unavailable", () => app.reviewMedia.sweep(), HOUR],
-    ["Attachment cleanup is unavailable", () => app.attachmentStore.sweep(), HOUR],
-    ["Wiki reconciliation failed", () => app.knowledgeController.reconcile(), HOUR],
+    ["Attachment cleanup is unavailable", () => app.services.attachments.sweep(), HOUR],
+    ["Wiki reconciliation failed", () => app.services.knowledge.reconcile(), HOUR],
     ["Wiki hook reconciliation failed", () => app.wikiSourceUpdates.repair(), HOUR],
     ["Environment secret store renewal failed", async () => app.environmentSecrets.renew?.(), HOUR],
     [
@@ -72,20 +72,19 @@ export function startKabiroLifecycle(app: KabiroApplication) {
       await Promise.all([
         drainNativeOperations(100_000),
         Promise.all([...running]),
-        app.workspaceSSHGateway.close(),
+        app.services.sshGateway.close(),
         app.workspaceSubmission.close(),
         app.monitoringWorker.close(),
-        app.deliveryController.close(),
+        app.services.delivery.close(),
         app.buildBrowserController.close(),
-        app.releaseController.close(),
-        app.projectAgentController.shutdown(),
-        app.knowledgeController.close(),
-        app.setupReadiness.close(),
+        app.services.releases.close(),
+        app.services.conversations.shutdown(),
+        app.services.knowledge.close(),
       ]);
       await Promise.all([
         app.idleCompute.close(),
         app.readInvalidationHub.close(),
-        app.workspaceSources.close(),
+        app.services.workspaces.sources.close(),
         app.agentController.shutdown(),
       ]);
       closePersistentSubstrateBridges();

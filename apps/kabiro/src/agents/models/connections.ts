@@ -19,14 +19,9 @@ import { requireSystemManagerIn } from "../../platform/access/authority";
 import { createTypedOpenBaoStore, type OpenBaoOptions } from "../../platform/secrets/openbao";
 import { recordedModelUsage } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
-import { codingReasoningIn, readModelEnv, readRoleAndDefaultPreferencesIn } from "./controller";
+import { codingReasoningIn, readModelEnv, readRolePreferencesIn } from "./controller";
 import type { ResolvedModelConnection } from "./inference-contracts";
-import {
-  discoveredModelsByConnection,
-  discoverProviderModels,
-  providerCatalogue,
-  validateModelEndpoint,
-} from "./native";
+import { discoverProviderModels, providerCatalogue, validateModelEndpoint } from "./native";
 import { probeModel } from "./probe";
 
 export type StoredModelConnection = Omit<ModelConnectionMetadata, "discoveredModels"> & {
@@ -80,33 +75,19 @@ export async function readRoleConnectionReference(
   db: DbExecutor,
   role: "planning" | "build",
 ): Promise<ModelConnectionReference | undefined> {
-  const [row] = await db
-    .select({ connectionID: modelPreference.connectionId })
-    .from(modelPreference)
-    .where(
-      and(eq(modelPreference.scopeType, "role_connection"), eq(modelPreference.scopeKey, role)),
-    )
-    .limit(1);
+  const [row] = await readRolePreferencesIn(db, role);
   return row?.connectionID ? { connectionID: row.connectionID } : undefined;
 }
 
 export async function resolveRoleModelConnection(db: DbExecutor, role: "planning" | "build") {
-  const rows = await readRoleAndDefaultPreferencesIn(db, role);
-  const roleRow = rows.find((r) => r.scopeType === "role_connection");
-  const defaultRow = rows.find((r) => r.scopeType === "default");
+  const [roleRow] = await readRolePreferencesIn(db, role);
   const conn = roleRow?.connectionID ? await readConnection(db, roleRow.connectionID) : undefined;
-  const reference = roleRow?.connectionID && conn ? { connectionID: roleRow.connectionID } : null;
   const roleModel =
     typeof roleRow?.settings["modelId"] === "string" ? roleRow.settings["modelId"].trim() : "";
-  const defaultKey = role === "planning" ? "planningModelId" : "buildModelId";
-  const defaultModel =
-    typeof defaultRow?.settings[defaultKey] === "string"
-      ? defaultRow.settings[defaultKey].trim()
-      : "";
   return {
-    reference,
+    reference: roleRow?.connectionID && conn ? { connectionID: roleRow.connectionID } : null,
     provider: conn?.provider ?? null,
-    defaultModelId: roleModel || defaultModel || null,
+    defaultModelId: roleModel || null,
   };
 }
 
@@ -127,6 +108,8 @@ const toConnectionView = (
   ...(row.discoveredModels?.length ? { discoveredModels: [...row.discoveredModels] } : {}),
 });
 
+const CONNECTION_CONFLICT = "Model connection settings changed concurrently. Reload and try again.";
+
 export function createModelConnections(
   database: ModelsDatabase,
   secrets: ModelSecrets,
@@ -144,11 +127,7 @@ export function createModelConnections(
     const stored = await secrets.read(row.secretKey);
     if (!stored)
       throw new CommandError("unavailable", "The admitted model credential is unavailable");
-    return {
-      provider: stored.provider,
-      baseURL: row.endpoint,
-      apiKey: stored.apiKey,
-    };
+    return { provider: stored.provider, baseURL: row.endpoint, apiKey: stored.apiKey };
   }
 
   return {
@@ -156,25 +135,18 @@ export function createModelConnections(
     roles: (userID: string): Promise<ModelRoleConnectionView[]> =>
       database.db.transaction(async (tx) => {
         await requireSystemManagerIn(tx, userID);
-        const rows = await tx
-          .select({
-            role: modelPreference.scopeKey,
-            connectionID: modelPreference.connectionId,
-            modelId: expression<string>`${modelPreference.settings}->>'modelId'`,
-            settings: modelPreference.settings,
-          })
-          .from(modelPreference)
-          .where(eq(modelPreference.scopeType, "role_connection"));
-        const byRole = new Map(rows.map((row) => [row.role, row]));
+        const byRole = new Map((await readRolePreferencesIn(tx)).map((r) => [r.scopeKey, r]));
         return (["planning", "build"] as const).map((role) => {
           const activeRow = byRole.get(role);
           const parsedCheck = activeRow?.settings?.["check"]
             ? modelRoleConnectionCheck.safeParse(activeRow.settings["check"])
             : null;
+          const modelId =
+            typeof activeRow?.settings["modelId"] === "string" ? activeRow.settings["modelId"] : "";
           return {
             role,
             active: activeRow?.connectionID
-              ? { connectionID: activeRow.connectionID, modelId: activeRow.modelId }
+              ? { connectionID: activeRow.connectionID, modelId }
               : null,
             check: parsedCheck?.success ? parsedCheck.data : null,
           };
@@ -186,7 +158,7 @@ export function createModelConnections(
       signal: AbortSignal,
     ): Promise<ModelProbeResult> {
       const input = modelRoleConnectionInput.parse(value);
-      const reasoningEffort = await database.db.transaction(async (tx) => {
+      const { reasoningEffort, nextVersion } = await database.db.transaction(async (tx) => {
         await requireSystemManagerIn(tx, userID);
         const selected = await readConnection(tx, input.connectionID);
         if (!selected) throw new CommandError("not-found", "Model connection not found");
@@ -195,12 +167,19 @@ export function createModelConnections(
             "conflict",
             "Reasoning selection is available for OpenAI models only.",
           );
-        const prefs = await readRoleAndDefaultPreferencesIn(tx);
-        if (prefs.reduce((sum, row) => sum + row.version, 0) !== input.settingsVersion)
+        const currentVersion = (await readRolePreferencesIn(tx)).reduce(
+          (max, row) => Math.max(max, row.version),
+          0,
+        );
+        if (currentVersion !== input.settingsVersion)
           throw new CommandError("conflict", "Model settings changed concurrently. Try again.");
-        return input.role === "build"
-          ? (input.reasoningEffort ?? (await codingReasoningIn(tx)))
-          : (input.reasoningEffort ?? "medium");
+        return {
+          nextVersion: currentVersion + 1,
+          reasoningEffort:
+            input.role === "build"
+              ? (input.reasoningEffort ?? (await codingReasoningIn(tx)))
+              : (input.reasoningEffort ?? "medium"),
+        };
       });
       const connection = await resolve(input.connectionID);
       const [result, discovered] = await Promise.all([
@@ -223,7 +202,6 @@ export function createModelConnections(
         }),
         discover(connection, signal).catch(() => []),
       ]);
-      if (discovered.length) discoveredModelsByConnection.set(input.connectionID, [...discovered]);
       if (result.status === "ready") {
         await database.db.transaction(async (tx) => {
           await requireSystemManagerIn(tx, userID);
@@ -242,7 +220,7 @@ export function createModelConnections(
             .values({
               scopeType: "role_connection",
               scopeKey: input.role,
-              version: 1,
+              version: nextVersion,
               connectionId: input.connectionID,
               settings: roleSettings,
               updatedBy: userID,
@@ -252,7 +230,7 @@ export function createModelConnections(
               set: {
                 connectionId: input.connectionID,
                 settings: roleSettings,
-                version: expression`${modelPreference.version} + 1`,
+                version: nextVersion,
                 updatedBy: userID,
                 updatedAt: expression`now()`,
               },
@@ -276,29 +254,22 @@ export function createModelConnections(
             })
             .from(modelConnection)
             .orderBy(asc(modelConnection.id)),
-          tx
-            .select({
-              connectionId: modelPreference.connectionId,
-              settings: modelPreference.settings,
-            })
-            .from(modelPreference)
-            .where(eq(modelPreference.scopeType, "role_connection")),
+          readRolePreferencesIn(tx),
         ]);
         return { rows, bindings };
       });
       const persisted = new Map<string, string[]>();
       for (const b of bindings) {
-        if (!b.connectionId || !Array.isArray(b.settings["discoveredModels"])) continue;
+        if (!b.connectionID || !Array.isArray(b.settings["discoveredModels"])) continue;
         const models = (b.settings["discoveredModels"] as unknown[]).filter(
           (m): m is string => typeof m === "string",
         );
-        if (models.length) persisted.set(b.connectionId, models);
+        if (models.length) persisted.set(b.connectionID, models);
       }
       return rows.map((row) =>
         toConnectionView(row.connectionId, {
           ...row,
-          discoveredModels:
-            discoveredModelsByConnection.get(row.connectionId) ?? persisted.get(row.connectionId),
+          discoveredModels: persisted.get(row.connectionId),
         }),
       );
     },
@@ -336,10 +307,7 @@ export function createModelConnections(
             "Create a separate connection for a different provider",
           );
         if ((active?.version ?? 0) !== input.version)
-          throw new CommandError(
-            "conflict",
-            "Model connection settings changed concurrently. Reload and try again.",
-          );
+          throw new CommandError("conflict", CONNECTION_CONFLICT);
         try {
           if (active) {
             const updated = await tx
@@ -358,11 +326,7 @@ export function createModelConnections(
                 ),
               )
               .returning({ id: modelConnection.id });
-            if (!updated.length)
-              throw new CommandError(
-                "conflict",
-                "Model connection settings changed concurrently. Reload and try again.",
-              );
+            if (!updated.length) throw new CommandError("conflict", CONNECTION_CONFLICT);
           } else {
             await tx.insert(modelConnection).values({
               id: input.connectionID,
@@ -374,29 +338,20 @@ export function createModelConnections(
             });
           }
         } catch (cause) {
-          if (isUniqueViolation(cause))
-            throw new CommandError(
-              "conflict",
-              "Model connection settings changed concurrently. Reload and try again.",
-            );
+          if (isUniqueViolation(cause)) throw new CommandError("conflict", CONNECTION_CONFLICT);
           throw cause;
         }
       });
-      if (discovered.length) discoveredModelsByConnection.set(input.connectionID, [...discovered]);
       return toConnectionView(input.connectionID, {
         version: nextVersion,
         provider: input.provider,
         endpoint,
-        discoveredModels: discoveredModelsByConnection.get(input.connectionID),
+        discoveredModels: discovered.length ? discovered : undefined,
       });
     },
     async catalogue(userID: string) {
-      const [providers, connectionList, roleList] = await Promise.all([
-        providerCatalogue(),
-        this.list(userID),
-        this.roles(userID),
-      ]);
-      return { providers, connections: connectionList, roles: roleList };
+      const [connectionList, roleList] = await Promise.all([this.list(userID), this.roles(userID)]);
+      return { providers: providerCatalogue(), connections: connectionList, roles: roleList };
     },
   };
 }

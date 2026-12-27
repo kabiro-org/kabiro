@@ -51,15 +51,15 @@ export function memoryPrivateObjects(): PrivateObjects & { blobs: Map<string, Ui
         : new Response(data.slice(), { headers: { "content-length": String(data.length) } });
     },
     list: async (prefix) => listEntries(prefix),
-    async listPage(prefix, continuationToken) {
+    async listPage(prefix, token) {
       const all = listEntries(prefix);
-      const offset = continuationToken ? Number.parseInt(continuationToken, 10) : 0;
+      const offset = token ? Number.parseInt(token, 10) : 0;
       const entries = all.slice(offset, offset + 1000);
       return {
         entries,
-        ...(offset + entries.length < all.length
-          ? { nextContinuationToken: String(offset + entries.length) }
-          : {}),
+        ...(offset + entries.length < all.length && {
+          nextContinuationToken: String(offset + entries.length),
+        }),
       };
     },
   };

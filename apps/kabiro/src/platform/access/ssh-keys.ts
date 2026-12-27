@@ -32,7 +32,6 @@ export function createUserSSHKeys(database: ReturnType<typeof createDatabase>) {
         lastUsedAt: r.lastUsedAt?.toISOString() ?? null,
       }));
     },
-
     async add(
       userID: string,
       input: { title?: string | undefined; publicKey: string },
@@ -52,15 +51,15 @@ export function createUserSSHKeys(database: ReturnType<typeof createDatabase>) {
         .select({ userId: userSSHKey.userId, fingerprint: userSSHKey.fingerprint })
         .from(userSSHKey)
         .where(or(eq(userSSHKey.userId, userID), eq(userSSHKey.fingerprint, fingerprint)));
-      const own = existing.filter((item) => item.userId === userID);
-      if (own.some((item) => item.fingerprint === fingerprint))
+      const own = existing.filter((i) => i.userId === userID);
+      if (own.some((i) => i.fingerprint === fingerprint))
         throw new CommandError("conflict", "This SSH public key is already added to your account.");
       if (own.length >= MAX_SSH_KEYS_PER_USER)
         throw new CommandError(
           "invalid",
           `You can store up to ${MAX_SSH_KEYS_PER_USER} SSH keys. Remove an unused key first.`,
         );
-      if (existing.some((item) => item.fingerprint === fingerprint))
+      if (existing.some((i) => i.fingerprint === fingerprint))
         throw new CommandError(
           "conflict",
           "This SSH public key is already registered on another account.",
@@ -90,7 +89,6 @@ export function createUserSSHKeys(database: ReturnType<typeof createDatabase>) {
         lastUsedAt: null,
       };
     },
-
     async remove(userID: string, keyID: string): Promise<{ removed: boolean }> {
       const deleted = await db
         .delete(userSSHKey)
@@ -99,7 +97,6 @@ export function createUserSSHKeys(database: ReturnType<typeof createDatabase>) {
       if (!deleted.length) throw new CommandError("not-found", "SSH key not found.");
       return { removed: true };
     },
-
     async resolveUserByFingerprint(
       fingerprint: string,
     ): Promise<{ userID: string; keyID: string } | null> {

@@ -42,21 +42,10 @@ const metaFields = {
   objects: attachment.objects,
 };
 
-export type AttachmentRow = {
-  id: string;
-  projectId: string;
-  ownerId: string;
-  shared: boolean;
-  name: string;
-  mediaType: string;
-  bytes: number;
-  sha256: string;
-  state: (typeof attachment.$inferSelect)["state"];
-  failure: string | null;
-  text: string;
-  textCharacters: number | null;
-  objects: StoredAttachmentObject[];
-};
+export type AttachmentRow = Omit<
+  typeof attachment.$inferSelect,
+  "byteLength" | "textContent" | "createdAt" | "deletedAt"
+> & { bytes: number; text: string };
 
 const USER_VISIBLE_ERROR =
   /^(?:The file content|This (?:image|PDF|DOCX)|Text files|Extracted text|Image processing|File processing)/;
@@ -129,41 +118,54 @@ export async function requireReadyProjectAttachmentIn(
   return asset;
 }
 
-let activeConversions = 0;
-const conversionQueue: Array<() => void> = [];
+const pendingConversions: Array<() => Promise<void>> = [];
+let drainingConversions = false;
 
-export async function processAttachment(
+function runWorkerConversion(data: Uint8Array, mediaType: string): Promise<ConvertedAttachment> {
+  const worker = new globalThis.Worker(WORKER_URL, { env: {}, preload: [] });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return new Promise<ConvertedAttachment>((resolve, reject) => {
+    timer = setTimeout(
+      () => reject(new Error("File processing timed out. Attach a smaller document.")),
+      60_000,
+    );
+    worker.onmessage = (e: MessageEvent<{ result?: ConvertedAttachment; error?: string }>) =>
+      e.data.result
+        ? resolve(e.data.result)
+        : reject(new Error(e.data.error ?? "File processing failed."));
+    worker.onerror = () =>
+      reject(new Error("File processing failed. Check the document and try again."));
+    worker.postMessage({ data, mediaType });
+  }).finally(() => {
+    clearTimeout(timer);
+    worker.terminate();
+  });
+}
+
+export function processAttachment(
   data: Uint8Array,
   mediaType: string,
 ): Promise<ConvertedAttachment> {
-  if (conversionQueue.length >= 8)
-    throw new Error(
-      "File processing is busy. Retry the upload explicitly after another file finishes.",
+  if (pendingConversions.length >= 8)
+    return Promise.reject(
+      new Error(
+        "File processing is busy. Retry the upload explicitly after another file finishes.",
+      ),
     );
-  if (activeConversions >= 2) await new Promise<void>((r) => conversionQueue.push(r));
-  activeConversions++;
-  const worker = new globalThis.Worker(WORKER_URL, { env: {}, preload: [] });
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await new Promise<ConvertedAttachment>((resolve, reject) => {
-      timer = setTimeout(
-        () => reject(new Error("File processing timed out. Attach a smaller document.")),
-        60_000,
-      );
-      worker.onmessage = (e: MessageEvent<{ result?: ConvertedAttachment; error?: string }>) =>
-        e.data.result
-          ? resolve(e.data.result)
-          : reject(new Error(e.data.error ?? "File processing failed."));
-      worker.onerror = () =>
-        reject(new Error("File processing failed. Check the document and try again."));
-      worker.postMessage({ data, mediaType });
-    });
-  } finally {
-    clearTimeout(timer);
-    worker.terminate();
-    activeConversions--;
-    conversionQueue.shift()?.();
+  const { promise, resolve, reject } = Promise.withResolvers<ConvertedAttachment>();
+  pendingConversions.push(() => runWorkerConversion(data, mediaType).then(resolve, reject));
+  if (!drainingConversions) {
+    drainingConversions = true;
+    void (async () => {
+      try {
+        while (pendingConversions.length)
+          await runBounded(pendingConversions.splice(0), 2, (task) => task());
+      } finally {
+        drainingConversions = false;
+      }
+    })();
   }
+  return promise;
 }
 
 function attachmentStorageId(database: AttachmentDatabase): Promise<string> {

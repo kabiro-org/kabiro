@@ -38,46 +38,11 @@ export const hasInvalidRelativePath = (p: string) =>
 export const excerptBytes = (text: string, bytes: number) =>
   Buffer.from(text).subarray(0, bytes).toString("utf8");
 
-export async function onNotFound<T, F>(fn: () => Promise<T>, fallback: () => F): Promise<T | F> {
+export async function nullOnNotFound<T>(fn: () => Promise<T>): Promise<T | null> {
   try {
     return await fn();
   } catch (e) {
-    if (e instanceof ForgeHttpError && e.status === 404) return fallback();
-    throw e;
-  }
-}
-export const nullOnNotFound = <T>(fn: () => Promise<T>) => onNotFound(fn, () => null);
-
-export function coalesce<T>(map: Map<string, Promise<T>>, key: string, load: () => Promise<T>) {
-  let req = map.get(key);
-  if (!req) {
-    req = load().finally(() => {
-      if (map.get(key) === req) map.delete(key);
-    });
-    map.set(key, req);
-  }
-  return req;
-}
-
-export async function ensureIdempotent<T>(
-  find: () => Promise<T | null>,
-  matches: (v: T) => boolean,
-  create: () => Promise<T>,
-  conflict: (v: T, recovered: boolean) => string,
-): Promise<T> {
-  const verify = (v: T, recovered: boolean) => {
-    if (matches(v)) return v;
-    throw new ForgeConflictError(conflict(v, recovered));
-  };
-  const existing = await find();
-  if (existing) return verify(existing, false);
-  try {
-    return await create();
-  } catch (e) {
-    if (e instanceof ForgeHttpError && (e.status === 409 || e.status === 422)) {
-      const recovered = await find();
-      if (recovered) return verify(recovered, true);
-    }
+    if (e instanceof ForgeHttpError && e.status === 404) return null;
     throw e;
   }
 }

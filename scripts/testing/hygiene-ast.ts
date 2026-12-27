@@ -11,13 +11,19 @@ const isFn = (n: ts.Node): n is ts.ArrowFunction | ts.FunctionExpression =>
   ts.isArrowFunction(n) || ts.isFunctionExpression(n);
 const isFnB = (n: ts.Node) => isFn(n) || ts.isFunctionDeclaration(n) || ts.isMethodDeclaration(n);
 const isClsFn = (n: ts.Node) => isFnB(n) || ts.isClassExpression(n) || ts.isClassDeclaration(n);
+const isJsx = (n: ts.Node) =>
+  ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n) || ts.isJsxFragment(n);
+const ROUTE_PROPS = new Set(
+  "component errorComponent pendingComponent notFoundComponent shellComponent".split(" "),
+);
+const MUTATORS = new Set(["add", "set", "delete", "clear"]);
 
-function walkAst(root: ts.Node, fn: (n: ts.Node) => boolean | undefined) {
+const walkAst = (root: ts.Node, fn: (n: ts.Node) => boolean | undefined) => {
   const go = (n: ts.Node) => {
     if (fn(n) !== false) ts.forEachChild(n, go);
   };
   go(root);
-}
+};
 
 function hasDesc(root: ts.Node, pred: (n: ts.Node) => boolean, stop?: (n: ts.Node) => boolean) {
   let hit = false;
@@ -43,50 +49,30 @@ function unwrap(e: ts.Expression): ts.Expression {
   return c;
 }
 
-function collectNamedImports(
-  sf: ts.SourceFile,
-  mod: string | RegExp,
-  keep?: (n: string) => boolean,
-) {
+function collectNamedImports(sf: ts.SourceFile, mod: RegExp, target: string) {
   const named = new Set<string>();
   for (const s of sf.statements) {
     if (
       !ts.isImportDeclaration(s) ||
       !ts.isStringLiteral(s.moduleSpecifier) ||
-      s.importClause?.isTypeOnly
+      s.importClause?.isTypeOnly ||
+      !mod.test(s.moduleSpecifier.text)
     )
       continue;
-    const sp = s.moduleSpecifier.text;
-    const b = (typeof mod === "string" ? sp === mod : mod.test(sp))
-      ? s.importClause?.namedBindings
-      : undefined;
+    const b = s.importClause?.namedBindings;
     if (b && ts.isNamedImports(b))
       for (const el of b.elements)
-        if (!el.isTypeOnly && (!keep || keep((el.propertyName ?? el.name).text)))
-          named.add(el.name.text);
+        if (!el.isTypeOnly && (el.propertyName ?? el.name).text === target) named.add(el.name.text);
   }
   return named;
 }
 
-function directReturns(fn: ts.ArrowFunction | ts.FunctionExpression) {
-  if (!ts.isBlock(fn.body)) {
-    const e = unwrap(fn.body);
-    return { exprs: [e], single: e };
-  }
-  const exprs: ts.Expression[] = [];
-  for (const s of fn.body.statements)
-    walkAst(s, (n) => {
-      if (isClsFn(n) || ts.isGetAccessorDeclaration(n) || ts.isSetAccessorDeclaration(n))
-        return false;
-      if (ts.isReturnStatement(n) && n.expression) {
-        exprs.push(unwrap(n.expression));
-        return false;
-      }
-    });
+function singleReturn(fn: ts.ArrowFunction | ts.FunctionExpression) {
+  if (!ts.isBlock(fn.body)) return unwrap(fn.body);
   const first = fn.body.statements[0];
-  const one =
-    fn.body.statements.length === 1 && exprs.length === 1 && first && ts.isReturnStatement(first);
-  return { exprs, single: one ? exprs[0] : undefined };
+  return fn.body.statements.length === 1 && first && ts.isReturnStatement(first) && first.expression
+    ? unwrap(first.expression)
+    : undefined;
 }
 
 function isPropsChain(expr: ts.Expression) {
@@ -97,21 +83,14 @@ function isPropsChain(expr: ts.Expression) {
 }
 
 const netCall = (n: ts.CallExpression) =>
-  isId(n.expression, "fetch")
+  isId(n.expression, "fetch") ||
+  (isProp(n.expression, "fetch") &&
+    (isId(n.expression.expression, "window") || isId(n.expression.expression, "globalThis")))
     ? "fetch"
     : isProp(n.expression) && isId(n.expression.expression, "rpc")
       ? `rpc.${n.expression.name.text}`
-      : isProp(n.expression, "fetch") &&
-          (isId(n.expression.expression, "window") || isId(n.expression.expression, "globalThis"))
-        ? "fetch"
-        : null;
+      : null;
 
-const ROUTE_PROPS = new Set(
-  "component errorComponent pendingComponent notFoundComponent shellComponent".split(" "),
-);
-const MUTATORS = new Set(["add", "set", "delete", "clear"]);
-const isJsx = (n: ts.Node) =>
-  ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n) || ts.isJsxFragment(n);
 const hasJsx = (fn: ts.FunctionDeclaration | ts.ArrowFunction | ts.FunctionExpression) =>
   !fn.body
     ? false
@@ -126,6 +105,13 @@ const hasJsx = (fn: ts.FunctionDeclaration | ts.ArrowFunction | ts.FunctionExpre
             isClsFn,
           ),
         );
+
+const isRpcLit = (c: ts.Node) =>
+  (ts.isStringLiteralLike(c) ||
+    ts.isTemplateHead(c) ||
+    ts.isTemplateMiddle(c) ||
+    ts.isTemplateTail(c)) &&
+  (c.text.includes("/_rpc/") || c.text === "/_rpc");
 
 export function checkFileAst(file: string, src: string, browser: boolean, v: string[]): void {
   const isTsx = file.endsWith(".tsx");
@@ -143,15 +129,9 @@ export function checkFileAst(file: string, src: string, browser: boolean, v: str
     return;
 
   const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true, isTsx ? 4 : 3);
-  const push = (m: string, n: ts.Node) => {
-    v.push(`${m}: ${file}:${lineOf(sf, n)}`);
-  };
-
+  const push = (m: string, n: ts.Node) => void v.push(`${m}: ${file}:${lineOf(sf, n)}`);
   const publicRpcFns = isAppRpc
-    ? new Set([
-        "publicProcedure",
-        ...collectNamedImports(sf, /^\.\/server$/, (n) => n === "publicProcedure"),
-      ])
+    ? new Set(["publicProcedure", ...collectNamedImports(sf, /^\.\/server$/, "publicProcedure")])
     : new Set<string>();
   const muts = new Map<string, { kind: string; bad: boolean; node: ts.VariableDeclaration }>();
 
@@ -177,18 +157,8 @@ export function checkFileAst(file: string, src: string, browser: boolean, v: str
   const checkReads =
     isTsx && /create(?:Change)?Effect/.test(src) && /platform\/rpc\/client/.test(src);
   const rpcNames = checkReads
-    ? collectNamedImports(sf, /(?:^|\/)platform\/rpc\/client$/, (n) => n === "rpc")
+    ? collectNamedImports(sf, /(?:^|\/)platform\/rpc\/client$/, "rpc")
     : new Set<string>();
-  const readRef = (e: ts.Expression): string | null => {
-    const u = unwrap(e);
-    return isProp(u) &&
-      isId(u.expression) &&
-      rpcNames.has(u.expression.text) &&
-      /^(?:get|list)[A-Z]/.test(u.name.text)
-      ? `${u.expression.text}.${u.name.text}`
-      : null;
-  };
-
   const checkProps = (
     fn: ts.FunctionDeclaration | ts.ArrowFunction | ts.FunctionExpression,
     name: string,
@@ -197,12 +167,6 @@ export function checkFileAst(file: string, src: string, browser: boolean, v: str
     if (p0 && ts.isObjectBindingPattern(p0.name) && hasJsx(fn))
       push(`props destructuring in <${name}> breaks Solid 2.0 reactivity`, p0);
   };
-  const isRpcLit = (c: ts.Node) =>
-    (ts.isStringLiteralLike(c) ||
-      ts.isTemplateHead(c) ||
-      ts.isTemplateMiddle(c) ||
-      ts.isTemplateTail(c)) &&
-    (c.text.includes("/_rpc/") || c.text === "/_rpc");
 
   const walk = (n: ts.Node, inEffect: boolean): void => {
     if (checkPoll && (ts.isWhileStatement(n) || ts.isDoStatement(n))) {
@@ -211,7 +175,7 @@ export function checkFileAst(file: string, src: string, browser: boolean, v: str
       walkAst(n.statement, (inner) => {
         if (isFnB(inner)) return false;
         if (ts.isAwaitExpression(inner)) hasAwait = true;
-        if (ts.isCallExpression(inner) && !hit) {
+        if (!hit && ts.isCallExpression(inner)) {
           const c = netCall(inner);
           if (c) hit = { c, n: inner };
         }
@@ -244,22 +208,19 @@ export function checkFileAst(file: string, src: string, browser: boolean, v: str
         isId(n.expression, "createContext") &&
         n.arguments[0] &&
         isId(unwrap(n.arguments[0]), "undefined")
-      ) {
+      )
         push("createContext(undefined) throws in Solid 2.0", n);
-      } else if (isId(n.expression, "onSettled") && n.arguments[0]) {
+      else if (isId(n.expression, "onSettled") && n.arguments[0]) {
         const a0 = unwrap(n.arguments[0]);
-        if (isFn(a0)) {
-          const ret = directReturns(a0).single;
-          if (ret && isFn(ret)) push("cleanup-only onSettled forbidden (use onCleanup)", n);
-        }
+        const ret = isFn(a0) ? singleReturn(a0) : undefined;
+        if (ret && isFn(ret)) push("cleanup-only onSettled forbidden (use onCleanup)", n);
       } else if (
         file !== "apps/kabiro/src/platform/rpc/client.ts" &&
         netCall(n) === "fetch" &&
         n.arguments[0] &&
         hasDesc(n.arguments[0], isRpcLit, isFnB)
-      ) {
+      )
         push('raw fetch("/_rpc/...") forbidden', n);
-      }
 
       if (checkReads) {
         const enter =
@@ -269,12 +230,16 @@ export function checkFileAst(file: string, src: string, browser: boolean, v: str
           for (const a of n.arguments) walk(a, enter);
           return;
         }
-        if (inEffect) {
-          const direct = readRef(n.expression);
-          if (direct) {
-            push(`direct RPC ${direct}() in createEffect forbidden`, n);
-            return;
-          }
+        const u = inEffect ? unwrap(n.expression) : undefined;
+        if (
+          u &&
+          isProp(u) &&
+          isId(u.expression) &&
+          rpcNames.has(u.expression.text) &&
+          /^(?:get|list)[A-Z]/.test(u.name.text)
+        ) {
+          push(`direct RPC ${u.expression.text}.${u.name.text}() in createEffect forbidden`, n);
+          return;
         }
       }
     } else if (isTsx) {
@@ -283,32 +248,29 @@ export function checkFileAst(file: string, src: string, browser: boolean, v: str
         isId(n.tagName) &&
         /^[a-z]/.test(n.tagName.text)
       ) {
-        const tag = n.tagName.text;
         for (const a of n.attributes.properties) {
-          if (!ts.isJsxAttribute(a)) continue;
-          if (ts.isJsxNamespacedName(a.name)) continue;
           if (
-            /^on[A-Z]/.test(a.name.text) &&
-            a.initializer &&
-            ts.isJsxExpression(a.initializer) &&
-            a.initializer.expression
-          ) {
-            const expr = unwrap(a.initializer.expression);
-            if (
-              !isFn(expr) &&
-              (isPropsChain(expr) ||
-                ts.isConditionalExpression(expr) ||
-                ts.isBinaryExpression(expr))
-            )
-              push(`non-reactive DOM handler ${a.name.text} on <${tag}>`, a);
-          }
+            !ts.isJsxAttribute(a) ||
+            ts.isJsxNamespacedName(a.name) ||
+            !/^on[A-Z]/.test(a.name.text) ||
+            !a.initializer ||
+            !ts.isJsxExpression(a.initializer) ||
+            !a.initializer.expression
+          )
+            continue;
+          const expr = unwrap(a.initializer.expression);
+          if (
+            !isFn(expr) &&
+            (isPropsChain(expr) || ts.isConditionalExpression(expr) || ts.isBinaryExpression(expr))
+          )
+            push(`non-reactive DOM handler ${a.name.text} on <${n.tagName.text}>`, a);
         }
-      } else if (ts.isFunctionDeclaration(n)) {
-        if (
-          (n.name && /^[A-Z]/.test(n.name.text)) ||
-          ts.getModifiers(n)?.some((m) => m.kind === SK.DefaultKeyword)
-        )
-          checkProps(n, n.name?.text ?? "default");
+      } else if (
+        ts.isFunctionDeclaration(n) &&
+        ((n.name && /^[A-Z]/.test(n.name.text)) ||
+          ts.getModifiers(n)?.some((m) => m.kind === SK.DefaultKeyword))
+      ) {
+        checkProps(n, n.name?.text ?? "default");
       } else if (
         ((ts.isVariableDeclaration(n) && isId(n.name) && /^[A-Z]/.test(n.name.text)) ||
           (ts.isPropertyAssignment(n) && isId(n.name) && ROUTE_PROPS.has(n.name.text))) &&

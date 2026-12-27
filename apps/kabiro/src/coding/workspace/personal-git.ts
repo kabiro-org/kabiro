@@ -19,11 +19,6 @@ import {
 } from "../runtime/git-http";
 
 const sha = z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/);
-const workspaceGitStatus = personalGitStatus.extend({
-  defaultBranch: z.string().optional(),
-  baseSha: sha.optional(),
-  workspaceKind: z.enum(["personal", "ticket"]).optional(),
-});
 const mutationSchema = z.strictObject({
   commandID: z.uuid(),
   expectedHead: sha.optional(),
@@ -34,6 +29,24 @@ const mutationSchema = z.strictObject({
   skipEnrich: z.boolean().optional(),
   targetBranch: z.string().max(255).optional(),
   allowDefaultBranch: z.boolean().optional(),
+});
+const diffSchema = z.strictObject({ diff: z.string().max(256 * 1024) });
+const showResultSchema = z.strictObject({
+  content: z.string().max(256 * 1024),
+  exists: z.boolean(),
+});
+const commitFilesResultSchema = z.strictObject({
+  sha,
+  parent: z.union([sha, z.literal("")]),
+  files: z
+    .array(
+      z.strictObject({
+        path: z.string(),
+        status: z.string().length(2),
+        oldPath: z.string().optional(),
+      }),
+    )
+    .max(500),
 });
 
 type Database = ReturnType<typeof createDatabase>;
@@ -129,13 +142,39 @@ export function createPersonalGit(
         ...(saved.baseSha ? { baseSha: saved.baseSha } : {}),
       }),
     });
-  const enrich = (raw: unknown, saved: Source) =>
-    workspaceGitStatus.parse({
-      ...personalGitStatus.parse(raw),
-      defaultBranch: saved.branch,
-      ...(saved.baseSha ? { baseSha: saved.baseSha } : {}),
-      workspaceKind: saved.kind,
-    });
+
+  const enrich = (raw: unknown, saved: Source) => ({
+    ...personalGitStatus.parse(raw),
+    defaultBranch: saved.branch,
+    ...(saved.baseSha ? { baseSha: saved.baseSha } : {}),
+    workspaceKind: saved.kind,
+  });
+
+  async function dispatchMutation(
+    saved: Source,
+    action: string,
+    input: z.infer<typeof mutationSchema>,
+    isRemote: boolean,
+  ) {
+    try {
+      const { commandID, paths, message, ...rest } = input;
+      const res = await invoke(saved, commandID, {
+        action,
+        authorName: saved.authorName,
+        authorEmail: saved.authorEmail,
+        ...rest,
+        ...(message ? { message } : {}),
+        ...(paths?.length ? { paths } : {}),
+        ...(isRemote ? { repository: scopedGitProxyURL(commandID, saved.binding) } : {}),
+      });
+      return enrich(JSON.parse(res.data ?? "null"), saved);
+    } catch (cause) {
+      if (cause instanceof CommandError) throw cause;
+      if (cause instanceof RuntimeParentOperationError)
+        throw new CommandError("conflict", cause.message);
+      throw new CommandError("unavailable", "Git operation failed");
+    }
+  }
 
   async function readOp(
     workspaceID: string,
@@ -189,7 +228,7 @@ export function createPersonalGit(
         { action: "diff", path, ...(scope ? { scope } : {}) },
         "Git diff is unavailable",
       );
-      return z.strictObject({ diff: z.string().max(256 * 1024) }).parse(data);
+      return diffSchema.parse(data);
     },
     async commitFiles(workspaceID: string, userID: string, ref: string) {
       const { data } = await readOp(
@@ -198,21 +237,7 @@ export function createPersonalGit(
         { action: "commit-files", ref },
         "Commit files are unavailable",
       );
-      return z
-        .strictObject({
-          sha: sha,
-          parent: z.union([sha, z.literal("")]),
-          files: z
-            .array(
-              z.strictObject({
-                path: z.string(),
-                status: z.string().length(2),
-                oldPath: z.string().optional(),
-              }),
-            )
-            .max(500),
-        })
-        .parse(data);
+      return commitFilesResultSchema.parse(data);
     },
     async show(workspaceID: string, userID: string, path: string, ref?: string) {
       const saved = await source(workspaceID, userID, false);
@@ -227,9 +252,7 @@ export function createPersonalGit(
         "Git file content is unavailable",
         saved,
       );
-      return z
-        .strictObject({ content: z.string().max(256 * 1024), exists: z.boolean() })
-        .parse(data);
+      return showResultSchema.parse(data);
     },
     async mutate(workspaceID: string, userID: string, action: string, raw: unknown) {
       if (!MUTATION_ACTIONS.has(action))
@@ -237,25 +260,6 @@ export function createPersonalGit(
       const input = mutationSchema.parse(raw);
       if (action === "commit" && !input.message.trim())
         throw new CommandError("invalid", "Enter a commit message");
-      const runMutation = async (saved: Awaited<ReturnType<typeof source>>, isRemote: boolean) => {
-        const { commandID, paths, message, ...rest } = input;
-        const payload = {
-          action,
-          authorName: saved.authorName,
-          authorEmail: saved.authorEmail,
-          ...rest,
-          ...(message ? { message } : {}),
-          ...(paths?.length ? { paths } : {}),
-          ...(isRemote ? { repository: scopedGitProxyURL(commandID, saved.binding) } : {}),
-        };
-        return enrich(JSON.parse((await invoke(saved, commandID, payload)).data ?? "null"), saved);
-      };
-      const mapMutationError = (cause: unknown): never => {
-        if (cause instanceof CommandError) throw cause;
-        if (cause instanceof RuntimeParentOperationError)
-          throw new CommandError("conflict", cause.message);
-        throw new CommandError("unavailable", "Git operation failed");
-      };
       return queue.run(workspaceID, async () => {
         const saved = await source(workspaceID, userID, true);
         if (PERSONAL_ONLY.has(action) && saved.kind !== "personal")
@@ -277,9 +281,7 @@ export function createPersonalGit(
           });
         }
         try {
-          return await runMutation(saved, isRemote);
-        } catch (cause) {
-          return mapMutationError(cause);
+          return await dispatchMutation(saved, action, input, isRemote);
         } finally {
           if (isRemote) releaseRuntimeGitGrant(input.commandID);
         }

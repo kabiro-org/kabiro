@@ -1,6 +1,17 @@
-import { and, eq, inArray, isNotNull, isNull, ne, notInArray, sql as query } from "drizzle-orm";
+import {
+  and,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  notInArray,
+  or,
+  sql as query,
+  type SQL,
+} from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
-import { ticket as ticketTable, verification, type WorkspaceState, workspace } from "#db/schema";
+import { ticket as T, verification as V, type WorkspaceState, workspace } from "#db/schema";
 import {
   verificationChangeScopeFromFiles,
   verificationDiagnosisInput,
@@ -12,13 +23,15 @@ import { activeRuns } from "../../agents/active-runs";
 import { reportFailure } from "../../platform/server/failure-log";
 import { createWorkWatch, runBounded } from "../../shared/run-bounded";
 import {
-  activeDeliveryWhere,
   type AgentController,
+  activeDeliveryWhere,
   bounded,
   type Database,
   type ForgeClient,
   isVerificationCleanedUp,
   notifyIf,
+  patchVerification,
+  promptAutomaticRepair,
   type RuntimeController,
 } from "./state";
 
@@ -159,6 +172,7 @@ export async function reconcileEphemeralJob(o: {
 export const verificationWorkflowPath = ".forgejo/workflows/kabiro-verification.yml";
 const WORKFLOW_ID = "kabiro-verification.yml";
 const TERMINAL_STATUSES = new Set(["success", "failure", "cancelled", "skipped"]);
+const ACTIVE_VER = ["pending", "runner-starting", "running"] as const;
 
 type VerificationCandidate = {
   id: string;
@@ -168,14 +182,12 @@ type VerificationCandidate = {
   userID: string;
   commitSHA: string | null;
 };
-
 type VerificationRow = {
   id: string;
   state: "pending" | "runner-starting" | "running" | "succeeded" | "failed" | "cancelled";
   actionRunID: string | null;
   actorName: string | null;
   actorState: WorkspaceState | null;
-  updatedAt: string | null;
   runnerID: string | null;
   runnerUUID: string | null;
   runnerToken: string | null;
@@ -185,7 +197,7 @@ type VerificationRow = {
   reviewResult: unknown;
 };
 
-export async function stopVerificationResources(
+export const stopVerificationResources = (
   deps: {
     db: DbExecutor;
     runtime: Pick<RuntimeController, "stop">;
@@ -194,8 +206,8 @@ export async function stopVerificationResources(
   repository: ForgeRepository,
   target: VerStopRow,
   options?: { swallowErrors?: boolean; onStopped?: () => void; onRevoked?: () => void },
-): Promise<void> {
-  return teardownEphemeralRunnerResources({
+) =>
+  teardownEphemeralRunnerResources({
     stopRuntime:
       target.actorName && target.actorState && target.actorState !== "stopped"
         ? async () => {
@@ -206,18 +218,10 @@ export async function stopVerificationResources(
     revokeRunner: target.runnerID
       ? async () => {
           await deps.forge.deleteRunner(repository, Number(target.runnerID));
-          await notifyIf(
+          await patchVerification(
             deps.db,
-            await deps.db
-              .update(verification)
-              .set({ runnerId: null, updatedAt: query`now()` })
-              .where(
-                and(
-                  eq(verification.id, target.id),
-                  eq(verification.runnerId, Number(target.runnerID)),
-                ),
-              )
-              .returning({ ticketId: verification.ticketId }),
+            and(eq(V.id, target.id), eq(V.runnerId, Number(target.runnerID))),
+            { runnerId: null },
           );
           options?.onRevoked?.();
         }
@@ -225,7 +229,6 @@ export async function stopVerificationResources(
     swallowErrors: options?.swallowErrors ?? false,
     stopLabel: "Verification runtime stop",
   });
-}
 
 export function createDeliveryVerification(
   database: Database,
@@ -242,7 +245,6 @@ export function createDeliveryVerification(
   > &
     Partial<Pick<ForgeClient, "listPullRequestFiles">>,
   agent: Pick<AgentController, "prompt">,
-  failedCorrections: (ticketID: string) => Promise<number>,
 ) {
   const db = database.db;
 
@@ -257,38 +259,49 @@ export function createDeliveryVerification(
       },
     });
 
+  const selectStopRows = (where: SQL | undefined) =>
+    db
+      .select({
+        id: V.id,
+        actorName: workspace.actorName,
+        actorState: workspace.state,
+        runnerID: query<string | null>`${V.runnerId}::text`,
+      })
+      .from(V)
+      .leftJoin(workspace, eq(workspace.id, V.id))
+      .where(where);
+
   const readVerification = (ticketID: string, commitSHA: string): Promise<VerificationRow[]> =>
     db
       .select({
-        id: verification.id,
-        state: verification.state,
-        actionRunID: query<string | null>`${verification.actionRunId}::text`,
+        id: V.id,
+        state: V.state,
+        actionRunID: query<string | null>`${V.actionRunId}::text`,
         actorName: workspace.actorName,
         actorState: workspace.state,
-        updatedAt: query<string | null>`${verification.updatedAt}::text`,
-        runnerID: query<string | null>`${verification.runnerId}::text`,
-        runnerUUID: query<string | null>`${verification.runnerUuid}::text`,
-        runnerToken: verification.runnerToken,
-        diagnosis: verification.diagnosis,
-        reviewId: verification.reviewId,
-        reviewState: verification.reviewState,
-        reviewResult: verification.reviewResult,
+        runnerID: query<string | null>`${V.runnerId}::text`,
+        runnerUUID: query<string | null>`${V.runnerUuid}::text`,
+        runnerToken: V.runnerToken,
+        diagnosis: V.diagnosis,
+        reviewId: V.reviewId,
+        reviewState: V.reviewState,
+        reviewResult: V.reviewResult,
       })
-      .from(verification)
-      .leftJoin(workspace, eq(workspace.id, verification.id))
-      .where(and(eq(verification.ticketId, ticketID), eq(verification.commitSha, commitSHA)));
+      .from(V)
+      .leftJoin(workspace, eq(workspace.id, V.id))
+      .where(and(eq(V.ticketId, ticketID), eq(V.commitSha, commitSHA)));
 
   const isActive = async (id: string, ticketID: string, requireIdle = false) => {
     if (requireIdle && activeRuns.hasActiveChange(ticketID)) return false;
     const [row] = await db
-      .select({ id: verification.id })
-      .from(verification)
-      .innerJoin(ticketTable, eq(ticketTable.id, verification.ticketId))
+      .select({ id: V.id })
+      .from(V)
+      .innerJoin(T, eq(T.id, V.ticketId))
       .where(
         and(
-          eq(verification.id, id),
-          notInArray(verification.state, ["succeeded", "cancelled"]),
-          eq(verification.commitSha, ticketTable.headSha),
+          eq(V.id, id),
+          notInArray(V.state, ["succeeded", "cancelled"]),
+          eq(V.commitSha, T.headSha),
           activeDeliveryWhere(),
         ),
       )
@@ -297,260 +310,191 @@ export function createDeliveryVerification(
   };
 
   async function ensureRecord(
-    candidate: VerificationCandidate,
+    c: VerificationCandidate,
     commitSHA: string,
-    repository: ForgeRepository,
+    repo: ForgeRepository,
     prNum: number,
   ) {
-    const [existing] = await readVerification(candidate.id, commitSHA);
+    const [existing] = await readVerification(c.id, commitSHA);
     if (existing) return existing;
     const [candWf, protWf] = await Promise.all([
-      forge.getFile(repository, verificationWorkflowPath, commitSHA),
-      forge.getFile(repository, verificationWorkflowPath, candidate.defaultBranch),
+      forge.getFile(repo, verificationWorkflowPath, commitSHA),
+      forge.getFile(repo, verificationWorkflowPath, c.defaultBranch),
     ]);
+    if (!protWf.trim()) throw new Error("Kabiro Verification workflow is empty");
     if (candWf !== protWf)
       throw new Error("Change modifies the protected Kabiro Verification workflow");
-    const inserted = await db.execute<{ id: string }>(query`
-      INSERT INTO kabiro.verification (id, ticket_id, commit_sha, pr_number, created_by)
-      SELECT ${crypto.randomUUID()}::uuid, ${ticketTable.id}, ${commitSHA}, ${prNum}, ${candidate.userID}::uuid
-      FROM kabiro.ticket WHERE ${and(eq(ticketTable.id, candidate.id), activeDeliveryWhere())}
-      ON CONFLICT (ticket_id, commit_sha) DO NOTHING RETURNING id`);
+    const [active] = await db
+      .select({ id: T.id })
+      .from(T)
+      .where(and(eq(T.id, c.id), activeDeliveryWhere()));
+    if (!active) return undefined;
+    const inserted = await db
+      .insert(V)
+      .values({
+        id: crypto.randomUUID(),
+        ticketId: c.id,
+        commitSha: commitSHA,
+        prNumber: prNum,
+        createdBy: c.userID,
+      })
+      .onConflictDoNothing()
+      .returning({ id: V.id });
     if (inserted.length) {
       await db
-        .update(ticketTable)
+        .update(T)
         .set({ deliveryState: "verifying", updatedAt: query`now()` })
-        .where(and(eq(ticketTable.id, candidate.id), eq(ticketTable.deliveryState, "building")));
-      await notifyIf(db, inserted, candidate.id);
+        .where(and(eq(T.id, c.id), eq(T.deliveryState, "building")));
+      await notifyIf(db, inserted, c.id);
     }
-    return (await readVerification(candidate.id, commitSHA))[0];
+    return (await readVerification(c.id, commitSHA))[0];
   }
 
-  async function observeReceipt(
-    repo: ForgeRepository,
-    runID: number,
-    baseSHA: string,
-    sha: string,
-    pr?: { number: number; baseSha?: string | undefined; headSha: string },
-  ) {
-    const obs = await forge.observeVerification(repo, runID, sha);
-    if (obs.status !== "success" && obs.status !== "unknown") return null;
-    try {
-      const prFiles =
-        pr &&
-        pr.headSha === sha &&
-        pr.baseSha === baseSHA &&
-        typeof forge.listPullRequestFiles === "function"
-          ? await forge.listPullRequestFiles(repo, pr.number).catch(() => null)
-          : null;
-      obs.changes =
-        prFiles && !prFiles.truncated
-          ? verificationChangeScopeFromFiles(
-              baseSHA,
-              prFiles.files.flatMap((f) => [
-                { path: f.filename, status: f.status },
-                ...(f.status === "renamed" && f.previousFilename
-                  ? [{ path: f.previousFilename, status: "deleted" as const }]
-                  : []),
-              ]),
-            )
-          : null;
-    } catch {
-      obs.changes = null;
-    }
-    return obs;
-  }
-
-  async function recordVerificationOutcome(
+  const recordOutcome = (
     v: VerificationRow,
     ok: boolean,
     summary: string,
     diag: unknown,
     receipt: unknown,
-  ) {
+  ) => {
     const [diagJson, recJson] = [diag ? JSON.stringify(diag) : null, JSON.stringify({ receipt })];
-    return notifyIf(
-      db,
-      await db
-        .update(verification)
-        .set({
-          state: ok ? "succeeded" : "failed",
-          summary,
-          completedAt: query`now()`,
-          updatedAt: query`now()`,
-          diagnosis: ok
-            ? query`CASE WHEN octet_length((COALESCE(${verification.diagnosis},'{}'::jsonb) || ${recJson}::text::jsonb)::text)<=24000
-                THEN COALESCE(${verification.diagnosis},'{}'::jsonb) || ${recJson}::text::jsonb ELSE ${verification.diagnosis} END`
-            : query`${diagJson}::text::jsonb`,
-        })
-        .where(
-          and(
-            eq(verification.id, v.id),
-            notInArray(verification.state, ["succeeded", "cancelled"]),
-            ok ? undefined : isNull(verification.diagnosis),
-          ),
-        )
-        .returning({ ticketId: verification.ticketId, diagnosis: verification.diagnosis }),
-    );
-  }
+    return db
+      .update(V)
+      .set({
+        state: ok ? "succeeded" : "failed",
+        summary,
+        completedAt: query`now()`,
+        updatedAt: query`now()`,
+        diagnosis: ok
+          ? query`CASE WHEN octet_length((COALESCE(${V.diagnosis},'{}'::jsonb) || ${recJson}::text::jsonb)::text)<=24000 THEN COALESCE(${V.diagnosis},'{}'::jsonb) || ${recJson}::text::jsonb ELSE ${V.diagnosis} END`
+          : query`${diagJson}::text::jsonb`,
+      })
+      .where(
+        and(
+          eq(V.id, v.id),
+          notInArray(V.state, ["succeeded", "cancelled"]),
+          ok ? undefined : isNull(V.diagnosis),
+        ),
+      )
+      .returning({ ticketId: V.ticketId, diagnosis: V.diagnosis })
+      .then((rows) => notifyIf(db, rows));
+  };
 
-  async function maybePromptRepair(
-    candidate: VerificationCandidate,
-    sha: string,
-    runUrl: string,
-    v: VerificationRow,
-    diagnosisRaw: unknown,
-  ): Promise<boolean> {
-    if (!isVerificationCleanedUp(v)) return false;
-    const persisted = verificationDiagnosisInput.safeParse(diagnosisRaw).data;
-    if (persisted?.kind !== "check-failed" || !(await isActive(v.id, candidate.id, true)))
-      return false;
-    const [claimed] = await db
-      .update(verification)
-      .set({ repairPromptedAt: query`now()`, updatedAt: query`now()` })
-      .where(and(eq(verification.id, v.id), isNull(verification.repairPromptedAt)))
-      .returning({ id: verification.id });
-    if (!claimed) return false;
-    if ((await failedCorrections(candidate.id)) >= 3) {
-      throw new Error(
-        "Automatic repair paused after three failed Verifications. Review the failures and resume Build manually.",
-      );
-    }
-    await agent.prompt(
-      candidate.id,
-      verificationRepairInstructions({
-        verificationId: v.id,
-        commit: sha,
-        runURL: runUrl,
-        diagnosis: persisted,
-      }),
-      candidate.userID,
-      v.id,
-      true,
-    );
-    await db
-      .update(ticketTable)
-      .set({ deliveryState: "building", updatedAt: query`now()` })
-      .where(and(eq(ticketTable.id, candidate.id), eq(ticketTable.deliveryState, "verifying")));
-    await notifyIf(db, [{ id: candidate.id }], candidate.id);
-    return true;
-  }
-
-  async function settleSuccessRun(
-    candidate: VerificationCandidate,
+  async function settleSuccess(
+    c: VerificationCandidate,
     sha: string,
     repo: ForgeRepository,
     v: VerificationRow,
     runID: number,
     pr?: { number: number; baseSha?: string | undefined; headSha: string },
   ) {
-    if (!(await isActive(v.id, candidate.id))) return;
-    const receipt = candidate.baseSHA
-      ? await observeReceipt(repo, runID, candidate.baseSHA, sha, pr)
-      : null;
-    if (!receipt) return;
-    const summary = bounded(
-      `CI checks passed on ${sha.slice(0, 12)}.${receipt.complete ? "" : " Detailed check logs are incomplete."}`,
+    if (!(await isActive(v.id, c.id)) || !c.baseSHA) return;
+    const obs = await forge.observeVerification(repo, runID, sha);
+    if (obs.status !== "success" && obs.status !== "unknown") return;
+    const prFiles =
+      pr?.headSha === sha &&
+      pr.baseSha === c.baseSHA &&
+      typeof forge.listPullRequestFiles === "function"
+        ? await forge.listPullRequestFiles(repo, pr.number).catch(() => null)
+        : null;
+    obs.changes =
+      prFiles && !prFiles.truncated
+        ? verificationChangeScopeFromFiles(
+            c.baseSHA,
+            prFiles.files.flatMap((f) => [
+              { path: f.filename, status: f.status },
+              ...(f.status === "renamed" && f.previousFilename
+                ? [{ path: f.previousFilename, status: "deleted" as const }]
+                : []),
+            ]),
+          )
+        : null;
+    const recorded = await recordOutcome(
+      v,
+      true,
+      bounded(
+        `CI checks passed on ${sha.slice(0, 12)}.${obs.complete ? "" : " Detailed check logs are incomplete."}`,
+      ),
+      null,
+      obs,
     );
-    const recorded = await recordVerificationOutcome(v, true, summary, null, receipt);
     if (recorded) {
       v.state = "succeeded";
       v.diagnosis = recorded.diagnosis;
       await db
-        .update(ticketTable)
+        .update(T)
         .set({ deliveryState: "reviewing", updatedAt: query`now()` })
-        .where(
-          and(
-            eq(ticketTable.id, candidate.id),
-            inArray(ticketTable.deliveryState, ["building", "verifying"]),
-          ),
-        );
+        .where(and(eq(T.id, c.id), inArray(T.deliveryState, ["building", "verifying"])));
     }
     await stopOne(repo, v);
-    return {
-      deliveryState: recorded ? ("reviewing" as const) : undefined,
-      promptedRepair: false,
-    };
+    return { deliveryState: recorded ? ("reviewing" as const) : undefined, promptedRepair: false };
   }
 
-  async function settleCompletedRun(
-    candidate: VerificationCandidate,
+  async function settleFailure(
+    c: VerificationCandidate,
     sha: string,
     repo: ForgeRepository,
     v: VerificationRow,
     run: Awaited<ReturnType<ForgeClient["listActionRuns"]>>[number],
-    pr?: { number: number; baseSha?: string | undefined; headSha: string },
   ) {
-    if (run.status === "success") return settleSuccessRun(candidate, sha, repo, v, run.id, pr);
     const diag = verificationDiagnosisInput.parse(
       v.diagnosis ?? (await forge.diagnoseVerification(repo, run.id)),
     );
-    if (diag.kind === "pending" || !(await isActive(v.id, candidate.id))) return;
-    const recorded = await recordVerificationOutcome(v, false, bounded(diag.summary), diag, null);
+    if (diag.kind === "pending" || !(await isActive(v.id, c.id))) return;
+    const recorded = await recordOutcome(v, false, bounded(diag.summary), diag, null);
     if (recorded) {
       v.state = "failed";
       v.diagnosis = recorded.diagnosis;
     }
     await stopOne(repo, v);
-    const promptedRepair = await maybePromptRepair(
-      candidate,
-      sha,
-      run.url,
-      v,
-      recorded?.diagnosis ?? v.diagnosis,
-    );
-    return {
-      deliveryState: promptedRepair ? ("building" as const) : undefined,
-      promptedRepair,
-    };
+    const persisted = verificationDiagnosisInput.safeParse(recorded?.diagnosis ?? v.diagnosis).data;
+    const promptedRepair =
+      isVerificationCleanedUp(v) &&
+      persisted?.kind === "check-failed" &&
+      (await isActive(v.id, c.id, true))
+        ? await promptAutomaticRepair(db, agent, {
+            ticketID: c.id,
+            verificationID: v.id,
+            userID: c.userID,
+            commandID: v.id,
+            promptText: verificationRepairInstructions({
+              verificationId: v.id,
+              commit: sha,
+              runURL: run.url,
+              diagnosis: persisted,
+            }),
+            column: "repairPromptedAt",
+            limitError:
+              "Automatic repair paused after three failed Verifications. Review the failures and resume Build manually.",
+            fromStates: ["verifying"],
+          })
+        : false;
+    return { deliveryState: promptedRepair ? ("building" as const) : undefined, promptedRepair };
   }
 
-  async function ensureActiveRuntime(
-    candidate: VerificationCandidate,
+  async function reconcileActiveRun(
+    c: VerificationCandidate,
     repo: ForgeRepository,
     v: VerificationRow,
-    status: string,
+    runStatus: string,
   ) {
-    const heldFailure =
-      v.state === "failed" &&
-      verificationDiagnosisInput.safeParse(v.diagnosis).data?.kind !== "check-failed";
-    const staleReady =
-      status === "waiting" &&
-      v.actorState === "ready" &&
-      Boolean(v.updatedAt) &&
-      Date.now() - new Date(v.updatedAt ?? 0).getTime() > 45_000;
-    if (heldFailure || staleReady) return stopOne(repo, v);
-    const nextState = status === "running" ? ("running" as const) : ("runner-starting" as const);
+    const nextState = runStatus === "running" ? ("running" as const) : ("runner-starting" as const);
     await reconcileEphemeralJob({
       hasRuntimeAttempt: Boolean(v.actorName || v.actorState),
       runtimeState: v.actorState,
       onRuntimeEnded: async () => {
         const diag = verificationDiagnosisInput.parse({
           kind: "execution-failed",
-          summary: bounded(
+          summary:
             "Verification environment is unavailable. The recorded runtime ended before the queued checks were accepted.",
-            1_000,
-          ),
           jobs: [],
         });
-        await notifyIf(
-          db,
-          await db
-            .update(verification)
-            .set({
-              state: "failed",
-              summary: diag.summary,
-              completedAt: query`now()`,
-              updatedAt: query`now()`,
-              diagnosis: diag,
-            })
-            .where(
-              and(
-                eq(verification.id, v.id),
-                inArray(verification.state, ["pending", "runner-starting", "running"]),
-              ),
-            )
-            .returning({ ticketId: verification.ticketId }),
-        );
+        await patchVerification(db, and(eq(V.id, v.id), inArray(V.state, [...ACTIVE_VER])), {
+          state: "failed",
+          summary: diag.summary,
+          completedAt: query`now()`,
+          diagnosis: diag,
+        });
         v.state = "failed";
         v.diagnosis = diag;
         await stopOne(repo, v);
@@ -563,42 +507,28 @@ export function createDeliveryVerification(
         previousRunnerID: v.runnerID ? Number(v.runnerID) : null,
         persist: async (r) => {
           const updated = await db
-            .update(verification)
+            .update(V)
             .set({
               runnerId: r.id,
               runnerUuid: r.uuid,
               runnerToken: r.token,
               updatedAt: query`now()`,
             })
-            .where(
-              and(
-                eq(verification.id, v.id),
-                inArray(verification.state, ["pending", "runner-starting", "running"]),
-              ),
-            )
-            .returning({ id: verification.id });
+            .where(and(eq(V.id, v.id), inArray(V.state, [...ACTIVE_VER])))
+            .returning({ id: V.id });
           if (updated.length !== 1) return false;
           Object.assign(v, { runnerID: String(r.id), runnerUUID: r.uuid, runnerToken: r.token });
           return true;
         },
-        onRegistered: async () => void (await notifyIf(db, [{ id: candidate.id }], candidate.id)),
+        onRegistered: async () => void (await notifyIf(db, [{ id: c.id }], c.id)),
       },
-      startRuntime: async () => void (await runtime.startVerification(v.id, candidate.userID)),
+      startRuntime: async () => void (await runtime.startVerification(v.id, c.userID)),
       onStarted: async () => {
-        await notifyIf(
+        await patchVerification(
           db,
-          await db
-            .update(verification)
-            .set({ state: nextState, updatedAt: query`now()` })
-            .where(
-              and(
-                eq(verification.id, v.id),
-                inArray(verification.state, ["pending", "runner-starting", "running"]),
-                ne(verification.state, nextState),
-              ),
-            )
-            .returning({ id: verification.id }),
-          candidate.id,
+          and(eq(V.id, v.id), inArray(V.state, [...ACTIVE_VER]), ne(V.state, nextState)),
+          { state: nextState },
+          c.id,
         );
         v.state = nextState;
       },
@@ -607,79 +537,86 @@ export function createDeliveryVerification(
 
   return {
     async ensure(
-      candidate: VerificationCandidate,
+      c: VerificationCandidate,
       repo: ForgeRepository,
       pr: { number: number; baseSha?: string | undefined; headSha: string; merged: boolean },
     ) {
-      if (!candidate.commitSHA || pr.headSha !== candidate.commitSHA || pr.merged) return null;
-      const v = await ensureRecord(candidate, candidate.commitSHA, repo, pr.number);
+      if (!c.commitSHA || pr.headSha !== c.commitSHA || pr.merged) return null;
+      const v = await ensureRecord(c, c.commitSHA, repo, pr.number);
       if (!v || v.state === "cancelled") return null;
       if (v.state === "succeeded") {
         await stopOne(repo, v);
         return { row: v, promptedRepair: false };
       }
-      const run = (await forge.listActionRuns(repo, candidate.commitSHA)).find(
+      const run = (await forge.listActionRuns(repo, c.commitSHA)).find(
         (r) =>
           r.workflowID === WORKFLOW_ID &&
           r.event === "pull_request" &&
           (!v.actionRunID || String(r.id) === v.actionRunID),
       );
-      if (!run || !(await isActive(v.id, candidate.id))) return { row: v, promptedRepair: false };
+      if (!run || !(await isActive(v.id, c.id))) return { row: v, promptedRepair: false };
       if (!v.actionRunID) {
-        await notifyIf(
-          db,
-          await db
-            .update(verification)
-            .set({ actionRunId: run.id, actionRunUrl: run.url, updatedAt: query`now()` })
-            .where(and(eq(verification.id, v.id), isNull(verification.actionRunId)))
-            .returning({ ticketId: verification.ticketId }),
-        );
+        await patchVerification(db, and(eq(V.id, v.id), isNull(V.actionRunId)), {
+          actionRunId: run.id,
+          actionRunUrl: run.url,
+        });
         v.actionRunID = String(run.id);
       }
-      if (TERMINAL_STATUSES.has(run.status)) {
-        const settled = await settleCompletedRun(candidate, candidate.commitSHA, repo, v, run, pr);
-        return { row: v, ...settled };
+      if (TERMINAL_STATUSES.has(run.status))
+        return {
+          row: v,
+          ...(run.status === "success"
+            ? await settleSuccess(c, c.commitSHA, repo, v, run.id, pr)
+            : await settleFailure(c, c.commitSHA, repo, v, run)),
+        };
+      if (
+        v.state === "failed" &&
+        verificationDiagnosisInput.safeParse(v.diagnosis).data?.kind !== "check-failed"
+      ) {
+        await stopOne(repo, v);
+        return { row: v, promptedRepair: false };
       }
-      await ensureActiveRuntime(candidate, repo, v, run.status);
+      await reconcileActiveRun(c, repo, v, run.status);
       return { row: v, promptedRepair: false };
     },
     async cancel(ticketID: string, repo: ForgeRepository, keepCommitSHA: string | null = null) {
-      const rows = await db.execute<VerStopRow>(query`
-        WITH cancelled AS (
-          UPDATE kabiro.verification v
-          SET state='cancelled', completed_at=COALESCE(completed_at, now()), updated_at=now()
-          WHERE v.ticket_id=${ticketID}
-            AND (${keepCommitSHA}::text IS NULL OR (v.commit_sha<>${keepCommitSHA} AND ${keepCommitSHA}=(SELECT head_sha FROM kabiro.ticket WHERE id=v.ticket_id)))
-            AND (
-              v.state IN ('pending','runner-starting','running')
-              OR (v.state='cancelled' AND (
-                v.runner_id IS NOT NULL
-                OR EXISTS(SELECT 1 FROM kabiro.workspace w WHERE w.id=v.id AND w.state IN ('starting','ready'))
-              ))
-            )
-          RETURNING v.id, v.runner_id
-        )
-        SELECT c.id, w.actor_name AS "actorName", w.state AS "actorState", c.runner_id::text AS "runnerID"
-        FROM cancelled c LEFT JOIN kabiro.workspace w ON w.id=c.id`);
-      await notifyIf(db, rows, ticketID);
-      await runBounded(rows, 6, (v) => stopOne(repo, v));
+      const targets = await selectStopRows(
+        and(
+          eq(V.ticketId, ticketID),
+          keepCommitSHA ? ne(V.commitSha, keepCommitSHA) : undefined,
+          or(
+            inArray(V.state, [...ACTIVE_VER]),
+            and(
+              eq(V.state, "cancelled"),
+              or(isNotNull(V.runnerId), inArray(workspace.state, ["starting", "ready"])),
+            ),
+          ),
+        ),
+      );
+      if (!targets.length) return;
+      await db
+        .update(V)
+        .set({
+          state: "cancelled",
+          completedAt: query`COALESCE(${V.completedAt}, now())`,
+          updatedAt: query`now()`,
+        })
+        .where(
+          inArray(
+            V.id,
+            targets.map((t) => t.id),
+          ),
+        );
+      await notifyIf(db, targets, ticketID);
+      await runBounded(targets, 6, (v) => stopOne(repo, v));
     },
     async revokeRetainedRunners(ticketID: string, repo: ForgeRepository) {
-      const retained = await db
-        .select({
-          id: verification.id,
-          actorName: workspace.actorName,
-          actorState: workspace.state,
-          runnerID: query<string | null>`${verification.runnerId}::text`,
-        })
-        .from(verification)
-        .leftJoin(workspace, eq(workspace.id, verification.id))
-        .where(and(eq(verification.ticketId, ticketID), isNotNull(verification.runnerId)));
+      const retained = await selectStopRows(and(eq(V.ticketId, ticketID), isNotNull(V.runnerId)));
       await runBounded(retained, 6, (v) => stopOne(repo, v));
       const [rem] = await db
-        .select({ id: verification.id })
-        .from(verification)
-        .where(and(eq(verification.ticketId, ticketID), isNotNull(verification.runnerId)))
+        .select({ id: V.id })
+        .from(V)
+        .where(and(eq(V.ticketId, ticketID), isNotNull(V.runnerId)))
         .limit(1);
       if (rem) throw new Error("Verification runner revocation is not confirmed");
     },

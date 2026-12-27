@@ -1,6 +1,4 @@
-import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
-import { monitoringHook, monitoringIncident, project } from "#db/schema";
 import {
   type attachmentToolCallInput,
   attachmentURL,
@@ -12,15 +10,11 @@ import {
 } from "#domain/conversation";
 import { modelProvider } from "#domain/models";
 import { type TechnicalPlanningBase, technicalPlanningBaseInput } from "#domain/requirement";
-import {
-  createKabiroTools,
-  mcpSourceTools,
-  readProjectReleasesSummary,
-} from "../../integrations/mcp/api";
+import { mcpSourceTools } from "../../integrations/mcp/api";
 import { createAttachmentTools } from "../../planning/attachments/api";
 import type { codeReadInput } from "../../planning/knowledge/contracts";
 import { readPreviousTechnicalDesign } from "../../planning/technical-design/api";
-import { canDevelopIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
+import { canDevelopIn } from "../../platform/access/authority";
 import { recordedModelUsage } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import {
@@ -30,10 +24,10 @@ import {
   readConversationEntries,
 } from "../conversations/api";
 import { installationPlanningConnection } from "../models/api";
-import type { ModelToolDef } from "../models/execution-policy";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import { generateProjectResponse } from "./adapter";
 import { readResearch, searchResearch } from "./research-service";
+import { createKabiroTools } from "./tools";
 import {
   citationSourceKey,
   classifyExecutionFailure,
@@ -92,66 +86,19 @@ export function resolveResponseLocale(
   return undefined;
 }
 
-const buildStudioTool = (
-  database: ProjectTurnExecutionDeps["database"],
-  scope: { projectID: string; authorize(): Promise<void>; signal: AbortSignal },
-): ModelToolDef => ({
-  description:
-    "Inspect live System Studio state for this Project: observed OTLP services/edges, open production incidents, and recent immutable releases. Read-only untrusted telemetry; never authorizes changes.",
-  inputSchema: z.object({}).strict(),
-  execute: async () => {
-    scope.signal.throwIfAborted();
-    await scope.authorize();
-    const [hooks, incidents, { releases }, [projectRow]] = await Promise.all([
-      database.db
-        .select({ id: monitoringHook.id })
-        .from(monitoringHook)
-        .where(and(eq(monitoringHook.projectId, scope.projectID), eq(monitoringHook.enabled, true)))
-        .limit(1),
-      database.db
-        .select({
-          id: monitoringIncident.id,
-          title: monitoringIncident.title,
-          state: monitoringIncident.state,
-          ticketId: monitoringIncident.ticketId,
-          lastSeenAt: monitoringIncident.lastSeenAt,
-        })
-        .from(monitoringIncident)
-        .where(eq(monitoringIncident.projectId, scope.projectID))
-        .orderBy(desc(monitoringIncident.lastSeenAt))
-        .limit(10),
-      readProjectReleasesSummary(database.db, scope.projectID, { limit: 5, onlyPublished: true }),
-      database.db
-        .select({ otelTopology: project.otelTopology })
-        .from(project)
-        .where(eq(project.id, scope.projectID))
-        .limit(1),
-    ]);
-    return JSON.stringify({
-      hasMonitoringHook: hooks.length > 0,
-      observedOtel: projectRow?.otelTopology ?? { services: [], edges: [] },
-      releases: releases.map((r) => ({
-        version: r.version,
-        commitSha: r.commitSha.slice(0, 7),
-        publishedAt: r.publishedAt?.toISOString() ?? null,
-      })),
-      incidents: incidents.map((i) => ({ ...i, lastSeenAt: i.lastSeenAt.toISOString() })),
-    }).slice(0, 6_000);
-  },
-});
-
-async function assembleTurnTools(
-  deps: ProjectTurnExecutionDeps,
-  owner: ProjectTurn,
-  command: ProjectTurnCommand,
-  signal: AbortSignal,
-  authorizeExecution: () => Promise<void>,
-  state: TurnObservationState,
-  technicalPlanning: TechnicalPlanningBase | undefined,
-  canDevelop: boolean,
-  requirementsInterview: boolean,
-) {
+async function assembleTurnTools(ctx: {
+  deps: ProjectTurnExecutionDeps;
+  owner: ProjectTurn;
+  signal: AbortSignal;
+  state: TurnObservationState;
+  technicalPlanning: TechnicalPlanningBase | undefined;
+  canDevelop: boolean;
+  requirementsInterview: boolean;
+}) {
+  const { deps, owner, signal, state, technicalPlanning, canDevelop, requirementsInterview } = ctx;
   const { database, knowledge } = deps;
+  const { command } = owner;
+  const authorize = async () => signal.throwIfAborted();
   const attachmentTools = createAttachmentTools(database);
   const canInspectStudio = !requirementsInterview && canDevelop;
   const mcpTools =
@@ -161,11 +108,11 @@ async function assembleTurnTools(
           command.projectId,
           command.createdBy,
           "planning",
-          authorizeExecution,
+          authorize,
           signal,
         )
       : [];
-  const baseTools = requirementsInterview
+  const kabiroTools = requirementsInterview
     ? {}
     : createKabiroTools({
         database,
@@ -180,28 +127,18 @@ async function assembleTurnTools(
             command.kind === "project-message" && command.ticketId === null && !command.intent,
         },
         signal,
-        authorize: authorizeExecution,
-        canDevelop: () => canDevelopIn(database.db, command.createdBy, command.projectId),
-        requireDevelopment: () =>
-          projectDevelopmentAuthorityIn(database.db, command.createdBy, command.projectId),
+        authorize,
+        inspectStudio: canInspectStudio,
+        canDevelop: () => Promise.resolve(canDevelop),
+        requireDevelopment: async () => {
+          if (!canDevelop) throw new CommandError("forbidden", "Developer access required");
+        },
         ...(deps.coordinator && { coordinator: deps.coordinator }),
         created: (id) => state.observedSources.add(`ticket:${id}`),
         observedTicket: (id) => state.observedSources.add(`ticket:${id}`),
       });
   return {
-    kabiroTools: {
-      ...baseTools,
-      ...(canInspectStudio && {
-        inspect_system_studio: buildStudioTool(database, {
-          projectID: command.projectId,
-          authorize: async () => {
-            await authorizeExecution();
-            await projectDevelopmentAuthorityIn(database.db, command.createdBy, command.projectId);
-          },
-          signal,
-        }),
-      }),
-    },
+    kabiroTools,
     attachmentRead: async (call: z.infer<typeof attachmentToolCallInput>) => {
       const result = await attachmentTools.call(owner.id, call);
       if (call.name === "attachment_read")
@@ -210,15 +147,9 @@ async function assembleTurnTools(
     },
     mcpTools,
     research: {
-      authorize: authorizeExecution,
       search: (query: string, source?: "knowledge" | "ticket" | "epic") =>
         searchResearch(database, command.projectId, command.createdBy, query, source),
-      read: async (
-        source: "knowledge" | "ticket" | "epic",
-        id: string,
-        offset?: number,
-        expectedVersion?: number,
-      ) => {
+      read: async (source: "knowledge" | "ticket" | "epic", id: string, offset?: number) => {
         const result = await readResearch(
           database,
           command.projectId,
@@ -226,7 +157,6 @@ async function assembleTurnTools(
           source,
           id,
           offset,
-          expectedVersion,
         );
         state.observedSources.add(`${source}:${id}`);
         if (result.attachments?.length)
@@ -240,8 +170,6 @@ async function assembleTurnTools(
         canInspectStudio && {
           code: {
             projectID: command.projectId,
-            authorize: () =>
-              projectDevelopmentAuthorityIn(database.db, command.createdBy, command.projectId),
             paths: async (query: string) => {
               const res = await knowledge.codePaths(
                 command.projectId,
@@ -273,9 +201,9 @@ async function tryAdvanceInterviewRound(
   deps: ProjectTurnExecutionDeps,
   owner: ProjectTurn,
   live: LiveTurnState,
-  command: ProjectTurnCommand,
   history: ConversationEntry[],
 ) {
+  const { command } = owner;
   if (command.kind !== "project-answer") return false;
   const question = history.find((e) => e.id === command.questionEntryId);
   const parsed = z.array(interviewQuestionInput).safeParse(question?.payload["roundQuestions"]);
@@ -312,7 +240,6 @@ async function tryAdvanceInterviewRound(
       },
       citations: [],
       inReplyToEntryId: null,
-      requirementRevisionId: null,
     });
   });
   live.outcome = { state: "completed", summary: "Answer saved. Next question ready." };
@@ -339,8 +266,7 @@ async function prepareTurnExecutionContext(
       : Promise.all([resolveConn(), skills.load(authority.skillRevisionIds)]),
   ]);
   const history = filterVisibleEntries(rawHistory, canDevelop);
-  if (isAnswer && (await tryAdvanceInterviewRound(deps, owner, live, command, history)))
-    return null;
+  if (isAnswer && (await tryAdvanceInterviewRound(deps, owner, live, history))) return null;
   const sourceEntry = isAnswer
     ? history.find((e) => e.id === command.questionEntryId)
     : history.find((e) => e.payload["commandId"] === command.commandId);
@@ -353,8 +279,8 @@ async function prepareTurnExecutionContext(
     prefetched
       ? Promise.resolve(prefetched)
       : Promise.all([resolveConn(), skills.load(authority.skillRevisionIds)]),
-    technicalPlanning?.previousDesignId && command.ticketId
-      ? readPreviousTechnicalDesign(database, command.ticketId, technicalPlanning.previousDesignId)
+    technicalPlanning && command.ticketId
+      ? readPreviousTechnicalDesign(database, command.ticketId)
       : Promise.resolve(undefined),
   ]);
   live.skills = loadedSkills.map((s) => ({
@@ -385,7 +311,6 @@ export async function executeProjectTurn(
   live: LiveTurnState,
   observer?: ProjectResponseObserver,
 ) {
-  const { database } = deps;
   if (deps.isClosed()) return;
   const { command, authority } = owner;
 
@@ -422,27 +347,20 @@ export async function executeProjectTurn(
     ),
     observedSources,
   };
-  const authorizeExecution = async () => {
-    abort.signal.throwIfAborted();
-    if (prepared.technicalPlanning || state.codeRead)
-      await projectDevelopmentAuthorityIn(database.db, command.createdBy, command.projectId);
-  };
 
   live.isDeveloperRestricted = () => Boolean(prepared.technicalPlanning || state.codeRead);
   const requirementsInterview = prepared.planningKind === "interview";
   let output: Awaited<ReturnType<typeof generateProjectResponse>>;
   try {
-    const assembled = await assembleTurnTools(
+    const assembled = await assembleTurnTools({
       deps,
       owner,
-      command,
-      abort.signal,
-      authorizeExecution,
+      signal: abort.signal,
       state,
-      prepared.technicalPlanning,
-      prepared.canDevelop,
+      technicalPlanning: prepared.technicalPlanning,
+      canDevelop: prepared.canDevelop,
       requirementsInterview,
-    );
+    });
     const responseLocale = resolveResponseLocale(command, prepared.history);
     output = await generateProjectResponse({
       ...(observer?.answerText && {
@@ -475,7 +393,7 @@ export async function executeProjectTurn(
           } catch {}
         }
       },
-      usageSink: recordedModelUsage(database, {
+      usageSink: recordedModelUsage(deps.database, {
         id: `turn:${owner.id}`,
         projectID: command.projectId,
         userID: command.createdBy,
@@ -484,7 +402,6 @@ export async function executeProjectTurn(
         model: authority.modelId,
       }),
       skills: prepared.loadedSkills,
-      requiredSkillRevisionIds: authority.requiredSkillRevisionIds,
     });
   } catch (cause) {
     const classified = classifyExecutionFailure(cause, abort.signal.reason);

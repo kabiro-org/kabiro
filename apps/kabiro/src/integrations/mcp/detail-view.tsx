@@ -1,15 +1,12 @@
 import { createSignal, For, Show } from "solid-js";
-import { resolveScopedChoice } from "#domain/schema-primitives";
 import type { MCPChoice, MCPDefinition, MCPLibraryEntry, MCPRole } from "#domain/skills-and-mcp";
-import { type LibraryScope, libraryChoiceOptions } from "../../agents/skills/library-ui";
+import { LibraryAvailabilitySection, type LibraryScope } from "../../agents/skills/library-ui";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Input } from "../../app/ui/input";
 import {
-  LibraryAvailabilitySelect,
   LibraryDetailShell,
-  libraryAvailabilityHeading,
   localizedLibraryRole,
   localizedLibraryScope,
 } from "../../app/ui/library-chrome";
@@ -34,70 +31,74 @@ export function MCPDetailView(props: {
   const [token, setToken] = createSignal("");
   const [authUrl, setAuthUrl] = createSignal<string | undefined>();
   const [toolsOv, setToolsOv] = createSignal<{ key: string; tools: string[] } | null>(null);
-  const latest = () => props.item.current;
+  const content = () => props.item.current.content;
   const conn = () => props.item.connection;
   const isReady = () => conn()?.state === "ready";
   const toolsKey = () => (conn()?.allowedTools ?? []).join("\0");
-  const allowed = () => {
-    const ov = toolsOv();
-    return ov && ov.key === toolsKey() ? ov.tools : (conn()?.allowedTools ?? []);
-  };
+  const allowed = () =>
+    toolsOv()?.key === toolsKey() ? (toolsOv()?.tools ?? []) : (conn()?.allowedTools ?? []);
   const setAllowed = (tools: string[]) => setToolsOv({ key: toolsKey(), tools });
   const hasGrant = () => Boolean(conn()?.projectGrants.includes(props.projectId ?? ""));
-  const needsGrant = () =>
-    props.scope !== "system" &&
-    props.item.scope === "system" &&
-    Boolean(props.projectId) &&
-    !hasGrant();
+  const blocked = () =>
+    !isReady() ||
+    (props.scope !== "system" &&
+      props.item.scope === "system" &&
+      Boolean(props.projectId) &&
+      !hasGrant());
   const ownChoice = (role: MCPRole) =>
     props.choices.find(
       (c) => c.libraryId === props.item.id && c.role === role && c.scope === props.scope,
     );
-
   const connect = () => {
-    const rev = latest();
     setAuthUrl(undefined);
     void props.mutate(async () => {
       const res = await rpc.connectMCP({
         id: props.item.id,
-        input: {
-          ...(rev.content.authentication === "bearer" && { token: token() }),
-        },
+        input: { ...(content().authentication === "bearer" && { token: token() }) },
       });
       setToken("");
       setToolsOv(null);
       setAuthUrl(res.authorizationUrl ?? undefined);
     }, "Connected. Finish sign-in if prompted.");
   };
+  const toggleGrant = () =>
+    conn() &&
+    props.projectId &&
+    void props.mutate(
+      () =>
+        rpc.grantMCPProject({
+          id: props.item.id,
+          input: { projectId: props.projectId as string, enabled: !hasGrant() },
+        }),
+      "Project connection access updated.",
+    );
 
   return (
     <LibraryDetailShell
       variant="mcp"
       ariaLabel={t("settingsOps.mcpDetailAria")}
       actionsLabel={t("settingsOps.mcpActionsAria")}
-      coverSrc={mcpCover(latest().content.provider)}
-      title={latest().content.name}
-      description={latest().content.description}
+      coverSrc={mcpCover(content().provider)}
+      title={content().name}
+      description={content().description}
       origin={t("settingsOps.mcpDetailOrigin", {
         scope: localizedLibraryScope(props.item.scope, "personal"),
-        version: latest().revision,
+        version: props.item.current.revision,
       })}
       onClose={props.onClose}
       canEdit={props.item.editable}
       editLabel={t("settingsOps.mcpEditDefinition")}
       editDisabled={props.busy || props.hasDraft}
-      onEdit={() => props.onEdit(latest().content, props.item)}
+      onEdit={() => props.onEdit(content(), props.item)}
     >
       <section
         class="mcp-connection mx-auto mt-6 grid w-full max-w-[65ch] gap-3"
         aria-label={t("settingsOps.mcpConnectionAria")}
       >
         <h4>{mcpStateLabel(conn()?.state)}</h4>
-        <p class="mcp-endpoint text-ink-muted [overflow-wrap:anywhere]">
-          {latest().content.endpoint}
-        </p>
+        <p class="mcp-endpoint text-ink-muted [overflow-wrap:anywhere]">{content().endpoint}</p>
         <Show when={props.item.editable} fallback={<p>{t("settingsOps.mcpAskManagerHelp")}</p>}>
-          <Show when={latest().content.authentication === "bearer"}>
+          <Show when={content().authentication === "bearer"}>
             <label>
               {t("settingsOps.mcpReadOnlyTokenLabel")}
               <Input type="password" autocomplete="off" value={token()} onValueChange={setToken} />
@@ -127,17 +128,7 @@ export function MCPDetailView(props: {
                 variant="quiet"
                 size="md"
                 disabled={props.busy || (!isReady() && !hasGrant())}
-                onClick={() => {
-                  if (!conn() || !props.projectId) return;
-                  void props.mutate(
-                    () =>
-                      rpc.grantMCPProject({
-                        id: props.item.id,
-                        input: { projectId: props.projectId as string, enabled: !hasGrant() },
-                      }),
-                    "Project connection access updated.",
-                  );
-                }}
+                onClick={toggleGrant}
               >
                 {t(
                   hasGrant()
@@ -172,64 +163,49 @@ export function MCPDetailView(props: {
         </Show>
       </section>
 
-      <section
+      <LibraryAvailabilitySection
         class="skill-availability mx-auto mt-5 w-full max-w-[65ch] border-y border-line-subtle py-4"
-        aria-label={t("settingsOps.mcpAvailabilityAria")}
-      >
-        <h4>{libraryAvailabilityHeading(props.scope, props.projectName)}</h4>
-        <Show when={!props.projectId && props.scope !== "system"}>
-          <p>{t("settingsOps.mcpSelectProjectHint")}</p>
-        </Show>
-        <For each={latest().content.roles} keyed={(role) => role}>
-          {(role) => {
-            const eff = () => resolveScopedChoice(props.choices, props.item.id, role());
-            const locked = () => eff()?.state === "required" && eff()?.scope !== props.scope;
-            const blocked = () => !isReady() || needsGrant();
-            return (
-              <LibraryAvailabilitySelect
-                label={t("settingsOps.mcpRoleChoiceLabel", { role: localizedLibraryRole(role()) })}
-                ariaLabel={t("settingsOps.skillsChoiceAria", {
-                  name: latest().content.name,
-                  role: localizedLibraryRole(role()),
-                })}
-                disabled={props.busy || locked() || (!props.projectId && props.scope !== "system")}
-                value={ownChoice(role())?.state ?? "inherit"}
-                options={libraryChoiceOptions(
-                  props.scope,
-                  t("settingsOps.mcpOptionInherit"),
-                  blocked(),
+        ariaLabel={t("settingsOps.mcpAvailabilityAria")}
+        scope={props.scope}
+        projectId={props.projectId}
+        projectName={props.projectName}
+        selectProjectHint={t("settingsOps.mcpSelectProjectHint")}
+        roles={content().roles}
+        itemName={content().name}
+        roleLabel={(role) =>
+          t("settingsOps.mcpRoleChoiceLabel", { role: localizedLibraryRole(role) })
+        }
+        rowState={(role) => ({
+          value: ownChoice(role)?.state ?? "inherit",
+          disabled: props.busy || (!props.projectId && props.scope !== "system"),
+          inheritLabel: t("settingsOps.mcpOptionInherit"),
+          disableEnable: blocked(),
+          below: (
+            <Show when={blocked()}>
+              <small>
+                {t(
+                  !isReady()
+                    ? "settingsOps.mcpActivationNeedReady"
+                    : "settingsOps.mcpActivationNeedProjectGrant",
                 )}
-                onChange={(v) =>
-                  void props.mutate(
-                    () =>
-                      rpc.saveMCPChoice({
-                        libraryId: props.item.id,
-                        scope: props.scope,
-                        role: role(),
-                        state: v as MCPChoice["state"],
-                        expectedVersion: ownChoice(role())?.version ?? 0,
-                        ...(props.scope !== "system" &&
-                          props.projectId && { projectId: props.projectId }),
-                      }),
-                    "MCP choice saved for new work.",
-                  )
-                }
-                below={
-                  <Show when={blocked()}>
-                    <small>
-                      {t(
-                        !isReady()
-                          ? "settingsOps.mcpActivationNeedReady"
-                          : "settingsOps.mcpActivationNeedProjectGrant",
-                      )}
-                    </small>
-                  </Show>
-                }
-              />
-            );
-          }}
-        </For>
-      </section>
+              </small>
+            </Show>
+          ),
+        })}
+        onChoose={(role, state) =>
+          void props.mutate(
+            () =>
+              rpc.saveMCPChoice({
+                libraryId: props.item.id,
+                scope: props.scope,
+                role,
+                state: state as MCPChoice["state"],
+                ...(props.scope !== "system" && props.projectId && { projectId: props.projectId }),
+              }),
+            "MCP choice saved for new work.",
+          )
+        }
+      />
 
       <Show when={props.item.editable && isReady() && Boolean(conn()?.tools.length)}>
         <details class="mcp-tool-review mx-auto mt-5 w-full max-w-[65ch]">
@@ -264,13 +240,13 @@ export function MCPDetailView(props: {
               size="md"
               class="justify-self-start"
               disabled={props.busy || !allowed().length}
-              onClick={() => {
-                if (conn())
-                  void props.mutate(
-                    () => rpc.reviewMCPAccess({ id: props.item.id, input: { tools: allowed() } }),
-                    "Enabled tools updated.",
-                  );
-              }}
+              onClick={() =>
+                conn() &&
+                void props.mutate(
+                  () => rpc.reviewMCPAccess({ id: props.item.id, input: { tools: allowed() } }),
+                  "Enabled tools updated.",
+                )
+              }
             >
               {t("settingsOps.mcpSaveToolsBtn")}
             </Button>

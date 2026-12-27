@@ -1,4 +1,4 @@
-import { and, eq, isNotNull, sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import type { DbExecutor } from "./client";
 import { ticket } from "./schema/tickets";
 import { workspace } from "./schema/workspace";
@@ -33,6 +33,7 @@ export type InvalidationEvent =
     };
 
 type Target = Pick<DbExecutor, "select" | "execute">;
+type MaybeEvent = InvalidationEvent | false | "" | null | undefined;
 
 const ev = (
   projectId: string,
@@ -45,12 +46,12 @@ const ev = (
   ...(resourceId !== undefined ? { resourceId } : {}),
   ...(audience !== undefined ? { audience } : {}),
 });
-const compact = (list: readonly (InvalidationEvent | false | "" | null | undefined)[]) =>
+const compact = (list: readonly MaybeEvent[]) =>
   list.filter((item): item is InvalidationEvent => Boolean(item));
 
 export async function notifyInvalidation(
   target: Pick<DbExecutor, "execute">,
-  events: InvalidationEvent | readonly (InvalidationEvent | null | undefined | false)[],
+  events: InvalidationEvent | readonly MaybeEvent[],
 ): Promise<void> {
   const unique = new Set<string>();
   for (const e of Array.isArray(events) ? events : [events]) {
@@ -80,27 +81,34 @@ export async function notifyUserInboxInvalidation(
   options?: { readonly includeAuth?: boolean; readonly includeShared?: boolean },
 ) {
   if (!userId) return;
-  const audiences = options?.includeShared ? [userId, "shared"] : [userId];
   await notifyInvalidation(target, [
-    options?.includeAuth ? { kind: "auth", userId } : null,
-    ...audiences.map((a) => ev(SYSTEM_PROJECT_ID, "inbox", undefined, a)),
+    options?.includeAuth && { kind: "auth", userId },
+    ev(SYSTEM_PROJECT_ID, "inbox", undefined, userId),
+    options?.includeShared && ev(SYSTEM_PROJECT_ID, "inbox", undefined, "shared"),
   ]);
 }
 
+const loadWorkspace = async (target: Target, id: string) =>
+  (
+    await target
+      .select({
+        p: workspace.projectId,
+        t: workspace.ticketId,
+        k: workspace.kind,
+        u: workspace.ownerUserId,
+      })
+      .from(workspace)
+      .where(eq(workspace.id, id))
+      .limit(1)
+  )[0];
+
 export async function notifyPersonalWorkspaceInvalidation(
   target: Target,
-  selector: { readonly workspaceId: string } | { readonly attemptId: string },
+  { workspaceId }: { readonly workspaceId: string },
 ) {
-  const id = "workspaceId" in selector ? selector.workspaceId : selector.attemptId;
-  if (!id) return;
-  const [r] = await target
-    .select({ p: workspace.projectId, id: workspace.id, u: workspace.ownerUserId })
-    .from(workspace)
-    .where(
-      and(eq(workspace.id, id), eq(workspace.kind, "personal"), isNotNull(workspace.ownerUserId)),
-    )
-    .limit(1);
-  if (r?.u) await notifyInvalidation(target, ev(r.p, "personal-coding", r.id, r.u));
+  const r = workspaceId ? await loadWorkspace(target, workspaceId) : undefined;
+  if (r?.k === "personal" && r.u)
+    await notifyInvalidation(target, ev(r.p, "personal-coding", workspaceId, r.u));
 }
 
 export async function notifyChangeById(
@@ -128,17 +136,7 @@ export async function notifyChangeById(
 }
 
 export async function notifyRuntimeAttemptById(target: Target, workspaceId: string) {
-  if (!workspaceId) return;
-  const [r] = await target
-    .select({
-      p: workspace.projectId,
-      t: workspace.ticketId,
-      k: workspace.kind,
-      u: workspace.ownerUserId,
-    })
-    .from(workspace)
-    .where(eq(workspace.id, workspaceId))
-    .limit(1);
+  const r = workspaceId ? await loadWorkspace(target, workspaceId) : undefined;
   if (!r) return;
   await notifyInvalidation(target, [
     ...(r.k === "publication"
@@ -146,26 +144,18 @@ export async function notifyRuntimeAttemptById(target: Target, workspaceId: stri
       : r.t
         ? changeInvalidationEvents({ projectId: r.p, changeId: r.t, ticketId: r.t })
         : [ev(r.p, "inbox"), ev(r.p, "lifecycle")]),
-    r.k === "personal" && r.u ? ev(r.p, "personal-coding", workspaceId, r.u) : null,
+    r.k === "personal" && r.u && ev(r.p, "personal-coding", workspaceId, r.u),
   ]);
 }
 
-export const membershipInvalidationEvents = (
-  projectId: string,
-  userId: string,
-): InvalidationEvent[] => [
-  { kind: "auth", userId },
+export const membershipInvalidationEvents = (projectId: string, userId: string) => [
+  { kind: "auth" as const, userId },
   ev(SYSTEM_PROJECT_ID, "projects", projectId, userId),
   ...(["inbox", "system", "releases", "inputs", "sources"] as const).map((s) => ev(projectId, s)),
 ];
 
-export const projectCreatedInvalidationEvents = (
-  projectId: string,
-  createdBy: string,
-): InvalidationEvent[] => [
-  ev(projectId, "inbox"),
-  ev(projectId, "lifecycle"),
-  ev(projectId, "projects"),
+export const projectCreatedInvalidationEvents = (projectId: string, createdBy: string) => [
+  ...(["inbox", "lifecycle", "projects"] as const).map((s) => ev(projectId, s)),
   ev(SYSTEM_PROJECT_ID, "projects", projectId, createdBy),
 ];
 
@@ -175,13 +165,15 @@ export const ticketInvalidationEvents = (i: {
   readonly audience?: string;
   readonly planning?: boolean;
   readonly conversation?: boolean;
-}): InvalidationEvent[] =>
-  compact([
-    ev(i.projectId, "inbox", undefined, i.audience ?? "shared"),
-    ev(i.projectId, "ticket", i.ticketId, i.audience ?? "shared"),
+}) => {
+  const aud = i.audience ?? "shared";
+  return compact([
+    ev(i.projectId, "inbox", undefined, aud),
+    ev(i.projectId, "ticket", i.ticketId, aud),
     i.planning && ev(i.projectId, "planning"),
-    i.conversation && ev(i.projectId, "conversation", i.ticketId, i.audience ?? "shared"),
+    i.conversation && ev(i.projectId, "conversation", i.ticketId, aud),
   ]);
+};
 
 export const changeInvalidationEvents = (i: {
   readonly projectId: string;
@@ -190,14 +182,16 @@ export const changeInvalidationEvents = (i: {
   readonly audience?: string;
   readonly releases?: boolean;
   readonly lifecycle?: boolean;
-}): InvalidationEvent[] =>
-  compact([
-    ev(i.projectId, "inbox", undefined, i.audience ?? "shared"),
-    ev(i.projectId, "review", i.changeId, i.audience ?? "shared"),
-    i.ticketId && ev(i.projectId, "ticket", i.ticketId, i.audience ?? "shared"),
+}) => {
+  const aud = i.audience ?? "shared";
+  return compact([
+    ev(i.projectId, "inbox", undefined, aud),
+    ev(i.projectId, "review", i.changeId, aud),
+    i.ticketId && ev(i.projectId, "ticket", i.ticketId, aud),
     i.lifecycle !== false && ev(i.projectId, "lifecycle"),
     i.releases && ev(i.projectId, "releases"),
   ]);
+};
 
 export const conversationInvalidationEvents = (i: {
   readonly projectId: string;
@@ -205,7 +199,7 @@ export const conversationInvalidationEvents = (i: {
   readonly changeId?: string | null;
   readonly audience: string;
   readonly lifecycle?: boolean;
-}): InvalidationEvent[] =>
+}) =>
   compact([
     ev(i.projectId, "inbox", undefined, i.audience),
     ev(i.projectId, "conversation", i.ticketId ?? i.projectId, i.audience),

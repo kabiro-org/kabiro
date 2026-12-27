@@ -102,7 +102,6 @@ describe("monitoring", () => {
             await expect(
               f.controller.save(f.projectId, f.userId, {
                 id: uid(),
-                expectedVersion: 0,
                 name: "Private",
                 enabled: true,
                 connectionIds: [personal.id],
@@ -120,7 +119,6 @@ describe("monitoring", () => {
             await skills.library.save(
               {
                 ...privSkill,
-                expectedRevision: 0,
                 scope: "personal",
                 content: {
                   key: "personal-guidance",
@@ -169,7 +167,7 @@ describe("monitoring", () => {
               prepared?.state,
               (
                 await f.database
-                  .client`SELECT id FROM kabiro.ticket WHERE id=${must(prepared?.ticketId ?? undefined)} AND approved_requirement_revision_id IS NOT NULL`
+                  .client`SELECT id FROM kabiro.ticket WHERE id=${must(prepared?.ticketId ?? undefined)} AND requirement_approved_at IS NOT NULL`
               ).length,
             ]).toEqual([1, "prepared", 0]);
 
@@ -235,7 +233,6 @@ describe("monitoring", () => {
                   skills: [],
                   skillAssignment: {
                     revisionIds: [],
-                    requiredRevisionIds: [],
                     projectContext: {},
                     codeAccess: false,
                   },
@@ -300,9 +297,7 @@ describe("monitoring", () => {
                 >`SELECT state FROM kabiro.monitoring_incident WHERE id=${revInc}`
               )[0]?.state,
             ).toBe("blocked");
-            await f.controller.change(f.projectId, f.hookId, f.userId, "rotate", {
-              expectedVersion: 1,
-            });
+            await f.controller.change(f.projectId, f.hookId, f.userId, "rotate");
             expect((await postJson(f.routes, f.url, alert))?.status).toBe(404);
           } finally {
             await Promise.all(workers.map((w) => w.close()));

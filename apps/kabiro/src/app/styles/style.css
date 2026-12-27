@@ -85,6 +85,7 @@
   --shadow-focus: var(--shadow-focus);
   --shadow-segment-active: var(--shadow-segment-active);
 
+  --text-2xs: var(--text-2xs);
   --text-xs: var(--text-xs);
   --text-sm: var(--text-sm);
   --text-md: var(--text-md);
@@ -200,7 +201,6 @@
   }
   /* Kabiro desktop & painting backdrop */
   .kabiro-desktop {
-    --desktop-gutter: 10px;
     @apply relative isolate overflow-x-clip bg-[var(--color-paper-cool)] text-ink;
     &[data-space] {
       --top-dock-height: 44px;

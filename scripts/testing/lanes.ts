@@ -1,4 +1,3 @@
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import { basename, resolve } from "node:path";
 import { runProcess, withSignalCancellation } from "../owned-client-process";
@@ -13,12 +12,10 @@ export const laneExceptionSets = [
 ] as const;
 
 const isSelfContained = (n: string) => n.endsWith("-baseline.test.ts") || selfContained.has(n);
-const needsDb = (p: string) => {
-  const n = basename(p);
-  return !isSelfContained(n) && !/^(?:rpc-authority|substrate-adapter|substrate-workspace)/.test(n);
-};
-const processBuildTests = set("bootstrap.test.ts kabiro-mcp.test.ts");
-const needsBuild = (p: string) => processBuildTests.has(basename(p));
+const needsDb = (p: string) =>
+  !isSelfContained(basename(p)) &&
+  !/^(?:rpc-authority|substrate-adapter|substrate-workspace)/.test(basename(p));
+const needsBuild = (p: string) => set("bootstrap.test.ts kabiro-mcp.test.ts").has(basename(p));
 
 function parseArgs(args: string[]) {
   const flags = args.filter((a) => a.startsWith("--shard="));
@@ -33,12 +30,18 @@ function parseArgs(args: string[]) {
 
 function planBatches(lane: "unit" | "controllers", selected: readonly string[]): string[][] {
   const sorted = [...selected].sort();
-  if (lane === "unit") {
-    const jobs = sorted.filter((p) => heavyUnitFiles.has(p)).map((p) => [resolve(p)]);
-    const rest = sorted.filter((p) => !heavyUnitFiles.has(p)).map((p) => resolve(p));
-    for (let i = 0; i < rest.length; i += 48) jobs.push(rest.slice(i, i + 48));
-    return jobs;
-  }
+  const chunk = (list: string[], size: number) =>
+    Array.from({ length: Math.ceil(list.length / size) }, (_, i) =>
+      list.slice(i * size, (i + 1) * size),
+    );
+  if (lane === "unit")
+    return [
+      ...sorted.filter((p) => heavyUnitFiles.has(p)).map((p) => [resolve(p)]),
+      ...chunk(
+        sorted.filter((p) => !heavyUnitFiles.has(p)).map((p) => resolve(p)),
+        48,
+      ),
+    ];
   const [base, heavy, reg]: [string[], string[], string[]] = [[], [], []];
   for (const p of sorted) {
     const n = basename(p);
@@ -49,10 +52,25 @@ function planBatches(lane: "unit" | "controllers", selected: readonly string[]):
         : reg
     ).push(p);
   }
-  const jobs = [...base, ...heavy].map((f) => [f]);
-  for (let i = 0; i < reg.length; i += 6) jobs.push(reg.slice(i, i + 6));
-  return jobs;
+  return [...[...base, ...heavy].map((f) => [f]), ...chunk(reg, 6)];
 }
+
+const bunTestArgs = (
+  lane: string,
+  files: readonly string[],
+  env: Record<string, string | undefined>,
+  extra: readonly string[] = [],
+) => [
+  "--no-env-file",
+  "test",
+  ...files.map((f) => resolve(f)),
+  "--timeout",
+  lane === "unit" ? "10000" : "60000",
+  ...extra,
+  ...(lane === "controllers" && env["KABIRO_CONTROLLER_RETRIES"]
+    ? ["--retry", env["KABIRO_CONTROLLER_RETRIES"]]
+    : []),
+];
 
 async function runParallel(
   lane: "unit" | "controllers",
@@ -66,11 +84,11 @@ async function runParallel(
   const rawW = lane === "controllers" ? env["KABIRO_CONTROLLER_WORKERS"]?.trim() : undefined;
   if (rawW && (!/^[1-9]\d*$/.test(rawW) || !Number.isSafeInteger(Number(rawW))))
     throw new Error("KABIRO_CONTROLLER_WORKERS must be a positive integer");
-  const maxW = rawW
-    ? Number(rawW)
-    : Math.min(4, Math.max(2, Math.floor(availableParallelism() / 2)));
-  const workers = Math.min(maxW, selected.length, jobs.length);
-  const retries = lane === "controllers" ? env["KABIRO_CONTROLLER_RETRIES"] : undefined;
+  const workers = Math.min(
+    rawW ? Number(rawW) : Math.min(4, Math.max(2, Math.floor(availableParallelism() / 2))),
+    selected.length,
+    jobs.length,
+  );
   const tStart = performance.now();
   let [next, done] = [0, 0];
   const failures: Array<{ files: string[]; stdout: string; stderr: string; code: number }> = [];
@@ -81,22 +99,18 @@ async function runParallel(
         const files = jobs[next++];
         if (!files) return;
         const [t0, names] = [performance.now(), files.map((f) => basename(f)).join(", ")];
-        const cmd = [
-          bun,
-          "--no-env-file",
-          "test",
-          ...files.map((f) => resolve(f)),
-          "--timeout",
-          lane === "unit" ? "10000" : "60000",
-          ...(retries ? ["--retry", retries] : []),
-        ];
         const timeoutMS =
           lane === "controllers" ? Math.max(180_000, files.length * 45_000) : undefined;
         const sig = timeoutMS ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMS)]) : signal;
         let res: { stdout: string; stderr: string; code: number; timedOut: boolean };
         try {
           res = {
-            ...(await runProcess(cmd, { env, signal: sig, output: "pipe", allowFailure: true })),
+            ...(await runProcess([bun, ...bunTestArgs(lane, files, env)], {
+              env,
+              signal: sig,
+              output: "pipe",
+              allowFailure: true,
+            })),
             timedOut: false,
           };
         } catch (e) {
@@ -161,7 +175,7 @@ if (import.meta.main) {
     const prereqs = await import("./test-prerequisites");
     const env = prereqs.verificationEnvironment(process.env);
     await withSignalCancellation(async (signal) => {
-      let buildDir: string | undefined;
+      let disposeBuild: (() => Promise<void>) | undefined;
       let owned:
         | Awaited<
             ReturnType<typeof import("../../test/fixtures/postgres-server").ownedPostgresServer>
@@ -169,58 +183,36 @@ if (import.meta.main) {
         | undefined;
       try {
         await prereqs.prepareTestPrerequisites(selected, env, signal);
-        signal.throwIfAborted();
         if (lane !== "unit" && selected.some(needsBuild)) {
-          const parent = resolve(".kabiro/test-results/application-builds");
-          await mkdir(parent, { recursive: true });
-          buildDir = await mkdtemp(resolve(parent, "lane-"));
-          env["KABIRO_BUILD_DIRECTORY"] = buildDir;
-          const b = await runProcess([process.execPath, "--no-env-file", "run", "build"], {
-            env: prereqs.productionBuildEnvironment(env),
-            signal,
-            output: "inherit",
-            allowFailure: true,
-          });
-          if (b.code !== 0) throw new Error("Kabiro test application build failed");
+          delete env["KABIRO_BUILD_DIRECTORY"];
+          const { prepareBrowserBuild } = await import("../../test/fixtures/browser-build");
+          disposeBuild = await prepareBrowserBuild(env, undefined, signal);
         }
-        signal.throwIfAborted();
         if (lane !== "unit" && selected.some(needsDb))
           owned = await (await import("../../test/fixtures/postgres-server")).ownedPostgresServer();
         signal.throwIfAborted();
         if (owned) env["KABIRO_TEST_POSTGRES"] = JSON.stringify(owned.identity);
         else delete env["KABIRO_TEST_POSTGRES"];
-        if (
+        process.exitCode =
           (lane === "unit" && !flags.length && selected.length > 16) ||
           (lane === "controllers" && !flags.length && selected.length > 8)
-        ) {
-          process.exitCode = await runParallel(lane, selected, env, signal);
-        } else {
-          const retry =
-            lane === "controllers" && env["KABIRO_CONTROLLER_RETRIES"]
-              ? ["--retry", env["KABIRO_CONTROLLER_RETRIES"]]
-              : [];
-          const cmd = [
-            "mise",
-            "exec",
-            "--",
-            "bun",
-            "--no-env-file",
-            "test",
-            ...selected.map((p) => resolve(p)),
-            "--timeout",
-            lane === "unit" ? "10000" : "60000",
-            ...flags,
-            ...retry,
-          ];
-          process.exitCode = (
-            await runProcess(cmd, { env, signal, output: "inherit", allowFailure: true })
-          ).code;
-        }
+            ? await runParallel(lane, selected, env, signal)
+            : (
+                await runProcess(
+                  ["mise", "exec", "--", "bun", ...bunTestArgs(lane, selected, env, flags)],
+                  {
+                    env,
+                    signal,
+                    output: "inherit",
+                    allowFailure: true,
+                  },
+                )
+              ).code;
       } finally {
         try {
           await owned?.dispose();
         } finally {
-          if (buildDir) await rm(buildDir, { recursive: true, force: true });
+          await disposeBuild?.();
         }
       }
     });

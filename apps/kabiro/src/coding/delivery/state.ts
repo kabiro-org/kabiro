@@ -16,12 +16,16 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { createDatabase, DbExecutor } from "#db/client";
-import { notifyChangeById } from "#db/invalidation";
 import {
-  type TicketDeliveryState,
-  ticket as ticketTable,
-  type VerificationState,
-  verification,
+  changeInvalidationEvents,
+  notifyChangeById,
+  notifyInvalidation,
+  ticketInvalidationEvents,
+} from "#db/invalidation";
+import {
+  project,
+  ticket as T,
+  verification as V,
   type WorkspaceState,
   workspace,
 } from "#db/schema";
@@ -68,12 +72,11 @@ export const isActiveDeliveryState = (state: string | null | undefined) =>
   Boolean(state && ACTIVE_STATE_SET.has(state));
 export const activeDeliveryWhere = () =>
   and(
-    isNull(ticketTable.trashedAt),
-    ne(ticketTable.state, "cancelled"),
-    inArray(ticketTable.deliveryState, [...ACTIVE_DELIVERY_STATES]),
+    isNull(T.trashedAt),
+    ne(T.state, "cancelled"),
+    inArray(T.deliveryState, [...ACTIVE_DELIVERY_STATES]),
   );
-export const preDeliveryWhere = () =>
-  notInArray(ticketTable.deliveryState, ["delivering", "delivered"]);
+export const preDeliveryWhere = () => notInArray(T.deliveryState, ["delivering", "delivered"]);
 export const isReviewReady = (r: { state: string; hasBlockingFindings: boolean }) =>
   r.state === "passed" || (r.state === "incomplete" && !r.hasBlockingFindings);
 export const isVerificationCleanedUp = (v: {
@@ -103,31 +106,99 @@ export function failureMessage(cause: unknown, fallback: string): string {
   if (cause instanceof DrizzleQueryError) return failureMessage(cause.cause, fallback);
   return bounded(cause instanceof Error ? cause.message : fallback);
 }
-export async function notifyIf<T extends { id?: string; ticketId?: string }>(
+export async function notifyIf<Row extends { id?: string; ticketId?: string }>(
   db: DbExecutor,
-  rows: readonly T[],
+  rows: readonly Row[],
   ticketID?: string,
   options?: { releases?: boolean },
-): Promise<T | undefined> {
+): Promise<Row | undefined> {
   const row = rows[0];
   const id = ticketID ?? row?.ticketId ?? row?.id;
   if (row && id) await notifyChangeById(db, id, options);
   return row;
 }
+export const patchTicket = (
+  db: DbExecutor,
+  where: SQL | undefined,
+  set: Record<string, unknown>,
+  ticketID?: string,
+) =>
+  db
+    .update(T)
+    .set({ ...set, updatedAt: query`now()` })
+    .where(where)
+    .returning({ id: T.id })
+    .then((r) => notifyIf(db, r, ticketID));
+
+export const patchVerification = (
+  db: DbExecutor,
+  where: SQL | undefined,
+  set: Record<string, unknown>,
+  ticketID?: string,
+) =>
+  db
+    .update(V)
+    .set({ ...set, updatedAt: query`now()` })
+    .where(where)
+    .returning({ id: V.id, ticketId: V.ticketId })
+    .then((r) => notifyIf(db, r, ticketID));
+
+export const notifyTicketAndChange = (
+  tx: DbExecutor,
+  projectId: string,
+  ticketId: string,
+  releases = false,
+) =>
+  notifyInvalidation(tx, [
+    ...changeInvalidationEvents({
+      projectId,
+      changeId: ticketId,
+      ticketId,
+      ...(releases ? { releases: true } : {}),
+    }),
+    ...ticketInvalidationEvents({ projectId, ticketId, planning: true, conversation: true }),
+  ]);
+
 export const hasActiveAgentTurn = (ticketID: string): boolean =>
   activeRuns.hasActiveChange(ticketID);
 
-export async function countFailedCorrections(db: DbExecutor, ticketID: string): Promise<number> {
-  const [row] = await db
+export async function promptAutomaticRepair(
+  db: DbExecutor,
+  agent: Pick<AgentController, "prompt">,
+  opts: {
+    ticketID: string;
+    verificationID: string;
+    userID: string;
+    commandID: string;
+    promptText: string;
+    column: "repairPromptedAt" | "reviewRepairPromptedAt";
+    limitError: string;
+    fromStates: readonly ("verifying" | "reviewing" | "ready")[];
+  },
+): Promise<boolean> {
+  const [cnt] = await db
     .select({ count: query<number>`count(*)::int` })
-    .from(verification)
+    .from(V)
     .where(
       and(
-        eq(verification.ticketId, ticketID),
-        or(eq(verification.state, "failed"), eq(verification.reviewState, "changes-requested")),
+        eq(V.ticketId, opts.ticketID),
+        or(eq(V.state, "failed"), eq(V.reviewState, "changes-requested")),
       ),
     );
-  return Number(row?.count ?? 0);
+  if (Number(cnt?.count ?? 0) >= 3) throw new Error(opts.limitError);
+  const [claimed] = await db
+    .update(V)
+    .set({ [opts.column]: query`now()`, updatedAt: query`now()` })
+    .where(and(eq(V.id, opts.verificationID), isNull(V[opts.column])))
+    .returning({ id: V.id });
+  if (!claimed) return false;
+  await agent.prompt(opts.ticketID, opts.promptText, opts.userID, opts.commandID, true);
+  await db
+    .update(T)
+    .set({ deliveryState: "building", updatedAt: query`now()` })
+    .where(and(eq(T.id, opts.ticketID), inArray(T.deliveryState, [...opts.fromStates])));
+  await notifyChangeById(db, opts.ticketID);
+  return true;
 }
 
 export type DiagnosisMeta = {
@@ -139,11 +210,7 @@ export type DiagnosisMeta = {
       id?: number;
       name?: string;
       status?: VerificationJobView["status"];
-      steps?: Array<{
-        number?: number;
-        name?: string;
-        status?: VerificationJobView["status"];
-      }>;
+      steps?: Array<{ number?: number; name?: string; status?: VerificationJobView["status"] }>;
     }>;
   };
 } | null;
@@ -169,71 +236,77 @@ export const makeReviewSummary = (
   };
 };
 
+function latestVerificationSubquery(db: Database["db"]) {
+  const vw = alias(workspace, "ver_workspace");
+  return db
+    .select({
+      id: V.id,
+      commitSha: V.commitSha,
+      state: V.state,
+      summary: V.summary,
+      diagnosis: V.diagnosis,
+      actionRunUrl: V.actionRunUrl,
+      runnerId: query<string | null>`${V.runnerId}::text`.as("ver_runner_id"),
+      actorName: query<string | null>`${vw.actorName}`.as("ver_actor_name"),
+      actorState: query<WorkspaceState | null>`${vw.state}`.as("ver_actor_state"),
+      reviewId: V.reviewId,
+      reviewState: V.reviewState,
+      reviewResult: V.reviewResult,
+    })
+    .from(V)
+    .leftJoin(vw, eq(vw.id, V.id))
+    .where(and(eq(V.ticketId, T.id), eq(V.commitSha, T.headSha)))
+    .orderBy(desc(V.createdAt))
+    .limit(1)
+    .as("latest_verification");
+}
+
 export type DeliveryState = NonNullable<Awaited<ReturnType<typeof loadDeliveryState>>>;
 
-export async function loadDeliveryState(db: DbExecutor, ticketID: string) {
-  const [r] = await db.execute<{
-    id: string;
-    projectID: string;
-    title: string;
-    description: string;
-    ticketState: string;
-    trashed: boolean;
-    userID: string;
-    approvedRequirementRevisionID: string | null;
-    latestRequirementRevisionID: string | null;
-    branchName: string | null;
-    baseSHA: string | null;
-    commitSHA: string | null;
-    prNumber: number | string | null;
-    prUrl: string | null;
-    mergeSha: string | null;
-    deliveryState: TicketDeliveryState | null;
-    deliveryError: string | null;
-    deliveredAt: Date | string | null;
-    repositoryURL: string;
-    defaultBranch: string;
-    workspaceID: string | null;
-    workspaceState: WorkspaceState | null;
-    openReviewThreads: number;
-    verId: string | null;
-    verCommitSHA: string | null;
-    verState: VerificationState | null;
-    verSummary: string | null;
-    verDiagnosis: Record<string, unknown> | null;
-    verActionRunUrl: string | null;
-    verRunnerID: string | null;
-    verActorName: string | null;
-    verActorState: WorkspaceState | null;
-    revId: string | null;
-    revState: "pending" | "running" | "passed" | "changes-requested" | "incomplete" | null;
-    revResult: unknown;
-  }>(query`
-    SELECT t.id, t.project_id AS "projectID", t.title, t.description, t.state AS "ticketState",
-      (t.trashed_at IS NOT NULL) AS trashed, t.created_by AS "userID",
-      t.approved_requirement_revision_id AS "approvedRequirementRevisionID",
-      (SELECT tr.id FROM kabiro.ticket_revision tr WHERE tr.ticket_id=t.id AND tr.kind='requirement' ORDER BY tr.ordinal DESC LIMIT 1) AS "latestRequirementRevisionID",
-      t.branch_name AS "branchName", t.base_sha AS "baseSHA", t.head_sha AS "commitSHA",
-      t.pr_number AS "prNumber", t.pr_url AS "prUrl", t.merge_sha AS "mergeSha",
-      t.delivery_state AS "deliveryState", t.delivery_error AS "deliveryError", t.delivered_at AS "deliveredAt",
-      p.repository_url AS "repositoryURL", p.default_branch AS "defaultBranch",
-      w.id AS "workspaceID", w.state AS "workspaceState",
-      (SELECT count(*)::int FROM kabiro.review_feedback rf WHERE rf.ticket_id=t.id AND rf.kind='thread' AND rf.state<>'resolved') AS "openReviewThreads",
-      v.id AS "verId", v.commit_sha AS "verCommitSHA", v.state AS "verState",
-      v.summary AS "verSummary", v.diagnosis AS "verDiagnosis", v.action_run_url AS "verActionRunUrl",
-      v.runner_id::text AS "verRunnerID", vw.actor_name AS "verActorName", vw.state AS "verActorState",
-      v.review_id AS "revId", v.review_state AS "revState", v.review_result AS "revResult"
-    FROM kabiro.ticket t
-    JOIN kabiro.project p ON p.id=t.project_id
-    LEFT JOIN kabiro.workspace w ON w.ticket_id=t.id AND w.kind='ticket'
-    LEFT JOIN LATERAL (
-      SELECT id, commit_sha, state, summary, diagnosis, action_run_url, runner_id,
-        review_id, review_state, review_result
-      FROM kabiro.verification WHERE ticket_id=t.id AND commit_sha=t.head_sha
-      ORDER BY created_at DESC LIMIT 1
-    ) v ON t.head_sha IS NOT NULL
-    LEFT JOIN kabiro.workspace vw ON vw.id=v.id
-    WHERE t.id=${ticketID} AND t.branch_name IS NOT NULL LIMIT 1`);
+export async function loadDeliveryState(db: Database["db"], ticketID: string) {
+  const lv = latestVerificationSubquery(db);
+  const [r] = await db
+    .select({
+      id: T.id,
+      projectID: T.projectId,
+      title: T.title,
+      description: T.description,
+      ticketState: T.state,
+      trashed: query<boolean>`(${T.trashedAt} IS NOT NULL)`,
+      userID: T.createdBy,
+      branchName: T.branchName,
+      baseSHA: T.baseSha,
+      commitSHA: T.headSha,
+      prNumber: T.prNumber,
+      prUrl: T.prUrl,
+      mergeSha: T.mergeSha,
+      deliveryState: T.deliveryState,
+      deliveryError: T.deliveryError,
+      deliveredAt: T.deliveredAt,
+      repositoryURL: project.repositoryUrl,
+      defaultBranch: project.defaultBranch,
+      workspaceID: workspace.id,
+      workspaceState: workspace.state,
+      openReviewThreads: query<number>`(SELECT count(*)::int FROM kabiro.review_feedback rf WHERE rf.ticket_id=${T.id} AND rf.kind='thread' AND rf.state<>'resolved')`,
+      verId: lv.id,
+      verCommitSHA: lv.commitSha,
+      verState: lv.state,
+      verSummary: lv.summary,
+      verDiagnosis: lv.diagnosis,
+      verActionRunUrl: lv.actionRunUrl,
+      verRunnerID: lv.runnerId,
+      verActorName: lv.actorName,
+      verActorState: lv.actorState,
+      revId: lv.reviewId,
+      revState: lv.reviewState,
+      revResult: lv.reviewResult,
+    })
+    .from(T)
+    .innerJoin(project, eq(project.id, T.projectId))
+    .leftJoin(workspace, and(eq(workspace.ticketId, T.id), eq(workspace.kind, "ticket")))
+    .leftJoinLateral(lv, query`true`)
+    .where(and(eq(T.id, ticketID), isNotNull(T.branchName)))
+    .limit(1);
   if (!r) return null;
   const activeRun = activeRuns.byChange(ticketID) ?? null;
   return {
@@ -259,169 +332,28 @@ export async function loadDeliveryState(db: DbExecutor, ticketID: string) {
   };
 }
 
-export function nextDeliveryAction(s: DeliveryState): "cancel" | "noop" | "verify-and-review" {
-  if (s.trashed || s.ticketState === "cancelled" || s.deliveryState === null) return "cancel";
-  if (
-    !s.commitSHA ||
-    ["failed", "stopped", "delivered", "delivering"].includes(s.deliveryState) ||
-    (s.activeRun && s.activeRun.kind !== "review") ||
-    (s.latestReview?.state === "incomplete" &&
-      (s.latestReview.hasBlockingFindings || s.deliveryState === "ready"))
-  )
-    return "noop";
-  return "verify-and-review";
-}
+const isActorFailed = (
+  verState: string | null | undefined,
+  actorState: WorkspaceState | null | undefined,
+) => actorState === "failed" && ACTIVE_VER_STATES.has(verState ?? "");
 
-export class IneligibleCommitError extends Error {}
-
-export function assertReadyForDelivery(
-  s: DeliveryState | null,
-  params: { commitSHA: string; baseSHA: string },
-) {
-  const [v, r] = [s?.verification, s?.latestReview];
-  if (
-    !s ||
-    !v ||
-    v.commitSHA !== params.commitSHA ||
-    v.state !== "succeeded" ||
-    !r ||
-    !isReviewReady(r) ||
-    s.baseSHA !== params.baseSHA
-  )
-    throw new IneligibleCommitError();
-  if (
-    s.approvedRequirementRevisionID &&
-    s.latestRequirementRevisionID &&
-    s.approvedRequirementRevisionID !== s.latestRequirementRevisionID
-  )
-    throw new CommandError(
-      "conflict",
-      "Requirements changed. Verify and review the current approved scope before Delivery.",
-    );
-  if (s.openReviewThreads > 0)
-    throw new CommandError("conflict", "Resolve the open review Threads before Delivery.");
-  if (
-    s.trashed ||
-    s.ticketState === "cancelled" ||
-    s.hasActiveTurn ||
-    !isActiveDeliveryState(s.deliveryState) ||
-    s.commitSHA !== v.commitSHA
-  )
-    throw new CommandError(
-      "conflict",
-      "Wait for the current implementation to finish before delivery.",
-    );
-  return { id: v.id, commitSHA: v.commitSHA, reviewID: r.id };
-}
-
-export const listReconcilableChanges = (db: DbExecutor) =>
-  db
-    .selectDistinct({
-      id: ticketTable.id,
-      projectID: ticketTable.projectId,
-      createdAt: ticketTable.createdAt,
-    })
-    .from(ticketTable)
-    .where(
-      or(
-        exists(
-          db
-            .select({ one: query`1` })
-            .from(verification)
-            .leftJoin(workspace, eq(workspace.id, verification.id))
-            .where(
-              and(
-                eq(verification.ticketId, ticketTable.id),
-                or(
-                  isNotNull(verification.runnerId),
-                  inArray(workspace.state, ["starting", "ready"]),
-                ),
-              ),
-            ),
-        ),
-        and(
-          isNotNull(ticketTable.branchName),
-          isNotNull(ticketTable.headSha),
-          activeDeliveryWhere(),
-        ),
-      ),
-    )
-    .orderBy(asc(ticketTable.createdAt), asc(ticketTable.id));
-
-const jobStatus = (v: unknown): VerificationJobView["status"] =>
-  typeof v === "string" && JOB_STATUSES.has(v as VerificationJobView["status"])
-    ? (v as VerificationJobView["status"])
-    : "unknown";
-
-export function extractVerificationJobs(
-  diagnosis: DiagnosisMeta | null | undefined,
-): VerificationJobView[] | undefined {
-  const failuresById = new Map<number, { stepName?: string; output?: string }>();
-  for (const raw of diagnosis?.jobs ?? [])
-    if (typeof raw.id === "number" && raw.id > 0)
-      failuresById.set(raw.id, {
-        ...(raw.stepName ? { stepName: raw.stepName } : {}),
-        ...(raw.output ? { output: raw.output } : {}),
-      });
-  if (diagnosis?.receipt?.jobs?.length) {
-    const fromReceipt = diagnosis.receipt.jobs.flatMap((raw): VerificationJobView[] => {
-      if (typeof raw.id !== "number" || raw.id <= 0 || typeof raw.name !== "string" || !raw.name)
-        return [];
-      const fail = failuresById.get(raw.id);
-      const steps = (raw.steps ?? []).flatMap((s) =>
-        typeof s.number === "number" && typeof s.name === "string" && s.name.length > 0
-          ? [{ number: s.number, name: s.name, status: jobStatus(s.status) }]
-          : [],
-      );
-      return [
-        {
-          id: raw.id,
-          name: raw.name,
-          status: jobStatus(raw.status),
-          steps,
-          ...(fail?.stepName ? { failedStepName: fail.stepName } : {}),
-          ...(fail?.output ? { failureOutput: fail.output } : {}),
-        },
-      ];
-    });
-    if (fromReceipt.length > 0) return fromReceipt;
-  }
-  const diagnosed = (diagnosis?.jobs ?? []).flatMap((raw): VerificationJobView[] =>
-    typeof raw.id === "number" && raw.id > 0 && typeof raw.name === "string" && raw.name.length > 0
-      ? [
-          {
-            id: raw.id,
-            name: raw.name,
-            status: "failure",
-            steps: raw.stepName ? [{ number: 1, name: raw.stepName, status: "failure" }] : [],
-            ...(raw.stepName ? { failedStepName: raw.stepName } : {}),
-            ...(raw.output ? { failureOutput: raw.output } : {}),
-          },
-        ]
-      : [],
-  );
-  return diagnosed.length > 0 ? diagnosed : undefined;
-}
-
-function toDeliverySummary(row: {
+function toSummary(row: {
   id: string;
   projectId: string;
   ticketState: string;
-  approvedRequirementRevisionId: string | null;
   branchName: string | null;
   baseSha: string | null;
   headSha: string | null;
-  deliveryState: TicketDeliveryState | null;
+  deliveryState: TicketDeliverySummary["deliveryState"] | null;
   deliveryError: string | null;
   workspaceState: WorkspaceState | null;
-  verificationState: VerificationState | null;
+  verificationState: string | null;
   verificationActorState: WorkspaceState | null;
 }): TicketDeliverySummary {
   const run = activeRuns.byChange(row.id);
-  const verificationState =
-    row.verificationActorState === "failed" && ACTIVE_VER_STATES.has(row.verificationState ?? "")
-      ? "failed"
-      : (row.verificationState ?? undefined);
+  const verState = isActorFailed(row.verificationState, row.verificationActorState)
+    ? "failed"
+    : (row.verificationState ?? undefined);
   const state =
     row.deliveryState && ["delivered", "delivering", "failed"].includes(row.deliveryState)
       ? row.deliveryState
@@ -434,14 +366,11 @@ function toDeliverySummary(row: {
     branchName: row.branchName ?? "",
     baseSha: row.baseSha ?? "",
     state,
-    ...(row.approvedRequirementRevisionId
-      ? { approvedRequirementRevisionId: row.approvedRequirementRevisionId }
-      : {}),
     ...(row.headSha ? { headSha: row.headSha } : {}),
     ...(row.deliveryState ? { deliveryState: row.deliveryState } : {}),
     ...(row.deliveryError ? { failure: row.deliveryError } : {}),
     ...(row.workspaceState ? { runtimeState: row.workspaceState } : {}),
-    ...(verificationState ? { verificationState } : {}),
+    ...(verState ? { verificationState: verState } : {}),
     ...(run
       ? {
           buildTurnState: "running" as const,
@@ -457,56 +386,153 @@ export async function loadDeliverySummaries(
   filter?: SQL,
   listOrder = false,
 ): Promise<TicketDeliverySummary[]> {
-  const vw = alias(workspace, "ver_workspace");
-  const latestVer = db
+  const lv = latestVerificationSubquery(db);
+  const q = db
     .select({
-      state: verification.state,
-      actorState: query<WorkspaceState | null>`${vw.state}`.as("actor_state"),
-    })
-    .from(verification)
-    .leftJoin(vw, eq(vw.id, verification.id))
-    .where(
-      and(
-        eq(verification.ticketId, ticketTable.id),
-        eq(verification.commitSha, ticketTable.headSha),
-      ),
-    )
-    .orderBy(desc(verification.createdAt))
-    .limit(1)
-    .as("latest_verification");
-
-  const baseQuery = db
-    .select({
-      id: ticketTable.id,
-      projectId: ticketTable.projectId,
-      ticketState: ticketTable.state,
-      approvedRequirementRevisionId: ticketTable.approvedRequirementRevisionId,
-      branchName: ticketTable.branchName,
-      baseSha: ticketTable.baseSha,
-      headSha: ticketTable.headSha,
-      deliveryState: ticketTable.deliveryState,
-      deliveryError: ticketTable.deliveryError,
+      id: T.id,
+      projectId: T.projectId,
+      ticketState: T.state,
+      branchName: T.branchName,
+      baseSha: T.baseSha,
+      headSha: T.headSha,
+      deliveryState: T.deliveryState,
+      deliveryError: T.deliveryError,
       workspaceState: workspace.state,
-      verificationState: latestVer.state,
-      verificationActorState: latestVer.actorState,
+      verificationState: lv.state,
+      verificationActorState: lv.actorState,
     })
-    .from(ticketTable)
-    .leftJoin(workspace, and(eq(workspace.ticketId, ticketTable.id), eq(workspace.kind, "ticket")))
-    .leftJoinLateral(latestVer, query`true`)
-    .where(
-      filter ? and(isNotNull(ticketTable.branchName), filter) : isNotNull(ticketTable.branchName),
-    );
-
+    .from(T)
+    .leftJoin(workspace, and(eq(workspace.ticketId, T.id), eq(workspace.kind, "ticket")))
+    .leftJoinLateral(lv, query`true`)
+    .where(filter ? and(isNotNull(T.branchName), filter) : isNotNull(T.branchName));
   const rows = listOrder
-    ? await baseQuery
+    ? await q
         .orderBy(
-          query`CASE WHEN ${inArray(ticketTable.deliveryState, [...ACTIVE_DELIVERY_STATES, "delivering"])} THEN 0 ELSE 1 END`,
-          desc(ticketTable.createdAt),
+          query`CASE WHEN ${inArray(T.deliveryState, [...ACTIVE_DELIVERY_STATES, "delivering"])} THEN 0 ELSE 1 END`,
+          desc(T.createdAt),
         )
         .limit(200)
-    : await baseQuery;
+    : await q;
+  return rows.map(toSummary);
+}
 
-  return rows.map(toDeliverySummary);
+export function nextDeliveryAction(s: DeliveryState): "cancel" | "noop" | "verify-and-review" {
+  if (s.trashed || s.ticketState === "cancelled" || s.deliveryState === null) return "cancel";
+  if (
+    !s.commitSHA ||
+    ["failed", "stopped", "delivered", "delivering"].includes(s.deliveryState) ||
+    (s.activeRun && s.activeRun.kind !== "review") ||
+    (s.latestReview?.state === "incomplete" &&
+      (s.latestReview.hasBlockingFindings || s.deliveryState === "ready"))
+  )
+    return "noop";
+  return "verify-and-review";
+}
+
+export function checkReadyForDelivery(
+  s: DeliveryState | null,
+  params: { commitSHA: string; baseSHA: string },
+): boolean {
+  const [v, r] = [s?.verification, s?.latestReview];
+  if (
+    !s ||
+    !v ||
+    v.commitSHA !== params.commitSHA ||
+    v.state !== "succeeded" ||
+    !r ||
+    !isReviewReady(r) ||
+    s.baseSHA !== params.baseSHA
+  )
+    return false;
+  if (s.openReviewThreads > 0)
+    throw new CommandError("conflict", "Resolve the open review Threads before Delivery.");
+  if (
+    s.trashed ||
+    s.ticketState === "cancelled" ||
+    s.hasActiveTurn ||
+    !isActiveDeliveryState(s.deliveryState) ||
+    s.commitSHA !== v.commitSHA
+  )
+    throw new CommandError(
+      "conflict",
+      "Wait for the current implementation to finish before delivery.",
+    );
+  return true;
+}
+
+export const listReconcilableChanges = (db: DbExecutor) =>
+  db
+    .selectDistinct({ id: T.id, projectID: T.projectId, createdAt: T.createdAt })
+    .from(T)
+    .where(
+      or(
+        exists(
+          db
+            .select({ one: query`1` })
+            .from(V)
+            .leftJoin(workspace, eq(workspace.id, V.id))
+            .where(
+              and(
+                eq(V.ticketId, T.id),
+                or(isNotNull(V.runnerId), inArray(workspace.state, ["starting", "ready"])),
+              ),
+            ),
+        ),
+        and(isNotNull(T.branchName), isNotNull(T.headSha), activeDeliveryWhere()),
+      ),
+    )
+    .orderBy(asc(T.createdAt), asc(T.id));
+
+const jobStatus = (v: unknown): VerificationJobView["status"] =>
+  typeof v === "string" && JOB_STATUSES.has(v as VerificationJobView["status"])
+    ? (v as VerificationJobView["status"])
+    : "unknown";
+
+export function extractVerificationJobs(
+  diagnosis: DiagnosisMeta | null | undefined,
+): VerificationJobView[] | undefined {
+  const failures = new Map(
+    (diagnosis?.jobs ?? [])
+      .filter(
+        (r): r is { id: number; name?: string; stepName?: string; output?: string } =>
+          typeof r.id === "number" && r.id > 0,
+      )
+      .map((r) => [r.id, r]),
+  );
+  const receipt = (diagnosis?.receipt?.jobs ?? []).flatMap((r): VerificationJobView[] => {
+    if (typeof r.id !== "number" || r.id <= 0 || !r.name) return [];
+    const f = failures.get(r.id);
+    return [
+      {
+        id: r.id,
+        name: r.name,
+        status: jobStatus(r.status),
+        steps: (r.steps ?? []).flatMap((s) =>
+          typeof s.number === "number" && s.name
+            ? [{ number: s.number, name: s.name, status: jobStatus(s.status) }]
+            : [],
+        ),
+        ...(f?.stepName ? { failedStepName: f.stepName } : {}),
+        ...(f?.output ? { failureOutput: f.output } : {}),
+      },
+    ];
+  });
+  if (receipt.length) return receipt;
+  const diagnosed = (diagnosis?.jobs ?? []).flatMap((r): VerificationJobView[] =>
+    typeof r.id === "number" && r.id > 0 && r.name
+      ? [
+          {
+            id: r.id,
+            name: r.name,
+            status: "failure",
+            steps: r.stepName ? [{ number: 1, name: r.stepName, status: "failure" }] : [],
+            ...(r.stepName ? { failedStepName: r.stepName } : {}),
+            ...(r.output ? { failureOutput: r.output } : {}),
+          },
+        ]
+      : [],
+  );
+  return diagnosed.length ? diagnosed : undefined;
 }
 
 const opt = <T>(v: T | null | undefined): T | undefined => (v == null ? undefined : v);
@@ -516,7 +542,7 @@ export function buildDeliveryView(s: DeliveryState): DeliveryView {
   const diag = v?.diagnosis ?? null;
   const active =
     !s.trashed && s.ticketState !== "cancelled" && isActiveDeliveryState(s.deliveryState);
-  const failedActor = Boolean(v && ACTIVE_VER_STATES.has(v.state) && v.actorState === "failed");
+  const failedActor = isActorFailed(v?.state, v?.actorState);
   const checksRetry = Boolean(
     active &&
       v?.state === "failed" &&
@@ -554,22 +580,17 @@ export function buildDeliveryView(s: DeliveryState): DeliveryView {
     pullRequestUrl: opt(s.prUrl),
     pullRequestState: s.prNumber != null ? "succeeded" : undefined,
     correctionState: s.activeRun?.kind === "repair" ? "running" : undefined,
-    approvedAt:
-      s.deliveredAt == null
-        ? undefined
-        : s.deliveredAt instanceof Date
-          ? s.deliveredAt.toISOString()
-          : s.deliveredAt,
+    approvedAt: s.deliveredAt?.toISOString(),
     mergeState: s.mergeSha ? "succeeded" : s.deliveryState === "delivering" ? "pending" : undefined,
     mergedCommitSha: opt(s.mergeSha),
     promotionState: s.deliveryState === "delivered" ? "succeeded" : undefined,
   };
 }
 
-export async function getDeliveryView(
+export const getDeliveryView = async (
   database: Database,
   ticketID: string,
-): Promise<DeliveryView | null> {
+): Promise<DeliveryView | null> => {
   const state = await loadDeliveryState(database.db, ticketID);
   return state ? buildDeliveryView(state) : null;
-}
+};

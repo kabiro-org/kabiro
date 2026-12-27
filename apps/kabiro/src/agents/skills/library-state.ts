@@ -74,15 +74,7 @@ export function skillAvailability(
   const effective = resolveScopedChoice(scoped, entry.id, role);
   const compatible = entry.current.content.roles.includes(role);
   const enabled = compatible && Boolean(effective && effective.state !== "disable");
-  return {
-    own,
-    inherited,
-    effective,
-    compatible,
-    enabled,
-    required: enabled && effective?.state === "required",
-    locked: inherited?.state === "required",
-  };
+  return { own, inherited, effective, compatible, enabled };
 }
 
 function matchesSkill(
@@ -102,7 +94,6 @@ function matchesSkill(
   if (query && !`${name} ${description} ${key}`.toLocaleLowerCase().includes(query)) return false;
   if (filters.availability === "enabled") return states.some((s) => s.enabled);
   if (filters.availability === "disabled") return states.every((s) => !s.enabled);
-  if (filters.availability === "required") return states.some((s) => s.required);
   return true;
 }
 

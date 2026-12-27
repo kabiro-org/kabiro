@@ -4,8 +4,8 @@ import { z } from "zod";
 import type { KabiroAuth } from "#auth/server";
 import type { createDatabase } from "#db/client";
 import { ticket, ticketConversation, workspace } from "#db/schema";
+import { codingReasoningInput } from "#domain/models";
 import { publishRelease } from "#domain/project";
-import { implementationInput } from "#domain/ticket";
 import {
   DEFAULT_NATIVE_WORKSPACE_FOLDER,
   workspaceLocalIDEURL,
@@ -24,7 +24,6 @@ import {
   type createWorkspaceSourceController,
   type createWorkspaceSubmission,
   resolvePublicSSHConfig,
-  workspaceSubmissionInput,
 } from "../../coding/workspace/api";
 import { createPlanningService } from "../../planning/board/service";
 import type { createTicketService } from "../../planning/tickets/service";
@@ -64,48 +63,133 @@ export type ExternalMCPServices = {
 
 type CallContext = { userID: string; scopes: readonly string[]; requireWorkScope: () => void };
 
-const req = <T>(v: T | null | undefined, msg: string): T => {
-  if (v == null || v === "") throw new CommandError("invalid", msg);
-  return v;
-};
-const reqField = <T>(v: T | null | undefined, field: string) => req(v, `${field} is required`);
-const def = <T>(v: T | undefined, fallback: T) => (v === undefined ? fallback : v);
 const svc = <T>(v: T | undefined, name: string): T => {
   if (!v) throw new CommandError("unavailable", `${name} service is unavailable`);
   return v;
 };
 
-const [id, sha] = [z.uuid(), /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/];
-const idOpt = id.optional();
-const str = (max: number) => z.string().trim().min(1).max(max).optional();
+const [id, sha] = [z.uuid(), z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/)];
+const str = (max: number) => z.string().trim().min(1).max(max);
 const lim = (d = 50, max = 100) => z.number().int().positive().max(max).default(d);
-const WS_READ = new Set(["list", "open", "ssh"]);
+const ticketState = z.enum(["inbox", "backlog", "ready", "in-progress", "cancelled", "done"]);
 const INSTRUCTIONS =
   "Kabiro is a Software Factory owning Projects, Tickets & Requirements, Wiki, Substrate Workspaces, System Topology, Verification, Review, and immutable Releases. Start with projects({ action: 'overview', projectID }) for a 1-call snapshot of active Tickets, Wiki, Workspaces, Releases, and Incidents. For coding and interactive shells inside a Workspace, use native OpenSSH via workspace({ action: 'ssh', workspaceID }). To adopt an existing repository onto Kabiro (ActorTemplate, Verification, GitOps IaC/CI), use setup({ action: 'scan', projectID }) and setup({ action: 'validate', files }). Respect Kabiro authority: never invent credentials, author production IaC and CI/CD workflows cleanly in Git (GitOps handover), and keep requirement drafts explicit.";
 
-const ticketSchema = z.strictObject({
-  action: z.enum(["list", "get", "create", "saveRequirements", "implement"]),
-  projectID: idOpt,
-  ticketID: idOpt,
-  state: z.enum(["inbox", "backlog", "ready", "in-progress", "cancelled", "done"]).optional(),
-  title: str(200),
-  description: z.string().max(10_000).optional(),
-  summary: z.string().max(10_000).optional(),
-  acceptanceCriteria: z.array(z.string().max(2_000)).max(100).optional(),
-  nonGoals: z.array(z.string().max(2_000)).max(100).optional(),
-  expectedVersion: z.number().int().positive().optional(),
-  requirementRevisionId: id.nullable().optional(),
-  technicalDesignRevisionId: idOpt,
-  codingReasoning: implementationInput.shape.codingReasoning,
-  limit: lim(),
-});
-const workspaceSchema = z.strictObject({
-  action: z.enum(["list", "open", "start", "pause", "resume", "ssh"]),
-  projectID: idOpt,
-  changeID: idOpt,
-  workspaceID: idOpt,
-  limit: lim(),
-});
+const projectsSchema = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("list").default("list") }),
+  z.strictObject({ action: z.literal("overview"), projectID: id }),
+]);
+const wikiSchema = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("list"), projectID: id, limit: lim(30) }),
+  z
+    .strictObject({
+      action: z.literal("read"),
+      projectID: id,
+      pageID: id.optional(),
+      slug: str(200).optional(),
+    })
+    .refine((v) => v.pageID || v.slug, "Provide pageID or slug to read a Wiki page"),
+  z.strictObject({ action: z.literal("search"), projectID: id, query: str(200), limit: lim(30) }),
+]);
+const ticketSchema = z.discriminatedUnion("action", [
+  z.strictObject({
+    action: z.literal("list"),
+    projectID: id,
+    state: ticketState.optional(),
+    limit: lim(),
+  }),
+  z.strictObject({ action: z.literal("get"), ticketID: id }),
+  z.strictObject({
+    action: z.literal("create"),
+    projectID: id,
+    title: str(200),
+    description: z.string().max(10_000).default(""),
+    state: ticketState.optional(),
+  }),
+  z.strictObject({
+    action: z.literal("saveRequirements"),
+    ticketID: id,
+    title: str(200).optional(),
+    description: z.string().max(10_000).optional(),
+    summary: z.string().max(10_000).optional(),
+    acceptanceCriteria: z.array(z.string().max(2_000)).max(100).optional(),
+    nonGoals: z.array(z.string().max(2_000)).max(100).optional(),
+    expectedVersion: z.number().int().positive().optional(),
+  }),
+  z.strictObject({
+    action: z.literal("implement"),
+    ticketID: id,
+    codingReasoning: codingReasoningInput.optional(),
+  }),
+]);
+const releasesSchema = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("list").default("list"), projectID: id }),
+  z.strictObject({ action: z.literal("publish"), projectID: id, release: publishRelease }),
+]);
+const conversationsSchema = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("list").default("list"), projectID: id, limit: lim(20, 50) }),
+  z.strictObject({
+    action: z.literal("read"),
+    projectID: id,
+    conversationID: id,
+    limit: lim(20, 50),
+  }),
+]);
+const setupSchema = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("readiness"), projectID: id }),
+  z.strictObject({
+    action: z.literal("scan"),
+    projectID: id,
+    paths: z.array(z.string().max(500)).max(5_000).optional(),
+  }),
+  z.strictObject({
+    action: z.literal("validate"),
+    files: z
+      .array(z.strictObject({ path: z.string().min(1).max(500), content: z.string().max(64_000) }))
+      .min(1)
+      .max(10),
+  }),
+]);
+const startSchema = (action: "start" | "resume") =>
+  z
+    .strictObject({
+      action: z.literal(action),
+      projectID: id.optional(),
+      workspaceID: id.optional(),
+    })
+    .refine(
+      (v) => Boolean(v.workspaceID) !== Boolean(v.projectID),
+      "Provide exactly one of workspaceID or projectID",
+    );
+const workspaceSchema = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("list"), projectID: id, limit: lim() }),
+  z
+    .strictObject({
+      action: z.literal("open"),
+      workspaceID: id.optional(),
+      changeID: id.optional(),
+      projectID: id.optional(),
+    })
+    .refine(
+      (v) => Boolean(v.workspaceID || v.changeID || v.projectID),
+      "Provide workspaceID, changeID, or projectID",
+    ),
+  z.strictObject({ action: z.literal("ssh"), workspaceID: id }),
+  startSchema("start"),
+  startSchema("resume"),
+  z.strictObject({ action: z.literal("pause"), workspaceID: id }),
+]);
+const deliverySchema = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("status"), changeID: id }),
+  z.strictObject({
+    action: z.literal("submit"),
+    workspaceID: id,
+    requestID: id.optional(),
+    expectedHead: sha,
+    expectedRemoteHead: sha,
+    message: str(240),
+  }),
+]);
 
 function formatToolError(cause: unknown): { code: string; message: string } {
   if (cause instanceof CommandError) return { code: cause.code, message: cause.message };
@@ -154,20 +238,34 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
     return d;
   };
 
-  type TicketIn = z.output<typeof ticketSchema>;
-  type WsIn = z.output<typeof workspaceSchema>;
-  const ticketActions: Record<
-    TicketIn["action"],
-    (i: TicketIn, c: CallContext) => Promise<unknown>
-  > = {
-    list: async (i, c) => ({
-      tickets: await listTickets(c.userID, reqField(i.projectID, "projectID"), i.limit, i.state),
-    }),
-    get: async (i, c) => {
-      const tid = reqField(i.ticketID, "ticketID");
+  const saveTicketReqs = async (
+    i: Extract<z.output<typeof ticketSchema>, { action: "saveRequirements" }>,
+    c: CallContext,
+  ) => {
+    const cur = await loadActiveTicket(c.userID, i.ticketID);
+    const hasReq =
+      i.summary !== undefined || i.acceptanceCriteria !== undefined || i.nonGoals !== undefined;
+    return ticketsSvc().save(c.userID, i.ticketID, {
+      expectedVersion: i.expectedVersion ?? cur.ticket.version,
+      title: i.title ?? cur.ticket.title,
+      description: i.description ?? cur.ticket.description,
+      requirement: hasReq
+        ? {
+            summary: i.summary ?? "",
+            acceptanceCriteria: i.acceptanceCriteria ?? [],
+            nonGoals: i.nonGoals ?? [],
+          }
+        : null,
+    });
+  };
+
+  async function runTicket(i: z.output<typeof ticketSchema>, c: CallContext) {
+    if (i.action === "list")
+      return { tickets: await listTickets(c.userID, i.projectID, i.limit, i.state) };
+    if (i.action === "get") {
       const [d, life] = await Promise.all([
-        loadActiveTicket(c.userID, tid),
-        services.delivery?.getLifecycle(tid) ?? null,
+        loadActiveTicket(c.userID, i.ticketID),
+        services.delivery?.getLifecycle(i.ticketID) ?? null,
       ]);
       const develop = life ? (await member(c.userID, d.ticket.projectId)).develop : false;
       return {
@@ -175,10 +273,9 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
           ...d.ticket,
           ticketID: d.ticket.id,
           projectID: d.ticket.projectId,
-          latestDocumentID: d.documentRevisions[0]?.id ?? null,
         },
-        requirements: d.documentRevisions.slice(0, 5),
-        technicalDesign: d.technicalDesigns?.[0] ?? null,
+        requirement: d.requirement,
+        technicalDesign: d.technicalDesign,
         changes:
           develop && life
             ? [
@@ -190,74 +287,41 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
               ]
             : [],
       };
-    },
-    create: async (i, c) => {
-      const msg = "projectID and title are required to create a Ticket";
+    }
+    c.requireWorkScope();
+    if (i.action === "create") {
       const created = await planning.createTicket(c.userID, {
         id: crypto.randomUUID(),
-        projectId: req(i.projectID, msg),
-        title: req(i.title, msg),
-        description: i.description ?? "",
+        projectId: i.projectID,
+        title: i.title,
+        description: i.description,
         state: i.state === "ready" ? "ready" : "inbox",
       });
       return { ticket: { ...created, ticketID: created.id, projectID: created.projectId } };
-    },
-    saveRequirements: async (i, c) => {
-      const tid = reqField(i.ticketID, "ticketID");
-      const cur = await loadActiveTicket(c.userID, tid);
-      const latestId = cur.documentRevisions[0]?.id ?? null;
-      return ticketsSvc().save(c.userID, tid, {
-        expectedVersion: i.expectedVersion ?? cur.ticket.version,
-        requirementRevisionId: def(i.requirementRevisionId, latestId),
-        title: i.title ?? cur.ticket.title,
-        description: i.description ?? cur.ticket.description,
-        requirement:
-          i.summary !== undefined || i.acceptanceCriteria !== undefined || i.nonGoals !== undefined
-            ? {
-                summary: i.summary ?? "",
-                acceptanceCriteria: i.acceptanceCriteria ?? [],
-                nonGoals: i.nonGoals ?? [],
-              }
-            : null,
-      });
-    },
-    implement: (i, c) =>
-      ticketsSvc().implement(c.userID, reqField(i.ticketID, "ticketID"), {
-        revisionId: reqField(i.requirementRevisionId, "requirementRevisionId"),
-        ...(i.technicalDesignRevisionId && {
-          technicalDesignRevisionId: i.technicalDesignRevisionId,
-        }),
-        ...(i.codingReasoning && { codingReasoning: i.codingReasoning }),
-      }),
-  };
+    }
+    if (i.action === "saveRequirements") return saveTicketReqs(i, c);
+    return ticketsSvc().implement(c.userID, i.ticketID, {
+      ...(i.codingReasoning && { codingReasoning: i.codingReasoning }),
+    });
+  }
 
-  const startWorkspace = (i: WsIn, c: CallContext) => {
-    if (Boolean(i.workspaceID) === Boolean(i.projectID))
-      throw new CommandError("invalid", "Provide exactly one of workspaceID or projectID");
-    return runtimeController.startWorkspace(
-      c.userID,
-      i.workspaceID ? { workspaceID: i.workspaceID } : { projectID: i.projectID as string },
-    );
-  };
-
-  const workspaceActions: Record<WsIn["action"], (i: WsIn, c: CallContext) => Promise<unknown>> = {
-    list: async (i, c) => {
-      const pid = reqField(i.projectID, "projectID");
-      await dev(c.userID, pid);
+  async function runWorkspace(i: z.output<typeof workspaceSchema>, c: CallContext) {
+    if (i.action === "list") {
+      await dev(c.userID, i.projectID);
       return {
-        workspaces: (await svc(services.delivery, "Delivery").listLifecycle(pid)).slice(0, i.limit),
+        workspaces: (await svc(services.delivery, "Delivery").listLifecycle(i.projectID)).slice(
+          0,
+          i.limit,
+        ),
       };
-    },
-    open: async (i, c) => {
+    }
+    if (i.action === "open") {
       const src = svc(services.workspaceSources, "Workspace source");
       const opened = i.workspaceID
         ? await src.ensure(i.workspaceID, c.userID)
         : i.changeID
           ? await src.ensureChange(i.changeID, c.userID)
-          : i.projectID
-            ? await src.ensurePersonal(i.projectID, c.userID)
-            : null;
-      if (!opened) throw new CommandError("invalid", "Provide workspaceID, changeID, or projectID");
+          : await src.ensurePersonal(i.projectID as string, c.userID);
       return {
         ...opened,
         previews: runtimeHub.ready(opened.workspaceID)
@@ -267,53 +331,41 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
             }))
           : [],
       };
-    },
-    ssh: async (i, c) => {
-      const workspaceID = reqField(i.workspaceID, "workspaceID");
+    }
+    if (i.action === "ssh") {
       const access = await db().transaction((tx) =>
-        workspaceAuthorityIn(tx, workspaceID, c.userID),
+        workspaceAuthorityIn(tx, i.workspaceID, c.userID),
       );
       const ssh = resolvePublicSSHConfig(kabiroOrigin);
       const coords = {
         ...ssh,
-        workspaceID,
+        workspaceID: i.workspaceID,
         remoteFolder: DEFAULT_NATIVE_WORKSPACE_FOLDER,
       };
       return {
-        workspaceID,
+        workspaceID: i.workspaceID,
         kind: access.kind,
         canConnect: true,
         sshEnabled: ssh.enabled,
         sshHost: ssh.host,
         sshPort: ssh.port,
-        sshUser: workspaceSSHUsername(workspaceID),
+        sshUser: workspaceSSHUsername(i.workspaceID),
         workspaceFolder: DEFAULT_NATIVE_WORKSPACE_FOLDER,
-        sshHostAlias: workspaceSSHHostAlias(workspaceID),
+        sshHostAlias: workspaceSSHHostAlias(i.workspaceID),
         sshCommand: workspaceSSHCommand(coords),
         sshConfigSnippet: workspaceSSHConfigBlock(coords),
         ideUrls: Object.fromEntries(
           (["vscode", "cursor", "zed"] as const).map((k) => [k, workspaceLocalIDEURL(k, coords)]),
         ),
       };
-    },
-    start: startWorkspace,
-    resume: startWorkspace,
-    pause: (i, c) =>
-      runtimeController.pauseWorkspace(c.userID, reqField(i.workspaceID, "workspaceID")),
-  };
-
-  const listProjectWorkspaces = (pid: string, userID: string) =>
-    db()
-      .select({ workspaceID: workspace.id, kind: workspace.kind, changeID: workspace.ticketId })
-      .from(workspace)
-      .where(
-        and(
-          eq(workspace.projectId, pid),
-          inArray(workspace.kind, ["personal", "ticket", "staging"]),
-          or(ne(workspace.kind, "personal"), eq(workspace.ownerUserId, userID)),
-        ),
-      )
-      .limit(20);
+    }
+    c.requireWorkScope();
+    if (i.action === "pause") return runtimeController.pauseWorkspace(c.userID, i.workspaceID);
+    return runtimeController.startWorkspace(
+      c.userID,
+      i.workspaceID ? { workspaceID: i.workspaceID } : { projectID: i.projectID as string },
+    );
+  }
 
   const handleMcp = createScopedMcpHandler<CallContext>(
     (call) => {
@@ -322,20 +374,26 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
         { name: "kabiro", version: "2.0.0" },
         { instructions: INSTRUCTIONS },
       );
-      const reg = <T extends z.ZodObject>(
+      const reg = <T extends z.ZodType>(
         name: string,
         description: string,
-        inputSchema: T,
+        schema: T,
         readOnlyHint: boolean,
         run: (args: z.output<T>) => Promise<unknown>,
       ) =>
         server.registerTool(
           name,
-          { description, inputSchema: inputSchema as z.ZodObject, annotations: { readOnlyHint } },
-          async (args) => {
+          { description, inputSchema: z.looseObject({}), annotations: { readOnlyHint } },
+          async (raw) => {
             try {
-              const text = JSON.stringify((await run(args as z.output<T>)) ?? null);
-              return { content: [{ type: "text" as const, text }] };
+              return {
+                content: [
+                  {
+                    type: "text" as const,
+                    text: JSON.stringify((await run(schema.parse(raw ?? {}))) ?? null),
+                  },
+                ],
+              };
             } catch (cause) {
               return {
                 isError: true,
@@ -353,23 +411,38 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
       reg(
         "projects",
         "List accessible Kabiro Projects or get a 1-call Project overview without starting compute or inference.",
-        z.strictObject({ action: z.enum(["list", "overview"]).default("list"), projectID: idOpt }),
+        projectsSchema,
         true,
-        async ({ action, projectID }) => {
+        async (input) => {
           const listed = await planning.listProjects(call.userID);
-          if (action === "list") return { projects: listed.projects };
-          const pid = reqField(projectID, "projectID");
+          if (input.action === "list") return { projects: listed.projects };
           const [auth, project] = [
-            await member(call.userID, pid),
-            listed.projects.find((x) => x.id === pid),
+            await member(call.userID, input.projectID),
+            listed.projects.find((x) => x.id === input.projectID),
           ];
           if (!project) throw new CommandError("not-found", "Project not found");
           const [tickets, wikiPages, workspaces, relView, openIncidents] = await Promise.all([
-            listTickets(call.userID, pid, 20),
-            listWiki(call.userID, pid, 30),
-            auth.develop ? listProjectWorkspaces(pid, call.userID) : [],
-            services.releases?.view(call.userID, pid).catch(() => null),
-            listIncidents(call.userID, pid, 10),
+            listTickets(call.userID, input.projectID, 20),
+            listWiki(call.userID, input.projectID, 30),
+            auth.develop
+              ? db()
+                  .select({
+                    workspaceID: workspace.id,
+                    kind: workspace.kind,
+                    changeID: workspace.ticketId,
+                  })
+                  .from(workspace)
+                  .where(
+                    and(
+                      eq(workspace.projectId, input.projectID),
+                      inArray(workspace.kind, ["personal", "ticket", "staging"]),
+                      or(ne(workspace.kind, "personal"), eq(workspace.ownerUserId, call.userID)),
+                    ),
+                  )
+                  .limit(20)
+              : [],
+            services.releases?.view(call.userID, input.projectID).catch(() => null),
+            listIncidents(call.userID, input.projectID, 10),
           ]);
           return {
             project,
@@ -385,21 +458,12 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
       reg(
         "wiki",
         "Browse, read, or search Project Wiki pages. Read-only; never wakes compute.",
-        z.strictObject({
-          action: z.enum(["list", "read", "search"]),
-          projectID: id,
-          pageID: idOpt,
-          slug: str(200),
-          query: str(200),
-          limit: lim(30),
-        }),
+        wikiSchema,
         true,
         async (input) => {
           if (input.action === "list")
             return { pages: await listWiki(call.userID, input.projectID, input.limit) };
           if (input.action === "read") {
-            if (!input.pageID && !input.slug)
-              throw new CommandError("invalid", "Provide pageID or slug to read a Wiki page");
             const pid =
               input.pageID ??
               (await planning.listKnowledgeOutline(call.userID, input.projectID)).pages.find(
@@ -412,13 +476,7 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
             return { page: { ...page, pageID: page.id } };
           }
           const [hits, outline] = await Promise.all([
-            searchResearch(
-              database,
-              input.projectID,
-              call.userID,
-              reqField(input.query, "query"),
-              "knowledge",
-            ),
+            searchResearch(database, input.projectID, call.userID, input.query, "knowledge"),
             planning.listKnowledgeOutline(call.userID, input.projectID),
           ]);
           const byId = new Map(outline.pages.map((p) => [p.id, p]));
@@ -438,10 +496,7 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
         "List, inspect, create, update requirements on, or approve and start implementation for Project Tickets.",
         ticketSchema,
         false,
-        (i) => {
-          if (i.action !== "list" && i.action !== "get") call.requireWorkScope();
-          return ticketActions[i.action](i, call);
-        },
+        (i) => runTicket(i, call),
       );
       reg(
         "system",
@@ -461,33 +516,24 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
       reg(
         "releases",
         "List or publish immutable Project Release artifacts.",
-        z.strictObject({
-          action: z.enum(["list", "publish"]).default("list"),
-          projectID: id,
-          release: publishRelease.optional(),
-        }),
+        releasesSchema,
         false,
-        async ({ action, projectID, release }) => {
+        async (input) => {
           const releases = svc(services.releases, "Releases");
-          if (action === "list") return releases.view(call.userID, projectID);
+          if (input.action === "list") return releases.view(call.userID, input.projectID);
           call.requireWorkScope();
-          return releases.publish(call.userID, projectID, reqField(release, "release payload"));
+          return releases.publish(call.userID, input.projectID, input.release);
         },
       );
       reg(
         "conversations",
         "Read accessible Kabiro Web Orchestrator threads.",
-        z.strictObject({
-          action: z.enum(["list", "read"]).default("list"),
-          projectID: id,
-          conversationID: idOpt,
-          limit: lim(20, 50),
-        }),
+        conversationsSchema,
         true,
-        async ({ action, projectID, conversationID, limit }) => {
-          const { develop } = await member(call.userID, projectID);
+        async (input) => {
+          const { develop } = await member(call.userID, input.projectID);
           const visible = and(
-            eq(ticketConversation.projectId, projectID),
+            eq(ticketConversation.projectId, input.projectID),
             or(
               isNotNull(ticketConversation.ticketId),
               eq(ticketConversation.createdBy, call.userID),
@@ -505,60 +551,43 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
             })
             .from(ticketConversation)
             .leftJoin(ticket, eq(ticket.id, ticketConversation.ticketId));
-          if (action === "list")
+          if (input.action === "list")
             return {
               conversations: await base
                 .where(visible)
                 .orderBy(desc(ticketConversation.updatedAt))
-                .limit(limit),
+                .limit(input.limit),
             };
           const [conv] = await base
-            .where(
-              and(eq(ticketConversation.id, reqField(conversationID, "conversationID")), visible),
-            )
+            .where(and(eq(ticketConversation.id, input.conversationID), visible))
             .limit(1);
           if (!conv) throw new CommandError("not-found", "Conversation not found");
           return {
             conversation: conv,
             entries: (await readConversationEntries(database, conv.conversationID))
               .filter((e) => develop || e.payload?.["visibility"] !== "developer")
-              .slice(-limit),
+              .slice(-input.limit),
           };
         },
       );
       reg(
         "setup",
         "Scan repository paths for adoption, validate .kabiro/* files, or inspect Project setup readiness.",
-        z.strictObject({
-          action: z.enum(["scan", "validate", "readiness"]),
-          projectID: idOpt,
-          paths: z.array(z.string().max(500)).max(5_000).optional(),
-          files: z
-            .array(
-              z.strictObject({ path: z.string().min(1).max(500), content: z.string().max(64_000) }),
-            )
-            .max(10)
-            .optional(),
-        }),
+        setupSchema,
         true,
         async (input) => {
           const setup = svc(services.setup, "Setup");
-          if (input.action === "validate") {
-            if (!input.files?.length)
-              throw new CommandError("invalid", "Provide files to validate");
-            return setup.validateFiles(input.files);
-          }
-          const pid = reqField(input.projectID, "projectID");
+          if (input.action === "validate") return setup.validateFiles(input.files);
           if (input.action === "readiness") {
-            await member(call.userID, pid);
-            return setup.readiness(call.userID, pid);
+            await member(call.userID, input.projectID);
+            return setup.readiness(call.userID, input.projectID);
           }
-          await dev(call.userID, pid);
+          await dev(call.userID, input.projectID);
           const paths = input.paths?.length
             ? input.paths
-            : ((await setup.listRepoPaths?.(call.userID, pid)) ?? []);
+            : ((await setup.listRepoPaths?.(call.userID, input.projectID)) ?? []);
           return {
-            projectID: pid,
+            projectID: input.projectID,
             scannedPathCount: paths.length,
             adoption: setup.scanAdoption(paths),
           };
@@ -569,44 +598,29 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
         "Manage Substrate Workspaces (list, open, start/resume, pause, or SSH coordinates).",
         workspaceSchema,
         false,
-        (i) => {
-          if (!WS_READ.has(i.action)) call.requireWorkScope();
-          return workspaceActions[i.action](i, call);
-        },
+        (i) => runWorkspace(i, call),
       );
       reg(
         "delivery",
         "Inspect Verification, Review findings, and Delivery approvals for a Change, or submit a saved Workspace checkout.",
-        z.strictObject({
-          action: z.enum(["status", "submit"]),
-          changeID: idOpt,
-          workspaceID: idOpt,
-          requestID: idOpt,
-          expectedHead: z.string().regex(sha).optional(),
-          expectedRemoteHead: z.string().regex(sha).optional(),
-          message: str(240),
-        }),
+        deliverySchema,
         false,
         async (input) => {
           if (input.action === "submit") {
             call.requireWorkScope();
-            return svc(services.workspaceSubmission, "Workspace submission").submit(
-              call.userID,
-              workspaceSubmissionInput.parse({
-                workspaceID: reqField(input.workspaceID, "workspaceID"),
-                requestID: input.requestID ?? crypto.randomUUID(),
-                expectedHead: reqField(input.expectedHead, "expectedHead"),
-                expectedRemoteHead: reqField(input.expectedRemoteHead, "expectedRemoteHead"),
-                message: reqField(input.message, "message"),
-              }),
-            );
+            return svc(services.workspaceSubmission, "Workspace submission").submit(call.userID, {
+              workspaceID: input.workspaceID,
+              requestID: input.requestID ?? crypto.randomUUID(),
+              expectedHead: input.expectedHead,
+              expectedRemoteHead: input.expectedRemoteHead,
+              message: input.message,
+            });
           }
-          const changeID = reqField(input.changeID, "changeID");
           const delivery = svc(services.delivery, "Delivery");
           const [view, life, reviewView] = await Promise.all([
-            delivery.view(call.userID, changeID),
-            delivery.getLifecycle(changeID),
-            services.review?.get(call.userID, changeID).catch(() => null),
+            delivery.view(call.userID, input.changeID),
+            delivery.getLifecycle(input.changeID),
+            services.review?.get(call.userID, input.changeID).catch(() => null),
           ]);
           return {
             change: life,

@@ -59,19 +59,18 @@ export function UsageSettings(props: {
   const [rawScope, setRawScope] = createSignal<"project" | "system">(() =>
     effectiveProjectID() ? "project" : "system",
   );
-  const selectedScope = createMemo<"project" | "system">(() =>
-    rawScope() === "system" && effectiveProjectID() && !props.systemManager
-      ? "project"
-      : rawScope() === "project" && !effectiveProjectID()
-        ? "system"
-        : rawScope(),
-  );
+  const selectedScope = createMemo<"project" | "system">(() => {
+    const hasProj = Boolean(effectiveProjectID());
+    if (!hasProj) return "system";
+    return rawScope() === "system" && props.systemManager ? "system" : "project";
+  });
   const [selectedMonth, setSelectedMonth] = createSignal<string | null>(null);
   const [egressInput, setEgressInput] = createSignal("");
   const [egressError, setEgressError] = createSignal("");
 
-  const activeProjectID = () => (selectedScope() === "project" ? effectiveProjectID() : undefined);
-  const scope = createMemo(() => activeProjectID() ?? null);
+  const scope = createMemo(() =>
+    selectedScope() === "project" ? (effectiveProjectID() ?? null) : null,
+  );
   const saveState = createSettingsAction({ scope });
   const usage = createAsyncRead({
     scope: () =>
@@ -90,7 +89,7 @@ export function UsageSettings(props: {
 
   const view = usage.data;
   const baselineFor = (v: UsageSettingsView | undefined) => {
-    const p = v ? (activeProjectID() ? v.project : v.kabiro) : null;
+    const p = v ? (scope() ? v.project : v.kabiro) : null;
     return {
       computeTier: (p?.computeTier ?? v?.kabiro.computeTier ?? "small") as ComputeTier,
       sandboxes: (p?.sandboxes ?? null) as number | null,
@@ -99,12 +98,7 @@ export function UsageSettings(props: {
     };
   };
   const draftKey = (d: ReturnType<typeof baselineFor>) =>
-    JSON.stringify([
-      d.computeTier,
-      d.sandboxes,
-      d.egressHosts,
-      activeProjectID() ? "" : d.timezone,
-    ]);
+    JSON.stringify([d.computeTier, d.sandboxes, d.egressHosts, scope() ? "" : d.timezone]);
   const form = createSettingsDraftStore({
     scope,
     source: view,
@@ -124,7 +118,7 @@ export function UsageSettings(props: {
       TranslationKey,
       "system" | "project" | "readonly",
       TranslationKey,
-    ] = !activeProjectID()
+    ] = !scope()
       ? ["settingsCore.authorityKabiroAdmin", "system", "settingsCore.usageAuthorityKabiroDetail"]
       : !view()
         ? ["common.loading", "readonly", "settingsCore.usageAuthorityLoadingDetail"]
@@ -140,6 +134,44 @@ export function UsageSettings(props: {
               "settingsCore.usageAuthorityViewOnlyDetail",
             ];
     return { label: t(label), tone, detail: t(detail) };
+  };
+
+  const addEgressHost = () => {
+    const host = egressInput().trim().toLowerCase();
+    if (!host) return;
+    if (!isAllowedEgressHostname(host))
+      return setEgressError(t("settingsCore.usageEgressHostsInvalid"));
+    setEgressError("");
+    setEgressInput("");
+    if (!form.draft.egressHosts.includes(host))
+      form.patch({ egressHosts: [...form.draft.egressHosts, host] });
+  };
+
+  const saveChanges = () => {
+    const target = scope();
+    void saveState.run(
+      async () => {
+        const next = await rpc.saveUsage({
+          projectId: target,
+          input: {
+            policy: {
+              computeTier: form.draft.computeTier,
+              sandboxes: form.draft.sandboxes,
+              egressHosts: snapshot(form.draft.egressHosts),
+            },
+            ...(!target ? { timezone: form.draft.timezone } : {}),
+          },
+        });
+        if (scope() !== target) return;
+        form.sync(next, target);
+        selectedMonth() !== null ? void usage.reload() : usage.mutate(next);
+      },
+      {
+        notice: t("settingsCore.usageSaved"),
+        fallbackError: t("settingsCore.usageSaveFailed"),
+        isCurrent: () => scope() === target,
+      },
+    );
   };
 
   return (
@@ -233,7 +265,7 @@ export function UsageSettings(props: {
                     {formatNumber(Number(current().totalTokens.output))})
                   </span>
                 </div>
-                <Show when={!activeProjectID() && current().canEdit}>
+                <Show when={!scope() && current().canEdit}>
                   <label class="grid gap-1 text-xs text-ink-muted w-full max-w-52">
                     {t("settingsCore.usageInstallationTimezone")}
                     <Input
@@ -318,16 +350,7 @@ export function UsageSettings(props: {
                           size="md"
                           class="shrink-0 whitespace-nowrap"
                           disabled={disabled()}
-                          onClick={() => {
-                            const host = egressInput().trim().toLowerCase();
-                            if (!host) return;
-                            if (!isAllowedEgressHostname(host))
-                              return setEgressError(t("settingsCore.usageEgressHostsInvalid"));
-                            setEgressError("");
-                            setEgressInput("");
-                            if (!form.draft.egressHosts.includes(host))
-                              form.patch({ egressHosts: [...form.draft.egressHosts, host] });
-                          }}
+                          onClick={addEgressHost}
                         >
                           {t("settingsCore.usageEgressHostsAdd")}
                         </Button>
@@ -389,32 +412,7 @@ export function UsageSettings(props: {
                       variant="primary"
                       size="md"
                       disabled={saveState.busy()}
-                      onClick={() => {
-                        const target = scope();
-                        void saveState.run(
-                          async () => {
-                            const next = await rpc.saveUsage({
-                              projectId: target,
-                              input: {
-                                policy: {
-                                  computeTier: form.draft.computeTier,
-                                  sandboxes: form.draft.sandboxes,
-                                  egressHosts: snapshot(form.draft.egressHosts),
-                                },
-                                ...(!target ? { timezone: form.draft.timezone } : {}),
-                              },
-                            });
-                            if (scope() !== target) return;
-                            form.sync(next, target);
-                            selectedMonth() !== null ? void usage.reload() : usage.mutate(next);
-                          },
-                          {
-                            notice: t("settingsCore.usageSaved"),
-                            fallbackError: t("settingsCore.usageSaveFailed"),
-                            isCurrent: () => scope() === target,
-                          },
-                        );
-                      }}
+                      onClick={saveChanges}
                     >
                       {t("settingsCore.usageSaveChanges")}
                     </Button>

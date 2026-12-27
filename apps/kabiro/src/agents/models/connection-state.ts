@@ -3,6 +3,7 @@ import {
   type ModelConnectionView,
   type ModelProbeResult,
   type ModelProvider,
+  type ModelRole,
   type ModelSettingsView,
   type PlanningReasoning,
   planningReasoningInput,
@@ -13,7 +14,6 @@ import type { rpc } from "../../platform/rpc/client";
 
 export type ModelScope = "system" | "project" | "personal";
 export type Catalogue = Awaited<ReturnType<typeof rpc.getModelConnections>>;
-export type ModelRole = "planning" | "build";
 export type RoleSelection = {
   connectionID: string;
   modelId: string;

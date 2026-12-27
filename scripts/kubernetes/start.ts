@@ -15,11 +15,13 @@ import { inClusterKubernetesRequest } from "./kubernetes-api";
 
 export { unsealOpenBao };
 
-const K8S_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
-const BAO_PREFIX = "openbao__";
-const FORGE_TOKEN_NAME = "kabiro-kubernetes-v2";
+const [K8S_NAME, BAO_PREFIX, FORGE_TOKEN_NAME] = [
+  /^[a-z0-9][a-z0-9-]{0,62}$/,
+  "openbao__",
+  "kabiro-kubernetes-v2",
+];
 const ok = (s: number) => s >= 200 && s < 300;
-const k8sSecretPath = (ns: string, name: string) =>
+const secretPath = (ns: string, name: string) =>
   `/api/v1/namespaces/${encodeURIComponent(ns)}/secrets/${encodeURIComponent(name)}`;
 const reqEnv = (name: string) => {
   const v = process.env[name];
@@ -28,13 +30,13 @@ const reqEnv = (name: string) => {
 };
 
 async function hydrateSecret(ns: string, name: string, dir: string) {
-  const res = await inClusterKubernetesRequest("GET", k8sSecretPath(ns, name));
+  const res = await inClusterKubernetesRequest("GET", secretPath(ns, name));
   if (res.status === 404) return;
   if (!ok(res.status)) throw new Error(`Bootstrap state Secret lookup failed (${res.status})`);
-  const { data } = z
-    .object({ data: z.record(z.string(), z.string()).optional() })
-    .parse(JSON.parse(res.body));
-  const entries = Object.entries(data ?? {});
+  const entries = Object.entries(
+    z.object({ data: z.record(z.string(), z.string()).optional() }).parse(JSON.parse(res.body))
+      .data ?? {},
+  );
   if (!entries.length) return;
   await mkdir(resolve(dir, "openbao"), { recursive: true, mode: 0o700 });
   for (const [k, b64] of entries) {
@@ -56,23 +58,22 @@ async function persistSecret(ns: string, name: string, dir: string) {
       if (e.isFile() && !e.name.startsWith(".") && !e.name.endsWith(".tmp"))
         data[`${pre}${e.name}`] = (await readFile(resolve(d, e.name))).toString("base64");
   if (!Object.keys(data).length) return;
-  const path = k8sSecretPath(ns, name);
   const patch = (op: "replace" | "add") =>
-    inClusterKubernetesRequest("PATCH", path, [{ op, path: "/data", value: data }], {
-      contentType: "application/json-patch+json",
-    });
+    inClusterKubernetesRequest(
+      "PATCH",
+      secretPath(ns, name),
+      [{ op, path: "/data", value: data }],
+      { contentType: "application/json-patch+json" },
+    );
   let res = await patch("replace");
   if (res.status === 422) res = await patch("add");
   if (!ok(res.status)) throw new Error(`Bootstrap state Secret update failed (${res.status})`);
 }
 
-const forgeTokenSchema = z.object({
-  version: z.literal(2),
-  mutation: z.string().regex(/^[a-zA-Z0-9_-]{20,256}$/),
-  admin: z.string().regex(/^[a-zA-Z0-9_-]{20,256}$/),
-});
-const forgeTokenResponseSchema = z.object({ sha1: z.string().regex(/^[a-zA-Z0-9_-]{20,256}$/) });
-const forgeTokenListSchema = z.array(z.object({ id: z.number().int(), name: z.string() }));
+const tok = z.string().regex(/^[a-zA-Z0-9_-]{20,256}$/);
+const forgeTokenSchema = z.object({ version: z.literal(2), mutation: tok, admin: tok });
+const forgeTokenResp = z.object({ sha1: tok });
+const forgeTokenList = z.array(z.object({ id: z.number().int(), name: z.string() }));
 
 export async function mintForgeToken(
   apiURL: string,
@@ -81,98 +82,88 @@ export async function mintForgeToken(
   scopes: readonly string[],
   opts: { deadline?: number; retryDelayMS?: number; fetchImpl?: typeof fetch } = {},
 ) {
-  const base = apiURL.endsWith("/") ? apiURL : `${apiURL}/`;
-  const tokensURL = new URL(`users/${encodeURIComponent(username)}/tokens`, base).href;
-  const authorization = `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`;
-  const doFetch = opts.fetchImpl ?? fetch;
-  const deadline = opts.deadline ?? Date.now() + 180_000;
-  const retryDelayMS = opts.retryDelayMS ?? 500;
-  let clearedExisting = false;
-
-  while (true) {
-    const res = await doFetch(tokensURL, {
-      method: "POST",
+  const tokensURL = new URL(
+    `users/${encodeURIComponent(username)}/tokens`,
+    apiURL.endsWith("/") ? apiURL : `${apiURL}/`,
+  ).href;
+  const headers = {
+    authorization: `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`,
+    accept: "application/json",
+  };
+  const [doFetch, deadline, delay] = [
+    opts.fetchImpl ?? fetch,
+    opts.deadline ?? Date.now() + 180_000,
+    opts.retryDelayMS ?? 500,
+  ];
+  const req = (method: string, url: string, body?: unknown) =>
+    doFetch(url, {
+      method,
       redirect: "error",
       signal: AbortSignal.timeout(10_000),
-      headers: { authorization, accept: "application/json", "content-type": "application/json" },
-      body: JSON.stringify({ name: FORGE_TOKEN_NAME, scopes }),
+      headers: body ? { ...headers, "content-type": "application/json" } : headers,
+      ...(body ? { body: JSON.stringify(body) } : {}),
     }).catch(() => null);
-
-    if (res && ok(res.status)) return forgeTokenResponseSchema.parse(await res.json()).sha1;
-
-    if ((res?.status === 400 || res?.status === 422) && !clearedExisting) {
-      await res.body?.cancel();
-      const listRes = await doFetch(tokensURL, {
-        method: "GET",
-        redirect: "error",
-        signal: AbortSignal.timeout(10_000),
-        headers: { authorization, accept: "application/json" },
-      }).catch(() => null);
-      if (!listRes || !ok(listRes.status)) {
-        const listStatus = listRes?.status ?? 0;
-        await listRes?.body?.cancel();
-        if (listStatus !== 0 && listStatus !== 401 && listStatus !== 404 && listStatus < 500)
-          throw new Error(`Forgejo token lookup for ${username} failed (${listStatus})`);
-        if (Date.now() >= deadline)
-          throw new Error(
-            `Forgejo token lookup for ${username} did not succeed before deadline (last status ${listStatus})`,
-          );
-        await Bun.sleep(retryDelayMS);
-        continue;
-      }
-      let cleanupRetry = false;
-      for (const token of forgeTokenListSchema.parse(await listRes.json())) {
-        if (token.name !== FORGE_TOKEN_NAME) continue;
-        const delRes = await doFetch(`${tokensURL}/${token.id}`, {
-          method: "DELETE",
-          redirect: "error",
-          signal: AbortSignal.timeout(10_000),
-          headers: { authorization, accept: "application/json" },
-        }).catch(() => null);
-        const delStatus = delRes?.status ?? 0;
-        await delRes?.body?.cancel();
-        if (delRes && (ok(delStatus) || delStatus === 404)) continue;
-        if (delStatus !== 0 && delStatus !== 401 && delStatus < 500)
-          throw new Error(`Forgejo token cleanup for ${username} failed (${delStatus})`);
-        cleanupRetry = true;
-        break;
-      }
-      if (cleanupRetry) {
-        if (Date.now() >= deadline)
-          throw new Error(`Forgejo token cleanup for ${username} did not succeed before deadline`);
-        await Bun.sleep(retryDelayMS);
-        continue;
-      }
-      clearedExisting = true;
-      continue;
-    }
-
-    const status = res?.status ?? 0;
-    await res?.body?.cancel();
-    if (status !== 0 && status !== 401 && status !== 404 && status < 500)
-      throw new Error(`Forgejo token mint for ${username} failed (${status})`);
+  const checkRetry = async (status: number, label: string, allow404 = true) => {
+    if (status !== 0 && status !== 401 && (!allow404 || status !== 404) && status < 500)
+      throw new Error(`Forgejo token ${label} for ${username} failed (${status})`);
     if (Date.now() >= deadline)
       throw new Error(
-        `Forgejo token mint for ${username} did not succeed before deadline (last status ${status})`,
+        `Forgejo token ${label} for ${username} did not succeed before deadline (last status ${status})`,
       );
-    await Bun.sleep(retryDelayMS);
+    await Bun.sleep(delay);
+  };
+
+  for (let cleared = false; ; ) {
+    const res = await req("POST", tokensURL, { name: FORGE_TOKEN_NAME, scopes });
+    if (res && ok(res.status)) return forgeTokenResp.parse(await res.json()).sha1;
+    if ((res?.status === 400 || res?.status === 422) && !cleared) {
+      await res.body?.cancel();
+      const listRes = await req("GET", tokensURL);
+      if (!listRes || !ok(listRes.status)) {
+        await listRes?.body?.cancel();
+        await checkRetry(listRes?.status ?? 0, "lookup");
+        continue;
+      }
+      let retry = false;
+      for (const t of forgeTokenList.parse(await listRes.json())) {
+        if (t.name !== FORGE_TOKEN_NAME) continue;
+        const del = await req("DELETE", `${tokensURL}/${t.id}`);
+        const s = del?.status ?? 0;
+        await del?.body?.cancel();
+        if (del && (ok(s) || s === 404)) continue;
+        await checkRetry(s, "cleanup", false);
+        retry = true;
+        break;
+      }
+      if (!retry) cleared = true;
+      continue;
+    }
+    await res?.body?.cancel();
+    await checkRetry(res?.status ?? 0, "mint");
   }
 }
 
 async function startKubernetesInstallation() {
   const bootStart = Date.now();
-  const dir = reqEnv("KABIRO_STATE_DIRECTORY");
+  const [dir, ns, sa, release, kabiroURL, internalURL, forgeURL, apiURL, baoAddr] = [
+    "KABIRO_STATE_DIRECTORY",
+    "KABIRO_NAMESPACE",
+    "KABIRO_SERVICE_ACCOUNT",
+    "KABIRO_HELM_RELEASE",
+    "KABIRO_BASE_URL",
+    "KABIRO_INTERNAL_URL",
+    "KABIRO_FORGEJO_PUBLIC_URL",
+    "KABIRO_FORGEJO_API_URL",
+    "KABIRO_OPENBAO_URL",
+  ].map(reqEnv) as [string, string, string, string, string, string, string, string, string];
   const readyFile = process.env["KABIRO_READY_FILE"] || "/tmp/kabiro-ready.json";
-  const [ns, sa, release] = [
-    reqEnv("KABIRO_NAMESPACE"),
-    reqEnv("KABIRO_SERVICE_ACCOUNT"),
-    reqEnv("KABIRO_HELM_RELEASE"),
-  ];
   const secret = process.env["KABIRO_BOOTSTRAP_SECRET"]?.trim() || "";
-  const rawArts =
-    process.env["KABIRO_RUNTIME_ARTIFACTS"]?.trim() ||
-    (await readFile(resolve("runtime-artifacts.json"), "utf8"));
-  const artifacts = runtimeArtifactsSchema.parse(JSON.parse(rawArts));
+  const artifacts = runtimeArtifactsSchema.parse(
+    JSON.parse(
+      process.env["KABIRO_RUNTIME_ARTIFACTS"]?.trim() ||
+        (await readFile(resolve("runtime-artifacts.json"), "utf8")),
+    ),
+  );
   const nativeCfg = requireNativeInstallation(process.env, {
     editorPrincipal: `user:system:serviceaccount:${ns}:${sa}`,
     workloadImage: artifacts["runtime-host"],
@@ -185,18 +176,10 @@ async function startKubernetesInstallation() {
   if ((await realpath(dir)) !== resolve(dir))
     throw new Error("Kabiro state must not be redirected");
   await rm(readyFile, { force: true });
-
   if (![ns, sa, release, ...(secret ? [secret] : [])].every((v) => K8S_NAME.test(v)))
     throw new Error("Invalid Kubernetes installation identity");
   if (secret) await hydrateSecret(ns, secret, dir);
 
-  const [kabiroURL, internalURL, forgeURL, apiURL, baoAddr] = [
-    reqEnv("KABIRO_BASE_URL"),
-    reqEnv("KABIRO_INTERNAL_URL"),
-    reqEnv("KABIRO_FORGEJO_PUBLIC_URL"),
-    reqEnv("KABIRO_FORGEJO_API_URL"),
-    reqEnv("KABIRO_OPENBAO_URL"),
-  ];
   const idFile = resolve(dir, "kubernetes-installation.json");
   const prevId = await readFile(idFile, "utf8").catch((e: NodeJS.ErrnoException) =>
     e.code === "ENOENT" ? null : Promise.reject(e),
@@ -233,7 +216,6 @@ async function startKubernetesInstallation() {
     persistChain = next.catch(() => undefined);
     return next;
   };
-
   const baoInput = {
     directory: resolve(dir, "openbao"),
     address: baoAddr,
@@ -241,8 +223,7 @@ async function startKubernetesInstallation() {
   };
   const forgeTask = (async () => {
     const deadline = Date.now() + 180_000;
-    const healthUrl = new URL("/api/healthz", apiURL).href;
-    while (Date.now() < deadline) {
+    for (const healthUrl = new URL("/api/healthz", apiURL).href; Date.now() < deadline; ) {
       const r = await fetch(healthUrl, {
         redirect: "error",
         signal: AbortSignal.timeout(2_000),
@@ -258,29 +239,22 @@ async function startKubernetesInstallation() {
       .then((r) => forgeTokenSchema.parse(JSON.parse(r)))
       .catch(() => null);
     if (cached) return cached;
-    const bootstrapPassword = reqEnv("KABIRO_FORGEJO_BOOTSTRAP_PASSWORD");
-    const mutation = await mintForgeToken(
-      apiURL,
-      "kabiro-mutation",
-      bootstrapPassword,
-      ["write:repository", "write:user", "write:package"],
-      { deadline },
-    );
-    const admin = await mintForgeToken(
-      apiURL,
-      "kabiro-identity-control",
-      bootstrapPassword,
-      ["all"],
-      {
-        deadline,
-      },
-    );
+    const pw = reqEnv("KABIRO_FORGEJO_BOOTSTRAP_PASSWORD");
+    const [mutation, admin] = [
+      await mintForgeToken(
+        apiURL,
+        "kabiro-mutation",
+        pw,
+        ["write:repository", "write:user", "write:package"],
+        { deadline },
+      ),
+      await mintForgeToken(apiURL, "kabiro-identity-control", pw, ["all"], { deadline }),
+    ];
     const parsed = forgeTokenSchema.parse({ version: 2, mutation, admin });
     await writeFile(cacheFile, JSON.stringify(parsed), { mode: 0o600 });
     await flush();
     return parsed;
   })();
-  const dbTask = runMigrations();
 
   console.log("Preparing encrypted secrets and retained data services");
   const [openbao, forgeTokens, { startKabiroServer }] = await Promise.all([
@@ -290,7 +264,7 @@ async function startKubernetesInstallation() {
     }),
     forgeTask,
     serverMod,
-    dbTask,
+    runMigrations(),
   ]);
 
   const startupID = crypto.randomUUID();
@@ -305,10 +279,8 @@ async function startKubernetesInstallation() {
   });
 
   const serverHandle = await startKabiroServer();
-  let exitCode: number | undefined;
-  let failed = false;
+  let [exitCode, failed, sealInFlight] = [undefined as number | undefined, false, false];
   let shutdownDone: Promise<void> | undefined;
-  let sealInFlight = false;
   const shutdown = Promise.withResolvers<number>();
   const sealTimer = setInterval(async () => {
     if (exitCode !== undefined || sealInFlight) return;
@@ -338,7 +310,6 @@ async function startKubernetesInstallation() {
   const onSignal = () => void stop(0);
   process.once("SIGTERM", onSignal);
   process.once("SIGINT", onSignal);
-
   try {
     await flush();
     if (exitCode === undefined) {

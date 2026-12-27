@@ -39,14 +39,18 @@ test("skills library scoping, validation, starters, native manifest, MCPs, and c
     resolveScopedChoice([mkC(id), mkC(id, { scope: "personal", state: "inherit" })], id, "planning")
       ?.state,
     resolveScopedChoice(
-      [mkC(id, { state: "required" }), mkC(id, { scope: "personal", state: "disable" }), mkC(sec)],
+      [
+        mkC(id, { state: "disable" }),
+        mkC(id, { scope: "project", state: "enable" }),
+        mkC(sec, { state: "disable" }),
+      ],
       id,
       "planning",
     )?.state,
-  ]).toEqual(["enable", "disable", "enable", "required"]);
+  ]).toEqual(["enable", "disable", "enable", "enable"]);
 
   const many = Array.from({ length: 17 }, () => mkEntry());
-  const mc = many.map((e) => mkC(e.id, { state: "required" }));
+  const mc = many.map((e) => mkC(e.id, { state: "enable" }));
   expect(() => S.librarySkillAssignments(many, mc, "planning")).toThrow("At most 16");
   expect(S.librarySkillAssignments(many.slice(0, 16), mc, "planning")).toHaveLength(16);
   const [firstSkill, firstMeta] = [many[0], mc[0]];
@@ -67,7 +71,7 @@ test("skills library scoping, validation, starters, native manifest, MCPs, and c
       "planning",
       false,
     ),
-  ]).toEqual([[{ id: priv.id, required: false }], [], []]);
+  ]).toEqual([[priv.id], [], []]);
 
   const sha = (v: unknown) => createHash("sha256").update(JSON.stringify(v)).digest("hex");
   expect(sha(S.skillContentInput.parse(reqSkill))).toBe(sha(reqSkill));

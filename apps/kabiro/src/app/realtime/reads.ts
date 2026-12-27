@@ -176,21 +176,14 @@ export function createKabiroReadsContext(
       const cur = new EventSource("/api/events/invalidation", { withCredentials: true });
       stream = cur;
 
-      cur.addEventListener("ready", (ev) => {
+      cur.addEventListener("ready", () => {
         if (!active(cur)) return;
         delayMs = RECONNECT_MIN_MS;
         setConnection({ name: "connected" });
         const reconnect = everConnected;
         everConnected = true;
-        let replayed = false;
-        if (ev instanceof MessageEvent && typeof ev.data === "string") {
-          try {
-            replayed = (JSON.parse(ev.data) as { replayed?: unknown } | null)?.replayed === true;
-          } catch {}
-        }
-        if (reconnect && !replayed) resyncAll();
+        if (reconnect) resyncAll();
       });
-      cur.addEventListener("resync", () => active(cur) && resyncAll());
       cur.addEventListener("invalidate", (ev) => {
         const payload =
           active(cur) && ev instanceof MessageEvent ? parseInvalidation(ev.data) : undefined;

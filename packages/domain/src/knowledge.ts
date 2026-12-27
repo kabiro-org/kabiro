@@ -116,7 +116,7 @@ export function documentationLanguage(samples: readonly string[]): "de" | "en" |
   return de > en * 1.5 ? "de" : en > de * 1.5 ? "en" : undefined;
 }
 
-const pageMetaBase = { projectId: z.uuid(), pageId: z.uuid(), expectedVersion: posInt };
+const pageMetaBase = { projectId: z.uuid(), pageId: z.uuid() };
 export const moveKnowledgePageInput = z.object({
   ...pageMetaBase,
   parentId: z.uuid().nullable(),

@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, isNull, sql as expression } from "drizzle-orm";
+import { and, eq, sql as expression, inArray, isNotNull, isNull } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyChangeById, notifyInvalidation, notifyRuntimeAttemptById } from "#db/invalidation";
 import {
@@ -11,7 +11,7 @@ import {
   workspace,
 } from "#db/schema";
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
-import { runtimeProjectEntryToken, substrateRepositoryCloneURL } from "#domain/runtime";
+import { runtimeProjectEntryToken } from "#domain/runtime";
 import type { SystemContract } from "#domain/system-contract";
 import { activeRuns } from "../../agents/active-runs";
 import {
@@ -58,6 +58,26 @@ async function loadProject(db: DbExecutor, projectID: string) {
   return proj;
 }
 
+const loadApprovedTicket = (db: DbExecutor, ticketID: string, projectID?: string) =>
+  db
+    .select({
+      projectID: ticketTable.projectId,
+      ticketID: ticketTable.id,
+      revision: expression<string>`COALESCE(${ticketTable.headSha}, ${ticketTable.baseSha})`,
+      branch: ticketTable.branchName,
+    })
+    .from(ticketTable)
+    .where(
+      and(
+        eq(ticketTable.id, ticketID),
+        projectID ? eq(ticketTable.projectId, projectID) : undefined,
+        isNull(ticketTable.trashedAt),
+        isNotNull(ticketTable.branchName),
+        expression`COALESCE(${ticketTable.headSha}, ${ticketTable.baseSha}) IS NOT NULL`,
+      ),
+    )
+    .then(([row]) => row);
+
 export async function ensureWorkspaceRecord(
   database: Database,
   userID: string,
@@ -71,91 +91,56 @@ export async function ensureWorkspaceRecord(
       ? selection.ticketID
       : selection.changeID;
   await withRuntimeSingleflight(`runtime:${workspaceID}`, async () => {
-    const readIn = async (tx: DbExecutor) => {
+    const readMeta = async (tx: DbExecutor) => {
       const [existing] = await tx
         .select({ id: workspace.id })
         .from(workspace)
         .where(eq(workspace.id, workspaceID));
-      if (existing) return { existing: true as const };
-      const [approved] = ticketID
-        ? await tx
-            .select({
-              projectID: ticketTable.projectId,
-              ticketID: ticketTable.id,
-              revision: expression<string>`COALESCE(${ticketTable.headSha}, ${ticketTable.baseSha})`,
-              branch: ticketTable.branchName,
-            })
-            .from(ticketTable)
-            .where(
-              and(
-                eq(ticketTable.id, ticketID),
-                isNull(ticketTable.trashedAt),
-                isNotNull(ticketTable.branchName),
-                expression`COALESCE(${ticketTable.headSha}, ${ticketTable.baseSha}) IS NOT NULL`,
-              ),
-            )
-        : [];
+      if (existing) return null;
+      const approved = ticketID ? await loadApprovedTicket(tx, ticketID) : undefined;
       if (!personal && !approved)
         throw new CommandError("unavailable", "Approved Ticket source is not ready");
       const projectID = personal ? selection.projectID : approved?.projectID;
       if (!projectID) throw new CommandError("not-found", "Project not found");
       await projectDevelopmentAuthorityIn(tx, userID, projectID);
-      const proj = await loadProject(tx, projectID);
-      return { existing: false as const, projectID, approved, proj };
+      return { projectID, approved, proj: await loadProject(tx, projectID) };
     };
-    const insertIn = async (
+    const insert = (
       tx: DbExecutor,
-      projectID: string,
-      approved: { ticketID: string; branch: string | null } | undefined,
-      branch: string,
+      meta: NonNullable<Awaited<ReturnType<typeof readMeta>>>,
       rev: string,
-    ) => {
-      await tx
+    ) =>
+      tx
         .insert(workspace)
         .values({
           id: workspaceID,
-          projectId: projectID,
+          projectId: meta.projectID,
           kind: personal ? "personal" : "ticket",
           ownerUserId: personal ? userID : null,
-          ticketId: approved?.ticketID ?? null,
-          branch: approved?.branch ?? branch,
+          ticketId: meta.approved?.ticketID ?? null,
+          branch: meta.approved?.branch ?? meta.proj.branch,
           revision: rev,
           state: "stopped",
-          atespace: projectAtespaceName(projectID),
+          atespace: projectAtespaceName(meta.projectID),
           actorName: freshActorName(workspaceID),
           createdBy: userID,
         })
         .onConflictDoNothing();
-    };
 
-    const initial = await database.db.transaction(async (tx) => {
-      const state = await readIn(tx);
-      if (state.existing) return state;
-      if (state.approved?.revision) {
-        await insertIn(
-          tx,
-          state.projectID,
-          state.approved,
-          state.proj.branch,
-          state.approved.revision,
-        );
-        return { existing: true as const };
+    const pending = await database.db.transaction(async (tx) => {
+      const meta = await readMeta(tx);
+      if (!meta) return null;
+      if (meta.approved?.revision) {
+        await insert(tx, meta, meta.approved.revision);
+        return null;
       }
-      return state;
+      return meta;
     });
-    if (initial.existing) return;
-
-    const rev = await resolveRepositoryRevision(initial.proj.repository, initial.proj.branch);
+    if (!pending) return;
+    const rev = await resolveRepositoryRevision(pending.proj.repository, pending.proj.branch);
     await database.db.transaction(async (tx) => {
-      const state = await readIn(tx);
-      if (state.existing) return;
-      await insertIn(
-        tx,
-        state.projectID,
-        state.approved,
-        state.proj.branch,
-        state.approved?.revision ?? rev,
-      );
+      const meta = await readMeta(tx);
+      if (meta) await insert(tx, meta, meta.approved?.revision ?? rev);
     });
   });
 }
@@ -200,24 +185,25 @@ export function createSubstrateProvisioner(deps: {
 }) {
   const { database, secret, installation, lifecycle, readConfiguration, readContract } = deps;
 
-  async function resolveWorkspaceTarget(
-    projectID: string,
-    userID: string,
-    ticketID?: string,
-    selectedID?: string,
+  async function readConfigWithFallback(
+    reader: ProjectConfigurationReader,
+    repository: string,
+    revision: string,
+    tplPath: string,
+    fallbackBranch?: string,
   ) {
-    if (!selectedID)
-      return (
-        ticketID ? ticketWorkspaceIdentity(ticketID) : personalWorkspaceIdentity(projectID, userID)
-      ).workspaceID;
-    if (ticketID)
-      throw new CommandError("conflict", "Ticket Workspace selection is fixed by its Ticket");
-    const sel = await database.db.transaction((tx) =>
-      workspaceWriteAuthorityIn(tx, selectedID, userID),
-    );
-    if (sel.kind !== "personal" || sel.projectID !== projectID || !sel.ownerID)
-      throw new CommandError("not-found", "Personal Workspace not found");
-    return selectedID;
+    let rev = revision;
+    let cfg = await reader(repository, rev, tplPath);
+    if (!cfg.actorTemplate && fallbackBranch) {
+      const latestRev = await resolveRepositoryRevision(repository, fallbackBranch).catch(
+        () => null,
+      );
+      if (latestRev && latestRev !== rev) {
+        const latestCfg = await reader(repository, latestRev, tplPath).catch(() => null);
+        if (latestCfg?.actorTemplate) [rev, cfg] = [latestRev, latestCfg];
+      }
+    }
+    return { rev, cfg };
   }
 
   async function loadTemplateAndContract(
@@ -239,23 +225,12 @@ export function createSubstrateProvisioner(deps: {
       };
     if (!readConfiguration)
       throw new Error("Native execution requires the normal exact-revision Project reader");
-    let rev = revision;
-    let [cfg, explicitContract] = await Promise.all([
-      readConfiguration(repository, rev, tplPath),
+    const [{ rev, cfg }, explicitContract] = await Promise.all([
+      readConfigWithFallback(readConfiguration, repository, revision, tplPath, opts.fallbackBranch),
       opts.includeContract === "explicit" && readContract
-        ? readContract(repository, rev)
+        ? readContract(repository, revision)
         : Promise.resolve(null),
     ]);
-    const tryFallback = async () => {
-      if (cfg.actorTemplate || !opts.fallbackBranch) return;
-      const latestRev = await resolveRepositoryRevision(repository, opts.fallbackBranch).catch(
-        () => null,
-      );
-      if (!latestRev || latestRev === rev) return;
-      const latestCfg = await readConfiguration(repository, latestRev, tplPath).catch(() => null);
-      if (latestCfg?.actorTemplate) [rev, cfg] = [latestRev, latestCfg];
-    };
-    await tryFallback();
     if (!cfg.actorTemplate)
       throw opts.allowAgent
         ? new CommandError("invalid", `Saved ${tplPath} is required for Workspace Start`)
@@ -269,11 +244,18 @@ export function createSubstrateProvisioner(deps: {
     return { revision: rev, projectTemplate: cfg.actorTemplate, contract };
   }
 
-  async function prepareActorTemplateAndSpec(
+  // Single unified template-prep + DB upsert + Substrate launch primitive for all 4 workspace kinds.
+  async function prepareAndProvision(
     db: DbExecutor,
     opts: {
+      id: string;
       projectID: string;
+      kind: WorkspaceKind;
+      ownerUserID: string | null;
+      ticketID: string | null;
+      userID: string;
       repository: string;
+      branch: string;
       revision: string;
       actorTemplatePath: string;
       envScope: "development" | "main-preview" | null;
@@ -281,12 +263,13 @@ export function createSubstrateProvisioner(deps: {
       policyKind?: "preview" | undefined;
       allowAgent: boolean;
       prior?: WorkspaceActorRow | null | undefined;
-      branch?: string | undefined;
+      specBranch?: string | undefined;
       personalFallbackBranch?: string | undefined;
       includeContract: "from-config" | "explicit" | "none";
-      validateCloneURL?: boolean | undefined;
+      beforeUpsert?: ((tx: DbExecutor) => Promise<void>) | undefined;
+      afterUpsert?: ((tx: DbExecutor) => Promise<void>) | undefined;
     },
-  ) {
+  ): Promise<string> {
     const [projectPolicy, envRow] = await Promise.all([
       policyIn(db, opts.projectID),
       opts.prior?.spec?.environment
@@ -303,7 +286,6 @@ export function createSubstrateProvisioner(deps: {
       applyTier: opts.applyTier,
       ...(opts.policyKind ? { kind: opts.policyKind } : {}),
     });
-    if (opts.validateCloneURL) new URL(substrateRepositoryCloneURL(opts.repository, selected));
     const tplPath = opts.prior?.spec?.projectTemplate?.path ?? opts.actorTemplatePath;
     const { revision, projectTemplate, contract } = await loadTemplateAndContract(
       opts.repository,
@@ -316,7 +298,6 @@ export function createSubstrateProvisioner(deps: {
         includeContract: opts.includeContract,
       },
     );
-
     const nativeProject = parseVerifiedProjectTemplate(projectTemplate, tplPath, opts.allowAgent);
     const template = renderSubstrateTemplate(
       projectAtespaceName(opts.projectID),
@@ -345,116 +326,58 @@ export function createSubstrateProvisioner(deps: {
         ? { openRegistryEgress: selected.openRegistryEgress }
         : {}),
       workerSelector: selected.workerSelector,
-      ...(opts.branch ? { branch: opts.branch } : {}),
+      ...(opts.specBranch ? { branch: opts.specBranch } : {}),
       environment: envRow,
       projectTemplate,
       systemContract: (contract as Record<string, unknown> | null) ?? null,
     };
-    return { revision, template, spec, declaredApps };
-  }
-
-  async function provisionWorkspaceActor(
-    db: DbExecutor,
-    ws: {
-      id: string;
-      projectID: string;
-      kind: WorkspaceKind;
-      ownerUserID: string | null;
-      ticketID: string | null;
-      branch: string;
-      revision: string;
-      declaredApps: readonly string[];
-      spec: WorkspaceSpec;
-      userID: string;
-    },
-    template: { metadata: { name: string } } & Record<string, unknown>,
-    beforeUpsert?: (tx: DbExecutor) => Promise<void>,
-    afterUpsert?: (tx: DbExecutor) => Promise<void>,
-  ): Promise<string> {
-    const actorName = freshActorName(ws.id);
+    const actorName = freshActorName(opts.id);
     await database.db.transaction(async (tx) => {
-      await admitComputeIn(tx, ws.projectID);
-      if (beforeUpsert) await beforeUpsert(tx);
+      await admitComputeIn(tx, opts.projectID);
+      if (opts.beforeUpsert) await opts.beforeUpsert(tx);
       await tx
         .insert(workspace)
         .values({
-          id: ws.id,
-          projectId: ws.projectID,
-          kind: ws.kind,
-          ownerUserId: ws.ownerUserID,
-          ticketId: ws.ticketID,
-          branch: ws.branch,
-          revision: ws.revision,
+          id: opts.id,
+          projectId: opts.projectID,
+          kind: opts.kind,
+          ownerUserId: opts.ownerUserID,
+          ticketId: opts.ticketID,
+          branch: opts.branch,
+          revision,
           state: "starting",
           failure: null,
-          declaredApps: [...ws.declaredApps],
-          atespace: projectAtespaceName(ws.projectID),
+          declaredApps,
+          atespace: projectAtespaceName(opts.projectID),
           actorName,
           actorUid: null,
-          spec: ws.spec,
+          spec,
           readyAt: null,
-          createdBy: ws.userID,
+          createdBy: opts.userID,
           updatedAt: expression`now()`,
         })
         .onConflictDoUpdate({
           target: workspace.id,
           set: {
-            branch: ws.branch,
-            revision: ws.revision,
+            branch: opts.branch,
+            revision,
             state: "starting",
             failure: null,
-            declaredApps: [...ws.declaredApps],
+            declaredApps,
             actorName,
             actorUid: null,
-            spec: ws.spec,
+            spec,
             readyAt: null,
             updatedAt: expression`now()`,
           },
         });
-      await notifyRuntimeAttemptById(tx, ws.id);
-      if (afterUpsert) await afterUpsert(tx);
+      await notifyRuntimeAttemptById(tx, opts.id);
+      if (opts.afterUpsert) await opts.afterUpsert(tx);
     });
-    return lifecycle.ensureRunning(db, await lifecycle.loadWorkspace(db, ws.id), template);
+    return lifecycle.ensureRunning(db, await lifecycle.loadWorkspace(db, opts.id), template);
   }
 
-  async function loadWorkspaceSource(
-    db: DbExecutor,
-    projectID: string,
-    ticketID: string | undefined,
-    existing: WorkspaceActorRow | null,
-  ) {
-    const [[ticketRow], proj] = await Promise.all([
-      ticketID
-        ? db
-            .select({
-              id: ticketTable.id,
-              revision: expression<string>`COALESCE(${ticketTable.headSha}, ${ticketTable.baseSha})`,
-              branch: ticketTable.branchName,
-            })
-            .from(ticketTable)
-            .where(
-              and(
-                eq(ticketTable.id, ticketID),
-                eq(ticketTable.projectId, projectID),
-                isNull(ticketTable.trashedAt),
-                isNotNull(ticketTable.branchName),
-                expression`COALESCE(${ticketTable.headSha}, ${ticketTable.baseSha}) IS NOT NULL`,
-              ),
-            )
-        : Promise.resolve([]),
-      loadProject(db, projectID),
-    ]);
-    if (ticketID && !ticketRow)
-      throw new CommandError("conflict", "Approved Ticket branch is not ready");
-    const branch = ticketRow?.branch ?? existing?.branch ?? proj.branch;
-    const revision =
-      ticketRow?.revision ??
-      existing?.revision ??
-      (await resolveRepositoryRevision(proj.repository, proj.branch));
-    return { ticketRow, proj, branch, revision };
-  }
-
-  async function authorizeAndCheckExisting(
+  async function authorizeExistingWorkspace(
     db: DbExecutor,
     existing: WorkspaceActorRow | null,
     input: {
@@ -499,11 +422,13 @@ export function createSubstrateProvisioner(deps: {
       (existing.readyAt === null || existing.kind === "personal") &&
       existing.actorUID !== null;
     if (existing && replaceableFailed) await lifecycle.stopIn(db, existing);
-    const reusable =
-      existing && existing.actorUID !== null && existing.state !== "stopped" && !replaceableFailed
-        ? existing
-        : null;
-    return { reusable, startRecorded };
+    return {
+      reusable:
+        existing && existing.actorUID !== null && existing.state !== "stopped" && !replaceableFailed
+          ? existing
+          : null,
+      startRecorded,
+    };
   }
 
   async function provisionWorkspace(
@@ -518,49 +443,46 @@ export function createSubstrateProvisioner(deps: {
     },
   ): Promise<string> {
     const existing = await lifecycle.findWorkspace(db, input.workspaceID);
-    const { reusable, startRecorded } = await authorizeAndCheckExisting(db, existing, input);
+    const { reusable, startRecorded } = await authorizeExistingWorkspace(db, existing, input);
     if (reusable) return lifecycle.ensureRunning(db, reusable);
 
-    const { ticketRow, proj, branch, revision } = await loadWorkspaceSource(
-      db,
-      input.projectID,
-      input.ticketID,
-      existing,
-    );
-    const prepared = await prepareActorTemplateAndSpec(db, {
+    const [ticketRow, proj] = await Promise.all([
+      input.ticketID
+        ? loadApprovedTicket(db, input.ticketID, input.projectID)
+        : Promise.resolve(undefined),
+      loadProject(db, input.projectID),
+    ]);
+    if (input.ticketID && !ticketRow)
+      throw new CommandError("conflict", "Approved Ticket branch is not ready");
+    const branch = ticketRow?.branch ?? existing?.branch ?? proj.branch;
+    const revision =
+      ticketRow?.revision ??
+      existing?.revision ??
+      (await resolveRepositoryRevision(proj.repository, proj.branch));
+    const isTicket = Boolean(ticketRow && input.ticketID);
+    const { ticketID, recordStart } = input;
+    return prepareAndProvision(db, {
+      id: input.workspaceID,
       projectID: input.projectID,
+      kind: isTicket ? "ticket" : "personal",
+      ownerUserID: isTicket ? null : input.userID,
+      ticketID: isTicket ? (ticketID ?? null) : null,
+      userID: input.userID,
       repository: proj.repository,
+      branch,
       revision,
       actorTemplatePath: proj.actorTemplatePath,
       envScope: "development",
       applyTier: true,
       allowAgent: true,
       prior: existing,
-      branch,
-      ...(input.ticketID ? {} : { personalFallbackBranch: branch }),
+      specBranch: branch,
+      ...(ticketID ? {} : { personalFallbackBranch: branch }),
       includeContract: "from-config",
+      beforeUpsert: ticketID ? (tx) => assertUntrashedTicketIn(tx, ticketID) : undefined,
+      afterUpsert:
+        recordStart && !startRecorded ? (tx) => recordStart(tx, input.workspaceID) : undefined,
     });
-    const ticketID = input.ticketID;
-    const recordStart = input.recordStart;
-    const isTicket = Boolean(ticketRow && ticketID);
-    return provisionWorkspaceActor(
-      db,
-      {
-        id: input.workspaceID,
-        projectID: input.projectID,
-        kind: isTicket ? "ticket" : "personal",
-        ownerUserID: isTicket ? null : input.userID,
-        ticketID: isTicket ? (ticketID ?? null) : null,
-        branch,
-        revision: prepared.revision,
-        declaredApps: prepared.declaredApps,
-        spec: prepared.spec,
-        userID: input.userID,
-      },
-      prepared.template,
-      ticketID ? (tx) => assertUntrashedTicketIn(tx, ticketID) : undefined,
-      recordStart && !startRecorded ? (tx) => recordStart(tx, input.workspaceID) : undefined,
-    );
   }
 
   async function provisionStaging(
@@ -580,15 +502,20 @@ export function createSubstrateProvisioner(deps: {
     const workspaceID = options?.replacement
       ? crypto.randomUUID()
       : (projRow?.stagingWorkspaceId ?? substrateStagingOwner(projectID));
-
     return lifecycle.lockOwner(workspaceID, async (db) => {
       const proj = await database.db.transaction(async (tx) => {
         await projectAuthorityIn(tx, userID, projectID);
         return loadProject(tx, projectID);
       });
-      const prepared = await prepareActorTemplateAndSpec(db, {
+      return prepareAndProvision(db, {
+        id: workspaceID,
         projectID,
+        kind: "staging",
+        ownerUserID: null,
+        ticketID: null,
+        userID,
         repository: proj.repository,
+        branch: proj.branch,
         revision:
           options?.revision ?? (await resolveRepositoryRevision(proj.repository, proj.branch)),
         actorTemplatePath: proj.actorTemplatePath,
@@ -597,24 +524,7 @@ export function createSubstrateProvisioner(deps: {
         policyKind: "preview",
         allowAgent: false,
         includeContract: "explicit",
-      });
-      return provisionWorkspaceActor(
-        db,
-        {
-          id: workspaceID,
-          projectID,
-          kind: "staging",
-          ownerUserID: null,
-          ticketID: null,
-          branch: proj.branch,
-          revision: prepared.revision,
-          declaredApps: prepared.declaredApps,
-          spec: prepared.spec,
-          userID,
-        },
-        prepared.template,
-        undefined,
-        options?.replacement
+        afterUpsert: options?.replacement
           ? undefined
           : async (tx) => {
               await tx
@@ -623,7 +533,7 @@ export function createSubstrateProvisioner(deps: {
                 .where(eq(project.id, projectID));
               await notifyInvalidation(tx, { projectId: projectID, scope: "lifecycle" });
             },
-      );
+      });
     });
   }
 
@@ -695,34 +605,22 @@ export function createSubstrateProvisioner(deps: {
         return lifecycle.ensureRunning(db, existing);
       if (existing && existing.state === "failed" && existing.actorUID)
         await lifecycle.stopIn(db, existing);
-      const prepared = await prepareActorTemplateAndSpec(db, {
+      return prepareAndProvision(db, {
+        id: ownerID,
         projectID,
+        kind,
+        ownerUserID: null,
+        ticketID: scope.ticketID,
+        userID,
         repository: scope.repository,
+        branch: scope.revision,
         revision: scope.revision,
         actorTemplatePath: scope.actorTemplatePath,
         envScope: kind === "verification" ? "development" : null,
         applyTier: kind !== "publication",
         allowAgent: false,
         includeContract: "none",
-        validateCloneURL: true,
-      });
-      return provisionWorkspaceActor(
-        db,
-        {
-          id: ownerID,
-          projectID,
-          kind,
-          ownerUserID: null,
-          ticketID: scope.ticketID,
-          branch: scope.revision,
-          revision: scope.revision,
-          declaredApps: [],
-          spec: prepared.spec,
-          userID,
-        },
-        prepared.template,
-        undefined,
-        async (tx) => {
+        afterUpsert: async (tx) => {
           if (kind === "verification") {
             await tx
               .update(verification)
@@ -736,7 +634,7 @@ export function createSubstrateProvisioner(deps: {
             ]);
           }
         },
-      );
+      });
     });
   }
 
@@ -751,12 +649,23 @@ export function createSubstrateProvisioner(deps: {
       sourceOnly?: boolean | undefined;
     }) {
       const ticketID = input.ticketID ?? input.changeID;
-      const workspaceID = await resolveWorkspaceTarget(
-        input.projectID,
-        input.userID,
-        ticketID,
-        input.selectedWorkspaceID,
-      );
+      let workspaceID: string;
+      if (!input.selectedWorkspaceID) {
+        workspaceID = (
+          ticketID
+            ? ticketWorkspaceIdentity(ticketID)
+            : personalWorkspaceIdentity(input.projectID, input.userID)
+        ).workspaceID;
+      } else {
+        if (ticketID)
+          throw new CommandError("conflict", "Ticket Workspace selection is fixed by its Ticket");
+        const sel = await database.db.transaction((tx) =>
+          workspaceWriteAuthorityIn(tx, input.selectedWorkspaceID as string, input.userID),
+        );
+        if (sel.kind !== "personal" || sel.projectID !== input.projectID || !sel.ownerID)
+          throw new CommandError("not-found", "Personal Workspace not found");
+        workspaceID = input.selectedWorkspaceID;
+      }
       return lifecycle.lockOwner(workspaceID, (db) =>
         provisionWorkspace(db, {
           projectID: input.projectID,

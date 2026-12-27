@@ -41,8 +41,7 @@ export function createHeartbeatStream<T>(
       };
       const emit = (event: T, terminal = false) => {
         stream.enqueue(event);
-        if (terminal) clear();
-        else arm();
+        terminal ? clear() : arm();
       };
       stream.onClose(clear);
       if (heartbeatMs > 0) arm();

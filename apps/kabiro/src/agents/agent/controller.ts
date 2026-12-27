@@ -77,8 +77,6 @@ type MonitorResult =
   { state: "succeeded" } | { state: "failed"; error: unknown } | { state: "stopped" };
 
 const isMajorEvent = (t: string) => !t.endsWith(".delta") && t !== "session.tool.progress";
-
-const MAX_CHECKOUT_DIRS = 256;
 const COMMITTED_STATES = new Set(["verifying", "reviewing", "ready", "delivering", "delivered"]);
 
 async function readTicketWorkspace(database: Database, ticketID: string) {
@@ -206,6 +204,12 @@ const sessionPermissions = (run: ActiveRun, isReview: boolean) => [
   { action: "question", resource: "*", effect: "deny" as const },
 ];
 
+const startInput = (codingReasoning?: CodingReasoning, text?: string): BuildRunInput => ({
+  kind: "change-start",
+  ...(codingReasoning && { codingReasoning }),
+  ...(text?.trim() && { text: text.trim() }),
+});
+
 const setReviewState = (
   tx: DbExecutor,
   reviewID: string,
@@ -248,17 +252,16 @@ export function createAgentController(
   },
 ) {
   const observation = new AbortController();
-  const nativeEvents = createOpenCodeEvents((id) => createAttemptOpenCodeClient(hub, id));
+  const clientFor = (id: string) => createAttemptOpenCodeClient(hub, id);
+  const nativeEvents = createOpenCodeEvents(clientFor);
   const listeners = new Map<string, Set<() => void>>();
   const bindings = new Map<string, { attemptID: string; detach: () => void }>();
   const background = new Set<Promise<void>>();
-  const inFlightViews = new Map<string, Promise<Awaited<ReturnType<typeof loadView>>>>();
   const checkoutDirs = new Map<string, string>();
   const committedListeners = new Set<(changeID: string) => void>();
   const pendingIntents = new Map<string, BuildIntent>();
-  const stagedRunIds = new Set<string>();
   const usageJournal = createRecordedOpenCodeUsage(database);
-  const archives = createSessionArchives(database, (id) => createAttemptOpenCodeClient(hub, id));
+  const archives = createSessionArchives(database, clientFor);
   const modelSettings = models?.settings ?? createModelSettingsController(database);
   const modelConnections =
     models?.connections ??
@@ -289,19 +292,17 @@ export function createAgentController(
     if (!attemptID) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const raw = nativeEvents.subscribe(attemptID, (type) => {
-      if (!isMajorEvent(type)) {
-        if (!timer) {
-          timer = setTimeout(() => {
-            timer = undefined;
-            notifyActivity(changeID);
-          }, 350);
-          timer.unref?.();
-        }
-        return;
+      if (isMajorEvent(type)) {
+        clearTimeout(timer);
+        timer = undefined;
+        notifyActivity(changeID);
+      } else if (!timer) {
+        timer = setTimeout(() => {
+          timer = undefined;
+          notifyActivity(changeID);
+        }, 350);
+        timer.unref?.();
       }
-      clearTimeout(timer);
-      timer = undefined;
-      notifyActivity(changeID);
     });
     bindings.set(changeID, {
       attemptID,
@@ -319,22 +320,13 @@ export function createAgentController(
     });
   };
 
-  async function resolveCheckoutDir(
-    workspaceID: string,
-    client: ReturnType<typeof createAttemptOpenCodeClient>,
-  ) {
-    const cached = checkoutDirs.get(workspaceID);
-    if (cached !== undefined) {
-      checkoutDirs.delete(workspaceID);
-      checkoutDirs.set(workspaceID, cached);
-      return cached;
-    }
+  async function resolveCheckoutDir(workspaceID: string, client: ReturnType<typeof clientFor>) {
+    if (checkoutDirs.has(workspaceID)) return checkoutDirs.get(workspaceID);
     const dir = await readOpenCodeWorkspace(client)
       .then((w) => w.checkoutDirectory)
       .catch(() => undefined);
     if (dir !== undefined) {
-      if (checkoutDirs.size >= MAX_CHECKOUT_DIRS)
-        checkoutDirs.delete(checkoutDirs.keys().next().value as string);
+      if (checkoutDirs.size >= 256) checkoutDirs.clear();
       checkoutDirs.set(workspaceID, dir);
     }
     return dir;
@@ -343,7 +335,7 @@ export function createAgentController(
   async function resolveMessages(
     ticketID: string,
     history: boolean,
-    includeNavigation: boolean,
+    includeNav: boolean,
     row: TicketWorkspaceRow,
     liveInput: ReadonlyMap<string, string | null>,
   ) {
@@ -355,15 +347,15 @@ export function createAgentController(
     if (!history || !row.sessionID || !row.workspaceID) return empty;
     if (row.workspaceState === "ready") {
       try {
-        const client = createAttemptOpenCodeClient(hub, row.workspaceID);
-        const dir = includeNavigation
+        const client = clientFor(row.workspaceID);
+        const dir = includeNav
           ? resolveCheckoutDir(row.workspaceID, client)
           : Promise.resolve(undefined);
         const primary = await listOpenCodeSessionMessages(
           client,
           row.sessionID,
           liveInput,
-          includeNavigation ? { checkoutDirectory: () => dir } : undefined,
+          includeNav ? { checkoutDirectory: () => dir } : undefined,
         );
         return {
           messages: primary.messages,
@@ -427,60 +419,39 @@ export function createAgentController(
     };
   }
 
-  const getView = (changeID: string, turnID?: string, history = true, includeNav = true) => {
-    if (turnID !== undefined) return loadView(changeID, turnID, history, includeNav);
-    const key = `${changeID}:${history ? 1 : 0}`;
-    let shared = inFlightViews.get(key);
-    if (!shared) {
-      shared = loadView(changeID, undefined, history, true).finally(() => {
-        if (inFlightViews.get(key) === shared) inFlightViews.delete(key);
-      });
-      inFlightViews.set(key, shared);
-    }
-    return includeNav
-      ? shared
-      : shared.then((v) => ({ ...v, messages: navigationMessages(v.messages, false) }));
-  };
-
   async function pollOnce(
     intent: BuildIntent,
-    client: ReturnType<typeof createAttemptOpenCodeClient>,
+    client: ReturnType<typeof clientFor>,
     signal: AbortSignal,
   ): Promise<MonitorResult | "continue" | "running" | "inactive"> {
     const work = await observeOpenCodeWork(client, intent.sessionID);
     const orphaned = !work.sessionsRunning && !work.unknownShell && work.shells.length > 0;
-    const messages =
-      !work.running || orphaned
-        ? await readOpenCodeInputMessages(
-            client,
-            intent.sessionID,
-            intent.promptID,
-            AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
-          )
-        : null;
-    if (!messages) return work.running ? "running" : "inactive";
+    if (work.running && !orphaned) return "running";
+    const messages = await readOpenCodeInputMessages(
+      client,
+      intent.sessionID,
+      intent.promptID,
+      AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
+    );
     const outcome = classifyAgentTurn(messages.data, intent.promptID, false);
     if (!work.running) {
       if (closed || signal.aborted) return { state: "stopped" };
       if (outcome.state === "failed") return { state: "failed", error: outcome.error };
       return outcome.state === "succeeded" ? { state: "succeeded" } : "inactive";
     }
-    if (orphaned && outcome.state !== "pending") {
-      await Promise.all(
-        work.shells.map((s) =>
-          client.shell.remove(
-            { id: s.id, location: work.location },
-            { signal: AbortSignal.timeout(5_000) },
-          ),
+    if (outcome.state === "pending") return "running";
+    await Promise.all(
+      work.shells.map((s) =>
+        client.shell.remove(
+          { id: s.id, location: work.location },
+          { signal: AbortSignal.timeout(5_000) },
         ),
-      );
-      return "continue";
-    }
-    return "running";
+      ),
+    );
+    return "continue";
   }
 
-  async function workspaceStatus(run: ActiveRun, workspaceID: string, lastObservedAt: number) {
-    if (activeRuns.get(run.id) !== run) return "stop" as const;
+  async function checkWorkspaceReady(run: ActiveRun, workspaceID: string, lastObservedAt: number) {
     const row = await readTicketWorkspace(database, run.changeId as string);
     if (row?.workspaceID !== workspaceID) return "stop" as const;
     if (row.workspaceState === "failed" || row.workspaceState === "stopped")
@@ -490,14 +461,43 @@ export function createAgentController(
         "OpenCode execution could not be observed within the recovery window. Send a new message to retry.",
       );
     return hub.connected(workspaceID) && row.workspaceState === "ready"
-      ? ("observe" as const)
+      ? ("ready" as const)
       : ("wait" as const);
+  }
+
+  async function observeTick(
+    run: ActiveRun,
+    intent: BuildIntent,
+    client: ReturnType<typeof clientFor>,
+    workspaceID: string,
+    signal: AbortSignal,
+    state: { lastObservedAt: number; inactive: number },
+  ): Promise<MonitorResult | "continue" | "sleep"> {
+    try {
+      const step = await pollOnce(intent, client, signal);
+      state.lastObservedAt = performance.now();
+      if (step === "continue" || typeof step === "object") return step;
+      state.inactive = step === "running" ? 0 : state.inactive + 1;
+      if (state.inactive >= 2)
+        throw new Error(
+          "OpenCode has no active execution or terminal outcome for the recorded input; recovery requires an explicit decision",
+        );
+      return "sleep";
+    } catch (cause) {
+      if (signal.aborted || activeRuns.get(run.id) !== run) return { state: "stopped" };
+      const transient =
+        isOpenCodeObservationTransportError(cause) ||
+        !hub.connected(workspaceID) ||
+        (cause instanceof Error && cause.message.includes("timed out"));
+      if (!transient) throw cause;
+      return "sleep";
+    }
   }
 
   async function observeRun(
     run: ActiveRun,
     intent: BuildIntent,
-    client: ReturnType<typeof createAttemptOpenCodeClient>,
+    client: ReturnType<typeof clientFor>,
     workspaceID: string,
     signal: AbortSignal,
   ): Promise<MonitorResult> {
@@ -506,37 +506,16 @@ export function createAgentController(
       if (isMajorEvent(type)) wake.notify();
     });
     const state = { lastObservedAt: performance.now(), inactive: 0 };
-    const stepOnce = async () => {
-      try {
-        const step = await pollOnce(intent, client, signal);
-        state.lastObservedAt = performance.now();
-        if (step === "continue" || typeof step === "object") return step;
-        state.inactive = step === "running" ? 0 : state.inactive + 1;
-        if (state.inactive >= 2)
-          throw new Error(
-            "OpenCode has no active execution or terminal outcome for the recorded input; recovery requires an explicit decision",
-          );
-        return "sleep" as const;
-      } catch (cause) {
-        if (signal.aborted || activeRuns.get(run.id) !== run) return { state: "stopped" as const };
-        const transient =
-          isOpenCodeObservationTransportError(cause) ||
-          !hub.connected(workspaceID) ||
-          (cause instanceof Error && cause.message.includes("timed out"));
-        if (!transient) throw cause;
-        return "sleep" as const;
-      }
-    };
     try {
-      while (!closed && !signal.aborted) {
+      while (!closed && !signal.aborted && activeRuns.get(run.id) === run) {
         const rev = wake.revision();
-        const ready = await workspaceStatus(run, workspaceID, state.lastObservedAt);
+        const ready = await checkWorkspaceReady(run, workspaceID, state.lastObservedAt);
         if (ready === "stop") return { state: "stopped" };
         if (ready === "wait") {
           await Bun.sleep(1_000);
           continue;
         }
-        const next = await stepOnce();
+        const next = await observeTick(run, intent, client, workspaceID, signal, state);
         if (next === "continue") continue;
         if (next !== "sleep") return next;
         if (state.inactive) await Bun.sleep(1_000);
@@ -552,7 +531,7 @@ export function createAgentController(
     }
   }
 
-  async function failCommit(ticketID: string, headSHA: string | null, cause: unknown) {
+  async function handleCommitFailure(ticketID: string, headSHA: string | null, cause: unknown) {
     const noChanges =
       cause instanceof RuntimeParentOperationError &&
       cause.action === "git-prepare-commit" &&
@@ -617,7 +596,7 @@ export function createAgentController(
       for (const listener of committedListeners) listener(ticketID);
       return { committed: true };
     } catch (cause) {
-      return failCommit(ticketID, row.headSHA, cause);
+      return handleCommitFailure(ticketID, row.headSHA, cause);
     }
   }
 
@@ -656,12 +635,11 @@ export function createAgentController(
 
   async function settleReviewSuccess(run: ActiveRun, signal: AbortSignal) {
     await browser?.finishTurnRecording(run.id, signal);
-    const reviewID = run.reviewId;
-    if (!reviewID) return "Review completed.";
+    if (!run.reviewId) return "Review completed.";
     const [row] = await database.db
       .select({ result: verification.reviewResult })
       .from(verification)
-      .where(eq(verification.reviewId, reviewID))
+      .where(eq(verification.reviewId, run.reviewId))
       .limit(1);
     const parsed = candidateReviewResultInput.safeParse(row?.result);
     const result = parsed.success ? parsed.data : null;
@@ -672,7 +650,7 @@ export function createAgentController(
         ? "ready"
         : "reviewing";
     await database.db.transaction(async (tx) => {
-      await setReviewState(tx, reviewID, nextState);
+      await setReviewState(tx, run.reviewId as string, nextState);
       if (run.changeId) await setTicketState(tx, run.changeId, nextDelivery, null);
     });
     return bounded(
@@ -702,7 +680,7 @@ export function createAgentController(
     current: TicketWorkspaceRow,
     signal: AbortSignal,
   ) {
-    const client = createAttemptOpenCodeClient(hub, workspaceID);
+    const client = clientFor(workspaceID);
     const [{ location }] = await Promise.all([
       awaitOpenCodeModel(
         client,
@@ -857,17 +835,16 @@ export function createAgentController(
     const { run, intent } = await prepare();
     if (!activeRuns.start(run))
       throw new CommandError("conflict", "The Change Agent already owns active Build work");
-    return getView(changeID, startExecution(run, intent));
+    return loadView(changeID, startExecution(run, intent));
   };
-  const stageBuildIn = async (
+  const admitIn = async (
     tx: DbExecutor,
     changeID: string,
     userID: string,
     input: BuildRunInput,
+    launchOnCommit: boolean,
   ) => {
     if (closed) throw new Error("Agent controller is closed");
-    if (activeRuns.byChange(changeID))
-      throw new CommandError("conflict", "The Change Agent already owns active Build work");
     const { run, intent } = await prepareBuildRunIn(
       database,
       tx,
@@ -876,48 +853,38 @@ export function createAgentController(
       input,
       buildOpts,
     );
-    if (closed) throw new Error("Agent controller is closed");
-    if (!activeRuns.start(run))
+    if (closed || !activeRuns.start(run))
       throw new CommandError("conflict", "The Change Agent already owns active Build work");
-    stagedRunIds.add(run.id);
     try {
       await tx
         .update(ticket)
         .set({ deliveryState: "building", deliveryError: null, updatedAt: query`now()` })
         .where(eq(ticket.id, changeID));
     } catch (cause) {
-      stagedRunIds.delete(run.id);
       activeRuns.finish(run.id);
       throw cause;
     }
     return {
       turnId: run.id,
+      turn: { id: run.id },
+      replayed: false,
       commit: () => {
-        stagedRunIds.delete(run.id);
-        if (closed) {
-          activeRuns.finish(run.id);
-          return;
-        }
-        pendingIntents.set(run.id, intent);
+        if (closed) return activeRuns.finish(run.id);
+        if (launchOnCommit) startExecution(run, intent);
+        else pendingIntents.set(run.id, intent);
       },
       rollback: () => {
-        if (stagedRunIds.delete(run.id)) activeRuns.finish(run.id);
+        pendingIntents.delete(run.id);
+        activeRuns.finish(run.id);
       },
     };
   };
-  const startIn = (codingReasoning?: CodingReasoning): BuildRunInput => ({
-    kind: "change-start",
-    ...(codingReasoning && { codingReasoning }),
-  });
-  const directBuild = (changeID: string, userID: string, input: BuildRunInput) =>
-    runDirect(changeID, () => prepareBuildRun(database, changeID, userID, input, buildOpts));
 
   return {
     async shutdown() {
       closed = true;
-      for (const id of [...pendingIntents.keys(), ...stagedRunIds]) activeRuns.finish(id);
+      for (const id of pendingIntents.keys()) activeRuns.finish(id);
       pendingIntents.clear();
-      stagedRunIds.clear();
       observation.abort();
       for (const id of [...bindings.keys()]) unbind(id);
       await nativeEvents.shutdown();
@@ -970,35 +937,34 @@ export function createAgentController(
       }
       return launched;
     },
-    start: (changeID: string, userID: string, codingReasoning?: CodingReasoning) =>
-      directBuild(changeID, userID, startIn(codingReasoning)),
-    admitStartIn: async (
+    start: (changeID: string, userID: string, codingReasoning?: CodingReasoning, text?: string) =>
+      runDirect(changeID, () =>
+        prepareBuildRun(database, changeID, userID, startInput(codingReasoning, text), buildOpts),
+      ),
+    admitStartIn: (
       tx: DbExecutor,
       changeID: string,
       userID: string,
       codingReasoning?: CodingReasoning,
-    ) => {
-      const staged = await stageBuildIn(tx, changeID, userID, startIn(codingReasoning));
-      return {
-        turn: { id: staged.turnId },
-        commit: staged.commit,
-        rollback: staged.rollback,
-        replayed: false,
-      };
-    },
+      text?: string,
+    ) => admitIn(tx, changeID, userID, startInput(codingReasoning, text), false),
     prompt: (changeID: string, text: string, userID: string, commandId: string, repair = false) =>
-      directBuild(changeID, userID, {
-        kind: repair ? "change-repair" : "change-prompt",
-        commandId,
-        text,
-      }),
+      runDirect(changeID, () =>
+        prepareBuildRun(
+          database,
+          changeID,
+          userID,
+          { kind: repair ? "change-repair" : "change-prompt", commandId, text },
+          buildOpts,
+        ),
+      ),
     admitPromptIn: (
       tx: DbExecutor,
       changeID: string,
       userID: string,
       text: string,
       commandId: string,
-    ) => stageBuildIn(tx, changeID, userID, { kind: "change-prompt", commandId, text }),
+    ) => admitIn(tx, changeID, userID, { kind: "change-prompt", commandId, text }, true),
     onCandidateCommitted: (listener: (changeID: string) => void) => {
       committedListeners.add(listener);
       return () => committedListeners.delete(listener);
@@ -1020,8 +986,8 @@ export function createAgentController(
       notifyActivity(changeID);
       await browser?.closeChange(changeID);
       await stop.confirm(changeID, stoppedRun).catch(() => {});
-      return getView(changeID, undefined, true, includeNav);
+      return loadView(changeID, undefined, true, includeNav);
     },
-    get: getView,
+    get: loadView,
   };
 }

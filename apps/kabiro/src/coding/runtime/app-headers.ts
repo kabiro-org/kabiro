@@ -1,4 +1,70 @@
+import { readFile } from "node:fs/promises";
 import { kabiroRequestURL } from "../../platform/server/http";
+
+export type RouterTLS = {
+  ca: Buffer;
+  cert: Buffer;
+  key: Buffer;
+  rejectUnauthorized: boolean;
+  serverName: string;
+};
+
+const routerTLSCache = new Map<string, { value: RouterTLS; loadedAt: number }>();
+const TLS_CACHE_TTL_MS = 60_000;
+
+export const routerHttpURL = (routerURL: string) =>
+  routerURL.replace(/^ws(s?):/, "http$1:").replace(/\/$/, "");
+
+export async function loadRouterTLS(
+  caFile: string,
+  credentialFile: string,
+  now = Date.now,
+): Promise<RouterTLS> {
+  const key = `${caFile}\0${credentialFile}`;
+  const cached = routerTLSCache.get(key);
+  if (cached && now() - cached.loadedAt < TLS_CACHE_TTL_MS) return cached.value;
+  const [ca, cred] = await Promise.all([readFile(caFile), readFile(credentialFile)]);
+  const value: RouterTLS = {
+    ca,
+    cert: cred,
+    key: cred,
+    rejectUnauthorized: true,
+    serverName: "atenet-router.ate-system.svc",
+  };
+  routerTLSCache.set(key, { value, loadedAt: now() });
+  return value;
+}
+
+export const kabiroCallbackURL = (binding: unknown, path: string): string => {
+  const connectorURL =
+    typeof binding === "string"
+      ? binding
+      : (binding as { connectorURL?: string } | null)?.connectorURL;
+  if (!connectorURL) throw new Error("Kabiro connector URL is required");
+  return new URL(path, new URL(connectorURL).origin).href;
+};
+
+export const forgeActorOrigin = (repositoryURL: string): string =>
+  new URL(
+    process.env["KABIRO_FORGEJO_ACTOR_URL"] ||
+      process.env["KABIRO_FORGEJO_PUBLIC_URL"] ||
+      repositoryURL,
+  ).origin;
+
+export function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (!signal) return Bun.sleep(ms);
+  if (signal.aborted) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    timer.unref?.();
+    signal.addEventListener("abort", done, { once: true });
+  });
+}
 
 const SCOPED_APP_PATH =
   /^\/runtime\/([0-9a-f-]{36})\/(app|preview\/app(?:-[a-z][a-z0-9-]{0,26})?)$/;
@@ -16,8 +82,7 @@ export function assertSafeChannelAndPath(channel: string, rawPath: string): stri
   if (!VALID_CHANNEL.test(channel)) throw new Error("Invalid runtime channel");
   const normalized = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
   if (/[\r\n\0\\]/.test(normalized)) throw new Error("Invalid runtime path");
-  const [pathOnly] = normalized.split(/[?#]/, 1);
-  let cur = pathOnly ?? "/";
+  let cur = normalized.split(/[?#]/, 1)[0] ?? "/";
   for (let i = 0; i < 2; i++) {
     if (/[\r\n\0\\]/.test(cur) || /(?:^|\/)\.\.(?:\/|$)/.test(cur))
       throw new Error("Runtime path traversal rejected");
@@ -35,8 +100,7 @@ export function assertSafeChannelAndPath(channel: string, rawPath: string): stri
 }
 
 export function validateLocalListenURL(raw: string): string | null {
-  const m = LOCAL_ACTOR_URL.exec(raw.trim());
-  const port = m?.[1] ? Number(m[1]) : 0;
+  const port = Number(LOCAL_ACTOR_URL.exec(raw.trim())?.[1] ?? 0);
   return port >= 1 && port <= 65535 ? `http://127.0.0.1:${port}` : null;
 }
 
@@ -76,22 +140,21 @@ export function filterRuntimeHeaders(raw: Headers, mode: "runtime" | "browser-ap
 
 function isSameAttemptAppOrigin(originHeader: string, targetURL: URL, attemptID: string) {
   if (originHeader === targetURL.origin) return targetURL.origin;
-  let c: URL;
   try {
-    c = new URL(originHeader);
+    const c = new URL(originHeader);
+    if (c.origin !== originHeader || c.protocol !== targetURL.protocol || c.port !== targetURL.port)
+      return undefined;
+    const [tDot, cDot] = [targetURL.hostname.indexOf("."), c.hostname.indexOf(".")];
+    const tSuffix = tDot > 0 ? targetURL.hostname.slice(tDot) : "";
+    if (cDot <= 0 || !tSuffix.startsWith(".runtime.") || tSuffix !== c.hostname.slice(cDot))
+      return undefined;
+    const label = new RegExp(`^${attemptID.replaceAll("-", "")}(?:-app|app-[a-z][a-z0-9-]{0,26})$`);
+    return label.test(targetURL.hostname.slice(0, tDot)) && label.test(c.hostname.slice(0, cDot))
+      ? c.origin
+      : undefined;
   } catch {
     return undefined;
   }
-  if (c.origin !== originHeader || c.protocol !== targetURL.protocol || c.port !== targetURL.port)
-    return undefined;
-  const [tDot, cDot] = [targetURL.hostname.indexOf("."), c.hostname.indexOf(".")];
-  const tSuffix = tDot > 0 ? targetURL.hostname.slice(tDot) : "";
-  if (cDot <= 0 || !tSuffix.startsWith(".runtime.") || tSuffix !== c.hostname.slice(cDot))
-    return undefined;
-  const label = new RegExp(`^${attemptID.replaceAll("-", "")}(?:-app|app-[a-z][a-z0-9-]{0,26})$`);
-  return label.test(targetURL.hostname.slice(0, tDot)) && label.test(c.hostname.slice(0, cDot))
-    ? c.origin
-    : undefined;
 }
 
 export function appRuntimeHeaders(request: Request, path: string, originScoped = false) {
@@ -115,9 +178,9 @@ export function appRuntimeHeaders(request: Request, path: string, originScoped =
     .map((v) => v.trim())
     .filter((v) => {
       const idx = v.indexOf("=");
-      if (idx <= 0) return false;
-      const name = v.slice(0, idx);
-      return COOKIE_NAME.test(name) && !PROTECTED_COOKIE.test(name);
+      return (
+        idx > 0 && COOKIE_NAME.test(v.slice(0, idx)) && !PROTECTED_COOKIE.test(v.slice(0, idx))
+      );
     });
   if (cookies?.length) headers["cookie"] = cookies.join("; ");
   return headers;
@@ -138,9 +201,8 @@ export function scopeAppCookies(response: Response, path: string, originScoped =
   headers.delete("set-cookie");
   for (const cookie of cookies) {
     const [pair, ...attrs] = cookie.split(";").map((v) => v.trim());
-    if (!pair) continue;
-    const idx = pair.indexOf("=");
-    if (idx <= 0) continue;
+    const idx = pair?.indexOf("=") ?? -1;
+    if (!pair || idx <= 0) continue;
     const name = pair.slice(0, idx);
     if (
       !COOKIE_NAME.test(name) ||

@@ -1,141 +1,15 @@
 import { createFileRoute } from "@tanstack/solid-router";
 import { Match, Show, Switch } from "solid-js";
-import { LazyRuntimePreviewPane as RuntimePreviewPane } from "../app/desktop/desktop-runtime-panes";
-import {
-  resolveLocalConnectContext,
-  type TicketDetail,
-  useDesktopShell,
-} from "../app/desktop/desktop-space-state";
-import { latestAgentToolActivity } from "../app/desktop/kabiro-agent-state";
+import { useDesktopShell } from "../app/desktop/desktop-space-state";
 import { t } from "../app/i18n/client";
 import { isUuid } from "../app/navigation/params";
 import { definePanel } from "../app/ui/feedback";
-import { openLocalConnect } from "../coding/workspace/client";
 import { ticketReference } from "../planning/projects/contracts";
 import { UnavailableRouteView } from "./$";
 
 const TicketWorkspace = definePanel(
   async () => (await import("../planning/tickets/ticket-workspace")).TicketWorkspace,
 );
-
-function MountedTicketWorkspace(props: { current: () => TicketDetail }) {
-  const s = useDesktopShell();
-  const { project, ticket: ticketCmd, coding, conversation, runtime, space } = s.commands;
-  const tk = () => props.current().ticket;
-  const change = () => s.presentation.selectedChange();
-  const sameChat = () => s.assistantTicketID() === tk().id;
-  const matchesAgent = () => {
-    const cid = change()?.id;
-    const aid = s.assistantTicketID();
-    return Boolean(
-      cid && (!aid || aid === tk().id || !s.changes().some((e) => e.id === aid && e.id !== cid)),
-    );
-  };
-  const previewTarget = () => (change() ? runtime.ticketPreviewTarget(change()?.id) : undefined);
-
-  return (
-    <TicketWorkspace
-      feedbackID={s.inbox.feedbackID()}
-      drafts={s.ticketDrafts}
-      current={props.current()}
-      onConfirmRequirements={ticketCmd.confirmRequirements}
-      clarificationAction={s.presentation.ticketClarificationAction()}
-      awaitingAnswer={s.presentation.ticketClarificationAction().question && sameChat()}
-      interviewActive={s.presentation.isInterviewActive(tk().id)}
-      chatSplitOpen={s.windowState.layout().split && s.windowState.hasPane("chat")}
-      change={change()}
-      delivery={s.delivery()}
-      deliveryBlock={s.agentState.deliveryBlockFor(change())}
-      latestRevision={s.presentation.latestRevision()}
-      latestRequirement={s.presentation.latestRequirement()}
-      pending={s.pending()}
-      buildInProgress={s.presentation.agentTurnBusy()}
-      buildTodos={matchesAgent() ? s.agentState.agent().todos : undefined}
-      buildActivity={
-        matchesAgent() && s.presentation.agentTurnBusy()
-          ? latestAgentToolActivity(s.agentState.agent().messages)
-          : undefined
-      }
-      buildMessages={matchesAgent() ? s.agentState.agent().messages : undefined}
-      epics={s.board.epicList()}
-      dependencies={{
-        prerequisites: s.board.prerequisitesFor(tk().id),
-        candidates: s.board.dependencyCandidates(tk().id),
-        admitted: Boolean(change()),
-        onOpen: s.nav.selectTicket,
-        onAdd: (id) => project.editDependency("add", id),
-        onRemove: (id) => void project.editDependency("remove", id),
-      }}
-      onAssignEpic={(epicId) => void project.assignTicketEpic(epicId)}
-      onInterview={() => void conversation.beginRequirementsInterview()}
-      onTechnicalPlanning={() => void conversation.beginRequirementsInterview("technical-planning")}
-      onSaveTechnicalDesign={ticketCmd.saveTechnicalDesign}
-      planningBusy={s.assistantPending() && sameChat()}
-      onSaveDocument={ticketCmd.saveTicketDocument}
-      onFollowUp={() => void ticketCmd.createFollowUp()}
-      onOpenTicket={s.nav.selectTicket}
-      onOpenEpic={(id) => {
-        s.planning.setSelectedEpicID(id);
-        s.nav.openBoard();
-      }}
-      onTrash={() => void ticketCmd.ticketTrashCommand(tk().id, "trash")}
-      onRestore={() => void ticketCmd.ticketTrashCommand(tk().id, "restore")}
-      onImplement={(revisionID) => void ticketCmd.implementTicket(revisionID)}
-      implementationAvailable={s.modelRelayConfigured()}
-      onStopImplementation={() => void coding.stopAgent()}
-      onOpenIDE={() => void space.openTicketIDE()}
-      onOpenLocalConnect={
-        s.permissions.canDevelopProject()
-          ? () =>
-              void resolveLocalConnectContext({
-                projectID: s.selectedProjectID(),
-                userID: s.bootstrap.session.user.id,
-                canDevelop: true,
-                ticket: tk(),
-                change: change(),
-                attempts: s.attempts(),
-              }).then(openLocalConnect)
-          : undefined
-      }
-      onOpenPreview={
-        change() &&
-        (previewTarget() || (s.permissions.canDevelopProject() && change()?.state === "active"))
-          ? () => void space.openTicketPreview()
-          : undefined
-      }
-      livePreview={
-        previewTarget()?.attemptId
-          ? () => {
-              const target = previewTarget();
-              return target?.attemptId ? (
-                <RuntimePreviewPane
-                  projectID={s.selectedProjectID() ?? ""}
-                  preview={{
-                    id: `qa-stage-preview:${target.id}`,
-                    attemptID: target.attemptId,
-                    appChannel: target.appChannel ?? "app",
-                  }}
-                  active
-                  attempts={s.attempts()}
-                  previews={s.appPreviews()}
-                  pending={s.pending()}
-                  userID={s.bootstrap.session.user.id}
-                  canDevelop={s.permissions.canDevelopProject()}
-                  onRetryMainPreview={runtime.retryMainPreview}
-                />
-              ) : null;
-            }
-          : undefined
-      }
-      active={s.windowState.workspaceVisible() && s.windowState.hasPane("document")}
-      onApproveDelivery={(id) => void ticketCmd.approveDelivery(id)}
-      onRetryReview={(id) => void ticketCmd.retryReview(id)}
-      onResumeChecks={(id) => void ticketCmd.resumeChecks(id)}
-      canDevelop={s.permissions.canDevelopProject()}
-      userID={s.bootstrap.session.user.id}
-    />
-  );
-}
 
 function TicketRouteView() {
   const params = Route.useParams();
@@ -158,9 +32,7 @@ function TicketRouteView() {
         </Show>
       }
     >
-      <Match when={currentDetail()}>
-        {(current) => <MountedTicketWorkspace current={current} />}
-      </Match>
+      <Match when={currentDetail()}>{(current) => <TicketWorkspace current={current()} />}</Match>
       <Match when={optimistic()}>
         {(cached) => (
           <section

@@ -1,7 +1,7 @@
 import { and, asc, eq, sql as expression, inArray, isNull, or } from "drizzle-orm";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import type { DbExecutor } from "#db/client";
-import { knowledgePage, project } from "#db/schema";
+import { knowledgePage as KP, project as P } from "#db/schema";
 import {
   mergeGeneratedDocument,
   type WikiGenerationOutput,
@@ -27,11 +27,10 @@ import {
   type KnowledgeDatabase,
   type KnowledgeGenerationRecord,
   type KnowledgeRepository,
-  mutateProjectKnowledgeState,
   readProjectKnowledgeState,
+  writeWikiGenerationIn,
 } from "./repository-source";
 
-type ModelSettingsController = ReturnType<typeof createModelSettingsController>;
 export type ModelConnectionsController = Pick<
   ReturnType<typeof createModelConnections>,
   "reference" | "resolve"
@@ -39,7 +38,7 @@ export type ModelConnectionsController = Pick<
 export type WikiGenerationDeps = {
   database: KnowledgeDatabase;
   repository: KnowledgeRepository;
-  models: ModelSettingsController;
+  models: ReturnType<typeof createModelSettingsController>;
   modelConnections?: ModelConnectionsController;
   generationAgent: (input: WikiGenerationInput) => ReturnType<typeof generateWiki>;
   signal: AbortSignal;
@@ -55,28 +54,25 @@ type PublishInput = {
   complete: boolean;
 };
 
-const isRunningGen = (e: KnowledgeGenerationRecord, genID: string, attemptID: string) =>
-  e.id === genID && e.attemptId === attemptID && e.state === "running";
-
 const pageSnapshotsIn = (db: DbExecutor, projectID: string): Promise<WikiPageSnapshot[]> =>
   db
     .select({
-      id: knowledgePage.id,
-      slug: knowledgePage.slug,
-      title: knowledgePage.title,
-      body: knowledgePage.currentBody,
-      version: knowledgePage.version,
-      parentId: knowledgePage.parentId,
-      state: knowledgePage.state,
-      citations: knowledgePage.citations,
+      id: KP.id,
+      slug: KP.slug,
+      title: KP.title,
+      body: KP.currentBody,
+      version: KP.version,
+      parentId: KP.parentId,
+      state: KP.state,
+      citations: KP.citations,
     })
-    .from(knowledgePage)
-    .where(eq(knowledgePage.projectId, projectID))
-    .orderBy(asc(knowledgePage.sortOrder), asc(knowledgePage.id));
+    .from(KP)
+    .where(eq(KP.projectId, projectID))
+    .orderBy(asc(KP.sortOrder), asc(KP.id));
 
 async function updatePublishedPageIn(
   db: DbExecutor,
-  input: PublishInput,
+  { commitSha, userID }: PublishInput,
   page: PublishInput["output"]["pages"][number],
   prev: { id: string; title: string; body: string; generatedBody: string },
   citations: Array<{ path: string; commitSha: string }>,
@@ -86,64 +82,64 @@ async function updatePublishedPageIn(
     throw new WikiGenerationError("conflict", "Wiki generation overlaps human text edits");
   const icon = page.icon && page.icon !== "knowledge" ? page.icon : null;
   if (prev.title === page.title && prev.body === merged.body) {
-    if (icon)
+    if (icon) {
+      const defaultIcon = or(isNull(KP.icon), eq(KP.icon, "knowledge"));
       await db
-        .update(knowledgePage)
+        .update(KP)
         .set({ icon })
-        .where(
-          and(
-            eq(knowledgePage.id, prev.id),
-            or(isNull(knowledgePage.icon), eq(knowledgePage.icon, "knowledge")),
-          ),
-        );
+        .where(and(eq(KP.id, prev.id), defaultIcon));
+    }
     return undefined;
   }
+  const iconSql = icon
+    ? {
+        icon: expression<
+          typeof KP.$inferInsert.icon
+        >`CASE WHEN ${KP.icon} IS NULL OR ${KP.icon} = 'knowledge' THEN ${icon} ELSE ${KP.icon} END`,
+      }
+    : {};
   await db
-    .update(knowledgePage)
+    .update(KP)
     .set({
       title: page.title,
-      version: expression`${knowledgePage.version} + 1`,
+      version: expression`${KP.version} + 1`,
       currentBody: merged.body,
       generatedBody: merged.generatedBody,
-      sourceCommitSha: input.commitSha,
+      sourceCommitSha: commitSha,
       citations,
-      ...(icon
-        ? {
-            icon: expression<
-              typeof knowledgePage.$inferInsert.icon
-            >`CASE WHEN ${knowledgePage.icon} IS NULL OR ${knowledgePage.icon} = 'knowledge' THEN ${icon} ELSE ${knowledgePage.icon} END`,
-          }
-        : {}),
+      ...iconSql,
       updatedAt: new Date(),
-      updatedBy: input.userID,
+      updatedBy: userID,
     })
-    .where(eq(knowledgePage.id, prev.id));
+    .where(eq(KP.id, prev.id));
   return merged.body;
 }
 
 async function upsertPublishedPagesIn(db: DbExecutor, input: PublishInput): Promise<number> {
+  const { projectID, userID, commitSha, output } = input;
+  const cols = {
+    id: KP.id,
+    slug: KP.slug,
+    title: KP.title,
+    body: KP.currentBody,
+    generatedBody: KP.generatedBody,
+  };
   const existing = await db
-    .select({
-      id: knowledgePage.id,
-      slug: knowledgePage.slug,
-      title: knowledgePage.title,
-      body: knowledgePage.currentBody,
-      generatedBody: knowledgePage.generatedBody,
-    })
-    .from(knowledgePage)
-    .where(eq(knowledgePage.projectId, input.projectID))
-    .orderBy(asc(knowledgePage.id));
+    .select(cols)
+    .from(KP)
+    .where(eq(KP.projectId, projectID))
+    .orderBy(asc(KP.id));
   const byId = new Map(existing.map((r) => [r.id, r]));
   const pageIds = new Map(existing.map((r) => [r.slug, r.id]));
-  for (const p of input.output.pages) if (!p.id) pageIds.set(p.slug, crypto.randomUUID());
+  for (const p of output.pages) if (!p.id) pageIds.set(p.slug, crypto.randomUUID());
   const idOf = (slug: string) => {
     const id = pageIds.get(slug);
     if (!id) throw new Error("Wiki page identity is missing");
     return id;
   };
   let published = 0;
-  for (const [index, page] of input.output.pages.entries()) {
-    const citations = page.sources.map((path) => ({ path, commitSha: input.commitSha }));
+  for (const [index, page] of output.pages.entries()) {
+    const citations = page.sources.map((path) => ({ path, commitSha }));
     let writtenBody: string | undefined;
     if (page.id) {
       const prev = byId.get(page.id);
@@ -151,110 +147,107 @@ async function upsertPublishedPagesIn(db: DbExecutor, input: PublishInput): Prom
       writtenBody = await updatePublishedPageIn(db, input, page, prev, citations);
       if (writtenBody === undefined) continue;
     } else {
-      await db.insert(knowledgePage).values({
+      await db.insert(KP).values({
         id: idOf(page.slug),
-        projectId: input.projectID,
+        projectId: projectID,
         slug: page.slug,
         title: page.title,
         currentBody: page.body,
         generatedBody: page.body,
-        sourceCommitSha: input.commitSha,
+        sourceCommitSha: commitSha,
         citations,
-        createdBy: input.userID,
-        updatedBy: input.userID,
+        createdBy: userID,
+        updatedBy: userID,
         sortOrder: existing.length + index,
         icon: page.icon ?? "knowledge",
       });
       writtenBody = page.body;
     }
     await bindAttachmentReferencesIn(db, {
-      projectId: input.projectID,
-      actorId: input.userID,
+      projectId: projectID,
+      actorId: userID,
       content: writtenBody,
       shared: true,
     });
     published++;
   }
-  for (const page of input.output.pages)
-    if (!page.id && page.parentSlug)
+  for (const p of output.pages)
+    if (!p.id && p.parentSlug)
       await db
-        .update(knowledgePage)
-        .set({ parentId: idOf(page.parentSlug) })
-        .where(eq(knowledgePage.id, idOf(page.slug)));
+        .update(KP)
+        .set({ parentId: idOf(p.parentSlug) })
+        .where(eq(KP.id, idOf(p.slug)));
   return published;
+}
+
+async function updateGenerationIn<T = void>(
+  tx: DbExecutor,
+  projectID: string,
+  generationID: string,
+  opts: {
+    states: readonly ("pending" | "running")[];
+    attemptId?: string | undefined;
+    beforeWrite?: (cur: KnowledgeGenerationRecord) => Promise<T>;
+    patch: (
+      cur: KnowledgeGenerationRecord,
+      now: string,
+      extra: T,
+    ) => Partial<KnowledgeGenerationRecord>;
+    lastSucceededCommitSha?: ((cur: KnowledgeGenerationRecord) => string | undefined) | undefined;
+  },
+) {
+  const { generation: cur } = await readProjectKnowledgeState(tx, projectID);
+  if (
+    !cur ||
+    cur.id !== generationID ||
+    !opts.states.includes(cur.state as "pending" | "running") ||
+    (opts.attemptId !== undefined && cur.attemptId !== opts.attemptId)
+  )
+    return undefined;
+  const extra = opts.beforeWrite ? await opts.beforeWrite(cur) : (undefined as T);
+  const now = new Date().toISOString();
+  const next: KnowledgeGenerationRecord = {
+    ...cur,
+    ...opts.patch(cur, now, extra),
+    updatedAt: now,
+  };
+  const lastSha = opts.lastSucceededCommitSha?.(cur);
+  const ok = await writeWikiGenerationIn(tx, projectID, next, {
+    where: and(
+      eq(P.wikiGenerationId, generationID),
+      inArray(P.wikiGenerationState, [...opts.states]),
+    ),
+    ...(lastSha !== undefined && { lastSucceededCommitSha: lastSha }),
+    notifyLifecycle: next.state === "failed" || next.state === "succeeded",
+  });
+  return ok ? next : undefined;
 }
 
 export async function publishWikiPackage(database: KnowledgeDatabase, input: PublishInput) {
   return database.db.transaction(async (tx) => {
     await projectAuthorityIn(tx, input.userID, input.projectID);
-    const published = await mutateProjectKnowledgeState(
-      database,
-      input.projectID,
-      async (state, db) => {
-        const activeGen = state.generation;
-        if (!activeGen || !isRunningGen(activeGen, input.generationID, input.attemptID))
-          throw new Error("Wiki execution no longer owns publication");
-        const count = await upsertPublishedPagesIn(db, input);
-        const now = new Date().toISOString();
-        return {
-          state: {
-            ...state,
-            lastSucceededCommitSha: input.complete
-              ? activeGen.sourceCommitSha
-              : state.lastSucceededCommitSha,
-            generation: {
-              ...activeGen,
-              pageCount: (activeGen.pageCount ?? 0) + count,
-              progress:
-                input.complete && activeGen.progress
-                  ? {
-                      ...activeGen.progress,
-                      phase: "done",
-                      topicsDone: activeGen.progress.topicsTotal,
-                      currentTopic: null,
-                    }
-                  : activeGen.progress,
-              updatedAt: now,
-              state: input.complete ? ("succeeded" as const) : activeGen.state,
-              completedAt: input.complete ? now : activeGen.completedAt,
-            },
-          },
-          result: true,
-        };
-      },
-      { tx },
-    );
-    if (!published) throw new Error("Wiki execution no longer owns publication");
+    const updated = await updateGenerationIn(tx, input.projectID, input.generationID, {
+      states: ["running"],
+      attemptId: input.attemptID,
+      beforeWrite: () => upsertPublishedPagesIn(tx, input),
+      patch: (cur, now, count) => ({
+        pageCount: (cur.pageCount ?? 0) + count,
+        progress:
+          input.complete && cur.progress
+            ? {
+                ...cur.progress,
+                phase: "done",
+                topicsDone: cur.progress.topicsTotal,
+                currentTopic: null,
+              }
+            : cur.progress,
+        state: input.complete ? "succeeded" : cur.state,
+        completedAt: input.complete ? now : cur.completedAt,
+      }),
+      lastSucceededCommitSha: input.complete ? (cur) => cur.sourceCommitSha : undefined,
+    });
+    if (!updated) throw new Error("Wiki execution no longer owns publication");
     return pageSnapshotsIn(tx, input.projectID);
-  });
-}
-
-function updateCurrentGeneration<T = undefined>(
-  database: KnowledgeDatabase,
-  projectID: string,
-  generationID: string,
-  match: { states: readonly string[]; attemptId?: string },
-  patch: (
-    now: string,
-  ) => Partial<
-    Pick<KnowledgeGenerationRecord, "state" | "failure" | "attemptId" | "progress" | "completedAt">
-  >,
-  extract?: (entry: KnowledgeGenerationRecord) => T,
-) {
-  return mutateProjectKnowledgeState(database, projectID, (state) => {
-    const target = state.generation;
-    if (
-      !target ||
-      target.id !== generationID ||
-      !match.states.includes(target.state) ||
-      (match.attemptId !== undefined && target.attemptId !== match.attemptId)
-    )
-      return { skip: true, result: undefined as T };
-    const now = new Date().toISOString();
-    return {
-      state: { ...state, generation: { ...target, ...patch(now), updatedAt: now } },
-      result: (extract ? extract(target) : undefined) as T,
-    };
   });
 }
 
@@ -263,104 +256,83 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
   const modelConnections = deps.modelConnections ?? createDefaultModelConnections(database);
   const attemptId = crypto.randomUUID();
   let failureCode: WikiFailureCode = "auth-or-model";
-  let claimedProjectID: string | undefined;
+  let projectID: string | undefined;
+
+  const patch = (
+    fn: (cur: KnowledgeGenerationRecord, now: string) => Partial<KnowledgeGenerationRecord>,
+    states: readonly ("pending" | "running")[] = ["running"],
+    requireAttempt = true,
+  ) =>
+    projectID
+      ? database.db.transaction((tx) =>
+          updateGenerationIn(tx, projectID as string, generationID, {
+            states,
+            ...(requireAttempt && { attemptId }),
+            patch: fn,
+          }),
+        )
+      : Promise.resolve(undefined);
+
   try {
     const [owner] = await database.db
-      .select({ id: project.id })
-      .from(project)
+      .select({ id: P.id })
+      .from(P)
       .where(
         and(
-          eq(project.wikiGenerationId, generationID),
-          inArray(project.wikiGenerationState, ["pending", "running"]),
+          eq(P.wikiGenerationId, generationID),
+          inArray(P.wikiGenerationState, ["pending", "running"]),
         ),
       )
       .limit(1);
     if (!owner) return;
-    claimedProjectID = owner.id;
-    const generation = await updateCurrentGeneration(
-      database,
-      owner.id,
-      generationID,
-      { states: ["pending", "running"] },
-      () => ({
-        state: "running",
-        failure: null,
-        attemptId,
-        progress: { phase: "planning", topicsTotal: 0, topicsDone: 0, currentTopic: null },
-      }),
-      (t) => ({
-        projectID: owner.id,
-        commitSha: t.sourceCommitSha,
-        userID: t.createdBy,
-        automatic: Boolean(t.automatic),
-        modelId: t.modelId,
-      }),
+    projectID = owner.id;
+    const initProgress = {
+      phase: "planning" as const,
+      topicsTotal: 0,
+      topicsDone: 0,
+      currentTopic: null,
+    };
+    const claimed = await patch(
+      () => ({ state: "running", failure: null, attemptId, progress: initProgress }),
+      ["pending", "running"],
+      false,
     );
-    if (!generation) return;
+    if (!claimed) return;
     signal.throwIfAborted();
-    await database.db.transaction((tx) =>
-      projectAuthorityIn(tx, generation.userID, generation.projectID),
-    );
-    const settings = await models.getInherited(generation.projectID, generation.userID);
-    const modelId = generation.modelId ?? settings.projectEffective.planning.modelId;
+    await database.db.transaction((tx) => projectAuthorityIn(tx, claimed.createdBy, owner.id));
+    const settings = await models.getInherited(owner.id, claimed.createdBy);
+    const modelId = claimed.modelId ?? settings.projectEffective.planning.modelId;
     if (!settings.system.models.includes(modelId))
       throw new Error("Wiki model is no longer approved");
-    const ref = await mutateProjectKnowledgeState(
-      database,
-      generation.projectID,
-      async (state, tx) => {
-        const cur = state.generation;
-        if (!cur || cur.id !== generationID || cur.attemptId !== attemptId)
-          throw new Error("Wiki execution changed");
-        const pinned =
-          cur.modelConnectionId && cur.modelConnectionVersion
-            ? { connectionID: cur.modelConnectionId, version: cur.modelConnectionVersion }
-            : await modelConnections.reference("planning", tx);
-        return {
-          state: {
-            ...state,
-            generation: {
-              ...cur,
-              modelId,
-              modelConnectionId: pinned?.connectionID ?? null,
-              updatedAt: new Date().toISOString(),
-            },
-          },
-          result: pinned,
-        };
-      },
-    );
+    const ref =
+      claimed.modelConnectionId && claimed.modelConnectionVersion
+        ? { connectionID: claimed.modelConnectionId, version: claimed.modelConnectionVersion }
+        : await modelConnections.reference("planning", database.db);
+    const owned = await patch(() => ({ modelId, modelConnectionId: ref?.connectionID ?? null }));
+    if (!owned || owned.sourceCommitSha !== claimed.sourceCommitSha)
+      throw new Error("Wiki execution no longer owns analysis");
     const connection = ref
       ? await modelConnections.resolve(ref.connectionID)
       : installationPlanningConnection();
     signal.throwIfAborted();
     failureCode = "source";
-    const pages = await pageSnapshotsIn(database.db, generation.projectID);
-    const { generation: curGen } = await readProjectKnowledgeState(
-      database.db,
-      generation.projectID,
-    );
-    if (
-      !curGen ||
-      !isRunningGen(curGen, generationID, attemptId) ||
-      curGen.sourceCommitSha !== generation.commitSha
-    )
-      throw new Error("Wiki execution no longer owns analysis");
-    const bundle = await repository.sourceBundle(generation.projectID, generation.commitSha, pages);
-    const publishPkg = (out: WikiGenerationOutput, complete: boolean) =>
-      publishWikiPackage(database, {
-        generationID,
-        attemptID: attemptId,
-        ...generation,
-        output: out,
-        complete,
-      });
+    const pages = await pageSnapshotsIn(database.db, owner.id);
+    const bundle = await repository.sourceBundle(owner.id, claimed.sourceCommitSha, pages);
+    const basePkg = {
+      generationID,
+      attemptID: attemptId,
+      projectID: owner.id,
+      userID: claimed.createdBy,
+      commitSha: claimed.sourceCommitSha,
+    };
+    const publishPkg = (output: WikiGenerationOutput, complete: boolean) =>
+      publishWikiPackage(database, { ...basePkg, output, complete });
     failureCode = "failed";
     const output = await generationAgent({
       runId: `wiki:${generationID}:${attemptId}`,
       name: bundle.project.name,
       actorTemplatePath: bundle.project.actorTemplatePath,
-      commit: generation.commitSha,
+      commit: claimed.sourceCommitSha,
       modelId,
       connection,
       pages,
@@ -371,13 +343,7 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
       signal,
       progress: async (progress: WikiGenerationProgress) => {
         try {
-          await updateCurrentGeneration(
-            database,
-            generation.projectID,
-            generationID,
-            { states: ["running"], attemptId },
-            () => ({ progress }),
-          );
+          await patch(() => ({ progress }));
         } catch {
           console.error("[kabiro] Wiki progress could not be recorded");
         }
@@ -385,8 +351,8 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
       usageSink: (callID) =>
         recordedModelUsage(database, {
           id: `wiki:${generationID}:${attemptId}:${callID}`,
-          projectID: generation.projectID,
-          userID: generation.automatic ? null : generation.userID,
+          projectID: owner.id,
+          userID: claimed.automatic ? null : claimed.createdBy,
           purpose: "wiki",
           provider: connection.provider ?? "openai",
           model: modelId,
@@ -400,26 +366,22 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
     failureCode = "source";
     await repository.verifyHead(
       bundle.project.repository,
-      generation.commitSha,
+      claimed.sourceCommitSha,
       "Default branch changed during Wiki update. A fresh update will follow.",
     );
     failureCode = "failed";
     await publishPkg(output, true);
   } catch (cause) {
     console.error("[kabiro] Wiki generation failed", {
-      projectID: claimedProjectID,
+      projectID,
       generationID,
       failureCode,
       error: cause instanceof Error ? cause.message : String(cause),
     });
     failureCode = wikiGenerationFailureCode(cause, failureCode);
-    if (!claimedProjectID) return;
-    await updateCurrentGeneration(
-      database,
-      claimedProjectID,
-      generationID,
-      { states: ["pending", "running"], attemptId },
-      (now) => ({ state: "failed", failure: failureCode, completedAt: now }),
+    await patch(
+      (_cur, now) => ({ state: "failed", failure: failureCode, completedAt: now }),
+      ["pending", "running"],
     );
   }
 }

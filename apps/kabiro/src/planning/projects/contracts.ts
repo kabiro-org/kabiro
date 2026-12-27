@@ -5,12 +5,8 @@ import {
   ticketDocumentInput,
 } from "#domain/requirement";
 import type { PlanningEpic } from "../board/contracts";
-import type { RequirementRevision } from "../tickets/contracts";
 
-export type Epic = Pick<
-  PlanningEpic,
-  "id" | "projectId" | "parentId" | "title" | "description" | "version"
->;
+export type Epic = Pick<PlanningEpic, "id" | "projectId" | "parentId" | "title" | "description">;
 
 export type ProjectSummary = {
   id: string;
@@ -24,13 +20,13 @@ export type ProjectSummary = {
 };
 
 export function requirementContent(
-  revision?: Pick<RequirementRevision, "canonicalContent">,
+  raw?: string | null,
   allowDraft = false,
 ): RequirementContent | undefined {
-  if (!revision) return undefined;
+  if (!raw) return undefined;
   try {
     const schema = allowDraft ? ticketDocumentInput.shape.requirement : requirementContentInput;
-    const parsed = schema.safeParse(JSON.parse(revision.canonicalContent));
+    const parsed = schema.safeParse(JSON.parse(raw));
     return parsed.success ? (parsed.data ?? undefined) : undefined;
   } catch {
     return undefined;

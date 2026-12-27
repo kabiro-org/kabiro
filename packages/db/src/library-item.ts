@@ -149,7 +149,6 @@ export async function listVisibleLibraryChoicesIn(
       scope: libraryChoice.scope,
       role: libraryChoice.role,
       state: libraryChoice.state,
-      version: libraryChoice.version,
     })
     .from(libraryChoice)
     .where(
@@ -184,17 +183,15 @@ export async function upsertLibraryItemIn(
   kind: LibraryKind,
   p: {
     libraryId: string;
-    expectedRevision: number;
     scope: SkillScope;
     projectId?: string | undefined;
     userId: string;
     storedContent: Record<string, unknown>;
     reconnectOnChange?: boolean;
   },
-): Promise<{ status: "ok"; item: LibraryItemRow } | { status: "conflict" }> {
+): Promise<LibraryItemRow> {
   const existing = await getLibraryItemIn(db, kind, p.libraryId);
   if (!existing) {
-    if (p.expectedRevision !== 0) return { status: "conflict" };
     const [created] = await db
       .insert(libraryItem)
       .values({
@@ -207,11 +204,10 @@ export async function upsertLibraryItemIn(
         currentContent: p.storedContent,
         currentCreatedBy: p.userId,
       })
-      .onConflictDoNothing({ target: libraryItem.id })
       .returning(libraryItemColumns);
-    return created ? { status: "ok", item: created } : { status: "conflict" };
+    if (!created) throw new Error("Failed to create library item");
+    return created;
   }
-  if (existing.latestRevision !== p.expectedRevision) return { status: "conflict" };
   const reconnect =
     p.reconnectOnChange &&
     existing.connectionState !== null &&
@@ -219,14 +215,15 @@ export async function upsertLibraryItemIn(
   const [updated] = await db
     .update(libraryItem)
     .set({
-      latestRevision: p.expectedRevision + 1,
+      latestRevision: existing.latestRevision + 1,
       currentContent: p.storedContent,
       currentCreatedBy: p.userId,
       ...(reconnect ? { connectionState: "reconnect" as const } : {}),
     })
-    .where(and(eq(libraryItem.id, existing.id), eq(libraryItem.latestRevision, p.expectedRevision)))
+    .where(eq(libraryItem.id, existing.id))
     .returning(libraryItemColumns);
-  return updated ? { status: "ok", item: updated } : { status: "conflict" };
+  if (!updated) throw new Error("Failed to update library item");
+  return updated;
 }
 
 export async function saveLibraryChoiceIn(
@@ -237,11 +234,9 @@ export async function saveLibraryChoiceIn(
     projectId?: string | undefined;
     userId: string;
     role: SkillRole;
-    state: "inherit" | "enable" | "disable" | "required";
-    expectedVersion?: number;
-    deleteOnInherit?: boolean;
+    state: "inherit" | "enable" | "disable";
   },
-): Promise<"ok" | "conflict"> {
+): Promise<void> {
   const projectId = p.scope === "system" ? null : (p.projectId ?? null);
   const ownerId = p.scope === "personal" ? p.userId : null;
   const pkWhere = and(
@@ -251,20 +246,16 @@ export async function saveLibraryChoiceIn(
     ownerId ? eq(libraryChoice.userId, ownerId) : isNull(libraryChoice.userId),
     eq(libraryChoice.role, p.role),
   );
-  const [current] = await db
-    .select({ version: libraryChoice.version })
-    .from(libraryChoice)
-    .where(pkWhere);
-  if (p.expectedVersion !== undefined) {
-    if ((current?.version ?? 0) !== p.expectedVersion) return "conflict";
-    if (!current && p.state === "inherit") return "ok";
-  }
-  if (p.deleteOnInherit && p.state === "inherit") {
+  if (p.state === "inherit") {
     await db.delete(libraryChoice).where(pkWhere);
-    return "ok";
+    return;
   }
-  const nextVersion = p.expectedVersion !== undefined ? p.expectedVersion + 1 : 0;
-  if (!current) {
+  const [updated] = await db
+    .update(libraryChoice)
+    .set({ state: p.state, updatedAt: expression`now()` })
+    .where(pkWhere)
+    .returning({ itemId: libraryChoice.itemId });
+  if (!updated) {
     await db.insert(libraryChoice).values({
       id: crypto.randomUUID(),
       itemId: p.libraryId,
@@ -273,23 +264,7 @@ export async function saveLibraryChoiceIn(
       userId: ownerId,
       role: p.role,
       state: p.state,
-      version: nextVersion,
       createdBy: p.userId,
     });
-    return "ok";
   }
-  const [saved] = await db
-    .update(libraryChoice)
-    .set({
-      state: p.state,
-      version: nextVersion,
-      updatedAt: expression`now()`,
-    })
-    .where(
-      p.expectedVersion !== undefined
-        ? and(pkWhere, eq(libraryChoice.version, p.expectedVersion))
-        : pkWhere,
-    )
-    .returning({ itemId: libraryChoice.itemId });
-  return !saved && p.expectedVersion !== undefined ? "conflict" : "ok";
 }

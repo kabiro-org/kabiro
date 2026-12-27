@@ -1,59 +1,132 @@
-import { createSignal, onCleanup, Show, untrack } from "solid-js";
+import { createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import { withoutRepeatedTitle } from "#domain/knowledge";
 import { useDesktopShell, useStudioWindowChrome } from "../../app/desktop/desktop-space-state";
 import { t } from "../../app/i18n/client";
+import { createAsyncRead } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
-import { Icon } from "../../app/ui/icon";
+import { SaveFeedback } from "../../app/ui/feedback";
+import { Icon, IconBox } from "../../app/ui/icon";
+import { Menu, MenuContent, MenuItem, MenuItemIcon, MenuTrigger } from "../../app/ui/menu";
+import { WindowChromeBar, WindowControlCluster } from "../../app/ui/workspace-chrome";
 import {
   createWorkspaceNavigation,
   WorkspaceNavigationToggle,
 } from "../../app/ui/workspace-navigation";
-import type { VoiceInputHandle } from "../../integrations/voice/voice-input";
+import { VoiceInputButton, type VoiceInputHandle } from "../../integrations/voice/voice-input";
 import { rpc } from "../../platform/rpc/client";
 import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
-import { createAutosave, type DocumentSavePhase } from "../document-draft";
+import { createDocumentSync } from "../document-draft";
+import { DocumentSaveAlert } from "../document-save-alert";
 import type { DocumentEditor as DocumentEditorHandle } from "../editor/client";
-import { removeLocalDraft, writeLocalDraft } from "../local-draft";
-import type {
-  KnowledgeGeneration,
-  KnowledgePage,
-  KnowledgeSave,
-  OpenRepositoryDocument,
-} from "./contracts";
+import { DocumentEditor, DocumentTitle } from "../editor/markdown-editor";
+import { MarkdownReader } from "../editor/markdown-reader";
+import { endSentence, removeLocalDraft, scopedSignal, writeLocalDraft } from "../local-draft";
+import type { KnowledgeGeneration } from "./contracts";
 import {
-  acknowledgeDraft,
-  draftDirty,
-  draftFrom,
-  type KnowledgeDraft,
   localizeWikiGenerationFailure,
-  type PageSnapshot,
   pageSnapshot,
   readDraft,
-  reconcileDraft,
+  type WikiDocBase,
+  type WikiDocValue,
   wikiGenerationProgress,
 } from "./draft";
 import { KnowledgeTree, type PageMove } from "./page-tree";
-import { repositoryBrowserURL } from "./source-link";
+import { repositoryBrowserURL, repositoryLink } from "./source-link";
 import { createKnowledgeState } from "./state";
 import { WikiSearch } from "./wiki-search";
-import { WikiChromeBar, WorkspaceDocument } from "./workspace-document";
+
+const wikiValidationError = (v: WikiDocValue | undefined) =>
+  !v
+    ? undefined
+    : !v.title.trim() && !v.body.trim()
+      ? t("knowledge.wikiValidationTitleAndBodyRequired")
+      : !v.title.trim()
+        ? t("knowledge.wikiValidationTitleRequired")
+        : !v.body.trim()
+          ? t("knowledge.wikiValidationBodyRequired")
+          : undefined;
+
+const wikiSaveFeedback = (phase: string, error: string, dirty: boolean) =>
+  phase === "failed" || error
+    ? "error"
+    : phase === "saving"
+      ? "saving"
+      : dirty
+        ? "dirty"
+        : phase === "saved"
+          ? "saved"
+          : "idle";
+
+const wikiContextItem = (
+  page: { id: string; title: string } | undefined,
+  doc: { path: string } | undefined,
+) =>
+  doc
+    ? {
+        kind: "file" as const,
+        id: doc.path,
+        label: doc.path.split("/").pop() ?? doc.path,
+        subtitle: doc.path,
+      }
+    : page
+      ? {
+          kind: "wiki" as const,
+          id: page.id,
+          label: page.title || t("common.wiki"),
+          subtitle: t("common.wiki"),
+        }
+      : undefined;
+
+function WikiGenerationBanner(props: {
+  generation: KnowledgeGeneration | undefined;
+  hasPublished: boolean;
+  pending: boolean;
+  onRetry: () => void;
+}) {
+  return (
+    <Show when={isActiveGen(props.generation) || props.generation?.state === "failed"}>
+      <div class="knowledge-generation flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle px-3 py-2 text-sm">
+        <Show when={isActiveGen(props.generation) ? props.generation : undefined}>
+          {(gen) => (
+            <div class="flex flex-wrap items-center gap-2" role="status" aria-live="polite">
+              <span class="size-[0.4rem] rounded-full bg-river-deep animate-[activity-pulse_var(--duration-activity)_var(--ease-standard)_infinite]" />
+              <strong>
+                {t(props.hasPublished ? "knowledge.wikiUpdating" : "knowledge.wikiGenerating")}
+              </strong>
+              <span class="text-ink-muted">{wikiGenerationProgress(gen())}</span>
+            </div>
+          )}
+        </Show>
+        <Show when={props.generation?.state === "failed"}>
+          <p class="m-0 text-danger" role="alert">
+            {t(
+              props.hasPublished
+                ? "knowledge.wikiUpdateFailedRetained"
+                : "knowledge.wikiCreationFailed",
+            )}
+            {props.generation?.failure
+              ? ` — ${localizeWikiGenerationFailure(props.generation.failure)}`
+              : ""}
+          </p>
+          <Button
+            variant="quiet"
+            size="md"
+            disabled={props.pending}
+            onClick={() => props.onRetry()}
+          >
+            {t(props.hasPublished ? "knowledge.wikiRetryUpdate" : "knowledge.wikiRetryCreation")}
+          </Button>
+        </Show>
+      </div>
+    </Show>
+  );
+}
 
 const isActiveGen = (g: KnowledgeGeneration | undefined) =>
   g?.state === "pending" || g?.state === "running";
-
-export type KnowledgeDocumentHost = {
-  readonly projectID: string;
-  readonly repositoryURL: string;
-  readonly canDevelop: boolean;
-  readonly pending: boolean;
-  readonly selectedPage: KnowledgePage | undefined;
-  readonly openDocument: OpenRepositoryDocument | undefined;
-  readonly generation: KnowledgeGeneration | undefined;
-  onOpenIDE(): void;
-  onGenerate(): void;
-  onArchive(): void;
-};
+const PAGE_MENU_ITEM =
+  "flex w-full items-center gap-2 rounded-menu-item px-2 py-1.5 text-left text-sm hover:bg-chrome-hover [&>svg]:size-4! [&>svg]:flex-none";
 
 export function KnowledgeWorkspace(props: { projectID: string }) {
   const {
@@ -64,6 +137,7 @@ export function KnowledgeWorkspace(props: { projectID: string }) {
     mutate,
     setError,
     routePageID,
+    studio,
     nav,
     commands: { space },
   } = useDesktopShell();
@@ -82,9 +156,98 @@ export function KnowledgeWorkspace(props: { projectID: string }) {
   const selectedPage = () => knowledge.page();
   const openDocument = () => knowledge.document();
   const generation = () => knowledge.generation();
+  const hasPublished = () => pages().some((p) => p.state === "active");
+  const isEditable = () => Boolean(!openDocument() && selectedPage());
   const repositoryURL = () =>
     repositoryBrowserURL(board.selectedProject()?.repositoryUrl ?? "", bootstrap.forgeOrigins) ??
     "";
+  const documentKey = () =>
+    `${userID}:${props.projectID}:${openDocument() ? `document:${openDocument()?.path}` : `page:${selectedPage()?.id ?? "none"}`}`;
+
+  createChangeEffect(
+    () => [selectedPage(), openDocument()] as const,
+    ([page, doc]) => studio.setActiveContextItem(wikiContextItem(page, doc)),
+  );
+  onCleanup(() => {
+    const cur = untrack(studio.activeContextItem);
+    if (cur?.kind === "wiki" || cur?.kind === "file") studio.setActiveContextItem(undefined);
+  });
+
+  const [searchOpen, setSearchOpen] = createSignal(false);
+  const [linkNotice, setLinkNotice] = createSignal("");
+  const [pageMenuOpen, setPageMenuOpen] = scopedSignal(documentKey, () => false);
+  const [sourcesOpen, setSourcesOpen] = scopedSignal(
+    () => (canDevelop() ? documentKey() : ""),
+    () => false,
+  );
+  let navRoot: HTMLDivElement | undefined;
+  let sidebar: HTMLElement | undefined;
+  let documentRoot: HTMLDivElement | undefined;
+  let bodyEditor: DocumentEditorHandle | undefined;
+  let voiceHandle: VoiceInputHandle | undefined;
+
+  const sourcesQuery = createAsyncRead<Array<{ path: string; commitSha: string }>, string>({
+    scope: () => (sourcesOpen() && canDevelop() && selectedPage() ? selectedPage()?.id : undefined),
+    fetch: async (pageID) => (await rpc.getKnowledgeSources(pageID)).citations,
+    fallbackError: t("knowledge.wikiSourcesLoadFailed"),
+  });
+
+  const sync = createDocumentSync<WikiDocValue, WikiDocBase>({
+    delayMs: 750,
+    key: documentKey,
+    source: () => {
+      const p = !openDocument() ? selectedPage() : undefined;
+      return p ? pageSnapshot(p) : undefined;
+    },
+    isEqual: (a, b) => a.title === b.title && a.body === b.body,
+    isNewerBase: (next, cur) => next.id === cur.id && next.version > cur.version,
+    sameBase: (a, b) => a.id === b.id && a.version === b.version,
+    canAutoSave: () => !openDocument(),
+    validate: wikiValidationError,
+    loadRetained: (key) => knowledge.drafts.get(key) ?? readDraft(key),
+    saveRetained: (key, snap) => {
+      if (snap) {
+        knowledge.drafts.set(key, snap);
+        writeLocalDraft(`wiki-draft:${key}`, snap, () => {
+          if (untrack(documentKey) === key) sync.setError(t("knowledge.wikiStorageUnavailable"));
+        });
+      } else {
+        knowledge.drafts.delete(key);
+        removeLocalDraft(`wiki-draft:${key}`);
+      }
+    },
+    matchesInFlight: (incoming, sent) =>
+      incoming.base.id === sent.base.id &&
+      incoming.base.version === sent.base.version + 1 &&
+      incoming.value.title === sent.value.title &&
+      incoming.value.body === sent.value.body,
+    save: async (_key, val, base) => {
+      try {
+        const saved = await knowledge.save(base.id, base.version, val.title, val.body);
+        return { ok: true, base: { id: saved.id, version: saved.version } };
+      } catch (cause) {
+        const cur = selectedPage();
+        const conflict = Boolean(cur && cur.id === base.id && cur.version > base.version);
+        return {
+          ok: false,
+          conflict,
+          error:
+            cause instanceof Error
+              ? plainErrorMessage(cause.message)
+              : t("knowledge.wikiSaveFailed"),
+        };
+      }
+    },
+  });
+
+  createChangeEffect(documentKey, () => setLinkNotice(""), { defer: true });
+
+  const navigation = createWorkspaceNavigation({
+    root: () => navRoot,
+    panel: () => sidebar,
+    breakpoint: 760,
+  });
+
   const selectPage = (pageID: string) => {
     knowledge.clearDocument();
     void nav.navigateTo({ view: "knowledge", projectID: props.projectID, pageID });
@@ -99,198 +262,16 @@ export function KnowledgeWorkspace(props: { projectID: string }) {
       void nav.navigateTo({ view: "knowledge", projectID: props.projectID });
   };
   const movePage = async (input: PageMove) => {
-    const page = pages().find((e) => e.id === input.pageId);
-    if (!page || !props.projectID) throw new Error(t("desktop.wikiPageNotFound"));
-    await rpc.movePlanningKnowledgePage({
-      ...input,
-      projectId: props.projectID,
-      expectedVersion: page.version,
-    });
+    if (!pages().some((e) => e.id === input.pageId) || !props.projectID)
+      throw new Error(t("desktop.wikiPageNotFound"));
+    await rpc.movePlanningKnowledgePage({ ...input, projectId: props.projectID });
     await Promise.all([knowledge.outlineQuery.reload(), knowledge.pageQuery.reload()]);
   };
-  const docHost: KnowledgeDocumentHost = {
-    get projectID() {
-      return props.projectID;
-    },
-    get repositoryURL() {
-      return repositoryURL();
-    },
-    get canDevelop() {
-      return canDevelop();
-    },
-    get pending() {
-      return pending();
-    },
-    get selectedPage() {
-      return selectedPage();
-    },
-    get openDocument() {
-      return openDocument();
-    },
-    get generation() {
-      return generation();
-    },
-    onOpenIDE: () => void space.openPersonalIDE(false),
-    onGenerate: triggerGenerate,
-    onArchive: () => void triggerArchive(),
+  const editField = (field: "title" | "body", value: string) => {
+    const cur = untrack(sync.value);
+    if (cur) sync.edit({ ...cur, [field]: value });
   };
-
-  const draftStore = knowledge.drafts;
-  const hasPublished = () => pages().some((p) => p.state === "active");
-  const documentKey = () =>
-    `${userID}:${props.projectID}:${openDocument() ? `document:${openDocument()?.path}` : `page:${selectedPage()?.id ?? "none"}`}`;
-  const [draft, setDraft] = createSignal<KnowledgeDraft | undefined>();
-  const [searchOpen, setSearchOpen] = createSignal(false);
-  const [linkNotice, setLinkNotice] = createSignal("");
-  let navRoot: HTMLDivElement | undefined;
-  let sidebar: HTMLElement | undefined;
-  let bodyEditor: DocumentEditorHandle | undefined;
-  let voiceHandle: VoiceInputHandle | undefined;
-  let activeKey: string | undefined;
-
-  const readySnap = (page: KnowledgePage | undefined) => (page ? pageSnapshot(page) : undefined);
-  const canSave = (cur: KnowledgeDraft | undefined) =>
-    Boolean(
-      cur &&
-        !openDocument() &&
-        !cur.conflict &&
-        draftDirty(cur) &&
-        cur.title.trim() &&
-        cur.body.trim(),
-    );
-
-  function storeDraft(key: string, cur: KnowledgeDraft | undefined) {
-    if (cur && draftDirty(cur)) {
-      draftStore.set(key, cur);
-      writeLocalDraft(`wiki-draft:${key}`, cur, () => {
-        if (activeKey === key) autosave.setError(t("knowledge.wikiStorageUnavailable"));
-      });
-    } else {
-      draftStore.delete(key);
-      removeLocalDraft(`wiki-draft:${key}`);
-    }
-  }
-
-  const autosave = createAutosave<KnowledgeDraft>(750, saveDraft);
-  onCleanup(() => activeKey && storeDraft(activeKey, untrack(draft)));
-
-  function commitDraft(
-    key: string,
-    next: KnowledgeDraft | undefined,
-    phase?: DocumentSavePhase,
-    error = "",
-  ) {
-    setDraft(next);
-    storeDraft(key, next);
-    if (phase) autosave.setPhase(phase, error);
-  }
-
-  function settleSave(key: string, saved: KnowledgeSave): boolean {
-    const isActive = activeKey === key;
-    const latest = isActive ? untrack(draft) : draftStore.get(key);
-    if (!latest) return false;
-    const ack = acknowledgeDraft(latest, {
-      id: saved.id,
-      version: saved.version,
-      title: saved.title,
-      body: withoutRepeatedTitle(saved.body, saved.title),
-    });
-    storeDraft(key, ack);
-    if (!isActive) return false;
-    const reschedule = draftDirty(ack);
-    setDraft(ack);
-    autosave.setPhase(
-      reschedule ? "dirty" : latest.base.version > saved.version ? "idle" : "saved",
-    );
-    return reschedule;
-  }
-
-  async function saveDraft() {
-    const [key, cur] = [activeKey, untrack(draft)];
-    if (!key || !cur || !canSave(cur)) return;
-    let reschedule = false;
-    await autosave.run(key, cur, async () => {
-      try {
-        const saved = await knowledge.save(cur.base.id, cur.base.version, cur.title, cur.body);
-        reschedule = settleSave(key, saved);
-      } catch (cause) {
-        if (activeKey !== key) return;
-        const [snap, latest] = [readySnap(selectedPage()), untrack(draft)];
-        commitDraft(
-          key,
-          snap && latest ? reconcileDraft(latest, snap) : latest,
-          "failed",
-          cause instanceof Error ? plainErrorMessage(cause.message) : t("knowledge.wikiSaveFailed"),
-        );
-      }
-    });
-    if (reschedule && activeKey === key && canSave(untrack(draft))) autosave.schedule();
-  }
-
-  const saveState = (): "idle" | "saving" | "saved" | "failed" => {
-    const p = autosave.phase();
-    return p === "saving" || p === "saved" || p === "failed" ? p : "idle";
-  };
-  const dirty = () => Boolean(draft() && draftDirty(draft() as KnowledgeDraft));
-  const navigation = createWorkspaceNavigation({
-    root: () => navRoot,
-    panel: () => sidebar,
-    breakpoint: 760,
-  });
-  const validationHint = () => {
-    const cur = draft();
-    if (!cur || openDocument()) return "";
-    const [noTitle, noBody] = [!cur.title.trim(), !cur.body.trim()];
-    return noTitle && noBody
-      ? t("knowledge.wikiValidationTitleAndBodyRequired")
-      : noTitle
-        ? t("knowledge.wikiValidationTitleRequired")
-        : noBody
-          ? t("knowledge.wikiValidationBodyRequired")
-          : "";
-  };
-  const hydrate = (key: string, incoming: PageSnapshot | undefined) => {
-    const retained = draftStore.get(key) ?? readDraft(key);
-    return !incoming
-      ? retained
-      : retained
-        ? reconcileDraft(retained, incoming)
-        : draftFrom(incoming);
-  };
-
-  function syncIncoming(key: string, incoming: PageSnapshot) {
-    const cur = untrack(draft);
-    if (!cur) return commitDraft(key, hydrate(key, incoming), "idle");
-    if (cur.base.id !== incoming.id) return;
-    const sub = autosave.inFlight(key);
-    const own =
-      sub &&
-      incoming.version === sub.base.version + 1 &&
-      incoming.title === sub.title &&
-      incoming.body === sub.body;
-    const next = own ? acknowledgeDraft(cur, incoming) : reconcileDraft(cur, incoming);
-    if (next === cur) return;
-    commitDraft(key, next);
-    if (untrack(saveState) !== "failed" && canSave(next)) autosave.schedule();
-  }
-
-  createChangeEffect(
-    () => [documentKey(), openDocument(), readySnap(selectedPage())] as const,
-    ([key, openDoc, incoming]) => {
-      if (key !== activeKey) {
-        autosave.cancel();
-        if (activeKey) storeDraft(activeKey, untrack(draft));
-        activeKey = key;
-        const h = hydrate(key, openDoc ? undefined : incoming);
-        commitDraft(key, h, autosave.inFlight(key) ? "saving" : "idle");
-        if (h && canSave(h)) autosave.schedule();
-        return setLinkNotice("");
-      }
-      if (!openDoc && incoming) syncIncoming(key, incoming);
-    },
-  );
-
-  function navigateWiki(href: string) {
+  const navigateWiki = (href: string) => {
     const slug = /^#wiki\/([a-z0-9-]+)$/.exec(href)?.[1];
     if (!slug) return false;
     const page = pages().find((p) => p.slug === slug && p.state === "active");
@@ -299,32 +280,208 @@ export function KnowledgeWorkspace(props: { projectID: string }) {
       selectPage(page.id);
     } else setLinkNotice(t("knowledge.wikiPageUnavailable"));
     return true;
-  }
+  };
+
+  const draftTitle = () => sync.value()?.title ?? selectedPage()?.title ?? "";
+  const draftBody = () => sync.value()?.body ?? "";
+  const activeTitle = () => openDocument()?.title ?? draftTitle();
+  const gitHref = () => {
+    const doc = openDocument();
+    return doc ? repositoryLink(repositoryURL(), doc.commitSha, doc.path) : undefined;
+  };
+  const saveFeedbackState = () => wikiSaveFeedback(sync.phase(), sync.error(), sync.dirty());
+  const validationHint = () => (openDocument() ? "" : (wikiValidationError(sync.value()) ?? ""));
 
   return (
     <div
       ref={navRoot}
       class="wiki-workspace-container workspace-navigation-container relative col-span-full flex h-full min-h-0 min-w-0 flex-col @max-[760px]/workspace:[&_.workspace-navigation-trigger]:inline-flex"
     >
-      <WikiChromeBar
-        workspace={docHost}
-        windowChrome={windowChrome()}
-        documentKey={documentKey()}
-        draft={draft()}
-        dirty={dirty()}
-        saveState={saveState()}
-        saveError={autosave.error()}
-        leading={
-          <WorkspaceNavigationToggle
-            navigation={navigation}
-            label={t("knowledge.wikiBrowsePages")}
-            title={t("knowledge.wikiPages")}
-          />
+      <WindowChromeBar
+        draggable={windowChrome()?.draggable}
+        onDragStart={windowChrome()?.onDragStart}
+        onContextMenu={windowChrome()?.onContextMenu}
+        start={
+          <>
+            <span class="hidden max-[760px]:inline-flex">
+              <WorkspaceNavigationToggle
+                navigation={navigation}
+                label={t("knowledge.wikiBrowsePages")}
+                title={t("knowledge.wikiPages")}
+              />
+            </span>
+            <IconBox
+              name="knowledge"
+              class="desktop-pane-icon size-4 text-ink-muted [&_svg]:size-[15px]"
+            />
+            <strong class="desktop-pane-title flex-none text-sm font-semibold text-ink">
+              {t("common.wiki")}
+            </strong>
+            <Show when={activeTitle().trim()}>
+              {(title) => (
+                <>
+                  <span class="flex-none text-xs text-ink-faint/60 select-none" aria-hidden="true">
+                    /
+                  </span>
+                  <span class="min-w-0 truncate text-xs font-medium text-ink-muted" title={title()}>
+                    {title()}
+                  </span>
+                </>
+              )}
+            </Show>
+            <Show when={isEditable()}>
+              <SaveFeedback state={saveFeedbackState()} />
+            </Show>
+          </>
         }
-        onVoiceHandle={(h) => {
-          voiceHandle = h;
-        }}
-        onInsertTranscript={(text) => bodyEditor?.insertText(text)}
+        actions={
+          <div
+            class="flex min-w-0 items-center gap-1"
+            role="toolbar"
+            aria-label={t("knowledge.wikiActions")}
+          >
+            <Show when={isEditable()}>
+              <span class="inline-flex items-center not-has-[.voice-input-control]:hidden">
+                <VoiceInputButton
+                  compact
+                  onHandle={(h) => {
+                    voiceHandle = h;
+                  }}
+                  onTranscript={(text) => bodyEditor?.insertText(text)}
+                />
+              </span>
+            </Show>
+            <Show when={gitHref()}>
+              {(href) => (
+                <a
+                  class="workspace-action inline-flex h-7 items-center rounded-pill px-2.5 text-xs font-medium text-ink-muted no-underline transition-colors hover:bg-row-hover hover:text-ink"
+                  href={href()}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {t("knowledge.wikiViewInGit")}
+                </a>
+              )}
+            </Show>
+            <Show when={openDocument() && canDevelop()}>
+              <Button variant="primary" size="xs" onClick={() => void space.openPersonalIDE(false)}>
+                {t("knowledge.wikiOpenProjectIde")}
+              </Button>
+            </Show>
+            <Show when={isEditable()}>
+              <div class="knowledge-page-actions relative">
+                <Menu open={pageMenuOpen()} onOpenChange={setPageMenuOpen}>
+                  <MenuTrigger
+                    class="workspace-action workspace-menu-trigger inline-grid size-7 min-h-7 min-w-7 cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-muted shadow-none transition-colors hover:bg-row-hover hover:text-ink [&_svg]:size-3.5"
+                    aria-label={t("knowledge.wikiPageOptions")}
+                    title={t("knowledge.wikiPageOptions")}
+                  >
+                    <Icon name="more" />
+                  </MenuTrigger>
+                  <MenuContent
+                    class="knowledge-page-menu glass-document-popover min-w-48 rounded-menu p-[var(--menu-padding)]"
+                    align="end"
+                    aria-label={t("knowledge.wikiPageOptions")}
+                  >
+                    <MenuItem
+                      value="generate"
+                      class={PAGE_MENU_ITEM}
+                      disabled={pending() || isActiveGen(generation())}
+                      title={t("knowledge.wikiUpdateTooltip")}
+                      onSelect={triggerGenerate}
+                    >
+                      <MenuItemIcon>
+                        <Icon name="refresh" />
+                      </MenuItemIcon>
+                      {t("knowledge.wikiUpdateProject")}
+                    </MenuItem>
+                    <Show when={canDevelop()}>
+                      <MenuItem
+                        value="sources"
+                        class={PAGE_MENU_ITEM}
+                        closeOnSelect={false}
+                        disabled={sourcesQuery.loading()}
+                        onSelect={() => {
+                          if (!selectedPage() || !canDevelop()) return;
+                          if (!sourcesOpen()) setSourcesOpen(true);
+                          else void sourcesQuery.reload();
+                        }}
+                      >
+                        <MenuItemIcon>
+                          <Icon name="link" />
+                        </MenuItemIcon>
+                        {t(
+                          sourcesQuery.loading()
+                            ? "knowledge.wikiLoadingSources"
+                            : "common.chatSources",
+                        )}
+                      </MenuItem>
+                      <Show when={sourcesQuery.data() || sourcesQuery.error()}>
+                        <fieldset
+                          class="knowledge-menu-sources m-0 grid max-h-64 min-w-0 gap-2 overflow-auto border-0 p-2 text-xs"
+                          aria-label={t("common.chatSources")}
+                        >
+                          <Show when={sourcesQuery.data()}>
+                            {(items) => (
+                              <>
+                                <For each={items()} keyed={(c) => `${c.commitSha}:${c.path}`}>
+                                  {(c) => (
+                                    <a
+                                      class="text-river-deep underline-offset-[0.16em] [overflow-wrap:anywhere]"
+                                      href={repositoryLink(
+                                        repositoryURL(),
+                                        c().commitSha,
+                                        c().path,
+                                      )}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                    >
+                                      {c().path}
+                                    </a>
+                                  )}
+                                </For>
+                                <Show when={items().length === 0}>
+                                  <small>{t("knowledge.wikiNoLinkedSources")}</small>
+                                </Show>
+                              </>
+                            )}
+                          </Show>
+                          <Show when={sourcesQuery.error()}>
+                            <p role="alert">{sourcesQuery.error()}</p>
+                          </Show>
+                        </fieldset>
+                      </Show>
+                    </Show>
+                    <MenuItem
+                      value="archive"
+                      class={PAGE_MENU_ITEM}
+                      disabled={pending() || sync.dirty()}
+                      title={sync.dirty() ? t("knowledge.wikiSaveBeforeArchive") : undefined}
+                      onSelect={() => void triggerArchive()}
+                    >
+                      <MenuItemIcon>
+                        <Icon name="trash" />
+                      </MenuItemIcon>
+                      {t("knowledge.wikiArchivePage")}
+                    </MenuItem>
+                  </MenuContent>
+                </Menu>
+              </div>
+            </Show>
+          </div>
+        }
+        windowControls={
+          <Show when={windowChrome()}>
+            {(c) => (
+              <WindowControlCluster
+                hasActions={Boolean(isEditable() || gitHref() || (openDocument() && canDevelop()))}
+                onSwap={c().onSwap}
+                onClose={c().onClose}
+                closeLabel={c().closeLabel}
+              />
+            )}
+          </Show>
+        }
       />
       <div class="knowledge-workspace col-span-full grid min-h-0 min-w-0 flex-1 grid-cols-[14rem_minmax(0,1fr)] @max-[760px]/workspace:grid-cols-[minmax(0,1fr)]">
         <aside
@@ -376,41 +533,12 @@ export function KnowledgeWorkspace(props: { projectID: string }) {
           />
         </Show>
         <div class="knowledge-content relative flex min-h-0 min-w-0 flex-col overflow-auto bg-transparent [&_.markdown-body_a]:text-river-deep">
-          <Show when={isActiveGen(generation()) || generation()?.state === "failed"}>
-            <div class="knowledge-generation flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle px-3 py-2 text-sm">
-              <Show when={isActiveGen(generation()) ? generation() : undefined}>
-                {(gen) => (
-                  <div class="flex flex-wrap items-center gap-2" role="status" aria-live="polite">
-                    <span class="size-[0.4rem] rounded-full bg-river-deep animate-[activity-pulse_var(--duration-activity)_var(--ease-standard)_infinite]" />
-                    <strong>
-                      {t(hasPublished() ? "knowledge.wikiUpdating" : "knowledge.wikiGenerating")}
-                    </strong>
-                    <span class="text-ink-muted">{wikiGenerationProgress(gen())}</span>
-                  </div>
-                )}
-              </Show>
-              <Show when={generation()?.state === "failed"}>
-                <p class="m-0 text-danger" role="alert">
-                  {t(
-                    hasPublished()
-                      ? "knowledge.wikiUpdateFailedRetained"
-                      : "knowledge.wikiCreationFailed",
-                  )}
-                  {generation()?.failure
-                    ? ` — ${localizeWikiGenerationFailure(generation()?.failure ?? "")}`
-                    : ""}
-                </p>
-                <Button
-                  variant="quiet"
-                  size="md"
-                  disabled={Boolean(pending())}
-                  onClick={triggerGenerate}
-                >
-                  {t(hasPublished() ? "knowledge.wikiRetryUpdate" : "knowledge.wikiRetryCreation")}
-                </Button>
-              </Show>
-            </div>
-          </Show>
+          <WikiGenerationBanner
+            generation={generation()}
+            hasPublished={hasPublished()}
+            pending={Boolean(pending())}
+            onRetry={triggerGenerate}
+          />
           <Show when={linkNotice()}>
             <p
               class="knowledge-link-notice m-0 px-4 pt-2 pb-0 text-sm text-ink-muted"
@@ -446,39 +574,122 @@ export function KnowledgeWorkspace(props: { projectID: string }) {
               </div>
             }
           >
-            <WorkspaceDocument
-              workspace={docHost}
-              documentKey={documentKey()}
-              draft={draft()}
-              validationHint={validationHint()}
-              saveState={saveState()}
-              saveError={autosave.error()}
-              onBodyEditor={(h) => {
-                bodyEditor = h;
-              }}
-              onTriggerVoice={() => voiceHandle?.toggle()}
-              onChangeDraft={(field, value) => {
-                if (untrack(saveState) === "failed") autosave.setPhase("idle");
-                const cur = untrack(draft);
-                if (!cur || !activeKey) return;
-                const next = { ...cur, [field]: value };
-                commitDraft(activeKey, next);
-                autosave.markDirty();
-                if (canSave(next) && untrack(autosave.phase) !== "failed") autosave.schedule();
-              }}
-              onSave={() => void saveDraft()}
-              onKeepDraft={() => {
-                const [snap, cur] = [readySnap(selectedPage()), untrack(draft)];
-                if (!snap || !cur || !activeKey) return;
-                commitDraft(activeKey, { ...cur, base: snap, conflict: false }, "dirty");
-                autosave.schedule();
-              }}
-              onUseSavedPage={() => {
-                const snap = readySnap(selectedPage());
-                if (snap && activeKey) commitDraft(activeKey, draftFrom(snap), "idle");
-              }}
-              onNavigate={navigateWiki}
-            />
+            <div ref={documentRoot} class="knowledge-document pt-4! pb-32!">
+              <header class="knowledge-heading workspace-heading mb-3">
+                <div
+                  class="knowledge-title-row workspace-heading-title flex min-w-0 flex-1 items-start gap-2 [&>svg]:mt-0.5 [&>svg]:size-6! [&>svg]:flex-none"
+                  data-long={activeTitle().length > 20 ? "true" : undefined}
+                >
+                  <Icon name={openDocument() ? "code" : (selectedPage()?.icon ?? "knowledge")} />
+                  <DocumentTitle
+                    class={isEditable() ? "flex-1" : undefined}
+                    label={isEditable() ? t("knowledge.wikiPageTitle") : activeTitle()}
+                    value={activeTitle()}
+                    editable={isEditable()}
+                    onChange={(value) => editField("title", value)}
+                    onEnter={() =>
+                      (
+                        bodyEditor?.element ??
+                        documentRoot?.querySelector<HTMLElement>(
+                          ".markdown-editor .ProseMirror, .markdown-editor textarea",
+                        )
+                      )?.focus()
+                    }
+                  />
+                </div>
+                <Show when={!openDocument() && validationHint()}>
+                  <span
+                    class="knowledge-validation-hint mt-1 block text-sm leading-[1.35] text-ink-muted"
+                    role="status"
+                    aria-live="polite"
+                  >
+                    {validationHint()}
+                  </span>
+                </Show>
+              </header>
+              <Show when={sync.phase() === "failed" || sync.error()}>
+                <DocumentSaveAlert
+                  kind="error"
+                  class="knowledge-save-error mb-2 flex flex-wrap items-center gap-2 text-sm text-danger"
+                  message={endSentence(sync.error() || t("knowledge.wikiSaveFailed"))}
+                  saving={sync.saving()}
+                  retryLabel={t("common.retry")}
+                  onRetry={() => void sync.flush()}
+                />
+              </Show>
+              <Show when={sync.conflict()}>
+                <section
+                  class="knowledge-compare mb-2 rounded-sm border border-line-subtle p-3 text-sm"
+                  aria-label={t("knowledge.wikiCompareChanges")}
+                >
+                  <DocumentSaveAlert
+                    kind="conflict"
+                    class="grid gap-3 text-sm"
+                    message={t("knowledge.wikiConflictNotice")}
+                    keepLabel={t("knowledge.wikiKeepDraft")}
+                    discardLabel={t("knowledge.wikiUseSavedPage")}
+                    onKeep={sync.keepMine}
+                    onDiscard={sync.useServer}
+                  >
+                    <div class="grid grid-cols-2 gap-3 @max-[601px]/workspace:grid-cols-1">
+                      <article>
+                        <h3 class="m-0 mb-1.5 text-sm font-semibold">
+                          {t("knowledge.wikiYourDraft")}
+                        </h3>
+                        <pre class="overflow-auto [font:inherit] whitespace-pre-wrap">
+                          {draftBody()}
+                        </pre>
+                      </article>
+                      <article>
+                        <h3 class="m-0 mb-1.5 text-sm font-semibold">
+                          {t("knowledge.wikiSavedPage")}
+                        </h3>
+                        <pre class="overflow-auto [font:inherit] whitespace-pre-wrap">
+                          {withoutRepeatedTitle(
+                            selectedPage()?.body ?? "",
+                            selectedPage()?.title ?? "",
+                          )}
+                        </pre>
+                      </article>
+                    </div>
+                  </DocumentSaveAlert>
+                </section>
+              </Show>
+              <Show
+                when={isEditable()}
+                fallback={
+                  <MarkdownReader
+                    class="knowledge-article markdown-body w-full p-0 text-md leading-[var(--leading-body)] text-ink [&>:first-child]:mt-0"
+                    label={t("knowledge.wikiRepositoryDocument")}
+                    scopeKey={`${props.projectID}:${openDocument()?.path ?? selectedPage()?.id}`}
+                    value={
+                      openDocument()
+                        ? withoutRepeatedTitle(
+                            openDocument()?.body ?? "",
+                            openDocument()?.title ?? "",
+                          )
+                        : draftBody()
+                    }
+                  />
+                }
+              >
+                <DocumentEditor
+                  editable={true}
+                  field="knowledge"
+                  attachmentScopeKey={`wiki:${selectedPage()?.id}`}
+                  surfaceClass="knowledge-article min-h-48"
+                  formattingAriaLabel={t("tickets.editorWikiFormattingAria")}
+                  slashMenuAriaLabel={t("tickets.editorWikiBlocksAria")}
+                  onHandle={(h) => {
+                    bodyEditor = h;
+                  }}
+                  onTriggerVoice={() => voiceHandle?.toggle()}
+                  onNavigate={navigateWiki}
+                  value={draftBody()}
+                  onChange={(value) => editField("body", value)}
+                />
+              </Show>
+            </div>
           </Show>
         </div>
       </div>

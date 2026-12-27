@@ -58,9 +58,8 @@ export function createPrivateObjects(): PrivateObjects {
     return client;
   };
 
-  const put = async (key: string, data: Uint8Array, mediaType: string) => {
-    await storage().file(key).write(data, { type: mediaType }).catch(storageError);
-  };
+  const put = async (key: string, data: Uint8Array, mediaType: string) =>
+    void (await storage().file(key).write(data, { type: mediaType }).catch(storageError));
 
   async function listPage(prefix: string, continuationToken?: string): Promise<ObjectListPage> {
     const res = await storage()
@@ -121,9 +120,8 @@ export function createPrivateObjects(): PrivateObjects {
     async read(key) {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        const file = storage().file(key);
         const bytes = await Promise.race([
-          file.bytes(),
+          storage().file(key).bytes(),
           new Promise<never>((_, reject) => {
             timer = setTimeout(() => reject(new Error("Object storage read timed out")), 30_000);
           }),
@@ -142,9 +140,8 @@ export function createPrivateObjects(): PrivateObjects {
         .file(key)
         .delete()
         .catch((cause) => {
-          const code = (cause as { code?: string; status?: number } | undefined)?.code;
-          if (code === "NoSuchKey" || code === "ERR_S3_NOT_FOUND") return;
-          return storageError(cause);
+          const code = (cause as { code?: string } | undefined)?.code;
+          if (code !== "NoSuchKey" && code !== "ERR_S3_NOT_FOUND") return storageError(cause);
         });
     },
     listPage,
