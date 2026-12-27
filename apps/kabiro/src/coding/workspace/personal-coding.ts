@@ -466,7 +466,10 @@ export async function pollWatchedSession(ctx: {
       : null;
     if (ctx.signal.aborted) return;
     if (active === null) {
-      if (++offlineCount >= 6) return;
+      if (++offlineCount >= 6) {
+        await ctx.onSettled();
+        return;
+      }
       await ctx.wake.wait(rev, pollMs);
       continue;
     }
@@ -690,6 +693,7 @@ export function createPersonalCoding(
         await notifyCoding(t, true).catch(() => {});
       },
     })
+      .catch(() => {})
       .finally(() => {
         clearTimeout(notifyTimer);
         detach();
@@ -781,8 +785,13 @@ export function createPersonalCoding(
         { ...base, ...(input.message !== undefined ? { message: input.message } : {}) },
         sig(10_000),
       );
-    await updateSession(session.id, { state: "working", lastError: null });
-    watchSession(t, session.id, session.opencodeSessionId, session.activePromptId ?? session.id);
+    const watchPromptId = session.activePromptId ?? newId("msg");
+    await updateSession(session.id, {
+      state: "working",
+      activePromptId: watchPromptId,
+      lastError: null,
+    });
+    watchSession(t, session.id, session.opencodeSessionId, watchPromptId);
     return notifyAndRead(t, session.id);
   }
 
@@ -863,6 +872,10 @@ export function createPersonalCoding(
         lastError: null,
         lastCheckpointTree: promptID,
       };
+      if (existing?.activePromptId && existing.activePromptId !== promptID) {
+        stopWatcher(rowID);
+        await settle(rowID, existing.activePromptId);
+      }
       await (existing
         ? updateSession(rowID, fields)
         : db.insert(sess).values({ id: rowID, workspaceId: wsID, ...fields }));
@@ -927,6 +940,7 @@ export function createPersonalCoding(
       const t = await resolveWs(wsID, userID);
       const session = await requireSession(wsID, input.sessionId);
       stopWatcher(session.id);
+      await settle(session.id, session.activePromptId);
       if (isReady(t, true))
         await clientFor(t.attemptID)
           .session.remove({ sessionID: session.opencodeSessionId }, sig(5_000))

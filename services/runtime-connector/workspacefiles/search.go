@@ -80,12 +80,16 @@ func (s *Source) Search(ctx context.Context, in Search) (SearchResult, error) {
 	if _, err := os.Lstat(filepath.Join(s.dir, ".git")); err == nil {
 		args[5] = "--untracked"
 	}
+	grepQuery := in.Query
+	if in.Regex {
+		grepQuery = strings.NewReplacer(`\d`, "[0-9]", `\s`, "[[:space:]]", `\w`, "[[:alnum:]_]", `(?:`, "(").Replace(grepQuery)
+	}
 	for flag, on := range map[string]bool{"-i": !in.MatchCase, "-w": in.WholeWord, "-E": in.Regex, "-F": !in.Regex} {
 		if on {
 			args = append(args, flag)
 		}
 	}
-	args = append(args, "-e", in.Query, "--")
+	args = append(args, "-e", grepQuery, "--")
 	if len(in.Include) == 0 {
 		args = append(args, ".")
 	}
@@ -113,12 +117,15 @@ func (s *Source) Search(ctx context.Context, in Search) (SearchResult, error) {
 	defer cancel()
 	cmd := gitops.Command(searchCtx, gitops.RunOptions{Workspace: s.dir}, args...)
 	stdout, err := cmd.StdoutPipe()
-	if err != nil || cmd.Start() != nil {
+	if err != nil {
+		return res, err
+	}
+	if err := cmd.Start(); err != nil {
 		return res, err
 	}
 	byFile, matches := map[string]int{}, 0
 	sc := bufio.NewScanner(stdout)
-	sc.Buffer(make([]byte, 16<<10), 8704)
+	sc.Buffer(make([]byte, 16<<10), 1<<20)
 	for sc.Scan() && !res.Truncated {
 		nameB, rest, ok1 := bytes.Cut(sc.Bytes(), []byte{0})
 		rowB, line, ok2 := bytes.Cut(rest, []byte{0})
@@ -131,7 +138,8 @@ func (s *Source) Search(ctx context.Context, in Search) (SearchResult, error) {
 		}
 		if len(line) > 8192 {
 			res.Truncated = true
-			continue
+			cancel()
+			break
 		}
 		lineText := string(line)
 		for _, sp := range matcher.FindAllIndex(line, -1) {
@@ -153,6 +161,13 @@ func (s *Source) Search(ctx context.Context, in Search) (SearchResult, error) {
 				break
 			}
 		}
+	}
+	if sc.Err() != nil {
+		res.Truncated = true
+		cancel()
+	}
+	if res.Truncated {
+		_ = stdout.Close()
 	}
 	waitErr := cmd.Wait()
 	if res.Truncated || ctx.Err() != nil {

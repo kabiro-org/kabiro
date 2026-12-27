@@ -243,7 +243,7 @@ async function checkBoundaries(v: string[]) {
       glob("test/integration/**/*.test.ts"),
       glob("test/browser/**/*.spec.ts"),
       glob("test/browser/support/**/*.ts"),
-      glob("packages/db/native/*.sql"),
+      glob("packages/db/{native,migrations}/*.sql"),
     ]);
   for (const [list, label] of [
     [units, "unit test"],

@@ -106,11 +106,12 @@ func CopyStreamToWS(r io.Reader, w *SafeWS, onEOF func()) {
 	}
 }
 
-func BridgeStreamWS(rw io.ReadWriter, closeWrite func(), w *SafeWS) {
+func BridgeStreamWS(rw io.ReadWriteCloser, closeWrite func(), w *SafeWS) {
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		CopyStreamToWS(rw, w, func() { _ = w.Write(websocket.TextMessage, []byte(`{"type":"eof"}`)) })
 	})
+	gracefulEOF := false
 	for {
 		mt, data, err := w.Conn.ReadMessage()
 		if err != nil {
@@ -119,6 +120,7 @@ func BridgeStreamWS(rw io.ReadWriter, closeWrite func(), w *SafeWS) {
 		if mt == websocket.TextMessage {
 			var ctrl SSHExecControl
 			if json.Unmarshal(data, &ctrl) == nil && ctrl.Type == "eof" {
+				gracefulEOF = true
 				if closeWrite != nil {
 					closeWrite()
 				}
@@ -132,7 +134,9 @@ func BridgeStreamWS(rw io.ReadWriter, closeWrite func(), w *SafeWS) {
 			}
 		}
 	}
-	if closeWrite != nil {
+	if !gracefulEOF {
+		_ = rw.Close()
+	} else if closeWrite != nil {
 		closeWrite()
 	}
 	wg.Wait()

@@ -231,23 +231,30 @@ export async function appendConversationEntry(
     .from(ticketConversation)
     .where(eq(ticketConversation.id, conversationID));
   const devOnly = entry.payload?.["visibility"] === "developer";
-  const [created] = await db
-    .insert(conversationEntry)
-    .values({
-      id: crypto.randomUUID(),
-      conversationId: conversationID,
-      ordinal: sql<number>`(SELECT COALESCE(MAX(ordinal), 0) + 1 FROM kabiro.conversation_entry WHERE conversation_id = ${conversationID})`,
-      kind: entry.kind,
-      actor: entry.actor,
-      mode: entry.mode,
-      body: entry.body,
-      payload: entry.payload,
-      citations: entry.citations,
-      inReplyToEntryId: entry.inReplyToEntryId,
-      createdBy: entry.createdBy ?? null,
-    })
-    .returning(entryFields);
-  if (!created) throw new Error("Conversation Entry could not be created");
+  const insertOnce = () =>
+    db
+      .insert(conversationEntry)
+      .values({
+        id: crypto.randomUUID(),
+        conversationId: conversationID,
+        ordinal: sql<number>`(SELECT COALESCE(MAX(ordinal), 0) + 1 FROM kabiro.conversation_entry WHERE conversation_id = ${conversationID})`,
+        kind: entry.kind,
+        actor: entry.actor,
+        mode: entry.mode,
+        body: entry.body,
+        payload: entry.payload,
+        citations: entry.citations,
+        inReplyToEntryId: entry.inReplyToEntryId,
+        createdBy: entry.createdBy ?? null,
+      })
+      .onConflictDoNothing({
+        target: [conversationEntry.conversationId, conversationEntry.ordinal],
+      })
+      .returning(entryFields);
+  let saved: Awaited<ReturnType<typeof insertOnce>>[number] | undefined;
+  for (let attempt = 0; attempt < 8 && !saved; attempt++) [saved] = await insertOnce();
+  if (!saved) throw new Error("Conversation Entry could not be created");
+  const createdEntry = saved;
   if (conv) {
     const nextTitle =
       !conv.title && entry.kind === "user-message" ? deriveSessionTitle(entry.body) : undefined;
@@ -259,9 +266,9 @@ export async function appendConversationEntry(
         ...(conv.settledAt && entry.kind === "user-message" ? { settledAt: null } : {}),
       })
       .where(eq(ticketConversation.id, conversationID));
-    await syncEntrySideEffects(db, conversationID, conv, entry, created.id, devOnly);
+    await syncEntrySideEffects(db, conversationID, conv, entry, createdEntry.id, devOnly);
   }
-  return { ...created, createdAt: created.createdAt.toISOString() };
+  return { ...createdEntry, createdAt: createdEntry.createdAt.toISOString() };
 }
 
 export const findConversation = async (

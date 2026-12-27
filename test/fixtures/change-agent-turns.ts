@@ -33,7 +33,6 @@ export async function disableStarterSkillsIn(
       scope: "system" as const,
       latestRevision: 1,
       currentContent: s.content,
-      currentCreatedBy: userID,
     }));
   if (items.length) await db.insert(libraryItem).values(items).onConflictDoNothing();
   await db
@@ -47,7 +46,6 @@ export async function disableStarterSkillsIn(
         userId: null,
         role: c.role,
         state: "disable" as const,
-        version: 1,
         createdBy: userID,
       })),
     )

@@ -582,10 +582,10 @@ export function createReleaseController(options: ReleaseControllerOptions) {
         throw new CommandError("not-found", "Release not found");
       await reconcileOne(id);
     },
-    end: (userID: string, projectID: string, id: string) => {
-      reconciler.watch.reset(id);
-      return lock(id, async (exec) => {
+    end: (userID: string, projectID: string, id: string) =>
+      lock(id, async (exec) => {
         await authorize(exec, userID, projectID);
+        reconciler.watch.reset(id);
         const row = await record(id);
         if (!row || row.projectId !== projectID)
           throw new CommandError("not-found", "Release not found");
@@ -595,8 +595,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
           row,
           "Publication ended by a human. Previously published content has not been rolled back.",
         );
-      });
-    },
+      }),
     createAccess: (
       userID: string,
       projectID: string,
