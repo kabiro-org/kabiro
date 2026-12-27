@@ -29,7 +29,7 @@ export type WorkspaceSpec = {
     version: number;
     secretKey: string | null;
   } | null;
-  projectTemplate?: { path: string; content: string; sha256: string } | null;
+  projectTemplate?: { path: string; content: string } | null;
   systemContract?: Record<string, unknown> | null;
 };
 

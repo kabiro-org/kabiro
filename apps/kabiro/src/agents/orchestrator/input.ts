@@ -1,7 +1,6 @@
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { monitoringDiagnosis } from "#domain/monitoring";
-import type { JsonValue } from "#domain/schema-primitives";
 import type { MCPAssignment, SkillRevision } from "#domain/skills-and-mcp";
 import { type createMCPConnections, mcpSourceAlias } from "../../integrations/mcp/api";
 import type { createKnowledgeController } from "../../planning/knowledge/api";
@@ -73,7 +72,7 @@ export async function clarifyProjectInput(input: {
     actor: "system" as const,
     mode: "plan" as const,
     body: prompt,
-    payload: { projectContext: input.skillAssignment.projectContext as JsonValue },
+    payload: {},
     citations: [],
     inReplyToEntryId: null,
     createdAt: new Date().toISOString(),
@@ -86,6 +85,7 @@ export async function clarifyProjectInput(input: {
     prompt,
     history: [contextEntry],
     inputEntryId: contextEntry.id,
+    projectContext: input.skillAssignment.projectContext,
     signal: input.signal,
     mcpTools: tools,
     skills: input.skills,

@@ -40,7 +40,6 @@ type TicketSummary = {
   title: string;
   state: string;
   trashedAt?: Opt<string | number | null>;
-  convertedToEpicId?: Opt<string | null>;
 };
 export type SwitcherBuildSummary = {
   id: string;
@@ -372,7 +371,6 @@ export function ThreadSwitcher(p: {
       .filter(
         (tk) =>
           !tk.trashedAt &&
-          !tk.convertedToEpicId &&
           tk.state !== "done" &&
           tk.state !== "cancelled" &&
           !buildIDs.has(tk.id) &&

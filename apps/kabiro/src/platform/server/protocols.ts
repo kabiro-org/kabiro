@@ -289,17 +289,6 @@ function createRuntimeProtocol(app: KabiroApplication) {
         );
   }
 
-  async function handleActivity(request: Request, url: URL, id: string, token: string) {
-    const bad = requireKabiroOrigin(request, url.origin, {
-      error: "Runtime origin is invalid",
-      exact: true,
-    });
-    if (bad) return bad;
-    return hubReady(id) || (await demandRuntime(id, await runtimeAccess.user(token)))
-      ? new Response(null, { status: 204 })
-      : json({ error: "Runtime is not ready" }, 409);
-  }
-
   async function handleApp(request: Request, url: URL, match: RegExpMatchArray): Promise<Response> {
     const [, id, directCh, previewCh, suffix] = match;
     const ch = previewCh ?? directCh;
@@ -311,8 +300,6 @@ function createRuntimeProtocol(app: KabiroApplication) {
     if (redeemed) return redeemed;
     const token = await runtimeAccess.authorize(request, id, "app", ch);
     if (!token) return requireAppAccess(request, url);
-    if (suffix === "/__kabiro/activity" && request.method === "POST")
-      return handleActivity(request, url, id, token);
     if (!(await ensureReady(request, id, token)))
       return json({ error: "Runtime is not ready" }, 409);
     if (previewCh && !runtimeHub.hasAppChannel(id, ch))

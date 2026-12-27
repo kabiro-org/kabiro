@@ -89,7 +89,6 @@ export function useReviewFeedback(options: {
     },
     createFeedback: (input: {
       body: string;
-      kind?: "comment" | "thread";
       capture?: PanelReviewCapture | undefined;
       annotation?: CreateFeedbackInput["annotation"];
     }) =>
@@ -116,7 +115,7 @@ export function useReviewFeedback(options: {
         await rpc.createReviewFeedback({
           id: changeID,
           input: {
-            kind: input.kind ?? "thread",
+            kind: "thread",
             body: input.body,
             ...(annotation ? { annotation } : {}),
           },
@@ -316,19 +315,14 @@ export function FeedbackItem(props: {
       id={`review-feedback-${props.item.id}`}
       class="review-feedback border-b border-line-subtle py-3 first:pt-0"
       tabindex="-1"
-      aria-label={t(
-        props.item.kind === "thread"
-          ? "workspace.feedbackAriaThreadBy"
-          : "workspace.feedbackAriaCommentBy",
-        { author: props.item.author },
-      )}
+      aria-label={t("workspace.feedbackAriaThreadBy", { author: props.item.author })}
     >
       <header class="flex flex-wrap items-baseline gap-2">
         <strong class="text-sm font-medium">{props.item.author}</strong>
         <time class="text-xs tabular-nums text-ink-muted" datetime={props.item.createdAt}>
           {fmtTime(props.item.createdAt)}
         </time>
-        {props.item.kind === "thread" && props.item.state === "resolved" && (
+        {props.item.state === "resolved" && (
           <span class="ms-auto rounded-pill bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] px-2 py-0.5 text-[11px] text-ink-muted">
             {t("common.resolved")}
           </span>

@@ -121,11 +121,11 @@ export const spawnText = (
 export async function approveTicketRequirement(
   sql: SqlExecutor,
   ticketId: string,
-  userId: string,
+  _userId: string,
   content: string,
 ): Promise<void> {
   await sql`UPDATE kabiro.ticket
-    SET current_content = ${content}, requirement_approved_by = ${userId}, requirement_approved_at = now()
+    SET current_content = ${content}, requirement_approved_at = now()
     WHERE id = ${ticketId}`;
 }
 

@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import type { DbExecutor } from "#db/client";
 import {
@@ -110,7 +110,6 @@ export async function createPlanningTicketIn(db: DbExecutor, userID: string, val
       .set({
         ticketId: input.id,
         settledAt: null,
-        version: sql`${ticketConversation.version} + 1`,
         updatedAt: new Date(),
       })
       .where(

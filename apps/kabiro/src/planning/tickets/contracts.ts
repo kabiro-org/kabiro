@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { RequirementContent, TechnicalDesignContent } from "#domain/requirement";
+import type { RequirementContent } from "#domain/requirement";
 import type { PlanningTicket } from "../board/contracts";
 import { readLocalDraft } from "../local-draft";
 
@@ -34,7 +34,6 @@ export type Ticket = Pick<
   requirementApprovedAt?: string | number | null | undefined;
   updatedAt?: string | undefined;
   trashedAt?: string | number | null | undefined;
-  convertedToEpicId?: string | null | undefined;
 };
 
 export type TicketDocumentSave = {
@@ -42,17 +41,11 @@ export type TicketDocumentSave = {
   ticketVersion: number;
 };
 
-export type TechnicalDesignView = {
-  content: TechnicalDesignContent;
-  sourceCommit: string | null;
-};
-
 export type TicketDetail = {
   ticket: {
     id: string;
     projectId: string;
     epicId: string | null;
-    convertedToEpicId: string | null;
     title: string;
     description: string;
     currentContent?: string | null | undefined;
@@ -63,9 +56,6 @@ export type TicketDetail = {
     requirementApprovedAt?: string | undefined;
   };
   requirement: RequirementContent | null;
-  technicalDesign: TechnicalDesignView | null;
-  technicalDesignPresent: boolean;
-  technicalPlanningRunning: boolean;
   origin: { id: string; title: string } | null;
   followUps: Array<{ id: string; title: string }>;
 };

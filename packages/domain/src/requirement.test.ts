@@ -1,13 +1,7 @@
 import { expect, test } from "bun:test";
-import { planningDesign, planningProduct } from "../../../test/fixtures/technical-planning";
-import {
-  canonicalRequirementContent,
-  requirementFormattingKey,
-  technicalDesignContentInput,
-  validateTechnicalDesignCoverage,
-} from "./requirement";
+import { canonicalRequirementContent, requirementFormattingKey } from "./requirement";
 
-test("requirement canonicalization, formatting key, and technical design criterion coverage", () => {
+test("requirement canonicalization and formatting key", () => {
   const canonical = canonicalRequirementContent({
     summary: "  Export audit data  ",
     acceptanceCriteria: ["CSV downloads"],
@@ -25,19 +19,6 @@ test("requirement canonicalization, formatting key, and technical design criteri
       nonGoals: [],
     }),
   ).toThrow("duplicates");
-
-  const td = technicalDesignContentInput.parse(planningDesign);
-  const cr = planningProduct.acceptanceCriteria;
-  expect(() => validateTechnicalDesignCoverage(td, cr)).not.toThrow();
-  expect(() =>
-    validateTechnicalDesignCoverage({ ...td, validation: td.validation.slice(1) }, cr),
-  ).toThrow();
-  expect(() =>
-    validateTechnicalDesignCoverage(
-      { ...td, validation: [...td.validation, { criterion: 4, check: "Extra" }] },
-      cr,
-    ),
-  ).toThrow();
 
   const a = canonicalRequirementContent({
     summary: "Export.\n\nKeep.",

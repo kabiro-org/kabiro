@@ -1,7 +1,6 @@
 import {
   codingReasoningInput,
   type ModelConnectionView,
-  type ModelProbeResult,
   type ModelProvider,
   type ModelRole,
   type ModelSettingsView,
@@ -31,7 +30,6 @@ export type RoleDraftState = {
   custom: boolean;
   reasoning: PlanningReasoning;
   dirty: boolean;
-  result?: ModelProbeResult | undefined;
 };
 
 export const REASONING_KEYS: Record<PlanningReasoning, TranslationKey> = {
@@ -85,28 +83,6 @@ export const modelScopeOptions = (input: {
       ]
     : []),
 ];
-
-const PROBE_KEYS: Record<Exclude<ModelProbeResult["status"], "unavailable">, TranslationKey> = {
-  ready: "settingsCore.modelsProbeReady",
-  "invalid-credentials": "settingsCore.modelsProbeInvalidCredentials",
-  "model-denied": "settingsCore.modelsProbeModelDenied",
-  "rate-limited": "settingsCore.modelsProbeRateLimited",
-  unsupported: "settingsCore.modelsProbeUnsupported",
-  timeout: "settingsCore.modelsProbeTimeout",
-  stopped: "settingsCore.modelsProbeStopped",
-  superseded: "settingsCore.modelsProbeSuperseded",
-};
-
-export function modelProbeExplanation(
-  status: ModelProbeResult["status"],
-  endpoint?: string | null,
-): string {
-  if (status !== "unavailable") return t(PROBE_KEYS[status]);
-  const origin = endpoint ? (URL.parse(endpoint)?.origin ?? endpoint) : undefined;
-  return origin
-    ? t("settingsCore.modelsProbeUnavailableCustom", { origin })
-    : t("settingsCore.modelsProbeUnavailableDefault");
-}
 
 export function connectionLabel(c: {
   provider: ModelProvider;
@@ -162,17 +138,5 @@ export function availableModelsForRole(input: {
   ];
 }
 
-export function describeRoleAccessStatus(input: {
-  checking: boolean;
-  active: Catalogue["roles"][number] | undefined;
-  endpoint: string | null | undefined;
-}): string {
-  if (input.checking) return t("settingsCore.modelsStatusChecking");
-  const status = input.active?.check?.result?.status;
-  if (status && status !== "ready")
-    return t("settingsCore.modelsStatusFailed", {
-      explanation: modelProbeExplanation(status, input.endpoint),
-    });
-  if (status === "ready") return t("settingsCore.modelsStatusChecked");
-  return t(input.active?.active ? "settingsCore.modelsStatusNotChecked" : "common.notConfigured");
-}
+export const describeRoleAccessStatus = (active: Catalogue["roles"][number] | undefined): string =>
+  t(active?.active ? "common.active" : "common.notConfigured");

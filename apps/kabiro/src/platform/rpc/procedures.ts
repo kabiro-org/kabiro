@@ -25,7 +25,7 @@ import {
   repositoryMirrorRemove,
   setupTask,
 } from "#domain/project";
-import { saveTechnicalDesignInput, ticketDocumentInput } from "#domain/requirement";
+import { ticketDocumentInput } from "#domain/requirement";
 import {
   candidateReviewRetryInput,
   feedbackCreateInput,
@@ -344,9 +344,6 @@ export const kabiroProcedures = {
   ),
   removePlanningTicketDependency: p(v(ticketDependencyInput), (k, a, d) =>
     k.planning.removeTicketDependency(a, d),
-  ),
-  saveTicketTechnicalDesign: byIdIn(saveTechnicalDesignInput, (k, a, i, x) =>
-    k.tickets.saveTechnicalDesign(a, i, x),
   ),
   getTicketDetail: byId((k, a, i) => k.tickets.detail(a, i)),
   saveTicketDocument: byIdIn(ticketDocumentInput, (k, a, i, x) => k.tickets.save(a, i, x)),

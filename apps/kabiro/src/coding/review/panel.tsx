@@ -222,7 +222,7 @@ export function ReviewPanel(props: {
                         }}
                         stageShell={() => stageShell}
                         onSubmitFeedback={(text, capture) =>
-                          review.createFeedback({ body: text, kind: "thread", capture })
+                          review.createFeedback({ body: text, capture })
                         }
                         onFocusFeedback={(item) => void focusFeedback(item)}
                         onError={review.action.setError}
@@ -287,7 +287,7 @@ export function ReviewPanel(props: {
                       if (
                         text &&
                         !review.action.busy() &&
-                        (await review.createFeedback({ body: text, kind: "thread" }))
+                        (await review.createFeedback({ body: text }))
                       )
                         setBody("");
                     }}

@@ -23,7 +23,6 @@ const activeTicketWhere = (projectID: string, ticketID: string, expectedVersion:
     eq(ticket.version, expectedVersion),
     isNull(ticket.epicId),
     isNull(ticket.trashedAt),
-    isNull(ticket.convertedToEpicId),
     query`${ticket.state} <> 'cancelled'`,
   );
 
@@ -38,7 +37,6 @@ async function resolveOrigin(
   const [origin] = await tx
     .select({
       version: ticket.version,
-      converted: ticket.convertedToEpicId,
       state: ticket.state,
       branchName: ticket.branchName,
       deliveryState: ticket.deliveryState,
@@ -50,7 +48,6 @@ async function resolveOrigin(
     !base.success ||
     base.data.id !== ticketID ||
     !origin ||
-    origin.converted ||
     origin.state === "cancelled" ||
     origin.version !== base.data.version
   )
@@ -211,7 +208,7 @@ export function createEpicConfirmation(database: ReturnType<typeof createDatabas
         const [converted] = await tx
           .update(ticket)
           .set({
-            convertedToEpicId: epicID,
+            trashedAt: new Date(),
             version: query<number>`${ticket.version}+1`,
             updatedAt: query<Date>`now()`,
           })

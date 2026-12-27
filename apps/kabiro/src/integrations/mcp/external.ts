@@ -275,7 +275,6 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
           projectID: d.ticket.projectId,
         },
         requirement: d.requirement,
-        technicalDesign: d.technicalDesign,
         changes:
           develop && life
             ? [

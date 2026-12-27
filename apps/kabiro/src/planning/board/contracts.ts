@@ -70,9 +70,7 @@ export interface PlanningTicket {
   updatedAt: number;
   epicId: string | null;
   trashedAt: number | null;
-  convertedToEpicId: string | null;
   responsibleUserId: string | null;
-  requirementApprovedBy: string | null;
   requirementApprovedAt: number | null;
 }
 

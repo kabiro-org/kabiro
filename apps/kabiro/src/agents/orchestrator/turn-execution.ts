@@ -8,12 +8,9 @@ import {
   type ResponseLocale,
   responseLocaleInput,
 } from "#domain/conversation";
-import { modelProvider } from "#domain/models";
-import { type TechnicalPlanningBase, technicalPlanningBaseInput } from "#domain/requirement";
 import { mcpSourceTools } from "../../integrations/mcp/api";
 import { createAttachmentTools } from "../../planning/attachments/api";
 import type { codeReadInput } from "../../planning/knowledge/contracts";
-import { readPreviousTechnicalDesign } from "../../planning/technical-design/api";
 import { canDevelopIn } from "../../platform/access/authority";
 import { recordedModelUsage } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
@@ -24,7 +21,6 @@ import {
   readConversationEntries,
 } from "../conversations/api";
 import { installationPlanningConnection } from "../models/api";
-import type { ResolvedModelConnection } from "../models/inference-contracts";
 import { generateProjectResponse } from "./adapter";
 import { readResearch, searchResearch } from "./research-service";
 import { createKabiroTools } from "./tools";
@@ -33,7 +29,6 @@ import {
   classifyExecutionFailure,
   filterVisibleEntries,
   type LiveTurnState,
-  type PlanningKind,
   type ProjectResponseObserver,
   type ProjectTurn,
   type ProjectTurnCommand,
@@ -45,32 +40,13 @@ import {
 export const canAdvanceInterviewRound = (question: InterviewQuestion, answer: InterviewAnswer) =>
   question.type === "free-text" || !answer.customText;
 
-export function resolvePlanningKind(
+export const isRequirementsInterview = (
   command: ProjectTurnCommand,
   sourceEntry: ConversationEntry | undefined,
-): PlanningKind {
-  if (command.kind === "project-message") {
-    if (command.intent === "technical-planning" || sourceEntry?.payload["technicalBase"])
-      return "technical";
-    return command.intent === "requirements-interview" ? "interview" : "general";
-  }
-  const kind = sourceEntry?.payload["planningKind"];
-  return kind === "technical" || kind === "interview" ? kind : "general";
-}
-
-export function resolveEnvTechnicalConnection(modelId: string): ResolvedModelConnection {
-  const [buildModel, planningModel, apiKey] = [
-    process.env["KABIRO_AGENT_MODEL_ID"]?.trim(),
-    process.env["KABIRO_PROJECT_AGENT_MODEL"]?.trim(),
-    process.env["KABIRO_MODEL_API_KEY"]?.trim(),
-  ];
-  if (buildModel && apiKey && (modelId === buildModel || modelId !== planningModel)) {
-    const baseURL = process.env["KABIRO_MODEL_BASE_URL"]?.trim();
-    const provider = modelProvider.parse(process.env["KABIRO_MODEL_PROVIDER"]?.trim() || "openai");
-    return { provider, ...(baseURL && { baseURL: baseURL.replace(/\/$/, "") }), apiKey };
-  }
-  return installationPlanningConnection();
-}
+): boolean =>
+  command.kind === "project-message"
+    ? command.intent === "requirements-interview"
+    : sourceEntry?.payload["intent"] === "requirements-interview";
 
 export function resolveResponseLocale(
   command: ProjectTurnCommand,
@@ -91,11 +67,10 @@ async function assembleTurnTools(ctx: {
   owner: ProjectTurn;
   signal: AbortSignal;
   state: TurnObservationState;
-  technicalPlanning: TechnicalPlanningBase | undefined;
   canDevelop: boolean;
   requirementsInterview: boolean;
 }) {
-  const { deps, owner, signal, state, technicalPlanning, canDevelop, requirementsInterview } = ctx;
+  const { deps, owner, signal, state, canDevelop, requirementsInterview } = ctx;
   const { database, knowledge } = deps;
   const { command } = owner;
   const authorize = async () => signal.throwIfAborted();
@@ -171,21 +146,11 @@ async function assembleTurnTools(ctx: {
           code: {
             projectID: command.projectId,
             paths: async (query: string) => {
-              const res = await knowledge.codePaths(
-                command.projectId,
-                query,
-                command.createdBy,
-                technicalPlanning?.sourceCommit,
-              );
+              const res = await knowledge.codePaths(command.projectId, query, command.createdBy);
               state.codeRead = true;
               return res;
             },
             read: async (value: z.infer<typeof codeReadInput>) => {
-              if (technicalPlanning && value.commitSha !== technicalPlanning.sourceCommit)
-                throw new CommandError(
-                  "conflict",
-                  "Read the source pinned to this Technical Planning task.",
-                );
               const res = await knowledge.code(command.projectId, value, command.createdBy);
               state.codeRead = true;
               state.observedSources.add(`code:${value.commitSha}:${value.path}`);
@@ -219,10 +184,10 @@ async function tryAdvanceInterviewRound(
     return false;
   await deps.database.db.transaction(async (tx) => {
     const current = await readConversation(tx, command.conversationId);
-    if (!current || current.version !== owner.authority.conversationVersion)
+    if (!current || current.mode !== owner.authority.mode)
       throw new CommandError("conflict", "Interview changed");
     const carry = Object.fromEntries(
-      (["visibility", "planningKind", "technicalBase"] as const).flatMap((k) =>
+      (["visibility", "intent"] as const).flatMap((k) =>
         question.payload[k] !== undefined ? [[k, question.payload[k]]] : [],
       ),
     );
@@ -270,19 +235,10 @@ async function prepareTurnExecutionContext(
   const sourceEntry = isAnswer
     ? history.find((e) => e.id === command.questionEntryId)
     : history.find((e) => e.payload["commandId"] === command.commandId);
-  const planningKind = resolvePlanningKind(command, sourceEntry);
-  const technicalPlanning =
-    planningKind === "technical" && sourceEntry?.payload["technicalBase"]
-      ? technicalPlanningBaseInput.parse(sourceEntry.payload["technicalBase"])
-      : undefined;
-  const [[resolvedConnection, loadedSkills], previousTechnicalDesign] = await Promise.all([
-    prefetched
-      ? Promise.resolve(prefetched)
-      : Promise.all([resolveConn(), skills.load(authority.skillRevisionIds)]),
-    technicalPlanning && command.ticketId
-      ? readPreviousTechnicalDesign(database, command.ticketId)
-      : Promise.resolve(undefined),
-  ]);
+  const requirementsInterview = isRequirementsInterview(command, sourceEntry);
+  const [resolvedConnection, loadedSkills] = prefetched
+    ? prefetched
+    : await Promise.all([resolveConn(), skills.load(authority.skillRevisionIds)]);
   live.skills = loadedSkills.map((s) => ({
     id: s.id,
     name: s.content.name,
@@ -292,15 +248,9 @@ async function prepareTurnExecutionContext(
   return {
     canDevelop,
     history,
-    connection:
-      resolvedConnection ??
-      (technicalPlanning
-        ? resolveEnvTechnicalConnection(authority.modelId)
-        : installationPlanningConnection()),
+    connection: resolvedConnection ?? installationPlanningConnection(),
     loadedSkills,
-    planningKind,
-    technicalPlanning,
-    previousTechnicalDesign,
+    requirementsInterview,
   };
 }
 
@@ -348,8 +298,8 @@ export async function executeProjectTurn(
     observedSources,
   };
 
-  live.isDeveloperRestricted = () => Boolean(prepared.technicalPlanning || state.codeRead);
-  const requirementsInterview = prepared.planningKind === "interview";
+  live.isDeveloperRestricted = () => state.codeRead;
+  const { requirementsInterview } = prepared;
   let output: Awaited<ReturnType<typeof generateProjectResponse>>;
   try {
     const assembled = await assembleTurnTools({
@@ -357,7 +307,6 @@ export async function executeProjectTurn(
       owner,
       signal: abort.signal,
       state,
-      technicalPlanning: prepared.technicalPlanning,
       canDevelop: prepared.canDevelop,
       requirementsInterview,
     });
@@ -371,10 +320,6 @@ export async function executeProjectTurn(
         command.ticketId === null && (command.kind !== "project-message" || !command.intent),
       requirementsInterview,
       fastInterviewQuestions: requirementsInterview && command.kind === "project-message",
-      ...(prepared.technicalPlanning && { technicalPlanning: prepared.technicalPlanning }),
-      ...(prepared.previousTechnicalDesign && {
-        previousTechnicalDesign: prepared.previousTechnicalDesign,
-      }),
       ...(responseLocale && { responseLocale }),
       mode: authority.mode,
       modelId: authority.modelId,
@@ -382,6 +327,8 @@ export async function executeProjectTurn(
       cacheAffinity: `project:${command.projectId}:conv:${command.conversationId}`,
       prompt: input.body,
       inputEntryId: input.id,
+      projectContext: owner.context.project,
+      ...(owner.context.ticket && { ticketContext: owner.context.ticket }),
       history: prepared.history,
       signal: abort.signal,
       progress: (val) => {
@@ -410,14 +357,8 @@ export async function executeProjectTurn(
     throw classified.errorToThrow;
   }
 
-  await publishProjectOutput(
-    deps,
-    owner,
-    live,
-    output,
-    state,
-    prepared.planningKind,
-    input.payload,
-    prepared.technicalPlanning,
-  );
+  const ticketBase = owner.context.ticket
+    ? { id: owner.context.ticket.id, version: owner.context.ticket.version }
+    : null;
+  await publishProjectOutput(deps, owner, live, output, state, requirementsInterview, ticketBase);
 }

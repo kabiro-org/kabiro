@@ -25,7 +25,6 @@ export type ConversationRow = {
   title: string;
   settledAt: Date | null;
   mode: ConversationMode;
-  version: number;
 };
 
 export type Citation = z.infer<typeof sourceCitationInput>;
@@ -49,7 +48,6 @@ const conversationFields = {
   title: ticketConversation.title,
   settledAt: ticketConversation.settledAt,
   mode: ticketConversation.mode,
-  version: ticketConversation.version,
 };
 const entryFields = {
   id: conversationEntry.id,
@@ -129,11 +127,7 @@ export async function ensureConversationIn(
       })
       .from(ticket)
       .where(
-        and(
-          eq(ticket.id, ticketID),
-          eq(ticket.projectId, projectID),
-          isNull(ticket.convertedToEpicId),
-        ),
+        and(eq(ticket.id, ticketID), eq(ticket.projectId, projectID), isNull(ticket.trashedAt)),
       );
     if (!row) throw new CommandError("not-found", "Ticket not found");
     hasImplementation = Boolean(row.branchName || row.deliveryState);
@@ -247,7 +241,6 @@ export async function appendConversationEntry(
       actor: entry.actor,
       mode: entry.mode,
       body: entry.body,
-      visibility: devOnly ? "developer" : "all",
       payload: entry.payload,
       citations: entry.citations,
       inReplyToEntryId: entry.inReplyToEntryId,
@@ -409,19 +402,10 @@ export const readConversation = async (
 export async function readConversationEntries(
   database: Database,
   conversationID: string,
-  options?: { readonly stripContext?: boolean; readonly limit?: number },
+  options?: { readonly limit?: number },
 ): Promise<ConversationEntry[]> {
-  const payloadExpr = options?.stripContext
-    ? sql<
-        typeof conversationEntry.$inferSelect.payload
-      >`${conversationEntry.payload} - 'projectContext' - 'ticketContext'`
-    : sql<typeof conversationEntry.$inferSelect.payload>`CASE
-        WHEN ${conversationEntry.ordinal} = (SELECT MAX(e.ordinal) FROM kabiro.conversation_entry e WHERE e.conversation_id = ${conversationID})
-        THEN ${conversationEntry.payload}
-        ELSE ${conversationEntry.payload} - 'projectContext' - 'ticketContext'
-      END`;
   const rows = await database.db
-    .select({ ...entryFields, payload: payloadExpr })
+    .select(entryFields)
     .from(conversationEntry)
     .where(eq(conversationEntry.conversationId, conversationID))
     .orderBy(sql`${conversationEntry.ordinal} DESC`)

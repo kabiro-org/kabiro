@@ -1,15 +1,5 @@
-import {
-  and,
-  asc,
-  eq,
-  sql as expression,
-  inArray,
-  isNotNull,
-  isNull,
-  notInArray,
-  or,
-} from "drizzle-orm";
-import { authUser, projectMembership, project as projectTable, usageOperation } from "#db/schema";
+import { and, asc, eq, inArray, isNotNull, isNull, notInArray, or } from "drizzle-orm";
+import { project as projectTable, usageOperation } from "#db/schema";
 import { createModelSettingsController } from "../../agents/models/api";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
@@ -191,25 +181,13 @@ export function createKnowledgeController(
     },
     async reconcile(projectID?: string): Promise<boolean> {
       const db = database.db;
-      const member = db
-        .select({ userId: projectMembership.userId })
-        .from(projectMembership)
-        .where(eq(projectMembership.projectId, projectTable.id))
-        .orderBy(asc(projectMembership.userId))
-        .limit(1);
-      const admin = db
-        .select({ userId: authUser.id })
-        .from(authUser)
-        .where(isNotNull(authUser.administratorSince))
-        .orderBy(asc(authUser.id))
-        .limit(1);
       const projects = await db
         .select({
           id: projectTable.id,
           repositoryUrl: projectTable.repositoryUrl,
           defaultBranch: projectTable.defaultBranch,
           ...knowledgeStateColumns,
-          userId: expression<string | null>`coalesce((${member}),(${admin}))`,
+          userId: projectTable.createdBy,
         })
         .from(projectTable)
         .where(
@@ -221,7 +199,6 @@ export function createKnowledgeController(
         .orderBy(asc(projectTable.id));
       let worked = false;
       await runBounded(projects, 6, async (proj) => {
-        if (!proj.userId) return;
         const state = parseKnowledgeState(proj);
         if (state.generation?.state === "pending" || state.generation?.state === "running") return;
         try {

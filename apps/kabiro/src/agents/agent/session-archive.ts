@@ -2,8 +2,8 @@ import { eq, sql } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { ticket } from "#db/schema";
 import { asRecord } from "../models/inference-contracts";
-import { agentMessageSchema } from "./contracts";
-import { type AgentProjectedMessage, projectMessages } from "./message-projection";
+import { type AgentMessage, agentMessageSchema } from "./contracts";
+import { projectOpenCodeSession } from "./message-projection";
 import type { createOpenCodeClient } from "./opencode-adapter";
 
 type Client = ReturnType<typeof createOpenCodeClient>;
@@ -17,7 +17,7 @@ export type CurrentTranscript = {
 
 const MAX_RETAINED = 100;
 
-export function parseRetainedMessages(raw: unknown): AgentProjectedMessage[] {
+export function parseRetainedMessages(raw: unknown): AgentMessage[] {
   const list = Array.isArray(raw)
     ? raw
     : Array.isArray(asRecord(raw)?.["messages"])
@@ -25,7 +25,7 @@ export function parseRetainedMessages(raw: unknown): AgentProjectedMessage[] {
       : [];
   return list.slice(-MAX_RETAINED).flatMap((item) => {
     const parsed = agentMessageSchema.safeParse(item);
-    return parsed.success ? [parsed.data as AgentProjectedMessage] : [];
+    return parsed.success ? [parsed.data] : [];
   });
 }
 
@@ -49,7 +49,11 @@ export async function listOpenCodeSessionMessages(
   return {
     page,
     checkoutDirectory,
-    messages: projectMessages(page, promptInputs, checkoutDirectory),
+    messages: projectOpenCodeSession(page, {
+      format: "timeline",
+      admittedInputs: promptInputs,
+      checkoutDirectory,
+    }).messages,
   };
 }
 

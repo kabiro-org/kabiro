@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { nonNegInt, safeNonNegInt, trimmed } from "./schema-primitives";
+import { safeNonNegInt, trimmed } from "./schema-primitives";
 
 export const modelIdInput = trimmed(200)
   .regex(/^[\w./:-]+$/)
@@ -61,31 +61,6 @@ export const modelConnectionWrite = z.strictObject({
 });
 export type ModelConnectionWrite = z.output<typeof modelConnectionWrite>;
 
-const nullableLimit = nonNegInt.nullable();
-const modelProbeResult = z.strictObject({
-  status: z.enum([
-    "ready",
-    "invalid-credentials",
-    "model-denied",
-    "rate-limited",
-    "unsupported",
-    "unavailable",
-    "stopped",
-    "timeout",
-    "superseded",
-  ]),
-  modelId: modelIdInput,
-  toolCall: z.boolean(),
-  structuredOutput: z.boolean(),
-  limits: z.strictObject({
-    requests: nullableLimit,
-    tokens: nullableLimit,
-    remainingRequests: nullableLimit,
-    remainingTokens: nullableLimit,
-  }),
-});
-export type ModelProbeResult = z.output<typeof modelProbeResult>;
-
 export type ModelConnectionView = ModelConnectionMetadata & {
   connectionID: string;
   version: number;
@@ -101,26 +76,18 @@ export type ModelRole = (typeof modelRoles)[number];
 export const modelRoleConnectionInput = z
   .strictObject({
     connectionID: z.uuid(),
-    settingsVersion: nonNegInt,
     role: z.enum(modelRoles),
     modelId: modelIdInput,
     reasoningEffort: planningReasoningInput.optional(),
-    confirmInference: z.literal(true),
   })
   .refine(
     (i) => i.role === "planning" || i.reasoningEffort === undefined || i.reasoningEffort !== "low",
     { message: "Coding reasoning must be medium or higher", path: ["reasoningEffort"] },
   );
 
-export const modelRoleConnectionCheck = z.object({
-  state: z.literal("finished"),
-  result: modelProbeResult.nullable(),
-});
-
 export type ModelRoleConnectionView = {
   role: ModelRole;
   active: { connectionID: string; modelId: string } | null;
-  check: z.output<typeof modelRoleConnectionCheck> | null;
 };
 
 const scopedModelOverrideInput = z.strictObject({

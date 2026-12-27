@@ -1,40 +1,7 @@
 import { expect, type Page } from "@playwright/test";
-import type { ModelConnectionView, ModelSettingsView } from "#domain/models";
+import type { ModelSettingsView } from "#domain/models";
 import { chooseSettingsPage } from "../../fixtures/browser-test";
 import { signIn } from "../../fixtures/kabiro-fixture";
-
-const EMPTY_LIMITS = {
-  requests: null,
-  tokens: null,
-  remainingRequests: null,
-  remainingTokens: null,
-};
-
-export const readyRoleCheck = (modelId: string, structuredOutput = true) => ({
-  status: "ready" as const,
-  modelId,
-  toolCall: true,
-  structuredOutput,
-  limits: EMPTY_LIMITS,
-});
-
-export const makeCatalogue = (
-  overrides: {
-    models?: string[];
-    connections?: ModelConnectionView[];
-    roles?: Array<{
-      role: "planning" | "build";
-      active: { connectionID: string; modelId: string } | null;
-      check: null;
-    }>;
-  } = {},
-) => ({
-  providers: [
-    { provider: "openai" as const, label: "OpenAI", models: overrides.models ?? ["example-model"] },
-  ],
-  connections: overrides.connections ?? [],
-  roles: overrides.roles ?? [],
-});
 
 export const makeModelView = (
   overrides: Partial<ModelSettingsView> & {

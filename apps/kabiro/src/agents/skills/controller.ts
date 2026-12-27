@@ -43,7 +43,7 @@ const parseSkillRevisionRow = (
       }
     : skillRevisionInput.parse({ ...row, content: skillContentInput.parse(row.content) });
 
-async function materializeStarterIn(db: DbExecutor, id: string, userId: string) {
+async function materializeStarterIn(db: DbExecutor, id: string) {
   const starter = starterById.get(id);
   if (!starter) return;
   await db
@@ -54,7 +54,6 @@ async function materializeStarterIn(db: DbExecutor, id: string, userId: string) 
       scope: "system",
       latestRevision: 1,
       currentContent: starter.content,
-      currentCreatedBy: userId,
     })
     .onConflictDoNothing();
 }
@@ -132,8 +131,7 @@ export function createSkillController(database: ReturnType<typeof createDatabase
     save: (value: unknown, userId: string) =>
       database.db.transaction(async (db) => {
         const input = skillLibrarySaveInput.parse(value);
-        if (starterById.has(input.libraryId))
-          await materializeStarterIn(db, input.libraryId, userId);
+        if (starterById.has(input.libraryId)) await materializeStarterIn(db, input.libraryId);
         const item = await saveLibraryItemIn(db, "skill", {
           libraryId: input.libraryId,
           scope: input.scope,
@@ -148,7 +146,7 @@ export function createSkillController(database: ReturnType<typeof createDatabase
         const input = skillChoiceInput.parse(value);
         if (projectId && input.projectId !== projectId)
           throw new CommandError("conflict", "Skill choice Project does not match its context");
-        await materializeStarterIn(db, input.libraryId, userId);
+        await materializeStarterIn(db, input.libraryId);
         const view = await viewSkillLibraryIn(db, userId, input.projectId, undefined, true);
         const entry = view.entries.find((item) => item.id === input.libraryId);
         await chooseLibraryItemIn(db, "skill", {

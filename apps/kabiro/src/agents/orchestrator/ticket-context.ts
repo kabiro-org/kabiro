@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { DbExecutor } from "#db/client";
 import { knowledgePage, project as projectModel, ticket, verification } from "#db/schema";
 import { activeRuns } from "../active-runs";
+import { changeOutcomeScope } from "../agent/turn-observation";
 import { shortTicketRef } from "../conversations/api";
 import { ticketRelationshipsIn } from "./research-service";
 
@@ -14,8 +15,6 @@ const ticketContext = z
     description: z.string().max(10000),
     requirement: z.string().max(12000).nullable(),
     requirementApprovedAt: z.string().nullable(),
-    technicalDesign: z.string().max(16000).nullable(),
-    technicalDesignCommit: z.string().nullable(),
     truncated: z.boolean(),
     implementationAdmitted: z.boolean(),
   })
@@ -35,10 +34,8 @@ export async function admittedTicketContext(
       description: expression<string>`left(${ticket.description},10000)`,
       requirement: expression<string | null>`left(${ticket.currentContent},12000)`,
       requirementApprovedAt: ticket.requirementApprovedAt,
-      technicalDesign: expression<string | null>`left(${ticket.technicalDesign},16000)`,
-      technicalDesignCommit: ticket.technicalDesignCommit,
       implementationAdmitted: expression<boolean>`${ticket.branchName} IS NOT NULL OR ${ticket.deliveryState} IS NOT NULL`,
-      truncated: expression<boolean>`length(${ticket.description})>10000 OR COALESCE(length(${ticket.currentContent})>12000,false) OR COALESCE(length(${ticket.technicalDesign})>16000,false)`,
+      truncated: expression<boolean>`length(${ticket.description})>10000 OR COALESCE(length(${ticket.currentContent})>12000,false)`,
     })
     .from(ticket)
     .where(and(eq(ticket.id, ticketID), eq(ticket.projectId, projectID)));
@@ -124,7 +121,6 @@ export async function admittedProjectContext(
         and(
           eq(ticket.projectId, projectID),
           isNull(ticket.trashedAt),
-          isNull(ticket.convertedToEpicId),
           notInArray(ticket.state, ["done", "cancelled"]),
         ),
       )
@@ -134,7 +130,7 @@ export async function admittedProjectContext(
 
   const enriched = activeTickets.map((row) => {
     const run = activeRuns.byTicket(row.ticketId);
-    const outcome = activeRuns.lastOutcome(row.ticketId);
+    const outcome = activeRuns.lastOutcome(changeOutcomeScope(row.ticketId));
     return {
       ...row,
       turnState: run ? ("running" as const) : (outcome?.state ?? null),

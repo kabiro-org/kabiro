@@ -68,9 +68,7 @@ const ticketFields = cols(ticket, [
   "updatedAt",
   "epicId",
   "trashedAt",
-  "convertedToEpicId",
   "responsibleUserId",
-  "requirementApprovedBy",
   "requirementApprovedAt",
 ]);
 const boardTicketFields = {
@@ -126,7 +124,6 @@ const loadTicketMeta = async (tx: DbExecutor, ticketId: string, projectId: strin
     await tx
       .select({
         trashedAt: ticket.trashedAt,
-        convertedToEpicId: ticket.convertedToEpicId,
         branchName: ticket.branchName,
         deliveryState: ticket.deliveryState,
       })
@@ -162,8 +159,6 @@ async function updateTicketMeta(
   if (!updated) {
     const cur = await tx.query.ticket.findFirst({ where: { id: ticketId } });
     if (cur?.trashedAt) throw new CommandError("conflict", "Restore the Ticket before editing");
-    if (cur?.convertedToEpicId)
-      throw new CommandError("conflict", "Open the Epic instead of editing the original intent");
     if (targetState && cur && cur.projectId === projectId && !canPlanTicket(cur.state, targetState))
       throw new CommandError("conflict", "Ticket state is lifecycle-protected");
     throw new CommandError("not-found", "Ticket not found");
@@ -197,13 +192,9 @@ function assertValidDependencyLink(
 ) {
   if (!owner) throw new CommandError("not-found", "Ticket not found");
   if (owner.trashedAt) throw new CommandError("conflict", "Restore the Ticket before editing");
-  if (owner.convertedToEpicId)
-    throw new CommandError("conflict", "Open the Epic instead of editing the original intent");
   if (!target) throw new CommandError("not-found", "Prerequisite Ticket not found");
   if (target.trashedAt)
     throw new CommandError("conflict", "Restore the prerequisite Ticket before linking");
-  if (target.convertedToEpicId)
-    throw new CommandError("conflict", "Link an Epic member instead of the original intent");
   if (owner.branchName !== null || owner.deliveryState !== null)
     throw new CommandError(
       "conflict",
@@ -521,11 +512,6 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
         if (!owner) throw new CommandError("not-found", "Ticket not found");
         if (owner.trashedAt)
           throw new CommandError("conflict", "Restore the Ticket before editing");
-        if (owner.convertedToEpicId)
-          throw new CommandError(
-            "conflict",
-            "Open the Epic instead of editing the original intent",
-          );
         const removed = await tx
           .delete(ticketDependency)
           .where(

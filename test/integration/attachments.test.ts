@@ -245,12 +245,12 @@ test(
         await store.upload(f.userID, inp.id, b);
         return inp;
       };
-      const comment = (kind: "comment" | "thread", body: string) =>
-        review.create(f.changeID, f.userID, { kind, body });
+      const postFeedback = (body: string) =>
+        review.create(f.changeID, f.userID, { kind: "thread", body });
 
       try {
         const current = await up("current.txt", enc("Owned exact evidence"));
-        await comment("comment", `Evidence for ${commit}.\n${attachmentMarkdown(current)}`);
+        await postFeedback(`Evidence for ${commit}.\n${attachmentMarkdown(current)}`);
         const preparedReview = await prepareReviewRun(
           database,
           f.changeID,
@@ -277,7 +277,7 @@ test(
         await sql`UPDATE kabiro.ticket SET delivery_state='ready' WHERE id=${f.ticketID}`;
 
         const img = await up("negative.jpg", jpeg, "image/jpeg");
-        const thread = await comment("thread", `Do NOT copy.\n\n${attachmentMarkdown(img)}`);
+        const thread = await postFeedback(`Do NOT copy.\n\n${attachmentMarkdown(img)}`);
         const fb = [{ id: fixtureValue(thread.feedbackId, "fb") }];
         const corr = await review.dispatch(
           f.changeID,
@@ -311,7 +311,7 @@ test(
           ["a.txt", "b.txt"].map(async (n) => attachmentMarkdown(await up(n, enc("AB")))),
         );
         await withEnv({ KABIRO_ATTACHMENT_MESSAGE_BYTES: "3" }, () =>
-          rejects(comment("thread", `${f1}\n\n${f2}`), 409),
+          rejects(postFeedback(`${f1}\n\n${f2}`), 409),
         );
 
         const recID = uid();

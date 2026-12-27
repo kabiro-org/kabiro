@@ -54,7 +54,7 @@ export function createAttachmentTools(
               mediaType: attachment.mediaType,
               sha256: attachment.sha256,
               pages: query<number>`jsonb_array_length(${attachment.objects})-1`,
-              textCharacters: query<number>`COALESCE(${attachment.textCharacters}, char_length(${attachment.textContent}))`,
+              textCharacters: query<number>`char_length(${attachment.textContent})`,
             })
             .from(attachment)
             .where(

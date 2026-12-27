@@ -19,7 +19,6 @@ export const libraryItem = kabiroSchema.table(
     projectId: uuid("project_id").references(() => project.id),
     latestRevision: bigint("latest_revision", { mode: "number" }).default(0).notNull(),
     currentContent: jsonb("current_content").$type<Record<string, unknown>>(),
-    currentCreatedBy: uuid("current_created_by").references(() => authUser.id),
     connectionState: text("connection_state").$type<
       "authorizing" | "ready" | "reconnect" | "revoked"
     >(),

@@ -5,7 +5,7 @@ import {
   activityNavigation,
   extractOpenCodeTodos,
   navigationMessages,
-  projectMessages,
+  projectOpenCodeSession,
   readableError,
 } from "./message-projection";
 import {
@@ -48,7 +48,10 @@ describe("agent turn classification, projection, path/error invariants & paginat
 
   test("projects tools/todos, gates paths/diffs, redacts errors, and tracks follower", () => {
     const asst = (id: string, content: unknown[]) =>
-      projectMessages({ data: [{ id, type: "assistant", time: { created: 1 }, content }] });
+      projectOpenCodeSession(
+        { data: [{ id, type: "assistant", time: { created: 1 }, content }] },
+        { format: "timeline" },
+      ).messages;
     const diffMsgs = asst("diff", [
       toolPart("edit", {
         status: "completed",
@@ -60,6 +63,46 @@ describe("agent turn classification, projection, path/error invariants & paginat
       JSON.stringify(navigationMessages(diffMsgs, false)).includes("private-diff"),
       JSON.stringify(navigationMessages(diffMsgs, true)).includes("private-diff"),
     ]).toEqual([false, true]);
+    const grouped = projectOpenCodeSession(
+      {
+        data: [
+          {
+            id: "a1",
+            type: "assistant",
+            time: { created: 2 },
+            tokens: { input: 100, output: 20 },
+            content: [
+              { type: "text", text: "Done" },
+              toolPart("edit", {
+                status: "completed",
+                input: { path: "src/app.ts" },
+                metadata: { diff: "+ok" },
+              }),
+            ],
+          },
+          {
+            id: "u1",
+            type: "user",
+            text: "Context files:\n- @a.ts\n\nFix it",
+            time: { created: 1 },
+          },
+        ],
+      },
+      {
+        format: "grouped",
+        stripUserPrefix: (raw) => raw.replace(/^Context files:[\s\S]*?\n\n/, ""),
+      },
+    );
+    expect([
+      grouped.contextTokens,
+      grouped.messages.map((m) => [m.id, m.text, m.tools.length]),
+    ]).toEqual([
+      120,
+      [
+        ["u1", "Fix it", 0],
+        ["a1", "Done", 1],
+      ],
+    ]);
     expect(asst("prev", [{ type: "text", text: "a".repeat(8001) }])[0]).toMatchObject({
       truncated: true,
     });

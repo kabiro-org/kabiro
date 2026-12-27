@@ -12,12 +12,6 @@ import { createChangeEffect } from "../../shared/change-effect";
 type Scenario = VisualReview["scenarios"][number];
 const SPEEDS = [0.75, 1, 1.5, 2] as const;
 export type ReviewPlaybackSpeed = (typeof SPEEDS)[number];
-const STANDARD_UNAVAILABLE = new Set([
-  "QA recording unavailable. App observations and review results are separate.",
-  "Recording interrupted. App observations and QA results are retained separately.",
-  "Recording interrupted. No App actions were repeated.",
-  "Recording interrupted. Review results are separate.",
-]);
 const readyInput = z.object({ documentId: z.uuid(), page: z.string().startsWith("/").max(4096) });
 const selectionInput = z.object({
   type: z.literal("kabiro-review-selection"),
@@ -51,10 +45,7 @@ export function resolveRecordingNotice(r: VisualReview["recording"] | undefined)
   if (r.state === "deleted") return t("workspace.recordingEmptyDeleted");
   if (r.state === "recording" || r.state === "intended")
     return t("workspace.recordingEmptyCapturing");
-  if (r.state === "unavailable")
-    return !r.reason || STANDARD_UNAVAILABLE.has(r.reason)
-      ? t("workspace.recordingEmptyUnavailable")
-      : r.reason;
+  if (r.state === "unavailable") return t("workspace.recordingEmptyUnavailable");
   return undefined;
 }
 

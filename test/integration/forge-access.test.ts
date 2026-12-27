@@ -27,8 +27,8 @@ test(
         const [rev, publicURL] = [sha("a"), "https://git.owned.invalid"];
         await sql`UPDATE kabiro.project SET repository_url=${`${publicURL}/kabiro/repo.git`} WHERE id=${owned.projectID}`;
 
-        // 1. Branch protection protects verification workflow file.
-        const protections: Array<{ protectedFiles?: string | undefined }> = [];
+        // 1. Branch protection protects change branch writers.
+        const protections: Array<{ writers?: readonly string[] | undefined }> = [];
         const access = createForgeAccessReconciliation({
           database,
           owner: "kabiro",
@@ -38,10 +38,8 @@ test(
             },
           },
         });
-        await access.protectMain(owned.projectID, "repo", "main");
-        expect(protections.at(-1)?.protectedFiles).toBe(
-          ".forgejo/workflows/kabiro-verification.yml",
-        );
+        await access.protectChange(owned.changeID, ["kabiro"]);
+        expect(protections.at(-1)?.writers).toEqual(["kabiro"]);
 
         // 2. Declared Project & personal workspace Apps discoverable without compute or Connector.
         await withMockHttpServer(

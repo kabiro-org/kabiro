@@ -328,7 +328,7 @@ export function createSubstrateProvisioner(deps: {
       workerSelector: selected.workerSelector,
       ...(opts.specBranch ? { branch: opts.specBranch } : {}),
       environment: envRow,
-      projectTemplate,
+      projectTemplate: { path: projectTemplate.path, content: projectTemplate.content },
       systemContract: (contract as Record<string, unknown> | null) ?? null,
     };
     const actorName = freshActorName(opts.id);

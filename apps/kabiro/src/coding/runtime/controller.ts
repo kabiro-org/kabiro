@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import {
   and,
   desc,
@@ -103,10 +102,7 @@ function createProjectRepositoryReader(forge: ForgeClient) {
       ]);
       return {
         systemContract,
-        actorTemplate:
-          content === null
-            ? null
-            : { path, content, sha256: createHash("sha256").update(content).digest("hex") },
+        actorTemplate: content === null ? null : { path, content },
       };
     },
     async readContract(repositoryURL: string, revision: string) {

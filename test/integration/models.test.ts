@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import type { ModelProbeResult } from "#domain/models";
 import { runtimeModelToken } from "#domain/runtime";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import { prepareBuildRun } from "../../apps/kabiro/src/agents/agent/prepare-run";
@@ -29,21 +28,13 @@ test(
       const manager = await seedUser(db.client, { name: "Mgr", admin: true });
       const outsider = await seedUser(db.client, { name: "Outsider" });
       const stored = new Map<string, StoredModelConnection>();
-      let status: ModelProbeResult["status"] = "ready";
       let discovered = ["discovered-alpha", "discovered-beta"];
 
-      // 1. Model connections enforce System Manager authority, secret masking, CAS, origin allowlist, and probe gating.
+      // 1. Model connections enforce System Manager authority, secret masking, CAS, origin allowlist, and role binding.
       const ctrl = createModelConnections(
         db,
         createMemorySecrets(stored),
         [],
-        async ({ modelId }) => ({
-          status,
-          modelId,
-          toolCall: status === "ready",
-          structuredOutput: status === "ready",
-          limits: { requests: null, tokens: null, remainingRequests: null, remainingTokens: null },
-        }),
         async () => discovered,
       );
       const settings = createModelSettingsController(db, {
@@ -78,24 +69,28 @@ test(
         }),
       ).rejects.toThrow("modelAllowedOrigins");
 
-      const select = (role: "planning" | "build", modelId: string, settingsVersion: number) =>
+      const select = (role: "planning" | "build", modelId: string) =>
+        ctrl.selectRole(manager, { connectionID, role, modelId }, new AbortController().signal);
+      expect(await select("planning", "fast")).toEqual({
+        role: "planning",
+        active: { connectionID, modelId: "fast" },
+      });
+      expect(await select("build", "sol")).toEqual({
+        role: "build",
+        active: { connectionID, modelId: "sol" },
+      });
+      expect(await settings.get()).toMatchObject({
+        planningModelId: "fast",
+        buildModelId: "sol",
+        source: "administrator",
+      });
+      await expect(
         ctrl.selectRole(
           manager,
-          {
-            settingsVersion,
-            connectionID,
-            role,
-            modelId,
-            confirmInference: true,
-          },
+          { connectionID: uid(), role: "build", modelId: "missing" },
           new AbortController().signal,
-        );
-      expect((await select("planning", "fast", 0)).status).toBe("ready");
-      expect((await select("build", "sol", 1)).status).toBe("ready");
-      const cur = await settings.get();
-      status = "unsupported";
-      await select("build", "bad", cur.version);
-      expect(await settings.get()).toEqual(cur);
+        ),
+      ).rejects.toThrow("not found");
 
       // 2. Scoped project & personal model hierarchy + idempotent Build admission.
       await expect(

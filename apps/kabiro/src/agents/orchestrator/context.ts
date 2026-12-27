@@ -43,6 +43,8 @@ export function buildProjectModelContext(input: {
   prompt: string;
   history: ConversationEntry[];
   inputEntryId?: string;
+  projectContext?: unknown;
+  ticketContext?: unknown;
 }) {
   const ordered = [...input.history].sort((a, b) => a.ordinal - b.ordinal);
   const current = input.inputEntryId
@@ -64,8 +66,8 @@ export function buildProjectModelContext(input: {
   ]);
   const selected = earlier.filter((e) => core.has(e.id));
   const data = {
-    frozenProject: current?.payload["projectContext"] ?? null,
-    frozenTicket: current?.payload["ticketContext"] ?? null,
+    frozenProject: input.projectContext ?? null,
+    frozenTicket: input.ticketContext ?? null,
     ...(current?.payload["contextItems"] ? { frozenContext: current.payload["contextItems"] } : {}),
     conversation: selected.map(projectEntry),
     omittedBackgroundEntries: earlier.length - selected.length,

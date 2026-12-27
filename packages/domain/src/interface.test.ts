@@ -34,7 +34,7 @@ test.each<[BoardIn, ReturnType<typeof I.ticketBoardStage>, string]>([
   expect([I.ticketBoardStage(inp), I.ticketBoardStatus(inp)]).toEqual([stage, label]);
 });
 
-test("epic hierarchy grouping and delivery blocker invariants", () => {
+test("epic hierarchy grouping", () => {
   const ep = [
     { id: "r", title: "R", parentId: null },
     { id: "o", title: "O", parentId: "r" },
@@ -50,11 +50,4 @@ test("epic hierarchy grouping and delivery blocker invariants", () => {
     { kind: "ticket", ticket: nt[2] },
     { kind: "ticket", ticket: nt[3] },
   ]);
-
-  const oth = (id: string, deliveryState?: string) => ({ id, deliveryState });
-  expect([
-    I.deliveryBlocker({ id: "own", deliveryState: "ready" }, [oth("a", "delivering")]),
-    I.deliveryBlocker({ id: "own", deliveryState: "ready" }, [oth("own", "delivering")]),
-    I.deliveryBlocker({ id: "own", deliveryState: "delivered" }, [oth("a", "delivering")]),
-  ]).toEqual([{ ticketId: "a", reason: "in-progress" }, undefined, undefined]);
 });

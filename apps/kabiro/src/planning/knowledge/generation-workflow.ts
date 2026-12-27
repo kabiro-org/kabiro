@@ -21,7 +21,6 @@ import type {
   ResolvedModelConnection,
 } from "../../agents/models/inference-contracts";
 import { createNativeModel } from "../../agents/models/native";
-import { modelProbeFailure } from "../../agents/models/probe";
 import { createModelUsage } from "../../platform/usage/api";
 import { runBounded } from "../../shared/run-bounded";
 import { findReadableCodePaths, readCodePage } from "./code-read";
@@ -50,14 +49,7 @@ export function wikiGenerationFailureCode(
   for (let i = 0, cur = cause; i < 8 && cur && typeof cur === "object"; i++) {
     const rec = cur as Record<string, unknown>;
     if (rec["name"] === "ModelExecutionBoundError") return "auth-or-model";
-    if (rec["name"] === "AI_APICallError" || rec["_tag"] === "AI.Error") {
-      const status =
-        typeof rec["statusCode"] === "number"
-          ? rec["statusCode"]
-          : (rec["reason"] as { http?: { status?: unknown } } | undefined)?.http?.status;
-      if ((typeof status === "number" && status >= 500 && status <= 599) || modelProbeFailure(rec))
-        return "auth-or-model";
-    }
+    if (rec["name"] === "AI_APICallError" || rec["_tag"] === "AI.Error") return "auth-or-model";
     cur = rec["cause"];
   }
   return fallback;
@@ -420,8 +412,6 @@ async function runStageAttempt<T extends z.ZodType>(
       tools: cfg.tools,
       outputSchema: cfg.schema,
       maxSteps: cfg.rounds + 1,
-      maxOutputTokens: cfg.maxOutputTokens,
-      maxInputBytes: rt.maxInputBytes,
       abortSignal: rt.signal,
       onStepFinish: async (step) => {
         rt.stats.modelSteps++;

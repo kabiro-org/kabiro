@@ -1,15 +1,5 @@
 import { sql } from "drizzle-orm";
-import {
-  bigint,
-  boolean,
-  check,
-  index,
-  integer,
-  jsonb,
-  text,
-  timestamp,
-  uuid,
-} from "drizzle-orm/pg-core";
+import { bigint, boolean, check, index, jsonb, text, timestamp, uuid } from "drizzle-orm/pg-core";
 import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
@@ -33,7 +23,6 @@ export const attachment = kabiroSchema.table(
       .$type<"uploading" | "ready" | "failed" | "deleting" | "deleted">()
       .notNull(),
     textContent: text("text_content").default("").notNull(),
-    textCharacters: integer("text_characters"),
     objects: jsonb("objects")
       .$type<{ key: string; sha256: string; bytes: number; mediaType: string; name: string }[]>()
       .default([])

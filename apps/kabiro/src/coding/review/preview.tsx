@@ -213,7 +213,7 @@ export function PreviewReview(props: {
               if (
                 text &&
                 !review.action.busy() &&
-                (await review.createFeedback({ kind: "thread", body: text, capture: capture() }))
+                (await review.createFeedback({ body: text, capture: capture() }))
               ) {
                 setBody("");
                 setCapture(undefined);

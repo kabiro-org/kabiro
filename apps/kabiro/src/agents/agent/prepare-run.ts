@@ -64,11 +64,6 @@ export function buildGoalInstructions(criteria: number) {
   ].join("\n");
 }
 
-const formatTechnicalDesign = (content: string | null, sourceCommit: string | null) =>
-  content
-    ? JSON.stringify({ sourceCommit: sourceCommit ?? null, content: JSON.parse(content) })
-    : null;
-
 function makePreparedRun(
   run: Omit<ActiveRun, "promptId" | "abort" | "startedAt" | "changeId"> & {
     ticketId: string;
@@ -162,8 +157,6 @@ async function loadAuthorizedBuildTicket(
       trashedAt: ticket.trashedAt,
       currentContent: ticket.currentContent,
       requirementApprovedAt: ticket.requirementApprovedAt,
-      technicalDesign: ticket.technicalDesign,
-      technicalDesignCommit: ticket.technicalDesignCommit,
       deliveryState: ticket.deliveryState,
       opencodeSessionId: ticket.opencodeSessionId,
     })
@@ -253,12 +246,10 @@ export async function prepareBuildRunIn(
     ),
   ];
   const isBootstrap = isStart || !existingSession;
-  const td = formatTechnicalDesign(row.technicalDesign, row.technicalDesignCommit);
   const text = (
     isBootstrap || input.kind === "change-repair"
       ? [
           userPrompt,
-          ...(td ? ["Approved technical design:", td] : []),
           PRESERVE_NOTICE,
           ...(isStart ? [] : ["Approved specification:", specification]),
           knowledge,
@@ -329,8 +320,6 @@ export function prepareReviewRun(
         baseSHA: ticket.baseSha,
         deliveryState: ticket.deliveryState,
         specification: ticket.currentContent,
-        technicalDesign: ticket.technicalDesign,
-        technicalDesignCommit: ticket.technicalDesignCommit,
         conversationID: ticketConversation.id,
         commitSHA: verification.commitSha,
         verificationID: verification.id,
@@ -386,7 +375,6 @@ export function prepareReviewRun(
     const parsedPrev = prev?.reviewResult
       ? candidateReviewResultInput.safeParse(prev.reviewResult)
       : null;
-    const td = formatTechnicalDesign(row.technicalDesign, row.technicalDesignCommit);
     const text = [
       candidateReviewInstructions({
         commitSHA: row.commitSHA,
@@ -402,11 +390,6 @@ export function prepareReviewRun(
               commit: prev.commitSha,
               report: parsedPrev.data,
             }),
-          ]
-        : []),
-      ...(td
-        ? [
-            `Approved technical design. Check the implementation and evidence against these commitments as well:\n${td}`,
           ]
         : []),
       buildBrowserInstructions(runID),

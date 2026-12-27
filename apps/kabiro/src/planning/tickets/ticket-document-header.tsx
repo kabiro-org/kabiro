@@ -16,8 +16,6 @@ import type { TicketDraftController } from "./ticket-workspace-draft";
 
 const PROGRESS_BANNER =
   "ticket-progress mt-2 mb-0 min-w-0 border-t border-line-subtle pt-2 text-xs leading-[var(--leading-body)] text-ink-muted [overflow-wrap:anywhere] data-[actionable=true]:text-ink";
-const META_PILL =
-  "ticket-meta-accent inline-flex items-center whitespace-nowrap rounded-pill bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] px-2 py-0.5 text-[11px] font-medium text-ink-muted";
 const RELATED_LINK =
   "ticket-related-link m-0 block min-h-0 bg-transparent text-left text-xs text-ink-muted hover:underline";
 
@@ -179,7 +177,6 @@ export function TicketDocumentHeader(props: {
 }) {
   const s = useDesktopShell();
   const tk = () => props.current.ticket;
-  const change = () => s.presentation.selectedChange();
   const pillClass = () => `${props.compact ? "max-w-[14rem]" : "max-w-full"} text-ink-muted`;
   const relationPills = () => (
     <>
@@ -270,13 +267,6 @@ export function TicketDocumentHeader(props: {
           />
           <div class="ticket-property-pills mt-2 flex min-w-0 flex-wrap items-center gap-1.5 empty:hidden">
             {relationPills()}
-            <Show when={!change() && props.model.status.technicalBadge}>
-              {(b) => (
-                <span class={META_PILL} role={b().live ? "status" : undefined}>
-                  {t(b().labelKey)}
-                </span>
-              )}
-            </Show>
           </div>
         </Show>
         <Show when={props.model.status.recovery}>

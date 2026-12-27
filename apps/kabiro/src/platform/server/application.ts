@@ -46,6 +46,7 @@ import { createSystemTopologyController } from "../../coding/system-topology/con
 import { createEnsureWorkspaceReady } from "../../coding/workspace/compute-access";
 import { createDeveloperIDERuntime } from "../../coding/workspace/developer-ide-runtime";
 import { createPersonalCoding } from "../../coding/workspace/personal-coding";
+import { createPersonalGit } from "../../coding/workspace/personal-git";
 import {
   createWorkspaceSourceController,
   createWorkspaceSourceProtocol,
@@ -206,7 +207,13 @@ async function createKabiroCore() {
       }),
   });
   const userSSHKeys = createUserSSHKeys(database);
-  const developerIDERuntime = createDeveloperIDERuntime(database, runtimeController, runtimeHub);
+  const personalGit = createPersonalGit(database, runtimeHub);
+  const developerIDERuntime = createDeveloperIDERuntime(
+    database,
+    runtimeController,
+    runtimeHub,
+    personalGit,
+  );
   const accessRevocation = createAccessRevocation({
     database,
     revokeRuntime: (uid) => {
@@ -302,8 +309,6 @@ async function createKabiroCore() {
     mcpConnections,
     {
       ...modelOpts,
-      forge: forgeClient,
-      forgeOrigin: { apiURL, publicURL: publicOrigin, owner },
       coordinator: { promptWorker, stopWorker: (cid) => agentController.stop(cid) },
     },
   );
@@ -479,7 +484,7 @@ async function createKabiroCore() {
     attachments: attachmentStore,
     workspaces: {
       sources: workspaceSources,
-      personalCoding: createPersonalCoding(database, runtimeHub, modelSettings),
+      personalCoding: createPersonalCoding(database, runtimeHub, modelSettings, personalGit),
     },
     knowledge: knowledgeController,
   };

@@ -60,8 +60,6 @@ type LoopOptions = {
   toolChoice?: "auto" | "none" | "required";
   outputSchema?: z.ZodType;
   maxSteps: number;
-  maxOutputTokens?: number;
-  maxInputBytes?: number;
   affinity?: string;
   abortSignal: AbortSignal;
   prepareStep?: (args: { stepNumber: number }) => Promise<void> | void;
@@ -141,12 +139,6 @@ export async function runModelLoop(
   options: LoopOptions,
 ): Promise<{ text: string; object: unknown; steps: ModelStepSummary[] }> {
   options.abortSignal.throwIfAborted();
-  if (
-    options.maxInputBytes !== undefined &&
-    Buffer.byteLength(options.system) + Buffer.byteLength(options.prompt ?? "") >
-      options.maxInputBytes
-  )
-    throw new ModelExecutionBoundError("input");
 
   const steps: ModelStepSummary[] = [];
   const state = {
@@ -160,23 +152,17 @@ export async function runModelLoop(
     },
   };
   let mwError: unknown;
-  const middleware =
-    options.prepareStep || options.maxInputBytes !== undefined
-      ? async (req: Request, next: (r: Request) => Promise<Response>) => {
-          try {
-            if (
-              options.maxInputBytes !== undefined &&
-              (await req.clone().arrayBuffer()).byteLength > options.maxInputBytes
-            )
-              throw new ModelExecutionBoundError("input");
-            await options.prepareStep?.({ stepNumber: steps.length + (state.current ? 1 : 0) });
-          } catch (err) {
-            mwError = err;
-            throw err;
-          }
-          return next(req);
+  const middleware = options.prepareStep
+    ? async (req: Request, next: (r: Request) => Promise<Response>) => {
+        try {
+          await options.prepareStep?.({ stepNumber: steps.length + (state.current ? 1 : 0) });
+        } catch (err) {
+          mwError = err;
+          throw err;
         }
-      : undefined;
+        return next(req);
+      }
+    : undefined;
 
   const baseInput = {
     model: options.model,
@@ -184,7 +170,6 @@ export async function runModelLoop(
     messages: [Message.user(options.prompt ?? "")],
     tools: toNativeTools(options.tools),
     ...(options.toolChoice ? { toolChoice: options.toolChoice } : {}),
-    ...(options.maxOutputTokens !== undefined ? { maxTokens: options.maxOutputTokens } : {}),
     ...(options.affinity ? { affinity: options.affinity } : {}),
     until: ({ steps: done }: { steps: readonly unknown[] }) => done.length >= options.maxSteps,
   };

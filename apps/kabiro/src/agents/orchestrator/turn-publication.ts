@@ -1,5 +1,4 @@
 import { and, eq } from "drizzle-orm";
-import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { ticket } from "#db/schema";
 import {
@@ -13,11 +12,9 @@ import {
   type TurnObservation,
 } from "#domain/conversation";
 import type { ModelConnectionReference } from "#domain/models";
-import type { TechnicalPlanningBase, technicalPlanningBaseInput } from "#domain/requirement";
 import type { JsonObject } from "#domain/schema-primitives";
 import type { createMCPConnections } from "../../integrations/mcp/api";
 import type { createKnowledgeController } from "../../planning/knowledge/api";
-import { saveTechnicalDesignIn } from "../../planning/technical-design/api";
 import { CommandError } from "../../shared/command-error";
 import {
   appendConversationEntry,
@@ -48,7 +45,7 @@ export type WorkerCoordinator = {
 export type ProjectKnowledgeTools = Pick<
   ReturnType<typeof createKnowledgeController>,
   "codePaths" | "code"
-> & { headCommit?: (projectID: string, userID: string) => Promise<string> };
+>;
 
 type ProjectCommandBase = {
   commandId: string;
@@ -64,7 +61,6 @@ type ProjectMessageCommand = ProjectCommandBase & {
   text: string;
   contextItems?: readonly ContextItem[] | undefined;
   intent?: PlanningIntent | undefined;
-  sourceCommit?: string | undefined;
 };
 export type ProjectAnswerCommand = ProjectCommandBase & {
   kind: "project-answer";
@@ -76,15 +72,20 @@ export type ProjectTurnRequest =
   | (Omit<ProjectMessageCommand, "conversationId"> & { conversationId?: string | undefined })
   | (Omit<ProjectAnswerCommand, "conversationId"> & { conversationId?: string | undefined });
 
+export type TicketBaseRef = { id: string; version: number };
+
 export type ProjectTurn = {
   id: string;
   command: ProjectTurnCommand;
   authority: {
     mode: "plan";
-    conversationVersion: number;
     modelId: string;
     modelConnection?: ModelConnectionReference | undefined;
     skillRevisionIds: string[];
+  };
+  context: {
+    project: unknown;
+    ticket?: (TicketBaseRef & Record<string, unknown>) | undefined;
   };
 };
 export type LiveTurnState = {
@@ -112,7 +113,6 @@ export const filterVisibleEntries = (history: ConversationEntry[], developer: bo
           e.payload["visibility"] !== "developer" && !e.citations.some((c) => c.source === "code"),
       );
 
-export type PlanningKind = "interview" | "technical" | "general";
 export type TurnObservationState = { codeRead: boolean; observedSources: Set<string> };
 
 async function resolveProposedTicket(
@@ -120,13 +120,9 @@ async function resolveProposedTicket(
   output: Extract<ProjectAgentOutput, { kind: "requirement" }>,
   ticketId: string | null,
   projectId: string,
-  inputPayload: JsonObject | undefined,
+  ticketBase: TicketBaseRef | null,
 ) {
-  if (!ticketId) return output.ticket;
-  const base = z
-    .object({ id: z.uuid(), version: z.number().int().positive() })
-    .safeParse(inputPayload?.["ticketContext"]);
-  if (!base.success || base.data.id !== ticketId) return output.ticket;
+  if (!ticketId || !ticketBase || ticketBase.id !== ticketId) return output.ticket;
   const [req] = await db
     .select({ description: ticket.description })
     .from(ticket)
@@ -134,7 +130,7 @@ async function resolveProposedTicket(
       and(
         eq(ticket.id, ticketId),
         eq(ticket.projectId, projectId),
-        eq(ticket.version, base.data.version),
+        eq(ticket.version, ticketBase.version),
       ),
     );
   return req?.description.trim()
@@ -146,18 +142,13 @@ async function persistProjectOutput(
   db: DbExecutor,
   turn: ProjectTurn,
   output: ProjectAgentOutput,
-  developerOnly = false,
-  technical?: { base: TechnicalPlanningBase },
-  planningKind: PlanningKind = technical ? "technical" : "general",
-  inputPayload?: JsonObject,
+  developerOnly: boolean,
+  requirementsInterview: boolean,
+  ticketBase: TicketBaseRef | null,
 ) {
   const { command, authority } = turn;
   const current = await readConversation(db, command.conversationId);
-  if (
-    !current ||
-    current.mode !== authority.mode ||
-    current.version !== authority.conversationVersion
-  )
+  if (!current || current.mode !== authority.mode)
     throw new CommandError(
       "conflict",
       "The conversation authority changed before the Agent response",
@@ -178,23 +169,11 @@ async function persistProjectOutput(
       inReplyToEntryId: null,
     });
 
-  if (output.kind === "technical-design") {
-    if (!technical || !command.ticketId)
-      throw new Error("Technical designs require an admitted Technical Planning task.");
-    await saveTechnicalDesignIn(db, {
-      ticketID: command.ticketId,
-      userID: command.createdBy,
-      sourceCommit: technical.base.sourceCommit,
-      content: output.design,
-    });
-    return void (await append("agent-message", output.message, { visibility: "developer" }));
-  }
-
   const vis = developerOnly ? { visibility: "developer" } : {};
   if (output.kind === "epic")
     return void (await append("requirement", output.message, {
       epicProposal: output.proposal,
-      base: inputPayload?.["ticketContext"] ?? null,
+      base: ticketBase,
       ...vis,
     }));
 
@@ -203,8 +182,7 @@ async function persistProjectOutput(
     if (!q) throw new Error("An Interview Round needs a question");
     return void (await append("question", q.prompt, {
       ...vis,
-      planningKind,
-      ...(technical && { technicalBase: technical.base }),
+      ...(requirementsInterview && { intent: "requirements-interview" }),
       message: output.message,
       question: q,
       ...(output.kind === "round" && {
@@ -220,13 +198,13 @@ async function persistProjectOutput(
       output,
       current.ticketId,
       command.projectId,
-      inputPayload,
+      ticketBase,
     );
     return void (await append("requirement", output.message, {
       ticketId: current.ticketId,
       ticket: proposed,
       requirement: output.requirement,
-      base: inputPayload?.["ticketContext"] ?? null,
+      base: ticketBase,
       ...vis,
     }));
   }
@@ -317,9 +295,8 @@ export async function publishProjectOutput(
   live: LiveTurnState,
   output: ProjectAgentOutput,
   state: TurnObservationState,
-  planningKind: PlanningKind,
-  inputPayload: JsonObject,
-  technicalPlanning?: z.infer<typeof technicalPlanningBaseInput>,
+  requirementsInterview: boolean,
+  ticketBase: TicketBaseRef | null,
 ) {
   let step = "source validation";
   try {
@@ -328,29 +305,11 @@ export async function publishProjectOutput(
       allowCode: Boolean(deps.knowledge),
       observedSources: state.observedSources,
     });
-    step = "technical source validation";
-    if (
-      output.kind === "technical-design" &&
-      (!technicalPlanning ||
-        !output.citations.some((c) => c.source === "code") ||
-        output.citations.some(
-          (c) => c.source === "code" && c.commitSha !== technicalPlanning.sourceCommit,
-        ))
-    )
-      throw new ProjectAgentOutputError();
     step = "message validation";
     if (!output.message.trim()) throw new ProjectAgentOutputError();
     step = "saving the response";
     await deps.database.db.transaction((tx) =>
-      persistProjectOutput(
-        tx,
-        owner,
-        output,
-        state.codeRead || Boolean(technicalPlanning),
-        technicalPlanning ? { base: technicalPlanning } : undefined,
-        planningKind,
-        inputPayload,
-      ),
+      persistProjectOutput(tx, owner, output, state.codeRead, requirementsInterview, ticketBase),
     );
     live.outcome = { state: "completed", summary: "Project Agent response saved." };
   } catch (cause) {

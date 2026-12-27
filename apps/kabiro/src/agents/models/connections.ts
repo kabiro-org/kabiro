@@ -3,26 +3,21 @@ import type { z } from "zod";
 import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/client";
 import { modelConnection, modelPreference } from "#db/schema";
 import {
-  type CodingReasoning,
   type ModelConnectionMetadata,
   type ModelConnectionReference,
   type ModelConnectionView,
   type ModelConnectionWrite,
-  type ModelProbeResult,
   type ModelProvider,
   type ModelRoleConnectionView,
   modelConnectionWrite,
-  modelRoleConnectionCheck,
   modelRoleConnectionInput,
 } from "#domain/models";
 import { requireSystemManagerIn } from "../../platform/access/authority";
 import { createTypedOpenBaoStore, type OpenBaoOptions } from "../../platform/secrets/openbao";
-import { recordedModelUsage } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { codingReasoningIn, readModelEnv, readRolePreferencesIn } from "./controller";
 import type { ResolvedModelConnection } from "./inference-contracts";
 import { discoverProviderModels, providerCatalogue, validateModelEndpoint } from "./native";
-import { probeModel } from "./probe";
 
 export type StoredModelConnection = Omit<ModelConnectionMetadata, "discoveredModels"> & {
   connectionID: string;
@@ -114,7 +109,6 @@ export function createModelConnections(
   database: ModelsDatabase,
   secrets: ModelSecrets,
   allowedOrigins: readonly string[] = [],
-  probe: typeof probeModel = probeModel,
   discover: typeof discoverProviderModels = discoverProviderModels,
 ) {
   const endpointOrigins = [...new Set(allowedOrigins)];
@@ -138,9 +132,6 @@ export function createModelConnections(
         const byRole = new Map((await readRolePreferencesIn(tx)).map((r) => [r.scopeKey, r]));
         return (["planning", "build"] as const).map((role) => {
           const activeRow = byRole.get(role);
-          const parsedCheck = activeRow?.settings?.["check"]
-            ? modelRoleConnectionCheck.safeParse(activeRow.settings["check"])
-            : null;
           const modelId =
             typeof activeRow?.settings["modelId"] === "string" ? activeRow.settings["modelId"] : "";
           return {
@@ -148,7 +139,6 @@ export function createModelConnections(
             active: activeRow?.connectionID
               ? { connectionID: activeRow.connectionID, modelId }
               : null,
-            check: parsedCheck?.success ? parsedCheck.data : null,
           };
         });
       }),
@@ -156,9 +146,9 @@ export function createModelConnections(
       userID: string,
       value: z.output<typeof modelRoleConnectionInput>,
       signal: AbortSignal,
-    ): Promise<ModelProbeResult> {
+    ): Promise<ModelRoleConnectionView> {
       const input = modelRoleConnectionInput.parse(value);
-      const { reasoningEffort, nextVersion } = await database.db.transaction(async (tx) => {
+      const reasoningEffort = await database.db.transaction(async (tx) => {
         await requireSystemManagerIn(tx, userID);
         const selected = await readConnection(tx, input.connectionID);
         if (!selected) throw new CommandError("not-found", "Model connection not found");
@@ -167,77 +157,44 @@ export function createModelConnections(
             "conflict",
             "Reasoning selection is available for OpenAI models only.",
           );
-        const currentVersion = (await readRolePreferencesIn(tx)).reduce(
-          (max, row) => Math.max(max, row.version),
-          0,
-        );
-        if (currentVersion !== input.settingsVersion)
-          throw new CommandError("conflict", "Model settings changed concurrently. Try again.");
-        return {
-          nextVersion: currentVersion + 1,
-          reasoningEffort:
-            input.role === "build"
-              ? (input.reasoningEffort ?? (await codingReasoningIn(tx)))
-              : (input.reasoningEffort ?? "medium"),
-        };
+        return input.role === "build"
+          ? (input.reasoningEffort ?? (await codingReasoningIn(tx)))
+          : input.reasoningEffort;
       });
       const connection = await resolve(input.connectionID);
-      const [result, discovered] = await Promise.all([
-        probe({
-          connection,
+      const discovered = await discover(connection, signal).catch(() => []);
+      await database.db.transaction(async (tx) => {
+        await requireSystemManagerIn(tx, userID);
+        const roleSettings = {
           modelId: input.modelId,
-          signal,
-          role: input.role,
-          ...(input.role === "build"
-            ? { reasoningEffort: reasoningEffort as CodingReasoning }
-            : {}),
-          usageSink: recordedModelUsage(database, {
-            id: `probe:${crypto.randomUUID()}`,
-            projectID: null,
-            userID,
-            provider: connection.provider ?? "openai",
-            model: input.modelId,
-            purpose: "probe",
-          }),
-        }),
-        discover(connection, signal).catch(() => []),
-      ]);
-      if (result.status === "ready") {
-        await database.db.transaction(async (tx) => {
-          await requireSystemManagerIn(tx, userID);
-          const roleSettings = {
-            modelId: input.modelId,
-            ...(input.role === "build"
-              ? { reasoningEffort }
-              : input.reasoningEffort
-                ? { reasoningEffort: input.reasoningEffort }
-                : {}),
-            ...(discovered.length ? { discoveredModels: [...discovered] } : {}),
-            check: { state: "finished" as const, result },
-          };
-          await tx
-            .insert(modelPreference)
-            .values({
-              scopeType: "role_connection",
-              scopeKey: input.role,
-              version: nextVersion,
+          ...(reasoningEffort ? { reasoningEffort } : {}),
+          ...(discovered.length ? { discoveredModels: [...discovered] } : {}),
+        };
+        await tx
+          .insert(modelPreference)
+          .values({
+            scopeType: "role_connection",
+            scopeKey: input.role,
+            version: 1,
+            connectionId: input.connectionID,
+            settings: roleSettings,
+            updatedBy: userID,
+          })
+          .onConflictDoUpdate({
+            target: [modelPreference.scopeType, modelPreference.scopeKey],
+            set: {
               connectionId: input.connectionID,
               settings: roleSettings,
+              version: expression`${modelPreference.version} + 1`,
               updatedBy: userID,
-            })
-            .onConflictDoUpdate({
-              target: [modelPreference.scopeType, modelPreference.scopeKey],
-              set: {
-                connectionId: input.connectionID,
-                settings: roleSettings,
-                version: nextVersion,
-                updatedBy: userID,
-                updatedAt: expression`now()`,
-              },
-            });
-        });
-      }
-      return result;
+              updatedAt: expression`now()`,
+            },
+          });
+      });
+      return {
+        role: input.role,
+        active: { connectionID: input.connectionID, modelId: input.modelId },
+      };
     },
     reference: (role: "planning" | "build", db: DbExecutor) =>
       readRoleConnectionReference(db, role),

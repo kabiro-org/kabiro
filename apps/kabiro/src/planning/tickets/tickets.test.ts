@@ -38,7 +38,7 @@ const modelOf = (over: Partial<state.DeriveTicketModelInput> = {}) =>
 
 test("ticket model, actions, status, recovery, markdown, stages, and drafts", () => {
   const ids = ["restore", "revision", "deliver", "follow-up", "implement"] as const;
-  let pool: Array<{ id: state.TicketActionId }> = ["epic", "interview", ...ids]
+  let pool: Array<{ id: state.TicketActionId }> = ["interview", ...ids]
     .reverse()
     .map((id) => ({ id: id as state.TicketActionId }));
   for (const id of ids) {
@@ -50,7 +50,7 @@ test("ticket model, actions, status, recovery, markdown, stages, and drafts", ()
     state.canShowReviewFeedback({ change: ch({ headSha: SHA }) }),
     state.canShowReviewFeedback({ change: ch() }),
     state.canShowReviewFeedback({ change: ch(), delivery: { openReviewThreads: 1 } }),
-  ]).toEqual(["epic", true, false, true]);
+  ]).toEqual([undefined, true, false, true]);
 
   for (const [over, exp, canDeliver, primary] of [
     [{}, ["interview", "implement"], false, "implement"],
@@ -104,14 +104,6 @@ test("ticket model, actions, status, recovery, markdown, stages, and drafts", ()
   const html = markdownHTML("Handler[^1] `[^2]` <script>x</script>", true, [
     { reference: 1, label: `src/s.ts · ${SHA.slice(0, 8)}` },
   ]);
-  const td = {
-    context: "S.",
-    proposedChanges: "F.",
-    decisions: ["P"],
-    assumptions: ["S"],
-    risks: ["D"],
-    validation: [{ criterion: 1, check: "t" }],
-  };
   expect([
     modelOf({ editing: true, hasChanges: true }).status.saveFeedback,
     modelOf({ saving: true }).status.saveFeedback,
@@ -122,8 +114,6 @@ test("ticket model, actions, status, recovery, markdown, stages, and drafts", ()
       hasChanges: true,
       title: "T",
     })?.kind,
-    state.validateTechnicalDesignForSave(td).ok,
-    state.validateTechnicalDesignForSave({ ...td, context: "" }).ok,
     html.includes('data-citation="1"'),
     html.includes("<script>"),
     state.isActiveTurnState("running"),
@@ -141,20 +131,7 @@ test("ticket model, actions, status, recovery, markdown, stages, and drafts", ()
       interviewActive: true,
       body: "- Item",
     }),
-  ]).toEqual([
-    "dirty",
-    "saving",
-    "conflict",
-    true,
-    false,
-    true,
-    false,
-    true,
-    true,
-    false,
-    true,
-    false,
-  ]);
+  ]).toEqual(["dirty", "saving", "conflict", true, false, true, true, false, true, false]);
 
   const drafts = new Map();
   createRoot((dispose) => {

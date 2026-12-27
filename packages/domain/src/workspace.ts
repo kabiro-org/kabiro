@@ -70,7 +70,7 @@ export function localAgentPrompt(input: {
     const title = input.ticketTitle?.trim() ? ` ("${input.ticketTitle.trim()}")` : "";
     const ws =
       input.changeID && input.workspaceID
-        ? ` Active Change: ${input.changeID}. Workspace: ${input.workspaceID}. Use delivery({ action: "status" }) and workspace({ action: "ssh" }) or workspace({ action: "takeOver" }) to work directly in the Workspace.`
+        ? ` Active Change: ${input.changeID}. Workspace: ${input.workspaceID}. Use delivery({ action: "status" }) and workspace({ action: "ssh" }) to work directly in the Workspace.`
         : input.workspaceID
           ? ` Workspace: ${input.workspaceID}.`
           : "";
@@ -79,8 +79,8 @@ export function localAgentPrompt(input: {
   if (input.projectID)
     return input.workspaceID
       ? `Use the Kabiro MCP server to inspect project ${input.projectID} (workspace ${input.workspaceID}) via projects({ action: "overview" }), then help me work on this repository.`
-      : `Use the Kabiro MCP server to inspect project ${input.projectID} via projects({ action: "overview" }), then help me plan, build, or deploy.`;
-  return 'Use the Kabiro MCP server via projects({ action: "list" }) to inspect my accessible Kabiro Projects, Tickets, Agents, and Deploy Targets.';
+      : `Use the Kabiro MCP server to inspect project ${input.projectID} via projects({ action: "overview" }), then help me plan, build, or release.`;
+  return 'Use the Kabiro MCP server via projects({ action: "list" }) to inspect my accessible Kabiro Projects, Tickets, Workspaces, and Releases.';
 }
 
 export const workspaceSSHHostAlias = (workspaceID: string) =>

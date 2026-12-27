@@ -1,5 +1,4 @@
 import type { EpicProposal } from "#domain/conversation";
-import type { TechnicalDesignContent } from "#domain/requirement";
 import type { DeliveryView } from "../../coding/delivery/contracts";
 import type { Epic } from "../../planning/projects/contracts";
 import {
@@ -456,16 +455,6 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
         `autosave:${ticketID}`,
       );
       return res.ok ? res.value : undefined;
-    },
-    async saveTechnicalDesign(content: TechnicalDesignContent) {
-      const current = c.detail();
-      if (!current || !c.permissions.canDevelopProject()) return false;
-      const res = await c.mutate(async () => {
-        await rpc.saveTicketTechnicalDesign({ id: current.ticket.id, input: { content } });
-        await reads.refreshTicketDetail(current.ticket.id);
-      });
-      if (!res.ok && c.error()) throw new Error(c.error());
-      return res.ok;
     },
     async confirmEpicWork(entryID: string, proposal: EpicProposal) {
       const projectID = c.selectedProjectID();

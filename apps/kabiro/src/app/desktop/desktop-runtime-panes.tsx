@@ -498,7 +498,6 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
         <LazyDeveloperIDEWorkspace
           projectID={s.selectedProjectID()}
           allowed={s.permissions.canDevelopProject()}
-          preparingSelection={s.windowState.projectMenuOpen()}
           workspaceID={s.panes.ide()?.workspaceID ?? s.personalWorkspaceID()}
           preparationFailure={s.panes.ide()?.preparationFailure}
           onRetrySelection={() => {

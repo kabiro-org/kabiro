@@ -1,7 +1,7 @@
 import { and, desc, eq, exists, gt, inArray } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { DbExecutor } from "#db/client";
-import { conversationEntry, project, ticket, ticketConversation } from "#db/schema";
+import { conversationEntry } from "#db/schema";
 import {
   type ContextItem,
   type InterviewAnswer,
@@ -12,10 +12,6 @@ import {
   type ResponseLocale,
   type TurnObservation,
 } from "#domain/conversation";
-import type { ModelConnectionReference } from "#domain/models";
-import { isCompleteRequirement, technicalPlanningBaseInput } from "#domain/requirement";
-import type { createForgejoClient } from "#forge/forge";
-import { forgeRepositoryFromURL } from "#forge/repository";
 import type { createMCPConnections } from "../../integrations/mcp/api";
 import {
   canDevelopIn,
@@ -89,68 +85,6 @@ export type ProjectObserveInput = ProjectTurnScopeInput & {
   signal: AbortSignal;
 };
 
-async function resolveTechnicalDesignModel(
-  modelSettings: ReturnType<typeof createModelSettingsController>,
-  modelConnections: ReturnType<typeof createModelConnections>,
-  tx: DbExecutor,
-  scope: { projectID: string; userID: string },
-): Promise<{ modelId: string; modelConnection?: ModelConnectionReference }> {
-  const [buildConnection, planningConnection] = await Promise.all([
-    modelConnections.reference("build", tx),
-    modelConnections.reference("planning", tx),
-  ]);
-  const envBuild =
-    !planningConnection &&
-    Boolean(process.env["KABIRO_AGENT_MODEL_ID"]?.trim()) &&
-    Boolean(process.env["KABIRO_MODEL_API_KEY"]?.trim());
-  if (buildConnection || envBuild) {
-    try {
-      const modelId = await modelSettings.resolve("build", tx, scope);
-      return { modelId, ...(buildConnection && { modelConnection: buildConnection }) };
-    } catch (cause) {
-      if (!(cause instanceof CommandError && cause.code === "unavailable")) throw cause;
-    }
-  }
-  const modelId = await modelSettings.resolve("planning", tx, scope);
-  return { modelId, ...(planningConnection && { modelConnection: planningConnection }) };
-}
-
-async function resolveTechnicalPlanningBase(
-  db: DbExecutor,
-  ticketID: string | null,
-  turnID: string,
-  sourceCommit: string | undefined,
-  ticketContext: Awaited<ReturnType<typeof admittedTicketContext>>,
-  requireExistingDesign: boolean,
-) {
-  if (!ticketID) {
-    if (requireExistingDesign) return undefined;
-    throw new Error("Technical Planning Ticket required");
-  }
-  const [scope] = await db
-    .select({
-      approvedAt: ticket.requirementApprovedAt,
-      currentContent: ticket.currentContent,
-      technicalDesign: ticket.technicalDesign,
-    })
-    .from(ticket)
-    .where(eq(ticket.id, ticketID));
-  if (
-    !scope?.currentContent ||
-    !isCompleteRequirement(scope.currentContent) ||
-    ticketContext?.implementationAdmitted ||
-    scope.approvedAt
-  ) {
-    if (requireExistingDesign) return undefined;
-    throw new CommandError(
-      "conflict",
-      "Save complete product requirements before Technical Planning.",
-    );
-  }
-  if (requireExistingDesign && !scope.technicalDesign) return undefined;
-  return technicalPlanningBaseInput.parse({ requestId: turnID, sourceCommit });
-}
-
 async function validateAnswerIn(
   db: DbExecutor,
   conversationID: string,
@@ -202,7 +136,6 @@ async function validateAnswerIn(
     );
   return {
     devOnly,
-    isTechnical: found.payload["planningKind"] === "technical",
     normalized: normalizeInterviewAnswer(
       interviewQuestionInput.parse(found.payload["question"]),
       command.answer,
@@ -215,31 +148,15 @@ async function appendTurnEntryIn(
   current: { id: string; mode: "plan" | "build" },
   turnId: string,
   command: ProjectTurnCommand,
-  ticketContext: Awaited<ReturnType<typeof admittedTicketContext>>,
-  projectContext: Awaited<ReturnType<typeof admittedProjectContext>>,
   answer: Awaited<ReturnType<typeof validateAnswerIn>> | undefined,
 ) {
   const base = { actor: "user" as const, citations: [], createdBy: command.createdBy };
   const commonPayload = {
     commandId: command.commandId,
     turnId,
-    projectContext,
     ...(command.locale && { locale: command.locale }),
-    ...(ticketContext && { ticketContext }),
   };
   if (command.kind === "project-message") {
-    const isTechIntent = command.intent === "technical-planning";
-    const technicalBase =
-      isTechIntent || (command.intent === undefined && command.sourceCommit && command.ticketId)
-        ? await resolveTechnicalPlanningBase(
-            tx,
-            command.ticketId,
-            turnId,
-            command.sourceCommit,
-            ticketContext,
-            !isTechIntent,
-          )
-        : undefined;
     await appendConversationEntry(tx, current.id, {
       ...base,
       kind: "user-message",
@@ -248,15 +165,10 @@ async function appendTurnEntryIn(
       inReplyToEntryId: null,
       payload: {
         ...commonPayload,
-        ...(command.intent && { intent: command.intent }),
+        ...(command.intent === "requirements-interview" && { intent: command.intent }),
         ...(command.contextItems?.length && {
           contextItems: command.contextItems.map((item) => ({ ...item })),
         }),
-        ...(command.sourceCommit && {
-          sourceCommit: command.sourceCommit,
-          visibility: "developer",
-        }),
-        ...(technicalBase && { technicalBase }),
       },
     });
     return;
@@ -297,8 +209,6 @@ export function createProjectAgentController(
     modelConnections?: ReturnType<typeof createModelConnections>;
     modelAllowedOrigins?: readonly string[];
     coordinator?: WorkerCoordinator;
-    forge?: Pick<ReturnType<typeof createForgejoClient>, "getDefaultBranch">;
-    forgeOrigin?: { apiURL: string; owner: string; publicURL?: string };
   },
 ) {
   const modelSettings = deps?.modelSettings ?? createModelSettingsController(database);
@@ -361,46 +271,22 @@ export function createProjectAgentController(
     if (replay) return replay;
 
     const command: ProjectTurnCommand = { ...request, conversationId: current.id };
-    if (
-      command.kind === "project-message" &&
-      (command.intent === "technical-planning" || Boolean(command.sourceCommit))
-    ) {
-      await projectDevelopmentAuthorityIn(tx, command.createdBy, command.projectId);
-      if (!command.ticketId || !command.sourceCommit || current.mode !== "plan")
-        throw new CommandError(
-          "conflict",
-          "Technical Planning needs a selected Ticket and pinned source.",
-        );
-    }
-
     const answer =
       command.kind === "project-answer"
         ? await validateAnswerIn(tx, current.id, command)
         : undefined;
-    const isTechnical =
-      command.kind === "project-message"
-        ? command.intent === "technical-planning" ||
-          (!command.intent && Boolean(command.ticketId && command.sourceCommit))
-        : Boolean(answer?.isTechnical);
     const scope = { projectID: request.projectId, userID: request.createdBy };
-    const [{ modelId, modelConnection }, assignedSkills, ticketContext, projectContext] =
+    const [modelId, modelConnection, assignedSkills, ticketContext, projectContext] =
       await Promise.all([
-        isTechnical
-          ? resolveTechnicalDesignModel(modelSettings, modelConnections, tx, scope)
-          : Promise.all([
-              modelSettings.resolve("planning", tx, scope),
-              modelConnections.reference("planning", tx),
-            ]).then(([modelId, modelConnection]) => ({
-              modelId,
-              ...(modelConnection && { modelConnection }),
-            })),
+        modelSettings.resolve("planning", tx, scope),
+        modelConnections.reference("planning", tx),
         skills.resolveAssignment("planning", tx, scope),
         admittedTicketContext(tx, command.projectId, command.ticketId),
         admittedProjectContext(tx, command.projectId, command.ticketId),
       ]);
 
     const turnId = crypto.randomUUID();
-    await appendTurnEntryIn(tx, current, turnId, command, ticketContext, projectContext, answer);
+    await appendTurnEntryIn(tx, current, turnId, command, answer);
     return {
       replayed: false,
       turn: {
@@ -408,10 +294,13 @@ export function createProjectAgentController(
         command,
         authority: {
           mode: "plan",
-          conversationVersion: current.version,
           ...(modelConnection && { modelConnection }),
           modelId,
           skillRevisionIds: assignedSkills.revisionIds,
+        },
+        context: {
+          project: projectContext,
+          ...(ticketContext && { ticket: ticketContext }),
         },
       },
     };
@@ -424,7 +313,7 @@ export function createProjectAgentController(
     if (!current) return null;
     const [developer, history] = await Promise.all([
       canDevelopIn(database.db, userID, current.projectId),
-      readConversationEntries(database, current.id, { stripContext: true }),
+      readConversationEntries(database, current.id),
     ]);
     const live = activeRuns.byConversation(current.id);
     const meta = live ? turnMeta.get(live.id) : undefined;
@@ -442,7 +331,6 @@ export function createProjectAgentController(
       : activeRuns.lastOutcome(current.id);
     return {
       ...current,
-      version: Number(current.version),
       ticketId: current.ticketId ?? undefined,
       title: current.title || undefined,
       settledAt: current.settledAt ? current.settledAt.toISOString() : null,
@@ -476,8 +364,7 @@ export function createProjectAgentController(
       throw new CommandError("conflict", "Another turn is already active for this conversation");
     const live: LiveTurnState = {
       listeners: new Set(),
-      isDeveloperRestricted: () =>
-        turn.command.kind === "project-message" && turn.command.intent === "technical-planning",
+      isDeveloperRestricted: () => false,
       skills: [],
     };
     turnMeta.set(turn.id, live);
@@ -559,72 +446,6 @@ export function createProjectAgentController(
     return { root, run };
   }
 
-  async function resolveProjectHeadCommit(projectID: string, userID: string): Promise<string> {
-    if (knowledge?.headCommit) return knowledge.headCommit(projectID, userID);
-    if (deps?.forge) {
-      const [row] = await database.db
-        .select({ repositoryUrl: project.repositoryUrl, defaultBranch: project.defaultBranch })
-        .from(project)
-        .where(eq(project.id, projectID));
-      if (!row) throw new CommandError("not-found", "Project not found");
-      let repository: ReturnType<typeof forgeRepositoryFromURL> | undefined;
-      try {
-        repository = forgeRepositoryFromURL(
-          row.repositoryUrl,
-          () =>
-            new CommandError(
-              "forbidden",
-              "Project source must belong to the configured Kabiro Forgejo.",
-            ),
-        );
-      } catch (cause) {
-        if (!knowledge || "documents" in knowledge) throw cause;
-      }
-      if (repository) {
-        const branch = await deps.forge.getDefaultBranch(repository);
-        if (branch.name !== row.defaultBranch)
-          throw new Error("Project default branch does not match Forge");
-        return branch.headSha;
-      }
-    }
-    if (!knowledge) throw new CommandError("unavailable", "Project code research is unavailable.");
-    return (await knowledge.codePaths(projectID, "", userID)).commitSha;
-  }
-
-  async function resolveMessageSourceCommit(input: ProjectMessageInput) {
-    const { projectId, ticketId, userId, intent } = input;
-    if (intent === "technical-planning") {
-      await projectDevelopmentAuthorityIn(database.db, userId, projectId);
-      if (!knowledge)
-        throw new CommandError("unavailable", "Project code research is unavailable.");
-      return resolveProjectHeadCommit(projectId, userId);
-    }
-    if (
-      intent !== undefined ||
-      !ticketId ||
-      !knowledge ||
-      !(await canDevelopIn(database.db, userId, projectId))
-    )
-      return undefined;
-    const [row] = await database.db
-      .select({
-        currentContent: ticket.currentContent,
-        approvedAt: ticket.requirementApprovedAt,
-        technicalDesign: ticket.technicalDesign,
-        mode: ticketConversation.mode,
-      })
-      .from(ticket)
-      .leftJoin(ticketConversation, eq(ticketConversation.ticketId, ticket.id))
-      .where(eq(ticket.id, ticketId))
-      .limit(1);
-    return row?.currentContent &&
-      !row.approvedAt &&
-      (!row.mode || row.mode === "plan") &&
-      row.technicalDesign
-      ? resolveProjectHeadCommit(projectId, userId)
-      : undefined;
-  }
-
   const requireConversation = (value: ConversationView | null): ConversationView => {
     if (!value)
       throw new CommandError(
@@ -661,32 +482,6 @@ export function createProjectAgentController(
       })();
       return closing;
     },
-    admitTechnicalIn: (
-      tx: DbExecutor,
-      input: {
-        commandID?: string;
-        projectID: string;
-        ticketID: string;
-        userID: string;
-        sourceCommit: string;
-      },
-    ) =>
-      recordTurnIn(tx, {
-        kind: "project-message",
-        commandId: input.commandID ?? crypto.randomUUID(),
-        projectId: input.projectID,
-        ticketId: input.ticketID,
-        createdBy: input.userID,
-        intent: "technical-planning",
-        sourceCommit: input.sourceCommit,
-        text: "Prepare the technical design for the confirmed product specification.",
-      }),
-    dispatchTurn(turn: ProjectTurn) {
-      if (closed || activeRuns.byCommand(turn.command.commandId)) return;
-      try {
-        void startTurnRun(turn);
-      } catch {}
-    },
     confirmEpic: createEpicConfirmation(database),
     async get(
       projectID: string,
@@ -705,9 +500,6 @@ export function createProjectAgentController(
     settleSession: (projectID: string, conversationID: string, userID: string, settled: boolean) =>
       settleConversation(database, projectID, conversationID, userID, settled),
     async message(input: ProjectMessageInput) {
-      const sourceCommit = activeRuns.byCommand(input.commandId)
-        ? undefined
-        : await resolveMessageSourceCommit(input);
       return admitRespondAndView(
         {
           kind: "project-message",
@@ -720,7 +512,6 @@ export function createProjectAgentController(
           text: input.text,
           ...(input.contextItems?.length && { contextItems: input.contextItems }),
           ...(input.intent && { intent: input.intent }),
-          ...(sourceCommit && { sourceCommit }),
           ...(input.locale && { locale: input.locale }),
         },
         input.userId,

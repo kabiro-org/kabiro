@@ -1,5 +1,4 @@
 import { and, asc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
-import type { z } from "zod";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/client";
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
@@ -12,39 +11,24 @@ import {
   isCompleteRequirement,
   requirementContentInput,
   requirementFormattingKey,
-  type saveTechnicalDesignInput,
   type TicketDocumentInput,
-  technicalDesignContentInput,
 } from "#domain/requirement";
 import type { createAgentController } from "../../agents/agent/api";
 import type { createDeliveryController } from "../../coding/delivery/controller";
-import {
-  projectAccessIn,
-  projectAuthorityIn,
-  projectDevelopmentAuthorityIn,
-} from "../../platform/access/authority";
+import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { requirementContent } from "../projects/contracts";
-import { saveTechnicalDesignIn, technicalPlanningOutstandingIn } from "../technical-design/api";
-import type { TechnicalDesignView, TicketDetail, TicketDocumentSave } from "./contracts";
+import type { TicketDetail, TicketDocumentSave } from "./contracts";
 import type { createTicketTrashController } from "./trash";
 
 const isoOpt = (v: Date | string | null | undefined): string | undefined =>
   v == null ? undefined : v instanceof Date ? v.toISOString() : v;
 
 export const liveTicketIn = (projectId: string) =>
-  and(
-    eq(ticketTable.projectId, projectId),
-    isNull(ticketTable.trashedAt),
-    isNull(ticketTable.convertedToEpicId),
-  );
+  and(eq(ticketTable.projectId, projectId), isNull(ticketTable.trashedAt));
 
 export const liveTicketById = (ticketId: string) =>
-  and(
-    eq(ticketTable.id, ticketId),
-    isNull(ticketTable.trashedAt),
-    isNull(ticketTable.convertedToEpicId),
-  );
+  and(eq(ticketTable.id, ticketId), isNull(ticketTable.trashedAt));
 
 export const notifyTicketIn = (
   target: DbExecutor,
@@ -88,19 +72,6 @@ export async function requireDeliveredPrerequisites(
       "conflict",
       `Prerequisites must be delivered before implementation: ${blockers.map((b) => b.title).join(", ")}`,
     );
-}
-
-function parseTechnicalDesign(
-  raw: string | null,
-  sourceCommit: string | null,
-): TechnicalDesignView | null {
-  if (!raw) return null;
-  try {
-    const parsed = technicalDesignContentInput.safeParse(JSON.parse(raw));
-    return parsed.success ? { content: parsed.data, sourceCommit } : null;
-  } catch {
-    return null;
-  }
 }
 
 async function persistTicketDocumentIn(
@@ -150,7 +121,6 @@ async function persistTicketDocumentIn(
       title: input.title,
       description: input.description,
       ...(canonical !== null && unlocked ? { currentContent: canonical } : {}),
-      ...(unlocked && contentChanged ? { technicalDesign: null, technicalDesignCommit: null } : {}),
       state: complete
         ? sql`CASE WHEN ${inArray(ticketTable.state, ["inbox", "backlog"])} THEN 'ready'::text ELSE ${ticketTable.state} END`
         : ticketTable.state,
@@ -184,12 +154,9 @@ export function createTicketService(options: {
           projectId: ticketTable.projectId,
           epicId: ticketTable.epicId,
           sourceTicketId: ticketTable.sourceTicketId,
-          convertedToEpicId: ticketTable.convertedToEpicId,
           title: ticketTable.title,
           description: ticketTable.description,
           currentContent: ticketTable.currentContent,
-          technicalDesign: ticketTable.technicalDesign,
-          technicalDesignCommit: ticketTable.technicalDesignCommit,
           state: ticketTable.state,
           version: ticketTable.version,
           updatedAt: ticketTable.updatedAt,
@@ -200,7 +167,7 @@ export function createTicketService(options: {
         .where(eq(ticketTable.id, ticketID));
       if (!saved) throw new CommandError("not-found", "Ticket not found");
 
-      const developer = (await projectAccessIn(db, userID, saved.projectId)).develop;
+      await projectAuthorityIn(db, userID, saved.projectId);
       const [[origin], followUps] = await Promise.all([
         saved.sourceTicketId
           ? db
@@ -214,15 +181,11 @@ export function createTicketService(options: {
           .where(eq(ticketTable.sourceTicketId, ticketID)),
       ]);
 
-      const technicalDesign = developer
-        ? parseTechnicalDesign(saved.technicalDesign, saved.technicalDesignCommit)
-        : null;
       return {
         ticket: {
           id: saved.id,
           projectId: saved.projectId,
           epicId: saved.epicId ?? null,
-          convertedToEpicId: saved.convertedToEpicId ?? null,
           title: saved.title,
           description: saved.description,
           currentContent: saved.currentContent,
@@ -233,22 +196,10 @@ export function createTicketService(options: {
           requirementApprovedAt: isoOpt(saved.requirementApprovedAt),
         },
         requirement: requirementContent(saved.currentContent) ?? null,
-        technicalDesign,
-        technicalDesignPresent: Boolean(saved.technicalDesign),
-        technicalPlanningRunning: technicalPlanningOutstandingIn(ticketID),
         origin: origin ?? null,
         followUps,
       };
     },
-
-    saveTechnicalDesign: (
-      userID: string,
-      ticketID: string,
-      input: z.output<typeof saveTechnicalDesignInput>,
-    ) =>
-      db.transaction((tx) =>
-        saveTechnicalDesignIn(tx, { ticketID, userID, content: input.content }),
-      ),
 
     async save(
       userID: string,

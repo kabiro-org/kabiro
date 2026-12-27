@@ -33,7 +33,6 @@ export const ticketConversation = kabiroSchema.table(
     title: text("title").default("").notNull(),
     settledAt: timestamp("settled_at", { withTimezone: true }),
     mode: text("mode").$type<ConversationMode>().default("plan").notNull(),
-    version: bigint("version", { mode: "number" }).default(1).notNull(),
     createdBy: uuid("created_by")
       .notNull()
       .references(() => authUser.id),
@@ -62,7 +61,6 @@ export const conversationEntry = kabiroSchema.table(
     actor: text("actor").$type<ConversationActor>().notNull(),
     mode: text("mode").$type<ConversationMode>().notNull(),
     body: text("body").notNull(),
-    visibility: text("visibility").$type<"all" | "developer">().default("all").notNull(),
     payload: jsonb("payload").$type<JsonObject>().default({}).notNull(),
     citations: jsonb("citations").$type<SourceCitation[]>().default([]).notNull(),
     inReplyToEntryId: uuid("in_reply_to_entry_id"),

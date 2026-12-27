@@ -176,7 +176,6 @@ export function TicketSecondaryActions(props: {
 
   const tk = () => props.current.ticket;
   const change = () => s.presentation.selectedChange();
-  const converted = () => Boolean(tk().convertedToEpicId);
   const trashed = () => Boolean(tk().trashedAt);
   const candidates = () => s.board.dependencyCandidates(tk().id);
   const admitted = () => Boolean(change());
@@ -226,7 +225,7 @@ export function TicketSecondaryActions(props: {
     setPicker(kind);
   };
   const gitURL = () =>
-    s.permissions.canDevelopProject() && !converted()
+    s.permissions.canDevelopProject()
       ? forgejoSsoURL(sourceReviewURL(s.delivery()?.pullRequestUrl) ?? s.delivery()?.pullRequestUrl)
       : undefined;
 
@@ -281,23 +280,21 @@ export function TicketSecondaryActions(props: {
               </MenuItem>
             )}
           </For>
-          <Show when={!converted()}>
+          <ActionItem
+            value="epic"
+            icon="epic"
+            label={t("tickets.assignToEpicMenu")}
+            disabled={s.pending() || trashed()}
+            onSelect={() => openPicker("epic")}
+          />
+          <Show when={!admitted() && !trashed() && candidates().length > 0}>
             <ActionItem
-              value="epic"
-              icon="epic"
-              label={t("tickets.assignToEpicMenu")}
-              disabled={s.pending() || trashed()}
-              onSelect={() => openPicker("epic")}
+              value="dependency"
+              icon="link"
+              label={t("tickets.addDependencyMenu")}
+              disabled={s.pending()}
+              onSelect={() => openPicker("dependency")}
             />
-            <Show when={!admitted() && !trashed() && candidates().length > 0}>
-              <ActionItem
-                value="dependency"
-                icon="link"
-                label={t("tickets.addDependencyMenu")}
-                disabled={s.pending()}
-                onSelect={() => openPicker("dependency")}
-              />
-            </Show>
           </Show>
           <Show when={props.requestDetails}>
             <Collapsible class="min-w-0">
@@ -310,7 +307,7 @@ export function TicketSecondaryActions(props: {
               </CollapsiblePanel>
             </Collapsible>
           </Show>
-          <Show when={!converted() && change()?.failure}>
+          <Show when={change()?.failure}>
             <Collapsible class="min-w-0">
               <CollapsibleTrigger class={DISCLOSURE}>
                 <Icon name="info" />
@@ -323,7 +320,7 @@ export function TicketSecondaryActions(props: {
               </CollapsiblePanel>
             </Collapsible>
           </Show>
-          <Show when={s.permissions.canDevelopProject() && !trashed() && !converted()}>
+          <Show when={s.permissions.canDevelopProject() && !trashed()}>
             <ActionItem
               value="local-agent"
               icon="agent"
@@ -348,7 +345,7 @@ export function TicketSecondaryActions(props: {
               </a>
             )}
           </Show>
-          <Show when={!converted() && !trashed()}>
+          <Show when={!trashed()}>
             <MenuSeparator />
             <ActionItem
               value="trash"

@@ -142,12 +142,3 @@ export function ticketBoardStage(input: TicketBoardInput): BoardStage | "history
 
 export const ticketBoardStatus = (input: TicketBoardInput): string =>
   BOARD_STATUS_LABELS[ticketBoardStatusCode(input)];
-
-export function deliveryBlocker(
-  own: { id: string; deliveryState?: string | null | undefined },
-  changes: readonly { id: string; deliveryState?: string | null | undefined }[],
-): { ticketId: string; reason: "in-progress" } | undefined {
-  if (own.deliveryState === "delivered") return undefined;
-  const blocking = changes.find((c) => c.id !== own.id && c.deliveryState === "delivering");
-  return blocking ? { ticketId: blocking.id, reason: "in-progress" } : undefined;
-}

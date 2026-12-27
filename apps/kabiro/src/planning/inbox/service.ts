@@ -107,10 +107,7 @@ export function createInboxService(database: ReturnType<typeof createDatabase>) 
           and(
             eq(inboxItem.userId, userID),
             inArray(inboxItem.projectId, projectIDs),
-            or(
-              isNull(inboxItem.ticketId),
-              and(isNull(ticket.trashedAt), isNull(ticket.convertedToEpicId)),
-            ),
+            or(isNull(inboxItem.ticketId), isNull(ticket.trashedAt)),
             or(
               eq(inboxItem.needsAction, false),
               isNull(ticket.state),

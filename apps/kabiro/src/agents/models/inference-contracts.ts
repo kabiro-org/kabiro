@@ -1,4 +1,4 @@
-import type { CodingReasoning, ModelProvider } from "#domain/models";
+import type { ModelProvider } from "#domain/models";
 import { asRecord } from "#domain/schema-primitives";
 import type { UsageCounters } from "#domain/usage";
 
@@ -26,13 +26,4 @@ export type ModelUsageSink = {
     occurredAt: string;
   }): Promise<void>;
   settle(outcome: ModelUsageOutcome): Promise<void>;
-};
-
-export type ModelProbeInput = {
-  connection: ResolvedModelConnection;
-  modelId: string;
-  signal: AbortSignal;
-  role?: "planning" | "build";
-  usageSink?: ModelUsageSink;
-  reasoningEffort?: CodingReasoning;
 };

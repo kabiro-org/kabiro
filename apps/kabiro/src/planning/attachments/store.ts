@@ -38,7 +38,6 @@ const metaFields = {
   sha256: attachment.sha256,
   state: attachment.state,
   failure: attachment.failure,
-  textCharacters: attachment.textCharacters,
   objects: attachment.objects,
 };
 
@@ -324,7 +323,6 @@ export function createAttachmentStore(
             state: "ready",
             objects: storedManifest,
             textContent: converted.text,
-            textCharacters: converted.text.length,
           })
           .where(uploadingWhere(id))
           .returning({ id: attachment.id });
@@ -395,7 +393,7 @@ export function createAttachmentStore(
         );
       const preview = asset.objects[page + 1];
       if (page > 0 && !preview) throw new CommandError("not-found", "Attachment page not found");
-      if (offset > (asset.textCharacters ?? asset.text.length) || offset > asset.text.length)
+      if (offset > asset.text.length)
         throw new CommandError("invalid", "Attachment offset exceeds text length");
       const image = preview && offset === 0 ? await objects.read(preview.key) : undefined;
       const { slice, nextOffset } = sliceUtf16Safe(asset.text, offset);
@@ -453,7 +451,6 @@ export function createAttachmentStore(
           .set({
             state: "deleted",
             textContent: "",
-            textCharacters: 0,
             deletedAt: expression`now()`,
           })
           .where(and(eq(attachment.id, c.id), eq(attachment.state, "deleting")));

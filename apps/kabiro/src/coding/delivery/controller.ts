@@ -80,12 +80,11 @@ const loadTicketRow = (db: DbExecutor, ticketID: string) =>
       projectID: T.projectId,
       state: T.state,
       currentContent: T.currentContent,
-      technicalDesign: T.technicalDesign,
       requirementApprovedAt: T.requirementApprovedAt,
       branchName: T.branchName,
       baseSha: T.baseSha,
       deliveryState: T.deliveryState,
-      trashed: query<boolean>`${isNotNull(T.trashedAt)} OR ${isNotNull(T.convertedToEpicId)}`,
+      trashed: query<boolean>`(${T.trashedAt} IS NOT NULL)`,
       repositoryURL: project.repositoryUrl,
       defaultBranch: project.defaultBranch,
       workspaceId: workspace.id,
@@ -108,21 +107,16 @@ async function readCommissionableTicket(db: DbExecutor, ticketID: string) {
 async function admitTicketImplementationIn(
   tx: DbExecutor,
   ticketID: string,
-  userID: string,
   meta: { repositoryURL: string; defaultBranch: string },
   defaultBranch: { name: string; headSha: string } | undefined,
 ) {
   const locked = await readCommissionableTicket(tx, ticketID);
   if (!locked.currentContent || !isCompleteRequirement(locked.currentContent))
     throw new CommandError("conflict", "Finish the current specification before implementing.");
-  if (locked.technicalDesign != null)
-    await projectDevelopmentAuthorityIn(tx, userID, locked.projectID);
   const activeRun = activeRuns.byTicket(ticketID);
   if (activeRun && activeRun.changeId === null)
     throw new CommandError("conflict", "Wait for the Requirements response before implementing.");
-  const approve = locked.requirementApprovedAt
-    ? {}
-    : { requirementApprovedBy: userID, requirementApprovedAt: query`now()` };
+  const approve = locked.requirementApprovedAt ? {} : { requirementApprovedAt: query`now()` };
   if (!isActiveImpl(locked)) {
     if (
       !defaultBranch ||
@@ -175,7 +169,6 @@ async function admitTicketImplementationIn(
     .update(ticketConversation)
     .set({
       mode: "build",
-      version: query`${ticketConversation.version} + 1`,
       updatedAt: query`now()`,
     })
     .where(and(eq(ticketConversation.ticketId, ticketID), ne(ticketConversation.mode, "build")));
@@ -285,7 +278,7 @@ export function createDeliveryController(
     let rollback: (() => void) | undefined;
     try {
       return await db.transaction(async (tx) => {
-        await admitTicketImplementationIn(tx, ticketID, userID, meta, defaultBranch);
+        await admitTicketImplementationIn(tx, ticketID, meta, defaultBranch);
         const admitted = (await impl.admitBuild(tx, ticketID)) as
           | { commit?: () => void; rollback?: () => void }
           | undefined;

@@ -17,8 +17,7 @@ import {
 } from "./context";
 import {
   canAdvanceInterviewRound,
-  resolveEnvTechnicalConnection,
-  resolvePlanningKind,
+  isRequirementsInterview,
   resolveResponseLocale,
 } from "./turn-execution";
 
@@ -76,9 +75,13 @@ describe("orchestrator citations, context bounds, schemas, and resolution", () =
         prompt: withContext.body,
         history: [pinned, withContext],
         inputEntryId: withContext.id,
+        projectContext: { project: { name: "Demo" } },
       }).json,
     );
-    expect(projected.frozenContext).toEqual([{ kind: "service", id: "api", label: "API Gateway" }]);
+    expect([projected.frozenContext, projected.frozenProject]).toEqual([
+      [{ kind: "service", id: "api", label: "API Gateway" }],
+      { project: { name: "Demo" } },
+    ]);
     expect(() =>
       buildProjectModelContext({
         prompt: "Continue",
@@ -138,34 +141,19 @@ describe("orchestrator citations, context bounds, schemas, and resolution", () =
       answer: { selectedOptionIds: ["a"], customText: "" },
     };
     expect([
-      resolvePlanningKind(msg, undefined),
-      resolvePlanningKind({ ...msg, intent: "requirements-interview" }, undefined),
-      resolvePlanningKind(
+      isRequirementsInterview(msg, undefined),
+      isRequirementsInterview({ ...msg, intent: "requirements-interview" }, undefined),
+      isRequirementsInterview(
         ans,
-        mkEntry(1, { kind: "question", payload: { planningKind: "technical" } }),
+        mkEntry(1, { kind: "question", payload: { intent: "requirements-interview" } }),
       ),
       canAdvanceInterviewRound(
         { ...choiceQ, allowCustom: true },
         { selectedOptionIds: [], customText: "Other" },
       ),
       resolveResponseLocale(msg, [mkEntry(1, { payload: { locale: "de" } })]),
-    ]).toEqual(["general", "interview", "technical", false, "de"]);
+    ]).toEqual([false, true, true, false, "de"]);
 
-    await withEnv(
-      {
-        KABIRO_AGENT_MODEL_ID: "gpt-6.1-sol",
-        KABIRO_PROJECT_AGENT_MODEL: "gpt-6-luna",
-        KABIRO_MODEL_API_KEY: "ck",
-        KABIRO_PLANNING_MODEL_PROVIDER: "anthropic",
-        KABIRO_PLANNING_MODEL_API_KEY: "pk",
-      },
-      () => {
-        expect([
-          resolveEnvTechnicalConnection("gpt-6.1-sol").apiKey,
-          resolveEnvTechnicalConnection("gpt-6-luna").provider,
-        ]).toEqual(["ck", "anthropic"]);
-      },
-    );
     await withEnv(
       { KABIRO_MODEL_API_KEY: undefined, KABIRO_PLANNING_MODEL_API_KEY: undefined },
       () => expect(installationPlanningConnection).toThrow("not configured"),

@@ -110,15 +110,6 @@ export function createRuntimeAccess(
       });
     },
     get,
-    findOwner(ownerToken: string, attemptID: string, channel: "app" | "ide") {
-      const t = now();
-      for (const [k, g] of [...map]) {
-        if (g.expires <= t) drop(k);
-        else if (g.ownerToken === ownerToken && g.attemptID === attemptID && g.channel === channel)
-          return k;
-      }
-      return undefined;
-    },
     async authorize(
       request: Request,
       attemptID: string,

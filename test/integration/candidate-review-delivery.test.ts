@@ -331,8 +331,8 @@ describe("Candidate review, visual review, integration, delivery & verification 
             merged,
             retired,
             stagingRefreshed,
-            (await ctl.get(f.changeID))?.promotionState,
-          ]).toEqual([true, true, true, "succeeded"]);
+            (await ctl.getLifecycle(f.changeID))?.deliveryState,
+          ]).toEqual([true, true, true, "delivered"]);
         } finally {
           await ctl.close();
         }

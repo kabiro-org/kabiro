@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { hasUnique, posInt, sha1Hex, trimmed, trimmedOpt } from "./schema-primitives";
+import { hasUnique, posInt, trimmed, trimmedOpt } from "./schema-primitives";
 
 export const requirementContentInput = z.strictObject({
   summary: trimmed(10_000),
@@ -74,54 +74,6 @@ export function canonicalRequirementContent(input: RequirementContent) {
     nonGoals: c.nonGoals,
     summary: c.summary,
   });
-}
-
-const shortList = (desc: string) => z.array(trimmed(2_000)).max(20).describe(desc);
-export const technicalDesignContentInput = z.strictObject({
-  context: trimmed(12_000).describe(
-    "2–4 concise bullets citing exact verified file paths and symbols.",
-  ),
-  proposedChanges: trimmed(12_000).describe(
-    "Scannable file-by-file change plan scaled to the change's complexity (1–2 sentences per file for localized work).",
-  ),
-  decisions: shortList("0–3 real, non-obvious trade-offs only when alternatives exist; prefer []."),
-  assumptions: shortList("0–3 non-obvious preconditions; prefer [] over obvious statements."),
-  risks: shortList(
-    "0–3 concrete failure-mode, migration, or security risks; prefer [] over platitudes.",
-  ),
-  validation: z
-    .array(
-      z.strictObject({
-        criterion: z.int().min(1).max(100),
-        check: trimmed(2_000).describe(
-          "One short line or exact executable check for this criterion.",
-        ),
-      }),
-    )
-    .min(1)
-    .max(100),
-});
-export type TechnicalDesignContent = z.infer<typeof technicalDesignContentInput>;
-
-export const technicalPlanningBaseInput = z.strictObject({
-  requestId: z.uuid().optional(),
-  sourceCommit: sha1Hex,
-});
-export type TechnicalPlanningBase = z.infer<typeof technicalPlanningBaseInput>;
-export const saveTechnicalDesignInput = z.strictObject({
-  content: technicalDesignContentInput,
-});
-
-export function validateTechnicalDesignCoverage(
-  content: TechnicalDesignContent,
-  acceptanceCriteria: readonly string[],
-) {
-  const covered = new Set(content.validation.map((i) => i.criterion));
-  if (
-    content.validation.some((i) => i.criterion > acceptanceCriteria.length) ||
-    acceptanceCriteria.some((_, idx) => !covered.has(idx + 1))
-  )
-    throw new Error("Map every acceptance criterion to a concrete validation step.");
 }
 
 const ACCEPTANCE_HEADING =

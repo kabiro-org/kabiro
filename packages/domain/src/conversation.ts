@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { CodingReasoning } from "./models";
-import { requirementContentInput, technicalDesignContentInput } from "./requirement";
+import { requirementContentInput } from "./requirement";
 import {
   buildToolCatalogue,
   gitCommitSha,
@@ -200,12 +200,6 @@ export const projectAgentOutput = z.discriminatedUnion("kind", [
     requirement: requirementContentInput,
   }),
   outputVariant("epic", { message: trimmed(2_000), proposal: epicProposalInput }),
-  outputVariant("technical-design", {
-    message: trimmed(12_000).describe(
-      "A concise human explanation. Put the complete technical design in design, without repeating it here.",
-    ),
-    design: technicalDesignContentInput,
-  }),
 ]);
 export type ProjectAgentOutput = z.infer<typeof projectAgentOutput>;
 
@@ -441,7 +435,6 @@ export type ConversationView = {
   title?: string | undefined;
   settledAt?: string | null | undefined;
   mode: ConversationMode;
-  version: number;
   entries: ConversationEntry[];
   turn?: TurnObservation | undefined;
 };

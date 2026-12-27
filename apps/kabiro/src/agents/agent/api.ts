@@ -1,8 +1,10 @@
 export type { createAgentController } from "./controller";
-export { projectOpenCodeSessionPage } from "./message-projection";
+export { projectOpenCodeSession } from "./message-projection";
 export {
+  createActivityWake,
   createAttemptOpenCodeClient,
   createOpenCodeClient,
+  createOpenCodeEvents,
   ensureOpenCodeSession as ensureNativeOpenCodeSession,
   readOpenCodeWorkspace,
 } from "./opencode-adapter";

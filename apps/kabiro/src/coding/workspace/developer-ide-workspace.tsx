@@ -276,7 +276,6 @@ function EmptyIDEState(props: {
 type DeveloperIDEProps = {
   projectID: string | undefined;
   allowed: boolean;
-  preparingSelection?: boolean;
   workspaceID: string | undefined;
   preparationFailure?: string | undefined;
   onRetrySelection?: (() => void) | undefined;

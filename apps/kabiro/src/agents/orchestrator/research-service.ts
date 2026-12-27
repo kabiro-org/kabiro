@@ -52,7 +52,6 @@ const activeTicketWhere = (projectID: string, source?: Source) =>
     eq(ticket.projectId, projectID),
     ne(ticket.state, "cancelled"),
     isNull(ticket.trashedAt),
-    isNull(ticket.convertedToEpicId),
     source ? sql<boolean>`${source}='ticket'` : undefined,
   );
 
@@ -98,9 +97,7 @@ export const ticketRelationshipsIn = (
               eq(ticketDependency.prerequisiteId, ticketID),
             ),
             isNull(ticket.trashedAt),
-            ...(excludeCancelled
-              ? [ne(ticket.state, "cancelled"), isNull(ticket.convertedToEpicId)]
-              : []),
+            ...(excludeCancelled ? [ne(ticket.state, "cancelled")] : []),
           ),
         ),
     )

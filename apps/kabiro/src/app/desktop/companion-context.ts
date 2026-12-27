@@ -170,7 +170,7 @@ export function buildProjectMentionCatalog(shell: DesktopShellContextValue): Con
   const items: ContextItem[] = [
     ...shell.board
       .ticketList()
-      .filter((tk) => !tk.trashedAt && !tk.convertedToEpicId)
+      .filter((tk) => !tk.trashedAt)
       .map(
         (tk): ContextItem => ({
           kind: "ticket",

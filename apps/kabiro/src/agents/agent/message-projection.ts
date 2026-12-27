@@ -1,10 +1,11 @@
+import type { PersonalCodingMessage, PersonalCodingTool } from "../../coding/workspace/contracts";
 import {
   plainErrorMessage,
   plainFailureMessage,
   unreachableMessage,
 } from "../../shared/command-error";
 import { asRecord } from "../models/inference-contracts";
-import type { AgentTodoItem } from "./contracts";
+import type { AgentMessage, AgentTodoItem } from "./contracts";
 
 export function truncateUtf8(text: string, maxBytes: number, notice: string) {
   const bytes = Buffer.from(text);
@@ -21,6 +22,12 @@ const capTrimmed = (raw: unknown, max = 6_000): string | undefined => {
   if (typeof raw !== "string") return undefined;
   const t = raw.trim();
   return !t ? undefined : t.length <= max ? t : `${t.slice(0, max)}\n…`;
+};
+
+const asStr = (v: unknown) => (typeof v === "string" ? v : undefined);
+const objStr = (v: unknown, k: string) => {
+  const s = asRecord(v)?.[k];
+  return typeof s === "string" && s.trim() ? s.trim() : null;
 };
 
 export function readableError(value: unknown, context?: "tool" | "browser") {
@@ -50,42 +57,8 @@ export function readableError(value: unknown, context?: "tool" | "browser") {
   return plain;
 }
 
-type ActivityNavigation = { path: string; diff?: string; truncated?: boolean };
-type ActivityStatus = "pending" | "streaming" | "running" | "completed" | "error";
-
-export type AgentProjectedMessage = {
-  id: string;
-  role: "user" | "assistant" | "tool";
-  text: string;
-  at: number;
-  truncated?: boolean;
-  activity?: {
-    name: string;
-    status: ActivityStatus;
-    detail?: string;
-    truncated?: boolean;
-    navigation?: ActivityNavigation;
-  };
-};
-
-type ProjectedOpenCodeTool = {
-  name: string;
-  status: string;
-  title?: string;
-  filePath?: string;
-  output?: string;
-  diff?: string;
-  error?: string;
-};
-
-type ProjectedOpenCodeMessage = {
-  id: string;
-  role: "user" | "assistant";
-  text: string;
-  reasoning?: string;
-  tools: ProjectedOpenCodeTool[];
-  createdAt?: number;
-};
+type ActivityNavigation = NonNullable<NonNullable<AgentMessage["activity"]>["navigation"]>;
+type ActivityStatus = NonNullable<AgentMessage["activity"]>["status"];
 
 type RawOpenCodeMessage = {
   id: string;
@@ -103,7 +76,7 @@ type RawOpenCodeMessage = {
   command?: string;
 };
 
-type ExtractedTool = {
+type CanonicalTool = {
   id?: string;
   name: string;
   status: string;
@@ -135,15 +108,10 @@ const TODO_STATUS: Record<string, AgentTodoItem["status"]> = {
   canceled: "cancelled",
   skipped: "cancelled",
 };
-const asStr = (v: unknown) => (typeof v === "string" ? v : undefined);
 const isTodoTool = (n: string) =>
   /(?:^|_)(?:todowrite|todo_write|update_plan)$/.test(n.toLowerCase());
-const objStr = (v: unknown, k: string) => {
-  const s = asRecord(v)?.[k];
-  return typeof s === "string" && s.trim() ? s.trim() : null;
-};
 
-function extractTool(part: Record<string, unknown>): ExtractedTool | null {
+function extractTool(part: Record<string, unknown>): CanonicalTool | null {
   const name = asStr(part["name"]) ?? asStr(part["tool"]);
   if (!name) return null;
   const st = asRecord(part["state"]);
@@ -192,13 +160,14 @@ function usageTotal(raw: unknown): number {
   );
 }
 
-function extractContent(item: RawOpenCodeMessage) {
-  const role = item.type ?? item.role;
-  if (role !== "user" && role !== "assistant") return null;
+function extractCanonical(item: RawOpenCodeMessage) {
+  const rawRole = item.type ?? item.role;
+  if (rawRole !== "user" && rawRole !== "assistant") return null;
+  const role: "user" | "assistant" = rawRole;
   const textParts = role === "user" && item.text?.trim() ? [item.text] : [];
   const reasoningParts: string[] = [];
-  const tools: ExtractedTool[] = [];
-  const blocks: Array<{ type: "text"; text: string } | { type: "tool"; tool: ExtractedTool }> = [];
+  const tools: CanonicalTool[] = [];
+  const blocks: Array<{ type: "text"; text: string } | { type: "tool"; tool: CanonicalTool }> = [];
   const parts = item.content ?? item.parts ?? [];
   for (const part of parts) {
     if (part["type"] === "text" && typeof part["text"] === "string") {
@@ -215,9 +184,9 @@ function extractContent(item: RawOpenCodeMessage) {
     }
   }
   const rec = item as Record<string, unknown>;
-  const topTokens = usageTotal(rec["tokens"]) || usageTotal(rec["usage"]);
   const tokens =
-    topTokens ||
+    usageTotal(rec["tokens"]) ||
+    usageTotal(rec["usage"]) ||
     parts.reduce(
       (acc, p) =>
         p["type"] === "step-finish"
@@ -269,7 +238,7 @@ export function activityNavigation(
   };
 }
 
-export const navigationMessages = (messages: AgentProjectedMessage[], allowed: boolean) =>
+export const navigationMessages = (messages: AgentMessage[], allowed: boolean): AgentMessage[] =>
   allowed
     ? messages
     : messages.map((m) => {
@@ -310,7 +279,7 @@ export function extractOpenCodeTodos(page: unknown): AgentTodoItem[] {
   const assistantTools = readOpenCodePageMessages(page)
     .flatMap((entry, index) => {
       const raw = asRecord(entry) as RawOpenCodeMessage | null;
-      const ex = raw ? extractContent(raw) : null;
+      const ex = raw ? extractCanonical(raw) : null;
       return ex?.role === "assistant"
         ? [{ created: raw?.time?.created ?? 0, index, tools: ex.tools }]
         : [];
@@ -343,7 +312,7 @@ function toolSummary(name: string, input: unknown) {
   return name.replaceAll("_", " ");
 }
 
-const makeToolMsg = (
+const makeToolActivity = (
   id: string,
   name: string,
   status: ActivityStatus,
@@ -351,7 +320,7 @@ const makeToolMsg = (
   at: number,
   detail?: { text: string; truncated: boolean } | null,
   navigation?: ActivityNavigation,
-): AgentProjectedMessage => ({
+): AgentMessage => ({
   id,
   role: "tool",
   text: bounded(summary, 500),
@@ -365,12 +334,12 @@ const makeToolMsg = (
   },
 });
 
-function projectToolPart(
+function toTimelineTool(
   messageID: string,
-  tool: ExtractedTool,
+  tool: CanonicalTool,
   ordinal: number,
   checkoutDirectory?: string,
-): AgentProjectedMessage[] {
+): AgentMessage[] {
   if (
     !tool.hasState ||
     tool.createdAt === undefined ||
@@ -392,7 +361,7 @@ function projectToolPart(
       ? { text: bounded(errText, 1_000), truncated: errText.length > 1_000 }
       : null;
   return [
-    makeToolMsg(
+    makeToolActivity(
       `${messageID}:tool:${tool.id ?? ordinal}`,
       browserAction ? "browser" : tool.name,
       status,
@@ -406,11 +375,25 @@ function projectToolPart(
   ];
 }
 
-function projectSingle(
+function toGroupedTool(tool: CanonicalTool): PersonalCodingTool {
+  const out = capTrimmed(tool.contentText || tool.output);
+  const diff = capTrimmed(tool.diff);
+  const errStr = capTrimmed(asStr(tool.error) ?? asStr(asRecord(tool.error)?.["message"]), 1_000);
+  return {
+    name: tool.name,
+    status: tool.status,
+    ...(tool.filePath ? { title: tool.filePath, filePath: tool.filePath } : {}),
+    ...(out ? { output: out } : {}),
+    ...(diff ? { diff } : {}),
+    ...(errStr ? { error: errStr } : {}),
+  };
+}
+
+function projectTimelineItem(
   item: RawOpenCodeMessage,
   admittedInputs?: ReadonlyMap<string, string | null>,
   checkoutDirectory?: string,
-): AgentProjectedMessage[] {
+): AgentMessage[] {
   const created = item.time?.created;
   if (typeof item.id !== "string" || typeof created !== "number") return [];
   if (item.type === "shell" && item.command) {
@@ -422,7 +405,7 @@ function projectSingle(
           : "error";
     const detail = item.output?.output?.trim();
     return [
-      makeToolMsg(
+      makeToolActivity(
         item.id,
         "shell",
         status,
@@ -432,7 +415,7 @@ function projectSingle(
       ),
     ];
   }
-  const ex = extractContent(item);
+  const ex = extractCanonical(item);
   if (!ex) return [];
   if (ex.role === "user") {
     if (typeof item.text !== "string") return [];
@@ -447,7 +430,7 @@ function projectSingle(
     ];
   }
   let [textOrd, toolOrd] = [0, 0];
-  return ex.blocks.flatMap<AgentProjectedMessage>((b) =>
+  return ex.blocks.flatMap<AgentMessage>((b) =>
     b.type === "text"
       ? b.text.trim()
         ? [
@@ -460,53 +443,30 @@ function projectSingle(
             },
           ]
         : []
-      : projectToolPart(item.id, b.tool, toolOrd++, checkoutDirectory),
+      : toTimelineTool(item.id, b.tool, toolOrd++, checkoutDirectory),
   );
 }
 
-export const projectMessages = (
-  messages: unknown,
-  admittedInputs?: ReadonlyMap<string, string | null>,
-  checkoutDirectory?: string,
-): AgentProjectedMessage[] =>
-  readOpenCodePageMessages(messages)
-    .filter((v): v is RawOpenCodeMessage => Boolean(v && typeof v === "object"))
-    .slice(0, 100)
-    .reverse()
-    .flatMap((m) => projectSingle(m, admittedInputs, checkoutDirectory));
-
-function projectOpenCodeMessage(
+function projectGroupedItem(
   item: RawOpenCodeMessage,
-  options?: { stripUserPrefix?: (raw: string) => string },
-): { msg: ProjectedOpenCodeMessage; tokens: number } | null {
-  const ex = extractContent(item);
+  stripUserPrefix?: (raw: string) => string,
+): { msg: PersonalCodingMessage; tokens: number } | null {
+  const ex = extractCanonical(item);
   if (!ex) return null;
-  const tools = ex.tools.map((tool): ProjectedOpenCodeTool => {
-    const out = capTrimmed(tool.contentText || tool.output);
-    const diff = capTrimmed(tool.diff);
-    const errStr = capTrimmed(asStr(tool.error) ?? asStr(asRecord(tool.error)?.["message"]), 1_000);
-    return {
-      name: tool.name,
-      status: tool.status,
-      ...(tool.filePath ? { title: tool.filePath, filePath: tool.filePath } : {}),
-      ...(out ? { output: out } : {}),
-      ...(diff ? { diff } : {}),
-      ...(errStr ? { error: errStr } : {}),
-    };
-  });
+  const tools = ex.tools.map(toGroupedTool);
   const raw = ex.textParts.join("\n").trim();
   const reasoning = capTrimmed(ex.reasoningParts.join("\n\n"), 8_000);
   const text =
     ex.role === "user"
-      ? options?.stripUserPrefix
-        ? options.stripUserPrefix(raw)
+      ? stripUserPrefix
+        ? stripUserPrefix(raw)
         : raw
       : raw || (ex.errorText ? `Error: ${ex.errorText}` : "");
   if (!text && !tools.length && !reasoning) return null;
   return {
     msg: {
       id: item.id,
-      role: ex.role === "user" ? "user" : "assistant",
+      role: ex.role,
       text,
       ...(reasoning ? { reasoning } : {}),
       tools,
@@ -516,17 +476,57 @@ function projectOpenCodeMessage(
   };
 }
 
-export function projectOpenCodeSessionPage(
+export function projectOpenCodeSession(
   page: unknown,
-  options?: { limit?: number; stripUserPrefix?: (raw: string) => string },
-) {
-  const parsed = readOpenCodePageMessages(page)
-    .filter((v): v is RawOpenCodeMessage => Boolean(v && typeof v === "object"))
-    .map((m) => projectOpenCodeMessage(m, options))
-    .filter((m): m is { msg: ProjectedOpenCodeMessage; tokens: number } => Boolean(m))
+  options: {
+    format: "timeline";
+    limit?: number;
+    admittedInputs?: ReadonlyMap<string, string | null> | undefined;
+    checkoutDirectory?: string | undefined;
+  },
+): { messages: AgentMessage[]; contextTokens: number | null };
+export function projectOpenCodeSession(
+  page: unknown,
+  options: {
+    format: "grouped";
+    limit?: number;
+    stripUserPrefix?: ((raw: string) => string) | undefined;
+  },
+): { messages: PersonalCodingMessage[]; contextTokens: number | null };
+export function projectOpenCodeSession(
+  page: unknown,
+  options:
+    | {
+        format: "timeline";
+        limit?: number;
+        admittedInputs?: ReadonlyMap<string, string | null> | undefined;
+        checkoutDirectory?: string | undefined;
+      }
+    | {
+        format: "grouped";
+        limit?: number;
+        stripUserPrefix?: ((raw: string) => string) | undefined;
+      },
+): { messages: AgentMessage[] | PersonalCodingMessage[]; contextTokens: number | null } {
+  const raw = readOpenCodePageMessages(page).filter((v): v is RawOpenCodeMessage =>
+    Boolean(v && typeof v === "object"),
+  );
+  if (options.format === "timeline") {
+    const items = raw.slice(0, options.limit ?? 100).reverse();
+    const tokens = items.map((m) => extractCanonical(m)?.tokens ?? 0);
+    return {
+      messages: items.flatMap((m) =>
+        projectTimelineItem(m, options.admittedInputs, options.checkoutDirectory),
+      ),
+      contextTokens: tokens.findLast((t) => t > 0) ?? null,
+    };
+  }
+  const parsed = raw
+    .map((m) => projectGroupedItem(m, options.stripUserPrefix))
+    .filter((m): m is { msg: PersonalCodingMessage; tokens: number } => Boolean(m))
     .sort((a, b) => (a.msg.createdAt ?? 0) - (b.msg.createdAt ?? 0));
   return {
-    messages: parsed.map((p) => p.msg).slice(-(options?.limit ?? 50)),
+    messages: parsed.map((p) => p.msg).slice(-(options.limit ?? 50)),
     contextTokens: parsed.findLast((p) => p.tokens > 0)?.tokens ?? null,
   };
 }

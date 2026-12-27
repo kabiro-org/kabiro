@@ -18,32 +18,17 @@ export type DeliveryView = {
   checksRetryAttemptId?: string | undefined;
   reviewId?: string | undefined;
   reviewState?: string | undefined;
-  reviewCurrent?: boolean | undefined;
   reviewSummary?: string | undefined;
-  reviewUi?: "checked" | "not-applicable" | "unverified" | undefined;
   reviewCriteria?: CandidateReviewResult["criteria"] | undefined;
   reviewFindings?: CandidateReviewResult["findings"] | undefined;
   pullRequestNumber?: number | undefined;
   pullRequestUrl?: string | undefined;
-  pullRequestState?: string | undefined;
-  verificationCommitSha?: string | undefined;
   verificationState?: string | undefined;
   verificationSummary?: string | undefined;
-  verificationFailureKind?:
-    | "check-failed"
-    | "execution-failed"
-    | "cancelled"
-    | "skipped"
-    | "unavailable"
-    | "pending"
-    | undefined;
   verificationJobs?: VerificationJobView[] | undefined;
   correctionState?: string | undefined;
   actionRunUrl?: string | undefined;
   approvedAt?: string | undefined;
-  mergeState?: string | undefined;
-  mergedCommitSha?: string | undefined;
-  promotionState?: string | undefined;
 };
 
 export type TicketDeliverySummary = {

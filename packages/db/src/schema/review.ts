@@ -32,7 +32,6 @@ export const reviewMedia = kabiroSchema.table(
       .$type<"intended" | "recording" | "complete" | "unavailable" | "deleted">()
       .notNull(),
     byteLength: integer("byte_length"),
-    sha256: text("sha256"),
     durationMs: integer("duration_ms"),
     reason: text("reason"),
     createdAt: timestamp("created_at", { withTimezone: true })
@@ -67,7 +66,7 @@ export const reviewFeedback = kabiroSchema.table(
     authorId: uuid("author_id")
       .notNull()
       .references(() => authUser.id),
-    kind: text("kind").$type<"comment" | "thread">().notNull(),
+    kind: text("kind").$type<"thread">().default("thread").notNull(),
     state: text("state").$type<"open" | "resolved">().default("open").notNull(),
     commitSha: text("commit_sha").notNull(),
     annotation: jsonb("annotation"),

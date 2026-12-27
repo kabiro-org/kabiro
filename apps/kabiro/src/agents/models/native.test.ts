@@ -7,9 +7,8 @@ import * as cs from "./connection-state";
 import { modelEnvironment } from "./controller";
 import * as ep from "./execution-policy";
 import * as nm from "./native";
-import { modelProbeFailure } from "./probe";
 
-test("catalogue, endpoint validation, probe failures, execution bounds, and env defaults", async () => {
+test("catalogue, endpoint validation, execution bounds, and env defaults", async () => {
   const byP = new Map(nm.providerCatalogue().map((e) => [e.provider, e.models]));
   expect([...byP.keys()]).toEqual(["openai", "anthropic", "deepseek", "google"]);
   const [oaiSdk, anthSdk] = [new Set<string>(openai().models), new Set<string>(anthropic().models)];
@@ -38,17 +37,6 @@ test("catalogue, endpoint validation, probe failures, execution bounds, and env 
     nm.validateModelEndpoint({ ...priv, endpoint: `${priv.endpoint}/` }, ["https://private.test"]),
   ).toBe(priv.endpoint);
 
-  const tSig = AbortSignal.abort(new DOMException("expired", "TimeoutError"));
-  for (const [err, s, exp] of [
-    [{ cause: { statusCode: 401 } }, undefined, "invalid-credentials"],
-    [{ statusCode: 403 }, undefined, "model-denied"],
-    [{ statusCode: 429 }, undefined, "rate-limited"],
-    [{ statusCode: 400 }, undefined, "unsupported"],
-    [{}, AbortSignal.abort(), "stopped"],
-    [{}, tSig, "timeout"],
-  ] as const)
-    expect(modelProbeFailure(err, s)).toBe(exp);
-
   expect([
     ep.modelExecutionBound(new ep.ModelExecutionBoundError("input")),
     ep.knownModelRejection({ cause: { statusCode: 429 } }),
@@ -71,7 +59,7 @@ test("catalogue, endpoint validation, probe failures, execution bounds, and env 
   });
 });
 
-test("connection-state labels, role access status, available models, and probe explanations", () => {
+test("connection-state labels, role access status, and available models", () => {
   const sample: ModelConnectionView = {
     connectionID: "abcdef123456",
     version: 3,
@@ -80,20 +68,19 @@ test("connection-state labels, role access status, available models, and probe e
     configured: true,
     discoveredModels: ["proxy-alpha", "gpt-5.4"],
   };
+  const role = {
+    role: "planning" as const,
+    active: { connectionID: sample.connectionID, modelId: "custom" },
+  };
   expect([
     cs.connectionLabel(sample),
-    cs.describeRoleAccessStatus({ checking: true, active: undefined, endpoint: null }),
-  ]).toEqual(["Azure · my-resource · abcdef", "Checking access…"]);
+    cs.describeRoleAccessStatus(undefined),
+    cs.describeRoleAccessStatus(role),
+  ]).toEqual(["Azure · my-resource · abcdef", "Not configured", "Active"]);
   const data: cs.Catalogue = {
     providers: [{ provider: "openai", label: "OpenAI", models: ["gpt-5.4", "gpt-4.1"] }],
     connections: [sample],
-    roles: [
-      {
-        role: "planning",
-        active: { connectionID: sample.connectionID, modelId: "custom" },
-        check: null,
-      },
-    ],
+    roles: [role],
   };
   expect(
     cs.availableModelsForRole({
@@ -104,7 +91,4 @@ test("connection-state labels, role access status, available models, and probe e
       connectionID: sample.connectionID,
     }),
   ).toEqual(["custom", "proxy-alpha", "gpt-5.4", "gpt-4.1"]);
-  expect(cs.modelProbeExplanation("unavailable", "https://llm.example.com/v1")).toContain(
-    "modelAllowedOrigins",
-  );
 });

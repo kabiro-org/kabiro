@@ -386,25 +386,3 @@ export function epicProposalProblem(proposal: EpicProposal, fallback: string | u
       : "at least one acceptance criterion";
   return `Proposed Ticket ${idx + 1} needs ${part}.`;
 }
-
-const DESIGN_FIELDS: Record<string, string> = {
-  context: "Current system",
-  proposedChanges: "Proposed changes",
-  decisions: "Decisions",
-  assumptions: "Assumptions",
-  risks: "Risks",
-  validation: "Validation",
-};
-
-export function technicalDesignProblem(issue: {
-  code: string;
-  message: string;
-  path: readonly PropertyKey[];
-}) {
-  if (issue.code === "custom") return issue.message;
-  const field = DESIGN_FIELDS[String(issue.path[0])];
-  if (!field) return "Complete the technical design before saving.";
-  if (issue.code === "too_small") return `${field} cannot be empty.`;
-  if (issue.code === "too_big") return `${field} is too long. Shorten it to save the design.`;
-  return `Check ${field} before saving.`;
-}

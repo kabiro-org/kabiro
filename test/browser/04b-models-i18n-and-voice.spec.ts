@@ -10,10 +10,8 @@ import {
 } from "./support/browser-seed";
 import {
   installFakeVoiceRecorder,
-  makeCatalogue,
   makeModelView,
   openKabiroModels,
-  readyRoleCheck,
 } from "./support/model-settings";
 
 test.describe("Model settings", () => {
@@ -99,43 +97,33 @@ test.describe("Model settings", () => {
     const writes: unknown[] = [];
     await mockKabiroRpc(page, {
       modelConnections: {
-        catalogue: async () =>
-          makeCatalogue({
-            models: ["plan", "gpt-6.1-sol"],
-            connections: [
-              {
-                connectionID,
-                version: 1,
-                provider: "openai",
-                endpoint: "https://owned.openai.azure.com/openai/v1",
-                configured: true,
-              },
-            ],
-            roles: [
-              {
-                role: "planning",
-                active: { connectionID, modelId: "plan" },
-                check: null,
-              },
-              {
-                role: "build",
-                active: { connectionID, modelId: "gpt-6.1-sol" },
-                check: null,
-              },
-            ],
-          }),
+        catalogue: async () => ({
+          providers: [{ provider: "openai", label: "OpenAI", models: ["plan", "gpt-6.1-sol"] }],
+          connections: [
+            {
+              connectionID,
+              version: 1,
+              provider: "openai",
+              endpoint: "https://owned.openai.azure.com/openai/v1",
+              configured: true,
+            },
+          ],
+          roles: [
+            { role: "planning", active: { connectionID, modelId: "plan" } },
+            { role: "build", active: { connectionID, modelId: "gpt-6.1-sol" } },
+          ],
+        }),
         selectRole: async (_actor, value) => {
           writes.push(value);
           if (conflict) throw new CommandError("conflict", "Settings changed elsewhere");
-          expect(value.settingsVersion).toBe(version);
           expect(value.role).toBe("build");
           expect(value.connectionID).toBe(connectionID);
           expect(value.modelId).toBe("gpt-6.1-sol");
           if (!value.reasoningEffort || value.reasoningEffort === "low")
-            throw new Error("Coding check must carry the selected reasoning");
+            throw new Error("Coding save must carry the selected reasoning");
           reasoningEffort = value.reasoningEffort;
           version++;
-          return readyRoleCheck(value.modelId, false);
+          return { role: value.role, active: { connectionID, modelId: value.modelId } };
         },
       },
       modelSettings: {
@@ -159,13 +147,13 @@ test.describe("Model settings", () => {
     await select.click();
     await expect(page.getByRole("option")).toHaveText(["Medium", "High", "Extra high", "Maximum"]);
     await page.getByRole("option", { name: "High", exact: true }).click();
-    await coding.getByRole("button", { name: "Save & check", exact: true }).click();
-    await expect(coding.getByText("Model saved. Access checked.", { exact: true })).toBeVisible();
+    await coding.getByRole("button", { name: "Save models", exact: true }).click();
+    await expect(coding.getByText("Model settings saved.", { exact: true })).toBeVisible();
     expect(reasoningEffort).toBe("high");
     conflict = true;
     await select.click();
     await page.getByRole("option", { name: "Extra high", exact: true }).click();
-    await coding.getByRole("button", { name: "Save & check", exact: true }).click();
+    await coding.getByRole("button", { name: "Save models", exact: true }).click();
     await expect(settings.getByRole("alert")).toHaveText("Settings changed elsewhere");
     await expect(select).toContainText("Extra high");
     await settings.getByRole("button", { name: "Reload settings" }).click();
@@ -191,20 +179,21 @@ test.describe("Model settings", () => {
           }),
       },
       modelConnections: {
-        catalogue: async () =>
-          makeCatalogue({
-            models: ["sdk-shared", "sdk-fallback"],
-            connections: saved
-              ? [{ ...saved, discoveredModels: ["live-discovered-1", "sdk-shared"] }]
-              : [],
-            roles: [
-              { role: "planning", active: null, check: null },
-              { role: "build", active: null, check: null },
-            ],
-          }),
+        catalogue: async () => ({
+          providers: [
+            { provider: "openai", label: "OpenAI", models: ["sdk-shared", "sdk-fallback"] },
+          ],
+          connections: saved
+            ? [{ ...saved, discoveredModels: ["live-discovered-1", "sdk-shared"] }]
+            : [],
+          roles: [
+            { role: "planning", active: null },
+            { role: "build", active: null },
+          ],
+        }),
         selectRole: async () => {
           roleCalls++;
-          throw new Error("This connection-only test must never probe");
+          throw new Error("This connection-only test must never select a role");
         },
         save: async (_actor, value) => {
           writes.push(value);

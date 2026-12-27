@@ -23,11 +23,6 @@ export function memoryPrivateObjects(): PrivateObjects & { blobs: Map<string, Ui
       blobs.set(key, data.slice());
       if (!modified.has(key)) modified.set(key, new Date());
     },
-    async putNew(key, data) {
-      if (blobs.has(key)) throw new Error("File write could not be confirmed");
-      blobs.set(key, data.slice());
-      modified.set(key, new Date());
-    },
     async read(key) {
       const data = blobs.get(key);
       if (!data) throw new Error("Owned object absent");
@@ -51,17 +46,6 @@ export function memoryPrivateObjects(): PrivateObjects & { blobs: Map<string, Ui
         : new Response(data.slice(), { headers: { "content-length": String(data.length) } });
     },
     list: async (prefix) => listEntries(prefix),
-    async listPage(prefix, token) {
-      const all = listEntries(prefix);
-      const offset = token ? Number.parseInt(token, 10) : 0;
-      const entries = all.slice(offset, offset + 1000);
-      return {
-        entries,
-        ...(offset + entries.length < all.length && {
-          nextContinuationToken: String(offset + entries.length),
-        }),
-      };
-    },
   };
 }
 

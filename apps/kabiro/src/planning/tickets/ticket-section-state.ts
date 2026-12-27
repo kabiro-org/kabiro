@@ -1,13 +1,7 @@
-import { z } from "zod";
 import type { ClarificationActionCode } from "#domain/conversation";
 import { type TicketBoardInput, ticketBoardStatusCode } from "#domain/interface";
-import {
-  type RequirementContent,
-  type TechnicalDesignContent,
-  technicalDesignContentInput,
-} from "#domain/requirement";
+import type { RequirementContent } from "#domain/requirement";
 import type { AgentTodoItem } from "../../agents/agent/contracts";
-import { technicalDesignProblem } from "../../agents/conversations/client";
 import { type TranslationKey, t } from "../../app/i18n/client";
 import type { DeliveryView, TicketDeliverySummary } from "../../coding/delivery/contracts";
 import type { ReviewActions } from "../../coding/review/panel";
@@ -24,22 +18,12 @@ export type TicketView = {
   state: TicketBoardInput["ticketState"];
   version: number;
   epicId?: string | null | undefined;
-  convertedToEpicId?: string | null | undefined;
   updatedAt?: string | undefined;
   trashedAt?: string | number | null | undefined;
   requirementApprovedAt?: string | number | null | undefined;
 };
 export type TicketActionId =
-  | "restore"
-  | "revision"
-  | "deliver"
-  | "follow-up"
-  | "implement"
-  | "interview"
-  | "technical-planning"
-  | "epic"
-  | "preview"
-  | "ide";
+  "restore" | "revision" | "deliver" | "follow-up" | "implement" | "interview" | "preview" | "ide";
 export type TicketHeaderAction = {
   id: TicketActionId;
   label: string;
@@ -51,7 +35,6 @@ export type TicketHeaderAction = {
 };
 export type TicketPhaseStage =
   | "trashed"
-  | "converted"
   | "cancelled"
   | "delivered"
   | "delivering"
@@ -73,9 +56,6 @@ export type DeriveTicketModelInput = {
   delivery?: DeliveryView | undefined;
   feedbackID?: string | undefined;
   hasRequirement: boolean;
-  technicalDesignPresent?: boolean | undefined;
-  technicalPlanningRunning?: boolean | undefined;
-  technicalDirty?: boolean | undefined;
   editing?: boolean | undefined;
   hasChanges?: boolean | undefined;
   saving?: boolean | undefined;
@@ -137,7 +117,7 @@ const firstMatch = <T>(rules: readonly (readonly [boolean, T])[]): T | undefined
   rules.find(([ok]) => ok)?.[1];
 
 export const canEditTicketSpecification = (tk: TicketView) =>
-  !tk.trashedAt && !tk.convertedToEpicId && tk.state !== "cancelled" && !tk.requirementApprovedAt;
+  !tk.trashedAt && tk.state !== "cancelled" && !tk.requirementApprovedAt;
 export const normalizedRequirement = (c: RequirementContent): RequirementContent => ({
   summary: c.summary.trim(),
   acceptanceCriteria: c.acceptanceCriteria.map((v) => v.trim()).filter(Boolean),
@@ -156,36 +136,6 @@ export const sameRequirement = (a: RequirementContent, b: RequirementContent) =>
 export const isActiveTurnState = (s?: string) => hasIn(s, "pending", "dispatching", "running");
 export const effectiveOpenReviewThreads = (live?: number, delivery?: number) => live ?? delivery;
 export const resolveTicketStageLabelKey = (stage: TicketPhaseStage) => STAGE_LABELS[stage];
-
-export const technicalDraftInput = technicalDesignContentInput.extend({
-  context: z.string().max(12_000),
-  proposedChanges: z.string().max(12_000),
-  validation: z
-    .array(
-      z.strictObject({ criterion: z.number().int().min(1).max(100), check: z.string().max(2_000) }),
-    )
-    .max(100),
-});
-
-export function validateTechnicalDesignForSave(
-  draft: TechnicalDesignContent,
-): { ok: true; data: TechnicalDesignContent } | { ok: false; error: string } {
-  const clean = (xs: readonly string[]) => xs.map((l) => l.trim()).filter(Boolean);
-  const res = technicalDesignContentInput.safeParse({
-    ...draft,
-    decisions: clean(draft.decisions),
-    assumptions: clean(draft.assumptions),
-    risks: clean(draft.risks),
-  });
-  return res.success
-    ? { ok: true, data: res.data }
-    : {
-        ok: false,
-        error: res.error.issues[0]
-          ? technicalDesignProblem(res.error.issues[0])
-          : "Complete the technical design before saving.",
-      };
-}
 
 export function isSparseInterviewMode(o: {
   hasRequirement: boolean;
@@ -218,7 +168,7 @@ export function selectPrimaryHeaderActionId(
   actions: readonly Pick<TicketHeaderAction, "id">[],
 ): string | undefined {
   const ids = new Set(actions.map((a) => a.id));
-  return PRIMARY_PRIORITY.find((id) => ids.has(id)) ?? (ids.has("epic") ? "epic" : undefined);
+  return PRIMARY_PRIORITY.find((id) => ids.has(id));
 }
 
 export function resolveTicketSaveError(o: {
@@ -243,7 +193,7 @@ function computePhaseFlags(o: DeriveTicketModelInput) {
   const { ticket: tk, change: c, delivery: d } = o;
   const trashed = Boolean(tk.trashedAt);
   const approved = Boolean(tk.requirementApprovedAt);
-  const idle = !trashed && !tk.convertedToEpicId && !c;
+  const idle = !trashed && !c;
   const busy =
     Boolean(o.buildInProgress) ||
     isActiveTurnState(c?.buildTurnState) ||
@@ -270,7 +220,6 @@ function computePhaseFlags(o: DeriveTicketModelInput) {
   const stage: TicketPhaseStage =
     firstMatch<TicketPhaseStage>([
       [trashed, "trashed"],
-      [Boolean(tk.convertedToEpicId), "converted"],
       [tk.state === "cancelled" || c?.state === "cancelled", "cancelled"],
       [c?.state === "delivered" || tk.state === "done", "delivered"],
       [c?.state === "delivering", "delivering"],
@@ -406,8 +355,6 @@ const resolveImplementReasonKey = (o: DeriveTicketModelInput): Key | undefined =
   firstMatch<Key>([
     [o.pending, "tickets.actionReasonFinishing"],
     [Boolean(o.planningBusy), "tickets.actionReasonPlanningBusy"],
-    [Boolean(o.technicalDirty), "tickets.actionReasonTechnicalDirty"],
-    [Boolean(o.technicalDesignPresent && !o.canDevelop), "tickets.actionReasonTechnicalDevReview"],
     [Boolean(o.hasChanges), "tickets.actionReasonSavingReqs"],
     [
       Boolean(o.ticket.currentContent != null && !requirementContent(o.ticket.currentContent)),
@@ -446,7 +393,7 @@ function resolveHeaderActions(
 ) {
   const revAction = revisionHeaderAction(o.pending, f.trashed ? undefined : o.revisionAction);
   const live = f.trashed ? undefined : o.change;
-  const dirty = Boolean(o.hasChanges || o.technicalDirty);
+  const dirty = Boolean(o.hasChanges);
   const steps = (
     [
       f.canInterview &&
@@ -456,7 +403,6 @@ function resolveHeaderActions(
           title: dirty ? t("tickets.saveBeforeAction") : undefined,
           disabled: dirty || Boolean(o.planningBusy) || o.pending,
         },
-      o.ticket.convertedToEpicId && { id: "epic", label: t("tickets.actionOpenEpic") },
       f.trashed && { id: "restore", label: t("common.restore"), disabled: o.pending },
       live &&
         f.canDeliver && { id: "deliver", label: t("tickets.actionDeliver"), disabled: o.pending },
@@ -509,49 +455,26 @@ function resolveStatusIndicators(o: DeriveTicketModelInput, f: PhaseFlags, visib
     body: o.ticket.description,
   });
   const buildStatus = resolveBuildStatus(o, f);
-  const banner =
-    f.trashed || o.ticket.convertedToEpicId
-      ? undefined
-      : firstMatch<{ message: string; actionable: boolean; hasActionReasonId: boolean }>([
-          [
-            Boolean(o.technicalDirty),
-            {
-              message: t("tickets.bannerTechnicalDirty"),
-              actionable: true,
-              hasActionReasonId: true,
-            },
-          ],
-          [
-            Boolean(f.reqIncomplete && !o.planningBusy && !interviewing),
-            {
-              message: t("tickets.incompleteRequirementsReason"),
-              actionable: true,
-              hasActionReasonId: true,
-            },
-          ],
-          [
-            Boolean(!o.change && !visibleReason && o.planningBusy && !interviewing),
-            {
-              message: t("tickets.actionReasonPlanningBusy"),
-              actionable: false,
-              hasActionReasonId: true,
-            },
-          ],
-        ]);
-  const technicalBadge =
-    o.change || o.ticket.state !== "ready" || !o.hasRequirement
-      ? undefined
-      : firstMatch<{ labelKey: Key; live: boolean }>([
-          [Boolean(o.technicalDirty), { labelKey: "tickets.badgeEditingDesign", live: false }],
-          [
-            Boolean(o.technicalPlanningRunning),
-            { labelKey: "tickets.badgeTechPlanningInProgress", live: true },
-          ],
-          [
-            Boolean(o.technicalDesignPresent && !o.canDevelop),
-            { labelKey: "tickets.badgeDevReviewRequired", live: false },
-          ],
-        ]);
+  const banner = f.trashed
+    ? undefined
+    : firstMatch<{ message: string; actionable: boolean; hasActionReasonId: boolean }>([
+        [
+          Boolean(f.reqIncomplete && !o.planningBusy && !interviewing),
+          {
+            message: t("tickets.incompleteRequirementsReason"),
+            actionable: true,
+            hasActionReasonId: true,
+          },
+        ],
+        [
+          Boolean(!o.change && !visibleReason && o.planningBusy && !interviewing),
+          {
+            message: t("tickets.actionReasonPlanningBusy"),
+            actionable: false,
+            hasActionReasonId: true,
+          },
+        ],
+      ]);
   return {
     saveFeedback:
       firstMatch<"saving" | "error" | "dirty" | "saved">([
@@ -560,9 +483,8 @@ function resolveStatusIndicators(o: DeriveTicketModelInput, f: PhaseFlags, visib
         [Boolean(o.editing && o.hasChanges), "dirty"],
         [Boolean(o.savedDocument), "saved"],
       ]) ?? ("idle" as const),
-    technicalBadge,
     clarificationStatus:
-      f.canInterview && o.clarificationAction.status && !o.technicalPlanningRunning && !sparse
+      f.canInterview && o.clarificationAction.status && !sparse
         ? t(CLARIFICATION_KEYS[o.clarificationAction.code])
         : undefined,
     banner,

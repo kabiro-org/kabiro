@@ -83,7 +83,6 @@ export function CodeReviewPanel(props: {
 
   const handleComment = (filename: string, text: string, line?: number) =>
     props.review.createFeedback({
-      kind: "thread",
       body: text,
       annotation: { source: "code", path: filename, ...(line !== undefined ? { line } : {}) },
     });

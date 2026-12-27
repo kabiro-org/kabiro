@@ -171,7 +171,7 @@ export function validateModelEndpoint(
   return url.toString().replace(/\/$/, "");
 }
 
-export function createProviderModel(
+function createProviderModel(
   provider: ModelProvider,
   id: string,
   settings: Record<string, unknown>,

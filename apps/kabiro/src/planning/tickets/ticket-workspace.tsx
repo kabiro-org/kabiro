@@ -34,7 +34,6 @@ import { scopedSignal } from "../local-draft";
 import { ticketReference } from "../projects/contracts";
 import { localizeBoardStatus } from "./ticket-board";
 import { TicketBuildStatusCard, TicketDocumentHeader } from "./ticket-document-header";
-import { TechnicalDesignSections } from "./ticket-planning";
 import { TicketSecondaryActions } from "./ticket-secondary-menu";
 import {
   canEditTicketSpecification,
@@ -50,7 +49,7 @@ import {
 import { createTicketDraft } from "./ticket-workspace-draft";
 import { TicketSpecificationSection } from "./ticket-workspace-sections";
 
-type TicketTabID = "review" | "code" | "spec" | "activity" | "technical";
+type TicketTabID = "review" | "code" | "spec" | "activity";
 type TicketTabItem = {
   readonly id: TicketTabID;
   readonly icon: IconName;
@@ -230,9 +229,6 @@ function TicketDocument(props: { current: TicketDetail }) {
   const canPreview = () =>
     Boolean(change() && (previewTarget() || (canDevelop() && change()?.state === "active")));
 
-  const [technicalDirty, setTechnicalDirty] = createSignal(false);
-  const technical = () => props.current.technicalDesign;
-  const showTechnical = () => canDevelop() && Boolean(technical());
   const reviewReadOnly = () =>
     ["delivering", "delivered", "cancelled"].includes(change()?.state ?? "");
   const reviewEligible = createMemo(() =>
@@ -319,9 +315,6 @@ function TicketDocument(props: { current: TicketDetail }) {
       delivery: s.delivery(),
       feedbackID: s.inbox.feedbackID(),
       hasRequirement: Boolean(props.current.requirement),
-      technicalDesignPresent: props.current.technicalDesignPresent,
-      technicalPlanningRunning: props.current.technicalPlanningRunning,
-      technicalDirty: technicalDirty(),
       editing: draft.sync.editing(),
       hasChanges: draft.hasChanges(),
       saving: draft.sync.saving(),
@@ -348,7 +341,6 @@ function TicketDocument(props: { current: TicketDetail }) {
 
   const runAction = (id: TicketActionId) => {
     const ch = change();
-    const epicId = tk().convertedToEpicId;
     const actions: Record<TicketActionId, () => void> = {
       restore: () => void ticketCmd.ticketTrashCommand(tk().id, "restore"),
       revision: () => reviewActions()?.revision?.request(),
@@ -356,13 +348,6 @@ function TicketDocument(props: { current: TicketDetail }) {
       implement: () => void ticketCmd.implementTicket(),
       "follow-up": () => void ticketCmd.createFollowUp(),
       interview: () => void conversation.beginRequirementsInterview(),
-      "technical-planning": () =>
-        void conversation.beginRequirementsInterview("technical-planning"),
-      epic: () => {
-        if (!epicId) return;
-        s.planning.setSelectedEpicID(epicId);
-        s.nav.openBoard();
-      },
       preview: () => void space.openTicketPreview(),
       ide: () => void space.openTicketIDE(),
     };
@@ -409,8 +394,6 @@ function TicketDocument(props: { current: TicketDetail }) {
         ...(bs.todos?.length ? { badge: `${done}/${bs.todos.length}` } : {}),
       });
     }
-    if (showTechnical())
-      list.push({ id: "technical", icon: "epic", label: t("tickets.chapterTechnicalDesign") });
     return list;
   });
 
@@ -457,8 +440,7 @@ function TicketDocument(props: { current: TicketDetail }) {
     model().waitingForDeveloperPublish
       ? t("tickets.reviewReadyForDeveloper")
       : status().clarificationStatus;
-  const hasPeople = () => Boolean(tk().projectId && !tk().trashedAt && !tk().convertedToEpicId);
-  const showMenu = () => !tk().convertedToEpicId || model().secondaryMenuActions.length > 0;
+  const hasPeople = () => Boolean(tk().projectId && !tk().trashedAt);
   const widthClass = () =>
     activeTab() === "code"
       ? " has-review w-[min(82rem,100%)]"
@@ -545,35 +527,33 @@ function TicketDocument(props: { current: TicketDetail }) {
                 </span>
               </button>
             </Show>
-            <Show when={showMenu()}>
-              <Show when={hasPeople() ? tk().projectId : undefined}>
-                {(projectID) => (
-                  <TicketAttentionControls ticketID={tk().id} projectID={projectID()} />
-                )}
-              </Show>
-              <TicketSecondaryActions
-                current={props.current}
-                compactActions={model().secondaryMenuActions}
-                onAction={runAction}
-                requestDetails={
-                  draft.separateSummary() ? (
-                    <DocumentEditor
-                      variant="compact"
-                      slashEnabled={false}
-                      attachmentScopeKey={`ticket:${tk().id}:description`}
-                      value={draft.fields().description}
-                      label={t("tickets.requestDetails")}
-                      field="description"
-                      editable={canEdit()}
-                      placeholder={t("tickets.requestDetailsPlaceholder")}
-                      surfaceClass="ticket-inline-description"
-                      onChange={(value) => draft.editField("description", value)}
-                      onKeyDown={handleEditorKeyDown}
-                    />
-                  ) : undefined
-                }
-              />
+            <Show when={hasPeople() ? tk().projectId : undefined}>
+              {(projectID) => (
+                <TicketAttentionControls ticketID={tk().id} projectID={projectID()} />
+              )}
             </Show>
+            <TicketSecondaryActions
+              current={props.current}
+              compactActions={model().secondaryMenuActions}
+              onAction={runAction}
+              requestDetails={
+                draft.separateSummary() ? (
+                  <DocumentEditor
+                    variant="compact"
+                    slashEnabled={false}
+                    attachmentScopeKey={`ticket:${tk().id}:description`}
+                    value={draft.fields().description}
+                    label={t("tickets.requestDetails")}
+                    field="description"
+                    editable={canEdit()}
+                    placeholder={t("tickets.requestDetailsPlaceholder")}
+                    surfaceClass="ticket-inline-description"
+                    onChange={(value) => draft.editField("description", value)}
+                    onKeyDown={handleEditorKeyDown}
+                  />
+                ) : undefined
+              }
+            />
             <Show when={statusPill()}>
               {(pill) => (
                 <span
@@ -605,9 +585,7 @@ function TicketDocument(props: { current: TicketDetail }) {
         }
         windowControls={
           <WindowControlCluster
-            hasActions={Boolean(
-              model().chromePrimaryAction || status().buildStatus || statusPill() || showMenu(),
-            )}
+            hasActions
             onSwap={windowChrome()?.onSwap}
             onClose={windowChrome()?.onClose}
             closeLabel={windowChrome()?.closeLabel}
@@ -757,25 +735,6 @@ function TicketDocument(props: { current: TicketDetail }) {
                 </Show>
                 <Show when={activeTab() === "activity" ? status().buildStatus : undefined}>
                   {(bs) => <TicketBuildStatusCard status={bs()} />}
-                </Show>
-                <Show when={showTechnical()}>
-                  <div hidden={activeTab() !== "technical"}>
-                    <Show when={technical()}>
-                      {(design) => (
-                        <TechnicalDesignSections
-                          design={design()}
-                          editable={!change() && !tk().requirementApprovedAt}
-                          storageKey={`ticket-edit:${userID()}:${tk().id}:technical`}
-                          busy={s.pending() || (s.assistantPending() && sameChat())}
-                          onPlan={() =>
-                            void conversation.beginRequirementsInterview("technical-planning")
-                          }
-                          onSave={ticketCmd.saveTechnicalDesign}
-                          onEditing={setTechnicalDirty}
-                        />
-                      )}
-                    </Show>
-                  </div>
                 </Show>
               </div>
             </article>

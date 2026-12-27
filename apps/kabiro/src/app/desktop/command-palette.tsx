@@ -249,7 +249,7 @@ function buildEntries(p: Props, s: DesktopShellContextValue): Entry[] {
     formatShortcut("mod+,"),
   );
   for (const tk of s.board.scopedTickets()) {
-    if (tk.trashedAt || tk.convertedToEpicId) continue;
+    if (tk.trashedAt) continue;
     const [ref, raw] = [ticketReference(tk.id), s.board.boardStatus(tk)];
     const status = localizeBoardStatus(raw);
     push(

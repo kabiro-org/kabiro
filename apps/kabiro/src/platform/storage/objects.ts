@@ -1,11 +1,6 @@
 import { createHash } from "node:crypto";
 import { CommandError } from "../../shared/command-error";
 
-type ObjectListPage = {
-  entries: Array<{ key: string; lastModified: Date }>;
-  nextContinuationToken?: string;
-};
-
 export type PrivateObjects = {
   put(key: string, data: Uint8Array, mediaType: string): Promise<void>;
   putStream?(
@@ -13,12 +8,10 @@ export type PrivateObjects = {
     body: ReadableStream<Uint8Array>,
     options: { mediaType: string; contentLength?: number; signal?: AbortSignal },
   ): Promise<void>;
-  putNew?(key: string, data: Uint8Array, mediaType: string): Promise<void>;
   read(key: string): Promise<Uint8Array>;
   remove(key: string): Promise<void>;
   open(key: string, range?: { start: number; end: number }): Promise<Response>;
   list(prefix: string): Promise<Array<{ key: string; lastModified: Date }>>;
-  listPage?(prefix: string, continuationToken?: string): Promise<ObjectListPage>;
 };
 
 export const objectDigest = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
@@ -58,30 +51,9 @@ export function createPrivateObjects(): PrivateObjects {
     return client;
   };
 
-  const put = async (key: string, data: Uint8Array, mediaType: string) =>
-    void (await storage().file(key).write(data, { type: mediaType }).catch(storageError));
-
-  async function listPage(prefix: string, continuationToken?: string): Promise<ObjectListPage> {
-    const res = await storage()
-      .list({ prefix, maxKeys: 1000, ...(continuationToken ? { continuationToken } : {}) })
-      .catch(storageError);
-    return {
-      entries: (res.contents ?? []).map((item) => {
-        const parsed = item.lastModified ? new Date(item.lastModified) : undefined;
-        return {
-          key: item.key,
-          lastModified: parsed && !Number.isNaN(parsed.getTime()) ? parsed : new Date(),
-        };
-      }),
-      ...(res.isTruncated && res.nextContinuationToken
-        ? { nextContinuationToken: res.nextContinuationToken }
-        : {}),
-    };
-  }
-
   return {
-    put,
-    putNew: put,
+    put: async (key, data, mediaType) =>
+      void (await storage().file(key).write(data, { type: mediaType }).catch(storageError)),
     async putStream(key, body, opts) {
       const writer = storage().file(key).writer({ type: opts.mediaType });
       const reader = body.getReader();
@@ -144,15 +116,22 @@ export function createPrivateObjects(): PrivateObjects {
           if (code !== "NoSuchKey" && code !== "ERR_S3_NOT_FOUND") return storageError(cause);
         });
     },
-    listPage,
     async list(prefix) {
       const results: Array<{ key: string; lastModified: Date }> = [];
       let token: string | undefined;
       for (let page = 0; page < 50; page++) {
-        const cur = await listPage(prefix, token);
-        results.push(...cur.entries);
-        if (!cur.nextContinuationToken) break;
-        token = cur.nextContinuationToken;
+        const res = await storage()
+          .list({ prefix, maxKeys: 1000, ...(token ? { continuationToken: token } : {}) })
+          .catch(storageError);
+        for (const item of res.contents ?? []) {
+          const parsed = item.lastModified ? new Date(item.lastModified) : undefined;
+          results.push({
+            key: item.key,
+            lastModified: parsed && !Number.isNaN(parsed.getTime()) ? parsed : new Date(),
+          });
+        }
+        if (!res.isTruncated || !res.nextContinuationToken) break;
+        token = res.nextContinuationToken;
       }
       return results;
     },

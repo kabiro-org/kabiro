@@ -277,7 +277,7 @@ export function renderSubstrateBrowserTemplate(v: {
   };
 }
 
-export type FrozenProjectTemplate = { path: string; content: string; sha256: string };
+export type FrozenProjectTemplate = { path: string; content: string };
 export type ProjectConfigurationReader = (
   repository: string,
   revision: string,

@@ -1,7 +1,6 @@
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import {
   type ModelConnectionView,
-  type ModelProbeResult,
   type ModelRole,
   type ModelSettingsView,
   modelProvider,
@@ -34,7 +33,6 @@ import {
   describeRoleAccessStatus,
   initialRoleDraft,
   type ModelScope,
-  modelProbeExplanation,
   modelScopeOptions,
   REASONING_KEYS,
   type RoleDraftState,
@@ -68,10 +66,9 @@ function ModelRoleRow(props: {
   data: Catalogue;
   settings: ModelSettingsView;
   disabled: boolean;
-  checking: boolean;
+  saving: boolean;
   registerReset: (fn: () => void) => () => void;
-  onSave: (selection: RoleSelection) => Promise<ModelProbeResult | undefined>;
-  onStop: () => void;
+  onSave: (selection: RoleSelection) => Promise<boolean>;
 }) {
   const base = createMemo(() => initialRoleDraft(props.data, props.settings, props.role));
   const form = createSettingsDraftStore({
@@ -80,33 +77,40 @@ function ModelRoleRow(props: {
     toDraft: (v) => (v ? { ...v } : initialRoleDraft(props.data, props.settings, props.role)),
     isDirty: (d) => d.dirty,
   });
-  onCleanup(props.registerReset(() => form.sync(base())));
+  const [savedNotice, setSavedNotice] = createSignal(false);
+  onCleanup(
+    props.registerReset(() => {
+      setSavedNotice(false);
+      form.sync(base());
+    }),
+  );
 
   const label = () =>
     t(props.role === "build" ? "common.coding" : "settingsCore.modelsRolePlanningKnowledge");
   const active = () => props.data.roles.find((e) => e.role === props.role);
   const conn = () => props.data.connections.find((e) => e.connectionID === form.draft.connectionID);
   const openai = () => conn()?.provider === "openai";
-  const ready = () => !props.checking && active()?.check?.result?.status === "ready";
-  const primary = () => form.draft.dirty || !ready();
-  const patch = (p: Partial<RoleDraftState>) =>
-    form.patch({ ...p, dirty: true, result: undefined });
+  const configured = () => Boolean(active()?.active);
+  const primary = () => form.draft.dirty || !configured();
+  const patch = (p: Partial<RoleDraftState>) => {
+    setSavedNotice(false);
+    form.patch({ ...p, dirty: true });
+  };
 
   const onSubmit = (e: SubmitEvent) => {
     e.preventDefault();
     const d = form.draft;
+    const modelId = d.model.trim();
     void props
       .onSave({
         connectionID: d.connectionID,
-        modelId: d.model.trim(),
+        modelId,
         ...(openai() ? { reasoningEffort: d.reasoning } : {}),
       })
-      .then((res) => {
-        if (!res) return;
-        form.patch({
-          result: res,
-          ...(res.status === "ready" ? { dirty: false, custom: false, model: res.modelId } : {}),
-        });
+      .then((ok) => {
+        if (!ok) return;
+        form.patch({ dirty: false, custom: false, model: modelId });
+        setSavedNotice(true);
       });
   };
 
@@ -117,12 +121,8 @@ function ModelRoleRow(props: {
     >
       <header class="grid gap-1">
         <h3 class="m-0 text-sm font-semibold text-ink">{label()}</h3>
-        <small class={["text-xs", ready() ? "font-medium text-success" : "text-ink-muted"]}>
-          {describeRoleAccessStatus({
-            checking: props.checking,
-            active: active(),
-            endpoint: conn()?.endpoint,
-          })}
+        <small class={["text-xs", configured() ? "font-medium text-success" : "text-ink-muted"]}>
+          {describeRoleAccessStatus(active())}
         </small>
       </header>
       <form class="grid gap-3" onSubmit={onSubmit}>
@@ -194,36 +194,19 @@ function ModelRoleRow(props: {
           </SettingsField>
         </Show>
         <footer class="flex items-center justify-end gap-2">
-          <Show when={props.checking}>
-            <Button variant="quiet" size="md" onClick={() => props.onStop()}>
-              {t("settingsCore.modelsStopCheck")}
-            </Button>
-          </Show>
           <Button
             type="submit"
             variant={primary() ? "primary" : "quiet"}
             size={primary() ? "md" : "sm"}
             disabled={props.disabled || !conn() || !form.draft.model.trim()}
           >
-            {t(
-              props.checking
-                ? "settingsCore.modelsChecking"
-                : primary()
-                  ? "settingsCore.modelsSaveAndCheck"
-                  : "settingsCore.modelsReCheck",
-            )}
+            {t(props.saving ? "common.saving" : "settingsCore.modelsSaveButton")}
           </Button>
         </footer>
-        <Show when={form.draft.result}>
-          {(checked) => (
-            <p role="status" class="m-0 text-xs text-ink-muted">
-              {checked().status === "ready"
-                ? t("settingsCore.modelsSavedAccessChecked")
-                : t("settingsCore.modelsNotSavedProbe", {
-                    explanation: modelProbeExplanation(checked().status, conn()?.endpoint),
-                  })}
-            </p>
-          )}
+        <Show when={savedNotice()}>
+          <p role="status" class="m-0 text-xs text-ink-muted">
+            {t("settingsCore.modelsSettingsSaved")}
+          </p>
         </Show>
       </form>
     </section>
@@ -249,22 +232,19 @@ function SystemModelSettings(props: {
     },
     fallbackError: t("settingsCore.modelsLoadFailed"),
   });
-  const action = createSettingsAction({ fallbackError: t("settingsCore.modelsCheckFailed") });
+  const action = createSettingsAction({ fallbackError: t("settingsCore.modelsSaveFailed") });
   const resetters = new Set<() => void>();
   const registerReset = (fn: () => void) => {
     resetters.add(fn);
     return () => resetters.delete(fn);
   };
   const [draft, setDraft] = createSignal<ConnectionDraft | null>(null);
-  const [probing, setProbing] = createSignal<{ role: ModelRole; abort: AbortController } | null>(
-    null,
-  );
+  const [savingRole, setSavingRole] = createSignal<ModelRole | null>(null);
   const patch = (p: Partial<ConnectionDraft>) => setDraft((c) => (c ? { ...c, ...p } : null));
   const error = () => action.error() || sysQ.error();
-  const disabled = () => action.busy() || probing() !== null;
+  const disabled = () => action.busy() || savingRole() !== null;
 
   onCleanup(() => {
-    probing()?.abort.abort();
     setDraft(null);
   });
 
@@ -278,45 +258,40 @@ function SystemModelSettings(props: {
     action.reset();
   };
 
-  async function selectRole(role: ModelRole, selection: RoleSelection) {
+  async function selectRole(role: ModelRole, selection: RoleSelection): Promise<boolean> {
     const cur = sysQ.data();
-    if (disabled() || !cur) return undefined;
+    if (disabled() || !cur) return false;
     action.clearError();
     const selected = cur.data.connections.find(
       (e) => e.connectionID === selection.connectionID && e.configured,
     );
-    if (!selected) return void action.setError(t("settingsCore.modelsChooseSavedConnectionError"));
-    const abort = new AbortController();
-    setProbing({ role, abort });
+    if (!selected) {
+      action.setError(t("settingsCore.modelsChooseSavedConnectionError"));
+      return false;
+    }
+    setSavingRole(role);
     try {
-      const res = await rpc.selectModelRole(
-        {
-          settingsVersion: cur.settings.version,
-          connectionID: selected.connectionID,
-          role,
-          modelId: selection.modelId,
-          confirmInference: true as const,
-          ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}),
-        },
-        abort.signal,
-      );
+      await rpc.selectModelRole({
+        connectionID: selected.connectionID,
+        role,
+        modelId: selection.modelId,
+        ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}),
+      });
       if (!action.disposed()) {
         await sysQ.reload();
         await props.onModelsChanged?.();
-        return res;
+        return true;
       }
     } catch (cause) {
       action.setError(
-        abort.signal.aborted
-          ? t("settingsCore.modelsCheckStoppedError")
-          : cause instanceof Error
-            ? plainErrorMessage(cause.message)
-            : t("settingsCore.modelsCheckFailed"),
+        cause instanceof Error
+          ? plainErrorMessage(cause.message)
+          : t("settingsCore.modelsSaveFailed"),
       );
     } finally {
-      if (!action.disposed()) setProbing(null);
+      if (!action.disposed()) setSavingRole(null);
     }
-    return undefined;
+    return false;
   }
 
   const saveConnection = (e: SubmitEvent) => {
@@ -372,10 +347,9 @@ function SystemModelSettings(props: {
                       data={cur().data}
                       settings={cur().settings}
                       disabled={disabled()}
-                      checking={probing()?.role === role()}
+                      saving={savingRole() === role()}
                       registerReset={registerReset}
                       onSave={(sel) => selectRole(role(), sel)}
-                      onStop={() => probing()?.abort.abort()}
                     />
                   )}
                 </For>

@@ -35,7 +35,7 @@ const noCompute = async (): Promise<never> => {
 };
 
 test(
-  "Workspace IDE runtime routes, multi-language LSP sockets, pause route, and SSH SSO identity policy",
+  "Workspace IDE runtime routes, multi-language LSP sockets, and SSH SSO identity policy",
   () =>
     withOwnedResource(substrateFixture, async (f) => {
       const sql = f.database.client;
@@ -142,18 +142,6 @@ test(
         f.hub.revokeSession({ projectID: f.projectID, userID: f.userID });
         expect((await reader?.read())?.done).toBe(true);
 
-        const pauseRes = await ideRuntime.route(
-          `/api/workspaces/${f.workspaceID}/runtime/pause`,
-          new Request(`https://kabiro.test/api/workspaces/${f.workspaceID}/runtime/pause`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ requestID: uid() }),
-          }),
-          f.userID,
-        );
-        expect(pauseRes?.status).toBe(202);
-
-        await sql`UPDATE kabiro.workspace SET state='ready' WHERE id=${f.attemptID}`;
         await seedUser(sql, {
           id: emergencyAdministratorID,
           name: "Emergency",

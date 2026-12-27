@@ -11,9 +11,11 @@ import { project as projectTable, ticket, workspaceCodingSession } from "#db/sch
 import { contextItemInput } from "#domain/conversation";
 import { canonicalRequirementContent } from "#domain/requirement";
 import {
+  createActivityWake,
   createAttemptOpenCodeClient,
+  createOpenCodeEvents,
   ensureNativeOpenCodeSession,
-  projectOpenCodeSessionPage,
+  projectOpenCodeSession,
   readOpenCodeWorkspace,
 } from "../../agents/agent/api";
 import {
@@ -215,7 +217,8 @@ async function readLiveSession(
       client.message.list({ sessionID, limit: 80, order: "desc" }, sig(5_000)),
       client.session.active(sig(3_000)).catch(() => null),
     ]);
-    const { messages, contextTokens } = projectOpenCodeSessionPage(listed, {
+    const { messages, contextTokens } = projectOpenCodeSession(listed, {
+      format: "grouped",
       limit: 50,
       stripUserPrefix: stripInjectedContext,
     });
@@ -382,7 +385,6 @@ export async function shipWorkspaceToReview(
         description: `Live Workspace change on branch \`${branch}\` (${proj?.slug ?? "project"}).`,
         currentContent: canonicalSpec,
         state: "ready",
-        requirementApprovedBy: userID,
         requirementApprovedAt: now,
         branchName: branch,
         baseSha: record.baseSha,
@@ -442,20 +444,79 @@ const withOptimisticUserMessage = (
     : [...view.messages, { id, role: "user", text, tools: [], createdAt: Date.now() }],
 });
 
+export async function pollWatchedSession(ctx: {
+  client: OpenCodeClient;
+  sessionID: string;
+  connected: () => boolean;
+  signal: AbortSignal;
+  wake: ReturnType<typeof createActivityWake>;
+  onForm: () => void;
+  onSettled: () => Promise<void>;
+  idleConfirmMs?: number;
+  pollMs?: number;
+}) {
+  const [idleMs, pollMs] = [ctx.idleConfirmMs ?? 300, ctx.pollMs ?? 5_000];
+  let [idleCount, offlineCount] = [0, 0];
+  while (!ctx.signal.aborted) {
+    const rev = ctx.wake.revision();
+    const active = ctx.connected()
+      ? await ctx.client.session
+          .active({ signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(4_000)]) })
+          .catch(() => null)
+      : null;
+    if (ctx.signal.aborted) return;
+    if (active === null) {
+      if (++offlineCount >= 6) return;
+      await ctx.wake.wait(rev, pollMs);
+      continue;
+    }
+    offlineCount = 0;
+    if (active[ctx.sessionID]) {
+      idleCount = 0;
+      await ctx.wake.wait(rev, pollMs);
+      continue;
+    }
+    if (await readPendingForm(ctx.client, ctx.sessionID)) {
+      idleCount = 0;
+      ctx.onForm();
+      await ctx.wake.wait(rev, pollMs);
+      continue;
+    }
+    if (++idleCount < 2) {
+      await ctx.wake.wait(rev, idleMs);
+      continue;
+    }
+    await ctx.onSettled();
+    return;
+  }
+}
+
+const isMajorEvent = (type: string) => !type.endsWith(".delta") && type !== "session.tool.progress";
+
 export function createPersonalCoding(
   database: Database,
   hub: Pick<RuntimeHub, "connected" | "request" | "parentOperation">,
   modelSettings: ReturnType<typeof createModelSettingsController>,
+  git: PersonalGit = createPersonalGit(database, hub),
 ) {
   const { db } = database;
   const sess = workspaceCodingSession;
-  const git = createPersonalGit(database, hub);
   const usage = createRecordedOpenCodeUsage(database);
   const clientFor = (attemptID: string) => createAttemptOpenCodeClient(hub, attemptID);
+  const nativeEvents = createOpenCodeEvents(clientFor);
+  const watchers = new Map<string, AbortController>();
+  const watcherTasks = new Set<Promise<void>>();
+  let closed = false;
   const newId = (p: "ses" | "msg") => `${p}_${crypto.randomUUID().replaceAll("-", "")}`;
   const opKey = (id: string, promptId: string) => `personal:${id}:${promptId}`;
   const settle = (id: string, promptId: string | null) =>
     promptId ? usage.settleOperation(opKey(id, promptId)).catch(() => {}) : undefined;
+  const stopWatcher = (rowID: string) => {
+    const prev = watchers.get(rowID);
+    if (!prev) return;
+    watchers.delete(rowID);
+    prev.abort();
+  };
 
   const resolveWs = async (workspaceID: string, userID: string) => {
     const r = await resolveAuthorizedWorkspaceIn(
@@ -577,6 +638,68 @@ export function createPersonalCoding(
     return buildView(t, sessionId);
   };
 
+  function watchSession(
+    t: Target & { attemptID: string },
+    rowID: string,
+    sessionID: string,
+    promptID: string,
+  ) {
+    stopWatcher(rowID);
+    if (closed) return;
+    const abort = new AbortController();
+    watchers.set(rowID, abort);
+    const { signal } = abort;
+    const client = clientFor(t.attemptID);
+    const wake = createActivityWake(signal);
+    let notifyTimer: ReturnType<typeof setTimeout> | undefined;
+    const scheduleNotify = (immediate: boolean) => {
+      if (signal.aborted || closed) return;
+      if (immediate) {
+        clearTimeout(notifyTimer);
+        notifyTimer = undefined;
+        void notifyCoding(t).catch(() => {});
+        return;
+      }
+      if (notifyTimer) return;
+      notifyTimer = setTimeout(() => {
+        notifyTimer = undefined;
+        if (!signal.aborted && !closed) void notifyCoding(t).catch(() => {});
+      }, 250);
+      notifyTimer.unref?.();
+    };
+    const detach = nativeEvents.subscribe(t.attemptID, (type) => {
+      if (type === "kabiro.disconnected") return;
+      const major = isMajorEvent(type);
+      scheduleNotify(major);
+      if (major) wake.notify();
+    });
+    const task = pollWatchedSession({
+      client,
+      sessionID,
+      connected: () => !closed && hub.connected(t.attemptID),
+      signal,
+      wake,
+      onForm: () => scheduleNotify(true),
+      onSettled: async () => {
+        await settle(rowID, promptID);
+        await db
+          .update(sess)
+          .set({ state: "idle", activePromptId: null, updatedAt: query`now()` })
+          .where(and(eq(sess.id, rowID), eq(sess.activePromptId, promptID)))
+          .catch(() => {});
+        await notifyCoding(t, true).catch(() => {});
+      },
+    })
+      .finally(() => {
+        clearTimeout(notifyTimer);
+        detach();
+        wake.dispose();
+        if (watchers.get(rowID) === abort) watchers.delete(rowID);
+      })
+      .finally(() => watcherTasks.delete(task));
+    watcherTasks.add(task);
+  }
+
   async function runTrackedOp(
     t: Target,
     sessionRowID: string,
@@ -659,10 +782,17 @@ export function createPersonalCoding(
         sig(10_000),
       );
     await updateSession(session.id, { state: "working", lastError: null });
+    watchSession(t, session.id, session.opencodeSessionId, session.activePromptId ?? session.id);
     return notifyAndRead(t, session.id);
   }
 
   return {
+    async shutdown() {
+      closed = true;
+      for (const abort of watchers.values()) abort.abort();
+      watchers.clear();
+      await Promise.allSettled([nativeEvents.shutdown(), ...watcherTasks]);
+    },
     async listSessions(userID: string, wsID: string) {
       await resolveWs(wsID, userID);
       return mapSummaries(await loadSessions(wsID));
@@ -709,6 +839,8 @@ export function createPersonalCoding(
         await sendPrompt("steer").catch((e) => {
           throw new CommandError("unavailable", errMsg(e, "Could not steer coding session"));
         });
+        if (!watchers.has(rowID))
+          watchSession(t, rowID, sessionID, existing.activePromptId ?? promptID);
         return withOptimisticUserMessage(await notifyAndRead(t, rowID), promptID, input.text);
       }
       await ensureSession(client, {
@@ -738,6 +870,7 @@ export function createPersonalCoding(
       await runTrackedOp(t, rowID, promptID, model, "Could not send coding prompt", async () => {
         await sendPrompt(input.delivery ?? "queue");
       });
+      watchSession(t, rowID, sessionID, promptID);
       return withOptimisticUserMessage(await notifyAndRead(t, rowID), promptID, input.text, {
         canUndoLast: true,
       });
@@ -748,6 +881,7 @@ export function createPersonalCoding(
       const t = await resolveWs(wsID, userID);
       const session = pick(await loadSessions(wsID), options?.sessionId);
       if (!session) return buildView(t);
+      stopWatcher(session.id);
       if (isReady(t, false))
         await clientFor(t.attemptID)
           .session.interrupt({ sessionID: session.opencodeSessionId }, sig(4_000))
@@ -792,6 +926,7 @@ export function createPersonalCoding(
     ) {
       const t = await resolveWs(wsID, userID);
       const session = await requireSession(wsID, input.sessionId);
+      stopWatcher(session.id);
       if (isReady(t, true))
         await clientFor(t.attemptID)
           .session.remove({ sessionID: session.opencodeSessionId }, sig(5_000))

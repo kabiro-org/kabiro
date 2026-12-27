@@ -35,9 +35,8 @@ export function createDeveloperIDERuntime(
     "startWorkspace" | "pauseWorkspace" | "processOutput" | "processAction" | "closeTerminal"
   >,
   hub: RuntimeHub,
+  git: ReturnType<typeof createPersonalGit> = createPersonalGit(database, hub),
 ) {
-  const git = createPersonalGit(database, hub);
-
   const toContext = (
     workspaceID: string,
     row: Pick<AuthorizedWorkspaceRow, "available" | "kind" | "state" | "failure">,

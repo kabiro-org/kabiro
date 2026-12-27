@@ -202,7 +202,14 @@ export async function promptAutomaticRepair(
 }
 
 export type DiagnosisMeta = {
-  kind?: DeliveryView["verificationFailureKind"];
+  kind?:
+    | "check-failed"
+    | "execution-failed"
+    | "cancelled"
+    | "skipped"
+    | "unavailable"
+    | "pending"
+    | undefined;
   runtimeAttemptId?: string;
   jobs?: Array<{ id?: number; name?: string; stepName?: string; output?: string }>;
   receipt?: {
@@ -217,7 +224,6 @@ export type DiagnosisMeta = {
 
 type ReviewResultShape = {
   summary?: string | null;
-  ui?: DeliveryView["reviewUi"] | null;
   criteria?: DeliveryView["reviewCriteria"] | null;
   findings?: DeliveryView["reviewFindings"] | null;
 } | null;
@@ -279,7 +285,6 @@ export async function loadDeliveryState(db: Database["db"], ticketID: string) {
       commitSHA: T.headSha,
       prNumber: T.prNumber,
       prUrl: T.prUrl,
-      mergeSha: T.mergeSha,
       deliveryState: T.deliveryState,
       deliveryError: T.deliveryError,
       deliveredAt: T.deliveredAt,
@@ -555,35 +560,21 @@ export function buildDeliveryView(s: DeliveryState): DeliveryView {
     openReviewThreads: s.openReviewThreads,
     verificationId: opt(v?.id),
     checksRetryAttemptId: checksRetry ? opt(v?.id) : undefined,
-    verificationCommitSha: opt(v?.commitSHA),
     verificationState: failedActor ? "failed" : opt(v?.state),
     verificationSummary: failedActor
       ? "Verification compute failed before checks completed."
       : opt(v?.summary),
-    verificationFailureKind: failedActor
-      ? "execution-failed"
-      : v?.state === "failed"
-        ? opt(diag?.kind)
-        : undefined,
     verificationJobs: extractVerificationJobs(diag),
     actionRunUrl: opt(v?.actionRunUrl),
     reviewId: opt(r?.id),
     reviewState: opt(r?.state),
-    reviewCurrent: Boolean(
-      r?.id && s.activeRun?.kind === "review" && s.activeRun.reviewId === r.id,
-    ),
     reviewSummary: opt(r?.result?.summary),
-    reviewUi: opt(r?.result?.ui),
     reviewCriteria: opt(r?.result?.criteria),
     reviewFindings: opt(r?.result?.findings),
     pullRequestNumber: prNum(s.prNumber),
     pullRequestUrl: opt(s.prUrl),
-    pullRequestState: s.prNumber != null ? "succeeded" : undefined,
     correctionState: s.activeRun?.kind === "repair" ? "running" : undefined,
     approvedAt: s.deliveredAt?.toISOString(),
-    mergeState: s.mergeSha ? "succeeded" : s.deliveryState === "delivering" ? "pending" : undefined,
-    mergedCommitSha: opt(s.mergeSha),
-    promotionState: s.deliveryState === "delivered" ? "succeeded" : undefined,
   };
 }
 

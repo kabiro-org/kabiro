@@ -143,24 +143,25 @@ test(
         ).toBe(403);
         expect(reads).toBe(before);
 
+        const secretKey = `projects/${f.projectID}/development`;
+        const orig = stored.get(secretKey);
+        if (!orig) throw new Error("Missing secret");
+        stored.delete(secretKey);
+        expect((await call()).status).toBe(503);
+        stored.set(secretKey, orig);
+
+        await sql`UPDATE kabiro.workspace SET state='stopped' WHERE id=${workspaceID}`;
+        expect((await call()).status).toBe(404);
+        await sql`UPDATE kabiro.workspace SET state='starting', spec=spec - 'projectTemplate' WHERE id=${workspaceID}`;
+        expect((await call()).status).toBe(403);
+
         await environments.save(f.projectID, f.userID, "development", {
           version: 1,
           variables: [
             { name: "HTTP_PROXY", value: "never-admit", runtime: true, verification: true },
           ],
         });
-        expect((await (await call()).json()).environment).toEqual(expected);
-
-        const [key, orig] = [...stored.entries()][0] ?? [];
-        if (!key || !orig) throw new Error("Missing secret");
-        stored.delete(key);
-        expect((await call()).status).toBe(503);
-        stored.set(key, orig);
-
-        await sql`UPDATE kabiro.workspace SET state='stopped' WHERE id=${workspaceID}`;
-        expect((await call()).status).toBe(404);
-        await sql`UPDATE kabiro.workspace SET state='starting', spec=spec - 'projectTemplate' WHERE id=${workspaceID}`;
-        expect((await call()).status).toBe(403);
+        expect([...stored.keys()]).toEqual([secretKey]);
 
         const actor2 = uid();
         const spec2 = buildSpec(await readEnvIntent());

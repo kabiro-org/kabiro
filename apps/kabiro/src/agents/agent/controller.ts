@@ -24,12 +24,11 @@ import {
   createModelSettingsController,
 } from "../models/api";
 import type { createBuildBrowserController } from "./browser-controller";
-import type { AgentTodoItem, AgentView } from "./contracts";
+import type { AgentMessage, AgentTodoItem, AgentView } from "./contracts";
 import {
   bounded,
   extractOpenCodeTodos,
   navigationMessages,
-  type projectMessages,
   readableError,
   readOpenCodePageMessages,
 } from "./message-projection";
@@ -340,7 +339,7 @@ export function createAgentController(
     liveInput: ReadonlyMap<string, string | null>,
   ) {
     const empty = {
-      messages: [] as ReturnType<typeof projectMessages>,
+      messages: [] as AgentMessage[],
       todos: [] as AgentTodoItem[],
       messagesAvailable: false,
     };
@@ -393,7 +392,7 @@ export function createAgentController(
     const resolved = wsID
       ? await resolveMessages(ticketID, history, includeNav, row, liveInput)
       : {
-          messages: [] as ReturnType<typeof projectMessages>,
+          messages: [] as AgentMessage[],
           todos: [] as AgentTodoItem[],
           messagesAvailable: true,
         };

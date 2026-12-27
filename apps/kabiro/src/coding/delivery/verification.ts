@@ -13,7 +13,6 @@ import {
 import type { DbExecutor } from "#db/client";
 import { ticket as T, verification as V, type WorkspaceState, workspace } from "#db/schema";
 import {
-  verificationChangeScopeFromFiles,
   verificationDiagnosisInput,
   verificationRepairInstructions,
 } from "#domain/agent-execution";
@@ -239,11 +238,9 @@ export function createDeliveryVerification(
     | "listActionRuns"
     | "diagnoseVerification"
     | "observeVerification"
-    | "listFiles"
     | "registerEphemeralRunner"
     | "deleteRunner"
-  > &
-    Partial<Pick<ForgeClient, "listPullRequestFiles">>,
+  >,
   agent: Pick<AgentController, "prompt">,
 ) {
   const db = database.db;
@@ -354,20 +351,16 @@ export function createDeliveryVerification(
     v: VerificationRow,
     ok: boolean,
     summary: string,
-    diag: unknown,
-    receipt: unknown,
-  ) => {
-    const [diagJson, recJson] = [diag ? JSON.stringify(diag) : null, JSON.stringify({ receipt })];
-    return db
+    diagnosis: Record<string, unknown>,
+  ) =>
+    db
       .update(V)
       .set({
         state: ok ? "succeeded" : "failed",
         summary,
         completedAt: query`now()`,
         updatedAt: query`now()`,
-        diagnosis: ok
-          ? query`CASE WHEN octet_length((COALESCE(${V.diagnosis},'{}'::jsonb) || ${recJson}::text::jsonb)::text)<=24000 THEN COALESCE(${V.diagnosis},'{}'::jsonb) || ${recJson}::text::jsonb ELSE ${V.diagnosis} END`
-          : query`${diagJson}::text::jsonb`,
+        diagnosis,
       })
       .where(
         and(
@@ -378,7 +371,6 @@ export function createDeliveryVerification(
       )
       .returning({ ticketId: V.ticketId, diagnosis: V.diagnosis })
       .then((rows) => notifyIf(db, rows));
-  };
 
   async function settleSuccess(
     c: VerificationCandidate,
@@ -386,37 +378,17 @@ export function createDeliveryVerification(
     repo: ForgeRepository,
     v: VerificationRow,
     runID: number,
-    pr?: { number: number; baseSha?: string | undefined; headSha: string },
   ) {
     if (!(await isActive(v.id, c.id)) || !c.baseSHA) return;
     const obs = await forge.observeVerification(repo, runID, sha);
     if (obs.status !== "success" && obs.status !== "unknown") return;
-    const prFiles =
-      pr?.headSha === sha &&
-      pr.baseSha === c.baseSHA &&
-      typeof forge.listPullRequestFiles === "function"
-        ? await forge.listPullRequestFiles(repo, pr.number).catch(() => null)
-        : null;
-    obs.changes =
-      prFiles && !prFiles.truncated
-        ? verificationChangeScopeFromFiles(
-            c.baseSHA,
-            prFiles.files.flatMap((f) => [
-              { path: f.filename, status: f.status },
-              ...(f.status === "renamed" && f.previousFilename
-                ? [{ path: f.previousFilename, status: "deleted" as const }]
-                : []),
-            ]),
-          )
-        : null;
     const recorded = await recordOutcome(
       v,
       true,
       bounded(
         `CI checks passed on ${sha.slice(0, 12)}.${obs.complete ? "" : " Detailed check logs are incomplete."}`,
       ),
-      null,
-      obs,
+      { receipt: obs },
     );
     if (recorded) {
       v.state = "succeeded";
@@ -441,7 +413,7 @@ export function createDeliveryVerification(
       v.diagnosis ?? (await forge.diagnoseVerification(repo, run.id)),
     );
     if (diag.kind === "pending" || !(await isActive(v.id, c.id))) return;
-    const recorded = await recordOutcome(v, false, bounded(diag.summary), diag, null);
+    const recorded = await recordOutcome(v, false, bounded(diag.summary), diag);
     if (recorded) {
       v.state = "failed";
       v.diagnosis = recorded.diagnosis;
@@ -566,7 +538,7 @@ export function createDeliveryVerification(
         return {
           row: v,
           ...(run.status === "success"
-            ? await settleSuccess(c, c.commitSHA, repo, v, run.id, pr)
+            ? await settleSuccess(c, c.commitSHA, repo, v, run.id)
             : await settleFailure(c, c.commitSHA, repo, v, run)),
         };
       if (

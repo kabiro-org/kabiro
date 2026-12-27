@@ -25,7 +25,6 @@ const libraryItemColumns = {
   projectId: libraryItem.projectId,
   latestRevision: libraryItem.latestRevision,
   currentContent: libraryItem.currentContent,
-  currentCreatedBy: libraryItem.currentCreatedBy,
   connectionState: libraryItem.connectionState,
   secretKey: libraryItem.secretKey,
   tools: libraryItem.tools,
@@ -202,7 +201,6 @@ export async function upsertLibraryItemIn(
         projectId: p.scope === "project" ? (p.projectId ?? null) : null,
         latestRevision: 1,
         currentContent: p.storedContent,
-        currentCreatedBy: p.userId,
       })
       .returning(libraryItemColumns);
     if (!created) throw new Error("Failed to create library item");
@@ -217,7 +215,6 @@ export async function upsertLibraryItemIn(
     .set({
       latestRevision: existing.latestRevision + 1,
       currentContent: p.storedContent,
-      currentCreatedBy: p.userId,
       ...(reconnect ? { connectionState: "reconnect" as const } : {}),
     })
     .where(eq(libraryItem.id, existing.id))

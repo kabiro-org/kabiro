@@ -68,8 +68,6 @@ export const ticket = kabiroSchema.table(
     title: text("title").notNull(),
     description: text("description").default("").notNull(),
     currentContent: text("current_content"),
-    technicalDesign: text("technical_design"),
-    technicalDesignCommit: text("technical_design_commit"),
     state: text("state").$type<TicketState>().default("inbox").notNull(),
     version: bigint("version", { mode: "number" }).default(1).notNull(),
     createdBy: uuid("created_by")
@@ -80,9 +78,7 @@ export const ticket = kabiroSchema.table(
     epicId: uuid("epic_id").references(() => epic.id),
     sourceTicketId: uuid("source_ticket_id"),
     trashedAt: timestamp("trashed_at", { withTimezone: true }),
-    convertedToEpicId: uuid("converted_to_epic_id").references(() => epic.id),
     responsibleUserId: uuid("responsible_user_id").references(() => authUser.id),
-    requirementApprovedBy: uuid("requirement_approved_by").references(() => authUser.id),
     requirementApprovedAt: timestamp("requirement_approved_at", { withTimezone: true }),
     followerOverrides: jsonb("follower_overrides")
       .$type<Record<string, boolean>>()

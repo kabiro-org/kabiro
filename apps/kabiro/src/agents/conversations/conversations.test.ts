@@ -4,7 +4,6 @@ import {
   type ConversationView,
   epicProposalInput,
 } from "#domain/conversation";
-import { technicalDesignContentInput } from "#domain/requirement";
 import { loadLocaleDictionary, setLocalePreference } from "../../app/i18n/client";
 import { CommandError } from "../../shared/command-error";
 import type { AgentMessage } from "../agent/contracts";
@@ -20,14 +19,12 @@ import {
   interviewOptions,
   observeConversationStream,
   streamConversation,
-  technicalDesignProblem,
 } from "./client";
 
 const conversation: ConversationView = {
   id: "owned",
   projectId: "owned",
   mode: "plan",
-  version: 1,
   entries: [],
 };
 const turnId = crypto.randomUUID();
@@ -238,17 +235,6 @@ describe("conversation stream, timeline, activity grouping & diagnostics", () =>
       epicProposalProblem(prop("Epic", m("a"), m("b", { title: "" })), "x"),
       epicProposalInput.safeParse(prop("", m("a"), m("b"))).success,
     ]).toEqual(["Give the Epic a title.", "Proposed Ticket 2 needs a title.", false]);
-
-    const parsed = technicalDesignContentInput.safeParse({
-      context: "",
-      proposedChanges: "C",
-      decisions: [],
-      assumptions: [],
-      risks: [],
-      validation: [{ criterion: 1, check: "C" }],
-    });
-    if (parsed.success || !parsed.error.issues[0]) throw new Error("Expected issue");
-    expect(technicalDesignProblem(parsed.error.issues[0])).toBe("Current system cannot be empty.");
 
     const merged = interviewOptions({
       type: "single-select",
