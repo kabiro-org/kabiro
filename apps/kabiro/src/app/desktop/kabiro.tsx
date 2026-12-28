@@ -8,6 +8,7 @@ import {
   type PrerequisiteView,
   prerequisiteIsDelivered,
 } from "#domain/ticket";
+import { createPersonalCodingController } from "../../coding/workspace/personal-coding-state";
 import { createInboxClient, revealInboxSource } from "../../planning/inbox/client";
 import type { InboxItem } from "../../planning/inbox/contracts";
 import { createProjectPlanning } from "../../planning/projects/planning";
@@ -451,7 +452,6 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
       }
     | undefined
   >(undefined);
-  const [codingStatus, setCodingStatus] = createSignal({ working: false, dirtyCount: 0 });
 
   let wakeRetries = 0;
   let wakeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -561,8 +561,6 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     },
     ideBridge,
     setIdeBridge,
-    codingStatus,
-    setCodingStatus,
     projectSetup: initialSession.systemManager ? createProjectSetup() : undefined,
     pending: () => (pendingContexts()[contextKey()] ?? 0) > 0,
     mutate,
@@ -651,6 +649,32 @@ function buildDesktopContext(
     reads,
     personalDraftKey: () => `ticket-draft:${props.session.user.id}:${core.selectedProjectID()}`,
   });
+  const coding = createPersonalCodingController(
+    {
+      projectID: core.selectedProjectID,
+      workspaceID: () =>
+        (core.store.chatTarget.kind === "coding" ? core.store.chatTarget.workspaceID : undefined) ??
+        core.panes.ide()?.workspaceID ??
+        core.studio.studioWorkspaceID(),
+      enabled: core.permissions.canDevelopProject,
+      onWakeWorkspace: () => {
+        const changeID = core.panes.ide()?.changeID;
+        if (changeID) void commands.space.openTicketIDE(changeID);
+        else core.studio.wakePersonalWorkspace();
+      },
+    },
+    () =>
+      Boolean(
+        core.permissions.canDevelopProject() &&
+          (core.windowState.desktopSpace() === "ide" ||
+            (core.windowState.agentOpen() && core.store.chatTarget.kind === "coding")),
+      ),
+  );
+  createChangeEffect(
+    () => coding.isWorking(),
+    (working, prev) => prev && !working && core.ideBridge()?.onAgentTurnComplete(),
+    { defer: true },
+  );
 
   onSettled(() => core.hydrateProjectState(untrack(core.selectedProjectID)));
 
@@ -742,6 +766,7 @@ function buildDesktopContext(
     nav,
     refreshServerState: reads.refreshServerState,
     commands,
+    coding,
   };
 }
 

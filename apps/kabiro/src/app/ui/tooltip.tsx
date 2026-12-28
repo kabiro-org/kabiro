@@ -154,15 +154,19 @@ export function SmartTooltipHost() {
       const target = tipTarget(e.target);
       if (target?.matches(":focus-visible")) scheduleShow(target);
     });
-    on("focusout", () => (active() || pending) && hide());
+    on("focusout", (e) => {
+      const cur = active()?.element ?? pending?.target;
+      if (cur && e.target instanceof Node && (cur === e.target || cur.contains(e.target))) hide();
+    });
     on("keydown", (e) => e.key === "Escape" && dismiss());
     window.addEventListener(
       "scroll",
       (e) => {
         const cur = active();
-        if (!cur) return void (pending && hide());
-        if (e.target instanceof Node && e.target !== document && !e.target.contains(cur.element))
-          return;
+        const el = cur?.element ?? pending?.target;
+        if (!el) return;
+        if (e.target instanceof Node && e.target !== document && !e.target.contains(el)) return;
+        if (!cur) return hide();
         const r = cur.element.getBoundingClientRect();
         if (Math.abs(r.top - shownAt.top) >= 4 || Math.abs(r.left - shownAt.left) >= 4) hide();
       },

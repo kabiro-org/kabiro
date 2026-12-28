@@ -121,7 +121,6 @@ export function AssistantThread(p: {
         (el && (["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName) || el.isContentEditable)) ||
         !threadHostEl ||
         threadHostEl.offsetParent === null ||
-        threadHostEl.closest("[hidden],[inert]") ||
         isBuild() ||
         s.assistantPending() ||
         !s.presentation.pendingInterview()

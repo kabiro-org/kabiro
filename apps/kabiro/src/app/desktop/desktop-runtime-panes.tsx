@@ -482,8 +482,8 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
           <div class="flex items-center gap-1">
             {!s.windowState.agentOpen() && (
               <CompanionCollapsedPill
-                working={s.codingStatus().working}
-                dirtyCount={s.codingStatus().dirtyCount}
+                working={s.coding.isWorking()}
+                dirtyCount={s.coding.view()?.dirtyFiles.length ?? 0}
                 needsYouCount={s.inbox.allNeedsYou().length}
                 onOpen={() => dockCoding()}
               />

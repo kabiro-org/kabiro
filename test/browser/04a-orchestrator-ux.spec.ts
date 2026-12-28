@@ -409,6 +409,7 @@ test("Linear craft interactions: smart warm-up tooltips, keyboard chords, optimi
   await page.keyboard.press("ControlOrMeta+j");
   await expect(page.locator(".chat-surface")).toBeVisible();
   await expect(page.locator(".desktop-stage")).toHaveAttribute("data-split", "true");
+  await expect(page.locator(".workspace-window-knowledge")).toBeVisible();
   await expect(page.locator(".workspace-window-knowledge .window-swap-button")).toHaveCount(0);
 
   const divider = page.locator(".tiled-split-divider");

@@ -213,13 +213,11 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
             : "grid-cols-[minmax(0,1fr)]",
         ]}
       >
-        <section
-          class="stage-pane-chat glass-window relative col-start-1 row-start-1 m-0 flex size-full min-h-0 min-w-0 flex-col overflow-hidden bg-chrome [background-image:var(--glass-sheen)] [backdrop-filter:var(--backdrop-popover)] shadow-float [&[hidden]]:hidden"
-          data-slot="primary"
-          hidden={!chatVisible()}
-          inert={!chatVisible()}
-        >
-          <Show when={chatVisible() || chatOpen() || space() === "ide"}>
+        <Show when={chatVisible()}>
+          <section
+            class="stage-pane-chat glass-window relative col-start-1 row-start-1 m-0 flex size-full min-h-0 min-w-0 flex-col overflow-hidden bg-chrome [background-image:var(--glass-sheen)] [backdrop-filter:var(--backdrop-popover)] shadow-float"
+            data-slot="primary"
+          >
             <PaneBoundary>
               <AssistantPanel
                 split={desktopSplit()}
@@ -230,8 +228,8 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
                 onCloseWindow={s.windowState.closeChat}
               />
             </PaneBoundary>
-          </Show>
-        </section>
+          </section>
+        </Show>
 
         <div
           class={[
@@ -245,48 +243,50 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
           hidden={!stageRegionVisible()}
           inert={!stageRegionVisible()}
         >
-          <div
-            class={`stage-pane-board ${stageOrder("board")} flex size-full min-h-0 min-w-0 flex-col overflow-visible [&[hidden]]:hidden`}
-            hidden={!stageVisible("board")}
-            inert={!stageVisible("board")}
-          >
-            <PaneBoundary>
-              <ProjectBoard visible={stageVisible("board")} />
-            </PaneBoundary>
-          </div>
-
-          <section
-            class={`workspace-window workspace-window-${space()} ${stageOrder("document")} [&[hidden]]:hidden`}
-            aria-label={documentTitle()}
-            hidden={!stageVisible("document")}
-            inert={!stageVisible("document")}
-          >
-            <Show when={!SELF_CHROME_VIEWS.has(space()) && !(space() === "ticket" && s.detail())}>
-              <WindowHeader
-                icon={DOCUMENT_SPACE_ICONS[space()] ?? "ticket"}
-                title={documentTitle()}
-                onClose={s.nav.closeDocument}
-                closeLabel={t(space() === "ticket" ? "desktop.closeTicket" : "desktop.closeWindow")}
-              />
-            </Show>
-            <div class="workspace-view-body" id="workspace-view-panel" tabindex="-1">
-              <PaneBoundary
-                loadingOn={
-                  s.windowState.activeDraftID() ??
-                  `${space() === "board" ? "" : space()}:${s.selectedTicketID() ?? ""}`
-                }
-                loading={
-                  <p class="muted" role="status">
-                    {t("desktop.openingWorkspace")}
-                  </p>
-                }
-              >
-                <Show when={space() === "ticket-draft"} fallback={<Outlet />}>
-                  <DocumentWindowPanels />
-                </Show>
+          <Show when={stageVisible("board")}>
+            <div
+              class={`stage-pane-board ${stageOrder("board")} flex size-full min-h-0 min-w-0 flex-col overflow-visible`}
+            >
+              <PaneBoundary>
+                <ProjectBoard />
               </PaneBoundary>
             </div>
-          </section>
+          </Show>
+
+          <Show when={stageVisible("document")}>
+            <section
+              class={`workspace-window workspace-window-${space()} ${stageOrder("document")}`}
+              aria-label={documentTitle()}
+            >
+              <Show when={!SELF_CHROME_VIEWS.has(space()) && !(space() === "ticket" && s.detail())}>
+                <WindowHeader
+                  icon={DOCUMENT_SPACE_ICONS[space()] ?? "ticket"}
+                  title={documentTitle()}
+                  onClose={s.nav.closeDocument}
+                  closeLabel={t(
+                    space() === "ticket" ? "desktop.closeTicket" : "desktop.closeWindow",
+                  )}
+                />
+              </Show>
+              <div class="workspace-view-body" id="workspace-view-panel" tabindex="-1">
+                <PaneBoundary
+                  loadingOn={
+                    s.windowState.activeDraftID() ??
+                    `${space() === "board" ? "" : space()}:${s.selectedTicketID() ?? ""}`
+                  }
+                  loading={
+                    <p class="muted" role="status">
+                      {t("desktop.openingWorkspace")}
+                    </p>
+                  }
+                >
+                  <Show when={space() === "ticket-draft"} fallback={<Outlet />}>
+                    <DocumentWindowPanels />
+                  </Show>
+                </PaneBoundary>
+              </div>
+            </section>
+          </Show>
 
           <DesktopRuntimePanes
             stageVisible={stageVisible}

@@ -95,7 +95,6 @@ function readPastedImages(
 
 export function KabiroComposer(p: {
   surface: "island" | "sidebar";
-  class?: Opt<string>;
   formClass?: Opt<string>;
   collapsible?: Opt<boolean>;
   name?: Opt<string>;
@@ -106,21 +105,25 @@ export function KabiroComposer(p: {
   disabled?: Opt<boolean>;
   busy?: Opt<boolean>;
   busyMode?: Opt<"queue" | "steer">;
-  queuedMessages?: Opt<readonly QueuedComposerMessage[]>;
-  editingQueuedId?: Opt<string>;
-  onEditingQueuedChange?: Opt<(id: Opt<string>) => void>;
-  onRemoveQueued?: Opt<(id: string) => void>;
-  onUpdateQueued?: Opt<(id: string, text: string) => void>;
-  onSendQueuedNow?: Opt<(id: string) => void>;
+  queue?: Opt<{
+    readonly items: readonly QueuedComposerMessage[];
+    readonly editingId?: Opt<string>;
+    readonly onEditingChange?: Opt<(id: Opt<string>) => void>;
+    readonly onRemove?: Opt<(id: string) => void>;
+    readonly onUpdate?: Opt<(id: string, text: string) => void>;
+    readonly onSendNow?: Opt<(id: string) => void>;
+  }>;
   contextItems?: Opt<readonly ContextChipEntry[]>;
   onRemoveContext?: Opt<(key: string) => void>;
   onPinContext?: Opt<(item: ContextItem) => void>;
   mentionItems?: Opt<readonly ContextItem[]>;
   peopleMentions?: Opt<boolean>;
   attachments?: Opt<{ readonly scopeKey: string; readonly privacy?: "send" | "personal" }>;
-  pastedImages?: Opt<readonly PastedComposerImage[]>;
-  onAddImage?: Opt<(img: PastedComposerImage) => void>;
-  onRemoveImage?: Opt<(id: string) => void>;
+  images?: Opt<{
+    readonly items: readonly PastedComposerImage[];
+    readonly onAdd?: Opt<(img: PastedComposerImage) => void>;
+    readonly onRemove?: Opt<(id: string) => void>;
+  }>;
   slashActions?: Opt<readonly SlashQuickAction[]>;
   skillPicker?: Opt<{
     readonly projectID: Opt<string>;
@@ -136,7 +139,6 @@ export function KabiroComposer(p: {
   leadingSlot?: Opt<JSX.Element>;
   modeControls?: Opt<JSX.Element>;
   voiceContextHint?: Opt<string>;
-  voiceDisabled?: Opt<boolean>;
   allowEmptySubmit?: Opt<boolean>;
   primaryAction?: Opt<{
     icon?: Opt<"send" | "play">;
@@ -163,14 +165,14 @@ export function KabiroComposer(p: {
   let blurTimer: ReturnType<typeof setTimeout> | undefined;
 
   const editingQueued = () =>
-    p.editingQueuedId ? p.queuedMessages?.find((m) => m.id === p.editingQueuedId) : undefined;
+    p.queue?.editingId ? p.queue.items.find((m) => m.id === p.queue?.editingId) : undefined;
   const activeDraft = () => (editingQueued() ? editBuffer() : p.draft);
   const setActiveDraft = (next: string) =>
     editingQueued() ? setEditBuffer(next) : p.onDraftChange(next);
 
   onCleanup(() => {
     clearTimeout(blurTimer);
-    if (untrack(() => p.editingQueuedId)) p.onEditingQueuedChange?.(undefined);
+    if (untrack(() => p.queue?.editingId)) p.queue?.onEditingChange?.(undefined);
   });
 
   const syncDom = (next: string, focusEnd: boolean) => {
@@ -183,14 +185,14 @@ export function KabiroComposer(p: {
   };
   const beginEditQueued = (msg: QueuedComposerMessage) => {
     setEditBuffer(msg.text);
-    p.onEditingQueuedChange?.(msg.id);
+    p.queue?.onEditingChange?.(msg.id);
     syncDom(msg.text, true);
   };
   const finishEditQueued = (commit: boolean) => {
     const [current, edited] = [editingQueued(), untrack(editBuffer).trim()];
-    p.onEditingQueuedChange?.(undefined);
+    p.queue?.onEditingChange?.(undefined);
     setEditBuffer("");
-    if (commit && current) p.onUpdateQueued?.(current.id, edited);
+    if (commit && current) p.queue?.onUpdate?.(current.id, edited);
     syncDom(
       untrack(() => p.draft),
       false,
@@ -210,11 +212,11 @@ export function KabiroComposer(p: {
     ).slice(0, 8);
   });
 
-  const hasTray = () => (p.contextItems?.length ?? 0) > 0 || (p.pastedImages?.length ?? 0) > 0;
+  const hasTray = () => (p.contextItems?.length ?? 0) > 0 || (p.images?.items.length ?? 0) > 0;
   const isExpanded = () =>
     !p.collapsible ||
     focused() ||
-    Boolean(p.draft.trim() || hasTray() || p.replyBanner || p.queuedMessages?.length || interim());
+    Boolean(p.draft.trim() || hasTray() || p.replyBanner || p.queue?.items.length || interim());
   const showStarters = () =>
     Boolean(
       p.starterChips?.length &&
@@ -339,11 +341,8 @@ export function KabiroComposer(p: {
     <div
       class={
         p.surface === "sidebar"
-          ? [
-              "kabiro-composer relative flex flex-col shrink-0 mx-2 mb-2 rounded-md border border-line-default bg-input transition-[border-color,box-shadow] duration-[var(--duration-fast)] ease-standard focus-within:border-line-accent focus-within:shadow-[var(--shadow-selection-ring)]",
-              p.class,
-            ]
-          : ["kabiro-composer relative flex w-full flex-col", p.class]
+          ? "kabiro-composer relative flex flex-col shrink-0 mx-2 mb-2 rounded-md border border-line-default bg-input transition-[border-color,box-shadow] duration-[var(--duration-fast)] ease-standard focus-within:border-line-accent focus-within:shadow-[var(--shadow-selection-ring)]"
+          : "kabiro-composer relative flex w-full flex-col"
       }
       data-surface={p.surface}
       data-expanded={isExpanded() ? "true" : "false"}
@@ -420,17 +419,17 @@ export function KabiroComposer(p: {
           {(banner) => <div class="flex w-full flex-col [&:not(:has(>*))]:hidden">{banner()}</div>}
         </Show>
 
-        <Show when={(p.queuedMessages?.length ?? 0) > 0}>
+        <Show when={(p.queue?.items.length ?? 0) > 0}>
           <section
             class="flex max-h-28 flex-col divide-y divide-line-subtle/60 overflow-y-auto border-b border-line-subtle/70 bg-subpane/70 px-2.5 py-1"
             aria-label={t("desktop.composerQueuedAria")}
           >
-            <For each={p.queuedMessages ?? []} keyed={(m) => m.id}>
+            <For each={p.queue?.items ?? []} keyed={(m) => m.id}>
               {(msg, index) => {
                 const [visible, files, isEditing] = [
                   () => attachmentText(msg().text).trim(),
                   () => attachmentCount(msg().text),
-                  () => p.editingQueuedId === msg().id,
+                  () => p.queue?.editingId === msg().id,
                 ];
                 return (
                   <div
@@ -446,7 +445,7 @@ export function KabiroComposer(p: {
                       type="button"
                       class="min-w-0 min-h-0 flex-1 cursor-pointer border-0 bg-transparent p-0 text-left text-xs leading-snug text-ink hover:text-river-deep"
                       data-tip={t("desktop.composerEditQueuedTip")}
-                      onClick={() => p.onUpdateQueued && beginEditQueued(msg())}
+                      onClick={() => p.queue?.onUpdate && beginEditQueued(msg())}
                     >
                       <span class="line-clamp-2 whitespace-pre-wrap break-words">
                         {visible() ||
@@ -464,21 +463,21 @@ export function KabiroComposer(p: {
                         </span>
                       )}
                     </button>
-                    {p.onUpdateQueued &&
+                    {p.queue?.onUpdate &&
                       queueBtn(
                         "pencil",
                         t("desktop.composerEditQueuedTip"),
                         isEditing() ? "text-river-deep" : "text-ink-muted hover:text-ink",
                         () => (isEditing() ? finishEditQueued(false) : beginEditQueued(msg())),
                       )}
-                    {p.onSendQueuedNow &&
+                    {p.queue?.onSendNow &&
                       queueBtn(
                         "send",
                         t("desktop.composerSendNowAria"),
                         "text-ink-muted hover:text-river-deep",
                         () => {
                           if (isEditing()) finishEditQueued(false);
-                          p.onSendQueuedNow?.(msg().id);
+                          p.queue?.onSendNow?.(msg().id);
                         },
                       )}
                     {queueBtn(
@@ -487,7 +486,7 @@ export function KabiroComposer(p: {
                       "text-ink-faint hover:text-danger",
                       () => {
                         if (isEditing()) finishEditQueued(false);
-                        p.onRemoveQueued?.(msg().id);
+                        p.queue?.onRemove?.(msg().id);
                       },
                     )}
                   </div>
@@ -545,7 +544,7 @@ export function KabiroComposer(p: {
                 />
               )}
             </For>
-            <For each={p.pastedImages ?? []} keyed={(img) => img.id}>
+            <For each={p.images?.items ?? []} keyed={(img) => img.id}>
               {(img) => (
                 <span class="inline-flex items-center gap-1 rounded-xs border border-line-subtle bg-subpane p-0.5 pr-1.5 text-[var(--text-2xs)] text-ink-muted">
                   <img
@@ -554,12 +553,12 @@ export function KabiroComposer(p: {
                     class="size-5 rounded-xs object-cover"
                   />
                   <span class="max-w-[90px] truncate">{img().name ?? "image"}</span>
-                  {p.onRemoveImage && (
+                  {p.images?.onRemove && (
                     <button
                       type="button"
                       class="inline-grid size-4 min-h-4 cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-faint hover:text-ink [&_svg]:size-2.5"
                       aria-label={t("common.remove")}
-                      onClick={() => p.onRemoveImage?.(img().id)}
+                      onClick={() => p.images?.onRemove?.(img().id)}
                     >
                       <Icon name="close" />
                     </button>
@@ -606,12 +605,12 @@ export function KabiroComposer(p: {
             })
           }
           onPaste={(e) => {
-            if (!p.onAddImage || p.attachments) return;
+            if (!p.images?.onAdd || p.attachments) return;
             const files = [...(e.clipboardData?.files ?? [])];
             if (files.some((f) => f.type.startsWith("image/"))) {
               e.preventDefault();
               setPasteError("");
-              readPastedImages(files, p.pastedImages ?? [], p.onAddImage, setPasteError);
+              readPastedImages(files, p.images.items, p.images.onAdd, setPasteError);
             }
           }}
         >
@@ -667,7 +666,7 @@ export function KabiroComposer(p: {
             <div class="[grid-area:send] flex flex-none items-center gap-1 justify-self-end">
               <VoiceInputButton
                 compact
-                disabled={Boolean(p.disabled || p.voiceDisabled)}
+                disabled={Boolean(p.disabled)}
                 contextHint={p.voiceContextHint ?? t("voice.contextHintDefault")}
                 onTranscript={(tr) => {
                   setInterim("");

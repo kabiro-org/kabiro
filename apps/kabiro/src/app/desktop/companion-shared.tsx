@@ -12,7 +12,6 @@ import {
   conversationQuestion,
 } from "../../agents/conversations/conversation-components";
 import { ChatMessageBubble } from "../../agents/conversations/conversation-message-parts";
-import type { createPersonalCodingController } from "../../coding/workspace/personal-coding-state";
 import { ticketReference } from "../../planning/projects/contracts";
 import { formatRequirementMarkdown } from "../../planning/tickets/ticket-workspace-draft";
 import { createChangeEffect } from "../../shared/change-effect";
@@ -230,7 +229,7 @@ export function useCompanionSurface(options: {
   createChangeEffect(
     () => [s.composerRequest(), textareaEl(), options.canConsumeComposerRequest()] as const,
     ([req, el, active]) => {
-      if (!req || !active || !el?.isConnected || el.closest("[hidden],[inert]")) return;
+      if (!req || !active || !el?.isConnected) return;
       s.consumeComposerRequest(req.seq);
       if (req.text && (req.replace || !untrack(draft).trim())) {
         setDraft(req.text);
@@ -439,14 +438,14 @@ export function CompanionThreadSwitcher(
   > & {
     surface: "island" | "sidebar";
     runningBuilds: ReturnType<typeof selectRunningBuilds>;
-    coding?: ReturnType<typeof createPersonalCodingController> | undefined;
   },
 ) {
   const s = useDesktopShell();
   const isSidebar = () => p.surface === "sidebar";
+  const coding = () => (isSidebar() ? s.coding : undefined);
   return (
     <ThreadSwitcher
-      {...omit(p, "surface", "runningBuilds", "coding")}
+      {...omit(p, "surface", "runningBuilds")}
       side={isSidebar() ? "bottom" : "top"}
       align="start"
       projectID={s.selectedProjectID()}
@@ -454,14 +453,14 @@ export function CompanionThreadSwitcher(
       activeKind={s.store.chatTarget.kind}
       activeTicketID={s.assistantTicketID()}
       activeOrchestratorSessionID={selectedSessionId(s.store.session)}
-      activeCodingSessionID={p.coding?.view()?.sessionId}
+      activeCodingSessionID={coding()?.view()?.sessionId}
       needsYou={s.inbox.allNeedsYou()}
       runningBuilds={p.runningBuilds}
       orchestratorSessions={s.sessions()}
       codingSessions={
-        p.coding && s.permissions.canDevelopProject() ? p.coding.sessions() : undefined
+        coding() && s.permissions.canDevelopProject() ? coding()?.sessions() : undefined
       }
-      codingAvailable={p.coding?.isAvailable()}
+      codingAvailable={coding()?.isAvailable()}
       tickets={s.board.ticketList()}
       onSelectOrchestrator={(sessionID) => {
         if (sessionID) void s.commands.space.selectSession(sessionID, { dock: isSidebar() });
@@ -509,8 +508,8 @@ export function CompanionThreadSwitcher(
       onSelectCoding={
         s.permissions.canDevelopProject()
           ? (sessionID) => {
-              if (sessionID) p.coding?.selectSession(sessionID);
-              if (p.coding)
+              if (sessionID) coding()?.selectSession(sessionID);
+              if (coding())
                 s.setStore((st) => {
                   st.chatTarget = { kind: "coding" };
                 });
@@ -519,17 +518,17 @@ export function CompanionThreadSwitcher(
           : undefined
       }
       onNewCoding={
-        p.coding && s.permissions.canDevelopProject()
+        coding() && s.permissions.canDevelopProject()
           ? () => {
               s.setStore((st) => {
                 st.chatTarget = { kind: "coding" };
               });
-              void p.coding?.newSession();
+              void coding()?.newSession();
             }
           : undefined
       }
-      onRenameCoding={p.coding ? (id, title) => void p.coding?.renameSession(id, title) : undefined}
-      onDeleteCoding={p.coding ? (id) => void p.coding?.deleteSession(id) : undefined}
+      onRenameCoding={coding() ? (id, title) => void coding()?.renameSession(id, title) : undefined}
+      onDeleteCoding={coding() ? (id) => void coding()?.deleteSession(id) : undefined}
     />
   );
 }
@@ -540,12 +539,7 @@ export function CompanionComposer(
     | "draft"
     | "onDraftChange"
     | "busyMode"
-    | "queuedMessages"
-    | "editingQueuedId"
-    | "onEditingQueuedChange"
-    | "onRemoveQueued"
-    | "onUpdateQueued"
-    | "onSendQueuedNow"
+    | "queue"
     | "onRemoveContext"
     | "onPinContext"
     | "mentionItems"
@@ -564,14 +558,17 @@ export function CompanionComposer(
       draft={p.controller.draft()}
       onDraftChange={p.controller.setDraft}
       busyMode="queue"
-      queuedMessages={s.composerQueue.items(scope())}
-      editingQueuedId={s.composerQueue.editingId(scope())}
-      onEditingQueuedChange={(id) => s.composerQueue.setEditingId(scope(), id)}
-      onRemoveQueued={(id) => s.composerQueue.remove(scope(), id)}
-      onUpdateQueued={(id, text) => s.composerQueue.update(scope(), id, text)}
-      onSendQueuedNow={(id) =>
-        void s.composerQueue.sendNow(scope(), id, (found) => dispatchQueuedMessage(s, found, true))
-      }
+      queue={{
+        items: s.composerQueue.items(scope()),
+        editingId: s.composerQueue.editingId(scope()),
+        onEditingChange: (id) => s.composerQueue.setEditingId(scope(), id),
+        onRemove: (id) => s.composerQueue.remove(scope(), id),
+        onUpdate: (id, text) => s.composerQueue.update(scope(), id, text),
+        onSendNow: (id) =>
+          void s.composerQueue.sendNow(scope(), id, (found) =>
+            dispatchQueuedMessage(s, found, true),
+          ),
+      }}
       onRemoveContext={(key) => {
         s.studio.dismissPassiveContext(key);
         s.studio.removePinnedContextItem(key);

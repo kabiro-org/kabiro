@@ -401,16 +401,18 @@ export function CodingThreadView(props: {
         }
         mentionItems={mentionItems()}
         peopleMentions={false}
-        pastedImages={pastedImages()}
-        onAddImage={(img) => {
-          const scope = props.coding.sessionKey();
-          setPastedImages((prev) => {
-            if (props.coding.sessionKey() !== scope || prev.length >= 4) return prev;
-            const total = prev.reduce((sum, cur) => sum + cur.dataUrl.length, 0);
-            return total + img.dataUrl.length > 1_600_000 ? prev : [...prev, img];
-          });
+        images={{
+          items: pastedImages(),
+          onAdd: (img) => {
+            const scope = props.coding.sessionKey();
+            setPastedImages((prev) => {
+              if (props.coding.sessionKey() !== scope || prev.length >= 4) return prev;
+              const total = prev.reduce((sum, cur) => sum + cur.dataUrl.length, 0);
+              return total + img.dataUrl.length > 1_600_000 ? prev : [...prev, img];
+            });
+          },
+          onRemove: (id) => setPastedImages((prev) => prev.filter((img) => img.id !== id)),
         }}
-        onRemoveImage={(id) => setPastedImages((prev) => prev.filter((img) => img.id !== id))}
         slashActions={slashActions()}
         skillPicker={{
           projectID: props.projectID,

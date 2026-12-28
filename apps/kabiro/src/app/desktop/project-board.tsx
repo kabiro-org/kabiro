@@ -15,7 +15,7 @@ import { notify } from "../ui/toast";
 import { DesktopEmpty } from "../ui/workspace-chrome";
 import { useDesktopShell } from "./desktop-space-state";
 
-export function ProjectBoard(props: { visible?: boolean }) {
+export function ProjectBoard() {
   const s = useDesktopShell();
   const canMoveToStage = (tk: Ticket, target: BoardStage): boolean => {
     if (s.pending() || s.changes().some((c) => c.id === tk.id)) return false;
@@ -60,12 +60,9 @@ export function ProjectBoard(props: { visible?: boolean }) {
     }
   };
 
-  const isVisible = () =>
-    props.visible !== undefined ? props.visible : !s.windowState.workspaceVisible();
   useShortcut("n", () => s.commands.project.openTicketDraft(), {
     allowInInput: false,
     when: () =>
-      isVisible() &&
       Boolean(s.board.selectedProject()) &&
       s.windowState.activeMenu() === "none" &&
       !hasOpenDialog(),
@@ -98,11 +95,9 @@ export function ProjectBoard(props: { visible?: boolean }) {
 
   return (
     <section
-      class="kanban-desktop @container/board relative flex min-h-0 min-w-0 flex-1 flex-col border-0 bg-transparent shadow-none transition-[opacity,filter] duration-[var(--duration-normal)] ease-standard focus:outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus [&[hidden]]:hidden [&.obscured]:opacity-55 [&.obscured]:[filter:saturate(0.7)_blur(1px)]"
+      class="kanban-desktop @container/board relative flex min-h-0 min-w-0 flex-1 flex-col border-0 bg-transparent shadow-none transition-[opacity,filter] duration-[var(--duration-normal)] ease-standard focus:outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus [&.obscured]:opacity-55 [&.obscured]:[filter:saturate(0.7)_blur(1px)]"
       aria-label={t("desktop.ticketBoardAria")}
       tabindex="-1"
-      hidden={!isVisible()}
-      inert={!isVisible()}
     >
       <Show
         when={s.board.selectedProject()}

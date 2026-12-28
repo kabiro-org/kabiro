@@ -1,7 +1,6 @@
 import { formatShortcut } from "@ui-sdk/solid/shortcuts";
 import { createMemo, createSignal, For, Show, untrack } from "solid-js";
 import { CodingThreadView } from "../../coding/workspace/coding-thread-view";
-import { createPersonalCodingController } from "../../coding/workspace/personal-coding-state";
 import { ticketReference } from "../../planning/projects/contracts";
 import { createChangeEffect } from "../../shared/change-effect";
 import { type TranslationKey, t } from "../i18n/client";
@@ -51,7 +50,6 @@ function CompanionSidebarHeader(p: {
   switcherOpen: boolean;
   onSwitcherOpenChange: (open: boolean) => void;
   ticketImplementationSelected: boolean;
-  coding: ReturnType<typeof createPersonalCodingController>;
   runningBuilds: ReturnType<typeof useCompanionSurface>["runningBuilds"];
   split?: boolean | undefined;
   onExpand?: (() => void) | undefined;
@@ -73,13 +71,13 @@ function CompanionSidebarHeader(p: {
   const headerIdentity = createMemo(() => {
     const tgt = target();
     if (tgt.kind === "coding") {
-      const curId = p.coding.view()?.sessionId;
+      const curId = s.coding.view()?.sessionId;
       const title =
-        p.coding
+        s.coding
           .sessions()
           .find((x) => x.id === curId)
           ?.title?.trim() || t("desktop.adeCodingThread");
-      const branch = p.coding.view()?.branch ?? undefined;
+      const branch = s.coding.view()?.branch ?? undefined;
       return {
         icon: "ide" as const,
         ref: undefined,
@@ -144,14 +142,14 @@ function CompanionSidebarHeader(p: {
         label: t("desktop.islandSettle"),
         onSelect: () => void s.commands.space.settleSession(orchId, true),
       });
-    const tokens = isCoding() ? (p.coding.view()?.contextTokens ?? 0) : 0;
+    const tokens = isCoding() ? (s.coding.view()?.contextTokens ?? 0) : 0;
     if (tokens > 0)
       items.push({
         value: "compact",
         icon: "collapse-all",
         label: `${t("desktop.slashActionCompactLabel")} (${formatTokenCount(tokens)})`,
-        disabled: !p.coding.isAvailable() || p.coding.isWorking(),
-        onSelect: () => void p.coding.compactSession(),
+        disabled: !s.coding.isAvailable() || s.coding.isWorking(),
+        onSelect: () => void s.coding.compactSession(),
       });
     if (p.split && p.onExpand)
       items.push({
@@ -207,7 +205,6 @@ function CompanionSidebarHeader(p: {
             open={p.switcherOpen}
             onOpenChange={p.onSwitcherOpenChange}
             runningBuilds={p.runningBuilds()}
-            coding={p.coding}
             trigger={
               <CompanionSwitcherTrigger
                 refCode={headerIdentity().ref}
@@ -272,10 +269,10 @@ function CompanionSidebarHeader(p: {
               aria-label={newLabel()}
               data-tip={newLabel()}
               data-tip-speed="quick"
-              disabled={isCoding() && !p.coding.isAvailable()}
+              disabled={isCoding() && !s.coding.isAvailable()}
               onClick={() =>
                 isCoding()
-                  ? void p.coding.newSession()
+                  ? void s.coding.newSession()
                   : s.commands.space.startNewSession({ dock: true })
               }
             >
@@ -334,38 +331,6 @@ export function AssistantPanel(p: {
   const [switcherOpen, setSwitcherOpen] = createSignal(false);
   const [skippedEntryID, setSkippedEntryID] = createSignal<string | undefined>();
 
-  const coding = createPersonalCodingController(
-    {
-      projectID: s.selectedProjectID,
-      workspaceID: () =>
-        (s.store.chatTarget.kind === "coding" ? s.store.chatTarget.workspaceID : undefined) ??
-        s.panes.ide()?.workspaceID ??
-        s.studio.studioWorkspaceID(),
-      enabled: s.permissions.canDevelopProject,
-      onWakeWorkspace: () => {
-        const changeID = s.panes.ide()?.changeID;
-        if (changeID) void s.commands.space.openTicketIDE(changeID);
-        else s.studio.wakePersonalWorkspace();
-      },
-    },
-    () =>
-      Boolean(
-        s.permissions.canDevelopProject() &&
-          (s.windowState.desktopSpace() === "ide" ||
-            (s.windowState.agentOpen() && s.store.chatTarget.kind === "coding")),
-      ),
-  );
-
-  createChangeEffect(
-    () => [coding.isWorking(), coding.view()?.dirtyFiles.length ?? 0] as const,
-    ([working, dirtyCount]) => s.setCodingStatus({ working, dirtyCount }),
-  );
-  createChangeEffect(
-    () => coding.isWorking(),
-    (working, prev) => prev && !working && s.ideBridge()?.onAgentTurnComplete(),
-    { defer: true },
-  );
-
   const isCodingTarget = () => s.store.chatTarget.kind === "coding";
   const isBuild = () => !isCodingTarget() && s.presentation.conversationMode() === "build";
   const surface = useCompanionSurface({
@@ -397,11 +362,11 @@ export function AssistantPanel(p: {
         currentTarget,
         hasUnsentDraft: Boolean(
           untrack(() =>
-            currentTarget.kind === "coding" ? (coding.draft() ?? "") : surface.draft(),
+            currentTarget.kind === "coding" ? (s.coding.draft() ?? "") : surface.draft(),
           ).trim(),
         ),
         hasActiveReply: Boolean(untrack(activeReply)),
-        hasActiveStream: untrack(() => s.assistantPending() || coding.isWorking()),
+        hasActiveStream: untrack(() => s.assistantPending() || s.coding.isWorking()),
       });
       if (next) void s.commands.space.selectChatTarget(next, { openDock: false });
     },
@@ -521,7 +486,6 @@ export function AssistantPanel(p: {
         ticketImplementationSelected={Boolean(
           s.assistantTicketID() && s.assistantTicketID() === s.presentation.threadChange()?.id,
         )}
-        coding={coding}
         runningBuilds={surface.runningBuilds}
         split={p.split}
         onExpand={p.onExpand}
@@ -535,7 +499,7 @@ export function AssistantPanel(p: {
         when={!isCodingTarget()}
         fallback={
           <CodingThreadView
-            coding={coding}
+            coding={s.coding}
             projectID={s.selectedProjectID()}
             activeFile={s.ideBridge()?.activeFile()}
             workspaceFiles={s.ideBridge()?.workspaceFiles()}
