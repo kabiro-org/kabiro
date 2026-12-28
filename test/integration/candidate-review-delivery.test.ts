@@ -57,7 +57,7 @@ async function candidateReviewFixture() {
   );
   const [commit, verificationID, reviewID] = [sha("d"), uid(), uid()];
   await sql`UPDATE kabiro.ticket SET head_sha=${commit}, delivery_state='verifying', updated_at=now() WHERE id=${owned.changeID}`;
-  await sql`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,pr_number,action_run_id,created_by,state,summary,completed_at,review_id,review_state) VALUES(${verificationID},${owned.changeID},${commit},1,1,${owned.userID},'succeeded','Owned exact CI',now(),${reviewID},'pending')`;
+  await sql`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,action_run_id,created_by,state,summary,completed_at,review_id,review_state) VALUES(${verificationID},${owned.changeID},${commit},1,${owned.userID},'succeeded','Owned exact CI',now(),${reviewID},'pending')`;
   const hub = new RuntimeHub(async () => {});
   hub.connected = () => true;
   hub.use = () => true;
@@ -599,8 +599,8 @@ describe("Candidate review, visual review, integration, delivery & verification 
             { id: 8, attempt: 2, name: "Validation", step: 1, stepName: "test", output: "Err" },
           ],
         };
-        await sql`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,pr_number,action_run_id,created_by,state,summary,completed_at,diagnosis)
-        VALUES(${failedVerID},${f.changeID},${sha("e")},1,7,${f.userID},'failed',${diag.summary},now(),${JSON.stringify(diag)}::text::jsonb)`;
+        await sql`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,action_run_id,created_by,state,summary,completed_at,diagnosis)
+        VALUES(${failedVerID},${f.changeID},${sha("e")},7,${f.userID},'failed',${diag.summary},now(),${JSON.stringify(diag)}::text::jsonb)`;
         const repair = await prepareBuildRun(
           f.database,
           f.changeID,

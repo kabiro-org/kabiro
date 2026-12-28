@@ -109,34 +109,21 @@ function rawModelCounters(cur: Record<string, unknown>, provider: string): Usage
     provider === "anthropic" ||
     "cache_read_input_tokens" in cur ||
     "cache_creation_input_tokens" in cur
-  )
+  ) {
+    const base = int(cur["input_tokens"]);
+    const read = int(cur["cache_read_input_tokens"]);
+    const write = int(cur["cache_creation_input_tokens"]);
     return {
-      input: int(cur["input_tokens"]) ?? null,
+      input:
+        base !== undefined || read !== undefined || write !== undefined
+          ? (base ?? 0) + (read ?? 0) + (write ?? 0)
+          : null,
       output: int(cur["output_tokens"]) ?? null,
-      cacheRead: int(cur["cache_read_input_tokens"]) ?? null,
-      cacheWrite: int(cur["cache_creation_input_tokens"]) ?? null,
-      reasoning: int(obj(cur["output_tokens_details"])?.["thinking_tokens"]) ?? null,
     };
-  const pd = obj(cur["prompt_tokens_details"]);
-  const read = pickInt(
-    pd?.["cached_tokens"],
-    cur["prompt_cache_hit_tokens"],
-    obj(cur["input_tokens_details"])?.["cached_tokens"],
-  );
-  const write = int(pd?.["cache_write_tokens"]) ?? 0;
-  const total = pickInt(cur["prompt_tokens"], cur["input_tokens"]);
+  }
   return {
-    input:
-      int(cur["prompt_cache_miss_tokens"]) ??
-      (total !== undefined && total >= (read ?? 0) + write ? total - (read ?? 0) - write : null),
+    input: pickInt(cur["prompt_tokens"], cur["input_tokens"]) ?? null,
     output: pickInt(cur["completion_tokens"], cur["output_tokens"]) ?? null,
-    cacheRead: read ?? null,
-    cacheWrite: write,
-    reasoning:
-      pickInt(
-        obj(cur["completion_tokens_details"])?.["reasoning_tokens"],
-        obj(cur["output_tokens_details"])?.["reasoning_tokens"],
-      ) ?? null,
   };
 }
 
@@ -153,11 +140,11 @@ function modelCounters(usage: unknown, provider: string): UsageCounters {
   if (nonCached !== undefined || totalIn !== undefined || out !== undefined)
     return {
       input:
-        nonCached ?? (totalIn !== undefined ? Math.max(0, totalIn - (r ?? 0) - (w ?? 0)) : null),
+        totalIn ??
+        (nonCached !== undefined || r !== undefined || w !== undefined
+          ? (nonCached ?? 0) + (r ?? 0) + (w ?? 0)
+          : null),
       output: out ?? null,
-      cacheRead: r ?? null,
-      cacheWrite: w ?? 0,
-      reasoning: int(u["reasoningTokens"]) ?? null,
     };
   let cur: Record<string, unknown> | undefined = u;
   for (let i = 0; i < 3 && cur?.["raw"] !== undefined; i++) cur = obj(cur["raw"]);
@@ -172,7 +159,7 @@ export function recordedModelUsage({ db }: Database, input: UsageOperation): Mod
     async record({ source, eventID, counters: c }) {
       if (source === "unobserved" || seen.has(eventID)) return;
       const next: UsageTotals = {
-        input: totals.input + (c.input ?? 0) + (c.cacheRead ?? 0) + (c.cacheWrite ?? 0),
+        input: totals.input + (c.input ?? 0),
         output: totals.output + (c.output ?? 0),
       };
       await upsertUsage(db, input, next);
@@ -216,12 +203,6 @@ export function mergeUsageCounters(prev: UsageCounters | null, next: UsageCounte
   return {
     input: next.input ?? prev?.input ?? null,
     output: next.output ?? prev?.output ?? null,
-    cacheRead: next.cacheRead ?? prev?.cacheRead ?? null,
-    cacheWrite:
-      next.cacheWrite && next.cacheWrite > 0
-        ? next.cacheWrite
-        : (prev?.cacheWrite ?? next.cacheWrite ?? null),
-    reasoning: next.reasoning ?? prev?.reasoning ?? null,
   };
 }
 
@@ -230,19 +211,15 @@ function countersFromPayload(payload: unknown, provider: string): UsageCounters 
   if (!root) return null;
   const google = obj(root["usageMetadata"]);
   if (google) {
-    const [prompt, cand, thoughts, cached] = [
+    const [prompt, cand, thoughts] = [
       int(google["promptTokenCount"]),
       int(google["candidatesTokenCount"]),
       int(google["thoughtsTokenCount"]),
-      int(google["cachedContentTokenCount"]),
     ];
     if (prompt === undefined && cand === undefined && thoughts === undefined) return null;
     return {
-      input: prompt !== undefined ? Math.max(0, prompt - (cached ?? 0)) : null,
+      input: prompt ?? null,
       output: cand !== undefined || thoughts !== undefined ? (cand ?? 0) + (thoughts ?? 0) : null,
-      cacheRead: cached ?? null,
-      cacheWrite: 0,
-      reasoning: thoughts ?? null,
     };
   }
   const raw =
@@ -251,9 +228,7 @@ function countersFromPayload(payload: unknown, provider: string): UsageCounters 
     obj(obj(root["message"])?.["usage"]);
   if (!raw) return null;
   const c = rawModelCounters(raw, provider);
-  return c.input !== null || c.output !== null || c.cacheRead !== null || (c.cacheWrite ?? 0) > 0
-    ? c
-    : null;
+  return c.input !== null || c.output !== null ? c : null;
 }
 
 function extractTrailingUsage(raw: string): Record<string, unknown> | null {
@@ -310,11 +285,10 @@ export async function recordRelayUsage(
   operationID: string,
   counters: Partial<UsageCounters>,
 ) {
-  const input = (counters.input ?? 0) + (counters.cacheRead ?? 0) + (counters.cacheWrite ?? 0);
   await db
     .update(usageOperation)
     .set({
-      inputTokens: expression`${usageOperation.inputTokens} + ${toBigInt(input)}`,
+      inputTokens: expression`${usageOperation.inputTokens} + ${toBigInt(counters.input ?? undefined)}`,
       outputTokens: expression`${usageOperation.outputTokens} + ${toBigInt(counters.output ?? undefined)}`,
     })
     .where(eq(usageOperation.id, operationID));

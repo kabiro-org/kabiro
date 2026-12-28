@@ -194,12 +194,6 @@ function DockProfileMenu(p: {
     rawAvatarSrc();
     return false;
   });
-  const settingsAlertCount = createMemo(
-    () =>
-      (s.inbox.client.view()?.items ?? []).filter(
-        (i) => i.target === "inputs" && (i.needsAction || (i.unread && !i.archived)),
-      ).length,
-  );
   const mcpURL = () => `${window.location.origin}/api/mcp`;
   const mcpClipboard = createClipboardFeedback(pop.open);
   const activeBg = () =>
@@ -211,14 +205,7 @@ function DockProfileMenu(p: {
       <Popover open={pop.open()} onOpenChange={pop.onOpenChange}>
         <PopoverTrigger
           class={`dock-avatar-trigger ${DOCK_FLAT_BTN} inline-flex size-8 min-h-0 min-w-0 flex-none items-center justify-center rounded-full p-0 text-sm font-medium text-ink data-[active=true]:bg-accent`}
-          aria-label={
-            settingsAlertCount() > 0
-              ? t("desktop.accountMenuForWithAlerts", {
-                  name: currentUser().name,
-                  count: settingsAlertCount(),
-                })
-              : t("desktop.accountMenuFor", { name: currentUser().name })
-          }
+          aria-label={t("desktop.accountMenuFor", { name: currentUser().name })}
           data-active={pop.open() || s.windowState.desktopSpace() === "settings" ? "true" : "false"}
           data-tip={currentUser().name}
           data-tip-side={p.side}
@@ -239,12 +226,6 @@ function DockProfileMenu(p: {
               userInitials(currentUser().name)
             )}
           </span>
-          {settingsAlertCount() > 0 && (
-            <span
-              class="dock-alert-dot absolute top-0.5 right-0.5 size-[7px] rounded-full bg-warning shadow-[0_0_0_2px_var(--color-warning-soft)]"
-              aria-hidden="true"
-            />
-          )}
         </PopoverTrigger>
         <PopoverContent
           class="floating-menu dock-account-menu grid max-h-[calc(100dvh-72px)] w-[min(17.5rem,calc(100vw-24px))] gap-2.5"
@@ -269,20 +250,12 @@ function DockProfileMenu(p: {
               class={ACCOUNT_ITEM_CLASS}
               onClick={() => {
                 s.windowState.closeMenus();
-                s.nav.openSettings(
-                  settingsAlertCount() > 0
-                    ? { scope: "project", category: "monitoring" }
-                    : undefined,
-                );
+                s.nav.openSettings();
               }}
             >
               <Icon name="settings" />
               <span class="dock-account-label flex-1">{t("common.settings")}</span>
-              {settingsAlertCount() > 0 ? (
-                <NotificationBadge count={settingsAlertCount()} tone="accent" />
-              ) : (
-                <kbd class={KBD_CLASS}>{formatShortcut("mod+,")}</kbd>
-              )}
+              <kbd class={KBD_CLASS}>{formatShortcut("mod+,")}</kbd>
             </button>
             {p.onOpenShortcuts && (
               <button

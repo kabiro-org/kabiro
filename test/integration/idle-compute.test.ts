@@ -98,7 +98,7 @@ test(
       const f = await seedTicketWorkspace(database);
       const commit = sha("d");
       await database.client`UPDATE kabiro.ticket SET head_sha=${commit}, delivery_state='verifying', updated_at=now() WHERE id=${f.changeID}`;
-      await database.client`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,pr_number,action_run_id,created_by,state,summary,completed_at,review_id,review_state) VALUES(${uid()},${f.changeID},${commit},1,1,${f.userID},'succeeded','Owned exact CI',now(),${uid()},'pending')`;
+      await database.client`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,action_run_id,created_by,state,summary,completed_at,review_id,review_state) VALUES(${uid()},${f.changeID},${commit},1,${f.userID},'succeeded','Owned exact CI',now(),${uid()},'pending')`;
       const paused: string[] = [];
       let [rejectPause, activeUse] = [false, false];
       const makeIdle = (reviewMS = 0) =>
@@ -124,7 +124,7 @@ test(
         await f.database
           .client`UPDATE kabiro.verification SET updated_at=now()-interval '31 minutes' WHERE ticket_id=${f.changeID}`;
         await f.database
-          .client`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,pr_number,created_by,state) SELECT ${uid()},${f.changeID},${sha("a")},1,created_by,'pending' FROM kabiro.ticket WHERE id=${f.changeID}`;
+          .client`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,created_by,state) SELECT ${uid()},${f.changeID},${sha("a")},created_by,'pending' FROM kabiro.ticket WHERE id=${f.changeID}`;
         expect(await warm.check(f.attemptID)).toBe(false);
         expect(paused).toEqual([]);
         await f.database

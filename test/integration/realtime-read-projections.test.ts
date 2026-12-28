@@ -139,7 +139,7 @@ test(
 
         // Inputs, Wiki, and personal-coding invalidations route cleanly without leaking content.
         await fixture.receive("owned-input-read");
-        await expectScopes(userEvents, ["inbox", "system", "inputs"], { pid: project });
+        await expectScopes(userEvents, ["system", "inputs"], { pid: project });
         clear();
 
         const pageId = uid();

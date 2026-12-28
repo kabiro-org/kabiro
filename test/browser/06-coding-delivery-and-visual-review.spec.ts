@@ -67,10 +67,10 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
     WHERE id = ${ticketID}`;
   await sql`
     INSERT INTO kabiro.verification (
-      id, ticket_id, commit_sha, pr_number, state, summary, diagnosis, created_by, completed_at,
+      id, ticket_id, commit_sha, state, summary, diagnosis, created_by, completed_at,
       review_id, review_state, review_result, review_scenarios
     ) VALUES (
-      ${verificationID}, ${ticketID}, ${headSha}, 7, 'succeeded', 'All 18 checks passed.',
+      ${verificationID}, ${ticketID}, ${headSha}, 'succeeded', 'All 18 checks passed.',
       ${JSON.stringify({
         receipt: {
           jobs: [

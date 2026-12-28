@@ -28,7 +28,6 @@ export const monitoringIncident = kabiroSchema.table(
       .references(() => project.id, { onDelete: "cascade" }),
     fingerprint: text("fingerprint").notNull(),
     title: text("title").notNull(),
-    reference: text("reference"),
     occurrences: bigint("occurrences", { mode: "number" }).default(1).notNull(),
     context: text("context"),
     receivedAt: timestamp("received_at", { withTimezone: true }).defaultNow().notNull(),

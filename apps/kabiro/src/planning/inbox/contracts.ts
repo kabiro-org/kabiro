@@ -34,7 +34,7 @@ export type InboxItem = {
   unread: boolean;
   archived: boolean;
   updates: number;
-  target: "ticket" | "conversation" | "coding" | "review" | "inputs";
+  target: "ticket" | "conversation" | "coding" | "review";
   targetId: string | null;
 };
 

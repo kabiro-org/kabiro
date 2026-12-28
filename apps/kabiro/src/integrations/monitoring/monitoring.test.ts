@@ -127,9 +127,9 @@ describe("OTLP intake, payload parsing, sources, routes, and rate limiter", () =
         { fingerprint: "b", title: "Bad", status: "resolved" },
       ],
     });
-    expect([grouped.length, grouped[0]?.reference, grouped[1]?.ignored]).toEqual([
+    expect([grouped.length, grouped[0]?.title, grouped[1]?.ignored]).toEqual([
       2,
-      "https://errors.example/issues/42",
+      "App error",
       true,
     ]);
     expect(() => monitoringSignals({ alerts: Array.from({ length: 21 }, () => ({})) })).toThrow(

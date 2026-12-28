@@ -218,7 +218,7 @@ test(
       );
       const [commit, reviewID] = [h.sha("d"), uid()];
       await sql`UPDATE kabiro.ticket SET head_sha=${commit}, delivery_state='verifying', updated_at=now() WHERE id=${f.changeID}`;
-      await sql`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,pr_number,action_run_id,created_by,state,summary,completed_at,review_id,review_state) VALUES(${uid()},${f.changeID},${commit},1,1,${f.userID},'succeeded','Owned exact CI',now(),${reviewID},'pending')`;
+      await sql`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,action_run_id,created_by,state,summary,completed_at,review_id,review_state) VALUES(${uid()},${f.changeID},${commit},1,${f.userID},'succeeded','Owned exact CI',now(),${reviewID},'pending')`;
       const review = createVisualReviewController(database);
       const jpeg = new Uint8Array(Buffer.from(ownedBrowserJPEG, "base64"));
       const orig = memoryPrivateObjects();

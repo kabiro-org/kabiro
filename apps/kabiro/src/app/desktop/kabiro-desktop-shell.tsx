@@ -207,7 +207,7 @@ export function KabiroDesktopShell(props: {
 
   createChangeEffect(s.inbox.client.view, (inboxView) => {
     if (!inboxView) return;
-    const items = inboxView.items.filter((i) => i.needsAction && i.target !== "inputs");
+    const items = inboxView.items.filter((i) => i.needsAction);
     if (!seenInboxKeys) {
       seenInboxKeys = new Set(items.map((i) => `${i.id}:${i.eventId}`));
       return;

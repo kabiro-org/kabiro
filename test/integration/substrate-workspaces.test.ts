@@ -290,8 +290,8 @@ test(
 
           await sql`DELETE FROM kabiro.verification WHERE ticket_id=${f.changeID}`;
           await sql`UPDATE kabiro.ticket SET delivery_state='verifying',head_sha=${revision} WHERE id=${f.changeID}`;
-          await sql`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,pr_number,action_run_id,created_by,runner_uuid,runner_token,runner_job_handle)
-          VALUES(${verID},${f.changeID},${revision},1,1,${f.userID},${uid()},'secret-ver-token','ver-job')`;
+          await sql`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,action_run_id,created_by,runner_uuid,runner_token,runner_job_handle)
+          VALUES(${verID},${f.changeID},${revision},1,${f.userID},${uid()},'secret-ver-token','ver-job')`;
           const verAttempt = await runtime.startVerification(verID, f.userID);
           expect(verAttempt?.state).toBe("starting");
           const [verWs1] = await sql<

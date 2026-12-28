@@ -2,7 +2,6 @@
   "substrate": {
     "release": "v1.0.1",
     "commit": "20778a6dbb01f13024642851bb592bf67c9fec05",
-    "microvmWorkerImage": "ghcr.io/agent-substrate/substrate/ateworker-microvm@sha256:c424bf0ca945bf0b4328d40b2709030f56195e90d7a7599a92b74423769111ab",
     "workerImage": "ghcr.io/agent-substrate/substrate/ateworker-gvisor@sha256:fd0c6a46d6c69d485856171e632906e774594bea9d00011a4d7038be3e084a2a"
   }
 }

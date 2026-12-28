@@ -221,8 +221,8 @@ test(
               merge_sha=${sha("b")}, delivery_state='delivered',
               delivered_at=now(), state='done'
           WHERE id=${t1}`;
-        await db.client`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,pr_number,action_run_id,state,created_by,completed_at)
-          VALUES(${uid()},${t1},${sha("b")},1,1,'succeeded',${owned.userID},now())`;
+        await db.client`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,action_run_id,state,created_by,completed_at)
+          VALUES(${uid()},${t1},${sha("b")},1,'succeeded',${owned.userID},now())`;
         await db.db.transaction((tx) => requireDeliveredPrerequisites(tx, owned.projectID, t2));
 
         const [rootId, childId] = [uid(), uid()];

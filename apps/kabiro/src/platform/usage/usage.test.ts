@@ -12,13 +12,13 @@ describe("Relay usage extraction & recording", () => {
         'data: {"usage":{"prompt_tokens":120,"completion_tokens":40,"prompt_tokens_details":{"cached_tokens":20},"completion_tokens_details":{"reasoning_tokens":10}}}',
         "data: [DONE]",
       ].join("\n\n"),
-      { input: 100, output: 40, cacheRead: 20, cacheWrite: 0, reasoning: 10 },
+      { input: 120, output: 40 },
     ],
     [
       "openai responses SSE",
       "openai",
       'data: {"type":"response.completed","response":{"usage":{"input_tokens":150,"output_tokens":50,"input_tokens_details":{"cached_tokens":30},"output_tokens_details":{"reasoning_tokens":15}}}}\n\n',
-      { input: 120, output: 50, cacheRead: 30, cacheWrite: 0, reasoning: 15 },
+      { input: 150, output: 50 },
     ],
     [
       "anthropic messages SSE merges message_start and message_delta",
@@ -28,7 +28,7 @@ describe("Relay usage extraction & recording", () => {
         'data: {"type":"message_delta","usage":{"output_tokens":48}}',
         'data: {"type":"message_stop"}',
       ].join("\n\n"),
-      { input: 110, output: 48, cacheRead: 30, cacheWrite: 12, reasoning: null },
+      { input: 152, output: 48 },
     ],
     [
       "google usageMetadata JSON",
@@ -41,23 +41,23 @@ describe("Relay usage extraction & recording", () => {
           cachedContentTokenCount: 50,
         },
       }),
-      { input: 150, output: 50, cacheRead: 50, cacheWrite: 0, reasoning: 15 },
+      { input: 200, output: 50 },
     ],
     [
-      "anthropic messages SSE preserves cacheWrite even with openai fallback provider",
+      "anthropic messages SSE sums cache tokens even with openai fallback provider",
       "openai",
       [
         'data: {"type":"message_start","message":{"usage":{"input_tokens":110,"output_tokens":1,"cache_read_input_tokens":30,"cache_creation_input_tokens":12}}}',
         'data: {"type":"message_delta","usage":{"output_tokens":48}}',
         'data: {"type":"message_stop"}',
       ].join("\n\n"),
-      { input: 110, output: 48, cacheRead: 30, cacheWrite: 12, reasoning: null },
+      { input: 152, output: 48 },
     ],
     [
       "truncated oversized OpenAI responses tail extracts trailing usage",
       "openai",
       `${"x".repeat(400)}","usage":{"input_tokens":200,"output_tokens":60,"input_tokens_details":{"cached_tokens":40},"output_tokens_details":{"reasoning_tokens":20}}}}`,
-      { input: 160, output: 60, cacheRead: 40, cacheWrite: 0, reasoning: 20 },
+      { input: 200, output: 60 },
     ],
     [
       "50+ Google Gemini SSE chunks retain final cumulative usageMetadata",
@@ -67,7 +67,7 @@ describe("Relay usage extraction & recording", () => {
         (_, i) =>
           `data: {"usageMetadata":{"promptTokenCount":200,"candidatesTokenCount":${i + 1},"thoughtsTokenCount":5,"cachedContentTokenCount":50}}`,
       ).join("\n\n"),
-      { input: 150, output: 55, cacheRead: 50, cacheWrite: 0, reasoning: 5 },
+      { input: 200, output: 55 },
     ],
     ["empty or non-usage payload returns null", "openai", "data: [DONE]\n\n", null],
   ] as const)("extractRelayUsage (%s)", (_label, provider, raw, expected) => {
@@ -86,10 +86,8 @@ describe("Relay usage extraction & recording", () => {
       }),
     };
     await recordRelayUsage({ db } as never, "turn:1", {
-      input: 100,
+      input: 125,
       output: 40,
-      cacheRead: 20,
-      cacheWrite: 5,
     });
     expect(updates).toHaveLength(1);
     expect(Object.keys(updates[0]?.set ?? {}).sort()).toEqual(["inputTokens", "outputTokens"]);
@@ -121,10 +119,7 @@ describe("AI SDK usage sink & month bounds", () => {
       } as never,
     });
     await anthropic.finish(false);
-    expect([entries[0]?.counters, settled]).toEqual([
-      { input: 120, output: 45, cacheRead: 30, cacheWrite: 10, reasoning: 15 },
-      ["completed"],
-    ]);
+    expect([entries[0]?.counters, settled]).toEqual([{ input: 160, output: 45 }, ["completed"]]);
 
     const failed = createModelUsage(sink, "openai", abort.signal);
     await failed.begin();

@@ -25,7 +25,6 @@ export const verification = kabiroSchema.table(
       .notNull()
       .references(() => ticket.id),
     commitSha: text("commit_sha").notNull(),
-    prNumber: bigint("pr_number", { mode: "number" }).notNull(),
     actionRunId: bigint("action_run_id", { mode: "number" }),
     actionRunUrl: text("action_run_url"),
     state: text("state").$type<VerificationState>().default("pending").notNull(),

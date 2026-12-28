@@ -11,7 +11,7 @@ type InboxItemWrite = {
   ticketId?: string | null | undefined;
   title: string;
   preview: string;
-  target: "ticket" | "conversation" | "review" | "coding" | "inputs";
+  target: "ticket" | "conversation" | "review" | "coding";
   targetId?: string | null | undefined;
   needsAction: boolean;
 };

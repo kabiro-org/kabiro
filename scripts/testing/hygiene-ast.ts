@@ -116,7 +116,7 @@ const isRpcLit = (c: ts.Node) =>
 export function checkFileAst(file: string, src: string, browser: boolean, v: string[]): void {
   const isTsx = file.endsWith(".tsx");
   const isAppRpc = /^apps\/kabiro\/src\/platform\/rpc\/procedures(?:-[^/]+)?\.ts$/.test(file);
-  const checkPoll = browser && src.includes("while") && /fetch|\brpc\./.test(src);
+  const checkPoll = browser && /\b(?:while|for)\s*\(/.test(src) && /fetch|\brpc\./.test(src);
   const checkMut =
     /^apps\/kabiro\/src\/.*\/(?:controller|worker)[^/]*\.ts$/.test(file) &&
     /new (?:Set|Map)/.test(src);
@@ -156,7 +156,9 @@ export function checkFileAst(file: string, src: string, browser: boolean, v: str
   }
 
   const checkReads =
-    isTsx && /(?:create(?:Change)?Effect|onSettled)/.test(src) && /platform\/rpc\/client/.test(src);
+    browser &&
+    /(?:create(?:Change)?Effect|onSettled)/.test(src) &&
+    /platform\/rpc\/client/.test(src);
   const rpcNames = checkReads
     ? collectNamedImports(sf, /(?:^|\/)platform\/rpc\/client$/, "rpc")
     : new Set<string>();
@@ -170,7 +172,10 @@ export function checkFileAst(file: string, src: string, browser: boolean, v: str
   };
 
   const walk = (n: ts.Node, inEffect: boolean): void => {
-    if (checkPoll && (ts.isWhileStatement(n) || ts.isDoStatement(n))) {
+    if (
+      checkPoll &&
+      (ts.isWhileStatement(n) || ts.isDoStatement(n) || (ts.isForStatement(n) && !n.condition))
+    ) {
       let hasAwait = false;
       let hit: { c: string; n: ts.CallExpression } | null = null;
       walkAst(n.statement, (inner) => {

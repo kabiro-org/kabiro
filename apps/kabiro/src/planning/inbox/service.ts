@@ -123,8 +123,7 @@ export function createInboxService(database: ReturnType<typeof createDatabase>) 
         ...row,
         id: itemKey,
         kind: row.kind as InboxItemKind,
-        ticketTitle:
-          row.ticketTitle ?? (row.target === "inputs" ? "Project inputs" : "Project chat"),
+        ticketTitle: row.ticketTitle ?? "Project chat",
         createdAt: updatedAt.toISOString(),
         archived: !row.needsAction && row.archived,
       }));

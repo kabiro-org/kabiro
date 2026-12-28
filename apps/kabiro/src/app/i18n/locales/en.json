@@ -217,7 +217,6 @@
   "common.viewOnly": "View only",
   "common.wiki": "Wiki",
   "desktop.accountMenuFor": "Account menu for {{ name }}",
-  "desktop.accountMenuForWithAlerts": "Account menu for {{ name }}, {{ count }} alerts",
   "desktop.activeBuild": "Active build",
   "desktop.adeCodingThread": "Coding",
   "desktop.agentEmptyCommitted": "Review the submitted changes, or describe a tweak.",

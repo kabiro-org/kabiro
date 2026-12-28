@@ -3,21 +3,14 @@ import { nonEmpty, nonNegInt } from "./schema-primitives";
 
 export type UsagePurpose = "coding" | "research" | "requirements" | "wiki";
 
-// Token counters are disjoint. Reasoning is a detail of output.
 export type UsageCounters = {
   input: number | null;
   output: number | null;
-  cacheRead: number | null;
-  cacheWrite: number | null;
-  reasoning: number | null;
 };
 
 export const unknownCounters = (): UsageCounters => ({
   input: null,
   output: null,
-  cacheRead: null,
-  cacheWrite: null,
-  reasoning: null,
 });
 
 const computeTier = z.enum(["small", "medium", "large"]);

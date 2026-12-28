@@ -306,12 +306,7 @@ export function createDeliveryVerification(
     return Boolean(row);
   };
 
-  async function ensureRecord(
-    c: VerificationCandidate,
-    commitSHA: string,
-    repo: ForgeRepository,
-    prNum: number,
-  ) {
+  async function ensureRecord(c: VerificationCandidate, commitSHA: string, repo: ForgeRepository) {
     const [existing] = await readVerification(c.id, commitSHA);
     if (existing) return existing;
     const [candWf, protWf] = await Promise.all([
@@ -332,7 +327,6 @@ export function createDeliveryVerification(
         id: crypto.randomUUID(),
         ticketId: c.id,
         commitSha: commitSHA,
-        prNumber: prNum,
         createdBy: c.userID,
       })
       .onConflictDoNothing()
@@ -514,7 +508,7 @@ export function createDeliveryVerification(
       pr: { number: number; baseSha?: string | undefined; headSha: string; merged: boolean },
     ) {
       if (!c.commitSHA || pr.headSha !== c.commitSHA || pr.merged) return null;
-      const v = await ensureRecord(c, c.commitSHA, repo, pr.number);
+      const v = await ensureRecord(c, c.commitSHA, repo);
       if (!v || v.state === "cancelled") return null;
       if (v.state === "succeeded") {
         await stopOne(repo, v);

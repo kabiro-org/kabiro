@@ -160,9 +160,7 @@ export const inboxItem = kabiroSchema.table(
     ticketId: uuid("ticket_id").references(() => ticket.id, { onDelete: "cascade" }),
     title: text("title").notNull(),
     preview: text("preview").default("").notNull(),
-    target: text("target")
-      .$type<"ticket" | "conversation" | "coding" | "review" | "inputs">()
-      .notNull(),
+    target: text("target").$type<"ticket" | "conversation" | "coding" | "review">().notNull(),
     targetId: text("target_id"),
     needsAction: boolean("needs_action").default(false).notNull(),
     unread: boolean("unread").default(true).notNull(),

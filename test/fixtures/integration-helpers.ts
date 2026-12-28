@@ -631,8 +631,8 @@ export async function seedVerification(
   } = {},
 ): Promise<string> {
   const [id, state] = [opts.id ?? uid(), opts.state ?? "succeeded"];
-  await sql`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,pr_number,action_run_id,state,summary,created_by,completed_at,runner_uuid,runner_token,runner_job_handle)
-    VALUES(${id},${ticketId},${commitSha},${opts.pullRequestNumber ?? 1},${opts.actionRunId ?? 1},${state},${opts.summary ?? null},${createdBy},${state === "succeeded" || state === "failed" ? sql`now()` : null},${opts.runnerUuid ?? null},${opts.runnerToken ?? null},${opts.runnerJobHandle ?? null})`;
+  await sql`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,action_run_id,state,summary,created_by,completed_at,runner_uuid,runner_token,runner_job_handle)
+    VALUES(${id},${ticketId},${commitSha},${opts.actionRunId ?? 1},${state},${opts.summary ?? null},${createdBy},${state === "succeeded" || state === "failed" ? sql`now()` : null},${opts.runnerUuid ?? null},${opts.runnerToken ?? null},${opts.runnerJobHandle ?? null})`;
   return id;
 }
 

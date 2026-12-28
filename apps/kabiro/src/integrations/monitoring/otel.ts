@@ -138,7 +138,6 @@ function errorSignal(
       0,
       300,
     ),
-    reference: null,
     context: JSON.stringify({
       source: "opentelemetry",
       ...(traceId && { traceId }),

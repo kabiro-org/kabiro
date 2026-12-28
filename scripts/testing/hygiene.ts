@@ -25,6 +25,7 @@ const isAppCtrl = (f: string) => /^apps\/kabiro\/src\/[^/]+\/[^/]+\/controller[^
 const isUiTsx = (f: string) => f.endsWith(".tsx") && !f.startsWith("apps/kabiro/src/app/ui/");
 const MTLS_FILES = [
   "apps/kabiro/src/platform/secrets/openbao.ts",
+  "apps/kabiro/src/coding/runtime/git-http.ts",
   "apps/kabiro/src/coding/runtime/hub.ts",
   "apps/kabiro/src/coding/runtime/substrate-browser.ts",
   "apps/kabiro/src/coding/runtime/substrate-control.ts",

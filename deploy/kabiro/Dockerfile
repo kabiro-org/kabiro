@@ -48,27 +48,14 @@ RUN KABIRO_SKIP_PRECOMPRESS="$KABIRO_SKIP_PRECOMPRESS" NODE_ENV=production bun r
        --external pdfjs-dist/legacy/build/pdf.mjs \
        --outfile /opt/kabiro/kabiro.aot
 
-FROM runtime-base AS dependencies
-WORKDIR /opt/kabiro
-COPY package.json bun.lock ./
-# Prune CLI/build-only packages, TypeScript source/types, docs, and tests from production node_modules.
-RUN --mount=type=cache,target=/root/.bun/install/cache bun install --production --frozen-lockfile \
-  && rm -rf \
-    node_modules/effect/src \
-    node_modules/effect/ai-docs \
-    node_modules/zod/src \
-    node_modules/.cache \
-  && find node_modules -type d \( -name test -o -name tests -o -name __tests__ -o -name docs -o -name ai-docs \) -prune -exec rm -rf {} + \
-  && find node_modules -type f \( \
-       -name '*.map' -o -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' -o -name '*.tsbuildinfo' \
-       -o -name '*.md' -o -name 'README*' -o -name 'CHANGELOG*' -o -name 'LICENSE*' \
-     \) -delete
-
 FROM runtime-base AS kabiro
 COPY --from=substrate-control /kabiro-substrate-control /usr/local/bin/kabiro-substrate-control
 COPY --from=runtime-connector /kabiro-runtime-connector /usr/local/bin/kabiro-runtime-connector
 WORKDIR /opt/kabiro
-COPY --from=dependencies /opt/kabiro/node_modules ./node_modules
+# Only @napi-rs/canvas and pdfjs-dist are external to kabiro.aot / conversion-worker.js (both have zero runtime deps).
+COPY --from=build /opt/kabiro/node_modules/@napi-rs ./node_modules/@napi-rs
+COPY --from=build /opt/kabiro/node_modules/pdfjs-dist ./node_modules/pdfjs-dist
+RUN find node_modules -type f \( -name '*.map' -o -name '*.d.ts' -o -name '*.d.mts' -o -name '*.md' -o -name 'README*' -o -name 'LICENSE*' \) -delete
 COPY package.json upstream.json LICENSE ./
 COPY --from=build /opt/kabiro/kabiro.aot ./kabiro.aot
 COPY apps/kabiro/public ./apps/kabiro/public

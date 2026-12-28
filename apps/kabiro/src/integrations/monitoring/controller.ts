@@ -21,7 +21,7 @@ const matchesDigest = (expectedHex: string, presented: string) =>
   timingSafeEqual(Buffer.from(expectedHex, "hex"), Buffer.from(monitoringDigest(presented), "hex"));
 const monitoringScopes = (
   projectId: string,
-  scopes: readonly ("inbox" | "system" | "inputs")[] = ["inbox", "system", "inputs"],
+  scopes: readonly ("system" | "inputs")[] = ["system", "inputs"],
 ) => scopes.map((scope) => ({ projectId, scope }));
 
 async function ingestSignals(
@@ -64,7 +64,6 @@ async function ingestSignals(
           projectId,
           fingerprint: signal.fingerprint,
           title: signal.title,
-          reference: signal.reference,
           occurrences,
           context: signal.context,
         })),

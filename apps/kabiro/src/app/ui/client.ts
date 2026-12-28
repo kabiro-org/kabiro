@@ -110,7 +110,7 @@ export interface InboxToastCandidate {
   readonly ticketTitle: string;
   readonly title: string;
   readonly preview: string;
-  readonly target: "ticket" | "conversation" | "coding" | "review" | "inputs";
+  readonly target: "ticket" | "conversation" | "coding" | "review";
 }
 
 export function selectNewInboxNotifications<T extends InboxToastCandidate>(

@@ -57,13 +57,11 @@ import {
 } from "./reads";
 
 const inboxSourceSelector = (i: InboxItem) =>
-  i.target === "inputs"
-    ? `#input-event-${i.targetId}`
-    : i.target === "coding" && i.targetId
-      ? `#coding-message-${CSS.escape(i.targetId)}`
-      : i.target === "conversation" && i.targetId
-        ? `#conversation-entry-${i.targetId}`
-        : ".agent-panel";
+  i.target === "coding" && i.targetId
+    ? `#coding-message-${CSS.escape(i.targetId)}`
+    : i.target === "conversation" && i.targetId
+      ? `#conversation-entry-${i.targetId}`
+      : ".agent-panel";
 
 function useDesktopRouter() {
   const [navigate, matches] = [useNavigate(), useMatches()];
@@ -94,10 +92,7 @@ function createInboxController(
 
   const routeInbox = async (item: InboxItem, convTarget: boolean, nav: KabiroNavigation) => {
     const keepDocked = core.windowState.agentOpen();
-    if (item.target === "inputs")
-      await nav.openSettings({ scope: "project", category: "monitoring" }, item.projectId);
-    else if (item.ticketId)
-      await nav.selectTicket(item.ticketId, !convTarget, true, item.projectId);
+    if (item.ticketId) await nav.selectTicket(item.ticketId, !convTarget, true, item.projectId);
     else await nav.openBoard(true, item.projectId);
     core.setStore((s) => {
       if (!convTarget) s.islandMode = "idle";
@@ -120,7 +115,7 @@ function createInboxController(
   ) => {
     if (convTarget) await reads.refreshConversation(item.projectId, item.ticketId ?? undefined);
     else if (item.target === "review") setInboxFeedbackID(item.targetId ?? undefined);
-    if (item.ticketId && item.target !== "inputs") await reads.refreshTicketDetail(item.ticketId);
+    if (item.ticketId) await reads.refreshTicketDetail(item.ticketId);
     if (signal.aborted) return;
     await revealInboxSource(inboxSourceSelector(item), signal);
     if (item.unread) await inbox.mark(item, "read");
@@ -137,11 +132,7 @@ function createInboxController(
     try {
       if (core.windowState.narrowViewport() && !convTarget) core.windowState.closeChat();
       if (core.selectedProjectID() !== item.projectId) {
-        await nav.selectProject(
-          item.projectId,
-          true,
-          convTarget || (!item.ticketId && item.target !== "inputs"),
-        );
+        await nav.selectProject(item.projectId, true, convTarget || !item.ticketId);
         if (ac.signal.aborted) return;
       }
       await routeInbox(item, convTarget, nav);
@@ -729,7 +720,7 @@ function buildDesktopContext(
       client: inboxCtrl.inbox,
       feedbackID: inboxCtrl.inboxFeedbackID,
       allNeedsYou: createMemo<InboxItem[]>(() =>
-        (inboxCtrl.inbox.view()?.items ?? []).filter((i) => i.needsAction && i.target !== "inputs"),
+        (inboxCtrl.inbox.view()?.items ?? []).filter((i) => i.needsAction),
       ),
       open: (item: InboxItem) => inboxCtrl.startInboxItem(item),
       async openCrossProject(item: InboxItem) {

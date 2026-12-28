@@ -1,5 +1,4 @@
 import { createHmac } from "node:crypto";
-import { z } from "zod";
 import { kabiroSigningSecret } from "#auth/signing-secret";
 import { personalGitStatus } from "#domain/workspace";
 import { createForgejoClient } from "#forge/forge";
@@ -9,7 +8,8 @@ import { kabiroCallbackURL } from "./app-headers";
 import type { RuntimeHub } from "./hub";
 
 export const NO_CHANGES_TO_COMMIT = "workspace has no changes to commit";
-const commitShaSchema = z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/);
+const COMMIT_SHA_RE = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
+let cachedForge: { key: string; client: ReturnType<typeof createForgejoClient> } | undefined;
 
 export const runtimeSourceCapability = (attemptID: string) =>
   createHmac("sha256", kabiroSigningSecret()).update(`runtime-source:${attemptID}`).digest("hex");
@@ -68,7 +68,10 @@ export async function resolveRepositoryRevision(
   forgeConfig?: RuntimeForgeConfig,
 ) {
   const repo = configuredRepository(repositoryURL, forgeConfig);
-  const current = await createForgejoClient({ apiURL: repo.apiURL, token: repo.token }).getBranch(
+  const key = `${repo.apiURL}\0${repo.token}`;
+  if (cachedForge?.key !== key)
+    cachedForge = { key, client: createForgejoClient({ apiURL: repo.apiURL, token: repo.token }) };
+  const current = await cachedForge.client.getBranch(
     { owner: repo.owner, name: repo.name },
     branch,
   );
@@ -202,9 +205,9 @@ export async function prepareAndPushChangeCommit(
       expectedSha: input.expectedPrepareSha,
       ...(input.prepareAction === "git-prepare-integration" ? { commitSha: "", ...remote } : {}),
     });
-    if (!prepared.commitSHA)
+    if (!prepared.commitSHA || !COMMIT_SHA_RE.test(prepared.commitSHA))
       throw new Error(input.missingCommitError ?? "Runtime returned no commit identity");
-    const commitSHA = commitShaSchema.parse(prepared.commitSHA);
+    const commitSHA = prepared.commitSHA;
     if (input.beforePush && (await input.beforePush(commitSHA)) === "already-pushed")
       return commitSHA;
     const pushed = await transport(input.attemptID, {

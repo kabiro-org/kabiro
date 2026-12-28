@@ -6,7 +6,6 @@ export { monitoringDigest };
 export type MonitoringSignal = {
   fingerprint: string;
   title: string;
-  reference: string | null;
   context: string;
   ignored: boolean;
 };
@@ -64,12 +63,6 @@ function normalizeSignal(item: JsonRec): MonitoringSignal {
   const state = pickStr(item, ["status", "state", "action"])
     .toLowerCase()
     .replace(/[\s-]+/g, "_");
-  const rawRef = pickStr(item, ["url", "link", "web_url", "permalink"]);
-  const refUrl = rawRef && rawRef.length <= 2_000 ? URL.parse(rawRef) : null;
-  const reference =
-    refUrl?.protocol === "https:" && !refUrl.username && !refUrl.password
-      ? Object.assign(refUrl, { search: "", hash: "" }).href
-      : null;
   const cleaned = compact(item);
   const explicit = pickStr(item, ["fingerprint", "dedup_key", "id"]);
   const encoded = JSON.stringify({
@@ -80,7 +73,6 @@ function normalizeSignal(item: JsonRec): MonitoringSignal {
   return {
     fingerprint: monitoringDigest(explicit ? { explicit } : { title, payload: cleaned }),
     title,
-    reference,
     context: encoded.length <= 16_000 ? encoded : `${encoded.slice(0, 15_980)} [truncated]`,
     ignored: /^(?:resolved|resolve|closed|recovered|recovery|ok|no_data)$/.test(state),
   };
