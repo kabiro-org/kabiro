@@ -1,4 +1,4 @@
-import { useMatches, useNavigate } from "@tanstack/solid-router";
+import { useMatches, useNavigate, useSearch } from "@tanstack/solid-router";
 import { createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import type { ContextItem } from "#domain/conversation";
 import { type BoardStage, ticketBoardStage, ticketBoardStatus } from "#domain/interface";
@@ -64,7 +64,11 @@ const inboxSourceSelector = (i: InboxItem) =>
       : ".agent-panel";
 
 function useDesktopRouter() {
-  const [navigate, matches] = [useNavigate(), useMatches()];
+  const [navigate, matches, search] = [
+    useNavigate(),
+    useMatches(),
+    useSearch({ from: "__root__" }),
+  ];
   const leaf = createMemo(() => matches().at(-1));
   const paramUuid = (key: string) =>
     createMemo(() => {
@@ -73,9 +77,9 @@ function useDesktopRouter() {
     });
   return {
     view: createMemo<KabiroRouteView | undefined>(() => leaf()?.staticData?.view),
+    search,
     projectID: paramUuid("projectId"),
     ticketID: paramUuid("ticketId"),
-    pageID: paramUuid("pageId"),
     navigate,
   };
 }
@@ -271,8 +275,9 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
   });
 
   const windowState = createKabiroWindowState({
-    panes,
     routeView: router.view,
+    routeSearch: router.search,
+    canDevelopProject: permissions.canDevelopProject,
     selectedProjectID,
     selectedProject: () => planning.projects()?.find((p) => p.id === selectedProjectID()),
     chatTarget: () => store.chatTarget,
@@ -515,7 +520,6 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     selectedProjectID,
     selectedTicketID,
     routeProjectID: () => router.projectID(),
-    routePageID: () => router.pageID(),
     assistantTicketID,
     store,
     setStore,
@@ -650,7 +654,7 @@ function buildDesktopContext(
       core.setSyncError("");
       core.conversationState.replace(undefined);
       agentState.resetAgentView();
-      if (untrack(core.windowState.desktopSpace) !== "settings") core.windowState.openStageBoard();
+      if (untrack(core.windowState.desktopSpace) !== "settings") void nav.openBoard();
     } else if (selected) {
       selectionClearedByRemoval = false;
       core.windowState.syncBackground(list.find((p) => p.id === selected));
@@ -659,7 +663,6 @@ function buildDesktopContext(
       untrack(() => router.view() === "home") &&
       !selected &&
       !selectionClearedByRemoval &&
-      !untrack(core.panes.hasKabiroEphemeral) &&
       list[0]
     )
       core.setHomeProjectID(list[0].id);
@@ -677,14 +680,7 @@ function buildDesktopContext(
           tid,
           untrack(() => core.board.ticketIndex().byID.get(tid)?.title) ?? tid.slice(0, 8),
         );
-      const routedView = routeViewToWorkspaceView(view);
-      if (routedView) {
-        core.panes.clearActive();
-        core.windowState.showStage();
-      } else if (view === "home" || view === "project") {
-        const active = untrack(core.panes.active)?.view;
-        if (active !== "ide" && active !== "preview") core.windowState.openStageBoard();
-      }
+      if (routeViewToWorkspaceView(view)) core.windowState.showStage();
     },
   );
 

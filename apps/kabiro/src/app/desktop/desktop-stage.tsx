@@ -1,11 +1,11 @@
-import { Outlet, useLocation, useRouter } from "@tanstack/solid-router";
+import { Outlet, useNavigate, useSearch } from "@tanstack/solid-router";
 import { Resizable, ResizableHandle, ResizablePanel } from "@ui-sdk/solid/resizable";
 import { createMemo, createSignal, Match, Show, Switch } from "solid-js";
 import { ticketReference } from "../../planning/projects/contracts";
 import { isSparseInterviewMode } from "../../planning/tickets/client";
 import { readPersonalTicketDraft } from "../../planning/tickets/contracts";
 import { t } from "../i18n/client";
-import { type BesidePane, parseBesideParam } from "../navigation/params";
+import type { BesidePane } from "../navigation/params";
 import { definePanel, PaneBoundary } from "../ui/feedback";
 import type { IconName } from "../ui/icon";
 import { Toggle, ToggleGroup } from "../ui/tabs";
@@ -42,11 +42,9 @@ const NARROW_TAB_CLASS =
 function DocumentWindowPanels() {
   const s = useDesktopShell();
   const windowChrome = useStudioWindowChrome();
-  const active = () => s.windowState.activeEphemeral();
   const draftTabID = () => {
     const pid = s.selectedProjectID();
-    const cur = active();
-    return pid ? (cur?.view === "ticket-draft" ? cur.id : `ticket-draft:${pid}`) : undefined;
+    return pid ? (s.windowState.activeDraftID() ?? `ticket-draft:${pid}`) : undefined;
   };
   return (
     <Switch>
@@ -82,8 +80,8 @@ function DocumentWindowPanels() {
 
 export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined }) {
   const s = useDesktopShell();
-  const location = useLocation();
-  const router = useRouter();
+  const rootSearch = useSearch({ from: "__root__" });
+  const navigate = useNavigate();
   const [ratios, setRatios] = createSignal<Record<string, number>>({});
 
   const space = () => s.windowState.desktopSpace();
@@ -94,32 +92,25 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
   const desktopSplit = () => hasCompanionSplit() && !narrow();
   const besidePane = (): BesidePane | undefined => {
     if (narrow() || chatFull()) return undefined;
-    const raw = parseBesideParam(location().searchStr);
+    const raw = rootSearch().beside;
     if (!raw || raw === defaultStageSlot(space())) return undefined;
     if ((raw === "ide" || raw === "preview") && !s.permissions.canDevelopProject())
       return undefined;
     return raw;
   };
-  const closeBeside = () => {
-    const loc = location();
-    const params = new URLSearchParams(loc.searchStr);
-    params.delete("beside");
-    void router.navigate({
-      to: loc.pathname,
-      search: Object.fromEntries(params.entries()),
-      replace: true,
-    });
-  };
+  const closeBeside = () =>
+    void navigate({ to: ".", search: (prev) => ({ ...prev, beside: undefined }), replace: true });
 
   const ticketRef = () => {
     const id = s.detail()?.ticket.id ?? s.selectedTicketID();
     return id ? ticketReference(id) : t("desktop.ticket");
   };
   const documentTitle = () => {
-    const active = s.windowState.activeEphemeral();
+    const draftID = s.windowState.activeDraftID();
+    const draftLabel = draftID ? s.panes.drafts().find((d) => d.id === draftID)?.label : undefined;
     return desktopSpaceLabel(space(), {
       ticketRef: ticketRef(),
-      draftTitle: active?.view === "ticket-draft" ? active.label : undefined,
+      draftTitle: draftLabel,
     });
   };
   const sparseInterviewMode = createMemo(() => {
@@ -164,8 +155,7 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
 
   const closeRuntimeStage = (slot?: "ide" | "preview") => {
     if (slot && besidePane() === slot) return closeBeside();
-    s.panes.clearActive();
-    s.windowState.showStage();
+    void s.nav.clearPane();
   };
 
   return (
@@ -262,13 +252,10 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
             </Show>
             <div class="workspace-view-body" id="workspace-view-panel" tabindex="-1">
               <PaneBoundary
-                loadingOn={(() => {
-                  const active = s.windowState.activeEphemeral();
-                  return (
-                    (active && "id" in active ? active.id : undefined) ??
-                    `${space() === "board" ? "" : space()}:${s.selectedTicketID() ?? ""}`
-                  );
-                })()}
+                loadingOn={
+                  s.windowState.activeDraftID() ??
+                  `${space() === "board" ? "" : space()}:${s.selectedTicketID() ?? ""}`
+                }
                 loading={
                   <p class="muted" role="status">
                     {t("desktop.openingWorkspace")}

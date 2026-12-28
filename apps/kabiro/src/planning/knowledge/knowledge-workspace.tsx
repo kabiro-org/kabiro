@@ -64,7 +64,7 @@ const wikiContextItem = (
 const PAGE_MENU_ITEM =
   "flex w-full items-center gap-2 rounded-menu-item px-2 py-1.5 text-left text-sm hover:bg-chrome-hover [&>svg]:size-4! [&>svg]:flex-none";
 
-export function KnowledgeWorkspace(props: { projectID: string }) {
+export function KnowledgeWorkspace(props: { projectID: string; pageID?: string | undefined }) {
   const {
     bootstrap,
     board,
@@ -72,7 +72,6 @@ export function KnowledgeWorkspace(props: { projectID: string }) {
     pending,
     mutate,
     setError,
-    routePageID,
     studio,
     nav,
     commands: { space },
@@ -80,7 +79,7 @@ export function KnowledgeWorkspace(props: { projectID: string }) {
   const windowChrome = useStudioWindowChrome();
   const knowledge = createKnowledgeState({
     projectID: () => props.projectID,
-    pageID: routePageID,
+    pageID: () => props.pageID,
     canDevelop: permissions.canDevelopProject,
     mutate,
     onError: setError,

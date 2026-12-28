@@ -276,11 +276,7 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
       c.personalDrafts.set(resolved.tabID, resolved.draft);
       if (proposed || stage)
         tryStorage(() => localStorage.setItem(resolved.storageKey, JSON.stringify(resolved.draft)));
-      nav.openEphemeral({
-        id: resolved.tabID,
-        view: "ticket-draft",
-        label: resolved.draft.title || t("common.newTicket"),
-      });
+      void nav.openDraft(resolved.tabID, resolved.draft.title || t("common.newTicket"));
     },
     async publishTicketDraft(
       draft: PersonalTicketDraft,
@@ -307,12 +303,10 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
             c.reloadSessions();
           }
           await c.planning.boardQuery.reload();
-          const active = c.panes.active();
           const activate =
             c.selectedProjectID() === projectID &&
             c.windowState.workspaceVisible() &&
-            active?.view === "ticket-draft" &&
-            active.id === draftTabID;
+            c.windowState.activeDraftID() === draftTabID;
           c.personalDrafts.delete(draftTabID);
           tryStorage(() =>
             localStorage.removeItem(

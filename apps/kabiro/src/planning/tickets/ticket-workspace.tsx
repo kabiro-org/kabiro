@@ -73,12 +73,11 @@ function TicketHeaderSwitcher(props: {
   const [open, setOpen] = createSignal(false);
   const openPills = createMemo(() => {
     const pid = shell.selectedProjectID();
-    const active = shell.windowState.activeEphemeral();
     return selectOpenTicketPills({
       drafts: shell.panes.drafts(),
       recentTickets: pid ? shell.recentTickets().filter((r) => r.projectID === pid) : [],
       desktopSpace: shell.windowState.desktopSpace(),
-      activeDraftID: active?.view === "ticket-draft" ? active.id : undefined,
+      activeDraftID: shell.windowState.activeDraftID(),
       selectedTicketID: props.ticketID,
     });
   });
@@ -149,12 +148,7 @@ function TicketHeaderSwitcher(props: {
                     data-active={pill().active ? "true" : "false"}
                     onClick={() => {
                       setOpen(false);
-                      if (isDraft())
-                        shell.nav.openEphemeral({
-                          view: "ticket-draft",
-                          id: pill().id,
-                          label: pill().title,
-                        });
+                      if (isDraft()) void shell.nav.openDraft(pill().id, pill().title);
                       else shell.nav.selectTicket(pill().ticketID);
                     }}
                   >

@@ -35,38 +35,57 @@ export function parseProjectIDFromPath(pathname: string, requireUuid = false): s
 const SYSTEM_TABS = new Set(["topology", "releases", "signals"] as const);
 type SystemTabParam = "topology" | "releases" | "signals";
 
+export type BesidePane = "board" | "ide" | "preview";
+export type ActiveStagePane = "ide" | "preview";
+export type RootSearchParams = {
+  beside?: BesidePane | undefined;
+  pane?: ActiveStagePane | undefined;
+  draft?: string | undefined;
+};
+const BESIDE_PANES = new Set<BesidePane>(["board", "ide", "preview"]);
+
 const parseBesideValue = (raw: unknown): BesidePane | undefined =>
   typeof raw === "string" && BESIDE_PANES.has(raw as BesidePane) ? (raw as BesidePane) : undefined;
 
+export const rootSearchSchema = {
+  parse(input: unknown): RootSearchParams {
+    const obj = input && typeof input === "object" ? (input as Record<string, unknown>) : undefined;
+    const beside = parseBesideValue(obj?.["beside"]);
+    const rawPane = obj?.["pane"];
+    const pane: ActiveStagePane | undefined =
+      rawPane === "ide" || rawPane === "preview" ? rawPane : undefined;
+    const rawDraft = obj?.["draft"];
+    const draft =
+      typeof rawDraft === "string" && rawDraft.startsWith("ticket-draft:") ? rawDraft : undefined;
+    return {
+      ...(beside ? { beside } : {}),
+      ...(pane ? { pane } : {}),
+      ...(draft ? { draft } : {}),
+    };
+  },
+};
+
 export const systemSearchSchema = {
-  parse(input: unknown): { tab?: SystemTabParam | undefined; beside?: BesidePane | undefined } {
+  parse(input: unknown): { tab?: SystemTabParam | undefined } {
     const obj = input && typeof input === "object" ? (input as Record<string, unknown>) : undefined;
     const raw = obj?.["tab"];
-    const beside = parseBesideValue(obj?.["beside"]);
     return {
       tab:
         typeof raw === "string" && SYSTEM_TABS.has(raw as SystemTabParam)
           ? (raw as SystemTabParam)
           : undefined,
-      ...(beside ? { beside } : {}),
     };
   },
 };
 
 export const ideSearchSchema = {
-  parse(input: unknown): {
-    workspace?: string | undefined;
-    file?: string | undefined;
-    beside?: BesidePane | undefined;
-  } {
+  parse(input: unknown): { workspace?: string | undefined; file?: string | undefined } {
     const obj = input && typeof input === "object" ? (input as Record<string, unknown>) : undefined;
     const ws = obj?.["workspace"];
     const file = obj?.["file"];
-    const beside = parseBesideValue(obj?.["beside"]);
     return {
       workspace: typeof ws === "string" && isUuid(ws) ? ws : undefined,
       file: typeof file === "string" && file.trim() ? file.trim() : undefined,
-      ...(beside ? { beside } : {}),
     };
   },
 };
@@ -94,23 +113,14 @@ const SETTINGS_CATEGORIES = new Set<SettingsRouteCategory>([
   "repositories",
 ]);
 
-export type BesidePane = "board" | "ide" | "preview";
-const BESIDE_PANES = new Set<BesidePane>(["board", "ide", "preview"]);
-export function parseBesideParam(searchStr: string): BesidePane | undefined {
-  const raw = new URLSearchParams(searchStr).get("beside");
-  return raw && BESIDE_PANES.has(raw as BesidePane) ? (raw as BesidePane) : undefined;
-}
-
 export const settingsSearchSchema = {
   parse(input: unknown): {
     scope?: SettingsRouteScope | undefined;
     category?: SettingsRouteCategory | undefined;
-    beside?: BesidePane | undefined;
   } {
     const obj = input && typeof input === "object" ? (input as Record<string, unknown>) : undefined;
     const rawScope = obj?.["scope"];
     const rawCategory = obj?.["category"];
-    const beside = parseBesideValue(obj?.["beside"]);
     return {
       scope:
         typeof rawScope === "string" && SETTINGS_SCOPES.has(rawScope as SettingsRouteScope)
@@ -121,7 +131,6 @@ export const settingsSearchSchema = {
         SETTINGS_CATEGORIES.has(rawCategory as SettingsRouteCategory)
           ? (rawCategory as SettingsRouteCategory)
           : undefined,
-      ...(beside ? { beside } : {}),
     };
   },
 };

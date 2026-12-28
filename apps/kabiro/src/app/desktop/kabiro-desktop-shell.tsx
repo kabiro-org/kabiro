@@ -300,20 +300,18 @@ export function KabiroDesktopShell(props: {
     );
 
   const activeScopeID = () => {
-    const active = s.windowState.activeEphemeral();
-    return !active
-      ? ""
-      : active.view === "ide"
-        ? (s.panes.ide()?.id ?? "")
-        : active.view === "preview"
-          ? (s.panes.preview()?.id ?? "")
-          : active.id;
+    const space = s.windowState.desktopSpace();
+    return space === "ide"
+      ? (s.panes.ide()?.id ?? "")
+      : space === "preview"
+        ? (s.panes.preview()?.id ?? "")
+        : (s.windowState.activeDraftID() ?? "");
   };
 
   return (
     <AttachmentProvider
       projectId={s.selectedProjectID()}
-      scopeKey={`${s.selectedProjectID() ?? "none"}:${s.selectedTicketID() ?? "none"}:${s.conversationScopeKey()}:${s.routePageID() ?? ""}:${activeScopeID()}`}
+      scopeKey={`${s.selectedProjectID() ?? "none"}:${s.selectedTicketID() ?? "none"}:${s.conversationScopeKey()}:${activeScopeID()}`}
       limits={props.attachmentLimits}
     >
       <MentionSupport

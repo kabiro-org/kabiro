@@ -6,9 +6,11 @@ import { plainErrorMessage } from "../../shared/command-error";
 import { createSettingsAction } from "../../shared/settings-action";
 import { t } from "../i18n/client";
 import {
+  type ActiveStagePane,
   isUuid,
   type KabiroRouteView,
   parseProjectIDFromPath,
+  type RootSearchParams,
   type SettingsRouteCategory,
   type SettingsRouteScope,
 } from "../navigation/params";
@@ -17,7 +19,6 @@ import type {
   ChatTarget,
   DesktopProject,
   DesktopSpaceKind,
-  EphemeralDocumentView,
   IDEPaneState,
   PreviewPaneState,
   ProjectPaneState,
@@ -73,42 +74,29 @@ export function createProjectPanes(projectID: Accessor<string | undefined>) {
     preview: () => current()?.preview,
     personalWorkspaceID: () => current()?.personalWorkspaceID,
     drafts: () => current()?.drafts ?? [],
-    active: () => current()?.active,
-    hasKabiroEphemeral: () =>
-      Boolean(byProject()["kabiro"]?.active || byProject()["kabiro"]?.drafts?.length),
-    setIDE: (ide: IDEPaneState, activate = true, key?: string) =>
+    setIDE: (ide: IDEPaneState, key?: string) =>
       patch(keyOf(key), (cur) => ({
         ...cur,
         ide,
         ...(!ide.changeID && ide.workspaceID ? { personalWorkspaceID: ide.workspaceID } : {}),
-        ...(activate ? { active: { view: "ide" as const } } : {}),
       })),
-    setPreview: (preview: PreviewPaneState, activate = true, key?: string) =>
-      patch(keyOf(key), (cur) => ({
-        ...cur,
-        preview,
-        ...(activate ? { active: { view: "preview" as const } } : {}),
-      })),
-    openEphemeral: (view: EphemeralDocumentView, key?: string) =>
+    setPreview: (preview: PreviewPaneState, key?: string) =>
+      patch(keyOf(key), (cur) => ({ ...cur, preview })),
+    upsertDraft: (id: string, label: string, key?: string) =>
       patch(keyOf(key), (cur) => {
-        if (view.view !== "ticket-draft") return { ...cur, active: view };
         const prev = cur.drafts ?? [];
-        const entry = { id: view.id, label: view.label };
+        const entry = { id, label };
         return {
           ...cur,
-          drafts: prev.some((d) => d.id === view.id)
-            ? prev.map((d) => (d.id === view.id ? entry : d))
+          drafts: prev.some((d) => d.id === id)
+            ? prev.map((d) => (d.id === id ? entry : d))
             : [...prev, entry],
-          active: view,
         };
       }),
     updateDraftLabel: (id: string, label: string, key?: string) =>
       patch(keyOf(key), (cur) => ({
         ...cur,
         drafts: (cur.drafts ?? []).map((d) => (d.id === id ? { id, label } : d)),
-        ...(cur.active?.view === "ticket-draft" && cur.active.id === id
-          ? { active: { view: "ticket-draft" as const, id, label } }
-          : {}),
       })),
     closeDraft(id: string, key?: string): boolean {
       const k = keyOf(key);
@@ -116,15 +104,7 @@ export function createProjectPanes(projectID: Accessor<string | undefined>) {
       patch(k, (s) => ({
         ...s,
         drafts: (s.drafts ?? []).filter((d) => d.id !== id),
-        ...(s.active?.view === "ticket-draft" && s.active.id === id ? { active: undefined } : {}),
       }));
-      return true;
-    },
-    clearActive(id?: string, key?: string): boolean {
-      const k = keyOf(key);
-      const active = byProject()[k]?.active;
-      if (!active || (id && (!("id" in active) || active.id !== id))) return false;
-      patch(k, (s) => ({ ...s, active: undefined }));
       return true;
     },
     followStaging(targetProjectID: string, readyAttemptID: string | undefined) {
@@ -145,8 +125,9 @@ export function createProjectPanes(projectID: Accessor<string | undefined>) {
 export type ProjectPanes = ReturnType<typeof createProjectPanes>;
 
 export function createKabiroWindowState(deps: {
-  panes: Pick<ProjectPanes, "active" | "clearActive">;
   routeView: Accessor<KabiroRouteView | undefined>;
+  routeSearch: Accessor<RootSearchParams>;
+  canDevelopProject: Accessor<boolean>;
   selectedProjectID: Accessor<string | undefined>;
   selectedProject: Accessor<DesktopProject | undefined>;
   chatTarget: Accessor<ChatTarget>;
@@ -162,9 +143,13 @@ export function createKabiroWindowState(deps: {
   const [narrowViewport, setNarrowViewport] = createSignal(false);
   const bgCmd = createSettingsAction();
 
-  const desktopSpace = createMemo<DesktopSpaceKind>(
-    () => deps.panes.active()?.view ?? routeViewToWorkspaceView(deps.routeView()) ?? "board",
-  );
+  const desktopSpace = createMemo<DesktopSpaceKind>(() => {
+    const { pane, draft } = deps.routeSearch();
+    if (pane === "ide" && deps.canDevelopProject()) return "ide";
+    if (pane === "preview") return "preview";
+    if (draft) return "ticket-draft";
+    return routeViewToWorkspaceView(deps.routeView()) ?? "board";
+  });
   const workspaceVisible = () => desktopSpace() !== "board";
 
   const persistState = (nextChatOpen = untrack(chatOpen), targetOverride?: ChatTarget) => {
@@ -230,15 +215,11 @@ export function createKabiroWindowState(deps: {
     workspaceVisible,
     agentOpen: chatOpen,
     chatExpanded: chatFull,
-    activeEphemeral: () => deps.panes.active(),
+    activeDraftID: () => deps.routeSearch().draft,
     setAgentOpen: (value: boolean) => (value ? dockChat({ openOnlyIfClosed: true }) : closeChat()),
     dockChat,
     closeChat,
     showStage,
-    openStageBoard: () => {
-      deps.panes.clearActive();
-      showStage();
-    },
     persistDesktopState: (targetOverride?: ChatTarget) => persistState(undefined, targetOverride),
     syncBackground,
     narrowPane,
@@ -285,32 +266,49 @@ export function createKabiroNavigation(deps: {
   const c = deps.core;
   const openBoard = (navigate = true, projectOverride?: string) => {
     c.windowState.closeMenus();
-    c.windowState.openStageBoard();
+    c.windowState.showStage();
     const pid = projectOverride ?? c.selectedProjectID();
     if (navigate)
       return Promise.resolve(
         pid
-          ? deps.navigate({ to: "/projects/$projectId", params: { projectId: pid } })
-          : deps.navigate({ to: "/" }),
+          ? deps.navigate({ to: "/projects/$projectId", params: { projectId: pid }, search: {} })
+          : deps.navigate({ to: "/", search: {} }),
       );
   };
-  const showRouted = () => {
-    c.panes.clearActive();
+  const patchSearch = (patch: Partial<RootSearchParams>, replace = false) =>
+    Promise.resolve(
+      deps.navigate({
+        to: ".",
+        search: (prev) => ({ ...prev, ...patch }),
+        replace,
+      }),
+    );
+  const openPane = (pane: ActiveStagePane) => {
     c.windowState.showStage();
+    return patchSearch({ pane, draft: undefined });
   };
-  const closeEphemeral = (id: string, navigateToBoard = true) => {
-    const active = c.windowState.activeEphemeral();
-    const wasActive = Boolean(active && "id" in active && active.id === id);
-    if ((c.panes.closeDraft(id) || c.panes.clearActive(id)) && wasActive && navigateToBoard)
-      openBoard();
+  const clearPane = () => {
+    c.windowState.showStage();
+    return patchSearch({ pane: undefined, draft: undefined });
+  };
+  const closeDraft = (id: string, navigateToBoard = true) => {
+    const wasActive = c.windowState.activeDraftID() === id;
+    if (c.panes.closeDraft(id) || wasActive) {
+      if (wasActive) {
+        if (navigateToBoard) void openBoard();
+        else void clearPane();
+      }
+    }
   };
 
   return {
     navigate: deps.navigate,
     openBoard,
+    openPane,
+    clearPane,
     openSystemSpace: (tab?: "topology" | "releases" | "signals") => {
       const pid = c.selectedProjectID();
-      showRouted();
+      c.windowState.showStage();
       return pid
         ? Promise.resolve(
             deps.navigate({
@@ -323,36 +321,45 @@ export function createKabiroNavigation(deps: {
     },
     openWikiSpace: (pageID?: string, projectOverride?: string) => {
       const pid = projectOverride ?? c.selectedProjectID();
-      showRouted();
+      c.windowState.showStage();
       if (!pid) return undefined;
       return Promise.resolve(
         pageID
           ? deps.navigate({
               to: "/projects/$projectId/wiki/$pageId",
               params: { projectId: pid, pageId: pageID },
+              search: {},
             })
-          : deps.navigate({ to: "/projects/$projectId/wiki", params: { projectId: pid } }),
+          : deps.navigate({
+              to: "/projects/$projectId/wiki",
+              params: { projectId: pid },
+              search: {},
+            }),
       );
     },
     openTrash: () => {
       const pid = c.selectedProjectID();
-      showRouted();
+      c.windowState.showStage();
       return pid
         ? Promise.resolve(
-            deps.navigate({ to: "/projects/$projectId/trash", params: { projectId: pid } }),
+            deps.navigate({
+              to: "/projects/$projectId/trash",
+              params: { projectId: pid },
+              search: {},
+            }),
           )
         : undefined;
     },
-    openEphemeral(view: EphemeralDocumentView) {
+    openDraft(id: string, label: string) {
       deps.abortInboxNav();
-      c.panes.openEphemeral(view);
+      c.panes.upsertDraft(id, label);
       c.windowState.showStage();
+      return patchSearch({ pane: undefined, draft: id });
     },
-    closeEphemeral,
+    closeDraft,
     closeDocument() {
-      const active = c.windowState.activeEphemeral();
-      if (active && active.view !== "ide" && active.view !== "preview")
-        return closeEphemeral(active.id, true);
+      const draftID = c.windowState.activeDraftID();
+      if (draftID) return closeDraft(draftID, true);
       const [pid, tid] = [c.selectedProjectID(), c.selectedTicketID()];
       if (c.windowState.desktopSpace() === "ticket" && pid && tid) c.removeRecentTicket(pid, tid);
       openBoard();
@@ -362,7 +369,7 @@ export function createKabiroNavigation(deps: {
       projectOverride?: string,
     ) {
       c.windowState.closeMenus();
-      showRouted();
+      c.windowState.showStage();
       const projectID =
         projectOverride ??
         (c.projectSetup?.visible()
@@ -388,12 +395,13 @@ export function createKabiroNavigation(deps: {
       const pid = projectOverride ?? c.selectedProjectID();
       const same = c.selectedTicketID() === ticketID;
       if (!same) deps.agentState.resetAgentView();
-      showRouted();
+      c.windowState.showStage();
       const nav = pid
         ? Promise.resolve(
             deps.navigate({
               to: "/projects/$projectId/tickets/$ticketId",
               params: { projectId: pid, ticketId: ticketID },
+              search: {},
             }),
           )
         : undefined;
@@ -417,14 +425,18 @@ export function createKabiroNavigation(deps: {
           s.chatTarget = { kind: "orchestrator" };
         });
       else c.setHomeProjectID(projectID);
-      c.windowState.openStageBoard();
+      c.windowState.showStage();
       c.conversationState.replace(undefined);
       if (!switching && c.windowState.agentOpen())
         void deps.refreshConversation(projectID, c.assistantTicketID()).catch(() => undefined);
       c.windowState.closeMenus();
       if (navigate)
         return Promise.resolve(
-          deps.navigate({ to: "/projects/$projectId", params: { projectId: projectID } }),
+          deps.navigate({
+            to: "/projects/$projectId",
+            params: { projectId: projectID },
+            search: {},
+          }),
         );
     },
   };

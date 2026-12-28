@@ -135,12 +135,8 @@ export function resolvePassiveContextItem(
       : undefined;
   }
   if (space === "ticket-draft") {
-    const [active, pid] = [
-      core.windowState.activeEphemeral(),
-      projectIDOverride ?? core.selectedProjectID(),
-    ];
-    const tabID =
-      active?.view === "ticket-draft" ? active.id : pid ? `ticket-draft:${pid}` : undefined;
+    const pid = projectIDOverride ?? core.selectedProjectID();
+    const tabID = core.windowState.activeDraftID() ?? (pid ? `ticket-draft:${pid}` : undefined);
     if (!tabID) return undefined;
     const draft = core.personalDrafts.get(tabID);
     return {

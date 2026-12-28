@@ -9,7 +9,7 @@ import "@fontsource/sansita/latin-400-italic.css";
 import "@fontsource/ibm-plex-mono/latin-400.css";
 import "@fontsource/ibm-plex-mono/latin-500.css";
 import { Kabiro, OpeningFallback } from "../app/desktop/kabiro-entry";
-import { isUuid } from "../app/navigation/params";
+import { isUuid, rootSearchSchema } from "../app/navigation/params";
 import { ticketReference } from "../planning/projects/contracts";
 import { rpc } from "../platform/rpc/client";
 import { createChangeEffect } from "../shared/change-effect";
@@ -60,6 +60,7 @@ function RootShell() {
 }
 
 export const Route = createRootRoute({
+  validateSearch: (search) => rootSearchSchema.parse(search),
   loader: ({ location }) => rpc.getBootstrap({ pathname: location.pathname }),
   staleTime: Number.POSITIVE_INFINITY,
   component: RootShell,

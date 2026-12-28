@@ -1,9 +1,9 @@
-import { useLocation, useRouter } from "@tanstack/solid-router";
+import { useNavigate, useSearch } from "@tanstack/solid-router";
 import { formatShortcut } from "@ui-sdk/solid/shortcuts";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../i18n/client";
-import { type BesidePane, parseBesideParam } from "../navigation/params";
+import type { BesidePane } from "../navigation/params";
 import { Button } from "../ui/button";
 import { createClipboardFeedback, signOutSession } from "../ui/client";
 import { NotificationBadge } from "../ui/feedback";
@@ -424,12 +424,12 @@ function DockOpenTicketsPopover(p: { side: "bottom" | "right" }) {
   const s = useDesktopShell();
   const [open, setOpen] = createSignal(false);
   const openPills = createMemo<OpenTicketPill[]>(() => {
-    const [pid, active] = [s.selectedProjectID(), s.windowState.activeEphemeral()];
+    const pid = s.selectedProjectID();
     return selectOpenTicketPills({
       drafts: s.panes.drafts(),
       recentTickets: pid ? s.recentTickets().filter((r) => r.projectID === pid) : [],
       desktopSpace: s.windowState.desktopSpace(),
-      activeDraftID: active?.view === "ticket-draft" ? active.id : undefined,
+      activeDraftID: s.windowState.activeDraftID(),
       selectedTicketID: s.selectedTicketID(),
     });
   });
@@ -438,11 +438,11 @@ function DockOpenTicketsPopover(p: { side: "bottom" | "right" }) {
   const openPill = (ticketID: string) => {
     setOpen(false);
     const draft = s.panes.drafts().find((d) => d.id === ticketID);
-    if (draft) s.nav.openEphemeral({ view: "ticket-draft", id: draft.id, label: draft.label });
+    if (draft) void s.nav.openDraft(draft.id, draft.label);
     else s.nav.selectTicket(ticketID);
   };
   const closePill = (ticketID: string) => {
-    if (s.panes.drafts().some((d) => d.id === ticketID)) return s.nav.closeEphemeral(ticketID);
+    if (s.panes.drafts().some((d) => d.id === ticketID)) return s.nav.closeDraft(ticketID);
     const pid = s.selectedProjectID();
     if (pid) s.removeRecentTicket(pid, ticketID);
     if (s.selectedTicketID() === ticketID && s.windowState.desktopSpace() === "ticket")
@@ -552,15 +552,16 @@ export function TopDock(p: {
   onOpenShortcuts?: (() => void) | undefined;
 }) {
   const s = useDesktopShell();
-  const location = useLocation();
-  const router = useRouter();
-  const toggleBeside = (pane: BesidePane) => {
-    const loc = location();
-    const params = new URLSearchParams(loc.searchStr);
-    if (parseBesideParam(loc.searchStr) === pane) params.delete("beside");
-    else params.set("beside", pane);
-    void router.navigate({ to: loc.pathname, search: Object.fromEntries(params.entries()) });
-  };
+  const rootSearch = useSearch({ from: "__root__" });
+  const navigate = useNavigate();
+  const toggleBeside = (pane: BesidePane) =>
+    void navigate({
+      to: ".",
+      search: (prev) => ({
+        ...prev,
+        beside: rootSearch().beside === pane ? undefined : pane,
+      }),
+    });
   const h = () => p.variant === "sidebar-bar";
   const side = () => (h() || s.windowState.narrowViewport() ? "bottom" : "right");
   const showRailAssistant = () =>

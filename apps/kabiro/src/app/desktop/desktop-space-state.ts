@@ -40,21 +40,11 @@ export type PreviewPaneState = {
   readonly preparationFailure?: string | undefined;
 };
 type DraftPillEntry = { readonly id: string; readonly label: string };
-export type EphemeralDocumentView = {
-  readonly view: "ticket-draft";
-  readonly id: string;
-  readonly label: string;
-};
 export type ProjectPaneState = {
   readonly ide?: IDEPaneState | undefined;
   readonly preview?: PreviewPaneState | undefined;
   readonly personalWorkspaceID?: string | undefined;
   readonly drafts?: readonly DraftPillEntry[] | undefined;
-  readonly active?:
-    | { readonly view: "ide" }
-    | { readonly view: "preview" }
-    | EphemeralDocumentView
-    | undefined;
 };
 export type KabiroDesktopProps = Pick<
   Bootstrap,

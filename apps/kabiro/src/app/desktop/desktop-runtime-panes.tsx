@@ -47,7 +47,7 @@ const matchesPreview = (
   );
 
 export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencies) {
-  const { core: c, agentState, presentation, reads } = deps;
+  const { core: c, agentState, presentation, nav, reads } = deps;
   const preparing = new Set<string>();
   const withLock = async <T,>(id: string, task: () => Promise<T>): Promise<T> => {
     preparing.add(id);
@@ -88,8 +88,8 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
       ...(change ? { ticketID: change.id } : {}),
     };
     const opening: IDEPaneState = { ...baseIDE, ...(workspaceID ? { workspaceID } : {}) };
-    c.panes.setIDE(opening, activate, projectID);
-    if (activate) c.windowState.showStage();
+    c.panes.setIDE(opening, projectID);
+    if (activate) void nav.openPane("ide");
     await c.mutate(
       async () => {
         const source = await (target.workspaceId
@@ -106,12 +106,11 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
                   ? plainErrorMessage(cause.message)
                   : t("desktop.errWorkspaceFilesFailed"),
             },
-            false,
             projectID,
           );
           throw cause;
         });
-        c.panes.setIDE({ ...baseIDE, workspaceID: source.workspaceID }, false, projectID);
+        c.panes.setIDE({ ...baseIDE, workspaceID: source.workspaceID }, projectID);
         if (source.workspaceID !== workspaceID) await reads.refreshLifecycleState();
       },
       () => c.selectedProjectID() === projectID,
@@ -134,8 +133,8 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
           : Boolean(existing.attemptID) || (!target.projectId && Boolean(existing.appChannel))))
     ) {
       if (activate) {
-        c.panes.setPreview(existing, true, projectID);
-        c.windowState.showStage();
+        c.panes.setPreview(existing, projectID);
+        void nav.openPane("preview");
       }
       return;
     }
@@ -145,15 +144,15 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
       ...(target.attemptId ? { attemptID: target.attemptId } : {}),
       ...(target.appChannel ? { appChannel: target.appChannel } : {}),
     };
-    c.panes.setPreview(previewPane, activate, projectID);
-    if (activate) c.windowState.showStage();
+    c.panes.setPreview(previewPane, projectID);
+    if (activate) void nav.openPane("preview");
     if (target.attemptId || !target.projectId) return;
     const stagingProjectID = target.projectId;
     await withLock(target.tabID, () =>
       c.mutate(
         async () => {
           const attempt = await rpc.ensureStaging(stagingProjectID);
-          c.panes.setPreview({ ...previewPane, attemptID: attempt.id }, false, projectID);
+          c.panes.setPreview({ ...previewPane, attemptID: attempt.id }, projectID);
           await reads.refreshLifecycleState();
         },
         () => c.selectedProjectID() === projectID,
@@ -208,7 +207,7 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
       await withLock(lockID, async () => {
         const attempt = await rpc.ensureStaging(projectID);
         const cur = c.panes.preview();
-        if (cur) c.panes.setPreview({ ...cur, attemptID: attempt.id }, false, projectID);
+        if (cur) c.panes.setPreview({ ...cur, attemptID: attempt.id }, projectID);
         await reads.refreshLifecycleState();
       });
     },
@@ -246,16 +245,13 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
         );
       if (!attempt) return false;
       const activate = options?.activate !== false;
-      c.panes.setPreview(
-        {
-          id: `preview:workspace:${attempt.workspaceId}:${process}`,
-          label: t("desktop.developmentTabLabel", { label }),
-          attemptID,
-          appChannel: process,
-        },
-        activate,
-      );
-      if (activate) c.windowState.showStage();
+      c.panes.setPreview({
+        id: `preview:workspace:${attempt.workspaceId}:${process}`,
+        label: t("desktop.developmentTabLabel", { label }),
+        attemptID,
+        appChannel: process,
+      });
+      if (activate) void nav.openPane("preview");
       return true;
     },
   };
