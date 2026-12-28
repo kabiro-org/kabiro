@@ -789,7 +789,13 @@ export function createSubstrateRuntime(deps: {
       includeContract: "from-config" | "explicit" | "none";
     },
   ) {
-    if (opts.prior?.actorUID !== null && opts.prior?.spec?.projectTemplate)
+    if (
+      opts.prior?.actorUID !== null &&
+      opts.prior?.state !== "failed" &&
+      opts.prior?.state !== "stopped" &&
+      opts.prior?.revision === revision &&
+      opts.prior?.spec?.projectTemplate
+    )
       return {
         revision: opts.prior.revision,
         projectTemplate: opts.prior.spec.projectTemplate,
