@@ -55,13 +55,15 @@ export function createAssistantPresentation(deps: {
     const ch = threadChange();
     if (!ch || (c.detail()?.ticket.id === c.assistantTicketID() && c.detail()?.ticket.trashedAt))
       return false;
+    const agentSt = agentState.agent().state;
     return (
       ch.state === "active" ||
       ch.state === "starting" ||
-      isActiveTurnState(agentState.agent().state) ||
+      agentSt === "starting" ||
+      agentSt === "working" ||
       (ch.state === "failed" &&
         (!ch.runtimeState || ["ready", "paused", "failed", "stopped"].includes(ch.runtimeState)) &&
-        ["completed", "idle", "failed", "stopped"].includes(agentState.agent().state))
+        ["completed", "idle", "failed", "stopped"].includes(agentSt))
     );
   };
   return {

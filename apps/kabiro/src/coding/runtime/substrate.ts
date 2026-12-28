@@ -990,8 +990,25 @@ export function createSubstrateRuntime(deps: {
       }
     });
 
+    let crashedInSubstrate = false;
+    if (
+      !input.sourceOnly &&
+      existing &&
+      existing.actorUID !== null &&
+      existing.state !== "stopped" &&
+      existing.state !== "failed" &&
+      !hub.connected(existing.id)
+    ) {
+      const observed = await observe(db, existing).catch(() => null);
+      if (observed?.status.state === "ACTOR_STATE_CRASHED") {
+        await recordCrash(db, existing, observed);
+        crashedInSubstrate = true;
+      }
+    }
     const replaceableFailed =
-      !input.sourceOnly && existing?.state === "failed" && existing.actorUID !== null;
+      !input.sourceOnly &&
+      (existing?.state === "failed" || crashedInSubstrate) &&
+      existing?.actorUID !== null;
     if (existing && replaceableFailed) await stopIn(db, existing, { replacingFailed: true });
     const reusable =
       existing && existing.actorUID !== null && existing.state !== "stopped" && !replaceableFailed

@@ -641,6 +641,31 @@ export function createAgentController(
     });
   }
 
+  async function ensureTicketSession(
+    client: ReturnType<typeof clientFor>,
+    run: ActiveRun,
+    intent: BuildIntent,
+    location: { directory: string },
+    signal: AbortSignal,
+  ) {
+    const permissions = sessionPermissions(run, intent.isReview);
+    const exists =
+      !intent.bootstrap &&
+      (await client.session.update({ sessionID: intent.sessionID, permissions }, { signal }).then(
+        () => true,
+        () => false,
+      ));
+    if (exists) return false;
+    await client.session.create({
+      id: intent.sessionID,
+      title: intent.title,
+      location,
+      model: { providerID: "kabiro", id: run.modelId },
+      permissions,
+    });
+    return true;
+  }
+
   async function dispatchPrompt(
     run: ActiveRun,
     intent: BuildIntent,
@@ -668,14 +693,7 @@ export function createAgentController(
       await prepareReviewApps(workspaceID, current, run.commitSha, signal);
       if (run.reviewId) await setReviewState(database.db, run.reviewId, "running", ["pending"]);
     }
-    if (intent.bootstrap)
-      await client.session.create({
-        id: intent.sessionID,
-        title: intent.title,
-        location,
-        model: { providerID: "kabiro", id: run.modelId },
-        permissions: sessionPermissions(run, intent.isReview),
-      });
+    const created = await ensureTicketSession(client, run, intent, location, signal);
     await Promise.all([
       ...(intent.isReview
         ? [
@@ -689,7 +707,7 @@ export function createAgentController(
       browser
         ?.prepare(run.id)
         .then((g) => connectOpenCodeBrowser(client, g.runtimeEndpoint, g.runtimeBearer)),
-      ...(intent.bootstrap
+      ...(created
         ? [client.session.switchAgent({ sessionID: intent.sessionID, agent: "build" })]
         : []),
       usageJournal
@@ -726,7 +744,11 @@ export function createAgentController(
     const signal = AbortSignal.any([observation.signal, run.abort.signal]);
     try {
       let current = await requireActiveTicketWorkspace(database, ticketID);
-      if (!current.workspaceID || current.workspaceState !== "ready") {
+      if (
+        !current.workspaceID ||
+        current.workspaceState !== "ready" ||
+        !hub.connected(current.workspaceID)
+      ) {
         await runtime.startPersisted(ticketID, run.userId);
         current = await requireActiveTicketWorkspace(database, ticketID);
       }
