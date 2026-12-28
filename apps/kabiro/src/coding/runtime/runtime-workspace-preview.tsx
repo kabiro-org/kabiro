@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, Loading, onCleanup, onSettled, Show, untrack } from "solid-js";
+import { createMemo, createSignal, Loading, onSettled, Show, untrack } from "solid-js";
 import { type TranslationKey, t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { definePanel } from "../../app/ui/feedback";
@@ -13,26 +13,23 @@ import type { AppPreview, RuntimeAttempt } from "./contracts";
 import {
   appProcessCause,
   appResponseNotice,
+  createIframeBridge,
+  INITIAL_PREVIEW_FRAME,
+  type PreviewFrameEvent,
+  type PreviewFrameState,
   type PreviewPaneTarget,
   parsePreviewBridgeMessage,
-  postIframeMessage,
   previewStatus,
+  reducePreviewFrame,
+  resolvePreviewReloadTarget,
   retryableMainPreview,
   runtimeReconnecting,
   runtimeWorkspaceURL,
-  subscribeIframeMessages,
 } from "./runtime-workspace-state";
 
 const PreviewReview = definePanel(async () => (await import("../review/preview")).PreviewReview);
 
 type PreviewViewport = "desktop" | "tablet" | "mobile";
-type FrameState = {
-  phase: "loading" | "ready" | "failed";
-  gen: number;
-  loadedOnce: boolean;
-  unreachable?: boolean | undefined;
-  appStatus?: number | undefined;
-};
 
 export type PreviewPaneProps = {
   projectID: string;
@@ -85,40 +82,6 @@ const WORKSPACE_LABELS: Record<string, string> = {
   ready: "Workspace ready",
 };
 
-function isolatedPreviewURL(accessURL: string, previewOrigin: string, routePath: string) {
-  if (routePath.startsWith("/") && !routePath.startsWith("//") && routePath !== "/")
-    return `${previewOrigin}${routePath}`;
-  try {
-    const raw = new URL(accessURL, "http://kabiro.local").searchParams.get("path") ?? "";
-    const stripped = raw.replace(
-      /^\/runtime\/[0-9a-f-]+\/(?:app|preview\/app(?:-[a-z][a-z0-9-]{0,26})?)/,
-      "",
-    );
-    if (stripped.startsWith("/") && !stripped.startsWith("//"))
-      return `${previewOrigin}${stripped}`;
-  } catch {}
-  return `${previewOrigin}/`;
-}
-
-export function resolvePreviewReloadTarget(input: {
-  accessURL: string;
-  previewOrigin: string;
-  routePath: string;
-  attached: boolean;
-  originRedeemed: boolean;
-  forceReauth?: boolean;
-}): { kind: "post-reload" } | { kind: "navigate"; url: string } {
-  if (!input.forceReauth && input.previewOrigin) {
-    if (input.attached) return { kind: "post-reload" };
-    if (input.originRedeemed)
-      return {
-        kind: "navigate",
-        url: isolatedPreviewURL(input.accessURL, input.previewOrigin, input.routePath),
-      };
-  }
-  return { kind: "navigate", url: input.accessURL };
-}
-
 function StatusView(props: {
   class: string;
   ariaLabel?: string | undefined;
@@ -148,22 +111,15 @@ function StatusView(props: {
 }
 
 export function RuntimePreviewPane(props: PreviewPaneProps) {
-  const [frameState, setFrameState] = createSignal<FrameState>({
-    phase: "loading",
-    gen: 0,
-    loadedOnce: false,
-  });
-  const [routePath, setRoutePath] = createSignal("/");
+  const [frameState, setFrameState] = createSignal<PreviewFrameState>(INITIAL_PREVIEW_FRAME);
   const [routeDraft, setRouteDraft] = createSignal<string | undefined>();
   const [viewport, setViewport] = createSignal<PreviewViewport>("desktop");
   const [retrying, setRetrying] = createSignal(false);
   const [retryError, setRetryError] = createSignal("");
 
-  let [attached, originRedeemed, disposed] = [false, false, false];
   let frame: HTMLIFrameElement | undefined;
-  onCleanup(() => {
-    disposed = true;
-  });
+  const dispatchFrame = (event: PreviewFrameEvent) =>
+    setFrameState((cur) => reducePreviewFrame(cur, event));
 
   const workspaceID = () => props.preview?.attemptID;
   const attempt = () =>
@@ -202,6 +158,10 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
         )
       : "",
   );
+  const bridge = createIframeBridge(
+    () => frame,
+    () => untrack(previewOrigin),
+  );
   const phase = createMemo<"idle" | "starting" | "loading" | "ready" | "failed">(() =>
     !props.preview ? "idle" : !url() ? "starting" : reconnecting() ? "loading" : frameState().phase,
   );
@@ -209,9 +169,7 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
   createChangeEffect(
     () => `${props.projectID}:${props.preview?.id ?? ""}:${workspaceID() ?? ""}|${url() ?? ""}`,
     () => {
-      [attached, originRedeemed] = [false, false];
-      setFrameState({ phase: "loading", gen: 0, loadedOnce: false });
-      setRoutePath("/");
+      dispatchFrame({ type: "reset" });
       setRouteDraft(undefined);
       setRetrying(false);
       setRetryError("");
@@ -238,14 +196,12 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
       : undefined;
 
   const postToFrame = (message: Record<string, unknown>, targetID = workspaceID()) => {
-    if (!targetID || !attached) return;
-    postIframeMessage(
-      frame,
+    if (!targetID || !untrack(frameState).attached) return;
+    const origin =
       targetID === workspaceID()
-        ? previewOrigin()
-        : appRuntimeOrigin(location.origin, targetID, props.preview?.appChannel ?? "app"),
-      message,
-    );
+        ? untrack(previewOrigin)
+        : appRuntimeOrigin(location.origin, targetID, props.preview?.appChannel ?? "app");
+    bridge.post(message, origin);
   };
   const notifyUse = (targetID = props.active !== false ? workspaceID() : undefined) =>
     postToFrame({ type: "kabiro-runtime-use" }, targetID);
@@ -255,61 +211,42 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
   function reload(resetGen = true) {
     const u = untrack(url);
     if (!frame || !u) return;
-    const forceReauth = resetGen && untrack(frameState).phase === "failed";
+    const cur = untrack(frameState);
+    const forceReauth = resetGen && cur.phase === "failed";
     const target = resolvePreviewReloadTarget({
       accessURL: u,
       previewOrigin: untrack(previewOrigin),
-      routePath: untrack(routePath),
-      attached,
-      originRedeemed,
+      routePath: cur.routePath,
+      attached: cur.attached,
+      originRedeemed: cur.originRedeemed,
       forceReauth,
     });
-    setFrameState((p) => ({
-      phase: "loading",
-      gen: resetGen ? p.gen + 1 : p.gen,
-      loadedOnce: p.loadedOnce,
-    }));
     if (target.kind === "post-reload") {
       postToFrame({ type: "kabiro-preview-navigate", action: "reload" });
-      if (resetGen) attached = false;
+      dispatchFrame({ type: "reload", resetGen, forceReauth: false });
       return;
     }
-    if (resetGen) {
-      attached = false;
-      if (forceReauth) originRedeemed = false;
-    }
+    dispatchFrame({ type: "reload", resetGen, forceReauth });
     frame.src = target.url;
   }
 
-  onSettled(() =>
-    subscribeIframeMessages(
-      () => frame,
-      () => untrack(previewOrigin),
-      (_data, event) => {
-        const origin = untrack(previewOrigin);
-        const parsed = origin
-          ? parsePreviewBridgeMessage(event, origin, frame?.contentWindow)
-          : undefined;
-        if (!parsed) return;
-        if (parsed.kind === "location") {
-          originRedeemed = true;
-          return setRoutePath(parsed.path);
-        }
-        if (parsed.kind === "failed") {
-          originRedeemed = parsed.retryable;
-          return setFrameState((p) => ({ ...p, phase: "failed", unreachable: parsed.retryable }));
-        }
-        [attached, originRedeemed] = [true, true];
-        setFrameState((p) => ({
-          phase: "ready",
-          gen: p.gen,
-          loadedOnce: true,
-          appStatus: parsed.status,
-        }));
-        notifyUse();
-      },
-    ),
-  );
+  onSettled(() => {
+    const detach = bridge.attach();
+    const unsub = bridge.subscribe((data) => {
+      const parsed = parsePreviewBridgeMessage(data);
+      if (!parsed) return;
+      if (parsed.kind === "location")
+        return dispatchFrame({ type: "bridge-location", path: parsed.path });
+      if (parsed.kind === "failed")
+        return dispatchFrame({ type: "bridge-failed", retryable: parsed.retryable });
+      dispatchFrame({ type: "bridge-ready", status: parsed.status });
+      notifyUse();
+    });
+    return () => {
+      unsub();
+      detach();
+    };
+  });
 
   createChangeEffect(
     () => (props.active !== false ? workspaceID() : undefined),
@@ -321,7 +258,6 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
       if (
         ready &&
         prev === false &&
-        !disposed &&
         props.active !== false &&
         !reconnecting() &&
         untrack(frameState).phase === "failed"
@@ -477,12 +413,13 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
                   class="flex min-w-0 flex-1 items-center"
                   onSubmit={(e) => {
                     e.preventDefault();
-                    const raw = (routeDraft() ?? routePath()).trim();
+                    const cur = untrack(frameState);
+                    const raw = (routeDraft() ?? cur.routePath).trim();
                     const normalized = raw.startsWith("/") ? raw : `/${raw}`;
                     if (normalized.startsWith("//")) return;
                     setRouteDraft(undefined);
-                    setRoutePath(normalized);
-                    if (!attached) reload();
+                    dispatchFrame({ type: "set-route", path: normalized });
+                    if (!cur.attached) reload();
                     else navigateFrame("goto", normalized);
                   }}
                 >
@@ -490,9 +427,9 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
                     type="text"
                     class="h-6 min-h-0 w-full min-w-0 rounded-pill border border-line-subtle bg-[color-mix(in_srgb,var(--material-input)_78%,transparent)] px-2.5 py-0 font-mono text-[11.5px] text-ink shadow-none outline-none transition-[border-color,background-color] duration-150 focus:border-line-accent focus:bg-input"
                     aria-label={t("workspace.runtimePreviewPathAria")}
-                    value={routeDraft() ?? routePath()}
+                    value={routeDraft() ?? frameState().routePath}
                     onFocus={(e) => {
-                      setRouteDraft(routePath());
+                      setRouteDraft(frameState().routePath);
                       e.currentTarget.select();
                     }}
                     onBlur={() => setRouteDraft(undefined)}
@@ -591,24 +528,12 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
                   inert={frameInert()}
                   aria-hidden={frameInert() ? "true" : undefined}
                   onLoad={() => {
-                    const [src, cur] = [frameSrc(), frameState()];
-                    if (!src || src === "about:blank" || cur.phase === "failed") return;
-                    setFrameState({
-                      phase: "ready",
-                      gen: cur.gen,
-                      loadedOnce: true,
-                      appStatus: cur.appStatus,
-                    });
+                    const src = frameSrc();
+                    if (!src || src === "about:blank" || frameState().phase === "failed") return;
+                    dispatchFrame({ type: "dom-load" });
                     notifyUse();
                   }}
-                  onError={() => {
-                    originRedeemed = false;
-                    setFrameState((p) => ({
-                      phase: "failed",
-                      gen: p.gen,
-                      loadedOnce: p.loadedOnce,
-                    }));
-                  }}
+                  onError={() => dispatchFrame({ type: "dom-error" })}
                 />
                 <Show when={workspaceID() && phase() === "ready" ? attempt()?.changeId : undefined}>
                   {(changeID) => (
@@ -624,7 +549,7 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
                           props.onOpenTicket ? () => props.onOpenTicket?.(changeID()) : undefined
                         }
                         frame={() => frame}
-                        runtimeOrigin={previewOrigin()}
+                        bridge={bridge}
                       />
                     </Loading>
                   )}

@@ -3,7 +3,7 @@ import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
 import { createChangeEffect } from "../../shared/change-effect";
-import { subscribeIframeMessages } from "../runtime/runtime-workspace-state";
+import type { IframeBridge } from "../runtime/runtime-workspace-state";
 import { ReviewComposer, useReviewFeedback } from "./feedback-item";
 import {
   calculatePopoverPosition,
@@ -20,7 +20,7 @@ export function PreviewReview(props: {
   canDevelop: boolean;
   readOnly?: boolean | undefined;
   frame(): HTMLIFrameElement | undefined;
-  runtimeOrigin: string;
+  bridge: IframeBridge;
   active: boolean;
   onOpenTicket?: (() => void) | undefined;
 }) {
@@ -39,9 +39,7 @@ export function PreviewReview(props: {
   let readiness: ReturnType<typeof setTimeout> | undefined;
 
   const commenting = () => mode() !== "idle";
-  const send = (data: Record<string, unknown>) =>
-    props.runtimeOrigin &&
-    props.frame()?.contentWindow?.postMessage({ ...data, token }, props.runtimeOrigin);
+  const send = (data: Record<string, unknown>) => props.bridge.post({ ...data, token });
   const positionPopup = () => {
     const rect = props.frame()?.getBoundingClientRect();
     const pt = capture()?.region ?? { x: 0.5, y: 0.2 };
@@ -103,11 +101,7 @@ export function PreviewReview(props: {
   );
   onSettled(() => {
     const hidden = () => document.visibilityState === "hidden" && stop();
-    const unsub = subscribeIframeMessages(
-      () => props.frame(),
-      () => props.runtimeOrigin,
-      (data) => receive(data),
-    );
+    const unsub = props.bridge.subscribe(receive);
     document.addEventListener("visibilitychange", hidden);
     window.addEventListener("resize", positionPopup);
     return () => {

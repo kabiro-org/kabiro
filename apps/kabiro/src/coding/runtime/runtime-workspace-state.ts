@@ -34,26 +34,154 @@ export const runtimeReconnecting = (attempt: RuntimeAttempt | undefined) =>
         (attempt.state === "starting" && Boolean(attempt.readyAt) && !attempt.failure)),
   );
 
-export const postIframeMessage = (
-  frame: HTMLIFrameElement | undefined,
-  origin: string | undefined,
-  payload: Record<string, unknown>,
-) => {
-  if (origin) frame?.contentWindow?.postMessage(payload, origin);
+export type IframeBridge = {
+  post(payload: Record<string, unknown>, targetOrigin?: string): void;
+  subscribe(listener: (data: unknown) => void): () => void;
 };
 
-export function subscribeIframeMessages(
+export function createIframeBridge(
   getFrame: () => HTMLIFrameElement | undefined,
   getOrigin: () => string | undefined,
-  onMessage: (data: unknown, event: MessageEvent<unknown>) => void,
-) {
-  const receive = (event: MessageEvent<unknown>) => {
-    const origin = getOrigin();
-    if (origin && event.origin === origin && event.source === getFrame()?.contentWindow)
-      onMessage(event.data, event);
+): IframeBridge & { attach(): () => void } {
+  const listeners = new Set<(data: unknown) => void>();
+  return {
+    post(payload, targetOrigin) {
+      const origin = targetOrigin ?? getOrigin();
+      if (origin) getFrame()?.contentWindow?.postMessage(payload, origin);
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    attach() {
+      const receive = (event: MessageEvent<unknown>) => {
+        const origin = getOrigin();
+        if (origin && event.origin === origin && event.source === getFrame()?.contentWindow)
+          for (const listener of listeners) listener(event.data);
+      };
+      window.addEventListener("message", receive);
+      return () => window.removeEventListener("message", receive);
+    },
   };
-  window.addEventListener("message", receive);
-  return () => window.removeEventListener("message", receive);
+}
+
+export type PreviewFrameState = {
+  readonly phase: "loading" | "ready" | "failed";
+  readonly gen: number;
+  readonly loadedOnce: boolean;
+  readonly attached: boolean;
+  readonly originRedeemed: boolean;
+  readonly routePath: string;
+  readonly unreachable?: boolean | undefined;
+  readonly appStatus?: number | undefined;
+};
+
+export type PreviewFrameEvent =
+  | { readonly type: "reset" }
+  | { readonly type: "reload"; readonly resetGen: boolean; readonly forceReauth: boolean }
+  | { readonly type: "dom-load" }
+  | { readonly type: "dom-error" }
+  | { readonly type: "bridge-ready"; readonly status?: number | undefined }
+  | { readonly type: "bridge-failed"; readonly retryable: boolean }
+  | { readonly type: "bridge-location"; readonly path: string }
+  | { readonly type: "set-route"; readonly path: string };
+
+export const INITIAL_PREVIEW_FRAME: PreviewFrameState = {
+  phase: "loading",
+  gen: 0,
+  loadedOnce: false,
+  attached: false,
+  originRedeemed: false,
+  routePath: "/",
+};
+
+export function reducePreviewFrame(
+  state: PreviewFrameState,
+  event: PreviewFrameEvent,
+): PreviewFrameState {
+  switch (event.type) {
+    case "reset":
+      return INITIAL_PREVIEW_FRAME;
+    case "reload":
+      return {
+        phase: "loading",
+        gen: event.resetGen ? state.gen + 1 : state.gen,
+        loadedOnce: state.loadedOnce,
+        attached: event.resetGen ? false : state.attached,
+        originRedeemed: event.resetGen && event.forceReauth ? false : state.originRedeemed,
+        routePath: state.routePath,
+      };
+    case "dom-load":
+      return state.phase === "failed"
+        ? state
+        : { ...state, phase: "ready", loadedOnce: true, unreachable: undefined };
+    case "dom-error":
+      return {
+        phase: "failed",
+        gen: state.gen,
+        loadedOnce: state.loadedOnce,
+        attached: state.attached,
+        originRedeemed: false,
+        routePath: state.routePath,
+      };
+    case "bridge-ready":
+      return {
+        phase: "ready",
+        gen: state.gen,
+        loadedOnce: true,
+        attached: true,
+        originRedeemed: true,
+        routePath: state.routePath,
+        appStatus: event.status,
+      };
+    case "bridge-failed":
+      return {
+        ...state,
+        phase: "failed",
+        originRedeemed: event.retryable,
+        unreachable: event.retryable,
+      };
+    case "bridge-location":
+      return { ...state, originRedeemed: true, routePath: event.path };
+    case "set-route":
+      return { ...state, routePath: event.path };
+  }
+}
+
+function isolatedPreviewURL(accessURL: string, previewOrigin: string, routePath: string) {
+  if (routePath.startsWith("/") && !routePath.startsWith("//") && routePath !== "/")
+    return `${previewOrigin}${routePath}`;
+  try {
+    const raw = new URL(accessURL, "http://kabiro.local").searchParams.get("path") ?? "";
+    const stripped = raw.replace(
+      /^\/runtime\/[0-9a-f-]+\/(?:app|preview\/app(?:-[a-z][a-z0-9-]{0,26})?)/,
+      "",
+    );
+    if (stripped.startsWith("/") && !stripped.startsWith("//"))
+      return `${previewOrigin}${stripped}`;
+  } catch {}
+  return `${previewOrigin}/`;
+}
+
+export function resolvePreviewReloadTarget(input: {
+  accessURL: string;
+  previewOrigin: string;
+  routePath: string;
+  attached: boolean;
+  originRedeemed: boolean;
+  forceReauth?: boolean;
+}): { kind: "post-reload" } | { kind: "navigate"; url: string } {
+  if (!input.forceReauth && input.previewOrigin) {
+    if (input.attached) return { kind: "post-reload" };
+    if (input.originRedeemed)
+      return {
+        kind: "navigate",
+        url: isolatedPreviewURL(input.accessURL, input.previewOrigin, input.routePath),
+      };
+  }
+  return { kind: "navigate", url: input.accessURL };
 }
 
 export function runtimeWorkspaceURL(
@@ -193,19 +321,9 @@ export const appResponseNotice = (status: number | undefined, app: PreviewStatus
       })
     : undefined;
 
-export function parsePreviewBridgeMessage(
-  event: MessageEvent,
-  origin: string,
-  frameWindow: Window | null | undefined,
-) {
-  if (
-    event.origin !== origin ||
-    event.source !== frameWindow ||
-    !event.data ||
-    typeof event.data !== "object"
-  )
-    return undefined;
-  const d = event.data as Record<string, unknown>;
+export function parsePreviewBridgeMessage(raw: unknown) {
+  if (!raw || typeof raw !== "object") return undefined;
+  const d = raw as Record<string, unknown>;
   if (
     d["type"] === "kabiro-preview-location" &&
     typeof d["path"] === "string" &&

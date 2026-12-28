@@ -9,7 +9,10 @@ import {
   scopeRuntimeEmbedding,
 } from "./embedding";
 import {
+  INITIAL_PREVIEW_FRAME,
   type PreviewPaneTarget,
+  reducePreviewFrame,
+  resolvePreviewReloadTarget,
   retryableMainPreview,
   runtimeReconnecting,
   runtimeStateLabel,
@@ -348,46 +351,58 @@ describe("runtime workspace state, demand, origins, and embedding", () => {
     },
   );
 
-  test("resolvePreviewReloadTarget avoids double-redirect replay once origin is redeemed", async () => {
-    const previewURL = new URL("./runtime-workspace-preview.tsx", import.meta.url).pathname;
+  test("resolvePreviewReloadTarget avoids double-redirect replay once origin is redeemed", () => {
     const accessURL =
       "/api/runtime-access?embed=1&path=%2Fruntime%2F01994a7d-0000-7000-8000-000000000001%2Fpreview%2Fapp%2Fdashboard%3Ftab%3D1";
     const previewOrigin = "https://01994a7d000070008000000000000001-app.runtime.kabiro.example";
-    const child = Bun.spawn(
+    expect(
       [
-        process.execPath,
-        "--conditions=browser",
-        "--no-env-file",
-        "-e",
-        `
-      import { mock } from "bun:test";
-      const sw = await import("@solidjs/web");
-      mock.module("@solidjs/web/jsx-dev-runtime", () => ({ ...sw, jsxDEV: () => null, Fragment: () => null }));
-      const { resolvePreviewReloadTarget } = await import(${JSON.stringify(previewURL)});
-      const [accessURL, previewOrigin] = [${JSON.stringify(accessURL)}, ${JSON.stringify(previewOrigin)}];
-      process.stdout.write(JSON.stringify([
         { accessURL, previewOrigin, routePath: "/settings", attached: true, originRedeemed: true },
         { accessURL, previewOrigin, routePath: "/", attached: false, originRedeemed: true },
         { accessURL, previewOrigin, routePath: "/settings", attached: false, originRedeemed: true },
         { accessURL, previewOrigin, routePath: "/", attached: false, originRedeemed: false },
-        { accessURL, previewOrigin, routePath: "/settings", attached: false, originRedeemed: true, forceReauth: true },
-      ].map(resolvePreviewReloadTarget)));
-    `,
-      ],
-      { stdout: "pipe", stderr: "pipe" },
-    );
-    const [stdout, stderr, exitCode] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-      child.exited,
-    ]);
-    expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: "" });
-    expect(JSON.parse(stdout)).toEqual([
+        {
+          accessURL,
+          previewOrigin,
+          routePath: "/settings",
+          attached: false,
+          originRedeemed: true,
+          forceReauth: true,
+        },
+      ].map(resolvePreviewReloadTarget),
+    ).toEqual([
       { kind: "post-reload" },
       { kind: "navigate", url: `${previewOrigin}/dashboard?tab=1` },
       { kind: "navigate", url: `${previewOrigin}/settings` },
       { kind: "navigate", url: accessURL },
       { kind: "navigate", url: accessURL },
     ]);
+  });
+
+  test("reducePreviewFrame transitions iframe phase, attachment, and origin redemption atomically", () => {
+    let s = INITIAL_PREVIEW_FRAME;
+    s = reducePreviewFrame(s, { type: "set-route", path: "/about" });
+    expect([s.routePath, s.originRedeemed]).toEqual(["/about", false]);
+    s = reducePreviewFrame(s, { type: "bridge-ready", status: 200 });
+    expect(s).toMatchObject({
+      phase: "ready",
+      loadedOnce: true,
+      attached: true,
+      originRedeemed: true,
+      appStatus: 200,
+    });
+    s = reducePreviewFrame(s, { type: "bridge-failed", retryable: true });
+    expect(s).toMatchObject({ phase: "failed", unreachable: true, originRedeemed: true });
+    s = reducePreviewFrame(s, { type: "dom-load" });
+    expect(s.phase).toBe("failed");
+    s = reducePreviewFrame(s, { type: "reload", resetGen: true, forceReauth: true });
+    expect(s).toMatchObject({
+      phase: "loading",
+      gen: 1,
+      loadedOnce: true,
+      attached: false,
+      originRedeemed: false,
+    });
+    expect(reducePreviewFrame(s, { type: "reset" })).toEqual(INITIAL_PREVIEW_FRAME);
   });
 });
