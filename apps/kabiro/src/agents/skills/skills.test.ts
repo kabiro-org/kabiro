@@ -11,9 +11,7 @@ import {
 import { fixtureValue } from "../../../../../test/fixtures/value";
 import { invokedSkills, nativeInputSkills, nativeSkillId, nativeSkillManifest } from "./controller";
 import {
-  resolveManagementScope,
   resolveSkillScope,
-  type SkillFilters,
   skillAvailability,
   skillCover,
   visibleSkillEntries,
@@ -32,10 +30,10 @@ describe("skill library, native input, starters, and content hashing", () => {
     };
     expect([
       resolveSkillScope(view, "p1", false, "project"),
-      resolveManagementScope(view, "p1", "project"),
+      resolveSkillScope(view, "p1", true, "project"),
       resolveSkillScope(view, "p1", true, "system"),
-      resolveManagementScope({ ...view, canManageSystem: false }, "p1", "system"),
-      resolveManagementScope({ ...view, canManageProject: false }, "p1", "project"),
+      resolveSkillScope({ ...view, canManageSystem: false }, "p1", true, "system"),
+      resolveSkillScope({ ...view, canManageProject: false }, "p1", true, "project"),
     ]).toEqual(["personal", "project", "system", "project", "system"]);
 
     const entry: SkillLibraryEntry = {
@@ -62,7 +60,6 @@ describe("skill library, native input, starters, and content hashing", () => {
       state: LibraryChoice["state"],
       role: LibraryChoice["role"] = "build",
     ): LibraryChoice => ({ libraryId: entry.id, scope, state, role });
-    const filters: SkillFilters = { query: "", owner: "all", role: "all", availability: "all" };
 
     expect(
       skillAvailability(
@@ -80,20 +77,17 @@ describe("skill library, native input, starters, and content hashing", () => {
     ]).toEqual([true, false, false]);
 
     const bc = [ch("system", "enable", "build")];
-    for (const [choices, patch, exp] of [
-      [bc, { role: "build" as const }, true],
-      [bc, { role: "planning" as const }, false],
-      [bc, { query: "CODE REVIEW" }, true],
-      [bc, { owner: "personal" as const }, false],
-      [bc, { availability: "enabled" as const }, true],
-      [bc, { availability: "disabled" as const }, false],
+    for (const [q, exp] of [
+      ["", true],
+      ["CODE REVIEW", true],
+      ["nonexistent", false],
     ] as const)
       expect(
         visibleSkillEntries(
-          { entries: [entry], choices: [...choices] } as SkillLibraryView,
+          { entries: [entry], choices: [...bc] } as SkillLibraryView,
           false,
           "personal",
-          { ...filters, ...patch },
+          q,
         ).length === 1,
       ).toBe(exp);
   });

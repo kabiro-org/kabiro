@@ -7,7 +7,6 @@ import type {
   SkillRole,
   SkillScope,
 } from "#domain/skills-and-mcp";
-import type { LibraryFilterState } from "../../app/ui/library-chrome";
 
 const starterCovers: Readonly<Record<string, string>> = {
   "faca0001-0000-4000-8000-000000000001": "requirements-interview",
@@ -23,7 +22,6 @@ export const skillCover = (libraryId: string) =>
   `/art/skills/${starterCovers[libraryId] ?? "personal-fallback"}.webp`;
 
 export type SkillChoiceState = LibraryChoice["state"];
-export type SkillFilters = LibraryFilterState;
 export type SkillEditorDraft = {
   content: SkillContent;
   entry?: SkillLibraryEntry;
@@ -38,13 +36,6 @@ export const defaultNewSkillContent = (): SkillContent => ({
   references: [],
 });
 
-export const resolveManagementScope = (
-  view: SkillLibraryView | undefined,
-  projectId: string | undefined,
-  target: "project" | "system",
-): "project" | "system" =>
-  view?.canManageProject && projectId ? (view?.canManageSystem ? target : "project") : "system";
-
 export const resolveSkillScope = (
   view: SkillLibraryView | undefined,
   projectId: string | undefined,
@@ -52,7 +43,11 @@ export const resolveSkillScope = (
   target: "project" | "system",
 ): SkillScope =>
   managing && (view?.canManageProject || view?.canManageSystem)
-    ? resolveManagementScope(view, projectId, target)
+    ? view?.canManageProject && projectId
+      ? view?.canManageSystem
+        ? target
+        : "project"
+      : "system"
     : "personal";
 
 export function skillAvailability(
@@ -77,37 +72,22 @@ export function skillAvailability(
   return { own, inherited, effective, compatible, enabled };
 }
 
-function matchesSkill(
-  entry: SkillLibraryEntry,
-  choices: LibraryChoice[],
-  scope: SkillScope,
-  filters: SkillFilters,
-) {
-  if (filters.owner !== "all" && entry.scope !== filters.owner) return false;
-  const roles = filters.role === "all" ? (["planning", "build"] as const) : [filters.role];
-  const states = roles
-    .map((role) => skillAvailability(entry, choices, scope, role))
-    .filter((s) => s.compatible);
-  if (!states.length) return false;
-  const query = filters.query.trim().toLocaleLowerCase();
-  const { name, description, key } = entry.current.content;
-  if (query && !`${name} ${description} ${key}`.toLocaleLowerCase().includes(query)) return false;
-  if (filters.availability === "enabled") return states.some((s) => s.enabled);
-  if (filters.availability === "disabled") return states.every((s) => !s.enabled);
-  return true;
-}
-
 export const visibleSkillEntries = (
   view: SkillLibraryView | undefined,
   managing: boolean,
   scope: SkillScope,
-  filters: SkillFilters,
-) =>
-  (view?.entries ?? [])
-    .filter(
-      (entry) =>
-        (!managing ||
-          (entry.scope !== "personal" && (scope !== "system" || entry.scope === "system"))) &&
-        matchesSkill(entry, view?.choices ?? [], scope, filters),
-    )
+  rawQuery: string,
+) => {
+  const q = rawQuery.trim().toLocaleLowerCase();
+  return (view?.entries ?? [])
+    .filter((entry) => {
+      if (
+        managing &&
+        (entry.scope === "personal" || (scope === "system" && entry.scope !== "system"))
+      )
+        return false;
+      const { name, description, key } = entry.current.content;
+      return !q || `${name} ${description} ${key}`.toLocaleLowerCase().includes(q);
+    })
     .toSorted((a, b) => a.current.content.name.localeCompare(b.current.content.name));
+};
