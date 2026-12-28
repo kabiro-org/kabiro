@@ -656,18 +656,17 @@ export function createSubstrateRuntime(deps: {
     canWait: boolean,
   ): Promise<never> {
     if (isSubstrateRPCError(cause, "ResourceExhausted")) {
-      if (canWait)
-        throw new CommandError(
-          "unavailable",
-          "Waiting for available compute capacity — will start automatically when a slot frees up.",
-        );
-      if (row.kind === "staging")
-        await updateWorkspace(
-          db,
-          row.id,
-          { state: "failed", failure: STAGING_CAPACITY_FAILURE, updatedAt: expression`now()` },
-          and(eq(workspace.state, "starting"), isNull(workspace.readyAt)),
-        ).catch(() => {});
+      const failure =
+        row.kind === "staging"
+          ? STAGING_CAPACITY_FAILURE
+          : "Compute capacity is currently full. Pause or stop an idle workspace, then retry.";
+      await updateWorkspace(
+        db,
+        row.id,
+        { state: "failed", failure, updatedAt: expression`now()` },
+        and(eq(workspace.state, "starting"), isNull(workspace.readyAt)),
+      ).catch(() => {});
+      if (canWait) throw new CommandError("unavailable", failure);
     }
     try {
       const cur = await editor.getActor(refOf(row));
