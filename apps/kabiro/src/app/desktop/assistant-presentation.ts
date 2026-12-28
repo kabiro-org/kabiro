@@ -58,6 +58,7 @@ export function createAssistantPresentation(deps: {
     return (
       ch.state === "active" ||
       ch.state === "starting" ||
+      isActiveTurnState(agentState.agent().state) ||
       (ch.state === "failed" &&
         (!ch.runtimeState || ["ready", "paused", "failed", "stopped"].includes(ch.runtimeState)) &&
         ["completed", "idle", "failed", "stopped"].includes(agentState.agent().state))

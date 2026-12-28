@@ -94,6 +94,10 @@ const plainRules: ReadonlyArray<readonly [RegExp, string]> = [
     genericFailure,
   ],
   [
+    /\bUnexpectedStatus:\s*(?:502|503|504)\b/i,
+    "The workspace coding process disconnected unexpectedly (possible out-of-memory). Retry the build or increase the compute tier in Usage & limits.",
+  ],
+  [
     /\bopenbao\b.*(?:\b(?:unavailable|sealed|timeout|refused|reset|unreachable|http\s*5\d\d)\b)/i,
     "The secrets store is temporarily unavailable. Ask a System Manager to check it, then try again.",
   ],
