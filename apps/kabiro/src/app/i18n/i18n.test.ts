@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import {
-  formatCurrency,
   formatDate,
   formatNumber,
   formatPlural,
@@ -57,7 +56,6 @@ describe("i18n runtime", () => {
     expect(t("common.cancel")).toBe("Cancel");
     expect(t("voice.contextHintProject", { project: "Billing" })).toContain("Billing");
     expect(formatNumber(1234.5)).toBe("1,234.5");
-    expect(formatCurrency(12.5, "USD")).toContain("12.50");
     expect(formatDate("2026-05-15T12:00:00Z", { year: "numeric", timeZone: "UTC" })).toBe("2026");
 
     await loadLocaleDictionary("de");

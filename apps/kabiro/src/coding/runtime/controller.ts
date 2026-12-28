@@ -550,7 +550,6 @@ export function createRuntimeController(
       return { closed: true };
     },
     async status(workspaceID: string, phase: string, error?: string) {
-      if (phase === "source-ready") return runtime.recoverWorkspace(workspaceID);
       const state = PHASE_STATE[phase];
       if (!state || (state === "ready" && !hub.ready(workspaceID))) return;
       const [changed] = await database.db

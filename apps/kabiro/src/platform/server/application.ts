@@ -106,7 +106,6 @@ async function createKabiroCore() {
       throw new Error("Kabiro runtime controller was invoked before wiring completed");
     await runtimeController.status(attemptID, phase, error);
     try {
-      agentController?.runtimeActivityChanged();
       if (phase === "ready" || phase === "failed" || phase === "stopped")
         await Promise.allSettled([
           agentController?.dispatchPending({ attemptID }),

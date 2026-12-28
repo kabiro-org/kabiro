@@ -693,7 +693,6 @@ function TicketDocument(props: { current: TicketDetail }) {
                         review={review}
                         changeID={ch().id}
                         headSha={ch().headSha}
-                        chatSplitOpen={chatSplitOpen()}
                         readOnly={reviewReadOnly()}
                         delivery={s.delivery()}
                         criteria={reviewCriteria()}

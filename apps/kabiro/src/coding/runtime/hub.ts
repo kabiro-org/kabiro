@@ -443,7 +443,7 @@ export class RuntimeHub {
         if (msg.phase === "ready") r.channelsReady = true;
         this.#emitConnectivity(id, msg.phase);
       }
-      if (msg.phase === "source-ready" || msg.phase === "ready" || msg.phase === "failed")
+      if (msg.phase === "ready" || msg.phase === "failed")
         void this.#onStatus(id, msg.phase, msg.error).catch(() => {});
       this.#notifyUpdate(id);
     } else if (msg.type === "process-state") {

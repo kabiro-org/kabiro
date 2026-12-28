@@ -205,15 +205,6 @@ export const formatNumber = (value: number, options?: Intl.NumberFormatOptions) 
   );
 };
 
-export const formatCurrency = (
-  value: number,
-  currency = "USD",
-  options?: Intl.NumberFormatOptions,
-) =>
-  new Intl.NumberFormat(resolvedLocale(), { style: "currency", currency, ...options }).format(
-    value,
-  );
-
 const VOICE_ERROR_CODE_TO_KEY: Readonly<Record<string, TranslationKey>> = {
   "voice.not_configured": "voice.errNotConfigured",
   "voice.clip_too_large": "voice.errClipTooLarge",

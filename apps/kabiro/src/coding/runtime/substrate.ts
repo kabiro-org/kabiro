@@ -1240,11 +1240,6 @@ export function createSubstrateRuntime(deps: {
         const row = await selectWorkspace(db, id);
         return row && row.state !== "stopped" ? ensureRunningRow(db, row, template) : null;
       }),
-    recoverWorkspace: (id: string) =>
-      lockOwner(id, async (db) => {
-        const row = await selectWorkspace(db, id);
-        if (row) await recoverIn(db, row);
-      }),
     async recoverAll() {
       const rows = await database.db
         .select(WORKSPACE_COLUMNS)

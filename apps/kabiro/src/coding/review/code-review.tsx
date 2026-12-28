@@ -19,7 +19,6 @@ export function CodeReviewPanel(props: {
   review: ReturnType<typeof useReviewFeedback>;
   changeID: string;
   headSha?: string | null | undefined;
-  chatSplitOpen?: boolean | undefined;
   readOnly: boolean;
   delivery?: ChangeGuideDelivery | undefined;
   criteria?: readonly ReviewCriterionItem[] | undefined;

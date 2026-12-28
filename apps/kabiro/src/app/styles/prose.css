@@ -163,7 +163,7 @@
     }
   }
 
-  :is(.markdown-body, .code-viewer) {
+  .markdown-body {
     :is(.hljs-keyword, .hljs-selector-tag, .hljs-literal) {
       @apply font-medium text-river-deep;
     }
@@ -176,15 +176,9 @@
     .hljs-comment {
       @apply italic text-ink-muted;
     }
-  }
-  .markdown-body .hljs-title {
-    color: var(--color-success);
-  }
-  .code-viewer :is(.hljs-title, .hljs-property) {
-    @apply font-semibold text-ink;
-  }
-  .code-viewer .hljs-type {
-    color: var(--color-warning);
+    .hljs-title {
+      color: var(--color-success);
+    }
   }
 
   .tiptap {
@@ -292,9 +286,6 @@
     @apply pointer-events-none absolute inset-0 p-[inherit] text-ink-faint content-[attr(data-placeholder)];
   }
 
-  .ticket-citation-ref {
-    @apply ms-[0.15em] inline-block rounded-pill bg-subpane px-[0.25em] align-super font-mono text-[0.72em] font-medium leading-[1.3] text-ink-muted;
-  }
   :is(.knowledge-document, .ticket-document) {
     @apply mx-auto w-full max-w-[var(--document-width)];
     padding: var(--document-padding-block) var(--document-padding-inline) var(--document-tail-space);

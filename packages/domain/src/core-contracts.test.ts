@@ -1,17 +1,11 @@
 import { expect, test } from "bun:test";
 import { changeIdentity } from "./digests";
 import { parseSystemContract, SystemContractError } from "./system-contract";
-import { implementationInput } from "./ticket";
 
-test("changeIdentity, implementationInput reasoning guard, and System Contract security", () => {
+test("changeIdentity and System Contract security", () => {
   const t = crypto.randomUUID();
   expect(changeIdentity(t)).toEqual(changeIdentity(t));
   expect(changeIdentity(t).branchName).toMatch(/^kabiro\/change-[0-9a-f]{12}$/);
-
-  expect(implementationInput.safeParse({}).success).toBe(true);
-  for (const codingReasoning of ["none", "low", "", null])
-    expect(implementationInput.safeParse({ codingReasoning }).success).toBe(false);
-  expect(implementationInput.safeParse({ modelId: "unapproved" }).success).toBe(false);
 
   const app = {
     id: "web",

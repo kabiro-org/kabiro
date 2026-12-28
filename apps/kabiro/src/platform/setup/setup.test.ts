@@ -6,7 +6,6 @@ import {
   scanRepositoryAdoption,
   validateAdoptionFiles,
   validateConfiguration,
-  validateRepositoryActorTemplate,
 } from "./configuration";
 import { nativeStarterImages, starterFiles } from "./starter";
 
@@ -74,17 +73,6 @@ describe("deterministic setup configuration and starter templates", () => {
         },
       ]),
     ).toThrow("one assigned runner job");
-
-    for (const bad of ["", "../outside.json", "path/with$var.json"])
-      await expect(validateRepositoryActorTemplate(bad, async () => tpl())).rejects.toThrow(
-        "fixed repository-relative",
-      );
-    await expect(
-      validateRepositoryActorTemplate(tplPath, async () => "x".repeat(64_001)),
-    ).rejects.toThrow("size bound");
-    await expect(
-      validateRepositoryActorTemplate(tplPath, async () => tpl()),
-    ).resolves.toBeUndefined();
 
     const files = validFiles();
     expect(validateAdoptionFiles(files)).toEqual({ valid: true, errors: [] });

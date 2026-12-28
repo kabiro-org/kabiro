@@ -35,26 +35,6 @@ function validateActorTemplate(content: string) {
     );
 }
 
-export async function validateRepositoryActorTemplate(
-  configuration: string,
-  read: (path: string) => Promise<string>,
-): Promise<void> {
-  if (
-    !configuration ||
-    configuration.length > 500 ||
-    /[$\\:%?#]/.test(configuration) ||
-    [...configuration].some((c) => c.charCodeAt(0) <= 32 || c.charCodeAt(0) === 127) ||
-    configuration.split("/").some((p) => !p || p === "." || p === "..")
-  )
-    throw new Error(
-      "ActorTemplate validation needs a fixed repository-relative ActorTemplate path",
-    );
-  const content = await read(configuration);
-  if (Buffer.byteLength(content) > 64_000)
-    throw new Error("ActorTemplate configuration exceeds its size bound");
-  validateActorTemplate(content);
-}
-
 const workflowSchema = z
   .object({
     on: z.union([

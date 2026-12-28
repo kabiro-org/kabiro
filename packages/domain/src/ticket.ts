@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { desktopBackgroundKeys } from "./interface";
-import { codingReasoningInput } from "./models";
 import { trimmed, UUID_PATTERN } from "./schema-primitives";
 
 export type TicketState = "inbox" | "backlog" | "ready" | "in-progress" | "cancelled" | "done";
@@ -57,10 +56,6 @@ export const updateEpicInput = z
     (v) => v.title !== undefined || v.description !== undefined || v.parentId !== undefined,
     "An Epic update must change a planning field",
   );
-
-export const implementationInput = z.strictObject({
-  codingReasoning: codingReasoningInput.optional(),
-});
 
 export const assignTicketEpicInput = z.strictObject({
   ...ticketMutation,

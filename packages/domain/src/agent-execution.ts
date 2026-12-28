@@ -135,20 +135,6 @@ export type VerificationReceipt = {
   changes: { baseCommit: string; tests: boolean; ci: boolean; removedTests: boolean } | null;
 };
 
-const TEST_FILE_RE = /(?:^|\/)(?:test|tests|__tests__)(?:\/|$)|(?:\.test|\.spec)\.|_test\.go$/i;
-const CI_FILE_RE =
-  /(?:^|\/)(?:\.forgejo|\.github|\.circleci|ci)(?:\/|$)|(?:^|\/)(?:package\.json|(?:playwright|vite)\.config\.[^/]+|tsconfig(?:\.[^/]+)?\.json|biome\.json|mise\.toml|bun\.lock|go\.(?:mod|sum)|\.gitlab-ci\.yml|Jenkinsfile)$|(?:^|\/)scripts\/testing\//i;
-
-export const verificationChangeScopeFromFiles = (
-  baseCommit: string,
-  files: readonly { path: string; status: string }[],
-): NonNullable<VerificationReceipt["changes"]> => ({
-  baseCommit,
-  tests: files.some((f) => TEST_FILE_RE.test(f.path)),
-  ci: files.some((f) => CI_FILE_RE.test(f.path)),
-  removedTests: files.some((f) => TEST_FILE_RE.test(f.path) && f.status === "deleted"),
-});
-
 export const verificationDiagnosisInput = z.strictObject({
   kind: z.enum([
     "check-failed",

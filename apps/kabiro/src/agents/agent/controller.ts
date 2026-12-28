@@ -879,7 +879,6 @@ export function createAgentController(
       while (background.size) await Promise.allSettled([...background]);
       await browser?.recover();
     },
-    runtimeActivityChanged: (changeID?: string) => notifyActivity(changeID),
     async recover() {
       const stuck = await database.db
         .update(ticket)

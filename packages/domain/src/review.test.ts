@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import * as AE from "./agent-execution";
 import * as R from "./review";
 
 const uid = () => crypto.randomUUID();
@@ -73,20 +72,4 @@ test("visual feedback bounds, pending review threads, and verification CI/test s
     messages: [],
   };
   expect(R.pendingReviewThreads([th, { ...th, state: "resolved" }])).toEqual([th]);
-
-  const sha = "b".repeat(40);
-  expect(
-    AE.verificationChangeScopeFromFiles(sha, [
-      { path: "src/u.test.ts", status: "deleted" },
-      { path: ".forgejo/workflows/t.yml", status: "modified" },
-    ]),
-  ).toEqual({ baseCommit: sha, tests: true, ci: true, removedTests: true });
-  expect(
-    AE.verificationChangeScopeFromFiles(sha, [{ path: "src/contest.ts", status: "added" }]),
-  ).toEqual({
-    baseCommit: sha,
-    tests: false,
-    ci: false,
-    removedTests: false,
-  });
 });
