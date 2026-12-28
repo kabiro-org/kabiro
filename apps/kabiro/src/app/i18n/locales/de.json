@@ -874,6 +874,7 @@
   "settingsCore.usageAuthorityViewOnlyDetail": "Zum Bearbeiten von Limits ist Projekt-Manager-Zugriff erforderlich.",
   "settingsCore.usageAuthorityViewOnlyLabel": "Deine Nutzung · Nur Ansicht",
   "settingsCore.usageCapUnlimited": "Kein Limit",
+  "settingsCore.usageColCacheReads": "Cache-Reads",
   "settingsCore.usageColInputOutput": "Input / Output",
   "settingsCore.usageColWork": "Arbeit",
   "settingsCore.usageComputeTier": "Workspace-Größe",

@@ -6,11 +6,13 @@ export type UsagePurpose = "coding" | "research" | "requirements";
 export type UsageCounters = {
   input: number | null;
   output: number | null;
+  cacheRead: number | null;
 };
 
 export const unknownCounters = (): UsageCounters => ({
   input: null,
   output: null,
+  cacheRead: null,
 });
 
 const computeTier = z.enum(["small", "medium", "large"]);
@@ -110,6 +112,7 @@ export const tighterExecutionPolicy = (kabiro: ExecutionPolicy, project: Executi
 type TokenTotals = {
   input: string;
   output: string;
+  cacheRead: string;
 };
 export type UsageSummaryRow = TokenTotals & {
   provider: string;

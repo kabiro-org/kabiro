@@ -874,6 +874,7 @@
   "settingsCore.usageAuthorityViewOnlyDetail": "Project Manager access required to edit limits.",
   "settingsCore.usageAuthorityViewOnlyLabel": "Your usage · View only",
   "settingsCore.usageCapUnlimited": "No limit",
+  "settingsCore.usageColCacheReads": "Cache reads",
   "settingsCore.usageColInputOutput": "Input / output",
   "settingsCore.usageColWork": "Work",
   "settingsCore.usageComputeTier": "Workspace size",

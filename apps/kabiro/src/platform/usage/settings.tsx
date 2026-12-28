@@ -42,9 +42,13 @@ const PURPOSE_KEYS: Readonly<Record<string, TranslationKey>> = {
   coding: "settingsCore.usagePurposeCoding",
   research: "common.research",
   requirements: "common.requirements",
-  wiki: "common.wiki",
 };
 const inputTokens = (r: { input: string }) => Number(r.input);
+const cacheHitPct = (r: { input: string; cacheRead: string }) => {
+  const inp = Number(r.input);
+  const cached = Number(r.cacheRead);
+  return inp > 0 && cached > 0 ? Math.min(100, Math.round((cached / inp) * 100)) : 0;
+};
 
 export function UsageSettings(props: {
   active?: boolean | undefined;
@@ -260,6 +264,12 @@ export function UsageSettings(props: {
                     {t("settingsCore.usageColInputOutput")} (
                     {formatNumber(inputTokens(current().totalTokens))} /{" "}
                     {formatNumber(Number(current().totalTokens.output))})
+                    <Show when={Number(current().totalTokens.cacheRead) > 0}>
+                      {" · "}
+                      {t("settingsCore.usageColCacheReads")}{" "}
+                      {formatNumber(Number(current().totalTokens.cacheRead))} (
+                      {cacheHitPct(current().totalTokens)}%)
+                    </Show>
                   </span>
                 </div>
                 <Show when={!scope() && current().canEdit}>
@@ -440,6 +450,7 @@ export function UsageSettings(props: {
                         <th class="py-2 pr-3 text-right">
                           {t("settingsCore.usageColInputOutput")}
                         </th>
+                        <th class="py-2 pr-3 text-right">{t("settingsCore.usageColCacheReads")}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -460,6 +471,11 @@ export function UsageSettings(props: {
                             <td class="py-2 pr-3 text-right tabular-nums">
                               {formatNumber(inputTokens(row()))} /{" "}
                               {formatNumber(Number(row().output))}
+                            </td>
+                            <td class="py-2 pr-3 text-right tabular-nums text-ink-muted">
+                              {Number(row().cacheRead) > 0
+                                ? `${formatNumber(Number(row().cacheRead))} (${cacheHitPct(row())}%)`
+                                : "—"}
                             </td>
                           </tr>
                         )}

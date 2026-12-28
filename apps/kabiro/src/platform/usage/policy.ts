@@ -158,6 +158,7 @@ async function readUsageSettingsView(input: {
       purpose: usageOperation.purpose,
       input: query<string>`coalesce(sum(${usageOperation.inputTokens}), 0)::text`,
       output: query<string>`coalesce(sum(${usageOperation.outputTokens}), 0)::text`,
+      cacheRead: query<string>`coalesce(sum(${usageOperation.cacheReadTokens}), 0)::text`,
     })
     .from(usageOperation)
     .where(
@@ -175,8 +176,9 @@ async function readUsageSettingsView(input: {
     (a, r) => ({
       input: a.input + BigInt(r.input),
       output: a.output + BigInt(r.output),
+      cacheRead: a.cacheRead + BigInt(r.cacheRead),
     }),
-    { input: 0n, output: 0n },
+    { input: 0n, output: 0n, cacheRead: 0n },
   );
   const [cy, cm] = currentMonth.split("-").map(Number) as [number, number];
   const months = Array.from({ length: 13 }, (_, i) => {
@@ -194,6 +196,7 @@ async function readUsageSettingsView(input: {
     totalTokens: {
       input: totals.input.toString(),
       output: totals.output.toString(),
+      cacheRead: totals.cacheRead.toString(),
     },
     kabiro: policy.kabiro,
     project: policy.project,
