@@ -181,54 +181,48 @@ export async function ensureOpenCodeSession(
     title: string;
     modelID: string;
     defaultModelID?: string | undefined;
+    location?: { directory: string } | undefined;
     permissions: OpenCodePermission[];
     signal?: AbortSignal | undefined;
   },
-) {
+): Promise<boolean> {
   const signal = options.signal ?? AbortSignal.timeout(30_000);
-  if (
-    options.hasSession &&
-    (await client.session
+  const tryUpdate = () =>
+    client.session
       .update({ sessionID: options.sessionID, permissions: options.permissions }, { signal })
       .then(
         () => true,
         () => false,
-      ))
-  )
-    return;
+      );
+  if (options.hasSession && (await tryUpdate())) return false;
   signal.throwIfAborted();
-  const fallbackModel = options.modelID || options.defaultModelID || "kabiro-coding-model";
-  const [location, modelID] = await Promise.all([
-    readOpenCodeWorkspace(client, signal).then(
-      (w) => w.location,
-      () => null,
-    ),
-    client.model.list(undefined, { signal }).then(
-      (r) => {
-        const m = r.data.filter((i) => i.providerID === "kabiro");
-        return m.some((i) => i.id === options.modelID)
-          ? options.modelID
-          : (m[0]?.id ?? fallbackModel);
-      },
-      () => fallbackModel,
-    ),
-  ]);
-  signal.throwIfAborted();
-  if (!location)
-    throw new CommandError(
-      "unavailable",
-      "Coding Agent is starting in your Personal Workspace. Retry in a moment.",
-    );
-  if (
-    await client.session
-      .update({ sessionID: options.sessionID, permissions: options.permissions }, { signal })
-      .then(
-        () => true,
-        () => false,
-      )
-  )
-    return;
-  signal.throwIfAborted();
+  let location = options.location ?? null;
+  let modelID = options.modelID || options.defaultModelID || "kabiro-coding-model";
+  if (!location) {
+    const [resolvedLocation, resolvedModel] = await Promise.all([
+      readOpenCodeWorkspace(client, signal).then(
+        (w) => w.location,
+        () => null,
+      ),
+      client.model.list(undefined, { signal }).then(
+        (r) => {
+          const m = r.data.filter((i) => i.providerID === "kabiro");
+          return m.some((i) => i.id === options.modelID) ? options.modelID : (m[0]?.id ?? modelID);
+        },
+        () => modelID,
+      ),
+    ]);
+    signal.throwIfAborted();
+    if (!resolvedLocation)
+      throw new CommandError(
+        "unavailable",
+        "Coding Agent is starting in your Personal Workspace. Retry in a moment.",
+      );
+    location = resolvedLocation;
+    modelID = resolvedModel;
+    if (!options.hasSession && (await tryUpdate())) return false;
+    signal.throwIfAborted();
+  }
   await client.session.create(
     {
       id: options.sessionID,
@@ -239,6 +233,7 @@ export async function ensureOpenCodeSession(
     },
     { signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]) },
   );
+  return true;
 }
 
 export const createOpenCodeClient = (transport: AgentTransport) =>
@@ -381,7 +376,7 @@ export function createOpenCodeEvents(client: (attemptID: string) => OpenCodeClie
   };
 }
 
-export function subscribeDebouncedOpenCodeEvents(
+function subscribeDebouncedOpenCodeEvents(
   events: ReturnType<typeof createOpenCodeEvents>,
   attemptID: string,
   options: {
@@ -424,6 +419,34 @@ export function subscribeDebouncedOpenCodeEvents(
       detach();
     },
   };
+}
+
+export async function watchOpenCodeAttempt<T>(
+  events: ReturnType<typeof createOpenCodeEvents>,
+  attemptID: string,
+  options: {
+    signal: AbortSignal;
+    debounceMs: number;
+    ignoreDisconnect?: boolean | undefined;
+    active?: (() => boolean) | undefined;
+    onNotify: () => void;
+  },
+  run: (ctx: { wake: ReturnType<typeof createActivityWake>; notifyNow: () => void }) => Promise<T>,
+): Promise<T> {
+  const wake = createActivityWake(options.signal);
+  const subscription = subscribeDebouncedOpenCodeEvents(events, attemptID, {
+    debounceMs: options.debounceMs,
+    ignoreDisconnect: options.ignoreDisconnect,
+    wake,
+    active: options.active,
+    onNotify: options.onNotify,
+  });
+  try {
+    return await run({ wake, notifyNow: subscription.notifyNow });
+  } finally {
+    subscription.dispose();
+    wake.dispose();
+  }
 }
 
 export function createActivityWake(signal: AbortSignal) {

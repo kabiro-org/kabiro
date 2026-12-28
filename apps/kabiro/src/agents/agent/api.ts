@@ -6,7 +6,7 @@ export {
   createOpenCodeClient,
   createOpenCodeEvents,
   ensureOpenCodeSession as ensureNativeOpenCodeSession,
-  subscribeDebouncedOpenCodeEvents,
+  watchOpenCodeAttempt,
 } from "./opencode-adapter";
 export {
   type CodingRuntimeShutdown,

@@ -36,14 +36,14 @@ import {
 import {
   awaitOpenCodeModel,
   connectOpenCodeBrowser,
-  createActivityWake,
   createAttemptOpenCodeClient,
   createOpenCodeEvents,
+  ensureOpenCodeSession,
   isOpenCodeObservationTransportError,
   observeOpenCodeWork,
   readOpenCodeInputMessages,
   readOpenCodeWorkspace,
-  subscribeDebouncedOpenCodeEvents,
+  watchOpenCodeAttempt,
 } from "./opencode-adapter";
 import {
   type BuildRunInput,
@@ -473,46 +473,59 @@ export function createAgentController(
     }
   }
 
-  async function observeRun(
+  async function pollRunLoop(
+    run: ActiveRun,
+    intent: BuildIntent,
+    client: ReturnType<typeof clientFor>,
+    workspaceID: string,
+    signal: AbortSignal,
+    wake: { revision: () => number; wait: (r: number, ms: number) => Promise<void> },
+  ): Promise<MonitorResult> {
+    const state = { lastObservedAt: performance.now(), inactive: 0 };
+    while (!closed && !signal.aborted && activeRuns.get(run.id) === run) {
+      const rev = wake.revision();
+      const ready = await checkWorkspaceReady(run, workspaceID, state.lastObservedAt);
+      if (ready === "stop") return { state: "stopped" };
+      if (ready !== "ready") {
+        await Bun.sleep(1_000);
+        continue;
+      }
+      const next = await observeTick(run, intent, client, workspaceID, signal, state);
+      if (next === "continue") continue;
+      if (next !== "sleep") return next;
+      if (state.inactive) {
+        await Bun.sleep(1_000);
+        continue;
+      }
+      await wake.wait(rev, 10_000);
+      if (!closed && !signal.aborted) await Bun.sleep(250);
+    }
+    return { state: "stopped" };
+  }
+
+  function observeRun(
     run: ActiveRun,
     intent: BuildIntent,
     client: ReturnType<typeof clientFor>,
     workspaceID: string,
     signal: AbortSignal,
   ): Promise<MonitorResult> {
-    const wake = createActivityWake(signal);
     const ticketID = run.changeId ?? undefined;
-    const subscription = subscribeDebouncedOpenCodeEvents(nativeEvents, workspaceID, {
-      debounceMs: 750,
-      wake,
-      active: () => Boolean(ticketID) && !closed,
-      onNotify: () => {
-        invalidateLiveMessages(workspaceID);
-        if (ticketID)
-          void notifyAgentActivity(database.db, run.projectId, ticketID).catch(() => {});
+    return watchOpenCodeAttempt(
+      nativeEvents,
+      workspaceID,
+      {
+        signal,
+        debounceMs: 750,
+        active: () => Boolean(ticketID) && !closed,
+        onNotify: () => {
+          invalidateLiveMessages(workspaceID);
+          if (ticketID)
+            void notifyAgentActivity(database.db, run.projectId, ticketID).catch(() => {});
+        },
       },
-    });
-    const state = { lastObservedAt: performance.now(), inactive: 0 };
-    try {
-      while (!closed && !signal.aborted && activeRuns.get(run.id) === run) {
-        const rev = wake.revision();
-        const ready = await checkWorkspaceReady(run, workspaceID, state.lastObservedAt);
-        if (ready !== "ready") {
-          if (ready === "stop") return { state: "stopped" };
-          await Bun.sleep(1_000);
-          continue;
-        }
-        const next = await observeTick(run, intent, client, workspaceID, signal, state);
-        if (next === "continue") continue;
-        if (next !== "sleep") return next;
-        await (state.inactive ? Bun.sleep(1_000) : wake.wait(rev, 10_000));
-        if (!state.inactive && !closed && !signal.aborted) await Bun.sleep(250);
-      }
-      return { state: "stopped" };
-    } finally {
-      subscription.dispose();
-      wake.dispose();
-    }
+      ({ wake }) => pollRunLoop(run, intent, client, workspaceID, signal, wake),
+    );
   }
 
   async function handleCommitFailure(ticketID: string, headSHA: string | null, cause: unknown) {
@@ -657,31 +670,6 @@ export function createAgentController(
     });
   }
 
-  async function ensureTicketSession(
-    client: ReturnType<typeof clientFor>,
-    run: ActiveRun,
-    intent: BuildIntent,
-    location: { directory: string },
-    signal: AbortSignal,
-  ) {
-    const permissions = sessionPermissions(run, intent.isReview);
-    const exists =
-      !intent.bootstrap &&
-      (await client.session.update({ sessionID: intent.sessionID, permissions }, { signal }).then(
-        () => true,
-        () => false,
-      ));
-    if (exists) return false;
-    await client.session.create({
-      id: intent.sessionID,
-      title: intent.title,
-      location,
-      model: { providerID: "kabiro", id: run.modelId },
-      permissions,
-    });
-    return true;
-  }
-
   async function dispatchPrompt(
     run: ActiveRun,
     intent: BuildIntent,
@@ -718,7 +706,15 @@ export function createAgentController(
       await prepareReviewApps(workspaceID, current, run.commitSha, signal);
       if (run.reviewId) await setReviewState(database.db, run.reviewId, "running", ["pending"]);
     }
-    const created = await ensureTicketSession(client, run, intent, location, signal);
+    const created = await ensureOpenCodeSession(client, {
+      hasSession: !intent.bootstrap,
+      sessionID: intent.sessionID,
+      title: intent.title,
+      modelID: run.modelId,
+      location,
+      permissions: sessionPermissions(run, intent.isReview),
+      signal,
+    });
     await Promise.all([
       ...(intent.isReview
         ? [

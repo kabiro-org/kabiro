@@ -11,12 +11,12 @@ import { project as projectTable, ticket, workspaceCodingSession } from "#db/sch
 import { contextItemInput } from "#domain/conversation";
 import { canonicalRequirementContent } from "#domain/requirement";
 import {
-  createActivityWake,
+  type createActivityWake,
   createAttemptOpenCodeClient,
   createOpenCodeEvents,
   ensureNativeOpenCodeSession,
   projectOpenCodeSession,
-  subscribeDebouncedOpenCodeEvents,
+  watchOpenCodeAttempt,
 } from "../../agents/agent/api";
 import type { AgentMessage } from "../../agents/agent/contracts";
 import {
@@ -635,39 +635,41 @@ export function createPersonalCoding(
     watchers.set(rowID, abort);
     const { signal } = abort;
     const client = clientFor(t.attemptID);
-    const wake = createActivityWake(signal);
-    const subscription = subscribeDebouncedOpenCodeEvents(nativeEvents, t.attemptID, {
-      debounceMs: 600,
-      ignoreDisconnect: true,
-      wake,
-      active: () => !signal.aborted && !closed,
-      onNotify: () => {
-        invalidateWorkspaceCaches(t.workspaceID, false);
-        void notifyCoding(t).catch(() => {});
+    const task = watchOpenCodeAttempt(
+      nativeEvents,
+      t.attemptID,
+      {
+        signal,
+        debounceMs: 600,
+        ignoreDisconnect: true,
+        active: () => !signal.aborted && !closed,
+        onNotify: () => {
+          invalidateWorkspaceCaches(t.workspaceID, false);
+          void notifyCoding(t).catch(() => {});
+        },
       },
-    });
-    const task = pollWatchedSession({
-      client,
-      sessionID,
-      connected: () => !closed && hub.connected(t.attemptID),
-      signal,
-      wake,
-      onForm: () => subscription.notifyNow(),
-      onSettled: async () => {
-        invalidateWorkspaceCaches(t.workspaceID, true);
-        await settle(rowID, promptID);
-        await db
-          .update(sess)
-          .set({ state: "idle", activePromptId: null, updatedAt: query`now()` })
-          .where(and(eq(sess.id, rowID), eq(sess.activePromptId, promptID)))
-          .catch(() => {});
-        await notifyCoding(t, true).catch(() => {});
-      },
-    })
+      ({ wake, notifyNow }) =>
+        pollWatchedSession({
+          client,
+          sessionID,
+          connected: () => !closed && hub.connected(t.attemptID),
+          signal,
+          wake,
+          onForm: notifyNow,
+          onSettled: async () => {
+            invalidateWorkspaceCaches(t.workspaceID, true);
+            await settle(rowID, promptID);
+            await db
+              .update(sess)
+              .set({ state: "idle", activePromptId: null, updatedAt: query`now()` })
+              .where(and(eq(sess.id, rowID), eq(sess.activePromptId, promptID)))
+              .catch(() => {});
+            await notifyCoding(t, true).catch(() => {});
+          },
+        }),
+    )
       .catch(() => {})
       .finally(() => {
-        subscription.dispose();
-        wake.dispose();
         if (watchers.get(rowID) === abort) watchers.delete(rowID);
       })
       .finally(() => watcherTasks.delete(task));
@@ -709,61 +711,6 @@ export function createPersonalCoding(
       await notifyCoding(t);
       throw new CommandError("unavailable", message);
     }
-  }
-
-  async function revertSession(
-    userID: string,
-    wsID: string,
-    sessionId: string | undefined,
-    messageId?: string,
-  ) {
-    const t = await requireReady(
-      wsID,
-      userID,
-      `Workspace must be awake to ${messageId ? "revert to this checkpoint" : "undo the last turn"}.`,
-      false,
-    );
-    const session = await requireSession(wsID, sessionId);
-    const targetMsg = messageId ?? session.lastCheckpointTree;
-    if (!targetMsg)
-      throw new CommandError("conflict", "No previous turn checkpoint is available to undo.");
-    const { stage, commit } = clientFor(t.attemptID).session.revert;
-    const [sessionID, opt] = [session.opencodeSessionId, sig(10_000)];
-    await stage({ sessionID, messageID: targetMsg }, opt);
-    await commit({ sessionID }, opt);
-    await updateSession(session.id, {
-      lastCheckpointTree: null,
-      ...(messageId ? { state: "idle" } : {}),
-    });
-    return notifyAndRead(t, session.id, true);
-  }
-
-  async function submitForm(userID: string, wsID: string, input: FormReplyInput) {
-    const t = await requireReady(
-      wsID,
-      userID,
-      `Workspace must be awake to ${input.answer !== undefined ? "answer" : "dismiss"} this question.`,
-      true,
-    );
-    const session = pick(await loadSessions(wsID), input.sessionId, true);
-    if (!session) throw new CommandError("not-found", "Coding session not found.");
-    const form = clientFor(t.attemptID).session.form;
-    const base = { sessionID: session.opencodeSessionId, formID: input.formID };
-    if (input.answer !== undefined)
-      await form.reply({ ...base, answer: input.answer }, sig(10_000));
-    else
-      await form.cancel(
-        { ...base, ...(input.message !== undefined ? { message: input.message } : {}) },
-        sig(10_000),
-      );
-    const watchPromptId = session.activePromptId ?? newId("msg");
-    await updateSession(session.id, {
-      state: "working",
-      activePromptId: watchPromptId,
-      lastError: null,
-    });
-    watchSession(t, session.id, session.opencodeSessionId, watchPromptId);
-    return notifyAndRead(t, session.id);
   }
 
   return {
@@ -856,7 +803,33 @@ export function createPersonalCoding(
         canUndoLast: true,
       });
     },
-    replyForm: (u: string, w: string, i: FormReplyInput) => submitForm(u, w, i),
+    async replyForm(userID: string, wsID: string, input: FormReplyInput) {
+      const t = await requireReady(
+        wsID,
+        userID,
+        `Workspace must be awake to ${input.answer !== undefined ? "answer" : "dismiss"} this question.`,
+        true,
+      );
+      const session = pick(await loadSessions(wsID), input.sessionId, true);
+      if (!session) throw new CommandError("not-found", "Coding session not found.");
+      const form = clientFor(t.attemptID).session.form;
+      const base = { sessionID: session.opencodeSessionId, formID: input.formID };
+      if (input.answer !== undefined)
+        await form.reply({ ...base, answer: input.answer }, sig(10_000));
+      else
+        await form.cancel(
+          { ...base, ...(input.message !== undefined ? { message: input.message } : {}) },
+          sig(10_000),
+        );
+      const watchPromptId = session.activePromptId ?? newId("msg");
+      await updateSession(session.id, {
+        state: "working",
+        activePromptId: watchPromptId,
+        lastError: null,
+      });
+      watchSession(t, session.id, session.opencodeSessionId, watchPromptId);
+      return notifyAndRead(t, session.id);
+    },
     async stop(userID: string, wsID: string, options?: ViewInput) {
       const t = await resolveWs(wsID, userID);
       const session = pick(await loadSessions(wsID), options?.sessionId);
@@ -882,11 +855,31 @@ export function createPersonalCoding(
       });
       return notifyAndRead(t, id);
     },
-    revertToMessage: (
+    async revertToMessage(
       userID: string,
       wsID: string,
       input: z.output<typeof personalCodingRevertInput>,
-    ) => revertSession(userID, wsID, input.sessionId, input.messageId),
+    ) {
+      const t = await requireReady(
+        wsID,
+        userID,
+        `Workspace must be awake to ${input.messageId ? "revert to this checkpoint" : "undo the last turn"}.`,
+        false,
+      );
+      const session = await requireSession(wsID, input.sessionId);
+      const targetMsg = input.messageId ?? session.lastCheckpointTree;
+      if (!targetMsg)
+        throw new CommandError("conflict", "No previous turn checkpoint is available to undo.");
+      const { stage, commit } = clientFor(t.attemptID).session.revert;
+      const [sessionID, opt] = [session.opencodeSessionId, sig(10_000)];
+      await stage({ sessionID, messageID: targetMsg }, opt);
+      await commit({ sessionID }, opt);
+      await updateSession(session.id, {
+        lastCheckpointTree: null,
+        ...(input.messageId ? { state: "idle" } : {}),
+      });
+      return notifyAndRead(t, session.id, true);
+    },
     async renameSession(
       userID: string,
       wsID: string,
