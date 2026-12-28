@@ -311,6 +311,7 @@ export function prepareReviewRun(
     tx: DbExecutor,
     ctx: { projectID: string; userID: string },
   ) => Promise<{ modelId: string; modelConnection?: ModelConnectionReference }>,
+  changedFiles?: string,
 ): Promise<PreparedRun> {
   return database.db.transaction(async (tx) => {
     const busyMsg = "Wait for the implementation and Stop to settle before review";
@@ -385,6 +386,7 @@ export function prepareReviewRun(
         specification: row.specification,
       }),
       "Inspect the verified clean workspace checkout directly using OpenCode's native read-only file and search tools (read, glob, grep, list). Use review_scenario, review_scenario_result, and review_report for QA chapters and your final verdict.",
+      ...(changedFiles ? [changedFiles] : []),
       ...(prev?.reviewId && parsedPrev?.success
         ? [
             correctionReviewInstructions({

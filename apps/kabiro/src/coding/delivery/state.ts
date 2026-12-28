@@ -46,7 +46,12 @@ export type RuntimeController = {
   stop(attemptID: string): Promise<RuntimeAttempt | null>;
 };
 export type AgentController = {
-  review?(ticketID: string, reviewID: string, userID: string): Promise<unknown>;
+  review?(
+    ticketID: string,
+    reviewID: string,
+    userID: string,
+    changedFiles?: string,
+  ): Promise<unknown>;
   prompt(
     ticketID: string,
     text: string,

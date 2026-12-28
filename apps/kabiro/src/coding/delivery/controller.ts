@@ -351,6 +351,25 @@ export function createDeliveryController(
     return state.latestReview;
   }
 
+  async function loadReviewChangedFiles(state: DeliveryState): Promise<string | undefined> {
+    const prNumber = prNum(state.prNumber);
+    if (!prNumber) return undefined;
+    const listed = await forge
+      .listPullRequestFiles(forgeRepositoryFromURL(state.repositoryURL), prNumber)
+      .catch(() => null);
+    if (!listed?.files.length) return undefined;
+    return [
+      `Changed files in PR #${prNumber} (${listed.files.length}${listed.truncated ? "+" : ""} file${listed.files.length === 1 ? "" : "s"}):`,
+      ...listed.files.map(
+        (f) =>
+          `- [${f.status}] ${f.previousFilename ? `${f.previousFilename} -> ` : ""}${f.filename} (+${f.additions}/-${f.deletions})`,
+      ),
+      ...(listed.truncated ? ["- (file list truncated by Forgejo)"] : []),
+    ]
+      .join("\n")
+      .slice(0, 8_192);
+  }
+
   async function ensureCandidateReview(state: DeliveryState): Promise<void> {
     const v = state.verification;
     if (v?.state !== "succeeded" || !isVerificationCleanedUp(v)) return;
@@ -358,7 +377,7 @@ export function createDeliveryController(
     if (!review || hasActiveAgentTurn(state.id)) return;
     if (review.state === "pending") {
       if (!agent.review) throw new Error("Independent candidate review is not configured");
-      await agent.review(state.id, review.id, state.userID);
+      await agent.review(state.id, review.id, state.userID, await loadReviewChangedFiles(state));
       review.state = "running";
       return;
     }

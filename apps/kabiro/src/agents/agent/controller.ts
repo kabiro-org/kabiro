@@ -960,15 +960,22 @@ export function createAgentController(
       committedListeners.add(listener);
       return () => committedListeners.delete(listener);
     },
-    review: (changeID: string, reviewID: string, userID: string) =>
+    review: (changeID: string, reviewID: string, userID: string, changedFiles?: string) =>
       runDirect(changeID, () =>
-        prepareReviewRun(database, changeID, reviewID, userID, async (sql, ctx) => {
-          const [modelId, modelConnection] = await Promise.all([
-            modelSettings.resolve("build", sql, { ...ctx, personal: false }),
-            modelConnections.reference("build", sql),
-          ]);
-          return { modelId, ...(modelConnection && { modelConnection }) };
-        }),
+        prepareReviewRun(
+          database,
+          changeID,
+          reviewID,
+          userID,
+          async (sql, ctx) => {
+            const [modelId, modelConnection] = await Promise.all([
+              modelSettings.resolve("build", sql, { ...ctx, personal: false }),
+              modelConnections.reference("build", sql),
+            ]);
+            return { modelId, ...(modelConnection && { modelConnection }) };
+          },
+          changedFiles,
+        ),
       ),
     async stop(changeID: string, includeNav = true) {
       const active = activeRuns.byChange(changeID);
