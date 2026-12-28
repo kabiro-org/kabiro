@@ -34,6 +34,7 @@ export function KnowledgeTree(props: {
   documents: RepositoryDocument[];
   canDevelop: boolean;
   onSearch(): void;
+  onCreatePage(): void;
   selectedPageID?: string | undefined;
   selectedDocumentPath?: string | undefined;
   onSelectPage(id: string): void;
@@ -242,6 +243,19 @@ export function KnowledgeTree(props: {
         >
           <Icon name="chevron" />
           <span>{t("common.wiki")}</span>
+        </button>
+        <button
+          type="button"
+          class={[
+            "tree-create-button",
+            TREE_BTN,
+            "h-[var(--window-control-size)] min-h-0 w-[var(--window-control-size)] flex-none justify-center px-2 py-1.5 text-ink-muted",
+          ]}
+          aria-label={t("knowledge.wikiNewPage")}
+          title={t("knowledge.wikiNewPage")}
+          onClick={() => props.onCreatePage()}
+        >
+          <Icon name="plus" />
         </button>
         <button
           type="button"

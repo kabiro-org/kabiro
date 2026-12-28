@@ -67,7 +67,6 @@ export function createWikiSourceUpdates(options: {
         branch: projectTable.defaultBranch,
         hookState: projectTable.wikiHookState,
         hookUrl: projectTable.wikiHookUrl,
-        hookId: projectTable.wikiHookId,
       })
       .from(projectTable)
       .where(eq(projectTable.id, projectID));
@@ -75,15 +74,10 @@ export function createWikiSourceUpdates(options: {
     return { ...row, repository: kabiroForgeSource(row.url) };
   }
 
-  async function saveHookState(
-    projectID: string,
-    state: "ready" | "failed",
-    targetUrl: string,
-    hookId: number | null,
-  ) {
+  async function saveHookState(projectID: string, state: "ready" | "failed", targetUrl: string) {
     await db
       .update(projectTable)
-      .set({ wikiHookState: state, wikiHookUrl: targetUrl, wikiHookId: hookId })
+      .set({ wikiHookState: state, wikiHookUrl: targetUrl })
       .where(eq(projectTable.id, projectID));
     await notifyInvalidation(db, { projectId: projectID, scope: "knowledge" });
   }
@@ -105,28 +99,29 @@ export function createWikiSourceUpdates(options: {
         obs.branchFilter === branchFilter &&
         obs.events.length === desiredEvents.length &&
         desiredEvents.every((e) => obs.events.includes(e));
-      const hookId = obs
-        ? matchesDesired
-          ? obs.id
-          : await options.forge.configurePushHook(
-              cur.repository,
-              obs.id,
-              target,
-              secret,
-              branchFilter,
-              desiredEvents,
-            )
-        : await options.forge.createPushHook(
+      if (obs) {
+        if (!matchesDesired)
+          await options.forge.configurePushHook(
             cur.repository,
+            obs.id,
             target,
             secret,
             branchFilter,
             desiredEvents,
           );
-      if (cur.hookState !== "ready" || cur.hookUrl !== target || cur.hookId !== hookId)
-        await saveHookState(projectID, "ready", target, hookId);
+      } else {
+        await options.forge.createPushHook(
+          cur.repository,
+          target,
+          secret,
+          branchFilter,
+          desiredEvents,
+        );
+      }
+      if (cur.hookState !== "ready" || cur.hookUrl !== target)
+        await saveHookState(projectID, "ready", target);
     } catch {
-      await saveHookState(projectID, "failed", target, cur.hookId ?? null);
+      await saveHookState(projectID, "failed", target);
     }
   }
 

@@ -22,15 +22,7 @@ import type { DocumentEditor as DocumentEditorHandle } from "../editor/client";
 import { DocumentEditor, DocumentTitle } from "../editor/markdown-editor";
 import { MarkdownReader } from "../editor/markdown-reader";
 import { endSentence, removeLocalDraft, scopedSignal, writeLocalDraft } from "../local-draft";
-import type { KnowledgeGeneration } from "./contracts";
-import {
-  localizeWikiGenerationFailure,
-  pageSnapshot,
-  readDraft,
-  type WikiDocBase,
-  type WikiDocValue,
-  wikiGenerationProgress,
-} from "./draft";
+import { pageSnapshot, readDraft, type WikiDocBase, type WikiDocValue } from "./draft";
 import { KnowledgeTree, type PageMove } from "./page-tree";
 import { repositoryBrowserURL, repositoryLink } from "./source-link";
 import { createKnowledgeState } from "./state";
@@ -78,53 +70,6 @@ const wikiContextItem = (
         }
       : undefined;
 
-function WikiGenerationBanner(props: {
-  generation: KnowledgeGeneration | undefined;
-  hasPublished: boolean;
-  pending: boolean;
-  onRetry: () => void;
-}) {
-  return (
-    <Show when={isActiveGen(props.generation) || props.generation?.state === "failed"}>
-      <div class="knowledge-generation flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle px-3 py-2 text-sm">
-        <Show when={isActiveGen(props.generation) ? props.generation : undefined}>
-          {(gen) => (
-            <div class="flex flex-wrap items-center gap-2" role="status" aria-live="polite">
-              <span class="size-[0.4rem] rounded-full bg-river-deep animate-[activity-pulse_var(--duration-activity)_var(--ease-standard)_infinite]" />
-              <strong>
-                {t(props.hasPublished ? "knowledge.wikiUpdating" : "knowledge.wikiGenerating")}
-              </strong>
-              <span class="text-ink-muted">{wikiGenerationProgress(gen())}</span>
-            </div>
-          )}
-        </Show>
-        <Show when={props.generation?.state === "failed"}>
-          <p class="m-0 text-danger" role="alert">
-            {t(
-              props.hasPublished
-                ? "knowledge.wikiUpdateFailedRetained"
-                : "knowledge.wikiCreationFailed",
-            )}
-            {props.generation?.failure
-              ? ` — ${localizeWikiGenerationFailure(props.generation.failure)}`
-              : ""}
-          </p>
-          <Button
-            variant="quiet"
-            size="md"
-            disabled={props.pending}
-            onClick={() => props.onRetry()}
-          >
-            {t(props.hasPublished ? "knowledge.wikiRetryUpdate" : "knowledge.wikiRetryCreation")}
-          </Button>
-        </Show>
-      </div>
-    </Show>
-  );
-}
-
-const isActiveGen = (g: KnowledgeGeneration | undefined) =>
-  g?.state === "pending" || g?.state === "running";
 const PAGE_MENU_ITEM =
   "flex w-full items-center gap-2 rounded-menu-item px-2 py-1.5 text-left text-sm hover:bg-chrome-hover [&>svg]:size-4! [&>svg]:flex-none";
 
@@ -155,7 +100,6 @@ export function KnowledgeWorkspace(props: { projectID: string }) {
   const pages = () => knowledge.pages() ?? [];
   const selectedPage = () => knowledge.page();
   const openDocument = () => knowledge.document();
-  const generation = () => knowledge.generation();
   const hasPublished = () => pages().some((p) => p.state === "active");
   const isEditable = () => Boolean(!openDocument() && selectedPage());
   const repositoryURL = () =>
@@ -255,7 +199,11 @@ export function KnowledgeWorkspace(props: { projectID: string }) {
   const openDoc = async (path: string) => {
     if (await knowledge.openDocument(path)) void nav.openWikiSpace(undefined, props.projectID);
   };
-  const triggerGenerate = () => void mutate(knowledge.generate);
+  const triggerCreatePage = () =>
+    void mutate(async () => {
+      const created = await knowledge.createPage(t("knowledge.wikiUntitledPage"), "");
+      if (created) selectPage(created.id);
+    });
   const triggerArchive = async () => {
     if (await knowledge.archive()) void nav.openWikiSpace(undefined, props.projectID);
   };
@@ -378,18 +326,6 @@ export function KnowledgeWorkspace(props: { projectID: string }) {
                     align="end"
                     aria-label={t("knowledge.wikiPageOptions")}
                   >
-                    <MenuItem
-                      value="generate"
-                      class={PAGE_MENU_ITEM}
-                      disabled={pending() || isActiveGen(generation())}
-                      title={t("knowledge.wikiUpdateTooltip")}
-                      onSelect={triggerGenerate}
-                    >
-                      <MenuItemIcon>
-                        <Icon name="refresh" />
-                      </MenuItemIcon>
-                      {t("knowledge.wikiUpdateProject")}
-                    </MenuItem>
                     <Show when={canDevelop()}>
                       <MenuItem
                         value="sources"
@@ -494,6 +430,10 @@ export function KnowledgeWorkspace(props: { projectID: string }) {
               navigation.close();
               setSearchOpen(true);
             }}
+            onCreatePage={() => {
+              navigation.close();
+              triggerCreatePage();
+            }}
             selectedPageID={selectedPage()?.id}
             selectedDocumentPath={openDocument()?.path}
             onSelectPage={(id) => {
@@ -527,12 +467,6 @@ export function KnowledgeWorkspace(props: { projectID: string }) {
           />
         </Show>
         <div class="knowledge-content relative flex min-h-0 min-w-0 flex-col overflow-auto bg-transparent [&_.markdown-body_a]:text-river-deep">
-          <WikiGenerationBanner
-            generation={generation()}
-            hasPublished={hasPublished()}
-            pending={Boolean(pending())}
-            onRetry={triggerGenerate}
-          />
           <Show when={linkNotice()}>
             <p
               class="knowledge-link-notice m-0 px-4 pt-2 pb-0 text-sm text-ink-muted"
@@ -551,18 +485,16 @@ export function KnowledgeWorkspace(props: { projectID: string }) {
                   fallback={<p role="status">{t("knowledge.wikiLoading")}</p>}
                 >
                   <Show when={!hasPublished()} fallback={<p>{t("knowledge.wikiChoosePage")}</p>}>
-                    <Show when={!isActiveGen(generation()) && generation()?.state !== "failed"}>
-                      <p>{t("knowledge.wikiGeneratePrompt")}</p>
-                      <button
-                        type="button"
-                        class="workspace-action"
-                        data-primary="true"
-                        disabled={pending()}
-                        onClick={triggerGenerate}
-                      >
-                        {t("knowledge.wikiCreateProject")}
-                      </button>
-                    </Show>
+                    <p>{t("knowledge.wikiEmptyPrompt")}</p>
+                    <button
+                      type="button"
+                      class="workspace-action"
+                      data-primary="true"
+                      disabled={pending()}
+                      onClick={triggerCreatePage}
+                    >
+                      {t("knowledge.wikiNewPage")}
+                    </button>
                   </Show>
                 </Show>
               </div>

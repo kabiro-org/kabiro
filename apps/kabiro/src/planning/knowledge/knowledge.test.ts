@@ -1,9 +1,6 @@
 import { expect, test } from "bun:test";
 import { createRoot, createSignal } from "solid-js";
-import { documentationLanguage } from "#domain/knowledge";
 import { forgeRepositoryBindingMatrix } from "../../../../../test/fixtures/forge-repository-binding";
-import { ModelExecutionBoundError } from "../../agents/models/execution-policy";
-import { loadLocaleDictionary, setLocalePreference } from "../../app/i18n/client";
 import { createDocumentSync } from "../document-draft";
 import {
   findReadableCodePaths,
@@ -11,23 +8,19 @@ import {
   readableCodePath,
   readCodePage,
 } from "./code-read";
-import type { WikiFailureCode } from "./contracts";
 import {
   defaultExpandedKeys,
-  localizeWikiGenerationFailure,
   pageSnapshot,
   readDraft,
   type WikiDocBase,
   type WikiDocValue,
-  wikiGenerationProgress,
 } from "./draft";
 import { kabiroForgeSource } from "./forge-source";
-import * as wf from "./generation-workflow";
 import { repositoryBrowserURL, repositoryLink } from "./source-link";
 
 const SHA = "a".repeat(40);
 
-test("drafts, code-read, repositoryMap, progress, localization, failure codes, and forge links", async () => {
+test("drafts, code-read, and forge links", async () => {
   const stored = { base: { id: "page", version: 1 }, value: { title: "Guide", body: "Local." } };
   expect([
     readDraft("page", { getItem: () => "broken" }),
@@ -88,42 +81,6 @@ test("drafts, code-read, repositoryMap, progress, localization, failure codes, a
   expect(() => readCodePage("x".repeat(16000), { startLine: 1, lineCount: 1 })).toThrow(
     "readable page size",
   );
-
-  const files = [
-    { path: "README.md", size: 100 },
-    { path: "package.json", size: 200 },
-    { path: "apps/web/package.json", size: 200 },
-  ];
-  expect(wf.repositoryMap(files)).toMatchObject({
-    files: 3,
-    paths: ["apps/web/package.json", "package.json", "README.md"],
-  });
-  expect(wf.listDirectory(files, "").entries).toContain("apps/ (1 files)");
-  expect(wf.stripSourcesFooter("Text.\n\n## Sources\n\n- a.ts")).toBe("Text.");
-  expect([
-    documentationLanguage([
-      "Astro-/Preact-Plattform für ACME-Seiten, Anwendungen und Formulare. Die Produktion ist die aktuelle fachliche und visuelle Referenz. Die unter .references/ bereitgestellten alten Quellen sind Implementierungsreferenzen, aber keine Zielarchitektur. Vor jeder Änderung gilt AGENTS.md. Der Einstieg ist mise run setup, danach wird ein Issue ausgewählt.",
-    ]),
-    documentationLanguage([
-      "This platform is for pages, applications and forms. The production site is the current reference and it is not a target architecture. Before any change, read AGENTS.md. The setup is run with mise before an issue is selected from the board.",
-    ]),
-    wikiGenerationProgress({ state: "pending" }, 120_000).includes("Queued"),
-  ]).toEqual(["de", "en", true]);
-
-  await loadLocaleDictionary("de");
-  await setLocalePreference("de");
-  try {
-    expect(localizeWikiGenerationFailure("auth-or-model")).toContain("Wiki-Modell");
-  } finally {
-    await setLocalePreference("en");
-  }
-
-  for (const [cause, expected] of [
-    [new wf.WikiGenerationError("plan", "x"), "failed"],
-    [new wf.WikiGenerationError("conflict", "x"), "conflict"],
-    [{ cause: { name: new ModelExecutionBoundError("requests").name } }, "auth-or-model"],
-  ] as Array<[unknown, WikiFailureCode]>)
-    expect(wf.wikiGenerationFailureCode(cause, "failed")).toBe(expected);
 
   for (const { url, repository } of forgeRepositoryBindingMatrix().accepted)
     expect(kabiroForgeSource(url)).toEqual(repository);

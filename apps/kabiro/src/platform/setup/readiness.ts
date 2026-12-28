@@ -23,7 +23,6 @@ const TASK_ORDER: readonly SetupTask[] = [
   "hook",
   "development-secrets",
   "preview-secrets",
-  "wiki",
   "main-preview",
 ];
 const READY_COL = {
@@ -61,7 +60,6 @@ export function createSetupReadiness(input: {
     publicURL?: string,
   ) => ForgeRepository;
   ensureHook(projectID: string): Promise<void>;
-  generateWiki(projectID: string, userID: string, automatic: boolean): Promise<unknown>;
   ensurePreview(projectID: string, userID: string): Promise<unknown>;
 }) {
   const { db } = input.database;
@@ -80,8 +78,6 @@ export function createSetupReadiness(input: {
           devSecretsReady: project.devSecretsReady,
           previewSecretsReady: project.previewSecretsReady,
           wikiHookState: project.wikiHookState,
-          wikiGenerationId: project.wikiGenerationId,
-          wikiGenerationState: project.wikiGenerationState,
           stagingWorkspaceId: project.stagingWorkspaceId,
           previewState: workspace.state,
           inspectionCommitSha: project.inspectionCommitSha,
@@ -97,15 +93,6 @@ export function createSetupReadiness(input: {
   type Row = NonNullable<Awaited<ReturnType<typeof loadRow>>>;
 
   function observeTask(task: SetupTask, r: Row): SetupTaskView {
-    if (task === "wiki")
-      return asyncTaskView(
-        task,
-        r.wikiGenerationId,
-        r.wikiGenerationState,
-        "succeeded",
-        ["failed"],
-        "Wiki generation needs retry.",
-      );
     if (task === "main-preview")
       return asyncTaskView(
         task,
@@ -233,10 +220,6 @@ export function createSetupReadiness(input: {
         await input.ensureHook(projectID);
         if ((await loadRow(projectID))?.wikiHookState !== "ready")
           throw new Error("Repository hook needs retry");
-      }),
-      runStep(projectID, userID, "wiki", stateOf("wiki"), async () => {
-        if (!(await input.generateWiki(projectID, userID, retryTask !== "wiki")))
-          throw new Error("Wiki generation was not admitted");
       }),
     ];
     if (starter || row.configurationReady === true) {

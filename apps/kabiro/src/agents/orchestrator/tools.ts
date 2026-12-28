@@ -14,6 +14,7 @@ import { versionSuggestions } from "#domain/project";
 import type { JsonValue } from "#domain/schema-primitives";
 import { readLatestChangeChecks, readProjectReleasesSummary } from "../../integrations/mcp/api";
 import { createPlanningService } from "../../planning/board/service";
+import { createKnowledgePageIn, editKnowledgeIn } from "../../planning/knowledge/page-operations";
 import { createTicketService } from "../../planning/tickets/service";
 import { CommandError } from "../../shared/command-error";
 import { type ActiveRun, activeRuns } from "../active-runs";
@@ -21,7 +22,7 @@ import { appendConversationEntry, ensureConversationIn } from "../conversations/
 import type { ModelToolDef } from "../models/execution-policy";
 
 type DB = ReturnType<typeof createDatabase>["db"];
-type ActionRef = { source: "ticket" | "epic"; id: string; label: string };
+type ActionRef = { source: "ticket" | "epic" | "knowledge"; id: string; label: string };
 type ActionOut = { kind?: string; outcome: unknown; body: string; ref?: ActionRef };
 type KabiroTurn = Pick<
   ActiveRun,
@@ -326,6 +327,61 @@ export function createKabiroTools(input: KabiroToolsInput): Record<string, Model
         return ticketOut(o, o, `Created **${esc(a.title)}** in ${label}.`);
       },
       "Ticket creation requires",
+    ),
+    createWikiPage: act(
+      "create-wiki-page",
+      "Create a Wiki page in this Project when the human asks to document or author Wiki content.",
+      keyed({
+        title: titleSchema,
+        body: z.string().max(120_000).default(""),
+        parentId: uid.nullable().optional(),
+      }),
+      async (a) => {
+        const page = await database.db.transaction((tx) =>
+          createKnowledgePageIn(
+            tx,
+            {
+              projectId: pid,
+              title: a.title,
+              body: a.body,
+              ...(a.parentId !== undefined ? { parentId: a.parentId } : {}),
+            },
+            userId,
+          ),
+        );
+        return {
+          outcome: { id: page.id, slug: page.slug, title: page.title, version: page.version },
+          body: `Created Wiki page **${esc(page.title)}**.[^1]`,
+          ref: { source: "knowledge", id: page.id, label: page.title },
+        };
+      },
+      "Wiki page creation requires",
+    ),
+    updateWikiPage: act(
+      "update-wiki-page",
+      "Update an existing Wiki page in this Project when the human asks to edit Wiki content.",
+      keyed({
+        pageId: uid,
+        expectedVersion: z.number().int().positive(),
+        title: titleSchema,
+        body: z.string().min(1).max(120_000),
+      }),
+      async (a) => {
+        const page = await database.db.transaction((tx) =>
+          editKnowledgeIn(
+            tx,
+            a.pageId,
+            { expectedVersion: a.expectedVersion, title: a.title, body: a.body },
+            userId,
+          ),
+        );
+        return {
+          outcome: { id: page.id, title: page.title, version: page.version },
+          body: `Updated Wiki page **${esc(page.title)}**.[^1]`,
+          ref: { source: "knowledge", id: page.id, label: page.title },
+        };
+      },
+      "Wiki page update requires",
     ),
     createEpic: act(
       "create-epic",

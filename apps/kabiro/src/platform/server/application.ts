@@ -290,15 +290,12 @@ async function createKabiroCore() {
     agentController,
     deliveryController,
   );
-  const knowledgeController = createKnowledgeController(database, forgeClient, undefined, {
-    modelConnections,
-  });
+  const knowledgeController = createKnowledgeController(database, forgeClient);
   await Promise.all([
     deliveryController.recover(),
     buildBrowserController.recover(),
     agentController.recover(),
     ticketTrash.recover(),
-    knowledgeController.recover(),
   ]);
 
   const promptWorker = (cid: string, text: string, uid: string, cmd: string) =>
@@ -328,10 +325,7 @@ async function createKabiroCore() {
     receiverURL: config.wiki.receiverURL,
     signingKey: config.wiki.webhookSecret ?? runtimeSecret,
     reconcile: async (id) => {
-      await Promise.allSettled([
-        knowledgeController.reconcile(id),
-        deliveryController.reconcileProject(id),
-      ]);
+      await deliveryController.reconcileProject(id);
     },
     hookEvents: ORCHESTRATOR_FORGE_EVENTS,
     onRepositoryEvent: async (event) => {
@@ -353,7 +347,6 @@ async function createKabiroCore() {
     forgeOwner: owner,
     resolveForgeSource: kabiroForgeSource,
     ensureHook: (pid) => wikiSourceUpdates.ensure(pid),
-    generateWiki: (pid, uid, auto) => knowledgeController.generate(pid, uid, auto),
     ensurePreview: (pid, uid) => runtimeController.ensureStaging(pid, uid),
   });
   const projectSetup = createProjectSetupController({

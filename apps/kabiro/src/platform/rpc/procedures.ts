@@ -6,7 +6,7 @@ import {
   conversationMessageInput,
   interviewAnswerCommandInput,
 } from "#domain/conversation";
-import { knowledgeEditInput } from "#domain/knowledge";
+import { knowledgeCreateInput, knowledgeEditInput } from "#domain/knowledge";
 import {
   codingReasoningInput,
   modelConnectionWrite,
@@ -288,8 +288,7 @@ export const kabiroProcedures = {
   movePlanningKnowledgePage: p(v(moveKnowledgePageInput), (k, a, d) =>
     k.planning.moveKnowledgePage(a, d),
   ),
-  getKnowledgeGeneration: byId((k, a, i) => k.knowledge.generation(i, a)),
-  generateKnowledge: byId((k, a, i) => k.knowledge.generate(i, a)),
+  createKnowledgePage: p(v(knowledgeCreateInput), (k, a, d) => k.knowledge.create(d, a)),
   saveKnowledgePage: byIdIn(knowledgeEditInput, (k, a, i, x) => k.knowledge.edit(i, x, a)),
   archiveKnowledgePage: byId(async (k, a, i) => {
     await k.knowledge.archive(i, a);

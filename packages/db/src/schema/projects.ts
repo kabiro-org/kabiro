@@ -3,7 +3,6 @@ import {
   boolean,
   check,
   index,
-  integer,
   jsonb,
   primaryKey,
   text,
@@ -65,13 +64,6 @@ export const project = kabiroSchema.table(
     inspectionFailure: text("inspection_failure"),
     wikiHookState: text("wiki_hook_state").$type<"ready" | "failed">(),
     wikiHookUrl: text("wiki_hook_url"),
-    wikiHookId: integer("wiki_hook_id"),
-    wikiLastCommitSha: text("wiki_last_commit_sha"),
-    wikiGenerationId: uuid("wiki_generation_id"),
-    wikiGenerationState: text("wiki_generation_state").$type<
-      "pending" | "running" | "succeeded" | "failed"
-    >(),
-    wikiGeneration: jsonb("wiki_generation").$type<Record<string, unknown> | null>(),
     executionPolicy: jsonb("execution_policy").$type<ProjectExecutionPolicyRecord | null>(),
     environments: jsonb("environments").$type<ProjectEnvironmentsMap>().default({}).notNull(),
   },

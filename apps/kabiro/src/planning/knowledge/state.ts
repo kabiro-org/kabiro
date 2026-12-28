@@ -6,7 +6,6 @@ import { plainErrorFor, plainErrorMessage } from "../../shared/command-error";
 import type { PlanningKnowledgeOutlineSnapshot, PlanningKnowledgePage } from "../board/contracts";
 import { scopedSignal } from "../local-draft";
 import type {
-  KnowledgeGeneration,
   KnowledgeSearchResult,
   OpenRepositoryDocument,
   RepositoryDocument,
@@ -69,14 +68,6 @@ export function createKnowledgeState(options: {
   });
   const page = () => pageQuery.data() ?? undefined;
 
-  const generationQuery = createAsyncRead<KnowledgeGeneration | undefined, string>({
-    scope: options.projectID,
-    readSource: (projectId) => ({ projectId, scope: "knowledge", resourceId: projectId }),
-    fetch: async (projectId, signal) =>
-      (await rpc.getKnowledgeGeneration(projectId, signal)) ?? undefined,
-    fallbackError: "Wiki status could not be loaded.",
-  });
-
   const documentsQuery = createAsyncRead<RepositoryDocument[], string>({
     scope: () => (options.canDevelop() && docsRequested() ? options.projectID() : undefined),
     readSource: (projectId) => ({ projectId, scope: "knowledge", resourceId: projectId }),
@@ -101,7 +92,6 @@ export function createKnowledgeState(options: {
     loading: () => outlineQuery.loading() || Boolean(selectedPageID() && pageQuery.loading()),
     documents: () => documentsQuery.data() ?? [],
     document,
-    generation: generationQuery.data,
     results,
     query,
     clearDocument() {
@@ -113,11 +103,17 @@ export function createKnowledgeState(options: {
       if (!docsRequested()) setDocsRequested(true);
       else await documentsQuery.reload();
     },
-    async generate() {
+    async createPage(title: string, body: string, parentId?: string | null) {
       const projectId = options.projectID();
-      if (!projectId) return;
-      const value = await rpc.generateKnowledge(projectId);
-      if (options.projectID() === projectId) generationQuery.mutate(value ?? undefined);
+      if (!projectId) return undefined;
+      const created = await rpc.createKnowledgePage({
+        projectId,
+        title,
+        body,
+        ...(parentId ? { parentId } : {}),
+      });
+      await outlineQuery.reload();
+      return created;
     },
     save: (pageId: string, expectedVersion: number, title: string, body: string) =>
       rpc.saveKnowledgePage({ id: pageId, input: { expectedVersion, title, body } }),

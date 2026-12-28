@@ -41,12 +41,6 @@ export function nativePreparationReadiness(): SetupTaskView[] {
       failure: null,
     })),
     {
-      task: "wiki",
-      state: "running",
-      operationID: crypto.randomUUID(),
-      failure: null,
-    },
-    {
       task: "main-preview",
       state: "failed",
       operationID: null,

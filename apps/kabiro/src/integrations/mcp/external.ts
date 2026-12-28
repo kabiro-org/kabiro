@@ -26,6 +26,7 @@ import {
   resolvePublicSSHConfig,
 } from "../../coding/workspace/api";
 import { createPlanningService } from "../../planning/board/service";
+import { createKnowledgePageIn, editKnowledgeIn } from "../../planning/knowledge/page-operations";
 import type { createTicketService } from "../../planning/tickets/service";
 import { projectAccessIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { workspaceAuthorityIn } from "../../platform/access/workspace";
@@ -96,6 +97,18 @@ const schemas = {
       "Provide pageID or slug to read a Wiki page",
     ),
     act("search", { projectID: id, query: str(200), limit: lim(30) }),
+    act("create", {
+      projectID: id,
+      title: str(200),
+      body: z.string().max(120_000).default(""),
+      parentId: id.nullable().optional(),
+    }),
+    act("update", {
+      pageID: id,
+      expectedVersion: z.number().int().positive(),
+      title: str(200),
+      body: z.string().min(1).max(120_000),
+    }),
   ]),
   ticket: z.discriminatedUnion("action", [
     act("list", { projectID: id, state: ticketState.optional(), limit: lim() }),
@@ -279,6 +292,32 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
         )?.id;
       const page = pid ? await planning.getKnowledgePage(call.userID, input.projectID, pid) : null;
       if (!page) throw new CommandError("not-found", "Wiki page not found");
+      return { page: { ...page, pageID: page.id } };
+    }
+    if (input.action === "create") {
+      const page = await database.db.transaction((tx) =>
+        createKnowledgePageIn(
+          tx,
+          {
+            projectId: input.projectID,
+            title: input.title,
+            body: input.body,
+            ...(input.parentId !== undefined ? { parentId: input.parentId } : {}),
+          },
+          call.userID,
+        ),
+      );
+      return { page: { ...page, pageID: page.id } };
+    }
+    if (input.action === "update") {
+      const page = await database.db.transaction((tx) =>
+        editKnowledgeIn(
+          tx,
+          input.pageID,
+          { expectedVersion: input.expectedVersion, title: input.title, body: input.body },
+          call.userID,
+        ),
+      );
       return { page: { ...page, pageID: page.id } };
     }
     const [hits, outline] = await Promise.all([

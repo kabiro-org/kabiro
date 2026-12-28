@@ -288,7 +288,6 @@ export const setupTask = z.enum([
   "preview-secrets",
   "protection",
   "hook",
-  "wiki",
   "main-preview",
 ]);
 export type SetupTask = z.output<typeof setupTask>;

@@ -315,7 +315,7 @@ function buildInstructions(
 ) {
   const modeNote = `Plan & Grilling mode: return answer, interview question/round (1-4 independent questions, distinct option IDs, no "Other"), or requirement proposal. Research-first grilling rule: BEFORE asking your first clarifying/grilling question, ALWAYS inspect the repository (findCode/readCode on root manifests, workspace files, apps/services, scripts, .env.example, .kabiro/*) and relevant Project Wiki/Tickets first. Never ask blind generic scope questions when the answer is already in the repo—surface the real apps, services, files, and constraints you found and grill the user sharply on the genuine product/architecture decisions and trade-offs. ${input.requirementsInterview ? "Explicit Interview: batch consequential decisions into one concise round (2-4 questions) or return requirement immediately. Never return answer or epic." : "For multi-outcome work return kind epic (2-12 member Tickets), reusing existing Ticket IDs/versions."}`;
   const toolsLine = input.kabiroTools?.["createTicket"]
-    ? `Planning tools: call createTicket, createEpic, assignEpic, or updateTicket only when explicitly asked (check duplicates, stable key). Use openView when requested.${input.kabiroTools["routeToWorker"] ? " Use routeToWorker or stopWorker only when explicitly asked." : ""}`
+    ? `Planning tools: call createTicket, createEpic, assignEpic, updateTicket, createWikiPage, or updateWikiPage only when explicitly asked (check duplicates, stable key). Use openView when requested.${input.kabiroTools["routeToWorker"] ? " Use routeToWorker or stopWorker only when explicitly asked." : ""}`
     : "Read-only mode: do not attempt mutations.";
   const lang =
     input.responseLocale === "de"

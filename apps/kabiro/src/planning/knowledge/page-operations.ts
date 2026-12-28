@@ -4,7 +4,7 @@ import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import type { DbExecutor } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import { knowledgePage } from "#db/schema";
-import { knowledgeEditInput, movePageOrder } from "#domain/knowledge";
+import { knowledgeCreateInput, knowledgeEditInput, movePageOrder } from "#domain/knowledge";
 import {
   canDevelopIn,
   projectAuthorityIn,
@@ -21,6 +21,67 @@ import {
 } from "./repository-source";
 
 export type KnowledgeEdit = typeof knowledgeEditInput._output;
+
+const slugifyPageTitle = (title: string) =>
+  title
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 120) || "page";
+
+export async function createKnowledgePageIn(
+  db: DbExecutor,
+  rawInput: z.input<typeof knowledgeCreateInput>,
+  userID: string,
+) {
+  const input = knowledgeCreateInput.parse(rawInput);
+  await projectAuthorityIn(db, userID, input.projectId);
+  if (input.parentId) {
+    const [parent] = await db
+      .select({ id: knowledgePage.id })
+      .from(knowledgePage)
+      .where(
+        and(
+          eq(knowledgePage.id, input.parentId),
+          eq(knowledgePage.projectId, input.projectId),
+          eq(knowledgePage.state, "active"),
+        ),
+      );
+    if (!parent) throw new CommandError("not-found", "Parent page not found");
+  }
+  const existing = await db
+    .select({ slug: knowledgePage.slug })
+    .from(knowledgePage)
+    .where(eq(knowledgePage.projectId, input.projectId));
+  const used = new Set(existing.map((r) => r.slug));
+  const base = slugifyPageTitle(input.title);
+  let slug = base;
+  for (let n = 2; used.has(slug); n++) slug = `${base}-${n}`;
+  await bindAttachmentReferencesIn(db, {
+    projectId: input.projectId,
+    actorId: userID,
+    content: input.body,
+    shared: true,
+  });
+  const id = crypto.randomUUID();
+  await db.insert(knowledgePage).values({
+    id,
+    projectId: input.projectId,
+    slug,
+    title: input.title,
+    currentBody: input.body,
+    parentId: input.parentId ?? null,
+    sortOrder: existing.length,
+    icon: input.icon ?? "knowledge",
+    createdBy: userID,
+    updatedBy: userID,
+  });
+  await notifyInvalidation(db, [
+    { projectId: input.projectId, scope: "knowledge", resourceId: input.projectId },
+    { projectId: input.projectId, scope: "knowledge", resourceId: id },
+  ]);
+  return { id, slug, version: 1, title: input.title, body: input.body };
+}
 
 export async function editKnowledgeIn(
   db: DbExecutor,
@@ -150,6 +211,8 @@ function searchSnippet(body: string, terms: readonly string[]) {
 
 export function createKnowledgePages(database: KnowledgeDatabase, repository: KnowledgeRepository) {
   return {
+    create: (input: z.input<typeof knowledgeCreateInput>, userID: string) =>
+      database.db.transaction((tx) => createKnowledgePageIn(tx, input, userID)),
     edit: (pageID: string, input: KnowledgeEdit, userID: string) =>
       database.db.transaction((tx) => editKnowledgeIn(tx, pageID, input, userID)),
     archive: (pageID: string, userID: string) =>

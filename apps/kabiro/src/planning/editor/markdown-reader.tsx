@@ -1,5 +1,4 @@
 import { createMemo, onCleanup, onSettled, Show } from "solid-js";
-import { documentationLanguage } from "#domain/knowledge";
 import { t } from "../../app/i18n/client";
 import { createClipboardFeedback, setCopyButtonState } from "../../app/ui/client";
 import { markdownHTML } from "./markdown";
@@ -11,7 +10,6 @@ export function MarkdownReader(props: {
   class: string;
 }) {
   const scope = createMemo(() => ({ value: props.value, key: props.scopeKey }));
-  const language = createMemo(() => documentationLanguage([props.value]));
   const rendered = createMemo(() => markdownHTML(props.value, true));
   let articleEl: HTMLElement | undefined;
   let activeBtn: HTMLButtonElement | undefined;
@@ -43,7 +41,6 @@ export function MarkdownReader(props: {
         ref={articleEl}
         class={props.class}
         aria-label={props.label}
-        lang={language()}
         innerHTML={rendered()}
       />
       <span class="sr-only" role="status" aria-live="polite" aria-atomic="true">

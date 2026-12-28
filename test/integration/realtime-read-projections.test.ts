@@ -143,7 +143,7 @@ test(
         clear();
 
         const pageId = uid();
-        await db.client`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_body,generated_body,source_commit_sha,created_by) VALUES(${pageId},${project},'read-proof','Read Proof','Secret body','Secret body',${sha("a")},${user})`;
+        await db.client`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_body,created_by) VALUES(${pageId},${project},'read-proof','Read Proof','Secret body',${user})`;
         await db.db.transaction((tx) =>
           editKnowledgeIn(
             tx,

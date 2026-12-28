@@ -1,9 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
-import { knowledgeSaveSchema } from "../../apps/kabiro/src/planning/knowledge/contracts";
 import { createKnowledgeController } from "../../apps/kabiro/src/planning/knowledge/controller";
-import { publishWikiPackage } from "../../apps/kabiro/src/planning/knowledge/generation-execution";
-import { WikiGenerationError } from "../../apps/kabiro/src/planning/knowledge/generation-workflow";
 import {
   editKnowledgeIn,
   moveKnowledgePage,
@@ -16,7 +13,6 @@ import {
   seedKnowledgePage,
   seedProjectGraph,
   sha,
-  uid,
   withEnv,
   withTestDb,
 } from "../fixtures/integration-helpers";
@@ -28,19 +24,11 @@ const offlineEnv = {
   KABIRO_FORGEJO_PUBLIC_URL: "https://forge.invalid",
   KABIRO_FORGEJO_OWNER: "owned",
   KABIRO_FORGEJO_TOKEN: "offline",
-  KABIRO_MODEL_BASE_URL: "https://provider.invalid/v1",
-  KABIRO_MODEL_API_KEY: "offline",
-  KABIRO_PLANNING_MODEL_BASE_URL: "https://provider.invalid/v1",
-  KABIRO_PLANNING_MODEL_API_KEY: "offline",
-  KABIRO_PROJECT_AGENT_MODEL: "controlled-wiki",
-  KABIRO_AGENT_MODEL_ID: "controlled-wiki",
-  KABIRO_MODEL_PROVIDER: "openai",
-  KABIRO_PLANNING_MODEL_PROVIDER: "openai",
   KABIRO_AUTH_SECRET: "offline-wiki-wiring-fixture-signing-secret",
 };
 
 test(
-  "Wiki search, tree mutations, checked publication, shutdown abort, and HMAC webhooks",
+  "Wiki create, search, tree mutations, edit/archive, and HMAC repository webhooks",
   () =>
     withTestDb((db) =>
       withEnv(offlineEnv, async () => {
@@ -65,10 +53,7 @@ test(
           "child",
           "child",
           "Details.",
-          {
-            parentId: root,
-            sortOrder: 1,
-          },
+          { parentId: root, sortOrder: 1 },
         );
         let reads = 0;
         const reader = {
@@ -84,122 +69,55 @@ test(
           },
         };
         const ctl = createKnowledgeController(db, reader);
-        try {
-          expect(
-            (await ctl.search(projectId, "invoice", userId)).map((r) => r.kind).sort(),
-          ).toEqual(["document", "page"]);
-          const before = reads;
-          await ctl.search(projectId, "invoice", userId);
-          expect(reads).toBe(before);
-          await expect(
-            db.db.transaction((tx) =>
-              moveKnowledgePage(tx, userId, {
-                projectId,
-                pageId: root,
-                parentId: child,
-                beforeId: null,
-              }),
-            ),
-          ).rejects.toThrow("cycle");
-          expect(
-            knowledgeSaveSchema.parse(
-              await db.db.transaction((tx) =>
-                editKnowledgeIn(
-                  tx,
-                  root,
-                  { expectedVersion: 1, title: "Root v2", body: "Human." },
-                  userId,
-                ),
-              ),
-            ).version,
-          ).toBe(2);
-          await ctl.archive(root, userId);
-          expect(
-            (
-              await db.client`SELECT parent_id AS "parentId", state FROM kabiro.knowledge_page WHERE id=${child}`
-            )[0],
-          ).toEqual({ parentId: null, state: "active" });
-        } finally {
-          await ctl.close();
-        }
 
-        const guideID = await seedKnowledgePage(
-          db.client,
-          projectId,
+        const created1 = await ctl.create(
+          { projectId, title: "Architecture Guide", body: "Overview." },
           userId,
-          "guide",
-          "guide",
-          "Human.",
-          {
-            generatedBody: "Original.",
-          },
         );
-        const [genID, attemptID, nextSha, now] = [uid(), uid(), sha("b"), new Date().toISOString()];
-        const gen = {
-          pageCount: null,
-          failure: null,
-          modelConnectionId: null,
-          modelConnectionVersion: null,
-          progress: null,
-          completedAt: null,
-          id: genID,
-          projectId,
-          state: "running",
-          sourceCommitSha: nextSha,
-          createdBy: userId,
-          modelId: "controlled-wiki",
-          attemptId: attemptID,
-          createdAt: now,
-          updatedAt: now,
-        };
-        await db.client`UPDATE kabiro.project SET wiki_generation_id=${genID}, wiki_generation_state='running', wiki_generation=${JSON.stringify(gen)}::text::jsonb, wiki_last_commit_sha=NULL WHERE id=${projectId}`;
-        const pub = (
-          complete: boolean,
-          out: Parameters<typeof publishWikiPackage>[1]["output"]["pages"],
-        ) =>
-          publishWikiPackage(db, {
-            generationID: genID,
-            attemptID,
-            projectID: projectId,
-            userID: userId,
-            commitSha: nextSha,
-            complete,
-            output: { pages: out },
-          });
-        await expect(
-          pub(false, [
-            {
-              id: guideID,
-              slug: "guide",
-              title: "Guide",
-              body: "Conflict.",
-              parentSlug: null,
-              sources: ["README.md"],
-            },
-          ]),
-        ).rejects.toBeInstanceOf(WikiGenerationError);
-        expect(
-          await pub(true, [
-            {
-              id: null,
-              slug: "setup",
-              title: "Setup",
-              body: "Install.",
-              parentSlug: null,
-              sources: ["README.md"],
-            },
-          ]),
-        ).toBeTruthy();
-        const [proj] = await db.client<
-          {
-            wikiGenerationState: string | null;
-            wikiLastCommitSha: string | null;
-          }[]
-        >`SELECT wiki_generation_state AS "wikiGenerationState", wiki_last_commit_sha AS "wikiLastCommitSha" FROM kabiro.project WHERE id=${projectId}`;
-        expect([proj?.wikiGenerationState, proj?.wikiLastCommitSha]).toEqual([
-          "succeeded",
-          nextSha,
+        const created2 = await ctl.create(
+          { projectId, title: "Architecture Guide", body: "Second." },
+          userId,
+        );
+        expect([created1.slug, created2.slug]).toEqual([
+          "architecture-guide",
+          "architecture-guide-2",
         ]);
+
+        expect((await ctl.search(projectId, "invoice", userId)).map((r) => r.kind).sort()).toEqual([
+          "document",
+          "page",
+        ]);
+        const before = reads;
+        await ctl.search(projectId, "invoice", userId);
+        expect(reads).toBe(before);
+        await expect(
+          db.db.transaction((tx) =>
+            moveKnowledgePage(tx, userId, {
+              projectId,
+              pageId: root,
+              parentId: child,
+              beforeId: null,
+            }),
+          ),
+        ).rejects.toThrow("cycle");
+        expect(
+          (
+            await db.db.transaction((tx) =>
+              editKnowledgeIn(
+                tx,
+                root,
+                { expectedVersion: 1, title: "Root v2", body: "Human." },
+                userId,
+              ),
+            )
+          ).version,
+        ).toBe(2);
+        await ctl.archive(root, userId);
+        expect(
+          (
+            await db.client`SELECT parent_id AS "parentId", state FROM kabiro.knowledge_page WHERE id=${child}`
+          )[0],
+        ).toEqual({ parentId: null, state: "active" });
 
         let reconciled = 0;
         const done = Promise.withResolvers<void>();
@@ -223,7 +141,7 @@ test(
         await updates.ensure(projectId);
         const payload = JSON.stringify({
           ref: "refs/heads/main",
-          after: nextSha,
+          after: sha("b"),
           repository: { full_name: "owned/wiki", default_branch: "main" },
         });
         const post = (sig: string) =>
@@ -247,31 +165,6 @@ test(
         ).toBe(202);
         await done.promise;
         expect(reconciled).toBeGreaterThanOrEqual(1);
-
-        const { projectId: pAbort, userId: uAbort } = await seedProjectGraph(db.client, {
-          repositoryUrl: "https://forge.invalid/owned/wiki.git",
-          membership: { role: "developer", manageProject: false },
-        });
-        const started = Promise.withResolvers<void>();
-        let aborted = false;
-        const abortCtl = createKnowledgeController(db, reader, async (input) => {
-          started.resolve();
-          await new Promise<void>((_, reject) =>
-            input.signal.addEventListener(
-              "abort",
-              () => {
-                aborted = true;
-                reject(input.signal.reason);
-              },
-              { once: true },
-            ),
-          );
-          return { pages: [] };
-        });
-        expect((await abortCtl.generate(pAbort, uAbort))?.state).toBe("pending");
-        await started.promise;
-        await abortCtl.close();
-        expect(aborted).toBe(true);
       }),
     ),
   60_000,

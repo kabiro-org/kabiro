@@ -159,7 +159,6 @@ test(
           ensureHook: async (pid) => {
             await db.client`UPDATE kabiro.project SET wiki_hook_state = 'ready' WHERE id = ${pid}`;
           },
-          generateWiki: async () => ({ id: uid() }),
           ensurePreview: async () => ({ id: uid() }),
         });
         await readiness.ensureProjectReady(projectID, adminID, false);

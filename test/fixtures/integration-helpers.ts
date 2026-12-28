@@ -609,8 +609,8 @@ export async function seedKnowledgePage(
   } = {},
 ): Promise<string> {
   const id = opts.id ?? uid();
-  await sql`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,state,parent_id,sort_order,icon,current_body,generated_body,version,source_commit_sha,created_by)
-    VALUES(${id},${projectId},${slug},${title},${opts.state ?? "active"},${opts.parentId ?? null},${opts.sortOrder ?? 0},${opts.icon ?? "knowledge"},${body},${opts.generatedBody ?? body},${opts.version ?? 1},${opts.commitSha ?? sha("a")},${createdBy})`;
+  await sql`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,state,parent_id,sort_order,icon,current_body,version,created_by)
+    VALUES(${id},${projectId},${slug},${title},${opts.state ?? "active"},${opts.parentId ?? null},${opts.sortOrder ?? 0},${opts.icon ?? "knowledge"},${body},${opts.version ?? 1},${createdBy})`;
   return id;
 }
 

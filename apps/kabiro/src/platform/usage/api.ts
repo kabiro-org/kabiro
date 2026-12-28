@@ -1,7 +1,6 @@
 export {
   createModelUsage,
   createRecordedOpenCodeUsage,
-  createUsageJournal,
   extractRelayUsage,
   type ModelUsageSink,
   mergeUsageCounters,

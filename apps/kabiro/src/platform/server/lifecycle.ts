@@ -37,8 +37,7 @@ export function startKabiroLifecycle(app: KabiroApplication) {
   const periodic: ReadonlyArray<readonly [string, () => Promise<unknown>, number]> = [
     ["Review media retention is unavailable", () => app.reviewMedia.sweep(), HOUR],
     ["Attachment cleanup is unavailable", () => app.services.attachments.sweep(), HOUR],
-    ["Wiki reconciliation failed", () => app.services.knowledge.reconcile(), HOUR],
-    ["Wiki hook reconciliation failed", () => app.wikiSourceUpdates.repair(), HOUR],
+    ["Repository hook reconciliation failed", () => app.wikiSourceUpdates.repair(), HOUR],
     ["Environment secret store renewal failed", async () => app.environmentSecrets.renew?.(), HOUR],
     [
       "Usage journal retention cleanup failed",
@@ -77,7 +76,6 @@ export function startKabiroLifecycle(app: KabiroApplication) {
         app.buildBrowserController.close(),
         app.services.releases.close(),
         app.services.conversations.shutdown(),
-        app.services.knowledge.close(),
       ]);
       await Promise.all([
         app.idleCompute.close(),

@@ -1,5 +1,4 @@
 import { z } from "zod";
-import type { WikiGenerationProgress } from "#domain/knowledge";
 import type { PlanningKnowledgePageOutline } from "../board/contracts";
 
 const codeReference = z
@@ -22,13 +21,6 @@ export const codeReadResult = codeReadInput.extend({
 
 export type KnowledgePageOutline = PlanningKnowledgePageOutline;
 
-export const knowledgeSaveSchema = z.object({
-  id: z.uuid(),
-  version: z.number().int().positive(),
-  title: z.string(),
-  body: z.string(),
-});
-
 export type RepositoryDocument = {
   path: string;
   title: string;
@@ -42,16 +34,6 @@ export type OpenRepositoryDocument = {
   body: string;
   blobSha: string;
   commitSha: string;
-};
-
-export type WikiFailureCode = "auth-or-model" | "source" | "conflict" | "failed";
-
-export type KnowledgeGeneration = {
-  id: string;
-  state: "pending" | "running" | "succeeded" | "failed";
-  pageCount?: number | undefined;
-  failure?: string | undefined;
-  progress?: WikiGenerationProgress | undefined;
 };
 
 export type KnowledgeSearchResult = {

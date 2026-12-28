@@ -37,7 +37,6 @@ const TASK_LABELS: Record<SetupTask, TranslationKey> = {
   "preview-secrets": "settingsCore.setupTaskPreviewSecrets",
   protection: "settingsCore.setupTaskProtection",
   hook: "settingsCore.setupTaskHook",
-  wiki: "settingsCore.setupTaskWiki",
   "main-preview": "settingsCore.setupTaskMainPreview",
 };
 const STATE_LABELS: Record<SetupTaskView["state"], TranslationKey> = {
