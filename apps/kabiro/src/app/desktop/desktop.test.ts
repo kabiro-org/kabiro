@@ -20,7 +20,6 @@ import {
   defaultStageSlot,
   desktopSpaceLabel,
   isRunningProjectChange,
-  resolvePersonalDraftOpen,
   resolveSmartFollowTarget,
   selectOpenTicketPills,
   sidebarDefaultRatio,
@@ -221,15 +220,6 @@ describe("desktop state", () => {
       sidebarDefaultRatio("ide", false),
     ]).toEqual([32, 36, 58, 34]);
 
-    expect(
-      resolvePersonalDraftOpen({
-        projectID: "p1",
-        userID: "u1",
-        primaryStorageKey: "ticket-draft:u1:p1",
-        retained: { id: "d1", title: "Draft", description: "WIP" },
-        proposed: { id: "d2", title: "New", description: "Spec" },
-      }),
-    ).toMatchObject({ keepPrimaryIntact: true, tabID: "ticket-draft:p1:d2" });
     expect(desktopSpaceLabel("ticket", { ticketRef: "TCK-1234" })).toBe("TCK-1234");
     expect(
       selectOpenTicketPills({

@@ -11,7 +11,6 @@ import { createChatCommands, type OrchestratorOpenViewHint } from "./conversatio
 import { createRuntimeNavigation } from "./desktop-runtime-panes";
 import {
   type ChatTarget,
-  resolvePersonalDraftOpen,
   resolveSmartFollowTarget,
   selectedSessionId,
 } from "./desktop-space-state";
@@ -261,22 +260,14 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
     openTicketDraft(proposed?: PersonalTicketDraft, stage?: "inbox" | "ready") {
       const projectID = c.selectedProjectID();
       if (!projectID) return;
-      const primaryTabID = `ticket-draft:${projectID}`;
-      const retained =
-        c.personalDrafts.get(primaryTabID) ?? readPersonalTicketDraft(personalDraftKey());
-      const resolved = resolvePersonalDraftOpen({
-        projectID,
-        userID: c.userID,
-        primaryStorageKey: personalDraftKey(),
-        retained,
-        proposed,
-        stage,
-      });
-      if (resolved.keepPrimaryIntact) c.personalDrafts.set(primaryTabID, retained);
-      c.personalDrafts.set(resolved.tabID, resolved.draft);
+      const tabID = `ticket-draft:${projectID}`;
+      const base =
+        proposed ?? c.personalDrafts.get(tabID) ?? readPersonalTicketDraft(personalDraftKey());
+      const draft = stage ? { ...base, stage } : base;
+      c.personalDrafts.set(tabID, draft);
       if (proposed || stage)
-        tryStorage(() => localStorage.setItem(resolved.storageKey, JSON.stringify(resolved.draft)));
-      void nav.openDraft(resolved.tabID, resolved.draft.title || t("common.newTicket"));
+        tryStorage(() => localStorage.setItem(personalDraftKey(), JSON.stringify(draft)));
+      void nav.openDraft(tabID, draft.title || t("common.newTicket"));
     },
     async publishTicketDraft(
       draft: PersonalTicketDraft,

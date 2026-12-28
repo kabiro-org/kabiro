@@ -1,5 +1,6 @@
 import {
   type Accessor,
+  action,
   createContext,
   createDeferred,
   createMemo,
@@ -12,7 +13,7 @@ import {
   untrack,
   useContext,
 } from "solid-js";
-import { createChangeEffect, shallowEqual } from "../../shared/change-effect";
+import { shallowEqual } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
 
 export const SYSTEM_SCOPE_PROJECT_ID = "00000000-0000-0000-0000-000000000000";
@@ -53,11 +54,7 @@ type Observer = {
 };
 
 export type KabiroReadsContextValue = {
-  subscribe(
-    source: Accessor<ReadSource>,
-    onInvalidate: () => void,
-    options?: { shouldRefresh?: () => boolean },
-  ): () => void;
+  subscribe(source: Accessor<ReadSource>, onInvalidate: () => void): () => void;
   retry(): void;
   connection: Accessor<ReadConnectionState>;
   online: Accessor<boolean>;
@@ -250,10 +247,10 @@ export function createKabiroReadsContext(
   });
 
   return {
-    subscribe(source, onInvalidate, opts) {
+    subscribe(source, onInvalidate) {
       let dirty = false;
       const fire = () => {
-        if (needsAuth || (opts?.shouldRefresh && !opts.shouldRefresh())) return;
+        if (needsAuth) return;
         if (typeof document !== "undefined" && document.hidden) {
           dirty = true;
           return;
@@ -301,7 +298,6 @@ export type AsyncReadOptions<T, Scope = string> = {
   onSuccess?: (value: T, scope: Scope) => void;
   onError?: (cause: unknown, scope: Scope) => void;
   initialData?: (scope: Scope) => T | undefined;
-  shouldRefresh?: () => boolean;
   noAbortOnInvalidate?: boolean;
 };
 
@@ -314,12 +310,27 @@ export type AsyncRead<T> = {
   optimistic: (next: T | undefined) => void;
 };
 
+export const runOptimistic = <T, R>(
+  cell: Pick<AsyncRead<T>, "data" | "mutate" | "optimistic">,
+  preview: (cur: T) => T | undefined,
+  run: () => Promise<R>,
+  reconcile: (cur: T, result: R) => T,
+): Promise<R> =>
+  action(async function* () {
+    const cur = untrack(cell.data);
+    const next = cur !== undefined ? preview(cur) : undefined;
+    if (next !== undefined) cell.optimistic(next);
+    const result = await run();
+    yield;
+    const latest = untrack(cell.data);
+    if (latest !== undefined) cell.mutate(reconcile(latest, result));
+    return result;
+  })();
+
 type ReadSnap<T, Scope> = {
   readonly scope: Scope | undefined;
   readonly value: T | undefined;
   readonly error: string;
-  readonly seq?: number;
-  readonly cause?: unknown;
 };
 
 const isUnauth = (cause: unknown): boolean => {
@@ -333,7 +344,7 @@ export function createAsyncRead<T, Scope = string>(
   const owner = useKabiroReadStatus();
   const stableScope = createMemo(options.scope, { equals: shallowEqual });
   const isNeedsAuth = createMemo(() => owner?.connection().name === "needs-auth");
-  let [disposed, targetEpoch, fetchSeq, handledSeq, initialConsumed] = [false, 0, 0, 0, false];
+  let [disposed, targetEpoch, initialConsumed] = [false, 0, false];
   onCleanup(() => {
     disposed = true;
   });
@@ -348,22 +359,26 @@ export function createAsyncRead<T, Scope = string>(
     initTarget.scope !== undefined && options.initialData
       ? untrack(() => options.initialData?.(initTarget.scope as Scope))
       : undefined;
-  if (initValue !== undefined) initialConsumed = true;
+  if (initValue !== undefined) {
+    initialConsumed = true;
+    if (options.onSuccess)
+      queueMicrotask(() => !disposed && options.onSuccess?.(initValue, initTarget.scope as Scope));
+  }
   let skipInit = initValue !== undefined;
   const initSnap: ReadSnap<T, Scope> =
-    initValue !== undefined
-      ? { scope: initTarget.scope, value: initValue, error: "", seq: ++fetchSeq }
-      : empty;
+    initValue !== undefined ? { scope: initTarget.scope, value: initValue, error: "" } : empty;
   const [override, setOverride] = createSignal<{ epoch: number; value: T | undefined }>();
 
   const errSnap = (target: Scope, prev: ReadSnap<T, Scope>, cause: unknown): ReadSnap<T, Scope> => {
+    if (isUnauth(cause)) owner?.markNeedsAuth();
+    options.onError?.(cause, target);
     const keep = !isUnauth(cause) && prev.scope !== undefined && shallowEqual(prev.scope, target);
     const error = options.formatError
       ? options.formatError(cause)
       : cause instanceof Error
         ? plainErrorMessage(cause.message)
         : options.fallbackError;
-    return { scope: target, value: keep ? prev.value : undefined, error, seq: ++fetchSeq, cause };
+    return { scope: target, value: keep ? prev.value : undefined, error };
   };
 
   let inFlightCount = 0;
@@ -399,8 +414,11 @@ export function createAsyncRead<T, Scope = string>(
       if (!initialConsumed && options.initialData) {
         const seeded = untrack(() => options.initialData?.(target));
         initialConsumed = true;
-        if (seeded !== undefined)
-          return { scope: target, value: seeded, error: "", seq: ++fetchSeq };
+        if (seeded !== undefined) {
+          if (options.onSuccess)
+            queueMicrotask(() => !disposed && options.onSuccess?.(seeded, target));
+          return { scope: target, value: seeded, error: "" };
+        }
       }
 
       const controller = new AbortController();
@@ -416,28 +434,17 @@ export function createAsyncRead<T, Scope = string>(
       return work.then(
         (value): ReadSnap<T, Scope> => {
           finishInFlight();
-          return controller.signal.aborted
-            ? prev
-            : { scope: target, value, error: "", seq: ++fetchSeq };
+          if (controller.signal.aborted || disposed) return prev;
+          options.onSuccess?.(value, target);
+          return { scope: target, value, error: "" };
         },
         (cause): ReadSnap<T, Scope> => {
           finishInFlight();
-          return controller.signal.aborted ? prev : errSnap(target, prev, cause);
+          return controller.signal.aborted || disposed ? prev : errSnap(target, prev, cause);
         },
       );
     },
     { loadingValue: initSnap },
-  );
-
-  createChangeEffect(
-    () => resource(),
-    (snap) => {
-      if (!snap.seq || snap.seq === handledSeq || snap.scope === undefined) return;
-      handledSeq = snap.seq;
-      if (!snap.error) return void options.onSuccess?.(snap.value as T, snap.scope);
-      if (isUnauth(snap.cause)) owner?.markNeedsAuth();
-      options.onError?.(snap.cause, snap.scope);
-    },
   );
 
   let coalesceTimer: ReturnType<typeof setTimeout> | undefined;
@@ -456,7 +463,6 @@ export function createAsyncRead<T, Scope = string>(
           triggerSseRefresh();
         }, 80);
       },
-      options.shouldRefresh ? { shouldRefresh: options.shouldRefresh } : undefined,
     );
   }
 

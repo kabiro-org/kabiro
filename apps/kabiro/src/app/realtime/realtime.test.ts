@@ -131,10 +131,9 @@ describe("SSE invalidation hub & routing", () => {
   });
 });
 
-describe("planning optimistic helpers & Solid 2.0 createAsyncRead lifecycle", () => {
+describe("optimistic helper & Solid 2.0 createAsyncRead lifecycle", () => {
   test("optimistic rollback, createAsyncRead initialData/scope abort/401, and keyed projection", async () => {
     const readsPath = new URL("./reads.ts", import.meta.url).pathname;
-    const pqPath = new URL("./planning-queries.ts", import.meta.url).pathname;
     const errPath = new URL("../../shared/command-error.ts", import.meta.url).pathname;
     const child = Bun.spawn(
       [
@@ -146,19 +145,13 @@ describe("planning optimistic helpers & Solid 2.0 createAsyncRead lifecycle", ()
         `import assert from "node:assert/strict";
 import { createOptimistic, createRenderEffect, createRoot, createSignal, flush, untrack } from "solid-js";
 import { CommandError } from ${JSON.stringify(errPath)};
-import { optimisticMoveTicket, optimisticSetProjectBackground } from ${JSON.stringify(pqPath)};
-import { createAsyncRead, createKabiroReadsContext, createKeyedListProjection, KabiroReads } from ${JSON.stringify(readsPath)};
+import { createAsyncRead, createKabiroReadsContext, createKeyedListProjection, KabiroReads, runOptimistic } from ${JSON.stringify(readsPath)};
 globalThis.document = { hidden: false, addEventListener() {}, removeEventListener() {} };
 globalThis.window = { addEventListener() {}, removeEventListener() {} };
 const mkCell = (init) => { let c; const dispose = createRoot((e) => { const [r, sr] = createSignal(init); const [d, so] = createOptimistic(() => r()); c = { data: d, mutate: (v) => sr(() => v), optimistic: (v) => so(() => v) }; return e; }); return { ...c, dispose }; };
-const [U, P, T1, T2] = ["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","11111111-1111-4111-8111-111111111111","33333333-3333-4333-8333-333333333333","44444444-4444-4444-8444-444444444444"];
-const tk = (id, state) => ({ id, projectId: P, title: "T", description: "", state, version: 1, createdBy: U, createdAt: 1, updatedAt: 1, epicId: null, trashedAt: null, responsibleUserId: null, requirementApprovedAt: null });
-const pCell = mkCell({ projects: [{ id: P, slug: "c", name: "C", repositoryUrl: "https://f/o/c.git", defaultBranch: "main", actorTemplatePath: ".kabiro/actor-template.json", createdAt: 1, updatedAt: 1, desktopBackgroundKey: "seaport-at-sunrise" }], memberships: [] });
-await assert.rejects(optimisticSetProjectBackground(pCell, { projectId: P, desktopBackgroundKey: "the-harvesters" }, async () => { await Bun.sleep(0); assert.equal(untrack(pCell.data)?.projects[0]?.desktopBackgroundKey, "the-harvesters"); throw new CommandError("conflict", "Save rejected"); }), /Save rejected/);
-await Bun.sleep(0); flush(); assert.equal(untrack(pCell.data)?.projects[0]?.desktopBackgroundKey, "seaport-at-sunrise"); pCell.dispose();
-const bCell = mkCell({ activeTickets: [tk(T1, "inbox"), tk(T2, "ready")], historyTickets: [], prerequisiteTickets: [], epics: [], dependencies: [] });
-await assert.rejects(optimisticMoveTicket(bCell, { projectId: P, ticketId: T1, state: "ready" }, async () => { await Bun.sleep(0); assert.equal(untrack(bCell.data)?.activeTickets[0]?.state, "ready"); throw new CommandError("conflict", "Conflict"); }), /Conflict/);
-await Bun.sleep(0); flush(); assert.equal(untrack(bCell.data)?.activeTickets[0]?.state, "inbox"); bCell.dispose();
+const pCell = mkCell({ bg: "seaport-at-sunrise" });
+await assert.rejects(runOptimistic(pCell, (c) => ({ bg: "the-harvesters" }), async () => { await Bun.sleep(0); assert.equal(untrack(pCell.data)?.bg, "the-harvesters"); throw new CommandError("conflict", "Save rejected"); }, (_c, r) => r), /Save rejected/);
+await Bun.sleep(0); flush(); assert.equal(untrack(pCell.data)?.bg, "seaport-at-sunrise"); pCell.dispose();
 const gates = new Map(), sigs = []; let calls = 0, mode = "gate", q, setScope, proj, setRows;
 const dispose = createRoot((end) => {
   const provided = KabiroReads({ value: createKabiroReadsContext({ userId: () => "u1" }), get children() {

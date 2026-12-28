@@ -256,7 +256,7 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
           </div>
 
           <section
-            class={`workspace-window workspace-window-${space() === "board" ? "minimized" : space()} ${stageOrder("document")} [&[hidden]]:hidden`}
+            class={`workspace-window workspace-window-${space()} ${stageOrder("document")} [&[hidden]]:hidden`}
             aria-label={documentTitle()}
             hidden={!stageVisible("document")}
             inert={!stageVisible("document")}

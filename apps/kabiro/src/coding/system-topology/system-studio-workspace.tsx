@@ -124,7 +124,6 @@ export function SystemStudioWorkspace(props: {
       scope: "system",
       resourceId: projectID,
     }),
-    shouldRefresh: () => Boolean(queryScope()),
     fetch: ({ projectID, includeRepo }, signal) =>
       rpc.getProjectSystemTopology({ projectId: projectID, options: { includeRepo } }, signal),
     fallbackError: t("desktop.systemEmpty"),

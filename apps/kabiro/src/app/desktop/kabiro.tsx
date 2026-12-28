@@ -22,9 +22,7 @@ import { createSettingsAction } from "../../shared/settings-action";
 import type { Bootstrap, BootstrapAttachmentLimits } from "../bootstrap/contracts";
 import { t } from "../i18n/client";
 import { isUuid, type KabiroRouteView } from "../navigation/params";
-import { optimisticSetProjectBackground } from "../realtime/planning-queries";
-import { KabiroReadProvider } from "../realtime/read-provider";
-import { createAsyncRead } from "../realtime/reads";
+import { createAsyncRead, runOptimistic } from "../realtime/reads";
 import { notify } from "../ui/toast";
 import { createAssistantPresentation } from "./assistant-presentation";
 import { createComposerQueueStore } from "./companion-context";
@@ -283,7 +281,20 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     chatTarget: () => store.chatTarget,
     canManageProject: permissions.canManageProject,
     saveDesktopBackground: (projectId, desktopBackgroundKey) =>
-      optimisticSetProjectBackground(planning.projectsQuery, { projectId, desktopBackgroundKey }),
+      runOptimistic(
+        planning.projectsQuery,
+        (prev) => ({
+          ...prev,
+          projects: prev.projects.map((p) =>
+            p.id === projectId ? { ...p, desktopBackgroundKey } : p,
+          ),
+        }),
+        () => rpc.setProjectBackground({ projectId, desktopBackgroundKey }),
+        (cur, updated) => ({
+          ...cur,
+          projects: cur.projects.map((p) => (p.id === updated.id ? updated : p)),
+        }),
+      ),
     setError,
     onPersistDesktopState(pid, chatOpen, activeThreadTicketId) {
       if (!disposed && !hydrating && hydratedPID === pid)
@@ -737,19 +748,17 @@ function buildDesktopContext(
 export type DesktopContext = ReturnType<typeof buildDesktopContext>;
 
 export const AuthenticatedKabiro = (props: Bootstrap & { session: Session }) => (
-  <KabiroReadProvider userId={props.session.user.id}>
-    <DesktopShellContext
-      value={buildDesktopContext({
-        session: props.session,
-        identity: props.identity,
-        modelRelayConfigured: props.modelRelayConfigured,
-        forgeOrigins: props.forgeOrigins,
-        attachmentLimits: props.attachmentLimits,
-        initialProjects: props.initialProjects,
-        initialBoard: props.initialBoard,
-      })}
-    >
-      <KabiroDesktopShell attachmentLimits={props.attachmentLimits} />
-    </DesktopShellContext>
-  </KabiroReadProvider>
+  <DesktopShellContext
+    value={buildDesktopContext({
+      session: props.session,
+      identity: props.identity,
+      modelRelayConfigured: props.modelRelayConfigured,
+      forgeOrigins: props.forgeOrigins,
+      attachmentLimits: props.attachmentLimits,
+      initialProjects: props.initialProjects,
+      initialBoard: props.initialBoard,
+    })}
+  >
+    <KabiroDesktopShell attachmentLimits={props.attachmentLimits} />
+  </DesktopShellContext>
 );

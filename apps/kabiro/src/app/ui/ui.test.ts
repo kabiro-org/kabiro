@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { type InboxToastCandidate, selectNewInboxNotifications } from "./client";
-import { type IconName, type IconWeight, iconSvgMarkup } from "./icon-glyphs";
+import { type IconName, iconPaths } from "./icon-glyphs";
 
 const item = (
   id: string,
@@ -50,18 +50,16 @@ describe("UI notifications and icons", () => {
   });
 
   test.each([
-    ["agent", "regular", false],
-    ["agent-panel", "duotone", true],
-    ["system", "duotone", true],
-    ["ticket", "duotone", true],
-    ["check", "regular", false],
-    ["check", "duotone", false],
-    ["chevron-right", "regular", false],
-    ["alert-circle", "regular", false],
-  ] as const)("iconSvgMarkup renders %s (%s)", (name: IconName, weight: IconWeight, duotone) => {
-    const svg = iconSvgMarkup(name, weight);
-    expect(svg).toContain('viewBox="0 0 256 256"');
-    expect(svg).not.toContain('d=""');
-    expect(svg.includes('opacity="0.2"')).toBe(duotone);
+    ["agent", false],
+    ["agent-panel", true],
+    ["system", true],
+    ["ticket", true],
+    ["check", false],
+    ["chevron-right", false],
+    ["alert-circle", false],
+  ] as const)("iconPaths provides non-empty path for %s", (name: IconName, hasFill) => {
+    const [regular, fill] = iconPaths(name);
+    expect(regular.length).toBeGreaterThan(0);
+    expect(Boolean(fill)).toBe(hasFill);
   });
 });

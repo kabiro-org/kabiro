@@ -5,7 +5,7 @@ import type { RuntimeAttempt } from "../../coding/runtime/contracts";
 import { deriveWorkspaceID } from "../../coding/workspace/client";
 import type { ActivityNavigationRequest } from "../../coding/workspace/ide-messages";
 import { type ProjectSummary, ticketReference } from "../../planning/projects/contracts";
-import type { PersonalTicketDraft, Ticket, TicketDetail } from "../../planning/tickets/contracts";
+import type { Ticket, TicketDetail } from "../../planning/tickets/contracts";
 import type { Session } from "../../platform/access/contracts";
 import type { Bootstrap } from "../bootstrap/contracts";
 import { type TranslationKey, t } from "../i18n/client";
@@ -186,34 +186,6 @@ export function resolveSmartFollowTarget(input: {
     (desired.kind !== "coding" ||
       desired.workspaceID === (cur as { workspaceID?: string }).workspaceID);
   return desired && !same ? desired : undefined;
-}
-
-export function resolvePersonalDraftOpen(input: {
-  readonly projectID: string;
-  readonly userID: string;
-  readonly primaryStorageKey: string;
-  readonly retained: PersonalTicketDraft;
-  readonly proposed?: PersonalTicketDraft | undefined;
-  readonly stage?: "inbox" | "ready" | undefined;
-}) {
-  const primaryTabID = `ticket-draft:${input.projectID}`;
-  const keepPrimaryIntact = Boolean(
-    input.proposed &&
-      (input.retained.title.trim() || input.retained.description.trim()) &&
-      input.retained.id !== input.proposed.id,
-  );
-  const tabID =
-    keepPrimaryIntact && input.proposed ? `${primaryTabID}:${input.proposed.id}` : primaryTabID;
-  const base = input.proposed ?? input.retained;
-  return {
-    primaryTabID,
-    tabID,
-    storageKey: keepPrimaryIntact
-      ? tabID.replace(/^ticket-draft:/, `ticket-draft:${input.userID}:`)
-      : input.primaryStorageKey,
-    draft: input.stage ? { ...base, stage: input.stage } : base,
-    keepPrimaryIntact,
-  };
 }
 
 export async function resolveLocalConnectContext(input: {

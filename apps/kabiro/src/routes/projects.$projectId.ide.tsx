@@ -1,7 +1,6 @@
 import { createFileRoute, useLoaderData } from "@tanstack/solid-router";
 import { Show } from "solid-js";
 import { ideSearchSchema, isUuid } from "../app/navigation/params";
-import { KabiroReadProvider } from "../app/realtime/read-provider";
 import { definePanel } from "../app/ui/feedback";
 import { UnavailableRouteView } from "./$";
 
@@ -29,15 +28,13 @@ function StandaloneIdeRouteView() {
                 ),
               );
             return (
-              <KabiroReadProvider userId={auth().session?.user.id}>
-                <StandaloneIDEShell
-                  projectID={pid()}
-                  project={auth().initialProjects?.projects.find((p) => p.id === pid())}
-                  initialWorkspaceID={search().workspace}
-                  initialFile={search().file}
-                  allowed={allowed()}
-                />
-              </KabiroReadProvider>
+              <StandaloneIDEShell
+                projectID={pid()}
+                project={auth().initialProjects?.projects.find((p) => p.id === pid())}
+                initialWorkspaceID={search().workspace}
+                initialFile={search().file}
+                allowed={allowed()}
+              />
             );
           }}
         </Show>

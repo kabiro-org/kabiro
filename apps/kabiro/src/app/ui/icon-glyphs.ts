@@ -167,9 +167,3 @@ export const iconPaths = (name: IconName): readonly [string, string?] => {
   const g: IconGlyph = ICONS[name];
   return typeof g === "string" ? [g] : g;
 };
-
-export function iconSvgMarkup(name: IconName, weight: IconWeight = "regular"): string {
-  const [regular, fillPath] = iconPaths(name);
-  const fill = weight === "duotone" && fillPath ? `<path d="${fillPath}" opacity="0.2"/>` : "";
-  return `<svg viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">${fill}<path d="${regular}"/></svg>`;
-}

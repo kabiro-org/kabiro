@@ -14,6 +14,7 @@ import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorFor } from "../../shared/command-error";
 import { attachSystemLocaleListener, t } from "../i18n/client";
 import { parseProjectIDFromPath } from "../navigation/params";
+import { KabiroReadProvider } from "../realtime/read-provider";
 import { Button } from "../ui/button";
 import { signOutSession } from "../ui/client";
 import { definePanel, tryChunkReload } from "../ui/feedback";
@@ -164,10 +165,15 @@ export function Kabiro() {
               background={defaultDesktopBackgroundKey}
             />
           </Match>
-          <Match when={authenticated() && isStandaloneIde()}>
-            <Outlet />
+          <Match when={authenticated()}>
+            {(value) => (
+              <KabiroReadProvider userId={value().session.user.id}>
+                <Show when={isStandaloneIde()} fallback={<AuthenticatedKabiro {...value()} />}>
+                  <Outlet />
+                </Show>
+              </KabiroReadProvider>
+            )}
           </Match>
-          <Match when={authenticated()}>{(value) => <AuthenticatedKabiro {...value()} />}</Match>
         </Switch>
       </Loading>
     </Errored>

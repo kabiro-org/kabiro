@@ -12,7 +12,7 @@ import { isActiveTurnState } from "../../planning/tickets/client";
 import { rpc } from "../../platform/rpc/client";
 import { plainErrorMessage } from "../../shared/command-error";
 import { resolvedLocale, type TranslationKey, t } from "../i18n/client";
-import { optimisticMoveTicket } from "../realtime/planning-queries";
+import { runOptimistic } from "../realtime/reads";
 import { playNotificationSound } from "../ui/notification-sound";
 import type { createAssistantPresentation } from "./assistant-presentation";
 import { normalizeContextItems, resolvePassiveContextItem } from "./companion-context";
@@ -677,11 +677,35 @@ export function createChatCommands(deps: {
         if (current && current.ticket.state !== "ready" && !presentation.threadChange()) {
           const moved = await c.mutate(
             async () => {
-              await optimisticMoveTicket(c.planning.boardQuery, {
+              const args = {
                 projectId: current.ticket.projectId,
                 ticketId: current.ticket.id,
-                state: "ready",
+                state: "ready" as const,
+              };
+              const applyMove = (
+                b: NonNullable<ReturnType<typeof c.planning.boardQuery.data>>,
+                tk: (typeof b.activeTickets)[number],
+              ) => ({
+                ...b,
+                activeTickets: b.activeTickets.some((x) => x.id === tk.id)
+                  ? b.activeTickets.map((x) => (x.id === tk.id ? tk : x))
+                  : [tk, ...b.activeTickets],
+                historyTickets: b.historyTickets.filter((x) => x.id !== tk.id),
+                prerequisiteTickets: b.prerequisiteTickets.map((x) => (x.id === tk.id ? tk : x)),
               });
+              await runOptimistic(
+                c.planning.boardQuery,
+                (before) => {
+                  const found =
+                    before.activeTickets.find((x) => x.id === args.ticketId) ??
+                    before.historyTickets.find((x) => x.id === args.ticketId);
+                  return found
+                    ? applyMove(before, { ...found, state: args.state, updatedAt: Date.now() })
+                    : undefined;
+                },
+                () => rpc.movePlanningTicket(args),
+                applyMove,
+              );
               await reads.refreshTicketDetail(current.ticket.id);
             },
             () => c.selectedProjectID() === current.ticket.projectId,
