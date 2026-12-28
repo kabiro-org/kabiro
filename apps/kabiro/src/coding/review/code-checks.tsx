@@ -34,23 +34,26 @@ const BTN =
   "inline-flex cursor-pointer items-center gap-1.5 rounded-pill border-0 bg-transparent px-2 py-0.5 text-xs font-medium hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)]";
 const LIST = "m-0 grid list-none divide-y divide-line-subtle/60 p-0";
 
-const ExtLink = (p: { href?: string | undefined; label: string }) =>
-  p.href && (
-    <a
-      class="px-2 font-mono text-[11px] text-ink-muted no-underline hover:text-ink"
-      href={p.href}
-      target="_blank"
-      rel="noopener noreferrer"
-    >
-      {p.label} ↗
-    </a>
-  );
+const ExtLink = (p: { href?: string | undefined; label: string }) => (
+  <Show when={p.href}>
+    {(href) => (
+      <a
+        class="px-2 font-mono text-[11px] text-ink-muted no-underline hover:text-ink"
+        href={href()}
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        {p.label} ↗
+      </a>
+    )}
+  </Show>
+);
 
 const StatusGlyph = (p: { status: string }) => {
-  const [glyph, cls] = (MARK[p.status] ?? "○ text-ink-muted").split(" ");
+  const parts = () => (MARK[p.status] ?? "○ text-ink-muted").split(" ");
   return (
-    <span class={`font-mono text-[11px] font-semibold ${cls}`} aria-hidden="true">
-      {glyph}
+    <span class={`font-mono text-[11px] font-semibold ${parts()[1]}`} aria-hidden="true">
+      {parts()[0]}
     </span>
   );
 };
@@ -415,7 +418,12 @@ export function CodeChecksPanel(props: {
           </Button>
         </header>
         <div class="min-h-0 flex-1 overflow-y-auto px-3.5 py-3">
-          <ChecksBody tab={props.tab ?? "ci"} delivery={props.delivery} criteria={props.criteria} />
+          <ChecksBody
+            tab={props.tab ?? "ci"}
+            delivery={props.delivery}
+            criteria={props.criteria}
+            canDevelop={props.canDevelop}
+          />
         </div>
       </aside>
     </Show>

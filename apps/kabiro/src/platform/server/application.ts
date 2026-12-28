@@ -139,9 +139,10 @@ async function createKabiroCore() {
 
   const runtimeAccess = createRuntimeAccess(database, (m) => runtimeHub.revokeAccess(m));
   const kabiroAuth = createKabiroAuth(database, undefined, {
-    onSessionsInvalidated: () => {
-      runtimeAccess.revokeAll();
-      runtimeHub.revokeSession();
+    onSessionsInvalidated: (uid) => {
+      if (!uid) return;
+      runtimeAccess.revokeUser(uid);
+      runtimeHub.revokeSession({ userID: uid });
     },
   });
   await kabiroAuth.bootstrap();

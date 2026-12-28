@@ -901,7 +901,9 @@ export function createAgentController(
       if (closed || !pendingIntents.size) return false;
       const targets = options?.changeID
         ? [activeRuns.byChange(options.changeID)].filter((r): r is ActiveRun => Boolean(r))
-        : activeRuns.all();
+        : options?.attemptID
+          ? activeRuns.all().filter((r) => r.attemptId === options.attemptID)
+          : activeRuns.all();
       let launched = false;
       for (const run of targets) {
         const intent = pendingIntents.get(run.id);

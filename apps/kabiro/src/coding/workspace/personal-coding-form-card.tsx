@@ -16,6 +16,22 @@ const LINK_BTN =
 const DANGER_LINK =
   "cursor-pointer border-0 bg-transparent p-0 font-sans text-[10.5px] text-ink-faint hover:text-danger disabled:opacity-45";
 
+function parseScalarField(type: PersonalCodingFormField["type"], raw: unknown) {
+  const trimmed = typeof raw === "string" ? raw.trim() : "";
+  if (!trimmed) return undefined;
+  if (type === "boolean")
+    return trimmed === "true" || trimmed === "yes"
+      ? true
+      : trimmed === "false" || trimmed === "no"
+        ? false
+        : undefined;
+  if (type === "number" || type === "integer") {
+    const n = Number(trimmed);
+    return Number.isFinite(n) && (type === "number" || Number.isInteger(n)) ? n : undefined;
+  }
+  return trimmed;
+}
+
 function initFormValues(fields: readonly PersonalCodingFormField[]) {
   const [values, custom]: [Record<string, string | string[]>, Record<string, string>] = [{}, {}];
   for (const f of fields) {
@@ -25,7 +41,12 @@ function initFormValues(fields: readonly PersonalCodingFormField[]) {
       values[f.key] = optSet.size ? defaults.filter((d) => optSet.has(d)) : [];
       custom[f.key] = (optSet.size ? defaults.filter((d) => !optSet.has(d)) : defaults).join(", ");
     } else {
-      values[f.key] = typeof f.default === "string" ? f.default : "";
+      values[f.key] =
+        typeof f.default === "string"
+          ? f.default
+          : typeof f.default === "boolean" || typeof f.default === "number"
+            ? String(f.default)
+            : "";
     }
   }
   return { values, custom };
@@ -59,8 +80,7 @@ export function PersonalCodingFormCard(props: {
       const list = [...new Set([...checked, ...extra])];
       return list.length ? list : undefined;
     }
-    const v = formState.values[f.key];
-    return (typeof v === "string" ? v.trim() : "") || undefined;
+    return parseScalarField(f.type, formState.values[f.key]);
   };
   const valid = () => props.form.fields.every((f) => !f.required || valOf(f) !== undefined);
   let formEl: HTMLFormElement | undefined;

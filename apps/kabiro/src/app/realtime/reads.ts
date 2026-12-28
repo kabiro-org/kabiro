@@ -366,11 +366,11 @@ export function createAsyncRead<T, Scope = string>(
     return { scope: target, value: keep ? prev.value : undefined, error, seq: ++fetchSeq, cause };
   };
 
-  let inFlight = false;
+  let inFlightCount = 0;
   let refreshQueued = false;
   const triggerSseRefresh = () => {
     if (disposed || untrack(targetState).scope === undefined) return;
-    if (options.noAbortOnInvalidate && inFlight) {
+    if (options.noAbortOnInvalidate && inFlightCount > 0) {
       refreshQueued = true;
       return;
     }
@@ -378,8 +378,9 @@ export function createAsyncRead<T, Scope = string>(
     setOverride(undefined);
     void refresh(resource);
   };
-  const flushQueued = () => {
-    if (!refreshQueued || disposed) return;
+  const finishInFlight = () => {
+    inFlightCount = Math.max(0, inFlightCount - 1);
+    if (inFlightCount > 0 || !refreshQueued || disposed) return;
     refreshQueued = false;
     queueMicrotask(triggerSseRefresh);
   };
@@ -404,25 +405,23 @@ export function createAsyncRead<T, Scope = string>(
 
       const controller = new AbortController();
       onCleanup(() => controller.abort());
-      inFlight = true;
+      inFlightCount += 1;
       let work: Promise<T>;
       try {
         work = untrack(() => options.fetch(target, controller.signal));
       } catch (cause) {
-        inFlight = false;
+        finishInFlight();
         return errSnap(target, prev, cause);
       }
       return work.then(
         (value): ReadSnap<T, Scope> => {
-          inFlight = false;
-          flushQueued();
+          finishInFlight();
           return controller.signal.aborted
             ? prev
             : { scope: target, value, error: "", seq: ++fetchSeq };
         },
         (cause): ReadSnap<T, Scope> => {
-          inFlight = false;
-          flushQueued();
+          finishInFlight();
           return controller.signal.aborted ? prev : errSnap(target, prev, cause);
         },
       );

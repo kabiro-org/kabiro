@@ -1,5 +1,5 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { and, asc, count, desc, eq, inArray, sql as query } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql as query } from "drizzle-orm";
 import type { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
@@ -24,38 +24,11 @@ const monitoringScopes = (
   scopes: readonly ("inbox" | "system" | "inputs")[] = ["inbox", "system", "inputs"],
 ) => scopes.map((scope) => ({ projectId, scope }));
 
-function selectUpsertBatch(
-  grouped: Map<string, { signal: MonitoringSignal; occurrences: number }>,
-  existing: Set<string>,
-  storedStart: number,
-  throwOnQueueFull: boolean,
-) {
-  let [stored, duplicates] = [storedStart, 0];
-  const toUpsert: Array<{ signal: MonitoringSignal; occurrences: number }> = [];
-  for (const [fp, entry] of grouped) {
-    if (existing.has(fp)) {
-      duplicates += entry.occurrences;
-      toUpsert.push(entry);
-    } else if (stored < 50) {
-      stored++;
-      duplicates += entry.occurrences - 1;
-      toUpsert.push(entry);
-    } else if (throwOnQueueFull) {
-      throw new CommandError(
-        "conflict",
-        "This Input has 50 stored signals. Clear or rotate before sending more",
-      );
-    }
-  }
-  return { toUpsert, duplicates };
-}
-
 async function ingestSignals(
   db: DbExecutor,
   projectId: string,
   hookId: string,
   signals: readonly MonitoringSignal[],
-  throwOnQueueFull: boolean,
 ) {
   const active = signals.filter((s) => !s.ignored);
   const ignored = signals.length - active.length;
@@ -66,29 +39,26 @@ async function ingestSignals(
     if (cur) cur.occurrences += 1;
     else grouped.set(signal.fingerprint, { signal, occurrences: 1 });
   }
-  const [existingRows, [q]] = await Promise.all([
-    db
-      .select({ fingerprint: monitoringIncident.fingerprint })
-      .from(monitoringIncident)
-      .where(
-        and(
-          eq(monitoringIncident.hookId, hookId),
-          inArray(monitoringIncident.fingerprint, [...grouped.keys()]),
-        ),
+  const existingRows = await db
+    .select({ fingerprint: monitoringIncident.fingerprint })
+    .from(monitoringIncident)
+    .where(
+      and(
+        eq(monitoringIncident.hookId, hookId),
+        inArray(monitoringIncident.fingerprint, [...grouped.keys()]),
       ),
-    db
-      .select({ count: count() })
-      .from(monitoringIncident)
-      .where(eq(monitoringIncident.hookId, hookId)),
-  ]);
+    );
   const existing = new Set(existingRows.map((r) => r.fingerprint));
-  const batch = selectUpsertBatch(grouped, existing, Number(q?.count ?? 0), throwOnQueueFull);
-  let [accepted, duplicates] = [0, batch.duplicates];
-  if (batch.toUpsert.length) {
+  const toUpsert = [...grouped.values()].slice(0, 50);
+  let [accepted, duplicates] = [0, 0];
+  for (const { signal, occurrences } of toUpsert) {
+    duplicates += existing.has(signal.fingerprint) ? occurrences : occurrences - 1;
+  }
+  if (toUpsert.length) {
     const rows = await db
       .insert(monitoringIncident)
       .values(
-        batch.toUpsert.map(({ signal, occurrences }) => ({
+        toUpsert.map(({ signal, occurrences }) => ({
           id: crypto.randomUUID(),
           hookId,
           projectId,
@@ -114,6 +84,19 @@ async function ingestSignals(
       if (row.inserted) accepted++;
       else if (!existing.has(row.fingerprint)) duplicates++;
     }
+    const overflow = await db
+      .select({ id: monitoringIncident.id })
+      .from(monitoringIncident)
+      .where(eq(monitoringIncident.hookId, hookId))
+      .orderBy(desc(monitoringIncident.lastSeenAt), desc(monitoringIncident.id))
+      .offset(50);
+    if (overflow.length)
+      await db.delete(monitoringIncident).where(
+        inArray(
+          monitoringIncident.id,
+          overflow.map((r) => r.id),
+        ),
+      );
   }
   if (accepted > 0 || duplicates > 0) await notifyInvalidation(db, monitoringScopes(projectId));
   return { accepted, duplicates, ignored };
@@ -253,7 +236,7 @@ export function createMonitoringController(
         database.db.transaction(async (db) => ({
           projectId: auth.projectId,
           limited: false,
-          ...(await ingestSignals(db, auth.projectId, id, signals, true)),
+          ...(await ingestSignals(db, auth.projectId, id, signals)),
         })),
       );
     },
@@ -275,7 +258,7 @@ export function createMonitoringController(
       const parsed = parseOtlpTraces(rawPayload);
       return hookLocks.run(preview.projectId, () =>
         database.db.transaction(async (db) => {
-          const counts = await ingestSignals(db, preview.projectId, id, parsed.signals, false);
+          const counts = await ingestSignals(db, preview.projectId, id, parsed.signals);
           if (parsed.serviceTelemetry.services.length || parsed.serviceTelemetry.edges.length) {
             const [existing] = await db
               .select({ otelTopology: project.otelTopology })

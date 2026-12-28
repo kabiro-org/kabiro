@@ -356,7 +356,8 @@ export function createSetupReadiness(input: {
           reportFailure("Project configuration inspection needs attention"),
         );
     },
-    async listRepoPaths(_uid: string, projectID: string): Promise<string[]> {
+    async listRepoPaths(uid: string, projectID: string): Promise<string[]> {
+      await projectAuthorityIn(db, uid, projectID);
       const url = (await loadRow(projectID))?.url;
       const repository = url ? forgeRepositoryFromURL(url) : null;
       if (!repository) return [];

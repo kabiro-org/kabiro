@@ -126,7 +126,7 @@ export function createKabiroAuth(
   policy: IdentityPolicy = identityPolicyFromEnv(),
   options: {
     cookiePrefix?: string;
-    onSessionsInvalidated?: () => void | Promise<void>;
+    onSessionsInvalidated?: (userId?: string) => void | Promise<void>;
   } = {},
 ) {
   const {
@@ -172,15 +172,15 @@ export function createKabiroAuth(
     auth,
     policy: policyStatus,
     async handler(request: Request) {
+      const isSignOut =
+        new URL(request.url).pathname === "/api/auth/sign-out" && request.method === "POST";
+      const signingOutUserId = isSignOut
+        ? (await sessionAccess.session(request).catch(() => null))?.user.id
+        : undefined;
       const response = await auth.handler(request);
-      if (
-        new URL(request.url).pathname === "/api/auth/sign-out" &&
-        request.method === "POST" &&
-        response.status >= 200 &&
-        response.status < 300
-      ) {
+      if (isSignOut && response.status >= 200 && response.status < 300 && signingOutUserId) {
         try {
-          await options.onSessionsInvalidated?.();
+          await options.onSessionsInvalidated?.(signingOutUserId);
         } catch {
           // Listener failure must not break sign-out response.
         }

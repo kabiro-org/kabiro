@@ -406,12 +406,24 @@ export function FeedbackItem(props: {
                               : undefined
                           }
                         >
-                          {(region) => (
-                            <span
-                              class={`pointer-events-none absolute border-2 border-river-deep ${region().width < 0.01 && region().height < 0.01 ? "size-5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-river-deep" : "bg-river-soft"}`}
-                              style={{ left: `${region().x * 100}%`, top: `${region().y * 100}%` }}
-                            />
-                          )}
+                          {(region) => {
+                            const isPoint = () => region().width < 0.01 && region().height < 0.01;
+                            return (
+                              <span
+                                class={`pointer-events-none absolute border-2 border-river-deep ${isPoint() ? "size-5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-river-deep" : "bg-river-soft"}`}
+                                style={{
+                                  left: `${region().x * 100}%`,
+                                  top: `${region().y * 100}%`,
+                                  ...(isPoint()
+                                    ? {}
+                                    : {
+                                        width: `${region().width * 100}%`,
+                                        height: `${region().height * 100}%`,
+                                      }),
+                                }}
+                              />
+                            );
+                          }}
                         </Show>
                       </div>
                     )}

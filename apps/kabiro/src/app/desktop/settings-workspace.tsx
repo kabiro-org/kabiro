@@ -84,9 +84,12 @@ export function SettingsWorkspace(p: {
         ? {
             to: "/projects/$projectId/settings",
             params: { projectId: pid },
-            search: { scope, category },
+            search: (prev) => ({ ...(prev as Record<string, unknown>), scope, category }),
           }
-        : { to: "/settings", search: { scope, category } },
+        : {
+            to: "/settings",
+            search: (prev) => ({ ...(prev as Record<string, unknown>), scope, category }),
+          },
     );
   };
   const category = () => selection().category;
