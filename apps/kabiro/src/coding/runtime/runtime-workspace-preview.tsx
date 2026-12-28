@@ -377,7 +377,7 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
   };
   const prewarmHidden = () => !props.active && Boolean(props.prewarm && url());
   const frameInert = () => phase() === "failed" || !frameState().loadedOnce || reconnecting();
-  const showActions = () => phase() === "failed" || (phase() === "loading" && waited() >= 35_000);
+  const showActions = () => phase() === "failed" || (phase() === "loading" && waited() >= 4_000);
   const startFailure = () => {
     if (reconnecting()) return undefined;
     const raw = attempt()?.failure ?? props.preview?.preparationFailure;

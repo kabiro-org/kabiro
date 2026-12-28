@@ -168,6 +168,11 @@ export const kabiroProcedures = {
   sendReviewRevision: byIdIn(feedbackDispatchInput, (k, a, i, x) => k.review.send(a, i, x)),
 
   // Runtime & Workspaces
+  listWorkspaces: p(
+    v(z.strictObject({ projectId: z.uuid().nullable().optional() }).optional()),
+    (k, a, d) => k.runtime.list(d?.projectId ?? undefined, a),
+  ),
+  pauseWorkspace: byId((k, a, i) => k.runtime.pauseWorkspace(a, i)),
   startPersonalWorkspace: byId((k, a, i) => k.runtime.start(i, a)),
   startTicketWorkspace: byId((k, a, i) => k.runtime.startTicket(a, i)),
   getProjectLifecycle: byId((k, a, i) => k.projectLifecycle(a, i)),

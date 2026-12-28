@@ -186,6 +186,21 @@ export function ReleaseSettings(props: { projectID: string; active: boolean }) {
     });
 
   const view = releases.data;
+  createChangeEffect(
+    () =>
+      view()
+        ?.releases.map((r) => `${r.id}:${r.state}`)
+        .join(","),
+    () => {
+      if (
+        action.notice() === t("settingsOps.releasePublicationRequested") &&
+        view()?.releases.some((r) => r.state === "published") &&
+        !view()?.releases.some((r) => r.state === "running")
+      )
+        action.setNotice("");
+    },
+    { defer: true },
+  );
   const versionErr = createMemo(() =>
     version() && !releaseVersion.safeParse(version()).success
       ? t("settingsOps.releaseVersionInvalid")
@@ -307,7 +322,10 @@ export function ReleaseSettings(props: { projectID: string; active: boolean }) {
                   })}
                 </p>
                 {data().candidateSHA ? (
-                  <CopyRow value={data().candidateSHA as string} />
+                  <CopyRow
+                    value={data().candidateSHA as string}
+                    display={(data().candidateSHA as string).slice(0, 8)}
+                  />
                 ) : (
                   <p class={NOTE}>{t("settingsOps.releaseNoCandidate")}</p>
                 )}

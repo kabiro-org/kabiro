@@ -180,9 +180,12 @@ export function SystemArchitectureStack(props: {
                                 )
                               )}
                               <span
-                                class={["size-2 flex-none rounded-full", health()[0]]}
+                                class="inline-flex items-center gap-1.5 text-[11px] font-sans text-ink-faint"
                                 title={t(health()[1])}
-                              />
+                              >
+                                <span class={["size-2 flex-none rounded-full", health()[0]]} />
+                                <span class="whitespace-nowrap">{t(health()[1])}</span>
+                              </span>
                             </div>
                           </div>
                           <Show when={conns().length > 0}>

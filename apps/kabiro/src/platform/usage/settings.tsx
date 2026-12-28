@@ -13,6 +13,7 @@ import {
   SettingsErrorBanner,
   SettingsScopeTabs,
 } from "../../app/ui/settings-controls";
+import { runtimeStateLabel } from "../../coding/runtime/runtime-workspace-state";
 import { createSettingsAction } from "../../shared/settings-action";
 import { rpc } from "../rpc/client";
 
@@ -68,11 +69,45 @@ export function UsageSettings(props: {
   const [selectedMonth, setSelectedMonth] = createSignal<string | null>(null);
   const [egressInput, setEgressInput] = createSignal("");
   const [egressError, setEgressError] = createSignal("");
+  const [pausingID, setPausingID] = createSignal<string | null>(null);
 
   const scope = createMemo(() =>
     selectedScope() === "project" ? (effectiveProjectID() ?? null) : null,
   );
   const saveState = createSettingsAction({ scope });
+  const workspacesRead = createAsyncRead({
+    scope: () => (props.active !== false ? { projectID: scope() } : undefined),
+    readSource: ({ projectID }) => ({
+      projectId: projectID ?? SYSTEM_SCOPE_PROJECT_ID,
+      scope: "lifecycle" as const,
+      resourceId: projectID ?? SYSTEM_SCOPE_PROJECT_ID,
+    }),
+    fetch: (target, signal) => rpc.listWorkspaces({ projectId: target.projectID }, signal),
+    fallbackError: "",
+  });
+  const activeWorkspaces = createMemo(() =>
+    (workspacesRead.data() ?? []).filter((w) => w.state !== "stopped" && w.state !== "deleted"),
+  );
+  const pauseWorkspace = (workspaceID: string) => {
+    if (pausingID()) return;
+    setPausingID(workspaceID);
+    void rpc
+      .pauseWorkspace(workspaceID)
+      .then(() => workspacesRead.reload())
+      .catch((cause) =>
+        saveState.setError(cause instanceof Error ? cause.message : t("common.unexpectedError")),
+      )
+      .finally(() => setPausingID((cur) => (cur === workspaceID ? null : cur)));
+  };
+  const workspaceLabel = (w: {
+    workspaceKind?: string | undefined;
+    runtimeKind?: string | undefined;
+  }) =>
+    w.runtimeKind === "staging"
+      ? t("settingsCore.usageWorkspaceKindStaging")
+      : (w.workspaceKind ?? w.runtimeKind) === "ticket"
+        ? t("settingsCore.usageWorkspaceKindTicket")
+        : t("settingsCore.usageWorkspaceKindPersonal");
   const usage = createAsyncRead({
     scope: () =>
       props.active !== false
@@ -426,6 +461,61 @@ export function UsageSettings(props: {
                   </div>
                 </Show>
               </div>
+            </SettingsCard>
+
+            <SettingsCard
+              title={t("settingsCore.usageWorkspacesTitle")}
+              description={t("settingsCore.usageWorkspacesDescription")}
+            >
+              <Show
+                when={activeWorkspaces().length > 0}
+                fallback={
+                  <p class="m-0 text-sm text-ink-muted">{t("settingsCore.usageWorkspacesEmpty")}</p>
+                }
+              >
+                <div class="divide-y divide-line-subtle">
+                  <For each={activeWorkspaces()} keyed={(w) => w.id}>
+                    {(ws) => {
+                      const canPause = () => ws().state === "ready" || ws().state === "starting";
+                      const busy = () => pausingID() === ws().id;
+                      return (
+                        <div class="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs transition-colors hover:bg-row-hover">
+                          <div class="flex min-w-0 items-center gap-2.5">
+                            <span
+                              class={`size-2 flex-none rounded-full ${
+                                ws().state === "ready"
+                                  ? "bg-success"
+                                  : ws().state === "starting"
+                                    ? "bg-warning"
+                                    : ws().state === "failed"
+                                      ? "bg-danger"
+                                      : "bg-ink-faint/50"
+                              }`}
+                            />
+                            <span class="font-medium text-ink">{workspaceLabel(ws())}</span>
+                            <span class="font-mono text-ink-faint tabular-nums">
+                              {(ws().revision ?? ws().id).slice(0, 8)}
+                            </span>
+                            <span class="text-ink-muted">{runtimeStateLabel(ws().state)}</span>
+                          </div>
+                          <Show when={canPause()}>
+                            <Button
+                              variant="quiet"
+                              size="sm"
+                              disabled={Boolean(pausingID())}
+                              onClick={() => pauseWorkspace(ws().id)}
+                            >
+                              {busy()
+                                ? t("settingsCore.usageWorkspacePausing")
+                                : t("settingsCore.usageWorkspacePause")}
+                            </Button>
+                          </Show>
+                        </div>
+                      );
+                    }}
+                  </For>
+                </div>
+              </Show>
             </SettingsCard>
 
             <SettingsCard
