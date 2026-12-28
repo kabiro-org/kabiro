@@ -159,7 +159,7 @@ export function RepositoryMirrorSettings(props: {
                         void mirrorsQ.reload();
                       }}
                     >
-                      {t("settingsOps.mcpRefreshStatus")}
+                      {t("settingsOps.mirrorsRefreshStatus")}
                     </Button>
                     <Show when={mirrorsQ.data()?.mirrors.length}>
                       <Button

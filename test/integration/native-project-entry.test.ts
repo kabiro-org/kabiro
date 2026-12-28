@@ -292,7 +292,6 @@ test(
                   }),
                   contentLength: webm.byteLength,
                 }),
-                downloadRecording: async () => Buffer.from(webm),
                 close() {},
               };
             },

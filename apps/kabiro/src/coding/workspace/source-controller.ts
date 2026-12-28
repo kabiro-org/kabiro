@@ -273,16 +273,13 @@ export function createWorkspaceSourceController(
       if (!SOURCE_OPERATIONS.has(operation)) return new Response(null, { status: 404 });
       if (request.method !== (operation === "events" ? "GET" : "POST"))
         return new Response(null, { status: 405 });
-      const streamCtrl = operation === "events" ? new AbortController() : undefined;
-      const signal = AbortSignal.any(
-        streamCtrl
-          ? [request.signal, shutdown.signal, streamCtrl.signal]
-          : [request.signal, shutdown.signal],
-      );
+      const opCtrl = new AbortController();
+      const signal = AbortSignal.any([request.signal, shutdown.signal, opCtrl.signal]);
       let retained = false;
       try {
         const admittedRequest = await buildAdmittedSourceRequest(request, operation, signal);
         if (admittedRequest instanceof Response) return admittedRequest;
+        eventStreams.set(opCtrl, { userID, projectID: "" });
         const target = await resolveForwardTarget(
           workspaceID,
           userID,
@@ -291,20 +288,20 @@ export function createWorkspaceSourceController(
           wakeCompute,
           signal,
         );
-        if (streamCtrl) eventStreams.set(streamCtrl, { userID, projectID: target.projectID });
+        eventStreams.set(opCtrl, { userID, projectID: target.projectID });
         const result = await hub.request(
           target.attemptID,
           "source",
           admittedRequest,
           `/v1/workspaces/${workspaceID}/${operation}`,
         );
-        if (!streamCtrl || !result.ok || !result.body) return result;
+        if (operation !== "events" || !result.ok || !result.body) return result;
         retained = true;
         return new Response(
           streamEventBody(
             result.body,
-            () => streamCtrl.abort(),
-            () => eventStreams.delete(streamCtrl),
+            () => opCtrl.abort(),
+            () => eventStreams.delete(opCtrl),
           ),
           {
             status: result.status,
@@ -316,7 +313,7 @@ export function createWorkspaceSourceController(
           },
         );
       } finally {
-        if (streamCtrl && !retained) eventStreams.delete(streamCtrl);
+        if (!retained) eventStreams.delete(opCtrl);
       }
     },
     async revokeMember(projectID: string, userID: string) {

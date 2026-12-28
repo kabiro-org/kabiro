@@ -13,21 +13,15 @@ import { WorkspaceActionBar } from "./workspace-actions";
 type Opt<T> = T | undefined;
 const SCROLL =
   "min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-1 [scrollbar-color:var(--line-strong)_transparent] [scrollbar-width:thin] [&[hidden]]:hidden!";
-const GRID = {
-  skills:
-    "grid grid-cols-4 items-start gap-x-5 gap-y-6 @max-[680px]/skill-library:grid-cols-3 @max-[440px]/skill-library:grid-cols-2 @max-[440px]/skill-library:gap-x-4",
-  mcp: "grid grid-cols-3 items-start gap-x-5 gap-y-6 @max-[680px]/skill-library:grid-cols-2 @max-[440px]/skill-library:gap-x-4 @max-[360px]/skill-library:grid-cols-1",
-} as const;
+const SKILL_GRID =
+  "grid grid-cols-4 items-start gap-x-5 gap-y-6 @max-[680px]/skill-library:grid-cols-3 @max-[440px]/skill-library:grid-cols-2 @max-[440px]/skill-library:gap-x-4";
 const AUTHORITY_META = {
   system: ["settingsOps.authorityKabiroLabel", "settingsOps.authorityKabiroDetail"],
   project: ["settingsOps.authorityProjectLabel", "settingsOps.authorityProjectDetail"],
   personal: ["settingsOps.authorityPersonalLabel", "settingsOps.authorityPersonalDetail"],
 } as const;
 
-const LIBRARY_GALLERY_CLASS = {
-  skills: `skill-gallery ${GRID.skills}`,
-  mcp: `skill-gallery mcp-gallery ${GRID.mcp}`,
-} as const;
+const SKILL_GALLERY_CLASS = `skill-gallery ${SKILL_GRID}`;
 export type LibraryFilterState = {
   query: string;
   owner: "all" | SkillScope;
@@ -58,16 +52,11 @@ export const libraryAvailabilityHeading = (s: SkillScope, projectName?: string) 
         })
       : t("settingsOps.availabilityKabiroDefaults");
 
-const coverImg = (variant: "skill" | "mcp", src: string, lazy?: boolean) => (
+const coverImg = (src: string, lazy?: boolean) => (
   <img
-    class={[
-      variant === "mcp"
-        ? "mcp-cover aspect-[3/2] rounded-sm"
-        : "skill-cover aspect-[3/4] rounded-xs",
-      "block h-auto w-full object-cover shadow-[0_5px_12px_color-mix(in_srgb,var(--color-ink)_13%,transparent)]",
-    ]}
+    class="skill-cover aspect-[3/4] rounded-xs block h-auto w-full object-cover shadow-[0_5px_12px_color-mix(in_srgb,var(--color-ink)_13%,transparent)]"
     src={src}
-    width={variant === "mcp" ? "768" : "384"}
+    width="384"
     height="512"
     alt=""
     loading={lazy ? "lazy" : undefined}
@@ -145,20 +134,15 @@ export const LibraryRoleFieldset = (p: {
 );
 
 export const LibraryCoverCard = (p: {
-  variant: "skill" | "mcp";
   src: string;
   title: Opt<string>;
-  subtitle?: Opt<string>;
   description: Opt<string>;
   pressed?: Opt<boolean>;
   disabled?: Opt<boolean>;
   onClick: () => void;
   footer?: Opt<JSX.Element>;
 }) => (
-  <article
-    class={["skill-gallery-card min-w-0", { "mcp-gallery-card": p.variant === "mcp" }]}
-    aria-label={p.title}
-  >
+  <article class="skill-gallery-card min-w-0" aria-label={p.title}>
     <button
       type="button"
       class="skill-tile group block w-full rounded-none border-0 bg-transparent p-0 text-left text-sm font-normal leading-[var(--leading-body)] shadow-none [overflow-wrap:anywhere]"
@@ -166,16 +150,11 @@ export const LibraryCoverCard = (p: {
       disabled={p.disabled}
       onClick={() => p.onClick()}
     >
-      {coverImg(p.variant, p.src, true)}
+      {coverImg(p.src, true)}
       <span class="skill-tile-caption mt-2 block">
         <span class="skill-tile-title block text-md font-semibold leading-[var(--leading-label)] group-hover:text-river-deep group-hover:underline group-hover:underline-offset-[3px]">
           {p.title}
         </span>
-        {p.subtitle && (
-          <span class="mcp-service-endpoint mt-1 block text-xs text-ink-muted [overflow-wrap:anywhere]">
-            {p.subtitle}
-          </span>
-        )}
         <span class="skill-tile-description mt-1 line-clamp-2 text-ink-muted">{p.description}</span>
       </span>
     </button>
@@ -184,7 +163,6 @@ export const LibraryCoverCard = (p: {
 );
 
 export const LibraryDetailShell = (p: {
-  variant: "skill" | "mcp";
   ariaLabel: string;
   actionsLabel: string;
   coverSrc: string;
@@ -213,14 +191,8 @@ export const LibraryDetailShell = (p: {
     }}
   >
     <LibraryBackButton class="mb-3" onClick={p.onClose} />
-    <header
-      class={
-        p.variant === "mcp"
-          ? "skill-detail-heading mcp-detail-heading mb-6 grid grid-cols-[210px_minmax(0,1fr)] items-center gap-5 @max-[540px]/skill-library:grid-cols-1"
-          : "skill-detail-heading mb-6 grid grid-cols-[150px_minmax(0,1fr)] items-center gap-6 @max-[440px]/skill-library:grid-cols-[90px_minmax(0,1fr)]"
-      }
-    >
-      {coverImg(p.variant, p.coverSrc)}
+    <header class="skill-detail-heading mb-6 grid grid-cols-[150px_minmax(0,1fr)] items-center gap-6 @max-[440px]/skill-library:grid-cols-[90px_minmax(0,1fr)]">
+      {coverImg(p.coverSrc)}
       <div class="skill-detail-introduction [&>p]:mt-3 [&>p]:max-w-[48ch] [&>p]:text-md">
         <div class="workspace-heading">
           <h3
@@ -253,7 +225,6 @@ export const LibraryDetailShell = (p: {
 );
 
 export const LibraryShell = (p: {
-  variant: "skills" | "mcp";
   class?: Opt<string>;
   title: string;
   count?: Opt<string>;
@@ -360,9 +331,7 @@ export const LibraryShell = (p: {
             {p.addLabel}
           </button>
         </WorkspaceActionBar>
-        {p.subtitle && (
-          <p class="mcp-library-subtitle workspace-heading-meta text-ink-muted">{p.subtitle}</p>
-        )}
+        {p.subtitle && <p class="workspace-heading-meta text-ink-muted">{p.subtitle}</p>}
       </header>
       <div class={`skill-editor-screen ${SCROLL}`} hidden={!p.editing}>
         {p.editor}
@@ -403,11 +372,11 @@ export const LibraryShell = (p: {
             <Show
               when={Boolean(p.caps)}
               fallback={
-                <div class={GRID[p.variant]} aria-busy="true">
-                  <Repeat count={p.variant === "skills" ? 8 : 6}>
+                <div class={SKILL_GRID} aria-busy="true">
+                  <Repeat count={8}>
                     {() => (
                       <span
-                        class={`settings-skeleton-bar w-full ${p.variant === "skills" ? "aspect-[3/4] rounded-xs" : "aspect-[3/2] rounded-sm"}`}
+                        class="settings-skeleton-bar w-full aspect-[3/4] rounded-xs"
                         aria-hidden="true"
                       />
                     )}
@@ -415,7 +384,7 @@ export const LibraryShell = (p: {
                 </div>
               }
             >
-              <section class={LIBRARY_GALLERY_CLASS[p.variant]} aria-label={p.galleryAriaLabel}>
+              <section class={SKILL_GALLERY_CLASS} aria-label={p.galleryAriaLabel}>
                 {p.children}
               </section>
             </Show>

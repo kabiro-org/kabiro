@@ -1,6 +1,6 @@
 import { and, eq, inArray, sql as query } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
-import { notifyChangeById } from "#db/invalidation";
+import { notifyAgentActivity, notifyChangeById } from "#db/invalidation";
 import { project, type TicketDeliveryState, ticket, verification, workspace } from "#db/schema";
 import type { CodingReasoning } from "#domain/models";
 import { candidateReviewPermissions, candidateReviewResultInput } from "#domain/review";
@@ -459,21 +459,26 @@ export function createAgentController(
 
   const subscribeRunEvents = (
     workspaceID: string,
+    projectID: string,
     ticketID: string | undefined,
     wake: ReturnType<typeof createActivityWake>,
   ) => {
     let notifyTimer: ReturnType<typeof setTimeout> | undefined;
+    const emitAgent = () => {
+      if (ticketID && !closed)
+        void notifyAgentActivity(database.db, projectID, ticketID).catch(() => {});
+    };
     const detach = nativeEvents.subscribe(workspaceID, (type) => {
       if (isMajorOpenCodeEvent(type)) {
         clearTimeout(notifyTimer);
         notifyTimer = undefined;
-        notifyActivity(ticketID);
+        emitAgent();
         wake.notify();
       } else if (ticketID && !notifyTimer) {
         notifyTimer = setTimeout(() => {
           notifyTimer = undefined;
-          notifyActivity(ticketID);
-        }, 350);
+          emitAgent();
+        }, 750);
         notifyTimer.unref?.();
       }
     });
@@ -491,7 +496,7 @@ export function createAgentController(
     signal: AbortSignal,
   ): Promise<MonitorResult> {
     const wake = createActivityWake(signal);
-    const detach = subscribeRunEvents(workspaceID, run.changeId ?? undefined, wake);
+    const detach = subscribeRunEvents(workspaceID, run.projectId, run.changeId ?? undefined, wake);
     const state = { lastObservedAt: performance.now(), inactive: 0 };
     try {
       while (!closed && !signal.aborted && activeRuns.get(run.id) === run) {

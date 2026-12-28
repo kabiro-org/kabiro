@@ -174,11 +174,12 @@ export function createDesktopReads(deps: {
   >(c.setSyncError, "desktop.errSharedUpdatesCouldNotLoad", {
     scope: () => {
       const projectId = c.selectedProjectID();
-      const history = c.windowState.agentOpen();
+      const history = c.windowState.agentOpen() || c.store.islandMode === "peek";
       const agentId = history ? activeAgentChangeID() : presentation.selectedChange()?.id;
       return projectId && agentId ? { projectId, agentId, history } : undefined;
     },
-    readSource: ({ projectId }) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
+    readSource: ({ projectId, agentId }) => ({ projectId, scope: "agent", resourceId: agentId }),
+    noAbortOnInvalidate: true,
     fetch: async ({ agentId, history }, signal) => ({
       readSignal: agentState.currentReadSignal(),
       view: await rpc.getAgentView({ changeId: agentId, history }, signal),

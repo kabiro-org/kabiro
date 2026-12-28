@@ -260,7 +260,6 @@ export function SkillLibrary(props: {
 
   return (
     <LibraryShell
-      variant="skills"
       title={t("common.skills")}
       count={
         view()
@@ -342,7 +341,6 @@ export function SkillLibrary(props: {
             const rev = () => entry().current;
             return (
               <LibraryDetailShell
-                variant="skill"
                 ariaLabel={t("settingsOps.skillsDetailAria")}
                 actionsLabel={t("settingsOps.skillsActionsAria")}
                 coverSrc={skillCover(entry().id)}
@@ -420,7 +418,6 @@ export function SkillLibrary(props: {
           const on = () => entryEnabled(entry(), view()?.choices ?? [], scope());
           return (
             <LibraryCoverCard
-              variant="skill"
               src={skillCover(entry().id)}
               title={entry().current.content.name}
               description={entry().current.content.description}

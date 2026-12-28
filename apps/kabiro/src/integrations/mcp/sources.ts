@@ -13,19 +13,9 @@ export type MCPSourceTool = {
   run(args: Record<string, unknown>): Promise<{ content: string; isError: boolean }>;
 };
 
-const compiledSchemaCache = new Map<string, z.ZodType>();
-
 export const compileSourceToolSchema = (tool: MCPSourceTool): z.ZodType => {
   if (tool.zodSchema) return tool.zodSchema;
-  const key = JSON.stringify(tool.inputSchema);
-  let compiled = compiledSchemaCache.get(key);
-  if (!compiled) {
-    compiled = z.fromJSONSchema(tool.inputSchema as Parameters<typeof z.fromJSONSchema>[0]);
-    if (compiledSchemaCache.size >= 512)
-      compiledSchemaCache.delete(compiledSchemaCache.keys().next().value as string);
-    compiledSchemaCache.set(key, compiled);
-  }
-  return compiled;
+  return z.fromJSONSchema(tool.inputSchema as Parameters<typeof z.fromJSONSchema>[0]);
 };
 
 export function defineZodMcpTool<T extends z.ZodType>(

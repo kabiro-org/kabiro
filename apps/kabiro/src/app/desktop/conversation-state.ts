@@ -2,9 +2,9 @@ import {
   type Accessor,
   createRoot,
   createSignal,
+  createStore,
   onCleanup,
   runWithOwner,
-  type Setter,
   untrack,
 } from "solid-js";
 import type { ProjectAgentProgress } from "#domain/conversation";
@@ -12,29 +12,30 @@ import type { ConversationView } from "../../agents/orchestrator/contracts";
 import { readSessionText, removeSessionText, writeSessionText } from "../../planning/local-draft";
 import { isActiveTurnState } from "../../planning/tickets/client";
 
-const draftSignals = new Map<string, readonly [Accessor<string>, Setter<string>]>();
-const draftSignalFor = (k: string) => {
-  let sig = draftSignals.get(k);
-  if (!sig) {
-    sig = runWithOwner(null, () =>
-      createRoot(() => createSignal(readSessionText(`chat-draft:${k}`) ?? "")),
-    );
-    draftSignals.set(k, sig);
-  }
-  return sig;
-};
+const [draftStore, setDraftStore] = runWithOwner(null, () =>
+  createRoot(() => createStore<Record<string, string | undefined>>({})),
+);
 export const clearDraftText = (k: string) => {
   removeSessionText(`chat-draft:${k}`);
-  draftSignals.get(k)?.[1]("");
+  setDraftStore((d) => {
+    delete d[k];
+  });
 };
 export const useDraftText = (scopeKey: Accessor<string>) =>
   [
-    () => draftSignalFor(scopeKey())[0](),
+    () => {
+      const k = scopeKey();
+      const cached = draftStore[k];
+      return cached !== undefined ? cached : (readSessionText(`chat-draft:${k}`) ?? "");
+    },
     (next: string) => {
       const k = untrack(scopeKey);
       if (next) writeSessionText(`chat-draft:${k}`, next);
       else removeSessionText(`chat-draft:${k}`);
-      draftSignalFor(k)[1](next);
+      setDraftStore((d) => {
+        if (next) d[k] = next;
+        else delete d[k];
+      });
     },
   ] as const;
 

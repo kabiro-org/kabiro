@@ -34,7 +34,7 @@ export type ReadScope = {
     | "system"
     | "releases"
     | "inputs"
-    | "sources"
+    | "agent"
     | "personal-coding"
     | "planning"
     | "projects"
@@ -80,7 +80,6 @@ export function matchesSource(current: ReadSource, payload: InvalidationPayload)
   if (current === "inbox") return payload.scope === "inbox";
   if (current.scope !== payload.scope) return false;
   if (current.scope === "projects") return true;
-  if (current.scope === "sources" && payload.projectId === SYSTEM_SCOPE_PROJECT_ID) return true;
   return current.projectId === payload.projectId && current.resourceId === payload.resourceId;
 }
 
@@ -303,6 +302,7 @@ export type AsyncReadOptions<T, Scope = string> = {
   onError?: (cause: unknown, scope: Scope) => void;
   initialData?: (scope: Scope) => T | undefined;
   shouldRefresh?: () => boolean;
+  noAbortOnInvalidate?: boolean;
 };
 
 export type AsyncRead<T> = {
@@ -366,6 +366,24 @@ export function createAsyncRead<T, Scope = string>(
     return { scope: target, value: keep ? prev.value : undefined, error, seq: ++fetchSeq, cause };
   };
 
+  let inFlight = false;
+  let refreshQueued = false;
+  const triggerSseRefresh = () => {
+    if (disposed || untrack(targetState).scope === undefined) return;
+    if (options.noAbortOnInvalidate && inFlight) {
+      refreshQueued = true;
+      return;
+    }
+    initialConsumed = true;
+    setOverride(undefined);
+    void refresh(resource);
+  };
+  const flushQueued = () => {
+    if (!refreshQueued || disposed) return;
+    refreshQueued = false;
+    queueMicrotask(triggerSseRefresh);
+  };
+
   const resource = createDeferred<ReadSnap<T, Scope>>(
     (prev = initSnap) => {
       const { scope: target, epoch } = targetState();
@@ -386,17 +404,27 @@ export function createAsyncRead<T, Scope = string>(
 
       const controller = new AbortController();
       onCleanup(() => controller.abort());
+      inFlight = true;
       let work: Promise<T>;
       try {
         work = untrack(() => options.fetch(target, controller.signal));
       } catch (cause) {
+        inFlight = false;
         return errSnap(target, prev, cause);
       }
       return work.then(
-        (value): ReadSnap<T, Scope> =>
-          controller.signal.aborted ? prev : { scope: target, value, error: "", seq: ++fetchSeq },
-        (cause): ReadSnap<T, Scope> =>
-          controller.signal.aborted ? prev : errSnap(target, prev, cause),
+        (value): ReadSnap<T, Scope> => {
+          inFlight = false;
+          flushQueued();
+          return controller.signal.aborted
+            ? prev
+            : { scope: target, value, error: "", seq: ++fetchSeq };
+        },
+        (cause): ReadSnap<T, Scope> => {
+          inFlight = false;
+          flushQueued();
+          return controller.signal.aborted ? prev : errSnap(target, prev, cause);
+        },
       );
     },
     { loadingValue: initSnap },
@@ -426,10 +454,7 @@ export function createAsyncRead<T, Scope = string>(
         clearTimeout(coalesceTimer);
         coalesceTimer = setTimeout(() => {
           coalesceTimer = undefined;
-          if (disposed || untrack(targetState).scope === undefined) return;
-          initialConsumed = true;
-          setOverride(undefined);
-          void refresh(resource);
+          triggerSseRefresh();
         }, 80);
       },
       options.shouldRefresh ? { shouldRefresh: options.shouldRefresh } : undefined,

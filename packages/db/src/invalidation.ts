@@ -16,7 +16,7 @@ export type ReadInvalidationScope =
   | "system"
   | "releases"
   | "inputs"
-  | "sources"
+  | "agent"
   | "personal-coding"
   | "planning"
   | "projects"
@@ -111,6 +111,15 @@ export async function notifyPersonalWorkspaceInvalidation(
     await notifyInvalidation(target, ev(r.p, "personal-coding", workspaceId, r.u));
 }
 
+export async function notifyAgentActivity(
+  target: Pick<DbExecutor, "execute">,
+  projectId: string,
+  changeId: string,
+) {
+  if (!projectId || !changeId) return;
+  await notifyInvalidation(target, ev(projectId, "agent", changeId));
+}
+
 export async function notifyChangeById(
   target: Target,
   ticketId: string,
@@ -151,7 +160,7 @@ export async function notifyRuntimeAttemptById(target: Target, workspaceId: stri
 export const membershipInvalidationEvents = (projectId: string, userId: string) => [
   { kind: "auth" as const, userId },
   ev(SYSTEM_PROJECT_ID, "projects", projectId, userId),
-  ...(["inbox", "system", "releases", "inputs", "sources"] as const).map((s) => ev(projectId, s)),
+  ...(["inbox", "system", "releases", "inputs"] as const).map((s) => ev(projectId, s)),
 ];
 
 export const projectCreatedInvalidationEvents = (projectId: string, createdBy: string) => [
@@ -187,6 +196,7 @@ export const changeInvalidationEvents = (i: {
   return compact([
     ev(i.projectId, "inbox", undefined, aud),
     ev(i.projectId, "review", i.changeId, aud),
+    ev(i.projectId, "agent", i.changeId, aud),
     i.ticketId && ev(i.projectId, "ticket", i.ticketId, aud),
     i.lifecycle !== false && ev(i.projectId, "lifecycle"),
     i.releases && ev(i.projectId, "releases"),

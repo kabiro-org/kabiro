@@ -369,9 +369,13 @@ export function IDEExplorer() {
             aria-haspopup="menu"
             aria-expanded={rowMenu()?.row.fullPath === row.fullPath ? "true" : "false"}
             class="inline-grid size-5 cursor-pointer place-items-center rounded-sm border-0 bg-transparent p-0 text-ink-muted hover:bg-code hover:text-ink [&_svg]:size-3"
+            onPointerDown={(e) => {
+              if (rowMenu()?.row.fullPath === row.fullPath) e.stopPropagation();
+            }}
             onClick={(e) => {
               e.stopPropagation();
-              setRowMenu({ row, anchor: e.currentTarget });
+              const anchor = e.currentTarget;
+              setRowMenu((cur) => (cur?.row.fullPath === row.fullPath ? null : { row, anchor }));
             }}
           >
             <Icon name="more" />
@@ -687,7 +691,11 @@ export function IDEExplorer() {
       <Menu
         open={Boolean(rowMenu())}
         onOpenChange={(open) => {
-          if (!open) setRowMenu(null);
+          if (!open) {
+            const anchor = rowMenu()?.anchor;
+            setRowMenu(null);
+            if (anchor instanceof HTMLElement && anchor.isConnected) anchor.focus();
+          }
         }}
       >
         <MenuContent align="end" anchor={rowMenu()?.anchor ?? null}>

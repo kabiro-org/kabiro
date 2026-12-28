@@ -197,7 +197,7 @@ export function createPersonalCodingController(host: PersonalCodingHost, active:
         tools.findLast(
           (m) => m.activity?.status === "running" || m.activity?.status === "pending",
         ) ?? tools.at(-1);
-      return target ? target.activity?.name || target.text : undefined;
+      return target ? target.text || target.activity?.name : undefined;
     }),
     lastError: error,
     composerError: () => (view()?.state === "failed" ? "" : error()),

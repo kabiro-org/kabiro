@@ -423,8 +423,8 @@ function projectTimelineItem(
   item: RawOpenCodeMessage,
   options: ProjectTimelineOptions,
 ): AgentMessage[] {
-  const created = item.time?.created;
-  if (typeof item.id !== "string" || typeof created !== "number") return [];
+  if (typeof item.id !== "string") return [];
+  const created = typeof item.time?.created === "number" ? item.time.created : 0;
   if (item.type === "shell" && item.command) return projectShellItem(item, created);
   const ex = extractCanonical(item);
   if (!ex) return [];
