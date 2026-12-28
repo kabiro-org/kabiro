@@ -358,8 +358,10 @@ export function createDeliveryController(
     prNumber: number,
     headSha: string | null | undefined,
     includePatches = true,
+    verified = false,
   ) {
-    if (!headSha) return forge.listPullRequestFiles(repo, prNumber, { includePatches });
+    if (!headSha || !verified)
+      return forge.listPullRequestFiles(repo, prNumber, { includePatches });
     const key = `${repo.owner}/${repo.name}#${prNumber}@${headSha}:${includePatches ? "p" : "s"}`;
     const cached = prFilesCache.get(key);
     if (cached !== undefined) return cached;
@@ -379,6 +381,7 @@ export function createDeliveryController(
       prNumber,
       state.commitSHA,
       false,
+      Boolean(state.commitSHA && state.verification?.commitSHA === state.commitSHA),
     ).catch(() => null);
     if (!listed?.files.length) return undefined;
     return [
@@ -673,7 +676,13 @@ export function createDeliveryController(
         ? { number: existingPr, url: state.prUrl || undefined }
         : await forge.getPullRequest(repo, state.defaultBranch, state.branchName);
       const listed = pr?.number
-        ? await cachedPullRequestFiles(repo, pr.number, state.commitSHA, true)
+        ? await cachedPullRequestFiles(
+            repo,
+            pr.number,
+            state.commitSHA,
+            true,
+            Boolean(state.commitSHA && state.verification?.commitSHA === state.commitSHA),
+          )
         : null;
       const files = listed?.files ?? [];
       return {

@@ -568,10 +568,17 @@ export function createPersonalCoding(
     const hit = liveSessionCache.get(key);
     const now = Date.now();
     if (hit && now - hit.at < 500) return hit.promise;
-    const promise = readLiveSession(client, active).catch((cause) => {
-      if (liveSessionCache.get(key)?.promise === promise) liveSessionCache.delete(key);
-      throw cause;
-    });
+    const promise = readLiveSession(client, active)
+      .then((res) => {
+        if (!res.messages.length && active.state === "working") {
+          if (liveSessionCache.get(key)?.promise === promise) liveSessionCache.delete(key);
+        }
+        return res;
+      })
+      .catch((cause) => {
+        if (liveSessionCache.get(key)?.promise === promise) liveSessionCache.delete(key);
+        throw cause;
+      });
     if (liveSessionCache.size >= 128) liveSessionCache.clear();
     liveSessionCache.set(key, { at: now, promise });
     return promise;
@@ -580,10 +587,17 @@ export function createPersonalCoding(
     const hit = gitStatusCache.get(workspaceID);
     const now = Date.now();
     if (hit && now - hit.at < (watching ? 2_500 : 800)) return hit.promise;
-    const promise = readGitStatus(git, workspaceID, userID).catch((cause) => {
-      if (gitStatusCache.get(workspaceID)?.promise === promise) gitStatusCache.delete(workspaceID);
-      throw cause;
-    });
+    const promise = readGitStatus(git, workspaceID, userID)
+      .then((res) => {
+        if (res === null && gitStatusCache.get(workspaceID)?.promise === promise)
+          gitStatusCache.delete(workspaceID);
+        return res;
+      })
+      .catch((cause) => {
+        if (gitStatusCache.get(workspaceID)?.promise === promise)
+          gitStatusCache.delete(workspaceID);
+        throw cause;
+      });
     if (gitStatusCache.size >= 128) gitStatusCache.clear();
     gitStatusCache.set(workspaceID, { at: now, promise });
     return promise;

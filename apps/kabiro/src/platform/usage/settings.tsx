@@ -56,6 +56,7 @@ export function UsageSettings(props: {
   projectID?: string | undefined;
   project?: { id: string; name: string } | undefined;
   systemManager?: boolean | undefined;
+  canDevelop?: boolean | undefined;
 }) {
   const effectiveProjectID = () => props.project?.id ?? props.projectID;
   const [rawScope, setRawScope] = createSignal<"project" | "system">(() =>
@@ -77,26 +78,30 @@ export function UsageSettings(props: {
   const saveState = createSettingsAction({ scope });
   const workspacesRead = createAsyncRead({
     scope: () => (props.active !== false ? { projectID: scope() } : undefined),
-    readSource: ({ projectID }) => ({
-      projectId: projectID ?? SYSTEM_SCOPE_PROJECT_ID,
-      scope: "lifecycle" as const,
-      resourceId: projectID ?? SYSTEM_SCOPE_PROJECT_ID,
-    }),
+    readSource: ({ projectID }) =>
+      projectID
+        ? { projectId: projectID, scope: "lifecycle" as const, resourceId: projectID }
+        : null,
     fetch: (target, signal) => rpc.listWorkspaces({ projectId: target.projectID }, signal),
-    fallbackError: "",
+    fallbackError: t("settingsCore.usageUnavailable"),
   });
   const activeWorkspaces = createMemo(() =>
     (workspacesRead.data() ?? []).filter((w) => w.state !== "stopped" && w.state !== "deleted"),
   );
+  const canPauseAny = () => (scope() ? Boolean(props.canDevelop) : Boolean(props.systemManager));
   const pauseWorkspace = (workspaceID: string) => {
     if (pausingID()) return;
+    const targetScope = scope();
     setPausingID(workspaceID);
     void rpc
       .pauseWorkspace(workspaceID)
-      .then(() => workspacesRead.reload())
-      .catch((cause) =>
-        saveState.setError(cause instanceof Error ? cause.message : t("common.unexpectedError")),
-      )
+      .then(() => {
+        if (scope() === targetScope) void workspacesRead.reload();
+      })
+      .catch((cause) => {
+        if (scope() === targetScope)
+          saveState.setError(cause instanceof Error ? cause.message : t("common.unexpectedError"));
+      })
       .finally(() => setPausingID((cur) => (cur === workspaceID ? null : cur)));
   };
   const workspaceLabel = (w: {
@@ -143,12 +148,13 @@ export function UsageSettings(props: {
     onScopeChange: () => {
       setEgressInput("");
       setEgressError("");
+      setPausingID(null);
       saveState.reset();
     },
   });
 
   const disabled = () => !view()?.canEdit || saveState.busy();
-  const error = () => saveState.error() || usage.error();
+  const error = () => saveState.error() || usage.error() || workspacesRead.error();
   const authority = () => {
     const [label, tone, detail]: [
       TranslationKey,
@@ -476,7 +482,8 @@ export function UsageSettings(props: {
                 <div class="divide-y divide-line-subtle">
                   <For each={activeWorkspaces()} keyed={(w) => w.id}>
                     {(ws) => {
-                      const canPause = () => ws().state === "ready" || ws().state === "starting";
+                      const canPause = () =>
+                        canPauseAny() && (ws().state === "ready" || ws().state === "starting");
                       const busy = () => pausingID() === ws().id;
                       return (
                         <div class="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs transition-colors hover:bg-row-hover">

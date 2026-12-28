@@ -194,7 +194,7 @@ export function ReleaseSettings(props: { projectID: string; active: boolean }) {
     () => {
       if (
         action.notice() === t("settingsOps.releasePublicationRequested") &&
-        view()?.releases.some((r) => r.state === "published") &&
+        (view()?.releases.length ?? 0) > 0 &&
         !view()?.releases.some((r) => r.state === "running")
       )
         action.setNotice("");

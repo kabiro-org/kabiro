@@ -8,8 +8,9 @@ import (
 )
 
 type Change struct {
-	Path string `json:"path"`
-	Kind string `json:"kind"`
+	Path  string `json:"path"`
+	Kind  string `json:"kind"`
+	IsDir bool   `json:"isDir,omitempty"`
 }
 
 func (s *Source) Watch(ctx context.Context) (<-chan Change, error) {

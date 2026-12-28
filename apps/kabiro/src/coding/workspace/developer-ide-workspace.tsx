@@ -694,7 +694,8 @@ function WorkspaceIDESession(
       setState((s) => {
         s.refreshToken += 1;
         if (ev.kind === "added") {
-          if (!s.allFiles.includes(target)) s.allFiles = [...s.allFiles, target].sort();
+          if (!ev.isDir && !s.allFiles.includes(target))
+            s.allFiles = [...s.allFiles, target].sort();
         } else {
           const prefix = `${target}/`;
           s.allFiles = s.allFiles.filter((p) => p !== target && !p.startsWith(prefix));

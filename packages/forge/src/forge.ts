@@ -475,7 +475,10 @@ export function createForgejoClient(options: ForgeClientOptions) {
         if (
           includePatches &&
           trimmed.some(
-            (f) => (f.changes ?? 0) > 0 && !(typeof f.patch === "string" && f.patch.length > 0),
+            (f) =>
+              (f.changes == null ||
+                Math.max((f.additions ?? 0) + (f.deletions ?? 0), f.changes) > 0) &&
+              !(typeof f.patch === "string" && f.patch.length > 0),
           )
         ) {
           const res = await nullOnNotFound(() =>

@@ -17,6 +17,7 @@ export type SourceEntry = {
 export type SourceChange = {
   readonly path: string;
   readonly kind: "added" | "updated" | "deleted" | "resync";
+  readonly isDir?: boolean;
 };
 
 export type SearchFileResult = {

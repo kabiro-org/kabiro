@@ -171,7 +171,7 @@ export function SettingsWorkspace(p: {
       case "limits":
         return (
           <Show when={project() || sysMgr()}>
-            <PANELS.limits active project={project()} systemManager={sysMgr()} />
+            <PANELS.limits active project={project()} systemManager={sysMgr()} canDevelop={dev()} />
           </Show>
         );
       case "environment":

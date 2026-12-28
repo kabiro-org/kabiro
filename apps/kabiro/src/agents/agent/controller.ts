@@ -93,6 +93,7 @@ async function readTicketWorkspace(database: Database, ticketID: string, include
       trashedAt: ticket.trashedAt,
       repositoryURL: project.repositoryUrl,
       workspaceID: workspace.id,
+      workspaceActorUID: workspace.actorUid,
       workspaceState: workspace.state,
       workspaceSpec: includeSpec ? workspace.spec : query<typeof workspace.$inferSelect.spec>`NULL`,
       declaredApps: query<string[]>`COALESCE(${workspace.declaredApps},'[]'::jsonb)`,
@@ -289,9 +290,14 @@ export function createAgentController(
     resolveConnection: (sql: DbExecutor) => modelConnections.reference("build", sql),
   };
 
-  const notifyActivity = (changeID?: string) => {
+  const invalidateLiveMessages = (workspaceID?: string) => {
+    if (!workspaceID) return void liveMessagesCache.clear();
+    const prefix = `${workspaceID}:`;
+    for (const k of liveMessagesCache.keys()) if (k.startsWith(prefix)) liveMessagesCache.delete(k);
+  };
+  const notifyActivity = (changeID?: string, workspaceID?: string) => {
     if (changeID && !closed) {
-      liveMessagesCache.clear();
+      invalidateLiveMessages(workspaceID);
       void notifyChangeById(database.db, changeID).catch(() => {});
     }
   };
@@ -332,7 +338,8 @@ export function createAgentController(
       try {
         const wsID = row.workspaceID;
         const sessionID = row.sessionID;
-        const cacheKey = `${wsID}:${sessionID}:${includeNav ? "1" : "0"}:${liveInput.size}`;
+        const promptKey = [...liveInput.keys()].join(",");
+        const cacheKey = `${wsID}:${sessionID}:${includeNav ? "1" : "0"}:${promptKey}`;
         const hit = liveMessagesCache.get(cacheKey);
         const now = Date.now();
         if (hit && now - hit.at < 600) return await hit.promise;
@@ -500,6 +507,7 @@ export function createAgentController(
       wake,
       active: () => Boolean(ticketID) && !closed,
       onNotify: () => {
+        invalidateLiveMessages(workspaceID);
         if (ticketID)
           void notifyAgentActivity(database.db, run.projectId, ticketID).catch(() => {});
       },
@@ -711,7 +719,8 @@ export function createAgentController(
       ),
       !intent.isReview &&
       intent.skillManifest.files.length &&
-      installedSkills.get(workspaceID) !== intent.skillManifest.digest
+      (!current.workspaceActorUID ||
+        installedSkills.get(current.workspaceActorUID) !== intent.skillManifest.digest)
         ? hub
             .parentOperation(workspaceID, {
               operationId: `${workspaceID}-skills-${intent.skillManifest.digest}`,
@@ -719,8 +728,9 @@ export function createAgentController(
               data: JSON.stringify(intent.skillManifest),
             })
             .then(() => {
+              if (!current.workspaceActorUID) return;
               if (installedSkills.size >= 256) installedSkills.clear();
-              installedSkills.set(workspaceID, intent.skillManifest.digest);
+              installedSkills.set(current.workspaceActorUID, intent.skillManifest.digest);
             })
         : Promise.resolve(),
     ]);
@@ -781,7 +791,6 @@ export function createAgentController(
       current.workspaceState !== "ready" ||
       !hub.connected(current.workspaceID)
     ) {
-      if (current.workspaceID) installedSkills.delete(current.workspaceID);
       await runtime.startPersisted(ticketID, userID);
       current = await requireActiveTicketWorkspace(database, ticketID);
     }

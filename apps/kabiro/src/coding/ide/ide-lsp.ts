@@ -275,6 +275,8 @@ class LanguageConnection {
   }
 
   private sendOpen(uri: string, doc: DocEntry) {
+    clearTimeout(doc.timer);
+    doc.timer = undefined;
     doc.opened = true;
     doc.pendingChanges = undefined;
     this.notify("textDocument/didOpen", {
@@ -339,7 +341,11 @@ class LanguageConnection {
       ws.onerror = () => this.ws === ws && done(false);
       ws.onclose = () => {
         if (this.ws !== ws) return;
-        for (const doc of this.docs.values()) doc.opened = false;
+        for (const doc of this.docs.values()) {
+          clearTimeout(doc.timer);
+          doc.timer = undefined;
+          doc.opened = false;
+        }
         this.rejectPending("LSP closed");
         if (!settled) done(false);
         else if (!this.closed) {

@@ -18,8 +18,9 @@ const watchMask = unix.IN_CREATE | unix.IN_MODIFY | unix.IN_CLOSE_WRITE | unix.I
 	unix.IN_MOVED_FROM | unix.IN_MOVED_TO | unix.IN_MOVE_SELF | unix.IN_DELETE_SELF
 
 type Change struct {
-	Path string `json:"path"`
-	Kind string `json:"kind"`
+	Path  string `json:"path"`
+	Kind  string `json:"kind"`
+	IsDir bool   `json:"isDir,omitempty"`
 }
 
 type sourceWatch struct {
@@ -118,7 +119,7 @@ func (w *sourceWatch) addSubtree(ctx context.Context, name string, emitAdded boo
 			}
 		}
 		if emitAdded {
-			w.emit(Change{Path: child, Kind: "added"})
+			w.emit(Change{Path: child, Kind: "added", IsDir: entry.Kind == "directory"})
 		}
 	}
 	return nil
@@ -229,7 +230,7 @@ func (w *sourceWatch) run(ctx context.Context) {
 					}
 				}
 			}
-			w.emit(Change{Path: res, Kind: kind})
+			w.emit(Change{Path: res, Kind: kind, IsDir: mask&unix.IN_ISDIR != 0})
 		}
 	}
 }

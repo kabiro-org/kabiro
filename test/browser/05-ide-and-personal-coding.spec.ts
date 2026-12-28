@@ -65,7 +65,7 @@ test("Native Solid 2 IDE boots directly in Kabiro, opens and saves real workspac
   await expect(reopenPill).toBeVisible();
   await reopenPill.click();
   await expect(page.locator('[data-companion-mode="coding"]')).toBeVisible();
-  await idePane.getByRole("button", { name: "Toggle sidebar" }).click();
+  // File tree sidebar opens by default so developers see workspace files immediately.
   await expect(idePane.locator('[data-ide-path="README.md"]')).toBeVisible();
   await expect(idePane.locator('[data-ide-path="package.json"]')).toBeVisible();
 
