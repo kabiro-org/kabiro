@@ -195,8 +195,9 @@ function TicketDocument(props: { current: TicketDetail }) {
   const change = () => s.presentation.selectedChange();
   const canDevelop = () => s.permissions.canDevelopProject();
   const userID = () => s.bootstrap.session.user.id;
-  const active = () => s.windowState.workspaceVisible() && s.windowState.hasPane("document");
-  const chatSplitOpen = () => s.windowState.layout().split && s.windowState.hasPane("chat");
+  const active = () =>
+    s.windowState.workspaceVisible() && s.windowState.desktopSpace() === "ticket";
+  const chatSplitOpen = () => s.windowState.agentOpen() && !s.windowState.chatExpanded();
   const sameChat = () => s.assistantTicketID() === tk().id;
   const matchesAgent = () => {
     const [cid, aid] = [change()?.id, s.assistantTicketID()];

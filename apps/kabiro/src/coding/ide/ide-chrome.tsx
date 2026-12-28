@@ -36,6 +36,7 @@ export type OpenEditorTab = {
   readonly dirty: boolean;
   readonly binary: boolean;
   readonly loading: boolean;
+  readonly unloaded?: boolean | undefined;
   readonly saving: boolean;
   readonly conflict: boolean;
   readonly error?: string | undefined;
@@ -75,8 +76,6 @@ export type IDEWorkspaceState = {
   cursor: {
     readonly line: number;
     readonly column: number;
-    readonly selectionStart?: number | undefined;
-    readonly selectionEnd?: number | undefined;
   };
   allFiles: string[];
   filesTruncated: boolean;
@@ -103,7 +102,6 @@ export type IDEContextValue = {
   readonly client: WorkspaceIDEClient;
   readonly monaco: () => typeof MonacoNS | undefined;
   readonly state: IDEWorkspaceState;
-  readonly setState: (fn: (s: IDEWorkspaceState) => void) => void;
   readonly patchState: (partial: Partial<IDEWorkspaceState>) => void;
   readonly prefs: IDEPrefs;
   readonly patchPrefs: (partial: Partial<IDEPrefs>) => void;
@@ -278,10 +276,6 @@ export function InlineConfirm(props: {
 export type IDEChromeState = {
   readonly ready: boolean;
   readonly activeFile: string | undefined;
-  readonly activeDirty: boolean;
-  readonly branch: string | undefined;
-  readonly ahead?: number | undefined;
-  readonly behind?: number | undefined;
   readonly livePreviewLabel?: string | undefined;
   readonly failedServiceLabel?: string | undefined;
   readonly sidebarOpen: boolean;

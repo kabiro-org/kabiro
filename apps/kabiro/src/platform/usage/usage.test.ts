@@ -92,13 +92,7 @@ describe("Relay usage extraction & recording", () => {
       cacheWrite: 5,
     });
     expect(updates).toHaveLength(1);
-    expect(Object.keys(updates[0]?.set ?? {}).sort()).toEqual([
-      "cacheReadTokens",
-      "cacheWriteTokens",
-      "inputTokens",
-      "outputTokens",
-      "steps",
-    ]);
+    expect(Object.keys(updates[0]?.set ?? {}).sort()).toEqual(["inputTokens", "outputTokens"]);
   });
 });
 

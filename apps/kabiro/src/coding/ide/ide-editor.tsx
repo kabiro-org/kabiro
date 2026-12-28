@@ -338,12 +338,7 @@ function MonacoEditorSurface(props: {
     const [pos, sel] = [ed.getPosition(), ed.getSelection()];
     if (pos)
       ide.patchState({
-        cursor: {
-          line: pos.lineNumber,
-          column: pos.column,
-          selectionStart: sel?.startLineNumber,
-          selectionEnd: sel?.endLineNumber,
-        },
+        cursor: { line: pos.lineNumber, column: pos.column },
       });
     if (sel) {
       const model = ed.getModel();
@@ -517,6 +512,7 @@ function MonacoEditorSurface(props: {
         kind: tab?.kind,
         binary: tab?.binary,
         loading: tab?.loading,
+        unloaded: tab?.unloaded,
         diffMode: tab?.diffMode,
         diffReadOnly: tab?.diffReadOnly,
         diffOriginal: tab?.diffOriginal,
@@ -528,7 +524,7 @@ function MonacoEditorSurface(props: {
     },
     ({ m, codeReady, diffReady: dReady, previewOpen }) => {
       const tab = props.tab;
-      if (!m || !tab || tab.binary || tab.loading || previewOpen) {
+      if (!m || !tab || tab.binary || tab.loading || tab.unloaded || previewOpen) {
         if (activeTabId && editor?.getModel()) viewStates.set(activeTabId, editor.saveViewState());
         activeTabId = activePath = "";
         clearDiffModels();
@@ -628,7 +624,7 @@ function MonacoEditorSurface(props: {
           />
         </Show>
       </Show>
-      <Show when={props.tab?.loading}>
+      <Show when={props.tab?.loading || props.tab?.unloaded}>
         <div class="pointer-events-none absolute inset-0 flex items-center justify-center bg-subpane/60 text-xs text-ink-muted">
           Loading {baseName(props.tab?.path ?? "")}…
         </div>
@@ -647,7 +643,10 @@ export function IDEEditorPane(props: {
   const [draggedTab, setDraggedTab] = createSignal<string | null>(null);
   const [inlineDiff, setInlineDiff] = createSignal(false);
   const [previewTabs, setPreviewTabs] = createSignal<Record<string, boolean>>({});
-  const [contextTabId, setContextTabId] = createSignal<string | null>(null);
+  const [tabMenu, setTabMenu] = createSignal<{
+    tab: OpenEditorTab;
+    anchor: { x: number; y: number };
+  } | null>(null);
   let tabListEl: HTMLDivElement | undefined;
   let surfaceHandle: EditorHandle | undefined;
 
@@ -732,123 +731,126 @@ export function IDEEditorPane(props: {
               const disambig = () =>
                 duplicateNames().has(baseName(tab().path)) ? baseName(parentDir(tab().path)) : "";
               return (
-                <Menu
-                  open={contextTabId() === tab().id}
-                  onOpenChange={(o) => setContextTabId(o ? tab().id : null)}
+                <div
+                  role="tab"
+                  tabindex={isActive() ? 0 : -1}
+                  aria-selected={isActive() ? "true" : "false"}
+                  draggable="true"
+                  data-tip={tab().path}
+                  class={[
+                    "group/tab relative flex h-full max-w-[16rem] flex-none cursor-pointer select-none items-center gap-1.5 border-e border-line-subtle px-2.5 font-mono text-[11.5px] transition-colors",
+                    isActive()
+                      ? "bg-transparent font-medium text-ink shadow-[inset_0_-1.5px_0_var(--color-river-deep)]"
+                      : "bg-transparent text-ink-muted hover:bg-row-hover hover:text-ink",
+                    draggedTab() === tab().id ? "opacity-45" : "",
+                  ]}
+                  onClick={() => ide.selectPaneTab(props.pane, tab().id)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setTabMenu({ tab: tab(), anchor: { x: e.clientX, y: e.clientY } });
+                  }}
+                  onAuxClick={(e) => {
+                    if (e.button === 1) {
+                      e.preventDefault();
+                      ide.closeTab(tab().id, props.pane);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      ide.selectPaneTab(props.pane, tab().id);
+                    }
+                  }}
+                  onDragStart={(e) => {
+                    e.dataTransfer?.setData(TAB_DRAG_MIME, tab().id);
+                    setDraggedTab(tab().id);
+                  }}
+                  onDragEnd={() => setDraggedTab(null)}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const from = e.dataTransfer?.getData(TAB_DRAG_MIME);
+                    setDraggedTab(null);
+                    if (from && from !== tab().id) ide.reorderTab(props.pane, from, tab().id);
+                  }}
                 >
-                  <div
-                    role="tab"
-                    tabindex={isActive() ? 0 : -1}
-                    aria-selected={isActive() ? "true" : "false"}
-                    draggable="true"
-                    data-tip={tab().path}
-                    class={[
-                      "group/tab relative flex h-full max-w-[16rem] flex-none cursor-pointer select-none items-center gap-1.5 border-e border-line-subtle px-2.5 font-mono text-[11.5px] transition-colors",
-                      isActive()
-                        ? "bg-transparent font-medium text-ink shadow-[inset_0_-1.5px_0_var(--color-river-deep)]"
-                        : "bg-transparent text-ink-muted hover:bg-row-hover hover:text-ink",
-                      draggedTab() === tab().id ? "opacity-45" : "",
-                    ]}
-                    onClick={() => ide.selectPaneTab(props.pane, tab().id)}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      setContextTabId(tab().id);
-                    }}
-                    onAuxClick={(e) => {
-                      if (e.button === 1) {
-                        e.preventDefault();
-                        ide.closeTab(tab().id, props.pane);
-                      }
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        ide.selectPaneTab(props.pane, tab().id);
-                      }
-                    }}
-                    onDragStart={(e) => {
-                      e.dataTransfer?.setData(TAB_DRAG_MIME, tab().id);
-                      setDraggedTab(tab().id);
-                    }}
-                    onDragEnd={() => setDraggedTab(null)}
-                    onDragOver={(e) => e.preventDefault()}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      const from = e.dataTransfer?.getData(TAB_DRAG_MIME);
-                      setDraggedTab(null);
-                      if (from && from !== tab().id) ide.reorderTab(props.pane, from, tab().id);
+                  <span class={`text-[9.5px] font-semibold ${lang().badgeClass}`}>
+                    {lang().badge}
+                  </span>
+                  <span class={["truncate", isGitDirty() && !isActive() ? "text-warning" : ""]}>
+                    {baseName(tab().path)}
+                  </span>
+                  <Show when={disambig()}>
+                    {(f) => (
+                      <span class="flex-none text-[10px] font-normal text-ink-faint">{f()}</span>
+                    )}
+                  </Show>
+                  <Show when={tab().diffMode}>
+                    <span class="rounded-xs bg-accent px-1 text-[9.5px] text-river-deep">
+                      {tab().diffLabel ?? "Diff"}
+                    </span>
+                  </Show>
+                  <Show when={tab().dirty}>
+                    <span
+                      class="size-1.5 flex-none rounded-full bg-river-deep"
+                      aria-hidden="true"
+                    />
+                  </Show>
+                  <Button
+                    variant="icon"
+                    size="xs"
+                    aria-label={`Close ${baseName(tab().path)}`}
+                    class={`ms-0.5 size-4 min-h-0 flex-none rounded-xs text-ink-faint transition-opacity group-hover/tab:opacity-100 group-focus-within/tab:opacity-100 hover:bg-code hover:text-ink [&_svg]:size-2.5 ${isActive() ? "opacity-70" : "opacity-0"}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      ide.closeTab(tab().id, props.pane);
                     }}
                   >
-                    <MenuTrigger
-                      tabindex={-1}
-                      aria-hidden="true"
-                      class="pointer-events-none absolute inset-0 border-0 bg-transparent p-0"
-                    />
-                    <span class={`text-[9.5px] font-semibold ${lang().badgeClass}`}>
-                      {lang().badge}
-                    </span>
-                    <span class={["truncate", isGitDirty() && !isActive() ? "text-warning" : ""]}>
-                      {baseName(tab().path)}
-                    </span>
-                    <Show when={disambig()}>
-                      {(f) => (
-                        <span class="flex-none text-[10px] font-normal text-ink-faint">{f()}</span>
-                      )}
-                    </Show>
-                    <Show when={tab().diffMode}>
-                      <span class="rounded-xs bg-accent px-1 text-[9.5px] text-river-deep">
-                        {tab().diffLabel ?? "Diff"}
-                      </span>
-                    </Show>
-                    <Show when={tab().dirty}>
-                      <span
-                        class="size-1.5 flex-none rounded-full bg-river-deep"
-                        aria-hidden="true"
-                      />
-                    </Show>
-                    <Button
-                      variant="icon"
-                      size="xs"
-                      aria-label={`Close ${baseName(tab().path)}`}
-                      class={`ms-0.5 size-4 min-h-0 flex-none rounded-xs text-ink-faint transition-opacity group-hover/tab:opacity-100 group-focus-within/tab:opacity-100 hover:bg-code hover:text-ink [&_svg]:size-2.5 ${isActive() ? "opacity-70" : "opacity-0"}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        ide.closeTab(tab().id, props.pane);
-                      }}
-                    >
-                      <Icon name="close" />
-                    </Button>
-                  </div>
-                  <MenuContent align="start">
-                    <MenuItem onSelect={() => ide.closeTab(tab().id, props.pane)}>
-                      <Icon name="close" />
-                      <span>{t("common.close")}</span>
-                    </MenuItem>
-                    <MenuItem onSelect={() => closeOthers(tab().id)}>
-                      <Icon name="close" />
-                      <span>{t("workspace.ideCloseOtherTabs")}</span>
-                    </MenuItem>
-                    <MenuItem onSelect={() => closeRight(tab().id)}>
-                      <Icon name="close" />
-                      <span>Close tabs to right</span>
-                    </MenuItem>
-                    <MenuSeparator />
-                    <MenuItem onSelect={() => ide.copyPath(tab().path)}>
-                      <Icon name="copy" />
-                      <span>{t("workspace.ideCopyPath")}</span>
-                    </MenuItem>
-                    <Show when={isPrimary()}>
-                      <MenuItem onSelect={() => ide.openTabBeside(tab().id)}>
-                        <Icon name="columns" />
-                        <span>{t("workspace.ideOpenToSide")}</span>
-                      </MenuItem>
-                    </Show>
-                  </MenuContent>
-                </Menu>
+                    <Icon name="close" />
+                  </Button>
+                </div>
               );
             }}
           </For>
         </div>
+        <Menu
+          open={Boolean(tabMenu())}
+          onOpenChange={(open) => {
+            if (!open) setTabMenu(null);
+          }}
+        >
+          <MenuContent align="start" anchor={tabMenu()?.anchor ?? null}>
+            <Show when={tabMenu()?.tab}>
+              {(tab) => (
+                <>
+                  <MenuItem onSelect={() => ide.closeTab(tab().id, props.pane)}>
+                    <Icon name="close" />
+                    <span>{t("common.close")}</span>
+                  </MenuItem>
+                  <MenuItem onSelect={() => closeOthers(tab().id)}>
+                    <Icon name="close" />
+                    <span>{t("workspace.ideCloseOtherTabs")}</span>
+                  </MenuItem>
+                  <MenuItem onSelect={() => closeRight(tab().id)}>
+                    <Icon name="close" />
+                    <span>Close tabs to right</span>
+                  </MenuItem>
+                  <MenuSeparator />
+                  <MenuItem onSelect={() => ide.copyPath(tab().path)}>
+                    <Icon name="copy" />
+                    <span>{t("workspace.ideCopyPath")}</span>
+                  </MenuItem>
+                  <Show when={isPrimary()}>
+                    <MenuItem onSelect={() => ide.openTabBeside(tab().id)}>
+                      <Icon name="columns" />
+                      <span>{t("workspace.ideOpenToSide")}</span>
+                    </MenuItem>
+                  </Show>
+                </>
+              )}
+            </Show>
+          </MenuContent>
+        </Menu>
 
         <div class="flex flex-none items-center gap-0.5 px-1.5">
           <Show when={canPreview()}>

@@ -64,19 +64,11 @@ export const authUser = authSchema.table(
     emailVerified: boolean("email_verified").default(false).notNull(),
     image: text("image"),
     disabledAt: timestamp("disabled_at", { withTimezone: true }),
-    disabledBy: uuid("disabled_by"),
     administratorSince: timestamp("administrator_since", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
-  (table): PgTableExtraConfigValue[] => [
-    unique("user_email_key").on(table.email),
-    foreignKey({
-      columns: [table.disabledBy],
-      foreignColumns: [table.id],
-      name: "user_disabled_by_fkey",
-    }),
-  ],
+  (table): PgTableExtraConfigValue[] => [unique("user_email_key").on(table.email)],
 );
 
 export const authExternalIdentity = authSchema.table(

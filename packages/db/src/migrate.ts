@@ -24,7 +24,7 @@ export async function runMigrations() {
     }
     await db
       .insert(installationSetting)
-      .values([{ key: "attachment_storage", state: "ready", payload: { id: crypto.randomUUID() } }])
+      .values([{ key: "attachment_storage", payload: { id: crypto.randomUUID() } }])
       .onConflictDoNothing();
     return { applied: applied ? ["0001_baseline.sql"] : [], total: 1 };
   } finally {

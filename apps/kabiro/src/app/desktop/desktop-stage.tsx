@@ -278,10 +278,7 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
         ]}
       >
         <section
-          class={[
-            "stage-pane-chat glass-window relative col-start-1 row-start-1 m-0 flex size-full min-h-0 min-w-0 flex-col overflow-hidden bg-chrome [background-image:var(--glass-sheen)] [backdrop-filter:var(--backdrop-popover)] shadow-float [&[hidden]]:hidden",
-            chatFull() ? "is-full-chat" : "is-ticket-chat",
-          ]}
+          class="stage-pane-chat glass-window relative col-start-1 row-start-1 m-0 flex size-full min-h-0 min-w-0 flex-col overflow-hidden bg-chrome [background-image:var(--glass-sheen)] [backdrop-filter:var(--backdrop-popover)] shadow-float [&[hidden]]:hidden"
           data-slot="primary"
           hidden={!chatVisible()}
           inert={!chatVisible()}
@@ -313,7 +310,7 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
           inert={!stageRegionVisible()}
         >
           <div
-            class={`stage-pane-board is-solo-board ${stageOrder("board")} flex size-full min-h-0 min-w-0 flex-col overflow-visible [&[hidden]]:hidden`}
+            class={`stage-pane-board ${stageOrder("board")} flex size-full min-h-0 min-w-0 flex-col overflow-visible [&[hidden]]:hidden`}
             hidden={!stageVisible("board")}
             inert={!stageVisible("board")}
           >

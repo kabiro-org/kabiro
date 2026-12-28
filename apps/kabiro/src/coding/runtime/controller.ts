@@ -304,18 +304,24 @@ export function createRuntimeController(
     readContract: repository.readContract,
   });
 
-  async function loadWorkspace(
+  async function loadWorkspaceRow(
     workspaceID: string,
-    observe: () => Promise<{ state: string } | null> = () => lifecycle.get(workspaceID),
+    native?: { state: string },
   ): Promise<RuntimeAttempt | null> {
-    const observation = await observe();
-    if (!observation) return null;
     const [row] = await database.db
       .select(INVENTORY_COLUMNS)
       .from(workspace)
       .leftJoin(project, eq(project.id, workspace.projectId))
       .where(eq(workspace.id, workspaceID));
-    return row ? normalizeAttempt({ ...row, native: observation }) : null;
+    return row ? normalizeAttempt(native ? { ...row, native } : row) : null;
+  }
+
+  async function loadWorkspace(
+    workspaceID: string,
+    observe: () => Promise<{ state: string } | null> = () => lifecycle.get(workspaceID),
+  ): Promise<RuntimeAttempt | null> {
+    const observation = await observe();
+    return observation ? loadWorkspaceRow(workspaceID, observation) : null;
   }
 
   const startInProject = async (
@@ -325,7 +331,7 @@ export function createRuntimeController(
   ) => {
     const projectID = (await rows)[0]?.projectID;
     if (!projectID) throw new CommandError("not-found", `${label} not found`);
-    return loadWorkspace(await run(projectID));
+    return loadWorkspaceRow(await run(projectID));
   };
 
   const resumeAuthorized = async (workspaceID: string, authorize: () => Promise<unknown>) => {
@@ -352,7 +358,7 @@ export function createRuntimeController(
       recordStart?: (tx: DbExecutor, workspaceID: string) => Promise<void>,
     ) =>
       requireAttempt(
-        await loadWorkspace(
+        await loadWorkspaceRow(
           await provisioner.startWorkspace({ projectID, userID, selectedWorkspaceID, recordStart }),
         ),
       ),
@@ -373,7 +379,9 @@ export function createRuntimeController(
       ),
     async ensureStaging(projectID: string, userID: string) {
       await requireSetupReady(database.db, projectID);
-      return requireAttempt(await loadWorkspace(await provisioner.startStaging(projectID, userID)));
+      return requireAttempt(
+        await loadWorkspaceRow(await provisioner.startStaging(projectID, userID)),
+      );
     },
     async startVerification(verificationID: string, userID: string) {
       const [row] = await database.db
@@ -384,7 +392,7 @@ export function createRuntimeController(
       if (!row) return null;
       await database.db.transaction((tx) => projectAuthorityIn(tx, userID, row.projectID));
       await resolveVerificationJobHandle(database, options.forge, verificationID);
-      return loadWorkspace(
+      return loadWorkspaceRow(
         await provisioner.startVerification(row.projectID, verificationID, userID),
       );
     },

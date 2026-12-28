@@ -361,7 +361,7 @@ export function KnowledgeWorkspace(props: { projectID: string }) {
               )}
             </Show>
             <Show when={openDocument() && canDevelop()}>
-              <Button variant="primary" size="xs" onClick={() => void space.openPersonalIDE(false)}>
+              <Button variant="primary" size="xs" onClick={() => void space.openPersonalIDE()}>
                 {t("knowledge.wikiOpenProjectIde")}
               </Button>
             </Show>

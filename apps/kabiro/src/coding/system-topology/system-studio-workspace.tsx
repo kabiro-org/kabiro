@@ -62,19 +62,18 @@ export function SystemStudioWorkspace(props: {
     board,
     studio,
     windowState,
-    nav,
     selectedProjectID,
     requestComposer,
     commands: { project, runtime, space },
   } = useDesktopShell();
   const windowChrome = useStudioWindowChrome();
-  const paneActive = () => windowState.workspaceVisible() && windowState.hasPane("document");
+  const paneActive = () =>
+    windowState.workspaceVisible() && windowState.desktopSpace() === "system";
   const orchestratorOpen = () => windowState.agentOpen();
   const projectName = () => board.selectedProject()?.name ?? t("common.project");
   const canDevelop = () => permissions.canDevelopProject();
   const openIDE = (file?: { path: string; line?: number }) =>
-    file?.path ? void runtime.openIDEFile(file.path, file.line) : void space.openPersonalIDE(false);
-  const openTicket = (ticketID: string) => nav.selectTicket(ticketID);
+    file?.path ? void runtime.openIDEFile(file.path, file.line) : void space.openPersonalIDE();
   const openStudioOrchestrator = async (req: { focus: ContextItem; message?: string }) => {
     if (!selectedProjectID()) return;
     const trimmed = req.message?.trim();
@@ -324,7 +323,6 @@ export function SystemStudioWorkspace(props: {
                     studio.setActiveContextItem(undefined);
                   }}
                   onOpenIDE={canDevelop() ? openIDE : undefined}
-                  onOpenTicket={openTicket}
                   onDraftTicket={() =>
                     project.openTicketDraft({
                       id: crypto.randomUUID(),

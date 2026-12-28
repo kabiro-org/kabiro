@@ -123,12 +123,6 @@ export function createAssistantPresentation(deps: {
       interviewAnswers().get(id)?.summary ?? pendingAnswerFor(id)?.text,
     selectedOptionIds: (id: string) =>
       interviewAnswers().get(id)?.selectedOptionIds ?? pendingAnswerFor(id)?.selectedOptionIds,
-    conversationPlaceholder: () =>
-      t(
-        c.assistantTicketID()
-          ? "desktop.placeholderClarifyTicket"
-          : "desktop.placeholderPlanProject",
-      ),
   };
 }
 

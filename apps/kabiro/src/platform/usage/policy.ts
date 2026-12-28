@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, lt, ne, notInArray, sql as query } from "drizzle-orm";
+import { and, asc, eq, gte, lt, notInArray, sql as query } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyInvalidation, SYSTEM_PROJECT_ID } from "#db/invalidation";
 import {
@@ -156,18 +156,14 @@ async function readUsageSettingsView(input: {
       provider: usageOperation.provider,
       model: usageOperation.model,
       purpose: usageOperation.purpose,
-      steps: query<number>`coalesce(sum(${usageOperation.steps}), 0)::int`,
       input: query<string>`coalesce(sum(${usageOperation.inputTokens}), 0)::text`,
       output: query<string>`coalesce(sum(${usageOperation.outputTokens}), 0)::text`,
-      cacheRead: query<string>`coalesce(sum(${usageOperation.cacheReadTokens}), 0)::text`,
-      cacheWrite: query<string>`coalesce(sum(${usageOperation.cacheWriteTokens}), 0)::text`,
     })
     .from(usageOperation)
     .where(
       and(
         gte(usageOperation.createdAt, period?.starts ? new Date(period.starts) : new Date()),
         lt(usageOperation.createdAt, period?.ends ? new Date(period.ends) : new Date()),
-        ne(usageOperation.purpose, "probe"),
         ...(projectID ? [eq(usageOperation.projectId, projectID)] : []),
         ...(!rights.manager ? [eq(usageOperation.userId, actorID)] : []),
       ),
@@ -179,11 +175,8 @@ async function readUsageSettingsView(input: {
     (a, r) => ({
       input: a.input + BigInt(r.input),
       output: a.output + BigInt(r.output),
-      cacheRead: a.cacheRead + BigInt(r.cacheRead),
-      cacheWrite: a.cacheWrite + BigInt(r.cacheWrite),
-      steps: a.steps + r.steps,
     }),
-    { input: 0n, output: 0n, cacheRead: 0n, cacheWrite: 0n, steps: 0 },
+    { input: 0n, output: 0n },
   );
   const [cy, cm] = currentMonth.split("-").map(Number) as [number, number];
   const months = Array.from({ length: 13 }, (_, i) => {
@@ -201,9 +194,6 @@ async function readUsageSettingsView(input: {
     totalTokens: {
       input: totals.input.toString(),
       output: totals.output.toString(),
-      cacheRead: totals.cacheRead.toString(),
-      cacheWrite: totals.cacheWrite.toString(),
-      steps: totals.steps,
     },
     kabiro: policy.kabiro,
     project: policy.project,
@@ -260,10 +250,10 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
           };
           await db
             .insert(installationSetting)
-            .values({ key: EXECUTION_POLICY_KEY, state: "ready", payload, updatedBy: actorID })
+            .values({ key: EXECUTION_POLICY_KEY, payload, updatedBy: actorID })
             .onConflictDoUpdate({
               target: installationSetting.key,
-              set: { state: "ready", payload, updatedBy: actorID, updatedAt: query`now()` },
+              set: { payload, updatedBy: actorID, updatedAt: query`now()` },
             });
         }
         await notifyInvalidation(db, [

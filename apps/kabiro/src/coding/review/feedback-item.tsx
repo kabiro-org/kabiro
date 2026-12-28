@@ -15,6 +15,7 @@ import { createChangeEffect } from "../../shared/change-effect";
 import { createSettingsAction } from "../../shared/settings-action";
 import { buildFeedbackAnnotation, type PanelReviewCapture, reviewTime } from "./panel-state";
 
+type ReviewAnnotation = NonNullable<ReviewFeedback["annotation"]>;
 type CreateFeedbackInput = Parameters<typeof rpc.createReviewFeedback>[0]["input"];
 const stillSchema = z.object({ id: z.uuid(), page: z.string().optional() });
 
@@ -329,71 +330,106 @@ export function FeedbackItem(props: {
       </header>
       <div class="mt-1 grid gap-1.5">
         <Show when={ann()}>
-          {(a) => {
-            const cur = a();
-            if (cur.source === "code")
-              return (
-                <span class="w-fit rounded-xs bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] px-1.5 py-0.5 font-mono text-[11px] text-ink-muted">
-                  {cur.path}
-                  {cur.line ? `:L${cur.line}` : ""}
-                </span>
-              );
-            const mediaID = cur.source === "recording" ? cur.mediaId : undefined;
-            return (
-              <>
-                <div class="flex flex-wrap items-center gap-2 text-xs text-river-deep">
-                  {props.canSeek && cur.source === "recording" && (
-                    <button
-                      type="button"
-                      class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-xs border-0 bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] px-1.5 font-mono text-[11px] text-ink [&>svg]:size-2.5"
-                      onClick={() => props.onSeek()}
+          {(a) => (
+            <Show
+              when={a().source === "code" ? a() : undefined}
+              fallback={
+                <>
+                  <div class="flex flex-wrap items-center gap-2 text-xs text-river-deep">
+                    <Show when={props.canSeek && a().source === "recording"}>
+                      <button
+                        type="button"
+                        class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-xs border-0 bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] px-1.5 font-mono text-[11px] text-ink [&>svg]:size-2.5"
+                        onClick={() => props.onSeek()}
+                      >
+                        <Icon name="play" />
+                        {t("workspace.feedbackVideoTime", {
+                          time: reviewTime(
+                            (a().source === "recording"
+                              ? (a() as Extract<ReviewAnnotation, { source: "recording" }>)
+                                  .timestampMs
+                              : 0) / 1000,
+                            true,
+                          ),
+                        })}
+                      </button>
+                    </Show>
+                    <Show
+                      when={
+                        a().source === "recording"
+                          ? (a() as Extract<ReviewAnnotation, { source: "recording" }>).mediaId
+                          : undefined
+                      }
                     >
-                      <Icon name="play" />
-                      {t("workspace.feedbackVideoTime", {
-                        time: reviewTime(cur.timestampMs / 1000, true),
-                      })}
-                    </button>
-                  )}
-                  {mediaID && (
-                    <button
-                      type="button"
-                      class={TEXT_ACT}
-                      aria-label={t("workspace.feedbackViewSavedFrameAria")}
-                      onClick={() => setFrameOpen((v) => !v)}
-                    >
-                      <img
-                        class="h-6 w-8 rounded-xs bg-subpane object-cover"
-                        src={props.mediaURL(mediaID)}
-                        alt=""
-                        loading="lazy"
-                      />
-                    </button>
-                  )}
-                  {cur.source === "preview" && (
-                    <span class="text-ink-muted">
-                      {cur.element ?? t("workspace.feedbackLivePreview")}
-                    </span>
-                  )}
-                </div>
-                {frameOpen() && mediaID && (
-                  <div class="relative max-w-sm overflow-hidden rounded-xs border border-line-subtle">
-                    <img
-                      class="block h-auto w-full"
-                      src={props.mediaURL(mediaID)}
-                      alt={t("workspace.reviewFrameAltOriginal")}
-                      draggable={false}
-                    />
-                    {cur.region && (
-                      <span
-                        class={`pointer-events-none absolute border-2 border-river-deep ${cur.region.width < 0.01 && cur.region.height < 0.01 ? "size-5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-river-deep" : "bg-river-soft"}`}
-                        style={{ left: `${cur.region.x * 100}%`, top: `${cur.region.y * 100}%` }}
-                      />
-                    )}
+                      {(mediaID) => (
+                        <button
+                          type="button"
+                          class={TEXT_ACT}
+                          aria-label={t("workspace.feedbackViewSavedFrameAria")}
+                          onClick={() => setFrameOpen((v) => !v)}
+                        >
+                          <img
+                            class="h-6 w-8 rounded-xs bg-subpane object-cover"
+                            src={props.mediaURL(mediaID())}
+                            alt=""
+                            loading="lazy"
+                          />
+                        </button>
+                      )}
+                    </Show>
+                    <Show when={a().source === "preview"}>
+                      <span class="text-ink-muted">
+                        {(a() as Extract<ReviewAnnotation, { source: "preview" }>).element ??
+                          t("workspace.feedbackLivePreview")}
+                      </span>
+                    </Show>
                   </div>
-                )}
-              </>
-            );
-          }}
+                  <Show
+                    when={
+                      frameOpen() && a().source === "recording"
+                        ? (a() as Extract<ReviewAnnotation, { source: "recording" }>).mediaId
+                        : undefined
+                    }
+                  >
+                    {(mediaID) => (
+                      <div class="relative max-w-sm overflow-hidden rounded-xs border border-line-subtle">
+                        <img
+                          class="block h-auto w-full"
+                          src={props.mediaURL(mediaID())}
+                          alt={t("workspace.reviewFrameAltOriginal")}
+                          draggable={false}
+                        />
+                        <Show
+                          when={
+                            a().source !== "code"
+                              ? (a() as Exclude<ReviewAnnotation, { source: "code" }>).region
+                              : undefined
+                          }
+                        >
+                          {(region) => (
+                            <span
+                              class={`pointer-events-none absolute border-2 border-river-deep ${region().width < 0.01 && region().height < 0.01 ? "size-5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-river-deep" : "bg-river-soft"}`}
+                              style={{ left: `${region().x * 100}%`, top: `${region().y * 100}%` }}
+                            />
+                          )}
+                        </Show>
+                      </div>
+                    )}
+                  </Show>
+                </>
+              }
+            >
+              {(codeAnn) => {
+                const c = () => codeAnn() as Extract<ReviewAnnotation, { source: "code" }>;
+                return (
+                  <span class="w-fit rounded-xs bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] px-1.5 py-0.5 font-mono text-[11px] text-ink-muted">
+                    {c().path}
+                    {c().line ? `:L${c().line}` : ""}
+                  </span>
+                );
+              }}
+            </Show>
+          )}
         </Show>
         <For each={props.item.messages} keyed={(m) => m.id}>
           {(m, i) => (

@@ -70,6 +70,21 @@ export function ProjectBoard(props: { visible?: boolean }) {
       !hasOpenDialog(),
   });
 
+  const boardHasMore = () =>
+    s.store.boardHistoryOpen
+      ? (s.planning.history()?.length ?? 0) > s.planning.historyLimit()
+      : (s.planning.tickets()?.length ?? 0) > s.planning.ticketLimit();
+  const boardPageLabel = () =>
+    t(
+      s.planning.boardQuery.loading()
+        ? s.store.boardHistoryOpen
+          ? "desktop.loadingCompletedTickets"
+          : "desktop.loadingActiveTickets"
+        : s.store.boardHistoryOpen
+          ? "desktop.showMoreCompletedTickets"
+          : "desktop.showMoreActiveTickets",
+    );
+
   return (
     <section
       class="kanban-desktop @container/board relative flex min-h-0 min-w-0 flex-1 flex-col border-0 bg-transparent shadow-none transition-[opacity,filter] duration-[var(--duration-normal)] ease-standard focus:outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus [&[hidden]]:hidden [&.obscured]:opacity-55 [&.obscured]:[filter:saturate(0.7)_blur(1px)]"
@@ -156,20 +171,20 @@ export function ProjectBoard(props: { visible?: boolean }) {
           }}
         />
 
-        {s.board.boardHasMore() && (
+        {boardHasMore() && (
           <div class="home-board-more flex justify-center pt-2 pb-24">
             <Button
               variant="quiet"
               size="md"
               class="home-board-more-button"
-              disabled={Boolean(s.board.boardPageLoading())}
+              disabled={s.planning.boardQuery.loading()}
               onClick={() =>
                 s.store.boardHistoryOpen
                   ? s.planning.setHistoryLimit((l) => l + 50)
                   : s.planning.setTicketLimit((l) => l + 200)
               }
             >
-              {s.board.boardPageLabel()}
+              {boardPageLabel()}
             </Button>
           </div>
         )}

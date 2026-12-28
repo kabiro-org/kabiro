@@ -4,13 +4,11 @@ import type { Epic } from "../../planning/projects/contracts";
 import {
   type PersonalTicketDraft,
   readPersonalTicketDraft,
-  type Ticket,
   type TicketDraft,
 } from "../../planning/tickets/contracts";
 import type { EpicEdit } from "../../planning/tickets/epic-controls";
 import { rpc } from "../../platform/rpc/client";
 import { t } from "../i18n/client";
-import { optimisticMoveTicket } from "../realtime/planning-queries";
 import type { createAssistantPresentation } from "./assistant-presentation";
 import { createChatCommands, type OrchestratorOpenViewHint } from "./conversation-commands";
 import { createRuntimeNavigation } from "./desktop-runtime-panes";
@@ -25,7 +23,6 @@ import {
   type createKabiroAgentState,
   defaultPersonalTarget,
   defaultStagingTarget,
-  type TypedRuntimeTarget,
 } from "./kabiro-agent-state";
 import type { KabiroNavigation } from "./kabiro-window-state";
 import type { DesktopReads } from "./reads";
@@ -64,10 +61,6 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
           defaultStagingTarget(pid, undefined, true))
       : undefined;
   };
-  const openTarget = (kind: "ide" | "preview", target: TypedRuntimeTarget, activate = true) =>
-    kind === "ide"
-      ? runtime.openIDETarget(target, { activate })
-      : runtime.openPreviewTarget(target, { activate });
   const focusComposer = () => {
     if (
       !document.querySelector(":popover-open, [role='dialog'][data-open], [role='menu'][data-open]")
@@ -154,16 +147,16 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
       }
       c.reloadSessions();
     },
-    async openPersonalIDE(_beside?: boolean) {
+    async openPersonalIDE() {
       const target = personalIDETarget();
       if (!target) return;
-      await openTarget("ide", target, true);
+      await runtime.openIDETarget(target, { activate: true });
       dockCodingIfWide();
     },
-    async openLiveApp(_beside?: boolean) {
+    async openLiveApp() {
       const target = mainPreviewTarget();
       if (!target) return;
-      await openTarget("preview", target, true);
+      await runtime.openPreviewTarget(target, { activate: true });
     },
     async openTicketPreview() {
       const change = presentation.selectedChange();
@@ -184,14 +177,14 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
         };
       }
       if (!target) return;
-      await openTarget("preview", target, true);
+      await runtime.openPreviewTarget(target, { activate: true });
     },
-    async openTicketIDE(_beside?: boolean, explicitChangeID?: string) {
+    async openTicketIDE(explicitChangeID?: string) {
       const target = agentState
         .ideTargets()
         .find((t0) => t0.changeId === (explicitChangeID ?? presentation.selectedChange()?.id));
       if (!target) return;
-      await openTarget("ide", target, true);
+      await runtime.openIDETarget(target, { activate: true });
       dockCodingIfWide();
     },
     async openOrchestrator(dock = true, options?: { toggle?: boolean; full?: boolean }) {
@@ -234,7 +227,7 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
   const runDelivery = (id: string, exec: () => Promise<DeliveryView>, refreshLife = false) =>
     c.mutate(async () => {
       const value = await exec();
-      if (presentation.selectedChange()?.id === id) c.setDelivery(value);
+      if (presentation.selectedChange()?.id === id) c.deliveryQuery.mutate(value);
       if (refreshLife) await reads.refreshLifecycleState();
     });
   const deliveryFor = (id: string) =>
@@ -347,15 +340,6 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
         })
       ).ok;
     },
-    moveTicket: (tk: Ticket, state: "inbox" | "ready") =>
-      runPlan(tk.projectId, `move:${tk.id}`, async () => {
-        await optimisticMoveTicket(c.planning.boardQuery, {
-          projectId: tk.projectId,
-          ticketId: tk.id,
-          state,
-        });
-        await reads.refreshTicketDetail(tk.id);
-      }),
   };
 
   const onOpenView = (hint: OrchestratorOpenViewHint) => {
@@ -378,7 +362,6 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
     agentState,
     presentation,
     reads,
-    moveTicket: project.moveTicket,
     onOpenView,
   });
 

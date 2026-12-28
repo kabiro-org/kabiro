@@ -1,7 +1,6 @@
 import { bindLayer } from "@ui-sdk/core";
 import { formatShortcut } from "@ui-sdk/solid/shortcuts";
 import { createMemo, createSignal, Errored, Show } from "solid-js";
-import { conversationQuestion } from "../../agents/conversations/conversation-components";
 import { ticketReference } from "../../planning/projects/contracts";
 import { createChangeEffect } from "../../shared/change-effect";
 import { t } from "../i18n/client";
@@ -10,20 +9,17 @@ import { Icon } from "../ui/icon";
 import { AssistantThread } from "./assistant-thread";
 import { changeStatusLabel } from "./chat-primitives";
 import {
-  buildComposerContextEntries,
   buildContextualStarters,
   buildOrchestratorSlashActions,
   companionDraftScope,
-  normalizeContextEntries,
 } from "./companion-context";
 import {
   CompanionActivityBanner,
   type CompanionBannerActivity,
   CompanionComposer,
   CompanionThreadSwitcher,
-  enqueueOrchestratorMessage,
-  interviewQuestionPlaceholder,
   notificationToBanner,
+  ticketTitleFor,
   useCompanionSurface,
 } from "./companion-shared";
 import { activeOrchestratorConversationId, useDesktopShell } from "./desktop-space-state";
@@ -55,7 +51,11 @@ export function KabiroIsland() {
     s.setStore((st) => {
       st.islandMode = next;
     });
-  const surface = useCompanionSurface({ shell: s, canConsumeComposerRequest: visible });
+  const surface = useCompanionSurface({
+    shell: s,
+    surface: "island",
+    canConsumeComposerRequest: visible,
+  });
 
   createChangeEffect(
     () => visible() && mode() === "peek",
@@ -69,12 +69,7 @@ export function KabiroIsland() {
     const tid = s.windowState.desktopSpace() === "ticket" ? s.selectedTicketID() : undefined;
     return tid && !s.studio.isPassiveDismissed(`ticket:${tid}`) ? tid : undefined;
   });
-  const activeReply = createMemo(() => {
-    if (mode() !== "peek" || !s.presentation.pendingInterview()) return undefined;
-    const entry = s.presentation.currentInterviewQuestion();
-    const question = entry ? conversationQuestion(entry) : undefined;
-    return entry && question ? { entryID: entry.id, question } : undefined;
-  });
+  const activeReply = createMemo(() => surface.activeReply(mode() === "peek"));
   const needsYouItems = () => s.inbox.allNeedsYou();
   const anyLiveWork = () =>
     s.assistantPending() ||
@@ -116,8 +111,8 @@ export function KabiroIsland() {
               : t("desktop.openNotificationAction"),
           onOpen: () =>
             s.selectedProjectID() && top.projectId !== s.selectedProjectID()
-              ? void s.inbox.openCrossProject(top, false)
-              : void s.inbox.open(top, false),
+              ? void s.inbox.openCrossProject(top)
+              : void s.inbox.open(top),
         }
       : undefined;
   };
@@ -135,7 +130,7 @@ export function KabiroIsland() {
         badge: ticketReference(tid),
         label: t("desktop.islandQuestionWaiting", { ref: ticketReference(tid) }),
         actionLabel: t("desktop.islandAnswerQuestion"),
-        onOpen: () => void s.inbox.open(waiting, false),
+        onOpen: () => void s.inbox.open(waiting),
       };
     return mode() === "idle" ? idleActivity() : undefined;
   });
@@ -151,100 +146,21 @@ export function KabiroIsland() {
         : undefined
       : contextualTicketID();
 
-  function submitIslandText(raw: string) {
-    const reply = activeReply();
-    if (reply) return surface.submitInterviewReply(reply.entryID, reply.question, raw);
-    if (!raw) return;
-    const targetTicket = activeIslandTicketID();
-    if (s.assistantPending() && targetTicket === s.assistantTicketID())
-      return enqueueOrchestratorMessage(s, surface, raw, targetTicket ?? null);
-    const prevDraftScope = companionDraftScope(s);
-    if (targetTicket) {
-      const ch = s.changes().find((c) => c.id === targetTicket);
-      const isTicketBuild =
-        (s.assistantTicketID() === targetTicket && s.presentation.conversationMode() === "build") ||
-        ch?.state === "active" ||
-        ch?.state === "starting";
-      s.setStore((st) => {
-        st.chatTarget = { kind: "ticket", ticketID: targetTicket };
-        st.islandMode = "peek";
-      });
-      return void (isTicketBuild
-        ? s.commands.coding.sendBuildText(raw, () => surface.clearInput(raw))
-        : s.commands.conversation.sendProjectMessage(
-            raw,
-            undefined,
-            undefined,
-            () => surface.clearInput(raw),
-            { ticketId: targetTicket, prevDraftScope },
-          ));
-    }
-    const startFresh = s.store.session.kind === "draft";
-    const nextSessionID =
-      s.store.session.kind === "draft"
-        ? s.store.session.id
-        : activeOrchestratorConversationId(s.store.session, s.conversationState.current());
-    s.setStore((st) => {
-      st.chatTarget = { kind: "orchestrator" };
-      if (startFresh && nextSessionID) st.session = { kind: "draft", id: nextSessionID };
-      st.islandMode = "peek";
-    });
-    if (startFresh) s.conversationState.replace(undefined);
-    void s.commands.conversation.sendProjectMessage(
-      raw,
-      undefined,
-      undefined,
-      () => surface.clearInput(raw),
-      {
-        ticketId: null,
-        prevDraftScope,
-        ...(startFresh && nextSessionID
-          ? { createNew: true, conversationId: nextSessionID }
-          : nextSessionID
-            ? { conversationId: nextSessionID }
-            : {}),
-      },
-    );
-  }
-
   const currentPeekTitle = () => {
     const tid = s.assistantTicketID();
     if (!tid) return s.conversationState.current()?.title?.trim() || t("desktop.kabiroAssistant");
-    const tk =
-      s.detail()?.ticket.id === tid ? s.detail()?.ticket : s.board.ticketIndex().byID.get(tid);
-    return tk ? `${ticketReference(tid)} · ${tk.title}` : ticketReference(tid);
+    const title = ticketTitleFor(s, tid);
+    return title ? `${ticketReference(tid)} · ${title}` : ticketReference(tid);
   };
-  const islandContextEntries = createMemo(() => {
-    const tid = activeIslandTicketID();
-    if (!tid) return buildComposerContextEntries(s, true);
-    const title =
-      s.detail()?.ticket.id === tid
-        ? s.detail()?.ticket.title
-        : s.board.ticketIndex().byID.get(tid)?.title;
-    return normalizeContextEntries([
-      {
-        item: {
-          kind: "ticket" as const,
-          id: tid,
-          label: title ? `${ticketReference(tid)} · ${title}` : ticketReference(tid),
-        },
-        passive: true,
-      },
-      ...s.studio.pinnedContextItems().map((item) => ({ item, passive: false })),
-    ]);
-  });
-  const placeholderText = () => {
-    const q = activeReply()?.question;
-    if (q) return interviewQuestionPlaceholder(q);
-    const ctx = islandContextEntries()[0]?.item;
-    if (ctx && ctx.kind !== "ticket")
-      return t("desktop.askAboutContextPlaceholder", { label: ctx.label });
-    if (activeIslandTicketID()) return t("desktop.placeholderClarifyTicket");
-    const name = s.board.selectedProject()?.name;
-    return name
-      ? t("desktop.askProjectPlaceholder", { project: name })
-      : t("desktop.askOrchestratorPlaceholder");
-  };
+  const islandContextEntries = createMemo(() => surface.contextEntries(activeIslandTicketID()));
+  const placeholderText = () =>
+    surface.placeholder({
+      replyQuestion: activeReply()?.question,
+      activeTicketID: activeIslandTicketID(),
+      contextItems: islandContextEntries(),
+    });
+  const submitIslandText = (raw: string) =>
+    surface.submit(raw, { reply: activeReply(), targetTicketID: activeIslandTicketID() });
   const activeOrchId = () =>
     activeOrchestratorConversationId(s.store.session, s.conversationState.current());
 

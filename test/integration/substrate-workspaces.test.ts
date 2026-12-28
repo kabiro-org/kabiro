@@ -111,7 +111,7 @@ test(
       );
       const started = await runtime.start(f.projectID, f.userID, f.workspaceID);
       if (!started) throw new Error("Attempt missing");
-      expect(JSON.parse(JSON.stringify(started)).native).toMatchObject({
+      expect(JSON.parse(JSON.stringify(await runtime.get(started.id))).native).toMatchObject({
         engine: "substrate",
         state: "ACTOR_STATE_RUNNING",
       });

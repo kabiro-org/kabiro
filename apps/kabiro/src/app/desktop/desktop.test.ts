@@ -8,7 +8,12 @@ import { attachmentCount } from "../../planning/attachments/composer";
 import { createSettingsAction } from "../../shared/settings-action";
 import { resolveChatHeaderIdentity } from "./assistant-presentation";
 import { createComposerQueueStore, normalizeContextItems } from "./companion-context";
-import { conversationScopeKey, createConversationState } from "./conversation-state";
+import {
+  clearDraftText,
+  conversationScopeKey,
+  createConversationState,
+  useDraftText,
+} from "./conversation-state";
 import {
   activeOrchestratorConversationId,
   type ChatTarget,
@@ -384,5 +389,22 @@ describe("desktop state", () => {
       dispatched.push(entry.text);
     });
     expect([queue.isDraining("s1"), dispatched]).toEqual([false, [second.text]]);
+  });
+
+  test("useDraftText isolates per-scope signals and shares state within a scope", () => {
+    withRoot(() => {
+      const [scopeA] = createSignal("draft-test:a");
+      const [scopeB] = createSignal("draft-test:b");
+      const [draftA1, setDraftA1] = useDraftText(scopeA);
+      const [draftA2] = useDraftText(scopeA);
+      const [draftB, setDraftB] = useDraftText(scopeB);
+      setDraftB("keep-b");
+      setDraftA1("hello-a");
+      expect([draftA1(), draftA2(), draftB()]).toEqual(["hello-a", "hello-a", "keep-b"]);
+      clearDraftText("draft-test:a");
+      expect([draftA1(), draftA2(), draftB()]).toEqual(["", "", "keep-b"]);
+      clearDraftText("draft-test:b");
+      expect(draftB()).toBe("");
+    });
   });
 });

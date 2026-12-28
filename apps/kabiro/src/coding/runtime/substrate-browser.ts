@@ -287,8 +287,6 @@ export function createSubstrateBrowsers(
     ) => requireLive(scope, operation.action).client.operation(operation, signal),
     openRecordingStream: (scope: BrowserExecutionScope, maxBytes: number, signal?: AbortSignal) =>
       requireLive(scope, "browser-recording-download").client.openRecordingStream(maxBytes, signal),
-    downloadRecording: (scope: BrowserExecutionScope, maxBytes: number, signal?: AbortSignal) =>
-      requireLive(scope, "browser-recording-download").client.downloadRecording(maxBytes, signal),
     httpObservations: (scope: BrowserExecutionScope, app: string, after: number) =>
       requireLive(scope, "browser-http-observations", app).observer.page(app, after),
     async inspect(scope: BrowserExecutionScope, app: string, signal?: AbortSignal) {

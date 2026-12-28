@@ -640,7 +640,6 @@ export function KabiroComposer(p: {
               onValueChange={(next) => {
                 setActiveDraft(next);
                 const el = textareaEl();
-                if (el) resizeComposer(el);
                 if (p.peopleMentions || !p.mentionItems?.length || !el) {
                   if (atQuery()) setAtQuery(undefined);
                 } else {

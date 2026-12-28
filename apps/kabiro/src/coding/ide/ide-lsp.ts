@@ -772,7 +772,6 @@ export function createIDELspManager(options: {
       if (Array.isArray(raw)) flattenSymbols(raw, out);
       return out;
     },
-    reset: () => closeConns(),
     restart: (lspId?: string) => closeConns(lspId),
     dispose() {
       closeConns();

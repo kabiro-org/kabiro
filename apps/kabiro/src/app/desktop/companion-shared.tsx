@@ -7,52 +7,51 @@ import {
 import { requirementContentInput } from "#domain/requirement";
 import { asRecord } from "#domain/schema-primitives";
 import { AgentBlockers } from "../../agents/agent/configuration";
-import { ConversationEntryCard } from "../../agents/conversations/conversation-components";
+import {
+  ConversationEntryCard,
+  conversationQuestion,
+} from "../../agents/conversations/conversation-components";
 import { ChatMessageBubble } from "../../agents/conversations/conversation-message-parts";
-import type { ConversationView } from "../../agents/orchestrator/contracts";
 import type { createPersonalCodingController } from "../../coding/workspace/personal-coding-state";
-import { isActiveTurnState } from "../../planning/tickets/client";
+import { ticketReference } from "../../planning/projects/contracts";
 import { formatRequirementMarkdown } from "../../planning/tickets/ticket-workspace-draft";
-import { rpc } from "../../platform/rpc/client";
 import { createChangeEffect } from "../../shared/change-effect";
-import { plainErrorMessage } from "../../shared/command-error";
-import { resolvedLocale, t } from "../i18n/client";
+import { t } from "../i18n/client";
 import { NotificationBadge } from "../ui/feedback";
 import { Icon } from "../ui/icon";
 import { HEADER_TRIGGER_CHEVRON_CLASS } from "../ui/menu";
+import { interviewReplyLabel } from "./assistant-presentation";
 import {
   applyDraftFocus,
   ChatScrollViewport,
   ChatWorkingBubble,
   setTextareaValue,
-  useDraftText,
 } from "./chat-primitives";
 import {
   buildComposerContextEntries,
   buildProjectMentionCatalog,
   type ComposerQueueEntry,
   companionDraftScope,
+  normalizeContextEntries,
   selectRunningBuilds,
 } from "./companion-context";
 import {
-  conversationScopePayload,
+  createStandaloneConversation,
   extractInterviewFormAnswer,
-  streamConversationTurn,
+  type StandaloneConversationTarget,
 } from "./conversation-commands";
-import {
-  conversationScopeKey,
-  createConversationState,
-  indexInterviewAnswers,
-} from "./conversation-state";
+import { indexInterviewAnswers, useDraftText } from "./conversation-state";
 import {
   activeOrchestratorConversationId,
   type DesktopShellContextValue,
+  type InterviewReplyTarget,
   selectedSessionId,
   useDesktopShell,
 } from "./desktop-space-state";
-import { KabiroComposer } from "./kabiro-composer";
-import { createConversationRead } from "./reads";
+import { type ContextChipEntry, KabiroComposer } from "./kabiro-composer";
 import { ThreadSwitcher } from "./thread-switcher";
+
+export type { StandaloneConversationTarget };
 
 export type CompanionBannerActivity = {
   readonly tone: "info" | "success" | "warning" | "danger";
@@ -133,29 +132,10 @@ export const CompanionActivityBanner = (p: {
   </div>
 );
 
-export const interviewQuestionPlaceholder = (q: InterviewQuestion) =>
-  q.type === "free-text"
-    ? q.placeholder || t("desktop.writeYourAnswerPlaceholder")
-    : t("desktop.customAnswerPlaceholder");
-
-export function enqueueOrchestratorMessage(
-  shell: DesktopShellContextValue,
-  surface: ReturnType<typeof useCompanionSurface>,
-  text: string,
-  targetTicketId?: string | null,
-) {
-  const items = buildComposerContextEntries(shell, !targetTicketId).map((e) => e.item);
-  if (
-    shell.composerQueue.enqueue(surface.queueScope(), {
-      text,
-      contextItems: items,
-      ...(targetTicketId !== undefined ? { targetTicketId } : {}),
-    })
-  ) {
-    surface.clearInput();
-    shell.studio.clearPinnedContextItems();
-  }
-}
+export const ticketTitleFor = (s: DesktopShellContextValue, ticketID: string) =>
+  s.detail()?.ticket.id === ticketID
+    ? s.detail()?.ticket.title
+    : s.board.ticketIndex().byID.get(ticketID)?.title;
 
 export function notificationToBanner(
   shell: DesktopShellContextValue,
@@ -259,18 +239,19 @@ export function openProposalEntry(
 
 export function useCompanionSurface(options: {
   shell: DesktopShellContextValue;
+  surface: "island" | "sidebar";
   canConsumeComposerRequest: () => boolean;
 }) {
-  const { shell } = options;
+  const { shell: s, surface } = options;
   const [textareaEl, setTextareaEl] = createSignal<HTMLTextAreaElement | undefined>();
   const [multiSelection, setMultiSelection] = createSignal<Record<string, string[]>>({});
-  const [draft, setDraft] = useDraftText(() => companionDraftScope(shell));
+  const [draft, setDraft] = useDraftText(() => companionDraftScope(s));
 
   createChangeEffect(
-    () => [shell.composerRequest(), textareaEl(), options.canConsumeComposerRequest()] as const,
+    () => [s.composerRequest(), textareaEl(), options.canConsumeComposerRequest()] as const,
     ([req, el, active]) => {
       if (!req || !active || !el?.isConnected || el.closest("[hidden],[inert]")) return;
-      shell.consumeComposerRequest(req.seq);
+      s.consumeComposerRequest(req.seq);
       if (req.text && (req.replace || !untrack(draft).trim())) {
         setDraft(req.text);
         setTextareaValue(el, req.text, { moveCaretToEnd: Boolean(req.replace) });
@@ -288,6 +269,69 @@ export function useCompanionSurface(options: {
       el.form?.reset();
     }
   };
+  const queueScope = () => s.conversationScopeKey();
+  const submitInterviewReply = (entryID: string, question: InterviewQuestion, rawText: string) => {
+    const selected = multiSelection()[entryID] ?? [];
+    if (!rawText && !selected.length) return;
+    clearInput();
+    setMultiSelection((prev) => {
+      if (!(entryID in prev)) return prev;
+      const { [entryID]: _, ...rest } = prev;
+      return rest;
+    });
+    void s.commands.conversation.submitInterviewAnswer(entryID, question, {
+      selectedOptionIds: question.type === "single-select" && rawText ? [] : selected,
+      customText: rawText,
+    });
+  };
+  const submitBuild = (rawText: string, isStartBuild: boolean) => {
+    if (
+      !s.permissions.canDevelopProject() ||
+      s.board.blockersFor(s.assistantTicketID() ?? "").length > 0
+    )
+      return;
+    if (isStartBuild) {
+      if (!s.modelRelayConfigured()) return;
+      clearInput();
+      return void s.commands.coding.startAgent(rawText || undefined);
+    }
+    if (!rawText) return;
+    if (s.presentation.agentTurnBusy()) {
+      if (s.composerQueue.enqueue(queueScope(), { text: rawText, isBuild: true })) clearInput();
+      return;
+    }
+    void s.commands.coding.sendBuildText(rawText, () => clearInput(rawText));
+  };
+  const submitIsland = (rawText: string, targetTicket: string | undefined) => {
+    const [prevDraftScope, clear] = [companionDraftScope(s), () => clearInput(rawText)];
+    if (targetTicket) {
+      const ch = s.changes().find((c) => c.id === targetTicket);
+      const isTicketBuild =
+        (s.assistantTicketID() === targetTicket && s.presentation.conversationMode() === "build") ||
+        ch?.state === "active" ||
+        ch?.state === "starting";
+      s.setStore((st) => {
+        st.chatTarget = { kind: "ticket", ticketID: targetTicket };
+        st.islandMode = "peek";
+      });
+      return void (isTicketBuild
+        ? s.commands.coding.sendBuildText(rawText, clear)
+        : s.commands.conversation.sendProjectMessage(rawText, undefined, undefined, clear, {
+            ticketId: targetTicket,
+            prevDraftScope,
+          }));
+    }
+    s.setStore((st) => {
+      st.chatTarget = { kind: "orchestrator" };
+      st.islandMode = "peek";
+    });
+    if (s.store.session.kind === "draft") s.conversationState.replace(undefined);
+    void s.commands.conversation.sendProjectMessage(rawText, undefined, undefined, clear, {
+      ticketId: null,
+      prevDraftScope,
+    });
+  };
+
   return {
     textareaEl,
     setTextareaEl,
@@ -297,27 +341,107 @@ export function useCompanionSurface(options: {
     setMultiFor: (entryID: string, ids: string[]) =>
       setMultiSelection((prev) => ({ ...prev, [entryID]: ids })),
     clearInput,
-    submitInterviewReply(entryID: string, question: InterviewQuestion, rawText: string) {
-      const selected = multiSelection()[entryID] ?? [];
-      if (!rawText && !selected.length) return;
-      clearInput();
-      setMultiSelection((prev) => {
-        if (!(entryID in prev)) return prev;
-        const { [entryID]: _, ...rest } = prev;
-        return rest;
-      });
-      void shell.commands.conversation.submitInterviewAnswer(entryID, question, {
-        selectedOptionIds: question.type === "single-select" && rawText ? [] : selected,
-        customText: rawText,
-      });
-    },
-    queueScope: () => shell.conversationScopeKey(),
-    runningBuilds: createMemo(() => selectRunningBuilds(shell)),
-    mentionItems: createMemo(() => buildProjectMentionCatalog(shell)),
+    queueScope,
+    runningBuilds: createMemo(() => selectRunningBuilds(s)),
+    mentionItems: createMemo(() => buildProjectMentionCatalog(s)),
     voiceContextHint: () =>
-      shell.board.selectedProject()?.name
-        ? t("voice.contextHintProject", { project: shell.board.selectedProject()?.name ?? "" })
+      s.board.selectedProject()?.name
+        ? t("voice.contextHintProject", { project: s.board.selectedProject()?.name ?? "" })
         : t("voice.contextHintDefault"),
+    activeReply(enabled: boolean): InterviewReplyTarget | undefined {
+      if (!enabled || !s.presentation.pendingInterview()) return undefined;
+      const entry = s.presentation.currentInterviewQuestion();
+      const question = entry ? conversationQuestion(entry) : undefined;
+      return entry && question
+        ? {
+            entryID: entry.id,
+            question,
+            label: interviewReplyLabel(entry.body),
+            selectedOptionIds: multiSelection()[entry.id] ?? [],
+          }
+        : undefined;
+    },
+    contextEntries(ticketID: string | undefined): ContextChipEntry[] {
+      if (!ticketID || surface !== "island") return buildComposerContextEntries(s, !ticketID);
+      const title = ticketTitleFor(s, ticketID);
+      return normalizeContextEntries([
+        {
+          item: {
+            kind: "ticket",
+            id: ticketID,
+            label: title ? `${ticketReference(ticketID)} · ${title}` : ticketReference(ticketID),
+          },
+          passive: true,
+        },
+        ...s.studio.pinnedContextItems().map((item) => ({ item, passive: false })),
+      ]);
+    },
+    placeholder(opts: {
+      isBuild?: boolean | undefined;
+      isStartBuild?: boolean | undefined;
+      replyQuestion?: InterviewQuestion | undefined;
+      activeTicketID?: string | undefined;
+      contextItems?: readonly ContextChipEntry[] | undefined;
+    }): string {
+      if (opts.isStartBuild) return t("desktop.placeholderBuildStartGuidance");
+      if (opts.isBuild)
+        return t(
+          s.agentState.agent().state === "failed"
+            ? "desktop.placeholderBuildFailed"
+            : "desktop.placeholderBuildDefault",
+        );
+      if (opts.replyQuestion)
+        return opts.replyQuestion.type === "free-text"
+          ? opts.replyQuestion.placeholder || t("desktop.writeYourAnswerPlaceholder")
+          : t("desktop.customAnswerPlaceholder");
+      const first = opts.contextItems?.[0];
+      if (first && first.item.kind !== "ticket" && (surface === "island" || first.passive))
+        return t("desktop.askAboutContextPlaceholder", { label: first.item.label });
+      if (opts.activeTicketID) return t("desktop.placeholderClarifyTicket");
+      if (surface !== "island") return t("desktop.placeholderPlanProject");
+      const name = s.board.selectedProject()?.name;
+      return name
+        ? t("desktop.askProjectPlaceholder", { project: name })
+        : t("desktop.askOrchestratorPlaceholder");
+    },
+    submit(
+      rawText: string,
+      opts: {
+        isBuild?: boolean | undefined;
+        isStartBuild?: boolean | undefined;
+        reply?: Pick<InterviewReplyTarget, "entryID" | "question"> | undefined;
+        targetTicketID?: string | undefined;
+        onBeforeSend?: (() => void) | undefined;
+      },
+    ) {
+      if (opts.isBuild) return submitBuild(rawText, Boolean(opts.isStartBuild));
+      if (opts.reply) return submitInterviewReply(opts.reply.entryID, opts.reply.question, rawText);
+      if (!rawText) return;
+      const targetTicket = opts.targetTicketID;
+      if (
+        s.assistantPending() &&
+        (surface === "sidebar" || targetTicket === s.assistantTicketID())
+      ) {
+        const targetTicketId = surface === "island" ? (targetTicket ?? null) : undefined;
+        if (
+          s.composerQueue.enqueue(queueScope(), {
+            text: rawText,
+            contextItems: buildComposerContextEntries(s, !targetTicketId).map((e) => e.item),
+            ...(targetTicketId !== undefined ? { targetTicketId } : {}),
+          })
+        ) {
+          clearInput();
+          s.studio.clearPinnedContextItems();
+        }
+        return;
+      }
+      opts.onBeforeSend?.();
+      if (surface === "sidebar")
+        return void s.commands.conversation.sendProjectMessage(rawText, undefined, undefined, () =>
+          clearInput(rawText),
+        );
+      submitIsland(rawText, targetTicket);
+    },
   };
 }
 
@@ -389,7 +513,7 @@ export function CompanionThreadSwitcher(
         });
       }}
       onSelectInboxItem={(item, cross) => {
-        if (cross) return void s.inbox.openCrossProject(item, false);
+        if (cross) return void s.inbox.openCrossProject(item);
         if (
           isSidebar() &&
           item.ticketId &&
@@ -399,7 +523,7 @@ export function CompanionThreadSwitcher(
             { kind: "ticket", ticketID: item.ticketId },
             { openDock: true },
           );
-        void s.inbox.open(item, false);
+        void s.inbox.open(item);
       }}
       onArchiveInboxItem={(item) => void s.inbox.client.mark(item, "archive")}
       onSelectCoding={
@@ -538,14 +662,6 @@ export const CompanionSwitcherTrigger = (p: {
   </>
 );
 
-export type StandaloneConversationTarget =
-  | {
-      readonly kind: "orchestrator";
-      readonly sessionID?: string | undefined;
-      readonly createNew?: boolean | undefined;
-    }
-  | { readonly kind: "ticket"; readonly ticketID: string };
-
 export function StandaloneConversationPane(p: {
   projectID: string;
   target: StandaloneConversationTarget;
@@ -555,147 +671,26 @@ export function StandaloneConversationPane(p: {
   onOpenTicket: (ticketID: string) => void;
   onOpenProject: () => void;
 }) {
-  const [error, setError] = createSignal("");
-  const ticketID = () => (p.target.kind === "ticket" ? p.target.ticketID : undefined);
-  const sessionID = () => (p.target.kind === "orchestrator" ? p.target.sessionID : undefined);
-  const creatingNew = () => p.target.kind === "orchestrator" && Boolean(p.target.createNew);
-  const scopeKey = () => conversationScopeKey(p.projectID, ticketID(), sessionID());
-  const convQuery = createConversationRead({
-    selectedProjectID: () => p.projectID,
-    assistantTicketID: ticketID,
-    session: () =>
-      creatingNew()
-        ? { kind: "draft", id: sessionID() ?? "new" }
-        : sessionID()
-          ? { kind: "session", id: sessionID() as string }
-          : { kind: "latest" },
-    conversationActive: () => true,
-    setSyncError: setError,
-    onSuccess: (v) => convState.onPublished(v),
+  const conv = createStandaloneConversation({
+    projectID: () => p.projectID,
+    target: () => p.target,
+    onAdmittedSend: () => setDraft(""),
+    onSessionCreated: (id) => p.onSessionCreated(id),
+    onSessionsChanged: () => p.onSessionsChanged(),
   });
-  const convState = createConversationState({
-    scopeKey,
-    current: convQuery.data,
-    setCurrent: convQuery.mutate,
-    onEntry: () => {},
-  });
-  const [draft, setDraft] = useDraftText(scopeKey);
-  const busy = () =>
-    Boolean(convState.activeStreamTurnId()) || isActiveTurnState(convQuery.data()?.turn?.state);
-  const entries = () => (creatingNew() ? [] : (convQuery.data()?.entries ?? []));
+  const [draft, setDraft] = useDraftText(conv.scopeKey);
+  const entries = () => (conv.creatingNew() ? [] : (conv.convQuery.data()?.entries ?? []));
   const answers = createMemo(() => indexInterviewAnswers(entries()));
   const activeQuestion = createMemo(() => unansweredClarification(entries()));
 
   createChangeEffect(
-    () => (creatingNew() ? undefined : convQuery.data()?.title?.trim()),
+    () => (conv.creatingNew() ? undefined : conv.convQuery.data()?.title?.trim()),
     (title) => p.onTitleChange?.(title),
   );
 
-  const runTurn = async (
-    invoke: (signal: AbortSignal) => ReturnType<typeof rpc.sendConversationMessage>,
-    opts?: {
-      userText?: string;
-      commandId?: string;
-      onAdmitted?: () => void;
-      onResult?: (v: ConversationView) => void;
-    },
-  ) => {
-    setError("");
-    const startKey = scopeKey();
-    if (opts?.userText && opts.commandId)
-      convState.publishProvisionalUserMessage(startKey, {
-        commandId: opts.commandId,
-        text: opts.userText,
-        createdAt: new Date().toISOString(),
-        state: "sending",
-      });
-    try {
-      const { value } = await streamConversationTurn({
-        convState,
-        streamKey: startKey,
-        start: invoke,
-        onAdmitted: () => opts?.onAdmitted?.(),
-      });
-      if (opts?.commandId) convState.clearProvisionalUserMessage(startKey, opts.commandId);
-      if (scopeKey() === startKey) {
-        opts?.onResult?.(value);
-        convState.publish(value);
-      }
-      p.onSessionsChanged();
-    } catch (cause) {
-      if (opts?.commandId) convState.clearProvisionalUserMessage(startKey, opts.commandId);
-      setError(
-        cause instanceof Error
-          ? plainErrorMessage(cause.message)
-          : t("desktop.errSavedAgentFailed"),
-      );
-    }
-  };
-
-  const send = (text: string) => {
-    if (!text || busy()) return;
-    const [isNew, commandId] = [creatingNew(), crypto.randomUUID()];
-    const scope = isNew
-      ? { createNew: true, conversationId: sessionID() ?? crypto.randomUUID() }
-      : conversationScopePayload(ticketID(), sessionID());
-    void runTurn(
-      (signal) =>
-        rpc.sendConversationMessage(
-          { id: p.projectID, input: { commandId, text, locale: resolvedLocale(), ...scope } },
-          signal,
-        ),
-      {
-        userText: text,
-        commandId,
-        onAdmitted: () => setDraft(""),
-        onResult: (r) => isNew && r.id && p.onSessionCreated(r.id),
-      },
-    );
-  };
-
-  const answerQ = (
-    questionEntryId: string,
-    answer: { selectedOptionIds: string[]; customText: string },
-  ) =>
-    !busy() &&
-    void runTurn((signal) =>
-      rpc.answerConversationQuestion(
-        {
-          id: p.projectID,
-          input: {
-            commandId: crypto.randomUUID(),
-            questionEntryId,
-            answer,
-            locale: resolvedLocale(),
-            ...conversationScopePayload(ticketID(), sessionID()),
-          },
-        },
-        signal,
-      ),
-    );
-
-  const stop = async () => {
-    const turnId = convQuery.data()?.turn?.id ?? convState.activeStreamTurnId();
-    if (!turnId) return;
-    try {
-      const res = await rpc.stopConversationTurn({
-        id: p.projectID,
-        input: { turnId, ...conversationScopePayload(ticketID(), sessionID()) },
-      });
-      convState.clearProvisional(scopeKey(), turnId);
-      convState.publish(res);
-    } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? plainErrorMessage(cause.message)
-          : t("desktop.errSavedAgentStopped"),
-      );
-    }
-  };
-
   return (
     <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
-      <ChatScrollViewport resetKey={scopeKey()} ariaLive="polite">
+      <ChatScrollViewport resetKey={conv.scopeKey()} ariaLive="polite">
         <For each={entries()} keyed={(e) => e.id}>
           {(entry) => (
             <ConversationEntryCard
@@ -706,14 +701,14 @@ export function StandaloneConversationPane(p: {
               requirementApproved={false}
               requirementCurrent={true}
               requirementVisible={false}
-              pending={busy()}
+              pending={conv.busy()}
               answerStorageKey={`standalone-interview:${entry().id}`}
               canAnswer={activeQuestion()?.id === entry().id}
-              onResume={() => send(t("common.continue"))}
+              onResume={() => conv.send(t("common.continue"))}
               onAnswer={(ev, q: InterviewQuestion) =>
-                answerQ(entry().id, extractInterviewFormAnswer(ev, q))
+                conv.answer(entry().id, extractInterviewFormAnswer(ev, q))
               }
-              onQuickAnswer={(_q, a) => answerQ(entry().id, a)}
+              onQuickAnswer={(_q, a) => conv.answer(entry().id, a)}
               onReviewRequirements={() => {
                 const tid = entry().payload["ticketId"];
                 if (typeof tid === "string") p.onOpenTicket(tid);
@@ -723,15 +718,15 @@ export function StandaloneConversationPane(p: {
             />
           )}
         </For>
-        <For each={convState.provisionalUserMessages()} keyed={(m) => m.commandId}>
+        <For each={conv.convState.provisionalUserMessages()} keyed={(m) => m.commandId}>
           {(m) => <ChatMessageBubble sender="user" text={m().text} showCopy={false} />}
         </For>
-        <Show when={convState.provisional()}>
+        <Show when={conv.convState.provisional()}>
           {(prov) => (
             <ChatMessageBubble sender="assistant" text={prov().text} streaming showCopy={false} />
           )}
         </Show>
-        <Show when={busy() && !convState.provisional()}>
+        <Show when={conv.busy() && !conv.convState.provisional()}>
           <ChatWorkingBubble label={t("desktop.progressPreparing")} />
         </Show>
       </ChatScrollViewport>
@@ -741,10 +736,10 @@ export function StandaloneConversationPane(p: {
         placeholder={t("desktop.askOrchestratorPlaceholder")}
         draft={draft()}
         onDraftChange={setDraft}
-        busy={busy()}
-        error={error() || undefined}
-        onStop={() => void stop()}
-        onSubmit={send}
+        busy={conv.busy()}
+        error={conv.error() || undefined}
+        onStop={conv.stop}
+        onSubmit={conv.send}
       />
     </div>
   );

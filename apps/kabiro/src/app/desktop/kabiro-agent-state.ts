@@ -1,7 +1,7 @@
 import { createMemo, createSignal, untrack } from "solid-js";
 import type { AgentView } from "../../agents/agent/contracts";
 import { createAgentFollower } from "../../agents/agent/follow-agent";
-import { runtimeStateLabel } from "../../coding/runtime/client";
+import { runtimeStateLabel } from "../../coding/runtime/runtime-workspace-state";
 import type { AppPreview, RuntimeAttempt, RuntimeDockTarget } from "../../coding/runtime/contracts";
 import { ticketReference } from "../../planning/projects/contracts";
 import { type TranslationKey, t } from "../i18n/client";
@@ -280,7 +280,6 @@ export function createKabiroAgentState(deps: { core: DesktopCore; sessionUserID:
 
   return {
     agent,
-    setAgent,
     observedAgentChangeID,
     currentReadSignal: () => readAbort.signal,
     agentCommandScope: (

@@ -3,6 +3,7 @@ import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
 import { createChangeEffect } from "../../shared/change-effect";
+import { subscribeIframeMessages } from "../runtime/runtime-workspace-state";
 import { ReviewComposer, useReviewFeedback } from "./feedback-item";
 import {
   calculatePopoverPosition,
@@ -65,15 +66,15 @@ export function PreviewReview(props: {
     props.frame()?.focus();
   };
 
-  function receive(event: MessageEvent) {
-    if (event.source !== props.frame()?.contentWindow || event.origin !== props.runtimeOrigin)
-      return;
-    if (event.data?.type === "kabiro-preview-document-ready") {
+  function receive(raw: unknown) {
+    if (!raw || typeof raw !== "object") return;
+    const data = raw as Record<string, unknown>;
+    if (data["type"] === "kabiro-preview-document-ready") {
       if (commenting() && props.active) send({ type: "kabiro-review-select", mode: "element" });
       return;
     }
-    if (event.data?.token !== token) return;
-    const msg = parseReviewBridgeMessage(event.data);
+    if (data["token"] !== token) return;
+    const msg = parseReviewBridgeMessage(data);
     if (!msg) return;
     if (msg.type === "ready") {
       clearTimeout(readiness);
@@ -102,12 +103,16 @@ export function PreviewReview(props: {
   );
   onSettled(() => {
     const hidden = () => document.visibilityState === "hidden" && stop();
-    window.addEventListener("message", receive);
+    const unsub = subscribeIframeMessages(
+      () => props.frame(),
+      () => props.runtimeOrigin,
+      (data) => receive(data),
+    );
     document.addEventListener("visibilitychange", hidden);
     window.addEventListener("resize", positionPopup);
     return () => {
       stop();
-      window.removeEventListener("message", receive);
+      unsub();
       window.removeEventListener("resize", positionPopup);
       document.removeEventListener("visibilitychange", hidden);
     };

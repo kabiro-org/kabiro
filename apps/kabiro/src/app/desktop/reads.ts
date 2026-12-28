@@ -11,7 +11,7 @@ import { type TranslationKey, t } from "../i18n/client";
 import { unavailableLink } from "../navigation/params";
 import { type AsyncRead, type AsyncReadOptions, createAsyncRead } from "../realtime/reads";
 import type { createAssistantPresentation } from "./assistant-presentation";
-import { conversationScopePayload } from "./conversation-commands";
+import { conversationScopePayload } from "./conversation-state";
 import { type SessionSelection, selectedSessionId, type TicketDetail } from "./desktop-space-state";
 import type { DesktopCore } from "./kabiro";
 import type { createKabiroAgentState } from "./kabiro-agent-state";

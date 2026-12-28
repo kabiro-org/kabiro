@@ -101,23 +101,6 @@ export function createBrowserHttpObserver() {
   };
 }
 
-async function readBoundedBytes(stream: ReadableStream<Uint8Array>, maxBytes: number) {
-  const reader = stream.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) return Buffer.concat(chunks);
-      total += value.byteLength;
-      if (total > maxBytes) throw new Error("Native Browser recording exceeds its bound");
-      chunks.push(value);
-    }
-  } finally {
-    await reader.cancel().catch(() => {});
-  }
-}
-
 export async function connectSubstrateBrowser(
   config: SubstrateBrowserConfiguration,
   signal?: AbortSignal,
@@ -191,10 +174,6 @@ export async function connectSubstrateBrowser(
         throw new Error("Native Browser recording exceeds its bound");
       }
       return { body: response.body, contentLength };
-    },
-    async downloadRecording(maxBytes: number, callSignal?: AbortSignal) {
-      const { body } = await this.openRecordingStream(maxBytes, callSignal);
-      return readBoundedBytes(body, maxBytes);
     },
     close() {
       if (closed) return;

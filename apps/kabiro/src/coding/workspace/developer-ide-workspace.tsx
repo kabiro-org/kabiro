@@ -17,7 +17,6 @@ import { resolvedTheme } from "../../app/ui/theme";
 import { notify } from "../../app/ui/toast";
 import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
-import { runBounded } from "../../shared/run-bounded";
 import {
   type DiffScope,
   type EditorHandle,
@@ -285,11 +284,9 @@ type DeveloperIDEProps = {
   onNavigationOutcome?: ((id: string, error?: string) => void) | undefined;
   focusServiceLogs?: { id: string; process?: string | undefined } | undefined;
   onFocusServiceLogsHandled?: ((id: string) => void) | undefined;
-  onActiveFile?: ((workspaceID: string, path: string | undefined) => void) | undefined;
   onChromeState?: ((state: IDEChromeState) => void) | undefined;
   onOpenLocalIDE?: (() => void) | undefined;
   onConfigureRuntime?: (() => void) | undefined;
-  onOpenTicket?: ((ticketID: string) => void) | undefined;
   onRegisterBridge?:
     | ((bridge: IDECompanionBridge | undefined, expected?: IDECompanionBridge) => void)
     | undefined;
@@ -399,29 +396,46 @@ function WorkspaceIDESession(
     agentDraftRequest: undefined,
   });
   const patchState = (p: Partial<IDEWorkspaceState>) => setState((s) => Object.assign(s, p));
+  const [ensuredBoot, setEnsuredBoot] = createSignal(false);
 
-  const [pendingInitialText, savedBuffers, gitHeadCache, recentSelfSaves] = [
-    new Map<string, string>(),
-    new Map<string, string>(),
-    new Map<string, string>(),
-    new Map<string, number>(),
-  ];
-  const [saveTimers, gutterTimers, resavePending] = [
-    new Map<string, ReturnType<typeof setTimeout>>(),
-    new Map<string, ReturnType<typeof setTimeout>>(),
-    new Set<string>(),
-  ];
+  type FileDoc = { saved: string; pending?: string; selfSavedAt?: number; resave?: boolean };
+  const docs = new Map<string, FileDoc>();
+  const getDoc = (path: string): FileDoc => {
+    const existing = docs.get(path);
+    if (existing) return existing;
+    const created: FileDoc = { saved: "" };
+    docs.set(path, created);
+    return created;
+  };
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  const clearTimer = (key: string) => {
+    clearTimeout(timers.get(key));
+    timers.delete(key);
+  };
+  const debounce = (key: string, ms: number, fn: () => void) => {
+    clearTimer(key);
+    timers.set(
+      key,
+      setTimeout(() => {
+        timers.delete(key);
+        if (!rt.disposed) fn();
+      }, ms),
+    );
+  };
+  const gitHeadCache = new Map<string, string>();
   const paneHandles: { primary?: EditorHandle | undefined; secondary?: EditorHandle | undefined } =
     {};
-  let [disposed, tabsRestored, ensuredBoot, seqCounter] = [false, false, false, 0];
+  const rt = {
+    disposed: false,
+    tabsRestored: false,
+    seq: 0,
+    selection: "",
+    lsp: undefined as IDELspManager | undefined,
+    dragCleanup: undefined as (() => void) | undefined,
+    lastNavID: "",
+    lastLogID: "",
+  };
   let editorStageEl: HTMLDivElement | undefined;
-  let lastSelectionText = "";
-  let lsp: IDELspManager | undefined;
-  let [sseTreeTimer, gitRefreshTimer, persistTimer]: Array<
-    ReturnType<typeof setTimeout> | undefined
-  > = [undefined, undefined, undefined];
-  let activeDragCleanup: (() => void) | undefined;
-  let [lastNavID, lastLogID]: [string | undefined, string | undefined] = [undefined, undefined];
 
   const runtimeRead = createAsyncRead<
     WorkspaceRuntimeContext,
@@ -437,9 +451,12 @@ function WorkspaceIDESession(
         : null,
     fetch: async (_sc, signal) => {
       const ctx = await c.getRuntime(signal);
-      if (["ready", "starting", "reconnecting", "unavailable"].includes(ctx.state) || ensuredBoot)
+      if (
+        ["ready", "starting", "reconnecting", "unavailable"].includes(ctx.state) ||
+        untrack(ensuredBoot)
+      )
         return ctx;
-      ensuredBoot = true;
+      setEnsuredBoot(true);
       return c.ensureRuntime(signal);
     },
     fallbackError: "Workspace is unavailable.",
@@ -455,7 +472,7 @@ function WorkspaceIDESession(
   const effectiveError = () => {
     const ctx = runtimeCtx();
     const startFailed =
-      ctx && !["ready", "starting", "reconnecting"].includes(ctx.state) && ensuredBoot
+      ctx && !["ready", "starting", "reconnecting"].includes(ctx.state) && ensuredBoot()
         ? "Workspace could not start. Click Retry."
         : "";
     return plainErrorMessage(
@@ -471,19 +488,18 @@ function WorkspaceIDESession(
 
   const readBuffer = (path: string) =>
     getWorkspaceModel(props.monaco, c.workspaceID, path)?.getValue() ??
-    pendingInitialText.get(path) ??
+    docs.get(path)?.pending ??
     "";
   const setModelBuffer = (path: string, text: string) => {
     if (getWorkspaceModel(props.monaco, c.workspaceID, path)) {
-      pendingInitialText.delete(path);
+      const d = docs.get(path);
+      if (d) delete d.pending;
       applyWorkspaceModelText(props.monaco, c.workspaceID, path, text);
-    } else pendingInitialText.set(path, text);
+    } else getDoc(path).pending = text;
   };
   const clearPathTimers = (path: string) => {
-    clearTimeout(saveTimers.get(path));
-    saveTimers.delete(path);
-    clearTimeout(gutterTimers.get(path));
-    gutterTimers.delete(path);
+    clearTimer(`save:${path}`);
+    clearTimer(`gutter:${path}`);
   };
   const openTabInLsp = (
     mgr: IDELspManager | undefined,
@@ -529,7 +545,7 @@ function WorkspaceIDESession(
     const now = Date.now();
     for (const p of paths) {
       const clean = normalizePath(p);
-      if (clean) recentSelfSaves.set(clean, now);
+      if (clean) getDoc(clean).selfSavedAt = now;
     }
   };
 
@@ -568,22 +584,17 @@ function WorkspaceIDESession(
       s.tabs = s.tabs.map((t) => (t.id === id ? fn(t) : t));
     });
 
-  const scheduleGitRefresh = (fast = false) => {
-    clearTimeout(gitRefreshTimer);
-    gitRefreshTimer = setTimeout(
-      () =>
-        !disposed &&
-        void c
-          .gitStatus(fast)
-          .then((st) => !disposed && setGitStatus(st, fast))
-          .catch(() => {}),
-      200,
-    );
-  };
+  const scheduleGitRefresh = (fast = false) =>
+    debounce("git", 200, () => {
+      void c
+        .gitStatus(fast)
+        .then((st) => !rt.disposed && setGitStatus(st, fast))
+        .catch(() => {});
+    });
   const refreshFilesAndGit = () => {
     void c
       .listAllFiles()
-      .then((r) => !disposed && patchState({ allFiles: r.files, filesTruncated: r.truncated }))
+      .then((r) => !rt.disposed && patchState({ allFiles: r.files, filesTruncated: r.truncated }))
       .catch(() => {});
     scheduleGitRefresh(false);
   };
@@ -601,7 +612,7 @@ function WorkspaceIDESession(
     if (headText === undefined) {
       try {
         const res = await c.gitShow(clean, "HEAD");
-        if (disposed) return;
+        if (rt.disposed) return;
         headText = res.content;
         gitHeadCache.set(clean, headText);
       } catch {
@@ -643,7 +654,7 @@ function WorkspaceIDESession(
     if (!files.includes("package.json")) return;
     try {
       const res = await c.readFile("package.json");
-      if (disposed || res.binary) return;
+      if (rt.disposed || res.binary) return;
       const parsed = JSON.parse(res.content) as { scripts?: Record<string, unknown> };
       const scripts = Object.fromEntries(
         Object.entries(parsed.scripts ?? {}).filter(
@@ -653,6 +664,19 @@ function WorkspaceIDESession(
       patchState({ packageScripts: scripts });
     } catch {}
   }
+
+  const makeFileTab = (path: string, unloaded = false): OpenEditorTab => ({
+    id: path,
+    kind: "file",
+    path,
+    version: "",
+    dirty: false,
+    binary: false,
+    loading: !unloaded,
+    ...(unloaded ? { unloaded: true } : {}),
+    saving: false,
+    conflict: false,
+  });
 
   async function restoreInitialTabs(
     files: readonly string[],
@@ -669,10 +693,17 @@ function WorkspaceIDESession(
       .filter((p) => truncated || existing.has(p))
       .slice(0, 12);
     if (toRestore.length) {
-      await runBounded(toRestore, 4, (p) => openFile(p, false));
-      const p = saved.primaryPath;
-      if (!sig.aborted && !disposed && !props.navigation && p && toRestore.includes(p))
-        patchState({ primaryTabId: p });
+      const active =
+        saved.primaryPath && toRestore.includes(saved.primaryPath)
+          ? saved.primaryPath
+          : (toRestore[0] as string);
+      setState((s) => {
+        s.tabs = toRestore.map((p) => makeFileTab(p, p !== active));
+        s.primaryTabIds = [...toRestore];
+        s.primaryTabId = active;
+        s.focusedPane = "primary";
+      });
+      await fetchFileTab(active);
       return;
     }
     const root = files.filter((f) => !f.includes("/"));
@@ -681,7 +712,7 @@ function WorkspaceIDESession(
       root.find((f) => f === "package.json") ??
       root[0] ??
       files[0];
-    if (landing && !sig.aborted && !disposed && !props.navigation && !state.tabs.length)
+    if (landing && !sig.aborted && !rt.disposed && !props.navigation && !state.tabs.length)
       await openFile(landing, false);
   }
 
@@ -692,18 +723,41 @@ function WorkspaceIDESession(
     setState((s) => {
       s.refreshToken += 1;
     });
+    const bridge: IDECompanionBridge = {
+      activeFile: activePath,
+      workspaceFiles: () => state.allFiles,
+      openFile: (path, line, opts) =>
+        void openFile(path, false, {
+          ...(line !== undefined ? { line } : {}),
+          ...(opts?.openDiff ? { openDiff: true } : {}),
+        }),
+      onAgentTurnComplete: () => {
+        scheduleGitRefresh(true);
+        for (const tab of state.tabs)
+          if (!tab.dirty && !tab.binary && !tab.loading && !tab.unloaded)
+            void reloadFile(tab.path, true);
+      },
+      draftRequest: () => state.agentDraftRequest,
+      consumeDraftRequest: (seq) => {
+        if (state.agentDraftRequest?.seq === seq) patchState({ agentDraftRequest: undefined });
+      },
+    };
+    props.onRegisterBridge?.(bridge);
     const ac = new AbortController();
     void (async () => {
       const listed = await c
         .listAllFiles(ac.signal)
         .catch(() => ({ files: [] as string[], truncated: false }));
-      if (ac.signal.aborted || disposed) return;
+      if (ac.signal.aborted || rt.disposed) return;
       patchState({ allFiles: listed.files, filesTruncated: listed.truncated });
       void loadPackageScripts(listed.files);
       await restoreInitialTabs(listed.files, listed.truncated, ac.signal);
-      if (!ac.signal.aborted && !disposed) tabsRestored = true;
+      if (!ac.signal.aborted && !rt.disposed) rt.tabsRestored = true;
     })();
-    return () => ac.abort();
+    return () => {
+      ac.abort();
+      props.onRegisterBridge?.(undefined, bridge);
+    };
   });
 
   createChangeEffect(
@@ -713,10 +767,6 @@ function WorkspaceIDESession(
         active: props.active,
         ready: isReady(),
         activeFile: activePath(),
-        activeDirty: Boolean(activeTab()?.dirty),
-        branch: state.gitStatus?.branch,
-        ahead: state.gitStatus?.ahead,
-        behind: state.gitStatus?.behind,
         livePreviewLabel: run ? (run.label ?? run.name) : undefined,
         failedServiceLabel: fail ? (fail.label ?? fail.name) : undefined,
         sidebarOpen: prefs.sidebarOpen,
@@ -725,11 +775,15 @@ function WorkspaceIDESession(
     },
     (snap, prev) => {
       if (prev?.active && !snap.active)
-        for (const p of Array.from(saveTimers.keys())) void saveFile(p);
+        for (const k of [...timers.keys()]) if (k.startsWith("save:")) void saveFile(k.slice(5));
       if (snap.active && props.allowed && snap.ready && !props.monaco) props.onEnsureMonaco();
-      props.onActiveFile?.(props.workspaceID, snap.activeFile);
       props.onChromeState?.({
-        ...snap,
+        ready: snap.ready,
+        activeFile: snap.activeFile,
+        livePreviewLabel: snap.livePreviewLabel,
+        failedServiceLabel: snap.failedServiceLabel,
+        sidebarOpen: snap.sidebarOpen,
+        consoleOpen: snap.consoleOpen,
         openQuickOpen: () => openQuickOpen("files"),
         openLivePreview: snap.livePreviewLabel
           ? () => {
@@ -769,24 +823,22 @@ function WorkspaceIDESession(
           }
         : undefined,
     (p) => {
-      if (!p || !tabsRestored) return;
-      clearTimeout(persistTimer);
-      persistTimer = setTimeout(() => {
-        if (disposed) return;
+      if (!p || !rt.tabsRestored) return;
+      debounce("persist", 300, () => {
         const { key, primaryPath, ...rest } = p;
         writeJSON(PREFS_KEY, rest);
         writeJSON(`${TABS_PREFIX}${c.workspaceID}`, {
           openTabs: key ? key.split("\0") : [],
           ...(primaryPath ? { primaryPath } : {}),
         });
-      }, 300);
+      });
     },
   );
 
   const syncTabForFileEvent = (ev: SourceChange) => {
     if (ev.kind === "resync") {
       for (const tab of state.tabs)
-        if (tab.kind === "file" && !tab.dirty && !tab.saving && !tab.binary)
+        if (tab.kind === "file" && !tab.dirty && !tab.saving && !tab.binary && !tab.unloaded)
           void reloadFile(tab.path, true);
       return;
     }
@@ -794,7 +846,12 @@ function WorkspaceIDESession(
       ? state.tabs.find((t) => t.kind === "file" && t.path === ev.path)
       : undefined;
     if (!open) return;
-    if ((ev.kind === "updated" || ev.kind === "added") && !open.dirty && !open.saving)
+    if (
+      (ev.kind === "updated" || ev.kind === "added") &&
+      !open.dirty &&
+      !open.saving &&
+      !open.unloaded
+    )
       void reloadFile(ev.path, true);
     else if (ev.kind === "deleted") {
       if (!open.dirty) forceCloseTab(open.id);
@@ -808,17 +865,19 @@ function WorkspaceIDESession(
   };
 
   const onFileEvent = (ev: SourceChange) => {
-    if (ev.kind !== "resync" && ev.path && Date.now() - (recentSelfSaves.get(ev.path) ?? 0) < 3_000)
+    if (
+      ev.kind !== "resync" &&
+      ev.path &&
+      Date.now() - (docs.get(ev.path)?.selfSavedAt ?? 0) < 3_000
+    )
       return;
     if (ev.kind === "added" || ev.kind === "deleted" || ev.kind === "resync") {
-      clearTimeout(sseTreeTimer);
-      sseTreeTimer = setTimeout(() => {
-        if (disposed) return;
+      debounce("sse-tree", 250, () => {
         setState((s) => {
           s.refreshToken += 1;
         });
         refreshFilesAndGit();
-      }, 250);
+      });
     } else scheduleGitRefresh(true);
     syncTabForFileEvent(ev);
   };
@@ -833,7 +892,7 @@ function WorkspaceIDESession(
         (processStatus) => patchState({ processStatus }),
       );
       return () => {
-        clearTimeout(sseTreeTimer);
+        clearTimer("sse-tree");
         stopFiles();
         stopProcs();
       };
@@ -851,13 +910,13 @@ function WorkspaceIDESession(
         onStatusChange: (lspStatuses) => patchState({ lspStatuses }),
         onOpenLocation: (path, line, col) => void openFile(path, undefined, { line, column: col }),
       });
-      lsp = localLsp;
+      rt.lsp = localLsp;
       for (const tab of state.tabs)
-        if (tab.kind === "file" && !tab.binary && !tab.loading)
+        if (tab.kind === "file" && !tab.binary && !tab.loading && !tab.unloaded)
           openTabInLsp(localLsp, tab.path, readBuffer(tab.path));
       return () => {
         localLsp.dispose();
-        if (lsp === localLsp) lsp = undefined;
+        if (rt.lsp === localLsp) rt.lsp = undefined;
       };
     },
   );
@@ -865,8 +924,8 @@ function WorkspaceIDESession(
   createChangeEffect(
     () => (isReady() ? props.navigation : undefined),
     (nav) => {
-      if (!nav || nav.id === lastNavID || nav.workspaceID !== props.workspaceID) return;
-      lastNavID = nav.id;
+      if (!nav || nav.id === rt.lastNavID || nav.workspaceID !== props.workspaceID) return;
+      rt.lastNavID = nav.id;
       void openFile(nav.path, false, {
         line: nav.line ?? 1,
         column: 1,
@@ -885,25 +944,36 @@ function WorkspaceIDESession(
   createChangeEffect(
     () => (isReady() ? props.focusServiceLogs : undefined),
     (req) => {
-      if (!req || req.id === lastLogID) return;
-      lastLogID = req.id;
+      if (!req || req.id === rt.lastLogID) return;
+      rt.lastLogID = req.id;
       openConsoleTab("services", req.process);
       props.onFocusServiceLogsHandled?.(req.id);
     },
   );
 
   createChangeEffect(
-    () => ({ tab: activeTab(), head: state.gitStatus?.head, mods: gitModifiedPaths() }),
-    ({ tab }, prev) => {
+    () => ({
+      primary: state.primaryTabId,
+      secondary: state.splitOpen ? state.secondaryTabId : undefined,
+      activeFilePath: activeTab()?.kind === "file" ? activeTab()?.path : undefined,
+      head: state.gitStatus?.head,
+      mods: gitModifiedPaths(),
+    }),
+    ({ primary, secondary, activeFilePath }, prev) => {
       if (state.gitStatus?.head !== prev?.head) gitHeadCache.clear();
-      if (tab?.kind === "file" && tab.path !== prev?.tab?.path)
+      if (activeFilePath && activeFilePath !== prev?.activeFilePath)
         setState((s) => {
-          s.mruPaths = [tab.path, ...s.mruPaths.filter((p) => p !== tab.path)].slice(0, 20);
+          s.mruPaths = [activeFilePath, ...s.mruPaths.filter((p) => p !== activeFilePath)].slice(
+            0,
+            20,
+          );
         });
       if (!isReady()) return;
-      for (const id of [state.primaryTabId, state.splitOpen ? state.secondaryTabId : undefined]) {
+      for (const id of [primary, secondary]) {
         const t = findTab(id);
-        if (t?.kind === "file" && !t.binary && !t.loading) void refreshGutter(t.path);
+        if (t?.kind !== "file") continue;
+        if (t.unloaded) void ensureTabLoaded(t.id);
+        else if (!t.binary && !t.loading) void refreshGutter(t.path);
       }
     },
   );
@@ -980,20 +1050,7 @@ function WorkspaceIDESession(
         s.tabs = s.tabs.map((t) => (t.id === id ? applyDiff(t, diff) : t));
       else
         s.tabs.push(
-          applyDiff(
-            {
-              id,
-              kind: "diff",
-              path,
-              version: "",
-              dirty: false,
-              binary: false,
-              loading: false,
-              saving: false,
-              conflict: false,
-            },
-            diff,
-          ),
+          applyDiff({ ...makeFileTab(path, false), id, kind: "diff", loading: false }, diff),
         );
     });
     selectTargetPane(id, undefined, undefined, undefined, undefined, true);
@@ -1021,7 +1078,7 @@ function WorkspaceIDESession(
         : showAt(oldPath ? normalizePath(oldPath) : path, parentSha),
       status === "D" ? Promise.resolve("") : showAt(path, commitSha),
     ]);
-    if (!disposed)
+    if (!rt.disposed)
       upsertReadOnlyDiff(`diff:commit:${commitSha}:${path}`, path, {
         original,
         modified,
@@ -1030,30 +1087,14 @@ function WorkspaceIDESession(
       });
   }
 
-  async function loadNewFileTab(
-    path: string,
-    opts?: { openDiff?: boolean; diffScope?: DiffScope },
-  ) {
-    savedBuffers.set(path, "");
-    setState((s) => {
-      s.tabs.push({
-        id: path,
-        kind: "file",
-        path,
-        version: "",
-        dirty: false,
-        binary: false,
-        loading: true,
-        saving: false,
-        conflict: false,
-      });
-    });
+  async function fetchFileTab(path: string, opts?: { openDiff?: boolean; diffScope?: DiffScope }) {
+    getDoc(path).saved = "";
     try {
       const file = await c.readFile(path);
-      if (disposed || !findTab(path)) return;
+      if (rt.disposed || !findTab(path)) return;
       const diff = opts?.openDiff ? await loadDiff(path, opts.diffScope) : undefined;
-      if (disposed || !findTab(path)) return;
-      savedBuffers.set(path, file.content);
+      if (rt.disposed || !findTab(path)) return;
+      getDoc(path).saved = file.content;
       setModelBuffer(path, file.content);
       updateTab(path, (tab) => {
         const loaded: OpenEditorTab = {
@@ -1062,21 +1103,30 @@ function WorkspaceIDESession(
           dirty: false,
           binary: file.binary,
           loading: false,
+          unloaded: false,
         };
         return diff ? applyDiff(loaded, diff) : loaded;
       });
       if (!file.binary) {
-        openTabInLsp(lsp, path, file.content);
+        openTabInLsp(rt.lsp, path, file.content);
         void refreshGutter(path);
       }
     } catch (cause) {
-      if (!disposed)
+      if (!rt.disposed)
         updateTab(path, (t) => ({
           ...t,
           loading: false,
+          unloaded: false,
           error: cause instanceof Error ? plainErrorMessage(cause.message) : "Could not read file.",
         }));
     }
+  }
+
+  function ensureTabLoaded(tabId: string, opts?: { openDiff?: boolean; diffScope?: DiffScope }) {
+    const tab = findTab(tabId);
+    if (tab?.kind !== "file" || !tab.unloaded) return Promise.resolve();
+    updateTab(tabId, (t) => ({ ...t, unloaded: false, loading: true }));
+    return fetchFileTab(tab.path, opts);
   }
 
   async function openFile(
@@ -1096,45 +1146,50 @@ function WorkspaceIDESession(
     if (opts?.deleted && opts.openDiff) {
       const scope = opts.diffScope ?? "working";
       const diff = await loadDiff(path, scope, true);
-      if (!disposed) upsertReadOnlyDiff(`diff:deleted:${scope}:${path}`, path, diff);
+      if (!rt.disposed) upsertReadOnlyDiff(`diff:deleted:${scope}:${path}`, path, diff);
       return;
     }
-    selectTargetPane(path, path, beside, opts?.line, opts?.column, opts?.skipRecord);
     const existing = findTab(path);
-    if (!existing) return loadNewFileTab(path, opts);
+    let pendingLoad: Promise<void> | undefined;
+    if (!existing) {
+      setState((s) => {
+        s.tabs.push(makeFileTab(path, false));
+      });
+      pendingLoad = fetchFileTab(path, opts);
+    } else if (existing.unloaded) pendingLoad = ensureTabLoaded(existing.id, opts);
+    selectTargetPane(path, path, beside, opts?.line, opts?.column, opts?.skipRecord);
+    if (pendingLoad) return pendingLoad;
     if (opts?.openDiff) {
-      const diff = await loadDiff(existing.path, opts.diffScope, opts.deleted);
-      if (!disposed) updateTab(existing.id, (t) => applyDiff(t, diff));
-    } else if (existing.diffMode) updateTab(existing.id, clearDiff);
+      const diff = await loadDiff(path, opts.diffScope, opts.deleted);
+      if (!rt.disposed) updateTab(path, (t) => applyDiff(t, diff));
+    } else if (existing?.diffMode) updateTab(path, clearDiff);
   }
 
+  const shouldSkipCleanReload = (path: string, altBefore: number | undefined, version: string) => {
+    const cur = findTab(path);
+    const altNow = getWorkspaceModel(props.monaco, c.workspaceID, path)?.getAlternativeVersionId();
+    return Boolean(
+      !cur ||
+        cur.saving ||
+        cur.dirty ||
+        altNow !== altBefore ||
+        (version && version === cur.version),
+    );
+  };
+
   async function reloadFile(path: string, onlyIfClean = false) {
+    const prevTab = findTab(path);
+    if (prevTab?.unloaded) return onlyIfClean ? undefined : ensureTabLoaded(path);
     const altBefore = getWorkspaceModel(
       props.monaco,
       c.workspaceID,
       path,
     )?.getAlternativeVersionId();
-    const prevTab = findTab(path);
     try {
       const file = await c.readFile(path, undefined, onlyIfClean ? prevTab?.version : undefined);
-      if (disposed || file.notModified) return;
-      if (onlyIfClean) {
-        const cur = findTab(path);
-        const altNow = getWorkspaceModel(
-          props.monaco,
-          c.workspaceID,
-          path,
-        )?.getAlternativeVersionId();
-        if (
-          !cur ||
-          cur.saving ||
-          cur.dirty ||
-          altNow !== altBefore ||
-          (file.version && file.version === cur.version)
-        )
-          return;
-      }
-      savedBuffers.set(path, file.content);
+      if (rt.disposed || file.notModified) return;
+      if (onlyIfClean && shouldSkipCleanReload(path, altBefore, file.version)) return;
+      getDoc(path).saved = file.content;
       setModelBuffer(path, file.content);
       updateTab(path, (t) => ({
         ...t,
@@ -1143,10 +1198,10 @@ function WorkspaceIDESession(
         conflict: false,
         error: undefined,
       }));
-      lsp?.changeDocument(path, detectLanguage(path).lspId, file.content);
+      rt.lsp?.changeDocument(path, detectLanguage(path).lspId, file.content);
       void refreshGutter(path);
     } catch (cause) {
-      if (!onlyIfClean && !disposed)
+      if (!onlyIfClean && !rt.disposed)
         showNotice(cause instanceof Error ? cause.message : "Could not reload file.", "error");
     }
   }
@@ -1161,31 +1216,33 @@ function WorkspaceIDESession(
     await h?.format().catch(() => {});
   };
 
-  const finishResave = (path: string) => {
-    if (!resavePending.delete(path) || disposed) return;
+  const finishResave = (path: string, d: FileDoc) => {
+    if (!d.resave || rt.disposed) return;
+    d.resave = false;
     const latest = findTab(path);
     if (latest && !latest.saving && !latest.conflict && latest.dirty) void saveFile(path);
   };
 
   async function saveFile(path: string, forceOverwrite = false, format = false): Promise<boolean> {
     const tab = findTab(path);
-    if (tab?.kind !== "file" || tab.binary || tab.diffReadOnly || !canWrite()) return true;
+    if (tab?.kind !== "file" || tab.binary || tab.unloaded || tab.diffReadOnly || !canWrite())
+      return true;
     if (format && !forceOverwrite && prefs.formatOnSave) await formatTab(path);
-    clearTimeout(saveTimers.get(path));
-    saveTimers.delete(path);
+    clearTimer(`save:${path}`);
+    const d = getDoc(path);
     if (tab.saving) {
-      resavePending.add(path);
+      d.resave = true;
       return false;
     }
     const content = readBuffer(path);
-    if (!forceOverwrite && content === (savedBuffers.get(path) ?? "")) return true;
+    if (!forceOverwrite && content === d.saved) return true;
     updateTab(path, (t) => ({ ...t, saving: true, error: undefined }));
-    recentSelfSaves.set(path, Date.now());
+    d.selfSavedAt = Date.now();
     try {
       const res = await c.writeFile(path, content, forceOverwrite ? "" : tab.version);
-      if (disposed) return false;
-      recentSelfSaves.set(path, Date.now());
-      savedBuffers.set(path, content);
+      if (rt.disposed) return false;
+      d.selfSavedAt = Date.now();
+      d.saved = content;
       const stillDirty = readBuffer(path) !== content;
       updateTab(path, (t) => ({
         ...t,
@@ -1194,13 +1251,13 @@ function WorkspaceIDESession(
         saving: false,
         conflict: false,
       }));
-      lsp?.saveDocument(path, detectLanguage(path).lspId);
+      rt.lsp?.saveDocument(path, detectLanguage(path).lspId);
       scheduleGitRefresh(true);
       void refreshGutter(path);
       return !stillDirty;
     } catch (cause) {
-      recentSelfSaves.delete(path);
-      if (disposed) return false;
+      delete d.selfSavedAt;
+      if (rt.disposed) return false;
       updateTab(path, (t) => ({
         ...t,
         saving: false,
@@ -1209,36 +1266,27 @@ function WorkspaceIDESession(
       }));
       return false;
     } finally {
-      finishResave(path);
+      finishResave(path, d);
     }
   }
 
   function handleContentChange(path: string, value: string) {
-    pendingInitialText.delete(path);
-    const isDirty = value !== (savedBuffers.get(path) ?? "");
+    const d = getDoc(path);
+    delete d.pending;
+    const isDirty = value !== d.saved;
     const existing = findTab(path);
     if (existing && existing.dirty !== isDirty) updateTab(path, (t) => ({ ...t, dirty: isDirty }));
-    lsp?.changeDocument(path, detectLanguage(path).lspId, value);
+    rt.lsp?.changeDocument(path, detectLanguage(path).lspId, value);
     const cachedHead = gitHeadCache.get(path);
     if (cachedHead !== undefined) {
-      clearTimeout(gutterTimers.get(path));
-      gutterTimers.set(
-        path,
-        setTimeout(() => {
-          gutterTimers.delete(path);
-          if (!disposed)
-            setState((s) => {
-              s.gutterHunks[path] = computeGitGutterHunks(cachedHead, readBuffer(path));
-            });
-        }, 400),
-      );
+      debounce(`gutter:${path}`, 400, () => {
+        setState((s) => {
+          s.gutterHunks[path] = computeGitGutterHunks(cachedHead, readBuffer(path));
+        });
+      });
     }
-    clearTimeout(saveTimers.get(path));
-    if (prefs.autoSave)
-      saveTimers.set(
-        path,
-        setTimeout(() => void saveFile(path), 900),
-      );
+    clearTimer(`save:${path}`);
+    if (prefs.autoSave) debounce(`save:${path}`, 900, () => void saveFile(path));
   }
 
   const collapseSplitIfEmpty = (s: IDEWorkspaceState) => {
@@ -1275,15 +1323,15 @@ function WorkspaceIDESession(
     if (target?.kind === "file") {
       const p = target.path;
       clearPathTimers(p);
-      resavePending.delete(p);
-      pendingInitialText.delete(p);
-      savedBuffers.delete(p);
+      docs.delete(p);
       gitHeadCache.delete(p);
       setState((s) => {
         delete s.gutterHunks[p];
       });
-      lsp?.closeDocument(p, detectLanguage(p).lspId);
-      disposeWorkspaceModel(props.monaco, c.workspaceID, p);
+      if (!target.unloaded) {
+        rt.lsp?.closeDocument(p, detectLanguage(p).lspId);
+        disposeWorkspaceModel(props.monaco, c.workspaceID, p);
+      }
     }
     patchState({ tabs: state.tabs.filter((t) => t.id !== tabId) });
   }
@@ -1324,27 +1372,27 @@ function WorkspaceIDESession(
   async function toggleDiff(tabId: string) {
     const tab = findTab(tabId);
     if (tab?.kind !== "file") return;
+    if (tab.unloaded) return ensureTabLoaded(tabId, { openDiff: true });
     if (tab.diffMode) return updateTab(tabId, clearDiff);
     const diff = await loadDiff(tab.path);
-    if (!disposed) updateTab(tabId, (t) => applyDiff(t, diff));
+    if (!rt.disposed) updateTab(tabId, (t) => applyDiff(t, diff));
   }
 
   function renameOpenTabs(path: string, nextPath: string) {
     const matches = (p: string) => p === path || p.startsWith(`${path}/`);
     const rw = (p: string) => (p === path ? nextPath : `${nextPath}${p.slice(path.length)}`);
     for (const tab of state.tabs) {
-      if (tab.kind !== "file" || !matches(tab.path)) continue;
+      if (tab.kind !== "file" || !matches(tab.path) || tab.unloaded) continue;
       const [renamed, content] = [rw(tab.path), readBuffer(tab.path)];
-      savedBuffers.set(renamed, savedBuffers.get(tab.path) ?? "");
-      savedBuffers.delete(tab.path);
-      pendingInitialText.delete(tab.path);
-      lsp?.closeDocument(tab.path, detectLanguage(tab.path).lspId);
+      getDoc(renamed).saved = docs.get(tab.path)?.saved ?? "";
+      docs.delete(tab.path);
+      rt.lsp?.closeDocument(tab.path, detectLanguage(tab.path).lspId);
       disposeWorkspaceModel(props.monaco, c.workspaceID, tab.path);
       setModelBuffer(renamed, content);
       paneHandles.primary?.evictViewState(tab.id);
       paneHandles.secondary?.evictViewState(tab.id);
       clearPathTimers(tab.path);
-      if (!tab.binary && !tab.loading) openTabInLsp(lsp, renamed, content);
+      if (!tab.binary && !tab.loading) openTabInLsp(rt.lsp, renamed, content);
     }
     setState((s) => {
       s.tabs = s.tabs.map((t) =>
@@ -1381,19 +1429,19 @@ function WorkspaceIDESession(
 
   const openAgentWithPrompt = (prompt?: string) => {
     props.onFocusCompanion?.();
-    patchState({ agentDraftRequest: { seq: ++seqCounter, text: prompt ?? "" } });
+    patchState({ agentDraftRequest: { seq: ++rt.seq, text: prompt ?? "" } });
   };
   const beginDrag = (onMove: (ev: PointerEvent) => void) => {
-    activeDragCleanup?.();
+    rt.dragCleanup?.();
     document.body.classList.add("select-none");
     const stop = () => {
       document.body.classList.remove("select-none");
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", stop);
       window.removeEventListener("pointercancel", stop);
-      if (activeDragCleanup === stop) activeDragCleanup = undefined;
+      if (rt.dragCleanup === stop) rt.dragCleanup = undefined;
     };
-    activeDragCleanup = stop;
+    rt.dragCleanup = stop;
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", stop);
     window.addEventListener("pointercancel", stop);
@@ -1406,7 +1454,7 @@ function WorkspaceIDESession(
   };
   const openSearch = () => {
     openSidebar("search");
-    patchState({ searchSeed: lastSelectionText, searchFocusNonce: state.searchFocusNonce + 1 });
+    patchState({ searchSeed: rt.selection, searchFocusNonce: state.searchFocusNonce + 1 });
   };
 
   const ideReady = () => Boolean(props.active && isReady());
@@ -1461,22 +1509,19 @@ function WorkspaceIDESession(
   for (const [keys, run, when] of shortcuts) useShortcut(keys, run, { allowInInput: true, when });
 
   onCleanup(() => {
-    disposed = true;
-    activeDragCleanup?.();
-    clearTimeout(persistTimer);
-    clearTimeout(sseTreeTimer);
-    clearTimeout(gitRefreshTimer);
-    for (const timer of saveTimers.values()) clearTimeout(timer);
-    for (const timer of gutterTimers.values()) clearTimeout(timer);
+    rt.disposed = true;
+    rt.dragCleanup?.();
+    for (const timer of timers.values()) clearTimeout(timer);
+    timers.clear();
     disposeAllWorkspaceModels(props.monaco, c.workspaceID);
   });
 
   const restartLsp = (lspId?: string) => {
-    if (!lsp) return;
-    lsp.restart(lspId);
+    if (!rt.lsp) return;
+    rt.lsp.restart(lspId);
     for (const tab of state.tabs)
-      if (tab.kind === "file" && !tab.binary && !tab.loading)
-        openTabInLsp(lsp, tab.path, readBuffer(tab.path), lspId);
+      if (tab.kind === "file" && !tab.binary && !tab.loading && !tab.unloaded)
+        openTabInLsp(rt.lsp, tab.path, readBuffer(tab.path), lspId);
     showNotice(lspId ? `Restarted ${lspId} language server.` : "Restarted language servers.");
   };
   const activeLang = () => (activePath() ? detectLanguage(activePath() as string) : undefined);
@@ -1579,7 +1624,7 @@ function WorkspaceIDESession(
           void c
             .gitMutate("fetch", state.gitStatus?.head ? { expectedHead: state.gitStatus.head } : {})
             .then((st) => {
-              if (!disposed) setGitStatus(st);
+              if (!rt.disposed) setGitStatus(st);
               showNotice("Fetched from origin.", "success");
             })
             .catch((e) => showNotice(e instanceof Error ? e.message : "Fetch failed.", "error"));
@@ -1624,44 +1669,10 @@ function WorkspaceIDESession(
     }));
   });
 
-  let ownedBridge: IDECompanionBridge | undefined;
-  onCleanup(() => {
-    if (ownedBridge) props.onRegisterBridge?.(undefined, ownedBridge);
-    ownedBridge = undefined;
-  });
-  createChangeEffect(isReady, (ready) => {
-    if (!ready) {
-      if (ownedBridge) props.onRegisterBridge?.(undefined, ownedBridge);
-      ownedBridge = undefined;
-      return;
-    }
-    const next: IDECompanionBridge = {
-      activeFile: activePath,
-      workspaceFiles: () => state.allFiles,
-      openFile: (path, line, opts) =>
-        void openFile(path, false, {
-          ...(line !== undefined ? { line } : {}),
-          ...(opts?.openDiff ? { openDiff: true } : {}),
-        }),
-      onAgentTurnComplete: () => {
-        scheduleGitRefresh(true);
-        for (const tab of state.tabs)
-          if (!tab.dirty && !tab.binary && !tab.loading) void reloadFile(tab.path, true);
-      },
-      draftRequest: () => state.agentDraftRequest,
-      consumeDraftRequest: (seq) => {
-        if (state.agentDraftRequest?.seq === seq) patchState({ agentDraftRequest: undefined });
-      },
-    };
-    ownedBridge = next;
-    props.onRegisterBridge?.(next);
-  });
-
   const ideCtx: IDEContextValue = {
     client: c,
     monaco: () => props.monaco,
     state,
-    setState,
     patchState,
     prefs,
     patchPrefs,
@@ -1717,7 +1728,7 @@ function WorkspaceIDESession(
     saveFile: (path, force) => saveFile(path, force, true),
     reloadFile: (path) => reloadFile(path, false),
     setSelectionText: (txt) => {
-      lastSelectionText = txt;
+      rt.selection = txt;
     },
     askCoding: (path, s, e, snippet) => {
       const loc = s === e ? `${path}:${s}` : `${path}:${s}-${e}`;
@@ -1730,7 +1741,7 @@ function WorkspaceIDESession(
     openQuickOpen,
     revealInExplorer: (path) => {
       openSidebar("explorer");
-      patchState({ revealRequest: { seq: ++seqCounter, path } });
+      patchState({ revealRequest: { seq: ++rt.seq, path } });
     },
     copyPath: (p) =>
       void navigator.clipboard
@@ -1741,7 +1752,10 @@ function WorkspaceIDESession(
     onFilesReplaced: (paths) => {
       markSelfMutation(paths);
       refreshFilesAndGit();
-      for (const p of paths) if (findTab(p)) void reloadFile(p, true);
+      for (const p of paths) {
+        const tab = findTab(p);
+        if (tab && !tab.unloaded) void reloadFile(p, true);
+      }
     },
     showNotice,
     openAgentWithPrompt,
@@ -1792,7 +1806,7 @@ function WorkspaceIDESession(
           error={effectiveError()}
           onConfigureRuntime={props.onConfigureRuntime}
           onRetry={() => {
-            ensuredBoot = false;
+            setEnsuredBoot(false);
             void runtimeRead.reload();
           }}
         />
@@ -2088,8 +2102,8 @@ function WorkspaceIDESession(
             commands={ideCommands()}
             loadSymbols={async () => {
               const tab = untrack(activeTab);
-              return tab?.kind === "file" && lsp
-                ? lsp.getDocumentSymbols(tab.path, detectLanguage(tab.path).lspId)
+              return tab?.kind === "file" && rt.lsp
+                ? rt.lsp.getDocumentSymbols(tab.path, detectLanguage(tab.path).lspId)
                 : [];
             }}
             onSelectFile={(p, beside, line) =>

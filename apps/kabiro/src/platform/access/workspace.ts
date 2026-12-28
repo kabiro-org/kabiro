@@ -27,7 +27,6 @@ export type AuthorizedWorkspaceRow = WorkspaceAuthority & {
   failure: string | null;
   attemptID: string | null;
   attemptState: string | null;
-  attemptFailure: string | null;
   attemptReadable: boolean;
   attemptBinding: unknown;
 };
@@ -102,7 +101,6 @@ export async function resolveAuthorizedWorkspaceIn(
     failure: row.failure,
     attemptID: includeAttempt ? row.workspaceID : null,
     attemptState: includeAttempt ? row.state : null,
-    attemptFailure: includeAttempt ? row.failure : null,
     attemptReadable:
       includeAttempt && (row.state === "starting" || row.state === "ready") && liveActor,
     attemptBinding: includeAttempt ? row.spec : null,

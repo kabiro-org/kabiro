@@ -14,11 +14,8 @@ type UsageOperation = {
   model: string;
 };
 type UsageTotals = {
-  steps: number;
   input: number;
   output: number;
-  cacheRead: number;
-  cacheWrite: number;
 };
 export type UsageEntry = {
   eventID: string;
@@ -64,21 +61,15 @@ async function upsertUsage(
       purpose: op.purpose,
       provider: op.provider,
       model: op.model,
-      steps: Math.max(0, Math.trunc(totals?.steps ?? 0)),
       inputTokens: toBigInt(totals?.input),
       outputTokens: toBigInt(totals?.output),
-      cacheReadTokens: toBigInt(totals?.cacheRead),
-      cacheWriteTokens: toBigInt(totals?.cacheWrite),
       settledAt: settle ? new Date() : null,
     })
     .onConflictDoUpdate({
       target: usageOperation.id,
       set: {
-        steps: expression`GREATEST(${usageOperation.steps}, EXCLUDED.steps)`,
         inputTokens: expression`GREATEST(${usageOperation.inputTokens}, EXCLUDED.input_tokens)`,
         outputTokens: expression`GREATEST(${usageOperation.outputTokens}, EXCLUDED.output_tokens)`,
-        cacheReadTokens: expression`GREATEST(${usageOperation.cacheReadTokens}, EXCLUDED.cache_read_tokens)`,
-        cacheWriteTokens: expression`GREATEST(${usageOperation.cacheWriteTokens}, EXCLUDED.cache_write_tokens)`,
         ...(settle
           ? { settledAt: expression`COALESCE(${usageOperation.settledAt}, EXCLUDED.settled_at)` }
           : {}),
@@ -175,17 +166,14 @@ function modelCounters(usage: unknown, provider: string): UsageCounters {
 
 export function recordedModelUsage({ db }: Database, input: UsageOperation): ModelUsageSink {
   const seen = new Set<string>();
-  let totals: UsageTotals = { steps: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  let totals: UsageTotals = { input: 0, output: 0 };
   return {
     begin: () => upsertUsage(db, input),
     async record({ source, eventID, counters: c }) {
       if (source === "unobserved" || seen.has(eventID)) return;
       const next: UsageTotals = {
-        steps: totals.steps + 1,
-        input: totals.input + (c.input ?? 0),
+        input: totals.input + (c.input ?? 0) + (c.cacheRead ?? 0) + (c.cacheWrite ?? 0),
         output: totals.output + (c.output ?? 0),
-        cacheRead: totals.cacheRead + (c.cacheRead ?? 0),
-        cacheWrite: totals.cacheWrite + (c.cacheWrite ?? 0),
       };
       await upsertUsage(db, input, next);
       seen.add(eventID);
@@ -322,14 +310,12 @@ export async function recordRelayUsage(
   operationID: string,
   counters: Partial<UsageCounters>,
 ) {
+  const input = (counters.input ?? 0) + (counters.cacheRead ?? 0) + (counters.cacheWrite ?? 0);
   await db
     .update(usageOperation)
     .set({
-      steps: expression`${usageOperation.steps} + 1`,
-      inputTokens: expression`${usageOperation.inputTokens} + ${toBigInt(counters.input ?? undefined)}`,
+      inputTokens: expression`${usageOperation.inputTokens} + ${toBigInt(input)}`,
       outputTokens: expression`${usageOperation.outputTokens} + ${toBigInt(counters.output ?? undefined)}`,
-      cacheReadTokens: expression`${usageOperation.cacheReadTokens} + ${toBigInt(counters.cacheRead ?? undefined)}`,
-      cacheWriteTokens: expression`${usageOperation.cacheWriteTokens} + ${toBigInt(counters.cacheWrite ?? undefined)}`,
     })
     .where(eq(usageOperation.id, operationID));
 }

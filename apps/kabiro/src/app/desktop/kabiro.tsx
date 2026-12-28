@@ -437,7 +437,6 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     };
   };
   const lane = (tk: Ticket): BoardStage | "history" => ticketBoardStage(stageInput(tk));
-  const boardPageLoading = () => planning.boardQuery.loading();
   const board = {
     selectedProject: createMemo(() =>
       (planning.projects() ?? []).find((p) => p.id === selectedProjectID()),
@@ -471,23 +470,6 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     },
     blockersFor: (ticketID: string) => prerequisitesFor(ticketID).filter((p) => !p.delivered),
     historyTickets: createMemo(() => scopedTickets().filter((tk) => lane(tk) === "history")),
-    boardHasMore: () =>
-      store.boardHistoryOpen
-        ? (planning.history()?.length ?? 0) > planning.historyLimit()
-        : (planning.tickets()?.length ?? 0) > planning.ticketLimit(),
-    boardPageLoading,
-    boardPageLabel: () => {
-      const hist = store.boardHistoryOpen;
-      return t(
-        boardPageLoading()
-          ? hist
-            ? "desktop.loadingCompletedTickets"
-            : "desktop.loadingActiveTickets"
-          : hist
-            ? "desktop.showMoreCompletedTickets"
-            : "desktop.showMoreActiveTickets",
-      );
-    },
     boardStatus: (tk: Ticket) => ticketBoardStatus(stageInput(tk)),
     scopedTickets,
     lane,
@@ -677,8 +659,6 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     recordRecentTicket,
     lifecycleProjectID: () =>
       primaryQueries.lifecycleQuery.data() ? selectedProjectID() : undefined,
-    setDelivery: (next: ReturnType<typeof primaryQueries.deliveryQuery.data>) =>
-      primaryQueries.deliveryQuery.mutate(next),
     lifecycleQuery: primaryQueries.lifecycleQuery,
     deliveryQuery: primaryQueries.deliveryQuery,
     conversationQuery,
@@ -809,8 +789,8 @@ function buildDesktopContext(
       allNeedsYou: createMemo<InboxItem[]>(() =>
         (inboxCtrl.inbox.view()?.items ?? []).filter((i) => i.needsAction && i.target !== "inputs"),
       ),
-      open: (item: InboxItem, _beside?: boolean) => inboxCtrl.startInboxItem(item),
-      async openCrossProject(item: InboxItem, _beside?: boolean) {
+      open: (item: InboxItem) => inboxCtrl.startInboxItem(item),
+      async openCrossProject(item: InboxItem) {
         const pid = core.selectedProjectID();
         if (pid && item.projectId !== pid)
           core.setStore((s) => {

@@ -211,21 +211,11 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
     value: unknown,
   ): Promise<NativeActor> {
     if (!isNativeActor(value)) throw new Error("Native Actor response is invalid");
-    if (row.actorUID && row.actorUID !== value.metadata.uid)
-      throw new Error("Native current Actor UID binding changed");
     if (!row.actorUID) {
-      const [res] = await db
+      await db
         .update(workspace)
-        .set({ actorUid: expression`COALESCE(${workspace.actorUid}, ${value.metadata.uid}::uuid)` })
-        .where(
-          and(
-            eq(workspace.id, row.id),
-            ne(workspace.state, "stopped"),
-            or(isNull(workspace.actorUid), eq(workspace.actorUid, value.metadata.uid)),
-          ),
-        )
-        .returning({ id: workspace.id });
-      if (!res) throw new Error("Native current Actor UID binding changed");
+        .set({ actorUid: value.metadata.uid })
+        .where(and(eq(workspace.id, row.id), isNull(workspace.actorUid)));
     }
     return value;
   }

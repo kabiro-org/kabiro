@@ -229,7 +229,6 @@ export function NodeInspectorDrawer(props: {
   node: SystemTopologyNode;
   onClose: () => void;
   onOpenIDE?: ((target?: { path: string; line?: number }) => void) | undefined;
-  onOpenTicket?: ((ticketID: string) => void) | undefined;
   onDraftTicket?: (() => void) | undefined;
   onDiscuss?: (() => void) | undefined;
 }) {

@@ -1,9 +1,9 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
-import { Icon, type IconName } from "../../app/ui/icon";
+import { Icon } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
-import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "../../app/ui/menu";
+import { Menu, MenuContent, MenuItem, MenuSeparator } from "../../app/ui/menu";
 import { createChangeEffect } from "../../shared/change-effect";
 import { runBounded } from "../../shared/run-bounded";
 import { IDEIconBtn, IDEPanelHeader, InlineConfirm, useIDE } from "./ide-chrome";
@@ -45,7 +45,10 @@ export function IDEExplorer() {
   const [inlineEdit, setInlineEdit] = createSignal<InlineEdit | null>(null);
   const [inlineValue, setInlineValue] = createSignal("");
   const [confirmDelete, setConfirmDelete] = createSignal<string | null>(null);
-  const [menuPath, setMenuPath] = createSignal<string | null>(null);
+  const [rowMenu, setRowMenu] = createSignal<{
+    row: VisibleRow;
+    anchor: HTMLElement | { x: number; y: number };
+  } | null>(null);
   const [rootError, setRootError] = createSignal<string | null>(null);
   const [uploadProgress, setUploadProgress] = createSignal<{ done: number; total: number } | null>(
     null,
@@ -155,7 +158,7 @@ export function IDEExplorer() {
 
   function startInline(edit: InlineEdit, initial = "") {
     if (!ide.canWrite()) return;
-    setMenuPath(null);
+    setRowMenu(null);
     setConfirmDelete(null);
     if (edit.kind !== "rename" && edit.dir) {
       setExpanded((p) => ({ ...p, [edit.dir]: true }));
@@ -336,66 +339,14 @@ export function IDEExplorer() {
     </div>
   );
 
-  const toolbarButtons = (): Array<{
-    label: string;
-    icon: IconName;
-    active?: boolean;
-    onClick: () => void;
-  }> => [
-    ...(ide.canWrite()
-      ? [
-          {
-            label: t("workspace.ideNewFile"),
-            icon: "file-plus" as IconName,
-            onClick: () => startInline({ kind: "new-file", dir: targetCreateDir() }),
-          },
-          {
-            label: t("workspace.ideNewFolder"),
-            icon: "folder-plus" as IconName,
-            onClick: () => startInline({ kind: "new-folder", dir: targetCreateDir() }),
-          },
-          {
-            label: t("workspace.ideUploadFiles"),
-            icon: "upload" as IconName,
-            onClick: () => fileInputEl?.click(),
-          },
-        ]
-      : []),
-    ...(ide.activePath()
-      ? [
-          {
-            label: t("workspace.ideRevealActiveFile"),
-            icon: "link" as IconName,
-            onClick: () => void revealPath(ide.activePath() ?? ""),
-          },
-        ]
-      : []),
-    {
-      label: "Filter files",
-      icon: "search",
-      active: showFilter(),
-      onClick: () => {
-        const next = !showFilter();
-        setShowFilter(next);
-        if (!next) setTreeFilter("");
-      },
-    },
-    {
-      label: t("workspace.ideCollapseAll"),
-      icon: "collapse-all",
-      onClick: () => setExpanded({ "": true }),
-    },
-    { label: "Refresh files", icon: "refresh", onClick: () => void refreshAll() },
-  ];
-
-  const renderRowMenu = (row: VisibleRow, isDir: boolean) => (
+  const renderRowActions = (row: VisibleRow, isDir: boolean) => (
     <Show
       when={confirmDelete() === row.fullPath}
       fallback={
         <span
           class={[
             "flex-none items-center gap-0.5",
-            menuPath() === row.fullPath
+            rowMenu()?.row.fullPath === row.fullPath
               ? "inline-flex"
               : "hidden group-hover/row:inline-flex group-focus-within/row:inline-flex",
           ]}
@@ -412,65 +363,19 @@ export function IDEExplorer() {
               }}
             />
           </Show>
-          <Menu
-            open={menuPath() === row.fullPath}
-            onOpenChange={(o) => setMenuPath(o ? row.fullPath : null)}
+          <button
+            type="button"
+            aria-label={`More actions for ${row.entry.name}`}
+            aria-haspopup="menu"
+            aria-expanded={rowMenu()?.row.fullPath === row.fullPath ? "true" : "false"}
+            class="inline-grid size-5 cursor-pointer place-items-center rounded-sm border-0 bg-transparent p-0 text-ink-muted hover:bg-code hover:text-ink [&_svg]:size-3"
+            onClick={(e) => {
+              e.stopPropagation();
+              setRowMenu({ row, anchor: e.currentTarget });
+            }}
           >
-            <MenuTrigger
-              aria-label={`More actions for ${row.entry.name}`}
-              class="inline-grid size-5 cursor-pointer place-items-center rounded-sm border-0 bg-transparent p-0 text-ink-muted hover:bg-code hover:text-ink [&_svg]:size-3"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <Icon name="more" />
-            </MenuTrigger>
-            <MenuContent align="end">
-              <Show when={!isDir}>
-                <MenuItem onSelect={() => void ide.openFile(row.fullPath, true)}>
-                  <Icon name="columns" />
-                  <span>{t("workspace.ideOpenToSide")}</span>
-                </MenuItem>
-                <MenuItem
-                  onSelect={() =>
-                    void downloadWorkspaceFile(ide.client, row.fullPath).catch((c) =>
-                      ide.showNotice(c instanceof Error ? c.message : "Download failed.", "error"),
-                    )
-                  }
-                >
-                  <Icon name="download" />
-                  <span>{t("workspace.ideDownloadFile")}</span>
-                </MenuItem>
-              </Show>
-              <Show when={ide.canWrite() && isDir}>
-                <MenuItem onSelect={() => startInline({ kind: "new-file", dir: row.fullPath })}>
-                  <Icon name="file-plus" />
-                  <span>{t("workspace.ideNewFile")}</span>
-                </MenuItem>
-                <MenuItem onSelect={() => startInline({ kind: "new-folder", dir: row.fullPath })}>
-                  <Icon name="folder-plus" />
-                  <span>{t("workspace.ideNewFolder")}</span>
-                </MenuItem>
-              </Show>
-              <MenuItem onSelect={() => ide.copyPath(row.fullPath)}>
-                <Icon name="copy" />
-                <span>{t("workspace.ideCopyPath")}</span>
-              </MenuItem>
-              <Show when={ide.canWrite()}>
-                <MenuSeparator />
-                <MenuItem
-                  onSelect={() =>
-                    startInline({ kind: "rename", path: row.fullPath, isDir }, row.entry.name)
-                  }
-                >
-                  <Icon name="pencil" />
-                  <span>Rename</span>
-                </MenuItem>
-                <MenuItem data-danger="true" onSelect={() => setConfirmDelete(row.fullPath)}>
-                  <Icon name="trash" />
-                  <span>Delete</span>
-                </MenuItem>
-              </Show>
-            </MenuContent>
-          </Menu>
+            <Icon name="more" />
+          </button>
         </span>
       }
     >
@@ -507,17 +412,22 @@ export function IDEExplorer() {
         title={t("workspace.ideExplorer")}
         actions={
           <>
-            <For each={toolbarButtons()} keyed={(b) => b.label}>
-              {(b) => (
-                <IDEIconBtn
-                  icon={b().icon}
-                  label={b().label}
-                  active={b().active}
-                  onClick={() => b().onClick()}
-                />
-              )}
-            </For>
             <Show when={ide.canWrite()}>
+              <IDEIconBtn
+                icon="file-plus"
+                label={t("workspace.ideNewFile")}
+                onClick={() => startInline({ kind: "new-file", dir: targetCreateDir() })}
+              />
+              <IDEIconBtn
+                icon="folder-plus"
+                label={t("workspace.ideNewFolder")}
+                onClick={() => startInline({ kind: "new-folder", dir: targetCreateDir() })}
+              />
+              <IDEIconBtn
+                icon="upload"
+                label={t("workspace.ideUploadFiles")}
+                onClick={() => fileInputEl?.click()}
+              />
               <input
                 ref={fileInputEl}
                 type="file"
@@ -530,6 +440,31 @@ export function IDEExplorer() {
                 }}
               />
             </Show>
+            <Show when={ide.activePath()}>
+              {(p) => (
+                <IDEIconBtn
+                  icon="link"
+                  label={t("workspace.ideRevealActiveFile")}
+                  onClick={() => void revealPath(p())}
+                />
+              )}
+            </Show>
+            <IDEIconBtn
+              icon="search"
+              label="Filter files"
+              active={showFilter()}
+              onClick={() => {
+                const next = !showFilter();
+                setShowFilter(next);
+                if (!next) setTreeFilter("");
+              }}
+            />
+            <IDEIconBtn
+              icon="collapse-all"
+              label={t("workspace.ideCollapseAll")}
+              onClick={() => setExpanded({ "": true })}
+            />
+            <IDEIconBtn icon="refresh" label="Refresh files" onClick={() => void refreshAll()} />
           </>
         }
       />
@@ -614,6 +549,8 @@ export function IDEExplorer() {
         </Show>
         <For each={visibleRows()} keyed={(r) => r.fullPath}>
           {(row) => {
+            const rowKey = row().fullPath;
+            onCleanup(() => rowRefs.delete(rowKey));
             const isDir = () => row().entry.kind === "directory";
             const isOpen = () => Boolean(expanded()[row().fullPath]);
             const isActive = () => ide.activePath() === row().fullPath;
@@ -667,7 +604,7 @@ export function IDEExplorer() {
                       e.preventDefault();
                       e.stopPropagation();
                       setSelected({ path: row().fullPath, isDir: isDir() });
-                      setMenuPath(row().fullPath);
+                      setRowMenu({ row: row(), anchor: { x: e.clientX, y: e.clientY } });
                     }}
                     onKeyDown={(e) => handleRowKey(e, row())}
                     onDragStart={(e) => {
@@ -731,7 +668,7 @@ export function IDEExplorer() {
                     <Show when={isDir() && gitInfo().dirtyDirs.has(row().fullPath) && !isOpen()}>
                       <span class="size-1.5 flex-none rounded-full bg-warning" aria-hidden="true" />
                     </Show>
-                    {renderRowMenu(row(), isDir())}
+                    {renderRowActions(row(), isDir())}
                   </div>
                 </Show>
                 <Show when={createHere()}>
@@ -747,6 +684,77 @@ export function IDEExplorer() {
           }}
         </For>
       </div>
+      <Menu
+        open={Boolean(rowMenu())}
+        onOpenChange={(open) => {
+          if (!open) setRowMenu(null);
+        }}
+      >
+        <MenuContent align="end" anchor={rowMenu()?.anchor ?? null}>
+          <Show when={rowMenu()?.row}>
+            {(r) => {
+              const isDir = () => r().entry.kind === "directory";
+              return (
+                <>
+                  <Show when={!isDir()}>
+                    <MenuItem onSelect={() => void ide.openFile(r().fullPath, true)}>
+                      <Icon name="columns" />
+                      <span>{t("workspace.ideOpenToSide")}</span>
+                    </MenuItem>
+                    <MenuItem
+                      onSelect={() =>
+                        void downloadWorkspaceFile(ide.client, r().fullPath).catch((c) =>
+                          ide.showNotice(
+                            c instanceof Error ? c.message : "Download failed.",
+                            "error",
+                          ),
+                        )
+                      }
+                    >
+                      <Icon name="download" />
+                      <span>{t("workspace.ideDownloadFile")}</span>
+                    </MenuItem>
+                  </Show>
+                  <Show when={ide.canWrite() && isDir()}>
+                    <MenuItem onSelect={() => startInline({ kind: "new-file", dir: r().fullPath })}>
+                      <Icon name="file-plus" />
+                      <span>{t("workspace.ideNewFile")}</span>
+                    </MenuItem>
+                    <MenuItem
+                      onSelect={() => startInline({ kind: "new-folder", dir: r().fullPath })}
+                    >
+                      <Icon name="folder-plus" />
+                      <span>{t("workspace.ideNewFolder")}</span>
+                    </MenuItem>
+                  </Show>
+                  <MenuItem onSelect={() => ide.copyPath(r().fullPath)}>
+                    <Icon name="copy" />
+                    <span>{t("workspace.ideCopyPath")}</span>
+                  </MenuItem>
+                  <Show when={ide.canWrite()}>
+                    <MenuSeparator />
+                    <MenuItem
+                      onSelect={() =>
+                        startInline(
+                          { kind: "rename", path: r().fullPath, isDir: isDir() },
+                          r().entry.name,
+                        )
+                      }
+                    >
+                      <Icon name="pencil" />
+                      <span>Rename</span>
+                    </MenuItem>
+                    <MenuItem data-danger="true" onSelect={() => setConfirmDelete(r().fullPath)}>
+                      <Icon name="trash" />
+                      <span>Delete</span>
+                    </MenuItem>
+                  </Show>
+                </>
+              );
+            }}
+          </Show>
+        </MenuContent>
+      </Menu>
     </div>
   );
 }

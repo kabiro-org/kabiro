@@ -112,12 +112,6 @@
     background-position: 0% 50%;
   }
 }
-@keyframes board-enter {
-  from {
-    opacity: 0;
-    translate: -12px 0;
-  }
-}
 @keyframes window-in {
   from {
     opacity: 0;
@@ -315,11 +309,6 @@
 html[data-background],
 main.loading[data-background] {
   background: var(--desktop-art) var(--desktop-art-position) / cover no-repeat fixed;
-}
-
-/* Keep pre-warming IDE/Preview iframes laid out at full viewport dimensions behind the stage. */
-.tiled-split-panes > .tiled-split-pane[data-prewarming="true"] {
-  @apply pointer-events-none invisible fixed inset-[4rem_1rem_1rem_1rem] -z-10 h-auto w-auto animate-none opacity-0;
 }
 
 /* Native IDE Git gutter indicators in Monaco left margin */

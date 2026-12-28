@@ -4,7 +4,6 @@ import type { WorkspaceSourceState } from "#domain/workspace";
 import {
   type AuthorizedWorkspaceRow,
   resolveAuthorizedWorkspaceIn,
-  workspaceAuthorityIn,
 } from "../../platform/access/workspace";
 import { readBoundedRequestBody } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
@@ -37,38 +36,31 @@ export async function boundedSourceBody(
   throw new DOMException("The operation timed out.", "TimeoutError");
 }
 
-function trackStreamingResponse(
-  response: Response,
-  controller: AbortController,
-  finish: () => void,
+function streamEventBody(
+  body: ReadableStream<Uint8Array>,
+  onCancel: () => void,
+  onDone: () => void,
 ) {
-  if (!response.body) {
-    finish();
-    return response;
-  }
-  const reader = response.body.getReader();
-  return new Response(
-    new ReadableStream<Uint8Array>({
-      async pull(target) {
-        try {
-          const chunk = await reader.read();
-          if (chunk.done) {
-            target.close();
-            finish();
-          } else target.enqueue(chunk.value);
-        } catch {
+  const reader = body.getReader();
+  return new ReadableStream<Uint8Array>({
+    async pull(target) {
+      try {
+        const chunk = await reader.read();
+        if (chunk.done) {
           target.close();
-          finish();
-        }
-      },
-      async cancel() {
-        controller.abort();
-        await reader.cancel().catch(() => {});
-        finish();
-      },
-    }),
-    { status: response.status, statusText: response.statusText, headers: response.headers },
-  );
+          onDone();
+        } else target.enqueue(chunk.value);
+      } catch {
+        target.close();
+        onDone();
+      }
+    },
+    async cancel() {
+      onCancel();
+      await reader.cancel().catch(() => {});
+      onDone();
+    },
+  });
 }
 
 interface SourceWorkspaceView {
@@ -121,16 +113,12 @@ export function createWorkspaceSourceController(
     ): Promise<string | undefined>;
   },
 ) {
-  const streams = new Map<
-    AbortController,
-    { userID: string; projectID: string; workspaceID: string }
-  >();
-  const pendingWakes = new Set<AbortController>();
-  let closed = false;
+  const shutdown = new AbortController();
+  const eventStreams = new Map<AbortController, { userID: string; projectID: string }>();
 
-  const assertOpen = (controller?: AbortController) => {
-    controller?.signal.throwIfAborted();
-    if (closed) throw new CommandError("unavailable", "Kabiro Source is stopping");
+  const assertOpen = (signal?: AbortSignal) => {
+    signal?.throwIfAborted();
+    if (shutdown.signal.aborted) throw new CommandError("unavailable", "Kabiro Source is stopping");
   };
 
   function toSourceView(current: AuthorizedWorkspaceRow): SourceWorkspaceView {
@@ -193,7 +181,7 @@ export function createWorkspaceSourceController(
     userID: string,
     mutation: boolean,
     wakeCompute: boolean,
-    controller: AbortController,
+    signal: AbortSignal,
   ) {
     if (!wakeCompute)
       throw new CommandError(
@@ -207,17 +195,12 @@ export function createWorkspaceSourceController(
         "unavailable",
         "Resume this Workspace to access its current files. Your editor buffer is retained.",
       );
-    assertOpen(controller);
-    pendingWakes.add(controller);
-    try {
-      return (
-        (await options.wakeForAccess(workspaceID, userID, controller.signal, mutation, current)) ??
-        current.attemptID ??
-        undefined
-      );
-    } finally {
-      pendingWakes.delete(controller);
-    }
+    assertOpen(signal);
+    return (
+      (await options.wakeForAccess(workspaceID, userID, signal, mutation, current)) ??
+      current.attemptID ??
+      undefined
+    );
   }
 
   const disconnectedError = (
@@ -242,9 +225,9 @@ export function createWorkspaceSourceController(
     operation: string,
     mutation: boolean,
     wakeCompute: boolean,
-    controller: AbortController,
+    signal: AbortSignal,
   ) {
-    controller.signal.throwIfAborted();
+    signal.throwIfAborted();
     const current = await resolveAuthorizedWorkspaceIn(
       database.db,
       { workspaceID, userID },
@@ -261,9 +244,9 @@ export function createWorkspaceSourceController(
 
     const resumed =
       operation !== "events" && !liveConnected && needsWake
-        ? await wakeForForward(current, workspaceID, userID, mutation, wakeCompute, controller)
+        ? await wakeForForward(current, workspaceID, userID, mutation, wakeCompute, signal)
         : undefined;
-    assertOpen(controller);
+    assertOpen(signal);
     const attemptID = resumed ?? current.attemptID;
     if (!attemptID)
       throw new CommandError(
@@ -277,7 +260,6 @@ export function createWorkspaceSourceController(
 
   return {
     ensure,
-    get: ensure,
     ensurePersonal: (projectID: string, userID: string) => ensureSelection(userID, { projectID }),
     ensureChange: (changeID: string, userID: string) => ensureSelection(userID, { changeID }),
     async forward(
@@ -291,21 +273,15 @@ export function createWorkspaceSourceController(
       if (!SOURCE_OPERATIONS.has(operation)) return new Response(null, { status: 404 });
       if (request.method !== (operation === "events" ? "GET" : "POST"))
         return new Response(null, { status: 405 });
-      const controller = new AbortController();
-      const onAbort = () => controller.abort();
-      request.signal.addEventListener("abort", onAbort, { once: true });
-      if (request.signal.aborted) controller.abort();
-      const cleanup = () => {
-        streams.delete(controller);
-        request.signal.removeEventListener("abort", onAbort);
-      };
+      const streamCtrl = operation === "events" ? new AbortController() : undefined;
+      const signal = AbortSignal.any(
+        streamCtrl
+          ? [request.signal, shutdown.signal, streamCtrl.signal]
+          : [request.signal, shutdown.signal],
+      );
       let retained = false;
       try {
-        const admittedRequest = await buildAdmittedSourceRequest(
-          request,
-          operation,
-          controller.signal,
-        );
+        const admittedRequest = await buildAdmittedSourceRequest(request, operation, signal);
         if (admittedRequest instanceof Response) return admittedRequest;
         const target = await resolveForwardTarget(
           workspaceID,
@@ -313,66 +289,46 @@ export function createWorkspaceSourceController(
           operation,
           SOURCE_MUTATIONS.has(operation),
           wakeCompute,
-          controller,
+          signal,
         );
-        streams.set(controller, { userID, workspaceID, projectID: target.projectID });
+        if (streamCtrl) eventStreams.set(streamCtrl, { userID, projectID: target.projectID });
         const result = await hub.request(
           target.attemptID,
           "source",
           admittedRequest,
           `/v1/workspaces/${workspaceID}/${operation}`,
         );
-        if (operation !== "events" || !result.ok || !result.body) return result;
+        if (!streamCtrl || !result.ok || !result.body) return result;
         retained = true;
-        return trackStreamingResponse(
-          new Response(result.body, {
+        return new Response(
+          streamEventBody(
+            result.body,
+            () => streamCtrl.abort(),
+            () => eventStreams.delete(streamCtrl),
+          ),
+          {
             status: result.status,
             headers: {
               "Content-Type": "text/event-stream",
               "Cache-Control": "no-store",
               "X-Content-Type-Options": "nosniff",
             },
-          }),
-          controller,
-          cleanup,
+          },
         );
       } finally {
-        if (!retained) cleanup();
+        if (streamCtrl && !retained) eventStreams.delete(streamCtrl);
       }
     },
     async revokeMember(projectID: string, userID: string) {
-      for (const [c, s] of streams) if (s.userID === userID && s.projectID === projectID) c.abort();
-    },
-    revokeUser(userID: string) {
-      for (const [c, s] of streams) if (s.userID === userID) c.abort();
+      for (const [c, s] of eventStreams)
+        if (s.userID === userID && s.projectID === projectID) c.abort();
     },
     async reconcileUserAccess(userID: string) {
-      const allowed = new Map<string, boolean>();
-      for (const [controller, stream] of streams) {
-        if (stream.userID !== userID) continue;
-        if (!allowed.has(stream.workspaceID)) {
-          allowed.set(
-            stream.workspaceID,
-            await workspaceAuthorityIn(database.db, stream.workspaceID, userID).then(
-              () => true,
-              (cause: unknown) => {
-                if (
-                  !(cause instanceof CommandError) ||
-                  !["forbidden", "not-found"].includes(cause.code)
-                )
-                  throw cause;
-                return false;
-              },
-            ),
-          );
-        }
-        if (!allowed.get(stream.workspaceID)) controller.abort();
-      }
+      for (const [c, s] of eventStreams) if (s.userID === userID) c.abort();
     },
     async close() {
-      closed = true;
-      for (const c of pendingWakes) c.abort();
-      for (const c of streams.keys()) c.abort();
+      shutdown.abort();
+      for (const c of eventStreams.keys()) c.abort();
     },
   };
 }

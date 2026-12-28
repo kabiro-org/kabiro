@@ -43,11 +43,8 @@ const PURPOSE_KEYS: Readonly<Record<string, TranslationKey>> = {
   research: "common.research",
   requirements: "common.requirements",
   wiki: "common.wiki",
-  setup: "settingsCore.navSetup",
-  probe: "settingsCore.usagePurposeProbe",
 };
-const inputTokens = (r: { input: string; cacheRead: string; cacheWrite: string }) =>
-  Number(r.input) + Number(r.cacheRead) + Number(r.cacheWrite);
+const inputTokens = (r: { input: string }) => Number(r.input);
 
 export function UsageSettings(props: {
   active?: boolean | undefined;

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { nonEmpty, nonNegInt } from "./schema-primitives";
 
-export type UsagePurpose = "coding" | "research" | "requirements" | "wiki" | "setup" | "probe";
+export type UsagePurpose = "coding" | "research" | "requirements" | "wiki";
 
 // Token counters are disjoint. Reasoning is a detail of output.
 export type UsageCounters = {
@@ -117,9 +117,6 @@ export const tighterExecutionPolicy = (kabiro: ExecutionPolicy, project: Executi
 type TokenTotals = {
   input: string;
   output: string;
-  cacheRead: string;
-  cacheWrite: string;
-  steps: number;
 };
 export type UsageSummaryRow = TokenTotals & {
   provider: string;

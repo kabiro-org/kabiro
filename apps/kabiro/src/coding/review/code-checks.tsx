@@ -345,76 +345,79 @@ export function CodeChecksPanel(props: {
       ? "ci"
       : null;
   };
-  if (props.variant !== "drawer")
-    return (
-      <Show when={props.delivery}>
-        {(delivery) => (
-          <div class="mb-4 grid gap-3">
-            <CodeChecksStrip
-              delivery={delivery()}
-              criteria={props.criteria}
-              canDevelop={props.canDevelop}
-              activeDrawer={inlineTab()}
-              onToggleDrawer={(tab) => setManual(inlineTab() === tab ? null : tab)}
-            />
-            <Show when={inlineTab()}>
-              {(tab) => (
-                <div class="border-b border-line-subtle pb-3 text-xs">
-                  <ChecksBody
-                    tab={tab()}
-                    delivery={delivery()}
-                    criteria={props.criteria}
-                    canDevelop={props.canDevelop}
-                    showFindings
-                  />
-                </div>
-              )}
-            </Show>
-          </div>
-        )}
-      </Show>
-    );
   return (
-    <aside
-      tabindex="-1"
-      class="flex min-h-0 flex-col border-s border-line-subtle bg-subpane outline-none"
-      aria-label={t("workspace.codeChecksAria")}
-      onKeyDown={(e) => {
-        if (e.key === "Escape") {
-          e.preventDefault();
-          props.onClose?.();
-        }
-      }}
-    >
-      <header class="flex items-center justify-between gap-2 border-b border-line-subtle px-3 py-2">
-        <ToggleGroup
-          class="inline-flex items-center gap-0.5"
-          deselectable={false}
-          value={[props.tab ?? "ci"]}
-          onValueChange={(v) => v[0] && props.onSelectTab?.(v[0] as CodeChecksDrawerTab)}
-        >
-          <Toggle value="ci" class={TAB}>
-            {t("workspace.codeDrawerTabChecks")}
-          </Toggle>
-          {props.criteria.length > 0 && (
-            <Toggle value="criteria" class={TAB}>
-              {t("workspace.codeDrawerTabCriteria")}
-            </Toggle>
+    <Show
+      when={props.variant === "drawer"}
+      fallback={
+        <Show when={props.delivery}>
+          {(delivery) => (
+            <div class="mb-4 grid gap-3">
+              <CodeChecksStrip
+                delivery={delivery()}
+                criteria={props.criteria}
+                canDevelop={props.canDevelop}
+                activeDrawer={inlineTab()}
+                onToggleDrawer={(tab) => setManual(inlineTab() === tab ? null : tab)}
+              />
+              <Show when={inlineTab()}>
+                {(tab) => (
+                  <div class="border-b border-line-subtle pb-3 text-xs">
+                    <ChecksBody
+                      tab={tab()}
+                      delivery={delivery()}
+                      criteria={props.criteria}
+                      canDevelop={props.canDevelop}
+                      showFindings
+                    />
+                  </div>
+                )}
+              </Show>
+            </div>
           )}
-        </ToggleGroup>
-        <Button
-          variant="icon"
-          size="xs"
-          class="rounded-pill"
-          aria-label={t("workspace.codeDrawerClose")}
-          onClick={() => props.onClose?.()}
-        >
-          <Icon name="close" />
-        </Button>
-      </header>
-      <div class="min-h-0 flex-1 overflow-y-auto px-3.5 py-3">
-        <ChecksBody tab={props.tab ?? "ci"} delivery={props.delivery} criteria={props.criteria} />
-      </div>
-    </aside>
+        </Show>
+      }
+    >
+      <aside
+        tabindex="-1"
+        class="flex min-h-0 flex-col border-s border-line-subtle bg-subpane outline-none"
+        aria-label={t("workspace.codeChecksAria")}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            props.onClose?.();
+          }
+        }}
+      >
+        <header class="flex items-center justify-between gap-2 border-b border-line-subtle px-3 py-2">
+          <ToggleGroup
+            class="inline-flex items-center gap-0.5"
+            deselectable={false}
+            value={[props.tab ?? "ci"]}
+            onValueChange={(v) => v[0] && props.onSelectTab?.(v[0] as CodeChecksDrawerTab)}
+          >
+            <Toggle value="ci" class={TAB}>
+              {t("workspace.codeDrawerTabChecks")}
+            </Toggle>
+            {props.criteria.length > 0 && (
+              <Toggle value="criteria" class={TAB}>
+                {t("workspace.codeDrawerTabCriteria")}
+              </Toggle>
+            )}
+          </ToggleGroup>
+          <Button
+            variant="icon"
+            size="xs"
+            class="rounded-pill"
+            aria-label={t("workspace.codeDrawerClose")}
+            onClick={() => props.onClose?.()}
+          >
+            <Icon name="close" />
+          </Button>
+        </header>
+        <div class="min-h-0 flex-1 overflow-y-auto px-3.5 py-3">
+          <ChecksBody tab={props.tab ?? "ci"} delivery={props.delivery} criteria={props.criteria} />
+        </div>
+      </aside>
+    </Show>
   );
 }

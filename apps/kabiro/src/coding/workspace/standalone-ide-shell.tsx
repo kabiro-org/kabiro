@@ -349,7 +349,6 @@ export function StandaloneIDEShell(props: {
               const u = previewRuntimeURL({ attemptID: m.attemptID, appChannel: m.process });
               if (u) openExternal(u);
             }}
-            onOpenTicket={(tid) => openTicketUrl(props.projectID, tid)}
             onRegisterBridge={(next, expected) =>
               setBridge((cur) => (next === undefined && expected && cur !== expected ? cur : next))
             }

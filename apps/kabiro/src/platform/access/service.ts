@@ -24,7 +24,6 @@ import { authAccount, authSession, authUser, projectMembership, workspace } from
 import type { ProjectRole } from "#domain/project";
 import { activeRuns } from "../../agents/active-runs";
 import { CommandError } from "../../shared/command-error";
-import { createKeyedQueue } from "../../shared/singleflight";
 import { projectAuthorityIn, requireActiveAccountIn, requireSystemManagerIn } from "./authority";
 import type {
   managedUserInput,
@@ -192,7 +191,6 @@ export function createAccessService(options: {
 }) {
   const { db } = options.database;
   const { identity } = options;
-  const membershipLocks = createKeyedQueue();
 
   const requireExisting = async (tx: DbExecutor, userID: string) => {
     const [account] = await tx
@@ -358,7 +356,6 @@ export function createAccessService(options: {
           .update(authUser)
           .set({
             disabledAt: disabled ? query`now()` : null,
-            disabledBy: disabled ? actorID : null,
             updatedAt: query`now()`,
           })
           .where(eq(authUser.id, userID));
@@ -381,9 +378,7 @@ export function createAccessService(options: {
       return { members };
     },
     async setMember(userID: string, projectID: string, input: z.output<typeof memberInput>) {
-      const saved = await membershipLocks.run(projectID, () =>
-        db.transaction((tx) => changeMembershipIn(tx, projectID, userID, input)),
-      );
+      const saved = await db.transaction((tx) => changeMembershipIn(tx, projectID, userID, input));
       if (saved) {
         await options.revokeMember(projectID, saved.userId);
         await options.revokeAccount(saved.userId, false);
@@ -391,9 +386,7 @@ export function createAccessService(options: {
       return saved;
     },
     async removeMember(userID: string, projectID: string, targetID: string) {
-      await membershipLocks.run(projectID, () =>
-        db.transaction((tx) => changeMembershipIn(tx, projectID, userID, { userID: targetID })),
-      );
+      await db.transaction((tx) => changeMembershipIn(tx, projectID, userID, { userID: targetID }));
       await options.revokeMember(projectID, targetID);
       await options.revokeAccount(targetID, false);
     },

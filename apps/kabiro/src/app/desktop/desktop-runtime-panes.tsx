@@ -6,7 +6,7 @@ import {
   IDEChromeLayoutToggles,
   type IDEChromeState,
 } from "../../coding/ide/ide-chrome";
-import { retryableMainPreview } from "../../coding/runtime/client";
+import { retryableMainPreview } from "../../coding/runtime/runtime-workspace-state";
 import {
   type PreviewPaneTarget,
   previewRuntimeURL,
@@ -281,7 +281,7 @@ const PREWARMING_CLASS =
 
 type PaneHostProps = {
   stageVisible: (pane: "ide" | "preview") => boolean;
-  stageOrder?: (pane: "ide" | "preview") => string;
+  stageOrder: (pane: "ide" | "preview") => string;
   onCloseStage: (slot?: "ide" | "preview") => void;
 };
 
@@ -303,7 +303,7 @@ function RuntimePaneShell(props: {
   const meta = () => PANE_META[props.slot];
   return (
     <section
-      class={`workspace-window workspace-window-${props.slot} ${props.host.stageOrder?.(props.slot) ?? ""} ${PREWARMING_CLASS} [&[hidden]]:hidden`}
+      class={`workspace-window workspace-window-${props.slot} ${props.host.stageOrder(props.slot)} ${PREWARMING_CLASS} [&[hidden]]:hidden`}
       data-prewarming={!visible() && props.prewarming ? "true" : undefined}
       aria-label={t(meta().title)}
       aria-hidden={!visible() ? "true" : undefined}
@@ -524,7 +524,6 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
                 }),
               )
           }
-          onOpenTicket={(tid) => s.nav.selectTicket(tid)}
           onRegisterBridge={(next, expected) =>
             s.setIdeBridge((cur) =>
               next === undefined && expected && cur !== expected ? cur : next,

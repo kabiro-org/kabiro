@@ -1,10 +1,9 @@
 import type { JSX } from "@solidjs/web";
-import { type Accessor, createSignal, For, onCleanup, Show, untrack, useContext } from "solid-js";
+import { type Accessor, createSignal, For, onCleanup, Show, useContext } from "solid-js";
 import type { TicketDeliverySummary } from "../../coding/delivery/contracts";
 import { insertDictatedText } from "../../integrations/voice/voice-input";
 import { attachmentText, replaceAttachmentText } from "../../planning/attachments/composer";
 import { TextareaAttachments } from "../../planning/attachments/ui";
-import { readSessionText, removeSessionText, writeSessionText } from "../../planning/local-draft";
 import { createChangeEffect } from "../../shared/change-effect";
 import { t } from "../i18n/client";
 import {
@@ -20,46 +19,6 @@ import { Textarea } from "../ui/input";
 
 export const STOP_PILL_CLASS =
   "agent-control glass-lift inline-flex items-center justify-center gap-1 min-w-[var(--control-height)] h-[var(--control-height)] flex-none rounded-pill border border-line-default bg-chrome [background-image:var(--glass-sheen)] shadow-control px-2 text-xs text-ink cursor-pointer transition-colors hover:border-line-danger hover:bg-danger-surface hover:text-danger [&>svg]:size-3.5 max-[760px]:min-w-11 max-[760px]:min-h-11 pointer-coarse:min-w-11 pointer-coarse:min-h-11";
-
-const draftListeners = new Set<(clearedScope?: string) => void>();
-export function clearDraftText(scopeKey: string) {
-  removeSessionText(`chat-draft:${scopeKey}`);
-  for (const notify of draftListeners) notify(scopeKey);
-}
-export function useDraftText(scopeKey: Accessor<string>) {
-  const [rev, setRev] = createSignal(0);
-  const [fallback, setFallback] = createSignal<Record<string, string>>({});
-  const dropFallback = (k: string) =>
-    setFallback((prev) => {
-      if (!(k in prev)) return prev;
-      const { [k]: _, ...rest } = prev;
-      return rest;
-    });
-  const bump = (clearedScope?: string) => {
-    if (clearedScope) dropFallback(clearedScope);
-    setRev((n) => n + 1);
-  };
-  draftListeners.add(bump);
-  onCleanup(() => draftListeners.delete(bump));
-  return [
-    () => {
-      rev();
-      const k = scopeKey();
-      return readSessionText(`chat-draft:${k}`) ?? fallback()[k] ?? "";
-    },
-    (next: string) => {
-      const k = untrack(scopeKey);
-      if (next) {
-        writeSessionText(`chat-draft:${k}`, next);
-        setFallback((prev) => ({ ...prev, [k]: next }));
-      } else {
-        removeSessionText(`chat-draft:${k}`);
-        dropFallback(k);
-      }
-      bump();
-    },
-  ] as const;
-}
 
 export const changeStatusLabel = (
   c: Pick<TicketDeliverySummary, "state" | "deliveryState" | "buildTurnState">,
@@ -315,10 +274,19 @@ export function ChatInput(p: {
   );
   const withAttachments = () => Boolean(p.attachments);
   const displayValue = () => (withAttachments() ? attachmentText(p.value, textareaEl()) : p.value);
-  createChangeEffect(displayValue, () => {
+  let resizeRaf: number | undefined;
+  const scheduleResize = () => {
     const el = textareaEl();
-    if (p.autoResize !== false && el) resizeComposer(el);
+    if (p.autoResize === false || !el || resizeRaf !== undefined) return;
+    resizeRaf = requestAnimationFrame(() => {
+      resizeRaf = undefined;
+      if (el.isConnected) resizeComposer(el);
+    });
+  };
+  onCleanup(() => {
+    if (resizeRaf !== undefined) cancelAnimationFrame(resizeRaf);
   });
+  createChangeEffect(displayValue, scheduleResize);
 
   const field = (
     <Textarea
@@ -333,7 +301,6 @@ export function ChatInput(p: {
       onValueChange={(next) => {
         const el = textareaEl();
         p.onValueChange(withAttachments() && el ? replaceAttachmentText(p.value, el) : next);
-        if (p.autoResize !== false && el) resizeComposer(el);
       }}
       ref={(el) => {
         setTextareaEl(el);

@@ -122,8 +122,9 @@ test("connectSubstrateBrowser dispatches HTTP operations, streams recordings, an
         data: "{}",
       }),
     ).rejects.toBeInstanceOf(RuntimeParentOperationError);
-    expect((await client.downloadRecording(64)).byteLength).toBe(7);
-    await expect(client.downloadRecording(4)).rejects.toThrow("exceeds its bound");
+    const openStream = await client.openRecordingStream(64);
+    expect((await new Response(openStream.body).arrayBuffer()).byteLength).toBe(7);
+    await expect(client.openRecordingStream(4)).rejects.toThrow("exceeds its bound");
     expect(opCalls).toBe(2);
     client.close();
     await expect(

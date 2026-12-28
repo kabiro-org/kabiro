@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { bigint, index, integer, text, timestamp, uuid } from "drizzle-orm/pg-core";
+import { bigint, index, text, timestamp, uuid } from "drizzle-orm/pg-core";
 import type { UsagePurpose } from "#domain/usage";
 import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
@@ -14,11 +14,8 @@ export const usageOperation = kabiroSchema.table(
     purpose: text("purpose").$type<UsagePurpose>().notNull(),
     provider: text("provider").notNull(),
     model: text("model").notNull(),
-    steps: integer("steps").default(0).notNull(),
     inputTokens: bigint("input_tokens", { mode: "bigint" }).default(sql`0`).notNull(),
     outputTokens: bigint("output_tokens", { mode: "bigint" }).default(sql`0`).notNull(),
-    cacheReadTokens: bigint("cache_read_tokens", { mode: "bigint" }).default(sql`0`).notNull(),
-    cacheWriteTokens: bigint("cache_write_tokens", { mode: "bigint" }).default(sql`0`).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     settledAt: timestamp("settled_at", { withTimezone: true }),
   },

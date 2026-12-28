@@ -171,9 +171,9 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
           await stop.confirm(owned.changeID, stoppedRun);
           expect(
             (
-              await sql`SELECT settled_at IS NOT NULL AS settled,steps FROM kabiro.usage_operation WHERE id=${opID}`
+              await sql`SELECT settled_at IS NOT NULL AS settled FROM kabiro.usage_operation WHERE id=${opID}`
             )[0],
-          ).toEqual({ settled: true, steps: 0 });
+          ).toEqual({ settled: true });
           await sql`UPDATE kabiro.workspace SET state='ready', updated_at=now() WHERE id=${owned.attemptID}`;
         } finally {
           owned.hub.connected = origConnected;

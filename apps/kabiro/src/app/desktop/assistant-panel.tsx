@@ -1,6 +1,5 @@
 import { formatShortcut } from "@ui-sdk/solid/shortcuts";
 import { createMemo, createSignal, For, Show, untrack } from "solid-js";
-import { conversationQuestion } from "../../agents/conversations/conversation-components";
 import { CodingThreadView } from "../../coding/workspace/coding-thread-view";
 import { createPersonalCodingController } from "../../coding/workspace/personal-coding-state";
 import { ticketReference } from "../../planning/projects/contracts";
@@ -10,29 +9,25 @@ import { Button } from "../ui/button";
 import { Icon, type IconName } from "../ui/icon";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../ui/menu";
 import { WindowChromeBar, WindowControlCluster } from "../ui/workspace-chrome";
-import { interviewReplyLabel, resolveChatHeaderIdentity } from "./assistant-presentation";
+import { resolveChatHeaderIdentity } from "./assistant-presentation";
 import { AssistantThread } from "./assistant-thread";
 import { changeStatusLabel } from "./chat-primitives";
 import {
-  buildComposerContextEntries,
   buildContextualStarters,
   buildOrchestratorSlashActions,
   companionDraftScope,
-  resolvePassiveContextItem,
 } from "./companion-context";
 import {
   CompanionActivityBanner,
   CompanionComposer,
   CompanionSwitcherTrigger,
   CompanionThreadSwitcher,
-  enqueueOrchestratorMessage,
-  interviewQuestionPlaceholder,
   notificationToBanner,
+  ticketTitleFor,
   useCompanionSurface,
 } from "./companion-shared";
 import {
   activeOrchestratorConversationId,
-  type InterviewReplyTarget,
   isRunningProjectChange,
   resolveSmartFollowTarget,
   useDesktopShell,
@@ -94,16 +89,11 @@ function CompanionSidebarHeader(p: {
       };
     }
     const tid = s.assistantTicketID();
-    const ticketTitle = tid
-      ? s.detail()?.ticket.id === tid
-        ? s.detail()?.ticket.title
-        : s.board.ticketIndex().byID.get(tid)?.title
-      : undefined;
     return resolveChatHeaderIdentity({
       target: tgt,
       companionVisible: companionVisible(),
       ticketRef: tgt.kind === "ticket" ? ticketReference(tgt.ticketID) : undefined,
-      ticketTitle,
+      ticketTitle: tid ? ticketTitleFor(s, tid) : undefined,
       ticketImplementationSelected: p.ticketImplementationSelected,
     });
   });
@@ -268,7 +258,7 @@ function CompanionSidebarHeader(p: {
               class="h-7 min-h-7 rounded-pill px-2.5 text-xs"
               onClick={() => {
                 const item = reviewInbox();
-                if (item) void s.inbox.open(item, false);
+                if (item) void s.inbox.open(item);
               }}
             >
               {t("common.review")}
@@ -354,7 +344,7 @@ export function AssistantPanel(p: {
       enabled: s.permissions.canDevelopProject,
       onWakeWorkspace: () => {
         const changeID = s.panes.ide()?.changeID;
-        if (changeID) void s.commands.space.openTicketIDE(false, changeID);
+        if (changeID) void s.commands.space.openTicketIDE(changeID);
         else s.studio.wakePersonalWorkspace();
       },
     },
@@ -380,23 +370,12 @@ export function AssistantPanel(p: {
   const isBuild = () => !isCodingTarget() && s.presentation.conversationMode() === "build";
   const surface = useCompanionSurface({
     shell: s,
+    surface: "sidebar",
     canConsumeComposerRequest: () =>
       s.windowState.agentOpen() && !s.assistantContextLoading() && !isCodingTarget(),
   });
 
-  const activeReply = createMemo<InterviewReplyTarget | undefined>(() => {
-    if (isCodingTarget() || isBuild() || !s.presentation.pendingInterview()) return undefined;
-    const entry = s.presentation.currentInterviewQuestion();
-    const question = entry ? conversationQuestion(entry) : undefined;
-    return entry && question
-      ? {
-          entryID: entry.id,
-          question,
-          label: interviewReplyLabel(entry.body),
-          selectedOptionIds: surface.multiSelection()[entry.id] ?? [],
-        }
-      : undefined;
-  });
+  const activeReply = createMemo(() => surface.activeReply(!isCodingTarget() && !isBuild()));
   const effectiveReply = () => {
     const r = activeReply();
     return r && r.entryID !== skippedEntryID() ? r : undefined;
@@ -441,36 +420,16 @@ export function AssistantPanel(p: {
   const showForm = () =>
     !isBuild() || (s.permissions.canDevelopProject() && s.presentation.agentCanRun());
 
-  const submitBuild = (rawText: string) => {
-    if (
-      !s.permissions.canDevelopProject() ||
-      s.board.blockersFor(s.assistantTicketID() ?? "").length > 0
-    )
-      return;
-    if (isStartBuild()) {
-      if (!s.modelRelayConfigured()) return;
-      surface.clearInput();
-      return void s.commands.coding.startAgent(rawText || undefined);
-    }
-    if (!rawText) return;
-    if (s.presentation.agentTurnBusy()) {
-      if (s.composerQueue.enqueue(surface.queueScope(), { text: rawText, isBuild: true }))
-        surface.clearInput();
-      return;
-    }
-    void s.commands.coding.sendBuildText(rawText, () => surface.clearInput(rawText));
-  };
-  const submitText = (rawText: string) => {
-    if (isBuild()) return submitBuild(rawText);
-    const reply = effectiveReply();
-    if (reply) return surface.submitInterviewReply(reply.entryID, reply.question, rawText);
-    if (!rawText) return;
-    if (s.assistantPending()) return enqueueOrchestratorMessage(s, surface, rawText);
-    setSkippedEntryID(undefined);
-    void s.commands.conversation.sendProjectMessage(rawText, undefined, undefined, () =>
-      surface.clearInput(rawText),
-    );
-  };
+  const contextEntries = createMemo(() =>
+    isCodingTarget() || isBuild() ? [] : surface.contextEntries(s.assistantTicketID()),
+  );
+  const submitText = (rawText: string) =>
+    surface.submit(rawText, {
+      isBuild: isBuild(),
+      isStartBuild: isStartBuild(),
+      reply: effectiveReply(),
+      onBeforeSend: () => setSkippedEntryID(undefined),
+    });
 
   const readOnlyNotice = () => {
     const ch = s.presentation.threadChange();
@@ -487,21 +446,14 @@ export function AssistantPanel(p: {
       state: t((ch?.state ? CHANGE_STATE_KEYS[ch.state] : undefined) ?? "desktop.stateUnavailable"),
     });
   };
-  const placeholder = () => {
-    if (isStartBuild()) return t("desktop.placeholderBuildStartGuidance");
-    if (isBuild())
-      return t(
-        s.agentState.agent().state === "failed"
-          ? "desktop.placeholderBuildFailed"
-          : "desktop.placeholderBuildDefault",
-      );
-    const reply = effectiveReply();
-    if (reply) return interviewQuestionPlaceholder(reply.question);
-    const passive = !s.assistantTicketID() ? resolvePassiveContextItem(s) : undefined;
-    return passive && !s.studio.isPassiveDismissed(`${passive.kind}:${passive.id}`)
-      ? t("desktop.askAboutContextPlaceholder", { label: passive.label })
-      : s.presentation.conversationPlaceholder();
-  };
+  const placeholder = () =>
+    surface.placeholder({
+      isBuild: isBuild(),
+      isStartBuild: isStartBuild(),
+      replyQuestion: effectiveReply()?.question,
+      activeTicketID: s.assistantTicketID(),
+      contextItems: contextEntries(),
+    });
   const onStop = () => {
     if (!isBuild()) return void s.commands.conversation.stopProjectTurn();
     if (Date.now() - stopShownAt >= 350) void s.commands.coding.stopAgent();
@@ -628,11 +580,7 @@ export function AssistantPanel(p: {
             disabled={composerDisabled()}
             busy={turnBusy()}
             isBuild={isBuild()}
-            contextItems={
-              isCodingTarget() || isBuild()
-                ? []
-                : buildComposerContextEntries(s, !s.assistantTicketID())
-            }
+            contextItems={contextEntries()}
             peopleMentions={Boolean(s.assistantTicketID())}
             attachments={composerAttachments()}
             slashActions={isBuild() ? [] : buildOrchestratorSlashActions(s, { dock: true })}

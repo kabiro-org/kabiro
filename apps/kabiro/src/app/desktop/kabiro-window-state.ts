@@ -12,19 +12,17 @@ import {
   type SettingsRouteScope,
 } from "../navigation/params";
 import { readCachedDesktopBackground } from "../ui/theme";
-import {
-  type ChatTarget,
-  type DesktopProject,
-  type DesktopRouteTarget,
-  type DesktopSpaceKind,
-  defaultStageSlot,
-  type EphemeralDocumentView,
-  type IDEPaneState,
-  type PreviewPaneState,
-  type ProjectPaneState,
-  type StageRegion,
-  type TicketDetail,
-  type WorkspaceView,
+import type {
+  ChatTarget,
+  DesktopProject,
+  DesktopRouteTarget,
+  DesktopSpaceKind,
+  EphemeralDocumentView,
+  IDEPaneState,
+  PreviewPaneState,
+  ProjectPaneState,
+  TicketDetail,
+  WorkspaceView,
 } from "./desktop-space-state";
 import type { DesktopCore } from "./kabiro";
 import type { createKabiroAgentState } from "./kabiro-agent-state";
@@ -232,9 +230,6 @@ export function createKabiroWindowState(deps: {
     workspaceVisible,
     agentOpen: chatOpen,
     chatExpanded: chatFull,
-    layout: () => ({ split: chatOpen() && !chatFull() }),
-    hasPane: (slot: StageRegion | "chat") =>
-      slot === "chat" ? chatOpen() : defaultStageSlot(desktopSpace()) === slot,
     activeEphemeral: () => deps.panes.active(),
     setAgentOpen: (value: boolean) => (value ? dockChat({ openOnlyIfClosed: true }) : closeChat()),
     dockChat,
@@ -254,7 +249,6 @@ export function createKabiroWindowState(deps: {
     toggleMenu: (menu: Exclude<DesktopMenuOverlay, "none">) =>
       setActiveMenu(untrack(activeMenu) === menu ? "none" : menu),
     closeMenus: () => untrack(activeMenu) !== "none" && setActiveMenu("none"),
-    projectMenuOpen: () => activeMenu() === "project-menu",
     desktopBackgroundKey,
     savingBackground: () => bgCmd.pending(),
     async chooseDesktopBackground(key: DesktopBackgroundKey) {
