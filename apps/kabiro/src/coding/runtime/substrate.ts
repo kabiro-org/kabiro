@@ -640,9 +640,14 @@ export function createSubstrateRuntime(deps: {
     return substrateActorView(returned);
   }
 
-  async function stopIn(db: DbExecutor, row: WorkspaceActorRow) {
+  async function stopIn(
+    db: DbExecutor,
+    row: WorkspaceActorRow,
+    options?: { replacingFailed?: boolean },
+  ) {
     if (row.state === "stopped") return;
-    if (row.kind !== "staging") await requireStoppedAgentInputsIn(db, row.id);
+    if (row.kind !== "staging" && !options?.replacingFailed)
+      await requireStoppedAgentInputsIn(db, row.id);
     await shutdownCoding(row.id);
     hub.revoke(row.id);
     await editor.deleteActor(refOf(row), { uid: row.actorUID ?? undefined, throwOnError: true });
@@ -659,7 +664,7 @@ export function createSubstrateRuntime(deps: {
       const failure =
         row.kind === "staging"
           ? STAGING_CAPACITY_FAILURE
-          : "Compute capacity is currently full. Pause or stop an idle workspace, then retry.";
+          : "Compute capacity is currently full. Wait for an idle workspace to pause or lower the project compute tier in Usage & limits, then retry.";
       await updateWorkspace(
         db,
         row.id,
@@ -990,7 +995,7 @@ export function createSubstrateRuntime(deps: {
       existing?.state === "failed" &&
       (existing.readyAt === null || existing.kind === "personal") &&
       existing.actorUID !== null;
-    if (existing && replaceableFailed) await stopIn(db, existing);
+    if (existing && replaceableFailed) await stopIn(db, existing, { replacingFailed: true });
     const reusable =
       existing && existing.actorUID !== null && existing.state !== "stopped" && !replaceableFailed
         ? existing
@@ -1170,7 +1175,8 @@ export function createSubstrateRuntime(deps: {
       const existing = await selectWorkspace(db, ownerID);
       if (existing?.actorUID && (existing.state === "starting" || existing.state === "ready"))
         return ensureRunningRow(db, existing);
-      if (existing?.actorUID && existing.state === "failed") await stopIn(db, existing);
+      if (existing?.actorUID && existing.state === "failed")
+        await stopIn(db, existing, { replacingFailed: true });
       return prepareAndProvision(db, {
         id: ownerID,
         projectID,
