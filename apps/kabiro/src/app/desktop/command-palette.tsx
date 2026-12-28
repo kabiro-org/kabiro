@@ -129,7 +129,7 @@ function projectEntries(p: Props, s: DesktopShellContextValue, name: string): En
       "trash",
       "desktop.paletteOpenTrash",
       "desktop.paletteKeywordsTrash",
-      () => s.nav.openEphemeral({ id: "trash", view: "trash", label: t("common.trash") }),
+      () => void s.nav.openTrash(),
       name,
     ],
     [

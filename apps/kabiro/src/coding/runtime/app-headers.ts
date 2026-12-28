@@ -12,10 +12,10 @@ export type RouterTLS = {
 const routerTLSCache = new Map<string, { value: RouterTLS; loadedAt: number }>();
 const TLS_CACHE_TTL_MS = 60_000;
 
-export const routerHttpURL = (routerURL: string) =>
+const routerHttpURL = (routerURL: string) =>
   routerURL.replace(/^ws(s?):/, "http$1:").replace(/\/$/, "");
 
-export async function loadRouterTLS(
+async function loadRouterTLS(
   caFile: string,
   credentialFile: string,
   now = Date.now,
@@ -33,6 +33,18 @@ export async function loadRouterTLS(
   };
   routerTLSCache.set(key, { value, loadedAt: now() });
   return value;
+}
+
+export async function resolveRouterEndpoint(
+  config: { routerURL: string; caFile: string; credentialFile: string },
+  target: { atespace: string; actorName: string },
+  now = Date.now,
+) {
+  return {
+    baseURL: routerHttpURL(config.routerURL),
+    tls: await loadRouterTLS(config.caFile, config.credentialFile, now),
+    targetActor: `${target.atespace}/${target.actorName}`,
+  };
 }
 
 export const kabiroCallbackURL = (binding: unknown, path: string): string => {

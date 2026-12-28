@@ -1,3 +1,4 @@
+import { useNavigate } from "@tanstack/solid-router";
 import {
   createMemo,
   createSignal,
@@ -83,9 +84,15 @@ export function SystemStudioWorkspace(props: {
     requestComposer({ ...(trimmed ? { text: trimmed, replace: true } : {}), focus: true });
   };
 
-  const [activeTab, setActiveTab] = createSignal<SystemStudioTab>(
-    (prev = "topology") => props.initialTab ?? prev,
-  );
+  const navigate = useNavigate();
+  const activeTab = (): SystemStudioTab => props.initialTab ?? "topology";
+  const setActiveTab = (tab: SystemStudioTab) => {
+    void navigate({
+      to: "/projects/$projectId/system",
+      params: { projectId: props.projectID },
+      search: (prev) => ({ ...(prev as Record<string, unknown>), tab }),
+    });
+  };
   const [selectedNodeId, setSelectedNodeId] = createSignal<string | null>(() => {
     activeTab();
     return null;

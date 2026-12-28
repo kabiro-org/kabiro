@@ -250,16 +250,14 @@ export function KnowledgeWorkspace(props: { projectID: string }) {
 
   const selectPage = (pageID: string) => {
     knowledge.clearDocument();
-    void nav.navigateTo({ view: "knowledge", projectID: props.projectID, pageID });
+    void nav.openWikiSpace(pageID, props.projectID);
   };
   const openDoc = async (path: string) => {
-    if (await knowledge.openDocument(path))
-      void nav.navigateTo({ view: "knowledge", projectID: props.projectID });
+    if (await knowledge.openDocument(path)) void nav.openWikiSpace(undefined, props.projectID);
   };
   const triggerGenerate = () => void mutate(knowledge.generate);
   const triggerArchive = async () => {
-    if (await knowledge.archive())
-      void nav.navigateTo({ view: "knowledge", projectID: props.projectID });
+    if (await knowledge.archive()) void nav.openWikiSpace(undefined, props.projectID);
   };
   const movePage = async (input: PageMove) => {
     if (!pages().some((e) => e.id === input.pageId) || !props.projectID)

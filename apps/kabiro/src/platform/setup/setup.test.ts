@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseSubstrateProjectTemplate } from "../../coding/runtime/substrate-project-template";
+import { parseSubstrateProjectTemplate } from "../../coding/runtime/substrate-template";
 import {
   requiredConfiguration,
   SetupConfigurationError,

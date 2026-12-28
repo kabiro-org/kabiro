@@ -41,7 +41,7 @@ import { createRuntimeController } from "../../coding/runtime/controller";
 import { createRuntimeDemand } from "../../coding/runtime/demand";
 import { RuntimeHub } from "../../coding/runtime/hub";
 import { createIdleCompute } from "../../coding/runtime/idle";
-import { configuredSubstrateInstallation } from "../../coding/runtime/substrate-config";
+import { configuredSubstrateInstallation } from "../../coding/runtime/substrate";
 import { createSystemTopologyController } from "../../coding/system-topology/controller";
 import { createEnsureWorkspaceReady } from "../../coding/workspace/compute-access";
 import { createDeveloperIDERuntime } from "../../coding/workspace/developer-ide-runtime";

@@ -6,7 +6,7 @@ import { detectRepoDeliveryArtifacts, type SystemDeliveryArtifact } from "#domai
 import {
   parseSubstrateProjectTemplate,
   SubstrateProjectTemplateError,
-} from "../../coding/runtime/substrate-project-template";
+} from "../../coding/runtime/substrate-template";
 
 export const requiredConfiguration = [
   ".kabiro/actor-template.json",

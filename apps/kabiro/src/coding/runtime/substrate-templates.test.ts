@@ -91,7 +91,6 @@ describe("native Actor & Browser template rendering", () => {
       image: BROWSER_IMAGE,
       workerSelector: { pool: "owned" },
       runtimeAttemptId: crypto.randomUUID(),
-      generation: 1,
       sessionId,
       turnId: crypto.randomUUID(),
       agentSessionId: "ses_1",

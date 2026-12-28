@@ -14,11 +14,9 @@ import { createCodingRuntimeShutdown } from "../../apps/kabiro/src/agents/agent/
 import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
 import { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
 import {
-  createSubstrateLifecycle,
-  substrateActorSelector,
-  substrateTemplateSHA256,
+  createSubstrateRuntime,
+  type SubstrateInstallationConfiguration,
 } from "../../apps/kabiro/src/coding/runtime/substrate";
-import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-config";
 import {
   createSubstrateControl,
   type NativeActor,
@@ -26,11 +24,12 @@ import {
   type SubstrateCall,
   type SubstrateConnection,
 } from "../../apps/kabiro/src/coding/runtime/substrate-control";
-import { parseSubstrateProjectTemplate } from "../../apps/kabiro/src/coding/runtime/substrate-project-template";
-import { createSubstrateProvisioner } from "../../apps/kabiro/src/coding/runtime/substrate-provision";
 import {
   type ProjectConfigurationReader,
+  parseSubstrateProjectTemplate,
   renderSubstrateTemplate,
+  substrateActorSelector,
+  substrateTemplateSHA256,
 } from "../../apps/kabiro/src/coding/runtime/substrate-template";
 import {
   applyEnv,
@@ -118,7 +117,7 @@ export const buildInstallConfig = (
   ...over,
 });
 
-function makeLifecycleOps(
+function makeRuntimeOps(
   database: ReturnType<typeof createDatabase>,
   hub: RuntimeHub,
   secret: string,
@@ -131,7 +130,7 @@ function makeLifecycleOps(
   },
 ) {
   const control = call ? createSubstrateControl(call) : undefined;
-  const lifecycle = createSubstrateLifecycle({
+  return createSubstrateRuntime({
     database,
     hub,
     secret,
@@ -139,16 +138,9 @@ function makeLifecycleOps(
     editor: control,
     owner: control,
     ...(extra?.shutdownCoding && { shutdownCoding: extra.shutdownCoding }),
-  });
-  const provisioner = createSubstrateProvisioner({
-    database,
-    secret,
-    installation,
-    lifecycle,
     ...(extra?.readConfiguration && { readConfiguration: extra.readConfiguration }),
     ...(extra?.readContract && { readContract: extra.readContract }),
   });
-  return { lifecycle, provisioner };
 }
 
 export async function substrateFixture(
@@ -253,31 +245,21 @@ export async function substrateFixture(
         tokenFile: "/unused/owner-token",
         workerSelector: config.workerSelector ?? substrateActorSelector(SECRET, workspaceID),
       });
-      const { lifecycle, provisioner } = makeLifecycleOps(
-        database,
-        hub,
-        SECRET,
-        installation,
-        call,
-        {
-          shutdownCoding: createCodingRuntimeShutdown(database, hub),
-        },
-      );
+      const runtime = makeRuntimeOps(database, hub, SECRET, installation, call, {
+        shutdownCoding: createCodingRuntimeShutdown(database, hub),
+      });
       return {
-        start: async (uid_: string) => {
-          const existing = await lifecycle.findWorkspace(database.db, workspaceID);
-          return existing && existing.state !== "stopped"
-            ? lifecycle.ensureRunning(database.db, existing, template)
-            : provisioner.startWorkspace({
-                projectID,
-                userID: uid_,
-                ticketID: kind === "ticket" ? ticketID : undefined,
-              });
-        },
-        get: () => lifecycle.get(workspaceID),
-        resume: (_userID?: string) => lifecycle.resume(workspaceID),
-        suspend: () => lifecycle.suspend(workspaceID),
-        stop: () => lifecycle.stop(workspaceID),
+        start: async (uid_: string) =>
+          (await runtime.ensureRunning(workspaceID, template)) ??
+          runtime.startWorkspace({
+            projectID,
+            userID: uid_,
+            ticketID: kind === "ticket" ? ticketID : undefined,
+          }),
+        get: () => runtime.get(workspaceID),
+        resume: (_userID?: string) => runtime.resume(workspaceID),
+        suspend: () => runtime.suspend(workspaceID),
+        stop: () => runtime.stop(workspaceID),
       };
     },
     async controller(call: SubstrateCall) {
@@ -496,29 +478,22 @@ export async function nativeJobsFixture(
     attempts.add(id);
     return id;
   };
-  const { lifecycle, provisioner } = makeLifecycleOps(
-    database,
-    hub,
-    secret,
-    configuration,
-    store.call,
-    {
-      readConfiguration,
-      readContract: async () => structuredClone(declaration),
-    },
-  );
+  const runtime = makeRuntimeOps(database, hub, secret, configuration, store.call, {
+    readConfiguration,
+    readContract: async () => structuredClone(declaration),
+  });
   return {
     calls: store.calls,
     projectReads,
     resources: store.spaces,
     configuration,
     startVerification: (id: string, userID: string) =>
-      track(provisioner.startVerification(projectID, id, userID)),
+      track(runtime.startVerification(projectID, id, userID)),
     startStaging: (userID: string, options?: { revision?: string; replacement?: boolean }) =>
-      track(provisioner.startStaging(projectID, userID, options)),
+      track(runtime.startStaging(projectID, userID, options)),
     startPublication: (id: string, userID: string) =>
-      track(provisioner.startPublication(projectID, id, userID)),
-    stop: async (attemptID: string) => void (await lifecycle.stop(attemptID)),
+      track(runtime.startPublication(projectID, id, userID)),
+    stop: async (attemptID: string) => void (await runtime.stop(attemptID)),
     token: (attemptID: string, generation: number) =>
       runtimeConnectorToken(secret, attemptID, generation),
     async close() {

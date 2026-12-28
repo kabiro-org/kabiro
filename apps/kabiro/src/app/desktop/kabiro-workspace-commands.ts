@@ -1,12 +1,10 @@
 import type { EpicProposal } from "#domain/conversation";
 import type { DeliveryView } from "../../coding/delivery/contracts";
-import type { Epic } from "../../planning/projects/contracts";
 import {
   type PersonalTicketDraft,
   readPersonalTicketDraft,
   type TicketDraft,
 } from "../../planning/tickets/contracts";
-import type { EpicEdit } from "../../planning/tickets/epic-controls";
 import { rpc } from "../../platform/rpc/client";
 import { t } from "../i18n/client";
 import type { createAssistantPresentation } from "./assistant-presentation";
@@ -234,19 +232,6 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
     presentation.selectedChange()?.id === id ? c.delivery() : undefined;
 
   const project = {
-    async saveEpic(input: EpicEdit, current?: Epic) {
-      const projectId = c.selectedProjectID();
-      if (!projectId) return false;
-      const id = current?.id ?? crypto.randomUUID();
-      const ok = await runPlan(projectId, `epic:${id}`, async () => {
-        if (current) await rpc.updatePlanningEpic({ projectId, epicId: id, ...input });
-        else await rpc.createPlanningEpic({ projectId, id, ...input });
-        await c.planning.boardQuery.reload();
-        if (c.selectedProjectID() === projectId) c.planning.setSelectedEpicID(id);
-      });
-      if (!ok) throw new Error(c.error() || t("desktop.errEpicSaveFailed"));
-      return true;
-    },
     async assignTicketEpic(epicId: string | null) {
       const cur = c.detail()?.ticket;
       if (!cur) return;

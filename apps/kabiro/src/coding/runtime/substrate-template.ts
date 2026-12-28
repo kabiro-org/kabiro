@@ -1,19 +1,254 @@
 import { createHash, createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { posix } from "node:path";
+import { z } from "zod";
+import { environmentManifest } from "#domain/project";
 import { canonicalJSON } from "#domain/schema-primitives";
 import { type SystemContract, systemContract } from "#domain/system-contract";
+import { type ComputeSize, computeTierResources } from "#domain/usage";
 import { CommandError } from "../../shared/command-error";
 import { appRuntimeOrigin } from "../../shared/runtime-origins";
 import { runtimeSourceCapability } from "./git-http";
-import { substrateBrowserResources, substrateResourceReservation } from "./substrate-config";
-import {
-  parseSubstrateProjectTemplate,
-  pathsOverlap,
-  SUBSTRATE_RESERVED_NAMES,
-  type SubstrateProjectTemplate,
-  SubstrateProjectTemplateError,
-  substrateProjectSource,
-} from "./substrate-project-template";
+
+export const substrateBrowserResources = { cpuMilli: 1500, memoryMiB: 1536 } as const;
+export const substrateResourceReservation = (config: {
+  resources?: ComputeSize | undefined;
+}): ComputeSize =>
+  config.resources ? { ...config.resources } : computeTierResources("small", "workspace");
+
+const nameSchema = z.string().regex(/^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/);
+export const substrateDigestImageSchema = z
+  .string()
+  .max(512)
+  .regex(/^[a-zA-Z0-9._:/-]+@sha256:[a-f0-9]{64}$/, "Use an immutable OCI image digest");
+
+const pathsOverlap = (a: string, b: string) =>
+  a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+const noNul = (v: string) => !v.includes("\0");
+const argumentsList = z.array(z.string().min(1).max(4096).refine(noNul)).min(1).max(64);
+const RESERVED_NAMES = new Set([
+  "kabiro-tools",
+  "kabiro-trust",
+  "kabiro-identity",
+  "kabiro-skills",
+]);
+const RESERVED_PATHS = [
+  "/opt/kabiro",
+  "/opt/kabiro-tools",
+  "/run/kabiro-skills",
+  "/run/ate",
+  "/proc",
+  "/sys",
+  "/dev",
+];
+const TRANSPORT_VARS = new Set([
+  "SSL_CERT_FILE",
+  "GIT_SSL_CAINFO",
+  "NODE_EXTRA_CA_CERTS",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
+]);
+export const isForbiddenTransportVar = (v: string): boolean =>
+  v.startsWith("ATE_") || TRANSPORT_VARS.has(v.toUpperCase());
+
+const mountPathSchema = z
+  .string()
+  .max(512)
+  .refine(
+    (v) =>
+      v !== "/" &&
+      !v.endsWith("/") &&
+      posix.isAbsolute(v) &&
+      posix.normalize(v) === v &&
+      !/[\0\\]/.test(v) &&
+      RESERVED_PATHS.every((p) => !pathsOverlap(v, p)),
+    "Use a clean absolute mount path outside Kabiro and system paths",
+  );
+const variableNameSchema = environmentManifest.shape.variables.element.shape.name.refine(
+  (v) => !isForbiddenTransportVar(v),
+  "This variable belongs to Kabiro's native transport",
+);
+
+const containerSchema = z.strictObject({
+  name: nameSchema,
+  image: substrateDigestImageSchema,
+  command: argumentsList.optional(),
+  args: argumentsList.optional(),
+  env: z
+    .array(z.strictObject({ name: variableNameSchema, value: z.string().max(32768).refine(noNul) }))
+    .max(32)
+    .optional(),
+  volumeMounts: z
+    .array(z.strictObject({ name: nameSchema, mountPath: mountPathSchema }))
+    .max(16)
+    .optional(),
+  wakeupProbe: z
+    .strictObject({
+      httpGet: z.strictObject({
+        path: z
+          .string()
+          .max(256)
+          .refine((v) => v.startsWith("/") && !v.startsWith("//") && !/[?#\0]/.test(v)),
+        port: z.number().int().min(1024).max(65535),
+      }),
+      timeoutSeconds: z.number().int().min(1).max(3600).optional(),
+    })
+    .optional(),
+});
+
+const projectVolumeSchema = z.union([
+  z.strictObject({ name: nameSchema, durableDir: z.strictObject({}) }),
+  z.strictObject({
+    name: nameSchema,
+    image: z.strictObject({ reference: substrateDigestImageSchema }),
+  }),
+]);
+
+type ParsedContainer = z.output<typeof containerSchema>;
+type ValidateCtx = {
+  vNames: Set<string>;
+  workVolumes: Set<string>;
+  mounted: Set<string>;
+  ports: Set<number>;
+  issue: (path: (string | number)[], message: string) => void;
+};
+
+function validateContainerMounts(index: number, item: ParsedContainer, ctx: ValidateCtx) {
+  const [paths, seen] = [[] as string[], new Set<string>()];
+  for (const [mi, m] of (item.volumeMounts ?? []).entries()) {
+    const mp = ["containers", index, "volumeMounts", mi];
+    if (item.name !== "work" && ctx.workVolumes.has(m.name))
+      ctx.issue(
+        mp,
+        "Source and work directories must not be shared with native services; run source-based Apps in work",
+      );
+    if (!ctx.vNames.has(m.name)) ctx.issue(mp, "Mount names an undeclared volume");
+    if (seen.has(m.name)) ctx.issue(mp, "Mount a volume once per container");
+    if (paths.some((p) => pathsOverlap(p, m.mountPath)))
+      ctx.issue(mp, "Native volume mounts must not overlap");
+    seen.add(m.name);
+    ctx.mounted.add(m.name);
+    paths.push(m.mountPath);
+  }
+}
+
+function validateTemplateContainer(index: number, item: ParsedContainer, ctx: ValidateCtx) {
+  if (RESERVED_NAMES.has(item.name))
+    ctx.issue(["containers", index, "name"], "Container name is reserved by Kabiro");
+  if (item.name === "work") {
+    if (item.wakeupProbe)
+      ctx.issue(["containers", index], "Kabiro owns the work container readiness");
+    if (item.args && !item.command)
+      ctx.issue(
+        ["containers", index, "args"],
+        "Work arguments require an explicit preparation command",
+      );
+    if (item.volumeMounts?.filter((m) => m.name === "source").length !== 1)
+      ctx.issue(
+        ["containers", index, "volumeMounts"],
+        "The work container must mount source exactly once",
+      );
+  } else if (!item.command) {
+    ctx.issue(
+      ["containers", index, "command"],
+      "Native services need an explicit entrypoint command",
+    );
+  }
+  const vars = item.env?.map((v) => v.name) ?? [];
+  if (new Set(vars).size !== vars.length)
+    ctx.issue(["containers", index, "env"], "Environment variable names must be unique");
+  validateContainerMounts(index, item, ctx);
+  const port = item.wakeupProbe?.httpGet.port;
+  if (port === undefined) return;
+  if (port === 18081 || port === 18082 || ctx.ports.has(port))
+    ctx.issue(
+      ["containers", index, "wakeupProbe"],
+      "Readiness port conflicts inside the shared Actor network",
+    );
+  ctx.ports.add(port);
+}
+
+const substrateProjectTemplateSchema = z
+  .strictObject({
+    containers: z.array(containerSchema).min(1).max(8),
+    volumes: z.array(projectVolumeSchema).min(1).max(8),
+    snapshotConfig: z
+      .strictObject({
+        preferredFidelity: z.enum(["SNAPSHOT_FIDELITY_MEMORY", "SNAPSHOT_FIDELITY_ROOTFS"]),
+        goldenSnapshotMode: z
+          .enum(["GOLDEN_SNAPSHOT_MODE_DISABLED", "GOLDEN_SNAPSHOT_MODE_ENABLED"])
+          .optional(),
+      })
+      .optional(),
+  })
+  .superRefine((value, zCtx) => {
+    const issue: ValidateCtx["issue"] = (path, message) =>
+      zCtx.addIssue({ code: "custom", path, message });
+    const cNames = value.containers.map((c) => c.name);
+    const vNames = new Set(value.volumes.map((v) => v.name));
+    if (new Set(cNames).size !== cNames.length)
+      issue(["containers"], "Container names must be unique");
+    if (vNames.size !== value.volumes.length) issue(["volumes"], "Volume names must be unique");
+    if (!cNames.includes("work")) issue(["containers"], "One native work container is required");
+    const sourceVol = value.volumes.find((v) => v.name === "source");
+    if (!sourceVol || !("durableDir" in sourceVol))
+      issue(["volumes"], "One source durable directory is required");
+
+    const durableNames = new Set(value.volumes.filter((v) => "durableDir" in v).map((v) => v.name));
+    const ctx: ValidateCtx = {
+      vNames,
+      workVolumes: new Set(
+        value.containers
+          .find((c) => c.name === "work")
+          ?.volumeMounts?.map((m) => m.name)
+          .filter((n) => durableNames.has(n)),
+      ),
+      mounted: new Set(),
+      ports: new Set(),
+      issue,
+    };
+    for (const [i, item] of value.containers.entries()) validateTemplateContainer(i, item, ctx);
+    for (const [i, vol] of value.volumes.entries()) {
+      if (RESERVED_NAMES.has(vol.name))
+        issue(["volumes", i, "name"], "Volume name is reserved by Kabiro");
+      if (!ctx.mounted.has(vol.name))
+        issue(["volumes", i], "Every declared volume must be mounted");
+    }
+  });
+
+export type SubstrateProjectTemplate = z.output<typeof substrateProjectTemplateSchema>;
+export class SubstrateProjectTemplateError extends Error {
+  override readonly name = "SubstrateProjectTemplateError";
+}
+
+export function parseSubstrateProjectTemplate(content: string): SubstrateProjectTemplate {
+  if (Buffer.byteLength(content) > 64 * 1024)
+    throw new SubstrateProjectTemplateError("Project ActorTemplate exceeds 64 KiB");
+  let value: unknown;
+  try {
+    value = JSON.parse(content);
+  } catch {
+    throw new SubstrateProjectTemplateError("Project ActorTemplate must be valid JSON");
+  }
+  const parsed = substrateProjectTemplateSchema.safeParse(value);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    throw new SubstrateProjectTemplateError(
+      `Project ActorTemplate is invalid at ${issue?.path.join(".") || "template"}: ${issue?.message}`,
+    );
+  }
+  return parsed.data;
+}
+
+export function substrateProjectSource(template: SubstrateProjectTemplate) {
+  const source = template.containers
+    .find((c) => c.name === "work")
+    ?.volumeMounts?.find((m) => m.name === "source");
+  if (!source) throw new Error("The native work Source mount is unavailable");
+  return source.mountPath;
+}
 
 export function parseSpecSystemContract(raw: unknown): SystemContract | null {
   if (!raw || typeof raw !== "object") return null;
@@ -71,7 +306,7 @@ const [TOOLS_PATH, SKILLS_PATH, RUNTIME_TRUST_FILE] = [
 const NATIVE_MOUNTS = [
   { name: "kabiro-trust", mountPath: "/run/ate/egress-trust-bundle" },
   { name: "kabiro-identity", mountPath: "/run/ate/identity" },
-];
+] as const;
 const TRANSPORT_ENV = [
   ...["SSL_CERT_FILE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS"].map((name) => ({
     name,
@@ -86,7 +321,7 @@ export function renderSubstrateTemplate(
   config: {
     workloadImage: string;
     workerSelector: Record<string, string>;
-    resources?: { cpuMilli: number; memoryMiB: number } | undefined;
+    resources?: ComputeSize | undefined;
   },
   bootstrap: {
     version: 2;
@@ -95,11 +330,10 @@ export function renderSubstrateTemplate(
     kabiroCA: string;
     entryTokens: Record<string, string>;
   },
-  projectTemplate: SubstrateProjectTemplate,
+  project: SubstrateProjectTemplate,
   templateName?: string,
 ) {
-  const project = structuredClone(projectTemplate);
-  if (project.volumes.some((v) => SUBSTRATE_RESERVED_NAMES.has(v.name)))
+  if (project.volumes.some((v) => RESERVED_NAMES.has(v.name)))
     throw new Error("Kabiro tools and Skills volumes belong to Kabiro control");
   const sourceVol = project.volumes.find((v) => v.name === "source");
   if (!sourceVol || !("durableDir" in sourceVol))
@@ -138,7 +372,7 @@ export function renderSubstrateTemplate(
               : { command: argv }),
           }),
         },
-        ...structuredClone(TRANSPORT_ENV),
+        ...TRANSPORT_ENV.map((e) => ({ ...e })),
       ],
       securityContext: capDropAll(
         work ? ["CHOWN", "SETUID", "SETGID", "NET_BIND_SERVICE"] : ["CHOWN", "SETUID", "SETGID"],
@@ -147,10 +381,10 @@ export function renderSubstrateTemplate(
         ? { wakeupProbe: { httpGet: { path: "/readyz", port: 80 }, timeoutSeconds: 300 } }
         : {}),
       volumeMounts: [
-        ...(volumeMounts ?? []),
+        ...(volumeMounts ?? []).map((m) => ({ ...m })),
         { name: "kabiro-tools", mountPath: TOOLS_PATH },
         ...(work ? [{ name: "kabiro-skills", mountPath: SKILLS_PATH }] : []),
-        ...structuredClone(NATIVE_MOUNTS),
+        ...NATIVE_MOUNTS.map((m) => ({ ...m })),
       ],
     };
   });
@@ -164,7 +398,7 @@ export function renderSubstrateTemplate(
       },
     },
     volumes: [
-      ...project.volumes,
+      ...structuredClone(project.volumes),
       { name: "kabiro-skills", durableDir: {} },
       { name: "kabiro-tools", image: { reference: config.workloadImage } },
       {
@@ -198,9 +432,8 @@ export function renderSubstrateBrowserTemplate(v: {
   actorName?: string | undefined;
   image: string;
   workerSelector: Record<string, string>;
-  resources?: { cpuMilli: number; memoryMiB: number } | undefined;
+  resources?: ComputeSize | undefined;
   runtimeAttemptId: string;
-  generation?: number | undefined;
   sessionId: string;
   turnId: string;
   agentSessionId: string;
@@ -254,7 +487,7 @@ export function renderSubstrateBrowserTemplate(v: {
             value: JSON.stringify({
               version: 1,
               runtimeAttemptId: v.runtimeAttemptId,
-              generation: v.generation ?? 1,
+              generation: 1, // Required >= 1 by Go protocol.Assignment.Validate()
               scope: {
                 sessionId: v.sessionId,
                 turnId: v.turnId,
@@ -277,7 +510,7 @@ export function renderSubstrateBrowserTemplate(v: {
   };
 }
 
-export type FrozenProjectTemplate = { path: string; content: string };
+type FrozenProjectTemplate = { path: string; content: string };
 export type ProjectConfigurationReader = (
   repository: string,
   revision: string,
@@ -375,20 +608,24 @@ export function buildDeclaredAppAssignment(
   };
 }
 
-export function parseVerifiedProjectTemplate(
-  template: FrozenProjectTemplate,
-  expectedPath?: string,
-  commandErrors = false,
-) {
-  if (expectedPath !== undefined && template.path !== expectedPath)
-    throw commandErrors
+export function readStoredProjectTemplate(
+  template: FrozenProjectTemplate | null | undefined,
+  options?: { expectedPath?: string; errorCode?: "invalid" | "forbidden" },
+): SubstrateProjectTemplate {
+  const code = options?.errorCode;
+  if (!template?.path || !template.content)
+    throw code
+      ? new CommandError(code, "Native Project ActorTemplate is invalid")
+      : new Error("Native Project ActorTemplate is invalid");
+  if (options?.expectedPath !== undefined && template.path !== options.expectedPath)
+    throw code
       ? new CommandError("unavailable", "Project ActorTemplate version is unconfirmed")
       : new Error("Project ActorTemplate version is unconfirmed");
   try {
     return parseSubstrateProjectTemplate(template.content);
   } catch (cause) {
-    if (commandErrors && cause instanceof SubstrateProjectTemplateError)
-      throw new CommandError("invalid", cause.message);
+    if (code && cause instanceof SubstrateProjectTemplateError)
+      throw new CommandError(code, cause.message);
     throw cause;
   }
 }

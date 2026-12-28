@@ -32,7 +32,6 @@ import { conversationScopeKey, createConversationState } from "./conversation-st
 import {
   type ComposerRequest,
   createDesktopWorkspaceStore,
-  type DesktopRouteTarget,
   DesktopShellContext,
   type KabiroDesktopProps,
   type RecentTicketPill,
@@ -66,58 +65,6 @@ const inboxSourceSelector = (i: InboxItem) =>
         ? `#conversation-entry-${i.targetId}`
         : ".agent-panel";
 
-function routeOptions(target: DesktopRouteTarget, replace: boolean) {
-  switch (target.view) {
-    case "home":
-      return { to: "/", replace } as const;
-    case "project":
-      return {
-        to: "/projects/$projectId",
-        params: { projectId: target.projectID },
-        replace,
-      } as const;
-    case "ticket":
-      return {
-        to: "/projects/$projectId/tickets/$ticketId",
-        params: { projectId: target.projectID, ticketId: target.ticketID },
-        replace,
-      } as const;
-    case "system":
-      return {
-        to: "/projects/$projectId/system",
-        params: { projectId: target.projectID },
-        search: target.tab ? { tab: target.tab } : {},
-        replace,
-      } as const;
-    case "knowledge":
-      return target.pageID
-        ? ({
-            to: "/projects/$projectId/wiki/$pageId",
-            params: { projectId: target.projectID, pageId: target.pageID },
-            replace,
-          } as const)
-        : ({
-            to: "/projects/$projectId/wiki",
-            params: { projectId: target.projectID },
-            replace,
-          } as const);
-    case "settings": {
-      const search = {
-        ...(target.scope ? { scope: target.scope } : {}),
-        ...(target.category ? { category: target.category } : {}),
-      };
-      return target.projectID
-        ? ({
-            to: "/projects/$projectId/settings",
-            params: { projectId: target.projectID },
-            search,
-            replace,
-          } as const)
-        : ({ to: "/settings", search, replace } as const);
-    }
-  }
-}
-
 function useDesktopRouter() {
   const [navigate, matches] = [useNavigate(), useMatches()];
   const leaf = createMemo(() => matches().at(-1));
@@ -131,15 +78,14 @@ function useDesktopRouter() {
     projectID: paramUuid("projectId"),
     ticketID: paramUuid("ticketId"),
     pageID: paramUuid("pageId"),
-    navigateTo: (target: DesktopRouteTarget, replace = false): Promise<void> =>
-      Promise.resolve(navigate(routeOptions(target, replace))),
+    navigate,
   };
 }
 
 function createInboxController(
   core: DesktopCore,
+  reads: DesktopReads,
   getNav: () => KabiroNavigation,
-  getReads: () => DesktopReads,
 ) {
   const inbox = createInboxClient();
   const [inboxFeedbackID, setInboxFeedbackID] = createSignal<string | undefined>();
@@ -187,7 +133,7 @@ function createInboxController(
     const convTarget = item.target === "conversation" || item.target === "coding";
     const ac = new AbortController();
     navAbort = ac;
-    const [nav, reads] = [getNav(), getReads()];
+    const nav = getNav();
     try {
       if (core.windowState.narrowViewport() && !convTarget) core.windowState.closeChat();
       if (core.selectedProjectID() !== item.projectId) {
@@ -688,11 +634,7 @@ function buildDesktopContext(
   const agentState = createKabiroAgentState({ core, sessionUserID: () => props.session.user.id });
   const presentation = createAssistantPresentation({ core, agentState });
   const reads = createDesktopReads({ core, agentState, presentation });
-  const inboxCtrl = createInboxController(
-    core,
-    () => nav,
-    () => reads,
-  );
+  const inboxCtrl = createInboxController(core, reads, () => nav);
   const nav = createKabiroNavigation({
     core,
     agentState,
@@ -700,7 +642,7 @@ function buildDesktopContext(
     setInboxFeedbackID: inboxCtrl.setInboxFeedbackID,
     refreshTicketDetail: reads.refreshTicketDetail,
     refreshConversation: reads.refreshConversation,
-    navigateTo: router.navigateTo,
+    navigate: router.navigate,
   });
   const commands = createKabiroWorkspaceCommands({
     core,

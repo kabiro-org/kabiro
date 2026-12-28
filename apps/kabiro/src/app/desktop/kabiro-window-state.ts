@@ -1,3 +1,4 @@
+import type { useNavigate } from "@tanstack/solid-router";
 import type { Accessor, Setter } from "solid-js";
 import { createMemo, createSignal, onSettled, untrack } from "solid-js";
 import { type DesktopBackgroundKey, defaultDesktopBackgroundKey } from "#domain/interface";
@@ -15,7 +16,6 @@ import { readCachedDesktopBackground } from "../ui/theme";
 import type {
   ChatTarget,
   DesktopProject,
-  DesktopRouteTarget,
   DesktopSpaceKind,
   EphemeralDocumentView,
   IDEPaneState,
@@ -53,7 +53,7 @@ export const routeViewToWorkspaceView = (
 ): WorkspaceView | undefined =>
   view === "ticket" || view === "unavailable"
     ? "ticket"
-    : view === "system" || view === "knowledge" || view === "settings"
+    : view === "system" || view === "knowledge" || view === "settings" || view === "trash"
       ? view
       : undefined;
 
@@ -280,7 +280,7 @@ export function createKabiroNavigation(deps: {
   setInboxFeedbackID: (value: string | undefined) => void;
   refreshTicketDetail: (ticketID?: string) => Promise<TicketDetail | undefined>;
   refreshConversation: (projectID?: string, ticketID?: string) => Promise<unknown>;
-  navigateTo: (target: DesktopRouteTarget, replace?: boolean) => Promise<void> | void;
+  navigate: ReturnType<typeof useNavigate>;
 }) {
   const c = deps.core;
   const openBoard = (navigate = true, projectOverride?: string) => {
@@ -288,14 +288,15 @@ export function createKabiroNavigation(deps: {
     c.windowState.openStageBoard();
     const pid = projectOverride ?? c.selectedProjectID();
     if (navigate)
-      return deps.navigateTo(pid ? { view: "project", projectID: pid } : { view: "home" });
+      return Promise.resolve(
+        pid
+          ? deps.navigate({ to: "/projects/$projectId", params: { projectId: pid } })
+          : deps.navigate({ to: "/" }),
+      );
   };
-  const openRoutedDocument = (
-    target: DesktopRouteTarget | undefined,
-  ): Promise<void> | undefined => {
+  const showRouted = () => {
     c.panes.clearActive();
     c.windowState.showStage();
-    return target ? (deps.navigateTo(target) ?? undefined) : undefined;
   };
   const closeEphemeral = (id: string, navigateToBoard = true) => {
     const active = c.windowState.activeEphemeral();
@@ -305,17 +306,42 @@ export function createKabiroNavigation(deps: {
   };
 
   return {
-    navigateTo: deps.navigateTo,
+    navigate: deps.navigate,
     openBoard,
     openSystemSpace: (tab?: "topology" | "releases" | "signals") => {
       const pid = c.selectedProjectID();
+      showRouted();
       return pid
-        ? openRoutedDocument({ view: "system", projectID: pid, ...(tab ? { tab } : {}) })
+        ? Promise.resolve(
+            deps.navigate({
+              to: "/projects/$projectId/system",
+              params: { projectId: pid },
+              search: tab ? { tab } : {},
+            }),
+          )
         : undefined;
     },
-    openWikiSpace: () => {
+    openWikiSpace: (pageID?: string, projectOverride?: string) => {
+      const pid = projectOverride ?? c.selectedProjectID();
+      showRouted();
+      if (!pid) return undefined;
+      return Promise.resolve(
+        pageID
+          ? deps.navigate({
+              to: "/projects/$projectId/wiki/$pageId",
+              params: { projectId: pid, pageId: pageID },
+            })
+          : deps.navigate({ to: "/projects/$projectId/wiki", params: { projectId: pid } }),
+      );
+    },
+    openTrash: () => {
       const pid = c.selectedProjectID();
-      return pid ? openRoutedDocument({ view: "knowledge", projectID: pid }) : undefined;
+      showRouted();
+      return pid
+        ? Promise.resolve(
+            deps.navigate({ to: "/projects/$projectId/trash", params: { projectId: pid } }),
+          )
+        : undefined;
     },
     openEphemeral(view: EphemeralDocumentView) {
       deps.abortInboxNav();
@@ -338,16 +364,25 @@ export function createKabiroNavigation(deps: {
       projectOverride?: string,
     ) {
       c.windowState.closeMenus();
+      showRouted();
       const projectID =
         projectOverride ??
         (c.projectSetup?.visible()
           ? c.projectSetup.created()?.projectID
           : c.board.selectedProject()?.id);
-      return openRoutedDocument({
-        view: "settings",
-        ...(projectID ? { projectID } : {}),
-        ...(selection ?? {}),
-      });
+      const search = {
+        ...(selection?.scope ? { scope: selection.scope } : {}),
+        ...(selection?.category ? { category: selection.category } : {}),
+      };
+      return Promise.resolve(
+        projectID
+          ? deps.navigate({
+              to: "/projects/$projectId/settings",
+              params: { projectId: projectID },
+              search,
+            })
+          : deps.navigate({ to: "/settings", search }),
+      );
     },
     selectTicket(ticketID: string, fromInbox = false, read = true, projectOverride?: string) {
       if (!fromInbox) deps.abortInboxNav();
@@ -355,9 +390,15 @@ export function createKabiroNavigation(deps: {
       const pid = projectOverride ?? c.selectedProjectID();
       const same = c.selectedTicketID() === ticketID;
       if (!same) deps.agentState.resetAgentView();
-      const nav = openRoutedDocument(
-        pid ? { view: "ticket", projectID: pid, ticketID } : undefined,
-      );
+      showRouted();
+      const nav = pid
+        ? Promise.resolve(
+            deps.navigate({
+              to: "/projects/$projectId/tickets/$ticketId",
+              params: { projectId: pid, ticketId: ticketID },
+            }),
+          )
+        : undefined;
       if (read && same) void deps.refreshTicketDetail(ticketID).catch(() => undefined);
       if (read && c.assistantTicketID() === ticketID)
         void deps.refreshConversation(pid, ticketID).catch(() => undefined);
@@ -383,7 +424,10 @@ export function createKabiroNavigation(deps: {
       if (!switching && c.windowState.agentOpen())
         void deps.refreshConversation(projectID, c.assistantTicketID()).catch(() => undefined);
       c.windowState.closeMenus();
-      if (navigate) return deps.navigateTo({ view: "project", projectID });
+      if (navigate)
+        return Promise.resolve(
+          deps.navigate({ to: "/projects/$projectId", params: { projectId: projectID } }),
+        );
     },
   };
 }

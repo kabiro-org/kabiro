@@ -39,14 +39,13 @@ import { CommandError } from "../../shared/command-error";
 import type { RuntimeAttempt } from "./contracts";
 import { waitForRuntimeCondition } from "./demand";
 import type { RuntimeHub } from "./hub";
-import { createSubstrateLifecycle } from "./substrate";
 import {
   configuredSubstrateInstallation,
+  createSubstrateRuntime,
   type SubstrateInstallationConfiguration,
   substrateInstallationConfiguration,
-} from "./substrate-config";
+} from "./substrate";
 import type { SubstrateControl } from "./substrate-control";
-import { createSubstrateProvisioner } from "./substrate-provision";
 import { declaredAppName, parseSpecSystemContract } from "./substrate-template";
 
 type Database = ReturnType<typeof createDatabase>;
@@ -100,10 +99,7 @@ function createProjectRepositoryReader(forge: ForgeClient) {
         readContractOpt(repositoryURL, revision),
         readFile(repositoryURL, revision, path),
       ]);
-      return {
-        systemContract,
-        actorTemplate: content === null ? null : { path, content },
-      };
+      return { systemContract, actorTemplate: content === null ? null : { path, content } };
     },
     async readContract(repositoryURL: string, revision: string) {
       const contract = await readContractOpt(repositoryURL, revision);
@@ -286,7 +282,7 @@ export function createRuntimeController(
     ? substrateInstallationConfiguration(selected)
     : selected;
   const repository = createProjectRepositoryReader(options.forge);
-  const lifecycle = createSubstrateLifecycle({
+  const runtime = createSubstrateRuntime({
     database,
     hub,
     secret: connectorSecret,
@@ -294,19 +290,13 @@ export function createRuntimeController(
     editor: options.call,
     owner: options.provisionerCall,
     shutdownCoding: createCodingRuntimeShutdown(database, hub),
-  });
-  const provisioner = createSubstrateProvisioner({
-    database,
-    secret: connectorSecret,
-    installation,
-    lifecycle,
     readConfiguration: repository.readWorkspaceConfiguration,
     readContract: repository.readContract,
   });
 
   async function loadWorkspaceRow(
     workspaceID: string,
-    native?: { state: string },
+    native?: { engine?: "substrate"; state: string; actorUID?: string; version?: string },
   ): Promise<RuntimeAttempt | null> {
     const [row] = await database.db
       .select(INVENTORY_COLUMNS)
@@ -316,13 +306,13 @@ export function createRuntimeController(
     return row ? normalizeAttempt(native ? { ...row, native } : row) : null;
   }
 
-  async function loadWorkspace(
+  const observeAndLoad = async (
     workspaceID: string,
-    observe: () => Promise<{ state: string } | null> = () => lifecycle.get(workspaceID),
-  ): Promise<RuntimeAttempt | null> {
-    const observation = await observe();
-    return observation ? loadWorkspaceRow(workspaceID, observation) : null;
-  }
+    observe: () => Promise<{ state: string } | null>,
+  ) => {
+    const native = await observe();
+    return native ? loadWorkspaceRow(workspaceID, native) : null;
+  };
 
   const startInProject = async (
     rows: Promise<{ projectID: string }[]>,
@@ -336,9 +326,43 @@ export function createRuntimeController(
 
   const resumeAuthorized = async (workspaceID: string, authorize: () => Promise<unknown>) => {
     await authorize();
-    const observed = await lifecycle.resume(workspaceID);
-    return loadWorkspace(workspaceID, async () => observed);
+    return observeAndLoad(workspaceID, () => runtime.resume(workspaceID));
   };
+
+  const start = async (
+    projectID: string,
+    userID: string,
+    selectedWorkspaceID?: string,
+    recordStart?: (tx: DbExecutor, workspaceID: string) => Promise<void>,
+  ) =>
+    requireAttempt(
+      await loadWorkspaceRow(
+        await runtime.startWorkspace({ projectID, userID, selectedWorkspaceID, recordStart }),
+      ),
+    );
+
+  const startPersisted = (
+    ticketID: string,
+    userID: string,
+    startOptions?: { sourceOnly?: boolean },
+  ) =>
+    startInProject(
+      database.db
+        .select({ projectID: ticketTable.projectId })
+        .from(ticketTable)
+        .where(eq(ticketTable.id, ticketID)),
+      "Ticket",
+      (projectID) =>
+        runtime.startWorkspace({
+          projectID,
+          userID,
+          ticketID,
+          sourceOnly: startOptions?.sourceOnly,
+        }),
+    );
+
+  const pause = (workspaceID: string) =>
+    observeAndLoad(workspaceID, () => runtime.suspend(workspaceID));
 
   return {
     async recover() {
@@ -346,42 +370,14 @@ export function createRuntimeController(
       return () => {
         if (observing) return;
         observing = true;
-        void provisioner
-          .recoverAll()
-          .catch(reportFailure("Native runtime observation is unavailable"));
+        void runtime.recoverAll().catch(reportFailure("Native runtime observation is unavailable"));
       };
     },
-    start: async (
-      projectID: string,
-      userID: string,
-      selectedWorkspaceID?: string,
-      recordStart?: (tx: DbExecutor, workspaceID: string) => Promise<void>,
-    ) =>
-      requireAttempt(
-        await loadWorkspaceRow(
-          await provisioner.startWorkspace({ projectID, userID, selectedWorkspaceID, recordStart }),
-        ),
-      ),
-    startPersisted: (ticketID: string, userID: string, startOptions?: { sourceOnly?: boolean }) =>
-      startInProject(
-        database.db
-          .select({ projectID: ticketTable.projectId })
-          .from(ticketTable)
-          .where(eq(ticketTable.id, ticketID)),
-        "Ticket",
-        (projectID) =>
-          provisioner.startWorkspace({
-            projectID,
-            userID,
-            ticketID,
-            sourceOnly: startOptions?.sourceOnly,
-          }),
-      ),
+    start,
+    startPersisted,
     async ensureStaging(projectID: string, userID: string) {
       await requireSetupReady(database.db, projectID);
-      return requireAttempt(
-        await loadWorkspaceRow(await provisioner.startStaging(projectID, userID)),
-      );
+      return requireAttempt(await loadWorkspaceRow(await runtime.startStaging(projectID, userID)));
     },
     async startVerification(verificationID: string, userID: string) {
       const [row] = await database.db
@@ -393,7 +389,7 @@ export function createRuntimeController(
       await database.db.transaction((tx) => projectAuthorityIn(tx, userID, row.projectID));
       await resolveVerificationJobHandle(database, options.forge, verificationID);
       return loadWorkspaceRow(
-        await provisioner.startVerification(row.projectID, verificationID, userID),
+        await runtime.startVerification(row.projectID, verificationID, userID),
       );
     },
     startPublication: (publicationID: string, userID: string) =>
@@ -403,7 +399,7 @@ export function createRuntimeController(
           .from(projectRelease)
           .where(eq(projectRelease.id, publicationID)),
         "Publication",
-        (projectID) => provisioner.startPublication(projectID, publicationID, userID),
+        (projectID) => runtime.startPublication(projectID, publicationID, userID),
       ),
     resumeForApp: (workspaceID: string, userID: string) =>
       resumeAuthorized(workspaceID, () =>
@@ -455,28 +451,25 @@ export function createRuntimeController(
             : "Prepare workspace source before starting compute",
         );
       }
-      return requireAttempt(await this.startPersisted(ticketID, userID));
+      return requireAttempt(await startPersisted(ticketID, userID));
     },
     async startWorkspace(userID: string, input: { workspaceID?: string; projectID?: string }) {
       if (input.workspaceID) {
         const access = await workspaceWriteAuthorityIn(database.db, input.workspaceID, userID);
         return access.changeID
-          ? this.startPersisted(access.changeID, userID)
-          : this.start(access.projectID, userID, input.workspaceID);
+          ? startPersisted(access.changeID, userID)
+          : start(access.projectID, userID, input.workspaceID);
       }
       const projectID = input.projectID ?? "";
       await projectDevelopmentAuthorityIn(database.db, userID, projectID);
-      return this.start(projectID, userID);
+      return start(projectID, userID);
     },
     async pauseWorkspace(userID: string, workspaceID: string) {
       await workspaceWriteAuthorityIn(database.db, workspaceID, userID);
-      return this.pause(workspaceID);
+      return pause(workspaceID);
     },
-    async pause(workspaceID: string) {
-      const observed = await lifecycle.suspend(workspaceID);
-      return loadWorkspace(workspaceID, async () => observed);
-    },
-    pauseUnlocked: (workspaceID: string) => lifecycle.suspendUnlocked(workspaceID),
+    pause,
+    pauseUnlocked: (workspaceID: string) => runtime.suspendUnlocked(workspaceID),
     async stop(workspaceID: string) {
       const [ws] = await database.db
         .select({ ticketID: workspace.ticketId })
@@ -492,14 +485,11 @@ export function createRuntimeController(
           await codingStop.confirm(codingTicketID);
         }
       }
-      await lifecycle.stop(workspaceID);
+      await runtime.stop(workspaceID);
       if (codingTicketID && codingStop) await codingStop.confirm(codingTicketID);
-      return loadWorkspace(workspaceID, async () => ({
-        engine: "substrate" as const,
-        state: "deleted",
-      }));
+      return loadWorkspaceRow(workspaceID, { engine: "substrate" as const, state: "deleted" });
     },
-    get: (id: string) => loadWorkspace(id),
+    get: (id: string) => observeAndLoad(id, () => runtime.get(id)),
     async list(projectID: string | undefined, userID: string): Promise<RuntimeAttempt[]> {
       return (
         await database.db
@@ -562,7 +552,7 @@ export function createRuntimeController(
       return { closed: true };
     },
     async status(workspaceID: string, phase: string, error?: string) {
-      if (phase === "source-ready") return lifecycle.recoverWorkspace(workspaceID);
+      if (phase === "source-ready") return runtime.recoverWorkspace(workspaceID);
       const state = PHASE_STATE[phase];
       if (!state || (state === "ready" && !hub.ready(workspaceID))) return;
       const [changed] = await database.db

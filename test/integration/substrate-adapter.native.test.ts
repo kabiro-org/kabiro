@@ -7,15 +7,15 @@ import { z } from "zod";
 import { createRuntimeBootstrapEndpoint } from "../../apps/kabiro/src/coding/runtime/api";
 import { runtimeSourceCapability } from "../../apps/kabiro/src/coding/runtime/git-http";
 import type { RuntimeSocketData } from "../../apps/kabiro/src/coding/runtime/hub";
-import {
-  substrateActorSelector,
-  substrateTemplateSHA256,
-} from "../../apps/kabiro/src/coding/runtime/substrate";
-import { nativeRuntime } from "../../apps/kabiro/src/coding/runtime/substrate-config";
+import { nativeRuntime } from "../../apps/kabiro/src/coding/runtime/substrate";
 import {
   createSubstrateControl,
   SubstrateRPCError,
 } from "../../apps/kabiro/src/coding/runtime/substrate-control";
+import {
+  substrateActorSelector,
+  substrateTemplateSHA256,
+} from "../../apps/kabiro/src/coding/runtime/substrate-template";
 import { createInternalProtocol } from "../../apps/kabiro/src/platform/server/protocols";
 import { readRepositoryFileAtRevision, startLocalForgeGitServer } from "../fixtures/file-git";
 import { uid, withOwnedResource } from "../fixtures/integration-helpers";

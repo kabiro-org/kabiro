@@ -1,21 +1,15 @@
+import { useNavigate } from "@tanstack/solid-router";
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, For, latest, Show, untrack } from "solid-js";
+import { createMemo, For, Show } from "solid-js";
 import { type TranslationKey, t } from "../i18n/client";
+import type { SettingsRouteCategory, SettingsRouteScope } from "../navigation/params";
 import { definePanel, PaneBoundary } from "../ui/feedback";
 import { SettingsCardSkeleton } from "../ui/settings-controls";
 import { createWorkspaceNavigation, WorkspaceNavigationToggle } from "../ui/workspace-navigation";
 import { useDesktopShell } from "./desktop-space-state";
 
-type Scope = "personal" | "project" | "system";
-type Category =
-  | "environment"
-  | "monitoring"
-  | "people"
-  | "models"
-  | "skills"
-  | "limits"
-  | "security"
-  | "repositories";
+type Scope = SettingsRouteScope;
+type Category = SettingsRouteCategory;
 
 const PANELS = {
   repositories: definePanel(
@@ -47,11 +41,11 @@ const STATIC_LABELS: Partial<Record<Category, TranslationKey>> = {
 
 export function SettingsWorkspace(p: {
   projectId?: string | undefined;
-  initialSelection?:
-    | { scope: Scope; category: "people" | "security" | "monitoring" | "environment" | "limits" }
-    | undefined;
+  scope?: Scope | undefined;
+  category?: Category | undefined;
 }) {
   const s = useDesktopShell();
+  const navigate = useNavigate();
   const active = () => s.windowState.desktopSpace() === "settings";
   const sysMgr = () => s.bootstrap.session.systemManager;
   const project = createMemo(() => {
@@ -73,21 +67,30 @@ export function SettingsWorkspace(p: {
     breakpoint: 760,
     active,
   });
-  const initSel = untrack<{ scope: Scope; category: Category }>(
-    () =>
-      p.initialSelection ??
-      (canSeeModels()
-        ? { scope: sysMgr() ? "system" : "project", category: "models" }
-        : { scope: "personal", category: "security" }),
-  );
-  const incoming = createMemo(() => p.initialSelection, {
-    equals: (a, b) => a?.scope === b?.scope && a?.category === b?.category,
+  const selection = createMemo<{ scope: Scope; category: Category }>(() => {
+    if (p.category) {
+      const scope: Scope =
+        p.scope ?? (canSeeModels() ? (sysMgr() ? "system" : "project") : "personal");
+      return { scope, category: p.category };
+    }
+    return canSeeModels()
+      ? { scope: sysMgr() ? "system" : "project", category: "models" }
+      : { scope: "personal", category: "security" };
   });
-  const [selection, setSelection] = createSignal<{ scope: Scope; category: Category }>(
-    (prev) => incoming() ?? prev ?? initSel,
-  );
+  const selectCategory = (scope: Scope, category: Category) => {
+    const pid = p.projectId;
+    void navigate(
+      pid
+        ? {
+            to: "/projects/$projectId/settings",
+            params: { projectId: pid },
+            search: { scope, category },
+          }
+        : { to: "/settings", search: { scope, category } },
+    );
+  };
   const category = () => selection().category;
-  const navSelection = () => latest(selection);
+  const navSelection = selection;
   const isLibrary = () => category() === "skills";
 
   const label = (value: Category, scope: Scope = selection().scope) =>
@@ -291,7 +294,7 @@ export function SettingsWorkspace(p: {
                           class="min-h-[var(--control-height)] w-full scroll-my-1 rounded-xs border-0 bg-transparent px-2 py-1.5 text-left font-sans text-sm font-medium leading-[var(--leading-label)] text-ink-muted shadow-none transition-[background-color,color] duration-[var(--duration-fast)] ease-standard aria-[current=page]:bg-accent aria-[current=page]:font-semibold aria-[current=page]:text-river-deep [&:hover:not([aria-current='page'])]:bg-row-hover [&:hover:not([aria-current='page'])]:text-ink max-[760px]:min-h-11 pointer-coarse:min-h-[var(--touch-target)]"
                           aria-current={isActive() ? "page" : undefined}
                           onClick={() => {
-                            setSelection({ scope: group().scope, category: value() });
+                            selectCategory(group().scope, value());
                             navigation.close(true);
                           }}
                         >

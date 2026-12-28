@@ -1,8 +1,9 @@
 import { useShortcut } from "@ui-sdk/solid/shortcuts";
 import { Show } from "solid-js";
 import type { BoardStage } from "#domain/interface";
-import { ticketReference } from "../../planning/projects/contracts";
+import { type Epic, ticketReference } from "../../planning/projects/contracts";
 import type { Ticket } from "../../planning/tickets/contracts";
+import type { EpicEdit } from "../../planning/tickets/epic-controls";
 import { TicketBoardContents } from "../../planning/tickets/ticket-board";
 import { rpc } from "../../platform/rpc/client";
 import { plainErrorMessage } from "../../shared/command-error";
@@ -70,6 +71,16 @@ export function ProjectBoard(props: { visible?: boolean }) {
       !hasOpenDialog(),
   });
 
+  const saveEpic = async (input: EpicEdit, current?: Epic) => {
+    const projectId = s.selectedProjectID();
+    if (!projectId) return false;
+    const id = current?.id ?? crypto.randomUUID();
+    if (current) await rpc.updatePlanningEpic({ projectId, epicId: id, ...input });
+    else await rpc.createPlanningEpic({ projectId, id, ...input });
+    await s.planning.boardQuery.reload();
+    if (s.selectedProjectID() === projectId) s.planning.setSelectedEpicID(id);
+    return true;
+  };
   const boardHasMore = () =>
     s.store.boardHistoryOpen
       ? (s.planning.history()?.length ?? 0) > s.planning.historyLimit()
@@ -157,7 +168,7 @@ export function ProjectBoard(props: { visible?: boolean }) {
           onMoveToStage={moveToStage}
           epicID={s.planning.selectedEpicID()}
           onEpic={s.planning.setSelectedEpicID}
-          onSaveEpic={s.commands.project.saveEpic}
+          onSaveEpic={saveEpic}
           canCreateEpic={false}
           ticketsIncomplete={
             s.planning.boardQuery.loading() ||

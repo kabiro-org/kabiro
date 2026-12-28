@@ -9,13 +9,13 @@ import { runtimeIdentity } from "#domain/runtime";
 import {
   nativeRuntime,
   type SubstrateInstallationConfiguration,
-} from "../../apps/kabiro/src/coding/runtime/substrate-config";
+} from "../../apps/kabiro/src/coding/runtime/substrate";
 import {
   createSubstrateControl,
   nativeRuntimeArchitecture,
   SubstrateRPCError,
 } from "../../apps/kabiro/src/coding/runtime/substrate-control";
-import { parseSubstrateProjectTemplate } from "../../apps/kabiro/src/coding/runtime/substrate-project-template";
+import { parseSubstrateProjectTemplate } from "../../apps/kabiro/src/coding/runtime/substrate-template";
 import { createKabiroApplication } from "../../apps/kabiro/src/platform/server/application";
 import { startKabiroLifecycle } from "../../apps/kabiro/src/platform/server/lifecycle";
 import { startKabiroTransport } from "../../apps/kabiro/src/platform/server/transport";

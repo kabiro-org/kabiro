@@ -12,7 +12,6 @@ export {
   scopeAppCookies,
 } from "./hub";
 export { createProjectAppPreviews } from "./previews";
-export { authorizeRuntimeSourceIn } from "./substrate";
+export { authorizeRuntimeSourceIn, ensureWorkspaceRecord } from "./substrate";
 export { createRuntimeBootstrapEndpoint } from "./substrate-bootstrap";
 export { createSubstrateBrowsers } from "./substrate-browser";
-export { ensureWorkspaceRecord } from "./substrate-provision";

@@ -1,5 +1,13 @@
 export type KabiroRouteView =
-  "home" | "project" | "ticket" | "system" | "knowledge" | "ide" | "settings" | "unavailable";
+  | "home"
+  | "project"
+  | "ticket"
+  | "system"
+  | "knowledge"
+  | "ide"
+  | "settings"
+  | "trash"
+  | "unavailable";
 
 export const unavailableLink =
   "This link is unavailable. You may not have access, or the item was removed.";
@@ -53,15 +61,26 @@ export const ideSearchSchema = {
 };
 
 export type SettingsRouteScope = "personal" | "project" | "system";
-export type SettingsRouteCategory = "people" | "security" | "monitoring" | "environment" | "limits";
+export type SettingsRouteCategory =
+  | "environment"
+  | "monitoring"
+  | "people"
+  | "models"
+  | "skills"
+  | "limits"
+  | "security"
+  | "repositories";
 
 const SETTINGS_SCOPES = new Set<SettingsRouteScope>(["personal", "project", "system"]);
 const SETTINGS_CATEGORIES = new Set<SettingsRouteCategory>([
-  "people",
-  "security",
-  "monitoring",
   "environment",
+  "monitoring",
+  "people",
+  "models",
+  "skills",
   "limits",
+  "security",
+  "repositories",
 ]);
 
 export type BesidePane = "board" | "ide" | "preview";

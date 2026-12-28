@@ -9,7 +9,6 @@ import type { PersonalTicketDraft, Ticket, TicketDetail } from "../../planning/t
 import type { Session } from "../../platform/access/contracts";
 import type { Bootstrap } from "../bootstrap/contracts";
 import { type TranslationKey, t } from "../i18n/client";
-import type { SettingsRouteCategory, SettingsRouteScope } from "../navigation/params";
 import type { IconName } from "../ui/icon";
 import type { ThemePreference } from "../ui/theme";
 import type { StudioWindowChrome } from "../ui/workspace-chrome";
@@ -57,8 +56,7 @@ export type EphemeralDocumentView =
       readonly label: string;
       readonly proposalID: string;
       readonly ticketID?: string | undefined;
-    }
-  | { readonly view: "trash"; readonly id: "trash"; readonly label: string };
+    };
 export type ProjectPaneState = {
   readonly ide?: IDEPaneState | undefined;
   readonly preview?: PreviewPaneState | undefined;
@@ -74,18 +72,6 @@ export type KabiroDesktopProps = Pick<
   Bootstrap,
   "identity" | "modelRelayConfigured" | "forgeOrigins" | "initialProjects" | "initialBoard"
 > & { session: Session };
-export type DesktopRouteTarget =
-  | { view: "home" }
-  | { view: "project"; projectID: string }
-  | { view: "ticket"; projectID: string; ticketID: string }
-  | { view: "system"; projectID: string; tab?: "topology" | "releases" | "signals" | undefined }
-  | { view: "knowledge"; projectID: string; pageID?: string | undefined }
-  | {
-      view: "settings";
-      projectID?: string | undefined;
-      scope?: SettingsRouteScope | undefined;
-      category?: SettingsRouteCategory | undefined;
-    };
 export type ComposerRequest = {
   readonly text?: string | undefined;
   readonly replace?: boolean | undefined;

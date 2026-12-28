@@ -5,26 +5,20 @@ import { notifyRuntimeAttemptById } from "#db/invalidation";
 import { workspace } from "#db/schema";
 import { buildBrowserResultInput } from "#domain/agent-execution";
 import { RuntimeParentOperationError, resolveActorEgressRules } from "#domain/runtime";
-import { type ComputeSize, computeTierResources } from "#domain/usage";
+import { computeTierResources } from "#domain/usage";
 import { timingSafeEqualString } from "../../agents/active-runs";
 import { reportFailure } from "../../platform/server/failure-log";
 import { admitComputeIn, policyIn } from "../../platform/usage/api";
 import { withRuntimeSingleflight } from "../../shared/singleflight";
+import { resolveRouterEndpoint, sleepAbortable } from "./app-headers";
 import { appRuntimeSocketContext, type RuntimeHub } from "./hub";
 import {
-  connectSubstrateBrowser,
-  createBrowserHttpObserver,
-  type SubstrateBrowserOperation,
-} from "./substrate-browser-relay";
-import {
   cachedPersistentControl,
-  deleteNativeActorAndTemplate,
   type SubstrateBrowserInstallation,
   type SubstrateInstallationConfiguration,
   substrateBrowserInstallationSchema,
-  substrateBrowserResources,
   trackNativeOperation,
-} from "./substrate-config";
+} from "./substrate";
 import { SUBSTRATE_CONTROL_DEFAULTS, type SubstrateControl } from "./substrate-control";
 import {
   buildAppChannels,
@@ -32,24 +26,53 @@ import {
   renderSubstrateBrowserTemplate,
   substrateActorSelector,
   substrateBootstrapCA,
+  substrateBrowserResources,
 } from "./substrate-template";
 
-type BrowserAppSpec = {
-  name: string;
-  kind: "app";
-  target: string;
-  healthPath?: string | undefined;
+const CONNECT_RETRY_DELAYS_MS = [50, 100, 200, 500] as const;
+const [HTTP_HISTORY_SIZE, HTTP_PAGE_SIZE, HTTP_PAGE_MAX_BYTES] = [64, 8, 24 << 10];
+const ALLOWED_HTTP_METHODS = new Set(["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"]);
+const HTTP_LIMITS_NOTICE =
+  "Ephemeral proxied HTTP responses only. Counts and metadata exclude cookie values, credentials, and bodies. Truncated history is unknown.";
+
+type BrowserHttpObservation = {
+  sequence: number;
+  observedAt: string;
+  app: string;
+  method: string;
+  path: string;
+  status: number;
+  contentType: string | null;
+  setCookieCount: number;
+  corsOrigin: string | null;
 };
+
+export type SubstrateBrowserConfiguration = {
+  routerURL: string;
+  caFile: string;
+  credentialFile: string;
+  atespace: string;
+  actorName: string;
+  actorUID: string;
+  sessionId: string;
+  token: string;
+};
+
+type SubstrateBrowserOperation = {
+  operationId: string;
+  action: string;
+  runtimeAttemptId: string;
+  generation?: number | undefined;
+  data: string;
+};
+
 type BrowserExecutionScope = {
   id: string;
   turnID: string;
-  changeID: string | null;
   attemptID: string;
-  generation?: number | undefined;
   agentSessionID: string;
   ownerID: string;
 };
-type LiveClient = Awaited<ReturnType<typeof connectSubstrateBrowser>>;
 
 const wireScope = ({ id, turnID, agentSessionID, ownerID }: BrowserExecutionScope) => ({
   sessionId: id,
@@ -57,6 +80,149 @@ const wireScope = ({ id, turnID, agentSessionID, ownerID }: BrowserExecutionScop
   agentSessionId: agentSessionID,
   ownerId: ownerID,
 });
+
+export function createBrowserHttpObserver() {
+  let sequence = 0;
+  const ring: BrowserHttpObservation[] = [];
+  return {
+    observe(app: string, request: Request, rawPath: string, response: Response) {
+      const path = rawPath.split(/[?#]/, 1)[0] || "/";
+      const ct = response.headers.get("content-type")?.split(";", 1)[0]?.trim() || null;
+      const acao = response.headers.get("access-control-allow-origin")?.trim() || null;
+      const corsOrigin = !acao
+        ? null
+        : acao === "*" || acao === "null" || /^https?:\/\/[^,\s]+$/.test(acao)
+          ? acao.slice(0, 128)
+          : "redacted-or-invalid";
+      if (ring.length >= HTTP_HISTORY_SIZE) ring.shift();
+      ring.push({
+        sequence: ++sequence,
+        observedAt: new Date().toISOString(),
+        app,
+        method: ALLOWED_HTTP_METHODS.has(request.method) ? request.method : "OTHER",
+        path:
+          path.length > 512 || !path.startsWith("/") || /[\r\n\0]/.test(path)
+            ? "[omitted invalid or oversized path]"
+            : path,
+        status: response.status,
+        contentType: ct ? ct.slice(0, 128) : null,
+        setCookieCount: response.headers.getSetCookie().length,
+        corsOrigin,
+      });
+    },
+    page(app: string, after: number) {
+      const oldest = ring[0]?.sequence ?? sequence + 1;
+      const matching = ring.filter((o) => o.app === app && o.sequence > after);
+      const observations: BrowserHttpObservation[] = [];
+      let bytes = 0;
+      for (const item of matching) {
+        if (observations.length >= HTTP_PAGE_SIZE) break;
+        const size = Buffer.byteLength(JSON.stringify(item));
+        if (observations.length > 0 && bytes + size > HTTP_PAGE_MAX_BYTES) break;
+        observations.push(item);
+        bytes += size;
+      }
+      return {
+        observations,
+        nextAfter: observations.at(-1)?.sequence ?? after,
+        historyTruncated: after > 0 && after + 1 < oldest,
+        more: matching.length > observations.length,
+        limits: HTTP_LIMITS_NOTICE,
+      };
+    },
+  };
+}
+
+export async function connectSubstrateBrowser(
+  config: SubstrateBrowserConfiguration,
+  signal?: AbortSignal,
+) {
+  const { baseURL, tls, targetActor } = await resolveRouterEndpoint(config, config);
+  const authHeaders = {
+    "ate-target-actor": targetActor,
+    Authorization: `Bearer ${config.token}`,
+    "X-Kabiro-Actor-UID": config.actorUID,
+    "X-Kabiro-Browser-Session": config.sessionId,
+  };
+  const sessionAbort = new AbortController();
+  let closed = false;
+  const callSignalFor = (timeoutMS: number, callSignal?: AbortSignal) =>
+    AbortSignal.any([
+      sessionAbort.signal,
+      AbortSignal.timeout(timeoutMS),
+      ...(callSignal ? [callSignal] : []),
+    ]);
+  const callActor = (
+    path: string,
+    timeoutMS: number,
+    init: RequestInit = {},
+    callSignal?: AbortSignal,
+  ) => {
+    if (closed)
+      throw new Error("Native Browser connection ended; do not replay unknown operations");
+    return fetch(`${baseURL}${path}`, {
+      ...init,
+      headers: { ...authHeaders, ...(init.headers as Record<string, string> | undefined) },
+      tls,
+      signal: callSignalFor(timeoutMS, callSignal),
+    });
+  };
+
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const readyRes = await fetch(`${baseURL}/readyz`, {
+        headers: { "ate-target-actor": targetActor },
+        tls,
+        signal: callSignalFor(10_000, signal),
+      });
+      await readyRes.body?.cancel().catch(() => {});
+      if (readyRes.ok) break;
+      if (attempt >= 5) throw new Error(`Native Browser readiness failed (${readyRes.status})`);
+    } catch (cause) {
+      if (signal?.aborted || attempt >= 5) throw cause;
+    }
+    await sleepAbortable(CONNECT_RETRY_DELAYS_MS[Math.min(attempt - 1, 3)] ?? 500, signal);
+    signal?.throwIfAborted();
+  }
+
+  return {
+    async operation(operation: SubstrateBrowserOperation, callSignal?: AbortSignal) {
+      const response = await callActor(
+        "/operation",
+        operation.action === "browser-call" ? 60_000 : 45_000,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ type: "operation-request", ...operation }),
+        },
+        callSignal,
+      );
+      if (!response.ok)
+        throw new Error("Native Browser operation was not confirmed; do not replay it");
+      const parsed = (await response.json()) as { data?: string; error?: string };
+      if (parsed.error) throw new RuntimeParentOperationError(operation.action, parsed.error);
+      return parsed.data === undefined ? {} : { data: parsed.data };
+    },
+    async openRecordingStream(maxBytes: number, callSignal?: AbortSignal) {
+      const response = await callActor("/recording", 45_000, {}, callSignal);
+      if (!response.ok || !response.body)
+        throw new Error("Native Browser recording download is unavailable");
+      const rawLen = response.headers.get("content-length");
+      const contentLength =
+        rawLen !== null && /^\d+$/.test(rawLen.trim()) ? Number(rawLen.trim()) : undefined;
+      if (contentLength !== undefined && contentLength > maxBytes) {
+        await response.body.cancel().catch(() => {});
+        throw new Error("Native Browser recording exceeds its bound");
+      }
+      return { body: response.body, contentLength };
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      sessionAbort.abort(new Error("Native Browser session closed"));
+    },
+  };
+}
 
 export function createSubstrateBrowsers(
   database: ReturnType<typeof createDatabase>,
@@ -75,9 +241,9 @@ export function createSubstrateBrowsers(
       attemptID: string;
       token: string;
       actorName: string;
-      apps: BrowserAppSpec[];
+      apps: ReturnType<typeof buildAppChannels>;
       observer: ReturnType<typeof createBrowserHttpObserver>;
-      client: LiveClient;
+      client: Awaited<ReturnType<typeof connectSubstrateBrowser>>;
     }
   >();
   const provisionedActors = new Map<
@@ -105,9 +271,8 @@ export function createSubstrateBrowsers(
 
   const authorizeLive = (request: Request, sessionId: string, app: string) => {
     const live = connections.get(sessionId);
-    const supplied = request.headers.get("x-kabiro-browser-token");
     return live &&
-      timingSafeEqualString(supplied, live.token) &&
+      timingSafeEqualString(request.headers.get("x-kabiro-browser-token"), live.token) &&
       live.apps.some((v) => v.name === app)
       ? live
       : null;
@@ -120,12 +285,10 @@ export function createSubstrateBrowsers(
   ) {
     const provisioned = provisionedActors.get(sessionId);
     if (!provisioned || provisioned.attemptID !== attemptID) return;
-    const completed = ![...connections.values()].some((c) => c.actorName === provisioned.actorName)
-      ? await deleteNativeActorAndTemplate(control, {
-          atespace: provisioned.atespace,
-          actorName: provisioned.actorName,
-        })
-      : false;
+    const target = { atespace: provisioned.atespace, name: provisioned.actorName };
+    const inUse = [...connections.values()].some((c) => c.actorName === provisioned.actorName);
+    const completed =
+      !inUse && (await control.deleteActor(target)) && (await control.deleteActorTemplate(target));
     if (completed) {
       provisionedActors.delete(sessionId);
       await notifyRuntimeAttemptById(database.db, attemptID);
@@ -136,7 +299,6 @@ export function createSubstrateBrowsers(
   async function prepareSessionBinding(tx: DbExecutor, scope: BrowserExecutionScope) {
     const [a] = await tx
       .select({
-        id: workspace.id,
         kind: workspace.kind,
         atespace: workspace.atespace,
         projectID: workspace.projectId,
@@ -152,10 +314,6 @@ export function createSubstrateBrowsers(
     if (!apps.every((app) => hub.hasAppChannel(scope.attemptID, app.name)))
       throw new Error("Native Browser requires the current declared App channels");
     const { effective } = await policyIn(tx, a.projectID);
-    const resources: ComputeSize =
-      effective.computeTier !== "small"
-        ? computeTierResources(effective.computeTier, "browser")
-        : (installation.browserResources ?? substrateBrowserResources);
     await admitComputeIn(tx, a.projectID);
     const actorName = `browser-${scope.id.replaceAll("-", "")}`;
     provisionedActors.set(scope.id, {
@@ -167,8 +325,11 @@ export function createSubstrateBrowsers(
     return {
       atespace: a.atespace,
       actorName,
-      resources,
       apps,
+      resources:
+        effective.computeTier !== "small"
+          ? computeTierResources(effective.computeTier, "browser")
+          : (installation.browserResources ?? substrateBrowserResources),
       actorSelector:
         a.spec?.workerSelector ??
         installation.workerSelector ??
@@ -254,10 +415,8 @@ export function createSubstrateBrowsers(
               atespace,
               actorName,
               actorUID: actor.metadata.uid,
-              runtimeAttemptId: scope.attemptID,
-              scope: wireScope(scope),
+              sessionId: scope.id,
               token: sessionToken,
-              apps: apps.map((app) => app.name),
             },
             signal,
           );

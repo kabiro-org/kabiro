@@ -6,8 +6,8 @@ import {
   applyActorEdgeConfiguration,
   applyProjectExecutionPolicy,
   substrateInstallationConfiguration,
-  substrateResourceReservation,
-} from "./substrate-config";
+} from "./substrate";
+import { substrateResourceReservation } from "./substrate-template";
 
 const EDITOR_PRINCIPAL = "user:system:serviceaccount:owned:kabiro-control";
 const WORKLOAD_IMAGE = `registry.test/native@sha256:${"a".repeat(64)}`;

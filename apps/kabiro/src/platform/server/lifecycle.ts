@@ -1,4 +1,4 @@
-import { drainNativeOperations } from "../../coding/runtime/substrate-config";
+import { drainNativeOperations } from "../../coding/runtime/substrate";
 import { closePersistentSubstrateBridges } from "../../coding/runtime/substrate-control";
 import { createUsageJournal } from "../usage/journal";
 import type { KabiroApplication } from "./application";

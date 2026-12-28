@@ -8,8 +8,7 @@ import {
   assertSafeChannelAndPath,
   filterRuntimeHeaders,
   isAppProcessName,
-  loadRouterTLS,
-  routerHttpURL,
+  resolveRouterEndpoint,
   scopeAppCookies,
   sleepAbortable,
   validateLocalListenURL,
@@ -213,12 +212,13 @@ export class RuntimeHub {
     if (auth.atespace && auth.actorName) {
       const cfg = this.#routerConfig;
       if (!cfg) throw new Error("Runtime Actor router is unavailable");
-      headers["ate-target-actor"] = `${auth.atespace}/${auth.actorName}`;
-      return {
-        baseURL: routerHttpURL(cfg.routerURL),
-        headers,
-        tls: await loadRouterTLS(cfg.caFile, cfg.credentialFile, this.#now),
-      };
+      const { baseURL, tls, targetActor } = await resolveRouterEndpoint(
+        cfg,
+        { atespace: auth.atespace, actorName: auth.actorName },
+        this.#now,
+      );
+      headers["ate-target-actor"] = targetActor;
+      return { baseURL, headers, tls };
     }
     throw new Error("Runtime Actor route is unavailable");
   }

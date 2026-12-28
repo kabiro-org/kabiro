@@ -3,12 +3,9 @@ import { Resizable, ResizableHandle, ResizablePanel } from "@ui-sdk/solid/resiza
 import { createMemo, createSignal, Match, Show, Switch } from "solid-js";
 import { ticketReference } from "../../planning/projects/contracts";
 import { isSparseInterviewMode } from "../../planning/tickets/client";
-import { readPersonalTicketDraft, type Ticket } from "../../planning/tickets/contracts";
-import { rpc } from "../../platform/rpc/client";
-import { plainErrorFor } from "../../shared/command-error";
+import { readPersonalTicketDraft } from "../../planning/tickets/contracts";
 import { t } from "../i18n/client";
 import { type BesidePane, parseBesideParam } from "../navigation/params";
-import { createAsyncRead } from "../realtime/reads";
 import { definePanel, PaneBoundary } from "../ui/feedback";
 import type { IconName } from "../ui/icon";
 import { Toggle, ToggleGroup } from "../ui/tabs";
@@ -33,11 +30,8 @@ const EpicProposalPanel = definePanel(
 const TicketDraftPanel = definePanel(
   async () => (await import("../../planning/tickets/ticket-draft-workspace")).TicketDraftWorkspace,
 );
-const TrashPanel = definePanel(
-  async () => (await import("../../planning/tickets/trash-workspace")).TrashWorkspace,
-);
 
-const EPHEMERAL_VIEWS = new Set<DesktopSpaceKind>(["epic-proposal", "ticket-draft", "trash"]);
+const EPHEMERAL_VIEWS = new Set<DesktopSpaceKind>(["epic-proposal", "ticket-draft"]);
 const SELF_CHROME_VIEWS = new Set<DesktopSpaceKind>([
   "system",
   "knowledge",
@@ -53,36 +47,6 @@ const DOCUMENT_SPACE_ICONS: Partial<Record<DesktopSpaceKind, IconName>> = {
 };
 const NARROW_TAB_CLASS =
   "min-h-9 cursor-pointer truncate rounded-sm border-0 bg-transparent px-3 py-1 text-center text-sm font-medium text-ink-muted shadow-none aria-pressed:bg-accent-strong aria-pressed:font-semibold aria-pressed:text-river-deep aria-pressed:shadow-control-active pointer-coarse:min-h-[var(--touch-target)]";
-
-function TrashView() {
-  const s = useDesktopShell();
-  const trashQuery = createAsyncRead({
-    scope: () => {
-      const projectId = s.selectedProjectID();
-      return projectId ? { projectId, limit: s.planning.trashLimit() + 1 } : undefined;
-    },
-    readSource: (tr) => ({ projectId: tr.projectId, scope: "planning", resourceId: tr.projectId }),
-    fetch: (tr, signal) => rpc.getPlanningTrash(tr, signal),
-    fallbackError: "Unable to load planning data.",
-    formatError: plainErrorFor,
-  });
-  return (
-    <TrashPanel
-      tickets={
-        (trashQuery.data()?.tickets as Ticket[] | undefined)?.slice(0, s.planning.trashLimit()) ??
-        []
-      }
-      loading={trashQuery.loading()}
-      error={trashQuery.error() || undefined}
-      onRetry={() => void trashQuery.reload()}
-      pending={s.pending()}
-      onOpen={s.nav.selectTicket}
-      onRestore={(id) => void s.commands.ticket.ticketTrashCommand(id, "restore")}
-      hasMore={(trashQuery.data()?.tickets.length ?? 0) > s.planning.trashLimit()}
-      onShowMore={() => s.planning.setTrashLimit((l) => l + 50)}
-    />
-  );
-}
 
 function DocumentWindowPanels() {
   const s = useDesktopShell();
@@ -145,9 +109,6 @@ function DocumentWindowPanels() {
             );
           }}
         </Show>
-      </Match>
-      <Match when={s.windowState.desktopSpace() === "trash"}>
-        <TrashView />
       </Match>
     </Switch>
   );

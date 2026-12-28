@@ -28,7 +28,6 @@ const MTLS_FILES = [
   "apps/kabiro/src/coding/runtime/hub.ts",
   "apps/kabiro/src/coding/runtime/substrate-browser.ts",
   "apps/kabiro/src/coding/runtime/substrate-control.ts",
-  "apps/kabiro/src/coding/runtime/substrate-browser-relay.ts",
 ];
 const isMtls = (f: string) => f.startsWith("packages/forge/src/") || MTLS_FILES.includes(f);
 

@@ -24,11 +24,8 @@ export function SettingsRouteView(props: {
     <div class="settings-tab-panel col-span-full h-full min-h-0 overflow-auto">
       <SettingsWorkspace
         projectId={props.projectId}
-        initialSelection={
-          props.scope && props.category
-            ? { scope: props.scope, category: props.category }
-            : undefined
-        }
+        scope={props.scope}
+        category={props.category}
       />
     </div>
   );

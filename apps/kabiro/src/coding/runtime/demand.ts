@@ -7,12 +7,9 @@ export const runtimeDocumentRequest = (request: Request) =>
 type RuntimeUpdateWaiter = {
   waitForUpdate?: (workspaceID: string, timeoutMS: number, signal?: AbortSignal) => Promise<void>;
 };
-export type EnsureAttemptVerdict = "done" | "wait" | "stop" | "wake";
-
-export async function waitForRuntimeCondition(options: {
-  workspaceID: string;
+type WaitOptions = {
   hub?: RuntimeUpdateWaiter | undefined;
-  timeoutMS: number;
+  timeoutMS?: number;
   signal?: AbortSignal | undefined;
   initialDelayMS?: number;
   maxDelayMS?: number;
@@ -20,8 +17,16 @@ export async function waitForRuntimeCondition(options: {
   minWaitMS?: number;
   sleep?: ((ms: number) => Promise<unknown>) | undefined;
   now?: () => number;
-  check: () => Promise<"done" | "stop" | "wait"> | "done" | "stop" | "wait";
-}): Promise<boolean> {
+};
+export type EnsureAttemptVerdict = "done" | "wait" | "stop" | "wake";
+
+export async function waitForRuntimeCondition(
+  options: WaitOptions & {
+    workspaceID: string;
+    timeoutMS: number;
+    check: () => Promise<"done" | "stop" | "wait"> | "done" | "stop" | "wait";
+  },
+): Promise<boolean> {
   const now = options.now ?? Date.now;
   const deadline = now() + options.timeoutMS;
   let delayMS = options.initialDelayMS;
@@ -46,36 +51,26 @@ export async function waitForRuntimeCondition(options: {
   }
 }
 
-export async function ensureAttemptReady(options: {
-  attemptID: string;
-  hub?: RuntimeUpdateWaiter | undefined;
-  timeoutMS?: number;
-  signal?: AbortSignal | undefined;
-  initialDelayMS?: number;
-  maxDelayMS?: number;
-  nextDelayMS?: (delayMS: number) => number;
-  minWaitMS?: number;
-  observeIntervalMS?: number;
-  sleep?: ((ms: number) => Promise<unknown>) | undefined;
-  now?: () => number;
-  fastReady: () => boolean;
-  observe: (elapsedSinceObserveMS: number, woke: boolean) => Promise<EnsureAttemptVerdict>;
-  wake?: () => Promise<void>;
-}): Promise<boolean> {
+export async function ensureAttemptReady(
+  options: WaitOptions & {
+    attemptID: string;
+    observeIntervalMS?: number;
+    fastReady: () => boolean;
+    observe: (elapsedSinceObserveMS: number, woke: boolean) => Promise<EnsureAttemptVerdict>;
+    wake?: () => Promise<void>;
+  },
+): Promise<boolean> {
   if (options.fastReady()) return true;
   const now = options.now ?? Date.now;
   const interval = options.observeIntervalMS ?? 0;
   let [woke, lastObservedAt] = [false, Number.NEGATIVE_INFINITY];
   return waitForRuntimeCondition({
+    initialDelayMS: 250,
+    maxDelayMS: 1_500,
+    nextDelayMS: (d) => d * 2,
+    ...options,
     workspaceID: options.attemptID,
-    hub: options.hub,
     timeoutMS: options.timeoutMS ?? nativeLifecycleWindowMS,
-    signal: options.signal,
-    initialDelayMS: options.initialDelayMS ?? 250,
-    maxDelayMS: options.maxDelayMS ?? 1_500,
-    nextDelayMS: options.nextDelayMS ?? ((d) => d * 2),
-    ...(options.minWaitMS !== undefined ? { minWaitMS: options.minWaitMS } : {}),
-    sleep: options.sleep,
     now,
     check: async () => {
       if (options.fastReady()) return "done";
@@ -113,9 +108,7 @@ export function createRuntimeDemand(
     Promise<{ state: string; failure?: string | null | undefined } | null>
   >();
   const getWorkspace = (id: string) => {
-    const existing = inflight.get(id);
-    if (existing) return existing;
-    const p = runtime.get(id).finally(() => inflight.delete(id));
+    const p = inflight.get(id) ?? runtime.get(id).finally(() => inflight.delete(id));
     inflight.set(id, p);
     return p;
   };

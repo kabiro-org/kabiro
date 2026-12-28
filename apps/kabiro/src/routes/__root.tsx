@@ -21,6 +21,7 @@ const VIEW_TITLES: Record<string, string> = {
   system: "System",
   ide: "IDE",
   settings: "Settings",
+  trash: "Trash",
 };
 
 function RootErrorComponent(props: ErrorComponentProps) {

@@ -69,7 +69,7 @@ function openCitation(
     return;
   }
   const pid = s.selectedProjectID();
-  if (pid) s.nav.navigateTo({ view: "knowledge", projectID: pid, pageID: c.id });
+  if (pid) void s.nav.openWikiSpace(c.id, pid);
 }
 
 export function AssistantThread(p: {

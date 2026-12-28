@@ -8,7 +8,7 @@ import {
   connectSubstrateBrowser,
   createBrowserHttpObserver,
   type SubstrateBrowserConfiguration,
-} from "./substrate-browser-relay";
+} from "./substrate-browser";
 
 const uuid = () => crypto.randomUUID();
 let [dir, cert, key, cred] = ["", "", "", ""];
@@ -66,11 +66,8 @@ const scope = (
     atespace: "proj-test",
     actorName: `browser-${sessionId.replaceAll("-", "")}`,
     actorUID: uuid(),
-    runtimeAttemptId: uuid(),
-    generation: 1,
-    scope: { sessionId, turnId: uuid(), agentSessionId: "ses_1", ownerId: "a".repeat(64) },
+    sessionId,
     token: "b".repeat(64),
-    apps: ["app"],
     ...overrides,
   };
 };
@@ -104,11 +101,12 @@ test("connectSubstrateBrowser dispatches HTTP operations, streams recordings, an
   });
   try {
     const cfg = scope({ routerURL: `wss://127.0.0.1:${server.port}` });
+    const attemptID = uuid();
     const client = await connectSubstrateBrowser(cfg);
     const res = await client.operation({
       operationId: uuid(),
       action: "browser-call",
-      runtimeAttemptId: cfg.runtimeAttemptId,
+      runtimeAttemptId: attemptID,
       generation: 1,
       data: "{}",
     });
@@ -117,7 +115,7 @@ test("connectSubstrateBrowser dispatches HTTP operations, streams recordings, an
       client.operation({
         operationId: uuid(),
         action: "browser-fail",
-        runtimeAttemptId: cfg.runtimeAttemptId,
+        runtimeAttemptId: attemptID,
         generation: 1,
         data: "{}",
       }),
@@ -131,7 +129,7 @@ test("connectSubstrateBrowser dispatches HTTP operations, streams recordings, an
       client.operation({
         operationId: uuid(),
         action: "browser-call",
-        runtimeAttemptId: cfg.runtimeAttemptId,
+        runtimeAttemptId: attemptID,
         generation: 1,
         data: "{}",
       }),

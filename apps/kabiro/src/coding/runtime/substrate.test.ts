@@ -1,10 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import example from "../../../../../test/fixtures/native-project/actor-template.json";
 import { nativeRuntimeArchitecture } from "./substrate-control";
-import {
-  parseSubstrateProjectTemplate,
-  substrateProjectSource,
-} from "./substrate-project-template";
+import { parseSubstrateProjectTemplate, substrateProjectSource } from "./substrate-template";
 
 describe("Substrate project template and architecture parsing", () => {
   test("project ActorTemplate accepts valid containers/image volumes and rejects unsafe mutations", () => {

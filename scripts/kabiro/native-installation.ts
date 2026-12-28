@@ -3,7 +3,7 @@ import { substrateRepositoryCloneURL } from "#domain/runtime";
 import {
   applyActorEdgeConfiguration,
   substrateInstallationConfiguration,
-} from "../../apps/kabiro/src/coding/runtime/substrate-config";
+} from "../../apps/kabiro/src/coding/runtime/substrate";
 import { nativeRuntimeArchitecture } from "../../apps/kabiro/src/coding/runtime/substrate-control";
 import { nativeStarterImages } from "../../apps/kabiro/src/platform/setup/starter";
 import type { RuntimeArtifacts } from "./artifacts";

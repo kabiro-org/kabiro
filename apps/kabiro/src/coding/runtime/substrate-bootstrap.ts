@@ -29,13 +29,15 @@ import { CommandError } from "../../shared/command-error";
 import { type EnvironmentSecrets, emptyEnvironment } from "../environments/openbao";
 import { runtimeAgentProcess, runtimeVerificationProcess } from "./agent-process";
 import { forgeActorOrigin, kabiroCallbackURL } from "./app-headers";
-import { isForbiddenTransportVar } from "./substrate-project-template";
 import {
   buildDeclaredAppAssignment,
   buildRuntimeSourceURL,
+  isForbiddenTransportVar,
   parseSpecSystemContract,
+  readStoredProjectTemplate,
   type SubstrateAssignmentChannel,
   type SubstrateAssignmentProcess,
+  substrateProjectSource,
   VERIFICATION_CHANNEL,
 } from "./substrate-template";
 
@@ -49,12 +51,6 @@ type ActorAssignmentRecord = {
   revision: string;
   repository: string;
   spec: WorkspaceSpec;
-};
-type StoredTemplateShape = {
-  containers?: Array<{
-    name?: string;
-    volumeMounts?: Array<{ name?: string; mountPath?: string }>;
-  }>;
 };
 
 const uuidSchema = z.uuid();
@@ -293,10 +289,7 @@ async function resolveActorBootstrapIn(
   const row: ActorAssignmentRecord = { ...ws, spec: ws.spec };
   if (!row.spec.connectorURL)
     throw new CommandError("forbidden", "Native runtime configuration is missing");
-  const rawTpl = row.spec.projectTemplate;
-  const tpl = rawTpl?.content ? (JSON.parse(rawTpl.content) as StoredTemplateShape) : null;
-  if (!rawTpl?.path || !tpl?.containers)
-    throw new CommandError("forbidden", "Native Project ActorTemplate is invalid");
+  const tpl = readStoredProjectTemplate(row.spec.projectTemplate, { errorCode: "forbidden" });
   if (!tpl.containers.some((e) => e.name === container))
     return { ok: false as const, status: 403 as const };
   const baseAssignment = {
@@ -313,11 +306,7 @@ async function resolveActorBootstrapIn(
       environmentPayload: environment,
       assignment: baseAssignment,
     };
-  const sourceMount = tpl.containers
-    .find((c) => c.name === "work")
-    ?.volumeMounts?.find((m) => m.name === "source")?.mountPath;
-  if (!sourceMount)
-    throw new CommandError("forbidden", "The native work Source mount is unavailable");
+  const sourceMount = substrateProjectSource(tpl);
   const workload = await buildWorkloadIn(tx, secret, row);
   const repositoryURL = buildRuntimeSourceURL(row.spec.connectorURL, row.id);
   return {
