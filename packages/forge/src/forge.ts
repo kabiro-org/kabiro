@@ -102,8 +102,30 @@ function toMirror(v: MirrorRes): RepositoryMirror {
   };
 }
 
-function toPrFile(raw: PrFileRes): PullRequestFile {
-  const patch = typeof raw.patch === "string" ? raw.patch : "";
+function splitUnifiedDiff(diff: string): Map<string, string> {
+  const patches = new Map<string, string>();
+  for (const section of diff.split(/^diff --git /m).slice(1)) {
+    const hunkStart = section.indexOf("\n@@ ");
+    if (hunkStart === -1) continue;
+    const header = section.slice(0, hunkStart);
+    const plus = /^\+\+\+ (?:b\/)?(.+)$/m.exec(header)?.[1]?.trim();
+    const minus = /^--- (?:a\/)?(.+)$/m.exec(header)?.[1]?.trim();
+    let path = plus && plus !== "/dev/null" ? plus : minus && minus !== "/dev/null" ? minus : "";
+    if (path.startsWith('"') && path.endsWith('"')) {
+      try {
+        const parsed: unknown = JSON.parse(path);
+        if (typeof parsed === "string") path = parsed;
+      } catch {}
+    }
+    const patch = path ? section.slice(hunkStart + 1).replace(/\n$/, "") : "";
+    if (path && patch) patches.set(path, patch);
+  }
+  return patches;
+}
+
+function toPrFile(raw: PrFileRes, fallbackPatch?: string): PullRequestFile {
+  const patch =
+    typeof raw.patch === "string" && raw.patch.length > 0 ? raw.patch : (fallbackPatch ?? "");
   const [additions, deletions] = [
     Math.max(0, Math.trunc(raw.additions ?? 0)),
     Math.max(0, Math.trunc(raw.deletions ?? 0)),
@@ -443,8 +465,21 @@ export function createForgejoClient(options: ForgeClientOptions) {
           collected.push(...list);
           if (collected.length > MAX_PR_FILES || list.length < 50) break;
         }
+        const trimmed = collected.slice(0, MAX_PR_FILES);
+        let fallback = new Map<string, string>();
+        if (trimmed.some((f) => !(typeof f.patch === "string" && f.patch.length > 0))) {
+          const res = await nullOnNotFound(() =>
+            transport.response(repositoryPath(repo, `/pulls/${prNum}.diff`), {
+              headers: { accept: "text/plain" },
+            }),
+          ).catch(() => null);
+          if (res) {
+            const raw = await res.text();
+            if (raw.length <= 4 * 1024 * 1024) fallback = splitUnifiedDiff(raw);
+          }
+        }
         return {
-          files: collected.slice(0, MAX_PR_FILES).map(toPrFile),
+          files: trimmed.map((f) => toPrFile(f, fallback.get(f.filename))),
           truncated: collected.length > MAX_PR_FILES,
         };
       }),
