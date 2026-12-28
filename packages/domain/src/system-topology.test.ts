@@ -16,7 +16,6 @@ const topo = (o: Partial<TopoIn> = {}) =>
     projectName: "Shop",
     repoPaths: [],
     incidents: [],
-    mcps: [],
     ...o,
   });
 const nd = (s: ReturnType<typeof topo>, id: string) => s.nodes.find((n) => n.id === id);

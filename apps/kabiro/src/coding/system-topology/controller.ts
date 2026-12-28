@@ -117,7 +117,6 @@ export function createSystemTopologyController(deps: {
         observedServices: Array.isArray(rawOtel.services) ? rawOtel.services : [],
         observedEdges: Array.isArray(rawOtel.edges) ? rawOtel.edges : [],
         incidents,
-        mcps: [],
       });
     },
   };

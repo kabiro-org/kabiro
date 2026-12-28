@@ -22,7 +22,6 @@ const KIND_META: Record<SystemNodeKind, readonly [IconName, TranslationKey]> = {
   datastore: ["database", "desktop.systemKindDatastore"],
   external: ["link", "desktop.systemKindExternal"],
   pipeline: ["release", "desktop.systemKindPipeline"],
-  mcp: ["link", "desktop.systemKindMcp"],
 };
 const HEALTH_META: Record<SystemNodeHealth, readonly [string, TranslationKey]> = {
   healthy: ["bg-[var(--color-success)]", "desktop.systemHealthHealthy"],

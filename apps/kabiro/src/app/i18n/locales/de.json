@@ -542,7 +542,6 @@
   "desktop.systemKindApp": "Anwendung",
   "desktop.systemKindDatastore": "Datenspeicher",
   "desktop.systemKindExternal": "Externe API",
-  "desktop.systemKindMcp": "MCP",
   "desktop.systemKindPipeline": "Pipeline",
   "desktop.systemKindService": "Service",
   "desktop.systemKindWorker": "Worker",

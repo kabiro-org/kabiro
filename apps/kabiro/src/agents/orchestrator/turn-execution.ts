@@ -108,7 +108,6 @@ async function assembleTurnTools(ctx: {
         state.observedSources.add(`attachment:${call.arguments.id}`);
       return result;
     },
-    mcpTools: [],
     research: {
       search: (query: string, source?: "knowledge" | "ticket" | "epic") =>
         searchResearch(database, command.projectId, command.createdBy, query, source),

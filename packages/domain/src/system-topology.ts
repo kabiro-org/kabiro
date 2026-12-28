@@ -5,8 +5,7 @@ import {
   type SystemContract,
 } from "./system-contract";
 
-export type SystemNodeKind =
-  "app" | "service" | "worker" | "datastore" | "external" | "pipeline" | "mcp";
+export type SystemNodeKind = "app" | "service" | "worker" | "datastore" | "external" | "pipeline";
 export type SystemNodeHealth = "healthy" | "degraded" | "error" | "unknown";
 
 export type SystemDeliveryArtifact = {
@@ -53,7 +52,7 @@ export type SystemTopologyNode = {
   tier: "edge" | "compute" | "data" | "delivery";
   label: string;
   health: SystemNodeHealth;
-  source: "declared" | "repo" | "otel" | "mcp";
+  source: "declared" | "repo" | "otel";
   subtitle?: string | undefined;
   tech?: string | undefined;
   environment?: string | undefined;
@@ -107,7 +106,6 @@ type SystemTopologyInput = {
     context: string;
     createdAt: string;
   }>;
-  mcps: ReadonlyArray<{ id: string; name: string; description: string; connected: boolean }>;
 };
 
 const topDir = (p: string) => (p.includes("/") ? `${p.split("/")[0]}/` : p);
@@ -409,15 +407,6 @@ export function synthesizeSystemTopology(input: SystemTopologyInput): SystemTopo
   const g = createGraph();
   const architecture = input.contract?.architecture ?? null;
   addDeclaredOrRepo(g, input);
-  for (const mcp of input.mcps)
-    g.ensure({
-      id: `mcp:${mcp.id}`,
-      kind: "mcp",
-      label: mcp.name,
-      subtitle: mcp.description || "MCP server",
-      health: mcp.connected ? "healthy" : "degraded",
-      source: "mcp",
-    });
   applyOtel(g, input);
   const { openIncidents, recentIncidents } = applyIncidents(g, input.incidents);
   const releases = [...(input.releases ?? [])];
