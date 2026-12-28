@@ -15,97 +15,42 @@ async function authorizeLibraryScopeIn(
   userId: string,
   scope: SkillScope,
   projectId: string | undefined,
-  message?: string,
 ): Promise<LibraryCapabilities> {
   const access = await libraryCapabilitiesIn(db, userId, projectId);
   if (!canManageLibraryScope(access, scope, projectId))
     throw new CommandError(
       "forbidden",
-      message ??
-        (scope === "system"
-          ? "Kabiro administrator access required"
-          : "Project manager access required"),
+      scope === "system"
+        ? "Kabiro administrator access required"
+        : "Project manager access required",
     );
   return access;
 }
 
-function assertEditableExisting(
-  kind: "skill" | "mcp",
-  existing: { scope: SkillScope; ownerId: string | null; projectId: string | null },
-  p: { scope: SkillScope; projectId?: string | undefined; userId: string },
-  access: LibraryCapabilities,
-) {
-  if (!canEditLibraryEntry(existing, p.userId, access))
-    throw new CommandError(
-      kind === "skill" ? "not-found" : "forbidden",
-      kind === "skill" ? "Skill not found" : "You cannot manage this MCP connection",
-    );
-  const expectedProject = p.scope === "project" ? (p.projectId ?? null) : null;
-  if (existing.scope !== p.scope || existing.projectId !== expectedProject)
-    throw new CommandError(
-      kind === "skill" ? "not-found" : "conflict",
-      kind === "skill"
-        ? "Skill not found"
-        : "MCP ownership cannot change; create a separate shared definition",
-    );
-}
-
 export async function saveLibraryItemIn(
   db: DbExecutor,
-  kind: "skill" | "mcp",
   p: {
     libraryId: string;
     scope: SkillScope;
     projectId?: string | undefined;
     userId: string;
     storedContent: Record<string, unknown>;
-    reconnectOnChange?: boolean;
   },
 ) {
-  const access = await authorizeLibraryScopeIn(
-    db,
-    p.userId,
-    p.scope,
-    p.projectId,
-    kind === "mcp" ? "Manager access is required for shared MCP entries" : undefined,
-  );
-  const existing = await getLibraryItemIn(db, kind, p.libraryId);
-  if (existing) assertEditableExisting(kind, existing, p, access);
-  return upsertLibraryItemIn(db, kind, {
-    libraryId: p.libraryId,
-    scope: p.scope,
-    projectId: p.projectId,
-    userId: p.userId,
-    storedContent: p.storedContent,
-    ...(p.reconnectOnChange ? { reconnectOnChange: true } : {}),
-  });
-}
-
-function assertChoiceScope(
-  kind: "skill" | "mcp",
-  scope: SkillScope,
-  entry: { scope: SkillScope; roles: readonly SkillRole[] } | undefined,
-  role: SkillRole,
-) {
-  if (!entry)
-    throw new CommandError("not-found", `${kind === "skill" ? "Skill" : "MCP entry"} not found`);
-  if (scope === "system" && entry.scope !== "system")
-    throw new CommandError(
-      kind === "mcp" ? "conflict" : "not-found",
-      "Kabiro defaults require a Kabiro-owned entry",
-    );
-  if (scope !== "personal" && entry.scope === "personal")
-    throw new CommandError(
-      kind === "mcp" ? "conflict" : "not-found",
-      "Create a shared definition before setting shared defaults",
-    );
-  if (!entry.roles.includes(role))
-    throw new CommandError("conflict", "Entry is unavailable for this work type");
+  const access = await authorizeLibraryScopeIn(db, p.userId, p.scope, p.projectId);
+  const existing = await getLibraryItemIn(db, p.libraryId);
+  if (existing) {
+    if (!canEditLibraryEntry(existing, p.userId, access))
+      throw new CommandError("not-found", "Skill not found");
+    const expectedProject = p.scope === "project" ? (p.projectId ?? null) : null;
+    if (existing.scope !== p.scope || existing.projectId !== expectedProject)
+      throw new CommandError("not-found", "Skill not found");
+  }
+  return upsertLibraryItemIn(db, p);
 }
 
 export async function chooseLibraryItemIn(
   db: DbExecutor,
-  kind: "skill" | "mcp",
   p: {
     userId: string;
     libraryId: string;
@@ -114,14 +59,21 @@ export async function chooseLibraryItemIn(
     role: SkillRole;
     state: "inherit" | "enable" | "disable";
     entry: { id: string; scope: SkillScope; roles: readonly SkillRole[] } | undefined;
-    onEnable?: () => Promise<void>;
   },
 ) {
   if (!p.projectId && p.scope !== "system")
     throw new CommandError("conflict", "Select a Project before saving choices");
   await authorizeLibraryScopeIn(db, p.userId, p.scope, p.projectId);
-  assertChoiceScope(kind, p.scope, p.entry, p.role);
-  if (p.state === "enable" && p.onEnable) await p.onEnable();
+  if (!p.entry) throw new CommandError("not-found", "Skill not found");
+  if (p.scope === "system" && p.entry.scope !== "system")
+    throw new CommandError("not-found", "Kabiro defaults require a Kabiro-owned entry");
+  if (p.scope !== "personal" && p.entry.scope === "personal")
+    throw new CommandError(
+      "not-found",
+      "Create a shared definition before setting shared defaults",
+    );
+  if (!p.entry.roles.includes(p.role))
+    throw new CommandError("conflict", "Entry is unavailable for this work type");
   await saveLibraryChoiceIn(db, p);
 }
 

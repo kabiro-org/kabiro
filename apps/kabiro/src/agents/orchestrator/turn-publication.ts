@@ -13,7 +13,6 @@ import {
 } from "#domain/conversation";
 import type { ModelConnectionReference } from "#domain/models";
 import type { JsonObject } from "#domain/schema-primitives";
-import type { createMCPConnections } from "../../integrations/mcp/api";
 import type { createKnowledgeController } from "../../planning/knowledge/api";
 import { CommandError } from "../../shared/command-error";
 import {
@@ -101,7 +100,6 @@ export type ProjectTurnExecutionDeps = {
   skills: ReturnType<typeof createSkillController>;
   isClosed: () => boolean;
   knowledge?: ProjectKnowledgeTools;
-  mcp?: ReturnType<typeof createMCPConnections>;
   coordinator?: WorkerCoordinator;
 };
 

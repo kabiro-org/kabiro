@@ -4,35 +4,18 @@ import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 
-export type MCPProjectGrantRecord = {
-  grantedBy: string;
-  grantedAt: string;
-};
-
 export const libraryItem = kabiroSchema.table(
   "library_item",
   {
     id: uuid("id").primaryKey().notNull(),
-    kind: text("kind").$type<"skill" | "mcp">().notNull(),
     scope: text("scope").$type<"system" | "project" | "personal">().notNull(),
     ownerId: uuid("owner_id").references(() => authUser.id),
     projectId: uuid("project_id").references(() => project.id),
     latestRevision: bigint("latest_revision", { mode: "number" }).default(0).notNull(),
     currentContent: jsonb("current_content").$type<Record<string, unknown>>(),
-    connectionState: text("connection_state").$type<
-      "authorizing" | "ready" | "reconnect" | "revoked"
-    >(),
-    secretKey: text("secret_key"),
-    tools: jsonb("tools").default([]).notNull(),
-    allowedTools: jsonb("allowed_tools").default([]).notNull(),
-    projectGrants: jsonb("project_grants")
-      .$type<Record<string, MCPProjectGrantRecord>>()
-      .default({})
-      .notNull(),
-    authorizedBy: uuid("authorized_by").references(() => authUser.id),
   },
   (t) => [
-    index("library_item_kind_scope_idx").on(t.kind, t.scope),
+    index("library_item_scope_idx").on(t.scope),
     index("library_item_project_idx").on(t.projectId),
     index("library_item_owner_idx").on(t.ownerId),
     check(

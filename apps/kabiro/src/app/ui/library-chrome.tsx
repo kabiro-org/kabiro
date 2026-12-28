@@ -24,7 +24,7 @@ const AUTHORITY_META = {
   personal: ["settingsOps.authorityPersonalLabel", "settingsOps.authorityPersonalDetail"],
 } as const;
 
-export const LIBRARY_GALLERY_CLASS = {
+const LIBRARY_GALLERY_CLASS = {
   skills: `skill-gallery ${GRID.skills}`,
   mcp: `skill-gallery mcp-gallery ${GRID.mcp}`,
 } as const;

@@ -50,7 +50,6 @@ async function materializeStarterIn(db: DbExecutor, id: string) {
     .insert(libraryItem)
     .values({
       id: starter.id,
-      kind: "skill",
       scope: "system",
       latestRevision: 1,
       currentContent: starter.content,
@@ -132,7 +131,7 @@ export function createSkillController(database: ReturnType<typeof createDatabase
       database.db.transaction(async (db) => {
         const input = skillLibrarySaveInput.parse(value);
         if (starterById.has(input.libraryId)) await materializeStarterIn(db, input.libraryId);
-        const item = await saveLibraryItemIn(db, "skill", {
+        const item = await saveLibraryItemIn(db, {
           libraryId: input.libraryId,
           scope: input.scope,
           projectId: input.projectId,
@@ -149,7 +148,7 @@ export function createSkillController(database: ReturnType<typeof createDatabase
         await materializeStarterIn(db, input.libraryId);
         const view = await viewSkillLibraryIn(db, userId, input.projectId, undefined, true);
         const entry = view.entries.find((item) => item.id === input.libraryId);
-        await chooseLibraryItemIn(db, "skill", {
+        await chooseLibraryItemIn(db, {
           ...input,
           userId,
           entry: entry
@@ -165,7 +164,7 @@ export function createSkillController(database: ReturnType<typeof createDatabase
     const rows = await (tx ?? database.db)
       .select(skillRevisionColumns)
       .from(libraryItem)
-      .where(and(eq(libraryItem.kind, "skill"), inArray(libraryItem.id, ids)));
+      .where(inArray(libraryItem.id, ids));
     const byId = new Map(rows.map((row) => [row.id, parseSkillRevisionRow(row)] as const));
     return ids.map((id) => {
       const rev = byId.get(id);

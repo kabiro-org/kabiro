@@ -33,16 +33,7 @@ import {
   feedbackUpdateInput,
   verificationResumeInput,
 } from "#domain/review";
-import {
-  mcpChoiceInput,
-  mcpConnectInput,
-  mcpGrantInput,
-  mcpReviewInput,
-  mcpSaveInput,
-  skillChoiceInput,
-  skillLibrarySaveInput,
-  skillRoleInput,
-} from "#domain/skills-and-mcp";
+import { skillChoiceInput, skillLibrarySaveInput, skillRoleInput } from "#domain/skills-and-mcp";
 import { executionPolicyCommand, usageMonth } from "#domain/usage";
 import {
   conversationObserveInput,
@@ -84,7 +75,6 @@ import {
   byTwo,
   noInput as empty,
   idAndInput as idWith,
-  optionalProjectInput as optProject,
   procedure as p,
   publicProcedure,
   streamProcedure as stream,
@@ -264,16 +254,7 @@ export const kabiroProcedures = {
     (k, a, d) => k.systemTopology.snapshot(a, d.projectId, d.options),
   ),
 
-  // MCP, Monitoring & Repository Mirrors
-  getMCPLibrary: p(optProject, (k, a, d) => k.mcp.library.view(a, d?.projectId)),
-  saveMCPDefinition: p(v(mcpSaveInput), (k, a, d) => k.mcp.library.save(d, a)),
-  saveMCPChoice: p(v(mcpChoiceInput), (k, a, d) => k.mcp.library.choose(d, a)),
-  connectMCP: byIdIn(mcpConnectInput, (k, a, i, x) => k.mcp.connect(i, a, x)),
-  reviewMCPAccess: byIdIn(mcpReviewInput, (k, a, i, x) => k.mcp.library.review(i, a, x.tools)),
-  grantMCPProject: byIdIn(mcpGrantInput, (k, a, i, x) =>
-    k.mcp.library.grant(i, x.projectId, a, x.enabled),
-  ),
-  disconnectMCP: byId((k, a, i) => k.mcp.library.disconnect(i, a)),
+  // Monitoring & Repository Mirrors
   getProjectMonitoring: byId((k, a, i) => k.monitoring.view(i, a)),
   saveProjectMonitoring: byIdIn(monitoringSave, (k, a, i, x) => k.monitoring.save(i, a, x)),
   disableProjectMonitoring: byTwo((k, a, pid, i) => k.monitoring.change(pid, i, a, "disable")),

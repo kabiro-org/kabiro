@@ -95,7 +95,6 @@ function createApiProtocol(app: KabiroApplication) {
       return (await app.attachmentRoutes(request, uid)) ?? new Response(null, { status: 404 });
     if (pathname === "/api/events/invalidation")
       return app.readInvalidationHub?.handleRoute(request, uid);
-    if (pathname === "/api/mcp/oauth/callback") return app.mcpOAuthCallback(request, uid);
     if (request.method === "GET" && pathname === "/api/runtime-access")
       return handleRuntimeAccess(app, session, url);
     if (pathname.startsWith("/api/workspaces/"))

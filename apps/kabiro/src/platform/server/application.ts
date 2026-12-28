@@ -53,11 +53,6 @@ import {
 } from "../../coding/workspace/source-controller";
 import { createWorkspaceSSHGateway } from "../../coding/workspace/ssh-gateway";
 import { createWorkspaceSubmission } from "../../coding/workspace/submission";
-import {
-  createMCPConnections,
-  createMCPOAuthCallback,
-  createMCPSecrets,
-} from "../../integrations/mcp/connections";
 import { createExternalKabiroMCP } from "../../integrations/mcp/external";
 import { createMonitoringController } from "../../integrations/monitoring/controller";
 import { createMonitoringRoutes } from "../../integrations/monitoring/routes";
@@ -177,7 +172,6 @@ async function createKabiroCore() {
   const modelOpts = { modelSettings, modelConnections, modelAllowedOrigins };
   const environmentSecrets = createOpenBaoEnvironmentSecrets();
   const environmentController = createEnvironmentController(database, environmentSecrets);
-  const mcpConnections = createMCPConnections(database, createMCPSecrets(), kabiroOrigin);
   const reviewMedia = createReviewMedia(database);
   const attachmentStore = createAttachmentStore(database);
   const visualReview = createVisualReviewController(database);
@@ -308,22 +302,16 @@ async function createKabiroCore() {
 
   const promptWorker = (cid: string, text: string, uid: string, cmd: string) =>
     agentController.prompt(cid, text, uid, cmd);
-  const projectAgentController = createProjectAgentController(
-    database,
-    knowledgeController,
-    mcpConnections,
-    {
-      ...modelOpts,
-      coordinator: { promptWorker, stopWorker: (cid) => agentController.stop(cid) },
-    },
-  );
+  const projectAgentController = createProjectAgentController(database, knowledgeController, {
+    ...modelOpts,
+    coordinator: { promptWorker, stopWorker: (cid) => agentController.stop(cid) },
+  });
   const monitoringController = createMonitoringController(database, kabiroOrigin);
 
   const systemTopologyController = createSystemTopologyController({
     database,
     forge: forgeClient,
     forgeOwner: owner,
-    mcpConnections,
   });
   const orchestratorTriggers = createOrchestratorTriggerRouter({
     database,
@@ -453,7 +441,6 @@ async function createKabiroCore() {
       readiness: setupReadiness,
     },
     skills: createSkillController(database),
-    mcp: mcpConnections,
     monitoring: monitoringController,
     review: {
       get: visualReview.get,
@@ -486,7 +473,6 @@ async function createKabiroCore() {
   return {
     kabiroAuth,
     environmentSecrets,
-    mcpOAuthCallback: createMCPOAuthCallback(mcpConnections),
     runtimeHub,
     runtimeBootstrapEndpoint: createRuntimeBootstrapEndpoint(
       database,
@@ -504,7 +490,7 @@ async function createKabiroCore() {
       createCandidateReviewController(database),
       createAttachmentTools(database, attachmentStore),
       createVerificationTools(database, forgeClient),
-      { database, connections: mcpConnections },
+      { database },
     ),
     runtimeAccess,
     workspaceSubmission,

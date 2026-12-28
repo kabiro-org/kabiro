@@ -207,20 +207,3 @@ export const conversationInvalidationEvents = (i: {
     i.changeId && ev(i.projectId, "review", i.changeId, i.audience),
     i.lifecycle && ev(i.projectId, "lifecycle"),
   ]);
-
-export function mcpSourceInvalidationEvents(i: {
-  readonly scope: "system" | "project" | "personal";
-  readonly projectId?: string | null;
-  readonly ownerId?: string | null;
-  readonly grantedProjectIds?: Iterable<string>;
-}): InvalidationEvent[] {
-  if (i.scope === "system") return [ev(SYSTEM_PROJECT_ID, "sources", SYSTEM_PROJECT_ID)];
-  if (i.scope === "project") return i.projectId ? [ev(i.projectId, "sources")] : [];
-  if (!i.ownerId) return [];
-  return [
-    ev(SYSTEM_PROJECT_ID, "sources", SYSTEM_PROJECT_ID, i.ownerId),
-    ...[...(i.grantedProjectIds ?? [])]
-      .filter(Boolean)
-      .flatMap((id) => [ev(id, "sources"), ev(id, "inputs")]),
-  ];
-}

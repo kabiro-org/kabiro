@@ -3,12 +3,10 @@ import {
   gitCommitSha,
   hasUnique,
   isPlainUrl,
-  jsonValueSchema,
   nonEmpty,
   posInt,
   resolveScopedChoice,
   trimmed,
-  trimmedOpt,
   utf8Bytes,
 } from "./schema-primitives";
 
@@ -124,39 +122,35 @@ export const canEditLibraryEntry = (
       : access.canManageProject;
 
 const choiceState = z.enum(["inherit", "enable", "disable"]);
-const librarySaveBase = {
+
+export const skillLibrarySaveInput = z.strictObject({
   libraryId: z.uuid(),
   scope: skillScopeInput,
   projectId: z.uuid().optional(),
-};
-const libraryChoiceBase = {
+  content: skillContentInput,
+});
+export const skillChoiceInput = z.strictObject({
   libraryId: z.uuid(),
   scope: skillScopeInput,
   projectId: z.uuid().optional(),
   role: skillRoleInput,
   state: choiceState,
-};
-
-export const skillLibrarySaveInput = z.strictObject({
-  ...librarySaveBase,
-  content: skillContentInput,
 });
-export const skillChoiceInput = z.strictObject(libraryChoiceBase);
 
-type LibraryEntryBase = {
-  id: string;
-  scope: SkillScope;
-  ownerId: string | null;
-  projectId: string | null;
-  editable: boolean;
-};
 export type LibraryChoice = {
   libraryId: string;
   scope: SkillScope;
   role: SkillRole;
   state: z.infer<typeof choiceState>;
 };
-export type SkillLibraryEntry = LibraryEntryBase & { current: SkillRevision };
+export type SkillLibraryEntry = {
+  id: string;
+  scope: SkillScope;
+  ownerId: string | null;
+  projectId: string | null;
+  editable: boolean;
+  current: SkillRevision;
+};
 export type SkillLibraryView = LibraryCapabilities & {
   entries: SkillLibraryEntry[];
   choices: LibraryChoice[];
@@ -179,158 +173,3 @@ export function librarySkillAssignments(
   if (assignments.length > 16) throw new Error("At most 16 skills can be enabled per role");
   return assignments;
 }
-
-export function publicMCPAddress(value: string): boolean {
-  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(value);
-  if (v4) {
-    const [a = 0, b = 0, c = 0, d = 0] = v4.slice(1).map(Number);
-    if (a > 255 || b > 255 || c > 255 || d > 255) return false;
-    return !(
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      a >= 224 ||
-      (a === 100 && b >= 64 && b <= 127) ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && (b === 0 || b === 168 || (b === 88 && c === 99))) ||
-      (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
-      (a === 203 && b === 0 && c === 113)
-    );
-  }
-  if (!value.includes(":")) return false;
-  let ip: string;
-  try {
-    ip = new URL(`https://[${value}]/`).hostname.slice(1, -1);
-  } catch {
-    return false;
-  }
-  const [s0 = "", s1 = "0"] = ip.split(":");
-  const [first, second] = [Number.parseInt(s0, 16), Number.parseInt(s1, 16)];
-  return (
-    s0.length === 4 &&
-    first >= 0x2000 &&
-    first <= 0x3fff &&
-    first !== 0x2002 &&
-    first !== 0x3fff &&
-    !(first === 0x2001 && (second < 0x200 || second === 0x0db8))
-  );
-}
-
-function publicMCPHost(value: string) {
-  const url = new URL(value);
-  if (url.port) return false;
-  const host = url.hostname.replace(/^\[|\]$/g, "").replace(/\.+$/, "");
-  if (!host) return false;
-  return /^[\d.]+$/.test(host) || host.includes(":")
-    ? publicMCPAddress(host)
-    : host.includes(".") && !/\.(localhost|local|localdomain|internal|home\.arpa)$/i.test(host);
-}
-
-export const mcpEndpoint = z
-  .url()
-  .max(2048)
-  .refine((value) => {
-    const u = new URL(value);
-    return (
-      u.protocol === "https:" &&
-      !u.username &&
-      !u.password &&
-      !u.hash &&
-      ![...u.searchParams.keys()].some((k) =>
-        /token|secret|password|api.?key|authorization/i.test(k),
-      )
-    );
-  }, "Use an HTTPS endpoint without credentials, secret query parameters or a fragment");
-
-export const mcpDefinition = z.strictObject({
-  name: trimmed(100),
-  description: trimmedOpt(2000),
-  endpoint: mcpEndpoint,
-  provider: z.enum(["custom", "sentry", "datadog"]),
-  authentication: z.enum(["oauth", "bearer", "none"]),
-  roles: z
-    .array(skillRoleInput)
-    .min(1)
-    .max(2)
-    .refine((r) => hasUnique(r)),
-});
-
-export const mcpTool = z.strictObject({
-  name: nonEmpty(128).regex(/^[a-zA-Z0-9_.-]+$/),
-  description: z.string().max(8000),
-  inputSchema: z.object({ type: z.literal("object") }).catchall(jsonValueSchema),
-  readOnlyHint: z.boolean(),
-});
-
-const mcpRevision = z.object({
-  id: z.uuid(),
-  revision: posInt,
-  content: mcpDefinition,
-});
-export const mcpSaveContent = mcpDefinition.refine((d) => publicMCPHost(d.endpoint), {
-  path: ["endpoint"],
-  message: "Use a public HTTPS endpoint on port 443, not a local or private network address",
-});
-export const mcpSaveInput = z.strictObject({ ...librarySaveBase, content: mcpSaveContent });
-export const mcpChoiceInput = z.strictObject({ ...libraryChoiceBase });
-
-export type MCPChoice = Omit<z.infer<typeof mcpChoiceInput>, "projectId">;
-export type MCPLibraryEntry = LibraryEntryBase & {
-  current: z.infer<typeof mcpRevision>;
-  connection: {
-    id: string;
-    state: "authorizing" | "ready" | "reconnect" | "revoked";
-    tools: z.infer<typeof mcpTool>[];
-    allowedTools: string[];
-    projectGrants: string[];
-    editable: boolean;
-  } | null;
-};
-export type MCPLibraryView = LibraryCapabilities & {
-  entries: MCPLibraryEntry[];
-  choices: MCPChoice[];
-};
-
-export const mcpConnectInput = z.strictObject({
-  token: trimmed(16000)
-    .refine((v) => !/[\r\n]/.test(v))
-    .optional(),
-});
-export const mcpReviewInput = z.strictObject({
-  tools: z.array(nonEmpty(128)).min(1).max(256),
-});
-export const mcpGrantInput = z.strictObject({
-  projectId: z.uuid(),
-  enabled: z.boolean(),
-});
-
-export type MCPDefinition = z.infer<typeof mcpDefinition>;
-export type MCPTool = z.infer<typeof mcpTool>;
-export type MCPRole = SkillRole;
-export type MCPAssignment = {
-  connectionId: string;
-  name: string;
-  tools: MCPTool[];
-};
-
-export const recommendedMCPs: MCPDefinition[] = [
-  {
-    name: "Sentry",
-    description:
-      "Read error details and stacktraces. Use an endpoint scoped to your Sentry project.",
-    endpoint: "https://mcp.sentry.dev/mcp",
-    provider: "sentry",
-    authentication: "oauth",
-    roles: ["planning", "build"],
-  },
-  {
-    name: "Datadog",
-    description:
-      "Investigate errors, logs and traces. Choose your Datadog region and a read-only account.",
-    endpoint: "https://mcp.datadoghq.com/v1/mcp",
-    provider: "datadog",
-    authentication: "oauth",
-    roles: ["planning", "build"],
-  },
-];

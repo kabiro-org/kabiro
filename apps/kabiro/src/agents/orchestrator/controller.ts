@@ -12,7 +12,6 @@ import {
   type ResponseLocale,
   type TurnObservation,
 } from "#domain/conversation";
-import type { createMCPConnections } from "../../integrations/mcp/api";
 import {
   canDevelopIn,
   projectAuthorityIn,
@@ -203,7 +202,6 @@ function waitForTurn(done: Promise<void>, signal: AbortSignal) {
 export function createProjectAgentController(
   database: ProjectAgentDatabase,
   knowledge?: ProjectKnowledgeTools,
-  mcp?: ReturnType<typeof createMCPConnections>,
   deps?: {
     modelSettings?: ReturnType<typeof createModelSettingsController>;
     modelConnections?: ReturnType<typeof createModelConnections>;
@@ -228,7 +226,6 @@ export function createProjectAgentController(
     skills,
     isClosed: () => closed,
     ...(knowledge && { knowledge }),
-    ...(mcp && { mcp }),
     ...(deps?.coordinator && { coordinator: deps.coordinator }),
   };
 

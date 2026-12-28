@@ -109,29 +109,4 @@ test("skills library scoping, validation, starters, native manifest, MCPs, and c
   expect(() => N.invokedSkills("/requirements-interview", [rv, { ...rv, id: uid() }])).toThrow(
     "multiple",
   );
-
-  const rec0 = S.recommendedMCPs[0];
-  for (const d of S.recommendedMCPs)
-    expect([ok(S.mcpDefinition, d), ok(S.mcpSaveContent, d)]).toEqual([true, true]);
-  for (const endpoint of "http://e.com/m file:///tmp/m https://u:s@e.com/m https://e.com/m?access_token=s https://e.com/m#s".split(
-    " ",
-  ))
-    expect(ok(S.mcpDefinition, { ...rec0, endpoint })).toBe(false);
-  for (const endpoint of "https://localhost/m https://t.localhost/m https://p.local/m https://w.internal/m https://127.0.0.1/m https://10.0.0.5/m https://[::1]/m https://[200::1]/ https://e.com:8443/m".split(
-    " ",
-  ))
-    expect(S.mcpSaveContent.safeParse({ ...rec0, endpoint }).error?.issues[0]?.message).toContain(
-      "public HTTPS endpoint",
-    );
-  for (const endpoint of [
-    "https://mcp.example.com/mcp",
-    "https://1.1.1.1/mcp",
-    "https://[2606:4700:4700::1111]/mcp",
-  ])
-    expect(ok(S.mcpSaveContent, { ...rec0, endpoint })).toBe(true);
-  expect([
-    S.publicMCPAddress("8.8.8.8"),
-    S.publicMCPAddress("999.1.1.1"),
-    S.publicMCPAddress("e.com"),
-  ]).toEqual([true, false, false]);
 });

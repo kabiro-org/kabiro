@@ -13,7 +13,6 @@ type Category =
   | "people"
   | "models"
   | "skills"
-  | "mcp"
   | "limits"
   | "security"
   | "repositories";
@@ -25,7 +24,6 @@ const PANELS = {
   ),
   models: definePanel(async () => (await import("../../agents/models/settings")).ModelSettings),
   skills: definePanel(async () => (await import("../../agents/skills/library")).SkillLibrary),
-  mcp: definePanel(async () => (await import("../../integrations/mcp/library")).MCPLibrary),
   monitoring: definePanel(
     async () => (await import("../../integrations/monitoring/settings")).MonitoringSettings,
   ),
@@ -38,12 +36,11 @@ const PANELS = {
   ),
   people: definePanel(async () => (await import("../../platform/access/settings")).AccessSettings),
 };
-const HOST_PANELS = new Set<Category>(["models", "skills", "mcp", "monitoring"]);
+const HOST_PANELS = new Set<Category>(["models", "skills", "monitoring"]);
 const STATIC_LABELS: Partial<Record<Category, TranslationKey>> = {
   repositories: "common.repositoryMirrors",
   models: "settingsCore.navModels",
   skills: "common.skills",
-  mcp: "common.mcpConnections",
   monitoring: "common.inputsAndPublishing",
   environment: "settingsCore.navEnvironments",
 };
@@ -91,7 +88,7 @@ export function SettingsWorkspace(p: {
   );
   const category = () => selection().category;
   const navSelection = () => latest(selection);
-  const isLibrary = () => category() === "skills" || category() === "mcp";
+  const isLibrary = () => category() === "skills";
 
   const label = (value: Category, scope: Scope = selection().scope) =>
     t(
@@ -147,16 +144,6 @@ export function SettingsWorkspace(p: {
       case "skills":
         return (
           <PANELS.skills
-            navigation={navTitle()}
-            projectId={project()?.id}
-            projectName={project()?.name}
-            canManageHint={canManage()}
-            active
-          />
-        );
-      case "mcp":
-        return (
-          <PANELS.mcp
             navigation={navTitle()}
             projectId={project()?.id}
             projectName={project()?.name}
@@ -224,7 +211,6 @@ export function SettingsWorkspace(p: {
         label: t("settingsCore.navGroupAiAgents"),
         categories: [
           ...(canSeeModels() ? ["models"] : []),
-          "mcp",
           "skills",
           ...(proj || sysMgr() ? ["limits"] : []),
         ] as Category[],
@@ -250,7 +236,7 @@ export function SettingsWorkspace(p: {
 
   const scopeCaption = () => {
     const cur = selection();
-    return ["skills", "mcp", "models", "limits"].includes(cur.category)
+    return ["skills", "models", "limits"].includes(cur.category)
       ? ""
       : cur.scope === "system"
         ? t("settingsCore.navGroupAdministration")

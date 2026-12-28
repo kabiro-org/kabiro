@@ -9,11 +9,7 @@ import {
 } from "#domain/agent-execution";
 import { attachmentToolCallInput, attachmentURL } from "#domain/conversation";
 import { candidateReviewCallInput } from "#domain/review";
-import {
-  compileSourceToolSchema,
-  type createMCPConnections,
-  mcpSourceTools,
-} from "../../integrations/mcp/api";
+import { compileSourceToolSchema } from "../../integrations/mcp/api";
 import type { createAttachmentTools } from "../../planning/attachments/api";
 import { json } from "../../platform/server/http";
 import { createScopedMcpHandler } from "../../platform/server/mcp-http";
@@ -103,7 +99,6 @@ export function createBuildBrowserEndpoint(
   verification?: ReturnType<typeof createVerificationTools>,
   sources?: {
     database: ReturnType<typeof createDatabase>;
-    connections: ReturnType<typeof createMCPConnections>;
   },
 ) {
   const handleMcp = createScopedMcpHandler<readonly ToolDef[]>(
@@ -145,36 +140,23 @@ export function createBuildBrowserEndpoint(
     const turnID = authorized.session.turnID;
     const run = activeRuns.get(turnID);
     const authorize = async () => request.signal.throwIfAborted();
-    const [reviewTools, verificationTools, externalTools] = await Promise.all([
+    const [reviewTools, verificationTools] = await Promise.all([
       review?.tools(turnID) ?? [],
       verification?.tools(turnID) ?? [],
-      sources && run && (run.kind === "build" || run.kind === "repair")
-        ? mcpSourceTools(
-            sources.connections,
-            run.projectId,
-            run.userId,
-            "build",
-            authorize,
-            request.signal,
-          )
-        : [],
     ]);
     const sourceTools =
       sources && run && (run.kind === "build" || run.kind === "repair")
-        ? [
-            ...projectResearchTools(sources.database, {
-              projectID: run.projectId,
-              userID: run.userId,
-              authorize,
-              signal: request.signal,
-              ...(attachments && {
-                discoveredAttachments: async (ids) => {
-                  await attachments.discover(turnID, ids.map(attachmentURL).join("\n"));
-                },
-              }),
+        ? projectResearchTools(sources.database, {
+            projectID: run.projectId,
+            userID: run.userId,
+            authorize,
+            signal: request.signal,
+            ...(attachments && {
+              discoveredAttachments: async (ids) => {
+                await attachments.discover(turnID, ids.map(attachmentURL).join("\n"));
+              },
             }),
-            ...externalTools,
-          ]
+          })
         : [];
 
     return handleMcp(request, [

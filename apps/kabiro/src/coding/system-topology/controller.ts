@@ -10,7 +10,6 @@ import {
 } from "#domain/system-topology";
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
-import type { createMCPConnections } from "../../integrations/mcp/api";
 import { projectAccessIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 
@@ -18,9 +17,8 @@ export function createSystemTopologyController(deps: {
   database: ReturnType<typeof createDatabase>;
   forge?: ReturnType<typeof createForgejoClient> | undefined;
   forgeOwner?: string | undefined;
-  mcpConnections?: ReturnType<typeof createMCPConnections> | undefined;
 }) {
-  const { database, forge, forgeOwner, mcpConnections } = deps;
+  const { database, forge, forgeOwner } = deps;
 
   async function readRepo(repositoryUrl: string | undefined) {
     if (!forge || !repositoryUrl)
@@ -62,7 +60,7 @@ export function createSystemTopologyController(deps: {
         .limit(1);
 
       const includeRepo = options?.includeRepo ?? true;
-      const [scan, incidents, releases, mcps] = await Promise.all([
+      const [scan, incidents, releases] = await Promise.all([
         includeRepo
           ? readRepo(projRow?.repositoryUrl)
           : Promise.resolve({ repoPaths: [] as string[], systemJson: undefined }),
@@ -92,25 +90,6 @@ export function createSystemTopologyController(deps: {
           )
           .orderBy(desc(projectRelease.publishedAt))
           .limit(12),
-        includeRepo && mcpConnections
-          ? mcpConnections.library
-              .view(userID, projectID)
-              .then((v) =>
-                v.entries.flatMap((e) =>
-                  e.connection
-                    ? [
-                        {
-                          id: e.id,
-                          name: e.current.content.name,
-                          description: e.current.content.description,
-                          connected: e.connection.state === "ready",
-                        },
-                      ]
-                    : [],
-                ),
-              )
-              .catch(() => [])
-          : Promise.resolve([]),
       ]);
 
       const rawOtel = (projRow?.otelTopology ?? {}) as {
@@ -138,7 +117,7 @@ export function createSystemTopologyController(deps: {
         observedServices: Array.isArray(rawOtel.services) ? rawOtel.services : [],
         observedEdges: Array.isArray(rawOtel.edges) ? rawOtel.edges : [],
         incidents,
-        mcps,
+        mcps: [],
       });
     },
   };

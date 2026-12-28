@@ -8,7 +8,6 @@ import {
   type ResponseLocale,
   responseLocaleInput,
 } from "#domain/conversation";
-import { mcpSourceTools } from "../../integrations/mcp/api";
 import { createAttachmentTools } from "../../planning/attachments/api";
 import type { codeReadInput } from "../../planning/knowledge/contracts";
 import { canDevelopIn } from "../../platform/access/authority";
@@ -76,17 +75,6 @@ async function assembleTurnTools(ctx: {
   const authorize = async () => signal.throwIfAborted();
   const attachmentTools = createAttachmentTools(database);
   const canInspectStudio = !requirementsInterview && canDevelop;
-  const mcpTools =
-    deps.mcp && !requirementsInterview
-      ? await mcpSourceTools(
-          deps.mcp,
-          command.projectId,
-          command.createdBy,
-          "planning",
-          authorize,
-          signal,
-        )
-      : [];
   const kabiroTools = requirementsInterview
     ? {}
     : createKabiroTools({
@@ -120,7 +108,7 @@ async function assembleTurnTools(ctx: {
         state.observedSources.add(`attachment:${call.arguments.id}`);
       return result;
     },
-    mcpTools,
+    mcpTools: [],
     research: {
       search: (query: string, source?: "knowledge" | "ticket" | "epic") =>
         searchResearch(database, command.projectId, command.createdBy, query, source),

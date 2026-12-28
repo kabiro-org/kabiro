@@ -186,18 +186,11 @@ CREATE TABLE "kabiro"."library_choice" (
 
 CREATE TABLE "kabiro"."library_item" (
 	"id" uuid PRIMARY KEY,
-	"kind" text NOT NULL,
 	"scope" text NOT NULL,
 	"owner_id" uuid,
 	"project_id" uuid,
 	"latest_revision" bigint DEFAULT 0 NOT NULL,
 	"current_content" jsonb,
-	"connection_state" text,
-	"secret_key" text,
-	"tools" jsonb DEFAULT '[]' NOT NULL,
-	"allowed_tools" jsonb DEFAULT '[]' NOT NULL,
-	"project_grants" jsonb DEFAULT '{}' NOT NULL,
-	"authorized_by" uuid,
 	CONSTRAINT "library_item_scope_check" CHECK ((("scope" = 'personal'::text) AND ("owner_id" IS NOT NULL) AND ("project_id" IS NULL)) OR (("scope" = 'project'::text) AND ("owner_id" IS NULL) AND ("project_id" IS NOT NULL)) OR (("scope" = 'system'::text) AND ("owner_id" IS NULL) AND ("project_id" IS NULL)))
 );
 
@@ -538,7 +531,7 @@ CREATE INDEX "inbox_item_ticket_idx" ON "kabiro"."inbox_item" ("ticket_id");
 CREATE INDEX "knowledge_page_parent_order" ON "kabiro"."knowledge_page" ("project_id","parent_id","sort_order","id");
 CREATE INDEX "knowledge_research_idx" ON "kabiro"."knowledge_page" USING gin (research_vector(title, current_body) tsvector_ops);
 CREATE INDEX "library_choice_project_idx" ON "kabiro"."library_choice" ("project_id") WHERE "project_id" IS NOT NULL;
-CREATE INDEX "library_item_kind_scope_idx" ON "kabiro"."library_item" ("kind","scope");
+CREATE INDEX "library_item_scope_idx" ON "kabiro"."library_item" ("scope");
 CREATE INDEX "library_item_project_idx" ON "kabiro"."library_item" ("project_id");
 CREATE INDEX "library_item_owner_idx" ON "kabiro"."library_item" ("owner_id");
 CREATE INDEX "monitoring_hook_project_idx" ON "kabiro"."monitoring_hook" ("project_id");
@@ -595,7 +588,6 @@ ALTER TABLE "kabiro"."library_choice" ADD CONSTRAINT "library_choice_user_id_use
 ALTER TABLE "kabiro"."library_choice" ADD CONSTRAINT "library_choice_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."library_item" ADD CONSTRAINT "library_item_owner_id_user_id_fkey" FOREIGN KEY ("owner_id") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."library_item" ADD CONSTRAINT "library_item_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id");
-ALTER TABLE "kabiro"."library_item" ADD CONSTRAINT "library_item_authorized_by_user_id_fkey" FOREIGN KEY ("authorized_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."model_connection" ADD CONSTRAINT "model_connection_updated_by_user_id_fkey" FOREIGN KEY ("updated_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."model_preference" ADD CONSTRAINT "model_preference_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."model_preference" ADD CONSTRAINT "model_preference_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE CASCADE;
