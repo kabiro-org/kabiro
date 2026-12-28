@@ -116,15 +116,11 @@ export function createForgejoReleases(
         }));
       await adminRes(`teams/${team.id}/members/${segment(username)}`, "PUT");
     },
-    gitGrant: async (repo: ForgeRepository, username: string) =>
-      void (await adminRes(repositoryPath(repo, `/collaborators/${segment(username)}`), "PUT", {
-        permission: "read",
-      })),
     issueToken: (
-      repo: ForgeRepository,
+      _repo: ForgeRepository,
       username: string,
       password: string,
-      scope: "git" | "packages" | "publish",
+      scope: "publish",
       name: string,
     ) =>
       http.json<{ id: number; sha1: string }>(`users/${segment(username)}/tokens`, {
@@ -133,7 +129,6 @@ export function createForgejoReleases(
         body: {
           name,
           scopes: [SCOPES[scope]],
-          ...(scope === "git" ? { repositories: [repo] } : {}),
         },
       }),
     async revokeMachine(repo: ForgeRepository, owner: string, username: string) {

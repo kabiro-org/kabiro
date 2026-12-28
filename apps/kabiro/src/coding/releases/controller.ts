@@ -20,7 +20,6 @@ import {
   workspace as W,
 } from "#db/schema";
 import {
-  externalAccessInput,
   publishRelease,
   type ReleaseArtifact,
   type ReleaseSettingsView,
@@ -133,19 +132,12 @@ export function createReleaseController(options: ReleaseControllerOptions) {
     if (!row) throw new CommandError("not-found", "Project not found");
     return { ...row, repository: repoOf(row.repositoryURL) };
   };
-  const authorize = async (exec: DbExecutor, userID: string, projectID: string, manage = false) => {
+  const authorize = async (exec: DbExecutor, userID: string, projectID: string) => {
     const caps = await projectAccessIn(exec, userID, projectID);
-    if (manage && !caps.manage)
-      throw new CommandError("forbidden", "Project Manager access required");
     if (!caps.develop) throw new CommandError("forbidden", "Developer access required");
   };
   const lock = <T>(id: string, fn: (exec: DbExecutor) => Promise<T>) =>
     locks.run(`release:${id}`, () => fn(db));
-  const manage = <T>(userID: string, projectID: string, fn: () => Promise<T>) =>
-    locks.run(projectID, async () => {
-      await authorize(db, userID, projectID, true);
-      return fn();
-    });
   const txConflict = (msg: string, fn: (tx: DbExecutor) => Promise<void>) =>
     db.transaction(fn).catch((cause) => {
       if (isUniqueViolation(cause)) throw new CommandError("conflict", msg);
@@ -194,7 +186,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
     repo: ForgeRepository;
     grantID: string;
     name: string;
-    scope: "git" | "packages" | "publish";
+    scope: "publish";
     username: string;
     secretKey: string;
     releaseId: string | null;
@@ -211,8 +203,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
         const password = existing?.password ?? crypto.randomUUID() + crypto.randomUUID();
         const username = existing?.username ?? m.username;
         await publication.ensureMachine(username, password);
-        if (m.scope === "git") await publication.gitGrant(m.repo, username);
-        else await publication.packageGrant(owner, username, m.scope === "publish");
+        await publication.packageGrant(owner, username, true);
         const { sha1: token } = await publication.issueToken(
           m.repo,
           username,
@@ -251,37 +242,6 @@ export function createReleaseController(options: ReleaseControllerOptions) {
       throw cause;
     }
   }
-
-  async function createGrant(
-    projectID: string,
-    cmd: z.output<typeof externalAccessInput>,
-    replacesID?: string,
-  ) {
-    if (!hasAccess()) throw new CommandError("unavailable", "Machine access is unavailable");
-    const grantID = crypto.randomUUID();
-    const created = await provisionGrant({
-      projectID,
-      repo: (await project(projectID)).repository,
-      grantID,
-      name: cmd.name,
-      scope: cmd.scope,
-      username: machineUser(grantID),
-      secretKey: `release-access/${projectID}/${grantID}`,
-      releaseId: null,
-    });
-    if (replacesID) await revokeGrant(projectID, replacesID);
-    return created;
-  }
-
-  const requireExternal = async (projectID: string, id: string) => {
-    const [g] = await db
-      .select({ id: G.id, name: G.name, scope: G.scope })
-      .from(G)
-      .where(and(eq(G.projectId, projectID), eq(G.id, id), ne(G.scope, "publish")))
-      .limit(1);
-    if (!g) throw new CommandError("not-found", "Machine access not found");
-    return g;
-  };
 
   async function cleanup(row: ReleaseRow) {
     const rows = await db
@@ -462,8 +422,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
   return {
     async view(userID: string, projectID: string): Promise<ReleaseSettingsView> {
       const access = await projectAccessIn(db, userID, projectID);
-      const canManageAccess = access.develop && access.manage;
-      const [ctx, sha, releases, grantRows, [last]] = await Promise.all([
+      const [ctx, sha, releases, [last]] = await Promise.all([
         project(projectID),
         candidate(projectID),
         db
@@ -472,19 +431,6 @@ export function createReleaseController(options: ReleaseControllerOptions) {
           .where(eq(R.projectId, projectID))
           .orderBy(desc(R.createdAt))
           .limit(25),
-        canManageAccess
-          ? db
-              .select({
-                id: G.id,
-                name: G.name,
-                scope: G.scope,
-                createdAt: G.createdAt,
-                username: G.username,
-              })
-              .from(G)
-              .where(and(eq(G.projectId, projectID), ne(G.scope, "publish")))
-              .orderBy(desc(G.createdAt), desc(G.id))
-          : Promise.resolve([]),
         db
           .select({ version: R.version })
           .from(R)
@@ -507,7 +453,6 @@ export function createReleaseController(options: ReleaseControllerOptions) {
       const [lastVersion, origin] = [last?.version ?? null, new URL(options.publicURL).origin];
       return {
         canPublish: access.develop,
-        canManageAccess,
         configured: hasAccess(),
         candidateSHA: sha,
         lastVersion,
@@ -530,11 +475,6 @@ export function createReleaseController(options: ReleaseControllerOptions) {
           releaseURL: r.releaseUrl,
           failure: r.failure,
           artifacts: z.array(releaseArtifact).parse(r.artifacts),
-        })),
-        access: grantRows.map((g) => ({
-          ...g,
-          scope: g.scope as "git" | "packages",
-          createdAt: g.createdAt.toISOString(),
         })),
       };
     },
@@ -595,29 +535,6 @@ export function createReleaseController(options: ReleaseControllerOptions) {
           row,
           "Publication ended by a human. Previously published content has not been rolled back.",
         );
-      }),
-    createAccess: (
-      userID: string,
-      projectID: string,
-      input: z.input<typeof externalAccessInput>,
-      replacesID?: string,
-    ) =>
-      manage(userID, projectID, () =>
-        createGrant(projectID, externalAccessInput.parse(input), replacesID),
-      ),
-    rotateAccess: (userID: string, projectID: string, id: string) =>
-      manage(userID, projectID, async () => {
-        const prev = await requireExternal(projectID, id);
-        return createGrant(
-          projectID,
-          externalAccessInput.parse({ name: prev.name, scope: prev.scope as "git" | "packages" }),
-          id,
-        );
-      }),
-    revokeAccess: (userID: string, projectID: string, id: string) =>
-      manage(userID, projectID, async () => {
-        await requireExternal(projectID, id);
-        await revokeGrant(projectID, id);
       }),
     async credentials(request: Request, attemptID: string) {
       const supplied = request.headers.get("authorization")?.replace(/^Bearer /, "") ?? null;

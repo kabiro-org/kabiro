@@ -165,14 +165,9 @@ export const releaseArtifact = z.strictObject({
   filename: fileName.optional(),
 });
 export type ReleaseArtifact = z.output<typeof releaseArtifact>;
-export const externalAccessInput = z.strictObject({
-  name: trimmed(100),
-  scope: z.enum(["git", "packages"]),
-});
 
 export type ReleaseSettingsView = {
   canPublish: boolean;
-  canManageAccess: boolean;
   configured: boolean;
   candidateSHA: string | null;
   lastVersion: string | null;
@@ -195,13 +190,6 @@ export type ReleaseSettingsView = {
     releaseURL: string | null;
     failure: string | null;
     artifacts: ReleaseArtifact[];
-  }>;
-  access: Array<{
-    id: string;
-    name: string;
-    scope: "git" | "packages";
-    createdAt: string;
-    username: string;
   }>;
 };
 

@@ -5,7 +5,6 @@ import { createAsyncRead } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
 import { CopyButton, Feedback } from "../../app/ui/feedback";
 import { Input, Textarea } from "../../app/ui/input";
-import { ChoiceSelect } from "../../app/ui/select";
 import { SettingsCard, SettingsCardSkeleton } from "../../app/ui/settings-controls";
 import { rpc } from "../../platform/rpc/client";
 import { createChangeEffect } from "../../shared/change-effect";
@@ -14,7 +13,6 @@ import { createSettingsAction } from "../../shared/settings-action";
 
 type Release = ReleaseSettingsView["releases"][number];
 type Confirm = { title: string; label: string; run(): void };
-type Cred = { username: string; token: string | null };
 type AskFn = (title: string, label: string, fn: () => Promise<string | undefined>) => void;
 
 const [NOTE, ERR] = ["m-0 max-w-[72ch] text-ink-muted", "m-0 max-w-[72ch] text-danger"];
@@ -144,150 +142,18 @@ function ReleaseRow(p: {
   );
 }
 
-function AccessSection(p: {
-  data: ReleaseSettingsView;
-  projectID: string;
-  active: boolean;
-  open: boolean;
-  busy: boolean;
-  onToggle: () => void;
-  run: (fn: () => Promise<string | undefined>) => void;
-  ask: AskFn;
-  onCred: (c: Cred) => void;
-}) {
-  const [name, setName] = createSignal("");
-  const [scope, setScope] = createSignal<"git" | "packages">("git");
-  return (
-    <SettingsCard
-      title={t("settingsOps.releaseExternalAccessTitle")}
-      description={t("settingsOps.releaseExternalAccessDesc")}
-      actions={
-        <Btn
-          off={p.busy || !p.data.configured}
-          label={t(p.open ? "common.cancel" : "settingsOps.releaseAddReadAccessBtn")}
-          onClick={p.onToggle}
-        />
-      }
-    >
-      <CopyRow value={p.data.repositoryURL} />
-      <CopyRow value={`${p.data.registryURL}/${p.data.packageOwner}`} />
-      {!p.data.configured && (
-        <p class={NOTE}>{t("settingsOps.releaseMachineAccessUnconfigured")}</p>
-      )}
-      {p.active && p.open && (
-        <form
-          class="flex flex-wrap items-end gap-2 rounded-sm border border-line-subtle bg-subpane p-3"
-          onSubmit={(e) => {
-            e.preventDefault();
-            const input = { name: name(), scope: scope() };
-            p.run(async () => {
-              p.onCred(await rpc.createReleaseAccess({ id: p.projectID, input }));
-              setName("");
-              p.onToggle();
-              return undefined;
-            });
-          }}
-        >
-          <Input
-            class="min-w-40 flex-1"
-            value={name()}
-            onValueChange={setName}
-            maxlength={100}
-            required
-            disabled={p.busy}
-            placeholder={t("settingsOps.releaseAccessNamePlaceholder")}
-          />
-          <ChoiceSelect
-            aria-label={t("settingsOps.releaseReadScopeLabel")}
-            value={scope()}
-            options={[
-              { value: "git", label: t("settingsOps.releaseScopeOptionGit") },
-              { value: "packages", label: t("settingsOps.releaseScopeOptionPackages") },
-            ]}
-            onChange={(v) => setScope(v as "git" | "packages")}
-          />
-          <Btn
-            submit
-            v="primary"
-            off={p.busy || !p.data.configured || !name().trim()}
-            label={t("settingsOps.releaseCreateAccessTitle")}
-          />
-        </form>
-      )}
-      <Show
-        when={p.data.access.length}
-        fallback={<p class={NOTE}>{t("settingsOps.releaseNoExternalAccess")}</p>}
-      >
-        <ul class="m-0 grid list-none p-0">
-          <For each={p.data.access} keyed={(g) => g.id}>
-            {(g) => (
-              <li class="flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle py-2.5">
-                <span>
-                  <strong>{g().name}</strong> ·{" "}
-                  <span class="text-ink-muted">
-                    {t(
-                      g().scope === "git"
-                        ? "settingsOps.releaseScopeGit"
-                        : "settingsOps.releaseScopePackages",
-                    )}
-                  </span>
-                </span>
-                <div class="flex gap-2">
-                  <Btn
-                    off={p.busy}
-                    label={t("settingsOps.releaseRotateBtn")}
-                    onClick={() =>
-                      p.ask(
-                        t("settingsOps.releaseRotateConfirmTitle", { name: g().name }),
-                        t("settingsOps.releaseConfirmRotationBtn"),
-                        async () => {
-                          p.onCred(
-                            await rpc.rotateReleaseAccess({ projectId: p.projectID, id: g().id }),
-                          );
-                          return undefined;
-                        },
-                      )
-                    }
-                  />
-                  <Btn
-                    v="danger"
-                    off={p.busy}
-                    label={t("settingsOps.releaseRevokeBtn")}
-                    onClick={() =>
-                      p.ask(
-                        t("settingsOps.releaseRevokeConfirmTitle", { name: g().name }),
-                        t("settingsOps.releaseConfirmRevocationBtn"),
-                        () =>
-                          rpc
-                            .revokeReleaseAccess({ projectId: p.projectID, id: g().id })
-                            .then(() => undefined),
-                      )
-                    }
-                  />
-                </div>
-              </li>
-            )}
-          </For>
-        </ul>
-      </Show>
-    </SettingsCard>
-  );
-}
-
 export function ReleaseSettings(props: { projectID: string; active: boolean }) {
   const scope = () => `${props.projectID}:${props.active}`;
   const [version, setVersion] = createSignal("");
   const [notes, setNotes] = createSignal("");
-  const [openForm, setOpenForm] = createSignal<"publish" | "access" | null>(null);
+  const [openForm, setOpenForm] = createSignal<"publish" | null>(null);
   const [expandedID, setExpandedID] = createSignal<string | undefined>();
   const [confirm, setConfirm] = createSignal<Confirm | undefined>();
-  const [cred, setCred] = createSignal<Cred | undefined>();
 
   createChangeEffect(
     scope,
     () => {
       setConfirm(undefined);
-      setCred(undefined);
       setVersion("");
       setNotes("");
       setOpenForm(null);
@@ -391,28 +257,6 @@ export function ReleaseSettings(props: { projectID: string; active: boolean }) {
                 onClick={() => spec().run()}
               />
             </div>
-          </section>
-        )}
-      </Show>
-      <Show when={cred()}>
-        {(c) => (
-          <section
-            class={`${PANEL} border-line-accent`}
-            aria-label={t("settingsOps.releaseSaveCredentialTitle")}
-          >
-            <div class="flex items-center justify-between gap-3">
-              <strong>{t("settingsOps.releaseSaveCredentialTitle")}</strong>
-              <Btn
-                label={t("settingsOps.releaseDismissCredentialBtn")}
-                onClick={() => setCred(undefined)}
-              />
-            </div>
-            <CopyRow value={c().username} />
-            {c().token ? (
-              <CopyRow value={c().token as string} />
-            ) : (
-              <p class={NOTE}>{t("settingsOps.releaseTokenUnavailable")}</p>
-            )}
           </section>
         )}
       </Show>
@@ -555,19 +399,6 @@ export function ReleaseSettings(props: { projectID: string; active: boolean }) {
                   </ul>
                 </Show>
               </SettingsCard>
-              {data().canManageAccess && (
-                <AccessSection
-                  data={data()}
-                  projectID={props.projectID}
-                  active={props.active}
-                  open={openForm() === "access"}
-                  busy={action.busy()}
-                  onToggle={() => setOpenForm((o) => (o === "access" ? null : "access"))}
-                  run={run}
-                  ask={ask}
-                  onCred={setCred}
-                />
-              )}
             </>
           );
         }}

@@ -31,7 +31,6 @@ const mockPub = (over: Record<string, unknown>) =>
   ({
     configuredAccess: true,
     ensureMachine: async () => 1,
-    gitGrant: async () => {},
     packageGrant: async () => {},
     ...over,
   }) as unknown as Pub;
@@ -49,10 +48,6 @@ test(
         async () => {
           const sql = database.client;
           const { userId: userID, projectId: projectID } = await seedProjectGraph(sql, {
-            repositoryUrl: "https://forge.example/kabiro/project.git",
-          });
-          const { projectId: otherProjectID } = await seedProjectGraph(sql, {
-            existingUserId: userID,
             repositoryUrl: "https://forge.example/kabiro/project.git",
           });
           const viewerID = await seedUser(sql, { name: "Viewer" });
@@ -121,19 +116,6 @@ test(
           await ctl.reconcile(userID, projectID, releaseID);
           await ctl.recover();
           expect((await ctl.view(userID, projectID)).releases[0]?.state).toBe("published");
-
-          const created = await ctl.createAccess(userID, projectID, {
-            name: "Reader",
-            scope: "git",
-          });
-          expect(created.token).toBe("tok-1");
-          await expect(ctl.revokeAccess(userID, otherProjectID, created.id)).rejects.toThrow(
-            "not found",
-          );
-          const rotated = await ctl.rotateAccess(userID, projectID, created.id);
-          expect(rotated.token).toBe("tok-2");
-          await ctl.revokeAccess(userID, projectID, rotated.id);
-          expect([(await ctl.view(userID, projectID)).access, removed.length]).toEqual([[], 2]);
 
           // 2. Credential vending, Actor cleanup recovery, Staging parity gate, and history cap/isolation.
           const [pubID, signingKey] = [uid(), kabiroSigningSecret()];

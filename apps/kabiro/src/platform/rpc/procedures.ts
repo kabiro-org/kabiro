@@ -16,7 +16,6 @@ import {
 import { monitoringSave } from "#domain/monitoring";
 import {
   environmentWrite,
-  externalAccessInput,
   projectEnvironment,
   projectSetupCreate,
   publishRelease,
@@ -232,11 +231,6 @@ export const kabiroProcedures = {
   ),
   getProjectReleases: byId((k, a, i) => k.releases.view(a, i)),
   publishProjectRelease: byIdIn(publishRelease, (k, a, i, x) => k.releases.publish(a, i, x)),
-  createReleaseAccess: byIdIn(externalAccessInput, (k, a, i, x) =>
-    k.releases.createAccess(a, i, x),
-  ),
-  revokeReleaseAccess: byTwo((k, a, pid, i) => k.releases.revokeAccess(a, pid, i)),
-  rotateReleaseAccess: byTwo((k, a, pid, i) => k.releases.rotateAccess(a, pid, i)),
   endProjectPublication: byTwo((k, a, pid, i) => k.releases.end(a, pid, i)),
   getProjectSystemTopology: p(
     v(
