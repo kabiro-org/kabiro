@@ -49,8 +49,8 @@ RUN KABIRO_SKIP_PRECOMPRESS="$KABIRO_SKIP_PRECOMPRESS" NODE_ENV=production bun r
        --outfile /opt/kabiro/kabiro.aot \
   && mkdir -p /opt/kabiro/prod-node_modules/@napi-rs \
   && cp -rL /opt/kabiro/node_modules/@napi-rs/canvas /opt/kabiro/prod-node_modules/@napi-rs/canvas \
-  && for d in /opt/kabiro/node_modules/.bun/@napi-rs+canvas@*/node_modules/@napi-rs/canvas-linux-*; do \
-       [ -e "$d" ] && cp -rL "$d" "/opt/kabiro/prod-node_modules/@napi-rs/$(basename "$d")"; \
+  && for d in /opt/kabiro/node_modules/@napi-rs/canvas-linux-* /opt/kabiro/node_modules/.bun/@napi-rs+canvas@*/node_modules/@napi-rs/canvas-linux-*; do \
+       if [ -e "$d" ]; then cp -rL "$d" "/opt/kabiro/prod-node_modules/@napi-rs/$(basename "$d")"; fi; \
      done \
   && cp -rL /opt/kabiro/node_modules/pdfjs-dist /opt/kabiro/prod-node_modules/pdfjs-dist \
   && find /opt/kabiro/prod-node_modules -type f \( -name '*.map' -o -name '*.d.ts' -o -name '*.d.mts' -o -name '*.md' -o -name 'README*' -o -name 'LICENSE*' \) -delete
