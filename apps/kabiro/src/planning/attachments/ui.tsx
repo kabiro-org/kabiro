@@ -1,5 +1,14 @@
 import type { JSX } from "@solidjs/web";
-import { createContext, createSignal, For, onCleanup, onSettled, Show, useContext } from "solid-js";
+import {
+  createContext,
+  createSignal,
+  For,
+  onCleanup,
+  onSettled,
+  Show,
+  untrack,
+  useContext,
+} from "solid-js";
 import {
   attachmentIDs,
   attachmentMarkdown,
@@ -117,6 +126,7 @@ export function AttachmentPicker(props: {
       props.fieldKey ?? null,
     ]);
   const draft = () => drafts.get(identity());
+  onCleanup(() => drafts.clear(untrack(identity)));
   const blocked = () => Boolean(props.disabled || draft().busy);
   const uploaded = () =>
     props.compact

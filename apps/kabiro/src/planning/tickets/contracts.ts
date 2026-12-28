@@ -16,7 +16,6 @@ const personalTicketDraftSchema = z.object({
   description: z.string().max(10_000),
   stage: z.enum(["inbox", "ready"]).optional(),
   conversationId: z.uuid().optional(),
-  attachmentSequence: z.number().int().nonnegative().optional(),
 });
 export type PersonalTicketDraft = z.infer<typeof personalTicketDraftSchema>;
 

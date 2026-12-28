@@ -33,9 +33,6 @@ export const wikiHookSecret = (key: string, projectID: string) =>
 export function createWikiSourceUpdates(options: {
   database: ReturnType<typeof createDatabase>;
   forge: Forge;
-  apiURL: string;
-  publicURL?: string;
-  owner: string;
   receiverURL: string;
   signingKey: string;
   reconcile(projectID: string): Promise<unknown>;

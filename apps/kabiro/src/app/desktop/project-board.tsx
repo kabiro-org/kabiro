@@ -169,17 +169,11 @@ export function ProjectBoard(props: { visible?: boolean }) {
           epicID={s.planning.selectedEpicID()}
           onEpic={s.planning.setSelectedEpicID}
           onSaveEpic={saveEpic}
-          canCreateEpic={false}
           ticketsIncomplete={
             s.planning.boardQuery.loading() ||
             (s.planning.tickets()?.length ?? 0) > s.planning.ticketLimit() ||
             (s.planning.history()?.length ?? 0) > s.planning.historyLimit()
           }
-          loadingMore={s.planning.boardQuery.loading()}
-          onLoadMore={() => {
-            s.planning.setTicketLimit((l) => l + 200);
-            s.planning.setHistoryLimit((l) => l + 50);
-          }}
         />
 
         {boardHasMore() && (

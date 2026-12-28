@@ -131,9 +131,6 @@ test(
             createPushHook: async () => 42,
             configurePushHook: async (_r, id) => id,
           },
-          apiURL: offlineEnv.KABIRO_FORGEJO_API_URL,
-          publicURL: offlineEnv.KABIRO_FORGEJO_PUBLIC_URL,
-          owner: offlineEnv.KABIRO_FORGEJO_OWNER,
           receiverURL: "https://kabiro.invalid",
           signingKey,
           reconcile: async () => {

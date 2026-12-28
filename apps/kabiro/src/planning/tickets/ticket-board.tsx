@@ -64,21 +64,15 @@ type TicketBoardProps = {
   blockers: (ticketID: string) => readonly PrerequisiteView[];
   reference: (ticketID: string) => string;
   onSelect(ticketID: string): void;
-  onPrefetchTicket?(ticketID: string): void;
   onCreateTicket?(): void;
   needsYouItems?: readonly InboxItem[];
   onOpenInboxItem?(item: InboxItem, beside?: boolean): void;
-  onCardContextMenu?(event: MouseEvent, ticket: Ticket): void;
   canMoveToStage?(ticket: Ticket, target: BoardStage): boolean;
   onMoveToStage?(ticket: Ticket, target: BoardStage): void | Promise<void>;
   epicID: string;
   onEpic(id: string): void;
   onSaveEpic(input: EpicEdit, current?: Epic): Promise<boolean>;
-  canCreateEpic?: boolean;
   ticketsIncomplete?: boolean;
-  loadingMore?: boolean;
-  onLoadMore?(): void;
-  exitingTicketIDs?: ReadonlySet<string> | undefined;
 };
 
 export function TicketBoardContents(props: TicketBoardProps) {
@@ -86,7 +80,6 @@ export function TicketBoardContents(props: TicketBoardProps) {
     () => props.epicID,
     () => false,
   );
-  const [creatingEpic, setCreatingEpic] = createSignal(false);
   const [draggingTicket, setDraggingTicket] = createSignal<Ticket | undefined>();
   const [hoverStage, setHoverStage] = createSignal<BoardStage | undefined>();
   let board: HTMLDivElement | undefined;
@@ -171,10 +164,7 @@ export function TicketBoardContents(props: TicketBoardProps) {
     if (item && props.onOpenInboxItem) props.onOpenInboxItem(item);
     else props.onSelect(id);
   };
-  const closeEditor = () => {
-    setCreatingEpic(false);
-    setEditing(false);
-  };
+  const closeEditor = () => setEditing(false);
 
   const TicketCard = (p: { ticket: Ticket; showStatus?: boolean }) => {
     const status = createMemo(() => props.status(p.ticket));
@@ -191,7 +181,6 @@ export function TicketBoardContents(props: TicketBoardProps) {
         data-ticket-id={p.ticket.id}
         data-needs-you={attention() ? "true" : undefined}
         data-dragging={draggingTicket()?.id === p.ticket.id ? "true" : undefined}
-        data-exiting={props.exitingTicketIDs?.has(p.ticket.id) ? "true" : undefined}
         draggable={draggable() ? "true" : "false"}
         onDragStart={(e) => {
           if (!draggable()) return;
@@ -204,14 +193,11 @@ export function TicketBoardContents(props: TicketBoardProps) {
           setDraggingTicket(undefined);
           setHoverStage(undefined);
         }}
-        onContextMenu={(e) => props.onCardContextMenu?.(e, p.ticket)}
       >
         <button
           type="button"
           class="ticket-card-body grid w-full min-w-0 gap-1 border-0 bg-transparent p-0 text-left text-inherit [overflow-wrap:anywhere] focus-visible:outline-none"
           disabled={props.pending}
-          onPointerEnter={() => props.onPrefetchTicket?.(p.ticket.id)}
-          onFocus={() => props.onPrefetchTicket?.(p.ticket.id)}
           onClick={() => openTicket(p.ticket.id, attention())}
         >
           <div class="ticket-card-meta flex min-w-0 items-center justify-between gap-1.5">
@@ -471,17 +457,6 @@ export function TicketBoardContents(props: TicketBoardProps) {
                           {t("tickets.boardEmpty")}
                         </p>
                       </Show>
-                      <Show when={props.canCreateEpic !== false}>
-                        <button
-                          type="button"
-                          class="workspace-action board-new-epic mt-1 gap-1.5 border border-dashed border-line-default bg-chrome px-3 text-ink [&_svg]:size-4"
-                          disabled={props.pending}
-                          onClick={() => setCreatingEpic(true)}
-                        >
-                          <Icon name="plus" />
-                          <span>{t("tickets.epicEditorNewTitle")}</span>
-                        </button>
-                      </Show>
                     </Show>
                   </div>
                 </section>
@@ -585,15 +560,14 @@ export function TicketBoardContents(props: TicketBoardProps) {
           </Show>
         </DialogContent>
       </Dialog>
-      <Show when={creatingEpic() || (editing() && selected())}>
+      <Show when={editing() && selected()}>
         <EpicEditor
-          current={creatingEpic() ? undefined : selected()}
+          current={selected()}
           epics={props.epics}
           pending={props.pending}
           onClose={closeEditor}
           onSave={async (input) => {
-            if (await props.onSaveEpic(input, creatingEpic() ? undefined : selected()))
-              closeEditor();
+            if (await props.onSaveEpic(input, selected())) closeEditor();
           }}
         />
       </Show>

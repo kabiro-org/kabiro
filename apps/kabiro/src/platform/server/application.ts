@@ -313,9 +313,6 @@ async function createKabiroCore() {
   const wikiSourceUpdates = createWikiSourceUpdates({
     database,
     forge: forgeClient,
-    apiURL,
-    publicURL: publicOrigin,
-    owner,
     receiverURL: config.wiki.receiverURL,
     signingKey: config.wiki.webhookSecret ?? runtimeSecret,
     reconcile: async (id) => {

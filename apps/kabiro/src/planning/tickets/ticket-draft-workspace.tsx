@@ -39,11 +39,7 @@ function TicketDraftBody(props: TicketDraftWorkspaceProps) {
   const [saving, setSaving] = createSignal(false);
 
   const retain = (patch: Partial<PersonalTicketDraft>) => {
-    const next = {
-      ...draft(),
-      ...patch,
-      attachmentSequence: Math.max((draft().attachmentSequence ?? 0) + 1, Date.now() * 1000),
-    };
+    const next = { ...draft(), ...patch };
     setDraft(next);
     setError("");
     writeLocalDraft(props.storageKey, next);
