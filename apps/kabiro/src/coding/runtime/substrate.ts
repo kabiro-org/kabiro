@@ -336,6 +336,7 @@ async function loadProject(db: DbExecutor, projectID: string) {
       branch: project.defaultBranch,
       actorTemplatePath: project.actorTemplatePath,
       environments: project.environments,
+      stagingWorkspaceId: project.stagingWorkspaceId,
     })
     .from(project)
     .where(eq(project.id, projectID));
@@ -1050,26 +1051,21 @@ export function createSubstrateRuntime(deps: {
     userID: string,
     options?: { revision?: string | undefined; replacement?: boolean | undefined },
   ): Promise<string> {
-    await projectAuthorityIn(database.db, userID, projectID);
-    const [projRow] = await database.db
-      .select({ stagingWorkspaceId: project.stagingWorkspaceId })
-      .from(project)
-      .where(eq(project.id, projectID));
-    if (!options?.replacement && projRow?.stagingWorkspaceId) {
-      const cur = await selectWorkspace(database.db, projRow.stagingWorkspaceId);
-      if (cur && cur.state === "paused" && cur.actorUID !== null)
-        return lockOwner(cur.id, (db) => ensureRunningRow(db, cur));
-      if (cur && (cur.state === "ready" || (cur.state === "starting" && cur.actorUID !== null)))
-        return cur.id;
-    }
+    const proj = await database.db.transaction(async (tx) => {
+      await projectAuthorityIn(tx, userID, projectID);
+      return loadProject(tx, projectID);
+    });
     const workspaceID = options?.replacement
       ? crypto.randomUUID()
-      : (projRow?.stagingWorkspaceId ?? substrateStagingOwner(projectID));
+      : (proj.stagingWorkspaceId ?? substrateStagingOwner(projectID));
     return lockOwner(workspaceID, async (db) => {
-      const proj = await database.db.transaction(async (tx) => {
-        await projectAuthorityIn(tx, userID, projectID);
-        return loadProject(tx, projectID);
-      });
+      if (!options?.replacement && proj.stagingWorkspaceId) {
+        const cur = await selectWorkspace(db, workspaceID);
+        if (cur && cur.state === "paused" && cur.actorUID !== null)
+          return ensureRunningRow(db, cur);
+        if (cur && (cur.state === "ready" || (cur.state === "starting" && cur.actorUID !== null)))
+          return cur.id;
+      }
       return prepareAndProvision(db, {
         id: workspaceID,
         projectID,

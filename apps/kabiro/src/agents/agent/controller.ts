@@ -38,11 +38,11 @@ import {
   createActivityWake,
   createAttemptOpenCodeClient,
   createOpenCodeEvents,
-  isMajorOpenCodeEvent,
   isOpenCodeObservationTransportError,
   observeOpenCodeWork,
   readOpenCodeInputMessages,
   readOpenCodeWorkspace,
+  subscribeDebouncedOpenCodeEvents,
 } from "./opencode-adapter";
 import {
   type BuildRunInput,
@@ -457,37 +457,6 @@ export function createAgentController(
     }
   }
 
-  const subscribeRunEvents = (
-    workspaceID: string,
-    projectID: string,
-    ticketID: string | undefined,
-    wake: ReturnType<typeof createActivityWake>,
-  ) => {
-    let notifyTimer: ReturnType<typeof setTimeout> | undefined;
-    const emitAgent = () => {
-      if (ticketID && !closed)
-        void notifyAgentActivity(database.db, projectID, ticketID).catch(() => {});
-    };
-    const detach = nativeEvents.subscribe(workspaceID, (type) => {
-      if (isMajorOpenCodeEvent(type)) {
-        clearTimeout(notifyTimer);
-        notifyTimer = undefined;
-        emitAgent();
-        wake.notify();
-      } else if (ticketID && !notifyTimer) {
-        notifyTimer = setTimeout(() => {
-          notifyTimer = undefined;
-          emitAgent();
-        }, 750);
-        notifyTimer.unref?.();
-      }
-    });
-    return () => {
-      clearTimeout(notifyTimer);
-      detach();
-    };
-  };
-
   async function observeRun(
     run: ActiveRun,
     intent: BuildIntent,
@@ -496,7 +465,16 @@ export function createAgentController(
     signal: AbortSignal,
   ): Promise<MonitorResult> {
     const wake = createActivityWake(signal);
-    const detach = subscribeRunEvents(workspaceID, run.projectId, run.changeId ?? undefined, wake);
+    const ticketID = run.changeId ?? undefined;
+    const subscription = subscribeDebouncedOpenCodeEvents(nativeEvents, workspaceID, {
+      debounceMs: 750,
+      wake,
+      active: () => Boolean(ticketID) && !closed,
+      onNotify: () => {
+        if (ticketID)
+          void notifyAgentActivity(database.db, run.projectId, ticketID).catch(() => {});
+      },
+    });
     const state = { lastObservedAt: performance.now(), inactive: 0 };
     try {
       while (!closed && !signal.aborted && activeRuns.get(run.id) === run) {
@@ -515,7 +493,7 @@ export function createAgentController(
       }
       return { state: "stopped" };
     } finally {
-      detach();
+      subscription.dispose();
       wake.dispose();
     }
   }

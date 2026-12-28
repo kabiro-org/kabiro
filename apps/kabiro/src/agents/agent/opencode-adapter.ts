@@ -176,31 +176,67 @@ export async function interruptOpenCodeSession(client: OpenCodeClient, sessionID
 export async function ensureOpenCodeSession(
   client: OpenCodeClient,
   options: {
+    hasSession?: boolean | undefined;
     sessionID: string;
     title: string;
-    location: { directory: string };
     modelID: string;
+    defaultModelID?: string | undefined;
     permissions: OpenCodePermission[];
+    signal?: AbortSignal | undefined;
   },
 ) {
-  try {
-    await client.session.get({ sessionID: options.sessionID }, t(4_000));
-    await client.session.update(
-      { sessionID: options.sessionID, permissions: options.permissions },
-      t(4_000),
-    );
-  } catch {
-    await client.session.create(
-      {
-        id: options.sessionID,
-        title: options.title,
-        location: options.location,
-        model: { providerID: "kabiro", id: options.modelID },
-        permissions: options.permissions,
+  const signal = options.signal ?? AbortSignal.timeout(30_000);
+  if (
+    options.hasSession &&
+    (await client.session
+      .update({ sessionID: options.sessionID, permissions: options.permissions }, { signal })
+      .then(
+        () => true,
+        () => false,
+      ))
+  )
+    return;
+  const fallbackModel = options.modelID || options.defaultModelID || "kabiro-coding-model";
+  const [location, modelID] = await Promise.all([
+    readOpenCodeWorkspace(client, signal).then(
+      (w) => w.location,
+      () => null,
+    ),
+    client.model.list(undefined, { signal }).then(
+      (r) => {
+        const m = r.data.filter((i) => i.providerID === "kabiro");
+        return m.some((i) => i.id === options.modelID)
+          ? options.modelID
+          : (m[0]?.id ?? fallbackModel);
       },
-      t(8_000),
+      () => fallbackModel,
+    ),
+  ]);
+  if (!location)
+    throw new CommandError(
+      "unavailable",
+      "Coding Agent is starting in your Personal Workspace. Retry in a moment.",
     );
-  }
+  if (
+    !options.hasSession &&
+    (await client.session
+      .update({ sessionID: options.sessionID, permissions: options.permissions }, { signal })
+      .then(
+        () => true,
+        () => false,
+      ))
+  )
+    return;
+  await client.session.create(
+    {
+      id: options.sessionID,
+      title: options.title,
+      location,
+      model: { providerID: "kabiro", id: modelID },
+      permissions: options.permissions,
+    },
+    t(8_000),
+  );
 }
 
 export const createOpenCodeClient = (transport: AgentTransport) =>
@@ -279,7 +315,7 @@ export async function connectOpenCodeBrowser(
     throw new Error("The native Kabiro browser tools did not connect before Build dispatch");
 }
 
-export const isMajorOpenCodeEvent = (type: string) =>
+const isMajorOpenCodeEvent = (type: string) =>
   !type.endsWith(".delta") && type !== "session.tool.progress";
 
 export function createOpenCodeEvents(client: (attemptID: string) => OpenCodeClient) {
@@ -339,6 +375,51 @@ export function createOpenCodeEvents(client: (attemptID: string) => OpenCodeClie
       closed = true;
       for (const [id, src] of active) stopSource(id, src);
       await Promise.all([...done]);
+    },
+  };
+}
+
+export function subscribeDebouncedOpenCodeEvents(
+  events: ReturnType<typeof createOpenCodeEvents>,
+  attemptID: string,
+  options: {
+    debounceMs: number;
+    ignoreDisconnect?: boolean | undefined;
+    wake: ReturnType<typeof createActivityWake>;
+    onNotify: () => void;
+    active?: (() => boolean) | undefined;
+  },
+) {
+  let notifyTimer: ReturnType<typeof setTimeout> | undefined;
+  const isActive = () => options.active?.() ?? true;
+  const emit = () => {
+    if (isActive()) options.onNotify();
+  };
+  const detach = events.subscribe(attemptID, (type) => {
+    if (options.ignoreDisconnect && type === "kabiro.disconnected") return;
+    if (isMajorOpenCodeEvent(type)) {
+      clearTimeout(notifyTimer);
+      notifyTimer = undefined;
+      emit();
+      options.wake.notify();
+    } else if (!notifyTimer && isActive()) {
+      notifyTimer = setTimeout(() => {
+        notifyTimer = undefined;
+        emit();
+      }, options.debounceMs);
+      notifyTimer.unref?.();
+    }
+  });
+  return {
+    notifyNow() {
+      clearTimeout(notifyTimer);
+      notifyTimer = undefined;
+      emit();
+    },
+    dispose() {
+      clearTimeout(notifyTimer);
+      notifyTimer = undefined;
+      detach();
     },
   };
 }

@@ -15,9 +15,8 @@ import {
   createAttemptOpenCodeClient,
   createOpenCodeEvents,
   ensureNativeOpenCodeSession,
-  isMajorOpenCodeEvent,
   projectOpenCodeSession,
-  readOpenCodeWorkspace,
+  subscribeDebouncedOpenCodeEvents,
 } from "../../agents/agent/api";
 import type { AgentMessage } from "../../agents/agent/contracts";
 import {
@@ -245,55 +244,6 @@ async function readLiveSession(
       contextTokens: null as number | null,
     };
   }
-}
-
-async function ensureSession(
-  client: OpenCodeClient,
-  opts: {
-    hasSession: boolean;
-    sessionID: string;
-    title: string;
-    modelId: string;
-    mode: "build" | "plan";
-  },
-) {
-  const signal = AbortSignal.timeout(30_000);
-  const permissions = sessionPermissionsForMode(opts.mode);
-  if (
-    opts.hasSession &&
-    (await client.session.update({ sessionID: opts.sessionID, permissions }, { signal }).then(
-      () => true,
-      () => false,
-    ))
-  )
-    return;
-  const [location, modelID] = await Promise.all([
-    readOpenCodeWorkspace(client, signal).then(
-      (w) => w.location,
-      () => null,
-    ),
-    client.model.list(undefined, { signal }).then(
-      (r) => {
-        const m = r.data.filter((i) => i.providerID === "kabiro");
-        return m.some((i) => i.id === opts.modelId)
-          ? opts.modelId
-          : (m[0]?.id ?? (opts.modelId || DEFAULT_MODEL));
-      },
-      () => opts.modelId || DEFAULT_MODEL,
-    ),
-  ]);
-  if (!location)
-    throw new CommandError(
-      "unavailable",
-      "Coding Agent is starting in your Personal Workspace. Retry in a moment.",
-    );
-  await ensureNativeOpenCodeSession(client, {
-    sessionID: opts.sessionID,
-    title: opts.title,
-    location,
-    modelID,
-    permissions,
-  });
 }
 
 function resolveBaseSha(status: GitStatus, commitSha: string): string {
@@ -656,27 +606,12 @@ export function createPersonalCoding(
     const { signal } = abort;
     const client = clientFor(t.attemptID);
     const wake = createActivityWake(signal);
-    let notifyTimer: ReturnType<typeof setTimeout> | undefined;
-    const scheduleNotify = (immediate: boolean) => {
-      if (signal.aborted || closed) return;
-      if (immediate) {
-        clearTimeout(notifyTimer);
-        notifyTimer = undefined;
-        void notifyCoding(t).catch(() => {});
-        return;
-      }
-      if (notifyTimer) return;
-      notifyTimer = setTimeout(() => {
-        notifyTimer = undefined;
-        if (!signal.aborted && !closed) void notifyCoding(t).catch(() => {});
-      }, 250);
-      notifyTimer.unref?.();
-    };
-    const detach = nativeEvents.subscribe(t.attemptID, (type) => {
-      if (type === "kabiro.disconnected") return;
-      const major = isMajorOpenCodeEvent(type);
-      scheduleNotify(major);
-      if (major) wake.notify();
+    const subscription = subscribeDebouncedOpenCodeEvents(nativeEvents, t.attemptID, {
+      debounceMs: 250,
+      ignoreDisconnect: true,
+      wake,
+      active: () => !signal.aborted && !closed,
+      onNotify: () => void notifyCoding(t).catch(() => {}),
     });
     const task = pollWatchedSession({
       client,
@@ -684,7 +619,7 @@ export function createPersonalCoding(
       connected: () => !closed && hub.connected(t.attemptID),
       signal,
       wake,
-      onForm: () => scheduleNotify(true),
+      onForm: () => subscription.notifyNow(),
       onSettled: async () => {
         await settle(rowID, promptID);
         await db
@@ -697,8 +632,7 @@ export function createPersonalCoding(
     })
       .catch(() => {})
       .finally(() => {
-        clearTimeout(notifyTimer);
-        detach();
+        subscription.dispose();
         wake.dispose();
         if (watchers.get(rowID) === abort) watchers.delete(rowID);
       })
@@ -850,12 +784,13 @@ export function createPersonalCoding(
           watchSession(t, rowID, sessionID, existing.activePromptId ?? promptID);
         return withOptimisticUserMessage(await notifyAndRead(t, rowID), promptID, input.text);
       }
-      await ensureSession(client, {
+      await ensureNativeOpenCodeSession(client, {
         hasSession: Boolean(existing?.opencodeSessionId),
         sessionID,
         title: existing?.title || "Kabiro IDE",
-        modelId: model.modelId,
-        mode: input.mode,
+        modelID: model.modelId,
+        defaultModelID: DEFAULT_MODEL,
+        permissions: sessionPermissionsForMode(input.mode),
       });
       const clean = input.text.replace(/\s+/g, " ").trim();
       const fields = {
