@@ -54,11 +54,22 @@ type RawSym = {
   children?: RawSym[];
 };
 type LspStatus = "connecting" | "ready" | "unavailable";
+export type LspTextChange = {
+  readonly range: {
+    readonly startLineNumber: number;
+    readonly startColumn: number;
+    readonly endLineNumber: number;
+    readonly endColumn: number;
+  };
+  readonly text: string;
+};
+type LspIncrementalChange = { range: LspRange; text: string };
 type DocEntry = {
   version: number;
   languageId: string;
   text: string;
   opened?: boolean;
+  pendingChanges?: LspIncrementalChange[] | null | undefined;
   timer?: ReturnType<typeof setTimeout> | undefined;
 };
 
@@ -244,6 +255,7 @@ class LanguageConnection {
   everConnected = false;
   bootFailures = 0;
   permUnavail = false;
+  incrementalSync = false;
 
   constructor(
     readonly lspId: string,
@@ -264,15 +276,21 @@ class LanguageConnection {
 
   private sendOpen(uri: string, doc: DocEntry) {
     doc.opened = true;
+    doc.pendingChanges = undefined;
     this.notify("textDocument/didOpen", {
       textDocument: { uri, version: doc.version, languageId: doc.languageId, text: doc.text },
     });
   }
 
   private sendChange(uri: string, doc: DocEntry) {
+    const changes =
+      this.incrementalSync && doc.pendingChanges?.length
+        ? doc.pendingChanges
+        : [{ text: doc.text }];
+    doc.pendingChanges = undefined;
     this.notify("textDocument/didChange", {
       textDocument: { uri, version: doc.version },
-      contentChanges: [{ text: doc.text }],
+      contentChanges: changes,
     });
   }
 
@@ -303,8 +321,12 @@ class LanguageConnection {
       ws.onopen = () =>
         this.ws === ws &&
         void this.request("initialize", { capabilities: CAPS })
-          .then(() => {
+          .then((res) => {
             if (this.ws !== ws) return;
+            const sync = (
+              res as { capabilities?: { textDocumentSync?: number | { change?: number } } } | null
+            )?.capabilities?.textDocumentSync;
+            this.incrementalSync = sync === 2 || (typeof sync === "object" && sync?.change === 2);
             this.notify("initialized", {});
             for (const [uri, doc] of this.docs) this.sendOpen(uri, doc);
             done(true);
@@ -433,12 +455,23 @@ class LanguageConnection {
     } else this.sendOpen(uri, cur);
   }
 
-  syncChange(path: string, text: string) {
+  syncChange(path: string, text: string, changes?: readonly LspTextChange[]) {
     const uri = toWorkspaceURI(this.wsID, path);
     const doc = this.docs.get(uri);
     if (!doc) return;
     doc.version += 1;
     doc.text = text;
+    if (this.incrementalSync && changes?.length && doc.pendingChanges !== null) {
+      doc.pendingChanges ??= [];
+      for (const ch of changes)
+        doc.pendingChanges.push({
+          range: {
+            start: { line: ch.range.startLineNumber - 1, character: ch.range.startColumn - 1 },
+            end: { line: ch.range.endLineNumber - 1, character: ch.range.endColumn - 1 },
+          },
+          text: ch.text,
+        });
+    } else doc.pendingChanges = null;
     if (!doc.opened) return void (!this.unavailable && this.ensureReady());
     clearTimeout(doc.timer);
     doc.timer = setTimeout(() => this.flushChange(uri), 150);
@@ -751,8 +784,12 @@ export function createIDELspManager(options: {
       const existing = diagsByPath.get(path);
       if (existing) applyMarkers(path, existing);
     },
-    changeDocument: (path: string, lspId: string | undefined, content: string) =>
-      lspId && connections.get(lspId)?.syncChange(path, content),
+    changeDocument: (
+      path: string,
+      lspId: string | undefined,
+      content: string,
+      changes?: readonly LspTextChange[],
+    ) => lspId && connections.get(lspId)?.syncChange(path, content, changes),
     saveDocument: (path: string, lspId: string | undefined) =>
       lspId && connections.get(lspId)?.syncSave(path),
     closeDocument(path: string, lspId: string | undefined) {

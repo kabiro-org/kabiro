@@ -5,7 +5,7 @@ import {
   type AuthorizedWorkspaceRow,
   resolveAuthorizedWorkspaceIn,
 } from "../../platform/access/workspace";
-import { json, readBoundedJSON } from "../../platform/server/http";
+import { compressedJson, json, readBoundedJSON } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import type { createRuntimeController, RuntimeHub, RuntimeSocketData } from "../runtime/api";
 import { createPersonalGit } from "./personal-git";
@@ -97,7 +97,8 @@ export function createDeveloperIDERuntime(
           if (body.response.status !== 400) return body.response;
         } else skipEnrich = statusSchema.parse(body.value).skipEnrich === true;
       }
-      return json(
+      return compressedJson(
+        req,
         await git.read(wsID, userID, undefined, skipEnrich ? { skipEnrich: true } : undefined),
       );
     }
@@ -105,13 +106,13 @@ export function createDeveloperIDERuntime(
     if (!body.ok) return body.response;
     if (action === "show") {
       const i = showSchema.parse(body.value);
-      return json(await git.show(wsID, userID, i.path, i.ref));
+      return compressedJson(req, await git.show(wsID, userID, i.path, i.ref));
     }
     if (action === "commit-files") {
       const i = commitFilesSchema.parse(body.value);
-      return json(await git.commitFiles(wsID, userID, i.ref));
+      return compressedJson(req, await git.commitFiles(wsID, userID, i.ref));
     }
-    return json(await git.mutate(wsID, userID, action, body.value));
+    return compressedJson(req, await git.mutate(wsID, userID, action, body.value));
   }
 
   async function handleSelection(

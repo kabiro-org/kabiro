@@ -283,8 +283,9 @@ function MonacoEditorSurface(props: {
     if (!modelListenerAttached.has(model)) {
       modelListenerAttached.add(model);
       const boundPath = tab.path;
-      const sub = model.onDidChangeContent(() => {
-        if (!applyingExternalURIs.has(uriStr)) ide.onContentChange(boundPath, model.getValue());
+      const sub = model.onDidChangeContent((ev) => {
+        if (!applyingExternalURIs.has(uriStr))
+          ide.onContentChange(boundPath, model.getValue(), ev.changes);
       });
       model.onWillDispose(() => sub.dispose());
     }

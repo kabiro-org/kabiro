@@ -679,13 +679,28 @@ function WorkspaceIDESession(
       Date.now() - (docs.get(ev.path)?.selfSavedAt ?? 0) < 3_000
     )
       return;
-    if (ev.kind === "added" || ev.kind === "deleted" || ev.kind === "resync") {
+    if (
+      ev.kind === "resync" ||
+      ((ev.kind === "added" || ev.kind === "deleted") && (!ev.path || state.filesTruncated))
+    ) {
       debounce("sse-tree", 250, () => {
         setState((s) => {
           s.refreshToken += 1;
         });
         refreshFilesAndGit();
       });
+    } else if (ev.kind === "added" || ev.kind === "deleted") {
+      const target = ev.path as string;
+      setState((s) => {
+        s.refreshToken += 1;
+        if (ev.kind === "added") {
+          if (!s.allFiles.includes(target)) s.allFiles = [...s.allFiles, target].sort();
+        } else {
+          const prefix = `${target}/`;
+          s.allFiles = s.allFiles.filter((p) => p !== target && !p.startsWith(prefix));
+        }
+      });
+      scheduleGitRefresh(true);
     } else scheduleGitRefresh(true);
     syncTabForFileEvent(ev);
   };
@@ -1078,13 +1093,17 @@ function WorkspaceIDESession(
     }
   }
 
-  function handleContentChange(path: string, value: string) {
+  function handleContentChange(
+    path: string,
+    value: string,
+    changes?: Parameters<NonNullable<typeof rt.lsp>["changeDocument"]>[3],
+  ) {
     const d = getDoc(path);
     delete d.pending;
     const isDirty = value !== d.saved;
     const existing = findTab(path);
     if (existing && existing.dirty !== isDirty) updateTab(path, (t) => ({ ...t, dirty: isDirty }));
-    rt.lsp?.changeDocument(path, detectLanguage(path).lspId, value);
+    rt.lsp?.changeDocument(path, detectLanguage(path).lspId, value, changes);
     const cachedHead = gitHeadCache.get(path);
     if (cachedHead !== undefined) {
       debounce(`gutter:${path}`, 400, () => {

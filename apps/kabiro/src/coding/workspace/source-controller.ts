@@ -5,7 +5,7 @@ import {
   type AuthorizedWorkspaceRow,
   resolveAuthorizedWorkspaceIn,
 } from "../../platform/access/workspace";
-import { readBoundedRequestBody } from "../../platform/server/http";
+import { compressResponse, readBoundedRequestBody } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import { ensureWorkspaceRecord, type RuntimeHub } from "../runtime/api";
 
@@ -305,7 +305,8 @@ export function createWorkspaceSourceController(
           admittedRequest,
           `/v1/workspaces/${workspaceID}/${operation}`,
         );
-        if (operation !== "events" || !result.ok || !result.body) return result;
+        if (operation !== "events" || !result.ok || !result.body)
+          return operation === "read" ? result : compressResponse(request, result);
         retained = true;
         return new Response(
           streamEventBody(

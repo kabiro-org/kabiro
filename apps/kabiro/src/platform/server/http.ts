@@ -10,8 +10,50 @@ import {
 import { logFailure } from "./failure-log";
 
 export const maximumHTTPRequestBytes = 128 * 1024 * 1024;
+const GZIP_MIN_BYTES = 1536;
 export const json = (value: unknown, status = 200, headers?: HeadersInit) =>
   Response.json(value, headers ? { status, headers } : { status });
+
+export function compressedJson(
+  request: Request,
+  value: unknown,
+  status = 200,
+  headers?: HeadersInit,
+): Response {
+  const out = new Headers(headers);
+  out.set("content-type", "application/json; charset=utf-8");
+  const encoded = new TextEncoder().encode(JSON.stringify(value));
+  if (
+    encoded.byteLength >= GZIP_MIN_BYTES &&
+    (request.headers.get("accept-encoding") ?? "").toLowerCase().includes("gzip")
+  ) {
+    out.set("content-encoding", "gzip");
+    out.append("vary", "Accept-Encoding");
+    return new Response(Bun.gzipSync(encoded), { status, headers: out });
+  }
+  return new Response(encoded, { status, headers: out });
+}
+
+export async function compressResponse(request: Request, response: Response): Promise<Response> {
+  if (
+    !response.ok ||
+    response.status === 204 ||
+    response.status === 304 ||
+    response.headers.has("content-encoding") ||
+    !(request.headers.get("accept-encoding") ?? "").toLowerCase().includes("gzip")
+  )
+    return response;
+  const ct = (response.headers.get("content-type") ?? "").toLowerCase();
+  if (!ct.includes("json") && !ct.startsWith("text/")) return response;
+  const raw = new Uint8Array(await response.arrayBuffer());
+  const out = new Headers(response.headers);
+  out.delete("content-length");
+  if (raw.byteLength < GZIP_MIN_BYTES)
+    return new Response(raw, { status: response.status, headers: out });
+  out.set("content-encoding", "gzip");
+  out.append("vary", "Accept-Encoding");
+  return new Response(Bun.gzipSync(raw), { status: response.status, headers: out });
+}
 
 export type ClassifiedCommandFailure = {
   readonly status: number;

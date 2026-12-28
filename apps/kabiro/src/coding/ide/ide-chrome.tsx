@@ -12,7 +12,7 @@ import type {
   WorkspaceIDEClient,
 } from "./ide-client";
 import type { ConsoleTab } from "./ide-console";
-import type { IDEDiagnostic } from "./ide-lsp";
+import type { IDEDiagnostic, LspTextChange } from "./ide-lsp";
 import type { QuickOpenMode } from "./ide-quick-open";
 import type { IDEThemeMode } from "./ide-theme";
 
@@ -143,7 +143,11 @@ export type IDEContextValue = {
   readonly reorderTab: (pane: "primary" | "secondary", fromTabId: string, toTabId: string) => void;
   readonly toggleSplit: () => void;
   readonly toggleDiff: (tabId: string) => Promise<void>;
-  readonly onContentChange: (path: string, value: string) => void;
+  readonly onContentChange: (
+    path: string,
+    value: string,
+    changes?: readonly LspTextChange[],
+  ) => void;
   readonly saveFile: (path: string, forceOverwrite?: boolean) => Promise<boolean>;
   readonly reloadFile: (path: string) => Promise<void>;
   readonly setSelectionText: (text: string) => void;
