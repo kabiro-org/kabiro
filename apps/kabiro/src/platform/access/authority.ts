@@ -1,4 +1,4 @@
-import { and, eq, isNotNull, isNull, or } from "drizzle-orm";
+import { and, eq, isNotNull, or } from "drizzle-orm";
 import type { SelectedFields } from "drizzle-orm/pg-core";
 import type { DbExecutor } from "#db/client";
 import {
@@ -176,24 +176,6 @@ export async function libraryCapabilitiesIn(db: DbExecutor, userId: string, proj
     };
   const { systemManager, access } = await loadProjectAccess(db, userId, projectId);
   return { canManageSystem: systemManager, canManageProject: access.manage };
-}
-
-export async function requireSetupReady(db: DbExecutor, projectID: string) {
-  const [blocked] = await db
-    .select({ id: project.id })
-    .from(project)
-    .where(
-      and(
-        eq(project.id, projectID),
-        or(eq(project.repositoryKind, "import"), isNotNull(project.configurationReady)),
-        or(isNull(project.configurationReady), eq(project.configurationReady, false)),
-      ),
-    );
-  if (blocked)
-    throw new CommandError(
-      "unavailable",
-      "Confirm this Project's configuration before starting its environment. Planning is available.",
-    );
 }
 
 export async function commitProjectRegistrationIn<TCreated>(

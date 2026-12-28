@@ -282,22 +282,6 @@ export type ProjectSetupView = {
   kind: "starter" | "import";
 };
 
-export const setupTask = z.enum([
-  "configuration",
-  "development-secrets",
-  "preview-secrets",
-  "protection",
-  "hook",
-  "main-preview",
-]);
-export type SetupTask = z.output<typeof setupTask>;
-export type SetupTaskView = {
-  task: SetupTask;
-  state: "pending" | "running" | "ready" | "failed";
-  operationID: string | null;
-  failure: string | null;
-};
-
 export const setupFile = z.strictObject({
   path: z
     .string()
@@ -308,13 +292,6 @@ export const setupFile = z.strictObject({
     message: "Setup file exceeds its 64000-byte size bound",
   }),
 });
-export type SetupInspectionView = {
-  id: string;
-  projectID: string;
-  sourceCommit: string;
-  state: "complete" | "failed";
-  failure: string | null;
-};
 
 export function projectImportOrigins(
   value = "https://github.com,https://gitlab.com,https://codeberg.org,https://bitbucket.org,https://dev.azure.com",

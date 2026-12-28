@@ -64,7 +64,6 @@ import { createAttachmentTools } from "../../planning/attachments/tools";
 import { createPlanningService } from "../../planning/board/service";
 import { createInboxService } from "../../planning/inbox/service";
 import { createKnowledgeController } from "../../planning/knowledge/controller";
-import { kabiroForgeSource } from "../../planning/knowledge/forge-source";
 import { createWikiSourceUpdates } from "../../planning/knowledge/source-updates";
 import { createProjectIn } from "../../planning/projects/creation";
 import { createTicketService } from "../../planning/tickets/service";
@@ -79,7 +78,6 @@ import { kabiroProcedures } from "../rpc/procedures";
 import { createRpcEndpoint } from "../rpc/server";
 import { scanRepositoryAdoption, validateAdoptionFiles } from "../setup/configuration";
 import { createProjectSetupController } from "../setup/controller";
-import { createSetupReadiness } from "../setup/readiness";
 import { createUsagePolicy } from "../usage/policy";
 import { kabiroBuildDirectory } from "./build-directory";
 import { readServerConfig } from "./config";
@@ -337,18 +335,6 @@ async function createKabiroCore() {
     },
   });
 
-  const setupReadiness = createSetupReadiness({
-    database,
-    environments: environmentController,
-    signingKey: runtimeSecret,
-    forge: forgeClient,
-    forgeURL: apiURL,
-    forgePublicURL: publicOrigin,
-    forgeOwner: owner,
-    resolveForgeSource: kabiroForgeSource,
-    ensureHook: (pid) => wikiSourceUpdates.ensure(pid),
-    ensurePreview: (pid, uid) => runtimeController.ensureStaging(pid, uid),
-  });
   const projectSetup = createProjectSetupController({
     database,
     forge: forgeClient,
@@ -356,7 +342,10 @@ async function createKabiroCore() {
     forgeOrigin: transportOrigin,
     importOrigins: config.gitImportOrigins,
     createProjectIn,
-    onCreated: setupReadiness.onCreated,
+    environments: environmentController,
+    signingKey: runtimeSecret,
+    ensureHook: (pid) => wikiSourceUpdates.ensure(pid),
+    ensurePreview: (pid, uid) => runtimeController.ensureStaging(pid, uid),
   });
 
   const ticketService = createTicketService({
@@ -431,8 +420,6 @@ async function createKabiroCore() {
     }),
     setup: {
       controller: projectSetup,
-      inspection: setupReadiness.inspection,
-      readiness: setupReadiness,
     },
     skills: createSkillController(database),
     monitoring: monitoringController,
@@ -513,10 +500,9 @@ async function createKabiroCore() {
       delivery: deliveryController,
       review: visualReview,
       setup: {
-        readiness: (uid: string, pid: string) => setupReadiness.status(pid, uid),
         scanAdoption: scanRepositoryAdoption,
         validateFiles: validateAdoptionFiles,
-        listRepoPaths: setupReadiness.listRepoPaths,
+        listRepoPaths: projectSetup.listRepoPaths,
       },
     }),
     services,

@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import type { ProjectSetupView, SetupTask, SetupTaskView } from "#domain/project";
+import type { ProjectSetupView } from "#domain/project";
 import { openProjectMenu } from "../../fixtures/browser-test";
 import { signIn } from "../../fixtures/kabiro-fixture";
 
@@ -23,28 +23,4 @@ export function makeSetupResult(overrides: Partial<ProjectSetupView> = {}): Proj
     kind: "import",
     ...overrides,
   };
-}
-
-export function nativePreparationReadiness(): SetupTaskView[] {
-  const readyTasks: SetupTask[] = [
-    "configuration",
-    "development-secrets",
-    "preview-secrets",
-    "protection",
-    "hook",
-  ];
-  return [
-    ...readyTasks.map((task) => ({
-      task,
-      state: "ready" as const,
-      operationID: null,
-      failure: null,
-    })),
-    {
-      task: "main-preview",
-      state: "failed",
-      operationID: null,
-      failure: "Project preparation failed. Check the saved commands, then retry Main Preview.",
-    },
-  ];
 }

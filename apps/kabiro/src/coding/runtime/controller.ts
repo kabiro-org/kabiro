@@ -31,7 +31,6 @@ import {
   projectAuthorityIn,
   projectDevelopmentAuthorityIn,
   requireRuntimeIn,
-  requireSetupReady,
 } from "../../platform/access/authority";
 import { workspaceAuthorityIn, workspaceWriteAuthorityIn } from "../../platform/access/workspace";
 import { reportFailure } from "../../platform/server/failure-log";
@@ -376,7 +375,6 @@ export function createRuntimeController(
     start,
     startPersisted,
     async ensureStaging(projectID: string, userID: string) {
-      await requireSetupReady(database.db, projectID);
       return requireAttempt(await loadWorkspaceRow(await runtime.startStaging(projectID, userID)));
     },
     async startVerification(verificationID: string, userID: string) {

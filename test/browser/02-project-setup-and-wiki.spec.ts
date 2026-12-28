@@ -1,15 +1,9 @@
 import { expect } from "@playwright/test";
-import type { SetupInspectionView } from "#domain/project";
 import { test } from "../fixtures/browser-test";
 import { seedKnowledgePage } from "../fixtures/integration-helpers";
 import { mockKabiroRpc } from "../fixtures/rpc";
 import { createBrowserSession, expectNoHorizontalOverflow } from "./support/browser-seed";
-import {
-  makeSetupResult,
-  nativePreparationReadiness,
-  openSetupDialog,
-  SETUP_VIEWPORT_DEVICES,
-} from "./support/project-setup";
+import { makeSetupResult, openSetupDialog, SETUP_VIEWPORT_DEVICES } from "./support/project-setup";
 
 for (const device of SETUP_VIEWPORT_DEVICES) {
   test.describe(`project setup on ${device.name}`, () => {
@@ -37,26 +31,20 @@ for (const device of SETUP_VIEWPORT_DEVICES) {
                 projectID,
               }),
           } as never,
-          readiness: {
-            status: async () => nativePreparationReadiness(),
-            retryTask: async () => nativePreparationReadiness(),
-          },
         },
       });
 
       const panel = await openSetupDialog(page);
       await panel.getByLabel("Project name").fill("Starter Demo");
       await panel.getByRole("button", { name: "Create project", exact: true }).click();
-      await expect(panel.getByRole("region", { name: "Project preparation" })).toBeVisible();
       await expect(panel.getByRole("button", { name: "Open project", exact: true })).toBeVisible();
       await expectNoHorizontalOverflow(page);
     });
 
-    test("shows deterministic missing-config Orchestrator handover for imported projects", async ({
+    test("imports an existing Git repository and guides Orchestrator adoption", async ({
       page,
     }) => {
       const projectID = crypto.randomUUID();
-      let checks = 0;
       await mockKabiroRpc(page, {
         setup: {
           controller: {
@@ -71,30 +59,6 @@ for (const device of SETUP_VIEWPORT_DEVICES) {
                 projectID,
               }),
           } as never,
-          inspection: {
-            view: async (): Promise<SetupInspectionView> => ({
-              id: crypto.randomUUID(),
-              projectID,
-              sourceCommit: "a".repeat(40),
-              state: "failed",
-              failure:
-                "Missing required configuration files: .kabiro/system.json. Open Kabiro's Orchestrator to author them.",
-            }),
-            start: async (): Promise<SetupInspectionView> => {
-              checks++;
-              return {
-                id: crypto.randomUUID(),
-                projectID,
-                sourceCommit: "a".repeat(40),
-                state: "complete",
-                failure: null,
-              };
-            },
-          } as never,
-          readiness: {
-            status: async () => nativePreparationReadiness(),
-            retryTask: async () => nativePreparationReadiness(),
-          },
         },
       });
 
@@ -103,9 +67,8 @@ for (const device of SETUP_VIEWPORT_DEVICES) {
       await panel.getByLabel("Project name").fill("Imported Demo");
       await panel.getByLabel("Git URL").fill("https://github.com/team/imported.git");
       await panel.getByRole("button", { name: "Import project", exact: true }).click();
-      await expect(panel.getByText(/Open Kabiro's Orchestrator/)).toBeVisible();
-      await panel.getByRole("button", { name: "Inspect project setup", exact: true }).click();
-      await expect.poll(() => checks).toBe(1);
+      await expect(panel.getByText(/Orchestrator/)).toBeVisible();
+      await expect(panel.getByRole("button", { name: "Open project", exact: true })).toBeVisible();
     });
   });
 }

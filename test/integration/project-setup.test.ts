@@ -6,23 +6,18 @@ import { createForgejoClient } from "#forge/forge";
 import { createEnvironmentController } from "../../apps/kabiro/src/coding/environments/controller";
 import type { StoredEnvironment } from "../../apps/kabiro/src/coding/environments/openbao";
 import { createPlanningService } from "../../apps/kabiro/src/planning/board/service";
-import { kabiroForgeSource } from "../../apps/kabiro/src/planning/knowledge/forge-source";
 import { createProjectIn } from "../../apps/kabiro/src/planning/projects/creation";
-import { requireSetupReady } from "../../apps/kabiro/src/platform/access/authority";
 import { createProjectSetupController } from "../../apps/kabiro/src/platform/setup/controller";
-import { createSetupReadiness } from "../../apps/kabiro/src/platform/setup/readiness";
-import { starterFiles } from "../../apps/kabiro/src/platform/setup/starter";
 import {
   createMemorySecrets,
   seedMember,
   seedProjectGraph,
   seedUser,
   sha,
-  uid,
   withTempDir,
   withTestDb,
 } from "../fixtures/integration-helpers";
-import { controlledStarterInput, installControlledStarterCatalog } from "../fixtures/starter";
+import { installControlledStarterCatalog } from "../fixtures/starter";
 
 const requestUrl = (input: string | URL | Request) =>
   new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
@@ -104,70 +99,13 @@ test(
           }
         });
 
-        // 2. Deterministic inspection gates execution until ready.
         const { projectId: projectID } = await seedProjectGraph(db.client, {
           existingUserId: adminID,
           repositoryUrl: "https://forge.test/kabiro/import-app",
         });
-        const files = new Map<string, string>([["package.json", '{"name":"app"}']]);
-        let head = sha("b");
-        const forge = createForgejoClient({
-          apiURL: "https://forge.test/api/v1/",
-          token: "owned-token",
-          fetch: async (input, init) => {
-            const { pathname } = requestUrl(input);
-            if (pathname.includes("/branch_protections"))
-              return init?.method === "GET" ? Response.json([]) : Response.json({});
-            if (/\/repos\/kabiro\/[^/]+$/.test(pathname))
-              return Response.json({ default_branch: "main", empty: false });
-            if (pathname.includes("/branches/main"))
-              return Response.json({ name: "main", commit: { id: head } });
-            if (pathname.includes("/git/trees/"))
-              return Response.json({
-                tree: [...files.keys()].map((path) => ({
-                  path,
-                  type: "blob",
-                  sha: head,
-                  size: 16,
-                })),
-                truncated: false,
-              });
-            if (pathname.includes("/contents/")) {
-              const content = files.get(decodeURIComponent(pathname.split("/contents/")[1] ?? ""));
-              return content !== undefined
-                ? Response.json({
-                    content: Buffer.from(content).toString("base64"),
-                    encoding: "base64",
-                    sha: head,
-                  })
-                : new Response("missing", { status: 404 });
-            }
-            return new Response("unexpected", { status: 500 });
-          },
-        });
         const stored = new Map<string, StoredEnvironment>();
         const secrets = createMemorySecrets(stored);
         const environments = createEnvironmentController(db, secrets);
-        const readiness = createSetupReadiness({
-          database: db,
-          environments,
-          signingKey: "test-signing-secret",
-          forge,
-          forgeURL: "https://forge.test/api/v1/",
-          forgeOwner: "kabiro",
-          resolveForgeSource: kabiroForgeSource,
-          ensureHook: async (pid) => {
-            await db.client`UPDATE kabiro.project SET wiki_hook_state = 'ready' WHERE id = ${pid}`;
-          },
-          ensurePreview: async () => ({ id: uid() }),
-        });
-        await readiness.ensureProjectReady(projectID, adminID, false);
-        await expect(requireSetupReady(db.db, projectID)).rejects.toThrow("Confirm this Project");
-        expect((await readiness.inspection.start(projectID, adminID)).state).toBe("failed");
-        for (const f of await starterFiles(controlledStarterInput)) files.set(f.path, f.content);
-        head = sha("c");
-        expect((await readiness.inspection.start(projectID, adminID)).state).toBe("complete");
-        await expect(requireSetupReady(db.db, projectID)).resolves.toBeUndefined();
 
         // 3. Environment secrets masking/CAS/RBAC and Project background allowlist.
         const [developer, contributor, outsider] = [

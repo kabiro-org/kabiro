@@ -55,7 +55,6 @@ export type ExternalMCPServices = {
   >;
   review?: Pick<ReturnType<typeof createVisualReviewController>, "get">;
   setup?: {
-    readiness(userID: string, projectID: string): Promise<unknown>;
     scanAdoption(paths: readonly string[]): unknown;
     validateFiles(files: readonly { path: string; content: string }[]): unknown;
     listRepoPaths?: (userID: string, projectID: string) => Promise<string[]>;
@@ -147,7 +146,6 @@ const schemas = {
     act("read", { projectID: id, conversationID: id, limit: lim(20, 50) }),
   ]),
   setup: z.discriminatedUnion("action", [
-    act("readiness", { projectID: id }),
     act("scan", { projectID: id, paths: z.array(z.string().max(500)).max(5_000).optional() }),
     act("validate", {
       files: z
@@ -482,10 +480,6 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
   async function runSetup(input: z.output<typeof schemas.setup>, call: CallContext) {
     const setup = svc(services.setup, "Setup");
     if (input.action === "validate") return setup.validateFiles(input.files);
-    if (input.action === "readiness") {
-      await member(call.userID, input.projectID);
-      return setup.readiness(call.userID, input.projectID);
-    }
     await dev(call.userID, input.projectID);
     const paths = input.paths?.length
       ? input.paths

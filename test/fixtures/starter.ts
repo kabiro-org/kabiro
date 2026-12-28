@@ -5,7 +5,7 @@ import { starterFiles } from "../../apps/kabiro/src/platform/setup/starter";
 import { applyEnv, spawnText } from "./integration-helpers";
 import { ownedTestDatabase, resolveTestPostgres } from "./postgres-server";
 
-export const controlledStarterInput = {
+const controlledStarterInput = {
   platform: "linux/arm64",
   images: {
     platform: "linux/arm64",

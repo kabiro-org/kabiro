@@ -22,7 +22,6 @@ import {
   publishRelease,
   repositoryMirrorCreate,
   repositoryMirrorRemove,
-  setupTask,
 } from "#domain/project";
 import { ticketDocumentInput } from "#domain/requirement";
 import {
@@ -345,10 +344,6 @@ export const kabiroProcedures = {
     modelRelayConfigured: await k.bootstrap.modelAvailability(),
   })),
   createSetupProject: p(v(projectSetupCreate), (k, a, d) => k.setup.controller.create(a, d)),
-  getSetupInspection: byId((k, a, i) => k.setup.inspection.view(i, a)),
-  startSetupInspection: byId((k, a, i) => k.setup.inspection.start(i, a)),
-  getSetupReadiness: byId((k, a, i) => k.setup.readiness.status(i, a)),
-  retrySetupTask: byIdIn(setupTask, (k, a, i, x) => k.setup.readiness.retryTask(a, i, x)),
   getUsage: p(
     v(z.strictObject({ projectId: z.uuid().nullable(), month: usageMonth.nullable().optional() })),
     (k, a, d) => k.usage.get(a, d.projectId, d.month ?? undefined),

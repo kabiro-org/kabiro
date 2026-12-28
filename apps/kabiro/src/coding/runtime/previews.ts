@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, or } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { authUser, project, ticket, workspace } from "#db/schema";
 import { parseSystemContract, type SystemContract } from "#domain/system-contract";
@@ -62,12 +62,7 @@ export function createProjectAppPreviews(
         })
         .from(project)
         .leftJoin(workspace, eq(workspace.id, project.stagingWorkspaceId))
-        .where(
-          and(
-            eq(project.id, projectID),
-            or(isNotNull(project.stagingWorkspaceId), eq(project.configurationReady, true)),
-          ),
-        ),
+        .where(eq(project.id, projectID)),
       db
         .select({
           id: workspace.id,
@@ -160,8 +155,14 @@ export function createProjectAppPreviews(
     const development = grouped.flat();
     if (!staging || !stagingRead) return development;
     const usable = ["starting", "ready", "paused"].includes(staging.state ?? "");
+    const stagingApps = staging.workspaceID
+      ? await stagingRead
+      : await stagingRead.catch((cause) => {
+          if (cause instanceof CommandError) throw cause;
+          return [];
+        });
     return [
-      ...(await stagingRead).map(({ channel, label, port }) => {
+      ...stagingApps.map(({ channel, label, port }) => {
         const proc =
           usable && staging.workspaceID ? processes(staging.workspaceID, channel) : undefined;
         return {

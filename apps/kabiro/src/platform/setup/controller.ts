@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/client";
 import { project } from "#db/schema";
@@ -7,10 +8,20 @@ import {
   projectImportURL,
   projectSetupCreate,
 } from "#domain/project";
-import { type createForgejoClient, ForgeConflictError } from "#forge/forge";
+import {
+  type createForgejoClient,
+  ForgeConflictError,
+  VERIFICATION_WORKFLOW_PATH,
+} from "#forge/forge";
+import { forgeRepositoryFromURL } from "#forge/repository";
+import type { createEnvironmentController } from "../../coding/environments/controller";
 import { CommandError } from "../../shared/command-error";
-import { commitProjectRegistrationIn, requireSystemManagerIn } from "../access/authority";
-import { logFailure } from "../server/failure-log";
+import {
+  commitProjectRegistrationIn,
+  projectAuthorityIn,
+  requireSystemManagerIn,
+} from "../access/authority";
+import { logFailure, reportFailure } from "../server/failure-log";
 import { starterFiles } from "./starter";
 
 export type SetupCreateProjectIn = (
@@ -56,9 +67,71 @@ export function createProjectSetupController(options: {
   forgeOrigin: string;
   importOrigins: readonly string[];
   createProjectIn: SetupCreateProjectIn;
-  onCreated(projectID: string, userID: string): Promise<void>;
+  environments?: ReturnType<typeof createEnvironmentController>;
+  signingKey?: string;
+  ensureHook?: (projectID: string) => Promise<void>;
+  ensurePreview?: (projectID: string, userID: string) => Promise<unknown>;
+  onCreated?: (projectID: string, userID: string) => Promise<void>;
 }) {
   const { db } = options.database;
+
+  async function seedStarterEnv(
+    projectID: string,
+    userID: string,
+    environment: "development" | "main-preview",
+  ) {
+    if (!options.environments || !options.signingKey) return;
+    const current = await options.environments.get(projectID, userID, environment);
+    if (current.version > 0) return;
+    const derive = (f: string) =>
+      createHmac("sha256", options.signingKey as string)
+        .update(`starter:${projectID}:${environment}:${f}`)
+        .digest("hex");
+    const pw = derive("postgres");
+    await options.environments.save(projectID, userID, environment, {
+      version: 0,
+      variables: (
+        [
+          ["POSTGRES_PASSWORD", pw],
+          ["DATABASE_URL", `postgresql://app:${pw}@127.0.0.1:5432/app`],
+          ["BETTER_AUTH_SECRET", derive("auth")],
+        ] as const
+      ).map(([name, value]) => ({ name, value, runtime: true, verification: true })),
+    });
+  }
+
+  function bootstrapProject(
+    projectID: string,
+    userID: string,
+    slug: string,
+    branch: string,
+    starter: boolean,
+  ) {
+    const repo = { owner: options.forgeOwner, name: slug };
+    const work: Promise<unknown>[] = [
+      options.forge
+        .protectBranch({
+          repository: repo,
+          branch,
+          protectedFiles: VERIFICATION_WORKFLOW_PATH,
+        })
+        .catch(reportFailure("Branch protection needs attention")),
+      ...(options.ensureHook
+        ? [options.ensureHook(projectID).catch(reportFailure("Repository hook needs attention"))]
+        : []),
+    ];
+    if (starter) {
+      work.push(
+        seedStarterEnv(projectID, userID, "development").catch(
+          reportFailure("Development secrets need attention"),
+        ),
+        seedStarterEnv(projectID, userID, "main-preview")
+          .then(() => options.ensurePreview?.(projectID, userID))
+          .catch(reportFailure("Main-Preview startup needs attention")),
+      );
+    }
+    void Promise.allSettled(work);
+  }
 
   async function createRepo(
     repository: { owner: string; name: string },
@@ -178,16 +251,11 @@ export function createProjectSetupController(options: {
                   actorTemplatePath: ".kabiro/actor-template.json",
                   createdBy: userID,
                 }),
-              afterAccessEnqueued: async (commitTx) => {
-                await commitTx
-                  .update(project)
-                  .set({ repositoryKind: value.kind })
-                  .where(eq(project.id, projectID));
-              },
             },
           );
         });
-        await options.onCreated(projectID, userID);
+        bootstrapProject(projectID, userID, value.slug, branch, value.kind === "starter");
+        await options.onCreated?.(projectID, userID);
         return { projectID, name: value.name, slug: value.slug, kind: value.kind };
       } catch (error) {
         if (isUniqueViolation(error)) await assertSlugAvailable(value.slug);
@@ -204,6 +272,18 @@ export function createProjectSetupController(options: {
           formatSetupFailure(error, value.kind),
         );
       }
+    },
+    async listRepoPaths(uid: string, projectID: string): Promise<string[]> {
+      await projectAuthorityIn(db, uid, projectID);
+      const [row] = await db
+        .select({ url: project.repositoryUrl })
+        .from(project)
+        .where(eq(project.id, projectID))
+        .limit(1);
+      const repository = row?.url ? forgeRepositoryFromURL(row.url) : null;
+      if (!repository) return [];
+      const branch = await options.forge.getDefaultBranch(repository);
+      return (await options.forge.listFiles(repository, branch.headSha)).map((e) => e.path);
     },
   };
 }
