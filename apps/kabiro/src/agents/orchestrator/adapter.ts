@@ -289,17 +289,9 @@ function buildProjectTools(
         if (!rev) return `Skill "${name}" not found.`;
         if (!path) return formatSkillDoc(rev);
         const clean = path.replace(/^references\//, "");
-        const ref =
-          rev.content.references.find(
-            (f) => f.path === path || f.path.replace(/^references\//, "") === clean,
-          ) ??
-          (rev.content.files ?? []).find(
-            (f) =>
-              f.encoding === "utf8" &&
-              !f.executable &&
-              !f.path.startsWith("scripts/") &&
-              (f.path === path || f.path === clean),
-          );
+        const ref = rev.content.references.find(
+          (f) => f.path === path || f.path.replace(/^references\//, "") === clean,
+        );
         return ref ? ref.body : `File "${path}" not found in skill "${name}".`;
       },
     );

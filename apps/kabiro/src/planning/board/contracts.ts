@@ -79,7 +79,6 @@ export interface PlanningKnowledgePageOutline {
   projectId: string;
   slug: string;
   title: string;
-  state: "active" | "archived";
   version: number;
   createdAt: number;
   updatedAt: number;

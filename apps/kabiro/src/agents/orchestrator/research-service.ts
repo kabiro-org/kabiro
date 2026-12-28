@@ -193,7 +193,6 @@ export async function searchResearch(
           .where(
             and(
               eq(knowledgePage.projectId, projectID),
-              eq(knowledgePage.state, "active"),
               source ? sql<boolean>`${source}='knowledge'` : undefined,
               match(kbVec, knowledgePage.title, knowledgePage.id),
             ),
@@ -257,13 +256,7 @@ export async function readResearch(
               body: knowledgePage.currentBody,
             })
             .from(knowledgePage)
-            .where(
-              and(
-                eq(knowledgePage.id, id),
-                eq(knowledgePage.projectId, projectID),
-                eq(knowledgePage.state, "active"),
-              ),
-            );
+            .where(and(eq(knowledgePage.id, id), eq(knowledgePage.projectId, projectID)));
   if (!row) throw new CommandError("not-found", "Project source is unavailable");
   const parent = alias(knowledgePage, "parent");
   const relations =
@@ -297,7 +290,6 @@ export async function readResearch(
             .where(
               and(
                 eq(knowledgePage.projectId, projectID),
-                eq(knowledgePage.state, "active"),
                 or(
                   eq(knowledgePage.parentId, id),
                   eq(

@@ -1,11 +1,8 @@
 import { untrack } from "solid-js";
 import type { AgentView } from "../../agents/agent/contracts";
-import { observeConversationStream } from "../../agents/conversations/client";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
 import type { DeliveryView } from "../../coding/delivery/contracts";
-import { isActiveTurnState } from "../../planning/tickets/client";
 import { rpc } from "../../platform/rpc/client";
-import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
 import { type TranslationKey, t } from "../i18n/client";
 import { unavailableLink } from "../navigation/params";
@@ -16,21 +13,6 @@ import { type SessionSelection, selectedSessionId, type TicketDetail } from "./d
 import type { DesktopCore } from "./kabiro";
 import type { createKabiroAgentState } from "./kabiro-agent-state";
 import type { ProjectPanes } from "./kabiro-window-state";
-
-function observeVisibleStream(connect: (signal: AbortSignal) => (() => void) | undefined) {
-  const ac = new AbortController();
-  let detach: (() => void) | undefined;
-  const sync = () => {
-    detach?.();
-    detach = !document.hidden && !ac.signal.aborted ? connect(ac.signal) : undefined;
-  };
-  sync();
-  document.addEventListener("visibilitychange", sync, { signal: ac.signal });
-  return () => {
-    ac.abort();
-    detach?.();
-  };
-}
 
 const createSyncedRead = <T, Scope = string>(
   setSyncError: (message: string) => void,
@@ -206,69 +188,6 @@ export function createDesktopReads(deps: {
     if (!c.conversationQuery.loading()) await c.conversationQuery.reload();
     if (c.conversationQuery.error()) throw new Error(c.conversationQuery.error());
   }
-
-  createChangeEffect(
-    () => {
-      if (!c.windowState.agentOpen() && c.store.islandMode !== "peek") return undefined;
-      const [projectID, conv, ticketID] = [
-        c.selectedProjectID(),
-        c.conversationState.current(),
-        c.assistantTicketID(),
-      ];
-      const turn = conv?.turn;
-      return projectID &&
-        conv &&
-        conv.mode !== "build" &&
-        turn &&
-        isActiveTurnState(turn.state) &&
-        !c.conversationState.isStreamingTurn(turn.id)
-        ? { projectID, turnID: turn.id, ticketID, conversationID: ticketID ? undefined : conv.id }
-        : undefined;
-    },
-    (target) => {
-      if (!target || c.conversationState.isStreamingTurn(target.turnID)) return;
-      const { projectID, turnID, ticketID, conversationID } = target;
-      const scopeKey = untrack(c.conversationScopeKey);
-      return observeVisibleStream((signal) =>
-        c.conversationState.isStreamingTurn(turnID)
-          ? undefined
-          : observeConversationStream(
-              {
-                signal,
-                onProgress: (id, p) =>
-                  !signal.aborted && c.conversationState.publishProgress(scopeKey, id, p),
-                onAnswer: (id, text) =>
-                  !signal.aborted && c.conversationState.publishProvisional(scopeKey, id, text),
-                onComplete: (view) => {
-                  if (signal.aborted) return;
-                  c.conversationState.clearProvisional(scopeKey, turnID);
-                  if (
-                    c.selectedProjectID() !== projectID ||
-                    c.assistantTicketID() !== ticketID ||
-                    c.conversationScopeKey() !== scopeKey
-                  )
-                    return;
-                  c.conversationState.publish(view);
-                  c.reloadSessions();
-                  if (view.ticketId && view.ticketId === c.selectedTicketID())
-                    void refreshTicketDetail(view.ticketId).catch(() => undefined);
-                },
-              },
-              (s) =>
-                rpc.observeConversationTurn(
-                  {
-                    id: projectID,
-                    input: {
-                      turnId: turnID,
-                      ...conversationScopePayload(ticketID, conversationID),
-                    },
-                  },
-                  s,
-                ),
-            ),
-      );
-    },
-  );
 
   async function refreshLifecycleState() {
     await c.lifecycleQuery.reload();

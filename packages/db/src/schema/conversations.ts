@@ -64,7 +64,6 @@ export const conversationEntry = kabiroSchema.table(
     payload: jsonb("payload").$type<JsonObject>().default({}).notNull(),
     citations: jsonb("citations").$type<SourceCitation[]>().default([]).notNull(),
     inReplyToEntryId: uuid("in_reply_to_entry_id"),
-    createdBy: uuid("created_by").references(() => authUser.id),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t): PgTableExtraConfigValue[] => [
@@ -73,9 +72,6 @@ export const conversationEntry = kabiroSchema.table(
       t.kind,
       t.ordinal,
     ),
-    index("conversation_entry_created_by_idx")
-      .on(t.createdBy)
-      .where(sql`${t.createdBy} IS NOT NULL`),
     uniqueIndex("conversation_entry_question_answer_uidx")
       .on(t.inReplyToEntryId)
       .where(sql`${t.kind} = 'answer'::text AND ${t.inReplyToEntryId} IS NOT NULL`),

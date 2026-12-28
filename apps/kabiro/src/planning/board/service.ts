@@ -87,7 +87,6 @@ const knowledgeOutlineFields = cols(knowledgePage, [
   "projectId",
   "slug",
   "title",
-  "state",
   "version",
   "createdAt",
   "updatedAt",
@@ -340,7 +339,7 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
           await db
             .select(knowledgeOutlineFields)
             .from(knowledgePage)
-            .where(and(eq(knowledgePage.projectId, projectID), eq(knowledgePage.state, "active")))
+            .where(eq(knowledgePage.projectId, projectID))
             .orderBy(
               sql`(${knowledgePage.parentId} IS NOT NULL)`,
               asc(knowledgePage.sortOrder),
@@ -362,13 +361,7 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
             await db
               .select({ ...knowledgeOutlineFields, body: knowledgePage.currentBody })
               .from(knowledgePage)
-              .where(
-                and(
-                  eq(knowledgePage.projectId, projectID),
-                  eq(knowledgePage.id, pageID),
-                  eq(knowledgePage.state, "active"),
-                ),
-              )
+              .where(and(eq(knowledgePage.projectId, projectID), eq(knowledgePage.id, pageID)))
               .limit(1)
           )[0] ?? null,
       );

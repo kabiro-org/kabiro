@@ -103,7 +103,6 @@ CREATE TABLE "kabiro"."conversation_entry" (
 	"payload" jsonb DEFAULT '{}' NOT NULL,
 	"citations" jsonb DEFAULT '[]' NOT NULL,
 	"in_reply_to_entry_id" uuid,
-	"created_by" uuid,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "conversation_entry_conversation_id_ordinal_key" UNIQUE("conversation_id","ordinal")
 );
@@ -153,7 +152,6 @@ CREATE TABLE "kabiro"."knowledge_page" (
 	"project_id" uuid NOT NULL,
 	"slug" text NOT NULL,
 	"title" text NOT NULL,
-	"state" text DEFAULT 'active' NOT NULL,
 	"version" bigint DEFAULT 1 NOT NULL,
 	"current_body" text NOT NULL,
 	"created_by" uuid NOT NULL,
@@ -197,6 +195,7 @@ CREATE TABLE "kabiro"."model_connection" (
 	"provider" text NOT NULL,
 	"endpoint" text NOT NULL,
 	"secret_key" text NOT NULL CONSTRAINT "model_connection_secret_key_key" UNIQUE,
+	"discovered_models" jsonb DEFAULT '[]' NOT NULL,
 	"updated_by" uuid,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
@@ -493,7 +492,6 @@ CREATE INDEX "session_expires_at_idx" ON "auth"."session" ("expires_at");
 CREATE INDEX "auth_verification_identifier_idx" ON "auth"."verification" ("identifier");
 CREATE INDEX "auth_verification_expires_at_idx" ON "auth"."verification" ("expires_at");
 CREATE INDEX "conversation_entry_conversation_kind_ordinal_idx" ON "kabiro"."conversation_entry" ("conversation_id","kind","ordinal");
-CREATE INDEX "conversation_entry_created_by_idx" ON "kabiro"."conversation_entry" ("created_by") WHERE "created_by" IS NOT NULL;
 CREATE UNIQUE INDEX "conversation_entry_question_answer_uidx" ON "kabiro"."conversation_entry" ("in_reply_to_entry_id") WHERE "kind" = 'answer'::text AND "in_reply_to_entry_id" IS NOT NULL;
 CREATE INDEX "epic_project_parent_idx" ON "kabiro"."epic" ("project_id","parent_id");
 CREATE INDEX "epic_research_idx" ON "kabiro"."epic" USING gin (research_vector(title, description) tsvector_ops);
@@ -539,7 +537,6 @@ ALTER TABLE "auth"."account" ADD CONSTRAINT "account_user_id_fkey" FOREIGN KEY (
 ALTER TABLE "auth"."external_identity" ADD CONSTRAINT "external_identity_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE CASCADE;
 ALTER TABLE "auth"."session" ADD CONSTRAINT "session_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."conversation_entry" ADD CONSTRAINT "conversation_entry_conversation_id_ticket_conversation_id_fkey" FOREIGN KEY ("conversation_id") REFERENCES "kabiro"."ticket_conversation"("id") ON DELETE CASCADE;
-ALTER TABLE "kabiro"."conversation_entry" ADD CONSTRAINT "conversation_entry_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."conversation_entry" ADD CONSTRAINT "conversation_entry_in_reply_to_entry_id_fkey" FOREIGN KEY ("in_reply_to_entry_id") REFERENCES "kabiro"."conversation_entry"("id") ON DELETE SET NULL;
 ALTER TABLE "kabiro"."epic" ADD CONSTRAINT "epic_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."epic" ADD CONSTRAINT "epic_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");

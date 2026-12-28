@@ -107,10 +107,7 @@ async function createKabiroCore() {
     await runtimeController.status(attemptID, phase, error);
     try {
       if (phase === "ready" || phase === "failed" || phase === "stopped")
-        await Promise.allSettled([
-          agentController?.dispatchPending({ attemptID }),
-          deliveryController?.reconcileAttempt(attemptID),
-        ]);
+        await deliveryController?.reconcileAttempt(attemptID);
       if (phase === "ready") await buildBrowserController?.recover(attemptID);
     } catch (cause) {
       logFailure("Runtime work reconciliation needs another observation", cause, {
@@ -273,7 +270,6 @@ async function createKabiroCore() {
         agentController,
         runtimeController,
       ),
-      onReady: (id) => agentController.dispatchPending({ changeID: id }).then(() => {}),
       protectNewBranch: (id) => protectChange(id, [owner], "Forge protection is not configured"),
     },
   );

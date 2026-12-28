@@ -97,13 +97,7 @@ export async function buildKnowledgeContext(db: DbExecutor, projectID: string, q
           excerpt: query<string>`CASE WHEN length(${knowledgePage.currentBody})<=1800 THEN ${knowledgePage.currentBody} ELSE left(ts_headline('simple',${knowledgePage.currentBody},${terms},'MaxWords=90, MinWords=20, MaxFragments=2, StartSel="", StopSel=""'),1800) END`,
         })
         .from(knowledgePage)
-        .where(
-          and(
-            eq(knowledgePage.projectId, projectID),
-            eq(knowledgePage.state, "active"),
-            query`${vector} @@ ${terms}`,
-          ),
-        )
+        .where(and(eq(knowledgePage.projectId, projectID), query`${vector} @@ ${terms}`))
         .orderBy(desc(query`ts_rank(${vector},${terms})`), title, knowledgePage.id)
         .limit(8)
     : [];

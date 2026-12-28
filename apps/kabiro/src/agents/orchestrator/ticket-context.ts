@@ -73,7 +73,7 @@ export async function admittedProjectContext(
           excerpt: expression<string>`left(regexp_replace(${knowledgePage.currentBody}, E'\\s+', ' ', 'g'), 180)`,
         })
         .from(knowledgePage)
-        .where(and(eq(knowledgePage.projectId, projectID), eq(knowledgePage.state, "active")))
+        .where(eq(knowledgePage.projectId, projectID))
         .orderBy(knowledgePage.sortOrder, knowledgePage.id)
         .limit(8),
     ]);

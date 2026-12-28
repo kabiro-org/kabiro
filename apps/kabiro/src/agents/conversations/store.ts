@@ -245,7 +245,6 @@ export async function appendConversationEntry(
         payload: entry.payload,
         citations: entry.citations,
         inReplyToEntryId: entry.inReplyToEntryId,
-        createdBy: entry.createdBy ?? null,
       })
       .onConflictDoNothing({
         target: [conversationEntry.conversationId, conversationEntry.ordinal],

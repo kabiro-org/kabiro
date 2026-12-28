@@ -38,11 +38,7 @@ export async function createKnowledgePageIn(
       .select({ id: knowledgePage.id })
       .from(knowledgePage)
       .where(
-        and(
-          eq(knowledgePage.id, input.parentId),
-          eq(knowledgePage.projectId, input.projectId),
-          eq(knowledgePage.state, "active"),
-        ),
+        and(eq(knowledgePage.id, input.parentId), eq(knowledgePage.projectId, input.projectId)),
       );
     if (!parent) throw new CommandError("not-found", "Parent page not found");
   }
@@ -104,7 +100,7 @@ export async function editKnowledgeIn(
   expectedProjectID?: string,
 ) {
   knowledgeEditInput.parse(input);
-  const active = and(eq(knowledgePage.id, pageID), eq(knowledgePage.state, "active"));
+  const active = eq(knowledgePage.id, pageID);
   const [page] = await db
     .select({
       projectId: knowledgePage.projectId,
@@ -157,7 +153,7 @@ export async function moveKnowledgePage(
   await projectAuthorityIn(db, userID, args.projectId);
   const pages = await db.query.knowledgePage.findMany({
     columns: { id: true, parentId: true, sortOrder: true, title: true },
-    where: { projectId: args.projectId, state: "active" },
+    where: { projectId: args.projectId },
   });
   let order: string[];
   try {
@@ -183,13 +179,7 @@ export async function moveKnowledgePage(
         db
           .update(knowledgePage)
           .set({ parentId: args.parentId, sortOrder: u.sortOrder, updatedAt: now })
-          .where(
-            and(
-              eq(knowledgePage.id, u.id),
-              eq(knowledgePage.projectId, args.projectId),
-              eq(knowledgePage.state, "active"),
-            ),
-          ),
+          .where(and(eq(knowledgePage.id, u.id), eq(knowledgePage.projectId, args.projectId))),
       ),
     );
     await notifyInvalidation(db, { projectId: args.projectId, scope: "knowledge" });
@@ -233,23 +223,22 @@ export function createKnowledgePages(database: KnowledgeDatabase, repository: Kn
     archive: (pageID: string, userID: string) =>
       database.db.transaction(async (tx) => {
         const [scope] = await tx
-          .select({ projectId: knowledgePage.projectId })
+          .select({ projectId: knowledgePage.projectId, parentId: knowledgePage.parentId })
           .from(knowledgePage)
-          .where(and(eq(knowledgePage.id, pageID), eq(knowledgePage.state, "active")));
+          .where(eq(knowledgePage.id, pageID));
         if (!scope) throw new CommandError("not-found", "Wiki page not found");
         await projectAuthorityIn(tx, userID, scope.projectId);
-        const [archived] = await tx
-          .update(knowledgePage)
-          .set({ state: "archived", updatedAt: expression`now()` })
-          .where(and(eq(knowledgePage.id, pageID), eq(knowledgePage.state, "active")))
-          .returning({ id: knowledgePage.id, parentId: knowledgePage.parentId });
-        if (!archived) throw new CommandError("not-found", "Wiki page not found");
         await tx
           .update(knowledgePage)
-          .set({ parentId: archived.parentId, updatedAt: expression`now()` })
-          .where(and(eq(knowledgePage.parentId, pageID), eq(knowledgePage.state, "active")));
+          .set({ parentId: scope.parentId, updatedAt: expression`now()` })
+          .where(eq(knowledgePage.parentId, pageID));
+        const [deleted] = await tx
+          .delete(knowledgePage)
+          .where(eq(knowledgePage.id, pageID))
+          .returning({ id: knowledgePage.id });
+        if (!deleted) throw new CommandError("not-found", "Wiki page not found");
         await notifyInvalidation(tx, { projectId: scope.projectId, scope: "knowledge" });
-        return { id: archived.id };
+        return { id: deleted.id };
       }),
     async search(projectID: string, query: string, userID: string) {
       const develop = await canDevelopIn(database.db, userID, projectID);
@@ -271,7 +260,6 @@ export function createKnowledgePages(database: KnowledgeDatabase, repository: Kn
         .where(
           and(
             eq(knowledgePage.projectId, projectID),
-            eq(knowledgePage.state, "active"),
             expression`${vector} @@ plainto_tsquery('simple',${text})`,
           ),
         )

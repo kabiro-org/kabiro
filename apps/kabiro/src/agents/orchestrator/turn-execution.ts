@@ -321,11 +321,6 @@ export async function executeProjectTurn(
       progress: (val) => {
         live.progress = val;
         observer?.progress?.(owner.id, val);
-        for (const listener of [...live.listeners]) {
-          try {
-            listener(val);
-          } catch {}
-        }
       },
       usageSink: recordedModelUsage(deps.database, {
         id: `turn:${owner.id}`,

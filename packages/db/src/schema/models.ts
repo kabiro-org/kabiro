@@ -12,6 +12,7 @@ export const modelConnection = kabiroSchema.table(
     provider: text("provider").$type<ModelProvider>().notNull(),
     endpoint: text("endpoint").notNull(),
     secretKey: text("secret_key").notNull(),
+    discoveredModels: jsonb("discovered_models").$type<string[]>().default([]).notNull(),
     updatedBy: uuid("updated_by").references(() => authUser.id),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },

@@ -28,8 +28,8 @@ const skillRevisionColumns = {
   revision: libraryItem.latestRevision,
   content: libraryItem.currentContent,
 };
-const { key, name, description, roles, manualOnly, origin, review } = skillContentInput.shape;
-const skillSummarySchema = z.object({ key, name, description, roles, manualOnly, origin, review });
+const { key, name, description, roles, manualOnly } = skillContentInput.shape;
+const skillSummarySchema = z.object({ key, name, description, roles, manualOnly });
 const revisionMetaSchema = skillRevisionInput.omit({ content: true });
 
 const parseSkillRevisionRow = (

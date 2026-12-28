@@ -384,7 +384,6 @@ function MultiSelectForm(props: {
 
 function parseProposal(props: CardProps) {
   if (props.entry.kind !== "requirement") return undefined;
-  if (props.entry.payload["epicProposal"] && !props.entry.payload["requirement"]) return undefined;
   const body = props.entry.body.trim();
   const desc = trimStr(asRecord(props.entry.payload["requirement"])?.["summary"]);
   const summary = desc || undefined;
@@ -395,7 +394,6 @@ function parseProposal(props: CardProps) {
       ? "common.chatOpenSpec"
       : "common.chatReviewCreateTicket";
   return {
-    epic: false,
     badge: t("common.chatSpecProposal"),
     tag: undefined,
     title: desc
@@ -471,7 +469,6 @@ export function ConversationEntryCard(props: CardProps) {
               class={[
                 PANEL_CLS,
                 "conversation-requirement spec-proposal-card",
-                { "is-epic": c().epic },
                 props.grouped || c().noteHTML ? "is-grouped mt-1" : "mt-2.5",
               ]}
               id={`conversation-entry-${props.entry.id}`}
@@ -481,9 +478,9 @@ export function ConversationEntryCard(props: CardProps) {
               <header class="spec-proposal-top flex flex-wrap items-center gap-y-0.5 gap-x-2">
                 <span
                   class="spec-proposal-badge inline-flex items-center gap-1.5 font-sans text-xs font-semibold leading-[1.2] text-river-deep whitespace-nowrap [&>svg]:size-3.5 [&>svg]:flex-none"
-                  data-kind={c().epic ? "epic" : "spec"}
+                  data-kind="spec"
                 >
-                  <Icon name={c().epic ? "epic" : "ticket"} />
+                  <Icon name="ticket" />
                   <span>{c().badge}</span>
                 </span>
                 <Show when={c().tag}>

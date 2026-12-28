@@ -168,8 +168,12 @@ export function createModelConnections(
         const roleSettings = {
           modelId: input.modelId,
           ...(reasoningEffort ? { reasoningEffort } : {}),
-          ...(discovered.length ? { discoveredModels: [...discovered] } : {}),
         };
+        if (discovered.length)
+          await tx
+            .update(modelConnection)
+            .set({ discoveredModels: [...discovered], updatedAt: expression`now()` })
+            .where(eq(modelConnection.id, input.connectionID));
         await tx
           .insert(modelPreference)
           .values({
@@ -199,34 +203,23 @@ export function createModelConnections(
     reference: (role: "planning" | "build", db: DbExecutor) =>
       readRoleConnectionReference(db, role),
     list: async (userID: string): Promise<ModelConnectionView[]> => {
-      const { rows, bindings } = await database.db.transaction(async (tx) => {
+      const rows = await database.db.transaction(async (tx) => {
         await requireSystemManagerIn(tx, userID);
-        const [rows, bindings] = await Promise.all([
-          tx
-            .select({
-              connectionId: modelConnection.id,
-              version: modelConnection.version,
-              provider: modelConnection.provider,
-              endpoint: modelConnection.endpoint,
-            })
-            .from(modelConnection)
-            .orderBy(asc(modelConnection.id)),
-          readRolePreferencesIn(tx),
-        ]);
-        return { rows, bindings };
+        return tx
+          .select({
+            connectionId: modelConnection.id,
+            version: modelConnection.version,
+            provider: modelConnection.provider,
+            endpoint: modelConnection.endpoint,
+            discoveredModels: modelConnection.discoveredModels,
+          })
+          .from(modelConnection)
+          .orderBy(asc(modelConnection.id));
       });
-      const persisted = new Map<string, string[]>();
-      for (const b of bindings) {
-        if (!b.connectionID || !Array.isArray(b.settings["discoveredModels"])) continue;
-        const models = (b.settings["discoveredModels"] as unknown[]).filter(
-          (m): m is string => typeof m === "string",
-        );
-        if (models.length) persisted.set(b.connectionID, models);
-      }
       return rows.map((row) =>
         toConnectionView(row.connectionId, {
           ...row,
-          discoveredModels: persisted.get(row.connectionId),
+          discoveredModels: row.discoveredModels.length ? row.discoveredModels : undefined,
         }),
       );
     },
@@ -273,6 +266,7 @@ export function createModelConnections(
                 version: nextVersion,
                 endpoint,
                 secretKey,
+                discoveredModels: [...discovered],
                 updatedBy: userID,
                 updatedAt: expression`now()`,
               })
@@ -291,6 +285,7 @@ export function createModelConnections(
               provider: input.provider,
               endpoint,
               secretKey,
+              discoveredModels: [...discovered],
               updatedBy: userID,
             });
           }

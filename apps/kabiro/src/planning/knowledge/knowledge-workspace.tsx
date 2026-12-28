@@ -90,7 +90,7 @@ export function KnowledgeWorkspace(props: { projectID: string; pageID?: string |
   const pages = () => knowledge.pages() ?? [];
   const selectedPage = () => knowledge.page();
   const openDocument = () => knowledge.document();
-  const hasPublished = () => pages().some((p) => p.state === "active");
+  const hasPublished = () => pages().length > 0;
   const isEditable = () => Boolean(!openDocument() && selectedPage());
   const repositoryURL = () =>
     repositoryBrowserURL(board.selectedProject()?.repositoryUrl ?? "", bootstrap.forgeOrigins) ??
@@ -200,7 +200,7 @@ export function KnowledgeWorkspace(props: { projectID: string; pageID?: string |
   const navigateWiki = (href: string) => {
     const slug = /^#wiki\/([a-z0-9-]+)$/.exec(href)?.[1];
     if (!slug) return false;
-    const page = pages().find((p) => p.slug === slug && p.state === "active");
+    const page = pages().find((p) => p.slug === slug);
     if (page) {
       setLinkNotice("");
       selectPage(page.id);

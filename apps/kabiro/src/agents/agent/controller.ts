@@ -2,7 +2,6 @@ import { and, eq, inArray, sql as query } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyAgentActivity, notifyChangeById } from "#db/invalidation";
 import { project, type TicketDeliveryState, ticket, verification, workspace } from "#db/schema";
-import { ticketWorkspaceIdentity } from "#domain/digests";
 import type { CodingReasoning } from "#domain/models";
 import { candidateReviewPermissions, candidateReviewResultInput } from "#domain/review";
 import { nativeLifecycleWindowMS, substrateRepositoryCloneURL } from "#domain/runtime";
@@ -272,7 +271,6 @@ export function createAgentController(
     }
   >();
   const committedListeners = new Set<(changeID: string) => void>();
-  const pendingIntents = new Map<string, BuildIntent>();
   const usageJournal = createRecordedOpenCodeUsage(database);
   const archives = createSessionArchives(database, clientFor);
   const modelSettings = models?.settings ?? createModelSettingsController(database);
@@ -882,7 +880,6 @@ export function createAgentController(
     changeID: string,
     userID: string,
     input: BuildRunInput,
-    launchOnCommit: boolean,
   ) => {
     if (closed) throw new Error("Agent controller is closed");
     const { run, intent } = await prepareBuildRunIn(
@@ -910,11 +907,9 @@ export function createAgentController(
       replayed: false,
       commit: () => {
         if (closed) return activeRuns.finish(run.id);
-        if (launchOnCommit) startExecution(run, intent);
-        else pendingIntents.set(run.id, intent);
+        startExecution(run, intent);
       },
       rollback: () => {
-        pendingIntents.delete(run.id);
         activeRuns.finish(run.id);
       },
     };
@@ -923,8 +918,6 @@ export function createAgentController(
   return {
     async shutdown() {
       closed = true;
-      for (const id of pendingIntents.keys()) activeRuns.finish(id);
-      pendingIntents.clear();
       observation.abort();
       if (ownsEvents) await nativeEvents.shutdown();
       while (background.size) await Promise.allSettled([...background]);
@@ -947,30 +940,6 @@ export function createAgentController(
         .where(eq(verification.reviewState, "running"));
       for (const row of stuck) await notifyChangeById(database.db, row.id).catch(() => {});
     },
-    async dispatchPending(options?: { changeID?: string; attemptID?: string }): Promise<boolean> {
-      if (closed || !pendingIntents.size) return false;
-      const targets = options?.changeID
-        ? [activeRuns.byChange(options.changeID)].filter((r): r is ActiveRun => Boolean(r))
-        : options?.attemptID
-          ? activeRuns
-              .all()
-              .filter(
-                (r) =>
-                  r.attemptId === options.attemptID ||
-                  (r.changeId !== null &&
-                    ticketWorkspaceIdentity(r.changeId).workspaceID === options.attemptID),
-              )
-          : activeRuns.all();
-      let launched = false;
-      for (const run of targets) {
-        const intent = pendingIntents.get(run.id);
-        if (!intent) continue;
-        pendingIntents.delete(run.id);
-        startExecution(run, intent);
-        launched = true;
-      }
-      return launched;
-    },
     start: (changeID: string, userID: string, codingReasoning?: CodingReasoning, text?: string) =>
       runDirect(changeID, () =>
         prepareBuildRun(database, changeID, userID, startInput(codingReasoning, text), buildOpts),
@@ -981,7 +950,7 @@ export function createAgentController(
       userID: string,
       codingReasoning?: CodingReasoning,
       text?: string,
-    ) => admitIn(tx, changeID, userID, startInput(codingReasoning, text), false),
+    ) => admitIn(tx, changeID, userID, startInput(codingReasoning, text)),
     prompt: (
       changeID: string,
       text: string,
@@ -1005,7 +974,7 @@ export function createAgentController(
       userID: string,
       text: string,
       commandId: string,
-    ) => admitIn(tx, changeID, userID, { kind: "change-prompt", commandId, text }, true),
+    ) => admitIn(tx, changeID, userID, { kind: "change-prompt", commandId, text }),
     onCandidateCommitted: (listener: (changeID: string) => void) => {
       committedListeners.add(listener);
       return () => committedListeners.delete(listener);
@@ -1028,8 +997,6 @@ export function createAgentController(
         ),
       ),
     async stop(changeID: string, includeNav = true) {
-      const active = activeRuns.byChange(changeID);
-      if (active) pendingIntents.delete(active.id);
       const stoppedRun = await stop.persist(changeID);
       notifyActivity(changeID);
       await browser?.closeChange(changeID);

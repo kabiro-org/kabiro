@@ -8,7 +8,6 @@ import {
   interviewQuestionInput,
   normalizeInterviewAnswer,
   type PlanningIntent,
-  type ProjectAgentProgress,
   type ResponseLocale,
   type TurnObservation,
 } from "#domain/conversation";
@@ -78,10 +77,6 @@ export type ProjectAnswerInput = ScopeBase & {
   locale?: ResponseLocale | undefined;
 };
 export type ProjectTurnScopeInput = ScopeBase & { turnId: string };
-export type ProjectObserveInput = ProjectTurnScopeInput & {
-  observer: ProjectResponseObserver;
-  signal: AbortSignal;
-};
 
 async function validateAnswerIn(
   db: DbExecutor,
@@ -359,7 +354,6 @@ export function createProjectAgentController(
     if (!activeRuns.start(run))
       throw new CommandError("conflict", "Another turn is already active for this conversation");
     const live: LiveTurnState = {
-      listeners: new Set(),
       isDeveloperRestricted: () => false,
       skills: [],
     };
@@ -370,7 +364,6 @@ export function createProjectAgentController(
         state: "failed" as const,
         summary: "The turn did not complete. Your input is saved.",
       };
-      live.listeners.clear();
       turnMeta.delete(turn.id);
       activeRuns.finish(turn.id, {
         scope: turn.command.conversationId,
@@ -550,36 +543,6 @@ export function createProjectAgentController(
     ) {
       return streamConversation(userId, projectId, signal, (observer) =>
         this.answer({ ...input, projectId, userId, observer }),
-      );
-    },
-    async observe(input: ProjectObserveInput) {
-      const { root, run } = await resolveTurnScope(input);
-      if (run) {
-        const live = turnMeta.get(run.id);
-        if (live?.isDeveloperRestricted())
-          await projectDevelopmentAuthorityIn(database.db, input.userId, input.projectId);
-        if (live?.progress) input.observer.progress?.(run.id, live.progress);
-        const listener = (v: ProjectAgentProgress) => {
-          if (!input.signal.aborted) input.observer.progress?.(run.id, v);
-        };
-        live?.listeners.add(listener);
-        try {
-          if (run.done) await waitForTurn(run.done, input.signal);
-        } finally {
-          live?.listeners.delete(listener);
-        }
-        if (input.signal.aborted) return null;
-      }
-      return view(await readConversation(database.db, root.id), input.userId);
-    },
-    streamObserve(
-      userId: string,
-      projectId: string,
-      input: Omit<ProjectObserveInput, "projectId" | "userId" | "observer" | "signal">,
-      signal: AbortSignal,
-    ) {
-      return streamConversation(userId, projectId, signal, (observer) =>
-        this.observe({ ...input, projectId, userId, observer, signal }),
       );
     },
     async stop(input: ProjectTurnScopeInput) {

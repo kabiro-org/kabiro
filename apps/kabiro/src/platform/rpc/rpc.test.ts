@@ -139,7 +139,7 @@ describe("RPC endpoint", () => {
         getAccounts: procedure(noInput, () => {
           throw new CommandError("conflict", "Name is already used.");
         }),
-        observeConversationTurn: streamProcedure(noInput, async function* () {
+        sendConversationMessage: streamProcedure(noInput, async function* () {
           yield { type: "heartbeat" };
           yield { type: "snapshot", view: { id: "a1" } };
         }),
@@ -169,7 +169,7 @@ describe("RPC endpoint", () => {
       expect(await rpc.getBootstrap()).toEqual({ ok: true } as never);
 
       // Stream decoding + AbortSignal
-      const stream = await rpc.observeConversationTurn(undefined as never);
+      const stream = await rpc.sendConversationMessage(undefined as never);
       const reader = stream.getReader();
       expect((await reader.read()).value).toEqual({ type: "heartbeat" } as never);
       expect((await reader.read()).value).toEqual({

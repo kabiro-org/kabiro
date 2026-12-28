@@ -85,7 +85,6 @@ export type ProjectTurn = {
 };
 export type LiveTurnState = {
   progress?: ProjectAgentProgress;
-  listeners: Set<(progress: ProjectAgentProgress) => void>;
   isDeveloperRestricted: () => boolean;
   skills: TurnObservation["skills"];
   outcome?: { state: "completed" | "failed" | "stopped"; summary: string };

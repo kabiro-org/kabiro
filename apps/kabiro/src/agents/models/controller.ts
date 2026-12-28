@@ -161,6 +161,7 @@ export function createModelSettingsController(
         provider: modelConnection.provider,
         settings: modelPreference.settings,
         endpoint: modelConnection.endpoint,
+        discoveredModels: modelConnection.discoveredModels,
       })
       .from(modelPreference)
       .innerJoin(modelConnection, eq(modelConnection.id, modelPreference.connectionId))
@@ -177,11 +178,7 @@ export function createModelSettingsController(
         ...environment.models,
         ...connections.flatMap((binding) => [
           ...(modelOf(binding) ? [modelOf(binding) as string] : []),
-          ...(Array.isArray(binding.settings["discoveredModels"])
-            ? (binding.settings["discoveredModels"] as unknown[]).filter(
-                (m): m is string => typeof m === "string",
-              )
-            : []),
+          ...binding.discoveredModels,
           ...(catalogue.find((entry) => entry.provider === binding.provider)?.models ?? []),
         ]),
       ]),

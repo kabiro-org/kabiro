@@ -38,7 +38,7 @@ export const listVisibleSkillsIn = (
             latestRevision: libraryItem.latestRevision,
             currentContent: expression<
               typeof libraryItem.$inferSelect.currentContent
-            >`${libraryItem.currentContent} - 'instructions' - 'references' - 'files' - 'sourceSkill'`,
+            >`${libraryItem.currentContent} - 'instructions' - 'references'`,
           }
         : libraryItemColumns,
     )

@@ -79,15 +79,6 @@ test(
         "Starter preview",
         "Declared web App details.",
       );
-      await seedKnowledgePage(
-        sql,
-        o.projectID,
-        o.userID,
-        `arch-${uid()}`,
-        "Starter preview",
-        "ARCHIVED_SECRET",
-        { state: "archived" },
-      );
       const { intent } = await prepareBuildRun(
         db,
         o.changeID,
@@ -100,7 +91,6 @@ test(
         { model: buildModelID },
       );
       expect(intent.text).toContain("Declared web App details.");
-      expect(intent.text).not.toContain("ARCHIVED_SECRET");
       expect(
         await db.db.transaction((tx) => buildKnowledgeContext(tx, o.projectID, "unmatched query")),
       ).toContain("No matching");

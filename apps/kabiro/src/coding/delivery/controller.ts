@@ -223,13 +223,12 @@ export function createDeliveryController(
   forgeBinding: { client: ForgeClient; owner: string },
   options?: {
     integration?: DeliveryIntegration;
-    onReady?: (ticketID: string) => Promise<void>;
     protectNewBranch?: (ticketID: string) => Promise<void>;
   },
 ) {
   const db = database.db;
   const forge = forgeBinding.client;
-  const { integration, onReady, protectNewBranch } = options ?? {};
+  const { integration, protectNewBranch } = options ?? {};
   const mergeQueue = createKeyedQueue();
   let sweeping = false;
   const checks = createDeliveryVerification(database, runtime, forge, agent);
@@ -285,6 +284,7 @@ export function createDeliveryController(
           changeID: ticketID,
           ...(defaultBranch ? { defaultBranch } : {}),
           ...(admitted?.commit ? { commit: admitted.commit } : {}),
+          ...(admitted?.rollback ? { rollback: admitted.rollback } : {}),
         };
       });
     } catch (cause) {
@@ -504,7 +504,6 @@ export function createDeliveryController(
       if (initial.deliveryState === "building" && !initial.workspaceID && !initial.commitSHA) {
         const res = await activateBranch(ticketID);
         if (res === "retry") return { progressed: false, followUp: "retry" };
-        if (res === "activated" && !reconciler.isClosed()) await onReady?.(ticketID);
         return { progressed: res === "activated", followUp: "none" };
       }
       const { progressed, state } = await runActiveReconcile(initial);
@@ -548,7 +547,6 @@ export function createDeliveryController(
         void activateBranch(t.id)
           .then((res) => {
             if (reconciler.isClosed()) return;
-            if (res === "activated") return onReady?.(t.id);
             if (res === "retry") reconciler.watch.retry(t.id);
           })
           .catch(reportFailure("Change branch recovery"));
@@ -559,17 +557,16 @@ export function createDeliveryController(
       userID: string,
       implementation: ImplementationAdmission,
     ): Promise<TicketDeliverySummary | null> {
-      const { changeID, defaultBranch, commit } = await commissionChange(
+      const { changeID, defaultBranch, commit, rollback } = await commissionChange(
         ticketID,
         userID,
         implementation,
       );
-      commit?.();
       const res = await activateBranch(changeID, defaultBranch);
       if (res === "retry" && !reconciler.isClosed()) reconciler.watch.retry(changeID);
-      const view = await api.getLifecycle(changeID);
-      if (view?.state === "active" && res !== "retry") await onReady?.(changeID);
-      return view;
+      if (res === "activated") commit?.();
+      else rollback?.();
+      return api.getLifecycle(changeID);
     },
     async sweep(): Promise<boolean> {
       if (reconciler.isClosed()) return false;

@@ -118,9 +118,6 @@ export const kabiroProcedures = {
   answerConversationQuestion: stream(idWith(interviewAnswerCommandInput), (k, a, d) =>
     k.conversations.streamAnswer(a, d.id, d.input, k.signal),
   ),
-  observeConversationTurn: stream(idWith(conversationObserveInput), (k, a, d) =>
-    k.conversations.streamObserve(a, d.id, d.input, k.signal),
-  ),
   stopConversationTurn: byIdIn(conversationObserveInput, (k, a, i, x) =>
     k.conversations.stop({ ...x, projectId: i, userId: a }),
   ),

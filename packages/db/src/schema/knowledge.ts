@@ -15,8 +15,6 @@ import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 
-type KnowledgePageState = "active" | "archived";
-
 export const knowledgePage = kabiroSchema.table(
   "knowledge_page",
   {
@@ -26,7 +24,6 @@ export const knowledgePage = kabiroSchema.table(
       .references(() => project.id, { onDelete: "cascade" }),
     slug: text("slug").notNull(),
     title: text("title").notNull(),
-    state: text("state").$type<KnowledgePageState>().default("active").notNull(),
     version: bigint("version", { mode: "number" }).default(1).notNull(),
     currentBody: text("current_body").notNull(),
     createdBy: uuid("created_by")

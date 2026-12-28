@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ConversationStreamEvent, ConversationView } from "#domain/conversation";
 import { loadLocaleDictionary, setLocalePreference } from "../../app/i18n/client";
-import { CommandError } from "../../shared/command-error";
 import type { AgentMessage } from "../agent/contracts";
 import { projectResponseStream } from "../orchestrator/response-stream";
 import {
@@ -12,7 +11,6 @@ import {
   conversationTimeline,
   groupConversationActivities,
   interviewOptions,
-  observeConversationStream,
   streamConversation,
 } from "./client";
 
@@ -82,60 +80,6 @@ describe("conversation stream, timeline, activity grouping & diagnostics", () =>
         () => {},
       ),
     ).rejects.toThrow("timed out");
-
-    const done = Promise.withResolvers<ConversationView>();
-    const obsAnswers: string[] = [];
-    let attempts = 0;
-    const close = observeConversationStream(
-      {
-        signal: AbortSignal.timeout(5_000),
-        reconnectDelayMs: 10,
-        onAnswer: (_id, text) => obsAnswers.push(text),
-        onComplete: (v) => done.resolve(v),
-      },
-      async () =>
-        ++attempts === 1
-          ? mkStream([
-              { type: "progress", turnId, progress: { phase: "thinking", completedLookups: 0 } },
-            ])
-          : mkStream([
-              { type: "answer", turnId, delta: "Final " },
-              { type: "answer", turnId, delta: "answer" },
-              { type: "complete", conversation },
-            ]),
-    );
-    try {
-      expect([await done.promise, attempts, obsAnswers]).toEqual([
-        conversation,
-        2,
-        ["Final ", "Final answer"],
-      ]);
-    } finally {
-      close();
-    }
-
-    const errored = Promise.withResolvers<string>();
-    let errAttempts = 0;
-    const closeErr = observeConversationStream(
-      {
-        signal: AbortSignal.timeout(5_000),
-        reconnectDelayMs: 10,
-        onAnswer: () => {},
-        onComplete: () => {},
-        onError: (m) => errored.resolve(m),
-      },
-      async () => {
-        errAttempts++;
-        throw new CommandError("not-found", "Conversation turn not found");
-      },
-    );
-    try {
-      expect(await errored.promise).toBe("Conversation turn not found");
-      await Bun.sleep(25);
-      expect(errAttempts).toBe(1);
-    } finally {
-      closeErr();
-    }
   });
 
   test("timeline deduplication, activity grouping/localization, and proposal/design diagnostics", async () => {

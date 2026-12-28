@@ -113,11 +113,14 @@ test(
           ).version,
         ).toBe(2);
         await ctl.archive(root, userId);
+        expect(await db.client`SELECT id FROM kabiro.knowledge_page WHERE id=${root}`).toHaveLength(
+          0,
+        );
         expect(
           (
-            await db.client`SELECT parent_id AS "parentId", state FROM kabiro.knowledge_page WHERE id=${child}`
+            await db.client`SELECT parent_id AS "parentId" FROM kabiro.knowledge_page WHERE id=${child}`
           )[0],
-        ).toEqual({ parentId: null, state: "active" });
+        ).toEqual({ parentId: null });
 
         let reconciled = 0;
         const done = Promise.withResolvers<void>();

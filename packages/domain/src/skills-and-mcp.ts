@@ -1,8 +1,6 @@
 import { z } from "zod";
 import {
-  gitCommitSha,
   hasUnique,
-  isPlainUrl,
   nonEmpty,
   posInt,
   resolveScopedChoice,
@@ -25,64 +23,13 @@ export const skillContentInput = z
     roles: z.array(skillRoleInput).min(1).max(2),
     instructions: trimmed(24_000),
     references: z.array(z.strictObject({ path: referencePath, body: nonEmpty(16_000) })).max(8),
-    files: z
-      .array(
-        z.strictObject({
-          path: z
-            .string()
-            .max(240)
-            .regex(/^[A-Za-z0-9_-][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$/)
-            .refine(
-              (p) =>
-                !p.split("/").some((part) => part === "." || part === "..") && p !== "SKILL.md",
-            ),
-          body: z.string().max(1_000_000),
-          encoding: z.enum(["utf8", "base64"]),
-          executable: z.boolean().optional(),
-        }),
-      )
-      .max(64)
-      .optional(),
-    sourceSkill: z.string().max(100_000).optional(),
     manualOnly: z.boolean().optional(),
-    origin: z
-      .strictObject({
-        repository: z
-          .url()
-          .refine(
-            (v) => isPlainUrl(new URL(v), "https:"),
-            "Use a credential-free HTTPS repository URL",
-          ),
-        commit: gitCommitSha,
-        path: nonEmpty(240).regex(/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*\/SKILL\.md$/),
-        licence: trimmed(100),
-        licenceText: trimmed(16_000),
-      })
-      .optional(),
-    review: z.strictObject({ trigger: trimmed(1_000), adaptations: trimmed(2_000) }).optional(),
   })
   .superRefine((v, ctx) => {
     const issue = (message: string, path?: string[]) =>
       ctx.addIssue({ code: "custom", message, ...(path ? { path } : {}) });
-    if (utf8Bytes(JSON.stringify(v)) > 2_000_000) issue("Skill package exceeds 2000000 bytes");
-    const { files: _f, sourceSkill: _s, ...instructions } = v;
-    if (utf8Bytes(JSON.stringify(instructions)) > 100_000)
+    if (utf8Bytes(JSON.stringify(v)) > 100_000)
       issue("Skill instruction text exceeds 100000 bytes");
-    if (
-      v.files?.some(
-        (f) =>
-          f.encoding === "base64" &&
-          !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(f.body),
-      )
-    )
-      issue("Binary resources need valid base64");
-    if (!hasUnique([...v.references.map((f) => f.path), ...(v.files ?? []).map((f) => f.path)]))
-      issue("Duplicate package path");
-    if (
-      v.roles.includes("planning") &&
-      v.files?.some((f) => f.executable || f.path.startsWith("scripts/"))
-    )
-      issue("Skills requiring scripts are Build-only");
     if (!hasUnique(v.roles)) issue("Duplicate role", ["roles"]);
     if (!hasUnique(v.references, (r) => r.path)) issue("Duplicate reference path", ["references"]);
     if (v.instructions.length + v.references.reduce((s, r) => s + r.body.length, 0) > 48_000)

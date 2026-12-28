@@ -2,12 +2,9 @@ import {
   type ConversationStreamEvent,
   type ConversationView,
   type InterviewQuestion,
-  type ProjectAgentProgress,
   supersedesClarification,
 } from "#domain/conversation";
 import { formatPlural, type TranslationKey, t } from "../../app/i18n/client";
-import { CommandError } from "../../shared/command-error";
-import { waitAbortable } from "../../shared/event-stream";
 import type { AgentMessage } from "../agent/contracts";
 
 const EVENT_TYPES = new Set(["admitted", "heartbeat", "progress", "answer", "complete", "error"]);
@@ -99,43 +96,6 @@ async function readEventStream<T, R = void>(options: {
   }
 }
 
-function observeReconnectingStream(
-  options: {
-    signal: AbortSignal;
-    reconnectDelayMs?: number | undefined;
-    maxReconnectDelayMs?: number | undefined;
-    random?: (() => number) | undefined;
-    jitterFloor?: number | undefined;
-  },
-  connect: (signal: AbortSignal) => Promise<{ terminal: boolean; receivedValidFrame: boolean }>,
-): () => void {
-  const lifetime = new AbortController();
-  const signal = AbortSignal.any([lifetime.signal, options.signal]);
-  const close = () => lifetime.abort();
-  if (signal.aborted) return close;
-  const base = Math.max(0, options.reconnectDelayMs ?? 500);
-  const max = Math.max(base, options.maxReconnectDelayMs ?? 10_000);
-  const random = options.random ?? Math.random;
-  const floor = options.jitterFloor ?? 0.75;
-  void (async () => {
-    for (let attempt = 0; !signal.aborted; ) {
-      const { terminal, receivedValidFrame } = await connect(signal);
-      if (terminal || signal.aborted) break;
-      if (receivedValidFrame) attempt = 0;
-      const delay =
-        base <= 0
-          ? 0
-          : Math.round(
-              Math.min(base * 2 ** Math.min(attempt, 30), max) *
-                (floor + Math.min(1, Math.max(0, random())) * (1 - floor)),
-            );
-      attempt++;
-      await waitAbortable(signal, delay, { wakeOnOnline: true });
-    }
-  })();
-  return close;
-}
-
 export const streamConversation = (
   open: (signal: AbortSignal) => Promise<ReadableStream<ConversationStreamEvent>>,
   options: { signal?: AbortSignal | undefined; idleTimeoutMs?: number | undefined },
@@ -162,56 +122,6 @@ export const streamConversation = (
       return e.type === "complete" ? { stop: true, result: e.conversation } : undefined;
     },
   });
-
-export function observeConversationStream(
-  options: {
-    signal: AbortSignal;
-    reconnectDelayMs?: number | undefined;
-    onProgress?(turnId: string, progress: ProjectAgentProgress): void;
-    onAnswer?(turnId: string, text: string): void;
-    onComplete(conversation: ConversationView): void;
-    onError?(message: string): void;
-  },
-  open: (signal: AbortSignal) => Promise<ReadableStream<ConversationStreamEvent>>,
-) {
-  return observeReconnectingStream(options, async (signal) => {
-    let [terminal, receivedValidFrame] = [false, false];
-    const answerByTurn = new Map<string, string>();
-    try {
-      await readEventStream<ConversationStreamEvent, void>({
-        open,
-        signal,
-        disconnectMessage: "Conversation observation disconnected",
-        parse: parseEvent,
-        onInvalidFrame: () => {
-          terminal = true;
-          options.onError?.("Kabiro returned an invalid response stream.");
-        },
-        onEvent(e) {
-          receivedValidFrame = true;
-          if (e.type === "heartbeat") return undefined;
-          if (e.type === "answer") {
-            const next = e.replace ? e.delta : `${answerByTurn.get(e.turnId) ?? ""}${e.delta}`;
-            answerByTurn.set(e.turnId, next);
-            return void options.onAnswer?.(e.turnId, next);
-          }
-          if (e.type === "progress") return void options.onProgress?.(e.turnId, e.progress);
-          if (e.type === "complete") options.onComplete(e.conversation);
-          else if (e.type === "error") options.onError?.(e.error);
-          else return undefined;
-          terminal = true;
-          return { stop: true, result: undefined };
-        },
-      });
-    } catch (cause) {
-      if (!signal.aborted && cause instanceof CommandError) {
-        terminal = true;
-        options.onError?.(cause.message);
-      }
-    }
-    return { terminal, receivedValidFrame };
-  });
-}
 
 export type ConversationTimelineItem<TEntry, TMessage> =
   | { kind: "conversation"; id: string; at: number; order: number; entry: TEntry }
