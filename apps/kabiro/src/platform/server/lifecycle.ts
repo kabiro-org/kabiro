@@ -30,7 +30,6 @@ export function startKabiroLifecycle(app: KabiroApplication) {
 
   const startup: ReadonlyArray<readonly [string, () => Promise<unknown>]> = [
     ["Delivery startup recovery failed", () => app.services.delivery.sweep()],
-    ["Input startup recovery failed", () => app.monitoringWorker.sweep()],
     ["Release startup recovery failed", () => app.services.releases.recover()],
   ];
   for (const [failure, run] of startup) track(failure, run);
@@ -74,7 +73,6 @@ export function startKabiroLifecycle(app: KabiroApplication) {
         Promise.all([...running]),
         app.services.sshGateway.close(),
         app.workspaceSubmission.close(),
-        app.monitoringWorker.close(),
         app.services.delivery.close(),
         app.buildBrowserController.close(),
         app.services.releases.close(),

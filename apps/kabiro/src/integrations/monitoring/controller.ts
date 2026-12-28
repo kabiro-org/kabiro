@@ -3,144 +3,47 @@ import { and, asc, count, desc, eq, inArray, sql as query } from "drizzle-orm";
 import type { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
-import { getLibraryItemIn } from "#db/library-item";
 import { monitoringHook, monitoringIncident, project } from "#db/schema";
-import { defaultInputInstructions, type MonitoringView, monitoringSave } from "#domain/monitoring";
-import { resolveScopedChoice } from "#domain/schema-primitives";
-import type { MCPAssignment } from "#domain/skills-and-mcp";
-import { projectAccessIn, projectAuthorityIn } from "../../platform/access/authority";
+import { type MonitoringView, monitoringSave } from "#domain/monitoring";
+import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { createKeyedQueue } from "../../shared/singleflight";
-import {
-  createMCPLibrary,
-  filterAllowedTools,
-  parseCurrentMCPDefinition,
-  toMCPConnection,
-} from "../mcp/library-service";
 import { mergeObservedOtelTopology, type OtelServiceTopologyDelta, parseOtlpTraces } from "./otel";
 import { type MonitoringSignal, monitoringDigest } from "./payload";
 import { createMonitoringRateLimiter, type MonitoringRateLimiter } from "./rate-limit";
 
 type Database = ReturnType<typeof createDatabase>;
 export type MonitoringControllerOptions = { rateLimiter?: MonitoringRateLimiter };
-export type AuthenticatedHookPreview = {
-  readonly projectId: string;
-  readonly delegatedBy: string;
-  readonly instructions: string | null;
-  readonly sourceAssignments: typeof monitoringHook.$inferSelect.sourceAssignments;
-};
+export type AuthenticatedHookPreview = { readonly projectId: string };
 
-export const ACTIVE_INCIDENT_STATES = ["queued", "diagnosing"] as const;
 const ZERO_DIGEST = "0".repeat(64);
 const matchesDigest = (expectedHex: string, presented: string) =>
   timingSafeEqual(Buffer.from(expectedHex, "hex"), Buffer.from(monitoringDigest(presented), "hex"));
-export const monitoringScopes = (
+const monitoringScopes = (
   projectId: string,
   scopes: readonly ("inbox" | "system" | "inputs")[] = ["inbox", "system", "inputs"],
 ) => scopes.map((scope) => ({ projectId, scope }));
 
-async function resolveSharedAssignments(
-  database: Database,
-  db: DbExecutor,
-  connectionIds: readonly string[],
-  projectId: string,
-  userId: string,
-  skipUnavailable = false,
-): Promise<MCPAssignment[]> {
-  if (!connectionIds.length) return [];
-  const lib = createMCPLibrary(database);
-  const out: MCPAssignment[] = [];
-  for (const connectionId of connectionIds) {
-    try {
-      const row = await getLibraryItemIn(db, "mcp", connectionId);
-      if (!row || row.scope === "personal")
-        throw new CommandError(
-          "conflict",
-          "Inputs use Project or Kabiro connections, never personal credentials",
-        );
-      const [conn, def] = [toMCPConnection(row), parseCurrentMCPDefinition(row)];
-      if (!def) throw new CommandError("not-found", "MCP definition not found");
-      await lib.usableIn(db, conn, projectId, userId, row);
-      if (!def.content.roles.includes("planning") || !def.content.roles.includes("build"))
-        throw new CommandError("conflict", "Enable this source for both planning and Build work");
-      const tools = filterAllowedTools(conn.tools, conn.allowedTools);
-      if (!tools.length)
-        throw new CommandError("conflict", "Enable at least one source tool first");
-      out.push({ connectionId, name: def.content.name, tools });
-    } catch (cause) {
-      if (!skipUnavailable || !(cause instanceof CommandError)) throw cause;
-    }
-  }
-  return out;
-}
-
-export async function monitoringAuthorityIn(
-  database: Database,
-  db: DbExecutor,
-  incidentId: string,
-) {
-  const [row] = await db
-    .select({
-      id: monitoringIncident.id,
-      projectId: monitoringIncident.projectId,
-      hookId: monitoringHook.id,
-      hookProjectId: monitoringHook.projectId,
-      hookEnabled: monitoringHook.enabled,
-      userId: monitoringHook.delegatedBy,
-      sourceAssignments: monitoringHook.sourceAssignments,
-      instructions: query<string>`coalesce(${monitoringHook.instructions},${defaultInputInstructions})`,
-    })
-    .from(monitoringIncident)
-    .innerJoin(monitoringHook, eq(monitoringHook.id, monitoringIncident.hookId))
-    .where(
-      and(
-        eq(monitoringIncident.id, incidentId),
-        inArray(monitoringIncident.state, [...ACTIVE_INCIDENT_STATES]),
-      ),
-    );
-  if (!row) throw new CommandError("not-found", "Monitoring incident not found");
-  if (!row.hookId || row.hookProjectId !== row.projectId || !row.hookEnabled || !row.userId)
-    throw new CommandError("conflict", "Monitoring delegation changed or was disabled");
-  const access = await projectAccessIn(db, row.userId, row.projectId);
-  if (!access.manage) throw new CommandError("forbidden", "Project Manager access required");
-  const assignments = await resolveSharedAssignments(
-    database,
-    db,
-    (row.sourceAssignments ?? []).map((s) => s.connectionId),
-    row.projectId,
-    row.userId,
-  );
-  return {
-    id: row.id,
-    projectId: row.projectId,
-    userId: row.userId,
-    codeAccess: access.develop,
-    sourceIds: assignments.map((s) => s.connectionId),
-    instructions: row.instructions,
-    assignments,
-  };
-}
-
 function selectUpsertBatch(
   grouped: Map<string, { signal: MonitoringSignal; occurrences: number }>,
   existing: Set<string>,
-  queuedStart: number,
+  storedStart: number,
   throwOnQueueFull: boolean,
 ) {
-  let [queued, duplicates] = [queuedStart, 0];
+  let [stored, duplicates] = [storedStart, 0];
   const toUpsert: Array<{ signal: MonitoringSignal; occurrences: number }> = [];
   for (const [fp, entry] of grouped) {
     if (existing.has(fp)) {
       duplicates += entry.occurrences;
       toUpsert.push(entry);
-    } else if (queued < 50) {
-      queued++;
+    } else if (stored < 50) {
+      stored++;
       duplicates += entry.occurrences - 1;
       toUpsert.push(entry);
     } else if (throwOnQueueFull) {
       throw new CommandError(
         "conflict",
-        "This Input has 50 unsettled requests. Resolve them before sending more",
+        "This Input has 50 stored signals. Clear or rotate before sending more",
       );
     }
   }
@@ -176,12 +79,7 @@ async function ingestSignals(
     db
       .select({ count: count() })
       .from(monitoringIncident)
-      .where(
-        and(
-          eq(monitoringIncident.hookId, hookId),
-          inArray(monitoringIncident.state, [...ACTIVE_INCIDENT_STATES]),
-        ),
-      ),
+      .where(eq(monitoringIncident.hookId, hookId)),
   ]);
   const existing = new Set(existingRows.map((r) => r.fingerprint));
   const batch = selectUpsertBatch(grouped, existing, Number(q?.count ?? 0), throwOnQueueFull);
@@ -224,7 +122,6 @@ async function ingestSignals(
 export function createMonitoringController(
   database: Database,
   origin: string,
-  wake: (projectId: string) => void,
   options?: MonitoringControllerOptions,
 ) {
   const hookLocks = createKeyedQueue();
@@ -241,15 +138,11 @@ export function createMonitoringController(
         projectId: monitoringHook.projectId,
         digest: monitoringHook.secretDigest,
         enabled: monitoringHook.enabled,
-        delegatedBy: monitoringHook.delegatedBy,
-        instructions: monitoringHook.instructions,
-        sourceAssignments: monitoringHook.sourceAssignments,
       })
       .from(monitoringHook)
       .where(eq(monitoringHook.id, id));
     if (!matchesDigest(hook?.digest ?? ZERO_DIGEST, presented) || !hook?.enabled) return null;
-    const { digest: _d, enabled: _e, ...preview } = hook;
-    return preview;
+    return { projectId: hook.projectId };
   }
 
   const requireHookAuth = async (id: string, presented: string, pre?: AuthenticatedHookPreview) => {
@@ -259,7 +152,6 @@ export function createMonitoringController(
   };
 
   return {
-    authorize: (incidentId: string) => monitoringAuthorityIn(database, database.db, incidentId),
     authenticate,
     resetRateLimit: (hookId?: string) => rateLimiter.reset(hookId),
 
@@ -271,9 +163,6 @@ export function createMonitoringController(
             id: monitoringHook.id,
             name: monitoringHook.name,
             enabled: monitoringHook.enabled,
-            delegatedBy: monitoringHook.delegatedBy,
-            sourceAssignments: monitoringHook.sourceAssignments,
-            instructions: query<string>`coalesce(${monitoringHook.instructions},${defaultInputInstructions})`,
           })
           .from(monitoringHook)
           .where(eq(monitoringHook.projectId, projectId))
@@ -283,10 +172,7 @@ export function createMonitoringController(
             id: monitoringIncident.id,
             hookId: monitoringIncident.hookId,
             title: monitoringIncident.title,
-            state: monitoringIncident.state,
             occurrences: monitoringIncident.occurrences,
-            reason: monitoringIncident.reason,
-            ticketId: monitoringIncident.ticketId,
             receivedAt: query<string>`${monitoringIncident.receivedAt}::text`,
             lastSeenAt: query<string>`${monitoringIncident.lastSeenAt}::text`,
           })
@@ -297,10 +183,9 @@ export function createMonitoringController(
       ]);
       return {
         canManage,
-        hooks: hooks.map(({ sourceAssignments, ...hook }) => ({
+        hooks: hooks.map((hook) => ({
           ...hook,
           lastReceivedAt: rateLimiter.lastReceivedAt(hook.id),
-          connectionIds: (sourceAssignments ?? []).map((s) => s.connectionId),
         })),
         incidents,
       };
@@ -316,31 +201,7 @@ export function createMonitoringController(
           .where(eq(monitoringHook.id, input.id));
         if (old && old.projectId !== projectId)
           throw new CommandError("not-found", "Webhook not found");
-        const ids = input.connectionIds.length
-          ? input.connectionIds
-          : await createMCPLibrary(database)
-              .viewIn(db, userId, projectId)
-              .then((v) =>
-                v.entries.flatMap((e) => {
-                  if (e.scope === "personal") return [];
-                  const c = resolveScopedChoice(v.choices, e.id, "planning", false);
-                  return c && c.state !== "disable" ? [e.id] : [];
-                }),
-              );
-        const fields = {
-          name: input.name,
-          enabled: input.enabled,
-          delegatedBy: userId,
-          instructions: input.instructions,
-          sourceAssignments: await resolveSharedAssignments(
-            database,
-            db,
-            ids,
-            projectId,
-            userId,
-            !input.connectionIds.length,
-          ),
-        };
+        const fields = { name: input.name, enabled: input.enabled };
         let createdKey: string | null = null;
         if (old) {
           await db
@@ -388,15 +249,13 @@ export function createMonitoringController(
       const auth = await requireHookAuth(id, presented, pre);
       if (!rateLimiter.consume(id))
         return { projectId: auth.projectId, limited: true, accepted: 0, duplicates: 0, ignored: 0 };
-      const result = await hookLocks.run(id, () =>
+      return hookLocks.run(id, () =>
         database.db.transaction(async (db) => ({
           projectId: auth.projectId,
           limited: false,
           ...(await ingestSignals(db, auth.projectId, id, signals, true)),
         })),
       );
-      if (result.accepted) wake(result.projectId);
-      return result;
     },
 
     async receiveOtel(
@@ -414,7 +273,7 @@ export function createMonitoringController(
           servicesObserved: 0,
         };
       const parsed = parseOtlpTraces(rawPayload);
-      const outcome = await hookLocks.run(preview.projectId, () =>
+      return hookLocks.run(preview.projectId, () =>
         database.db.transaction(async (db) => {
           const counts = await ingestSignals(db, preview.projectId, id, parsed.signals, false);
           if (parsed.serviceTelemetry.services.length || parsed.serviceTelemetry.edges.length) {
@@ -443,8 +302,6 @@ export function createMonitoringController(
           };
         }),
       );
-      if (outcome.incidentsAccepted > 0) wake(outcome.projectId);
-      return outcome;
     },
   };
 }

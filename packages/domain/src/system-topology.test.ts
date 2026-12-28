@@ -6,7 +6,6 @@ import {
   detectRepoDeliveryArtifacts,
   parseSystemJsonSafe,
   type SystemDeliveryArtifact,
-  type SystemNodeHealth,
   synthesizeSystemTopology,
 } from "./system-topology";
 
@@ -198,31 +197,24 @@ test.each<[string, string[], SystemDeliveryArtifact[]]>([
   expect(detectRepoDeliveryArtifacts(paths)).toEqual(want);
 });
 
-test.each<[string, number, SystemNodeHealth]>([
-  ["queued", 1, "error"],
-  ["blocked", 1, "error"],
-  ["insufficient-context", 0, "degraded"],
-  ["implementing", 0, "degraded"],
-])("incident status %s -> openIncidents=%d, health=%s", (status, wantOpen, wantHealth) => {
+test("OTLP incident marks service health error and increments openIncidents", () => {
   const snap = topo({
     incidents: [
       {
-        id: `inc-${status}`,
-        title: `Incident (${status})`,
-        status,
+        id: "inc-1",
+        title: "Incident",
         context: JSON.stringify({
           source: "opentelemetry",
           service: "orders-api",
           environment: "production",
         }),
-        ticketId: null,
         createdAt: "2026-12-06T09:00:00.000Z",
       },
     ],
   });
-  expect(snap.summary.openIncidents).toBe(wantOpen);
+  expect(snap.summary.openIncidents).toBe(1);
   expect(nd(snap, "service:orders-api")).toMatchObject({
-    health: wantHealth,
-    metrics: { openIncidents: wantOpen },
+    health: "error",
+    metrics: { openIncidents: 1 },
   });
 });

@@ -40,13 +40,11 @@ export type ObservedOtelEdge = {
 type IncidentRef = {
   id: string;
   title: string;
-  status: string;
   service: string;
   createdAt: string;
   environment?: string | undefined;
   version?: string | undefined;
   route?: string | undefined;
-  ticketId?: string | null | undefined;
 };
 
 export type SystemTopologyNode = {
@@ -106,9 +104,7 @@ type SystemTopologyInput = {
   incidents: ReadonlyArray<{
     id: string;
     title: string;
-    status: string;
     context: string;
-    ticketId: string | null;
     createdAt: string;
   }>;
   mcps: ReadonlyArray<{ id: string; name: string; description: string; connected: boolean }>;
@@ -184,7 +180,6 @@ export function parseSystemJsonSafe(raw: string | undefined): SystemContract | n
 }
 
 const SYS_JSON = ".kabiro/system.json";
-const OPEN_INCIDENTS = new Set(["queued", "diagnosing", "prepared", "blocked"]);
 const HEALTH_RANK = { unknown: 0, healthy: 1, degraded: 2, error: 3 } as const;
 const slugify = (s: string) =>
   s
@@ -382,39 +377,32 @@ function parseOtelContext(rawContext: string) {
 }
 
 function applyIncidents(g: Graph, incidents: SystemTopologyInput["incidents"]) {
-  let openIncidents = 0;
   const recentIncidents: IncidentRef[] = [];
   for (const inc of incidents) {
-    const isOpen = OPEN_INCIDENTS.has(inc.status);
-    if (isOpen) openIncidents += 1;
     const parsed = parseOtelContext(inc.context);
     const service = parsed?.service || "app";
     const ref: IncidentRef = {
       id: inc.id,
       title: inc.title,
-      status: inc.status,
       service,
       ...(parsed?.environment ? { environment: parsed.environment } : {}),
       ...(parsed?.version ? { version: parsed.version } : {}),
       ...(parsed?.route ? { route: parsed.route } : {}),
-      ticketId: inc.ticketId,
       createdAt: inc.createdAt,
     };
     if (recentIncidents.length < 25) recentIncidents.push(ref);
     if (!parsed) continue;
-    const n = g.ensureOtel("service", service, isOpen ? "error" : "degraded", {
+    const n = g.ensureOtel("service", service, "error", {
       environment: parsed.environment,
       version: parsed.version,
     });
     n.version ||= parsed.version;
     n.environment ||= parsed.environment;
-    if (isOpen) {
-      n.metrics.openIncidents += 1;
-      n.health = "error";
-    } else if (n.health === "unknown") n.health = "degraded";
+    n.metrics.openIncidents += 1;
+    n.health = "error";
     if (n.recentIncidents.length < 5) n.recentIncidents.push(ref);
   }
-  return { openIncidents, recentIncidents };
+  return { openIncidents: incidents.length, recentIncidents };
 }
 
 export function synthesizeSystemTopology(input: SystemTopologyInput): SystemTopologySnapshot {

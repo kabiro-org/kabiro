@@ -49,7 +49,7 @@ export const normalizeMCPTools = (raw: unknown): MCPTool[] =>
   Array.isArray(raw) ? (raw as MCPTool[]) : [];
 const normalizeAllowed = (raw: unknown): string[] =>
   Array.isArray(raw) ? raw.filter((v): v is string => typeof v === "string") : [];
-export const filterAllowedTools = (tools: readonly MCPTool[], allowed: readonly string[]) => {
+const filterAllowedTools = (tools: readonly MCPTool[], allowed: readonly string[]) => {
   const names = new Set(allowed);
   return tools.filter((t) => names.has(t.name));
 };
@@ -60,7 +60,7 @@ export const parseCurrentMCPDefinition = (
     ? { id: e.id, revision: e.latestRevision, content: e.currentContent as MCPDefinition }
     : null;
 
-export const toMCPConnection = (c: LibraryItemRow | null | undefined): MCPConnection => {
+const toMCPConnection = (c: LibraryItemRow | null | undefined): MCPConnection => {
   if (!c?.connectionState || !c.authorizedBy)
     throw new CommandError("not-found", "MCP connection not found");
   return {

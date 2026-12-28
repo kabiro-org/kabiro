@@ -214,7 +214,7 @@ async function persistProjectOutput(
 export const citationSourceKey = (c: Citation) =>
   c.source === "code" ? `code:${c.commitSha}:${c.path}` : `${c.source}:${c.id}`;
 
-export const filterObservedCitations = (
+const filterObservedCitations = (
   citations: readonly Citation[],
   opts: { projectID: string; allowCode: boolean; observedSources: ReadonlySet<string> },
 ): Citation[] =>

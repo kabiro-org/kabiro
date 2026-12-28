@@ -21,7 +21,6 @@ import { createOpenBaoModelSecrets, readRoleConnectionReference } from "../../ag
 import { createModelConnections } from "../../agents/models/connections";
 import { createModelSettingsController } from "../../agents/models/controller";
 import { createModelRelay } from "../../agents/models/relay";
-import { clarifyProjectInput } from "../../agents/orchestrator/api";
 import { createProjectAgentController } from "../../agents/orchestrator/controller";
 import { createSkillController } from "../../agents/skills/controller";
 import { createBootstrapService, createInitialPlanningReader } from "../../app/bootstrap/service";
@@ -62,7 +61,6 @@ import {
 import { createExternalKabiroMCP } from "../../integrations/mcp/external";
 import { createMonitoringController } from "../../integrations/monitoring/controller";
 import { createMonitoringRoutes } from "../../integrations/monitoring/routes";
-import { createMonitoringWorker } from "../../integrations/monitoring/worker";
 import { createRepositoryMirrorController } from "../../integrations/repository-mirrors/controller";
 import { createVoiceRoutes } from "../../integrations/voice/routes";
 import { createAttachmentRoutes } from "../../planning/attachments/routes";
@@ -319,18 +317,7 @@ async function createKabiroCore() {
       coordinator: { promptWorker, stopWorker: (cid) => agentController.stop(cid) },
     },
   );
-  const monitoringWorker = createMonitoringWorker(database, {
-    ...modelOpts,
-    mcp: mcpConnections,
-    code: knowledgeController,
-    prepare: clarifyProjectInput,
-  });
-  const monitoringController = createMonitoringController(
-    database,
-    kabiroOrigin,
-    (id) => void monitoringWorker.project(id).catch(reportFailure("Monitoring project run")),
-  );
-  await monitoringWorker.recover();
+  const monitoringController = createMonitoringController(database, kabiroOrigin);
 
   const systemTopologyController = createSystemTopologyController({
     database,
@@ -528,7 +515,6 @@ async function createKabiroCore() {
     openCodeEvents,
     demandRuntime: createRuntimeDemand(runtimeController, runtimeHub),
     agentController,
-    monitoringWorker,
     monitoringRoutes: createMonitoringRoutes(monitoringController),
     wikiSourceUpdates,
     externalMCP: createExternalKabiroMCP({

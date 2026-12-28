@@ -163,8 +163,6 @@ async function readStudioSnapshot(db: DB, pid: string) {
   const incCols = {
     id: mi.id,
     title: mi.title,
-    state: mi.state,
-    ticketId: mi.ticketId,
     lastSeenAt: mi.lastSeenAt,
   };
   const [hooks, incidents, { releases }, [proj]] = await Promise.all([

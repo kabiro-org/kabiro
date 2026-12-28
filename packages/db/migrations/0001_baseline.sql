@@ -231,10 +231,7 @@ CREATE TABLE "kabiro"."monitoring_hook" (
 	"project_id" uuid NOT NULL,
 	"name" text NOT NULL,
 	"enabled" boolean DEFAULT true NOT NULL,
-	"secret_digest" text NOT NULL,
-	"delegated_by" uuid NOT NULL,
-	"instructions" text,
-	"source_assignments" jsonb DEFAULT '[]' NOT NULL
+	"secret_digest" text NOT NULL
 );
 
 CREATE TABLE "kabiro"."monitoring_incident" (
@@ -245,13 +242,9 @@ CREATE TABLE "kabiro"."monitoring_incident" (
 	"title" text NOT NULL,
 	"reference" text,
 	"occurrences" bigint DEFAULT 1 NOT NULL,
-	"state" text DEFAULT 'queued' NOT NULL,
-	"reason" text,
-	"ticket_id" uuid,
 	"context" text,
 	"received_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"last_seen_at" timestamp with time zone DEFAULT now() NOT NULL,
-	"started_at" timestamp with time zone,
 	CONSTRAINT "monitoring_incident_hook_id_fingerprint_key" UNIQUE("hook_id","fingerprint")
 );
 
@@ -555,9 +548,6 @@ CREATE INDEX "library_item_project_idx" ON "kabiro"."library_item" ("project_id"
 CREATE INDEX "library_item_owner_idx" ON "kabiro"."library_item" ("owner_id");
 CREATE INDEX "monitoring_hook_project_idx" ON "kabiro"."monitoring_hook" ("project_id");
 CREATE INDEX "monitoring_incident_project_seen_idx" ON "kabiro"."monitoring_incident" ("project_id","last_seen_at");
-CREATE INDEX "monitoring_pending" ON "kabiro"."monitoring_incident" ("project_id","received_at","id") WHERE "state" = ANY (ARRAY['queued'::text, 'diagnosing'::text]);
-CREATE UNIQUE INDEX "monitoring_ticket" ON "kabiro"."monitoring_incident" ("ticket_id") WHERE "ticket_id" IS NOT NULL;
-CREATE UNIQUE INDEX "monitoring_incident_project_diagnosing_idx" ON "kabiro"."monitoring_incident" ("project_id") WHERE "state" = 'diagnosing'::text;
 CREATE INDEX "personal_access_token_user_idx" ON "auth"."personal_access_token" ("user_id");
 CREATE INDEX "project_membership_user_idx" ON "kabiro"."project_membership" ("user_id","project_id");
 CREATE UNIQUE INDEX "project_release_one_active" ON "kabiro"."project_release" ("project_id") WHERE "state" = 'running'::text AND "ended_at" IS NULL;
@@ -618,10 +608,8 @@ ALTER TABLE "kabiro"."model_preference" ADD CONSTRAINT "model_preference_user_id
 ALTER TABLE "kabiro"."model_preference" ADD CONSTRAINT "model_preference_connection_id_model_connection_id_fkey" FOREIGN KEY ("connection_id") REFERENCES "kabiro"."model_connection"("id");
 ALTER TABLE "kabiro"."model_preference" ADD CONSTRAINT "model_preference_updated_by_user_id_fkey" FOREIGN KEY ("updated_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."monitoring_hook" ADD CONSTRAINT "monitoring_hook_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;
-ALTER TABLE "kabiro"."monitoring_hook" ADD CONSTRAINT "monitoring_hook_delegated_by_user_id_fkey" FOREIGN KEY ("delegated_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."monitoring_incident" ADD CONSTRAINT "monitoring_incident_hook_id_monitoring_hook_id_fkey" FOREIGN KEY ("hook_id") REFERENCES "kabiro"."monitoring_hook"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."monitoring_incident" ADD CONSTRAINT "monitoring_incident_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;
-ALTER TABLE "kabiro"."monitoring_incident" ADD CONSTRAINT "monitoring_incident_ticket_id_ticket_id_fkey" FOREIGN KEY ("ticket_id") REFERENCES "kabiro"."ticket"("id") ON DELETE SET NULL;
 ALTER TABLE "auth"."personal_access_token" ADD CONSTRAINT "personal_access_token_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."project" ADD CONSTRAINT "project_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."project_membership" ADD CONSTRAINT "project_membership_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;

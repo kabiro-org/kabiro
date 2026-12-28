@@ -70,9 +70,7 @@ export function createSystemTopologyController(deps: {
           .select({
             id: monitoringIncident.id,
             title: monitoringIncident.title,
-            status: monitoringIncident.state,
             context: sql<string>`left(coalesce(${monitoringIncident.context}, ''), 240)`,
-            ticketId: monitoringIncident.ticketId,
             createdAt: monitoringIncident.lastSeenAt,
           })
           .from(monitoringIncident)

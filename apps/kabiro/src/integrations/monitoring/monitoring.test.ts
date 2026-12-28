@@ -1,6 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { monitoringSourceAvailable } from "#domain/monitoring";
-import type { MCPLibraryView } from "#domain/skills-and-mcp";
 import { fixtureValue } from "../../../../../test/fixtures/value";
 import type { createMonitoringController } from "./controller";
 import { mergeObservedOtelTopology, parseOtlpTraces } from "./otel";
@@ -173,48 +171,7 @@ describe("OTLP intake, payload parsing, sources, routes, and rate limiter", () =
     ]).toEqual([2_000, "https://s.example/fb"]);
   });
 
-  test("monitoringSourceAvailable, routes, and rate limiter enforce isolation and bounds", async () => {
-    const base = {
-      id: "source",
-      scope: "project" as const,
-      projectId: "p1",
-      ownerId: null,
-      editable: true,
-      current: {
-        id: "r1",
-        revision: 1,
-        content: {
-          name: "M",
-          description: "",
-          endpoint: "https://s.example/mcp",
-          provider: "custom" as const,
-          authentication: "oauth" as const,
-          roles: ["planning" as const, "build" as const],
-        },
-      },
-      connection: {
-        id: "source",
-        state: "ready" as const,
-        tools: [],
-        allowedTools: ["read"],
-        projectGrants: [] as string[],
-        editable: true,
-      },
-    } satisfies MCPLibraryView["entries"][number];
-    const shared = { ...base, scope: "system" as const, projectId: null };
-    const cases: Array<[MCPLibraryView["entries"][number], string, boolean]> = [
-      [base, "p1", true],
-      [base, "p2", false],
-      [{ ...base, scope: "personal" }, "p1", false],
-      [{ ...base, connection: null }, "p1", false],
-      [{ ...base, connection: { ...base.connection, state: "reconnect" } }, "p1", false],
-      [{ ...base, connection: { ...base.connection, allowedTools: [] } }, "p1", false],
-      [shared, "p1", false],
-      [{ ...shared, connection: { ...base.connection, projectGrants: ["p1"] } }, "p1", true],
-      [{ ...base, connection: { ...base.connection, state: "reconnect" } }, "p1", false],
-    ];
-    for (const [entry, pid, ok] of cases) expect(monitoringSourceAvailable(entry, pid)).toBe(ok);
-
+  test("routes and rate limiter enforce isolation and bounds", async () => {
     const [id, key, preview] = [
       crypto.randomUUID(),
       "a".repeat(43),

@@ -1,28 +1,9 @@
 import { z } from "zod";
-import { requirementContentInput } from "./requirement";
-import { hasUnique, trimmed } from "./schema-primitives";
-import type { MCPLibraryView } from "./skills-and-mcp";
-
-export const monitoringDiagnosis = z.strictObject({
-  outcome: z.enum(["fix", "insufficient-context", "not-application-defect"]),
-  explanation: trimmed(4_000),
-  title: trimmed(200),
-  requirements: requirementContentInput.nullable(),
-  code: z.array(z.strictObject({ path: z.string(), commitSha: z.string() })).max(12),
-});
-
-export const defaultInputInstructions =
-  "Understand incoming requests for this Project. Consult the connected sources and relevant Project knowledge, check existing Tickets, and prepare a clear Ticket with grounded requirements and testable acceptance criteria. Do not invent missing context or start implementation.";
+import { trimmed } from "./schema-primitives";
 
 export const monitoringSave = z.strictObject({
   id: z.uuid(),
   name: trimmed(100),
-  instructions: trimmed(6000).default(defaultInputInstructions),
-  connectionIds: z
-    .array(z.uuid())
-    .max(12)
-    .default([])
-    .refine((ids) => hasUnique(ids)),
   enabled: z.boolean(),
 });
 
@@ -33,41 +14,13 @@ export type MonitoringView = {
     name: string;
     enabled: boolean;
     lastReceivedAt: string | null;
-    instructions: string;
-    connectionIds: string[];
-    delegatedBy: string;
   }>;
   incidents: Array<{
     id: string;
     hookId: string;
     title: string;
-    state:
-      | "queued"
-      | "diagnosing"
-      | "insufficient-context"
-      | "not-application-defect"
-      | "prepared"
-      | "blocked";
     occurrences: number;
-    reason: string | null;
-    ticketId: string | null;
     receivedAt: string;
     lastSeenAt: string;
   }>;
 };
-
-export function monitoringSourceAvailable(
-  entry: MCPLibraryView["entries"][number],
-  projectId: string,
-) {
-  const { connection } = entry;
-  return (
-    entry.scope !== "personal" &&
-    (entry.scope !== "project" || entry.projectId === projectId) &&
-    connection?.state === "ready" &&
-    Boolean(connection.allowedTools.length) &&
-    entry.current.content.roles.includes("planning") &&
-    entry.current.content.roles.includes("build") &&
-    (entry.scope !== "system" || connection.projectGrants.includes(projectId))
-  );
-}

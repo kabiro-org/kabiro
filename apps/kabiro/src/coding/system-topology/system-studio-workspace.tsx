@@ -431,14 +431,12 @@ export function SystemStudioWorkspace(props: {
                 active={paneActive()}
                 embedded
                 project={{ id: props.projectID, name: projectName() }}
-                onOpenTicket={openTicket}
                 onFixIncident={(item, hookName) =>
                   void openStudioOrchestrator({
                     focus: {
                       kind: "incident",
                       id: item.id,
                       label: hookName,
-                      subtitle: item.state,
                       meta: { incidentId: item.id, title: item.title.slice(0, 200) },
                     },
                     message: t("desktop.studioIncidentPrompt", {

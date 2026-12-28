@@ -1,20 +1,13 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, Show, untrack } from "solid-js";
 import type { z } from "zod";
-import {
-  defaultInputInstructions,
-  type MonitoringView,
-  monitoringSave,
-  monitoringSourceAvailable,
-} from "#domain/monitoring";
-import type { MCPLibraryView } from "#domain/skills-and-mcp";
-import { formatDateTime, formatPlural, type TranslationKey, t } from "../../app/i18n/client";
+import { type MonitoringView, monitoringSave } from "#domain/monitoring";
+import { formatDateTime, formatPlural, t } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
-import { Checkbox } from "../../app/ui/checkbox";
 import { CopyButton } from "../../app/ui/feedback";
 import { Icon } from "../../app/ui/icon";
-import { Input, Textarea } from "../../app/ui/input";
+import { Input } from "../../app/ui/input";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../../app/ui/menu";
 import {
   SecretRevealField,
@@ -30,14 +23,6 @@ type MonitoringHook = MonitoringView["hooks"][number];
 type MonitoringIncident = MonitoringView["incidents"][number];
 type MonitoringDraft = z.infer<typeof monitoringSave> & { editing: boolean };
 
-const STATE_KEYS: Record<MonitoringIncident["state"], TranslationKey> = {
-  queued: "settingsOps.releaseStatePending",
-  diagnosing: "settingsOps.monitoringIncidentDiagnosing",
-  prepared: "settingsOps.monitoringIncidentPrepared",
-  "insufficient-context": "settingsOps.monitoringIncidentInsufficientContext",
-  "not-application-defect": "settingsOps.monitoringIncidentNotAppDefect",
-  blocked: "settingsOps.monitoringIncidentBlocked",
-};
 const fmtTime = (v: string) =>
   formatDateTime(v, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
@@ -46,7 +31,6 @@ export function MonitoringSettings(props: {
   embedded?: boolean | undefined;
   project: { id: string; name: string } | undefined;
   navigation?: JSX.Element;
-  onOpenTicket?: ((id: string, projectId: string) => void) | undefined;
   onFixIncident?: ((event: MonitoringIncident, hookName: string) => void) | undefined;
 }) {
   const scope = createMemo(() => (props.active ? props.project?.id : undefined));
@@ -55,12 +39,6 @@ export function MonitoringSettings(props: {
     readSource: (id) => ({ projectId: id, scope: "inputs", resourceId: id }),
     fetch: (id, signal) => rpc.getProjectMonitoring(id, signal),
     fallbackError: "Inputs could not load.",
-  });
-  const mcpSources = createAsyncRead<MCPLibraryView>({
-    scope,
-    readSource: (id) => ({ projectId: id, scope: "sources", resourceId: id }),
-    fetch: (id, signal) => rpc.getMCPLibrary({ projectId: id }, signal),
-    fallbackError: "Sources could not load.",
   });
   const [draft, setDraft] = createSignal<MonitoringDraft | null>(null);
   const [secret, setSecret] = createSignal<{
@@ -81,20 +59,8 @@ export function MonitoringSettings(props: {
     },
   );
 
-  const sources = () => mcpSources.data()?.entries ?? [];
-  const available = () =>
-    sources().filter((e) => monitoringSourceAvailable(e, props.project?.id ?? ""));
   const editable = () => Boolean(inputs.data()?.canManage && !action.busy() && draft());
-  const canSave = () =>
-    editable() &&
-    Boolean(draft()?.name.trim()) &&
-    Boolean(draft()?.instructions.trim()) &&
-    (draft()?.connectionIds ?? []).every((id) => available().some((s) => s.id === id));
-  const sourceName = (id: string) =>
-    sources().find((e) => e.id === id)?.current.content.name ??
-    t("settingsOps.monitoringUnavailableSource");
-  const loading = () => inputs.loading() || mcpSources.loading();
-  const readError = () => inputs.error() || mcpSources.error();
+  const canSave = () => editable() && Boolean(draft()?.name.trim());
 
   const openEditor = (hook?: MonitoringHook) => {
     if (!props.project || !inputs.data()?.canManage || action.busy()) return;
@@ -103,8 +69,6 @@ export function MonitoringSettings(props: {
       id: hook?.id ?? crypto.randomUUID(),
       editing: Boolean(hook),
       name: hook?.name ?? "",
-      instructions: hook?.instructions ?? defaultInputInstructions,
-      connectionIds: [...new Set(hook?.connectionIds ?? [])],
       enabled: true,
     });
   };
@@ -142,8 +106,8 @@ export function MonitoringSettings(props: {
     const data = { projectId: project.id, id: hook.id };
     const notice =
       kind === "rotate"
-        ? "Key rotated and Input disabled. Update the sender, then review and enable this Input."
-        : "Input disabled. Pending automatic work is stopped; retained Tickets are unchanged.";
+        ? "Key rotated and Input disabled. Update the sender, then enable this Input."
+        : "Input disabled.";
     void runOp(project.id, notice, kind === "rotate", () =>
       kind === "disable" ? rpc.disableProjectMonitoring(data) : rpc.rotateProjectMonitoring(data),
     );
@@ -169,7 +133,7 @@ export function MonitoringSettings(props: {
     <section
       class="input-settings flex h-full min-h-0 flex-col bg-transparent text-sm leading-[var(--leading-body)] text-ink [&_svg]:size-4! [&_svg]:shrink-0"
       aria-label={t("settingsOps.monitoringSectionAria")}
-      aria-busy={loading() || action.busy() ? "true" : "false"}
+      aria-busy={inputs.loading() || action.busy() ? "true" : "false"}
     >
       <div
         class={
@@ -179,12 +143,10 @@ export function MonitoringSettings(props: {
         }
       >
         <div class="mx-auto w-full max-w-[var(--settings-canvas-max,52rem)]">
-          {props.embedded ? (
+          <Show when={props.embedded} fallback={props.navigation}>
             <h2 class="sr-only">{t("common.inputsAndPublishing")}</h2>
-          ) : (
-            props.navigation
-          )}
-          {inputs.data()?.canManage && (
+          </Show>
+          <Show when={inputs.data()?.canManage}>
             <div class="mb-4 flex justify-end">
               <Button
                 variant="primary"
@@ -196,30 +158,32 @@ export function MonitoringSettings(props: {
                 {t("settingsOps.monitoringAddInputBtn")}
               </Button>
             </div>
-          )}
-          {readError() && (
-            <div class="mb-3 text-danger" role="alert">
-              <p class="m-0">{readError()}</p>
-              <button
-                type="button"
-                class="workspace-action mt-2"
-                disabled={action.busy()}
-                onClick={() => untrack(scope) && void inputs.reload()}
-              >
-                {t("settingsOps.monitoringRetryLoading")}
-              </button>
-            </div>
-          )}
-          {action.error() && !draft() && (
+          </Show>
+          <Show when={inputs.error()}>
+            {(err) => (
+              <div class="mb-3 text-danger" role="alert">
+                <p class="m-0">{err()}</p>
+                <button
+                  type="button"
+                  class="workspace-action mt-2"
+                  disabled={action.busy()}
+                  onClick={() => untrack(scope) && void inputs.reload()}
+                >
+                  {t("settingsOps.monitoringRetryLoading")}
+                </button>
+              </div>
+            )}
+          </Show>
+          <Show when={action.error() && !draft()}>
             <p class="m-0 mb-3 text-danger" role="alert">
               {action.error()}
             </p>
-          )}
-          {(action.busy() || action.notice()) && !draft() && (
+          </Show>
+          <Show when={(action.busy() || action.notice()) && !draft()}>
             <p class="m-0 mb-3 text-xs text-ink-muted" role="status">
               {action.busy() ? t("settingsOps.monitoringSaving") : action.notice()}
             </p>
-          )}
+          </Show>
 
           <Show when={secret()}>
             {(cur) => (
@@ -279,22 +243,22 @@ export function MonitoringSettings(props: {
           <Show
             when={inputs.data()}
             fallback={
-              loading() && (
+              <Show when={inputs.loading()}>
                 <SettingsCardSkeleton
                   rows={2}
                   showHeader={false}
                   label={t("settingsOps.monitoringLoading")}
                 />
-              )
+              </Show>
             }
           >
             {(current) => (
               <>
-                {!current().canManage && (
+                <Show when={!current().canManage}>
                   <p class="m-0 mb-4 max-w-[70ch] text-xs text-ink-muted">
                     {t("settingsOps.monitoringViewerHint")}
                   </p>
-                )}
+                </Show>
                 <SettingsCard
                   title={t("settingsOps.monitoringEndpointsCardTitle")}
                   description={t("settingsOps.monitoringEndpointsCardDesc")}
@@ -337,20 +301,16 @@ export function MonitoringSettings(props: {
                                 <h3 class="m-0 wrap-anywhere text-sm font-semibold text-ink">
                                   {hook().name}
                                 </h3>
-                                {!hook().enabled && (
+                                <Show when={!hook().enabled}>
                                   <span
                                     class="text-xs font-medium text-ink-muted"
                                     data-state="disabled"
                                   >
                                     {t("common.disabled")}
                                   </span>
-                                )}
+                                </Show>
                               </div>
                               <p class="m-0 wrap-anywhere text-xs text-ink-muted">
-                                {hook().connectionIds.length
-                                  ? hook().connectionIds.map(sourceName).join(" · ")
-                                  : t("settingsOps.monitoringProjectContext")}{" "}
-                                ·{" "}
                                 <span class="tabular-nums">
                                   {lastTs()
                                     ? t("settingsOps.monitoringLastReceived", {
@@ -360,7 +320,7 @@ export function MonitoringSettings(props: {
                                 </span>
                               </p>
                             </div>
-                            {current().canManage && (
+                            <Show when={current().canManage}>
                               <Menu>
                                 <MenuTrigger
                                   class="quiet-button workspace-menu-trigger size-8 p-0"
@@ -377,7 +337,7 @@ export function MonitoringSettings(props: {
                                   >
                                     {t("settingsOps.monitoringEditInput")}
                                   </MenuItem>
-                                  {hook().enabled && (
+                                  <Show when={hook().enabled}>
                                     <MenuItem
                                       value="disable"
                                       class="px-3 py-2"
@@ -386,7 +346,7 @@ export function MonitoringSettings(props: {
                                     >
                                       {t("settingsOps.monitoringDisableInput")}
                                     </MenuItem>
-                                  )}
+                                  </Show>
                                   <MenuItem
                                     value="rotate"
                                     class="px-3 py-2"
@@ -397,7 +357,7 @@ export function MonitoringSettings(props: {
                                   </MenuItem>
                                 </MenuContent>
                               </Menu>
-                            )}
+                            </Show>
                           </article>
                         );
                       }}
@@ -405,7 +365,7 @@ export function MonitoringSettings(props: {
                   </div>
                 </SettingsCard>
 
-                {current().incidents.length > 0 && (
+                <Show when={current().incidents.length > 0}>
                   <SettingsCard
                     class="input-events mt-5"
                     title={t("settingsOps.monitoringRecentRequestsTitle")}
@@ -419,7 +379,7 @@ export function MonitoringSettings(props: {
                             t("settingsOps.monitoringInputFallbackName");
                           return (
                             <article class="input-event px-5 py-3.5" id={`input-event-${ev().id}`}>
-                              <div class="grid grid-cols-[minmax(0,1fr)_auto_auto] items-baseline gap-3">
+                              <div class="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-3">
                                 <div>
                                   <strong class="block text-sm font-medium text-ink">
                                     {ev().title}
@@ -432,12 +392,6 @@ export function MonitoringSettings(props: {
                                     })}
                                   </small>
                                 </div>
-                                <span
-                                  class="text-xs text-ink-muted tabular-nums data-[state=prepared]:text-success data-[state=blocked]:text-danger"
-                                  data-state={ev().state}
-                                >
-                                  {t(STATE_KEYS[ev().state])}
-                                </span>
                                 <time
                                   class="text-xs text-ink-muted tabular-nums"
                                   datetime={ev().lastSeenAt}
@@ -445,50 +399,25 @@ export function MonitoringSettings(props: {
                                   {fmtTime(ev().lastSeenAt)}
                                 </time>
                               </div>
-                              {(ev().reason ||
-                                (ev().ticketId && props.onOpenTicket) ||
-                                props.onFixIncident) && (
-                                <div class="mt-2 grid justify-items-start gap-2">
-                                  {ev().reason && (
-                                    <p class="m-0 text-xs text-ink-soft">{ev().reason}</p>
-                                  )}
-                                  <div class="flex flex-wrap items-center gap-2">
-                                    {ev().ticketId && props.onOpenTicket && (
-                                      <Button
-                                        variant="quiet"
-                                        size="sm"
-                                        class="h-7.5 px-3 text-xs"
-                                        onClick={() =>
-                                          props.project?.id &&
-                                          props.onOpenTicket?.(
-                                            ev().ticketId as string,
-                                            props.project.id,
-                                          )
-                                        }
-                                      >
-                                        {t("common.openTicket")}
-                                      </Button>
-                                    )}
-                                    {props.onFixIncident && (
-                                      <Button
-                                        variant="quiet"
-                                        size="sm"
-                                        class="h-7.5 px-3 text-xs"
-                                        onClick={() => props.onFixIncident?.(ev(), hookName())}
-                                      >
-                                        {t("desktop.systemFixInThread")}
-                                      </Button>
-                                    )}
-                                  </div>
+                              <Show when={props.onFixIncident}>
+                                <div class="mt-2">
+                                  <Button
+                                    variant="quiet"
+                                    size="sm"
+                                    class="h-7.5 px-3 text-xs"
+                                    onClick={() => props.onFixIncident?.(ev(), hookName())}
+                                  >
+                                    {t("desktop.systemFixInThread")}
+                                  </Button>
                                 </div>
-                              )}
+                              </Show>
                             </article>
                           );
                         }}
                       </For>
                     </div>
                   </SettingsCard>
-                )}
+                </Show>
               </>
             )}
           </Show>
@@ -501,14 +430,13 @@ export function MonitoringSettings(props: {
           draft()?.editing ? "settingsOps.monitoringEditInput" : "settingsOps.monitoringNewInput",
         )}
         subtitle={t("settingsOps.monitoringEditorSubtitle")}
-        wide
         closeDisabled={action.busy()}
         onClose={() => setDraft(null)}
       >
         <Show when={draft()}>
           {(cur) => (
             <form
-              class="input-editor grid max-w-[680px] gap-4"
+              class="input-editor grid max-w-[520px] gap-4"
               aria-label={t("settingsOps.monitoringConfigAria")}
               onSubmit={submitDraft}
             >
@@ -523,53 +451,14 @@ export function MonitoringSettings(props: {
                     onValueChange={(name) => patchDraft({ name })}
                   />
                 </label>
-                <label class="control-field">
-                  {t("common.task")}
-                  <Textarea
-                    required
-                    class="min-h-[140px]"
-                    rows={4}
-                    maxlength={6000}
-                    value={cur().instructions}
-                    onValueChange={(instructions) => patchDraft({ instructions })}
-                  />
-                </label>
-                <fieldset class="m-0 grid min-w-0 gap-2 border-0 border-t border-line-subtle px-0 pt-3">
-                  <legend class="mb-2 font-medium">
-                    {t("settingsOps.monitoringConnectedSources")}
-                  </legend>
-                  <For
-                    each={available()}
-                    keyed={(s) => s.id}
-                    fallback={
-                      <p class="m-0 py-1 text-xs text-ink-muted">
-                        {t("settingsOps.monitoringNoSources")}
-                      </p>
-                    }
-                  >
-                    {(src) => (
-                      <label class="flex min-h-8 items-center gap-3 text-sm">
-                        <Checkbox
-                          checked={cur().connectionIds.includes(src().id)}
-                          onCheckedChange={() =>
-                            patchDraft({
-                              connectionIds: cur().connectionIds.includes(src().id)
-                                ? cur().connectionIds.filter((v) => v !== src().id)
-                                : [...cur().connectionIds, src().id],
-                            })
-                          }
-                        />
-                        <span>{sourceName(src().id)}</span>
-                      </label>
-                    )}
-                  </For>
-                </fieldset>
               </fieldset>
-              {action.error() && (
-                <p class="m-0 text-danger" role="alert">
-                  {action.error()}
-                </p>
-              )}
+              <Show when={action.error()}>
+                {(err) => (
+                  <p class="m-0 text-danger" role="alert">
+                    {err()}
+                  </p>
+                )}
+              </Show>
               <footer class="flex items-center justify-end gap-3 border-t border-line-subtle pt-3">
                 <Button
                   variant="quiet"

@@ -165,17 +165,7 @@ export function SettingsWorkspace(p: {
           />
         );
       case "monitoring":
-        return (
-          <PANELS.monitoring
-            navigation={navTitle()}
-            active
-            project={project()}
-            onOpenTicket={(tid, pid) => {
-              if (s.selectedProjectID() !== pid) s.nav.selectProject(pid, false, false);
-              s.nav.selectTicket(tid, false, true, pid);
-            }}
-          />
-        );
+        return <PANELS.monitoring navigation={navTitle()} active project={project()} />;
       case "security":
         return (
           <PANELS.security

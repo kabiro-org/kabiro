@@ -3,7 +3,6 @@ export {
   compileSourceToolSchema,
   defineZodMcpTool,
   type MCPSourceTool,
-  mcpSourceAlias,
   mcpSourceTools,
   readLatestChangeChecks,
   readProjectReleasesSummary,

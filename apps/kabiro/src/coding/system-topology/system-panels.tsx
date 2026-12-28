@@ -342,15 +342,6 @@ export function NodeInspectorDrawer(props: {
                         {[inc().version, inc().route].filter(Boolean).join(" · ")}
                       </span>
                     )}
-                    {inc().ticketId && props.onOpenTicket && (
-                      <button
-                        type="button"
-                        class="w-fit cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-river-deep hover:underline"
-                        onClick={() => props.onOpenTicket?.(inc().ticketId as string)}
-                      >
-                        {t("desktop.openTicket")} →
-                      </button>
-                    )}
                   </div>
                 )}
               </For>
