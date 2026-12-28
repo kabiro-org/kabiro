@@ -120,10 +120,11 @@ func TestNativeBrowserGatewayWorkerRecordingAndTools(t *testing.T) {
 		b, _ := json.Marshal(map[string]any{"content": []map[string]string{{"type": "image", "mimeType": mime, "data": base64.StdEncoding.EncodeToString(raw)}}})
 		return b
 	}
-	_, eOK := boundBrowserResult("browser_screenshot", imgMsg([]byte("jpeg-bytes"), "image/jpeg"))
-	_, eBad := boundBrowserResult("browser_screenshot", imgMsg([]byte("png-bytes"), "image/png"))
+	_, eOK := boundBrowserResult("browser_screenshot", imgMsg([]byte("png-bytes"), "image/png"))
+	_, eJpg := boundBrowserResult("browser_screenshot", imgMsg([]byte("jpeg-bytes"), "image/jpeg"))
+	_, eBad := boundBrowserResult("browser_screenshot", imgMsg([]byte("gif-bytes"), "image/gif"))
 	env, eEnv := browserWorkerEnv(b.Apps)
-	testutil.Check(t, eOK == nil && eBad != nil && eEnv == nil && strings.Contains(strings.Join(env, "\n"), "web.kabiro.invalid"), "img/env")
+	testutil.Check(t, eOK == nil && eJpg == nil && eBad != nil && eEnv == nil && strings.Contains(strings.Join(env, "\n"), "web.kabiro.invalid"), "img/env")
 
 	// Tool allowlist & truncation.
 	for _, tc := range [][3]string{

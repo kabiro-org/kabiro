@@ -229,9 +229,7 @@ function TicketDocument(props: { current: TicketDetail }) {
   });
   const openReviewThreads = createMemo(() => {
     const res = review.query.data();
-    return res
-      ? res.feedback.filter((i) => i.kind === "thread" && i.state !== "resolved").length
-      : undefined;
+    return res ? res.feedback.filter((i) => i.state !== "resolved").length : undefined;
   });
   const reviewActions = createMemo<ReviewActions | undefined>(() => {
     if (!reviewEligible()) return undefined;

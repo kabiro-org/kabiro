@@ -163,7 +163,7 @@ func resolveBrowserTool(channels []protocol.Channel, pageOpened bool, call ToolC
 	case "browser_console":
 		return browserToolDispatch{Name: "agent_browser_console", Arguments: map[string]any{}}, nil
 	case "browser_screenshot":
-		return browserToolDispatch{Name: "agent_browser_screenshot", Arguments: map[string]any{"format": "jpeg", "quality": 75, "fullPage": false}}, nil
+		return browserToolDispatch{Name: "agent_browser_screenshot", Arguments: map[string]any{"format": "png", "fullPage": false}}, nil
 	case "browser_click":
 		if ref == "" {
 			return browserToolDispatch{}, denied
@@ -240,12 +240,22 @@ func boundBrowserResult(name string, raw []byte) (browserMCPContent, error) {
 			remaining -= len(item.Text)
 		case "image":
 			images++
-			if name != "browser_screenshot" || images > 1 || item.MimeType != "image/jpeg" || item.Text != "" || len(item.Data) == 0 || len(item.Data) > 2_800_000 {
+			if name != "browser_screenshot" || images > 1 || (item.MimeType != "image/png" && item.MimeType != "image/jpeg") || item.Text != "" || len(item.Data) == 0 || len(item.Data) > 2_800_000 {
 				return browserMCPContent{}, invalid
 			}
 		default:
 			return browserMCPContent{}, invalid
 		}
+	}
+	if name == "browser_screenshot" && images > 0 {
+		filtered := result.Content[:0]
+		for _, item := range result.Content {
+			if item.Type == "text" && strings.Contains(item.Text, ".agent-browser/") {
+				continue
+			}
+			filtered = append(filtered, item)
+		}
+		result.Content = filtered
 	}
 	return result, nil
 }

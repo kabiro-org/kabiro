@@ -422,4 +422,20 @@ test("Linear craft interactions: smart warm-up tooltips, keyboard chords, optimi
   expect(tipBox).toBeTruthy();
   expect(tipBox?.y ?? 0).toBeGreaterThan((dividerBox?.y ?? 0) + 100);
   expect(Math.abs((tipBox?.y ?? 0) - hoverY)).toBeLessThan(80);
+
+  // URL-driven 2-pane stage split via TanStack Router ?beside=board (Alt+Click on Home)
+  await page
+    .locator(".top-dock-bar")
+    .getByRole("button", { name: "Home", exact: true })
+    .click({ modifiers: ["Alt"] });
+  await expect(page).toHaveURL(/[?&]beside=board/);
+  await expect(page.locator('[data-stage-split="true"]')).toBeVisible();
+  await expect(page.locator(".stage-pane-board")).toBeVisible();
+  await expect(page.locator(".workspace-window-knowledge")).toBeVisible();
+  // Alt+Click again collapses cleanly back to single stage pane
+  await page
+    .locator(".top-dock-bar")
+    .getByRole("button", { name: "Home", exact: true })
+    .click({ modifiers: ["Alt"] });
+  await expect(page.locator('[data-stage-split="false"]')).toBeVisible();
 });

@@ -131,7 +131,6 @@ describe("review panel state & bridge message validation", () => {
       PS.isFeedbackSeekable(
         {
           id: crypto.randomUUID(),
-          kind: "thread",
           state: "open",
           authorId: "u1",
           author: "A",

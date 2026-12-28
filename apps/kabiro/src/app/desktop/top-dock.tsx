@@ -1,7 +1,9 @@
+import { useLocation, useRouter } from "@tanstack/solid-router";
 import { formatShortcut } from "@ui-sdk/solid/shortcuts";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../i18n/client";
+import { type BesidePane, parseBesideParam } from "../navigation/params";
 import { Button } from "../ui/button";
 import { createClipboardFeedback, signOutSession } from "../ui/client";
 import { NotificationBadge } from "../ui/feedback";
@@ -577,6 +579,15 @@ export function TopDock(p: {
   onOpenShortcuts?: (() => void) | undefined;
 }) {
   const s = useDesktopShell();
+  const location = useLocation();
+  const router = useRouter();
+  const toggleBeside = (pane: BesidePane) => {
+    const loc = location();
+    const params = new URLSearchParams(loc.searchStr);
+    if (parseBesideParam(loc.searchStr) === pane) params.delete("beside");
+    else params.set("beside", pane);
+    void router.navigate({ to: loc.pathname, search: Object.fromEntries(params.entries()) });
+  };
   const h = () => p.variant === "sidebar-bar";
   const side = () => (h() || s.windowState.narrowViewport() ? "bottom" : "right");
   const showRailAssistant = () =>
@@ -636,7 +647,16 @@ export function TopDock(p: {
                     data-tip={t(app().tooltip)}
                     data-tip-kbd={app().kbd}
                     data-tip-side={h() ? "bottom" : undefined}
-                    onClick={() => app().open(s)}
+                    onClick={(e: MouseEvent) => {
+                      const id = app().id;
+                      const beside: BesidePane | undefined =
+                        id === "home" ? "board" : id === "ide" || id === "preview" ? id : undefined;
+                      if (e.altKey && !s.windowState.narrowViewport() && beside) {
+                        toggleBeside(beside);
+                        return;
+                      }
+                      app().open(s);
+                    }}
                   >
                     <Icon name={app().icon} weight={active() ? "duotone" : "regular"} />
                   </Button>

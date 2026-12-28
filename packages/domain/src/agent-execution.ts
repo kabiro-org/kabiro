@@ -95,7 +95,7 @@ export const buildBrowserResultInput = z.strictObject({
         z.strictObject({ type: z.literal("text"), text: z.string().max(32_768) }),
         z.strictObject({
           type: z.literal("image"),
-          mimeType: z.enum(["image/jpeg", "image/webp"]),
+          mimeType: z.enum(["image/png", "image/jpeg", "image/webp"]),
           data: z.string().max(2_796_204),
         }),
       ]),

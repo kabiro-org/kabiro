@@ -176,7 +176,6 @@ const annotationInput = z.discriminatedUnion("source", [
 ]);
 
 export const feedbackCreateInput = z.strictObject({
-  kind: z.literal("thread").default("thread"),
   body: trimmed(2_000),
   annotation: annotationInput.optional(),
 });
@@ -191,7 +190,6 @@ export const feedbackDispatchInput = z.strictObject({
 
 export type ReviewFeedback = {
   id: string;
-  kind: "thread";
   state: "open" | "resolved";
   authorId: string;
   author: string;
@@ -202,7 +200,7 @@ export type ReviewFeedback = {
 };
 
 export const pendingReviewThreads = (feedback: readonly ReviewFeedback[]) =>
-  feedback.filter((i) => i.kind === "thread" && i.state === "open");
+  feedback.filter((i) => i.state === "open");
 
 export type VisualReview = {
   feedback: ReviewFeedback[];

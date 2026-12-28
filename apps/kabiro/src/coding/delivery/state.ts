@@ -292,7 +292,7 @@ export async function loadDeliveryState(db: Database["db"], ticketID: string) {
       defaultBranch: project.defaultBranch,
       workspaceID: workspace.id,
       workspaceState: workspace.state,
-      openReviewThreads: query<number>`(SELECT count(*)::int FROM kabiro.review_feedback rf WHERE rf.ticket_id=${T.id} AND rf.kind='thread' AND rf.state<>'resolved')`,
+      openReviewThreads: query<number>`(SELECT count(*)::int FROM kabiro.review_feedback rf WHERE rf.ticket_id=${T.id} AND rf.state<>'resolved')`,
       verId: lv.id,
       verCommitSHA: lv.commitSha,
       verState: lv.state,

@@ -34,7 +34,6 @@ async function feedbackIn(db: DbExecutor, ticketID: string): Promise<ReviewFeedb
   const rows = await db
     .select({
       id: RF.id,
-      kind: RF.kind,
       state: RF.state,
       authorId: RF.authorId,
       author: authUser.name,
@@ -304,7 +303,6 @@ export function createVisualReviewController(database: Database) {
           id,
           ticketId: ticketID,
           authorId: userID,
-          kind: input.kind,
           commitSha: commitSHA,
           annotation: annotation ?? null,
           mediaId: annotation?.source === "recording" ? annotation.mediaId : null,

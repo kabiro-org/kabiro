@@ -7,7 +7,7 @@ const cOk = (name: string, a: unknown) =>
   R.candidateReviewCallInput.safeParse({ name, arguments: a }).success;
 const rOk = (v: unknown) => R.candidateReviewResultInput.safeParse(v).success;
 const aOk = (annotation: unknown) =>
-  R.feedbackCreateInput.safeParse({ kind: "thread", body: "x", annotation }).success;
+  R.feedbackCreateInput.safeParse({ body: "x", annotation }).success;
 
 test("candidate review permission allowlist, path/ref injection rejection, and verdict invariants", () => {
   expect(R.candidateReviewPermissions[0]).toEqual({ action: "*", resource: "*", effect: "deny" });
@@ -64,7 +64,6 @@ test("visual feedback bounds, pending review threads, and verification CI/test s
 
   const th: R.ReviewFeedback = {
     id: uid(),
-    kind: "thread",
     state: "open",
     authorId: "a",
     author: "M",

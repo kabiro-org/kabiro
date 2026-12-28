@@ -245,8 +245,7 @@ test(
         await store.upload(f.userID, inp.id, b);
         return inp;
       };
-      const postFeedback = (body: string) =>
-        review.create(f.changeID, f.userID, { kind: "thread", body });
+      const postFeedback = (body: string) => review.create(f.changeID, f.userID, { body });
 
       try {
         const current = await up("current.txt", enc("Owned exact evidence"));

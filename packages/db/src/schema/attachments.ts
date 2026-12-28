@@ -29,7 +29,6 @@ export const attachment = kabiroSchema.table(
       .notNull(),
     failure: text("failure"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (t) => [
     index("attachment_project_storage").on(t.projectId, t.state),

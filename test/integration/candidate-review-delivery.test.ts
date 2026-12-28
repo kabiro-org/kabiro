@@ -316,7 +316,6 @@ describe("Candidate review, visual review, integration, delivery & verification 
 
           const human = createVisualReviewController(f.database);
           const thread = await human.create(f.changeID, f.userID, {
-            kind: "thread",
             body: "Check empty state.",
           });
           await expect(ctl.approve(f.changeID, f.userID)).rejects.toThrow("open review Threads");
@@ -405,7 +404,7 @@ describe("Candidate review, visual review, integration, delivery & verification 
           outcome.parse(
             await native("createReviewFeedback", {
               id: f.changeID,
-              input: { kind: "thread", body: "The empty state loses the form." },
+              input: { body: "The empty state loses the form." },
             }),
           ).feedbackId,
           "feedbackId",

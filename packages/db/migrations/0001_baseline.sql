@@ -29,7 +29,6 @@ CREATE TABLE "kabiro"."attachment" (
 	"objects" jsonb DEFAULT '[]' NOT NULL,
 	"failure" text,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	"deleted_at" timestamp with time zone,
 	CONSTRAINT "attachment_byte_length_check" CHECK ("byte_length" > 0)
 );
 
@@ -352,7 +351,6 @@ CREATE TABLE "kabiro"."review_feedback" (
 	"id" uuid PRIMARY KEY,
 	"ticket_id" uuid NOT NULL,
 	"author_id" uuid NOT NULL,
-	"kind" text DEFAULT 'thread' NOT NULL,
 	"state" text DEFAULT 'open' NOT NULL,
 	"commit_sha" text NOT NULL,
 	"annotation" jsonb,

@@ -43,7 +43,7 @@ const metaFields = {
 
 export type AttachmentRow = Omit<
   typeof attachment.$inferSelect,
-  "byteLength" | "textContent" | "createdAt" | "deletedAt"
+  "byteLength" | "textContent" | "createdAt"
 > & { bytes: number; text: string };
 
 const USER_VISIBLE_ERROR =
@@ -451,7 +451,6 @@ export function createAttachmentStore(
           .set({
             state: "deleted",
             textContent: "",
-            deletedAt: expression`now()`,
           })
           .where(and(eq(attachment.id, c.id), eq(attachment.state, "deleting")));
       }

@@ -1,4 +1,4 @@
-import { Outlet } from "@tanstack/solid-router";
+import { Outlet, useLocation, useRouter } from "@tanstack/solid-router";
 import { Resizable, ResizableHandle, ResizablePanel } from "@ui-sdk/solid/resizable";
 import { createMemo, createSignal, Match, Show, Switch } from "solid-js";
 import { ticketReference } from "../../planning/projects/contracts";
@@ -7,6 +7,7 @@ import { readPersonalTicketDraft, type Ticket } from "../../planning/tickets/con
 import { rpc } from "../../platform/rpc/client";
 import { plainErrorFor } from "../../shared/command-error";
 import { t } from "../i18n/client";
+import { type BesidePane, parseBesideParam } from "../navigation/params";
 import { createAsyncRead } from "../realtime/reads";
 import { definePanel, PaneBoundary } from "../ui/feedback";
 import type { IconName } from "../ui/icon";
@@ -154,6 +155,8 @@ function DocumentWindowPanels() {
 
 export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined }) {
   const s = useDesktopShell();
+  const location = useLocation();
+  const router = useRouter();
   const [ratios, setRatios] = createSignal<Record<string, number>>({});
 
   const space = () => s.windowState.desktopSpace();
@@ -162,6 +165,24 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
   const chatFull = () => s.windowState.chatExpanded();
   const hasCompanionSplit = () => chatOpen() && !chatFull();
   const desktopSplit = () => hasCompanionSplit() && !narrow();
+  const besidePane = (): BesidePane | undefined => {
+    if (narrow() || chatFull()) return undefined;
+    const raw = parseBesideParam(location().searchStr);
+    if (!raw || raw === defaultStageSlot(space())) return undefined;
+    if ((raw === "ide" || raw === "preview") && !s.permissions.canDevelopProject())
+      return undefined;
+    return raw;
+  };
+  const closeBeside = () => {
+    const loc = location();
+    const params = new URLSearchParams(loc.searchStr);
+    params.delete("beside");
+    void router.navigate({
+      to: loc.pathname,
+      search: Object.fromEntries(params.entries()),
+      replace: true,
+    });
+  };
 
   const ticketRef = () => {
     const id = s.detail()?.ticket.id ?? s.selectedTicketID();
@@ -200,7 +221,8 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
   const stageRegionVisible = () =>
     !chatFull() && (!narrow() || !chatOpen() || s.windowState.narrowPane() === "stage");
   const stageVisible = (region: StageRegion) =>
-    stageRegionVisible() && defaultStageSlot(space()) === region;
+    stageRegionVisible() && (defaultStageSlot(space()) === region || besidePane() === region);
+  const stageOrder = (region: StageRegion) => (besidePane() === region ? "order-2" : "order-1");
 
   const companionLabel = () =>
     t(space() === "ticket" ? "desktop.ticketChat" : "common.chatActorAssistant");
@@ -213,7 +235,8 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
           ? t("common.preview")
           : documentTitle();
 
-  const closeRuntimeStage = () => {
+  const closeRuntimeStage = (slot?: "ide" | "preview") => {
+    if (slot && besidePane() === slot) return closeBeside();
     s.panes.clearActive();
     s.windowState.showStage();
   };
@@ -279,14 +302,18 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
 
         <div
           class={[
-            "row-start-1 flex size-full min-h-0 min-w-0 flex-col [&[hidden]]:hidden",
+            "row-start-1 size-full min-h-0 min-w-0 [&[hidden]]:hidden",
+            besidePane()
+              ? "grid grid-cols-[minmax(320px,1fr)_minmax(320px,1fr)] gap-2"
+              : "flex flex-col",
             desktopSplit() ? "col-start-3" : "col-start-1",
           ]}
+          data-stage-split={besidePane() ? "true" : "false"}
           hidden={!stageRegionVisible()}
           inert={!stageRegionVisible()}
         >
           <div
-            class="stage-pane-board is-solo-board flex size-full min-h-0 min-w-0 flex-col overflow-visible [&[hidden]]:hidden"
+            class={`stage-pane-board is-solo-board ${stageOrder("board")} flex size-full min-h-0 min-w-0 flex-col overflow-visible [&[hidden]]:hidden`}
             hidden={!stageVisible("board")}
             inert={!stageVisible("board")}
           >
@@ -296,7 +323,7 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
           </div>
 
           <section
-            class={`workspace-window workspace-window-${space() === "board" ? "minimized" : space()} [&[hidden]]:hidden`}
+            class={`workspace-window workspace-window-${space() === "board" ? "minimized" : space()} ${stageOrder("document")} [&[hidden]]:hidden`}
             aria-label={documentTitle()}
             hidden={!stageVisible("document")}
             inert={!stageVisible("document")}
@@ -331,7 +358,11 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
             </div>
           </section>
 
-          <DesktopRuntimePanes stageVisible={stageVisible} onCloseStage={closeRuntimeStage} />
+          <DesktopRuntimePanes
+            stageVisible={stageVisible}
+            stageOrder={stageOrder}
+            onCloseStage={closeRuntimeStage}
+          />
         </div>
 
         <Show when={desktopSplit()}>

@@ -64,6 +64,13 @@ const SETTINGS_CATEGORIES = new Set<SettingsRouteCategory>([
   "limits",
 ]);
 
+export type BesidePane = "board" | "ide" | "preview";
+const BESIDE_PANES = new Set<BesidePane>(["board", "ide", "preview"]);
+export function parseBesideParam(searchStr: string): BesidePane | undefined {
+  const raw = new URLSearchParams(searchStr).get("beside");
+  return raw && BESIDE_PANES.has(raw as BesidePane) ? (raw as BesidePane) : undefined;
+}
+
 export const settingsSearchSchema = {
   parse(input: unknown): {
     scope?: SettingsRouteScope | undefined;

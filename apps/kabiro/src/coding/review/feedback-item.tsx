@@ -115,7 +115,6 @@ export function useReviewFeedback(options: {
         await rpc.createReviewFeedback({
           id: changeID,
           input: {
-            kind: "thread",
             body: input.body,
             ...(annotation ? { annotation } : {}),
           },

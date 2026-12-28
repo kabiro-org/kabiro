@@ -281,7 +281,8 @@ const PREWARMING_CLASS =
 
 type PaneHostProps = {
   stageVisible: (pane: "ide" | "preview") => boolean;
-  onCloseStage: () => void;
+  stageOrder?: (pane: "ide" | "preview") => string;
+  onCloseStage: (slot?: "ide" | "preview") => void;
 };
 
 function RuntimePaneShell(props: {
@@ -302,7 +303,7 @@ function RuntimePaneShell(props: {
   const meta = () => PANE_META[props.slot];
   return (
     <section
-      class={`workspace-window workspace-window-${props.slot} ${PREWARMING_CLASS} [&[hidden]]:hidden`}
+      class={`workspace-window workspace-window-${props.slot} ${props.host.stageOrder?.(props.slot) ?? ""} ${PREWARMING_CLASS} [&[hidden]]:hidden`}
       data-prewarming={!visible() && props.prewarming ? "true" : undefined}
       aria-label={t(meta().title)}
       aria-hidden={!visible() ? "true" : undefined}
@@ -346,7 +347,7 @@ function RuntimePaneShell(props: {
           </>
         }
         hasActions={Boolean(props.externalURL || props.hasExtraActions)}
-        onClose={props.host.onCloseStage}
+        onClose={() => props.host.onCloseStage(props.slot)}
         closeLabel={t(meta().close)}
       />
       <div class="workspace-view-body runtime-pane-body flex min-h-0 min-w-0 flex-1 flex-col [&>.runtime-workspace-tab]:flex [&>.runtime-workspace-tab]:min-h-0 [&>.runtime-workspace-tab]:min-w-0 [&>.runtime-workspace-tab]:flex-1 [&>.runtime-workspace-tab[hidden]]:hidden">

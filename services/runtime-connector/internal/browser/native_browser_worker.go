@@ -375,6 +375,13 @@ func (w *nativeBrowserWorker) call(scope RuntimeRequest) (string, error) {
 		region = w.captureElementRegion(bounded, dispatch.Selector)
 	}
 	if scope.Call.Name == "browser_open" {
+		if !w.pageOpened {
+			_, _ = w.rpc(bounded, "tools/call", map[string]any{
+				"name":      "agent_browser_set_viewport",
+				"arguments": map[string]any{"width": defaultViewportWidth, "height": defaultViewportHeight},
+			})
+			w.viewportWidth, w.viewportHeight = defaultViewportWidth, defaultViewportHeight
+		}
 		w.pageOpened, w.app, w.pagePath = true, dispatch.App, dispatch.PagePath
 	}
 	if scope.Call.Name == "browser_resize" && dispatch.Width > 0 && dispatch.Height > 0 {
