@@ -1,15 +1,11 @@
 import { and, asc, desc, eq, sql as expression } from "drizzle-orm";
 import type { z } from "zod";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
-import type { DbExecutor } from "#db/client";
+import { type DbExecutor, isUniqueViolation } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import { knowledgePage } from "#db/schema";
 import { knowledgeCreateInput, knowledgeEditInput, movePageOrder } from "#domain/knowledge";
-import {
-  canDevelopIn,
-  projectAuthorityIn,
-  projectDevelopmentAuthorityIn,
-} from "../../platform/access/authority";
+import { canDevelopIn, projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { moveKnowledgePageInput } from "../board/contracts";
 import type { KnowledgeSearchResult } from "./contracts";
@@ -33,6 +29,7 @@ export async function createKnowledgePageIn(
   db: DbExecutor,
   rawInput: z.input<typeof knowledgeCreateInput>,
   userID: string,
+  preferredID?: string,
 ) {
   const input = knowledgeCreateInput.parse(rawInput);
   await projectAuthorityIn(db, userID, input.projectId);
@@ -63,19 +60,29 @@ export async function createKnowledgePageIn(
     content: input.body,
     shared: true,
   });
-  const id = crypto.randomUUID();
-  await db.insert(knowledgePage).values({
-    id,
-    projectId: input.projectId,
-    slug,
-    title: input.title,
-    currentBody: input.body,
-    parentId: input.parentId ?? null,
-    sortOrder: existing.length,
-    icon: input.icon ?? "knowledge",
-    createdBy: userID,
-    updatedBy: userID,
-  });
+  const id = preferredID ?? crypto.randomUUID();
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const candidate =
+      attempt === 0 ? slug : `${base.slice(0, 110)}-${crypto.randomUUID().slice(0, 8)}`;
+    try {
+      await db.insert(knowledgePage).values({
+        id,
+        projectId: input.projectId,
+        slug: candidate,
+        title: input.title,
+        currentBody: input.body,
+        parentId: input.parentId ?? null,
+        sortOrder: existing.length,
+        icon: input.icon ?? "knowledge",
+        createdBy: userID,
+        updatedBy: userID,
+      });
+      slug = candidate;
+      break;
+    } catch (cause) {
+      if (!isUniqueViolation(cause) || attempt === 3) throw cause;
+    }
+  }
   await notifyInvalidation(db, [
     { projectId: input.projectId, scope: "knowledge", resourceId: input.projectId },
     { projectId: input.projectId, scope: "knowledge", resourceId: id },
@@ -88,6 +95,7 @@ export async function editKnowledgeIn(
   pageID: string,
   input: KnowledgeEdit,
   userID: string,
+  expectedProjectID?: string,
 ) {
   knowledgeEditInput.parse(input);
   const active = and(eq(knowledgePage.id, pageID), eq(knowledgePage.state, "active"));
@@ -100,7 +108,8 @@ export async function editKnowledgeIn(
     })
     .from(knowledgePage)
     .where(active);
-  if (!page) throw new CommandError("not-found", "Wiki page not found");
+  if (!page || (expectedProjectID && page.projectId !== expectedProjectID))
+    throw new CommandError("not-found", "Wiki page not found");
   await projectAuthorityIn(db, userID, page.projectId);
   if (page.title === input.title && page.body === input.body)
     return { id: pageID, version: page.version, title: page.title, body: page.body };
@@ -236,15 +245,6 @@ export function createKnowledgePages(database: KnowledgeDatabase, repository: Kn
         await notifyInvalidation(tx, { projectId: scope.projectId, scope: "knowledge" });
         return { id: archived.id };
       }),
-    async sources(pageID: string, userID: string) {
-      const [page] = await database.db
-        .select({ projectId: knowledgePage.projectId, citations: knowledgePage.citations })
-        .from(knowledgePage)
-        .where(eq(knowledgePage.id, pageID));
-      if (!page) throw new CommandError("not-found", "Wiki page not found");
-      await projectDevelopmentAuthorityIn(database.db, userID, page.projectId);
-      return { citations: page.citations };
-    },
     async search(projectID: string, query: string, userID: string) {
       const develop = await canDevelopIn(database.db, userID, projectID);
       const text = query.trim();

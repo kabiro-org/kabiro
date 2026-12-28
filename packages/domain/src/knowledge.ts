@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { hasParentCycle, nonEmpty, posInt, trimmed } from "./schema-primitives";
+import { hasParentCycle, posInt, trimmed } from "./schema-primitives";
 
 export const knowledgeIcons = [
   "knowledge",
@@ -13,7 +13,7 @@ export const knowledgeIcons = [
 export const knowledgeEditInput = z.strictObject({
   expectedVersion: posInt,
   title: trimmed(200),
-  body: nonEmpty(120_000),
+  body: z.string().max(120_000),
 });
 
 export const knowledgeCreateInput = z.strictObject({

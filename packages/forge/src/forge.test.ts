@@ -158,7 +158,7 @@ test("mergeFastForward, releases, and PR files", async () => {
     helm: false,
   });
   await releases.revokeMachine(repo, "o", "b");
-  expect(maxC).toBe(2);
+  expect(maxC).toBe(1);
 
   const big = `+${"a".repeat(70_000)}`;
   const prCli = mk(async (u) =>

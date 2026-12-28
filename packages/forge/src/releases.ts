@@ -9,9 +9,7 @@ import {
 } from "./forge-http";
 
 const SCOPES = {
-  git: "read:repository",
   publish: "write:package",
-  packages: "read:package",
 } as const;
 const MANIFEST_ACCEPT =
   "application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json";
@@ -94,7 +92,7 @@ export function createForgejoReleases(
       await adminRes(`admin/users/${u}`, "PATCH", RESTRICTED);
       return acct.id;
     },
-    async packageGrant(owner: string, username: string, write: boolean) {
+    async packageGrant(owner: string, username: string, _write: boolean) {
       const org = `orgs/${segment(owner)}`;
       if ((await nullOnNotFound(() => adminRes(org))) === null)
         await adminRes("orgs", "POST", {
@@ -102,14 +100,14 @@ export function createForgejoReleases(
           visibility: "private",
           repo_admin_change_team_access: false,
         });
-      const [route, name] = [`${org}/teams`, write ? "Publishers" : "Readers"];
+      const [route, name] = [`${org}/teams`, "Publishers"];
       const team =
         (await admin<Array<{ id: number; name: string }>>(`${route}?limit=50`)).find(
           (v) => v.name === name,
         ) ??
         (await admin<{ id: number }>(route, "POST", {
           name,
-          permission: write ? "write" : "read",
+          permission: "write",
           includes_all_repositories: false,
           can_create_org_repo: false,
           units: ["repo.packages"],
@@ -131,12 +129,9 @@ export function createForgejoReleases(
           scopes: [SCOPES[scope]],
         },
       }),
-    async revokeMachine(repo: ForgeRepository, owner: string, username: string) {
+    async revokeMachine(_repo: ForgeRepository, owner: string, username: string) {
       const [headers, u] = [auth(), segment(username)];
-      await Promise.all([
-        http.del(repositoryPath(repo, `/collaborators/${u}`), { headers }),
-        http.del(`orgs/${segment(owner)}/members/${u}`, { headers }),
-      ]);
+      await http.del(`orgs/${segment(owner)}/members/${u}`, { headers });
       await adminRes(`admin/users/${u}`, "PATCH", { active: false, prohibit_login: true });
     },
     async protectReleaseTags(repo: ForgeRepository) {

@@ -501,6 +501,7 @@ export function createPersonalCoding(
   modelSettings: ReturnType<typeof createModelSettingsController>,
   git: PersonalGit = createPersonalGit(database, hub),
   sharedEvents?: ReturnType<typeof createOpenCodeEvents>,
+  onShipped?: (ticketID: string) => void,
 ) {
   const { db } = database;
   const sess = workspaceCodingSession;
@@ -1006,12 +1007,14 @@ export function createPersonalCoding(
       input?: z.output<typeof personalCodingShipInput>,
     ) {
       const t = await requireReady(wsID, userID, "Workspace must be awake to ship changes.", false);
-      return shipWorkspaceToReview(database, git, {
+      const shipped = await shipWorkspaceToReview(database, git, {
         userID,
         workspaceID: wsID,
         projectID: t.projectID,
         requestedTitle: input?.title,
       });
+      onShipped?.(shipped.ticketId);
+      return shipped;
     },
   };
 }

@@ -384,6 +384,7 @@ function MultiSelectForm(props: {
 
 function parseProposal(props: CardProps) {
   if (props.entry.kind !== "requirement") return undefined;
+  if (props.entry.payload["epicProposal"] && !props.entry.payload["requirement"]) return undefined;
   const body = props.entry.body.trim();
   const desc = trimStr(asRecord(props.entry.payload["requirement"])?.["summary"]);
   const summary = desc || undefined;
@@ -421,7 +422,9 @@ export function ConversationEntryCard(props: CardProps) {
   const proposal = createMemo(() => parseProposal(props));
   const actionCitation = createMemo(() =>
     props.entry.payload["kabiroAction"]
-      ? props.entry.citations.find((c) => c.source === "ticket" || c.source === "epic")
+      ? props.entry.citations.find(
+          (c) => c.source === "ticket" || c.source === "epic" || c.source === "knowledge",
+        )
       : undefined,
   );
   const clock = () => formatChatClock(props.entry.createdAt);

@@ -156,7 +156,6 @@ CREATE TABLE "kabiro"."knowledge_page" (
 	"state" text DEFAULT 'active' NOT NULL,
 	"version" bigint DEFAULT 1 NOT NULL,
 	"current_body" text NOT NULL,
-	"citations" jsonb DEFAULT '[]' NOT NULL,
 	"created_by" uuid NOT NULL,
 	"updated_by" uuid,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,

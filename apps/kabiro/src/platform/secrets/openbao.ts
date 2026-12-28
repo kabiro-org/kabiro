@@ -31,6 +31,7 @@ const unavailable = () =>
 
 type SharedAuthState = {
   token: string | null;
+  lastDiskToken: string | null;
   ca: { ca: string } | undefined;
   relogin: Promise<string | null> | null;
   lastReloginAt: number;
@@ -39,6 +40,7 @@ type SharedAuthState = {
 const sharedAuthStates = new Map<string, SharedAuthState>();
 const freshAuth = (): SharedAuthState => ({
   token: null,
+  lastDiskToken: null,
   ca: undefined,
   relogin: null,
   lastReloginAt: 0,
@@ -87,6 +89,7 @@ export function createTypedOpenBaoStore<T>(
     if (!input.tokenFile) throw unavailable();
     const raw = (await readFile(input.tokenFile, "utf8").catch(() => "")).trim();
     if (!raw || /[\r\n]/.test(raw)) throw unavailable();
+    auth.lastDiskToken = raw;
     auth.token = raw;
     return raw;
   }
@@ -161,8 +164,9 @@ export function createTypedOpenBaoStore<T>(
     if (!isAuthError(res.status)) return res;
     auth.token = null;
     await res.body?.cancel();
+    const prevDisk = auth.lastDiskToken;
     const disk = await loadToken().catch(() => null);
-    const refreshed = disk && disk !== token ? disk : await relogin();
+    const refreshed = disk && disk !== token && disk !== prevDisk ? disk : await relogin();
     if (!refreshed) throw unavailable();
     return path === "/v1/auth/token/renew-self"
       ? undefined

@@ -113,7 +113,7 @@ export function PersonalCodingFormCard(props: {
       const opt = Number.isInteger(num) && num >= 1 && num <= 8 ? f.options?.[num - 1] : undefined;
       if (!opt) return;
       e.preventDefault();
-      props.onReply({ [f.key]: opt.value });
+      props.onReply({ [f.key]: parseScalarField(f.type, opt.value) ?? opt.value });
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -208,7 +208,12 @@ export function PersonalCodingFormCard(props: {
                                 type="button"
                                 class={`${rowCls()} w-full border-0 bg-transparent`}
                                 disabled={Boolean(props.submitting)}
-                                onClick={() => props.onReply({ [field().key]: opt().value })}
+                                onClick={() =>
+                                  props.onReply({
+                                    [field().key]:
+                                      parseScalarField(field().type, opt().value) ?? opt().value,
+                                  })
+                                }
                               >
                                 <span
                                   class="inline-grid size-5 flex-none place-items-center rounded-xs border border-line-subtle bg-chrome/60 font-mono text-[11px] font-medium text-ink-faint select-none"

@@ -5,7 +5,6 @@ import {
   foreignKey,
   index,
   integer,
-  jsonb,
   type PgTableExtraConfigValue,
   text,
   timestamp,
@@ -30,10 +29,6 @@ export const knowledgePage = kabiroSchema.table(
     state: text("state").$type<KnowledgePageState>().default("active").notNull(),
     version: bigint("version", { mode: "number" }).default(1).notNull(),
     currentBody: text("current_body").notNull(),
-    citations: jsonb("citations")
-      .$type<Array<{ path: string; commitSha: string }>>()
-      .default([])
-      .notNull(),
     createdBy: uuid("created_by")
       .notNull()
       .references(() => authUser.id),

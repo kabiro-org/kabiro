@@ -1,8 +1,7 @@
-import { createSignal, For, onCleanup, Show, untrack } from "solid-js";
+import { createSignal, onCleanup, Show, untrack } from "solid-js";
 import { withoutRepeatedTitle } from "#domain/knowledge";
 import { useDesktopShell, useStudioWindowChrome } from "../../app/desktop/desktop-space-state";
 import { t } from "../../app/i18n/client";
-import { createAsyncRead } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
 import { SaveFeedback } from "../../app/ui/feedback";
 import { Icon, IconBox } from "../../app/ui/icon";
@@ -29,15 +28,7 @@ import { createKnowledgeState } from "./state";
 import { WikiSearch } from "./wiki-search";
 
 const wikiValidationError = (v: WikiDocValue | undefined) =>
-  !v
-    ? undefined
-    : !v.title.trim() && !v.body.trim()
-      ? t("knowledge.wikiValidationTitleAndBodyRequired")
-      : !v.title.trim()
-        ? t("knowledge.wikiValidationTitleRequired")
-        : !v.body.trim()
-          ? t("knowledge.wikiValidationBodyRequired")
-          : undefined;
+  v && !v.title.trim() ? t("knowledge.wikiValidationTitleRequired") : undefined;
 
 const wikiSaveFeedback = (phase: string, error: string, dirty: boolean) =>
   phase === "failed" || error
@@ -120,21 +111,11 @@ export function KnowledgeWorkspace(props: { projectID: string }) {
   const [searchOpen, setSearchOpen] = createSignal(false);
   const [linkNotice, setLinkNotice] = createSignal("");
   const [pageMenuOpen, setPageMenuOpen] = scopedSignal(documentKey, () => false);
-  const [sourcesOpen, setSourcesOpen] = scopedSignal(
-    () => (canDevelop() ? documentKey() : ""),
-    () => false,
-  );
   let navRoot: HTMLDivElement | undefined;
   let sidebar: HTMLElement | undefined;
   let documentRoot: HTMLDivElement | undefined;
   let bodyEditor: DocumentEditorHandle | undefined;
   let voiceHandle: VoiceInputHandle | undefined;
-
-  const sourcesQuery = createAsyncRead<Array<{ path: string; commitSha: string }>, string>({
-    scope: () => (sourcesOpen() && canDevelop() && selectedPage() ? selectedPage()?.id : undefined),
-    fetch: async (pageID) => (await rpc.getKnowledgeSources(pageID)).citations,
-    fallbackError: t("knowledge.wikiSourcesLoadFailed"),
-  });
 
   const sync = createDocumentSync<WikiDocValue, WikiDocBase>({
     delayMs: 750,
@@ -326,63 +307,6 @@ export function KnowledgeWorkspace(props: { projectID: string }) {
                     align="end"
                     aria-label={t("knowledge.wikiPageOptions")}
                   >
-                    <Show when={canDevelop()}>
-                      <MenuItem
-                        value="sources"
-                        class={PAGE_MENU_ITEM}
-                        closeOnSelect={false}
-                        disabled={sourcesQuery.loading()}
-                        onSelect={() => {
-                          if (!selectedPage() || !canDevelop()) return;
-                          if (!sourcesOpen()) setSourcesOpen(true);
-                          else void sourcesQuery.reload();
-                        }}
-                      >
-                        <MenuItemIcon>
-                          <Icon name="link" />
-                        </MenuItemIcon>
-                        {t(
-                          sourcesQuery.loading()
-                            ? "knowledge.wikiLoadingSources"
-                            : "common.chatSources",
-                        )}
-                      </MenuItem>
-                      <Show when={sourcesQuery.data() || sourcesQuery.error()}>
-                        <fieldset
-                          class="knowledge-menu-sources m-0 grid max-h-64 min-w-0 gap-2 overflow-auto border-0 p-2 text-xs"
-                          aria-label={t("common.chatSources")}
-                        >
-                          <Show when={sourcesQuery.data()}>
-                            {(items) => (
-                              <>
-                                <For each={items()} keyed={(c) => `${c.commitSha}:${c.path}`}>
-                                  {(c) => (
-                                    <a
-                                      class="text-river-deep underline-offset-[0.16em] [overflow-wrap:anywhere]"
-                                      href={repositoryLink(
-                                        repositoryURL(),
-                                        c().commitSha,
-                                        c().path,
-                                      )}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                    >
-                                      {c().path}
-                                    </a>
-                                  )}
-                                </For>
-                                <Show when={items().length === 0}>
-                                  <small>{t("knowledge.wikiNoLinkedSources")}</small>
-                                </Show>
-                              </>
-                            )}
-                          </Show>
-                          <Show when={sourcesQuery.error()}>
-                            <p role="alert">{sourcesQuery.error()}</p>
-                          </Show>
-                        </fieldset>
-                      </Show>
-                    </Show>
                     <MenuItem
                       value="archive"
                       class={PAGE_MENU_ITEM}

@@ -361,10 +361,11 @@ export class RuntimeHub {
     r.sseAbort?.abort();
     const abort = new AbortController();
     r.sseAbort = abort;
+    const isActive = () => !abort.signal.aborted && Boolean(r.authority) && r.sseAbort === abort;
     void (async () => {
       let backoffMS = 250;
       try {
-        while (!abort.signal.aborted && r.authority) {
+        while (isActive()) {
           try {
             const ep = await this.#endpoint(id);
             const res = await fetch(`${ep.baseURL}/events`, {
@@ -376,10 +377,10 @@ export class RuntimeHub {
             backoffMS = 250;
             await this.#pumpSSE(id, r, res.body);
           } catch {
-            if (abort.signal.aborted || !r.authority) break;
+            if (!isActive()) break;
           }
+          if (!isActive()) break;
           this.#markDisconnected(id, r);
-          if (abort.signal.aborted || !r.authority) break;
           await sleepAbortable(backoffMS, abort.signal);
           backoffMS = Math.min(backoffMS * 2, 5_000);
         }

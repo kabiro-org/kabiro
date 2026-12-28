@@ -86,7 +86,7 @@ export function createEnvironmentController(
       }
       const manifest = environmentMetadata(bundle);
       const nextVersion = input.version + 1;
-      const secretKey = `projects/${projectID}/${environment}/v${nextVersion}`;
+      const secretKey = `projects/${projectID}/${environment}/${crypto.randomUUID()}`;
       await write(secretKey, { bundle }).catch(() => {
         throw new CommandError(
           "unavailable",

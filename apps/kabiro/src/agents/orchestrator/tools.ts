@@ -336,18 +336,17 @@ export function createKabiroTools(input: KabiroToolsInput): Record<string, Model
         body: z.string().max(120_000).default(""),
         parentId: uid.nullable().optional(),
       }),
-      async (a) => {
-        const page = await database.db.transaction((tx) =>
-          createKnowledgePageIn(
-            tx,
-            {
-              projectId: pid,
-              title: a.title,
-              body: a.body,
-              ...(a.parentId !== undefined ? { parentId: a.parentId } : {}),
-            },
-            userId,
-          ),
+      async (a, tx) => {
+        const page = await createKnowledgePageIn(
+          tx,
+          {
+            projectId: pid,
+            title: a.title,
+            body: a.body,
+            ...(a.parentId !== undefined ? { parentId: a.parentId } : {}),
+          },
+          userId,
+          idFor("wiki", a.key),
         );
         return {
           outcome: { id: page.id, slug: page.slug, title: page.title, version: page.version },
@@ -364,16 +363,15 @@ export function createKabiroTools(input: KabiroToolsInput): Record<string, Model
         pageId: uid,
         expectedVersion: z.number().int().positive(),
         title: titleSchema,
-        body: z.string().min(1).max(120_000),
+        body: z.string().max(120_000),
       }),
-      async (a) => {
-        const page = await database.db.transaction((tx) =>
-          editKnowledgeIn(
-            tx,
-            a.pageId,
-            { expectedVersion: a.expectedVersion, title: a.title, body: a.body },
-            userId,
-          ),
+      async (a, tx) => {
+        const page = await editKnowledgeIn(
+          tx,
+          a.pageId,
+          { expectedVersion: a.expectedVersion, title: a.title, body: a.body },
+          userId,
+          pid,
         );
         return {
           outcome: { id: page.id, title: page.title, version: page.version },

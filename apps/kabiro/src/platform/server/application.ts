@@ -445,6 +445,7 @@ async function createKabiroCore() {
         modelSettings,
         personalGit,
         openCodeEvents,
+        reconcileDelivery,
       ),
     },
     knowledge: knowledgeController,

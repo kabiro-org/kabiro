@@ -143,9 +143,9 @@ test(
         ).toBe(403);
         expect(reads).toBe(before);
 
-        const secretKey = `projects/${f.projectID}/development/v1`;
-        const orig = stored.get(secretKey);
-        if (!orig) throw new Error("Missing secret");
+        const secretKey = [...stored.keys()][0];
+        const orig = secretKey ? stored.get(secretKey) : undefined;
+        if (!secretKey || !orig) throw new Error("Missing secret");
         stored.delete(secretKey);
         expect((await call()).status).toBe(503);
         stored.set(secretKey, orig);
@@ -161,7 +161,10 @@ test(
             { name: "HTTP_PROXY", value: "never-admit", runtime: true, verification: true },
           ],
         });
-        expect([...stored.keys()]).toEqual([secretKey, `projects/${f.projectID}/development/v2`]);
+        expect(stored.size).toBe(2);
+        expect(
+          [...stored.keys()].every((k) => k.startsWith(`projects/${f.projectID}/development/`)),
+        ).toBe(true);
 
         const actor2 = uid();
         const spec2 = buildSpec(await readEnvIntent());

@@ -270,29 +270,36 @@ export function createAttachmentStore(
     },
     async upload(userID: string, id: string, data: Uint8Array) {
       const uploadDigest = objectDigest(data);
-      const row = await database.db.transaction(async (tx) => {
-        const r = await readableAttachmentIn(tx, userID, id);
-        if (r.ownerId !== userID) throw new CommandError("not-found", "Upload not found");
-        if (r.bytes !== data.byteLength || r.sha256 !== uploadDigest)
-          throw new CommandError(
-            "conflict",
-            "The upload does not match its recorded size and content hash.",
-          );
-        if (r.state === "ready") return r;
-        const busyMsg = "This file is already being processed. Check its status before retrying.";
-        if (activeUploads.has(id)) throw new CommandError("conflict", busyMsg);
-        activeUploads.add(id);
-        const [claimed] = await tx
-          .update(attachment)
-          .set({ state: "uploading", failure: null })
-          .where(and(eq(attachment.id, id), inArray(attachment.state, ["uploading", "failed"])))
-          .returning({ id: attachment.id });
-        if (!claimed) {
+      const row = await database.db
+        .transaction(async (tx) => {
+          const r = await readableAttachmentIn(tx, userID, id);
+          if (r.ownerId !== userID) throw new CommandError("not-found", "Upload not found");
+          if (r.bytes !== data.byteLength || r.sha256 !== uploadDigest)
+            throw new CommandError(
+              "conflict",
+              "The upload does not match its recorded size and content hash.",
+            );
+          if (r.state === "ready") return r;
+          const busyMsg = "This file is already being processed. Check its status before retrying.";
+          if (activeUploads.has(id)) throw new CommandError("conflict", busyMsg);
+          activeUploads.add(id);
+          try {
+            const [claimed] = await tx
+              .update(attachment)
+              .set({ state: "uploading", failure: null })
+              .where(and(eq(attachment.id, id), inArray(attachment.state, ["uploading", "failed"])))
+              .returning({ id: attachment.id });
+            if (!claimed) throw new CommandError("conflict", busyMsg);
+            return r;
+          } catch (cause) {
+            activeUploads.delete(id);
+            throw cause;
+          }
+        })
+        .catch((cause) => {
           activeUploads.delete(id);
-          throw new CommandError("conflict", busyMsg);
-        }
-        return r;
-      });
+          throw cause;
+        });
       if (row.state === "ready") return summaryOf(row);
 
       let convertedDone = false;

@@ -281,7 +281,6 @@ export const kabiroProcedures = {
   archiveKnowledgePage: byId(async (k, a, i) => {
     await k.knowledge.archive(i, a);
   }),
-  getKnowledgeSources: byId((k, a, i) => k.knowledge.sources(i, a)),
   searchKnowledge: byIdIn(z.string(), (k, a, i, x) => k.knowledge.searchForUser(a, i, x)),
   getRepositoryDocuments: byId((k, a, i) => k.knowledge.documentsForUser(a, i)),
   getRepositoryDocument: byIdIn(z.string().min(1), (k, a, i, x) =>

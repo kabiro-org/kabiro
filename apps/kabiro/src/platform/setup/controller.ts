@@ -100,13 +100,18 @@ export function createProjectSetupController(options: {
     });
   }
 
-  function bootstrapProject(
+  async function bootstrapProject(
     projectID: string,
     userID: string,
     slug: string,
     branch: string,
     starter: boolean,
   ) {
+    if (starter) {
+      await seedStarterEnv(projectID, userID, "development").catch(
+        reportFailure("Development secrets need attention"),
+      );
+    }
     const repo = { owner: options.forgeOwner, name: slug };
     const work: Promise<unknown>[] = [
       options.forge
@@ -122,9 +127,6 @@ export function createProjectSetupController(options: {
     ];
     if (starter) {
       work.push(
-        seedStarterEnv(projectID, userID, "development").catch(
-          reportFailure("Development secrets need attention"),
-        ),
         seedStarterEnv(projectID, userID, "main-preview")
           .then(() => options.ensurePreview?.(projectID, userID))
           .catch(reportFailure("Main-Preview startup needs attention")),
@@ -254,7 +256,7 @@ export function createProjectSetupController(options: {
             },
           );
         });
-        bootstrapProject(projectID, userID, value.slug, branch, value.kind === "starter");
+        await bootstrapProject(projectID, userID, value.slug, branch, value.kind === "starter");
         await options.onCreated?.(projectID, userID);
         return { projectID, name: value.name, slug: value.slug, kind: value.kind };
       } catch (error) {

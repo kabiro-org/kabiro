@@ -100,13 +100,13 @@ const schemas = {
       projectID: id,
       title: str(200),
       body: z.string().max(120_000).default(""),
-      parentId: id.nullable().optional(),
+      parentID: id.nullable().optional(),
     }),
     act("update", {
       pageID: id,
       expectedVersion: z.number().int().positive(),
       title: str(200),
-      body: z.string().min(1).max(120_000),
+      body: z.string().max(120_000),
     }),
   ]),
   ticket: z.discriminatedUnion("action", [
@@ -293,6 +293,7 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
       return { page: { ...page, pageID: page.id } };
     }
     if (input.action === "create") {
+      call.requireWorkScope();
       const page = await database.db.transaction((tx) =>
         createKnowledgePageIn(
           tx,
@@ -300,7 +301,7 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
             projectId: input.projectID,
             title: input.title,
             body: input.body,
-            ...(input.parentId !== undefined ? { parentId: input.parentId } : {}),
+            ...(input.parentID !== undefined ? { parentId: input.parentID } : {}),
           },
           call.userID,
         ),
@@ -308,6 +309,7 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
       return { page: { ...page, pageID: page.id } };
     }
     if (input.action === "update") {
+      call.requireWorkScope();
       const page = await database.db.transaction((tx) =>
         editKnowledgeIn(
           tx,
@@ -506,7 +508,7 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
     const [view, life, reviewView] = await Promise.all([
       delivery.view(call.userID, input.changeID),
       delivery.getLifecycle(input.changeID),
-      services.review?.get(call.userID, input.changeID).catch(() => null),
+      services.review?.get(input.changeID, call.userID).catch(() => null),
     ]);
     return {
       change: life,
@@ -566,9 +568,9 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
       );
       reg(
         "wiki",
-        "Browse, read, or search Project Wiki pages. Read-only; never wakes compute.",
+        "Browse, read, search, create, or update Project Wiki pages. Never wakes compute.",
         schemas.wiki,
-        true,
+        false,
         (i) => runWiki(i, call),
       );
       reg(
