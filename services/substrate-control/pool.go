@@ -1,7 +1,7 @@
 package main
 
 import (
-	"crypto/sha256"
+	"bytes"
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
@@ -14,8 +14,8 @@ import (
 )
 
 type cachedConn struct {
-	conn   *grpc.ClientConn
-	caHash [32]byte
+	conn *grpc.ClientConn
+	ca   []byte
 }
 
 type connCache struct {
@@ -23,49 +23,8 @@ type connCache struct {
 	conns map[string]cachedConn
 }
 
-type cachedFile struct {
-	mtime int64
-	size  int64
-	data  []byte
-	hash  [32]byte
-}
-
-var fileCache struct {
-	mu    sync.Mutex
-	items map[string]cachedFile
-}
-
-func readCachedFile(path string) ([]byte, [32]byte, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return nil, [32]byte{}, err
-	}
-	mtime, size := info.ModTime().UnixNano(), info.Size()
-	fileCache.mu.Lock()
-	if hit, ok := fileCache.items[path]; ok && hit.mtime == mtime && hit.size == size {
-		fileCache.mu.Unlock()
-		return hit.data, hit.hash, nil
-	}
-	fileCache.mu.Unlock()
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, [32]byte{}, err
-	}
-	hash := sha256.Sum256(raw)
-	fileCache.mu.Lock()
-	if fileCache.items == nil {
-		fileCache.items = make(map[string]cachedFile)
-	}
-	if len(fileCache.items) >= 32 {
-		clear(fileCache.items)
-	}
-	fileCache.items[path] = cachedFile{mtime: mtime, size: size, data: raw, hash: hash}
-	fileCache.mu.Unlock()
-	return raw, hash, nil
-}
-
 func readToken(tokenFile string) (string, error) {
-	raw, _, err := readCachedFile(tokenFile)
+	raw, err := os.ReadFile(tokenFile)
 	if err != nil {
 		return "", fmt.Errorf("read projected token: %w", err)
 	}
@@ -87,13 +46,13 @@ func dialSubstrateClient(endpoint string, ca []byte) (*grpc.ClientConn, error) {
 }
 
 func (c *connCache) acquire(endpoint, caFile string) (*grpc.ClientConn, error) {
-	ca, hash, err := readCachedFile(caFile)
+	ca, err := os.ReadFile(caFile)
 	if err != nil {
 		return nil, fmt.Errorf("read serving CA: %w", err)
 	}
 
 	c.mu.Lock()
-	if entry, ok := c.conns[endpoint]; ok && entry.caHash == hash {
+	if entry, ok := c.conns[endpoint]; ok && bytes.Equal(entry.ca, ca) {
 		c.mu.Unlock()
 		return entry.conn, nil
 	}
@@ -110,14 +69,14 @@ func (c *connCache) acquire(endpoint, caFile string) (*grpc.ClientConn, error) {
 		c.conns = make(map[string]cachedConn)
 	}
 	if prev, ok := c.conns[endpoint]; ok {
-		if prev.caHash == hash {
+		if bytes.Equal(prev.ca, ca) {
 			toClose, conn = conn, prev.conn
 		} else {
 			toClose = prev.conn
-			c.conns[endpoint] = cachedConn{conn: conn, caHash: hash}
+			c.conns[endpoint] = cachedConn{conn: conn, ca: ca}
 		}
 	} else {
-		c.conns[endpoint] = cachedConn{conn: conn, caHash: hash}
+		c.conns[endpoint] = cachedConn{conn: conn, ca: ca}
 	}
 	c.mu.Unlock()
 	if toClose != nil {

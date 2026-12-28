@@ -24,6 +24,7 @@ import {
 } from "../../app/ui/library-chrome";
 import { MarkdownReader } from "../../planning/editor/markdown-reader";
 import { rpc } from "../../platform/rpc/client";
+import { createChangeEffect } from "../../shared/change-effect";
 import { createSettingsAction } from "../../shared/settings-action";
 import {
   defaultNewSkillContent,
@@ -57,13 +58,21 @@ function SkillEditor(props: {
   onSaved: (saved: { libraryId: string; revision: number; scope: SkillScope }) => void;
   onCancel: () => void;
 }) {
-  const init = untrack(() => ({
-    content: structuredClone(props.draft.content),
-    scope: props.draft.entry?.scope ?? props.scope,
-    libraryId: props.draft.entry?.id ?? crypto.randomUUID(),
-  }));
-  const [content, setContent] = createSignal(init.content);
-  const [scope, setScope] = createSignal<SkillScope>(init.scope);
+  const [content, setContent] = createSignal(untrack(() => structuredClone(props.draft.content)));
+  const [scope, setScope] = createSignal<SkillScope>(
+    untrack(() => props.draft.entry?.scope ?? props.scope),
+  );
+  const [libraryId, setLibraryId] = createSignal(
+    untrack(() => props.draft.entry?.id ?? crypto.randomUUID()),
+  );
+  createChangeEffect(
+    () => props.draft,
+    (draft) => {
+      setContent(structuredClone(draft.content));
+      setScope(draft.entry?.scope ?? props.scope);
+      setLibraryId(draft.entry?.id ?? crypto.randomUUID());
+    },
+  );
   const saveAction = createSettingsAction({ fallbackError: t("settingsOps.skillsErrSaveFailed") });
   const update = (patch: Partial<SkillContent>) => setContent((cur) => ({ ...cur, ...patch }));
 
@@ -82,7 +91,7 @@ function SkillEditor(props: {
     const targetScope = scope();
     await saveAction.run(async () => {
       const saved = await rpc.saveSkill({
-        libraryId: init.libraryId,
+        libraryId: libraryId(),
         scope: targetScope,
         ...(props.projectId ? { projectId: props.projectId } : {}),
         content: parsed.data,

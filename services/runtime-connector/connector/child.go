@@ -98,19 +98,16 @@ func (s *actorServer) terminalObservation() (protocol.Message, bool) {
 		return protocol.Message{}, false
 	}
 	zero := 0
-	msg := protocol.Message{Type: "terminal-state", TerminalCount: &zero, TerminalBusy: &zero}
+	msg := protocol.Message{Type: "terminal-state", TerminalCount: &zero}
 	if s.terminals != nil {
 		msg = s.terminals.Observation()
 	}
 	if sshCount > 0 {
-		c, b := sshCount, sshCount
+		c := sshCount
 		if msg.TerminalCount != nil {
 			c += *msg.TerminalCount
 		}
-		if msg.TerminalBusy != nil {
-			b += *msg.TerminalBusy
-		}
-		msg.TerminalCount, msg.TerminalBusy = &c, &b
+		msg.TerminalCount = &c
 	}
 	return msg, true
 }

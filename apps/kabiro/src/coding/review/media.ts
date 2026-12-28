@@ -1,8 +1,23 @@
-import { and, eq, sql as expression, inArray, isNull } from "drizzle-orm";
+import {
+  and,
+  eq,
+  sql as expression,
+  inArray,
+  isNull,
+  lt,
+  notExists,
+  notInArray,
+  or,
+} from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
-import { installationSetting, reviewMedia as RM } from "#db/schema";
+import {
+  installationSetting,
+  reviewFeedback as RF,
+  reviewMedia as RM,
+  ticket as T,
+} from "#db/schema";
 import { activeRuns } from "../../agents/active-runs";
 import { createPrivateObjects, type PrivateObjects } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
@@ -21,7 +36,7 @@ export function createReviewMedia(
   database: ReturnType<typeof createDatabase>,
   objects: PrivateObjects = createPrivateObjects(),
 ) {
-  const { client, db } = database;
+  const { db } = database;
   let cachedPrefix: string | null = null;
   async function storagePrefix() {
     if (cachedPrefix) return cachedPrefix;
@@ -239,32 +254,58 @@ export function createReviewMedia(
             .filter((id): id is string => Boolean(id)),
         ),
       ];
-      const affected = await client<{ ticketId: string }[]>`
-        WITH expired_rec AS (
-          UPDATE kabiro.review_media m SET state='deleted'
-          WHERE m.kind='recording' AND m.state='complete' AND (
-            EXISTS (SELECT 1 FROM kabiro.review_media n WHERE n.ticket_id=m.ticket_id AND n.kind='recording' AND n.state='complete' AND (n.created_at, n.id) > (m.created_at, m.id))
-            OR EXISTS (SELECT 1 FROM kabiro.ticket t WHERE t.id=m.ticket_id AND (t.delivery_state='delivered' OR t.state='cancelled') AND COALESCE(t.delivered_at, t.updated_at) < now() - interval '30 days')
-          ) RETURNING m.ticket_id
-        ), expired_still AS (
-          UPDATE kabiro.review_media m SET state='deleted'
-          WHERE m.kind='still' AND m.state IN ('intended','complete') AND m.created_at < now() - interval '1 day'
-            AND NOT EXISTS (SELECT 1 FROM kabiro.review_feedback f WHERE f.media_id=m.id) RETURNING m.ticket_id
-        ), interrupted AS (
-          UPDATE kabiro.review_media m SET state='unavailable', reason='Recording interrupted. Review results are separate.'
-          WHERE m.kind='recording' AND m.state IN ('intended','recording')
-            AND NOT (m.ticket_id = ANY(${activeIDs}::uuid[]))
-          RETURNING m.ticket_id
-        )
-        SELECT DISTINCT ticket_id AS "ticketId" FROM (SELECT ticket_id FROM expired_rec UNION ALL SELECT ticket_id FROM expired_still UNION ALL SELECT ticket_id FROM interrupted) u`;
-      for (const { ticketId } of affected)
-        await notifyChangeById(db, ticketId, { reviewOnly: true });
+      const [expiredRec, expiredStill, interrupted] = await Promise.all([
+        db
+          .update(RM)
+          .set({ state: "deleted" })
+          .where(
+            and(
+              eq(RM.kind, "recording"),
+              eq(RM.state, "complete"),
+              or(
+                expression`EXISTS (SELECT 1 FROM kabiro.review_media n WHERE n.ticket_id=${RM.ticketId} AND n.kind='recording' AND n.state='complete' AND (n.created_at, n.id) > (${RM.createdAt}, ${RM.id}))`,
+                expression`EXISTS (SELECT 1 FROM ${T} t WHERE t.id=${RM.ticketId} AND (t.delivery_state='delivered' OR t.state='cancelled') AND COALESCE(t.delivered_at, t.updated_at) < now() - interval '30 days')`,
+              ),
+            ),
+          )
+          .returning({ ticketId: RM.ticketId }),
+        db
+          .update(RM)
+          .set({ state: "deleted" })
+          .where(
+            and(
+              eq(RM.kind, "still"),
+              inArray(RM.state, ["intended", "complete"]),
+              lt(RM.createdAt, expression`now() - interval '1 day'`),
+              notExists(db.select({ id: RF.id }).from(RF).where(eq(RF.mediaId, RM.id))),
+            ),
+          )
+          .returning({ ticketId: RM.ticketId }),
+        db
+          .update(RM)
+          .set({
+            state: "unavailable",
+            reason: "Recording interrupted. Review results are separate.",
+          })
+          .where(
+            and(
+              eq(RM.kind, "recording"),
+              inArray(RM.state, ["intended", "recording"]),
+              ...(activeIDs.length > 0 ? [notInArray(RM.ticketId, activeIDs)] : []),
+            ),
+          )
+          .returning({ ticketId: RM.ticketId }),
+      ]);
+      const affected = new Set(
+        [...expiredRec, ...expiredStill, ...interrupted].map((r) => r.ticketId),
+      );
+      for (const ticketId of affected) await notifyChangeById(db, ticketId, { reviewOnly: true });
       const deleted = await db
         .select({ id: RM.id })
         .from(RM)
         .where(and(inArray(RM.state, ["deleted", "unavailable"]), isNull(RM.objectDeletedAt)))
         .limit(64);
-      if (!deleted.length) return affected.length > 0;
+      if (!deleted.length) return affected.size > 0;
       const [prefix, purged] = [await storagePrefix(), [] as string[]];
       let purgeError: unknown;
       await runBounded(deleted, 8, async (item) => {
@@ -287,7 +328,7 @@ export function createReviewMedia(
             ),
           );
       if (purgeError !== undefined) throw purgeError;
-      return purged.length > 0 || affected.length > 0;
+      return purged.length > 0 || affected.size > 0;
     },
   };
 }

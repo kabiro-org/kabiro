@@ -47,8 +47,6 @@ type terminalSession struct {
 	file        *os.File
 	command     *exec.Cmd
 	output      procutil.TailBuffer
-	executable  os.FileInfo
-	cpu         uint64 //nolint:unused // Read on Linux by terminal_activity_linux.go.
 	queue       *procutil.WriteQueue[terminalWrite]
 	writeExited chan struct{}
 	closeOnce   sync.Once
@@ -82,8 +80,6 @@ type Manager struct {
 	mutex      sync.Mutex
 	sessions   map[string]*terminalSession
 	starting   map[string]chan struct{}
-	revision   uint64
-	busy       int
 }
 
 func NewManager(ctx context.Context, a protocol.Assignment, emit func(protocol.Message)) *Manager {
@@ -92,19 +88,9 @@ func NewManager(ctx context.Context, a protocol.Assignment, emit func(protocol.M
 
 func (m *Manager) Observation() protocol.Message {
 	m.mutex.Lock()
-	defer m.mutex.Unlock()
-	count, rev, busy := len(m.sessions), m.revision, 0
-	for _, s := range m.sessions {
-		if terminalBusy(s) {
-			busy++
-		}
-	}
-	if m.busy != busy {
-		m.busy = busy
-		m.revision++
-		rev = m.revision
-	}
-	return protocol.Message{Type: "terminal-state", TerminalCount: &count, TerminalBusy: &busy, TerminalRevision: &rev}
+	count := len(m.sessions)
+	m.mutex.Unlock()
+	return protocol.Message{Type: "terminal-state", TerminalCount: &count}
 }
 
 func (m *Manager) Publish() {
@@ -119,8 +105,7 @@ func (m *Manager) start(id string) (*terminalSession, error) {
 	if err != nil {
 		return nil, err
 	}
-	execInfo, _ := os.Stat(cmd.Path)
-	return &terminalSession{id: id, file: file, command: cmd, executable: execInfo, queue: procutil.NewWriteQueue[terminalWrite](64), writeExited: make(chan struct{})}, nil
+	return &terminalSession{id: id, file: file, command: cmd, queue: procutil.NewWriteQueue[terminalWrite](64), writeExited: make(chan struct{})}, nil
 }
 
 func (m *Manager) getOrStart(id string) (*terminalSession, bool, int, error) {
@@ -164,7 +149,6 @@ func (m *Manager) getOrStart(id string) (*terminalSession, bool, int, error) {
 			return nil, false, http.StatusServiceUnavailable, errors.New("terminal execution is unavailable")
 		}
 		m.sessions[id] = created
-		m.revision++
 		go m.writeLoop(created)
 		go m.read(created)
 		return created, true, 0, nil
@@ -284,7 +268,6 @@ func (m *Manager) read(s *terminalSession) {
 	current := m.sessions[s.id]
 	if current == s {
 		delete(m.sessions, s.id)
-		m.revision++
 	}
 	att := s.attachment
 	s.attachment = nil
@@ -313,7 +296,6 @@ func (m *Manager) Close(id string) error {
 		return nil
 	}
 	delete(m.sessions, id)
-	m.revision++
 	att := s.attachment
 	s.attachment = nil
 	m.mutex.Unlock()

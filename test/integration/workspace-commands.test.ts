@@ -95,7 +95,6 @@ test(
           f.database,
           {
             ...runtime,
-            processOutput: noCompute,
             processAction: noCompute,
             closeTerminal: noCompute,
           },
@@ -113,21 +112,22 @@ test(
         const ctxBody = (await ctxRes?.json()) as { state: string; workspaceID: string };
         expect([ctxBody.state, ctxBody.workspaceID]).toEqual(["ready", f.workspaceID]);
 
-        const astroSock = await ideRuntime.socketData(
-          `/api/workspaces/${f.workspaceID}/runtime/language/astro`,
+        const pySock = await ideRuntime.socketData(
+          `/api/workspaces/${f.workspaceID}/runtime/language/python`,
           f.userID,
         );
-        expect([
-          astroSock?.channel,
-          astroSock?.path,
-          astroSock?.accessToken,
-          astroSock?.owner,
-        ]).toEqual([
+        expect([pySock?.channel, pySock?.path, pySock?.accessToken, pySock?.owner]).toEqual([
           "language",
-          `/astro/${f.workspaceID}`,
+          `/python/${f.workspaceID}`,
           undefined,
           { userID: f.userID, projectID: f.projectID },
         ]);
+        expect(
+          await ideRuntime.socketData(
+            `/api/workspaces/${f.workspaceID}/runtime/language/astro`,
+            f.userID,
+          ),
+        ).toBeUndefined();
 
         const eventsRes = await ideRuntime.route(
           `/api/workspaces/${f.workspaceID}/runtime/processes/events`,

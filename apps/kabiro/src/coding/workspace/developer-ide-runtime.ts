@@ -10,13 +10,12 @@ import { CommandError } from "../../shared/command-error";
 import type { createRuntimeController, RuntimeHub, RuntimeSocketData } from "../runtime/api";
 import { createPersonalGit } from "./personal-git";
 
-const LANGUAGE_ID_RE =
-  "typescript|python|go|rust|astro|vue|svelte|html|css|json|yaml|c|cpp|java|csharp|php|ruby|bash|dockerfile|terraform|sql";
+const LANGUAGE_ID_RE = "typescript|python|go|rust";
 const GIT_ROUTE_RE =
   /^\/api\/workspaces\/([0-9a-f-]{36})\/git\/(status|show|commit-files|stage|unstage|discard|commit|stash-push|stash-pop|fetch|pull|push|branch-create|branch-switch)$/;
-const SEL_ROUTE_RE = /^\/api\/workspaces\/([0-9a-f-]{36})\/runtime(?:\/(ensure|activity|pause))?$/;
+const SEL_ROUTE_RE = /^\/api\/workspaces\/([0-9a-f-]{36})\/runtime(?:\/(ensure))?$/;
 const OP_ROUTE_RE =
-  /^\/api\/workspaces\/([0-9a-f-]{36})\/runtime\/(processes(?:\/events|\/(app(?:-[a-z][a-z0-9-]{0,26})?)\/(start|stop|restart))?|terminals\/([a-zA-Z0-9_-]{1,64}))$/;
+  /^\/api\/workspaces\/([0-9a-f-]{36})\/runtime\/(processes(?:\/events|\/(app(?:-[a-z][a-z0-9-]{0,26})?)\/(start|stop|restart))|terminals\/([a-zA-Z0-9_-]{1,64}))$/;
 const WS_ROUTE_RE = new RegExp(
   `^/api/workspaces/([0-9a-f-]{36})/runtime/(?:terminal/([a-zA-Z0-9_-]{1,64})|language/(${LANGUAGE_ID_RE}))$`,
 );
@@ -26,13 +25,12 @@ const showSchema = z.strictObject({
 });
 const commitFilesSchema = z.strictObject({ ref: z.string().min(1).max(128) });
 const statusSchema = z.strictObject({ skipEnrich: z.boolean().optional() });
-const pauseBodySchema = z.strictObject({ requestID: z.uuid().optional() });
 
 export function createDeveloperIDERuntime(
   database: ReturnType<typeof createDatabase>,
   runtimes: Pick<
     ReturnType<typeof createRuntimeController>,
-    "startWorkspace" | "pauseWorkspace" | "processOutput" | "processAction" | "closeTerminal"
+    "startWorkspace" | "processAction" | "closeTerminal"
   >,
   hub: RuntimeHub,
   git: ReturnType<typeof createPersonalGit> = createPersonalGit(database, hub),
@@ -127,20 +125,6 @@ export function createDeveloperIDERuntime(
         ? json((await resolveContext(wsID, userID)).context)
         : new Response(null, { status: 405 });
     if (req.method !== "POST") return new Response(null, { status: 405 });
-    if (sub === "pause") {
-      if (req.body !== null) {
-        const body = await readBody(req);
-        if (!body.ok) return body.response;
-        pauseBodySchema.parse(body.value);
-      }
-      return json(await runtimes.pauseWorkspace(userID, wsID), 202);
-    }
-    if (sub === "activity") {
-      const { context } = await resolveContext(wsID, userID, true);
-      if (context.state !== "ready" || !hub.use(wsID))
-        throw new CommandError("conflict", "Workspace compute is not running");
-      return new Response(null, { status: 204 });
-    }
     const started = await runtimes.startWorkspace(userID, { workspaceID: wsID });
     if (!started) return json((await resolveContext(wsID, userID)).context, 202);
     const source = await resolveAuthorizedWorkspaceIn(database.db, { workspaceID: wsID, userID });
@@ -160,10 +144,6 @@ export function createDeveloperIDERuntime(
     if (resource === "processes/events" && req.method === "GET") {
       const owner = await requireConnected(wsID, userID);
       return hub.processEvents.subscribe(wsID, owner, req.signal);
-    }
-    if (resource === "processes" && req.method === "GET") {
-      await requireConnected(wsID, userID);
-      return json(await runtimes.processOutput(wsID));
     }
     if (process && action && req.method === "POST") {
       await requireConnected(wsID, userID, true);

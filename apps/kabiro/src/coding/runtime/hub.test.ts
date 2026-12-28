@@ -32,7 +32,7 @@ test("RuntimeHub streams actor SSE events, proxies direct HTTP/operations, and t
                 process: "app",
                 data: Buffer.from("ready\n").toString("base64"),
               });
-              send({ type: "terminal-state", terminalCount: 0, terminalBusy: 0 });
+              send({ type: "terminal-state", terminalCount: 0 });
             },
           }),
           { headers: { "content-type": "text/event-stream" } },

@@ -23,16 +23,14 @@ const SKIP_OR_ONLY =
   /\b(?:(?:test|describe|it)\.(?:skip|fixme|only)|(?:xit|xtest|xdescribe|fit|ftest)\s*\()/;
 const isAppCtrl = (f: string) => /^apps\/kabiro\/src\/[^/]+\/[^/]+\/controller[^/]*\.ts$/.test(f);
 const isUiTsx = (f: string) => f.endsWith(".tsx") && !f.startsWith("apps/kabiro/src/app/ui/");
-const isMtls = (f: string) =>
-  f.startsWith("packages/forge/src/") ||
-  [
-    "apps/kabiro/src/platform/secrets/openbao.ts",
-    "apps/kabiro/src/coding/runtime/hub.ts",
-    "apps/kabiro/src/coding/runtime/substrate-browser.ts",
-    "apps/kabiro/src/coding/runtime/substrate-control.ts",
-    "apps/kabiro/src/coding/runtime/substrate-browser-relay.ts",
-    "apps/kabiro/src/coding/workspace/commands.ts",
-  ].includes(f);
+const MTLS_FILES = [
+  "apps/kabiro/src/platform/secrets/openbao.ts",
+  "apps/kabiro/src/coding/runtime/hub.ts",
+  "apps/kabiro/src/coding/runtime/substrate-browser.ts",
+  "apps/kabiro/src/coding/runtime/substrate-control.ts",
+  "apps/kabiro/src/coding/runtime/substrate-browser-relay.ts",
+];
+const isMtls = (f: string) => f.startsWith("packages/forge/src/") || MTLS_FILES.includes(f);
 
 type Entry = { file: string; source: string; clean: string };
 type Rule = readonly [RegExp, string, ((f: string) => boolean)?];
@@ -68,11 +66,15 @@ const PROD_RULES: readonly Rule[] = [
   ],
   [/from\s+["']zod(?:\/[^"']*)?["']/, "Zod forbidden over internal mTLS", isMtls],
   [
-    /\.execute\s*[<(]|\bdatabase\.client\b|\{[^}]*\bclient\b[^}]*\}\s*=\s*database\b/,
-    "raw SQL forbidden in coding/ and integrations/monitoring/ (use typed Drizzle queries)",
+    /\b(?:db|sql|tx|database\.db)\.execute\s*[<(]|\bdatabase\.client\b|\{[^}]*\bclient\b[^}]*\}\s*=\s*database\b/,
+    "raw SQL forbidden in apps/kabiro/src/ (use typed Drizzle queries)",
     (f) =>
-      f.startsWith("apps/kabiro/src/integrations/monitoring/") ||
-      (f.startsWith("apps/kabiro/src/coding/") && f !== "apps/kabiro/src/coding/review/media.ts"),
+      f.startsWith("apps/kabiro/src/") &&
+      ![
+        "apps/kabiro/src/server.ts",
+        "apps/kabiro/src/platform/server/protocols.ts",
+        "apps/kabiro/src/platform/server/invalidation-hub.ts",
+      ].includes(f),
   ],
 ];
 
@@ -96,6 +98,7 @@ const UNIT_RULES: readonly Rule[] = [
   ],
   [/(?:prompt|messages|instructions)\s*\.\s*(?:includes|match|startsWith)\s*\(/, "prompt mock LLM"],
   [/readFile(?:Sync)?\([^)]*\.(?:css|tsx)["'`]/, "static CSS/TSX grep forbidden"],
+  [SKIP_OR_ONLY, "skipped or focused test forbidden"],
 ];
 
 const INT_RULES: readonly Rule[] = [
@@ -159,6 +162,8 @@ function checkProductTS(prod: readonly Entry[], v: string[]) {
   for (const f of intervals) if (!allowedIntervals.has(f)) v.push(`unapproved setInterval: ${f}`);
   for (const f of allowedIntervals)
     if (!existsSync(resolve(root, f)) || !intervals.has(f)) v.push(`stale allowedIntervals: ${f}`);
+  for (const f of MTLS_FILES)
+    if (!existsSync(resolve(root, f))) v.push(`stale MTLS_FILES entry: ${f}`);
 }
 
 async function checkI18nAndCSS(app: readonly Entry[], v: string[]) {

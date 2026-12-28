@@ -88,7 +88,13 @@ export async function isAdministratorIn(db: DbExecutor, userId: string) {
   const [admin] = await db
     .select({ userId: authUser.id })
     .from(authUser)
-    .where(and(eq(authUser.id, userId), isNotNull(authUser.administratorSince)));
+    .where(
+      and(
+        eq(authUser.id, userId),
+        isNotNull(authUser.administratorSince),
+        isNull(authUser.disabledAt),
+      ),
+    );
   return Boolean(admin);
 }
 

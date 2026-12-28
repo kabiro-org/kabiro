@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"kabiro.dev/services/runtime-connector/internal/protocol"
@@ -20,12 +19,9 @@ type ToolCall struct {
 }
 
 type RuntimeRequest struct {
-	SessionID      string    `json:"sessionId"`
-	TurnID         string    `json:"turnId"`
-	AgentSessionID string    `json:"agentSessionId"`
-	OwnerID        string    `json:"ownerId"`
-	ExpiresAt      time.Time `json:"expiresAt"`
-	Call           ToolCall  `json:"call"`
+	SessionID string   `json:"sessionId"`
+	TurnID    string   `json:"turnId"`
+	Call      ToolCall `json:"call"`
 }
 
 type InspectionContext struct {

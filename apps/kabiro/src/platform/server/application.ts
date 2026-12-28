@@ -470,13 +470,9 @@ async function createKabiroCore() {
         changeID: string,
         input: Parameters<typeof visualReview.dispatch>[2],
       ) {
-        const result = await visualReview.dispatch(changeID, userID, input, (tx, t, c) =>
+        return visualReview.dispatch(changeID, userID, input, (tx, t, c) =>
           agentController.admitPromptIn(tx, changeID, userID, t, c),
         );
-        void agentController
-          .dispatchPending({ changeID })
-          .catch(reportFailure("Review correction dispatch needs reconciliation"));
-        return result;
       },
     },
     attachments: attachmentStore,

@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, For, Show, untrack } from "solid-js";
+import { createMemo, For, Show } from "solid-js";
 import { type ContextItem, type ConversationEntry, contextItemInput } from "#domain/conversation";
 import { ContextChip, contextItemKey } from "../../app/desktop/context-chip";
 import { formatTime, t } from "../../app/i18n/client";
@@ -117,7 +117,8 @@ export function ChatMessageBubble(props: {
   const rendered = createMemo(() => {
     if (props.contentOverride !== undefined) return "";
     if (props.streaming) return streamingMarkdownHTML(props.text);
-    const refs = citations().length ? conversationCitationRefs(untrack(citations)) : [];
+    const list = citations();
+    const refs = list.length ? conversationCitationRefs(list) : [];
     return markdownHTML(props.text, false, refs);
   });
   const clock = () => (props.showTime === false ? "" : formatChatClock(props.timestamp));

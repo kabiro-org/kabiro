@@ -44,11 +44,9 @@ type Message struct {
 	ProcessState     string    `json:"processState,omitempty"`
 	StartedAt        string    `json:"startedAt,omitempty"`
 	ExitCode         *int      `json:"exitCode,omitempty"`
-	TerminalID       string    `json:"terminalId,omitempty"`
-	TerminalCount    *int      `json:"terminalCount,omitempty"`
-	TerminalBusy     *int      `json:"terminalBusy,omitempty"`
-	TerminalRevision *uint64   `json:"terminalRevision,omitempty"`
-	Channels         []Channel `json:"channels,omitempty"`
+	TerminalID    string    `json:"terminalId,omitempty"`
+	TerminalCount *int      `json:"terminalCount,omitempty"`
+	Channels      []Channel `json:"channels,omitempty"`
 	Data             string    `json:"data,omitempty"`
 	Error            string    `json:"error,omitempty"`
 	OperationID      string    `json:"operationId,omitempty"`

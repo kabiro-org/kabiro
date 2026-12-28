@@ -54,7 +54,7 @@ export function RecordingScenarioSummary(props: {
         <div class="review-chapter-strip flex w-full min-w-0 flex-nowrap items-center gap-1.5 overflow-x-auto py-0.5">
           <For each={props.view.scenarios} keyed={(s) => s.id}>
             {(sc) => {
-              const [glyph, cls] = MARKS[sc().status ?? "unfinished"].split(" ");
+              const mark = () => MARKS[sc().status ?? "unfinished"].split(" ");
               return (
                 <button
                   type="button"
@@ -63,8 +63,8 @@ export function RecordingScenarioSummary(props: {
                   aria-pressed={props.selectedScenario === sc().id ? "true" : "false"}
                   onClick={() => props.onSelectScenario(sc())}
                 >
-                  <span class={cls} aria-hidden="true">
-                    {glyph}
+                  <span class={mark()[1]} aria-hidden="true">
+                    {mark()[0]}
                   </span>
                   <span class="max-w-[18rem] truncate">{sc().title}</span>
                   {sc().observationKind !== "source" &&

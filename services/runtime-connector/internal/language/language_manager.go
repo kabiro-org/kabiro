@@ -46,9 +46,6 @@ var (
 		"python": {"pyright/langserver.index.js", [][]string{{"pyright-langserver", "--stdio"}, {"ruff", "server"}}},
 		"go":     {candidates: [][]string{{"gopls"}}},
 		"rust":   {candidates: [][]string{{"rust-analyzer"}}},
-		"json":   {candidates: [][]string{{"vscode-json-language-server", "--stdio"}}},
-		"css":    {candidates: [][]string{{"vscode-css-language-server", "--stdio"}}},
-		"html":   {candidates: [][]string{{"vscode-html-language-server", "--stdio"}}},
 	}
 	uriFieldKeys = map[string]bool{"uri": true, "targetUri": true, "rootUri": true, "scopeUri": true, "oldUri": true, "newUri": true}
 )

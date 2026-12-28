@@ -28,7 +28,6 @@ WORKDIR /opt/kabiro
 COPY package.json bun.lock ./
 RUN --mount=type=cache,target=/root/.bun/install/cache bun install --frozen-lockfile
 COPY tsconfig.json tsconfig.base.json upstream.json ./
-COPY deploy/helm/kabiro/image-pins.json ./deploy/helm/kabiro/image-pins.json
 COPY packages ./packages
 COPY scripts/kabiro ./scripts/kabiro
 COPY scripts/kubernetes ./scripts/kubernetes
@@ -75,11 +74,10 @@ COPY --from=build /opt/kabiro/kabiro.aot ./kabiro.aot
 COPY apps/kabiro/public ./apps/kabiro/public
 COPY --from=build /opt/kabiro/apps/kabiro/dist ./apps/kabiro/dist
 COPY packages/db/migrations ./packages/db/migrations
-COPY deploy/helm/kabiro/image-pins.json ./deploy/helm/kabiro/image-pins.json
 COPY templates ./templates
 # Runtime ships the Bun 1.5 AOT binary + static Vite SPA client bundle (including native Solid 2 IDE) + migrations + starter templates,
 # keeping all TypeScript source and test suites out of the production image.
-RUN chmod -R u=rwX,go=rX kabiro.aot apps packages templates deploy package.json upstream.json LICENSE
+RUN chmod -R u=rwX,go=rX kabiro.aot apps packages templates package.json upstream.json LICENSE
 ENV NODE_ENV=production
 USER 1000:1000
 STOPSIGNAL SIGTERM

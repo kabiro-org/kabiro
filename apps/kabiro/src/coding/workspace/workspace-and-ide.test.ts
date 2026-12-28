@@ -151,14 +151,14 @@ describe("preview-status, previewRuntimeURL, and source-review", () => {
 describe("Native Solid 2 IDE languages, search, processes, ANSI logs, and themes", () => {
   test.each([
     ["src/app.ts", "typescript", "typescript"],
-    ["apps/web/Page.astro", "html", "astro"],
-    ["components/Card.vue", "html", "vue"],
-    ["ui/Button.svelte", "html", "svelte"],
+    ["apps/web/Page.astro", "html", undefined],
+    ["components/Card.vue", "html", undefined],
+    ["ui/Button.svelte", "html", undefined],
     ["cmd/main.go", "go", "go"],
     ["src/lib.rs", "rust", "rust"],
     ["scripts/train.py", "python", "python"],
-    ["infra/main.tf", "hcl", "terraform"],
-    ["Dockerfile.forms-api", "dockerfile", "dockerfile"],
+    ["infra/main.tf", "hcl", undefined],
+    ["Dockerfile.forms-api", "dockerfile", undefined],
     [".env.local", "ini", undefined],
     ["Cargo.toml", "ini", undefined],
   ] as const)("detectLanguage(%s) -> %s / lsp=%s", (path, monacoId, lspId) => {

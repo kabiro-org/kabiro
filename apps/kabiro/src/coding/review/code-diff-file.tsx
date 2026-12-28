@@ -69,6 +69,7 @@ export function CodeDiffFileBlock(props: {
   };
 
   const hunks = createMemo(() => {
+    if (!props.open) return [];
     const lang = codeLanguageForPath(props.file.filename);
     return parseUnifiedPatch(props.file.patch).map((hunk, hi) => ({
       ...hunk,
@@ -234,11 +235,11 @@ export function CodeDiffFileBlock(props: {
                     <For each={hunk().lines} keyed={(l) => l.key}>
                       {(line) => {
                         const ln = () => line().newLine ?? line().oldLine;
-                        const [rowCls, signCls, sign] = LINE[line().kind];
+                        const style = () => LINE[line().kind];
                         return (
                           <>
                             <div
-                              class={`group/line grid grid-cols-[2.25rem_2.25rem_1.25rem_minmax(0,1fr)] items-stretch ${rowCls}`}
+                              class={`group/line grid grid-cols-[2.25rem_2.25rem_1.25rem_minmax(0,1fr)] items-stretch ${style()[0]}`}
                             >
                               <span class="select-none px-1.5 text-end text-[10.5px] tabular-nums text-ink-faint/70">
                                 {line().oldLine ?? ""}
@@ -270,10 +271,10 @@ export function CodeDiffFileBlock(props: {
                                 )}
                               </span>
                               <span
-                                class={`select-none text-center font-semibold ${signCls}`}
+                                class={`select-none text-center font-semibold ${style()[1]}`}
                                 aria-hidden="true"
                               >
-                                {sign}
+                                {style()[2]}
                               </span>
                               {line().html ? (
                                 <span

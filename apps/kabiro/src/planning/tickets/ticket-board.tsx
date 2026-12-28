@@ -20,7 +20,7 @@ const CARD_BASE =
   "ticket-card glass-card m-0 mb-2 grid w-full gap-1.5 px-3 py-2.5 text-left text-ink transition-[translate,scale,color,border-color,background,box-shadow,opacity] duration-[var(--duration-fast)] ease-standard hover:border-line-accent hover:bg-[var(--material-board-card-hover)] hover:shadow-card-hover active:scale-[0.985] focus-within:border-line-accent data-[dragging=true]:scale-[0.985] data-[dragging=true]:opacity-55 data-[needs-you=true]:border-[color-mix(in_srgb,var(--color-warning)_44%,var(--glass-border))]";
 const CARD_SELECTED =
   " selected border-line-accent bg-[var(--material-board-card-hover)] shadow-card-hover";
-const HIDDEN_STATUSES = new Set(["Idea", "Requirements", "Implementation"]);
+const HIDDEN_STATUSES = new Set(["idea", "requirements", "implementation"]);
 const STAGE_KEYS: Readonly<Record<BoardStage, TranslationKey>> = {
   ideas: "common.ideas",
   requirements: "common.specs",

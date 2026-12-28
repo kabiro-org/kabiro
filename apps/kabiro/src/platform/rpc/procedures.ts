@@ -191,11 +191,9 @@ export const kabiroProcedures = {
   startTicketWorkspace: byId((k, a, i) => k.runtime.startTicket(a, i)),
   getProjectLifecycle: byId((k, a, i) => k.projectLifecycle(a, i)),
   ensureStaging: byId((k, a, i) => k.runtime.ensureStaging(i, a)),
-  getWorkspaceSource: byId((k, a, i) => k.workspaces.sources.get(i, a)),
   ensureWorkspaceSource: byId((k, a, i) => k.workspaces.sources.ensure(i, a)),
   ensurePersonalSource: byId((k, a, i) => k.workspaces.sources.ensurePersonal(i, a)),
   ensureChangeSource: byId((k, a, i) => k.workspaces.sources.ensureChange(i, a)),
-  listPersonalCodingSessions: byId((k, a, i) => k.workspaces.personalCoding.listSessions(a, i)),
   getPersonalCodingView: p(pcView, (k, a, d) =>
     k.workspaces.personalCoding.view(a, d.workspaceId, d.options),
   ),

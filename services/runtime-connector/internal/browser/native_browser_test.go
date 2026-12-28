@@ -34,7 +34,7 @@ func unitBootstrap() nativeBrowserBootstrap {
 	return nativeBrowserBootstrap{
 		Version: 1, AttemptID: "01994a7d-0000-7000-8000-000000000001", Generation: 7, Token: strings.Repeat("b", 64),
 		AppProxyURL: "https://kabiro.internal/internal/browser-app/01994a7d-0000-7000-8000-000000000002",
-		Scope:       RuntimeRequest{SessionID: "01994a7d-0000-7000-8000-000000000002", TurnID: "01994a7d-0000-7000-8000-000000000003", OwnerID: strings.Repeat("a", 64), AgentSessionID: "ses_unit"},
+		Scope:       RuntimeRequest{SessionID: "01994a7d-0000-7000-8000-000000000002", TurnID: "01994a7d-0000-7000-8000-000000000003"},
 		Apps:        []protocol.Channel{{Name: "web", Kind: "app", Target: "http://127.0.0.1:3000"}},
 	}
 }

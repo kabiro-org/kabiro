@@ -537,7 +537,6 @@ export function createRuntimeController(
           .orderBy(desc(workspace.createdAt))
       ).map(normalizeAttempt);
     },
-    processOutput: (workspaceID: string) => readProcessOutput(database, hub, workspaceID),
     processAction: (
       workspaceID: string,
       process: string,

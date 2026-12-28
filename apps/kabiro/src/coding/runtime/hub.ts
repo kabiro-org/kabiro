@@ -60,7 +60,6 @@ type ConnectorMessage = {
   startedAt?: string;
   exitCode?: number;
   terminalCount?: number;
-  terminalBusy?: number;
   channels?: Array<{ name?: string; kind?: string }>;
   data?: string;
   error?: string;
@@ -415,8 +414,8 @@ export class RuntimeHub {
 
   #handleTerminalState(id: string, r: WorkspaceRuntimeRecord, msg: ConnectorMessage) {
     if (!r.activity) return;
-    const { terminalCount: count, terminalBusy: busy } = msg;
-    const idle = isBoundedInt(count, 128) && isBoundedInt(busy, count) && count === 0 && busy === 0;
+    const { terminalCount: count } = msg;
+    const idle = isBoundedInt(count, 128) && count === 0;
     const now = this.#now();
     if (!idle || !r.activity.terminalsIdle) r.activity.lastUse = now;
     r.activity.terminalsIdle = idle;

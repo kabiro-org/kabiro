@@ -802,10 +802,6 @@ export function createPersonalCoding(
       watchers.clear();
       await Promise.allSettled([nativeEvents.shutdown(), ...watcherTasks]);
     },
-    async listSessions(userID: string, wsID: string) {
-      await resolveWs(wsID, userID);
-      return mapSummaries(await loadSessions(wsID));
-    },
     view: async (userID: string, wsID: string, options?: ViewInput) =>
       buildView(await resolveWs(wsID, userID), options?.sessionId),
     async prompt(userID: string, wsID: string, input: z.output<typeof personalCodingPromptInput>) {

@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, lt, ne, sql as query } from "drizzle-orm";
+import { and, asc, eq, gte, lt, ne, notInArray, sql as query } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyInvalidation, SYSTEM_PROJECT_ID } from "#db/invalidation";
 import {
@@ -6,6 +6,7 @@ import {
   type ProjectExecutionPolicyRecord,
   project as projectTable,
   usageOperation,
+  workspace,
 } from "#db/schema";
 import {
   defaultExecutionPolicy,
@@ -90,10 +91,15 @@ export async function activeSandboxesIn(
   sql: DbExecutor,
   projectID: string | null,
 ): Promise<number> {
-  const scope = projectID ? query`project_id = ${projectID}::uuid AND ` : query``;
-  const [row] = await sql.execute<{ count: number }>(
-    query`SELECT count(*)::int AS count FROM kabiro.workspace WHERE ${scope} state NOT IN ('paused', 'stopped', 'failed')`,
-  );
+  const [row] = await sql
+    .select({ count: query<number>`count(*)::int` })
+    .from(workspace)
+    .where(
+      and(
+        notInArray(workspace.state, ["paused", "stopped", "failed"]),
+        ...(projectID ? [eq(workspace.projectId, projectID)] : []),
+      ),
+    );
   return row?.count ?? 0;
 }
 
@@ -120,15 +126,29 @@ async function readUsageSettingsView(input: {
   const { db, actorID, projectID, rights, policy } = input;
   const reqMonth = input.month ? usageMonth.parse(input.month) : null;
   const bounds = reqMonth ? monthLocalBounds(reqMonth) : null;
-  const [period] = await db.execute<{
-    currentMonth: string;
-    starts: Date | string;
-    ends: Date | string;
-  }>(
-    bounds
-      ? query`SELECT to_char(now() AT TIME ZONE ${policy.timezone}, 'YYYY-MM') AS "currentMonth", (${bounds.startLocal}::timestamp) AT TIME ZONE ${policy.timezone} AS starts, (${bounds.endLocal}::timestamp) AT TIME ZONE ${policy.timezone} AS ends`
-      : query`SELECT to_char(now() AT TIME ZONE ${policy.timezone}, 'YYYY-MM') AS "currentMonth", date_trunc('month', now() AT TIME ZONE ${policy.timezone}) AT TIME ZONE ${policy.timezone} AS starts, (date_trunc('month', now() AT TIME ZONE ${policy.timezone}) + interval '1 month') AT TIME ZONE ${policy.timezone} AS ends`,
-  );
+  const [period] = await db
+    .select(
+      bounds
+        ? {
+            currentMonth: query<string>`to_char(now() AT TIME ZONE ${policy.timezone}, 'YYYY-MM')`,
+            starts: query<
+              Date | string
+            >`(${bounds.startLocal}::timestamp) AT TIME ZONE ${policy.timezone}`,
+            ends: query<
+              Date | string
+            >`(${bounds.endLocal}::timestamp) AT TIME ZONE ${policy.timezone}`,
+          }
+        : {
+            currentMonth: query<string>`to_char(now() AT TIME ZONE ${policy.timezone}, 'YYYY-MM')`,
+            starts: query<
+              Date | string
+            >`date_trunc('month', now() AT TIME ZONE ${policy.timezone}) AT TIME ZONE ${policy.timezone}`,
+            ends: query<
+              Date | string
+            >`(date_trunc('month', now() AT TIME ZONE ${policy.timezone}) + interval '1 month') AT TIME ZONE ${policy.timezone}`,
+          },
+    )
+    .from(query`(SELECT 1) AS _p`);
   const currentMonth = period?.currentMonth ?? new Date().toISOString().slice(0, 7);
   const selectedMonth = reqMonth ?? currentMonth;
   const summary: UsageSummaryRow[] = await db
