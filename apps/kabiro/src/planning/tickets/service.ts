@@ -21,9 +21,6 @@ import { requirementContent } from "../projects/contracts";
 import type { TicketDetail, TicketDocumentSave } from "./contracts";
 import type { createTicketTrashController } from "./trash";
 
-const isoOpt = (v: Date | string | null | undefined): string | undefined =>
-  v == null ? undefined : v instanceof Date ? v.toISOString() : v;
-
 export const liveTicketIn = (projectId: string) =>
   and(eq(ticketTable.projectId, projectId), isNull(ticketTable.trashedAt));
 
@@ -191,9 +188,9 @@ export function createTicketService(options: {
           currentContent: saved.currentContent,
           state: saved.state,
           version: Number(saved.version),
-          updatedAt: isoOpt(saved.updatedAt),
-          trashedAt: isoOpt(saved.trashedAt),
-          requirementApprovedAt: isoOpt(saved.requirementApprovedAt),
+          updatedAt: saved.updatedAt.getTime(),
+          trashedAt: saved.trashedAt?.getTime() ?? null,
+          requirementApprovedAt: saved.requirementApprovedAt?.getTime() ?? null,
         },
         requirement: requirementContent(saved.currentContent) ?? null,
         origin: origin ?? null,

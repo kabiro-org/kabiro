@@ -39,7 +39,7 @@ type TicketSummary = {
   id: string;
   title: string;
   state: string;
-  trashedAt?: Opt<string | number | null>;
+  trashedAt?: Opt<number | null>;
 };
 export type SwitcherBuildSummary = {
   id: string;

@@ -27,12 +27,18 @@ export const readPersonalTicketDraft = (key: string): PersonalTicketDraft =>
 
 export type Ticket = Pick<
   PlanningTicket,
-  "id" | "projectId" | "epicId" | "title" | "description" | "state" | "version"
+  | "id"
+  | "projectId"
+  | "epicId"
+  | "title"
+  | "description"
+  | "state"
+  | "version"
+  | "updatedAt"
+  | "trashedAt"
+  | "requirementApprovedAt"
 > & {
   currentContent?: string | null | undefined;
-  requirementApprovedAt?: string | number | null | undefined;
-  updatedAt?: string | undefined;
-  trashedAt?: string | number | null | undefined;
 };
 
 export type TicketDocumentSave = {
@@ -41,19 +47,7 @@ export type TicketDocumentSave = {
 };
 
 export type TicketDetail = {
-  ticket: {
-    id: string;
-    projectId: string;
-    epicId: string | null;
-    title: string;
-    description: string;
-    currentContent?: string | null | undefined;
-    state: "inbox" | "backlog" | "ready" | "in-progress" | "cancelled" | "done";
-    version: number;
-    updatedAt?: string | undefined;
-    trashedAt?: string | undefined;
-    requirementApprovedAt?: string | undefined;
-  };
+  ticket: Ticket;
   requirement: RequirementContent | null;
   origin: { id: string; title: string } | null;
   followUps: Array<{ id: string; title: string }>;

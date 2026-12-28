@@ -8,8 +8,12 @@ import {
   parseRequirementMarkdown,
 } from "./ticket-workspace-draft";
 
+type ModelInput = Omit<state.TicketActionsInput, "phase"> &
+  Pick<state.TicketPhaseInput, "hasRequirement" | "buildInProgress"> &
+  Parameters<typeof state.deriveTicketSaveFeedback>[0];
+
 const [noop, SHA] = [() => {}, "a".repeat(40)];
-const ch = (over: Partial<NonNullable<state.DeriveTicketModelInput["change"]>> = {}) => ({
+const ch = (over: Partial<NonNullable<state.TicketPhaseInput["change"]>> = {}) => ({
   id: "c-1",
   projectId: "p-1",
   state: "active" as const,
@@ -25,8 +29,8 @@ const baseTicket = (over: Partial<state.TicketView> = {}): state.TicketView => (
   version: 1,
   ...over,
 });
-const modelOf = (over: Partial<state.DeriveTicketModelInput> = {}) =>
-  state.deriveTicketModel({
+const modelOf = (over: Partial<ModelInput> = {}) => {
+  const input: ModelInput = {
     ticket: baseTicket(),
     hasRequirement: true,
     pending: false,
@@ -34,7 +38,20 @@ const modelOf = (over: Partial<state.DeriveTicketModelInput> = {}) =>
     implementationAvailable: true,
     canDevelop: true,
     ...over,
-  });
+  };
+  const phase = state.deriveTicketPhase(input);
+  const actions = state.deriveTicketActions({ ...input, phase });
+  const buildStatus = state.deriveTicketBuildStatus({ ...input, phase });
+  return {
+    ...phase,
+    ...actions,
+    status: {
+      saveFeedback: state.deriveTicketSaveFeedback(input),
+      buildStatus,
+      recovery: buildStatus ? undefined : state.deriveTicketRecovery({ ...input, phase }),
+    },
+  };
+};
 
 test("ticket model, actions, status, recovery, markdown, stages, and drafts", () => {
   const ids = ["restore", "revision", "deliver", "follow-up", "implement"] as const;
@@ -66,12 +83,7 @@ test("ticket model, actions, status, recovery, markdown, stages, and drafts", ()
       "deliver",
     ],
   ] as Array<
-    [
-      Partial<state.DeriveTicketModelInput>,
-      state.TicketActionId[],
-      boolean,
-      state.TicketActionId | undefined,
-    ]
+    [Partial<ModelInput>, state.TicketActionId[], boolean, state.TicketActionId | undefined]
   >) {
     const m = modelOf(over);
     const all = [m.chromePrimaryAction?.id, ...m.secondaryMenuActions.map((x) => x.id)];
@@ -118,7 +130,7 @@ test("ticket model, actions, status, recovery, markdown, stages, and drafts", ()
     html.includes("<script>"),
     state.isActiveTurnState("running"),
     state.canEditTicketSpecification(baseTicket()),
-    state.canEditTicketSpecification(baseTicket({ requirementApprovedAt: "2026-01-01T00:00:00Z" })),
+    state.canEditTicketSpecification(baseTicket({ requirementApprovedAt: Date.UTC(2026, 0, 1) })),
     state.isSparseInterviewMode({
       hasRequirement: false,
       hasChange: false,
@@ -182,6 +194,6 @@ test("ticket model, actions, status, recovery, markdown, stages, and drafts", ()
       "checks-failed",
       { change: ch(), delivery: { verificationState: "failed", verificationSummary: "Fail" } },
     ],
-  ] as Array<[string, Partial<state.DeriveTicketModelInput>]>)
+  ] as Array<[string, Partial<ModelInput>]>)
     expect<string | undefined>(modelOf(over).status.recovery?.kind).toBe(kind);
 });

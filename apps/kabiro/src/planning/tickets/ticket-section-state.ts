@@ -1,5 +1,5 @@
 import type { ClarificationActionCode } from "#domain/conversation";
-import { type TicketBoardInput, ticketBoardStatusCode } from "#domain/interface";
+import { ticketBoardStatusCode } from "#domain/interface";
 import type { RequirementContent } from "#domain/requirement";
 import type { AgentTodoItem } from "../../agents/agent/contracts";
 import { type TranslationKey, t } from "../../app/i18n/client";
@@ -8,20 +8,15 @@ import type { ReviewActions } from "../../coding/review/panel";
 import { plainFailureMessage } from "../../shared/command-error";
 import { forgejoSsoURL } from "../../shared/source-review";
 import { requirementContent } from "../projects/contracts";
+import type { Ticket } from "./contracts";
 
-export type TicketView = {
-  id: string;
-  projectId?: string | undefined;
-  title: string;
-  description: string;
-  currentContent?: string | null | undefined;
-  state: TicketBoardInput["ticketState"];
-  version: number;
-  epicId?: string | null | undefined;
-  updatedAt?: string | undefined;
-  trashedAt?: string | number | null | undefined;
-  requirementApprovedAt?: string | number | null | undefined;
-};
+export type TicketView = Pick<
+  Ticket,
+  "id" | "title" | "description" | "state" | "version" | "currentContent"
+> &
+  Partial<
+    Pick<Ticket, "projectId" | "epicId" | "updatedAt" | "trashedAt" | "requirementApprovedAt">
+  >;
 export type TicketActionId =
   "restore" | "revision" | "deliver" | "follow-up" | "implement" | "interview" | "preview" | "ide";
 export type TicketHeaderAction = {
@@ -50,24 +45,29 @@ export type TicketRecoveryAction = {
   href?: string | undefined;
   secondaryLabel?: string | undefined;
 };
-export type DeriveTicketModelInput = {
+export type TicketBanner = {
+  message: string;
+  actionable: boolean;
+  hasActionReasonId: boolean;
+};
+export type TicketPhaseInput = {
   ticket: TicketView;
   change?: TicketDeliverySummary | undefined;
   delivery?: DeliveryView | undefined;
-  feedbackID?: string | undefined;
   hasRequirement: boolean;
-  editing?: boolean | undefined;
+  buildInProgress?: boolean | undefined;
+  canDevelop: boolean;
+  openReviewThreads?: number | undefined;
+};
+export type TicketActionsInput = {
+  ticket: TicketView;
+  phase: TicketPhase;
+  change?: TicketDeliverySummary | undefined;
+  delivery?: DeliveryView | undefined;
+  feedbackID?: string | undefined;
   hasChanges?: boolean | undefined;
-  saving?: boolean | undefined;
-  editorError?: string | undefined;
-  savedDocument?: boolean | undefined;
   pending: boolean;
   planningBusy?: boolean | undefined;
-  buildInProgress?: boolean | undefined;
-  buildTodos?: readonly AgentTodoItem[] | undefined;
-  buildActivity?: string | undefined;
-  interviewActive?: boolean | undefined;
-  awaitingAnswer?: boolean | undefined;
   clarificationAction: {
     code: ClarificationActionCode;
     status: boolean;
@@ -187,9 +187,19 @@ export function resolveTicketSaveError(o: {
   return { kind, message: o.editorError, saving: kind === "error" ? false : o.saving };
 }
 
-type PhaseFlags = ReturnType<typeof computePhaseFlags>;
+const resolveCodeTab = (d?: DeliveryView): { readonly alert?: boolean; readonly live?: boolean } =>
+  !d
+    ? {}
+    : (d.reviewFindings ?? []).some((x) => x.severity === "blocking") ||
+        d.verificationState === "failed" ||
+        hasIn(d.reviewState, "failed", "changes-requested")
+      ? { alert: true }
+      : hasIn(d.verificationState, "running", "pending") ||
+          hasIn(d.reviewState, "running", "pending")
+        ? { live: true }
+        : {};
 
-function computePhaseFlags(o: DeriveTicketModelInput) {
+export function deriveTicketPhase(o: TicketPhaseInput) {
   const { ticket: tk, change: c, delivery: d } = o;
   const trashed = Boolean(tk.trashedAt);
   const approved = Boolean(tk.requirementApprovedAt);
@@ -229,6 +239,14 @@ function computePhaseFlags(o: DeriveTicketModelInput) {
     ]) ?? "ideas";
   return {
     stage,
+    effectiveStatus: ticketBoardStatusCode({
+      ticketState: tk.state,
+      changeState: c?.state,
+      verificationState: c?.verificationState,
+      buildTurnState: o.buildInProgress ? "running" : c?.buildTurnState,
+      buildTurnPurpose: c?.buildTurnPurpose,
+    }),
+    codeTab: resolveCodeTab(d),
     trashed,
     busy,
     correction,
@@ -241,9 +259,17 @@ function computePhaseFlags(o: DeriveTicketModelInput) {
     canInterview: idle && tk.state !== "cancelled" && !approved,
   };
 }
+export type TicketPhase = ReturnType<typeof deriveTicketPhase>;
 
-function resolveBuildStatus(o: DeriveTicketModelInput, f: PhaseFlags) {
-  const { change: c, delivery: d } = o;
+export function deriveTicketBuildStatus(o: {
+  phase: TicketPhase;
+  change?: TicketDeliverySummary | undefined;
+  delivery?: DeliveryView | undefined;
+  canDevelop: boolean;
+  buildTodos?: readonly AgentTodoItem[] | undefined;
+  buildActivity?: string | undefined;
+}) {
+  const { phase: f, change: c, delivery: d } = o;
   const ver = d?.verificationState ?? c?.verificationState;
   const rev = d?.reviewState;
   const verPending = hasIn(ver, "pending", "runner-starting");
@@ -295,11 +321,13 @@ function resolveBuildStatus(o: DeriveTicketModelInput, f: PhaseFlags) {
   };
 }
 
-function resolveRecovery(
-  o: DeriveTicketModelInput,
-  f: PhaseFlags,
-): TicketRecoveryAction | undefined {
-  const { change: c, delivery: d } = o;
+export function deriveTicketRecovery(o: {
+  phase: TicketPhase;
+  change?: TicketDeliverySummary | undefined;
+  delivery?: DeliveryView | undefined;
+  canDevelop: boolean;
+}): TicketRecoveryAction | undefined {
+  const { phase: f, change: c, delivery: d } = o;
   if (f.trashed || !c || f.busy) return undefined;
   if (o.canDevelop && d?.checksRetryAttemptId)
     return {
@@ -351,7 +379,7 @@ function resolveRecovery(
     : undefined;
 }
 
-const resolveImplementReasonKey = (o: DeriveTicketModelInput): Key | undefined =>
+const resolveImplementReasonKey = (o: TicketActionsInput): Key | undefined =>
   firstMatch<Key>([
     [o.pending, "tickets.actionReasonFinishing"],
     [Boolean(o.planningBusy), "tickets.actionReasonPlanningBusy"],
@@ -385,12 +413,15 @@ function revisionHeaderAction(
   };
 }
 
-function resolveHeaderActions(
-  o: DeriveTicketModelInput,
-  f: PhaseFlags,
-  implReason?: string,
-  visibleReason?: string,
-) {
+export function deriveTicketActions(o: TicketActionsInput) {
+  const f = o.phase;
+  const implReasonKey = resolveImplementReasonKey(o);
+  const implReason = implReasonKey ? t(implReasonKey) : undefined;
+  const visibleDisabledReason =
+    f.canImplement &&
+    !hasIn(implReasonKey, "tickets.actionReasonFinishing", "tickets.actionReasonSavingReqs")
+      ? implReason
+      : undefined;
   const revAction = revisionHeaderAction(o.pending, f.trashed ? undefined : o.revisionAction);
   const live = f.trashed ? undefined : o.change;
   const dirty = Boolean(o.hasChanges);
@@ -411,7 +442,7 @@ function resolveHeaderActions(
         label: t("tickets.actionImplement"),
         disabled: Boolean(implReason),
         title: implReason,
-        describedBy: visibleReason ? "ticket-action-reason" : undefined,
+        describedBy: visibleDisabledReason ? "ticket-action-reason" : undefined,
       },
       live?.state === "delivered" && {
         id: "follow-up",
@@ -440,24 +471,49 @@ function resolveHeaderActions(
   const primaryId = selectPrimaryHeaderActionId(steps);
   const primary = primaryId ? steps.find((a) => a.id === primaryId) : undefined;
   return {
+    visibleDisabledReason,
     chromePrimaryAction: primary ? { ...primary, primary: true } : undefined,
     secondaryMenuActions: [...steps.filter((a) => a !== primary), ...utilities],
     waitingForDeveloperPublish: Boolean(!o.canDevelop && !revAction && f.deliverable),
   };
 }
 
-function resolveStatusIndicators(o: DeriveTicketModelInput, f: PhaseFlags, visibleReason?: string) {
+export const deriveTicketSaveFeedback = (o: {
+  saving?: boolean | undefined;
+  editorError?: string | undefined;
+  editing?: boolean | undefined;
+  hasChanges?: boolean | undefined;
+  savedDocument?: boolean | undefined;
+}) =>
+  firstMatch<"saving" | "error" | "dirty" | "saved">([
+    [Boolean(o.saving), "saving"],
+    [Boolean(o.editorError), "error"],
+    [Boolean(o.editing && o.hasChanges), "dirty"],
+    [Boolean(o.savedDocument), "saved"],
+  ]) ?? ("idle" as const);
+
+export function deriveTicketPlanningStatus(o: {
+  phase: TicketPhase;
+  description: string;
+  hasRequirement: boolean;
+  hasChange: boolean;
+  planningBusy?: boolean | undefined;
+  interviewActive?: boolean | undefined;
+  awaitingAnswer?: boolean | undefined;
+  clarificationAction: { code: ClarificationActionCode; status: boolean };
+  visibleDisabledReason?: string | undefined;
+}) {
+  const f = o.phase;
   const interviewing = Boolean(o.interviewActive || o.awaitingAnswer);
   const sparse = isSparseInterviewMode({
     hasRequirement: o.hasRequirement,
-    hasChange: Boolean(o.change),
+    hasChange: o.hasChange,
     interviewActive: interviewing,
-    body: o.ticket.description,
+    body: o.description,
   });
-  const buildStatus = resolveBuildStatus(o, f);
   const banner = f.trashed
     ? undefined
-    : firstMatch<{ message: string; actionable: boolean; hasActionReasonId: boolean }>([
+    : firstMatch<TicketBanner>([
         [
           Boolean(f.reqIncomplete && !o.planningBusy && !interviewing),
           {
@@ -467,7 +523,7 @@ function resolveStatusIndicators(o: DeriveTicketModelInput, f: PhaseFlags, visib
           },
         ],
         [
-          Boolean(!o.change && !visibleReason && o.planningBusy && !interviewing),
+          Boolean(!o.hasChange && !o.visibleDisabledReason && o.planningBusy && !interviewing),
           {
             message: t("tickets.actionReasonPlanningBusy"),
             actionable: false,
@@ -476,60 +532,12 @@ function resolveStatusIndicators(o: DeriveTicketModelInput, f: PhaseFlags, visib
         ],
       ]);
   return {
-    saveFeedback:
-      firstMatch<"saving" | "error" | "dirty" | "saved">([
-        [Boolean(o.saving), "saving"],
-        [Boolean(o.editorError), "error"],
-        [Boolean(o.editing && o.hasChanges), "dirty"],
-        [Boolean(o.savedDocument), "saved"],
-      ]) ?? ("idle" as const),
     clarificationStatus:
       f.canInterview && o.clarificationAction.status && !sparse
         ? t(CLARIFICATION_KEYS[o.clarificationAction.code])
         : undefined,
     banner,
-    buildStatus,
-    recovery: buildStatus ? undefined : resolveRecovery(o, f),
   };
 }
 
-export function deriveTicketModel(o: DeriveTicketModelInput) {
-  const f = computePhaseFlags(o);
-  const implReasonKey = resolveImplementReasonKey(o);
-  const implReason = implReasonKey ? t(implReasonKey) : undefined;
-  const visibleDisabledReason =
-    f.canImplement &&
-    !hasIn(implReasonKey, "tickets.actionReasonFinishing", "tickets.actionReasonSavingReqs")
-      ? implReason
-      : undefined;
-  const d = o.delivery;
-  const codeTab: { readonly alert?: boolean; readonly live?: boolean } = !d
-    ? {}
-    : (d.reviewFindings ?? []).some((x) => x.severity === "blocking") ||
-        d.verificationState === "failed" ||
-        hasIn(d.reviewState, "failed", "changes-requested")
-      ? { alert: true }
-      : hasIn(d.verificationState, "running", "pending") ||
-          hasIn(d.reviewState, "running", "pending")
-        ? { live: true }
-        : {};
-  return {
-    stage: f.stage,
-    effectiveStatus: ticketBoardStatusCode({
-      ticketState: o.ticket.state,
-      changeState: o.change?.state,
-      verificationState: o.change?.verificationState,
-      buildTurnState: o.buildInProgress ? "running" : o.change?.buildTurnState,
-      buildTurnPurpose: o.change?.buildTurnPurpose,
-    }),
-    canDeliver: f.canDeliver,
-    canImplement: f.canImplement,
-    visibleDisabledReason,
-    ...resolveHeaderActions(o, f, implReason, visibleDisabledReason),
-    codeTab,
-    status: resolveStatusIndicators(o, f, visibleDisabledReason),
-  };
-}
-
-export type BuildStatusView = NonNullable<ReturnType<typeof resolveBuildStatus>>;
-export type TicketModel = ReturnType<typeof deriveTicketModel>;
+export type BuildStatusView = NonNullable<ReturnType<typeof deriveTicketBuildStatus>>;

@@ -9,7 +9,7 @@ import {
   type BuildStatusView,
   canEditTicketSpecification,
   effectiveOpenReviewThreads,
-  type TicketModel,
+  type TicketBanner,
   type TicketRecoveryAction,
 } from "./ticket-section-state";
 import type { TicketDraftController } from "./ticket-workspace-draft";
@@ -166,7 +166,10 @@ function TicketRecoveryAlert(props: {
 export function TicketDocumentHeader(props: {
   current: TicketDetail;
   draft: TicketDraftController;
-  model: TicketModel;
+  canImplement: boolean;
+  visibleDisabledReason: string | undefined;
+  banner: TicketBanner | undefined;
+  recovery: TicketRecoveryAction | undefined;
   reviewActions: ReviewActions | undefined;
   openReviewThreads: number | undefined;
   compact?: boolean | undefined;
@@ -215,19 +218,18 @@ export function TicketDocumentHeader(props: {
   );
 
   const notices = () => {
-    const { status, canImplement, visibleDisabledReason } = props.model;
     const threads =
       effectiveOpenReviewThreads(props.openReviewThreads, s.delivery()?.openReviewThreads) ?? 0;
     const out: Array<{ id?: string; text: string; actionable?: boolean; status?: boolean }> = [];
-    if (status.banner)
+    if (props.banner)
       out.push({
-        ...(status.banner.hasActionReasonId ? { id: "ticket-action-reason" } : {}),
-        text: status.banner.message,
-        actionable: status.banner.actionable,
+        ...(props.banner.hasActionReasonId ? { id: "ticket-action-reason" } : {}),
+        text: props.banner.message,
+        actionable: props.banner.actionable,
         status: true,
       });
-    else if (canImplement && visibleDisabledReason)
-      out.push({ id: "ticket-action-reason", text: visibleDisabledReason, actionable: true });
+    else if (props.canImplement && props.visibleDisabledReason)
+      out.push({ id: "ticket-action-reason", text: props.visibleDisabledReason, actionable: true });
     if (
       !tk().trashedAt &&
       props.reviewActions?.revision &&
@@ -269,7 +271,7 @@ export function TicketDocumentHeader(props: {
             {relationPills()}
           </div>
         </Show>
-        <Show when={props.model.status.recovery}>
+        <Show when={props.recovery}>
           {(r) => (
             <TicketRecoveryAlert
               recovery={r()}

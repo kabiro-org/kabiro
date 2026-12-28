@@ -37,13 +37,17 @@ import { TicketSecondaryActions } from "./ticket-secondary-menu";
 import {
   canEditTicketSpecification,
   canShowReviewFeedback,
-  deriveTicketModel,
+  deriveTicketActions,
+  deriveTicketBuildStatus,
+  deriveTicketPhase,
+  deriveTicketPlanningStatus,
+  deriveTicketRecovery,
+  deriveTicketSaveFeedback,
   effectiveOpenReviewThreads,
   resolveTicketSaveError,
   resolveTicketStageLabelKey,
   type TicketActionId,
   type TicketRecoveryAction,
-  type TicketView,
 } from "./ticket-section-state";
 import { createTicketDraft } from "./ticket-workspace-draft";
 import { TicketSpecificationSection } from "./ticket-workspace-sections";
@@ -185,7 +189,7 @@ function TicketDocument(props: { current: TicketDetail }) {
   let documentElement: HTMLElement | undefined;
   let bodyEditorElement: HTMLElement | undefined;
 
-  const tk = (): TicketView => props.current.ticket;
+  const tk = () => props.current.ticket;
   const change = () => s.presentation.selectedChange();
   const canDevelop = () => s.permissions.canDevelopProject();
   const userID = () => s.bootstrap.session.user.id;
@@ -279,37 +283,80 @@ function TicketDocument(props: { current: TicketDetail }) {
     onSaveDocument: ticketCmd.saveTicketDocument,
   });
 
-  const model = createMemo(() => {
-    const clarification = s.presentation.ticketClarificationAction();
-    return deriveTicketModel({
+  const phase = createMemo(() =>
+    deriveTicketPhase({
       ticket: tk(),
       change: change(),
       delivery: s.delivery(),
-      feedbackID: s.inbox.feedbackID(),
       hasRequirement: Boolean(props.current.requirement),
-      editing: draft.sync.editing(),
-      hasChanges: draft.hasChanges(),
-      saving: draft.sync.saving(),
-      editorError: draft.sync.error(),
-      savedDocument: draft.sync.saved(),
-      pending: s.pending(),
-      planningBusy: s.assistantPending() && sameChat(),
       buildInProgress: s.presentation.agentTurnBusy(),
+      canDevelop: canDevelop(),
+      openReviewThreads: openReviewThreads(),
+    }),
+  );
+  const buildStatus = createMemo(() =>
+    deriveTicketBuildStatus({
+      phase: phase(),
+      change: change(),
+      delivery: s.delivery(),
+      canDevelop: canDevelop(),
       buildTodos: matchesAgent() ? s.agentState.agent().todos : undefined,
       buildActivity:
         matchesAgent() && s.presentation.agentTurnBusy()
           ? latestAgentToolActivity(s.agentState.agent().messages)
           : undefined,
-      interviewActive: s.presentation.isInterviewActive(tk().id),
-      awaitingAnswer: clarification.question && sameChat(),
-      clarificationAction: clarification,
+    }),
+  );
+  const recovery = createMemo(() =>
+    buildStatus()
+      ? undefined
+      : deriveTicketRecovery({
+          phase: phase(),
+          change: change(),
+          delivery: s.delivery(),
+          canDevelop: canDevelop(),
+        }),
+  );
+  const headerActions = createMemo(() =>
+    deriveTicketActions({
+      ticket: tk(),
+      phase: phase(),
+      change: change(),
+      delivery: s.delivery(),
+      feedbackID: s.inbox.feedbackID(),
+      hasChanges: draft.hasChanges(),
+      pending: s.pending(),
+      planningBusy: s.assistantPending() && sameChat(),
+      clarificationAction: s.presentation.ticketClarificationAction(),
       implementationAvailable: s.modelRelayConfigured(),
       canDevelop: canDevelop(),
       hasPreview: canPreview(),
       openReviewThreads: openReviewThreads(),
       revisionAction: reviewActions()?.revision,
+    }),
+  );
+  const planningStatus = createMemo(() => {
+    const clarification = s.presentation.ticketClarificationAction();
+    return deriveTicketPlanningStatus({
+      phase: phase(),
+      description: tk().description,
+      hasRequirement: Boolean(props.current.requirement),
+      hasChange: Boolean(change()),
+      planningBusy: s.assistantPending() && sameChat(),
+      interviewActive: s.presentation.isInterviewActive(tk().id),
+      awaitingAnswer: clarification.question && sameChat(),
+      clarificationAction: clarification,
+      visibleDisabledReason: headerActions().visibleDisabledReason,
     });
   });
+  const saveFeedback = () =>
+    deriveTicketSaveFeedback({
+      saving: draft.sync.saving(),
+      editorError: draft.sync.error(),
+      editing: draft.sync.editing(),
+      hasChanges: draft.hasChanges(),
+      savedDocument: draft.sync.saved(),
+    });
 
   const runAction = (id: TicketActionId) => {
     const ch = change();
@@ -334,10 +381,9 @@ function TicketDocument(props: { current: TicketDetail }) {
     else void ticketCmd.retryReview(cid);
   };
 
-  const status = () => model().status;
   const stageLabel = () => {
-    const key = resolveTicketStageLabelKey(model().stage);
-    return key ? t(key) : localizeBoardStatus(model().effectiveStatus);
+    const key = resolveTicketStageLabelKey(phase().stage);
+    return key ? t(key) : localizeBoardStatus(phase().effectiveStatus);
   };
 
   const tabs = createMemo<TicketTabItem[]>(() => {
@@ -353,9 +399,9 @@ function TicketDocument(props: { current: TicketDetail }) {
       });
     }
     if (showCodeTab())
-      list.push({ id: "code", icon: "ide", label: t("common.code"), ...model().codeTab });
+      list.push({ id: "code", icon: "ide", label: t("common.code"), ...phase().codeTab });
     list.push({ id: "spec", icon: "ticket", label: t("tickets.chapterProduct") });
-    const bs = status().buildStatus;
+    const bs = buildStatus();
     if (bs) {
       const done = bs.todos?.filter((i) => i.status === "completed").length ?? 0;
       list.push({
@@ -384,7 +430,7 @@ function TicketDocument(props: { current: TicketDetail }) {
       ? selectedTab()
       : hasReviewView()
         ? "review"
-        : status().buildStatus
+        : buildStatus()
           ? "activity"
           : "spec";
 
@@ -409,9 +455,9 @@ function TicketDocument(props: { current: TicketDetail }) {
       title: draft.fields().title,
     });
   const statusPill = () =>
-    model().waitingForDeveloperPublish
+    headerActions().waitingForDeveloperPublish
       ? t("tickets.reviewReadyForDeveloper")
-      : status().clarificationStatus;
+      : planningStatus().clarificationStatus;
   const hasPeople = () => Boolean(tk().projectId && !tk().trashedAt);
   const widthClass = () =>
     activeTab() === "code"
@@ -480,8 +526,8 @@ function TicketDocument(props: { current: TicketDetail }) {
         }
         actions={
           <div class="ticket-chrome-actions flex min-w-0 items-center gap-1.5 [&_.save-feedback]:min-w-0 [&_.save-feedback]:bg-transparent [&_.save-feedback]:p-0 [&_.save-feedback]:text-[11px] [&_.save-feedback]:text-ink-faint [&>.save-feedback:has(>span:last-child:empty)]:hidden [&_.workspace-menu-trigger]:size-7 [&_.workspace-menu-trigger]:min-h-7 [&_.workspace-menu-trigger]:rounded-pill [&_.workspace-menu-trigger]:border-0 [&_.workspace-menu-trigger]:bg-transparent [&_.workspace-menu-trigger]:p-1 [&_.workspace-menu-trigger]:text-ink-muted [&_.workspace-menu-trigger:hover]:bg-row-hover [&_.workspace-menu-trigger:hover]:text-ink">
-            <SaveFeedback state={status().saveFeedback} />
-            <Show when={status().buildStatus}>
+            <SaveFeedback state={saveFeedback()} />
+            <Show when={buildStatus()}>
               <button
                 type="button"
                 class="inline-flex h-7 flex-none cursor-pointer items-center gap-1.5 rounded-xs border-0 bg-transparent px-2 text-xs font-medium text-ink-muted hover:bg-danger-surface hover:text-danger disabled:opacity-45 [&_svg]:size-3.5"
@@ -503,7 +549,7 @@ function TicketDocument(props: { current: TicketDetail }) {
             </Show>
             <TicketSecondaryActions
               current={props.current}
-              compactActions={model().secondaryMenuActions}
+              compactActions={headerActions().secondaryMenuActions}
               onAction={runAction}
               requestDetails={
                 draft.separateSummary() ? (
@@ -533,7 +579,7 @@ function TicketDocument(props: { current: TicketDetail }) {
                 </span>
               )}
             </Show>
-            <Show when={model().chromePrimaryAction}>
+            <Show when={headerActions().chromePrimaryAction}>
               {(action) => (
                 <Button
                   variant={action().primary ? "primary" : action().danger ? "danger" : "quiet"}
@@ -580,7 +626,10 @@ function TicketDocument(props: { current: TicketDetail }) {
               <TicketDocumentHeader
                 current={props.current}
                 draft={draft}
-                model={model()}
+                canImplement={phase().canImplement}
+                visibleDisabledReason={headerActions().visibleDisabledReason}
+                banner={planningStatus().banner}
+                recovery={recovery()}
                 reviewActions={reviewActions()}
                 openReviewThreads={openReviewThreads()}
                 compact={activeTab() !== "spec"}
@@ -700,7 +749,7 @@ function TicketDocument(props: { current: TicketDetail }) {
                     </div>
                   )}
                 </Show>
-                <Show when={activeTab() === "activity" ? status().buildStatus : undefined}>
+                <Show when={activeTab() === "activity" ? buildStatus() : undefined}>
                   {(bs) => <TicketBuildStatusCard status={bs()} />}
                 </Show>
               </div>
