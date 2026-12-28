@@ -336,7 +336,7 @@ export function useCompanionSurface(options: {
         ? {
             entryID: entry.id,
             question,
-            label: interviewReplyLabel(entry.body),
+            label: interviewReplyLabel(s.assistantTicketID()),
             selectedOptionIds: multiSelection()[entry.id] ?? [],
           }
         : undefined;

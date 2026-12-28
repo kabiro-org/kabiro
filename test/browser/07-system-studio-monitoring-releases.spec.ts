@@ -56,7 +56,7 @@ test("Signals endpoint ingests OTLP traces and Monitoring webhooks into 3-tab Sy
     .getByRole("navigation", { name: "System studio navigation" });
   await expect(systemNav.getByRole("button", { name: "Targets", exact: true })).toHaveCount(0);
   await systemNav.getByRole("button", { name: "Signals", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Inputs & publishing" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Signals & monitoring" })).toBeVisible();
   await page.getByRole("button", { name: "Add endpoint" }).click();
   await page.locator("form.input-editor input[required]").fill("Prod OTel");
   await page.locator('form.input-editor button[type="submit"]').click();
