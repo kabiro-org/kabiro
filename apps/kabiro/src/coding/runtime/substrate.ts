@@ -51,6 +51,7 @@ import { admitComputeIn, policyIn } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import { withRuntimeSingleflight } from "../../shared/singleflight";
+import type { RuntimeAttempt } from "./contracts";
 import { resolveRepositoryRevision } from "./git-http";
 import type { RuntimeHub } from "./hub";
 import {
@@ -296,12 +297,38 @@ const WORKSPACE_COLUMNS = {
   actorName: workspace.actorName,
   actorUID: workspace.actorUid,
   spec: workspace.spec,
+  createdAt: workspace.createdAt,
+  updatedAt: workspace.updatedAt,
   readyAt: workspace.readyAt,
 };
 
 const selectWorkspace = async (db: DbExecutor, id: string) =>
   (await db.select(WORKSPACE_COLUMNS).from(workspace).where(eq(workspace.id, id)))[0] ?? null;
 type WorkspaceActorRow = NonNullable<Awaited<ReturnType<typeof selectWorkspace>>>;
+
+function toRuntimeAttempt(
+  row: WorkspaceActorRow,
+  native?: { engine: "substrate"; state: string; actorUID?: string; version?: string },
+  currentStaging = false,
+): RuntimeAttempt {
+  return {
+    id: row.id,
+    projectId: row.projectID,
+    workspaceId: row.id,
+    runtimeKind: row.kind,
+    currentStaging,
+    state: row.state,
+    ...(row.ticketID ? { changeId: row.ticketID } : {}),
+    ...(row.kind === "personal" || row.kind === "ticket" ? { workspaceKind: row.kind } : {}),
+    ...(row.ownerUserID ? { ownerUserId: row.ownerUserID } : {}),
+    ...(row.revision ? { revision: row.revision } : {}),
+    ...(row.failure ? { failure: row.failure } : {}),
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+    ...(row.readyAt ? { readyAt: row.readyAt.toISOString() } : {}),
+    ...(native ? { native } : {}),
+  };
+}
 
 export async function authorizeRuntimeSourceIn(
   tx: DbExecutor,
@@ -515,13 +542,14 @@ export function createSubstrateRuntime(deps: {
     id: string,
     values: PgUpdateSetSource<typeof workspace>,
     where?: SQL,
-  ) => {
-    const updated = await db
+  ): Promise<WorkspaceActorRow | undefined> => {
+    const [updated] = await db
       .update(workspace)
       .set(values)
       .where(and(eq(workspace.id, id), where))
-      .returning({ id: workspace.id });
-    if (updated.length) await notifyRuntimeAttemptById(db, id);
+      .returning(WORKSPACE_COLUMNS);
+    if (updated) await notifyRuntimeAttemptById(db, id);
+    return updated;
   };
   const allow = (
     row: Pick<WorkspaceActorRow, "id" | "atespace" | "actorName">,
@@ -631,7 +659,7 @@ export function createSubstrateRuntime(deps: {
     if (returned?.status.state !== "ACTOR_STATE_SUSPENDED")
       throw new Error("Original native Actor is not suspended");
     hub.revoke(row.id);
-    await updateWorkspace(
+    const saved = await updateWorkspace(
       db,
       row.id,
       {
@@ -641,21 +669,26 @@ export function createSubstrateRuntime(deps: {
       },
       ne(workspace.state, "stopped"),
     );
-    return substrateActorView(returned);
+    return toRuntimeAttempt(saved ?? { ...row, state: "paused" }, substrateActorView(returned));
   }
 
   async function stopIn(
     db: DbExecutor,
     row: WorkspaceActorRow,
     options?: { replacingFailed?: boolean },
-  ) {
-    if (row.state === "stopped") return;
+  ): Promise<WorkspaceActorRow> {
+    if (row.state === "stopped") return row;
     if (row.kind !== "staging" && !options?.replacingFailed)
       await requireStoppedAgentInputsIn(db, row.id);
     await shutdownCoding(row.id);
     hub.revoke(row.id);
     await editor.deleteActor(refOf(row), { uid: row.actorUID ?? undefined, throwOnError: true });
-    await updateWorkspace(db, row.id, { state: "stopped", updatedAt: expression`now()` });
+    return (
+      (await updateWorkspace(db, row.id, { state: "stopped", updatedAt: expression`now()` })) ?? {
+        ...row,
+        state: "stopped",
+      }
+    );
   }
 
   async function handleResumeError(
@@ -731,7 +764,8 @@ export function createSubstrateRuntime(deps: {
     initialRow: WorkspaceActorRow,
     template?: { metadata: { name: string } } & Record<string, unknown>,
     hasUser = true,
-  ): Promise<string> {
+    currentStaging = false,
+  ): Promise<RuntimeAttempt> {
     if (initialRow.state === "stopped")
       throw new Error("Native name is retired; it cannot be recreated");
     let row = initialRow;
@@ -760,8 +794,18 @@ export function createSubstrateRuntime(deps: {
       row = { ...row, actorUID: actor.metadata.uid };
     } else actor = await observe(db, row);
     await ensureEgress(refOf(row), row.spec, row.readyAt, row.kind === "publication");
-    await resumeActor(db, row, actor, hasUser, true);
-    return row.id;
+    const observed = await resumeActor(db, row, actor, hasUser, true);
+    const finalState =
+      observed.status.state === "ACTOR_STATE_CRASHED"
+        ? "failed"
+        : row.state === "paused"
+          ? "starting"
+          : row.state;
+    return toRuntimeAttempt(
+      { ...row, state: finalState },
+      substrateActorView(observed),
+      currentStaging,
+    );
   }
 
   async function recoverIn(db: DbExecutor, row: WorkspaceActorRow) {
@@ -865,10 +909,11 @@ export function createSubstrateRuntime(deps: {
       specBranch?: string | undefined;
       personalFallbackBranch?: string | undefined;
       includeContract: "from-config" | "explicit" | "none";
+      currentStaging?: boolean | undefined;
       beforeUpsert?: ((tx: DbExecutor) => Promise<void>) | undefined;
       afterUpsert?: ((tx: DbExecutor) => Promise<void>) | undefined;
     },
-  ): Promise<string> {
+  ): Promise<RuntimeAttempt> {
     const projectPolicy = await policyIn(db, opts.projectID);
     const selected = applyProjectExecutionPolicy(installation, projectPolicy.effective, {
       applyTier: opts.applyTier,
@@ -958,7 +1003,7 @@ export function createSubstrateRuntime(deps: {
       if (!saved) throw new CommandError("not-found", "Workspace not found");
       return saved;
     });
-    return ensureRunningRow(db, row, template);
+    return ensureRunningRow(db, row, template, true, Boolean(opts.currentStaging));
   }
 
   type WorkspaceProvisionInput = {
@@ -1032,7 +1077,7 @@ export function createSubstrateRuntime(deps: {
   async function provisionWorkspace(
     db: DbExecutor,
     input: WorkspaceProvisionInput,
-  ): Promise<string> {
+  ): Promise<RuntimeAttempt> {
     const existing = await selectWorkspace(db, input.workspaceID);
     const { reusable, startRecorded } = await authorizeExisting(db, existing, input);
     if (reusable) return ensureRunningRow(db, reusable);
@@ -1080,31 +1125,21 @@ export function createSubstrateRuntime(deps: {
     projectID: string,
     userID: string,
     options?: { revision?: string | undefined; replacement?: boolean | undefined },
-  ): Promise<string> {
-    await projectAuthorityIn(database.db, userID, projectID);
-    const [existingMeta] = await database.db
-      .select({ stagingWorkspaceId: project.stagingWorkspaceId })
-      .from(project)
-      .where(eq(project.id, projectID));
-    if (!options?.replacement && existingMeta?.stagingWorkspaceId) {
-      const cur = await selectWorkspace(database.db, existingMeta.stagingWorkspaceId);
-      if (cur && (cur.state === "ready" || (cur.state === "starting" && cur.actorUID !== null)))
-        return cur.id;
-    }
+  ): Promise<RuntimeAttempt> {
+    const initialProj = await database.db.transaction(async (tx) => {
+      await projectAuthorityIn(tx, userID, projectID);
+      return loadProject(tx, projectID);
+    });
     const workspaceID = options?.replacement
       ? crypto.randomUUID()
-      : (existingMeta?.stagingWorkspaceId ?? substrateStagingOwner(projectID));
+      : (initialProj.stagingWorkspaceId ?? substrateStagingOwner(projectID));
     return lockOwner(workspaceID, async (db) => {
-      const proj = await database.db.transaction(async (tx) => {
-        await projectAuthorityIn(tx, userID, projectID);
-        return loadProject(tx, projectID);
-      });
       if (!options?.replacement) {
-        const cur = await selectWorkspace(db, proj.stagingWorkspaceId ?? workspaceID);
+        const cur = await selectWorkspace(db, workspaceID);
         if (cur && cur.state === "paused" && cur.actorUID !== null)
-          return ensureRunningRow(db, cur);
+          return ensureRunningRow(db, cur, undefined, true, true);
         if (cur && (cur.state === "ready" || (cur.state === "starting" && cur.actorUID !== null)))
-          return cur.id;
+          return toRuntimeAttempt(cur, undefined, true);
       }
       return prepareAndProvision(db, {
         id: workspaceID,
@@ -1113,17 +1148,19 @@ export function createSubstrateRuntime(deps: {
         ownerUserID: null,
         ticketID: null,
         userID,
-        repository: proj.repository,
-        branch: proj.branch,
+        repository: initialProj.repository,
+        branch: initialProj.branch,
         revision:
-          options?.revision ?? (await resolveRepositoryRevision(proj.repository, proj.branch)),
-        actorTemplatePath: proj.actorTemplatePath,
-        environments: proj.environments,
+          options?.revision ??
+          (await resolveRepositoryRevision(initialProj.repository, initialProj.branch)),
+        actorTemplatePath: initialProj.actorTemplatePath,
+        environments: initialProj.environments,
         envScope: "main-preview",
         applyTier: true,
         policyKind: "preview",
         allowAgent: false,
         includeContract: "explicit",
+        currentStaging: !options?.replacement,
         afterUpsert: options?.replacement
           ? undefined
           : async (tx) => {
@@ -1137,67 +1174,72 @@ export function createSubstrateRuntime(deps: {
     });
   }
 
-  async function provisionEphemeral(
+  async function loadEphemeralScopeIn(
+    tx: DbExecutor,
     kind: "verification" | "publication",
-    projectID: string,
     ownerID: string,
     userID: string,
-  ): Promise<string> {
+  ) {
+    const [row] =
+      kind === "verification"
+        ? await tx
+            .select({
+              projectID: ticketTable.projectId,
+              repository: project.repositoryUrl,
+              actorTemplatePath: project.actorTemplatePath,
+              environments: project.environments,
+              revision: verification.commitSha,
+              ticketID: verification.ticketId,
+              active: expression<boolean>`${ticketTable.trashedAt} IS NULL AND ${verification.state} IN ('pending', 'runner-starting', 'running')`,
+            })
+            .from(verification)
+            .innerJoin(ticketTable, eq(ticketTable.id, verification.ticketId))
+            .innerJoin(project, eq(project.id, ticketTable.projectId))
+            .where(eq(verification.id, ownerID))
+        : await tx
+            .select({
+              projectID: projectRelease.projectId,
+              repository: project.repositoryUrl,
+              actorTemplatePath: project.actorTemplatePath,
+              environments: project.environments,
+              revision: projectRelease.commitSha,
+              ticketID: expression<null>`NULL`,
+              active: expression<boolean>`${projectRelease.state} = 'running' AND ${projectRelease.endedAt} IS NULL`,
+            })
+            .from(projectRelease)
+            .innerJoin(project, eq(project.id, projectRelease.projectId))
+            .where(eq(projectRelease.id, ownerID));
+    if (!row) {
+      if (kind === "publication") throw new CommandError("not-found", "Publication not found");
+      return null;
+    }
+    await (kind === "publication" ? projectDevelopmentAuthorityIn : projectAuthorityIn)(
+      tx,
+      userID,
+      row.projectID,
+    );
+    if (!row.active)
+      throw new CommandError(
+        "conflict",
+        kind === "verification"
+          ? "Verification is no longer active"
+          : "Publication job is no longer active",
+      );
+    return row;
+  }
+
+  async function provisionEphemeral(
+    kind: "verification" | "publication",
+    ownerID: string,
+    userID: string,
+    beforeStart?: (projectID: string) => Promise<void>,
+  ): Promise<RuntimeAttempt | null> {
     return lockOwner(ownerID, async (db) => {
-      const scope = await database.db.transaction(async (tx) => {
-        await (kind === "publication" ? projectDevelopmentAuthorityIn : projectAuthorityIn)(
-          tx,
-          userID,
-          projectID,
-        );
-        const [row] =
-          kind === "verification"
-            ? await tx
-                .select({
-                  repository: project.repositoryUrl,
-                  actorTemplatePath: project.actorTemplatePath,
-                  environments: project.environments,
-                  revision: verification.commitSha,
-                  ticketID: verification.ticketId,
-                })
-                .from(verification)
-                .innerJoin(ticketTable, eq(ticketTable.id, verification.ticketId))
-                .innerJoin(project, eq(project.id, ticketTable.projectId))
-                .where(
-                  and(
-                    eq(verification.id, ownerID),
-                    eq(ticketTable.projectId, projectID),
-                    isNull(ticketTable.trashedAt),
-                    inArray(verification.state, ["pending", "runner-starting", "running"]),
-                  ),
-                )
-            : await tx
-                .select({
-                  repository: project.repositoryUrl,
-                  actorTemplatePath: project.actorTemplatePath,
-                  environments: project.environments,
-                  revision: projectRelease.commitSha,
-                  ticketID: expression<null>`NULL`,
-                })
-                .from(projectRelease)
-                .innerJoin(project, eq(project.id, projectRelease.projectId))
-                .where(
-                  and(
-                    eq(projectRelease.id, ownerID),
-                    eq(projectRelease.projectId, projectID),
-                    eq(projectRelease.state, "running"),
-                    isNull(projectRelease.endedAt),
-                  ),
-                );
-        if (!row)
-          throw new CommandError(
-            "conflict",
-            kind === "verification"
-              ? "Verification is no longer active"
-              : "Publication job is no longer active",
-          );
-        return row;
-      });
+      const scope = await database.db.transaction((tx) =>
+        loadEphemeralScopeIn(tx, kind, ownerID, userID),
+      );
+      if (!scope) return null;
+      await beforeStart?.(scope.projectID);
       const existing = await selectWorkspace(db, ownerID);
       if (existing?.actorUID && (existing.state === "starting" || existing.state === "ready"))
         return ensureRunningRow(db, existing);
@@ -1205,7 +1247,7 @@ export function createSubstrateRuntime(deps: {
         await stopIn(db, existing, { replacingFailed: true });
       return prepareAndProvision(db, {
         id: ownerID,
-        projectID,
+        projectID: scope.projectID,
         kind,
         ownerUserID: null,
         ticketID: scope.ticketID,
@@ -1228,8 +1270,8 @@ export function createSubstrateRuntime(deps: {
             if (scope.ticketID) await notifyChangeById(tx, scope.ticketID);
           } else {
             await notifyInvalidation(tx, [
-              { projectId: projectID, scope: "system" },
-              { projectId: projectID, scope: "releases" },
+              { projectId: scope.projectID, scope: "system" },
+              { projectId: scope.projectID, scope: "releases" },
             ]);
           }
         },
@@ -1238,32 +1280,36 @@ export function createSubstrateRuntime(deps: {
   }
 
   return {
-    get: (
-      id: string,
-    ): Promise<{
-      engine: "substrate";
-      actorUID?: string;
-      state: string;
-      version?: string;
-    } | null> =>
+    get: (id: string): Promise<RuntimeAttempt | null> =>
       lockOwner(id, async (db) => {
         const row = await selectWorkspace(db, id);
         if (!row) return null;
-        if (row.state === "stopped") return { engine: "substrate" as const, state: "deleted" };
+        if (row.state === "stopped")
+          return toRuntimeAttempt(row, { engine: "substrate" as const, state: "deleted" });
         const actor = row.actorUID
           ? await observe(db, row)
           : await editor.getActor(refOf(row)).then((v) => (v ? remember(db, row, v) : null));
-        if (!actor) return { engine: "substrate" as const, state: "pending" };
+        if (!actor)
+          return toRuntimeAttempt(row, { engine: "substrate" as const, state: "pending" });
         await recordCrash(db, row, actor);
-        return substrateActorView(actor);
+        const latest =
+          actor.status.state === "ACTOR_STATE_CRASHED"
+            ? ((await selectWorkspace(db, id)) ?? row)
+            : row;
+        return toRuntimeAttempt(latest, substrateActorView(actor));
       }),
-    resume: (id: string) =>
+    resume: (id: string): Promise<RuntimeAttempt> =>
       lockOwner(id, async (db) => {
         const row = await loadWorkspace(db, id);
         if (row.state === "stopped") throw new Error("Native Actor is stopped");
-        return substrateActorView(await resumeActor(db, row, await observe(db, row), true));
+        const actor = await resumeActor(db, row, await observe(db, row), true);
+        const latest =
+          actor.status.state === "ACTOR_STATE_CRASHED"
+            ? ((await selectWorkspace(db, id)) ?? row)
+            : { ...row, state: row.state === "paused" ? ("starting" as const) : row.state };
+        return toRuntimeAttempt(latest, substrateActorView(actor));
       }),
-    suspend: (id: string) =>
+    suspend: (id: string): Promise<RuntimeAttempt> =>
       lockOwner(id, async (db) => suspendIn(db, await loadWorkspace(db, id))),
     suspendIf: (id: string, check: () => Promise<boolean>) =>
       lockOwner(id, async (db) => {
@@ -1271,10 +1317,14 @@ export function createSubstrateRuntime(deps: {
         await suspendIn(db, await loadWorkspace(db, id));
         return true;
       }),
-    stop: (id: string) =>
+    stop: (id: string): Promise<RuntimeAttempt | null> =>
       lockOwner(id, async (db) => {
         const row = await selectWorkspace(db, id);
-        if (row) await stopIn(db, row);
+        if (!row) return null;
+        return toRuntimeAttempt(await stopIn(db, row), {
+          engine: "substrate" as const,
+          state: "deleted",
+        });
       }),
     ensureRunning: (
       id: string,
@@ -1317,9 +1367,10 @@ export function createSubstrateRuntime(deps: {
       userID: string;
       ticketID?: string | undefined;
       selectedWorkspaceID?: string | undefined;
+      preAuthorized?: boolean | undefined;
       recordStart?: RecordStart | undefined;
       sourceOnly?: boolean | undefined;
-    }) {
+    }): Promise<RuntimeAttempt> {
       let workspaceID: string;
       if (!input.selectedWorkspaceID) {
         workspaceID = (
@@ -1330,11 +1381,13 @@ export function createSubstrateRuntime(deps: {
       } else {
         if (input.ticketID)
           throw new CommandError("conflict", "Ticket Workspace selection is fixed by its Ticket");
-        const sel = await database.db.transaction((tx) =>
-          workspaceWriteAuthorityIn(tx, input.selectedWorkspaceID as string, input.userID),
-        );
-        if (sel.kind !== "personal" || sel.projectID !== input.projectID || !sel.ownerID)
-          throw new CommandError("not-found", "Personal Workspace not found");
+        if (!input.preAuthorized) {
+          const sel = await database.db.transaction((tx) =>
+            workspaceWriteAuthorityIn(tx, input.selectedWorkspaceID as string, input.userID),
+          );
+          if (sel.kind !== "personal" || sel.projectID !== input.projectID || !sel.ownerID)
+            throw new CommandError("not-found", "Personal Workspace not found");
+        }
         workspaceID = input.selectedWorkspaceID;
       }
       return lockOwner(workspaceID, (db) =>
@@ -1349,9 +1402,11 @@ export function createSubstrateRuntime(deps: {
       );
     },
     startStaging: provisionStaging,
-    startVerification: (projectID: string, id: string, userID: string) =>
-      provisionEphemeral("verification", projectID, id, userID),
-    startPublication: (projectID: string, id: string, userID: string) =>
-      provisionEphemeral("publication", projectID, id, userID),
+    startVerification: (
+      id: string,
+      userID: string,
+      beforeStart?: (projectID: string) => Promise<void>,
+    ) => provisionEphemeral("verification", id, userID, beforeStart),
+    startPublication: (id: string, userID: string) => provisionEphemeral("publication", id, userID),
   };
 }

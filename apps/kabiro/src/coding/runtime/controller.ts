@@ -16,7 +16,6 @@ import {
   authUser,
   project,
   projectMembership,
-  projectRelease,
   ticket as ticketTable,
   verification,
   workspace,
@@ -27,11 +26,7 @@ import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { activeRuns } from "../../agents/active-runs";
 import { createChangeAgentStop, createCodingRuntimeShutdown } from "../../agents/agent/api";
-import {
-  projectAuthorityIn,
-  projectDevelopmentAuthorityIn,
-  requireRuntimeIn,
-} from "../../platform/access/authority";
+import { projectDevelopmentAuthorityIn, requireRuntimeIn } from "../../platform/access/authority";
 import { workspaceAuthorityIn, workspaceWriteAuthorityIn } from "../../platform/access/workspace";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
@@ -152,15 +147,6 @@ const normalizeAttempt = (row: Record<string, unknown>): RuntimeAttempt =>
       .filter(([, v]) => v != null)
       .map(([k, v]) => [k, v instanceof Date ? v.toISOString() : v]),
   ) as RuntimeAttempt;
-
-const requireAttempt = (row: RuntimeAttempt | null): RuntimeAttempt => {
-  if (!row)
-    throw new CommandError(
-      "unavailable",
-      "Runtime response is unconfirmed. Observe this same runtime before retrying.",
-    );
-  return row;
-};
 
 async function readProcessOutput(database: Database, hub: RuntimeHub, workspaceID: string) {
   const [ws] = await database.db
@@ -293,75 +279,37 @@ export function createRuntimeController(
     readContract: repository.readContract,
   });
 
-  async function loadWorkspaceRow(
-    workspaceID: string,
-    native?: { engine?: "substrate"; state: string; actorUID?: string; version?: string },
-  ): Promise<RuntimeAttempt | null> {
-    const [row] = await database.db
-      .select(INVENTORY_COLUMNS)
-      .from(workspace)
-      .leftJoin(project, eq(project.id, workspace.projectId))
-      .where(eq(workspace.id, workspaceID));
-    return row ? normalizeAttempt(native ? { ...row, native } : row) : null;
-  }
-
-  const observeAndLoad = async (
-    workspaceID: string,
-    observe: () => Promise<{ state: string } | null>,
-  ) => {
-    const native = await observe();
-    return native ? loadWorkspaceRow(workspaceID, native) : null;
-  };
-
-  const startInProject = async (
-    rows: Promise<{ projectID: string }[]>,
-    label: string,
-    run: (projectID: string) => Promise<string>,
-  ) => {
-    const projectID = (await rows)[0]?.projectID;
-    if (!projectID) throw new CommandError("not-found", `${label} not found`);
-    return loadWorkspaceRow(await run(projectID));
-  };
-
   const resumeAuthorized = async (workspaceID: string, authorize: () => Promise<unknown>) => {
     await authorize();
-    return observeAndLoad(workspaceID, () => runtime.resume(workspaceID));
+    return runtime.resume(workspaceID);
   };
 
-  const start = async (
+  const start = (
     projectID: string,
     userID: string,
     selectedWorkspaceID?: string,
     recordStart?: (tx: DbExecutor, workspaceID: string) => Promise<void>,
-  ) =>
-    requireAttempt(
-      await loadWorkspaceRow(
-        await runtime.startWorkspace({ projectID, userID, selectedWorkspaceID, recordStart }),
-      ),
-    );
+  ) => runtime.startWorkspace({ projectID, userID, selectedWorkspaceID, recordStart });
 
-  const startPersisted = (
+  const startPersisted = async (
     ticketID: string,
     userID: string,
     startOptions?: { sourceOnly?: boolean },
-  ) =>
-    startInProject(
-      database.db
-        .select({ projectID: ticketTable.projectId })
-        .from(ticketTable)
-        .where(eq(ticketTable.id, ticketID)),
-      "Ticket",
-      (projectID) =>
-        runtime.startWorkspace({
-          projectID,
-          userID,
-          ticketID,
-          sourceOnly: startOptions?.sourceOnly,
-        }),
-    );
+  ) => {
+    const [row] = await database.db
+      .select({ projectID: ticketTable.projectId })
+      .from(ticketTable)
+      .where(eq(ticketTable.id, ticketID));
+    if (!row) throw new CommandError("not-found", "Ticket not found");
+    return runtime.startWorkspace({
+      projectID: row.projectID,
+      userID,
+      ticketID,
+      sourceOnly: startOptions?.sourceOnly,
+    });
+  };
 
-  const pause = (workspaceID: string) =>
-    observeAndLoad(workspaceID, () => runtime.suspend(workspaceID));
+  const pause = (workspaceID: string) => runtime.suspend(workspaceID);
 
   return {
     async recover() {
@@ -374,31 +322,13 @@ export function createRuntimeController(
     },
     start,
     startPersisted,
-    async ensureStaging(projectID: string, userID: string) {
-      return requireAttempt(await loadWorkspaceRow(await runtime.startStaging(projectID, userID)));
-    },
-    async startVerification(verificationID: string, userID: string) {
-      const [row] = await database.db
-        .select({ projectID: ticketTable.projectId })
-        .from(verification)
-        .innerJoin(ticketTable, eq(ticketTable.id, verification.ticketId))
-        .where(eq(verification.id, verificationID));
-      if (!row) return null;
-      await database.db.transaction((tx) => projectAuthorityIn(tx, userID, row.projectID));
-      await resolveVerificationJobHandle(database, options.forge, verificationID);
-      return loadWorkspaceRow(
-        await runtime.startVerification(row.projectID, verificationID, userID),
-      );
-    },
-    startPublication: (publicationID: string, userID: string) =>
-      startInProject(
-        database.db
-          .select({ projectID: projectRelease.projectId })
-          .from(projectRelease)
-          .where(eq(projectRelease.id, publicationID)),
-        "Publication",
-        (projectID) => runtime.startPublication(projectID, publicationID, userID),
+    ensureStaging: (projectID: string, userID: string) => runtime.startStaging(projectID, userID),
+    startVerification: (verificationID: string, userID: string) =>
+      runtime.startVerification(verificationID, userID, () =>
+        resolveVerificationJobHandle(database, options.forge, verificationID).then(() => {}),
       ),
+    startPublication: (publicationID: string, userID: string) =>
+      runtime.startPublication(publicationID, userID),
     resumeForApp: (workspaceID: string, userID: string) =>
       resumeAuthorized(workspaceID, () =>
         requireRuntimeIn(database.db, userID, workspaceID, "app"),
@@ -449,24 +379,18 @@ export function createRuntimeController(
             : "Prepare workspace source before starting compute",
         );
       }
-      return requireAttempt(
-        await loadWorkspaceRow(
-          await runtime.startWorkspace({ projectID: row.projectID, userID, ticketID }),
-        ),
-      );
+      return runtime.startWorkspace({ projectID: row.projectID, userID, ticketID });
     },
     async startWorkspace(userID: string, input: { workspaceID?: string; projectID?: string }) {
       if (input.workspaceID) {
         const access = await workspaceWriteAuthorityIn(database.db, input.workspaceID, userID);
-        return loadWorkspaceRow(
-          await runtime.startWorkspace({
-            projectID: access.projectID,
-            userID,
-            ...(access.changeID
-              ? { ticketID: access.changeID }
-              : { selectedWorkspaceID: input.workspaceID }),
-          }),
-        );
+        return runtime.startWorkspace({
+          projectID: access.projectID,
+          userID,
+          ...(access.changeID
+            ? { ticketID: access.changeID }
+            : { selectedWorkspaceID: input.workspaceID, preAuthorized: true }),
+        });
       }
       const projectID = input.projectID ?? "";
       await projectDevelopmentAuthorityIn(database.db, userID, projectID);
@@ -494,11 +418,11 @@ export function createRuntimeController(
           await codingStop.confirm(codingTicketID);
         }
       }
-      await runtime.stop(workspaceID);
+      const stopped = await runtime.stop(workspaceID);
       if (codingTicketID && codingStop) await codingStop.confirm(codingTicketID);
-      return loadWorkspaceRow(workspaceID, { engine: "substrate" as const, state: "deleted" });
+      return stopped;
     },
-    get: (id: string) => observeAndLoad(id, () => runtime.get(id)),
+    get: (id: string) => runtime.get(id),
     async list(projectID: string | undefined, userID: string): Promise<RuntimeAttempt[]> {
       return (
         await database.db

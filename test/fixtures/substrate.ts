@@ -250,15 +250,17 @@ export async function substrateFixture(
       });
       return {
         start: async (uid_: string) =>
-          (await runtime.ensureRunning(workspaceID, template)) ??
-          runtime.startWorkspace({
-            projectID,
-            userID: uid_,
-            ticketID: kind === "ticket" ? ticketID : undefined,
-          }),
-        get: () => runtime.get(workspaceID),
-        resume: (_userID?: string) => runtime.resume(workspaceID),
-        suspend: () => runtime.suspend(workspaceID),
+          (
+            (await runtime.ensureRunning(workspaceID, template)) ??
+            (await runtime.startWorkspace({
+              projectID,
+              userID: uid_,
+              ticketID: kind === "ticket" ? ticketID : undefined,
+            }))
+          ).id,
+        get: async () => (await runtime.get(workspaceID))?.native ?? null,
+        resume: async (_userID?: string) => (await runtime.resume(workspaceID)).native,
+        suspend: async () => (await runtime.suspend(workspaceID)).native,
         stop: () => runtime.stop(workspaceID),
       };
     },
@@ -488,11 +490,11 @@ export async function nativeJobsFixture(
     resources: store.spaces,
     configuration,
     startVerification: (id: string, userID: string) =>
-      track(runtime.startVerification(projectID, id, userID)),
+      track(runtime.startVerification(id, userID).then((r) => r?.id ?? id)),
     startStaging: (userID: string, options?: { revision?: string; replacement?: boolean }) =>
-      track(runtime.startStaging(projectID, userID, options)),
+      track(runtime.startStaging(projectID, userID, options).then((r) => r.id)),
     startPublication: (id: string, userID: string) =>
-      track(runtime.startPublication(projectID, id, userID)),
+      track(runtime.startPublication(id, userID).then((r) => r?.id ?? id)),
     stop: async (attemptID: string) => void (await runtime.stop(attemptID)),
     token: (attemptID: string, generation: number) =>
       runtimeConnectorToken(secret, attemptID, generation),
