@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull, or } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { authUser, project, ticket, workspace } from "#db/schema";
 import { parseSystemContract, type SystemContract } from "#domain/system-contract";
@@ -37,14 +37,22 @@ export function createProjectAppPreviews(
           "Project source must belong to the configured Kabiro Forgejo.",
         ),
     );
-  const appsFromSpec = (spec: typeof workspace.$inferSelect.spec) => {
-    const parsed = parseSpecSystemContract(spec?.systemContract);
+  const contractAppsCache = new Map<string, ReturnType<typeof appsFromContract>>();
+  const appsFromContractJson = (raw: Record<string, unknown> | null | undefined) => {
+    const parsed = parseSpecSystemContract(raw);
     return parsed ? appsFromContract(parsed) : undefined;
   };
-  const contractApps = async (url: string, rev: string) =>
-    appsFromContract(
+  const contractApps = async (url: string, rev: string) => {
+    const key = `${url}@${rev}`;
+    const hit = contractAppsCache.get(key);
+    if (hit) return hit;
+    const apps = appsFromContract(
       parseSystemContract(await forge.getFile(repositoryFor(url), ".kabiro/system.json", rev)),
     );
+    if (contractAppsCache.size >= 64) contractAppsCache.clear();
+    contractAppsCache.set(key, apps);
+    return apps;
+  };
 
   return async (projectID: string, userID: string) => {
     const { develop: canDevelop } = await projectAccessIn(database.db, userID, projectID);
@@ -58,7 +66,7 @@ export function createProjectAppPreviews(
           revision: workspace.revision,
           workspaceID: workspace.id,
           state: workspace.state,
-          spec: workspace.spec,
+          systemContract: sql<Record<string, unknown> | null>`${workspace.spec}->'systemContract'`,
         })
         .from(project)
         .leftJoin(workspace, eq(workspace.id, project.stagingWorkspaceId))
@@ -71,7 +79,7 @@ export function createProjectAppPreviews(
           apps: workspace.declaredApps,
           state: workspace.state,
           revision: workspace.revision,
-          spec: workspace.spec,
+          systemContract: sql<Record<string, unknown> | null>`${workspace.spec}->'systemContract'`,
           repositoryURL: project.repositoryUrl,
         })
         .from(workspace)
@@ -96,16 +104,14 @@ export function createProjectAppPreviews(
 
     const stagingRead = staging
       ? (async () => {
-          const fromSpec = appsFromSpec(staging.spec);
+          const fromSpec = appsFromContractJson(staging.systemContract);
           if (fromSpec) return fromSpec;
           let rev = staging.revision;
           if (!rev) {
             const repo = repositoryFor(staging.repositoryURL);
-            const def = await forge.getDefaultBranch(repo);
             const branch =
-              def.name === staging.defaultBranch
-                ? def
-                : await forge.getBranch(repo, staging.defaultBranch);
+              (await forge.getBranch(repo, staging.defaultBranch)) ??
+              (await forge.getDefaultBranch(repo));
             if (!branch) throw new Error("Project Preview source branch is unavailable");
             rev = branch.headSha;
           }
@@ -130,7 +136,7 @@ export function createProjectAppPreviews(
       const retained = Array.isArray(ws.apps) ? (ws.apps as string[]) : [];
       const visible = retained.length ? retained : channels(ws.id);
       if (!visible.length) return;
-      let labels = appsFromSpec(ws.spec);
+      let labels = appsFromContractJson(ws.systemContract);
       if (!labels) {
         const key = `${ws.repositoryURL}:${ws.revision}`;
         const names =

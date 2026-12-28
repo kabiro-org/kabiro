@@ -20,18 +20,28 @@ export function createSystemTopologyController(deps: {
 }) {
   const { database, forge, forgeOwner } = deps;
 
-  async function readRepo(repositoryUrl: string | undefined) {
+  const repoCache = new Map<string, { repoPaths: string[]; systemJson: string | undefined }>();
+
+  async function readRepo(repositoryUrl: string | undefined, defaultBranch?: string | undefined) {
     if (!forge || !repositoryUrl)
       return { repoPaths: [] as string[], systemJson: undefined as string | undefined };
     try {
       const parsed = forgeRepositoryFromURL(repositoryUrl.trim());
       const repo = forgeOwner ? { owner: forgeOwner, name: parsed.name } : parsed;
-      const { headSha } = await forge.getDefaultBranch(repo);
-      const entries = await forge.listFiles(repo, headSha);
+      const branch = defaultBranch
+        ? ((await forge.getBranch(repo, defaultBranch)) ?? (await forge.getDefaultBranch(repo)))
+        : await forge.getDefaultBranch(repo);
+      const cacheKey = `${repo.owner}/${repo.name}@${branch.headSha}`;
+      const cached = repoCache.get(cacheKey);
+      if (cached) return cached;
+      const entries = await forge.listFiles(repo, branch.headSha);
       const systemJson = entries.some((e) => e.path === ".kabiro/system.json")
-        ? ((await forge.getOptionalFile(repo, ".kabiro/system.json", headSha)) ?? undefined)
+        ? ((await forge.getOptionalFile(repo, ".kabiro/system.json", branch.headSha)) ?? undefined)
         : undefined;
-      return { repoPaths: entries.map((e) => e.path), systemJson };
+      const result = { repoPaths: entries.map((e) => e.path), systemJson };
+      if (repoCache.size >= 32) repoCache.clear();
+      repoCache.set(cacheKey, result);
+      return result;
     } catch {
       return { repoPaths: [] as string[], systemJson: undefined };
     }
@@ -53,6 +63,7 @@ export function createSystemTopologyController(deps: {
         .select({
           name: project.name,
           repositoryUrl: project.repositoryUrl,
+          defaultBranch: project.defaultBranch,
           otelTopology: project.otelTopology,
         })
         .from(project)
@@ -62,7 +73,7 @@ export function createSystemTopologyController(deps: {
       const includeRepo = options?.includeRepo ?? true;
       const [scan, incidents, releases] = await Promise.all([
         includeRepo
-          ? readRepo(projRow?.repositoryUrl)
+          ? readRepo(projRow?.repositoryUrl, projRow?.defaultBranch)
           : Promise.resolve({ repoPaths: [] as string[], systemJson: undefined }),
         database.db
           .select({

@@ -105,11 +105,16 @@ export function createPersonalGit(
 ) {
   const queue = createKeyedQueue();
 
-  async function source(workspaceID: string, userID: string, write: boolean): Promise<Source> {
+  async function source(
+    workspaceID: string,
+    userID: string,
+    write: boolean,
+    includeBinding = false,
+  ): Promise<Source> {
     const row = await resolveAuthorizedWorkspaceIn(
       database.db,
       { workspaceID, userID },
-      { write, attempt: "ready", includeBinding: true },
+      { write, attempt: "ready", includeBinding },
     );
     if (row.kind !== "personal" && row.kind !== "ticket")
       throw new CommandError("not-found", "Workspace not found");
@@ -261,13 +266,13 @@ export function createPersonalGit(
       if (action === "commit" && !input.message.trim())
         throw new CommandError("invalid", "Enter a commit message");
       return queue.run(workspaceID, async () => {
-        const saved = await source(workspaceID, userID, true);
+        const isRemote = REMOTE_ACTIONS.has(action);
+        const saved = await source(workspaceID, userID, true, isRemote);
         if (PERSONAL_ONLY.has(action) && saved.kind !== "personal")
           throw new CommandError(
             "forbidden",
             "Branch switching and remote sync are for personal Workspaces. Use Submit & Verify for tickets.",
           );
-        const isRemote = REMOTE_ACTIONS.has(action);
         if (isRemote) {
           if (hasRuntimeGitGrant(input.commandID))
             throw new CommandError("conflict", "Git command ID is already in use");

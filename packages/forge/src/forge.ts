@@ -454,8 +454,13 @@ export function createForgejoClient(options: ForgeClientOptions) {
       });
     },
     getPullRequest,
-    listPullRequestFiles: (repo: ForgeRepository, prNum: number) =>
+    listPullRequestFiles: (
+      repo: ForgeRepository,
+      prNum: number,
+      options?: { includePatches?: boolean | undefined },
+    ) =>
       nullOnNotFound(async () => {
+        const includePatches = options?.includePatches !== false;
         const collected: PrFileRes[] = [];
         for (let page = 1; page <= 3; page++) {
           const items = await transport.json<PrFileRes[]>(
@@ -467,7 +472,12 @@ export function createForgejoClient(options: ForgeClientOptions) {
         }
         const trimmed = collected.slice(0, MAX_PR_FILES);
         let fallback = new Map<string, string>();
-        if (trimmed.some((f) => !(typeof f.patch === "string" && f.patch.length > 0))) {
+        if (
+          includePatches &&
+          trimmed.some(
+            (f) => (f.changes ?? 0) > 0 && !(typeof f.patch === "string" && f.patch.length > 0),
+          )
+        ) {
           const res = await nullOnNotFound(() =>
             transport.response(repositoryPath(repo, `/pulls/${prNum}.diff`), {
               headers: { accept: "text/plain" },
@@ -479,7 +489,10 @@ export function createForgejoClient(options: ForgeClientOptions) {
           }
         }
         return {
-          files: trimmed.map((f) => toPrFile(f, fallback.get(f.filename))),
+          files: trimmed.map((f) => {
+            const item = toPrFile(f, includePatches ? fallback.get(f.filename) : undefined);
+            return includePatches ? item : { ...item, patch: "" };
+          }),
           truncated: collected.length > MAX_PR_FILES,
         };
       }),

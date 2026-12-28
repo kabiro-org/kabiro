@@ -351,12 +351,35 @@ export function createDeliveryController(
     return state.latestReview;
   }
 
+  const prFilesCache = new Map<string, Awaited<ReturnType<typeof forge.listPullRequestFiles>>>();
+
+  async function cachedPullRequestFiles(
+    repo: ReturnType<typeof forgeRepositoryFromURL>,
+    prNumber: number,
+    headSha: string | null | undefined,
+    includePatches = true,
+  ) {
+    if (!headSha) return forge.listPullRequestFiles(repo, prNumber, { includePatches });
+    const key = `${repo.owner}/${repo.name}#${prNumber}@${headSha}:${includePatches ? "p" : "s"}`;
+    const cached = prFilesCache.get(key);
+    if (cached !== undefined) return cached;
+    const listed = await forge.listPullRequestFiles(repo, prNumber, { includePatches });
+    if (listed) {
+      if (prFilesCache.size >= 64) prFilesCache.clear();
+      prFilesCache.set(key, listed);
+    }
+    return listed;
+  }
+
   async function loadReviewChangedFiles(state: DeliveryState): Promise<string | undefined> {
     const prNumber = prNum(state.prNumber);
     if (!prNumber) return undefined;
-    const listed = await forge
-      .listPullRequestFiles(forgeRepositoryFromURL(state.repositoryURL), prNumber)
-      .catch(() => null);
+    const listed = await cachedPullRequestFiles(
+      forgeRepositoryFromURL(state.repositoryURL),
+      prNumber,
+      state.commitSHA,
+      false,
+    ).catch(() => null);
     if (!listed?.files.length) return undefined;
     return [
       `Changed files in PR #${prNumber} (${listed.files.length}${listed.truncated ? "+" : ""} file${listed.files.length === 1 ? "" : "s"}):`,
@@ -649,7 +672,9 @@ export function createDeliveryController(
       const pr = existingPr
         ? { number: existingPr, url: state.prUrl || undefined }
         : await forge.getPullRequest(repo, state.defaultBranch, state.branchName);
-      const listed = pr?.number ? await forge.listPullRequestFiles(repo, pr.number) : null;
+      const listed = pr?.number
+        ? await cachedPullRequestFiles(repo, pr.number, state.commitSHA, true)
+        : null;
       const files = listed?.files ?? [];
       return {
         ...(pr?.number ? { pullRequestNumber: pr.number } : {}),

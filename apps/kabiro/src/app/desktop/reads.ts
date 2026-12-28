@@ -112,7 +112,7 @@ export function createPrimaryDesktopQueries(input: {
         : undefined;
       return projectId && changeId ? { projectId, changeId } : undefined;
     },
-    readSource: ({ projectId }) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
+    readSource: ({ projectId, changeId }) => ({ projectId, scope: "review", resourceId: changeId }),
     fetch: ({ changeId }, signal) => rpc.getDelivery(changeId, signal),
   });
 

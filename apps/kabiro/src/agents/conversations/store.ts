@@ -321,7 +321,7 @@ export async function listProjectConversations(
       conversationId: conversationEntry.conversationId,
       ordinal: conversationEntry.ordinal,
       kind: conversationEntry.kind,
-      body: conversationEntry.body,
+      body: sql<string>`left(${conversationEntry.body}, 240)`.as("body"),
       inReplyToEntryId: conversationEntry.inReplyToEntryId,
       rn: sql<number>`ROW_NUMBER() OVER (PARTITION BY ${conversationEntry.conversationId} ORDER BY ${conversationEntry.ordinal} DESC)`.as(
         "rn",

@@ -79,7 +79,7 @@ type MonitorResult =
 
 const COMMITTED_STATES = new Set(["verifying", "reviewing", "ready", "delivering", "delivered"]);
 
-async function readTicketWorkspace(database: Database, ticketID: string) {
+async function readTicketWorkspace(database: Database, ticketID: string, includeSpec = false) {
   const [row] = await database.db
     .select({
       changeID: ticket.id,
@@ -94,7 +94,7 @@ async function readTicketWorkspace(database: Database, ticketID: string) {
       repositoryURL: project.repositoryUrl,
       workspaceID: workspace.id,
       workspaceState: workspace.state,
-      workspaceSpec: workspace.spec,
+      workspaceSpec: includeSpec ? workspace.spec : query<typeof workspace.$inferSelect.spec>`NULL`,
       declaredApps: query<string[]>`COALESCE(${workspace.declaredApps},'[]'::jsonb)`,
       sessionID: ticket.opencodeSessionId,
     })
@@ -551,7 +551,7 @@ export function createAgentController(
   ): Promise<{ committed: boolean; summary?: string }> {
     if (closed || !run.changeId) return { committed: false };
     const ticketID = run.changeId;
-    const row = await readTicketWorkspace(database, ticketID);
+    const row = await readTicketWorkspace(database, ticketID, true);
     if (!row || row.workspaceID !== workspaceID || !row.branchName || !row.baseSHA)
       return { committed: false };
     const expectedParentSHA = row.headSHA ?? row.baseSHA;
