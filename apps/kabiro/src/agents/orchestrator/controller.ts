@@ -1,6 +1,7 @@
 import { and, desc, eq, exists, gt, inArray } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { DbExecutor } from "#db/client";
+import { conversationInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import { conversationEntry } from "#db/schema";
 import {
   type ContextItem,
@@ -378,6 +379,16 @@ export function createProjectAgentController(
           skills: live.skills,
         },
       });
+      if (outcome.state !== "completed") {
+        void notifyInvalidation(
+          database.db,
+          conversationInvalidationEvents({
+            projectId: turn.command.projectId,
+            ticketId: turn.command.ticketId ?? null,
+            audience: turn.command.ticketId ? "shared" : turn.command.createdBy,
+          }),
+        ).catch(() => {});
+      }
     });
     run.done = done;
     return done;

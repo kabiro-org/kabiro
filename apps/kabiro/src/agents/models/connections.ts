@@ -249,6 +249,10 @@ export function createModelConnections(
         );
       }
       const nextVersion = input.version + 1;
+      const updateDiscovered = (prevEndpoint: string) =>
+        discovered.length > 0 || prevEndpoint !== endpoint
+          ? { discoveredModels: [...discovered] }
+          : {};
       await database.db.transaction(async (tx) => {
         const active = await readConnection(tx, input.connectionID);
         if (active && active.provider !== input.provider)
@@ -266,7 +270,7 @@ export function createModelConnections(
                 version: nextVersion,
                 endpoint,
                 secretKey,
-                discoveredModels: [...discovered],
+                ...updateDiscovered(active.endpoint),
                 updatedBy: userID,
                 updatedAt: expression`now()`,
               })

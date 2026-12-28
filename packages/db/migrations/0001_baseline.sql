@@ -548,7 +548,7 @@ ALTER TABLE "kabiro"."installation_setting" ADD CONSTRAINT "installation_setting
 ALTER TABLE "kabiro"."knowledge_page" ADD CONSTRAINT "knowledge_page_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."knowledge_page" ADD CONSTRAINT "knowledge_page_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."knowledge_page" ADD CONSTRAINT "knowledge_page_updated_by_user_id_fkey" FOREIGN KEY ("updated_by") REFERENCES "auth"."user"("id");
-ALTER TABLE "kabiro"."knowledge_page" ADD CONSTRAINT "knowledge_page_parent_id_fkey" FOREIGN KEY ("parent_id") REFERENCES "kabiro"."knowledge_page"("id");
+ALTER TABLE "kabiro"."knowledge_page" ADD CONSTRAINT "knowledge_page_parent_id_fkey" FOREIGN KEY ("parent_id") REFERENCES "kabiro"."knowledge_page"("id") ON DELETE SET NULL;
 ALTER TABLE "kabiro"."library_choice" ADD CONSTRAINT "library_choice_item_id_library_item_id_fkey" FOREIGN KEY ("item_id") REFERENCES "kabiro"."library_item"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."library_choice" ADD CONSTRAINT "library_choice_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."library_choice" ADD CONSTRAINT "library_choice_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE CASCADE;

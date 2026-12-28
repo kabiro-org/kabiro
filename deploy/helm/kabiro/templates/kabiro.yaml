@@ -25,8 +25,8 @@ spec:
   replicas: 1
   progressDeadlineSeconds: 1200
   # Kabiro is a single-replica stateful-in-memory WebSocket/SSE hub and background
-  # orchestrator. Secret-backed state eliminates the legacy RWO PVC attach delay
-  # (~2s clean cutover) while Recreate prevents dual-pod split-brain and duplicate
+  # orchestrator. Secret-backed state avoids an RWO PVC attach delay (~2s clean
+  # cutover) while Recreate prevents dual-pod split-brain and duplicate
   # recovery/LLM sweeps during upgrades.
   strategy:
     type: Recreate

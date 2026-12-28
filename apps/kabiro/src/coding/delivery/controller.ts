@@ -76,6 +76,7 @@ const loadTicketRow = (db: DbExecutor, ticketID: string) =>
   db
     .select({
       projectID: T.projectId,
+      userID: T.createdBy,
       state: T.state,
       currentContent: T.currentContent,
       requirementApprovedAt: T.requirementApprovedAt,
@@ -293,9 +294,15 @@ export function createDeliveryController(
     }
   }
 
+  async function launchRecoveredBuild(ticketID: string, userID: string) {
+    if (reconciler.isClosed() || activeRuns.byTicket(ticketID)) return;
+    await agent.start?.(ticketID, userID).catch(reportFailure("Recovered Build start failed"));
+  }
+
   async function activateBranch(
     ticketID: string,
     defaultBranch?: { name: string; headSha: string },
+    launchOnActivate = false,
   ): Promise<"activated" | "retry" | "noop"> {
     if (reconciler.isClosed()) return "noop";
     const row = await loadTicketRow(db, ticketID);
@@ -315,6 +322,7 @@ export function createDeliveryController(
       }
       reconciler.watch.reset(ticketID);
       await notifyChangeById(db, ticketID);
+      if (launchOnActivate) await launchRecoveredBuild(ticketID, row.userID);
       return "activated";
     } catch (cause) {
       if (isTransientForgeError(cause)) return "retry";
@@ -502,7 +510,7 @@ export function createDeliveryController(
       if (!initial) return { progressed: false, followUp: "none" };
       latestState = initial;
       if (initial.deliveryState === "building" && !initial.workspaceID && !initial.commitSHA) {
-        const res = await activateBranch(ticketID);
+        const res = await activateBranch(ticketID, undefined, true);
         if (res === "retry") return { progressed: false, followUp: "retry" };
         return { progressed: res === "activated", followUp: "none" };
       }
@@ -544,7 +552,7 @@ export function createDeliveryController(
         .leftJoin(workspace, and(eq(workspace.ticketId, T.id), eq(workspace.kind, "ticket")))
         .where(and(eq(T.deliveryState, "building"), isNotNull(T.branchName), isNull(workspace.id)));
       for (const t of pending)
-        void activateBranch(t.id)
+        void activateBranch(t.id, undefined, true)
           .then((res) => {
             if (reconciler.isClosed()) return;
             if (res === "retry") reconciler.watch.retry(t.id);
@@ -563,9 +571,15 @@ export function createDeliveryController(
         implementation,
       );
       const res = await activateBranch(changeID, defaultBranch);
-      if (res === "retry" && !reconciler.isClosed()) reconciler.watch.retry(changeID);
-      if (res === "activated") commit?.();
-      else rollback?.();
+      if (res === "retry") {
+        rollback?.();
+        if (!reconciler.isClosed()) reconciler.watch.retry(changeID);
+      } else {
+        const view = await api.getLifecycle(changeID);
+        if (view?.state === "active") commit?.();
+        else rollback?.();
+        return view;
+      }
       return api.getLifecycle(changeID);
     },
     async sweep(): Promise<boolean> {

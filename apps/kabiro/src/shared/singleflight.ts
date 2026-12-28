@@ -43,6 +43,9 @@ export function createLiveTTLCache<T>(maxSize = 128) {
       entries.set(key, { at: now, promise });
       return promise;
     },
+    delete(key: string) {
+      entries.delete(key);
+    },
     deletePrefix(prefix?: string) {
       if (!prefix) return void entries.clear();
       for (const k of entries.keys()) if (k.startsWith(prefix)) entries.delete(k);

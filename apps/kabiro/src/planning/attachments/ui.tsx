@@ -1,14 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import {
-  createContext,
-  createSignal,
-  For,
-  onCleanup,
-  onSettled,
-  Show,
-  untrack,
-  useContext,
-} from "solid-js";
+import { createContext, createSignal, For, onCleanup, onSettled, Show, useContext } from "solid-js";
 import {
   attachmentIDs,
   attachmentMarkdown,
@@ -126,7 +117,10 @@ export function AttachmentPicker(props: {
       props.fieldKey ?? null,
     ]);
   const draft = () => drafts.get(identity());
-  onCleanup(() => drafts.clear(untrack(identity)));
+  createChangeEffect(identity, (key) => () => drafts.clear(key));
+  const updateIfCurrent = (key: string, patch: Parameters<typeof drafts.update>[1]) => {
+    if (!disposed && identity() === key) drafts.update(key, patch);
+  };
   const blocked = () => Boolean(props.disabled || draft().busy);
   const uploaded = () =>
     props.compact
@@ -169,12 +163,12 @@ export function AttachmentPicker(props: {
             body: bytes,
             mediaType: checked.mediaType,
             onProgress: () => {},
-            onTransferred: () => drafts.update(key, { status: `Preparing ${file.name}…` }),
+            onTransferred: () => updateIfCurrent(key, { status: `Preparing ${file.name}…` }),
           });
     if (ready.state !== "ready")
       throw new Error(ready.failure ?? "File processing is not confirmed.");
     if (!disposed && identity() === key) insert(attachmentMarkdown(ready));
-    drafts.update(key, {
+    updateIfCurrent(key, {
       files: [...drafts.get(key).files.filter((i) => i.id !== ready.id), ready],
       status: `${file.name} is ready.`,
     });
@@ -200,11 +194,11 @@ export function AttachmentPicker(props: {
       }
     } catch (cause) {
       const reason = cause instanceof Error ? plainErrorMessage(cause.message) : "Upload failed.";
-      drafts.update(key, { error: `${curName} was not attached. ${endSentence(reason)}` });
+      updateIfCurrent(key, { error: `${curName} was not attached. ${endSentence(reason)}` });
     } finally {
       finish();
       insert("");
-      drafts.update(key, { busy: false });
+      updateIfCurrent(key, { busy: false });
       if (input) input.value = "";
     }
   }

@@ -359,10 +359,28 @@ export function createAsyncRead<T, Scope = string>(
     initTarget.scope !== undefined && options.initialData
       ? untrack(() => options.initialData?.(initTarget.scope as Scope))
       : undefined;
+  const emitSuccess = (value: T, target: Scope) => {
+    if (!options.onSuccess) return;
+    queueMicrotask(() => {
+      if (disposed || !shallowEqual(untrack(targetState).scope, target)) return;
+      try {
+        options.onSuccess?.(value, target);
+      } catch {}
+    });
+  };
+  const emitError = (cause: unknown, target: Scope) => {
+    queueMicrotask(() => {
+      if (disposed || !shallowEqual(untrack(targetState).scope, target)) return;
+      try {
+        if (isUnauth(cause)) owner?.markNeedsAuth();
+        options.onError?.(cause, target);
+      } catch {}
+    });
+  };
+
   if (initValue !== undefined) {
     initialConsumed = true;
-    if (options.onSuccess)
-      queueMicrotask(() => !disposed && options.onSuccess?.(initValue, initTarget.scope as Scope));
+    emitSuccess(initValue, initTarget.scope as Scope);
   }
   let skipInit = initValue !== undefined;
   const initSnap: ReadSnap<T, Scope> =
@@ -370,8 +388,7 @@ export function createAsyncRead<T, Scope = string>(
   const [override, setOverride] = createSignal<{ epoch: number; value: T | undefined }>();
 
   const errSnap = (target: Scope, prev: ReadSnap<T, Scope>, cause: unknown): ReadSnap<T, Scope> => {
-    if (isUnauth(cause)) owner?.markNeedsAuth();
-    options.onError?.(cause, target);
+    emitError(cause, target);
     const keep = !isUnauth(cause) && prev.scope !== undefined && shallowEqual(prev.scope, target);
     const error = options.formatError
       ? options.formatError(cause)
@@ -415,8 +432,7 @@ export function createAsyncRead<T, Scope = string>(
         const seeded = untrack(() => options.initialData?.(target));
         initialConsumed = true;
         if (seeded !== undefined) {
-          if (options.onSuccess)
-            queueMicrotask(() => !disposed && options.onSuccess?.(seeded, target));
+          emitSuccess(seeded, target);
           return { scope: target, value: seeded, error: "" };
         }
       }
@@ -435,7 +451,7 @@ export function createAsyncRead<T, Scope = string>(
         (value): ReadSnap<T, Scope> => {
           finishInFlight();
           if (controller.signal.aborted || disposed) return prev;
-          options.onSuccess?.(value, target);
+          emitSuccess(value, target);
           return { scope: target, value, error: "" };
         },
         (cause): ReadSnap<T, Scope> => {

@@ -269,7 +269,7 @@ test("Board Ticket creation, People assignment, and Personal Inbox navigation pe
       })
       .toBe(session.userID);
 
-    // Verify unknown legacy /inbox route falls back cleanly inside the retained desktop shell.
+    // Verify an unknown /inbox route falls back cleanly inside the retained desktop shell.
     await page.goto("/inbox");
     await expect(page.getByRole("button", { name: "Home", exact: true }).first()).toBeVisible();
   } finally {

@@ -557,6 +557,18 @@ func runConnector(ctx context.Context, a protocol.Assignment, token string, list
 			return err
 		}
 	}
+	if err := srv.procs.StartupFailure(a); err != nil {
+		srv.setPhase("failed", err.Error())
+		return err
+	}
+	select {
+	case err := <-srv.procs.Fatal():
+		if err != nil {
+			srv.setPhase("failed", err.Error())
+		}
+		return err
+	default:
+	}
 	srv.procs.Supervise()
 	srv.setPhase("ready", "")
 

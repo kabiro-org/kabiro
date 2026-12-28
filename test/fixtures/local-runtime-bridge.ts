@@ -164,9 +164,11 @@ if (import.meta.main) {
     for (const key of procs.keys()) stopActor(key);
     rmSync(sockPath, { force: true });
   };
-  for (const sig of ["SIGTERM", "SIGINT"] as const)
-    process.on(sig, () => {
-      cleanupAll();
-      process.exit(0);
-    });
+  const shutdown = () => {
+    cleanupAll();
+    process.exit(0);
+  };
+  process.stdin.resume();
+  process.stdin.on("end", shutdown);
+  for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, shutdown);
 }

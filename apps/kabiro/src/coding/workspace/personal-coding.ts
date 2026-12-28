@@ -84,13 +84,17 @@ export const personalCodingViewInput = z.strictObject({ sessionId: z.uuid().opti
 export const personalCodingShipInput = z.strictObject({
   title: z.string().trim().min(1).max(180).optional(),
 });
-export const personalCodingFormReplyInput = z.object({
-  ...formBase,
-  answer: z
-    .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())]))
-    .optional(),
-  message: z.string().max(400).optional(),
-});
+export const personalCodingFormReplyInput = z
+  .object({
+    ...formBase,
+    answer: z
+      .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())]))
+      .optional(),
+    message: z.string().max(400).optional(),
+  })
+  .refine((v) => !(v.answer !== undefined && v.message !== undefined), {
+    message: "Provide either form answers or a dismissal message, not both",
+  });
 
 type Database = ReturnType<typeof createDatabase>;
 type OpenCodeClient = ReturnType<typeof createAttemptOpenCodeClient>;
@@ -572,7 +576,7 @@ export function createPersonalCoding(
     );
   const invalidateWorkspaceCaches = (workspaceID: string, includeGit = true) => {
     liveSessionCache.deletePrefix(`${workspaceID}:`);
-    if (includeGit) gitStatusCache.deletePrefix(workspaceID);
+    if (includeGit) gitStatusCache.delete(workspaceID);
   };
 
   async function buildView(t: Target, sessionId?: string): Promise<PersonalCodingView> {

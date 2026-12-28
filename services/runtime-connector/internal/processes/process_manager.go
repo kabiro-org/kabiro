@@ -145,9 +145,12 @@ func (m *Manager) EnsureRunning(name string) error {
 }
 
 func (m *Manager) StartupFailure(a protocol.Assignment) error {
-	for _, ch := range a.Channels {
+	m.mutex.Lock()
+	order := slices.Clone(m.order)
+	m.mutex.Unlock()
+	for _, name := range order {
 		m.mutex.Lock()
-		p := m.processes[ch.Name]
+		p := m.processes[name]
 		if p == nil || p.state != "failed" {
 			m.mutex.Unlock()
 			continue
@@ -159,7 +162,7 @@ func (m *Manager) StartupFailure(a protocol.Assignment) error {
 			reason = fmt.Sprintf("exited with code %d", *p.exitCode)
 		}
 		raw := slices.Clone(p.recent.Data)
-		summary := fmt.Sprintf("channel %q process %q %s before readiness", ch.Name, p.spec.Name, reason)
+		summary := fmt.Sprintf("process %q %s before readiness", p.spec.Name, reason)
 		m.mutex.Unlock()
 		if detail := startupDiagnostic(raw, a); detail != "" {
 			summary += ": " + detail

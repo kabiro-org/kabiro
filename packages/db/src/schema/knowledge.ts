@@ -49,7 +49,7 @@ export const knowledgePage = kabiroSchema.table(
       columns: [t.parentId],
       foreignColumns: [knowledgePage.id],
       name: "knowledge_page_parent_id_fkey",
-    }),
+    }).onDelete("set null"),
     unique("knowledge_page_project_id_slug_key").on(t.projectId, t.slug),
     check("knowledge_page_not_own_parent", sql`${t.parentId} IS DISTINCT FROM ${t.id}`),
   ],

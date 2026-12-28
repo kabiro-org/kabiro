@@ -84,15 +84,23 @@ class PersistentSubstrateBridge {
   #ensureReady() {
     if (this.#ready) return this.#ready;
     const child = Bun.spawn([this.#bridge, this.#sock], {
-      stdin: "ignore",
+      stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
       env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
     });
     this.#child = child;
-    void new Response(child.stderr).text().then((t) => {
-      this.#stderr = t.slice(0, 4096);
-    });
+    const stderrReader = child.stderr.getReader();
+    void (async () => {
+      const dec = new TextDecoder();
+      try {
+        for (;;) {
+          const { done, value } = await stderrReader.read();
+          if (done) break;
+          if (this.#stderr.length < 4096) this.#stderr += dec.decode(value, { stream: true });
+        }
+      } catch {}
+    })();
     const exited = child.exited.then((code) => {
       if (this.#child === child) {
         this.#child = null;
@@ -113,18 +121,26 @@ class PersistentSubstrateBridge {
       }
       await reader.cancel().catch(() => {});
     })();
+    let startTimer: ReturnType<typeof setTimeout> | undefined;
+    const startTimeout = new Promise<never>((_, reject) => {
+      startTimer = setTimeout(
+        () => reject(new Error("Native control bridge timed out starting")),
+        10_000,
+      );
+      startTimer.unref?.();
+    });
     this.#ready = Promise.race([
       waitReady,
       exited.then((code) => {
         throw new Error(`Native control bridge exited (${code}): ${this.#stderr.slice(0, 300)}`);
       }),
-      Bun.sleep(10_000).then(() => {
-        throw new Error("Native control bridge timed out starting");
-      }),
-    ]).catch((err) => {
-      this.close();
-      throw err;
-    });
+      startTimeout,
+    ])
+      .finally(() => clearTimeout(startTimer))
+      .catch((err) => {
+        this.close();
+        throw err;
+      });
     return this.#ready;
   }
 
@@ -136,7 +152,20 @@ class PersistentSubstrateBridge {
   ): Promise<unknown> {
     if (this.#closed) throw new Error("Native control bridge is closed");
     options?.signal?.throwIfAborted();
-    await this.#ensureReady();
+    const ready = this.#ensureReady();
+    if (options?.signal) {
+      const sig = options.signal;
+      await Promise.race([
+        ready,
+        new Promise<never>((_, reject) => {
+          const onAbort = () =>
+            reject(sig.reason instanceof Error ? sig.reason : new Error(`RPC ${method} aborted`));
+          if (sig.aborted) return onAbort();
+          sig.addEventListener("abort", onAbort, { once: true });
+          void ready.finally(() => sig.removeEventListener("abort", onAbort));
+        }),
+      ]);
+    } else await ready;
     const timeoutMs = clampTimeoutMs(method, options?.timeoutMs);
     const timeout = AbortSignal.timeout(timeoutMs + BRIDGE_TIMEOUT_HEADROOM_MS);
     const signal = options?.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
@@ -147,6 +176,7 @@ class PersistentSubstrateBridge {
       body: JSON.stringify({ timeoutMs, ...connection, method, request }),
       signal,
     } as RequestInit & { unix: string });
+    if (!res.ok) throw new Error(`Native control bridge HTTP ${res.status}`);
     const frame = (await res.json()) as {
       result?: unknown;
       error?: { code: string; message: string };
@@ -158,16 +188,22 @@ class PersistentSubstrateBridge {
   close() {
     if (this.#closed) return;
     this.#closed = true;
+    this.#onClose();
     const child = this.#child;
     this.#child = null;
     this.#ready = null;
-    if (child && child.exitCode === null) {
-      child.kill("SIGTERM");
-      const killTimer = setTimeout(() => {
-        if (child.exitCode === null) child.kill("SIGKILL");
-      }, 5_000);
-      killTimer.unref();
-      void child.exited.finally(() => clearTimeout(killTimer));
+    if (child) {
+      try {
+        if (child.stdin && typeof child.stdin !== "number") child.stdin.end();
+      } catch {}
+      if (child.exitCode === null) {
+        child.kill("SIGTERM");
+        const killTimer = setTimeout(() => {
+          if (child.exitCode === null) child.kill("SIGKILL");
+        }, 5_000);
+        killTimer.unref();
+        void child.exited.finally(() => clearTimeout(killTimer));
+      }
     }
     rmSync(this.#sock, { force: true });
   }

@@ -260,13 +260,24 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
     openTicketDraft(proposed?: PersonalTicketDraft, stage?: "inbox" | "ready") {
       const projectID = c.selectedProjectID();
       if (!projectID) return;
-      const tabID = `ticket-draft:${projectID}`;
-      const base =
-        proposed ?? c.personalDrafts.get(tabID) ?? readPersonalTicketDraft(personalDraftKey());
+      const primaryTabID = `ticket-draft:${projectID}`;
+      const retained =
+        c.personalDrafts.get(primaryTabID) ?? readPersonalTicketDraft(personalDraftKey());
+      const separate = Boolean(
+        proposed &&
+          (retained.title.trim() || retained.description.trim()) &&
+          retained.id !== proposed.id,
+      );
+      const tabID = separate && proposed ? `${primaryTabID}:${proposed.id}` : primaryTabID;
+      const storageKey = separate
+        ? tabID.replace(/^ticket-draft:/, `ticket-draft:${c.userID}:`)
+        : personalDraftKey();
+      const base = proposed ?? retained;
       const draft = stage ? { ...base, stage } : base;
+      if (separate) c.personalDrafts.set(primaryTabID, retained);
       c.personalDrafts.set(tabID, draft);
       if (proposed || stage)
-        tryStorage(() => localStorage.setItem(personalDraftKey(), JSON.stringify(draft)));
+        tryStorage(() => localStorage.setItem(storageKey, JSON.stringify(draft)));
       void nav.openDraft(tabID, draft.title || t("common.newTicket"));
     },
     async publishTicketDraft(
