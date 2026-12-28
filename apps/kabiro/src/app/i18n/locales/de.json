@@ -701,7 +701,7 @@
   "settingsCore.envNoFilterMatch": "Keine Variablen entsprechen diesen Filtern.",
   "settingsCore.envQuickAddHint": "Füge einen .env-Block in das Name-Feld ein, um mehrere Variablen direkt zu übernehmen.",
   "settingsCore.envQuickAddKeyPlaceholder": "API_KEY (oder .env einfügen)",
-  "settingsCore.envQuickPastedNotice": "{{ count }} Variable(n) aus eingefügtem .env-Inhalt übernommen.",
+  "settingsCore.envQuickPastedNotice": "{{ count }} Variable(n) aus .env-Inhalt vorgemerkt — zum Übernehmen auf Umgebung speichern klicken.",
   "settingsCore.envReadOnlyNotice": "Nur Projekt-Manager können Variablen ändern. Du siehst Namen und Verwendungsarten; Werte bleiben verborgen.",
   "settingsCore.envRemoveVariable": "Variable entfernen",
   "settingsCore.envReplaceValue": "Wert ersetzen",

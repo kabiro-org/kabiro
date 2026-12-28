@@ -276,6 +276,8 @@ function createRuntimeProtocol(app: KabiroApplication) {
     if (request.method === "GET" && t.suffix === "/__kabiro/review-bridge.js")
       return previewBridgeResponse(kabiroOrigin);
     if (!runtimeAccess.has(t.token)) throw new CommandError("forbidden", "Runtime access revoked");
+    if (request.method === "POST" && t.suffix === "/__kabiro/activity")
+      return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
     const res = await runtimeHub.request(t.id, t.ch, request, `${t.suffix || "/"}${url.search}`, {
       originScoped: t.scoped,
     });
