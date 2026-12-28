@@ -37,7 +37,7 @@ export function createIdleCompute(
   hub: IdleHub,
   runtimes: {
     pause(attemptID: string): Promise<unknown>;
-    pauseUnlocked?(attemptID: string): Promise<unknown>;
+    pauseIfIdle?(attemptID: string, check: () => Promise<boolean>): Promise<boolean>;
   },
   idleMS = executionIdleMS(process.env),
   quietMS = Math.min(executionQuietMS(process.env), idleMS),
@@ -45,7 +45,6 @@ export function createIdleCompute(
 ) {
   let closed = false;
   const inflight = new Map<string, Promise<boolean>>();
-  const pause = (id: string) => (runtimes.pauseUnlocked ?? runtimes.pause)(id);
   const reviewSec = reviewMS / 1000;
   const recentWindow = expression`now() - make_interval(secs => ${reviewSec})`;
   const db = database.db;
@@ -119,20 +118,26 @@ export function createIdleCompute(
       return Promise.resolve(false);
     const existing = inflight.get(workspaceID);
     if (existing) return existing;
-    const task = withRuntimeSingleflight(`runtime:${workspaceID}`, async () => {
+    const isStillIdle = async () => {
       const [row] = await db
         .select({ id: workspace.id, ticketID: workspace.ticketId })
         .from(workspace)
         .where(isIdleWorkspace(workspaceID));
-      if (
-        !row ||
-        (row.ticketID && activeRuns.byTicket(row.ticketID)) ||
-        !hub.isIdle(workspaceID, idleMS, quietMS)
-      )
-        return false;
-      await pause(workspaceID);
-      return true;
-    }).finally(() => {
+      return Boolean(
+        row &&
+          !(row.ticketID && activeRuns.byTicket(row.ticketID)) &&
+          hub.isIdle(workspaceID, idleMS, quietMS),
+      );
+    };
+    const task = (
+      runtimes.pauseIfIdle
+        ? runtimes.pauseIfIdle(workspaceID, isStillIdle)
+        : withRuntimeSingleflight(`runtime:${workspaceID}`, async () => {
+            if (!(await isStillIdle())) return false;
+            await runtimes.pause(workspaceID);
+            return true;
+          })
+    ).finally(() => {
       if (inflight.get(workspaceID) === task) inflight.delete(workspaceID);
     });
     inflight.set(workspaceID, task);

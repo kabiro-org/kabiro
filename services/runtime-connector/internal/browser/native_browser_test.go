@@ -32,7 +32,7 @@ func (*unitInput) Close() error { return nil }
 
 func unitBootstrap() nativeBrowserBootstrap {
 	return nativeBrowserBootstrap{
-		Version: 1, AttemptID: "01994a7d-0000-7000-8000-000000000001", Generation: 7, Token: strings.Repeat("b", 64),
+		Version: 1, AttemptID: "01994a7d-0000-7000-8000-000000000001", Token: strings.Repeat("b", 64),
 		AppProxyURL: "https://kabiro.internal/internal/browser-app/01994a7d-0000-7000-8000-000000000002",
 		Scope:       RuntimeRequest{SessionID: "01994a7d-0000-7000-8000-000000000002", TurnID: "01994a7d-0000-7000-8000-000000000003"},
 		Apps:        []protocol.Channel{{Name: "web", Kind: "app", Target: "http://127.0.0.1:3000"}},
@@ -41,13 +41,13 @@ func unitBootstrap() nativeBrowserBootstrap {
 
 func unitOp(b nativeBrowserBootstrap, scope RuntimeRequest, action string) protocol.Message {
 	data, _ := json.Marshal(scope)
-	return protocol.Message{Type: "operation-request", OperationID: "01994a7d-0000-7000-8000-000000000005", AttemptID: b.AttemptID, Generation: b.Generation, Action: action, Data: string(data)}
+	return protocol.Message{Type: "operation-request", OperationID: "01994a7d-0000-7000-8000-000000000005", AttemptID: b.AttemptID, Action: action, Data: string(data)}
 }
 
 func unitWorker(t *testing.T, opened bool) (*nativeBrowserWorker, nativeBrowserBootstrap, *unitInput) {
 	t.Helper()
 	b := unitBootstrap()
-	w := newNativeBrowserWorker(context.Background(), protocol.Assignment{RuntimeAttemptID: b.AttemptID, Generation: b.Generation, Channels: b.Apps}, b.Scope)
+	w := newNativeBrowserWorker(context.Background(), protocol.Assignment{RuntimeAttemptID: b.AttemptID, Channels: b.Apps}, b.Scope)
 	in := &unitInput{}
 	if opened {
 		w.process, w.input, w.responses, w.pageOpened, w.app = &exec.Cmd{}, in, make(chan browserMCPReply, 4), true, "web"

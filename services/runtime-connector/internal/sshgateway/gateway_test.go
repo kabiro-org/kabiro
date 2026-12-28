@@ -19,7 +19,6 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"kabiro.dev/services/runtime-connector/connector"
-	"kabiro.dev/services/runtime-connector/internal/protocol"
 	"kabiro.dev/services/runtime-connector/internal/testutil"
 )
 
@@ -45,7 +44,8 @@ func TestGatewaySingleSSHEndToEndExecPTYAndDirectTCPIP(t *testing.T) {
 
 	a := testutil.ValidAssignment()
 	a.WorkspaceFolder = workspace
-	a.Channels = []protocol.Channel{{Name: "ide", Kind: "ide"}}
+	a.Interactive = true
+	a.Channels = nil
 	actorHandler, closeActor := connector.NewActorHandler(ctx, a, actorToken)
 	defer closeActor()
 

@@ -54,9 +54,9 @@ func TestActorServerHTTPChannelsSourceSSEOperationsAndTerminal(t *testing.T) {
 
 	a := testutil.ValidAssignment()
 	a.WorkspaceFolder = wsDir
+	a.Interactive = true
 	a.Channels = []protocol.Channel{
 		{Name: "app", Kind: "app", Target: appSrv.URL},
-		{Name: "ide", Kind: "ide"},
 	}
 	a.SetNativeSource(svc)
 

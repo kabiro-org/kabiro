@@ -15,10 +15,11 @@ import (
 )
 
 func TestNativeSkillsAdmissionAtomicityAndIdempotency(t *testing.T) {
-	a := protocol.Assignment{RuntimeAttemptID: "skills", Generation: 1, WorkspaceFolder: "/workspace/project", Channels: []protocol.Channel{{Name: "agent", Kind: "agent"}}}
+	a := protocol.Assignment{RuntimeAttemptID: "skills", WorkspaceFolder: "/workspace/project", Channels: []protocol.Channel{{Name: "agent", Kind: "agent"}}}
 	validEmpty, _ := json.Marshal(skillManifest{Digest: strings.Repeat("a", 64), Files: []skillFileSpec{}})
 	noAgent := a
-	noAgent.Channels = []protocol.Channel{{Kind: "ide"}}
+	noAgent.Interactive = true
+	noAgent.Channels = nil
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	testutil.Check(t, InstallAdmittedSkills(t.Context(), a, "{") != nil && InstallAdmittedSkills(t.Context(), noAgent, string(validEmpty)) != nil && errors.Is(InstallAdmittedSkills(ctx, a, "{}"), context.Canceled), "guard")

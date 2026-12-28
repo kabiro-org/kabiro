@@ -34,7 +34,7 @@ func findSFTPServer() string {
 }
 
 func (s *actorServer) serveSSHExec(w http.ResponseWriter, r *http.Request) {
-	if ch, ok := s.assignment.Channel("ide"); !ok || ch.Kind != "ide" {
+	if !s.assignment.Interactive {
 		http.Error(w, "ssh unavailable", http.StatusForbidden)
 		return
 	}
@@ -216,7 +216,7 @@ func exitStatusCode(err error) int {
 }
 
 func (s *actorServer) serveSSHTCP(w http.ResponseWriter, r *http.Request) {
-	if ch, ok := s.assignment.Channel("ide"); !ok || ch.Kind != "ide" {
+	if !s.assignment.Interactive {
 		http.Error(w, "ssh unavailable", http.StatusForbidden)
 		return
 	}

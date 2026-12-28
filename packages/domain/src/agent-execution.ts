@@ -79,7 +79,6 @@ export const buildBrowserResultInput = z.strictObject({
       turnId: z.uuid(),
       changeId: z.uuid().optional(),
       runtimeAttemptId: z.uuid(),
-      generation: z.int().positive().max(Number.MAX_SAFE_INTEGER),
       app: appName,
       headCommit: sha1Hex,
       workingTreeModified: z.boolean(),

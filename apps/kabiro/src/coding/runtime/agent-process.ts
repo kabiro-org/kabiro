@@ -106,15 +106,13 @@ exec "$kabiro_runtime" --config=/dev/null --no-env-file --no-install "$entry"`,
   };
 }
 
-const verificationSupervisor = [
-  'const { spawn } = require("node:child_process"), { openSync, writeFileSync } = require("node:fs"), dir = require("node:os").homedir() + "/.kabiro-runner/", cwd = process.cwd();',
+const verificationRunner = [
+  'const { spawnSync } = require("node:child_process"), { openSync, writeFileSync } = require("node:fs"), dir = require("node:os").homedir() + "/.kabiro-runner/", cwd = process.cwd();',
   'process.env.KABIRO_CHECKOUT_ROOT = cwd; const rel = process.env.KABIRO_RUNNER_CONFIG.includes("    KABIRO_RELEASE_ID: "); if (rel) process.env.KABIRO_RELEASE_SOURCE = cwd;',
   'writeFileSync(dir + "config.yml", process.env.KABIRO_RUNNER_CONFIG.replace("  envs:\\n", e => e + "    KABIRO_CHECKOUT_ROOT: " + JSON.stringify(cwd) + "\\n" + (rel ? "    KABIRO_RELEASE_SOURCE: " + JSON.stringify(cwd) + "\\n" : "")), { mode: 0o600 });',
   "const env = { ...process.env }; delete env.KABIRO_RUNNER_CONFIG; delete process.env.KABIRO_RUNNER_CONFIG;",
-  'const log = openSync(dir + "runner.log", "a", 0o600), runner = spawn("/opt/kabiro-tools/usr/local/bin/forgejo-runner", ["one-job", "--wait", ...(process.env.KABIRO_RUNNER_HANDLE ? ["--handle", process.env.KABIRO_RUNNER_HANDLE] : []), "--config", dir + "config.yml"], { env, stdio: ["ignore", log, log] });',
-  'let healthy = false; const server = require("node:http").createServer((req, res) => { res.writeHead(req.url === "/health" ? (healthy ? 200 : 503) : 404); res.end(); });',
-  'const fail = () => { healthy = false; console.error("Verification runner failed; inspect its runtime log"); runner.kill(); setTimeout(() => process.exit(1), 500).unref(); server.close(() => process.exit(1)); server.closeAllConnections?.(); };',
-  'runner.once("spawn", () => { healthy = true; }); runner.once("error", fail); runner.once("exit", c => { if (c !== 0) fail(); }); server.once("error", fail); server.listen(4500, "127.0.0.1");',
+  'const log = openSync(dir + "runner.log", "a", 0o600), res = spawnSync("/opt/kabiro-tools/usr/local/bin/forgejo-runner", ["one-job", "--wait", ...(process.env.KABIRO_RUNNER_HANDLE ? ["--handle", process.env.KABIRO_RUNNER_HANDLE] : []), "--config", dir + "config.yml"], { env, stdio: ["ignore", log, log] });',
+  'if (res.error || res.status !== 0) { console.error("Verification runner failed; inspect its runtime log"); process.exit(1); }',
 ].join("\n");
 
 interface RuntimeVerification {
@@ -152,7 +150,7 @@ export function runtimeVerificationProcess(input: RuntimeVerification) {
     command: [
       "/bin/sh",
       "-c",
-      `umask 077; mkdir -p "$HOME/.kabiro-runner" || exit\n${NATIVE_TOOL_SHELL}\nexec "$kabiro_runtime" --config=/dev/null --no-env-file --no-install -e '${verificationSupervisor}'`,
+      `umask 077; mkdir -p "$HOME/.kabiro-runner" || exit\n${NATIVE_TOOL_SHELL}\nexec "$kabiro_runtime" --config=/dev/null --no-env-file --no-install -e '${verificationRunner}'`,
     ],
     env: {
       ...(input.handle ? { KABIRO_RUNNER_HANDLE: input.handle } : {}),

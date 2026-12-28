@@ -487,7 +487,6 @@ export function renderSubstrateBrowserTemplate(v: {
             value: JSON.stringify({
               version: 1,
               runtimeAttemptId: v.runtimeAttemptId,
-              generation: 1, // Required >= 1 by Go protocol.Assignment.Validate()
               scope: {
                 sessionId: v.sessionId,
                 turnId: v.turnId,
@@ -533,14 +532,6 @@ export type SubstrateAssignmentProcess = {
   autoStart?: boolean | undefined;
 };
 
-export const VERIFICATION_CHANNEL: SubstrateAssignmentChannel[] = [
-  {
-    name: "verification",
-    kind: "verification",
-    target: "http://127.0.0.1:4500",
-    healthPath: "/health",
-  },
-];
 export const declaredAppName = (id: string, primaryApp: string | undefined) =>
   id === primaryApp ? "app" : `app-${id}`;
 

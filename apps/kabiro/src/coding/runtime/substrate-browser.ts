@@ -3,7 +3,7 @@ import { and, eq } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
 import { workspace } from "#db/schema";
-import { buildBrowserResultInput } from "#domain/agent-execution";
+import type { BuildBrowserResult } from "#domain/agent-execution";
 import { RuntimeParentOperationError, resolveActorEgressRules } from "#domain/runtime";
 import { computeTierResources } from "#domain/usage";
 import { timingSafeEqualString } from "../../agents/active-runs";
@@ -62,7 +62,6 @@ type SubstrateBrowserOperation = {
   operationId: string;
   action: string;
   runtimeAttemptId: string;
-  generation?: number | undefined;
   data: string;
 };
 
@@ -141,8 +140,6 @@ export async function connectSubstrateBrowser(
   const authHeaders = {
     "ate-target-actor": targetActor,
     Authorization: `Bearer ${config.token}`,
-    "X-Kabiro-Actor-UID": config.actorUID,
-    "X-Kabiro-Browser-Session": config.sessionId,
   };
   const sessionAbort = new AbortController();
   let closed = false;
@@ -462,9 +459,7 @@ export function createSubstrateBrowsers(
         }),
       });
       signal?.throwIfAborted();
-      return buildBrowserResultInput.shape.structuredContent
-        .unwrap()
-        .parse(JSON.parse(res.data ?? ""));
+      return JSON.parse(res.data ?? "") as NonNullable<BuildBrowserResult["structuredContent"]>;
     },
     async proxyApp(request: Request, sessionId: string, app: string, path: string) {
       const live = authorizeLive(request, sessionId, app);

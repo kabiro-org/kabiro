@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/ecdsa"
@@ -12,11 +11,12 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
-	"io"
 	"math/big"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -127,6 +127,16 @@ func startTestControlServer(t *testing.T, ctrl *testControl) (command, []byte) {
 	return c, ca
 }
 
+func unixHTTPClient(sock string) *http.Client {
+	return &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, "unix", sock)
+			},
+		},
+	}
+}
+
 func TestCommandContextBudgetsAndCancellation(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -221,252 +231,122 @@ func TestTrustDispatchAndMethodAllowlist(t *testing.T) {
 	}
 }
 
-func TestServeModeMultiplexingRotationAndCancel(t *testing.T) {
-	base, ca := startTestControlServer(t, nil)
+func TestServeUnixMultiplexingRotationAndCancel(t *testing.T) {
+	ctrl := &testControl{blockResume: make(chan struct{}), resumeEntered: make(chan struct{}, 1)}
+	base, ca := startTestControlServer(t, ctrl)
 	base.Method = "GetActor"
 	base.Request = json.RawMessage(`{"actor":{"atespace":"owned","name":"original"}}`)
 
-	inR, inW := io.Pipe()
-	outR, outW := io.Pipe()
+	sock := filepath.Join(os.TempDir(), "ksc-test-"+time.Now().Format("150405.000000")+".sock")
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	ready := make(chan struct{}, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- serve(ctx, inR, outW)
-		_ = outW.Close()
+		done <- serveUnix(ctx, sock, readyWriter(func() { ready <- struct{}{} }))
 	}()
+	<-ready
 
-	send := func(req command) {
-		t.Helper()
-		b, err := json.Marshal(req)
+	client := unixHTTPClient(sock)
+	post := func(reqCtx context.Context, body []byte) (serveResponse, error) {
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, "http://localhost/rpc", bytes.NewReader(body))
 		if err != nil {
-			t.Fatal(err)
+			return serveResponse{}, err
 		}
-		if _, err := inW.Write(append(b, '\n')); err != nil {
-			t.Fatal(err)
+		res, err := client.Do(req)
+		if err != nil {
+			return serveResponse{}, err
 		}
-	}
-	reader := bufio.NewScanner(outR)
-	recv := func() serveResponse {
-		t.Helper()
-		if !reader.Scan() {
-			t.Fatalf("unexpected EOF: %v", reader.Err())
-		}
-		var resp serveResponse
-		if err := json.Unmarshal(reader.Bytes(), &resp); err != nil {
-			t.Fatal(err)
-		}
-		return resp
+		defer res.Body.Close()
+		var out serveResponse
+		err = json.NewDecoder(res.Body).Decode(&out)
+		return out, err
 	}
 
-	r1, r2 := base, base
-	r1.ID, r2.ID = "req-1", "req-2"
-	send(r1)
-	send(r2)
-	seen := map[string]bool{}
+	raw, _ := json.Marshal(base)
+	var wg sync.WaitGroup
 	for range 2 {
-		resp := recv()
-		if resp.Error != nil || !bytes.Contains(resp.Result, []byte(`"original-uid"`)) {
-			t.Fatalf("unexpected response: %+v", resp)
-		}
-		seen[resp.ID] = true
+		wg.Go(func() {
+			resp, err := post(ctx, raw)
+			if err != nil || resp.Error != nil || !bytes.Contains(resp.Result, []byte(`"original-uid"`)) {
+				t.Errorf("unexpected response: %+v err=%v", resp, err)
+			}
+		})
 	}
-	if !seen["req-1"] || !seen["req-2"] {
-		t.Fatalf("missing multiplexed responses: %+v", seen)
-	}
+	wg.Wait()
 
-	if _, err := inW.Write([]byte("{not-json\n")); err != nil {
-		t.Fatal(err)
-	}
-	if resp := recv(); resp.Error == nil || resp.Error.Code != codes.InvalidArgument.String() {
-		t.Fatalf("expected InvalidArgument: %+v", resp)
+	if resp, err := post(ctx, []byte("{not-json")); err != nil || resp.Error == nil || resp.Error.Code != codes.InvalidArgument.String() {
+		t.Fatalf("expected InvalidArgument: %+v %v", resp, err)
 	}
 
 	if err := os.WriteFile(base.TokenFile, []byte("wrong-token"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	r3 := base
-	r3.ID = "req-3"
-	send(r3)
-	if resp := recv(); resp.Error == nil || resp.Error.Code != codes.Unauthenticated.String() {
-		t.Fatalf("expected Unauthenticated: %+v", resp)
+	if resp, err := post(ctx, raw); err != nil || resp.Error == nil || resp.Error.Code != codes.Unauthenticated.String() {
+		t.Fatalf("expected Unauthenticated: %+v %v", resp, err)
 	}
 	if err := os.WriteFile(base.TokenFile, []byte("rotated-api-audience-token"), 0600); err != nil {
 		t.Fatal(err)
 	}
 
 	_, wrongCA := testCertificate(t, "wrong.invalid")
-	rotatedCA := append(append([]byte(nil), ca...), wrongCA...)
-	if err := os.WriteFile(base.CAFile, rotatedCA, 0600); err != nil {
+	if err := os.WriteFile(base.CAFile, append(append([]byte(nil), ca...), wrongCA...), 0600); err != nil {
 		t.Fatal(err)
 	}
-	r4 := base
-	r4.ID = "req-4"
-	send(r4)
-	if resp := recv(); resp.ID != "req-4" || resp.Error != nil {
-		t.Fatalf("expected success after CA rotation: %+v", resp)
+	if resp, err := post(ctx, raw); err != nil || resp.Error != nil {
+		t.Fatalf("expected success after CA rotation: %+v %v", resp, err)
 	}
 
-	_ = inW.Close()
-	if err := <-done; err != nil {
-		t.Fatalf("serve exited with error: %v", err)
-	}
-}
-
-func TestServeModePerRequestCancel(t *testing.T) {
-	ctrl := &testControl{
-		blockResume:   make(chan struct{}),
-		resumeEntered: make(chan struct{}, 1),
-	}
-	base, _ := startTestControlServer(t, ctrl)
-	base.Method = "ResumeActor"
-	base.Request = json.RawMessage(`{"actor":{"atespace":"owned","name":"original"}}`)
-
-	inR, inW := io.Pipe()
-	outR, outW := io.Pipe()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	done := make(chan error, 1)
+	// Per-request HTTP cancel propagates to gRPC context.
+	resumeCmd := base
+	resumeCmd.Method = "ResumeActor"
+	resumeRaw, _ := json.Marshal(resumeCmd)
+	reqCtx, cancelReq := context.WithCancel(ctx)
+	cancelDone := make(chan error, 1)
 	go func() {
-		done <- serve(ctx, inR, outW)
-		_ = outW.Close()
+		_, err := post(reqCtx, resumeRaw)
+		cancelDone <- err
 	}()
-
-	writeLine := func(v any) {
-		t.Helper()
-		b, err := json.Marshal(v)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := inW.Write(append(b, '\n')); err != nil {
-			t.Fatal(err)
-		}
-	}
-	req := base
-	req.ID = "req-cancel"
-	writeLine(req)
-
-	select {
-	case <-ctrl.resumeEntered:
-	case <-time.After(3 * time.Second):
-		t.Fatal("ResumeActor never started")
+	<-ctrl.resumeEntered
+	cancelReq()
+	if err := <-cancelDone; err == nil {
+		t.Fatal("expected cancelled HTTP request to fail")
 	}
 
-	writeLine(command{ID: "req-cancel", Cancel: true})
-
-	reader := bufio.NewScanner(outR)
-	if !reader.Scan() {
-		t.Fatalf("expected canceled response, got EOF: %v", reader.Err())
-	}
-	var resp serveResponse
-	if err := json.Unmarshal(reader.Bytes(), &resp); err != nil {
-		t.Fatal(err)
-	}
-	if resp.ID != "req-cancel" || resp.Error == nil || resp.Error.Code != codes.Canceled.String() {
-		t.Fatalf("expected Canceled response, got %+v", resp)
-	}
-
-	close(ctrl.blockResume)
-	_ = inW.Close()
-	if err := <-done; err != nil {
-		t.Fatalf("serve exited with error: %v", err)
-	}
-}
-
-func TestServeModeExitsPromptlyOnContextCancel(t *testing.T) {
-	inR, inW := io.Pipe()
-	defer func() { _ = inW.Close() }()
-	var out bytes.Buffer
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- serve(ctx, inR, &out) }()
-	time.Sleep(25 * time.Millisecond)
 	cancel()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("serve error on cancel: %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("serve hung after cancel")
+	if err := <-done; err != nil {
+		t.Fatalf("serveUnix exited with error: %v", err)
 	}
 }
 
-func TestConnCacheReusesRotatesAndCloses(t *testing.T) {
-	c1, ca1 := startTestControlServer(t, nil)
-	c2, _ := startTestControlServer(t, nil)
+type readyWriter func()
+
+func (f readyWriter) Write(p []byte) (int, error) {
+	f()
+	return len(p), nil
+}
+
+func TestConnCacheReusesAndRotatesOnCAHashChange(t *testing.T) {
+	base, ca := startTestControlServer(t, nil)
 	cache := &connCache{}
 	defer cache.close()
-
-	conn1A, err := cache.acquire(c1.Endpoint, c1.CAFile)
+	c1, err := cache.acquire(base.Endpoint, base.CAFile)
 	if err != nil {
-		t.Fatalf("acquire c1 first: %v", err)
-	}
-	conn1B, err := cache.acquire(c1.Endpoint, c1.CAFile)
-	if err != nil {
-		t.Fatalf("acquire c1 second: %v", err)
-	}
-	if conn1B != conn1A {
-		t.Fatal("expected cached connection reuse before CA rotation")
-	}
-
-	conn2, err := cache.acquire(c2.Endpoint, c2.CAFile)
-	if err != nil {
-		t.Fatalf("acquire c2: %v", err)
-	}
-	if conn2 == conn1A {
-		t.Fatal("distinct endpoints unexpectedly shared a gRPC connection")
-	}
-
-	_, extraCA := testCertificate(t, "extra.invalid")
-	rotatedCA := append(append([]byte(nil), ca1...), extraCA...)
-	if err := os.WriteFile(c1.CAFile, rotatedCA, 0600); err != nil {
 		t.Fatal(err)
 	}
-	conn1Rotated, err := cache.acquire(c1.Endpoint, c1.CAFile)
-	if err != nil {
-		t.Fatalf("acquire c1 after rotation: %v", err)
+	c2, err := cache.acquire(base.Endpoint, base.CAFile)
+	if err != nil || c1 != c2 {
+		t.Fatalf("expected cached connection reuse, got %p vs %p (%v)", c1, c2, err)
 	}
-	if conn1Rotated == conn1A {
-		t.Fatal("expected new connection after CA rotation")
-	}
-	if conn1A.GetState() != connectivity.Shutdown {
-		t.Fatalf("expected replaced connection Shutdown on CA rotation, got %v", conn1A.GetState())
-	}
-
-	if err := os.WriteFile(c1.CAFile, ca1, 0600); err != nil {
+	_, extra := testCertificate(t, "extra.invalid")
+	if err := os.WriteFile(base.CAFile, append(append([]byte(nil), ca...), extra...), 0600); err != nil {
 		t.Fatal(err)
 	}
-	conn1Restored, err := cache.acquire(c1.Endpoint, c1.CAFile)
-	if err != nil {
-		t.Fatalf("acquire c1 restored: %v", err)
+	c3, err := cache.acquire(base.Endpoint, base.CAFile)
+	if err != nil || c3 == c1 {
+		t.Fatalf("expected rotated connection, got same=%v err=%v", c3 == c1, err)
 	}
-	if conn1Rotated.GetState() != connectivity.Shutdown {
-		t.Fatalf("expected rotated connection Shutdown immediately, got %v", conn1Rotated.GetState())
-	}
-
-	tok1, err := readToken(c1.TokenFile)
-	if err != nil || tok1 != "rotated-api-audience-token" {
-		t.Fatalf("first readToken: %q %v", tok1, err)
-	}
-	if err := os.WriteFile(c1.TokenFile, []byte("updated-token-value\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	tok2, err := readToken(c1.TokenFile)
-	if err != nil || tok2 != "updated-token-value" {
-		t.Fatalf("updated readToken: %q %v", tok2, err)
-	}
-	if err := os.WriteFile(c1.TokenFile, []byte("   \n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := readToken(c1.TokenFile); status.Code(err) != codes.InvalidArgument {
-		t.Fatalf("expected InvalidArgument for empty token, got %v", err)
-	}
-
-	cache.close()
-	for name, conn := range map[string]*grpc.ClientConn{"c1-restored": conn1Restored, "c2": conn2} {
-		if conn.GetState() != connectivity.Shutdown {
-			t.Fatalf("expected %s Shutdown after cache.close, got %v", name, conn.GetState())
-		}
+	if c1.GetState() != connectivity.Shutdown {
+		t.Fatalf("expected replaced connection to be shut down, got %v", c1.GetState())
 	}
 }

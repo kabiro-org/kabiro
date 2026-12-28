@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,11 +9,24 @@ import {
 import { createMockSubstrateStore, fixtureRuntime, mkMeta } from "./substrate-store";
 
 export const LOCAL_RUNTIME_BRIDGE_PATH = fileURLToPath(import.meta.url);
-const [kabiroBase = "", workRoot = "", connectorBin = "", seedRepo] = process.argv.slice(2);
+const [kabiroBase = "", workRoot = "", connectorBin = "", seedRepo = "", sockPath = ""] =
+  process.argv.slice(2);
 
-type Proc = { dir: string; epoch: number; proc?: ReturnType<typeof Bun.spawn> | undefined };
+type Proc = {
+  dir: string;
+  listenAddr: string;
+  epoch: number;
+  proc?: ReturnType<typeof Bun.spawn> | undefined;
+};
 const procs = new Map<string, Proc>();
 const keyOf = (space?: string, name?: string) => `${space ?? ""}/${name ?? ""}`;
+
+function reserveLoopbackAddr(): string {
+  const s = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
+  const port = s.port;
+  void s.stop(true);
+  return `127.0.0.1:${port}`;
+}
 
 async function initWorktree(dir: string) {
   if (existsSync(join(dir, ".git"))) return;
@@ -49,13 +62,14 @@ const store = createMockSubstrateStore(fixtureRuntime, {
   onCreateActor(incoming) {
     const meta = incoming["metadata"] as { atespace?: string; name: string };
     const id = crypto.randomUUID();
-    procs.set(keyOf(meta.atespace, meta.name), { dir: join(workRoot, id), epoch: 0 });
+    const listenAddr = reserveLoopbackAddr();
+    procs.set(keyOf(meta.atespace, meta.name), { dir: join(workRoot, id), listenAddr, epoch: 0 });
     return {
       ...incoming,
       metadata: mkMeta(meta.name, id, meta.atespace),
       status: {
         state: "ACTOR_STATE_RUNNING",
-        assignedNode: "local-e2e-node",
+        assignedNode: `http://${listenAddr}`,
         lastAssignedGeneration: 1,
         snapshots: [],
       },
@@ -96,11 +110,12 @@ async function startActor(key: string, actor: NativeActor) {
   const proc = Bun.spawn([connectorBin], {
     stdin: new TextEncoder().encode(
       JSON.stringify({
-        controlUrl: `${kabiroBase}/internal/runtime-ready`,
+        controlUrl: kabiroBase,
         projectId: parsed.projectId ?? "",
         entryToken: parsed.entryToken ?? "",
         actorUid: actor.metadata.uid,
         workspaceDir: entry.dir,
+        listenAddr: entry.listenAddr,
       }),
     ),
     stdout: "ignore",
@@ -113,38 +128,45 @@ async function startActor(key: string, actor: NativeActor) {
 }
 
 if (import.meta.main) {
-  if (!kabiroBase || !workRoot || !connectorBin) {
+  if (!kabiroBase || !workRoot || !connectorBin || !sockPath) {
     console.error(
-      "usage: bun local-runtime-bridge.ts <kabiroBase> <workRoot> <connectorBin> [seedRepo]",
+      "usage: bun local-runtime-bridge.ts <kabiroBase> <workRoot> <connectorBin> <seedRepo> <sockPath>",
     );
     process.exit(1);
   }
+  rmSync(sockPath, { force: true });
+  const server = Bun.serve({
+    unix: sockPath,
+    async fetch(req) {
+      if (req.method !== "POST" || new URL(req.url).pathname !== "/rpc")
+        return new Response(null, { status: 404 });
+      let p: { method?: string; request?: Record<string, unknown> };
+      try {
+        p = (await req.json()) as typeof p;
+      } catch {
+        return Response.json({ error: { code: "InvalidArgument", message: "Invalid JSON" } });
+      }
+      if (!p.method)
+        return Response.json({ error: { code: "InvalidArgument", message: "Missing method" } });
+      try {
+        const result = await store.call(p.method, p.request ?? {});
+        return Response.json({ result });
+      } catch (e) {
+        const code = e instanceof SubstrateRPCError ? e.code : "Internal";
+        const message = e instanceof Error ? e.message : "Bridge error";
+        return Response.json({ error: { code, message } });
+      }
+    },
+  });
+  process.stdout.write("ready\n");
   const cleanupAll = () => {
+    void server.stop(true);
     for (const key of procs.keys()) stopActor(key);
+    rmSync(sockPath, { force: true });
   };
   for (const sig of ["SIGTERM", "SIGINT"] as const)
     process.on(sig, () => {
       cleanupAll();
       process.exit(0);
     });
-  for await (const raw of console) {
-    const line = raw.trim();
-    if (!line) continue;
-    let p: { id?: string; method?: string; request?: Record<string, unknown>; cancel?: boolean };
-    try {
-      p = JSON.parse(line) as typeof p;
-    } catch {
-      continue;
-    }
-    if (p.cancel || !p.id || !p.method) continue;
-    try {
-      const result = await store.call(p.method, p.request ?? {});
-      process.stdout.write(`${JSON.stringify({ id: p.id, result })}\n`);
-    } catch (e) {
-      const code = e instanceof SubstrateRPCError ? e.code : "Internal";
-      const message = e instanceof Error ? e.message : "Bridge error";
-      process.stdout.write(`${JSON.stringify({ id: p.id, error: { code, message } })}\n`);
-    }
-  }
-  cleanupAll();
 }

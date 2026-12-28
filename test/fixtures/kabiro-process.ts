@@ -123,7 +123,7 @@ export async function kabiroProcess(modelOverrides?: KabiroProcessOverrides) {
         bridgePath = resolve(stateDirectory, "local-substrate-bridge.sh");
         await writeFile(
           bridgePath,
-          `#!/bin/sh\nexec "${process.execPath}" --no-env-file "${LOCAL_RUNTIME_BRIDGE_PATH}" "${base}" "${workRoot}" "${connectorBin}" "${repoDir}"\n`,
+          `#!/bin/sh\nexec "${process.execPath}" --no-env-file "${LOCAL_RUNTIME_BRIDGE_PATH}" "${base}" "${workRoot}" "${connectorBin}" "${repoDir}" "$@"\n`,
           { mode: 0o755 },
         );
         await chmod(bridgePath, 0o755);

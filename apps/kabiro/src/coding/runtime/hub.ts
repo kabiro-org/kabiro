@@ -1,7 +1,6 @@
 import { existsSync } from "node:fs";
 import type { ServerWebSocket } from "bun";
 import { RuntimeParentOperationError } from "#domain/runtime";
-import { timingSafeEqualString } from "../../agents/active-runs";
 import {
   appRuntimeHeaders,
   appRuntimeSocketContext,
@@ -291,9 +290,15 @@ export class RuntimeHub {
       ...(atespace ? { atespace } : {}),
       ...(actorName ? { actorName } : {}),
     };
-    if (!atespace && route?.listenURL) {
+    if ((!atespace || this.#localLoopbackAllowed()) && route?.listenURL) {
       const valid = validateLocalListenURL(route.listenURL);
-      if (valid) r.listenURL = valid;
+      if (valid && valid !== r.listenURL) {
+        r.listenURL = valid;
+        if (r.sseAbort) {
+          r.sseAbort.abort();
+          delete r.sseAbort;
+        }
+      }
     }
   }
 
@@ -302,27 +307,6 @@ export class RuntimeHub {
     if (!r?.authority?.token || (!r.authority.atespace && !r.listenURL) || r.sseAbort) return;
     r.activity ??= { lastUse: this.#now(), terminalsIdle: true, terminalObservedAt: this.#now() };
     this.#startEventStream(id, r);
-  }
-
-  async registerReady(
-    input: { attemptID: string; token: string; actorUID?: string; listenURL?: string },
-    hashToken: (raw: string) => string,
-  ): Promise<boolean> {
-    const r = this.#runtimes.get(input.attemptID);
-    const auth = r?.authority;
-    if (!r || !auth || !timingSafeEqualString(hashToken(input.token), auth.tokenHash)) return false;
-    if (auth.actorUID && (!input.actorUID || input.actorUID !== auth.actorUID)) return false;
-    auth.token = input.token;
-    const prevURL = r.listenURL;
-    if (input.listenURL) {
-      const valid = validateLocalListenURL(input.listenURL);
-      if (!valid) return false;
-      if (!auth.atespace || this.#localLoopbackAllowed()) r.listenURL = valid;
-    }
-    r.activity ??= { lastUse: this.#now(), terminalsIdle: true, terminalObservedAt: this.#now() };
-    if (!(r.sseAbort && r.connected && prevURL === r.listenURL))
-      this.#startEventStream(input.attemptID, r);
-    return true;
   }
 
   #markDisconnected(id: string, r: WorkspaceRuntimeRecord) {

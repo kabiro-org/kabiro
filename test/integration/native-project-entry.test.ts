@@ -256,7 +256,6 @@ test(
               sessionId: req.sessionId,
               turnId: turn.id,
               runtimeAttemptId: f.attemptID,
-              generation: 1,
               app: req.call.arguments.app,
               headCommit: sha("a"),
               workingTreeModified: false,

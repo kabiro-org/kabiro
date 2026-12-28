@@ -41,7 +41,6 @@ const (
 type nativeBrowserBootstrap struct {
 	Version     int                `json:"version"`
 	AttemptID   string             `json:"runtimeAttemptId"`
-	Generation  uint64             `json:"generation"`
 	Scope       RuntimeRequest     `json:"scope"`
 	Apps        []protocol.Channel `json:"apps"`
 	Token       string             `json:"token"`
@@ -155,7 +154,7 @@ func newNativeBrowserGateway(ctx context.Context, b nativeBrowserBootstrap) (*na
 	if err != nil {
 		return nil, err
 	}
-	w := newNativeBrowserWorker(ctx, protocol.Assignment{RuntimeAttemptID: b.AttemptID, Generation: b.Generation, Channels: b.Apps}, b.Scope)
+	w := newNativeBrowserWorker(ctx, protocol.Assignment{RuntimeAttemptID: b.AttemptID, Channels: b.Apps}, b.Scope)
 	w.token, w.upstream = b.Token, upstream
 	return w, nil
 }

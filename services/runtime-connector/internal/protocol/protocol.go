@@ -37,7 +37,6 @@ func WriteChunks(data []byte, chunkSize int, emit func([]byte) error) (int, erro
 type Message struct {
 	Type             string    `json:"type"`
 	AttemptID        string    `json:"runtimeAttemptId,omitempty"`
-	Generation       uint64    `json:"generation,omitempty"`
 	Phase            string    `json:"phase,omitempty"`
 	Process          string    `json:"process,omitempty"`
 	ProcessLabel     string    `json:"processLabel,omitempty"`

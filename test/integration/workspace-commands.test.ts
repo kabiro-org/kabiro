@@ -77,15 +77,11 @@ test(
         },
       });
       const tok = runtimeConnectorToken(f.secret, f.attemptID, 1);
-      await f.hub.registerReady(
-        {
-          attemptID: f.attemptID,
-          token: tok,
-          actorUID: actor.metadata.uid,
-          listenURL: `http://127.0.0.1:${fakeActor.port}`,
-        },
-        hashConnectorToken,
-      );
+      f.hub.allow(f.attemptID, hashConnectorToken(tok), actor.metadata.uid, {
+        token: tok,
+        listenURL: `http://127.0.0.1:${fakeActor.port}`,
+      });
+      f.hub.connect(f.attemptID);
       for (let i = 0; i < 20 && !f.hub.ready(f.attemptID); i++) await Bun.sleep(10);
       await sql`UPDATE kabiro.workspace SET state='ready', ready_at=now() WHERE id=${f.attemptID}`;
 

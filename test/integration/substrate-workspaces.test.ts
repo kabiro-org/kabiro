@@ -1,11 +1,7 @@
 import { expect, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import {
-  hashConnectorToken,
-  runtimeConnectorToken,
-  runtimeProjectEntryToken,
-} from "#domain/runtime";
+import { runtimeProjectEntryToken } from "#domain/runtime";
 import {
   authorizeRuntimeSourceIn,
   substrateStagingOwner,
@@ -151,7 +147,7 @@ test(
         };
       };
       expect(body.assignment.runtimeAttemptId).toBe(started.id);
-      expect(body.assignment.channels.map((c) => c.name)).toEqual(["ide", "app", "agent"]);
+      expect(body.assignment.channels.map((c) => c.name)).toEqual(["app", "agent"]);
       expect(
         body.assignment.processes.find((p) => p.name === "app")?.env?.["KABIRO_APP_ORIGINS"],
       ).toBe(
@@ -167,21 +163,7 @@ test(
         (await endpoint(new Request("https://kabiro.test/internal/runtime-bootstrap"))).status,
       ).toBe(401);
 
-      // Connector token/UID authorization + personal Source RBAC.
-      const connToken = runtimeConnectorToken(secret, started.id, 1);
-      expect(
-        await f.hub.registerReady(
-          { attemptID: started.id, token: connToken, actorUID: uid() },
-          hashConnectorToken,
-        ),
-      ).toBe(false);
-      expect(
-        await f.hub.registerReady(
-          { attemptID: started.id, token: connToken, actorUID: row?.uid ?? "" },
-          hashConnectorToken,
-        ),
-      ).toBe(true);
-
+      // Personal Source RBAC.
       f.hub.sourceConnected = () => true;
       f.hub.request = async () => Response.json({ confirmed: true });
       const source = createWorkspaceSourceController(f.database, f.hub);
@@ -211,18 +193,13 @@ test(
         await source.close();
       }
 
-      // Suspend -> Resume -> Stop revokes connector tokens.
+      // Suspend -> Resume -> Stop revokes connector authority.
       expect((await runtime.pause(started.id))?.state).toBe("paused");
       expect((await runtime.resumeForApp(started.id, f.userID))?.native?.state).toBe(
         "ACTOR_STATE_RUNNING",
       );
       expect((await runtime.stop(started.id))?.state).toBe("stopped");
-      expect(
-        await f.hub.registerReady(
-          { attemptID: started.id, token: connToken, actorUID: row?.uid ?? "" },
-          hashConnectorToken,
-        ),
-      ).toBe(false);
+      expect(f.hub.connected(started.id)).toBe(false);
     }),
   60_000,
 );

@@ -1,9 +1,6 @@
-type PendingRpc = {
-  promise: Promise<unknown>;
-  resolve(value: unknown): void;
-  reject(error: Error): void;
-  timer: ReturnType<typeof setTimeout>;
-};
+import { rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 // Concrete process boundary to the official generated gRPC client.
 export const SUBSTRATE_CONTROL_DEFAULTS = {
@@ -70,32 +67,12 @@ function clampTimeoutMs(method: string, requested?: number): number {
     : def;
 }
 
-const abortError = (signal: AbortSignal, method: string): Error =>
-  signal.reason instanceof Error
-    ? signal.reason
-    : new Error(
-        typeof signal.reason === "string" && signal.reason
-          ? signal.reason
-          : `Native control RPC ${method} was aborted`,
-      );
-
-async function readTextStream(stream: unknown, onChunk: (chunk: string) => boolean) {
-  if (!stream || typeof stream === "number") return;
-  const reader = (stream as ReadableStream<Uint8Array>).getReader();
-  const decoder = new TextDecoder();
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done || !onChunk(decoder.decode(value, { stream: true }))) return;
-    }
-  } catch {}
-}
-
 class PersistentSubstrateBridge {
   readonly #bridge: string;
-  readonly #pending = new Map<string, PendingRpc>();
+  readonly #sock = join(tmpdir(), `ksc-${crypto.randomUUID().slice(0, 12)}.sock`);
   readonly #onClose: () => void;
   #child: ReturnType<typeof Bun.spawn> | null = null;
+  #ready: Promise<void> | null = null;
   #stderr = "";
   #closed = false;
 
@@ -104,125 +81,78 @@ class PersistentSubstrateBridge {
     this.#onClose = onClose;
   }
 
-  #take(id: string, expected?: PendingRpc) {
-    const entry = this.#pending.get(id);
-    if (!entry || (expected && entry !== expected)) return undefined;
-    this.#pending.delete(id);
-    clearTimeout(entry.timer);
-    return entry;
-  }
-
-  #failAll(error: Error) {
-    for (const [id, entry] of [...this.#pending]) this.#take(id, entry)?.reject(error);
-  }
-
-  #writeFrame(payload: unknown) {
-    const stdin = this.#child?.stdin;
-    if (this.#closed || !stdin || typeof stdin === "number") return false;
-    stdin.write(`${JSON.stringify(payload)}\n`);
-    void stdin.flush();
-    return true;
-  }
-
-  #ensureStarted() {
-    if (this.#child) return this.#child;
-    const child = Bun.spawn([this.#bridge], {
-      stdin: "pipe",
+  #ensureReady() {
+    if (this.#ready) return this.#ready;
+    const child = Bun.spawn([this.#bridge, this.#sock], {
+      stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
       env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
     });
     this.#child = child;
-    void readTextStream(child.stderr, (chunk) => {
-      if (this.#stderr.length < 4096) this.#stderr += chunk;
-      return true;
+    void new Response(child.stderr).text().then((t) => {
+      this.#stderr = t.slice(0, 4096);
     });
-    void this.#readStdout(child.stdout);
-    void child.exited.then((exit) => {
-      if (this.#child === child) this.#child = null;
-      this.#failAll(
-        new Error(
-          `Native persistent control bridge exited (${exit}): ${this.#stderr.slice(0, 300)}`,
-        ),
-      );
+    const exited = child.exited.then((code) => {
+      if (this.#child === child) {
+        this.#child = null;
+        this.#ready = null;
+      }
+      rmSync(this.#sock, { force: true });
       this.#onClose();
+      return code;
     });
-    return child;
-  }
-
-  async #readStdout(stream: unknown) {
-    let buffer = "";
-    await readTextStream(stream, (chunk) => {
-      buffer += chunk;
-      if (buffer.length > 4 << 20) {
-        this.close();
-        return false;
+    const reader = child.stdout.getReader();
+    const waitReady = (async () => {
+      let buf = "";
+      const dec = new TextDecoder();
+      while (!buf.includes("\n")) {
+        const { done, value } = await reader.read();
+        if (done) throw new Error(`Native control bridge exited: ${this.#stderr.slice(0, 300)}`);
+        buf += dec.decode(value, { stream: true });
       }
-      for (let nl = buffer.indexOf("\n"); nl !== -1; nl = buffer.indexOf("\n")) {
-        const line = buffer.slice(0, nl).trim();
-        buffer = buffer.slice(nl + 1);
-        if (line) this.#handleLine(line);
-      }
-      return true;
-    });
-    if (buffer.trim()) this.#handleLine(buffer.trim());
-  }
-
-  #handleLine(line: string) {
-    let frame: { id?: string; result?: unknown; error?: { code: string; message: string } };
-    try {
-      frame = JSON.parse(line) as typeof frame;
-    } catch {
-      this.#failAll(new Error("Native control bridge emitted an invalid frame"));
+      await reader.cancel().catch(() => {});
+    })();
+    this.#ready = Promise.race([
+      waitReady,
+      exited.then((code) => {
+        throw new Error(`Native control bridge exited (${code}): ${this.#stderr.slice(0, 300)}`);
+      }),
+      Bun.sleep(10_000).then(() => {
+        throw new Error("Native control bridge timed out starting");
+      }),
+    ]).catch((err) => {
       this.close();
-      return;
-    }
-    if (!frame?.id) return;
-    const entry = this.#take(frame.id);
-    if (!entry) return;
-    if (frame.error) entry.reject(new SubstrateRPCError(frame.error.code, frame.error.message));
-    else entry.resolve(frame.result);
+      throw err;
+    });
+    return this.#ready;
   }
 
-  call(
+  async call(
     connection: Omit<SubstrateConnection, "bridge">,
     method: string,
     request: unknown,
     options?: SubstrateCallOptions,
   ): Promise<unknown> {
-    if (this.#closed) return Promise.reject(new Error("Native control bridge is closed"));
-    const signal = options?.signal;
-    if (signal?.aborted) return Promise.reject(abortError(signal, method));
-    this.#ensureStarted();
-    const id = crypto.randomUUID();
+    if (this.#closed) throw new Error("Native control bridge is closed");
+    options?.signal?.throwIfAborted();
+    await this.#ensureReady();
     const timeoutMs = clampTimeoutMs(method, options?.timeoutMs);
-    const { promise, resolve, reject } = Promise.withResolvers<unknown>();
-    const entry: PendingRpc = {
-      promise,
-      resolve,
-      reject,
-      timer: setTimeout(() => {
-        this.#take(id, entry)?.reject(new Error(`Native control RPC ${method} timed out`));
-      }, timeoutMs + BRIDGE_TIMEOUT_HEADROOM_MS),
+    const timeout = AbortSignal.timeout(timeoutMs + BRIDGE_TIMEOUT_HEADROOM_MS);
+    const signal = options?.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+    const res = await fetch("http://localhost/rpc", {
+      unix: this.#sock,
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ timeoutMs, ...connection, method, request }),
+      signal,
+    } as RequestInit & { unix: string });
+    const frame = (await res.json()) as {
+      result?: unknown;
+      error?: { code: string; message: string };
     };
-    this.#pending.set(id, entry);
-    if (signal) {
-      const onAbort = () => {
-        try {
-          this.#writeFrame({ id, cancel: true });
-        } catch {}
-        this.#take(id, entry)?.reject(abortError(signal, method));
-      };
-      signal.addEventListener("abort", onAbort, { once: true });
-      void promise.finally(() => signal.removeEventListener("abort", onAbort));
-    }
-    try {
-      if (!this.#writeFrame({ id, timeoutMs, ...connection, method, request }))
-        throw new Error("Native control bridge stdin is unavailable");
-    } catch (cause) {
-      this.#take(id, entry)?.reject(cause instanceof Error ? cause : new Error(String(cause)));
-    }
-    return promise;
+    if (frame.error) throw new SubstrateRPCError(frame.error.code, frame.error.message);
+    return frame.result;
   }
 
   close() {
@@ -230,20 +160,16 @@ class PersistentSubstrateBridge {
     this.#closed = true;
     const child = this.#child;
     this.#child = null;
-    if (child) {
-      try {
-        if (child.stdin && typeof child.stdin !== "number") child.stdin.end();
-      } catch {}
-      if (child.exitCode === null) {
-        child.kill("SIGTERM");
-        const killTimer = setTimeout(() => {
-          if (child.exitCode === null) child.kill("SIGKILL");
-        }, 5_000);
-        killTimer.unref();
-        void child.exited.finally(() => clearTimeout(killTimer));
-      }
+    this.#ready = null;
+    if (child && child.exitCode === null) {
+      child.kill("SIGTERM");
+      const killTimer = setTimeout(() => {
+        if (child.exitCode === null) child.kill("SIGKILL");
+      }, 5_000);
+      killTimer.unref();
+      void child.exited.finally(() => clearTimeout(killTimer));
     }
-    this.#failAll(new Error("Native control bridge closed"));
+    rmSync(this.#sock, { force: true });
   }
 }
 

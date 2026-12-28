@@ -20,6 +20,7 @@ type LocalActorConfig struct {
 	EntryToken   string `json:"entryToken"`
 	ActorUID     string `json:"actorUid"`
 	WorkspaceDir string `json:"workspaceDir"`
+	ListenAddr   string `json:"listenAddr,omitempty"`
 }
 
 // RunLocalActor bootstraps a host-local work Actor from Kabiro and runs the real connector loop.
@@ -62,16 +63,19 @@ func RunLocalActor(ctx context.Context, cfg LocalActorConfig) error {
 
 	resp.Assignment.ControlURL = cfg.ControlURL
 	resp.Assignment.WorkspaceFolder = cfg.WorkspaceDir
+	resp.Assignment.Interactive = true
 	resp.Assignment.Processes = nil
-	resp.Assignment.Channels = []protocol.Channel{
-		{Name: "ide", Kind: "ide"},
-	}
+	resp.Assignment.Channels = nil
 	resp.Assignment.SetNativeActorUID(cfg.ActorUID)
 	resp.Assignment.SetNativeSource(svc)
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	addr := cfg.ListenAddr
+	if addr == "" {
+		addr = "127.0.0.1:0"
+	}
+	listener, err := net.Listen("tcp4", addr)
 	if err != nil {
 		return err
 	}
 	defer listener.Close()
-	return runConnector(ctx, resp.Assignment, resp.Token, listener, nil, "http://"+listener.Addr().String(), nil)
+	return runConnector(ctx, resp.Assignment, resp.Token, listener, nil, nil)
 }

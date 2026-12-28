@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"os/exec"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -25,8 +24,6 @@ const (
 )
 
 var (
-	ansiEscape              = regexp.MustCompile(`(?:\x1b\[|\x{009b})[0-?]*[ -/]*[@-~]`)
-	failureTokens           = []string{"error", "failed", "failure", "not found", "denied", "not permitted"}
 	errProcessAlreadyActive = errors.New("process is already active")
 )
 
@@ -64,11 +61,10 @@ func (f outputWriter) Write(p []byte) (int, error) { return f(p) }
 func NewManager(ctx context.Context, a protocol.Assignment) *Manager {
 	m := &Manager{
 		ctx: ctx, workspace: a.WorkspaceFolder, environment: a.RuntimeEnvironment,
-		fatal: make(chan error, max(len(a.Processes), 1)), supervised: len(a.Channels) > 0,
+		fatal: make(chan error, max(len(a.Processes), 1)), development: a.Interactive, supervised: len(a.Channels) > 0,
 		processes: make(map[string]*managedProcess, len(a.Processes)), order: make([]string, 0, len(a.Processes)),
 	}
 	for _, ch := range a.Channels {
-		m.development = m.development || ch.Kind == "ide"
 		m.supervised = m.supervised && ch.Kind == "app"
 	}
 	for _, spec := range a.Processes {
@@ -259,15 +255,16 @@ func (m *Manager) wait(name string, gen uint64, cmd *exec.Cmd) {
 		return
 	}
 	intentional, ranFor := p.intentionalStop, time.Since(p.startedAt)
+	cleanOneShot := name == "verification" && exitCode == 0
 	p.command, p.exitCode, p.state = nil, &exitCode, "failed"
-	if intentional || m.ctx.Err() != nil {
+	if intentional || cleanOneShot || m.ctx.Err() != nil {
 		p.state = "stopped"
 	}
-	shouldRestart := !intentional && m.ctx.Err() == nil && m.supervising && isAppProcess(name)
+	shouldRestart := !intentional && !cleanOneShot && m.ctx.Err() == nil && m.supervising && isAppProcess(name)
 	close(p.done)
 	m.mutex.Unlock()
 	m.emitState(name)
-	if intentional || m.ctx.Err() != nil {
+	if intentional || cleanOneShot || m.ctx.Err() != nil {
 		return
 	}
 	if shouldRestart {
@@ -484,7 +481,7 @@ func startupDiagnostic(raw []byte, a protocol.Assignment) string {
 	if len(raw) >= processRecentLimitBytes {
 		_, output, _ = strings.Cut(output, "\n")
 	}
-	clean := ansiEscape.ReplaceAllString(strings.ReplaceAll(output, "\r", "\n"), "")
+	clean := strings.ReplaceAll(output, "\r", "\n")
 	values := slices.Collect(maps.Values(a.RuntimeEnvironment))
 	for _, p := range a.Processes {
 		values = slices.AppendSeq(values, maps.Values(p.Env))
@@ -495,27 +492,16 @@ func startupDiagnostic(raw []byte, a protocol.Assignment) string {
 			clean = strings.ReplaceAll(clean, v, "[REDACTED]")
 		}
 	}
-	var failures []string
+	var lines []string
 	for line := range strings.SplitSeq(clean, "\n") {
-		lower := strings.ToLower(line)
-		if slices.ContainsFunc(failureTokens, func(tok string) bool { return strings.Contains(lower, tok) }) {
-			failures = append(failures, line)
+		if t := strings.TrimSpace(line); t != "" {
+			lines = append(lines, t)
 		}
 	}
-	prefix := ""
-	if len(failures) > 0 {
-		if len(failures) > 4 {
-			failures = failures[len(failures)-4:]
-		}
-		slices.Reverse(failures)
-	} else {
-		prefix = "last App output: "
-		failures = strings.Split(strings.TrimSpace(clean), "\n")
-		if len(failures) > 4 {
-			failures = failures[len(failures)-4:]
-		}
+	if len(lines) > 4 {
+		lines = lines[len(lines)-4:]
 	}
-	text := strings.Join(strings.Fields(strings.Join(failures, " ")), " ")
+	text := strings.Join(strings.Fields(strings.Join(lines, " ")), " ")
 	if len(text) > 1024 {
 		text = text[:1021]
 		for !utf8.ValidString(text) {
@@ -523,8 +509,5 @@ func startupDiagnostic(raw []byte, a protocol.Assignment) string {
 		}
 		text += "..."
 	}
-	if text == "" {
-		return ""
-	}
-	return prefix + text
+	return text
 }

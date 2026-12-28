@@ -8,9 +8,9 @@ import (
 
 func validAssignment() Assignment {
 	return Assignment{
-		Version: AssignmentVersion, RuntimeAttemptID: "runtime-test", Generation: 1, WorkspaceFolder: "/workspace/outer",
+		Version: AssignmentVersion, RuntimeAttemptID: "runtime-test", WorkspaceFolder: "/workspace/outer",
 		RepositoryURL: "file:///kabiro/source/project.bundle", Revision: "main",
-		ControlURL: "https://kabiro.example.test/internal/runtime-ready",
+		ControlURL: "https://kabiro.example.test",
 		Channels:   []Channel{{Name: "app", Kind: "app", Target: "http://127.0.0.1:4300", HealthPath: "/health"}},
 	}
 }
@@ -19,13 +19,17 @@ func TestAssignmentValidationURLsAndRoundTrip(t *testing.T) {
 	if err := validAssignment().Validate(); err != nil {
 		t.Fatal(err)
 	}
+	empty := validAssignment()
+	empty.Channels = nil
+	if err := empty.Validate(); err != nil {
+		t.Fatalf("empty channels (verification/publication) should be valid: %v", err)
+	}
 	for _, mut := range []func(*Assignment){
 		func(v *Assignment) { v.Channels[0].Target = "http://example.com:4300" },
 		func(v *Assignment) { v.WorkspaceFolder = "workspace" },
 		func(v *Assignment) { v.WorkspaceFolder = "/workspace/other/.." },
-		func(v *Assignment) { v.ControlURL = "https://token@kabiro.example.test/internal/runtime-ready" },
 		func(v *Assignment) { v.Channels = append(v.Channels, v.Channels[0]) },
-		func(v *Assignment) { v.Generation = 0 },
+		func(v *Assignment) { v.RuntimeAttemptID = "" },
 	} {
 		c := validAssignment()
 		mut(&c)
@@ -40,22 +44,8 @@ func TestAssignmentValidationURLsAndRoundTrip(t *testing.T) {
 		"http://secret@192.168.139.2/project.git", "http://[invalid/project.git",
 		"http://kabiro.portable.svc.attacker.example/project.git", "http://kabiro..svc/project.git", "http://kabiro.svc/project.git",
 	} {
-		c := validAssignment()
-		c.RepositoryURL = u
-		if (c.Validate() == nil) != (i < 4) {
+		if ValidRepositoryURL(u) != (i < 4) {
 			t.Fatalf("repo URL %s mismatch", u)
-		}
-	}
-	for i, u := range []string{
-		"https://kabiro.example.test/internal/runtime-ready", "http://127.0.0.1:3000/internal/runtime-ready", "http://localhost:3000/internal/runtime-ready",
-		"http://[::1]:3000/internal/runtime-ready", "http://kabiro.portable.svc:3000/internal/runtime-ready", "http://host.orb.internal:3000/internal/runtime-ready",
-		"http://192.168.139.2:3000/internal/runtime-ready", "http://kabiro.example.test/internal/runtime-ready", "http://203.0.113.10:3000/internal/runtime-ready",
-		"http://unassigned.invalid:8080/", "http://fe80::1%eth0/internal/runtime-ready",
-	} {
-		c := validAssignment()
-		c.ControlURL = u
-		if (c.Validate() == nil) != (i < 7) {
-			t.Fatalf("control URL %s mismatch", u)
 		}
 	}
 	trueVal, falseVal := true, false
@@ -63,6 +53,7 @@ func TestAssignmentValidationURLsAndRoundTrip(t *testing.T) {
 		t.Fatal("ShouldAutoStart mismatch")
 	}
 	ap := validAssignment()
+	ap.Interactive = true
 	ap.Channels = append(ap.Channels, Channel{Name: "agent", Kind: "agent", Target: "http://127.0.0.1:4096", HealthPath: "/global/health"})
 	ap.Processes = []Process{
 		{Name: "agent", Command: []string{"opencode", "serve"}, Env: map[string]string{"KABIRO_MODEL_TOKEN": "token"}},
@@ -73,7 +64,7 @@ func TestAssignmentValidationURLsAndRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	decoded, err := DecodeStrictJSON[Assignment](strings.NewReader(string(raw)))
-	if err != nil || decoded.Validate() != nil {
+	if err != nil || decoded.Validate() != nil || !decoded.Interactive {
 		t.Fatalf("roundtrip: %v", err)
 	}
 	if p1, ok1 := decoded.Process("agent"); !ok1 || !p1.ShouldAutoStart() {
@@ -81,9 +72,5 @@ func TestAssignmentValidationURLsAndRoundTrip(t *testing.T) {
 	}
 	if p2, ok2 := decoded.Process("app-lazy"); !ok2 || p2.ShouldAutoStart() {
 		t.Fatal("app-lazy")
-	}
-	ap.Processes[0].Env["INVALID NAME"] = "value"
-	if ap.Validate() == nil {
-		t.Fatal("invalid env passed")
 	}
 }

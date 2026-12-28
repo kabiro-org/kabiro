@@ -59,9 +59,9 @@ func WaitUntil(t testing.TB, timeout, interval time.Duration, cond func() bool, 
 
 func ValidAssignment() protocol.Assignment {
 	return protocol.Assignment{
-		Version: protocol.AssignmentVersion, RuntimeAttemptID: "runtime-test", Generation: 1,
+		Version: protocol.AssignmentVersion, RuntimeAttemptID: "runtime-test",
 		WorkspaceFolder: "/workspace/outer", RepositoryURL: "file:///kabiro/source/project.bundle",
-		Revision: "main", ControlURL: "https://kabiro.example.test/internal/runtime-ready",
+		Revision: "main", ControlURL: "https://kabiro.example.test",
 		Channels: []protocol.Channel{{Name: "app", Kind: "app", Target: "http://127.0.0.1:4300", HealthPath: "/health"}},
 	}
 }

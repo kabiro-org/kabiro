@@ -213,5 +213,5 @@ func RunSubstrateProject(ctx context.Context) error {
 	resp.Assignment.RuntimeEnvironment = values
 	resp.Assignment.SetNativeActorUID(actorUID)
 	resp.Assignment.SetNativeSource(svc)
-	return runConnector(ctx, resp.Assignment, resp.Token, nil, swap, "", entry.Preparation)
+	return runConnector(ctx, resp.Assignment, resp.Token, nil, swap, entry.Preparation)
 }

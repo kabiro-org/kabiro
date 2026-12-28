@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 	"slices"
 	"time"
 
@@ -57,22 +55,15 @@ func handleBrowserInspection(ctx context.Context, a protocol.Assignment, msg pro
 	}
 	bounded, cancel := context.WithTimeout(ctx, procutil.BrowserCallTimeout)
 	defer cancel()
-	ws := a.WorkspaceFolder
-	if info, err := os.Lstat(ws); ws == "" || !filepath.IsAbs(ws) || filepath.Clean(ws) != ws || err != nil || !info.IsDir() {
-		return "", errors.New("browser checkout context is unavailable")
-	}
-	if !protocol.ChannelPattern.MatchString(app) || !slices.ContainsFunc(a.Channels, func(ch protocol.Channel) bool { return ch.Kind == "app" && ch.Name == app }) {
+	if !slices.ContainsFunc(a.Channels, func(ch protocol.Channel) bool { return ch.Kind == "app" && ch.Name == app }) {
 		return "", errors.New("browser App is not declared in this Workspace")
 	}
-	if gitInfo, err := os.Lstat(filepath.Join(ws, ".git")); err != nil || (!gitInfo.IsDir() && !gitInfo.Mode().IsRegular()) {
-		return "", errors.New("browser checkout root does not match the admitted Source")
-	}
-	status, err := gitops.ReadPorcelainStatus(bounded, ws)
+	status, err := gitops.ReadPorcelainStatus(bounded, a.WorkspaceFolder)
 	if err != nil {
 		return "", errors.New("browser checkout modification state is unavailable")
 	}
 	data, err := json.Marshal(&browser.InspectionContext{
-		SessionID: scope.SessionID, TurnID: scope.TurnID, AttemptID: a.RuntimeAttemptID, Generation: a.Generation,
+		SessionID: scope.SessionID, TurnID: scope.TurnID, AttemptID: a.RuntimeAttemptID,
 		App: app, HeadCommit: status.Head, WorkingTreeModified: len(status.Files) > 0, ObservedAt: time.Now().UTC().Format(time.RFC3339Nano),
 	})
 	return string(data), err

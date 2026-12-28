@@ -1,13 +1,10 @@
 package connector
 
 import (
-	"bytes"
 	"compress/flate"
 	"compress/gzip"
 	"context"
 	"crypto/subtle"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -17,7 +14,6 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -85,7 +81,7 @@ func newActorServer(ctx context.Context, a protocol.Assignment, token string) *a
 	s.readyErr.Store("")
 	s.procs = processes.NewManager(ctx, a)
 	s.procs.Connect(s.broadcast)
-	if ch, ok := a.Channel("ide"); ok && ch.Kind == "ide" {
+	if a.Interactive {
 		s.terminals = terminal.NewManager(ctx, a, func(protocol.Message) { s.publishTerminalState(0) })
 		s.languages = language.NewManager(ctx, a)
 	}
@@ -257,7 +253,7 @@ func (s *actorServer) serveEvents(w http.ResponseWriter, r *http.Request) {
 	procMsgs := s.procs.Snapshot(func() { s.subMu.Lock(); s.subs[ch] = struct{}{}; s.subMu.Unlock() })
 	defer func() { s.subMu.Lock(); delete(s.subs, ch); s.subMu.Unlock() }()
 
-	initMsgs := []protocol.Message{{Type: "hello", AttemptID: s.assignment.RuntimeAttemptID, Generation: s.assignment.Generation, Channels: s.assignment.Channels}}
+	initMsgs := []protocol.Message{{Type: "hello", AttemptID: s.assignment.RuntimeAttemptID, Channels: s.assignment.Channels}}
 	if phase, _ := s.readyPhase.Load().(string); phase != "" && phase != "starting" {
 		errText, _ := s.readyErr.Load().(string)
 		initMsgs = append(initMsgs, protocol.Message{Type: "status", Phase: phase, Error: errText})
@@ -522,45 +518,6 @@ func (s *actorServer) probeChannelReady(ctx context.Context, ch protocol.Channel
 	return errors.New("channel target did not become ready")
 }
 
-func notifyKabiroReady(ctx context.Context, controlURL, token, attemptID, actorUID, listenURL string) {
-	u, err := controlHTTPOrigin(controlURL)
-	if controlURL == "" || err != nil {
-		return
-	}
-	u.Path = "/internal/runtime-ready"
-	var tlsCfg *tls.Config
-	if caFile := os.Getenv("KABIRO_CONNECTOR_CA_FILE"); caFile != "" {
-		if pemBytes, rErr := os.ReadFile(caFile); rErr == nil {
-			if pool := x509.NewCertPool(); pool.AppendCertsFromPEM(pemBytes) {
-				tlsCfg = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool}
-			}
-		}
-	}
-	tr := &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: tlsCfg}
-	defer tr.CloseIdleConnections()
-	client := &http.Client{Timeout: 10 * time.Second, Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	payload, _ := json.Marshal(map[string]string{"runtimeAttemptId": attemptID, "actorUid": actorUID, "listenUrl": listenURL})
-	for attempt := range 12 {
-		if ctx.Err() != nil {
-			return
-		}
-		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(payload))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+token)
-		if resp, err := client.Do(req); err == nil {
-			_ = resp.Body.Close()
-			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-				return
-			}
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(min(time.Duration(100<<min(attempt, 5))*time.Millisecond, 3*time.Second)):
-		}
-	}
-}
-
 type swappableHandler struct{ target atomic.Pointer[http.Handler] }
 
 func (s *swappableHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -571,7 +528,7 @@ func (s *swappableHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusServiceUnavailable)
 }
 
-func runConnector(ctx context.Context, a protocol.Assignment, token string, listener net.Listener, swap *swappableHandler, listenURL string, preparation *nativeProjectPreparation) error {
+func runConnector(ctx context.Context, a protocol.Assignment, token string, listener net.Listener, swap *swappableHandler, preparation *nativeProjectPreparation) error {
 	if err := a.Validate(); err != nil {
 		return err
 	}
@@ -590,12 +547,6 @@ func runConnector(ctx context.Context, a protocol.Assignment, token string, list
 		defer context.AfterFunc(ctx, func() { _ = httpSrv.Close() })()
 	}
 
-	notify := func() {
-		go notifyKabiroReady(ctx, a.ControlURL, token, a.RuntimeAttemptID, a.NativeActorUID(), listenURL)
-	}
-	if a.NativeSource() != nil {
-		notify()
-	}
 	for _, step := range []func() error{
 		func() error { return runPreparation(ctx, a, preparation) },
 		srv.procs.StartAll,
@@ -608,7 +559,6 @@ func runConnector(ctx context.Context, a protocol.Assignment, token string, list
 	}
 	srv.procs.Supervise()
 	srv.setPhase("ready", "")
-	notify()
 
 	select {
 	case <-ctx.Done():
@@ -628,7 +578,7 @@ func runConnector(ctx context.Context, a protocol.Assignment, token string, list
 
 func (s *actorServer) waitChannelsReady(ctx context.Context) error {
 	a, procs := s.assignment, s.procs
-	if slices.ContainsFunc(a.Channels, func(c protocol.Channel) bool { return c.Kind == "ide" }) {
+	if a.Interactive || len(a.Channels) == 0 {
 		return nil
 	}
 	for deadline := time.Now().Add(180 * time.Second); ; {

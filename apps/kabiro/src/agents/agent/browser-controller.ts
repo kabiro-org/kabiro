@@ -38,11 +38,9 @@ type BrowserNativeClient = Pick<
   >;
 type BrowserSession = {
   id: string;
-  ordinal: number;
   turnID: string;
   changeID: string;
   attemptID: string;
-  generation: number;
   agentSessionID: string;
   ownerID: string;
   state: "active" | "closed";
@@ -92,11 +90,9 @@ const makeSession = (
   state: "active" | "closed" = "active",
 ): BrowserSession => ({
   id,
-  ordinal: 1,
   turnID,
   changeID,
   attemptID,
-  generation: 1,
   agentSessionID,
   ownerID: turnID,
   state,
@@ -157,7 +153,6 @@ export function createBuildBrowserController(
         operationId: crypto.randomUUID(),
         action,
         runtimeAttemptId: s.attemptID,
-        generation: s.generation,
         data: JSON.stringify({
           sessionId: s.id,
           turnId: s.turnID,
@@ -344,7 +339,7 @@ export function createBuildBrowserController(
           `/internal/build-browser/${session.attemptID}/${turnID}`,
           ws.spec,
         ),
-        runtimeBearer: runtimeBuildBrowserToken(secret, session.attemptID, session.generation),
+        runtimeBearer: runtimeBuildBrowserToken(secret, session.attemptID),
       };
     },
     async authorizeRuntime(

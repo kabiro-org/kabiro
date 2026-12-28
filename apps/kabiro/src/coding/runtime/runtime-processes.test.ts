@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, realpath, rm, stat, writeFile } from "node:fs/promises";
-import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse } from "yaml";
@@ -30,15 +29,6 @@ async function eventually<T>(read: () => Promise<T>): Promise<T> {
   }
 }
 
-async function freePort(): Promise<number> {
-  const srv = createNetServer();
-  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
-  const addr = srv.address();
-  if (!addr || typeof addr === "string") throw new Error("Port missing");
-  await new Promise<void>((r, j) => srv.close((e) => (e ? j(e) : r())));
-  return addr.port;
-}
-
 async function writeFakeLibcBuns(
   tools: string,
   active: string,
@@ -61,7 +51,6 @@ async function withVerification(
   check: (f: {
     child: ReturnType<typeof Bun.spawn>;
     stderr: Promise<string>;
-    port: number;
     obs: () => Promise<{
       argv: string[];
       cwd: string;
@@ -94,7 +83,6 @@ async function withVerification(
         `#!${bun}\nconst fs=require("node:fs"),argv=process.argv.slice(2);\nfs.writeFileSync(process.env.OWNED_RUNNER_OBSERVATION,JSON.stringify({argv,cwd:process.cwd(),env:process.env,config:fs.readFileSync(argv.at(-1),"utf8")}));\nprocess.exit(process.env.OWNED_RUNNER_MODE==="failure"?17:0);\n`,
         { mode: 0o555 },
       );
-    const port = await freePort();
     const proc = runtimeVerificationProcess({
       forgeURL: "https://forge.example",
       runnerUUID: "owned-runner-uuid",
@@ -114,11 +102,7 @@ async function withVerification(
         : {}),
     });
     child = Bun.spawn(
-      proc.command.map((p) =>
-        p
-          .replaceAll("/opt/kabiro-tools", tools)
-          .replace('server.listen(4500, "127.0.0.1")', `server.listen(${port}, "127.0.0.1")`),
-      ),
+      proc.command.map((p) => p.replaceAll("/opt/kabiro-tools", tools)),
       {
         cwd: workspace,
         env: {
@@ -139,7 +123,6 @@ async function withVerification(
     await check({
       child,
       stderr: new Response(child.stderr as ReadableStream<Uint8Array>).text(),
-      port,
       obs: () => eventually(() => Bun.file(join(root, "runner.json")).json()),
     });
   } finally {
@@ -151,7 +134,7 @@ async function withVerification(
 
 describe("native Verification, Publication, and Agent processes", () => {
   test.each(["glibc", "musl"] as const)(
-    "executes mounted %s Bun for publication and holds health endpoint",
+    "executes mounted %s Bun for publication directly without health shim",
     async (libc) => {
       await withVerification({ libc, handle: "job-1", publication: true }, async (f) => {
         const r = await f.obs();
@@ -166,14 +149,10 @@ describe("native Verification, Publication, and Agent processes", () => {
           KABIRO_RELEASE_VERSION: "1.2.3",
           NODE_USE_ENV_PROXY: "1",
         });
-        await eventually(async () =>
-          expect((await fetch(`http://127.0.0.1:${f.port}/health`)).status).toBe(200),
-        );
         const cfgPath = r.argv.at(-1);
         if (!cfgPath) throw new Error("Missing config path");
         expect((await stat(cfgPath)).mode & 0o777).toBe(0o600);
-        f.child.kill();
-        await f.child.exited;
+        expect(await f.child.exited).toBe(0);
       });
     },
   );

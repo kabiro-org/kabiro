@@ -1,17 +1,17 @@
-// substrate-control is a narrow gRPC stdio daemon bridging Kabiro to the
-// official Substrate v1.0.1 Control API. Nothing is retried.
+// substrate-control is a narrow gRPC Unix-socket HTTP daemon bridging Kabiro
+// to the official Substrate v1.0.1 Control API. Nothing is retried.
 package main
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
-	"sync"
 	"syscall"
 	"time"
 
@@ -28,6 +28,7 @@ import (
 const (
 	substrateServerName = "api.ate-system.svc"
 	maxServeConcurrency = 64
+	maxRequestBytes     = 2 << 20
 	minRPCTimeout       = time.Second
 	defaultRPCTimeout   = 180 * time.Second
 	lifecycleRPCTimeout = 10 * time.Minute
@@ -40,8 +41,6 @@ var grpcKeepalive = grpc.WithKeepaliveParams(keepalive.ClientParameters{
 })
 
 type command struct {
-	ID        string          `json:"id,omitempty"`
-	Cancel    bool            `json:"cancel,omitempty"`
 	TimeoutMs int             `json:"timeoutMs,omitempty"`
 	Endpoint  string          `json:"endpoint"`
 	CAFile    string          `json:"caFile"`
@@ -51,7 +50,6 @@ type command struct {
 }
 
 type serveResponse struct {
-	ID     string          `json:"id"`
 	Result json.RawMessage `json:"result,omitempty"`
 	Error  *rpcError       `json:"error,omitempty"`
 }
@@ -133,160 +131,91 @@ func dispatchRPC(ctx context.Context, client ate.ControlClient, c command) (prot
 	}
 }
 
-type scanLine struct {
-	raw []byte
-	err error
-	eof bool
+func writeJSON(w http.ResponseWriter, resp serveResponse) {
+	b, err := json.Marshal(resp)
+	if err != nil {
+		b, _ = json.Marshal(serveResponse{
+			Error: &rpcError{Code: "Internal", Message: "encode native response failed"},
+		})
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(b)
 }
 
-func readLines(ctx context.Context, in io.Reader) <-chan scanLine {
-	lines := make(chan scanLine)
-	go func() {
-		scanner := bufio.NewScanner(in)
-		scanner.Buffer(make([]byte, 64<<10), 2<<20)
-		for scanner.Scan() {
-			raw := append([]byte(nil), bytes.TrimSpace(scanner.Bytes())...)
-			select {
-			case lines <- scanLine{raw: raw}:
-			case <-ctx.Done():
-				return
-			}
+func newHandler(cache *connCache) http.Handler {
+	sem := make(chan struct{}, maxServeConcurrency)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/rpc" {
+			http.NotFound(w, r)
+			return
+		}
+		var c command
+		d := json.NewDecoder(io.LimitReader(r.Body, maxRequestBytes))
+		d.DisallowUnknownFields()
+		if err := d.Decode(&c); err != nil {
+			writeJSON(w, serveResponse{Error: &rpcError{Code: codes.InvalidArgument.String(), Message: err.Error()}})
+			return
 		}
 		select {
-		case lines <- scanLine{err: scanner.Err(), eof: true}:
-		case <-ctx.Done():
+		case sem <- struct{}{}:
+			defer func() { <-sem }()
+		default:
+			writeJSON(w, serveResponse{Error: &rpcError{Code: codes.ResourceExhausted.String(), Message: "substrate control concurrency limit reached"}})
+			return
 		}
-	}()
-	return lines
+		rpcCtx, cancel := commandContext(r.Context(), c.TimeoutMs)
+		defer cancel()
+		result, err := callWithCache(rpcCtx, c, cache)
+		if err != nil {
+			writeJSON(w, serveResponse{Error: &rpcError{Code: status.Code(err).String(), Message: err.Error()}})
+			return
+		}
+		b, err := protojson.Marshal(result)
+		if err != nil {
+			writeJSON(w, serveResponse{Error: &rpcError{Code: "Internal", Message: "encode native response failed"}})
+			return
+		}
+		writeJSON(w, serveResponse{Result: json.RawMessage(b)})
+	})
 }
 
-func serve(ctx context.Context, in io.Reader, out io.Writer) error {
-	serveCtx, cancelServe := context.WithCancel(ctx)
-	defer cancelServe()
+func serveUnix(ctx context.Context, sockPath string, readyOut io.Writer) error {
+	_ = os.Remove(sockPath)
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = ln.Close()
+		_ = os.Remove(sockPath)
+	}()
+	if err := os.Chmod(sockPath, 0600); err != nil {
+		return err
+	}
 	cache := &connCache{}
 	defer cache.close()
-	var writeMu sync.Mutex
-	var writeErr error
-	writeResponse := func(resp serveResponse) {
-		b, err := json.Marshal(resp)
-		if err != nil {
-			b, _ = json.Marshal(serveResponse{
-				ID:    resp.ID,
-				Error: &rpcError{Code: "Internal", Message: "encode native response failed"},
-			})
-		}
-		writeMu.Lock()
-		if _, err := out.Write(append(b, '\n')); err != nil && writeErr == nil {
-			writeErr = err
-			cancelServe()
-		}
-		writeMu.Unlock()
+	srv := &http.Server{Handler: newHandler(cache), ReadHeaderTimeout: 5 * time.Second}
+	go func() {
+		<-ctx.Done()
+		_ = srv.Close()
+	}()
+	if readyOut != nil {
+		_, _ = fmt.Fprintln(readyOut, "ready")
 	}
-
-	var inFlightMu sync.Mutex
-	inFlight := make(map[string]context.CancelFunc)
-	cancelInFlight := func(id string) {
-		inFlightMu.Lock()
-		cancel := inFlight[id]
-		inFlightMu.Unlock()
-		if cancel != nil {
-			cancel()
-		}
+	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
 	}
-
-	lines := readLines(serveCtx, in)
-	sem := make(chan struct{}, maxServeConcurrency)
-	var wg sync.WaitGroup
-	var scanErr error
-loop:
-	for {
-		select {
-		case <-serveCtx.Done():
-			break loop
-		case item := <-lines:
-			if item.eof {
-				scanErr = item.err
-				break loop
-			}
-			if len(item.raw) == 0 {
-				continue
-			}
-			var c command
-			d := json.NewDecoder(bytes.NewReader(item.raw))
-			d.DisallowUnknownFields()
-			if err := d.Decode(&c); err != nil {
-				writeResponse(serveResponse{
-					ID:    c.ID,
-					Error: &rpcError{Code: codes.InvalidArgument.String(), Message: err.Error()},
-				})
-				continue
-			}
-			if c.ID == "" {
-				writeResponse(serveResponse{
-					Error: &rpcError{Code: codes.InvalidArgument.String(), Message: "request id is required in serve mode"},
-				})
-				continue
-			}
-			if c.Cancel {
-				cancelInFlight(c.ID)
-				continue
-			}
-			select {
-			case sem <- struct{}{}:
-			case <-serveCtx.Done():
-				break loop
-			default:
-				writeResponse(serveResponse{
-					ID:    c.ID,
-					Error: &rpcError{Code: codes.ResourceExhausted.String(), Message: "substrate control concurrency limit reached"},
-				})
-				continue
-			}
-			reqCtx, cancel := commandContext(serveCtx, c.TimeoutMs)
-			inFlightMu.Lock()
-			inFlight[c.ID] = cancel
-			inFlightMu.Unlock()
-			wg.Add(1)
-			go func(req command, rpcCtx context.Context, rpcCancel context.CancelFunc) {
-				defer func() {
-					inFlightMu.Lock()
-					delete(inFlight, req.ID)
-					inFlightMu.Unlock()
-					rpcCancel()
-					<-sem
-					wg.Done()
-				}()
-				result, err := callWithCache(rpcCtx, req, cache)
-				if err != nil {
-					writeResponse(serveResponse{
-						ID:    req.ID,
-						Error: &rpcError{Code: status.Code(err).String(), Message: err.Error()},
-					})
-					return
-				}
-				b, err := protojson.Marshal(result)
-				if err != nil {
-					writeResponse(serveResponse{
-						ID:    req.ID,
-						Error: &rpcError{Code: "Internal", Message: "encode native response failed"},
-					})
-					return
-				}
-				writeResponse(serveResponse{ID: req.ID, Result: json.RawMessage(b)})
-			}(c, reqCtx, cancel)
-		}
-	}
-	wg.Wait()
-	if writeErr != nil {
-		return writeErr
-	}
-	return scanErr
+	return nil
 }
 
 func main() {
+	if len(os.Args) != 2 || os.Args[1] == "" {
+		fmt.Fprintln(os.Stderr, "usage: kabiro-substrate-control <unix-socket-path>")
+		os.Exit(1)
+	}
 	parent, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := serve(parent, os.Stdin, os.Stdout); err != nil {
+	if err := serveUnix(parent, os.Args[1], os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

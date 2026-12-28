@@ -38,7 +38,6 @@ import {
   type SubstrateAssignmentChannel,
   type SubstrateAssignmentProcess,
   substrateProjectSource,
-  VERIFICATION_CHANNEL,
 } from "./substrate-template";
 
 type Database = ReturnType<typeof createDatabase>;
@@ -63,13 +62,6 @@ const AGENT_CHANNEL: SubstrateAssignmentChannel = {
   kind: "agent",
   target: "http://127.0.0.1:4096",
   healthPath: "/api/info",
-};
-// Go runtime-connector uses the empty "ide" channel marker to enable SSH, LSP, and terminal capabilities.
-const INTERACTIVE_CAPABILITY_CHANNEL: SubstrateAssignmentChannel = {
-  name: "ide",
-  kind: "ide",
-  target: "",
-  healthPath: "",
 };
 
 function parseActorAuthHeaders(
@@ -159,6 +151,7 @@ async function buildWorkloadIn(
   secret: string,
   row: ActorAssignmentRecord,
 ): Promise<{
+  interactive?: boolean;
   channels: SubstrateAssignmentChannel[];
   processes: SubstrateAssignmentProcess[];
   branch: string | undefined;
@@ -168,7 +161,8 @@ async function buildWorkloadIn(
     const contract = parseSpecSystemContract(spec.systemContract);
     const appSpec = contract ? buildDeclaredAppAssignment(contract, spec, row.id) : null;
     return {
-      channels: [INTERACTIVE_CAPABILITY_CHANNEL, ...(appSpec?.channels ?? []), AGENT_CHANNEL],
+      interactive: true,
+      channels: [...(appSpec?.channels ?? []), AGENT_CHANNEL],
       processes: [
         ...(appSpec?.processes ?? []),
         {
@@ -184,7 +178,7 @@ async function buildWorkloadIn(
     return {
       ...(contract
         ? buildDeclaredAppAssignment(contract, spec, row.id)
-        : { channels: VERIFICATION_CHANNEL, processes: [] }),
+        : { channels: [], processes: [] }),
       branch: undefined,
     };
   }
@@ -229,7 +223,7 @@ async function buildWorkloadIn(
   const releaseVersion =
     "version" in creds && typeof creds.version === "string" ? creds.version : undefined;
   return {
-    channels: VERIFICATION_CHANNEL,
+    channels: [],
     processes: [
       runtimeVerificationProcess({
         forgeURL,
@@ -295,7 +289,6 @@ async function resolveActorBootstrapIn(
   const baseAssignment = {
     version: 1 as const,
     runtimeAttemptId: row.id,
-    generation: 1, // Required >= 1 by Go runtime-connector Assignment.Validate()
     controlUrl: row.spec.connectorURL,
     environmentVersion: Number(environment.version ?? 0),
   };
@@ -328,6 +321,7 @@ async function resolveActorBootstrapIn(
       workspaceFolder: `${sourceMount}/project`,
       repositoryUrl: repositoryURL,
       revision: row.revision,
+      ...(workload.interactive ? { interactive: true } : {}),
       channels: workload.channels,
       processes: workload.processes.map((p) => {
         const env = p.env

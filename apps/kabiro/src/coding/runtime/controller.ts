@@ -449,14 +449,24 @@ export function createRuntimeController(
             : "Prepare workspace source before starting compute",
         );
       }
-      return requireAttempt(await startPersisted(ticketID, userID));
+      return requireAttempt(
+        await loadWorkspaceRow(
+          await runtime.startWorkspace({ projectID: row.projectID, userID, ticketID }),
+        ),
+      );
     },
     async startWorkspace(userID: string, input: { workspaceID?: string; projectID?: string }) {
       if (input.workspaceID) {
         const access = await workspaceWriteAuthorityIn(database.db, input.workspaceID, userID);
-        return access.changeID
-          ? startPersisted(access.changeID, userID)
-          : start(access.projectID, userID, input.workspaceID);
+        return loadWorkspaceRow(
+          await runtime.startWorkspace({
+            projectID: access.projectID,
+            userID,
+            ...(access.changeID
+              ? { ticketID: access.changeID }
+              : { selectedWorkspaceID: input.workspaceID }),
+          }),
+        );
       }
       const projectID = input.projectID ?? "";
       await projectDevelopmentAuthorityIn(database.db, userID, projectID);
@@ -467,7 +477,8 @@ export function createRuntimeController(
       return pause(workspaceID);
     },
     pause,
-    pauseUnlocked: (workspaceID: string) => runtime.suspendUnlocked(workspaceID),
+    pauseIfIdle: (workspaceID: string, check: () => Promise<boolean>) =>
+      runtime.suspendIf(workspaceID, check),
     async stop(workspaceID: string) {
       const [ws] = await database.db
         .select({ ticketID: workspace.ticketId })

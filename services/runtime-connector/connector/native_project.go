@@ -96,17 +96,6 @@ func decodeNativeProject(text string) (nativeProject, error) {
 	return raw, nil
 }
 
-func nativeProjectVariable(name string) bool {
-	if !procutil.ValidateEnvironmentName(name) || strings.HasPrefix(name, "ATE_") {
-		return false
-	}
-	switch strings.ToUpper(name) {
-	case "SSL_CERT_FILE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY":
-		return false
-	}
-	return true
-}
-
 func fetchRuntimeBootstrap(ctx context.Context, entry nativeProject, actorUID string, client *http.Client) (runtimeBootstrapResponse, error) {
 	origin, err := controlHTTPOrigin(entry.ControlURL)
 	if err != nil {
@@ -153,18 +142,6 @@ func fetchRuntimeBootstrap(ctx context.Context, entry nativeProject, actorUID st
 		case <-ctx.Done():
 			return runtimeBootstrapResponse{}, ctx.Err()
 		case <-time.After(delay):
-		}
-	}
-	expected := res.Environment.Version
-	if res.Assignment.EnvironmentVersion != nil {
-		expected = *res.Assignment.EnvironmentVersion
-	}
-	if res.Environment.Validate(expected) != nil {
-		return runtimeBootstrapResponse{}, errors.New("native Project environment is invalid")
-	}
-	for _, v := range res.Environment.Bundle.Variables {
-		if !v.Runtime || !nativeProjectVariable(v.Name) {
-			return runtimeBootstrapResponse{}, errors.New("native Project received non-runtime authority")
 		}
 	}
 	if entry.Container == "work" {

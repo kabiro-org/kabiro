@@ -107,7 +107,6 @@ test("connectSubstrateBrowser dispatches HTTP operations, streams recordings, an
       operationId: uuid(),
       action: "browser-call",
       runtimeAttemptId: attemptID,
-      generation: 1,
       data: "{}",
     });
     expect(res.data).toBe('{"ok":true}');
@@ -116,7 +115,6 @@ test("connectSubstrateBrowser dispatches HTTP operations, streams recordings, an
         operationId: uuid(),
         action: "browser-fail",
         runtimeAttemptId: attemptID,
-        generation: 1,
         data: "{}",
       }),
     ).rejects.toBeInstanceOf(RuntimeParentOperationError);
@@ -130,7 +128,6 @@ test("connectSubstrateBrowser dispatches HTTP operations, streams recordings, an
         operationId: uuid(),
         action: "browser-call",
         runtimeAttemptId: attemptID,
-        generation: 1,
         data: "{}",
       }),
     ).rejects.toThrow("ended");

@@ -95,21 +95,6 @@ func StartWorkspacePTY(cmd *exec.Cmd, workspace string, runtimeEnv, extraEnv map
 	return pty.StartWithSize(cmd, &size)
 }
 
-func (e RuntimeEnvironment) Validate(version uint64) error {
-	invalid := errors.New("Runtime environment configuration is invalid")
-	if e.Version != version || len(e.Bundle.Variables) > 256 {
-		return invalid
-	}
-	names := make(map[string]bool, len(e.Bundle.Variables))
-	for _, v := range e.Bundle.Variables {
-		if !ValidateEnvironmentName(v.Name) || names[v.Name] || len(v.Value) > 65536 || strings.ContainsRune(v.Value, 0) {
-			return invalid
-		}
-		names[v.Name] = true
-	}
-	return nil
-}
-
 func RetryRuntimeEnvironmentRead(err error) bool {
 	var (
 		untrusted x509.UnknownAuthorityError

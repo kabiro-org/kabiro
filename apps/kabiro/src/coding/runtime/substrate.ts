@@ -525,14 +525,18 @@ export function createSubstrateRuntime(deps: {
   };
   const allow = (
     row: Pick<WorkspaceActorRow, "id" | "atespace" | "actorName">,
-    uid: string,
+    actor: Pick<NativeActor, "metadata" | "status">,
     connectNow = false,
   ) => {
     const token = runtimeConnectorToken(secret, row.id);
-    hub.allow(row.id, hashConnectorToken(token), uid, {
+    const listenURL = actor.status.assignedNode?.startsWith("http://127.0.0.1:")
+      ? actor.status.assignedNode
+      : undefined;
+    hub.allow(row.id, hashConnectorToken(token), actor.metadata.uid, {
       token,
       atespace: row.atespace,
       actorName: row.actorName,
+      ...(listenURL ? { listenURL } : {}),
     });
     if (connectNow) hub.connect(row.id);
   };
@@ -690,7 +694,7 @@ export function createSubstrateRuntime(deps: {
   ) {
     const state = before.status.state;
     if (state === "ACTOR_STATE_RUNNING" || (state === "ACTOR_STATE_RESUMING" && !hasUser)) {
-      allow(row, before.metadata.uid, true);
+      allow(row, before, true);
       return before;
     }
     if (state === "ACTOR_STATE_CRASHED") await recordCrash(db, row, before);
@@ -707,7 +711,7 @@ export function createSubstrateRuntime(deps: {
         { state: "starting", failure: null, updatedAt: expression`now()` },
         ne(workspace.state, "stopped"),
       );
-    allow(row, before.metadata.uid);
+    allow(row, before);
     let res: NativeActor | null = null;
     try {
       res = await editor.resumeActor(refOf(row));
@@ -716,7 +720,9 @@ export function createSubstrateRuntime(deps: {
     }
     const observed = res ? await remember(db, row, res) : await observe(db, row);
     await recordCrash(db, row, observed);
-    if (observed.status.state !== "ACTOR_STATE_CRASHED") hub.connect(row.id);
+    if (observed.status.state !== "ACTOR_STATE_CRASHED") {
+      allow(row, observed, true);
+    }
     return observed;
   }
 
@@ -775,7 +781,7 @@ export function createSubstrateRuntime(deps: {
       actor.status.state === "ACTOR_STATE_RUNNING" &&
       (row.state === "starting" || row.state === "ready" || (row.kind !== "staging" && row.readyAt))
     )
-      allow(row, actor.metadata.uid, true);
+      allow(row, actor, true);
   }
 
   async function loadTemplateAndContract(
@@ -1259,8 +1265,12 @@ export function createSubstrateRuntime(deps: {
       }),
     suspend: (id: string) =>
       lockOwner(id, async (db) => suspendIn(db, await loadWorkspace(db, id))),
-    suspendUnlocked: (id: string) =>
-      loadWorkspace(database.db, id).then((r) => suspendIn(database.db, r)),
+    suspendIf: (id: string, check: () => Promise<boolean>) =>
+      lockOwner(id, async (db) => {
+        if (!(await check())) return false;
+        await suspendIn(db, await loadWorkspace(db, id));
+        return true;
+      }),
     stop: (id: string) =>
       lockOwner(id, async (db) => {
         const row = await selectWorkspace(db, id);

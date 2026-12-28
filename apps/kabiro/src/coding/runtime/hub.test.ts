@@ -58,16 +58,11 @@ test("RuntimeHub streams actor SSE events, proxies direct HTTP/operations, and t
   });
 
   try {
-    hub.allow(attemptID, hashConnectorToken(token), uid);
-    expect(
-      await hub.registerReady({ attemptID, token: "wrong", actorUID: uid }, hashConnectorToken),
-    ).toBe(false);
-    expect(
-      await hub.registerReady(
-        { attemptID, token, actorUID: uid, listenURL: `http://127.0.0.1:${actor.port}` },
-        hashConnectorToken,
-      ),
-    ).toBe(true);
+    hub.allow(attemptID, hashConnectorToken(token), uid, {
+      token,
+      listenURL: `http://127.0.0.1:${actor.port}`,
+    });
+    hub.connect(attemptID);
     await hub.waitForUpdate(attemptID, 2_000);
     for (let i = 0; i < 20 && !hub.ready(attemptID); i++) await Bun.sleep(10);
     expect(hub.ready(attemptID)).toBe(true);

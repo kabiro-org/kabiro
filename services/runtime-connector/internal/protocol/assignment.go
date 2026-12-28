@@ -17,9 +17,9 @@ const AssignmentVersion = 1
 var (
 	IdentityPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 	ChannelPattern  = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
-	EnvNamePattern  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
-	UUIDPattern     = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
-	serviceName     = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.svc$`)
+	EnvNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
+	UUIDPattern    = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+	serviceName    = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.svc$`)
 )
 
 func ValidRepositoryURL(value string) bool {
@@ -54,11 +54,11 @@ func PrivateHost(host string) bool {
 type Assignment struct {
 	Version            int               `json:"version"`
 	RuntimeAttemptID   string            `json:"runtimeAttemptId"`
-	Generation         uint64            `json:"generation"`
 	WorkspaceFolder    string            `json:"workspaceFolder"`
 	RepositoryURL      string            `json:"repositoryUrl"`
 	Revision           string            `json:"revision"`
 	ControlURL         string            `json:"controlUrl"`
+	Interactive        bool              `json:"interactive,omitempty"`
 	Channels           []Channel         `json:"channels"`
 	Processes          []Process         `json:"processes"`
 	EnvironmentVersion *uint64           `json:"environmentVersion,omitempty"`
@@ -90,21 +90,11 @@ type Process struct {
 func (p Process) ShouldAutoStart() bool { return p.AutoStart == nil || *p.AutoStart }
 
 func (a Assignment) Validate() error {
-	if a.Version != AssignmentVersion || a.RuntimeAttemptID == "" || a.Generation == 0 {
-		return errors.New("assignment version, attempt identity, or generation is invalid")
+	if a.Version != AssignmentVersion || a.RuntimeAttemptID == "" {
+		return errors.New("assignment version or attempt identity is invalid")
 	}
 	if !filepath.IsAbs(a.WorkspaceFolder) || filepath.Clean(a.WorkspaceFolder) != a.WorkspaceFolder {
 		return errors.New("workspace folder must be a clean absolute path")
-	}
-	if !ValidRepositoryURL(a.RepositoryURL) {
-		return errors.New("repository URL must use HTTPS, file, or a private Kabiro endpoint without credentials")
-	}
-	ctrl, err := url.Parse(a.ControlURL)
-	if err != nil || (ctrl.Scheme != "http" && ctrl.Scheme != "https") || ctrl.Host == "" || ctrl.User != nil || (ctrl.Scheme == "http" && !PrivateHost(ctrl.Hostname())) {
-		return errors.New("control URL is invalid or requires https")
-	}
-	if len(a.Channels) == 0 {
-		return errors.New("assignment must declare at least one channel")
 	}
 	seenCh := make(map[string]bool, len(a.Channels))
 	for _, ch := range a.Channels {
@@ -112,12 +102,10 @@ func (a Assignment) Validate() error {
 			return fmt.Errorf("channel %q is missing or duplicated", ch.Name)
 		}
 		seenCh[ch.Name] = true
-		if ch.Kind == "ide" {
-			if ch.Target != "" || ch.HealthPath != "" {
-				return errors.New("interactive capability cannot declare an editor target")
+		if ch.Target != "" {
+			if err := ValidateTarget(ch.Target); err != nil {
+				return fmt.Errorf("channel %q: %w", ch.Name, err)
 			}
-		} else if err := ValidateTarget(ch.Target); err != nil {
-			return fmt.Errorf("channel %q: %w", ch.Name, err)
 		}
 	}
 	seenProc := make(map[string]bool, len(a.Processes))
@@ -126,11 +114,6 @@ func (a Assignment) Validate() error {
 			return fmt.Errorf("process %q is invalid or duplicated", proc.Name)
 		}
 		seenProc[proc.Name] = true
-		for k, v := range proc.Env {
-			if !EnvNamePattern.MatchString(k) || strings.ContainsRune(v, 0) {
-				return fmt.Errorf("process %q has an invalid environment entry", proc.Name)
-			}
-		}
 	}
 	return nil
 }

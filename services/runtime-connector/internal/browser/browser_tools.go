@@ -28,7 +28,6 @@ type InspectionContext struct {
 	SessionID           string `json:"sessionId"`
 	TurnID              string `json:"turnId"`
 	AttemptID           string `json:"runtimeAttemptId"`
-	Generation          uint64 `json:"generation"`
 	App                 string `json:"app"`
 	HeadCommit          string `json:"headCommit"`
 	WorkingTreeModified bool   `json:"workingTreeModified"`
