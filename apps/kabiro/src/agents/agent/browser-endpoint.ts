@@ -25,7 +25,7 @@ import type { createCandidateReviewController } from "./candidate-review";
 import { truncateUtf8 } from "./message-projection";
 import type { createVerificationTools } from "./verification-tools";
 
-export function browserMcpResult(result: BuildBrowserResult): BuildBrowserResult {
+function browserMcpResult(result: BuildBrowserResult): BuildBrowserResult {
   if (result.isError || !result.structuredContent) return result;
   const text = [
     `Kabiro observation: ${JSON.stringify(result.structuredContent)}`,

@@ -2,8 +2,6 @@ import { type AgentMessage, agentMessageSchema, type TurnObservation } from "#do
 
 export { type AgentMessage, agentMessageSchema };
 
-export type ActivityEvent<T> = { type: "snapshot"; view: T } | { type: "heartbeat" };
-
 export type AgentTodoItem = {
   id: string;
   content: string;

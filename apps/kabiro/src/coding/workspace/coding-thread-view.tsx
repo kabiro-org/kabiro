@@ -168,8 +168,8 @@ export function CodingThreadView(props: {
     const msgs = messages();
     const last = msgs.at(-1);
     const activeTool =
-      last?.role === "assistant" &&
-      last.tools.some((tool) => tool.status === "running" || tool.status === "pending");
+      last?.role === "tool" &&
+      (last.activity?.status === "running" || last.activity?.status === "pending");
     return (msgs.length > 0 || Boolean(view()?.pendingForm)) &&
       props.coding.isWorking() &&
       !activeTool
@@ -303,7 +303,7 @@ export function CodingThreadView(props: {
                         <ChatMessageBubble
                           sender={cur().message.role}
                           text={cur().message.text}
-                          timestamp={cur().message.createdAt}
+                          timestamp={cur().message.at}
                           streaming={
                             props.coding.isWorking() &&
                             !isUser() &&

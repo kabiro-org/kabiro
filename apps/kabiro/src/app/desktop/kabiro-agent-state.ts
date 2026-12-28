@@ -153,7 +153,6 @@ export function createKabiroAgentState(deps: { core: DesktopCore; sessionUserID:
   const c = deps.core;
   const [agent, setAgent] = createSignal<AgentView>({ ...idleAgentView });
   const [observedAgentChangeID, setObservedAgentChangeID] = createSignal<string>();
-  const [agentActivityRevision, setAgentActivityRevision] = createSignal(0);
   const agentFollower = createAgentFollower();
   let [readAbort, lastSnapshot] = [new AbortController(), undefined as AgentSnapshot | undefined];
   const resetReadAbort = () => {
@@ -167,10 +166,7 @@ export function createKabiroAgentState(deps: { core: DesktopCore; sessionUserID:
     options?: { readSignal?: AbortSignal; historyRequested?: boolean },
   ) {
     if (options?.readSignal?.aborted) return;
-    if (!options?.readSignal) {
-      resetReadAbort();
-      setAgentActivityRevision((r) => r + 1);
-    }
+    if (!options?.readSignal) resetReadAbort();
     const hist = options?.historyRequested ?? true;
     const same = lastSnapshot?.changeID === changeID;
     const prev = lastSnapshot?.view;
@@ -287,7 +283,6 @@ export function createKabiroAgentState(deps: { core: DesktopCore; sessionUserID:
     setAgent,
     observedAgentChangeID,
     currentReadSignal: () => readAbort.signal,
-    agentActivityRevision,
     agentCommandScope: (
       kind: string,
       identity: string | null | undefined = c.assistantTicketID(),
@@ -296,7 +291,6 @@ export function createKabiroAgentState(deps: { core: DesktopCore; sessionUserID:
     publishAgentView,
     resetAgentView() {
       resetReadAbort();
-      setAgentActivityRevision((r) => r + 1);
       lastSnapshot = undefined;
       setObservedAgentChangeID(undefined);
       setAgent({ ...idleAgentView });

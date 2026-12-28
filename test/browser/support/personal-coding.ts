@@ -1,9 +1,7 @@
 import { expect, type Page } from "@playwright/test";
 import { notifyInvalidation, type ReadInvalidationScope } from "#db/invalidation";
-import type {
-  PersonalCodingMessage,
-  PersonalCodingView,
-} from "../../../apps/kabiro/src/coding/workspace/contracts";
+import type { AgentMessage } from "../../../apps/kabiro/src/agents/agent/contracts";
+import type { PersonalCodingView } from "../../../apps/kabiro/src/coding/workspace/contracts";
 import type { KabiroServices } from "../../../apps/kabiro/src/platform/rpc/server";
 import { mockKabiroRpc } from "../../fixtures/rpc";
 import { type createBrowserSession, unavailableWorkspaceMocks } from "./browser-seed";
@@ -37,10 +35,10 @@ export const readyAttempt = (ownerUserId: string, projectId: string, workspaceId
 
 export const msg = (
   id: string,
-  role: "user" | "assistant",
+  role: "user" | "assistant" | "tool",
   text: string,
-  tools: PersonalCodingMessage["tools"] = [],
-): PersonalCodingMessage => ({ id, role, text, tools });
+  activity?: AgentMessage["activity"],
+): AgentMessage => ({ id, role, text, at: 1, ...(activity ? { activity } : {}) });
 
 export const sessionItem = (id: string, title: string) => ({
   id,
@@ -116,7 +114,7 @@ export async function mountCodingStore(
   page: Page,
   workspaceID: string,
   initial: Partial<PersonalCodingView>,
-  reply: PersonalCodingMessage,
+  reply: AgentMessage | AgentMessage[],
   opts: {
     onView?: (view: PersonalCodingView, q?: QueryOpts) => void;
     onPrompt?: () => Partial<PersonalCodingView>;
@@ -162,7 +160,7 @@ export async function mountCodingStore(
           messages: [
             ...view.messages,
             msg(`msg-u-${prompts.length + 1}`, "user", input.text),
-            reply,
+            ...(Array.isArray(reply) ? reply : [reply]),
           ],
         };
         return structuredClone(view);

@@ -6,6 +6,7 @@ import { createDatabase } from "#db/client";
 import { notifyPersonalWorkspaceInvalidation } from "#db/invalidation";
 import { createForgejoClient } from "#forge/forge";
 import { createForgejoReleases } from "#forge/releases";
+import { createAttemptOpenCodeClient, createOpenCodeEvents } from "../../agents/agent/api";
 import { createBuildBrowserController } from "../../agents/agent/browser-controller";
 import { createBuildBrowserEndpoint } from "../../agents/agent/browser-endpoint";
 import { createCandidateReviewController } from "../../agents/agent/candidate-review";
@@ -256,12 +257,18 @@ async function createKabiroCore() {
   });
   const observeRecoveredRuntimes = await runtimeController.recover();
 
+  const openCodeEvents = createOpenCodeEvents((id) => createAttemptOpenCodeClient(runtimeHub, id));
   agentController = createAgentController(
     database,
     runtimeHub,
     runtimeController,
     buildBrowserController,
-    { settings: modelSettings, connections: modelConnections, allowedOrigins: modelAllowedOrigins },
+    {
+      settings: modelSettings,
+      connections: modelConnections,
+      allowedOrigins: modelAllowedOrigins,
+      events: openCodeEvents,
+    },
   );
   deliveryController = createDeliveryController(
     database,
@@ -478,7 +485,13 @@ async function createKabiroCore() {
     attachments: attachmentStore,
     workspaces: {
       sources: workspaceSources,
-      personalCoding: createPersonalCoding(database, runtimeHub, modelSettings, personalGit),
+      personalCoding: createPersonalCoding(
+        database,
+        runtimeHub,
+        modelSettings,
+        personalGit,
+        openCodeEvents,
+      ),
     },
     knowledge: knowledgeController,
   };
@@ -512,6 +525,7 @@ async function createKabiroCore() {
     idleCompute: createIdleCompute(database, runtimeHub, runtimeController),
     developerIDERuntime,
     observeRecoveredRuntimes,
+    openCodeEvents,
     demandRuntime: createRuntimeDemand(runtimeController, runtimeHub),
     agentController,
     monitoringWorker,

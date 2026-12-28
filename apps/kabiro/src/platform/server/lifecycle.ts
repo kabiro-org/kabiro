@@ -85,7 +85,9 @@ export function startKabiroLifecycle(app: KabiroApplication) {
         app.idleCompute.close(),
         app.readInvalidationHub.close(),
         app.services.workspaces.sources.close(),
+        app.services.workspaces.personalCoding.shutdown(),
         app.agentController.shutdown(),
+        app.openCodeEvents.shutdown(),
       ]);
       closePersistentSubstrateBridges();
     })();

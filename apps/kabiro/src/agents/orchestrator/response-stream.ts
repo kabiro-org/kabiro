@@ -3,7 +3,7 @@ import { createManagedEventStream } from "../../shared/event-stream";
 import type { ConversationStreamEvent, ConversationView } from "./contracts";
 import type { ProjectResponseObserver } from "./controller";
 
-export function createHeartbeatStream<T>(
+function createHeartbeatStream<T>(
   signal: AbortSignal,
   options: {
     heartbeatMs?: number;

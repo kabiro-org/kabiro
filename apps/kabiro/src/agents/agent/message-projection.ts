@@ -1,4 +1,3 @@
-import type { PersonalCodingMessage, PersonalCodingTool } from "../../coding/workspace/contracts";
 import {
   plainErrorMessage,
   plainFailureMessage,
@@ -375,158 +374,109 @@ function toTimelineTool(
   ];
 }
 
-function toGroupedTool(tool: CanonicalTool): PersonalCodingTool {
-  const out = capTrimmed(tool.contentText || tool.output);
-  const diff = capTrimmed(tool.diff);
-  const errStr = capTrimmed(asStr(tool.error) ?? asStr(asRecord(tool.error)?.["message"]), 1_000);
-  return {
-    name: tool.name,
-    status: tool.status,
-    ...(tool.filePath ? { title: tool.filePath, filePath: tool.filePath } : {}),
-    ...(out ? { output: out } : {}),
-    ...(diff ? { diff } : {}),
-    ...(errStr ? { error: errStr } : {}),
-  };
+type ProjectTimelineOptions = {
+  admittedInputs?: ReadonlyMap<string, string | null> | undefined;
+  checkoutDirectory?: string | undefined;
+  includeReasoning?: boolean | undefined;
+  stripUserPrefix?: ((raw: string) => string) | undefined;
+};
+
+function projectShellItem(item: RawOpenCodeMessage, created: number): AgentMessage[] {
+  const status: ActivityStatus =
+    item.status === "running"
+      ? "running"
+      : item.status === "exited" && item.exit === 0
+        ? "completed"
+        : "error";
+  const detail = item.output?.output?.trim();
+  return [
+    makeToolActivity(
+      item.id as string,
+      "shell",
+      status,
+      item.command as string,
+      created,
+      detail ? { text: bounded(detail, 4_000), truncated: detail.length > 4_000 } : null,
+    ),
+  ];
+}
+
+function projectUserItem(
+  item: RawOpenCodeMessage,
+  ex: NonNullable<ReturnType<typeof extractCanonical>>,
+  created: number,
+  options: ProjectTimelineOptions,
+): AgentMessage[] {
+  const raw = typeof item.text === "string" ? item.text : ex.textParts.join("\n").trim();
+  if (!raw && typeof item.text !== "string") return [];
+  const admitted =
+    options.admittedInputs?.get(item.id as string) ?? asStr(item.metadata?.["kabiroUserText"]);
+  if (admitted === null || (admitted === undefined && item.metadata?.["kabiroBootstrap"] === true))
+    return [];
+  const text = admitted ?? (options.stripUserPrefix ? options.stripUserPrefix(raw) : raw);
+  return text.trim()
+    ? [{ id: item.id as string, role: "user", text: bounded(text, 8_000), at: created }]
+    : [];
 }
 
 function projectTimelineItem(
   item: RawOpenCodeMessage,
-  admittedInputs?: ReadonlyMap<string, string | null>,
-  checkoutDirectory?: string,
+  options: ProjectTimelineOptions,
 ): AgentMessage[] {
   const created = item.time?.created;
   if (typeof item.id !== "string" || typeof created !== "number") return [];
-  if (item.type === "shell" && item.command) {
-    const status: ActivityStatus =
-      item.status === "running"
-        ? "running"
-        : item.status === "exited" && item.exit === 0
-          ? "completed"
-          : "error";
-    const detail = item.output?.output?.trim();
-    return [
-      makeToolActivity(
-        item.id,
-        "shell",
-        status,
-        item.command,
-        created,
-        detail ? { text: bounded(detail, 4_000), truncated: detail.length > 4_000 } : null,
-      ),
-    ];
-  }
+  if (item.type === "shell" && item.command) return projectShellItem(item, created);
   const ex = extractCanonical(item);
   if (!ex) return [];
-  if (ex.role === "user") {
-    if (typeof item.text !== "string") return [];
-    const admitted = admittedInputs?.get(item.id) ?? asStr(item.metadata?.["kabiroUserText"]);
-    if (
-      admitted === null ||
-      (admitted === undefined && item.metadata?.["kabiroBootstrap"] === true)
-    )
-      return [];
-    return [
-      { id: item.id, role: "user", text: bounded(admitted ?? item.text, 8_000), at: created },
-    ];
-  }
+  if (ex.role === "user") return projectUserItem(item, ex, created, options);
+  const out: AgentMessage[] = [];
+  const reasoning = options.includeReasoning
+    ? capTrimmed(ex.reasoningParts.join("\n\n"), 8_000)
+    : undefined;
+  if (reasoning)
+    out.push({ id: `${item.id}:reasoning`, role: "reasoning", text: reasoning, at: created });
   let [textOrd, toolOrd] = [0, 0];
-  return ex.blocks.flatMap<AgentMessage>((b) =>
-    b.type === "text"
-      ? b.text.trim()
-        ? [
-            {
-              id: `${item.id}:text:${textOrd++}`,
-              role: "assistant",
-              text: bounded(b.text, 8_000),
-              at: created,
-              ...(b.text.length > 8_000 && { truncated: true }),
-            },
-          ]
-        : []
-      : toTimelineTool(item.id, b.tool, toolOrd++, checkoutDirectory),
-  );
-}
-
-function projectGroupedItem(
-  item: RawOpenCodeMessage,
-  stripUserPrefix?: (raw: string) => string,
-): { msg: PersonalCodingMessage; tokens: number } | null {
-  const ex = extractCanonical(item);
-  if (!ex) return null;
-  const tools = ex.tools.map(toGroupedTool);
-  const raw = ex.textParts.join("\n").trim();
-  const reasoning = capTrimmed(ex.reasoningParts.join("\n\n"), 8_000);
-  const text =
-    ex.role === "user"
-      ? stripUserPrefix
-        ? stripUserPrefix(raw)
-        : raw
-      : raw || (ex.errorText ? `Error: ${ex.errorText}` : "");
-  if (!text && !tools.length && !reasoning) return null;
-  return {
-    msg: {
-      id: item.id,
-      role: ex.role,
-      text,
-      ...(reasoning ? { reasoning } : {}),
-      tools,
-      createdAt: item.time?.created ?? Date.now(),
-    },
-    tokens: ex.tokens,
-  };
+  for (const b of ex.blocks) {
+    if (b.type === "tool") {
+      out.push(...toTimelineTool(item.id, b.tool, toolOrd++, options.checkoutDirectory));
+    } else if (b.text.trim()) {
+      out.push({
+        id: `${item.id}:text:${textOrd++}`,
+        role: "assistant",
+        text: bounded(b.text, 8_000),
+        at: created,
+        ...(b.text.length > 8_000 && { truncated: true }),
+      });
+    }
+  }
+  if (!textOrd && ex.errorText)
+    out.push({
+      id: `${item.id}:error`,
+      role: "assistant",
+      text: `Error: ${ex.errorText}`,
+      at: created,
+    });
+  return out;
 }
 
 export function projectOpenCodeSession(
   page: unknown,
   options: {
-    format: "timeline";
+    format?: "timeline";
     limit?: number;
     admittedInputs?: ReadonlyMap<string, string | null> | undefined;
     checkoutDirectory?: string | undefined;
-  },
-): { messages: AgentMessage[]; contextTokens: number | null };
-export function projectOpenCodeSession(
-  page: unknown,
-  options: {
-    format: "grouped";
-    limit?: number;
+    includeReasoning?: boolean | undefined;
     stripUserPrefix?: ((raw: string) => string) | undefined;
-  },
-): { messages: PersonalCodingMessage[]; contextTokens: number | null };
-export function projectOpenCodeSession(
-  page: unknown,
-  options:
-    | {
-        format: "timeline";
-        limit?: number;
-        admittedInputs?: ReadonlyMap<string, string | null> | undefined;
-        checkoutDirectory?: string | undefined;
-      }
-    | {
-        format: "grouped";
-        limit?: number;
-        stripUserPrefix?: ((raw: string) => string) | undefined;
-      },
-): { messages: AgentMessage[] | PersonalCodingMessage[]; contextTokens: number | null } {
+  } = {},
+): { messages: AgentMessage[]; contextTokens: number | null } {
   const raw = readOpenCodePageMessages(page).filter((v): v is RawOpenCodeMessage =>
     Boolean(v && typeof v === "object"),
   );
-  if (options.format === "timeline") {
-    const items = raw.slice(0, options.limit ?? 100).reverse();
-    const tokens = items.map((m) => extractCanonical(m)?.tokens ?? 0);
-    return {
-      messages: items.flatMap((m) =>
-        projectTimelineItem(m, options.admittedInputs, options.checkoutDirectory),
-      ),
-      contextTokens: tokens.findLast((t) => t > 0) ?? null,
-    };
-  }
-  const parsed = raw
-    .map((m) => projectGroupedItem(m, options.stripUserPrefix))
-    .filter((m): m is { msg: PersonalCodingMessage; tokens: number } => Boolean(m))
-    .sort((a, b) => (a.msg.createdAt ?? 0) - (b.msg.createdAt ?? 0));
+  const items = raw.slice(0, options.limit ?? 100).reverse();
+  const tokens = items.map((m) => extractCanonical(m)?.tokens ?? 0);
   return {
-    messages: parsed.map((p) => p.msg).slice(-(options.limit ?? 50)),
-    contextTokens: parsed.findLast((p) => p.tokens > 0)?.tokens ?? null,
+    messages: items.flatMap((m) => projectTimelineItem(m, options)),
+    contextTokens: tokens.findLast((t) => t > 0) ?? null,
   };
 }

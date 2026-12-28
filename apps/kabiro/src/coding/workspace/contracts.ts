@@ -1,21 +1,4 @@
-export type PersonalCodingTool = {
-  name: string;
-  status: string;
-  title?: string;
-  filePath?: string;
-  output?: string;
-  diff?: string;
-  error?: string;
-};
-
-export type PersonalCodingMessage = {
-  id: string;
-  role: "user" | "assistant";
-  text: string;
-  reasoning?: string;
-  tools: PersonalCodingTool[];
-  createdAt?: number;
-};
+import type { AgentMessage } from "../../agents/agent/contracts";
 
 export type PersonalCodingSessionSummary = {
   id: string;
@@ -63,7 +46,7 @@ export type PersonalCodingView = {
   workspaceState: "ready" | "waking" | "stopped" | "failed";
   state: "idle" | "working" | "failed" | "unavailable";
   lastError: string | null;
-  messages: PersonalCodingMessage[];
+  messages: AgentMessage[];
   pendingForm: PersonalCodingPendingForm | null;
   dirtyFiles: PersonalCodingDirtyFile[];
   branch: string | null;

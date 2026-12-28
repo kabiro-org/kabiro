@@ -235,7 +235,7 @@ export function normalizeInterviewAnswer(question: InterviewQuestion, value: Int
 export const agentMessageSchema = z.object({
   id: z.string(),
   commandId: z.uuid().optional(),
-  role: z.enum(["user", "assistant", "tool"]),
+  role: z.enum(["user", "assistant", "tool", "reasoning"]),
   text: z.string(),
   at: z.number(),
   truncated: z.boolean().optional(),

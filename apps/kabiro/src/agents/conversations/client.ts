@@ -39,7 +39,7 @@ const raceAbort = <T>(promise: Promise<T>, signal: AbortSignal): Promise<T> =>
         );
       });
 
-export async function readEventStream<T, R = void>(options: {
+async function readEventStream<T, R = void>(options: {
   open: (signal: AbortSignal) => Promise<ReadableStream<T>>;
   signal?: AbortSignal | undefined;
   idleTimeoutMs?: number | undefined;
@@ -100,7 +100,7 @@ export async function readEventStream<T, R = void>(options: {
   }
 }
 
-export function observeReconnectingStream(
+function observeReconnectingStream(
   options: {
     signal: AbortSignal;
     reconnectDelayMs?: number | undefined;

@@ -250,14 +250,15 @@ describe("desktop state", () => {
     ).toBe(true);
     expect(
       buildPersonalThreadItems([
-        { id: "u1", role: "user", text: "Fix", createdAt: 1, tools: [] },
+        { id: "u1", role: "user", text: "Fix", at: 1 },
         {
-          id: "a1",
-          role: "assistant",
-          text: "Done",
-          createdAt: 2,
-          tools: [{ name: "edit", title: "Edit", status: "completed" }],
+          id: "a1:tool:0",
+          role: "tool",
+          text: "edit",
+          at: 2,
+          activity: { name: "edit", status: "completed", detail: "Edit" },
         },
+        { id: "a1", role: "assistant", text: "Done", at: 2 },
       ]).map((i) => i.kind),
     ).toEqual(["message", "activity-group", "message"]);
     expect(

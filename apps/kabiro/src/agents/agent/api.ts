@@ -6,6 +6,7 @@ export {
   createOpenCodeClient,
   createOpenCodeEvents,
   ensureOpenCodeSession as ensureNativeOpenCodeSession,
+  isMajorOpenCodeEvent,
   readOpenCodeWorkspace,
 } from "./opencode-adapter";
 export {

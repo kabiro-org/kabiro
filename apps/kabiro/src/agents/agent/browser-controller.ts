@@ -70,7 +70,7 @@ const workerResultSchema = z.strictObject({
   structuredContent: buildBrowserResultInput.shape.structuredContent,
 });
 
-export function classifyBrowserFailure(cause: unknown): string | null {
+function classifyBrowserFailure(cause: unknown): string | null {
   if (cause instanceof ComputeCapacityError || cause instanceof CommandError) return cause.message;
   if (cause instanceof SubstrateRPCError)
     return "Native Browser compute operation was not confirmed";

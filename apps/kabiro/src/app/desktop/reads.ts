@@ -1,6 +1,5 @@
 import { untrack } from "solid-js";
 import type { AgentView } from "../../agents/agent/contracts";
-import { observeAgentStream } from "../../agents/agent/observe-stream";
 import { observeConversationStream } from "../../agents/conversations/client";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
 import type { DeliveryView } from "../../coding/delivery/contracts";
@@ -171,22 +170,21 @@ export function createDesktopReads(deps: {
 
   const agentSummaryQuery = createSyncedRead<
     { view: AgentView; readSignal: AbortSignal },
-    { projectId: string; agentId: string }
+    { projectId: string; agentId: string; history: boolean }
   >(c.setSyncError, "desktop.errSharedUpdatesCouldNotLoad", {
     scope: () => {
-      const [projectId, agentId] = [
-        c.selectedProjectID(),
-        !c.windowState.agentOpen() ? presentation.selectedChange()?.id : undefined,
-      ];
-      return projectId && agentId ? { projectId, agentId } : undefined;
+      const projectId = c.selectedProjectID();
+      const history = c.windowState.agentOpen();
+      const agentId = history ? activeAgentChangeID() : presentation.selectedChange()?.id;
+      return projectId && agentId ? { projectId, agentId, history } : undefined;
     },
     readSource: ({ projectId }) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
-    fetch: async ({ agentId }, signal) => ({
+    fetch: async ({ agentId, history }, signal) => ({
       readSignal: agentState.currentReadSignal(),
-      view: await rpc.getAgentView({ changeId: agentId, history: false }, signal),
+      view: await rpc.getAgentView({ changeId: agentId, history }, signal),
     }),
-    onSuccess: ({ view, readSignal }, { agentId }) =>
-      agentState.publishAgentView(agentId, view, { readSignal, historyRequested: false }),
+    onSuccess: ({ view, readSignal }, { agentId, history }) =>
+      agentState.publishAgentView(agentId, view, { readSignal, historyRequested: history }),
   });
 
   async function refreshTicketDetail(ticketID = c.selectedTicketID()) {
@@ -207,36 +205,6 @@ export function createDesktopReads(deps: {
     if (!c.conversationQuery.loading()) await c.conversationQuery.reload();
     if (c.conversationQuery.error()) throw new Error(c.conversationQuery.error());
   }
-
-  createChangeEffect(
-    () => {
-      const changeID = activeAgentChangeID();
-      return c.windowState.agentOpen() && changeID
-        ? ([changeID, agentState.agentActivityRevision()] as const)
-        : undefined;
-    },
-    (target) => {
-      const changeID = target?.[0];
-      if (!changeID) return;
-      return observeVisibleStream((signal) => {
-        const readSignal = agentState.currentReadSignal();
-        return observeAgentStream(
-          {
-            signal: AbortSignal.any([signal, readSignal]),
-            snapshot: (view) =>
-              activeAgentChangeID() === changeID &&
-              c.windowState.agentOpen() &&
-              agentState.publishAgentView(changeID, view, { readSignal }),
-            disconnected: () =>
-              activeAgentChangeID() === changeID &&
-              !readSignal.aborted &&
-              agentState.setAgent((v) => ({ ...v, messagesAvailable: false })),
-          },
-          (s) => rpc.getAgentActivity(changeID, s),
-        );
-      });
-    },
-  );
 
   createChangeEffect(
     () => {

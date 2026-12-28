@@ -101,9 +101,9 @@ test(
         content,
       };
       await skills.library.save(save, author);
-      await expect(skills.library.inspect(libraryId, collaborator, project)).rejects.toThrow(
-        "not found",
-      );
+      expect(
+        (await skills.library.view(collaborator, project)).entries.some((e) => e.id === libraryId),
+      ).toBe(false);
       await expect(
         skills.library.save(
           { ...save, libraryId: uid(), scope: "project", projectId: project },
@@ -274,8 +274,9 @@ test(
           admin,
         );
         expect(
-          skillRevisionInput.parse(await skills.library.inspect(sysPlanLib, admin)).content
-            .instructions,
+          skillRevisionInput.parse(
+            (await skills.library.view(admin)).entries.find((e) => e.id === sysPlanLib)?.current,
+          ).content.instructions,
         ).toContain("Replacement content");
         await agent.message({
           projectId: secondProject,

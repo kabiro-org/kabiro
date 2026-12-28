@@ -137,7 +137,7 @@ export function ChangeAgentMessage(props: {
       when={props.message.activity}
       fallback={
         <ChatMessageBubble
-          sender={props.message.role}
+          sender={props.message.role === "reasoning" ? "assistant" : props.message.role}
           text={props.message.text}
           id={`coding-message-${props.message.id}`}
           copyScope={props.message.id}

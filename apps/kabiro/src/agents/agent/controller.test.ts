@@ -89,18 +89,16 @@ describe("agent turn classification, projection, path/error invariants & paginat
         ],
       },
       {
-        format: "grouped",
+        includeReasoning: true,
         stripUserPrefix: (raw) => raw.replace(/^Context files:[\s\S]*?\n\n/, ""),
       },
     );
-    expect([
-      grouped.contextTokens,
-      grouped.messages.map((m) => [m.id, m.text, m.tools.length]),
-    ]).toEqual([
+    expect([grouped.contextTokens, grouped.messages.map((m) => [m.id, m.role, m.text])]).toEqual([
       120,
       [
-        ["u1", "Fix it", 0],
-        ["a1", "Done", 1],
+        ["u1", "user", "Fix it"],
+        ["a1:text:0", "assistant", "Done"],
+        ["a1:tool:0", "tool", "Updated src/app.ts"],
       ],
     ]);
     expect(asst("prev", [{ type: "text", text: "a".repeat(8001) }])[0]).toMatchObject({

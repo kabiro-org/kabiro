@@ -38,6 +38,7 @@ import {
   createActivityWake,
   createAttemptOpenCodeClient,
   createOpenCodeEvents,
+  isMajorOpenCodeEvent,
   isOpenCodeObservationTransportError,
   observeOpenCodeWork,
   readOpenCodeInputMessages,
@@ -75,7 +76,6 @@ type TicketWorkspaceRow = NonNullable<Awaited<ReturnType<typeof readTicketWorksp
 type MonitorResult =
   { state: "succeeded" } | { state: "failed"; error: unknown } | { state: "stopped" };
 
-const isMajorEvent = (t: string) => !t.endsWith(".delta") && t !== "session.tool.progress";
 const COMMITTED_STATES = new Set(["verifying", "reviewing", "ready", "delivering", "delivered"]);
 
 async function readTicketWorkspace(database: Database, ticketID: string) {
@@ -248,13 +248,13 @@ export function createAgentController(
     settings?: ReturnType<typeof createModelSettingsController>;
     connections?: ReturnType<typeof createModelConnections>;
     allowedOrigins?: readonly string[];
+    events?: ReturnType<typeof createOpenCodeEvents>;
   },
 ) {
   const observation = new AbortController();
   const clientFor = (id: string) => createAttemptOpenCodeClient(hub, id);
-  const nativeEvents = createOpenCodeEvents(clientFor);
-  const listeners = new Map<string, Set<() => void>>();
-  const bindings = new Map<string, { attemptID: string; detach: () => void }>();
+  const ownsEvents = !models?.events;
+  const nativeEvents = models?.events ?? createOpenCodeEvents(clientFor);
   const background = new Set<Promise<void>>();
   const checkoutDirs = new Map<string, string>();
   const committedListeners = new Set<(changeID: string) => void>();
@@ -277,39 +277,7 @@ export function createAgentController(
   };
 
   const notifyActivity = (changeID?: string) => {
-    for (const set of changeID ? [listeners.get(changeID)] : listeners.values())
-      for (const fn of set ?? []) fn();
-  };
-  const unbind = (id: string) => {
-    bindings.get(id)?.detach();
-    bindings.delete(id);
-  };
-  const bindActivity = (changeID: string, attemptID?: string) => {
-    if (closed || !listeners.get(changeID)?.size || bindings.get(changeID)?.attemptID === attemptID)
-      return;
-    unbind(changeID);
-    if (!attemptID) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const raw = nativeEvents.subscribe(attemptID, (type) => {
-      if (isMajorEvent(type)) {
-        clearTimeout(timer);
-        timer = undefined;
-        notifyActivity(changeID);
-      } else if (!timer) {
-        timer = setTimeout(() => {
-          timer = undefined;
-          notifyActivity(changeID);
-        }, 350);
-        timer.unref?.();
-      }
-    });
-    bindings.set(changeID, {
-      attemptID,
-      detach: () => {
-        clearTimeout(timer);
-        raw();
-      },
-    });
+    if (changeID && !closed) void notifyChangeById(database.db, changeID).catch(() => {});
   };
   const trackBg = (work: Promise<void>, changeID?: string) => {
     background.add(work);
@@ -380,10 +348,6 @@ export function createAgentController(
       activeRuns.byChange(ticketID),
     ];
     const wsID = row?.workspaceID;
-    bindActivity(
-      ticketID,
-      wsID && row.sessionID && row.workspaceState === "ready" ? wsID : undefined,
-    );
     const liveInput = new Map<string, string | null>(
       live?.promptId && live.sessionId === row?.sessionID
         ? [[live.promptId, live.promptText ?? null]]
@@ -493,6 +457,32 @@ export function createAgentController(
     }
   }
 
+  const subscribeRunEvents = (
+    workspaceID: string,
+    ticketID: string | undefined,
+    wake: ReturnType<typeof createActivityWake>,
+  ) => {
+    let notifyTimer: ReturnType<typeof setTimeout> | undefined;
+    const detach = nativeEvents.subscribe(workspaceID, (type) => {
+      if (isMajorOpenCodeEvent(type)) {
+        clearTimeout(notifyTimer);
+        notifyTimer = undefined;
+        notifyActivity(ticketID);
+        wake.notify();
+      } else if (ticketID && !notifyTimer) {
+        notifyTimer = setTimeout(() => {
+          notifyTimer = undefined;
+          notifyActivity(ticketID);
+        }, 350);
+        notifyTimer.unref?.();
+      }
+    });
+    return () => {
+      clearTimeout(notifyTimer);
+      detach();
+    };
+  };
+
   async function observeRun(
     run: ActiveRun,
     intent: BuildIntent,
@@ -501,27 +491,22 @@ export function createAgentController(
     signal: AbortSignal,
   ): Promise<MonitorResult> {
     const wake = createActivityWake(signal);
-    const detach = nativeEvents.subscribe(workspaceID, (type) => {
-      if (isMajorEvent(type)) wake.notify();
-    });
+    const detach = subscribeRunEvents(workspaceID, run.changeId ?? undefined, wake);
     const state = { lastObservedAt: performance.now(), inactive: 0 };
     try {
       while (!closed && !signal.aborted && activeRuns.get(run.id) === run) {
         const rev = wake.revision();
         const ready = await checkWorkspaceReady(run, workspaceID, state.lastObservedAt);
-        if (ready === "stop") return { state: "stopped" };
-        if (ready === "wait") {
+        if (ready !== "ready") {
+          if (ready === "stop") return { state: "stopped" };
           await Bun.sleep(1_000);
           continue;
         }
         const next = await observeTick(run, intent, client, workspaceID, signal, state);
         if (next === "continue") continue;
         if (next !== "sleep") return next;
-        if (state.inactive) await Bun.sleep(1_000);
-        else {
-          await wake.wait(rev, 10_000);
-          if (!closed && !signal.aborted) await Bun.sleep(250);
-        }
+        await (state.inactive ? Bun.sleep(1_000) : wake.wait(rev, 10_000));
+        if (!state.inactive && !closed && !signal.aborted) await Bun.sleep(250);
       }
       return { state: "stopped" };
     } finally {
@@ -885,23 +870,9 @@ export function createAgentController(
       for (const id of pendingIntents.keys()) activeRuns.finish(id);
       pendingIntents.clear();
       observation.abort();
-      for (const id of [...bindings.keys()]) unbind(id);
-      await nativeEvents.shutdown();
+      if (ownsEvents) await nativeEvents.shutdown();
       while (background.size) await Promise.allSettled([...background]);
       await browser?.recover();
-    },
-    subscribeActivity(changeID: string, notify: () => void) {
-      if (closed) return () => {};
-      const set = listeners.get(changeID) ?? new Set<() => void>();
-      set.add(notify);
-      listeners.set(changeID, set);
-      return () => {
-        set.delete(notify);
-        if (!set.size) {
-          listeners.delete(changeID);
-          unbind(changeID);
-        }
-      };
     },
     runtimeActivityChanged: (changeID?: string) => notifyActivity(changeID),
     async recover() {

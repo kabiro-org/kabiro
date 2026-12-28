@@ -15,9 +15,11 @@ import {
   createAttemptOpenCodeClient,
   createOpenCodeEvents,
   ensureNativeOpenCodeSession,
+  isMajorOpenCodeEvent,
   projectOpenCodeSession,
   readOpenCodeWorkspace,
 } from "../../agents/agent/api";
+import type { AgentMessage } from "../../agents/agent/contracts";
 import {
   codingReasoningIn,
   type createModelSettingsController,
@@ -30,7 +32,6 @@ import type { RuntimeHub } from "../runtime/api";
 import type {
   PersonalCodingDirtyFile,
   PersonalCodingFormField,
-  PersonalCodingMessage,
   PersonalCodingPendingForm,
   PersonalCodingView,
 } from "./contracts";
@@ -218,8 +219,8 @@ async function readLiveSession(
       client.session.active(sig(3_000)).catch(() => null),
     ]);
     const { messages, contextTokens } = projectOpenCodeSession(listed, {
-      format: "grouped",
       limit: 50,
+      includeReasoning: true,
       stripUserPrefix: stripInjectedContext,
     });
     const state: SessionState =
@@ -239,7 +240,7 @@ async function readLiveSession(
   } catch {
     return {
       state: fallback,
-      messages: [] as PersonalCodingMessage[],
+      messages: [] as AgentMessage[],
       checkpoint: fallbackCp,
       contextTokens: null as number | null,
     };
@@ -441,7 +442,7 @@ const withOptimisticUserMessage = (
   ...extra,
   messages: view.messages.some((m) => m.id === id)
     ? view.messages
-    : [...view.messages, { id, role: "user", text, tools: [], createdAt: Date.now() }],
+    : [...view.messages, { id, role: "user", text, at: Date.now() }],
 });
 
 export async function pollWatchedSession(ctx: {
@@ -494,19 +495,19 @@ export async function pollWatchedSession(ctx: {
   }
 }
 
-const isMajorEvent = (type: string) => !type.endsWith(".delta") && type !== "session.tool.progress";
-
 export function createPersonalCoding(
   database: Database,
   hub: Pick<RuntimeHub, "connected" | "request" | "parentOperation">,
   modelSettings: ReturnType<typeof createModelSettingsController>,
   git: PersonalGit = createPersonalGit(database, hub),
+  sharedEvents?: ReturnType<typeof createOpenCodeEvents>,
 ) {
   const { db } = database;
   const sess = workspaceCodingSession;
   const usage = createRecordedOpenCodeUsage(database);
   const clientFor = (attemptID: string) => createAttemptOpenCodeClient(hub, attemptID);
-  const nativeEvents = createOpenCodeEvents(clientFor);
+  const ownsEvents = !sharedEvents;
+  const nativeEvents = sharedEvents ?? createOpenCodeEvents(clientFor);
   const watchers = new Map<string, AbortController>();
   const watcherTasks = new Set<Promise<void>>();
   let closed = false;
@@ -605,7 +606,7 @@ export function createPersonalCoding(
     const client = isReady(t, true) ? clientFor(t.attemptID) : null;
     const fallback = {
       state: active?.state ?? ("idle" as const),
-      messages: [] as PersonalCodingMessage[],
+      messages: [] as AgentMessage[],
       checkpoint: active?.lastCheckpointTree ?? null,
       contextTokens: null as number | null,
     };
@@ -672,7 +673,7 @@ export function createPersonalCoding(
     };
     const detach = nativeEvents.subscribe(t.attemptID, (type) => {
       if (type === "kabiro.disconnected") return;
-      const major = isMajorEvent(type);
+      const major = isMajorOpenCodeEvent(type);
       scheduleNotify(major);
       if (major) wake.notify();
     });
@@ -800,7 +801,7 @@ export function createPersonalCoding(
       closed = true;
       for (const abort of watchers.values()) abort.abort();
       watchers.clear();
-      await Promise.allSettled([nativeEvents.shutdown(), ...watcherTasks]);
+      await Promise.allSettled([...(ownsEvents ? [nativeEvents.shutdown()] : []), ...watcherTasks]);
     },
     view: async (userID: string, wsID: string, options?: ViewInput) =>
       buildView(await resolveWs(wsID, userID), options?.sessionId),

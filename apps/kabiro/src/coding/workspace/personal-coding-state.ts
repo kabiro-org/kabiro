@@ -7,14 +7,18 @@ import { rpc } from "../../platform/rpc/client";
 import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
 import { createSettingsAction } from "../../shared/settings-action";
-import type { PersonalCodingMessage, PersonalCodingTool, PersonalCodingView } from "./contracts";
+import type { PersonalCodingView } from "./contracts";
 
-const VALID_TOOL_STATUSES = new Set(["pending", "streaming", "running", "completed", "error"]);
 const BUSY_ACTIONS = ["sending", "replying", "undoing", "discarding", "shipping"] as const;
 type BusyAction = "idle" | (typeof BUSY_ACTIONS)[number];
 
 export type PersonalThreadItem =
-  | { kind: "message"; id: string; message: PersonalCodingMessage; grouped: boolean }
+  | {
+      kind: "message";
+      id: string;
+      message: AgentMessage & { role: "user" | "assistant" };
+      grouped: boolean;
+    }
   | { kind: "reasoning"; id: string; text: string }
   | { kind: "activity-group"; id: string; messages: AgentMessage[] };
 
@@ -26,37 +30,10 @@ export const isCodingModeShortcut = (
   e: Pick<KeyboardEvent, "key" | "shiftKey" | "altKey" | "ctrlKey" | "metaKey">,
 ): boolean => e.key === "Tab" && e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey;
 
-const toActivityMessage = (
-  msgId: string,
-  index: number,
-  createdAt: number | undefined,
-  tool: PersonalCodingTool,
-): AgentMessage => {
-  const detail = [tool.title, tool.error || tool.output || tool.diff].filter(Boolean).join("\n\n");
-  return {
-    id: `${msgId}:tool:${index}`,
-    role: "tool",
-    text: tool.name,
-    at: createdAt ?? 0,
-    activity: {
-      name: tool.name,
-      status: VALID_TOOL_STATUSES.has(tool.status)
-        ? (tool.status as NonNullable<AgentMessage["activity"]>["status"])
-        : "completed",
-      ...(detail ? { detail } : {}),
-      ...(tool.filePath
-        ? { navigation: { path: tool.filePath, ...(tool.diff ? { diff: tool.diff } : {}) } }
-        : {}),
-    },
-  };
-};
-
-export function buildPersonalThreadItems(
-  messages: readonly PersonalCodingMessage[],
-): PersonalThreadItem[] {
+export function buildPersonalThreadItems(messages: readonly AgentMessage[]): PersonalThreadItem[] {
   const items: PersonalThreadItem[] = [];
   let pendingTools: AgentMessage[] = [];
-  let lastRole: PersonalCodingMessage["role"] | undefined;
+  let lastRole: "user" | "assistant" | undefined;
   const flush = () => {
     if (!pendingTools[0]) return;
     items.push({
@@ -67,29 +44,25 @@ export function buildPersonalThreadItems(
     pendingTools = [];
   };
   for (const msg of messages) {
-    if (msg.role === "user") {
-      flush();
-      items.push({ kind: "message", id: msg.id, message: msg, grouped: lastRole === "user" });
-      lastRole = "user";
+    if (msg.role === "tool") {
+      pendingTools.push(msg);
       continue;
     }
-    if (msg.reasoning?.trim()) {
+    if (msg.role === "reasoning") {
       flush();
-      items.push({ kind: "reasoning", id: `${msg.id}:reasoning`, text: msg.reasoning });
+      if (msg.text.trim()) items.push({ kind: "reasoning", id: msg.id, text: msg.text });
+      continue;
     }
-    for (const [i, tool] of msg.tools.entries())
-      pendingTools.push(toActivityMessage(msg.id, i, msg.createdAt, tool));
-    if (msg.text.trim()) {
-      const hadTools = pendingTools.length > 0;
-      flush();
-      items.push({
-        kind: "message",
-        id: msg.id,
-        message: msg,
-        grouped: lastRole === "assistant" || hadTools,
-      });
-      lastRole = "assistant";
-    }
+    const hadTools = pendingTools.length > 0;
+    flush();
+    const role = msg.role;
+    items.push({
+      kind: "message",
+      id: msg.id,
+      message: { ...msg, role },
+      grouped: role === "user" ? lastRole === "user" : lastRole === "assistant" || hadTools,
+    });
+    lastRole = role;
   }
   flush();
   return items;
@@ -219,16 +192,12 @@ export function createPersonalCodingController(host: PersonalCodingHost, active:
     ui,
     patchUi,
     activeToolLabel: createMemo(() => {
-      const msgs = view()?.messages ?? [];
-      for (let i = msgs.length - 1; i >= 0; i -= 1) {
-        const msg = msgs[i];
-        if (msg?.role !== "assistant" || !msg.tools.length) continue;
-        const target =
-          msg.tools.findLast((tool) => tool.status === "running" || tool.status === "pending") ??
-          msg.tools.at(-1);
-        if (target) return target.title || target.name;
-      }
-      return undefined;
+      const tools = (view()?.messages ?? []).filter((m) => m.role === "tool" && m.activity);
+      const target =
+        tools.findLast(
+          (m) => m.activity?.status === "running" || m.activity?.status === "pending",
+        ) ?? tools.at(-1);
+      return target ? target.activity?.name || target.text : undefined;
     }),
     lastError: error,
     composerError: () => (view()?.state === "failed" ? "" : error()),

@@ -279,6 +279,9 @@ export async function connectOpenCodeBrowser(
     throw new Error("The native Kabiro browser tools did not connect before Build dispatch");
 }
 
+export const isMajorOpenCodeEvent = (type: string) =>
+  !type.endsWith(".delta") && type !== "session.tool.progress";
+
 export function createOpenCodeEvents(client: (attemptID: string) => OpenCodeClient) {
   let closed = false;
   const active = new Map<

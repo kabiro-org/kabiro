@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, eq, inArray, or } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { listVisibleLibraryChoicesIn, listVisibleSkillsIn } from "#db/library-item";
@@ -157,41 +157,6 @@ export function createSkillController(database: ReturnType<typeof createDatabase
             : undefined,
         });
         return { saved: true };
-      }),
-    inspect: (id: string, userId: string, projectId?: string) =>
-      database.db.transaction(async (db) => {
-        await libraryCapabilitiesIn(db, userId, projectId);
-        const active =
-          Boolean(projectId) &&
-          activeRuns
-            .all()
-            .some(
-              (r) =>
-                r.projectId === projectId && r.ticketId !== null && r.skillRevisionIds.includes(id),
-            );
-        const [row] = await db
-          .select(skillRevisionColumns)
-          .from(libraryItem)
-          .where(
-            and(
-              eq(libraryItem.kind, "skill"),
-              eq(libraryItem.id, id),
-              ...(active
-                ? []
-                : [
-                    or(
-                      eq(libraryItem.scope, "system"),
-                      eq(libraryItem.ownerId, userId),
-                      projectId ? eq(libraryItem.projectId, projectId) : undefined,
-                    ),
-                  ]),
-            ),
-          );
-        if (row) return parseSkillRevisionRow(row);
-        const starter = starterById.get(id);
-        if (starter)
-          return parseSkillRevisionRow({ id: starter.id, revision: 1, content: starter.content });
-        throw new CommandError("not-found", "Skill version not found");
       }),
   };
 

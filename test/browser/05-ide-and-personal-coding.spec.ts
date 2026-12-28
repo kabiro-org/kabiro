@@ -150,9 +150,12 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
       state: "idle",
       messages: [
         msg("msg-u1", "user", "Wire OpenTelemetry exporter in infra/index.ts"),
-        msg("msg-a1", "assistant", "Added OTLP exporter wiring to `infra/index.ts`.", [
-          { name: "edit", status: "completed", title: "Edit infra/index.ts" },
-        ]),
+        msg("msg-a1:tool:0", "tool", "edit", {
+          name: "edit",
+          status: "completed",
+          detail: "Edit infra/index.ts",
+        }),
+        msg("msg-a1", "assistant", "Added OTLP exporter wiring to `infra/index.ts`."),
       ],
       dirtyFiles: [
         { path: "infra/index.ts", status: "modified" },
@@ -161,9 +164,14 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
       branch: "main",
       canUndoLast: true,
     },
-    msg("msg-a2", "assistant", "Proposed a 5xx alert policy for api-gateway.", [
-      { name: "read", status: "completed", title: "Read infra/otel.ts" },
-    ]),
+    [
+      msg("msg-a2:tool:0", "tool", "read", {
+        name: "read",
+        status: "completed",
+        detail: "Read infra/otel.ts",
+      }),
+      msg("msg-a2", "assistant", "Proposed a 5xx alert policy for api-gateway."),
+    ],
     {
       onView: (_v, q) => {
         if (q?.sessionId === sessionID) panelViewCalls += 1;
