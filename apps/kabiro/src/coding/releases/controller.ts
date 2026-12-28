@@ -159,7 +159,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
     await notify(db, row.projectId);
   };
 
-  async function provisionPublishCredentials(row: ReleaseRow, repo: ForgeRepository) {
+  async function provisionPublishCredentials(row: ReleaseRow) {
     const owner = releasePackageOwner(row.projectId);
     const secretKey = `release-publish/${row.projectId}/${row.id}`;
     const existing = await secrets.read(secretKey);
@@ -170,21 +170,15 @@ export function createReleaseController(options: ReleaseControllerOptions) {
     const password = existing?.password ?? crypto.randomUUID() + crypto.randomUUID();
     try {
       await publication.ensureMachine(username, password);
-      await publication.packageGrant(owner, username, true);
-      const { sha1: token } = await publication.issueToken(
-        repo,
-        username,
-        password,
-        "publish",
-        row.id,
-      );
+      await publication.packageGrant(owner, username);
+      const { sha1: token } = await publication.issueToken(username, password, row.id);
       await secrets.create(secretKey, { username, password, token });
       await db.update(R).set({ publishUsername: username }).where(eq(R.id, row.id));
       return { username, token };
     } catch (cause) {
       if (!existing)
         await publication
-          .revokeMachine(repo, owner, username)
+          .revokeMachine(owner, username)
           .catch(reportFailure("Release credential rollback failed"));
       throw cause;
     }
@@ -192,12 +186,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
 
   async function cleanup(row: ReleaseRow) {
     if (row.publishUsername) {
-      const { repository } = await project(row.projectId);
-      await publication.revokeMachine(
-        repository,
-        releasePackageOwner(row.projectId),
-        row.publishUsername,
-      );
+      await publication.revokeMachine(releasePackageOwner(row.projectId), row.publishUsername);
     }
     await teardownEphemeralRunnerResources({
       stopRuntime:
@@ -509,9 +498,8 @@ export function createReleaseController(options: ReleaseControllerOptions) {
         await authorize(exec, row.createdBy, row.projectId);
         if (!["starting", "ready"].includes(row.actorState ?? ""))
           return new Response(null, { status: 403 });
-        const { repository } = await project(row.projectId);
         const owner = releasePackageOwner(row.projectId);
-        const { username, token } = await provisionPublishCredentials(row, repository);
+        const { username, token } = await provisionPublishCredentials(row);
         return Response.json(
           { username, token, packageOwner: owner },
           { headers: { "cache-control": "no-store" } },

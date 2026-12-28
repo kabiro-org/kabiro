@@ -31,12 +31,7 @@ const reasonMessages = {
     "The model provider is temporarily unavailable. Wait a minute, then retry. Your work is safe.",
   "provider-network":
     "Kabiro lost its connection to the model provider. Wait a minute, then retry. Your work is safe.",
-  "coding-allowance":
-    "The Coding allowance is used up. Your code is kept. Resume after the allowance resets or is raised.",
   "stale-request": "This request no longer matches what was saved. Reload and try again.",
-  "work-changed":
-    "The work changed while this was running. Check its current status, then try again.",
-  "namespace-collision": "Two connected tools have the same name. Disable one of them in Settings.",
   "database-state": databaseFailureMessage,
   unreachable: unreachableMessage,
 } as const;
@@ -73,7 +68,6 @@ const providerPatterns: Partial<Record<CommandErrorReason, RegExp>> = {
     /overloaded|service unavailable|internal server error|server_error|(?:^|\b(?:http|status|code|error)[\s:=]*)(?:500|502|503|504|529)\b/i,
   "provider-network":
     /econnreset|econnrefused|etimedout|enotfound|socket hang up|fetch failed|network error|request timed out|connection timed out/i,
-  "coding-allowance": /^Kabiro Coding allowance paused subsequent inference\./,
 };
 
 const plainRules: ReadonlyArray<readonly [RegExp, string]> = [
@@ -84,11 +78,6 @@ const plainRules: ReadonlyArray<readonly [RegExp, string]> = [
     /\b(identity|command)\b.*\b(reused|already used|different input|changed input|belongs to (another|different)|changed|invalid)\b|\baction key already\b|\b(changed input|different input|changed target|changed its original)\b|\bbelongs to (different|another) (input|work|document|request)\b/i,
     reasonMessages["stale-request"],
   ],
-  [
-    /\b(authority|ownership)\b.*\b(changed|expired|expiring|revoked)\b|\bno longer owns\b|\blost (execution )?ownership\b/i,
-    reasonMessages["work-changed"],
-  ],
-  [/namespace collision/i, reasonMessages["namespace-collision"]],
   [
     /^(Type|Reference|Syntax|Range)Error\b|\b(?:is not a function|is not iterable|is not defined|Cannot read propert(?:y|ies)|Cannot destructure property|(?:null|undefined) is not an object)\b/i,
     genericFailure,

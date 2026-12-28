@@ -8,9 +8,6 @@ import {
   segment,
 } from "./forge-http";
 
-const SCOPES = {
-  publish: "write:package",
-} as const;
 const RESTRICTED = {
   active: true,
   prohibit_login: false,
@@ -90,7 +87,7 @@ export function createForgejoReleases(
       await adminRes(`admin/users/${u}`, "PATCH", RESTRICTED);
       return acct.id;
     },
-    async packageGrant(owner: string, username: string, _write: boolean) {
+    async packageGrant(owner: string, username: string) {
       const org = `orgs/${segment(owner)}`;
       if ((await nullOnNotFound(() => adminRes(org))) === null)
         await adminRes("orgs", "POST", {
@@ -112,22 +109,16 @@ export function createForgejoReleases(
         }));
       await adminRes(`teams/${team.id}/members/${segment(username)}`, "PUT");
     },
-    issueToken: (
-      _repo: ForgeRepository,
-      username: string,
-      password: string,
-      scope: "publish",
-      name: string,
-    ) =>
+    issueToken: (username: string, password: string, name: string) =>
       http.json<{ id: number; sha1: string }>(`users/${segment(username)}/tokens`, {
         method: "POST",
         headers: { authorization: basic(username, password) },
         body: {
           name,
-          scopes: [SCOPES[scope]],
+          scopes: ["write:package"],
         },
       }),
-    async revokeMachine(_repo: ForgeRepository, owner: string, username: string) {
+    async revokeMachine(owner: string, username: string) {
       const [headers, u] = [auth(), segment(username)];
       await http.del(`orgs/${segment(owner)}/members/${u}`, { headers });
       await adminRes(`admin/users/${u}`, "PATCH", { active: false, prohibit_login: true });

@@ -32,8 +32,6 @@ const req = (name: string, actor = "one", ownOrigin = origin, method = "POST", d
 describe("RPC endpoint", () => {
   test("binds actor/origin, enforces auth/schema/unknown gates, streams NDJSON, and revalidates sessions", async () => {
     let handled = 0;
-    let actor: string | null = "one";
-    let assertSession: (() => Promise<void>) | undefined;
     const ep = createRpcEndpoint({
       origin,
       services,
@@ -54,10 +52,7 @@ describe("RPC endpoint", () => {
         conflict: procedure(noInput, () => {
           throw new CommandError("conflict", "Original command changed input");
         }),
-        probe: publicProcedure(noInput, (kabiro) => {
-          assertSession = kabiro.assertSession;
-          return { ok: true };
-        }),
+        probe: publicProcedure(noInput, () => ({ ok: true })),
         validateId: procedure(idInput, (_k, _a, id) => ({ id })),
         events: streamProcedure(noInput, async function* () {
           yield { seq: 1 };
@@ -108,25 +103,6 @@ describe("RPC endpoint", () => {
       .split("\n")
       .map((l) => JSON.parse(l));
     expect(lines).toEqual([{ d: { seq: 1 } }, { d: { seq: 2 } }]);
-
-    const sessEp = createRpcEndpoint({
-      origin,
-      services,
-      session: async () => (actor ? { user: { id: actor } } : null),
-      procedures: {
-        probe: procedure(noInput, (kabiro) => {
-          assertSession = kabiro.assertSession;
-          return { actor: kabiro.actorID };
-        }),
-      },
-    });
-    await sessEp(req("probe", "one"));
-    if (!assertSession) throw new Error("Missing assertSession");
-    await expect(assertSession()).resolves.toBeUndefined();
-    for (const next of ["two", null]) {
-      actor = next;
-      await expect(assertSession()).rejects.toMatchObject({ status: 403 });
-    }
   });
 
   test("client rpc decodes unary JSON, NDJSON streams, AbortSignal, and HTTP/wire errors end-to-end", async () => {

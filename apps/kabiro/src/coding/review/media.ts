@@ -130,10 +130,6 @@ export function createReviewMedia(
     stage,
     stageStream,
     complete,
-    async publish(id: string, data: Uint8Array, durationMs?: number) {
-      const proof = await stage(id, data);
-      await db.transaction((tx) => complete(proof, durationMs, tx));
-    },
     async still(
       ticketID: string,
       userID: string,

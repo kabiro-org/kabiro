@@ -149,7 +149,7 @@ test("mergeFastForward, releases, and PR files", async () => {
       return S(204);
     }) as unknown as typeof fetch,
   });
-  await releases.revokeMachine(repo, "o", "b");
+  await releases.revokeMachine("o", "b");
   expect(maxC).toBe(1);
 
   const big = `+${"a".repeat(70_000)}`;

@@ -97,7 +97,7 @@ test(
             } as unknown as Forge,
             publication: mockPub({
               issueToken: async () => ({ id: ++readTokens, sha1: `tok-${readTokens}` }),
-              revokeMachine: async (_r: unknown, _o: string, u: string) => void removed.push(u),
+              revokeMachine: async (_o: string, u: string) => void removed.push(u),
               ensureRelease: async () => {
                 if (!delivered) {
                   delivered = true;

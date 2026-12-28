@@ -72,6 +72,14 @@ const PROD_RULES: readonly Rule[] = [
   ],
   [/import\s*\{[^}]*\bflush\b[^}]*\}\s*from\s*["']solid-js["']/, "Solid flush() forbidden"],
   [
+    /from\s+["']solid-js\/(?:web|store|h|html|universal)["']/,
+    "Removed Solid 1.x subpath import forbidden (use solid-js or @solidjs/web)",
+  ],
+  [
+    /import\s*\{[^}]*\b(?:onMount|Suspense|ErrorBoundary|Index|mergeProps|splitProps)\b[^}]*\}\s*from\s*["']solid-js["']/,
+    "Removed Solid 1.x export forbidden (Solid 2.0: onSettled, Loading, Errored, Repeat/For)",
+  ],
+  [
     /import\s*\{[^}]*\bcreateReaction\b[^}]*\}\s*from\s*["']solid-js["']/,
     "use createChangeEffect instead of createReaction",
   ],

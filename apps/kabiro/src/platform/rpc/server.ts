@@ -18,7 +18,6 @@ export type KabiroRpcContext = KabiroServices & {
   sessionID: string;
   signal: AbortSignal;
   requireAuth(): void;
-  assertSession(): Promise<void>;
   readBootstrap(route?: BootstrapRouteContext): Promise<Bootstrap>;
 };
 
@@ -223,14 +222,6 @@ async function buildContext(deps: RpcDeps, request: Request): Promise<KabiroRpcC
     },
     signal: { enumerable: true, value: request.signal },
     requireAuth: { enumerable: true, value: requireAuth },
-    assertSession: {
-      enumerable: true,
-      value: async () => {
-        const current = await deps.session(request);
-        if (!session || !current || current.user.id !== session.user.id)
-          throw new CommandError("forbidden", "Session access ended");
-      },
-    },
   });
 }
 

@@ -33,8 +33,6 @@ const ORIGIN = "https://kabiro.example.com";
 
 describe("command-error & failure-log", () => {
   const reload = "This request no longer matches what was saved. Reload and try again.";
-  const changed =
-    "The work changed while this was running. Check its current status, then try again.";
   const dbMsg =
     "Kabiro could not confirm its saved state. Check the current status before starting another action.";
 
@@ -44,7 +42,6 @@ describe("command-error & failure-log", () => {
     ["Request failed with 502", genericFailure],
     ["Release command identity was already used", reload],
     ["This save command belongs to another document", reload],
-    ["Build authority changed before dispatch", changed],
     ["This Runtime Attempt is not connected.", "This workspace is not connected."],
     ["Name is already used in this Project.", "Name is already used in this Project."],
     ['Failed query: select "secret" from "t"\nparams: p', dbMsg],
@@ -67,11 +64,6 @@ describe("command-error & failure-log", () => {
     });
     expect([err.reason, err.cause]).toEqual(["provider-network", inner]);
     expect(plainFailureMessage("rate_limit_exceeded")).toContain("limiting requests");
-    expect(plainFailureMessage("Kabiro Coding allowance paused subsequent inference.")).toContain(
-      "allowance",
-    );
-    expect(plainErrorMessage("MCP tool namespace collision")).toContain("same name");
-
     const reasons: readonly CommandErrorReason[] = [
       "rate-limited",
       "provider-auth",
@@ -79,10 +71,7 @@ describe("command-error & failure-log", () => {
       "context-too-long",
       "provider-unavailable",
       "provider-network",
-      "coding-allowance",
       "stale-request",
-      "work-changed",
-      "namespace-collision",
       "database-state",
       "unreachable",
     ];

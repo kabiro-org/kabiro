@@ -1,4 +1,4 @@
-{{- $gitHosts := list "github.com" "gitlab.com" "codeberg.org" -}}
+{{- $gitHosts := list "github.com" "gitlab.com" "codeberg.org" "bitbucket.org" "dev.azure.com" -}}
 {{- range .Values.gitAllowedOrigins -}}
 {{- if not (regexMatch "^https://[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$" .) -}}
 {{- fail "gitAllowedOrigins must contain exact public HTTPS origins without paths, ports or credentials." -}}

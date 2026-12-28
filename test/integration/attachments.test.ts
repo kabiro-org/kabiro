@@ -315,7 +315,9 @@ test(
 
         const recID = uid();
         await sql`INSERT INTO kabiro.review_media(id,ticket_id,review_id,kind,commit_sha,state) VALUES(${recID},${f.ticketID},${reviewID},'recording',${commit},'intended')`;
-        await createReviewMedia(database, orig).publish(recID, enc("Retained video bytes"), 500);
+        const reviewMedia = createReviewMedia(database, orig);
+        const proof = await reviewMedia.stage(recID, enc("Retained video bytes"));
+        await database.db.transaction((tx) => reviewMedia.complete(proof, 500, tx));
       } finally {
         activeRuns.clearProject(f.projectID);
       }
