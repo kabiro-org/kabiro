@@ -11,13 +11,23 @@ const isTestOrGen = (f: string) =>
   /\.(?:test|spec)\.[cm]?tsx?$|(?:\.generated|routeTree\.gen)\.ts$/.test(f);
 const isBrowserApp = (f: string) =>
   !f.endsWith("/worker-state.ts") &&
-  /\.tsx$|^apps\/kabiro\/src\/(?:app\/(?:ui|desktop|navigation|realtime)|shared)\/|(?:-state|-client|\/client|\/voice-recorder)\.ts$/.test(
+  /\.tsx$|^apps\/kabiro\/src\/(?:app\/(?:ui|desktop|navigation|realtime)|planning\/editor|shared)\/|(?:-state|-client|\/client|\/voice-recorder|\/mention-text)\.ts$/.test(
     f,
   );
 const allowedPlaywright = new Set(["test/integration/starter-preview-auth.test.ts"]);
 const allowedIntervals = new Set([
   "apps/kabiro/src/app/ui/wait-elapsed.ts",
   "apps/kabiro/src/platform/server/invalidation-hub.ts",
+]);
+const allowedProcessRegistries = new Set([
+  "apps/kabiro/src/agents/active-runs.ts",
+  "apps/kabiro/src/coding/runtime/app-headers.ts",
+  "apps/kabiro/src/coding/runtime/git-http.ts",
+  "apps/kabiro/src/coding/runtime/substrate.ts",
+  "apps/kabiro/src/coding/runtime/substrate-control.ts",
+  "apps/kabiro/src/coding/runtime/substrate-template.ts",
+  "apps/kabiro/src/planning/attachments/store.ts",
+  "apps/kabiro/src/platform/secrets/openbao.ts",
 ]);
 const SKIP_OR_ONLY =
   /\b(?:(?:test|describe|it)\.(?:skip|fixme|only)|(?:xit|xtest|xdescribe|fit|ftest)\s*\()/;
@@ -136,7 +146,7 @@ function checkProductTS(prod: readonly Entry[], v: string[]) {
     apply(file, clean, PROD_RULES, v);
     if (/\bsetInterval\s*\(/.test(clean)) intervals.add(file);
     if (!file.startsWith("apps/kabiro/src/")) continue;
-    checkFileAst(file, source, isBrowserApp(file), v);
+    checkFileAst(file, source, isBrowserApp(file), v, allowedProcessRegistries.has(file));
     apply(file, clean, APP_RULES, v);
     if (/-api\.ts$/.test(file)) v.push(`*-api.ts sub-barrel forbidden: ${file}`);
     if (
@@ -164,6 +174,8 @@ function checkProductTS(prod: readonly Entry[], v: string[]) {
     if (!existsSync(resolve(root, f)) || !intervals.has(f)) v.push(`stale allowedIntervals: ${f}`);
   for (const f of MTLS_FILES)
     if (!existsSync(resolve(root, f))) v.push(`stale MTLS_FILES entry: ${f}`);
+  for (const f of allowedProcessRegistries)
+    if (!existsSync(resolve(root, f))) v.push(`stale allowedProcessRegistries entry: ${f}`);
 }
 
 async function checkI18nAndCSS(app: readonly Entry[], v: string[]) {

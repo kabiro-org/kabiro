@@ -113,12 +113,20 @@ const isRpcLit = (c: ts.Node) =>
     ts.isTemplateTail(c)) &&
   (c.text.includes("/_rpc/") || c.text === "/_rpc");
 
-export function checkFileAst(file: string, src: string, browser: boolean, v: string[]): void {
+export function checkFileAst(
+  file: string,
+  src: string,
+  browser: boolean,
+  v: string[],
+  allowProcessRegistry = false,
+): void {
   const isTsx = file.endsWith(".tsx");
   const isAppRpc = /^apps\/kabiro\/src\/platform\/rpc\/procedures(?:-[^/]+)?\.ts$/.test(file);
   const checkPoll = browser && /\b(?:while|for)\s*\(/.test(src) && /fetch|\brpc\./.test(src);
   const checkMut =
-    /^apps\/kabiro\/src\/.*\/(?:controller|worker)[^/]*\.ts$/.test(file) &&
+    !browser &&
+    !allowProcessRegistry &&
+    /^apps\/kabiro\/src\/.*\.ts$/.test(file) &&
     /new (?:Set|Map)/.test(src);
   if (
     !isTsx &&
@@ -293,5 +301,5 @@ export function checkFileAst(file: string, src: string, browser: boolean, v: str
   walk(sf, false);
 
   for (const [name, { kind, bad, node }] of muts)
-    if (bad) push(`module-level mutable ${kind} "${name}" forbidden in controller`, node);
+    if (bad) push(`module-level mutable ${kind} "${name}" forbidden in server module`, node);
 }
