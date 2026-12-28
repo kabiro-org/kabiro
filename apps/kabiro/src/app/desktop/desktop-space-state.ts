@@ -1,5 +1,5 @@
 import { type Accessor, createContext, createStore, useContext } from "solid-js";
-import type { EpicProposal, InterviewQuestion } from "#domain/conversation";
+import type { InterviewQuestion } from "#domain/conversation";
 import type { TicketDeliverySummary } from "../../coding/delivery/contracts";
 import type { RuntimeAttempt } from "../../coding/runtime/contracts";
 import { deriveWorkspaceID } from "../../coding/workspace/client";
@@ -16,15 +16,7 @@ import type { DesktopContext } from "./kabiro";
 import type { OpenTicketPill } from "./top-dock";
 
 export type WorkspaceView =
-  | "ticket-draft"
-  | "ticket"
-  | "epic-proposal"
-  | "system"
-  | "knowledge"
-  | "ide"
-  | "preview"
-  | "settings"
-  | "trash";
+  "ticket-draft" | "ticket" | "system" | "knowledge" | "ide" | "preview" | "settings" | "trash";
 export type DesktopSpaceKind = "board" | WorkspaceView;
 export type StageRegion = "board" | "document" | "ide" | "preview";
 export type DesktopProject = ProjectSummary;
@@ -48,15 +40,11 @@ export type PreviewPaneState = {
   readonly preparationFailure?: string | undefined;
 };
 type DraftPillEntry = { readonly id: string; readonly label: string };
-export type EphemeralDocumentView =
-  | { readonly view: "ticket-draft"; readonly id: string; readonly label: string }
-  | {
-      readonly view: "epic-proposal";
-      readonly id: string;
-      readonly label: string;
-      readonly proposalID: string;
-      readonly ticketID?: string | undefined;
-    };
+export type EphemeralDocumentView = {
+  readonly view: "ticket-draft";
+  readonly id: string;
+  readonly label: string;
+};
 export type ProjectPaneState = {
   readonly ide?: IDEPaneState | undefined;
   readonly preview?: PreviewPaneState | undefined;
@@ -123,7 +111,6 @@ export const createDesktopWorkspaceStore = () =>
     crossProjectReturn:
       | { readonly projectID: string; readonly projectName: string; readonly target: ChatTarget }
       | undefined;
-    epicProposals: Record<string, EpicProposal>;
     ideNavigation: ActivityNavigationRequest | undefined;
     pendingInterviewAnswer:
       | {
@@ -141,7 +128,6 @@ export const createDesktopWorkspaceStore = () =>
     islandMode: "idle",
     islandNotification: undefined,
     crossProjectReturn: undefined,
-    epicProposals: {},
     ideNavigation: undefined,
     pendingInterviewAnswer: undefined,
     syncError: "",
@@ -164,7 +150,6 @@ const STATIC_SPACE_LABELS = {
   knowledge: "common.wiki",
   ide: "desktop.ide",
   preview: "common.preview",
-  "epic-proposal": "desktop.epicProposal",
   settings: "common.settings",
   trash: "common.trash",
 } as const;

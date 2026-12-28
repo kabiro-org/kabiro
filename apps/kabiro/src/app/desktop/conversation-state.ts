@@ -91,7 +91,6 @@ export function createConversationState(input: {
   scopeKey: Accessor<string>;
   current: Accessor<ConversationView | undefined>;
   setCurrent: (value: ConversationView | undefined) => void;
-  onEntry(entry: ConversationView["entries"][number]): void;
 }) {
   const [liveByScope, setLiveByScope] = createSignal<Record<string, LiveTurnEntry>>({});
   const [provisionalUsers, setProvisionalUsers] = createSignal<
@@ -159,7 +158,6 @@ export function createConversationState(input: {
         }
         return changed ? next : prev;
       });
-    for (const entry of value.entries) input.onEntry(entry);
   };
 
   return {

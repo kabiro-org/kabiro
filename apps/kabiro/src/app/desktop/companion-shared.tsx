@@ -192,27 +192,7 @@ export const proposalTicketID = (
     ? entry.payload["ticketId"]
     : byID.get(entry.id)?.id;
 
-export function openProposalEntry(
-  s: DesktopShellContextValue,
-  entry: ConversationEntry,
-  options?: { closeDock?: boolean },
-) {
-  const epic = s.store.epicProposals[entry.id];
-  const rawEpic = asRecord(entry.payload["epicProposal"]);
-  const epicTitle =
-    epic?.epic.title ?? (typeof rawEpic?.["title"] === "string" ? rawEpic["title"].trim() : "");
-  if (epic || epicTitle) {
-    const ticketID = s.assistantTicketID();
-    s.nav.openEphemeral({
-      id: `epic-proposal:${entry.id}`,
-      view: "epic-proposal",
-      label: epicTitle,
-      proposalID: entry.id,
-      ...(ticketID ? { ticketID } : {}),
-    });
-    if (options?.closeDock) s.windowState.setAgentOpen(false);
-    return;
-  }
+export function openProposalEntry(s: DesktopShellContextValue, entry: ConversationEntry) {
   const existingID = s.assistantTicketID() ?? proposalTicketID(entry, s.board.ticketIndex().byID);
   if (existingID) return s.nav.selectTicket(existingID);
   const raw = asRecord(entry.payload["ticket"]);

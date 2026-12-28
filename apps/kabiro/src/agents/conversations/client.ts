@@ -1,7 +1,6 @@
 import {
   type ConversationStreamEvent,
   type ConversationView,
-  type EpicProposal,
   type InterviewQuestion,
   type ProjectAgentProgress,
   supersedesClarification,
@@ -367,22 +366,4 @@ export function interviewOptions(question: InterviewQuestion) {
     options: question.options.filter((o) => !customOptionIds.includes(o.id)),
     customOptionIds,
   };
-}
-
-export function epicProposalProblem(proposal: EpicProposal, fallback: string | undefined) {
-  if (!proposal.epic.title.trim()) return "Give the Epic a title.";
-  const idx = proposal.members.findIndex(
-    (m) =>
-      !m.title.trim() ||
-      !m.requirement.summary.trim() ||
-      !m.requirement.acceptanceCriteria.some((c) => c.trim()),
-  );
-  const m = proposal.members[idx];
-  if (!m) return fallback ?? "Review the proposed work.";
-  const part = !m.title.trim()
-    ? "a title"
-    : !m.requirement.summary.trim()
-      ? "an outcome"
-      : "at least one acceptance criterion";
-  return `Proposed Ticket ${idx + 1} needs ${part}.`;
 }

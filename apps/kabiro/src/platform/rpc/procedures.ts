@@ -2,7 +2,6 @@ import { z } from "zod";
 import { changeAgentPromptInput, changeAgentStartInput } from "#domain/agent-execution";
 import {
   attachmentInput,
-  confirmEpicProposalInput,
   conversationMessageInput,
   interviewAnswerCommandInput,
 } from "#domain/conversation";
@@ -78,7 +77,6 @@ import {
   procedure as p,
   publicProcedure,
   streamProcedure as stream,
-  twoIdsAndInput as twoIdsWith,
   schemaInput as v,
 } from "./server";
 
@@ -121,9 +119,6 @@ export const kabiroProcedures = {
   ),
   answerConversationQuestion: stream(idWith(interviewAnswerCommandInput), (k, a, d) =>
     k.conversations.streamAnswer(a, d.id, d.input, k.signal),
-  ),
-  confirmEpicProposal: p(twoIdsWith(confirmEpicProposalInput), (k, a, d) =>
-    k.conversations.confirmEpic(d.projectId, d.id, a, d.input),
   ),
   observeConversationTurn: stream(idWith(conversationObserveInput), (k, a, d) =>
     k.conversations.streamObserve(a, d.id, d.input, k.signal),

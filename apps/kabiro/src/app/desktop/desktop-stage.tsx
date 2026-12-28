@@ -23,21 +23,12 @@ import { ProjectBoard } from "./project-board";
 import { WindowHeader } from "./window-header";
 
 const AssistantPanel = definePanel(async () => (await import("./assistant-panel")).AssistantPanel);
-const EpicProposalPanel = definePanel(
-  async () =>
-    (await import("../../planning/tickets/epic-proposal-workspace")).EpicProposalWorkspace,
-);
 const TicketDraftPanel = definePanel(
   async () => (await import("../../planning/tickets/ticket-draft-workspace")).TicketDraftWorkspace,
 );
 
-const EPHEMERAL_VIEWS = new Set<DesktopSpaceKind>(["epic-proposal", "ticket-draft"]);
-const SELF_CHROME_VIEWS = new Set<DesktopSpaceKind>([
-  "system",
-  "knowledge",
-  "ticket-draft",
-  "epic-proposal",
-]);
+const EPHEMERAL_VIEWS = new Set<DesktopSpaceKind>(["ticket-draft"]);
+const SELF_CHROME_VIEWS = new Set<DesktopSpaceKind>(["system", "knowledge", "ticket-draft"]);
 const DOCUMENT_SPACE_ICONS: Partial<Record<DesktopSpaceKind, IconName>> = {
   ticket: "ticket",
   system: "system",
@@ -59,31 +50,6 @@ function DocumentWindowPanels() {
   };
   return (
     <Switch>
-      <Match
-        when={
-          active()?.view === "epic-proposal"
-            ? (active() as { proposalID: string }).proposalID
-            : undefined
-        }
-      >
-        {(proposalID) => (
-          <Show when={proposalID()} keyed>
-            {(id) => (
-              <Show when={s.store.epicProposals[id]}>
-                {(proposal) => (
-                  <EpicProposalPanel
-                    windowChrome={windowChrome()}
-                    initial={proposal()}
-                    storageKey={`epic-proposal:${s.bootstrap.session.user.id}:${id}`}
-                    pending={s.pending()}
-                    onConfirm={(value) => s.commands.ticket.confirmEpicWork(id, value)}
-                  />
-                )}
-              </Show>
-            )}
-          </Show>
-        )}
-      </Match>
       <Match when={s.windowState.desktopSpace() === "ticket-draft"}>
         <Show when={draftTabID()} keyed>
           {(tabID) => {

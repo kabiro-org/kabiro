@@ -18,7 +18,6 @@ const CONTENT_KEYS = [
   "customText",
   "ticket",
   "requirement",
-  "epicProposal",
   "accepted",
   "roundId",
   "roundIndex",
@@ -61,7 +60,6 @@ export function buildProjectModelContext(input: {
     ...[
       earlier.findLast((e) => e.kind === "question"),
       earlier.findLast((e) => e.payload["requirement"]),
-      earlier.findLast((e) => e.payload["epicProposal"]),
     ].flatMap((e) => (e ? [e.id] : [])),
   ]);
   const selected = earlier.filter((e) => core.has(e.id));

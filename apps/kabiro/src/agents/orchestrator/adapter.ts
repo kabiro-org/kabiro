@@ -57,7 +57,7 @@ const citations = z
   )
   .max(12)
   .default([]);
-const [answerOut, questionOut, roundOut, reqOut, epicOut] = projectAgentOutput.options;
+const [answerOut, questionOut, roundOut, reqOut] = projectAgentOutput.options;
 const interviewQ = z.discriminatedUnion("type", [
   interviewQuestionInput.options[0],
   interviewQuestionInput.options[1],
@@ -69,7 +69,6 @@ const providerSchemas = {
     cite(questionOut),
     cite(roundOut),
     cite(reqOut),
-    cite(epicOut),
   ]),
   interview: z.discriminatedUnion("kind", [
     questionOut.extend({ question: interviewQ, citations }),

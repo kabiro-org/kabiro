@@ -1,9 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import {
-  type ConversationStreamEvent,
-  type ConversationView,
-  epicProposalInput,
-} from "#domain/conversation";
+import type { ConversationStreamEvent, ConversationView } from "#domain/conversation";
 import { loadLocaleDictionary, setLocalePreference } from "../../app/i18n/client";
 import { CommandError } from "../../shared/command-error";
 import type { AgentMessage } from "../agent/contracts";
@@ -14,7 +10,6 @@ import {
   activityGroupSummary,
   activityStatus,
   conversationTimeline,
-  epicProposalProblem,
   groupConversationActivities,
   interviewOptions,
   observeConversationStream,
@@ -217,24 +212,6 @@ describe("conversation stream, timeline, activity grouping & diagnostics", () =>
     } finally {
       await setLocalePreference("en");
     }
-
-    const m = (key: string, patch: Record<string, unknown> = {}) => ({
-      key,
-      existingTicketId: null,
-      expectedVersion: null,
-      title: `Ticket ${key}`,
-      description: "",
-      requirement: { summary: "Outcome", acceptanceCriteria: ["V"], nonGoals: [] },
-      dependsOn: [],
-      ...patch,
-    });
-    const prop = (epicTitle: string, ...members: ReturnType<typeof m>[]) =>
-      ({ epic: { title: epicTitle, description: "" }, members }) as never;
-    expect([
-      epicProposalProblem(prop(" ", m("a"), m("b")), "x"),
-      epicProposalProblem(prop("Epic", m("a"), m("b", { title: "" })), "x"),
-      epicProposalInput.safeParse(prop("", m("a"), m("b"))).success,
-    ]).toEqual(["Give the Epic a title.", "Proposed Ticket 2 needs a title.", false]);
 
     const merged = interviewOptions({
       type: "single-select",

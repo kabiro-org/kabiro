@@ -1,6 +1,6 @@
 import { useMatches, useNavigate } from "@tanstack/solid-router";
 import { createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
-import { type ContextItem, epicProposalInput } from "#domain/conversation";
+import type { ContextItem } from "#domain/conversation";
 import { type BoardStage, ticketBoardStage, ticketBoardStatus } from "#domain/interface";
 import type { ProjectSetupFields, ProjectSetupView } from "#domain/project";
 import {
@@ -500,13 +500,6 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     scopeKey,
     current: conversationQuery.data,
     setCurrent: conversationQuery.mutate,
-    onEntry(entry) {
-      const parsed = epicProposalInput.safeParse(entry.payload["epicProposal"]);
-      if (parsed.success && !store.epicProposals[entry.id])
-        setStore((s) => {
-          s.epicProposals = { ...s.epicProposals, [entry.id]: parsed.data };
-        });
-    },
   });
 
   let nextComposerSeq = 0;

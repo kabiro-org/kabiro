@@ -6,7 +6,7 @@ import {
   interviewQuestionInput,
 } from "#domain/conversation";
 import { asRecord } from "#domain/schema-primitives";
-import { formatPlural, t } from "../../app/i18n/client";
+import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
@@ -385,44 +385,32 @@ function MultiSelectForm(props: {
 function parseProposal(props: CardProps) {
   if (props.entry.kind !== "requirement") return undefined;
   const body = props.entry.body.trim();
-  const ep = asRecord(props.entry.payload["epicProposal"]);
-  const epic = asRecord(ep?.["epic"]);
-  const epicTitle = trimStr(epic?.["title"]);
-  const desc = epicTitle
-    ? trimStr(epic?.["description"])
-    : trimStr(asRecord(props.entry.payload["requirement"])?.["summary"]);
-  const summary = epicTitle ? desc || body : desc || undefined;
+  const desc = trimStr(asRecord(props.entry.payload["requirement"])?.["summary"]);
+  const summary = desc || undefined;
   const showNote = Boolean(body && desc && body !== desc);
   const html = showNote || !summary ? markdownHTML(props.entry.body) : undefined;
-  const count = epicTitle && Array.isArray(ep?.["members"]) ? ep["members"].length : 0;
-  const ctaKey = ep
-    ? "common.chatReviewEpic"
-    : props.createdTicketId || props.entry.payload["ticketId"]
+  const ctaKey =
+    props.createdTicketId || props.entry.payload["ticketId"]
       ? "common.chatOpenSpec"
       : "common.chatReviewCreateTicket";
   return {
-    epic: Boolean(ep),
-    badge: t(ep ? "common.chatEpicProposal" : "common.chatSpecProposal"),
-    tag: count
-      ? `· ${formatPlural(count, { one: "common.ticketCountOne", other: "common.ticketCountOther" })}`
+    epic: false,
+    badge: t("common.chatSpecProposal"),
+    tag: undefined,
+    title: desc
+      ? trimStr(asRecord(props.entry.payload["ticket"])?.["title"]) ||
+        t("common.chatProposedSpecification")
       : undefined,
-    title:
-      epicTitle ||
-      (desc
-        ? trimStr(asRecord(props.entry.payload["ticket"])?.["title"]) ||
-          t("common.chatProposedSpecification")
-        : undefined),
     summary,
     noteHTML: showNote ? (html ?? "") : "",
     bodyHTML: !summary ? (html ?? "") : "",
-    cta:
-      ep || !props.requirementVisible
-        ? {
-            disabled: props.pending,
-            label: t(ctaKey),
-            onClick: () => props.onReviewRequirements(),
-          }
-        : undefined,
+    cta: !props.requirementVisible
+      ? {
+          disabled: props.pending,
+          label: t(ctaKey),
+          onClick: () => props.onReviewRequirements(),
+        }
+      : undefined,
   };
 }
 

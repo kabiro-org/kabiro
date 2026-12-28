@@ -1,4 +1,3 @@
-import type { EpicProposal } from "#domain/conversation";
 import type { DeliveryView } from "../../coding/delivery/contracts";
 import {
   type PersonalTicketDraft,
@@ -375,25 +374,6 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
         `autosave:${ticketID}`,
       );
       return res.ok ? res.value : undefined;
-    },
-    async confirmEpicWork(entryID: string, proposal: EpicProposal) {
-      const projectID = c.selectedProjectID();
-      if (!projectID) return false;
-      return (
-        await c.mutate(async () => {
-          const value = await rpc.confirmEpicProposal({
-            projectId: projectID,
-            id: entryID,
-            input: { proposal },
-          });
-          if (c.selectedProjectID() !== projectID) return;
-          c.planning.setSelectedEpicID(value.epicId);
-          c.windowState.setAgentOpen(false);
-          nav.closeEphemeral(`epic-proposal:${entryID}`, false);
-          if (value.ticketIds[0]) nav.selectTicket(value.ticketIds[0], false, false);
-          await c.planning.boardQuery.reload();
-        })
-      ).ok;
     },
     async createFollowUp() {
       const [current, pid] = [c.detail(), c.selectedProjectID()];

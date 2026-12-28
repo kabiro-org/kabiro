@@ -168,13 +168,6 @@ async function persistProjectOutput(
     });
 
   const vis = developerOnly ? { visibility: "developer" } : {};
-  if (output.kind === "epic")
-    return void (await append("requirement", output.message, {
-      epicProposal: output.proposal,
-      base: ticketBase,
-      ...vis,
-    }));
-
   if (output.kind === "round" || output.kind === "question") {
     const q = output.kind === "round" ? output.questions[0] : output.question;
     if (!q) throw new Error("An Interview Round needs a question");

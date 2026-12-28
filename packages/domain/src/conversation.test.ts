@@ -109,30 +109,6 @@ test("conversation messages, interviews, clarification, epics, and attachments",
   const cur = { id: "current", ordinal: 1001, kind: "question" };
   expect([CV.unansweredClarification([...entries, cur]), reads < 8000]).toEqual([cur, true]);
 
-  const prop: CV.EpicProposal = {
-    epic: { title: "Invoice workflow", description: "Manage" },
-    members: ["export", "download"].map((key) => ({
-      key,
-      title: key,
-      description: "",
-      existingTicketId: null,
-      expectedVersion: null,
-      requirement: { summary: key, acceptanceCriteria: ["Observable"], nonGoals: [] },
-      dependsOn: key === "download" ? ["export"] : [],
-    })),
-  };
-  expect(CV.epicProposalInput.parse(prop)).toEqual(prop);
-  const etid = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa";
-  for (const members of [
-    prop.members.map((m) => ({ ...m, key: "dup" })),
-    prop.members.map((m) => ({ ...m, dependsOn: [m.key] })),
-    prop.members.map((m) => ({ ...m, dependsOn: ["missing"] })),
-    prop.members.map((m) => ({ ...m, dependsOn: m.key === "export" ? ["download"] : ["export"] })),
-    prop.members.map((m) => ({ ...m, existingTicketId: etid })),
-    prop.members.map((m) => ({ ...m, existingTicketId: etid, expectedVersion: 1 })),
-  ])
-    expect(ok(CV.epicProposalInput, { ...prop, members })).toBe(false);
-
   expect(CV.attachmentLimits).toEqual({ fileBytes: 10_485_760, messageBytes: 20_971_520 });
   const aid = uid();
   const md = CV.attachmentMarkdown({

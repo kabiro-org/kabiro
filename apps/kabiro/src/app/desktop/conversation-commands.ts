@@ -196,7 +196,6 @@ export function createStandaloneConversation(p: {
     scopeKey,
     current: convQuery.data,
     setCurrent: convQuery.mutate,
-    onEntry: () => {},
   });
   const busy = () =>
     Boolean(convState.activeStreamTurnId()) || isActiveTurnState(convQuery.data()?.turn?.state);

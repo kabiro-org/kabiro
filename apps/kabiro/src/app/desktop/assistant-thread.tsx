@@ -281,9 +281,7 @@ export function AssistantThread(p: {
                           void s.commands.conversation.submitInterviewAnswer(entry().id, q, a);
                         }}
                         createdTicketId={proposalTicketID(entry(), s.board.ticketIndex().byID)}
-                        onReviewRequirements={() =>
-                          openProposalEntry(s, entry(), { closeDock: true })
-                        }
+                        onReviewRequirements={() => openProposalEntry(s, entry())}
                         onCitation={(c) => openCitation(s, c)}
                       />
                     );

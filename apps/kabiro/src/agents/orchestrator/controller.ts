@@ -36,7 +36,6 @@ import {
 } from "../models/api";
 import { createSkillController } from "../skills/api";
 import type { ConversationView } from "./contracts";
-import { createEpicConfirmation } from "./epic-confirmation";
 import { projectResponseStream } from "./response-stream";
 import { admittedProjectContext, admittedTicketContext } from "./ticket-context";
 import { executeProjectTurn } from "./turn-execution";
@@ -479,7 +478,6 @@ export function createProjectAgentController(
       })();
       return closing;
     },
-    confirmEpic: createEpicConfirmation(database),
     async get(
       projectID: string,
       ticketID: string | undefined,

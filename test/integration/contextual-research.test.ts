@@ -1,10 +1,8 @@
 import { expect, test } from "bun:test";
-import type { EpicProposal } from "#domain/conversation";
 import {
   buildKnowledgeContext,
   prepareBuildRun,
 } from "../../apps/kabiro/src/agents/agent/prepare-run";
-import { createEpicConfirmation } from "../../apps/kabiro/src/agents/orchestrator/epic-confirmation";
 import {
   projectResearchTools,
   readResearch,
@@ -13,7 +11,6 @@ import {
 import { createKnowledgeController } from "../../apps/kabiro/src/planning/knowledge/controller";
 import {
   seedKnowledgePage,
-  seedMember,
   seedTicketWorkspace,
   seedUser,
   sha,
@@ -31,12 +28,6 @@ test(
     withTestDb(async (db) => {
       const o = await seedTicketWorkspace(db);
       const sql = db.client;
-      const seedProposal = async (payload: Record<string, unknown>, ticketId: string | null) => {
-        const [convID, entryID] = [uid(), uid()];
-        await sql`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,created_by,mode) VALUES(${convID},${o.projectID},${ticketId},${o.userID},'plan')`;
-        await sql`INSERT INTO kabiro.conversation_entry(id,conversation_id,ordinal,kind,actor,mode,body,payload) VALUES(${entryID},${convID},1,'requirement','project-agent','plan','Review',${JSON.stringify(payload)}::text::jsonb)`;
-        return entryID;
-      };
 
       // 1. Indexed & fuzzy search, relations, offset paging, and outsider 404.
       const epic = uid();
@@ -132,83 +123,7 @@ test(
       allowed = false;
       await expect(search.run({ query: "Starter preview" })).rejects.toThrow("revoked");
 
-      // 3. Epic confirmation: atomic, idempotent, cycle-checked, and personal drafts stay private.
-      const [origin, reusable] = [uid(), uid()];
-      await sql`INSERT INTO kabiro.ticket(id,project_id,title,state,created_by) VALUES(${origin},${o.projectID},'Invoice workflow','ready',${o.userID}),(${reusable},${o.projectID},'Existing','ready',${o.userID})`;
-      const req = {
-        summary: "Export invoices",
-        acceptanceCriteria: ["Download CSV"],
-        nonGoals: [],
-      };
-      const proposal: EpicProposal = {
-        epic: { title: "Invoice workflow", description: "Manage invoicing" },
-        members: [
-          {
-            key: "reuse",
-            existingTicketId: reusable,
-            expectedVersion: 1,
-            title: "Existing",
-            description: "",
-            requirement: req,
-            dependsOn: [],
-          },
-          {
-            key: "export",
-            existingTicketId: null,
-            expectedVersion: null,
-            title: "Export",
-            description: "CSV",
-            requirement: req,
-            dependsOn: ["reuse"],
-          },
-        ],
-      };
-      const entryID = await seedProposal(
-        {
-          epicProposal: proposal,
-          base: { id: origin, version: 1 },
-        },
-        origin,
-      );
-      const confirm = createEpicConfirmation(db);
-      const input = { proposal };
-      await expect(
-        confirm(o.projectID, entryID, o.userID, {
-          proposal: {
-            ...proposal,
-            members: proposal.members.map((m) => ({
-              ...m,
-              dependsOn: [m.key === "reuse" ? "export" : "reuse"],
-            })),
-          },
-        }),
-      ).rejects.toThrow("cannot cycle");
-      const race = await Promise.allSettled([
-        confirm(o.projectID, entryID, o.userID, input),
-        confirm(o.projectID, entryID, o.userID, input),
-      ]);
-      expect(race.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
-      const otherID = await seedUser(sql, { name: "Peer", email: `${uid()}@test.local` });
-      await seedMember(sql, o.projectID, otherID, { role: "developer", updatedBy: o.userID });
-      const personalEntry = await seedProposal(
-        {
-          epicProposal: {
-            ...proposal,
-            members: proposal.members.map((m) => ({
-              ...m,
-              existingTicketId: null,
-              expectedVersion: null,
-              dependsOn: [],
-            })),
-          },
-        },
-        null,
-      );
-      await expect(
-        confirm(o.projectID, personalEntry, otherID, { proposal }),
-      ).rejects.toMatchObject({ code: "not-found" });
-
-      // 4. Code reads cache blobs, block secrets, and enforce developer role.
+      // 3. Code reads cache blobs, block secrets, and enforce developer role.
       let [inventories, reads] = [0, 0];
       await sql`UPDATE kabiro.project SET repository_url='https://forge.test/kabiro/owned-code.git' WHERE id=${o.projectID}`;
       const ctrl = await withEnv(

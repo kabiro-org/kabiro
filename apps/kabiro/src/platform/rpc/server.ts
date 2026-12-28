@@ -85,8 +85,6 @@ export const idInput: RpcValidator<string, string> = (input) => uuidSchema.parse
 const twoIdsInput = schemaInput(z.strictObject({ projectId: uuidSchema, id: uuidSchema }));
 export const idAndInput = <T extends z.ZodType>(schema: T) =>
   schemaInput(z.strictObject({ id: uuidSchema, input: schema }));
-export const twoIdsAndInput = <T extends z.ZodType>(schema: T) =>
-  schemaInput(z.strictObject({ projectId: uuidSchema, id: uuidSchema, input: schema }));
 
 export function procedure<TIn, TOut, TRes>(
   validate: RpcValidator<TIn, TOut>,

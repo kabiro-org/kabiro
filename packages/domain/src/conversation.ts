@@ -46,57 +46,6 @@ export const contextItemInput = z.strictObject({
 });
 export type ContextItem = z.infer<typeof contextItemInput>;
 
-const memberKey = z.string().regex(/^[a-z][a-z0-9-]{0,39}$/);
-const workText = z.strictObject({
-  title: trimmed(200),
-  description: z.string().max(10000).default(""),
-});
-
-export const epicProposalInput = z
-  .strictObject({
-    epic: workText,
-    members: z
-      .array(
-        z.strictObject({
-          key: memberKey,
-          existingTicketId: z.uuid().nullable().default(null),
-          expectedVersion: posInt.nullable().default(null),
-          ...workText.shape,
-          requirement: requirementContentInput,
-          dependsOn: z.array(memberKey).max(12).default([]),
-        }),
-      )
-      .min(2)
-      .max(12),
-  })
-  .superRefine((proposal, ctx) => {
-    const issue = (message: string) => ctx.addIssue({ code: "custom", message });
-    const members = new Map(proposal.members.map((m) => [m.key, m]));
-    if (members.size !== proposal.members.length) issue("Member keys must be unique");
-    const reused = new Set<string>();
-    for (const m of proposal.members) {
-      if (Boolean(m.existingTicketId) !== Boolean(m.expectedVersion))
-        issue("Reused Tickets require their observed version");
-      if (m.existingTicketId) {
-        if (reused.has(m.existingTicketId)) issue("Reuse each Ticket once");
-        reused.add(m.existingTicketId);
-      }
-      const visited = new Set<string>();
-      const walk = (k: string): boolean => {
-        if (k === m.key) return true;
-        if (visited.has(k)) return false;
-        visited.add(k);
-        return members.get(k)?.dependsOn.some(walk) ?? false;
-      };
-      if (m.dependsOn.some((k) => !members.has(k) || walk(k)))
-        issue("Dependencies must name members and cannot cycle");
-    }
-  });
-export type EpicProposal = z.infer<typeof epicProposalInput>;
-export const confirmEpicProposalInput = z.strictObject({
-  proposal: epicProposalInput,
-});
-
 const planningIntentInput = z.enum(["requirements-interview", "technical-planning"]);
 export type PlanningIntent = z.infer<typeof planningIntentInput>;
 export type ConversationMode = "plan" | "build";
@@ -199,7 +148,6 @@ export const projectAgentOutput = z.discriminatedUnion("kind", [
     ticket: z.strictObject({ title: trimmed(200), description: trimmedOpt(10_000).default("") }),
     requirement: requirementContentInput,
   }),
-  outputVariant("epic", { message: trimmed(2_000), proposal: epicProposalInput }),
 ]);
 export type ProjectAgentOutput = z.infer<typeof projectAgentOutput>;
 

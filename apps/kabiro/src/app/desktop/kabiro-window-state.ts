@@ -347,8 +347,6 @@ export function createKabiroNavigation(deps: {
       deps.abortInboxNav();
       c.panes.openEphemeral(view);
       c.windowState.showStage();
-      if (view.view === "epic-proposal" && !c.store.epicProposals[view.proposalID])
-        void deps.refreshConversation();
     },
     closeEphemeral,
     closeDocument() {

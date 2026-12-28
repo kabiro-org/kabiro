@@ -37,7 +37,6 @@ import {
   writeStoredDesktopState,
 } from "./kabiro-window-state";
 
-const noop = () => {};
 const withRoot = <T>(fn: () => T): T =>
   createRoot((dispose) => {
     try {
@@ -60,7 +59,6 @@ describe("desktop state", () => {
         scopeKey,
         current: view,
         setCurrent: setView,
-        onEntry: noop,
       });
       const projView = makeConv();
       state.publish(projView);
