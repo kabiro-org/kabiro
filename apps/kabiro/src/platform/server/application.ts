@@ -385,7 +385,7 @@ async function createKabiroCore() {
       const [changes, attempts, previewList] = await Promise.all([
         deliveryController.listLifecycle(projectID),
         runtimeController.list(projectID, userID),
-        previews(projectID, userID),
+        previews(projectID, userID).catch(() => []),
       ]);
       return { changes, attempts, previews: previewList };
     },
