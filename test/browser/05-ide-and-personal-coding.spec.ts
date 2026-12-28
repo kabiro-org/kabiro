@@ -183,7 +183,7 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
             "@@ -1,2 +1,4 @@\n+export const otelEnabled = true;\n+export const serviceName = 'api';";
           return expectReturn(id, workspaceID, { path, diff });
         },
-        undoLast: async (_a: string, id: string) => {
+        revertToMessage: async (_a: string, id: string) => {
           undoCalls += 1;
           store.set({
             dirtyFiles: [{ path: "infra/index.ts", status: "modified" }],

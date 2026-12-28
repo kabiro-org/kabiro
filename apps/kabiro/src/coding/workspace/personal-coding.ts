@@ -27,6 +27,7 @@ import {
 import { resolveAuthorizedWorkspaceIn } from "../../platform/access/workspace";
 import { createRecordedOpenCodeUsage } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
+import { createLiveTTLCache } from "../../shared/singleflight";
 import type { RuntimeHub } from "../runtime/api";
 import type {
   PersonalCodingDirtyFile,
@@ -72,7 +73,7 @@ export const personalCodingPromptInput = z.strictObject({
 });
 export const personalCodingRevertInput = z.strictObject({
   sessionId: z.uuid().optional(),
-  messageId: z.string().min(1).max(200),
+  messageId: z.string().min(1).max(200).optional(),
 });
 export const personalCodingRenameInput = z.strictObject({
   sessionId: z.uuid(),
@@ -85,10 +86,9 @@ export const personalCodingShipInput = z.strictObject({
 });
 export const personalCodingFormReplyInput = z.object({
   ...formBase,
-  answer: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])),
-});
-export const personalCodingFormCancelInput = z.object({
-  ...formBase,
+  answer: z
+    .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())]))
+    .optional(),
   message: z.string().max(400).optional(),
 });
 
@@ -100,7 +100,6 @@ type GitStatus = NonNullable<Awaited<ReturnType<typeof readGitStatus>>>;
 type SessionState = "idle" | "working" | "failed";
 type ViewInput = z.output<typeof personalCodingViewInput>;
 type FormReplyInput = z.output<typeof personalCodingFormReplyInput>;
-type FormCancelInput = z.output<typeof personalCodingFormCancelInput>;
 
 export type ShippedWorkspaceRecord = {
   projectID: string;
@@ -551,61 +550,29 @@ export function createPersonalCoding(
     return { modelId, modelConnection };
   };
 
-  const liveSessionCache = new Map<
-    string,
-    { at: number; promise: ReturnType<typeof readLiveSession> }
-  >();
-  const gitStatusCache = new Map<
-    string,
-    { at: number; promise: ReturnType<typeof readGitStatus> }
-  >();
+  const liveSessionCache = createLiveTTLCache<Awaited<ReturnType<typeof readLiveSession>>>();
+  const gitStatusCache = createLiveTTLCache<Awaited<ReturnType<typeof readGitStatus>>>();
   const cachedLiveSession = (
     workspaceID: string,
     client: ReturnType<typeof clientFor>,
     active: NonNullable<ReturnType<typeof pick<Awaited<ReturnType<typeof loadSessions>>[number]>>>,
-  ) => {
-    const key = `${workspaceID}:${active.opencodeSessionId}`;
-    const hit = liveSessionCache.get(key);
-    const now = Date.now();
-    if (hit && now - hit.at < 500) return hit.promise;
-    const promise = readLiveSession(client, active)
-      .then((res) => {
-        if (!res.messages.length && active.state === "working") {
-          if (liveSessionCache.get(key)?.promise === promise) liveSessionCache.delete(key);
-        }
-        return res;
-      })
-      .catch((cause) => {
-        if (liveSessionCache.get(key)?.promise === promise) liveSessionCache.delete(key);
-        throw cause;
-      });
-    if (liveSessionCache.size >= 128) liveSessionCache.clear();
-    liveSessionCache.set(key, { at: now, promise });
-    return promise;
-  };
-  const cachedGitStatus = (workspaceID: string, userID: string, watching: boolean) => {
-    const hit = gitStatusCache.get(workspaceID);
-    const now = Date.now();
-    if (hit && now - hit.at < (watching ? 2_500 : 800)) return hit.promise;
-    const promise = readGitStatus(git, workspaceID, userID)
-      .then((res) => {
-        if (res === null && gitStatusCache.get(workspaceID)?.promise === promise)
-          gitStatusCache.delete(workspaceID);
-        return res;
-      })
-      .catch((cause) => {
-        if (gitStatusCache.get(workspaceID)?.promise === promise)
-          gitStatusCache.delete(workspaceID);
-        throw cause;
-      });
-    if (gitStatusCache.size >= 128) gitStatusCache.clear();
-    gitStatusCache.set(workspaceID, { at: now, promise });
-    return promise;
-  };
+  ) =>
+    liveSessionCache.get(
+      `${workspaceID}:${active.opencodeSessionId}`,
+      500,
+      () => readLiveSession(client, active),
+      (res) => !res.messages.length && active.state === "working",
+    );
+  const cachedGitStatus = (workspaceID: string, userID: string, watching: boolean) =>
+    gitStatusCache.get(
+      workspaceID,
+      watching ? 2_500 : 800,
+      () => readGitStatus(git, workspaceID, userID),
+      (res) => res === null,
+    );
   const invalidateWorkspaceCaches = (workspaceID: string, includeGit = true) => {
-    for (const k of liveSessionCache.keys())
-      if (k.startsWith(`${workspaceID}:`)) liveSessionCache.delete(k);
-    if (includeGit) gitStatusCache.delete(workspaceID);
+    liveSessionCache.deletePrefix(`${workspaceID}:`);
+    if (includeGit) gitStatusCache.deletePrefix(workspaceID);
   };
 
   async function buildView(t: Target, sessionId?: string): Promise<PersonalCodingView> {
@@ -767,18 +734,19 @@ export function createPersonalCoding(
     return notifyAndRead(t, session.id, true);
   }
 
-  async function submitForm(userID: string, wsID: string, input: FormReplyInput | FormCancelInput) {
+  async function submitForm(userID: string, wsID: string, input: FormReplyInput) {
     const t = await requireReady(
       wsID,
       userID,
-      `Workspace must be awake to ${"answer" in input ? "answer" : "dismiss"} this question.`,
+      `Workspace must be awake to ${input.answer !== undefined ? "answer" : "dismiss"} this question.`,
       true,
     );
     const session = pick(await loadSessions(wsID), input.sessionId, true);
     if (!session) throw new CommandError("not-found", "Coding session not found.");
     const form = clientFor(t.attemptID).session.form;
     const base = { sessionID: session.opencodeSessionId, formID: input.formID };
-    if ("answer" in input) await form.reply({ ...base, answer: input.answer }, sig(10_000));
+    if (input.answer !== undefined)
+      await form.reply({ ...base, answer: input.answer }, sig(10_000));
     else
       await form.cancel(
         { ...base, ...(input.message !== undefined ? { message: input.message } : {}) },
@@ -885,7 +853,6 @@ export function createPersonalCoding(
       });
     },
     replyForm: (u: string, w: string, i: FormReplyInput) => submitForm(u, w, i),
-    cancelForm: (u: string, w: string, i: FormCancelInput) => submitForm(u, w, i),
     async stop(userID: string, wsID: string, options?: ViewInput) {
       const t = await resolveWs(wsID, userID);
       const session = pick(await loadSessions(wsID), options?.sessionId);
@@ -911,8 +878,6 @@ export function createPersonalCoding(
       });
       return notifyAndRead(t, id);
     },
-    undoLast: (userID: string, wsID: string, options?: ViewInput) =>
-      revertSession(userID, wsID, options?.sessionId),
     revertToMessage: (
       userID: string,
       wsID: string,

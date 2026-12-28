@@ -354,7 +354,7 @@ export function CodingThreadView(props: {
                   }
                   onCancel={(message) =>
                     void props.coding.submitForm((id) =>
-                      rpc.cancelPersonalCodingForm({
+                      rpc.replyPersonalCodingForm({
                         id,
                         input: { ...base(), ...(message ? { message } : {}) },
                       }),

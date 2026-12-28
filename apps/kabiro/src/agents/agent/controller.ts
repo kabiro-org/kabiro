@@ -17,6 +17,7 @@ import type { RuntimeAttempt } from "../../coding/runtime/contracts";
 import { reportFailure } from "../../platform/server/failure-log";
 import { createRecordedOpenCodeUsage } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
+import { createLiveTTLCache } from "../../shared/singleflight";
 import { type ActiveRun, activeRuns } from "../active-runs";
 import {
   createDefaultModelConnections,
@@ -259,17 +260,11 @@ export function createAgentController(
   const background = new Set<Promise<void>>();
   const checkoutDirs = new Map<string, string>();
   const installedSkills = new Map<string, string>();
-  const liveMessagesCache = new Map<
-    string,
-    {
-      at: number;
-      promise: Promise<{
-        messages: AgentMessage[];
-        todos: AgentTodoItem[];
-        messagesAvailable: boolean;
-      }>;
-    }
-  >();
+  const liveMessagesCache = createLiveTTLCache<{
+    messages: AgentMessage[];
+    todos: AgentTodoItem[];
+    messagesAvailable: boolean;
+  }>();
   const committedListeners = new Set<(changeID: string) => void>();
   const usageJournal = createRecordedOpenCodeUsage(database);
   const archives = createSessionArchives(database, clientFor);
@@ -288,11 +283,8 @@ export function createAgentController(
     resolveConnection: (sql: DbExecutor) => modelConnections.reference("build", sql),
   };
 
-  const invalidateLiveMessages = (workspaceID?: string) => {
-    if (!workspaceID) return void liveMessagesCache.clear();
-    const prefix = `${workspaceID}:`;
-    for (const k of liveMessagesCache.keys()) if (k.startsWith(prefix)) liveMessagesCache.delete(k);
-  };
+  const invalidateLiveMessages = (workspaceID?: string) =>
+    liveMessagesCache.deletePrefix(workspaceID ? `${workspaceID}:` : undefined);
   const notifyActivity = (changeID?: string, workspaceID?: string) => {
     if (changeID && !closed) {
       invalidateLiveMessages(workspaceID);
@@ -338,10 +330,7 @@ export function createAgentController(
         const sessionID = row.sessionID;
         const promptKey = [...liveInput.keys()].join(",");
         const cacheKey = `${wsID}:${sessionID}:${includeNav ? "1" : "0"}:${promptKey}`;
-        const hit = liveMessagesCache.get(cacheKey);
-        const now = Date.now();
-        if (hit && now - hit.at < 600) return await hit.promise;
-        const promise = (async () => {
+        return await liveMessagesCache.get(cacheKey, 600, async () => {
           const client = clientFor(wsID);
           const dir = includeNav ? resolveCheckoutDir(wsID, client) : Promise.resolve(undefined);
           const primary = await listOpenCodeSessionMessages(
@@ -355,14 +344,7 @@ export function createAgentController(
             todos: extractOpenCodeTodos(readOpenCodePageMessages(primary.page)),
             messagesAvailable: true,
           };
-        })().catch((cause) => {
-          if (liveMessagesCache.get(cacheKey)?.promise === promise)
-            liveMessagesCache.delete(cacheKey);
-          throw cause;
         });
-        if (liveMessagesCache.size >= 128) liveMessagesCache.clear();
-        liveMessagesCache.set(cacheKey, { at: now, promise });
-        return await promise;
       } catch {}
     }
     const retained = await archives

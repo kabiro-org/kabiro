@@ -512,17 +512,14 @@ export function IDEGitSidebar() {
     if (expandedCommit() === sha) return setExpandedCommit(null);
     setExpandedCommit(sha);
     if (commitFiles()[sha]) return;
-    const wsID = ide.client.workspaceID;
     setLoadingCommit(sha);
     try {
       const res = await ide.client.gitCommitFiles(sha);
-      if (ide.client.workspaceID === wsID)
-        setCommitFiles((p) => ({ ...p, [sha]: { parent: res.parent, files: res.files } }));
+      setCommitFiles((p) => ({ ...p, [sha]: { parent: res.parent, files: res.files } }));
     } catch (c) {
-      if (ide.client.workspaceID === wsID)
-        ide.showNotice(c instanceof Error ? c.message : "Could not load commit files.", "error");
+      ide.showNotice(c instanceof Error ? c.message : "Could not load commit files.", "error");
     } finally {
-      if (ide.client.workspaceID === wsID && loadingCommit() === sha) setLoadingCommit(null);
+      if (loadingCommit() === sha) setLoadingCommit(null);
     }
   }
 
@@ -532,7 +529,6 @@ export function IDEGitSidebar() {
     notice?: string,
   ): Promise<boolean> {
     if (busy() || !ide.canWrite()) return false;
-    const wsID = ide.client.workspaceID;
     setBusy(true);
     try {
       const fast = FAST_GIT.has(action);
@@ -542,21 +538,19 @@ export function IDEGitSidebar() {
         ...(fast ? { skipEnrich: true } : {}),
         ...input,
       });
-      if (ide.client.workspaceID !== wsID) return false;
       ide.setGitStatus(next, fast);
       if (notice) ide.showNotice(notice, "success");
       return true;
     } catch (c) {
-      if (ide.client.workspaceID !== wsID) return false;
       ide.showNotice(c instanceof Error ? c.message : `Git ${action} failed.`, "error");
       if (action === "stash-pop")
         void ide.client
           .gitStatus(false)
-          .then((st) => ide.client.workspaceID === wsID && ide.setGitStatus(st, false))
+          .then((st) => ide.setGitStatus(st, false))
           .catch(() => {});
       return false;
     } finally {
-      if (ide.client.workspaceID === wsID) setBusy(false);
+      setBusy(false);
     }
   }
 

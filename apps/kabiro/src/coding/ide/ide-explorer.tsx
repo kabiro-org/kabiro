@@ -95,18 +95,17 @@ export function IDEExplorer() {
   });
 
   async function loadDir(dir: string) {
-    const [key, wsID] = [normalizePath(dir), ide.client.workspaceID];
+    const key = normalizePath(dir);
     if (key === "") setLoadingRoot(true);
     try {
       const entries = await ide.client.list(key);
-      if (ide.client.workspaceID !== wsID) return;
       setDirs((p) => ({ ...p, [key]: entries }));
       if (key === "") setRootError(null);
     } catch (c) {
-      if (ide.client.workspaceID === wsID && key === "")
+      if (key === "")
         setRootError(c instanceof Error ? c.message : "Could not load workspace files.");
     } finally {
-      if (ide.client.workspaceID === wsID && key === "") setLoadingRoot(false);
+      if (key === "") setLoadingRoot(false);
     }
   }
 

@@ -282,7 +282,7 @@ export function createPersonalCodingController(host: PersonalCodingHost, active:
     submitForm: (run: (ws: string) => Promise<PersonalCodingView>) => runView(run, "replying"),
     undoLast: () =>
       exec(async (ws) => {
-        viewQuery.mutate(await rpc.undoPersonalCoding({ workspaceId: ws, options: sessionOpts() }));
+        viewQuery.mutate(await rpc.revertPersonalCoding({ id: ws, input: sessionOpts() ?? {} }));
         patchUi({ activeDiff: null });
       }, "undoing"),
     discard: (path?: string) =>

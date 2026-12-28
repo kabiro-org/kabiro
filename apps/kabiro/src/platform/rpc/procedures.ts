@@ -39,7 +39,6 @@ import {
 } from "../../agents/orchestrator/contracts";
 import {
   personalCodingDeleteInput,
-  personalCodingFormCancelInput,
   personalCodingFormReplyInput,
   personalCodingPromptInput,
   personalCodingRenameInput,
@@ -186,16 +185,10 @@ export const kabiroProcedures = {
   replyPersonalCodingForm: byIdIn(personalCodingFormReplyInput, (k, a, i, x) =>
     k.workspaces.personalCoding.replyForm(a, i, x),
   ),
-  cancelPersonalCodingForm: byIdIn(personalCodingFormCancelInput, (k, a, i, x) =>
-    k.workspaces.personalCoding.cancelForm(a, i, x),
-  ),
   stopPersonalCoding: p(pcView, (k, a, d) =>
     k.workspaces.personalCoding.stop(a, d.workspaceId, d.options),
   ),
   resetPersonalCoding: byId((k, a, i) => k.workspaces.personalCoding.reset(a, i)),
-  undoPersonalCoding: p(pcView, (k, a, d) =>
-    k.workspaces.personalCoding.undoLast(a, d.workspaceId, d.options),
-  ),
   revertPersonalCoding: byIdIn(personalCodingRevertInput, (k, a, i, x) =>
     k.workspaces.personalCoding.revertToMessage(a, i, x),
   ),

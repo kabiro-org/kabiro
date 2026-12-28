@@ -15,20 +15,42 @@ export function createKeyedQueue() {
     }
   }
 
-  function tryAcquire(key: string): (() => void) | null {
-    if (tails.has(key)) return null;
-    const { promise: gate, resolve } = Promise.withResolvers<void>();
-    tails.set(key, gate);
-    let released = false;
-    return () => {
-      if (released) return;
-      released = true;
-      resolve();
-      if (tails.get(key) === gate) tails.delete(key);
-    };
-  }
+  return { run };
+}
 
-  return { run, tryAcquire };
+export function createLiveTTLCache<T>(maxSize = 128) {
+  const entries = new Map<string, { at: number; promise: Promise<T> }>();
+  return {
+    get(
+      key: string,
+      ttlMS: number,
+      load: () => Promise<T>,
+      shouldEvict?: (value: T) => boolean,
+    ): Promise<T> {
+      const hit = entries.get(key);
+      const now = Date.now();
+      if (hit && now - hit.at < ttlMS) return hit.promise;
+      const promise = load()
+        .then((res) => {
+          if (shouldEvict?.(res) && entries.get(key)?.promise === promise) entries.delete(key);
+          return res;
+        })
+        .catch((cause) => {
+          if (entries.get(key)?.promise === promise) entries.delete(key);
+          throw cause;
+        });
+      if (entries.size >= maxSize) entries.clear();
+      entries.set(key, { at: now, promise });
+      return promise;
+    },
+    deletePrefix(prefix?: string) {
+      if (!prefix) return void entries.clear();
+      for (const k of entries.keys()) if (k.startsWith(prefix)) entries.delete(k);
+    },
+    clear() {
+      entries.clear();
+    },
+  };
 }
 
 const runtimeQueue = createKeyedQueue();

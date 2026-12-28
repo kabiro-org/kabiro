@@ -6,7 +6,6 @@ import { createActivityWake, type createOpenCodeClient } from "../../agents/agen
 import {
   offlineWorkspaceState,
   parseDirtyFiles,
-  personalCodingFormCancelInput,
   personalCodingFormReplyInput,
   personalCodingPromptInput,
   pollWatchedSession,
@@ -35,8 +34,8 @@ describe("personal coding schemas, permissions, forms, state & ship", () => {
       true,
     ],
     [personalCodingFormReplyInput, { formID: "", answer: {} }, false],
-    [personalCodingFormCancelInput, { formID: "f1", message: "Skip" }, true],
-    [personalCodingFormCancelInput, { formID: "f1", message: "x".repeat(401) }, false],
+    [personalCodingFormReplyInput, { formID: "f1", message: "Skip" }, true],
+    [personalCodingFormReplyInput, { formID: "f1", message: "x".repeat(401) }, false],
     [personalCodingPromptInput, { text: "Switch", delivery: "steer" }, true],
     [personalCodingPromptInput, { text: "Switch", delivery: "interrupt" }, false],
     [personalCodingPromptInput, { text: "Edit", space: "ide" }, false],

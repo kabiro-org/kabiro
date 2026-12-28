@@ -293,10 +293,16 @@ function MonacoEditorSurface(props: {
   };
 
   createChangeEffect(
+    () => ({ m: ide.monaco(), theme: ide.theme(), themeRev: ide.state.themeRevision }),
+    (o) => {
+      if (!o.m) return;
+      defineKabiroMonacoThemes(o.m);
+      o.m.editor.setTheme(monacoThemeName(o.theme));
+    },
+  );
+
+  createChangeEffect(
     () => ({
-      m: ide.monaco(),
-      theme: ide.theme(),
-      themeRev: ide.state.themeRevision,
       fontSize: ide.prefs.fontSize,
       tabSize: ide.prefs.tabSize,
       insertSpaces: ide.prefs.insertSpaces,
@@ -308,10 +314,6 @@ function MonacoEditorSurface(props: {
       diffReady: diffReady(),
     }),
     (o) => {
-      if (o.m) {
-        defineKabiroMonacoThemes(o.m);
-        o.m.editor.setTheme(monacoThemeName(o.theme));
-      }
       const shared = {
         fontSize: o.fontSize,
         lineHeight: Math.round(o.fontSize * 1.54),
