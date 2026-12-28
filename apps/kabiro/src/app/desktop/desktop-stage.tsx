@@ -28,7 +28,6 @@ const TicketDraftPanel = definePanel(
   async () => (await import("../../planning/tickets/ticket-draft-workspace")).TicketDraftWorkspace,
 );
 
-const EPHEMERAL_VIEWS = new Set<DesktopSpaceKind>(["ticket-draft"]);
 const SELF_CHROME_VIEWS = new Set<DesktopSpaceKind>(["system", "knowledge", "ticket-draft"]);
 const DOCUMENT_SPACE_ICONS: Partial<Record<DesktopSpaceKind, IconName>> = {
   ticket: "ticket",
@@ -282,7 +281,7 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
                   </p>
                 }
               >
-                <Show when={EPHEMERAL_VIEWS.has(space())} fallback={<Outlet />}>
+                <Show when={space() === "ticket-draft"} fallback={<Outlet />}>
                   <DocumentWindowPanels />
                 </Show>
               </PaneBoundary>

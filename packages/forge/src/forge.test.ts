@@ -137,7 +137,7 @@ test("mergeFastForward, releases, and PR files", async () => {
     apiURL: "https://forge.invalid/api/v1/",
     token: "t",
     adminToken: "a",
-    fetch: (async (u: URL | RequestInfo, i?: RequestInit) => {
+    fetch: (async (_u: URL | RequestInfo, i?: RequestInit) => {
       const m = i?.method ?? "GET";
       if (m === "DELETE") {
         maxC = Math.max(maxC, ++inFlight);
@@ -146,16 +146,8 @@ test("mergeFastForward, releases, and PR files", async () => {
         return S(204);
       }
       if (m === "PATCH") return S(200);
-      if (String(u).includes("/v2/token")) return J({ token: "b1" });
-      return new Response(
-        JSON.stringify({ config: { mediaType: "application/vnd.oci.image.config.v1+json" } }),
-        { headers: { "docker-content-digest": `sha256:${"d".repeat(64)}` } },
-      );
+      return S(204);
     }) as unknown as typeof fetch,
-  });
-  expect(await releases.manifest("o", "a", "1", "b", "p")).toEqual({
-    digest: `sha256:${"d".repeat(64)}`,
-    helm: false,
   });
   await releases.revokeMachine(repo, "o", "b");
   expect(maxC).toBe(1);

@@ -53,24 +53,28 @@ RUN KABIRO_SKIP_PRECOMPRESS="$KABIRO_SKIP_PRECOMPRESS" NODE_ENV=production bun r
        if [ -e "$d" ]; then cp -rL "$d" "/opt/kabiro/prod-node_modules/@napi-rs/$(basename "$d")"; fi; \
      done \
   && cp -rL /opt/kabiro/node_modules/pdfjs-dist /opt/kabiro/prod-node_modules/pdfjs-dist \
-  && find /opt/kabiro/prod-node_modules -type f \( -name '*.map' -o -name '*.d.ts' -o -name '*.d.mts' -o -name '*.md' -o -name 'README*' -o -name 'LICENSE*' \) -delete
+  && rm -rf /opt/kabiro/prod-node_modules/pdfjs-dist/build \
+            /opt/kabiro/prod-node_modules/pdfjs-dist/web \
+            /opt/kabiro/prod-node_modules/pdfjs-dist/legacy/web \
+            /opt/kabiro/prod-node_modules/pdfjs-dist/types \
+  && find /opt/kabiro/prod-node_modules -type f \( -name '*.map' -o -name '*.d.ts' -o -name '*.d.mts' -o -name '*.md' -o -name 'README*' -o -name 'LICENSE*' \) -delete \
+  && chmod -R u=rwX,go=rX /opt/kabiro/kabiro.aot /opt/kabiro/apps/kabiro/dist /opt/kabiro/prod-node_modules
 
 FROM runtime-base AS kabiro
 COPY --from=substrate-control /kabiro-substrate-control /usr/local/bin/kabiro-substrate-control
 COPY --from=runtime-connector /kabiro-runtime-connector /usr/local/bin/kabiro-runtime-connector
 WORKDIR /opt/kabiro
-# Only @napi-rs/canvas (+ its linux native binding) and pdfjs-dist are external to kabiro.aot / conversion-worker.js.
+# Only @napi-rs/canvas (+ its linux native binding) and pdfjs-dist legacy runtime are external to kabiro.aot / conversion-worker.js.
 COPY --from=build /opt/kabiro/prod-node_modules ./node_modules
 RUN bun -e 'await import("@napi-rs/canvas"); await import("pdfjs-dist/legacy/build/pdf.mjs");'
-COPY package.json upstream.json LICENSE ./
+COPY --chmod=644 package.json LICENSE ./
 COPY --from=build /opt/kabiro/kabiro.aot ./kabiro.aot
-COPY apps/kabiro/public ./apps/kabiro/public
+COPY --chmod=755 apps/kabiro/public ./apps/kabiro/public
 COPY --from=build /opt/kabiro/apps/kabiro/dist ./apps/kabiro/dist
-COPY packages/db/migrations ./packages/db/migrations
-COPY templates ./templates
+COPY --chmod=755 packages/db/migrations ./packages/db/migrations
+COPY --chmod=755 templates ./templates
 # Runtime ships the Bun 1.5 AOT binary + static Vite SPA client bundle (including native Solid 2 IDE) + migrations + starter templates,
 # keeping all TypeScript source and test suites out of the production image.
-RUN chmod -R u=rwX,go=rX kabiro.aot apps packages templates package.json upstream.json LICENSE
 ENV NODE_ENV=production
 USER 1000:1000
 STOPSIGNAL SIGTERM

@@ -10,13 +10,6 @@ import {
 } from "@opencode/ai";
 import type { z } from "zod";
 
-export class ModelExecutionBoundError extends Error {
-  constructor(bound: "input" | "requests") {
-    super(`Model ${bound} bound reached. No additional provider request was started.`);
-    this.name = "ModelExecutionBoundError";
-  }
-}
-
 function walkCause<T>(
   cause: unknown,
   match: (node: unknown, rec: Record<string, unknown>) => T | undefined,
@@ -28,13 +21,6 @@ function walkCause<T>(
   }
   return undefined;
 }
-
-export const modelExecutionBound = (cause: unknown) =>
-  walkCause<"input" | "requests">(cause, (_n, r) => {
-    if (r["name"] !== "ModelExecutionBoundError" || typeof r["message"] !== "string") return;
-    if (r["message"].startsWith("Model input bound reached.")) return "input";
-    if (r["message"].startsWith("Model requests bound reached.")) return "requests";
-  });
 
 export type ModelToolDef = {
   description: string;
@@ -62,7 +48,6 @@ type LoopOptions = {
   maxSteps: number;
   affinity?: string;
   abortSignal: AbortSignal;
-  prepareStep?: (args: { stepNumber: number }) => Promise<void> | void;
   onStepFinish?: (step: ModelStepSummary) => Promise<void> | void;
   onDelta?: (chunk: string) => void;
 };
@@ -151,19 +136,6 @@ export async function runModelLoop(
       await options.onStepFinish?.(done);
     },
   };
-  let mwError: unknown;
-  const middleware = options.prepareStep
-    ? async (req: Request, next: (r: Request) => Promise<Response>) => {
-        try {
-          await options.prepareStep?.({ stepNumber: steps.length + (state.current ? 1 : 0) });
-        } catch (err) {
-          mwError = err;
-          throw err;
-        }
-        return next(req);
-      }
-    : undefined;
-
   const baseInput = {
     model: options.model,
     system: options.system,
@@ -173,7 +145,7 @@ export async function runModelLoop(
     ...(options.affinity ? { affinity: options.affinity } : {}),
     until: ({ steps: done }: { steps: readonly unknown[] }) => done.length >= options.maxSteps,
   };
-  const runOpts = { signal: options.abortSignal, ...(middleware ? { middleware } : {}) };
+  const runOpts = { signal: options.abortSignal };
   const events: AsyncIterable<StreamEvent & { readonly object?: unknown }> = options.outputSchema
     ? ai.loop({ ...baseInput, schema: options.outputSchema }, runOpts)
     : ai.loop(baseInput, runOpts);
@@ -189,7 +161,6 @@ export async function runModelLoop(
       );
     return { text, object, steps };
   } catch (err) {
-    if (mwError !== undefined) throw mwError;
     if (
       options.outputSchema &&
       err instanceof AIError &&
@@ -224,7 +195,6 @@ export const knownModelRejection = (cause: unknown) =>
           REJECT_TAGS.includes(node.reason._tag))
       )
         return true;
-      if (rec["name"] === "ModelExecutionBoundError") return true;
       const st = rec["statusCode"] ?? rec["status"];
       return typeof st === "number" && REJECT_STATUSES.includes(st) ? true : undefined;
     }),

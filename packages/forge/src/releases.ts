@@ -11,8 +11,6 @@ import {
 const SCOPES = {
   publish: "write:package",
 } as const;
-const MANIFEST_ACCEPT =
-  "application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json";
 const RESTRICTED = {
   active: true,
   prohibit_login: false,
@@ -171,25 +169,6 @@ export function createForgejoReleases(
           },
         })
       ).html_url;
-    },
-    async manifest(owner: string, name: string, version: string, username: string, token: string) {
-      const { token: bearer } = await http.json<{ token: string }>(
-        `/v2/token?service=container_registry&scope=${segment(`repository:${owner}/${name}:pull`)}`,
-        { headers: { authorization: basic(username, token) } },
-      );
-      const res = await http.response(
-        `/v2/${segment(owner)}/${segment(name)}/manifests/${segment(version)}`,
-        {
-          headers: { authorization: `Bearer ${bearer}`, accept: MANIFEST_ACCEPT },
-        },
-      );
-      const digest = res.headers.get("docker-content-digest");
-      if (!digest) {
-        await res.body?.cancel();
-        throw new Error("Registry manifest digest is unavailable");
-      }
-      const val = (await res.json()) as { config?: { mediaType?: string } };
-      return { digest, helm: val.config?.mediaType === "application/vnd.cncf.helm.config.v1+json" };
     },
   };
 }

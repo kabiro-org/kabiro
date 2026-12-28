@@ -298,20 +298,9 @@ CREATE TABLE "kabiro"."project_release" (
 	"runner_uuid" text,
 	"runner_token" text,
 	"job_handle" text,
+	"publish_username" text,
 	"failure" text,
 	CONSTRAINT "project_release_project_id_version_key" UNIQUE("project_id","version")
-);
-
-CREATE TABLE "kabiro"."project_release_grant" (
-	"id" uuid PRIMARY KEY,
-	"project_id" uuid NOT NULL,
-	"name" text NOT NULL,
-	"scope" text NOT NULL,
-	"username" text NOT NULL,
-	"secret_key" text NOT NULL,
-	"release_id" uuid,
-	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 
 CREATE TABLE "kabiro"."review_feedback" (
@@ -522,8 +511,6 @@ CREATE INDEX "personal_access_token_user_idx" ON "auth"."personal_access_token" 
 CREATE INDEX "project_membership_user_idx" ON "kabiro"."project_membership" ("user_id","project_id");
 CREATE UNIQUE INDEX "project_release_one_active" ON "kabiro"."project_release" ("project_id") WHERE "state" = 'running'::text AND "ended_at" IS NULL;
 CREATE INDEX "project_release_project_published_idx" ON "kabiro"."project_release" ("project_id","published_at","id");
-CREATE INDEX "project_release_grant_project_idx" ON "kabiro"."project_release_grant" ("project_id","created_at");
-CREATE UNIQUE INDEX "project_release_grant_release_uidx" ON "kabiro"."project_release_grant" ("project_id","release_id") WHERE "release_id" IS NOT NULL;
 CREATE INDEX "review_feedback_ticket_idx" ON "kabiro"."review_feedback" ("ticket_id","created_at");
 CREATE INDEX "review_media_retention" ON "kabiro"."review_media" ("ticket_id","kind","state");
 CREATE INDEX "review_media_sweep_idx" ON "kabiro"."review_media" ("state","kind","created_at") WHERE "object_deleted_at" IS NULL;
@@ -585,8 +572,6 @@ ALTER TABLE "kabiro"."project_membership" ADD CONSTRAINT "project_membership_use
 ALTER TABLE "kabiro"."project_membership" ADD CONSTRAINT "project_membership_updated_by_user_id_fkey" FOREIGN KEY ("updated_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."project_release" ADD CONSTRAINT "project_release_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."project_release" ADD CONSTRAINT "project_release_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");
-ALTER TABLE "kabiro"."project_release_grant" ADD CONSTRAINT "project_release_grant_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;
-ALTER TABLE "kabiro"."project_release_grant" ADD CONSTRAINT "project_release_grant_release_id_project_release_id_fkey" FOREIGN KEY ("release_id") REFERENCES "kabiro"."project_release"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."review_feedback" ADD CONSTRAINT "review_feedback_ticket_id_ticket_id_fkey" FOREIGN KEY ("ticket_id") REFERENCES "kabiro"."ticket"("id");
 ALTER TABLE "kabiro"."review_feedback" ADD CONSTRAINT "review_feedback_author_id_user_id_fkey" FOREIGN KEY ("author_id") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."review_feedback" ADD CONSTRAINT "review_feedback_media_id_review_media_id_fkey" FOREIGN KEY ("media_id") REFERENCES "kabiro"."review_media"("id");

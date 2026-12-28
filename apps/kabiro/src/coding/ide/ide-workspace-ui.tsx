@@ -7,8 +7,8 @@ import {
   type DiffScope,
   type IDEPrefs,
   IDETinyBtn,
-  type IDEWorkspaceState,
   type OpenEditorTab,
+  useIDE,
 } from "./ide-chrome";
 import { baseName, type WorkspaceGitStatus, type WorkspaceIDEClient } from "./ide-client";
 import type { IDECommandAction } from "./ide-quick-open";
@@ -336,25 +336,21 @@ export function EmptyIDEState(props: {
 }
 
 export function IDEStatusBar(props: {
-  state: IDEWorkspaceState;
-  prefs: IDEPrefs;
   writerBadge: { dot: string; label: string };
-  canWrite: boolean;
   errorCount: number;
   warningCount: number;
   failedProcessCount: number;
-  activePath: string | undefined;
   activeLang: { label: string; lspId?: string | undefined } | undefined;
   onOpenGit: () => void;
   onOpenProblems: () => void;
   onOpenServices: () => void;
   onGoToLine: () => void;
   onCycleIndent: () => void;
-  onToggleAutoSave: () => void;
   onRestartLsp: (lspId: string) => void;
 }) {
+  const ide = useIDE();
   const lspSuffix = (id?: string) => {
-    const st = id ? props.state.lspStatuses[id] : undefined;
+    const st = id ? ide.state.lspStatuses[id] : undefined;
     return st === "ready"
       ? " · LSP"
       : st === "connecting"
@@ -371,7 +367,7 @@ export function IDEStatusBar(props: {
           <span class={`size-1.5 rounded-full ${props.writerBadge.dot}`} />
           <span class="hidden sm:inline">{props.writerBadge.label}</span>
         </span>
-        <Show when={props.state.gitStatus?.branch}>
+        <Show when={ide.state.gitStatus?.branch}>
           {(br) => (
             <IDETinyBtn
               tip={t("workspace.ideSourceControl")}
@@ -380,11 +376,11 @@ export function IDEStatusBar(props: {
             >
               <Icon name="git-branch" />
               <span class="truncate">{br()}</span>
-              <Show when={(props.state.gitStatus?.ahead ?? 0) > 0}>
-                <span class="text-river-deep">↑{props.state.gitStatus?.ahead}</span>
+              <Show when={(ide.state.gitStatus?.ahead ?? 0) > 0}>
+                <span class="text-river-deep">↑{ide.state.gitStatus?.ahead}</span>
               </Show>
-              <Show when={(props.state.gitStatus?.behind ?? 0) > 0}>
-                <span class="text-warning">↓{props.state.gitStatus?.behind}</span>
+              <Show when={(ide.state.gitStatus?.behind ?? 0) > 0}>
+                <span class="text-warning">↓{ide.state.gitStatus?.behind}</span>
               </Show>
             </IDETinyBtn>
           )}
@@ -413,9 +409,9 @@ export function IDEStatusBar(props: {
         </IDETinyBtn>
       </div>
       <div class="flex min-w-0 flex-none items-center gap-1 tabular-nums">
-        <Show when={props.activePath}>
+        <Show when={ide.activePath()}>
           <IDETinyBtn tip="Go to line" onClick={() => props.onGoToLine()}>
-            Ln {props.state.cursor.line}, Col {props.state.cursor.column}
+            Ln {ide.state.cursor.line}, Col {ide.state.cursor.column}
           </IDETinyBtn>
         </Show>
         <IDETinyBtn
@@ -423,25 +419,27 @@ export function IDEStatusBar(props: {
           class="hidden md:inline-flex"
           onClick={() => props.onCycleIndent()}
         >
-          {props.prefs.insertSpaces
-            ? `Spaces: ${props.prefs.tabSize}`
-            : `Tabs: ${props.prefs.tabSize}`}
+          {ide.prefs.insertSpaces ? `Spaces: ${ide.prefs.tabSize}` : `Tabs: ${ide.prefs.tabSize}`}
         </IDETinyBtn>
-        <Show when={props.canWrite}>
+        <Show when={ide.canWrite()}>
           <IDETinyBtn
-            tip={t(props.prefs.autoSave ? "workspace.ideAutoSaveOn" : "workspace.ideAutoSaveOff")}
-            class={`hidden sm:inline-flex ${props.prefs.autoSave ? "" : "text-warning"}`}
-            onClick={() => props.onToggleAutoSave()}
+            tip={t(ide.prefs.autoSave ? "workspace.ideAutoSaveOn" : "workspace.ideAutoSaveOff")}
+            class={`hidden sm:inline-flex ${ide.prefs.autoSave ? "" : "text-warning"}`}
+            onClick={() => {
+              const next = !ide.prefs.autoSave;
+              ide.patchPrefs({ autoSave: next });
+              if (next)
+                for (const tab of ide.state.tabs)
+                  if (tab.kind === "file" && tab.dirty) void ide.saveFile(tab.path);
+            }}
           >
-            {t(props.prefs.autoSave ? "workspace.ideAutoSaveOn" : "workspace.ideAutoSaveOff")}
+            {t(ide.prefs.autoSave ? "workspace.ideAutoSaveOn" : "workspace.ideAutoSaveOff")}
           </IDETinyBtn>
         </Show>
         <Show when={props.activeLang}>
           {(lang) => {
             const unavail = () =>
-              Boolean(
-                lang().lspId && props.state.lspStatuses[lang().lspId ?? ""] === "unavailable",
-              );
+              Boolean(lang().lspId && ide.state.lspStatuses[lang().lspId ?? ""] === "unavailable");
             return (
               <IDETinyBtn
                 tip={
@@ -449,7 +447,7 @@ export function IDEStatusBar(props: {
                     ? unavail()
                       ? "Language server unavailable — click to restart"
                       : "Click to restart language server"
-                    : baseName(props.activePath ?? "")
+                    : baseName(ide.activePath() ?? "")
                 }
                 class={`hidden sm:inline-flex ${unavail() ? "text-warning" : ""}`}
                 onClick={() => lang().lspId && props.onRestartLsp(lang().lspId as string)}
@@ -474,8 +472,8 @@ export function IDEStatusBar(props: {
           </Show>
           <span>
             {t("workspace.ideServices")} (
-            {props.state.processes.filter((p) => p.state === "running").length}/
-            {props.state.processes.length})
+            {ide.state.processes.filter((p) => p.state === "running").length}/
+            {ide.state.processes.length})
           </span>
         </IDETinyBtn>
       </div>

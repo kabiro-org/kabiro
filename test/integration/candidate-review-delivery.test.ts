@@ -227,8 +227,6 @@ describe("Candidate review, visual review, integration, delivery & verification 
           },
         );
         try {
-          await sql`UPDATE kabiro.ticket SET delivery_state='failed' WHERE id=${f.changeID}`;
-          await ctl.retryStepView(f.userID, f.changeID, { kind: "resume-checks" });
           await completeReview(f, reviewResult("incomplete"));
           const retried = await ctl.retryStepView(f.userID, f.changeID, {
             kind: "review",

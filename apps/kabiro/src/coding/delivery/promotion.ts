@@ -192,7 +192,6 @@ export async function deliverApprovedTicket(
 
 export type RetryDeliveryStep =
   | { kind: "bootstrap"; verificationID: string }
-  | { kind: "resume-checks" }
   | { kind: "review"; previousReviewID: string; agent: AgentController };
 
 export async function retryDeliveryStep(
@@ -244,9 +243,6 @@ export async function retryDeliveryStep(
             inArray(workspace.state, ["stopped", "failed"]),
           ),
         );
-    } else if (step.kind === "resume-checks") {
-      if (!locked.available)
-        throw new CommandError("conflict", "Resume checks only for an active implementation");
     } else {
       if (activeRuns.hasActiveChange(ticketID))
         throw new CommandError("conflict", "Wait for active work to finish before retrying review");
@@ -263,25 +259,14 @@ export async function retryDeliveryStep(
         .returning({ id: V.id });
       if (!updated) throw new CommandError("conflict", "A newer candidate review already exists");
     }
-    const [saved] = await tx
+    await tx
       .update(T)
       .set({
         deliveryState: step.kind === "review" ? "reviewing" : "verifying",
         deliveryError: null,
         updatedAt: query`now()`,
       })
-      .where(
-        and(
-          eq(T.id, ticketID),
-          preDeliveryWhere(),
-          step.kind === "resume-checks"
-            ? and(isNotNull(T.headSha), isNull(T.trashedAt))
-            : undefined,
-        ),
-      )
-      .returning({ id: T.id });
-    if (step.kind === "resume-checks" && !saved)
-      throw new CommandError("conflict", "Resume checks only after a candidate commit is present");
+      .where(and(eq(T.id, ticketID), preDeliveryWhere()));
     await notifyChangeById(tx, ticketID);
   });
   if (step.kind === "review" && step.agent.review)

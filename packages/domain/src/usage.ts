@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { nonEmpty, nonNegInt } from "./schema-primitives";
 
-export type UsagePurpose = "coding" | "research" | "requirements" | "wiki";
+export type UsagePurpose = "coding" | "research" | "requirements";
 
 export type UsageCounters = {
   input: number | null;

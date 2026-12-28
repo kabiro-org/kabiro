@@ -22,11 +22,7 @@ import {
   readConversation,
 } from "../conversations/api";
 import type { createModelConnections } from "../models/api";
-import {
-  knownModelRejection,
-  ModelExecutionBoundError,
-  modelExecutionBound,
-} from "../models/execution-policy";
+import { knownModelRejection } from "../models/execution-policy";
 import type { createSkillController } from "../skills/api";
 import { ProjectAgentOutputError } from "./adapter";
 import { ProjectContextLimitError } from "./context";
@@ -261,16 +257,7 @@ export function classifyExecutionFailure(cause: unknown, abortReason: unknown) {
     return { status: "failed" as const, summary: cause.retainedMessage, errorToThrow: cause };
   if (cause instanceof ProjectContextLimitError)
     return { status: "failed" as const, summary: cause.message, errorToThrow: cause };
-  const bound = modelExecutionBound(cause);
-  if (bound) {
-    const summary = `The model ${bound === "input" ? "input limit" : "request allowance"} was reached before the next provider request. Your input is saved. No additional provider request was started.`;
-    return {
-      status: "failed" as const,
-      summary,
-      errorToThrow: new CommandError("unavailable", summary),
-    };
-  }
-  const rejected = cause instanceof ModelExecutionBoundError || knownModelRejection(cause);
+  const rejected = knownModelRejection(cause);
   return {
     status: "failed" as const,
     summary: rejected

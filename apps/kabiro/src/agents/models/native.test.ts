@@ -38,10 +38,9 @@ test("catalogue, endpoint validation, execution bounds, and env defaults", async
   ).toBe(priv.endpoint);
 
   expect([
-    ep.modelExecutionBound(new ep.ModelExecutionBoundError("input")),
     ep.knownModelRejection({ cause: { statusCode: 429 } }),
     ep.knownModelRejection({ statusCode: 503 }),
-  ]).toEqual(["input", true, false]);
+  ]).toEqual([true, false]);
 
   const envRecord = Object.fromEntries(
     "PROJECT_AGENT_MODEL AGENT_MODEL_ID MODEL_BASE_URL MODEL_API_KEY"

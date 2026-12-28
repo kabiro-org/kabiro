@@ -655,9 +655,8 @@ function buildDesktopContext(
       core.conversationState.replace(undefined);
       agentState.resetAgentView();
       if (untrack(core.windowState.desktopSpace) !== "settings") {
-        core.windowState.closeMenus();
         core.windowState.showStage();
-        void router.navigate({ to: "/", search: {} });
+        if (untrack(router.projectID) === selected) void router.navigate({ to: "/", search: {} });
       }
     } else if (selected) {
       selectionClearedByRemoval = false;

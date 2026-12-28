@@ -12,13 +12,7 @@ import {
 import { z } from "zod";
 import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
-import {
-  projectReleaseGrant as G,
-  project as P,
-  projectRelease as R,
-  ticket as T,
-  workspace as W,
-} from "#db/schema";
+import { project as P, projectRelease as R, ticket as T, workspace as W } from "#db/schema";
 import {
   publishRelease,
   type ReleaseArtifact,
@@ -165,90 +159,46 @@ export function createReleaseController(options: ReleaseControllerOptions) {
     await notify(db, row.projectId);
   };
 
-  async function revokeGrant(projectID: string, id: string) {
-    const where = and(eq(G.id, id), eq(G.projectId, projectID));
-    const [ctx] = await db
-      .select({ url: P.repositoryUrl, username: G.username })
-      .from(G)
-      .innerJoin(P, eq(P.id, G.projectId))
-      .where(where)
-      .limit(1);
-    if (!ctx) return;
-    await publication.revokeMachine(repoOf(ctx.url), releasePackageOwner(projectID), ctx.username);
-    await db.transaction(async (tx) => {
-      await tx.delete(G).where(where);
-      await notify(tx, projectID, false);
-    });
-  }
-
-  async function provisionGrant(m: {
-    projectID: string;
-    repo: ForgeRepository;
-    grantID: string;
-    name: string;
-    scope: "publish";
-    username: string;
-    secretKey: string;
-    releaseId: string | null;
-    persistToken?: boolean;
-    createdAt?: Date | undefined;
-  }) {
-    const owner = releasePackageOwner(m.projectID);
-    const existing = m.persistToken ? await secrets.read(m.secretKey) : undefined;
+  async function provisionPublishCredentials(row: ReleaseRow, repo: ForgeRepository) {
+    const owner = releasePackageOwner(row.projectId);
+    const secretKey = `release-publish/${row.projectId}/${row.id}`;
+    const existing = await secrets.read(secretKey);
+    if (existing?.token) return { username: existing.username, token: existing.token };
+    if (!secrets.configured)
+      throw new CommandError("unavailable", "Release credential store is unavailable");
+    const username = existing?.username ?? row.publishUsername ?? machineUser(row.id);
+    const password = existing?.password ?? crypto.randomUUID() + crypto.randomUUID();
     try {
-      let issued = existing?.token ? { username: existing.username, token: existing.token } : null;
-      if (!issued) {
-        if (!secrets.configured)
-          throw new CommandError("unavailable", "Release credential store is unavailable");
-        const password = existing?.password ?? crypto.randomUUID() + crypto.randomUUID();
-        const username = existing?.username ?? m.username;
-        await publication.ensureMachine(username, password);
-        await publication.packageGrant(owner, username, true);
-        const { sha1: token } = await publication.issueToken(
-          m.repo,
-          username,
-          password,
-          m.scope,
-          m.grantID,
-        );
-        if (m.persistToken) await secrets.create(m.secretKey, { username, password, token });
-        issued = { username, token };
-      }
-      const row = {
-        id: m.grantID,
-        name: m.name,
-        scope: m.scope,
-        username: issued.username,
-        secretKey: m.secretKey,
-        releaseId: m.releaseId,
-      };
-      await txConflict("Active release access grant already exists", async (tx) => {
-        await tx
-          .insert(G)
-          .values({
-            ...row,
-            projectId: m.projectID,
-            ...(m.createdAt && { createdAt: m.createdAt }),
-          })
-          .onConflictDoUpdate({ target: G.id, set: { ...row, updatedAt: query`now()` } });
-        await notify(tx, m.projectID, false);
-      });
-      return { id: m.grantID, ...issued };
+      await publication.ensureMachine(username, password);
+      await publication.packageGrant(owner, username, true);
+      const { sha1: token } = await publication.issueToken(
+        repo,
+        username,
+        password,
+        "publish",
+        row.id,
+      );
+      await secrets.create(secretKey, { username, password, token });
+      await db.update(R).set({ publishUsername: username }).where(eq(R.id, row.id));
+      return { username, token };
     } catch (cause) {
       if (!existing)
         await publication
-          .revokeMachine(m.repo, owner, m.username)
+          .revokeMachine(repo, owner, username)
           .catch(reportFailure("Release credential rollback failed"));
       throw cause;
     }
   }
 
   async function cleanup(row: ReleaseRow) {
-    const rows = await db
-      .select({ id: G.id })
-      .from(G)
-      .where(and(eq(G.projectId, row.projectId), eq(G.releaseId, row.id)));
-    await runBounded(rows, 6, (g) => revokeGrant(row.projectId, g.id));
+    if (row.publishUsername) {
+      const { repository } = await project(row.projectId);
+      await publication.revokeMachine(
+        repository,
+        releasePackageOwner(row.projectId),
+        row.publishUsername,
+      );
+    }
     await teardownEphemeralRunnerResources({
       stopRuntime:
         row.actorName && row.actorState !== "stopped" ? () => runtime.stop(row.id) : undefined,
@@ -260,6 +210,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
     await patch(row, {
       endedAt: query`COALESCE(${R.endedAt}, now())` as unknown as Date,
       runnerToken: null,
+      publishUsername: null,
     });
   }
 
@@ -558,30 +509,9 @@ export function createReleaseController(options: ReleaseControllerOptions) {
         await authorize(exec, row.createdBy, row.projectId);
         if (!["starting", "ready"].includes(row.actorState ?? ""))
           return new Response(null, { status: 403 });
-        const [{ repository }, [existing]] = await Promise.all([
-          project(row.projectId),
-          exec
-            .select({ id: G.id, username: G.username, createdAt: G.createdAt })
-            .from(G)
-            .where(
-              and(eq(G.projectId, row.projectId), eq(G.releaseId, row.id), eq(G.scope, "publish")),
-            )
-            .limit(1),
-        ]);
-        const grantID = existing?.id ?? crypto.randomUUID();
+        const { repository } = await project(row.projectId);
         const owner = releasePackageOwner(row.projectId);
-        const { username, token } = await provisionGrant({
-          projectID: row.projectId,
-          repo: repository,
-          grantID,
-          name: `Release ${row.version}`,
-          scope: "publish",
-          username: existing?.username ?? machineUser(grantID),
-          secretKey: `release-publish/${row.projectId}/${row.id}`,
-          releaseId: row.id,
-          persistToken: true,
-          createdAt: existing?.createdAt,
-        });
+        const { username, token } = await provisionPublishCredentials(row, repository);
         return Response.json(
           { username, token, packageOwner: owner },
           { headers: { "cache-control": "no-store" } },

@@ -1664,27 +1664,16 @@ function WorkspaceIDESession(
           </div>
 
           <IDEStatusBar
-            state={state}
-            prefs={prefs}
             writerBadge={writerBadge()}
-            canWrite={canWrite()}
             errorCount={errorCount()}
             warningCount={warningCount()}
             failedProcessCount={failedProcessCount()}
-            activePath={activePath()}
             activeLang={activeLang()}
             onOpenGit={() => openSidebar("git")}
             onOpenProblems={() => openConsoleTab("problems")}
             onOpenServices={() => openConsoleTab("services")}
             onGoToLine={() => focusedHandle()?.goToLine()}
             onCycleIndent={cycleIndent}
-            onToggleAutoSave={() => {
-              const next = !prefs.autoSave;
-              patchPrefs({ autoSave: next });
-              if (next)
-                for (const tab of state.tabs)
-                  if (tab.kind === "file" && tab.dirty) void saveFile(tab.path);
-            }}
             onRestartLsp={(lspId) => restartLsp(lspId)}
           />
 

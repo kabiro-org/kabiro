@@ -67,9 +67,7 @@ export type ImplementationAdmission = {
   admitBuild(tx: DbExecutor, changeID: string): Promise<unknown>;
 };
 type RetryStepInput =
-  | { kind: "bootstrap"; verificationID: string }
-  | { kind: "resume-checks" }
-  | { kind: "review"; previousReviewID: string };
+  { kind: "bootstrap"; verificationID: string } | { kind: "review"; previousReviewID: string };
 
 const isActiveImpl = (row: { branchName: string | null; deliveryState: string | null }) =>
   Boolean(row.branchName && isActiveDeliveryState(row.deliveryState));

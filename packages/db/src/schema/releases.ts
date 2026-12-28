@@ -41,6 +41,7 @@ export const projectRelease = kabiroSchema.table(
     runnerUuid: text("runner_uuid"),
     runnerToken: text("runner_token"),
     jobHandle: text("job_handle"),
+    publishUsername: text("publish_username"),
     failure: text("failure"),
   },
   (t) => [
@@ -49,28 +50,5 @@ export const projectRelease = kabiroSchema.table(
       .where(sql`${t.state} = 'running'::text AND ${t.endedAt} IS NULL`),
     index("project_release_project_published_idx").on(t.projectId, t.publishedAt, t.id),
     unique("project_release_project_id_version_key").on(t.projectId, t.version),
-  ],
-);
-
-export const projectReleaseGrant = kabiroSchema.table(
-  "project_release_grant",
-  {
-    id: uuid("id").primaryKey().notNull(),
-    projectId: uuid("project_id")
-      .notNull()
-      .references(() => project.id, { onDelete: "cascade" }),
-    name: text("name").notNull(),
-    scope: text("scope").$type<"git" | "packages" | "publish">().notNull(),
-    username: text("username").notNull(),
-    secretKey: text("secret_key").notNull(),
-    releaseId: uuid("release_id").references(() => projectRelease.id, { onDelete: "cascade" }),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
-  },
-  (t) => [
-    index("project_release_grant_project_idx").on(t.projectId, t.createdAt),
-    uniqueIndex("project_release_grant_release_uidx")
-      .on(t.projectId, t.releaseId)
-      .where(sql`${t.releaseId} IS NOT NULL`),
   ],
 );
