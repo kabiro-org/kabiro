@@ -84,7 +84,7 @@ function createApiProtocol(app: KabiroApplication) {
   async function dispatchAuthed(request: Request, url: URL, session: AuthSession) {
     const { pathname } = url;
     const uid = session.user.id;
-    if (pathname.startsWith("/api/attachments/"))
+    if (pathname === "/api/attachments" || pathname.startsWith("/api/attachments/"))
       return (await app.attachmentRoutes(request, uid)) ?? new Response(null, { status: 404 });
     if (pathname === "/api/events/invalidation")
       return app.readInvalidationHub?.handleRoute(request, uid);

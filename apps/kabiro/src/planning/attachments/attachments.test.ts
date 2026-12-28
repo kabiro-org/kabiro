@@ -174,11 +174,14 @@ describe("composer, mentions, upload registry, and routes", () => {
       detectAttachmentFileType(new File(["x"], "archive.zip")),
     ]).toEqual(["", "512 B", "2 KiB", "2 MiB", "text/markdown", undefined]);
 
-    const [id, actor] = [crypto.randomUUID(), crypto.randomUUID()];
+    const [id, actor, proj] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
     const routes = createAttachmentRoutes({
-      limits: { fileBytes: 4, messageBytes: 8 },
-      metadata: async () => ({ bytes: 3 }),
-      upload: async () => ({ state: "ready" }),
+      limits: { fileBytes: 3, messageBytes: 8 },
+      create: async (_u: string, meta: unknown, bytes: Uint8Array) => ({
+        id,
+        ...(meta as Record<string, unknown>),
+        bytes: bytes.byteLength,
+      }),
       read: async () =>
         new Response(new Uint8Array([1, 2, 3]), { headers: { "cache-control": "no-store" } }),
     } as unknown as ReturnType<typeof createAttachmentStore>);
@@ -189,19 +192,30 @@ describe("composer, mentions, upload registry, and routes", () => {
     expect(new Uint8Array(await orig.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3]));
     const uploaded = fixtureValue(
       await routes(
-        new Request(`https://kabiro.test/api/attachments/${id}`, {
-          method: "PUT",
+        new Request("https://kabiro.test/api/attachments", {
+          method: "POST",
+          headers: {
+            "content-type": "text/plain",
+            "x-kabiro-project-id": proj,
+            "x-kabiro-file-name": encodeURIComponent("a.txt"),
+          },
           body: new Uint8Array([9, 8, 7]),
         }),
         actor,
       ),
       "upload",
     );
-    expect(await uploaded.json()).toEqual({ state: "ready" });
+    expect(uploaded.status).toBe(201);
+    expect(await uploaded.json()).toMatchObject({ id, name: "a.txt", bytes: 3 });
     await expect(
       routes(
-        new Request(`https://kabiro.test/api/attachments/${id}`, {
-          method: "PUT",
+        new Request("https://kabiro.test/api/attachments", {
+          method: "POST",
+          headers: {
+            "content-type": "text/plain",
+            "x-kabiro-project-id": proj,
+            "x-kabiro-file-name": "big.txt",
+          },
           body: new Uint8Array([1, 2, 3, 4]),
         }),
         actor,

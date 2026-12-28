@@ -27,7 +27,6 @@ export async function bindAttachmentReferencesIn(
     .select({
       id: attachment.id,
       projectId: attachment.projectId,
-      state: attachment.state,
       ownerId: attachment.ownerId,
       shared: attachment.shared,
     })
@@ -40,7 +39,6 @@ export async function bindAttachmentReferencesIn(
     if (
       !asset ||
       asset.projectId !== input.projectId ||
-      asset.state !== "ready" ||
       (asset.ownerId !== input.actorId && !asset.shared)
     )
       throw new AttachmentBindingError();

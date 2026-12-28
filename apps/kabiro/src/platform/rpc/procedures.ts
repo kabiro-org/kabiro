@@ -1,10 +1,6 @@
 import { z } from "zod";
 import { changeAgentPromptInput, changeAgentStartInput } from "#domain/agent-execution";
-import {
-  attachmentInput,
-  conversationMessageInput,
-  interviewAnswerCommandInput,
-} from "#domain/conversation";
+import { conversationMessageInput, interviewAnswerCommandInput } from "#domain/conversation";
 import { knowledgeCreateInput, knowledgeEditInput } from "#domain/knowledge";
 import {
   codingReasoningInput,
@@ -257,7 +253,6 @@ export const kabiroProcedures = {
   setProjectBackground: p(v(projectBackgroundInput), (k, a, d) =>
     k.planning.setProjectBackground(a, d),
   ),
-  beginAttachment: p(v(attachmentInput), (k, a, d) => k.attachments.begin(a, d)),
   getInbox: p(empty, (k, a) => k.inbox.list(a)),
   getAttentionPeople: byId((k, a, i) => k.inbox.people(a, i)),
   getTicketAttention: byId((k, a, i) => k.inbox.ticket(a, i)),

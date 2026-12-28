@@ -27,7 +27,6 @@ const allowedProcessRegistries = new Set([
   "apps/kabiro/src/coding/runtime/substrate.ts",
   "apps/kabiro/src/coding/runtime/substrate-control.ts",
   "apps/kabiro/src/coding/runtime/substrate-template.ts",
-  "apps/kabiro/src/planning/attachments/store.ts",
   "apps/kabiro/src/platform/secrets/openbao.ts",
 ]);
 const SKIP_OR_ONLY =

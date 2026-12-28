@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { bigint, check, index, jsonb, text, timestamp, unique, uuid } from "drizzle-orm/pg-core";
+import { bigint, check, index, jsonb, text, unique, uuid } from "drizzle-orm/pg-core";
 import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
@@ -37,9 +37,6 @@ export const libraryChoice = kabiroSchema.table(
     userId: uuid("user_id").references(() => authUser.id, { onDelete: "cascade" }),
     role: text("role").$type<"planning" | "build">().notNull(),
     state: text("state").$type<"enable" | "disable">().notNull(),
-    createdBy: uuid("created_by").references(() => authUser.id),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => [
     unique("library_choice_scope_key")

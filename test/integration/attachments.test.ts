@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { createHash } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { ticket } from "#db/schema";
@@ -19,7 +18,6 @@ import {
   createAttachmentStore,
 } from "../../apps/kabiro/src/planning/attachments/store";
 import { createAttachmentTools } from "../../apps/kabiro/src/planning/attachments/tools";
-import type { KabiroServices } from "../../apps/kabiro/src/platform/rpc/server";
 import { attachmentReferenceCases, ownedBrowserJPEG } from "../fixtures/attachment-files";
 import * as h from "../fixtures/integration-helpers";
 import { memoryPrivateObjects } from "../fixtures/private-objects";
@@ -64,41 +62,16 @@ test(
         })
       ).projectId;
       const origin = "https://owned-attachments.test";
-      const call = await h.createNativeServerCaller(
-        {
-          origin,
-          services: { attachments: store } as unknown as KabiroServices,
-          session: async (req) => {
-            const a = req.headers.get("x-owned-actor");
-            return a === other || a === f.userID ? { user: { id: a } } : null;
-          },
-        },
-        f.userID,
-        "Attachment result",
-      );
-      const mk = (
+      const up = (
         name: string,
-        bytes: Uint8Array,
+        b: Uint8Array,
         projectId = f.projectID,
         mediaType: "text/plain" | "image/jpeg" = "text/plain",
-      ) => ({
-        id: uid(),
-        projectId,
-        name,
-        mediaType,
-        bytes: bytes.byteLength,
-        sha256: createHash("sha256").update(bytes).digest("hex"),
-      });
-      const up = async (n: string, b: Uint8Array, pid = f.projectID) => {
-        const inp = mk(n, b, pid);
-        await store.begin(f.userID, inp);
-        await store.upload(f.userID, inp.id, b);
-        return inp;
-      };
+      ) => store.create(f.userID, { projectId, name, mediaType }, b);
       const reserved = async () =>
         Number(
           (
-            await sql`SELECT COALESCE(sum(byte_length),0)::float8 AS u FROM kabiro.attachment WHERE project_id=${f.projectID} AND state<>'deleted'`
+            await sql`SELECT COALESCE(sum(byte_length),0)::float8 AS u FROM kabiro.attachment WHERE project_id=${f.projectID}`
           )[0]?.["u"] ?? 0,
         );
       const bind = (content: string, updateDesc = false) =>
@@ -113,23 +86,27 @@ test(
             await tx.update(ticket).set({ description: content }).where(eq(ticket.id, f.ticketID));
         });
 
-      // RPC, PUT upload, reference corpus, unpublished/foreign rejections.
+      // Single-step POST upload, reference corpus, unpublished/foreign rejections.
       const bytes = enc("Native private reference");
-      const input = mk("native.txt", bytes);
-      expect(await call("beginAttachment", input)).toMatchObject({
-        id: input.id,
-        state: "uploading",
-      });
-      await rejects(call("beginAttachment", { ...input, sha256: "f".repeat(64) }), 409);
-      await rejects(store.metadata(other, input.id), 404);
-      const putRes = await fixtureValue(
+      const postRes = await fixtureValue(
         await createAttachmentRoutes(store)(
-          new Request(`${origin}/api/attachments/${input.id}`, { method: "PUT", body: bytes }),
+          new Request(`${origin}/api/attachments`, {
+            method: "POST",
+            headers: {
+              "content-type": "text/plain",
+              "x-kabiro-project-id": f.projectID,
+              "x-kabiro-file-name": encodeURIComponent("native.txt"),
+            },
+            body: bytes,
+          }),
           f.userID,
         ),
-        "putRes",
-      ).json();
-      expect([putRes.state, await reserved()]).toEqual(["ready", bytes.byteLength]);
+        "postRes",
+      );
+      expect(postRes.status).toBe(201);
+      const input = (await postRes.json()) as Awaited<ReturnType<typeof up>>;
+      expect([input.bytes, await reserved()]).toEqual([bytes.byteLength, bytes.byteLength]);
+      await rejects(store.read(other, input.id), 404);
 
       for (const { content, ids } of attachmentReferenceCases(input.id)) {
         expect(attachmentIDs(content)).toEqual(ids);
@@ -169,14 +146,13 @@ test(
         409,
       );
       await bind(attachmentMarkdown(input));
-      expect(await store.metadata(other, input.id)).toMatchObject({ state: "ready" });
+      expect(await (await store.read(other, input.id)).text()).toContain(
+        "Native private reference",
+      );
 
       // Private read gating, byte limit, membership revocation, and sweep retries.
       const refBytes = enc("The required confirmation code is 7319.");
-      const ref = mk("reference.txt", refBytes);
-      await store.begin(f.userID, ref);
-      await rejects(store.upload(f.userID, ref.id, new Uint8Array([1])), 409);
-      expect((await store.upload(f.userID, ref.id, refBytes)).state).toBe("ready");
+      const ref = await up("reference.txt", refBytes);
       await rejects(store.read(other, ref.id), 404);
       await bind(attachmentMarkdown(ref), true);
       expect(await (await store.read(other, ref.id)).text()).toContain("7319");
@@ -184,10 +160,18 @@ test(
       await withEnv({ KABIRO_ATTACHMENT_FILE_BYTES: "1" }, async () => {
         const reduced = createAttachmentStore(f.database, objects);
         expect(await (await reduced.read(other, ref.id)).text()).toContain("7319");
-        await rejects(() => reduced.begin(f.userID, { ...ref, id: uid() }), 409);
+        await rejects(
+          () =>
+            reduced.create(
+              f.userID,
+              { projectId: f.projectID, name: "big.txt", mediaType: "text/plain" },
+              refBytes,
+            ),
+          409,
+        );
       });
       await sql`DELETE FROM kabiro.project_membership WHERE project_id=${f.projectID} AND user_id=${other}`;
-      await rejects(store.metadata(other, input.id), 404);
+      await rejects(store.read(other, input.id), 404);
 
       await sql`UPDATE kabiro.attachment SET created_at=now()-interval '2 days' WHERE id=${unpublished.id}`;
       const beforeSweep = await reserved();
@@ -228,23 +212,11 @@ test(
           : decodeText(d),
       );
       const tools = createAttachmentTools(database, store);
-      const up = async (
+      const up = (
         name: string,
         b: Uint8Array,
         mediaType: "text/plain" | "image/jpeg" = "text/plain",
-      ) => {
-        const inp = {
-          id: uid(),
-          projectId: f.projectID,
-          name,
-          mediaType,
-          bytes: b.byteLength,
-          sha256: createHash("sha256").update(b).digest("hex"),
-        };
-        await store.begin(f.userID, inp);
-        await store.upload(f.userID, inp.id, b);
-        return inp;
-      };
+      ) => store.create(f.userID, { projectId: f.projectID, name, mediaType }, b);
       const postFeedback = (body: string) => review.create(f.changeID, f.userID, { body });
 
       try {

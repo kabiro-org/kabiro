@@ -24,10 +24,8 @@ CREATE TABLE "kabiro"."attachment" (
 	"media_type" text NOT NULL,
 	"sha256" text NOT NULL,
 	"byte_length" bigint NOT NULL,
-	"state" text NOT NULL,
 	"text_content" text DEFAULT '' NOT NULL,
 	"objects" jsonb DEFAULT '[]' NOT NULL,
-	"failure" text,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "attachment_byte_length_check" CHECK ("byte_length" > 0)
 );
@@ -173,9 +171,6 @@ CREATE TABLE "kabiro"."library_choice" (
 	"user_id" uuid,
 	"role" text NOT NULL,
 	"state" text NOT NULL,
-	"created_by" uuid,
-	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "library_choice_scope_key" UNIQUE NULLS NOT DISTINCT("item_id","scope","project_id","user_id","role")
 );
 
@@ -483,8 +478,8 @@ CREATE TABLE "kabiro"."workspace_coding_session" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 
-CREATE INDEX "attachment_project_storage" ON "kabiro"."attachment" ("project_id","state");
-CREATE INDEX "attachment_sweep_idx" ON "kabiro"."attachment" ("created_at","id") WHERE "state" <> 'deleted'::text;
+CREATE INDEX "attachment_project_idx" ON "kabiro"."attachment" ("project_id");
+CREATE INDEX "attachment_sweep_idx" ON "kabiro"."attachment" ("created_at","id") WHERE "shared" = false;
 CREATE INDEX "auth_account_user_idx" ON "auth"."account" ("user_id");
 CREATE INDEX "external_identity_user_idx" ON "auth"."external_identity" ("user_id");
 CREATE INDEX "auth_session_user_idx" ON "auth"."session" ("user_id");
@@ -552,7 +547,6 @@ ALTER TABLE "kabiro"."knowledge_page" ADD CONSTRAINT "knowledge_page_parent_id_f
 ALTER TABLE "kabiro"."library_choice" ADD CONSTRAINT "library_choice_item_id_library_item_id_fkey" FOREIGN KEY ("item_id") REFERENCES "kabiro"."library_item"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."library_choice" ADD CONSTRAINT "library_choice_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."library_choice" ADD CONSTRAINT "library_choice_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE CASCADE;
-ALTER TABLE "kabiro"."library_choice" ADD CONSTRAINT "library_choice_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."library_item" ADD CONSTRAINT "library_item_owner_id_user_id_fkey" FOREIGN KEY ("owner_id") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."library_item" ADD CONSTRAINT "library_item_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id");
 ALTER TABLE "kabiro"."model_connection" ADD CONSTRAINT "model_connection_updated_by_user_id_fkey" FOREIGN KEY ("updated_by") REFERENCES "auth"."user"("id");

@@ -60,7 +60,6 @@ export function createAttachmentTools(
             .where(
               and(
                 eq(attachment.projectId, scope.projectId),
-                eq(attachment.state, "ready"),
                 or(eq(attachment.shared, true), eq(attachment.ownerId, scope.userId)),
               ),
             )

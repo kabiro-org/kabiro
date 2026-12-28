@@ -9,8 +9,6 @@ import {
   nonEmpty,
   nonNegInt,
   optionalString,
-  posInt,
-  sha256Hex,
   toolCall,
   trimmed,
   trimmedOpt,
@@ -206,7 +204,6 @@ export const agentMessageSchema = z.object({
 export type AgentMessage = z.infer<typeof agentMessageSchema>;
 
 export const attachmentInput = z.strictObject({
-  id: z.uuid(),
   projectId: z.uuid(),
   name: trimmed(240),
   mediaType: z.enum([
@@ -218,8 +215,6 @@ export const attachmentInput = z.strictObject({
     "text/plain",
     "text/markdown",
   ]),
-  bytes: posInt,
-  sha256: sha256Hex,
 });
 export type AttachmentInput = z.infer<typeof attachmentInput>;
 export const attachmentLimits = {
@@ -258,8 +253,6 @@ export const attachmentSummary = z.strictObject({
   mediaType: z.string(),
   bytes: z.number(),
   sha256: z.string(),
-  state: z.enum(["uploading", "ready", "failed", "deleting", "deleted"]),
-  failure: z.string().nullable(),
   pages: nonNegInt,
 });
 export type AttachmentSummary = z.infer<typeof attachmentSummary>;

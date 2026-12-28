@@ -57,23 +57,25 @@ export async function protocolRequest<T>(
 }
 
 // XHR exposes actual transfer completion separately from the server's processing response.
-// This makes no retries. Only raw Attachment bytes use this authenticated PUT.
+// This makes no retries. Only raw Attachment bytes use this authenticated POST.
 export function apiUpload<T>(
   schema: SafeParser<T>,
   path: string,
   options: {
-    body: ArrayBuffer;
+    body: Blob | ArrayBuffer;
     mediaType: string;
+    headers?: Record<string, string>;
     onProgress(loaded: number, total: number): void;
     onTransferred(): void;
   },
 ): Promise<T> {
-  if (!/^\/api\/attachments\/[^/?#]+$/.test(path))
+  if (path !== "/api/attachments")
     return Promise.reject(new Error("Only raw Attachment uploads use this HTTP protocol."));
   return new Promise((resolve, reject) => {
     const request = new XMLHttpRequest();
-    request.open("PUT", path);
+    request.open("POST", path);
     request.setRequestHeader("content-type", options.mediaType);
+    for (const [k, v] of Object.entries(options.headers ?? {})) request.setRequestHeader(k, v);
     request.upload.onprogress = (event) => {
       if (event.lengthComputable && event.total > 0) options.onProgress(event.loaded, event.total);
     };

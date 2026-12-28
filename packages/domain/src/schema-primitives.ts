@@ -29,7 +29,6 @@ export const nonNegInt = z.int().nonnegative();
 export const safeNonNegInt = z.int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 
 export const sha1Hex = z.string().regex(/^[a-f0-9]{40}$/);
-export const sha256Hex = z.string().regex(/^[a-f0-9]{64}$/);
 export const gitCommitSha = z.string().regex(/^[0-9a-f]{40}$|^[0-9a-f]{64}$/);
 
 export const UUID_PATTERN = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";

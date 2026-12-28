@@ -11,7 +11,6 @@ import type { BootstrapAttachmentLimits } from "../../app/bootstrap/contracts";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
 import { AttachmentPendingProvider } from "../../app/ui/workspace-actions";
-import { rpc } from "../../platform/rpc/client";
 import { apiUpload } from "../../shared/api-client";
 import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
@@ -28,10 +27,6 @@ import {
 } from "./mention-text";
 
 const DEFAULT_LIMITS: BootstrapAttachmentLimits = { ...defaultAttachmentLimits, configured: true };
-const sha256Hex = async (bytes: ArrayBuffer) =>
-  [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))]
-    .map((v) => v.toString(16).padStart(2, "0"))
-    .join("");
 
 const checkFile = (
   file: File,
@@ -147,26 +142,16 @@ export function AttachmentPicker(props: {
       return 0;
     }
     drafts.update(key, { status: `Uploading ${file.name}…` });
-    const [bytes, id] = [await file.arrayBuffer(), crypto.randomUUID()];
-    const initial = await rpc.beginAttachment({
-      id,
-      projectId,
-      name: file.name,
+    const ready = await apiUpload(attachmentSummary, "/api/attachments", {
+      body: file,
       mediaType: checked.mediaType,
-      bytes: file.size,
-      sha256: await sha256Hex(bytes),
+      headers: {
+        "x-kabiro-project-id": projectId,
+        "x-kabiro-file-name": encodeURIComponent(file.name),
+      },
+      onProgress: () => {},
+      onTransferred: () => updateIfCurrent(key, { status: `Preparing ${file.name}…` }),
     });
-    const ready =
-      initial.state === "ready"
-        ? initial
-        : await apiUpload(attachmentSummary, attachmentURL(id), {
-            body: bytes,
-            mediaType: checked.mediaType,
-            onProgress: () => {},
-            onTransferred: () => updateIfCurrent(key, { status: `Preparing ${file.name}…` }),
-          });
-    if (ready.state !== "ready")
-      throw new Error(ready.failure ?? "File processing is not confirmed.");
     if (!disposed && identity() === key) insert(attachmentMarkdown(ready));
     updateIfCurrent(key, {
       files: [...drafts.get(key).files.filter((i) => i.id !== ready.id), ready],

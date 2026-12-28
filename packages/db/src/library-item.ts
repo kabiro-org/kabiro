@@ -149,7 +149,7 @@ export async function saveLibraryChoiceIn(
   }
   const [updated] = await db
     .update(libraryChoice)
-    .set({ state: p.state, updatedAt: expression`now()` })
+    .set({ state: p.state })
     .where(pkWhere)
     .returning({ id: libraryChoice.id });
   if (updated) return;
@@ -161,6 +161,5 @@ export async function saveLibraryChoiceIn(
     userId: ownerId,
     role: p.role,
     state: p.state,
-    createdBy: p.userId,
   });
 }
