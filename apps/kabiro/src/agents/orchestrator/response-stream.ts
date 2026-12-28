@@ -76,10 +76,18 @@ export const projectResponseStream = (
         if (!stream.isClosed())
           stream.emit(event, event.type === "complete" || event.type === "error");
       };
+      const sentByTurn = new Map<string, string>();
       void run({
         admitted: (turnId) => send({ type: "admitted", turnId }),
         progress: (turnId, progress) => send({ type: "progress", turnId, progress }),
-        answerText: (turnId, text) => send({ type: "answer", turnId, text }),
+        answerText: (turnId, text) => {
+          const prev = sentByTurn.get(turnId) ?? "";
+          if (text === prev) return;
+          sentByTurn.set(turnId, text);
+          if (prev && text.startsWith(prev))
+            send({ type: "answer", turnId, delta: text.slice(prev.length) });
+          else send({ type: "answer", turnId, delta: text, ...(prev ? { replace: true } : {}) });
+        },
       })
         .then(
           (conversation) => send({ type: "complete", conversation }),

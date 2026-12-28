@@ -56,13 +56,15 @@ describe("agent turn classification, projection, path/error invariants & paginat
       toolPart("edit", {
         status: "completed",
         input: { path: "src/app.ts" },
-        metadata: { diff: "private-diff" },
+        metadata: { diff: "@@ -1,1 +7,2 @@\n+private-diff" },
       }),
     ]);
     expect([
-      JSON.stringify(navigationMessages(diffMsgs, false)).includes("private-diff"),
-      JSON.stringify(navigationMessages(diffMsgs, true)).includes("private-diff"),
-    ]).toEqual([false, true]);
+      JSON.stringify(navigationMessages(diffMsgs, false)).includes("src/app.ts") &&
+        Boolean(navigationMessages(diffMsgs, false)[0]?.activity?.navigation),
+      navigationMessages(diffMsgs, true)[0]?.activity?.navigation,
+      JSON.stringify(diffMsgs).includes("private-diff"),
+    ]).toEqual([false, { path: "src/app.ts", hasDiff: true, line: 7 }, false]);
     const grouped = projectOpenCodeSession(
       {
         data: [
@@ -157,19 +159,16 @@ describe("agent turn classification, projection, path/error invariants & paginat
       id: string,
       path: string,
       status: "running" | "completed" = "completed",
-      diff?: string,
+      line?: number,
     ) => ({
       id,
-      activity: { name: "edit", status, navigation: { path, ...(diff ? { diff } : {}) } },
+      activity: { name: "edit", status, navigation: { path, ...(line ? { line } : {}) } },
     });
     expect([
       firstChangedLine("@@ -1,3 +1,4 @@\n a\n b\n+c"),
       follower.next("c1", [edit("1", "a.ts")]),
       follower.next("c1", [edit("1", "a.ts"), edit("2", "b.ts", "running")]),
-      follower.next("c1", [
-        edit("1", "a.ts"),
-        edit("2", "b.ts", "completed", "@@ -1,1 +5,2 @@\n+x"),
-      ]),
+      follower.next("c1", [edit("1", "a.ts"), edit("2", "b.ts", "completed", 5)]),
     ]).toEqual([3, undefined, { path: "b.ts" }, { path: "b.ts", line: 5 }]);
     expect(
       parseRetainedMessages(

@@ -196,8 +196,8 @@ export const agentMessageSchema = z.object({
       navigation: z
         .object({
           path: z.string().min(1).max(1000),
-          diff: z.string().max(64_000).optional(),
-          truncated: z.boolean().optional(),
+          line: z.number().int().positive().optional(),
+          hasDiff: z.boolean().optional(),
         })
         .optional(),
     })
@@ -401,6 +401,6 @@ export type ConversationStreamEvent =
   | { type: "admitted"; turnId: string }
   | { type: "heartbeat" }
   | { type: "progress"; turnId: string; progress: ProjectAgentProgress }
-  | { type: "answer"; turnId: string; text: string }
+  | { type: "answer"; turnId: string; delta: string; replace?: boolean }
   | { type: "complete"; conversation: ConversationView }
   | { type: "error"; error: string };

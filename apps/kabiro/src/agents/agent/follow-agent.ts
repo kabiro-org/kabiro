@@ -4,7 +4,7 @@ type FollowableMessage = {
     | {
         name: string;
         status: string;
-        navigation?: { path: string; diff?: string | undefined } | undefined;
+        navigation?: { path: string; line?: number | undefined } | undefined;
       }
     | undefined;
 };
@@ -57,7 +57,7 @@ export function createAgentFollower() {
           activity.status === "error"
         )
           continue;
-        const line = firstChangedLine(navigation.diff);
+        const line = navigation.line;
         const key = `${message.id}:${line ?? ""}`;
         if (offered.has(key)) continue;
         offered.add(key);

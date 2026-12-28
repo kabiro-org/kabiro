@@ -116,6 +116,7 @@ export function createPersonalCodingController(host: PersonalCodingHost, active:
   const busyAction = (): BusyAction => BUSY_ACTIONS.find((k) => cmd.pending(k)) ?? "idle";
 
   const viewQuery = createAsyncRead<PersonalCodingView, { workspaceID: string }>({
+    noAbortOnInvalidate: true,
     scope: () => {
       const workspaceID = wsID();
       return workspaceID && active() && enabled() ? { workspaceID } : undefined;

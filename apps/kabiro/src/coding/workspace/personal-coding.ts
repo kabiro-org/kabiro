@@ -551,6 +551,49 @@ export function createPersonalCoding(
     return { modelId, modelConnection };
   };
 
+  const liveSessionCache = new Map<
+    string,
+    { at: number; promise: ReturnType<typeof readLiveSession> }
+  >();
+  const gitStatusCache = new Map<
+    string,
+    { at: number; promise: ReturnType<typeof readGitStatus> }
+  >();
+  const cachedLiveSession = (
+    workspaceID: string,
+    client: ReturnType<typeof clientFor>,
+    active: NonNullable<ReturnType<typeof pick<Awaited<ReturnType<typeof loadSessions>>[number]>>>,
+  ) => {
+    const key = `${workspaceID}:${active.opencodeSessionId}`;
+    const hit = liveSessionCache.get(key);
+    const now = Date.now();
+    if (hit && now - hit.at < 500) return hit.promise;
+    const promise = readLiveSession(client, active).catch((cause) => {
+      if (liveSessionCache.get(key)?.promise === promise) liveSessionCache.delete(key);
+      throw cause;
+    });
+    if (liveSessionCache.size >= 128) liveSessionCache.clear();
+    liveSessionCache.set(key, { at: now, promise });
+    return promise;
+  };
+  const cachedGitStatus = (workspaceID: string, userID: string, watching: boolean) => {
+    const hit = gitStatusCache.get(workspaceID);
+    const now = Date.now();
+    if (hit && now - hit.at < (watching ? 2_500 : 800)) return hit.promise;
+    const promise = readGitStatus(git, workspaceID, userID).catch((cause) => {
+      if (gitStatusCache.get(workspaceID)?.promise === promise) gitStatusCache.delete(workspaceID);
+      throw cause;
+    });
+    if (gitStatusCache.size >= 128) gitStatusCache.clear();
+    gitStatusCache.set(workspaceID, { at: now, promise });
+    return promise;
+  };
+  const invalidateWorkspaceCaches = (workspaceID: string, includeGit = true) => {
+    for (const k of liveSessionCache.keys())
+      if (k.startsWith(`${workspaceID}:`)) liveSessionCache.delete(k);
+    if (includeGit) gitStatusCache.delete(workspaceID);
+  };
+
   async function buildView(t: Target, sessionId?: string): Promise<PersonalCodingView> {
     const sessions = await loadSessions(t.workspaceID);
     const active = pick(sessions, sessionId);
@@ -561,10 +604,11 @@ export function createPersonalCoding(
       checkpoint: active?.lastCheckpointTree ?? null,
       contextTokens: null as number | null,
     };
+    const watching = Boolean(active && watchers.has(active.id));
     const [live, gitStatus, pendingForm] = client
       ? await Promise.all([
-          active ? readLiveSession(client, active) : fallback,
-          readGitStatus(git, t.workspaceID, t.userID),
+          active ? cachedLiveSession(t.workspaceID, client, active) : fallback,
+          cachedGitStatus(t.workspaceID, t.userID, watching),
           active ? readPendingForm(client, active.opencodeSessionId) : null,
         ])
       : [fallback, null, null];
@@ -589,6 +633,7 @@ export function createPersonalCoding(
   }
 
   const notifyAndRead = async (t: Target, sessionId?: string, includeSystem = false) => {
+    invalidateWorkspaceCaches(t.workspaceID, true);
     await notifyCoding(t, includeSystem);
     return buildView(t, sessionId);
   };
@@ -607,11 +652,14 @@ export function createPersonalCoding(
     const client = clientFor(t.attemptID);
     const wake = createActivityWake(signal);
     const subscription = subscribeDebouncedOpenCodeEvents(nativeEvents, t.attemptID, {
-      debounceMs: 250,
+      debounceMs: 600,
       ignoreDisconnect: true,
       wake,
       active: () => !signal.aborted && !closed,
-      onNotify: () => void notifyCoding(t).catch(() => {}),
+      onNotify: () => {
+        invalidateWorkspaceCaches(t.workspaceID, false);
+        void notifyCoding(t).catch(() => {});
+      },
     });
     const task = pollWatchedSession({
       client,
@@ -621,6 +669,7 @@ export function createPersonalCoding(
       wake,
       onForm: () => subscription.notifyNow(),
       onSettled: async () => {
+        invalidateWorkspaceCaches(t.workspaceID, true);
         await settle(rowID, promptID);
         await db
           .update(sess)

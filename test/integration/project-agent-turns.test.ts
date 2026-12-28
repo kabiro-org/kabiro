@@ -144,7 +144,7 @@ test(
                       observer: {
                         admitted: (turnId) => c.enqueue({ type: "admitted", turnId }),
                         answerText: (turnId, text) => {
-                          c.enqueue({ type: "answer", turnId, text });
+                          c.enqueue({ type: "answer", turnId, delta: text, replace: true });
                         },
                       },
                     });
@@ -154,7 +154,7 @@ test(
                 }),
               {},
               (ev) => {
-                if (ev.type === "answer") seen.push(ev.text);
+                if (ev.type === "answer") seen.push(ev.delta);
               },
             );
             expect(seen.some((t) => t.includes("Hello"))).toBe(true);

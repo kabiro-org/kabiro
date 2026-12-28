@@ -51,17 +51,6 @@ func installSkillsToRoot(data, root string) error {
 	if len(data) > 7_100_000 || json.Unmarshal([]byte(data), &manifest) != nil || manifest.Files == nil || len(manifest.Files) > 1100 || !skillDigestPattern.MatchString(manifest.Digest) {
 		return errors.New("invalid admitted skill manifest")
 	}
-	seen, decoded := make(map[string]struct{}, len(manifest.Files)), make([][]byte, len(manifest.Files))
-	for i, f := range manifest.Files {
-		raw, err := base64.StdEncoding.DecodeString(f.Body)
-		if !skillFilePathPattern.MatchString(f.Path) || err != nil {
-			return errors.New("invalid admitted skill file")
-		}
-		if _, dup := seen[f.Path]; dup {
-			return errors.New("invalid admitted skill file")
-		}
-		seen[f.Path], decoded[i] = struct{}{}, raw
-	}
 	if info, err := os.Lstat(root); err == nil {
 		if !info.Mode().IsDir() {
 			return errors.New("admitted skill root is not a directory")
@@ -77,6 +66,17 @@ func installSkillsToRoot(data, root string) error {
 		return nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+	seen, decoded := make(map[string]struct{}, len(manifest.Files)), make([][]byte, len(manifest.Files))
+	for i, f := range manifest.Files {
+		raw, err := base64.StdEncoding.DecodeString(f.Body)
+		if !skillFilePathPattern.MatchString(f.Path) || err != nil {
+			return errors.New("invalid admitted skill file")
+		}
+		if _, dup := seen[f.Path]; dup {
+			return errors.New("invalid admitted skill file")
+		}
+		seen[f.Path], decoded[i] = struct{}{}, raw
 	}
 	tempDir, err := os.MkdirTemp(filepath.Dir(root), filepath.Base(root)+".pending-")
 	if err != nil {
@@ -101,7 +101,13 @@ func installSkillsToRoot(data, root string) error {
 			return err
 		}
 	}
-	if err := os.WriteFile(filepath.Join(tempDir, ".manifest.json"), []byte(data), 0o644); err != nil {
+	digestBytes, err := json.Marshal(struct {
+		Digest string `json:"digest"`
+	}{Digest: manifest.Digest})
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(tempDir, ".manifest.json"), digestBytes, 0o644); err != nil {
 		return err
 	}
 	if err := os.Rename(tempDir, root); err != nil {

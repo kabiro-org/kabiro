@@ -258,6 +258,18 @@ export function createAgentController(
   const nativeEvents = models?.events ?? createOpenCodeEvents(clientFor);
   const background = new Set<Promise<void>>();
   const checkoutDirs = new Map<string, string>();
+  const installedSkills = new Map<string, string>();
+  const liveMessagesCache = new Map<
+    string,
+    {
+      at: number;
+      promise: Promise<{
+        messages: AgentMessage[];
+        todos: AgentTodoItem[];
+        messagesAvailable: boolean;
+      }>;
+    }
+  >();
   const committedListeners = new Set<(changeID: string) => void>();
   const pendingIntents = new Map<string, BuildIntent>();
   const usageJournal = createRecordedOpenCodeUsage(database);
@@ -278,7 +290,10 @@ export function createAgentController(
   };
 
   const notifyActivity = (changeID?: string) => {
-    if (changeID && !closed) void notifyChangeById(database.db, changeID).catch(() => {});
+    if (changeID && !closed) {
+      liveMessagesCache.clear();
+      void notifyChangeById(database.db, changeID).catch(() => {});
+    }
   };
   const trackBg = (work: Promise<void>, changeID?: string) => {
     background.add(work);
@@ -315,21 +330,34 @@ export function createAgentController(
     if (!history || !row.sessionID || !row.workspaceID) return empty;
     if (row.workspaceState === "ready") {
       try {
-        const client = clientFor(row.workspaceID);
-        const dir = includeNav
-          ? resolveCheckoutDir(row.workspaceID, client)
-          : Promise.resolve(undefined);
-        const primary = await listOpenCodeSessionMessages(
-          client,
-          row.sessionID,
-          liveInput,
-          includeNav ? { checkoutDirectory: () => dir } : undefined,
-        );
-        return {
-          messages: primary.messages,
-          todos: extractOpenCodeTodos(readOpenCodePageMessages(primary.page)),
-          messagesAvailable: true,
-        };
+        const wsID = row.workspaceID;
+        const sessionID = row.sessionID;
+        const cacheKey = `${wsID}:${sessionID}:${includeNav ? "1" : "0"}:${liveInput.size}`;
+        const hit = liveMessagesCache.get(cacheKey);
+        const now = Date.now();
+        if (hit && now - hit.at < 600) return await hit.promise;
+        const promise = (async () => {
+          const client = clientFor(wsID);
+          const dir = includeNav ? resolveCheckoutDir(wsID, client) : Promise.resolve(undefined);
+          const primary = await listOpenCodeSessionMessages(
+            client,
+            sessionID,
+            liveInput,
+            includeNav ? { checkoutDirectory: () => dir } : undefined,
+          );
+          return {
+            messages: primary.messages,
+            todos: extractOpenCodeTodos(readOpenCodePageMessages(primary.page)),
+            messagesAvailable: true,
+          };
+        })().catch((cause) => {
+          if (liveMessagesCache.get(cacheKey)?.promise === promise)
+            liveMessagesCache.delete(cacheKey);
+          throw cause;
+        });
+        if (liveMessagesCache.size >= 128) liveMessagesCache.clear();
+        liveMessagesCache.set(cacheKey, { at: now, promise });
+        return await promise;
       } catch {}
     }
     const retained = await archives
@@ -681,12 +709,19 @@ export function createAgentController(
         signal,
         () => !closed && !signal.aborted && activeRuns.get(run.id) === run,
       ),
-      !intent.isReview && intent.skillManifest.files.length
-        ? hub.parentOperation(workspaceID, {
-            operationId: `${workspaceID}-skills-${intent.skillManifest.digest}`,
-            action: "skills-install",
-            data: JSON.stringify(intent.skillManifest),
-          })
+      !intent.isReview &&
+      intent.skillManifest.files.length &&
+      installedSkills.get(workspaceID) !== intent.skillManifest.digest
+        ? hub
+            .parentOperation(workspaceID, {
+              operationId: `${workspaceID}-skills-${intent.skillManifest.digest}`,
+              action: "skills-install",
+              data: JSON.stringify(intent.skillManifest),
+            })
+            .then(() => {
+              if (installedSkills.size >= 256) installedSkills.clear();
+              installedSkills.set(workspaceID, intent.skillManifest.digest);
+            })
         : Promise.resolve(),
     ]);
     if (intent.isReview && run.commitSha) {
@@ -739,19 +774,25 @@ export function createAgentController(
     return client;
   }
 
+  async function ensureRunWorkspace(ticketID: string, userID: string) {
+    let current = await requireActiveTicketWorkspace(database, ticketID);
+    if (
+      !current.workspaceID ||
+      current.workspaceState !== "ready" ||
+      !hub.connected(current.workspaceID)
+    ) {
+      if (current.workspaceID) installedSkills.delete(current.workspaceID);
+      await runtime.startPersisted(ticketID, userID);
+      current = await requireActiveTicketWorkspace(database, ticketID);
+    }
+    return current;
+  }
+
   async function executeRun(run: ActiveRun, intent: BuildIntent) {
     const ticketID = run.changeId as string;
     const signal = AbortSignal.any([observation.signal, run.abort.signal]);
     try {
-      let current = await requireActiveTicketWorkspace(database, ticketID);
-      if (
-        !current.workspaceID ||
-        current.workspaceState !== "ready" ||
-        !hub.connected(current.workspaceID)
-      ) {
-        await runtime.startPersisted(ticketID, run.userId);
-        current = await requireActiveTicketWorkspace(database, ticketID);
-      }
+      const current = await ensureRunWorkspace(ticketID, run.userId);
       signal.throwIfAborted();
       if (!current.workspaceID) throw new Error("Ticket Sandbox was not created");
       const workspaceID = current.workspaceID;

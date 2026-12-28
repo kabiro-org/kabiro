@@ -12,6 +12,4 @@ export type ActivityNavigationRequest = {
   path: string;
   kind: "file" | "diff" | "follow";
   line?: number;
-  diff?: string;
-  truncated?: boolean;
 };

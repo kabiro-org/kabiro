@@ -190,8 +190,7 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
       setIDENav(projectID, ide?.changeID === changeID ? ide.workspaceID : undefined, {
         path: nav.path,
         kind,
-        ...(nav.diff ? { diff: nav.diff } : {}),
-        ...(nav.truncated ? { truncated: true } : {}),
+        ...(nav.line ? { line: nav.line } : {}),
       });
     },
     async retryMainPreview(preview: PreviewPaneTarget) {

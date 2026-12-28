@@ -159,7 +159,7 @@ func resolveBrowserTool(channels []protocol.Channel, pageOpened bool, call ToolC
 	case "browser_console":
 		return browserToolDispatch{Name: "agent_browser_console", Arguments: map[string]any{}}, nil
 	case "browser_screenshot":
-		return browserToolDispatch{Name: "agent_browser_screenshot", Arguments: map[string]any{"format": "png", "fullPage": false}}, nil
+		return browserToolDispatch{Name: "agent_browser_screenshot", Arguments: map[string]any{"format": "jpeg", "quality": 80, "fullPage": false}}, nil
 	case "browser_click":
 		if ref == "" {
 			return browserToolDispatch{}, denied

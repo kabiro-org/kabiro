@@ -39,15 +39,16 @@ describe("conversation stream, timeline, activity grouping & diagnostics", () =>
         mkStream([
           { type: "admitted", turnId },
           { type: "heartbeat" },
-          { type: "answer", turnId, text: "Final answer 👋" },
+          { type: "answer", turnId, delta: "Final " },
+          { type: "answer", turnId, delta: "answer 👋" },
           { type: "complete", conversation },
         ]),
       {},
       (e) => {
-        if (e.type === "answer") answers.push(e.text);
+        if (e.type === "answer") answers.push(e.delta);
       },
     );
-    expect([res, answers]).toEqual([conversation, ["Final answer 👋"]]);
+    expect([res, answers]).toEqual([conversation, ["Final ", "answer 👋"]]);
 
     expect(
       await streamConversation(
@@ -98,7 +99,8 @@ describe("conversation stream, timeline, activity grouping & diagnostics", () =>
               { type: "progress", turnId, progress: { phase: "thinking", completedLookups: 0 } },
             ])
           : mkStream([
-              { type: "answer", turnId, text: "Final answer" },
+              { type: "answer", turnId, delta: "Final " },
+              { type: "answer", turnId, delta: "answer" },
               { type: "complete", conversation },
             ]),
     );
@@ -106,7 +108,7 @@ describe("conversation stream, timeline, activity grouping & diagnostics", () =>
       expect([await done.promise, attempts, obsAnswers]).toEqual([
         conversation,
         2,
-        ["Final answer"],
+        ["Final ", "Final answer"],
       ]);
     } finally {
       close();

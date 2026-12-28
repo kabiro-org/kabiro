@@ -5,6 +5,7 @@ import {
 } from "../../shared/command-error";
 import { asRecord } from "../models/inference-contracts";
 import type { AgentMessage, AgentTodoItem } from "./contracts";
+import { firstChangedLine } from "./follow-agent";
 
 export function truncateUtf8(text: string, maxBytes: number, notice: string) {
   const bytes = Buffer.from(text);
@@ -231,9 +232,10 @@ export function activityNavigation(
   )
     return;
   const diff = asStr(asRecord(metadata)?.["diff"]);
+  const line = firstChangedLine(diff);
   return {
     path,
-    ...(diff && { diff: diff.slice(0, 64_000), ...(diff.length > 64_000 && { truncated: true }) }),
+    ...(diff && { hasDiff: true, ...(line && { line }) }),
   };
 }
 

@@ -205,7 +205,7 @@ export function ChangeAgentMessage(props: {
                   >
                     {t("common.chatOpenFileInIde")}
                   </Button>
-                  <Show when={activity().navigation?.diff}>
+                  <Show when={activity().navigation?.hasDiff}>
                     <Button
                       variant="quiet"
                       size="md"

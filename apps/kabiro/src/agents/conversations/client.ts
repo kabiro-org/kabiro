@@ -176,6 +176,7 @@ export function observeConversationStream(
 ) {
   return observeReconnectingStream(options, async (signal) => {
     let [terminal, receivedValidFrame] = [false, false];
+    const answerByTurn = new Map<string, string>();
     try {
       await readEventStream<ConversationStreamEvent, void>({
         open,
@@ -189,7 +190,11 @@ export function observeConversationStream(
         onEvent(e) {
           receivedValidFrame = true;
           if (e.type === "heartbeat") return undefined;
-          if (e.type === "answer") return void options.onAnswer?.(e.turnId, e.text);
+          if (e.type === "answer") {
+            const next = e.replace ? e.delta : `${answerByTurn.get(e.turnId) ?? ""}${e.delta}`;
+            answerByTurn.set(e.turnId, next);
+            return void options.onAnswer?.(e.turnId, next);
+          }
           if (e.type === "progress") return void options.onProgress?.(e.turnId, e.progress);
           if (e.type === "complete") options.onComplete(e.conversation);
           else if (e.type === "error") options.onError?.(e.error);

@@ -95,6 +95,7 @@ async function executeStreamedTurn(opts: {
       state: "sending",
     });
   let turnId: string | undefined;
+  let streamedAnswer = "";
   const ac = new AbortController();
   const detach = opts.convState.trackStream(ac, () => turnId);
   try {
@@ -102,12 +103,15 @@ async function executeStreamedTurn(opts: {
       if (opts.isDisposed?.()) return;
       if (ev.type === "admitted") {
         turnId = ev.turnId;
+        streamedAnswer = "";
         opts.onAdmitted?.(ev.turnId);
       } else if (ev.type === "complete") opts.convState.clearProvisional(opts.streamKey, turnId);
       else if (ev.type === "progress" && ev.turnId === turnId)
         opts.convState.publishProgress(opts.streamKey, ev.turnId, ev.progress);
-      else if (ev.type === "answer" && ev.turnId === turnId)
-        opts.convState.publishProvisional(opts.streamKey, ev.turnId, ev.text);
+      else if (ev.type === "answer" && ev.turnId === turnId) {
+        streamedAnswer = ev.replace ? ev.delta : `${streamedAnswer}${ev.delta}`;
+        opts.convState.publishProvisional(opts.streamKey, ev.turnId, streamedAnswer);
+      }
     }).finally(detach);
     opts.convState.clearProvisional(opts.streamKey, turnId);
     opts.onBeforePublish?.();
