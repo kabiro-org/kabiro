@@ -11,6 +11,7 @@ const isTestOrGen = (f: string) =>
   /\.(?:test|spec)\.[cm]?tsx?$|(?:\.generated|routeTree\.gen)\.ts$/.test(f);
 const isBrowserApp = (f: string) =>
   !f.endsWith("/worker-state.ts") &&
+  f !== "apps/kabiro/src/shared/singleflight.ts" &&
   /\.tsx$|^apps\/kabiro\/src\/(?:app\/(?:ui|desktop|navigation|realtime)|planning\/editor|shared)\/|(?:-state|-client|\/client|\/voice-recorder|\/mention-text)\.ts$/.test(
     f,
   );
@@ -133,6 +134,7 @@ const SPEC_RULES: readonly Rule[] = [
 
 function checkProductTS(prod: readonly Entry[], v: string[]) {
   const intervals = new Set<string>();
+  const usedRegistries = new Set<string>();
   for (const { file, source, clean } of prod) {
     source.split("\n").forEach((line, i) => {
       if (/(?:\/\/|\/\*)\s*@ts-ignore\b/.test(line)) v.push(`@ts-ignore: ${file}:${i + 1}`);
@@ -146,7 +148,14 @@ function checkProductTS(prod: readonly Entry[], v: string[]) {
     apply(file, clean, PROD_RULES, v);
     if (/\bsetInterval\s*\(/.test(clean)) intervals.add(file);
     if (!file.startsWith("apps/kabiro/src/")) continue;
-    checkFileAst(file, source, isBrowserApp(file), v, allowedProcessRegistries.has(file));
+    const browser = isBrowserApp(file);
+    if (allowedProcessRegistries.has(file)) {
+      const probe: string[] = [];
+      checkFileAst(file, source, browser, probe, false);
+      for (const msg of probe)
+        if (msg.startsWith("module-level mutable ")) usedRegistries.add(file);
+        else v.push(msg);
+    } else checkFileAst(file, source, browser, v, false);
     apply(file, clean, APP_RULES, v);
     if (/-api\.ts$/.test(file)) v.push(`*-api.ts sub-barrel forbidden: ${file}`);
     if (
@@ -175,7 +184,8 @@ function checkProductTS(prod: readonly Entry[], v: string[]) {
   for (const f of MTLS_FILES)
     if (!existsSync(resolve(root, f))) v.push(`stale MTLS_FILES entry: ${f}`);
   for (const f of allowedProcessRegistries)
-    if (!existsSync(resolve(root, f))) v.push(`stale allowedProcessRegistries entry: ${f}`);
+    if (!existsSync(resolve(root, f)) || !usedRegistries.has(f))
+      v.push(`stale allowedProcessRegistries entry: ${f}`);
 }
 
 async function checkI18nAndCSS(app: readonly Entry[], v: string[]) {

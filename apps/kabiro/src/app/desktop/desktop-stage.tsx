@@ -56,18 +56,22 @@ function DocumentWindowPanels() {
               /^ticket-draft:/,
               `ticket-draft:${s.bootstrap.session.user.id}:`,
             );
+            const initial = s.personalDrafts.get(tabID) ?? readPersonalTicketDraft(storageKey);
+            if (!s.personalDrafts.has(tabID)) s.personalDrafts.set(tabID, initial);
+            if (!s.panes.drafts().some((d) => d.id === tabID))
+              s.panes.upsertDraft(tabID, initial.title || t("common.newTicket"), projectID);
             return (
               <TicketDraftPanel
                 windowChrome={windowChrome()}
                 storageKey={storageKey}
-                initial={s.personalDrafts.get(tabID) ?? readPersonalTicketDraft(storageKey)}
+                initial={initial}
                 pending={s.pending()}
                 onCreate={(draft) =>
                   s.commands.project.publishTicketDraft(draft, "ready", projectID, tabID)
                 }
                 onChange={(draft) => {
                   s.personalDrafts.set(tabID, draft);
-                  s.panes.updateDraftLabel(tabID, draft.title || t("common.newTicket"), projectID);
+                  s.panes.upsertDraft(tabID, draft.title || t("common.newTicket"), projectID);
                 }}
               />
             );

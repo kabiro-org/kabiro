@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, Show } from "solid-js";
+import { createMemo, createSignal, Show, untrack } from "solid-js";
 import type { AgentMessage } from "../../agents/agent/contracts";
 import {
   IDEChromeCenterPill,
@@ -14,6 +14,7 @@ import {
 import { openLocalConnect } from "../../coding/workspace/client";
 import { ticketReference } from "../../planning/projects/contracts";
 import { rpc } from "../../platform/rpc/client";
+import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
 import { type TranslationKey, t } from "../i18n/client";
 import { definePanel, PaneBoundary } from "../ui/feedback";
@@ -396,6 +397,22 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
               (t0.kind === "staging" && pid && cur.id.startsWith(`preview:staging:${pid}`)),
           ));
   });
+
+  createChangeEffect(
+    () =>
+      [props.stageVisible("ide"), props.stageVisible("preview"), s.selectedProjectID()] as const,
+    ([ideVisible, previewVisible, pid]) => {
+      if (!pid) return;
+      if (ideVisible && !untrack(s.panes.ide) && untrack(s.permissions.canDevelopProject)) {
+        const target = untrack(ideTarget);
+        if (target) void s.commands.runtime.openIDETarget(target, { activate: false });
+      }
+      if (previewVisible && !untrack(s.panes.preview)) {
+        const target = untrack(previewTarget);
+        if (target) void s.commands.runtime.openPreviewTarget(target, { activate: false });
+      }
+    },
+  );
 
   const formatOptions = (
     targets: readonly TypedRuntimeTarget[],

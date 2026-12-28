@@ -93,11 +93,6 @@ export function createProjectPanes(projectID: Accessor<string | undefined>) {
             : [...prev, entry],
         };
       }),
-    updateDraftLabel: (id: string, label: string, key?: string) =>
-      patch(keyOf(key), (cur) => ({
-        ...cur,
-        drafts: (cur.drafts ?? []).map((d) => (d.id === id ? { id, label } : d)),
-      })),
     closeDraft(id: string, key?: string): boolean {
       const k = keyOf(key);
       if (!byProject()[k]?.drafts?.some((d) => d.id === id)) return false;
@@ -143,11 +138,18 @@ export function createKabiroWindowState(deps: {
   const [narrowViewport, setNarrowViewport] = createSignal(false);
   const bgCmd = createSettingsAction();
 
-  const desktopSpace = createMemo<DesktopSpaceKind>(() => {
+  const activeDraftID = createMemo(() => {
     const { pane, draft } = deps.routeSearch();
+    const pid = deps.selectedProjectID();
+    if (pane || !draft || !pid) return undefined;
+    const prefix = `ticket-draft:${pid}`;
+    return draft === prefix || draft.startsWith(`${prefix}:`) ? draft : undefined;
+  });
+  const desktopSpace = createMemo<DesktopSpaceKind>(() => {
+    const { pane } = deps.routeSearch();
     if (pane === "ide" && deps.canDevelopProject()) return "ide";
     if (pane === "preview") return "preview";
-    if (draft) return "ticket-draft";
+    if (activeDraftID()) return "ticket-draft";
     return routeViewToWorkspaceView(deps.routeView()) ?? "board";
   });
   const workspaceVisible = () => desktopSpace() !== "board";
@@ -215,7 +217,7 @@ export function createKabiroWindowState(deps: {
     workspaceVisible,
     agentOpen: chatOpen,
     chatExpanded: chatFull,
-    activeDraftID: () => deps.routeSearch().draft,
+    activeDraftID,
     setAgentOpen: (value: boolean) => (value ? dockChat({ openOnlyIfClosed: true }) : closeChat()),
     dockChat,
     closeChat,
@@ -285,7 +287,17 @@ export function createKabiroNavigation(deps: {
     );
   const openPane = (pane: ActiveStagePane) => {
     c.windowState.showStage();
-    return patchSearch({ pane, draft: undefined });
+    return Promise.resolve(
+      deps.navigate({
+        to: ".",
+        search: (prev) => ({
+          ...prev,
+          pane,
+          draft: undefined,
+          ...(prev.beside === pane ? { beside: undefined } : {}),
+        }),
+      }),
+    );
   };
   const clearPane = () => {
     c.windowState.showStage();

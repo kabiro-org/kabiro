@@ -1051,16 +1051,26 @@ export function createSubstrateRuntime(deps: {
     userID: string,
     options?: { revision?: string | undefined; replacement?: boolean | undefined },
   ): Promise<string> {
-    const proj = await database.db.transaction(async (tx) => {
-      await projectAuthorityIn(tx, userID, projectID);
-      return loadProject(tx, projectID);
-    });
+    await projectAuthorityIn(database.db, userID, projectID);
+    const [existingMeta] = await database.db
+      .select({ stagingWorkspaceId: project.stagingWorkspaceId })
+      .from(project)
+      .where(eq(project.id, projectID));
+    if (!options?.replacement && existingMeta?.stagingWorkspaceId) {
+      const cur = await selectWorkspace(database.db, existingMeta.stagingWorkspaceId);
+      if (cur && (cur.state === "ready" || (cur.state === "starting" && cur.actorUID !== null)))
+        return cur.id;
+    }
     const workspaceID = options?.replacement
       ? crypto.randomUUID()
-      : (proj.stagingWorkspaceId ?? substrateStagingOwner(projectID));
+      : (existingMeta?.stagingWorkspaceId ?? substrateStagingOwner(projectID));
     return lockOwner(workspaceID, async (db) => {
-      if (!options?.replacement && proj.stagingWorkspaceId) {
-        const cur = await selectWorkspace(db, workspaceID);
+      const proj = await database.db.transaction(async (tx) => {
+        await projectAuthorityIn(tx, userID, projectID);
+        return loadProject(tx, projectID);
+      });
+      if (!options?.replacement) {
+        const cur = await selectWorkspace(db, proj.stagingWorkspaceId ?? workspaceID);
         if (cur && cur.state === "paused" && cur.actorUID !== null)
           return ensureRunningRow(db, cur);
         if (cur && (cur.state === "ready" || (cur.state === "starting" && cur.actorUID !== null)))

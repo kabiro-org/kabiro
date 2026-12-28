@@ -127,7 +127,7 @@ export function checkFileAst(
     !browser &&
     !allowProcessRegistry &&
     /^apps\/kabiro\/src\/.*\.ts$/.test(file) &&
-    /new (?:Set|Map)/.test(src);
+    /new\s+(?:Set|Map)\b/.test(src);
   if (
     !isTsx &&
     !isAppRpc &&
@@ -157,8 +157,7 @@ export function checkFileAst(
         push(`unowned module-level ${init.expression.text}() forbidden (wrap in createRoot)`, d);
       if (checkMut && ts.isIdentifier(d.name) && ts.isNewExpression(init)) {
         const k = isId(init.expression, "Set") ? "Set" : isId(init.expression, "Map") ? "Map" : "";
-        if (k)
-          muts.set(d.name.text, { kind: k, bad: !isConst || !init.arguments?.length, node: d });
+        if (k) muts.set(d.name.text, { kind: k, bad: !isConst, node: d });
       }
     }
   }

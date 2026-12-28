@@ -283,7 +283,7 @@ describe("desktop state", () => {
       panes.followStaging("p1", "new");
       expect(panes.preview()?.attemptID).toBe("new");
       panes.upsertDraft("draft:1", "Keep");
-      panes.updateDraftLabel("draft:1", "Renamed");
+      panes.upsertDraft("draft:1", "Renamed");
       expect(panes.drafts()).toEqual([{ id: "draft:1", label: "Renamed" }]);
       setPid("p2");
       flush();

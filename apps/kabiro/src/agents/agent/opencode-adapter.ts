@@ -196,6 +196,7 @@ export async function ensureOpenCodeSession(
       ))
   )
     return;
+  signal.throwIfAborted();
   const fallbackModel = options.modelID || options.defaultModelID || "kabiro-coding-model";
   const [location, modelID] = await Promise.all([
     readOpenCodeWorkspace(client, signal).then(
@@ -212,21 +213,22 @@ export async function ensureOpenCodeSession(
       () => fallbackModel,
     ),
   ]);
+  signal.throwIfAborted();
   if (!location)
     throw new CommandError(
       "unavailable",
       "Coding Agent is starting in your Personal Workspace. Retry in a moment.",
     );
   if (
-    !options.hasSession &&
-    (await client.session
+    await client.session
       .update({ sessionID: options.sessionID, permissions: options.permissions }, { signal })
       .then(
         () => true,
         () => false,
-      ))
+      )
   )
     return;
+  signal.throwIfAborted();
   await client.session.create(
     {
       id: options.sessionID,
@@ -235,7 +237,7 @@ export async function ensureOpenCodeSession(
       model: { providerID: "kabiro", id: modelID },
       permissions: options.permissions,
     },
-    t(8_000),
+    { signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]) },
   );
 }
 
