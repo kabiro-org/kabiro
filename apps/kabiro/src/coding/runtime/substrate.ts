@@ -991,10 +991,7 @@ export function createSubstrateRuntime(deps: {
     });
 
     const replaceableFailed =
-      !input.sourceOnly &&
-      existing?.state === "failed" &&
-      (existing.readyAt === null || existing.kind === "personal") &&
-      existing.actorUID !== null;
+      !input.sourceOnly && existing?.state === "failed" && existing.actorUID !== null;
     if (existing && replaceableFailed) await stopIn(db, existing, { replacingFailed: true });
     const reusable =
       existing && existing.actorUID !== null && existing.state !== "stopped" && !replaceableFailed
