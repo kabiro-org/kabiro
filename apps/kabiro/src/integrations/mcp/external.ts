@@ -243,9 +243,9 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
       description: i.description ?? cur.ticket.description,
       requirement: hasReq
         ? {
-            summary: i.summary ?? "",
-            acceptanceCriteria: i.acceptanceCriteria ?? [],
-            nonGoals: i.nonGoals ?? [],
+            summary: i.summary ?? cur.requirement?.summary ?? "",
+            acceptanceCriteria: i.acceptanceCriteria ?? cur.requirement?.acceptanceCriteria ?? [],
+            nonGoals: i.nonGoals ?? cur.requirement?.nonGoals ?? [],
           }
         : null,
     });

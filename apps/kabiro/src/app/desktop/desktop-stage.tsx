@@ -4,6 +4,7 @@ import { createMemo, createSignal, Match, Show, Switch } from "solid-js";
 import { ticketReference } from "../../planning/projects/contracts";
 import { isSparseInterviewMode } from "../../planning/tickets/client";
 import { readPersonalTicketDraft } from "../../planning/tickets/contracts";
+import { createChangeEffect } from "../../shared/change-effect";
 import { t } from "../i18n/client";
 import type { BesidePane } from "../navigation/params";
 import { definePanel, PaneBoundary } from "../ui/feedback";
@@ -46,6 +47,24 @@ function DocumentWindowPanels() {
     const pid = s.selectedProjectID();
     return pid ? (s.windowState.activeDraftID() ?? `ticket-draft:${pid}`) : undefined;
   };
+  createChangeEffect(
+    () =>
+      s.windowState.desktopSpace() === "ticket-draft"
+        ? ([draftTabID(), s.selectedProjectID()] as const)
+        : undefined,
+    (entry) => {
+      const [tabID, projectID] = entry ?? [];
+      if (!tabID || !projectID) return;
+      const storageKey = tabID.replace(
+        /^ticket-draft:/,
+        `ticket-draft:${s.bootstrap.session.user.id}:`,
+      );
+      const initial = s.personalDrafts.get(tabID) ?? readPersonalTicketDraft(storageKey);
+      if (!s.personalDrafts.has(tabID)) s.personalDrafts.set(tabID, initial);
+      if (!s.panes.drafts().some((d) => d.id === tabID))
+        s.panes.upsertDraft(tabID, initial.title || t("common.newTicket"), projectID);
+    },
+  );
   return (
     <Switch>
       <Match when={s.windowState.desktopSpace() === "ticket-draft"}>
@@ -57,9 +76,6 @@ function DocumentWindowPanels() {
               `ticket-draft:${s.bootstrap.session.user.id}:`,
             );
             const initial = s.personalDrafts.get(tabID) ?? readPersonalTicketDraft(storageKey);
-            if (!s.personalDrafts.has(tabID)) s.personalDrafts.set(tabID, initial);
-            if (!s.panes.drafts().some((d) => d.id === tabID))
-              s.panes.upsertDraft(tabID, initial.title || t("common.newTicket"), projectID);
             return (
               <TicketDraftPanel
                 windowChrome={windowChrome()}

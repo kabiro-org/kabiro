@@ -129,11 +129,15 @@ export function createDeveloperIDERuntime(
     if (!started) return json((await resolveContext(wsID, userID)).context, 202);
     const source = await resolveAuthorizedWorkspaceIn(database.db, { workspaceID: wsID, userID });
     return json(
-      toContext(wsID, {
-        ...source,
-        state: started.state,
-        failure: started.failure ?? null,
-      }),
+      toContext(
+        wsID,
+        {
+          ...source,
+          state: started.state,
+          failure: started.failure ?? null,
+        },
+        Boolean(source.available && source.changeID && activeRuns.byTicket(source.changeID)),
+      ),
       202,
     );
   }

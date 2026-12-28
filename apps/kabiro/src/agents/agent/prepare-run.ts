@@ -31,9 +31,9 @@ import { createSkillController, nativeInputSkills, nativeSkillManifest } from ".
 import type { BuildIntent, Database, PreparedRun } from "./controller";
 
 export type BuildRunInput =
-  | { kind: "change-start"; codingReasoning?: CodingReasoning; text?: string }
-  | { kind: "change-prompt"; commandId: string; text: string }
-  | { kind: "change-repair"; commandId?: string; text: string };
+  | { kind: "change-start"; codingReasoning?: CodingReasoning; text?: string; personal?: boolean }
+  | { kind: "change-prompt"; commandId: string; text: string; personal?: boolean }
+  | { kind: "change-repair"; commandId?: string; text: string; personal?: boolean };
 
 export type BuildRunOptions = {
   model:
@@ -116,11 +116,12 @@ async function resolveBuildModel(
   userID: string,
   requested: CodingReasoning | undefined,
   options: BuildRunOptions,
+  personal: boolean,
 ) {
   const [modelID, modelConnection, fallbackReasoning] = await Promise.all([
     typeof options.model === "string"
       ? options.model
-      : options.model(tx, { projectID, userID, personal: true }),
+      : options.model(tx, { projectID, userID, personal }),
     options.resolveConnection?.(tx),
     requested ?? codingReasoningIn(tx),
   ]);
@@ -227,9 +228,10 @@ export async function prepareBuildRunIn(
       ? row.opencodeSessionId
       : null;
   const skills = createSkillController(database);
+  const personal = input.personal ?? true;
   const [{ modelID, modelConnection, codingReasoning }, assigned] = await Promise.all([
-    resolveBuildModel(tx, row.projectID, userID, requestedReasoning, options),
-    skills.resolveAssignment("build", tx, { projectID: row.projectID, userID, personal: true }),
+    resolveBuildModel(tx, row.projectID, userID, requestedReasoning, options, personal),
+    skills.resolveAssignment("build", tx, { projectID: row.projectID, userID, personal }),
   ]);
   const runID = crypto.randomUUID();
   const isStart = input.kind === "change-start";

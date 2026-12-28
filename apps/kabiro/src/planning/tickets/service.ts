@@ -205,6 +205,7 @@ export function createTicketService(options: {
       userID: string,
       ticketID: string,
       input: TicketDocumentInput,
+      tx?: DbExecutor,
     ): Promise<TicketDocumentSave> {
       const complete =
         input.requirement === null
@@ -217,9 +218,11 @@ export function createTicketService(options: {
             ? canonicalRequirementContent(complete.data)
             : JSON.stringify(input.requirement);
       try {
-        return await db.transaction((tx) =>
-          persistTicketDocumentIn(tx, ticketID, userID, input, canonical, complete.success),
-        );
+        return tx
+          ? await persistTicketDocumentIn(tx, ticketID, userID, input, canonical, complete.success)
+          : await db.transaction((dbTx) =>
+              persistTicketDocumentIn(dbTx, ticketID, userID, input, canonical, complete.success),
+            );
       } catch (cause) {
         if (isUniqueViolation(cause))
           throw new CommandError(
@@ -299,7 +302,7 @@ export function createTicketService(options: {
       const summary = await options.delivery.start(ticketID, userID, {
         ...(input?.codingReasoning ? { codingReasoning: input.codingReasoning } : {}),
         admitBuild: (tx, changeID) =>
-          agent.admitStartIn(tx, changeID, userID, input?.codingReasoning),
+          agent.admitStartIn(tx, changeID, userID, input?.codingReasoning, input?.text),
       });
       return { id: summary?.id ?? ticketID };
     },

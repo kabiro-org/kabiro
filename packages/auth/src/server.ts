@@ -172,17 +172,22 @@ export function createKabiroAuth(
     auth,
     policy: policyStatus,
     async handler(request: Request) {
-      const isSignOut =
-        new URL(request.url).pathname === "/api/auth/sign-out" && request.method === "POST";
-      const signingOutUserId = isSignOut
+      const pathname = new URL(request.url).pathname;
+      const isSessionInvalidation =
+        request.method === "POST" &&
+        (pathname === "/api/auth/sign-out" ||
+          pathname === "/api/auth/revoke-session" ||
+          pathname === "/api/auth/revoke-sessions" ||
+          pathname === "/api/auth/revoke-other-sessions");
+      const actorUserId = isSessionInvalidation
         ? (await sessionAccess.session(request).catch(() => null))?.user.id
         : undefined;
       const response = await auth.handler(request);
-      if (isSignOut && response.status >= 200 && response.status < 300 && signingOutUserId) {
+      if (isSessionInvalidation && response.status >= 200 && response.status < 300 && actorUserId) {
         try {
-          await options.onSessionsInvalidated?.(signingOutUserId);
+          await options.onSessionsInvalidated?.(actorUserId);
         } catch {
-          // Listener failure must not break sign-out response.
+          // Listener failure must not break auth response.
         }
       }
       return response;

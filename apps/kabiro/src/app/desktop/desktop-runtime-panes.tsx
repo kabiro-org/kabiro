@@ -400,17 +400,20 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
 
   createChangeEffect(
     () =>
-      [props.stageVisible("ide"), props.stageVisible("preview"), s.selectedProjectID()] as const,
-    ([ideVisible, previewVisible, pid]) => {
+      [
+        props.stageVisible("ide"),
+        props.stageVisible("preview"),
+        s.selectedProjectID(),
+        ideTarget(),
+        previewTarget(),
+        s.permissions.canDevelopProject(),
+      ] as const,
+    ([ideVisible, previewVisible, pid, nextIDE, nextPreview, canDevelop]) => {
       if (!pid) return;
-      if (ideVisible && !untrack(s.panes.ide) && untrack(s.permissions.canDevelopProject)) {
-        const target = untrack(ideTarget);
-        if (target) void s.commands.runtime.openIDETarget(target, { activate: false });
-      }
-      if (previewVisible && !untrack(s.panes.preview)) {
-        const target = untrack(previewTarget);
-        if (target) void s.commands.runtime.openPreviewTarget(target, { activate: false });
-      }
+      if (ideVisible && !untrack(s.panes.ide) && canDevelop && nextIDE)
+        void s.commands.runtime.openIDETarget(nextIDE, { activate: false });
+      if (previewVisible && !untrack(s.panes.preview) && nextPreview)
+        void s.commands.runtime.openPreviewTarget(nextPreview, { activate: false });
     },
   );
 

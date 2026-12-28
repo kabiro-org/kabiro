@@ -145,7 +145,7 @@ export function IDEExplorer() {
   );
   createChangeEffect(
     () => ide.state.revealRequest?.seq,
-    () => ide.state.revealRequest?.path && void revealPath(ide.state.revealRequest.path, true),
+    () => ide.state.revealRequest?.path && void revealPath(ide.state.revealRequest.path, false),
     { defer: true },
   );
 

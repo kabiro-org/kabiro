@@ -77,12 +77,23 @@ async function buildAdmittedSourceRequest(
 ): Promise<Request | Response> {
   const isEvents = operation === "events";
   const isRaw = operation === "read" || operation === "write";
+  let body: Uint8Array<ArrayBuffer> | undefined;
   if (operation === "write") {
-    const cl = Number(request.headers.get("content-length"));
-    if (Number.isFinite(cl) && cl > MAX_RAW_SOURCE_BYTES)
-      return Response.json({ error: "Source file exceeds the size limit" }, { status: 413 });
+    const raw = await readBoundedRequestBody(request, {
+      maxBytes: MAX_RAW_SOURCE_BYTES,
+      timeoutMs: 30_000,
+      signal,
+    });
+    if (!raw.ok) {
+      if (raw.reason === "too-large")
+        return Response.json({ error: "Source file exceeds the size limit" }, { status: 413 });
+      if (raw.reason !== "missing")
+        throw new DOMException("The operation timed out.", "TimeoutError");
+      body = new Uint8Array();
+    } else body = raw.bytes;
+  } else if (!isEvents && !isRaw) {
+    body = await boundedSourceBody(request, signal);
   }
-  const content = isEvents || isRaw ? undefined : await boundedSourceBody(request, signal);
   const headers = new Headers();
   if (isRaw) {
     headers.set("x-kabiro-source-raw", "1");
@@ -91,7 +102,6 @@ async function buildAdmittedSourceRequest(
       if (val !== null) headers.set(h, val);
     }
   }
-  const body = operation === "write" && request.body ? request.body : content;
   return new Request(request.url, {
     method: isEvents ? "GET" : "POST",
     headers,

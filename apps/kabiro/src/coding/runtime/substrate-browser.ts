@@ -316,11 +316,6 @@ export function createSubstrateBrowsers(
     const { effective } = await policyIn(tx, a.projectID);
     await admitComputeIn(tx, a.projectID);
     const actorName = `browser-${scope.id.replaceAll("-", "")}`;
-    provisionedActors.set(scope.id, {
-      atespace: a.atespace,
-      actorName,
-      attemptID: scope.attemptID,
-    });
     await notifyRuntimeAttemptById(tx, scope.attemptID);
     return {
       atespace: a.atespace,
@@ -366,6 +361,11 @@ export function createSubstrateBrowsers(
         const { image, ...transport } = resolveTransport();
         const { atespace, actorName, resources, apps, actorSelector } =
           await database.db.transaction((tx) => prepareSessionBinding(tx, scope));
+        provisionedActors.set(scope.id, {
+          atespace,
+          actorName,
+          attemptID: scope.attemptID,
+        });
         try {
           const observer = createBrowserHttpObserver();
           const sessionToken = token(scope.id);
@@ -394,11 +394,6 @@ export function createSubstrateBrowsers(
             { signal },
           );
           if (!created.metadata.uid) throw new Error("Native Actor UID is missing");
-          const actor =
-            (await control.resumeActor(ref, { signal })) ??
-            (await control.getActor(ref, { signal }));
-          if (actor?.status.state !== "ACTOR_STATE_RUNNING")
-            throw new Error("Native Actor did not enter running state");
           await control.ensureActorEgressPolicy(
             ref,
             resolveActorEgressRules({
@@ -409,6 +404,11 @@ export function createSubstrateBrowsers(
             }),
             { signal },
           );
+          const actor =
+            (await control.resumeActor(ref, { signal })) ??
+            (await control.getActor(ref, { signal }));
+          if (actor?.status.state !== "ACTOR_STATE_RUNNING")
+            throw new Error("Native Actor did not enter running state");
           const client = await connect(
             {
               ...transport,

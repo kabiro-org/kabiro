@@ -419,31 +419,43 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
       });
     },
 
-    moveTicket: (userID: string, args: z.input<typeof moveTicketInput>): Promise<PlanningTicket> =>
-      withProjectTx(userID, args.projectId, (tx) =>
-        updateTicketMeta(tx, { ...args, patch: { state: args.state }, targetState: args.state }),
-      ),
+    moveTicket: (
+      userID: string,
+      args: z.input<typeof moveTicketInput>,
+      tx?: DbExecutor,
+    ): Promise<PlanningTicket> => {
+      const run = (dbTx: DbExecutor) =>
+        updateTicketMeta(dbTx, { ...args, patch: { state: args.state }, targetState: args.state });
+      return tx
+        ? projectAuthorityIn(tx, userID, args.projectId).then(() => run(tx))
+        : withProjectTx(userID, args.projectId, run);
+    },
 
     assignTicketEpic: (
       userID: string,
       args: z.input<typeof assignTicketEpicInput>,
-    ): Promise<PlanningTicket> =>
-      withProjectTx(userID, args.projectId, async (tx) => {
+      tx?: DbExecutor,
+    ): Promise<PlanningTicket> => {
+      const run = async (dbTx: DbExecutor) => {
         if (
           args.epicId &&
-          !(await tx.query.epic.findFirst({
+          !(await dbTx.query.epic.findFirst({
             where: { id: args.epicId, projectId: args.projectId },
           }))
         )
           throw new CommandError("not-found", "Epic not found");
-        return updateTicketMeta(tx, { ...args, patch: { epicId: args.epicId } });
-      }),
+        return updateTicketMeta(dbTx, { ...args, patch: { epicId: args.epicId } });
+      };
+      return tx
+        ? projectAuthorityIn(tx, userID, args.projectId).then(() => run(tx))
+        : withProjectTx(userID, args.projectId, run);
+    },
 
-    createEpic: (userID: string, args: z.input<typeof createEpicInput>) =>
-      withProjectTx(userID, args.projectId, async (tx) => {
+    createEpic: (userID: string, args: z.input<typeof createEpicInput>, tx?: DbExecutor) => {
+      const run = async (dbTx: DbExecutor) => {
         const parentId = args.parentId ?? null;
-        if (parentId) await assertValidEpicParent(tx, args.projectId, null, parentId);
-        const [inserted] = await tx
+        if (parentId) await assertValidEpicParent(dbTx, args.projectId, null, parentId);
+        const [inserted] = await dbTx
           .insert(epic)
           .values({
             id: args.id,
@@ -455,9 +467,13 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
           })
           .returning(epicFields);
         if (!inserted) throw new CommandError("conflict", "Epic creation failed");
-        await notifyInvalidation(tx, { projectId: args.projectId, scope: "planning" });
+        await notifyInvalidation(dbTx, { projectId: args.projectId, scope: "planning" });
         return withMs(inserted);
-      }),
+      };
+      return tx
+        ? projectAuthorityIn(tx, userID, args.projectId).then(() => run(tx))
+        : withProjectTx(userID, args.projectId, run);
+    },
 
     updateEpic: (userID: string, args: z.input<typeof updateEpicInput>) =>
       withProjectTx(userID, args.projectId, async (tx) => {

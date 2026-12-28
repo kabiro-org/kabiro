@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, sql as expression } from "drizzle-orm";
 import type { z } from "zod";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
-import { type DbExecutor, isUniqueViolation } from "#db/client";
+import type { DbExecutor } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import { knowledgePage } from "#db/schema";
 import { knowledgeCreateInput, knowledgeEditInput, movePageOrder } from "#domain/knowledge";
@@ -61,11 +61,13 @@ export async function createKnowledgePageIn(
     shared: true,
   });
   const id = preferredID ?? crypto.randomUUID();
+  let inserted = false;
   for (let attempt = 0; attempt < 4; attempt++) {
     const candidate =
       attempt === 0 ? slug : `${base.slice(0, 110)}-${crypto.randomUUID().slice(0, 8)}`;
-    try {
-      await db.insert(knowledgePage).values({
+    const [created] = await db
+      .insert(knowledgePage)
+      .values({
         id,
         projectId: input.projectId,
         slug: candidate,
@@ -76,13 +78,17 @@ export async function createKnowledgePageIn(
         icon: input.icon ?? "knowledge",
         createdBy: userID,
         updatedBy: userID,
-      });
+      })
+      .onConflictDoNothing({ target: [knowledgePage.projectId, knowledgePage.slug] })
+      .returning({ id: knowledgePage.id });
+    if (created) {
       slug = candidate;
+      inserted = true;
       break;
-    } catch (cause) {
-      if (!isUniqueViolation(cause) || attempt === 3) throw cause;
     }
   }
+  if (!inserted)
+    throw new CommandError("conflict", "Could not allocate a unique slug for this Wiki page");
   await notifyInvalidation(db, [
     { projectId: input.projectId, scope: "knowledge", resourceId: input.projectId },
     { projectId: input.projectId, scope: "knowledge", resourceId: id },

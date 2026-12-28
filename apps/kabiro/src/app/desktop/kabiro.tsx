@@ -654,7 +654,11 @@ function buildDesktopContext(
       core.setSyncError("");
       core.conversationState.replace(undefined);
       agentState.resetAgentView();
-      if (untrack(core.windowState.desktopSpace) !== "settings") void nav.openBoard();
+      if (untrack(core.windowState.desktopSpace) !== "settings") {
+        core.windowState.closeMenus();
+        core.windowState.showStage();
+        void router.navigate({ to: "/", search: {} });
+      }
     } else if (selected) {
       selectionClearedByRemoval = false;
       core.windowState.syncBackground(list.find((p) => p.id === selected));

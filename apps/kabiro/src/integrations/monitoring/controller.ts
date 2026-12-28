@@ -231,7 +231,7 @@ export function createMonitoringController(
       const auth = await requireHookAuth(id, presented, pre);
       if (!rateLimiter.consume(id))
         return { projectId: auth.projectId, limited: true, accepted: 0, duplicates: 0, ignored: 0 };
-      return hookLocks.run(id, () =>
+      return hookLocks.run(auth.projectId, () =>
         database.db.transaction(async (db) => ({
           projectId: auth.projectId,
           limited: false,

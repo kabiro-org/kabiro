@@ -32,8 +32,15 @@ export function createWorkspaceNavigation(options: {
       if (!isCompact) close();
     };
     query.addEventListener("change", update);
+    const rootEl = options.root();
+    const ro =
+      rootEl && typeof ResizeObserver !== "undefined" ? new ResizeObserver(update) : undefined;
+    if (rootEl && ro) ro.observe(rootEl);
     update();
-    return () => query.removeEventListener("change", update);
+    return () => {
+      query.removeEventListener("change", update);
+      ro?.disconnect();
+    };
   });
 
   return {

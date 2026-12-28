@@ -133,7 +133,7 @@ function SkillEditor(props: {
     const cur = content();
     const parsed = skillContentInput.safeParse({
       ...cur,
-      key: props.draft.entry ? cur.key : slugify(cur.name) || "custom-skill",
+      key: cur.key.trim() || slugify(cur.name) || "custom-skill",
     });
     if (!parsed.success)
       return saveAction.setError(

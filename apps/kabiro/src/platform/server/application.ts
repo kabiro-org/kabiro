@@ -3,7 +3,7 @@ import { z } from "zod";
 import { createKabiroAuth } from "#auth/server";
 import { kabiroSigningSecret } from "#auth/signing-secret";
 import { createDatabase } from "#db/client";
-import { notifyPersonalWorkspaceInvalidation } from "#db/invalidation";
+import { notifyInvalidation, notifyPersonalWorkspaceInvalidation } from "#db/invalidation";
 import { createForgejoClient } from "#forge/forge";
 import { createForgejoReleases } from "#forge/releases";
 import { createAttemptOpenCodeClient, createOpenCodeEvents } from "../../agents/agent/api";
@@ -135,11 +135,14 @@ async function createKabiroCore() {
   });
 
   const runtimeAccess = createRuntimeAccess(database, (m) => runtimeHub.revokeAccess(m));
+  const revokeUserSessions = (uid: string) => {
+    runtimeAccess.revokeUser(uid);
+    runtimeHub.revokeSession({ userID: uid });
+    void notifyInvalidation(database.db, { kind: "auth", userId: uid }).catch(() => {});
+  };
   const kabiroAuth = createKabiroAuth(database, undefined, {
     onSessionsInvalidated: (uid) => {
-      if (!uid) return;
-      runtimeAccess.revokeUser(uid);
-      runtimeHub.revokeSession({ userID: uid });
+      if (uid) revokeUserSessions(uid);
     },
   });
   await kabiroAuth.bootstrap();
@@ -207,10 +210,7 @@ async function createKabiroCore() {
   );
   const accessRevocation = createAccessRevocation({
     database,
-    revokeRuntime: (uid) => {
-      runtimeAccess.revokeUser(uid);
-      runtimeHub.revokeSession({ userID: uid });
-    },
+    revokeRuntime: revokeUserSessions,
     reconcileSources: (uid) => workspaceSources.reconcileUserAccess(uid),
     stopRuntime: (aid) => runtimeController.stop(aid),
     stopAgent: (cid) => stopCoding(cid, true),
@@ -311,7 +311,8 @@ async function createKabiroCore() {
   const orchestratorTriggers = createOrchestratorTriggerRouter({
     database,
     forgeOwner: owner,
-    promptWorker,
+    promptWorker: (cid, text, uid, cmd) =>
+      agentController.prompt(cid, text, uid, cmd, false, false),
   });
   const wikiSourceUpdates = createWikiSourceUpdates({
     database,

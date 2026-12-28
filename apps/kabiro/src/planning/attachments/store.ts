@@ -270,6 +270,7 @@ export function createAttachmentStore(
     },
     async upload(userID: string, id: string, data: Uint8Array) {
       const uploadDigest = objectDigest(data);
+      let acquiredLock = false;
       const row = await database.db
         .transaction(async (tx) => {
           const r = await readableAttachmentIn(tx, userID, id);
@@ -283,21 +284,17 @@ export function createAttachmentStore(
           const busyMsg = "This file is already being processed. Check its status before retrying.";
           if (activeUploads.has(id)) throw new CommandError("conflict", busyMsg);
           activeUploads.add(id);
-          try {
-            const [claimed] = await tx
-              .update(attachment)
-              .set({ state: "uploading", failure: null })
-              .where(and(eq(attachment.id, id), inArray(attachment.state, ["uploading", "failed"])))
-              .returning({ id: attachment.id });
-            if (!claimed) throw new CommandError("conflict", busyMsg);
-            return r;
-          } catch (cause) {
-            activeUploads.delete(id);
-            throw cause;
-          }
+          acquiredLock = true;
+          const [claimed] = await tx
+            .update(attachment)
+            .set({ state: "uploading", failure: null })
+            .where(and(eq(attachment.id, id), inArray(attachment.state, ["uploading", "failed"])))
+            .returning({ id: attachment.id });
+          if (!claimed) throw new CommandError("conflict", busyMsg);
+          return r;
         })
         .catch((cause) => {
-          activeUploads.delete(id);
+          if (acquiredLock) activeUploads.delete(id);
           throw cause;
         });
       if (row.state === "ready") return summaryOf(row);

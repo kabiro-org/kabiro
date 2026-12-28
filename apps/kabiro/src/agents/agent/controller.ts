@@ -2,6 +2,7 @@ import { and, eq, inArray, sql as query } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyAgentActivity, notifyChangeById } from "#db/invalidation";
 import { project, type TicketDeliveryState, ticket, verification, workspace } from "#db/schema";
+import { ticketWorkspaceIdentity } from "#domain/digests";
 import type { CodingReasoning } from "#domain/models";
 import { candidateReviewPermissions, candidateReviewResultInput } from "#domain/review";
 import { nativeLifecycleWindowMS, substrateRepositoryCloneURL } from "#domain/runtime";
@@ -879,7 +880,14 @@ export function createAgentController(
       const targets = options?.changeID
         ? [activeRuns.byChange(options.changeID)].filter((r): r is ActiveRun => Boolean(r))
         : options?.attemptID
-          ? activeRuns.all().filter((r) => r.attemptId === options.attemptID)
+          ? activeRuns
+              .all()
+              .filter(
+                (r) =>
+                  r.attemptId === options.attemptID ||
+                  (r.changeId !== null &&
+                    ticketWorkspaceIdentity(r.changeId).workspaceID === options.attemptID),
+              )
           : activeRuns.all();
       let launched = false;
       for (const run of targets) {
@@ -902,13 +910,20 @@ export function createAgentController(
       codingReasoning?: CodingReasoning,
       text?: string,
     ) => admitIn(tx, changeID, userID, startInput(codingReasoning, text), false),
-    prompt: (changeID: string, text: string, userID: string, commandId: string, repair = false) =>
+    prompt: (
+      changeID: string,
+      text: string,
+      userID: string,
+      commandId: string,
+      repair = false,
+      personal = true,
+    ) =>
       runDirect(changeID, () =>
         prepareBuildRun(
           database,
           changeID,
           userID,
-          { kind: repair ? "change-repair" : "change-prompt", commandId, text },
+          { kind: repair ? "change-repair" : "change-prompt", commandId, text, personal },
           buildOpts,
         ),
       ),

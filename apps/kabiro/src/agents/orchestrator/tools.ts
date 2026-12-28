@@ -389,14 +389,18 @@ export function createKabiroTools(input: KabiroToolsInput): Record<string, Model
         description: descSchema.default(""),
         parentId: uid.nullable().optional(),
       }),
-      async (a) => {
-        const c = await planning.createEpic(userId, {
-          id: idFor("epic", a.key),
-          projectId: pid,
-          parentId: a.parentId ?? null,
-          title: a.title,
-          description: a.description,
-        });
+      async (a, tx) => {
+        const c = await planning.createEpic(
+          userId,
+          {
+            id: idFor("epic", a.key),
+            projectId: pid,
+            parentId: a.parentId ?? null,
+            title: a.title,
+            description: a.description,
+          },
+          tx,
+        );
         return {
           outcome: { id: c.id, projectId: c.projectId, title: c.title, parentId: c.parentId },
           body: `Created Epic **${esc(c.title)}**.[^1]`,
@@ -409,14 +413,18 @@ export function createKabiroTools(input: KabiroToolsInput): Record<string, Model
       "assign-epic",
       "Assign or unassign a Ticket's Epic in this Project only when the human explicitly asks.",
       keyed({ ticketId: uid, epicId: uid.nullable() }),
-      async (a) => {
-        const t = await loadObserved(database.db, a.ticketId);
-        const epicTitle = a.epicId ? (await loadEpic(database.db, pid, a.epicId)).title : null;
-        await planning.assignTicketEpic(userId, {
-          projectId: pid,
-          ticketId: t.id,
-          epicId: a.epicId,
-        });
+      async (a, tx) => {
+        const t = await loadObserved(tx, a.ticketId);
+        const epicTitle = a.epicId ? (await loadEpic(tx, pid, a.epicId)).title : null;
+        await planning.assignTicketEpic(
+          userId,
+          {
+            projectId: pid,
+            ticketId: t.id,
+            epicId: a.epicId,
+          },
+          tx,
+        );
         const body = epicTitle
           ? `Assigned **${esc(t.title)}** to Epic **${esc(epicTitle)}**.`
           : `Removed **${esc(t.title)}** from its Epic.`;
@@ -438,8 +446,8 @@ export function createKabiroTools(input: KabiroToolsInput): Record<string, Model
           message: "Provide at least one field to update (title, description, or stage).",
         },
       ),
-      async (a) => {
-        const t = await loadTicket(database.db, pid, a.ticketId);
+      async (a, tx) => {
+        const t = await loadTicket(tx, pid, a.ticketId);
         if (t.state !== "inbox" && t.state !== "ready")
           throw new CommandError(
             "conflict",
@@ -448,14 +456,23 @@ export function createKabiroTools(input: KabiroToolsInput): Record<string, Model
         const nextTitle = a.title ?? t.title;
         const nextState = a.stage ? stageState(a.stage) : t.state;
         if (a.title !== undefined || a.description !== undefined)
-          await tickets.save(userId, t.id, {
-            title: nextTitle,
-            description: a.description ?? t.description,
-            requirement: null,
-            expectedVersion: Number(t.version),
-          });
+          await tickets.save(
+            userId,
+            t.id,
+            {
+              title: nextTitle,
+              description: a.description ?? t.description,
+              requirement: null,
+              expectedVersion: Number(t.version),
+            },
+            tx,
+          );
         if (nextState !== t.state)
-          await planning.moveTicket(userId, { projectId: pid, ticketId: t.id, state: nextState });
+          await planning.moveTicket(
+            userId,
+            { projectId: pid, ticketId: t.id, state: nextState },
+            tx,
+          );
         input.observedTicket?.(t.id);
         return ticketOut(
           { id: t.id, title: nextTitle },
