@@ -3,6 +3,7 @@ package connector
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -194,4 +196,84 @@ func TestActorServerHTTPChannelsSourceSSEOperationsAndTerminal(t *testing.T) {
 
 	_, badNP := decodeNativeProject(`{"version":99}`)
 	testutil.Check(t, badNP != nil, "invalid native project rejected")
+}
+
+func TestLazyChannelProcessOwnership(t *testing.T) {
+	for _, scenario := range []string{"concurrent first access", "exit during probe", "stop and restart", "caller abort"} {
+		t.Run(scenario, func(t *testing.T) {
+			entered, release := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			health := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				once.Do(func() { close(entered) })
+				select {
+				case <-release:
+					w.WriteHeader(http.StatusOK)
+				case <-r.Context().Done():
+				}
+			}))
+			defer health.Close()
+			lazy := false
+			ch := protocol.Channel{Name: "agent", Kind: "agent", Target: health.URL, HealthPath: "/health"}
+			s := newActorServer(t.Context(), protocol.Assignment{
+				WorkspaceFolder: t.TempDir(), Channels: []protocol.Channel{ch},
+				Processes: []protocol.Process{{Name: "agent", Command: []string{"sleep", "30"}, AutoStart: &lazy}},
+			}, "token")
+			defer s.close()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			first := make(chan error, 1)
+			go func() { first <- s.ensureLazyChannel(ctx, ch) }()
+			select {
+			case <-entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("lazy process never reached its health probe")
+			}
+			_, _, generation := s.procs.State("agent")
+			switch scenario {
+			case "concurrent first access":
+				results := make(chan error, 16)
+				for range 16 {
+					go func() { results <- s.ensureLazyChannel(t.Context(), ch) }()
+				}
+				close(release)
+				testutil.Must(t, <-first)
+				for range 16 {
+					testutil.Must(t, <-results)
+				}
+				_, _, current := s.procs.State("agent")
+				if current != generation {
+					t.Fatal("concurrent access started multiple process generations")
+				}
+			case "exit during probe", "stop and restart":
+				// A successful HTTP reply from the old process must not restore
+				// readiness after the ProcessManager records its exit.
+				testutil.Must(t, s.procs.Stop("agent"))
+				if scenario == "stop and restart" {
+					testutil.Must(t, s.procs.EnsureRunning("agent"))
+				}
+				close(release)
+				if err := <-first; err == nil {
+					t.Fatal("an exited process passed its in-flight probe")
+				}
+				testutil.Must(t, s.ensureLazyChannel(t.Context(), ch))
+				state, _, current := s.procs.State("agent")
+				if state != "running" || current == generation {
+					t.Fatal("new access did not start/probe a fresh process generation")
+				}
+			case "caller abort":
+				cancel()
+				if err := <-first; err != context.Canceled {
+					t.Fatalf("caller cancellation: %v", err)
+				}
+				second := make(chan error, 1)
+				go func() { second <- s.ensureLazyChannel(t.Context(), ch) }()
+				close(release)
+				testutil.Must(t, <-second)
+				_, _, current := s.procs.State("agent")
+				if current != generation {
+					t.Fatal("aborted caller cancelled shared startup")
+				}
+			}
+		})
+	}
 }

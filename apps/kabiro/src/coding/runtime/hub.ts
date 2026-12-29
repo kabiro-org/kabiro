@@ -63,15 +63,12 @@ type ConnectorMessage = {
   channels?: Array<{ name?: string; kind?: string }>;
   data?: string;
   error?: string;
-  commitSha?: string;
-  remoteSha?: string;
 };
 type WorkspaceRuntimeRecord = {
   connected: boolean;
   sourceReady: boolean;
   channelsReady: boolean;
   authority?: {
-    tokenHash: string;
     token: string;
     actorUID: string;
     atespace?: string;
@@ -278,7 +275,7 @@ export class RuntimeHub {
 
   allow(
     id: string,
-    tokenHash: string,
+    _tokenHash: string,
     actorUID: string,
     route?: { token?: string; atespace?: string; actorName?: string; listenURL?: string },
   ) {
@@ -286,7 +283,6 @@ export class RuntimeHub {
     const atespace = route?.atespace ?? r.authority?.atespace;
     const actorName = route?.actorName ?? r.authority?.actorName;
     r.authority = {
-      tokenHash,
       token: route?.token ?? r.authority?.token ?? "",
       actorUID,
       ...(atespace ? { atespace } : {}),

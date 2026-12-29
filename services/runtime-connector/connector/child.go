@@ -54,14 +54,18 @@ type actorServer struct {
 	readyErr   atomic.Value
 	gitWriteMu sync.Mutex
 	lazyMu     sync.Mutex
-	lazyFlight map[string]chan struct{}
-	lazyReady  map[string]bool
+	lazyFlight map[string]*lazyChannelFlight
 	sshExecSem chan struct{}
 	sshTCPSem  chan struct{}
 	sshActive  atomic.Int32
 	termMu     sync.Mutex
 	subMu      sync.Mutex
 	subs       map[chan protocol.Message]struct{}
+}
+
+type lazyChannelFlight struct {
+	done chan struct{}
+	err  error
 }
 
 func NewActorHandler(ctx context.Context, a protocol.Assignment, token string) (http.Handler, func()) {
@@ -73,7 +77,7 @@ func NewActorHandler(ctx context.Context, a protocol.Assignment, token string) (
 func newActorServer(ctx context.Context, a protocol.Assignment, token string) *actorServer {
 	s := &actorServer{
 		ctx: ctx, assignment: a, token: token,
-		lazyFlight: map[string]chan struct{}{}, lazyReady: map[string]bool{},
+		lazyFlight: map[string]*lazyChannelFlight{},
 		sshExecSem: make(chan struct{}, 8), sshTCPSem: make(chan struct{}, 64),
 		subs: map[chan protocol.Message]struct{}{},
 	}
@@ -120,11 +124,6 @@ func (s *actorServer) publishTerminalState(sshDelta int32) {
 }
 
 func (s *actorServer) broadcast(msg protocol.Message) {
-	if msg.Type == "process-state" && msg.Process != "" && msg.ProcessState != "running" {
-		s.lazyMu.Lock()
-		delete(s.lazyReady, msg.Process)
-		s.lazyMu.Unlock()
-	}
 	isOutput := msg.Type == "process-output"
 	s.subMu.Lock()
 	for ch := range s.subs {
@@ -310,44 +309,59 @@ func (s *actorServer) ensureLazyChannel(ctx context.Context, ch protocol.Channel
 	if ch.Name != "agent" && !slices.ContainsFunc(s.assignment.Processes, func(p protocol.Process) bool { return p.Name == ch.Name && !p.ShouldAutoStart() }) {
 		return nil
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.lazyMu.Lock()
-	if s.lazyReady[ch.Name] {
-		s.lazyMu.Unlock()
-		return nil
+	flight := s.lazyFlight[ch.Name]
+	if flight == nil {
+		flight = &lazyChannelFlight{done: make(chan struct{})}
+		s.lazyFlight[ch.Name] = flight
+		go func() {
+			// A caller leaving must not cancel startup for the other callers.
+			flight.err = s.startLazyChannel(ch)
+			s.lazyMu.Lock()
+			delete(s.lazyFlight, ch.Name)
+			close(flight.done)
+			s.lazyMu.Unlock()
+		}()
 	}
-	if wait := s.lazyFlight[ch.Name]; wait != nil {
-		s.lazyMu.Unlock()
-		select {
-		case <-wait:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-		s.lazyMu.Lock()
-		ready := s.lazyReady[ch.Name]
-		s.lazyMu.Unlock()
-		if ready {
-			return nil
-		}
-		return s.probeChannelReady(ctx, ch, 2*time.Second)
-	}
-	done := make(chan struct{})
-	s.lazyFlight[ch.Name] = done
 	s.lazyMu.Unlock()
-	var probeErr error
-	defer func() {
-		s.lazyMu.Lock()
-		if probeErr == nil {
-			s.lazyReady[ch.Name] = true
-		}
-		delete(s.lazyFlight, ch.Name)
-		close(done)
-		s.lazyMu.Unlock()
-	}()
-	if probeErr = s.procs.EnsureRunning(ch.Name); probeErr != nil {
-		return probeErr
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-flight.done:
+		return flight.err
 	}
-	probeErr = s.probeChannelReady(ctx, ch, 45*time.Second)
-	return probeErr
+}
+
+func (s *actorServer) startLazyChannel(ch protocol.Channel) error {
+	if err := s.procs.EnsureRunning(ch.Name); err != nil {
+		return err
+	}
+	state, _, processDone := s.procs.State(ch.Name)
+	if state != "running" {
+		return errors.New("channel process is not running")
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, 45*time.Second)
+	defer cancel()
+	go func() {
+		select {
+		case <-processDone:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	if err := s.probeChannelReady(ctx, ch, 45*time.Second); err != nil {
+		return err
+	}
+	// The ProcessManager's generation-specific done channel prevents a probe
+	// for an exited or replaced process from making its successor ready.
+	state, _, currentDone := s.procs.State(ch.Name)
+	if state != "running" || currentDone != processDone {
+		return errors.New("channel process exited during readiness probe")
+	}
+	return nil
 }
 
 func (s *actorServer) serveChannel(w http.ResponseWriter, r *http.Request) {

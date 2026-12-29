@@ -122,5 +122,12 @@ describe("deterministic setup configuration and starter templates", () => {
     if (!sysFile) throw new Error("Expected starter .kabiro/system.json");
     const parsed = parseSystemContract(sysFile.content);
     expect(parsed.runtime?.containers.map((c) => c.name)).toEqual(["work", "postgres"]);
+    const work = parsed.runtime?.containers.find((c) => c.name === "work");
+    expect(work?.command?.join(" ")).toContain("/opt/kabiro-starter-deps/node_modules");
+    for (const forbidden of ["npm ci", "db:wait", "db:migrate"])
+      expect(work?.command?.join(" ")).not.toContain(forbidden);
+    const appCommand = parsed.apps[0]?.command.join(" ");
+    expect(appCommand).toContain("npm run db:wait && npm run db:migrate && exec npm run dev");
+    expect(sFiles.find((f) => f.path === "vite.config.ts")?.content).toContain('cacheDir: "/tmp/');
   });
 });

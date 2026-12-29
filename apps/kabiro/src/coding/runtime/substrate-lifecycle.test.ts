@@ -2,10 +2,12 @@ import { describe, expect, test } from "bun:test";
 import { resolveActorEgressRules } from "#domain/runtime";
 import { fixtureRuntime } from "../../../../../test/fixtures/substrate";
 import {
+  createNativeActorLifecycle,
   observeWorkspaceCompute,
   observeWorkspaceComputes,
   type WorkspaceActorRow,
 } from "./actor-lifecycle";
+import { createEnsureWorkspaceReady } from "./demand";
 import { executionIdleMS, executionQuietMS, executionReviewMS } from "./idle";
 import {
   applyActorEdgeConfiguration,
@@ -13,7 +15,6 @@ import {
   substrateInstallationConfiguration,
 } from "./substrate-config";
 import { createSubstrateControl, type NativeActor } from "./substrate-control";
-import { createEnsureWorkspaceReady } from "./demand";
 
 test.each([
   ["ACTOR_STATE_RUNNING", "ready"],
@@ -218,6 +219,52 @@ test.each(["starting", "ready", "paused"])(
     >;
     expect(await ensure("workspace", "user", { sourceOnly: true, authorized })).toBe("workspace");
     expect(attachments).toBe(1);
+  },
+);
+
+test.each(["starting", "ready", "paused"])(
+  "retained Source demand avoids a passive native observation before %s activation",
+  async (state) => {
+    let connected = false;
+    const runtime = {
+      get: async () => {
+        throw new Error("Redundant native observation");
+      },
+      resumeForSource: async () => {
+        connected = true;
+        return { state };
+      },
+    } as unknown as Parameters<typeof createEnsureWorkspaceReady>[2];
+    const ensure = createEnsureWorkspaceReady(
+      {} as Parameters<typeof createEnsureWorkspaceReady>[0],
+      { ready: () => false, sourceConnected: () => connected },
+      runtime,
+    );
+    const authorized = { attemptID: "workspace", attemptReadable: true } as NonNullable<
+      NonNullable<Parameters<typeof ensure>[2]>["authorized"]
+    >;
+    expect(await ensure("workspace", "user", { sourceOnly: true, authorized })).toBe("workspace");
+  },
+);
+
+test.each(["original", "replacement"])(
+  "native resume uses its returned Actor and enforces retained identity (%s)",
+  async (uid) => {
+    const control = createSubstrateControl(async (method) => {
+      expect(method).toBe("ResumeActor");
+      return { actor: { metadata: { uid }, status: { state: "ACTOR_STATE_RUNNING" } } };
+    });
+    const native = createNativeActorLifecycle(
+      control,
+      control,
+      {} as Parameters<typeof createNativeActorLifecycle>[2],
+    );
+    const result = native.activate({ atespace: "project", name: "actor" }, {
+      metadata: { uid: "original" },
+      status: { state: "ACTOR_STATE_SUSPENDED" },
+    } as NativeActor);
+    if (uid === "replacement") await expect(result).rejects.toThrow("original native Actor");
+    else expect((await result).metadata.uid).toBe("original");
   },
 );
 const WORKLOAD_IMAGE = `registry.test/native@sha256:${"a".repeat(64)}`;

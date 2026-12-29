@@ -23,7 +23,6 @@ import {
   reducePreviewFrame,
   resolvePreviewReloadTarget,
   retryableMainPreview,
-  runtimeReconnecting,
   runtimeWorkspaceURL,
 } from "./runtime-workspace-state";
 
@@ -148,7 +147,6 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
         )
       : undefined,
   );
-  const reconnecting = () => runtimeReconnecting(attempt());
   const previewOrigin = createMemo(() =>
     workspaceID()
       ? appRuntimeOrigin(
@@ -163,7 +161,7 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
     () => untrack(previewOrigin),
   );
   const phase = createMemo<"idle" | "starting" | "loading" | "ready" | "failed">(() =>
-    !props.preview ? "idle" : !url() ? "starting" : reconnecting() ? "loading" : frameState().phase,
+    !props.preview ? "idle" : !url() ? "starting" : frameState().phase,
   );
 
   createChangeEffect(
@@ -179,11 +177,7 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
   const waited = createWaitElapsed(() => {
     const p = phase();
     if (p === "idle" || p === "ready") return undefined;
-    return p === "starting"
-      ? reconnecting()
-        ? undefined
-        : (attempt()?.state ?? "pending")
-      : `${url()}:${frameState().gen}`;
+    return p === "starting" ? (attempt()?.state ?? "pending") : `${url()}:${frameState().gen}`;
   });
   const procState = () => app()?.process?.state;
   const frameSrc = () => {
@@ -259,7 +253,6 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
         ready &&
         prev === false &&
         props.active !== false &&
-        !reconnecting() &&
         untrack(frameState).phase === "failed"
       )
         reload(false);
@@ -301,7 +294,6 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
   const startHeadline = () => {
     const a = attempt();
     if (retrying()) return t("workspace.runtimeStartingMainPreview");
-    if (reconnecting()) return t("workspace.runtimeReconnecting");
     if (a?.runtimeKind === "staging" && a.state === "failed")
       return t("workspace.runtimeMainPreviewFailed");
     if (a?.state === "starting" || a?.state === "paused")
@@ -312,10 +304,9 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
     );
   };
   const prewarmHidden = () => !props.active && Boolean(props.prewarm && url());
-  const frameInert = () => phase() === "failed" || !frameState().loadedOnce || reconnecting();
+  const frameInert = () => phase() === "failed" || !frameState().loadedOnce;
   const showActions = () => phase() === "failed" || (phase() === "loading" && waited() >= 4_000);
   const startFailure = () => {
-    if (reconnecting()) return undefined;
     const raw = attempt()?.failure ?? props.preview?.preparationFailure;
     return raw === undefined ? undefined : plainErrorMessage(raw);
   };
@@ -329,13 +320,11 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
         )
       : undefined;
   const inertHeadline = () =>
-    reconnecting()
-      ? t("workspace.runtimeReconnecting")
-      : phase() === "failed" && frameState().unreachable && !appProcessCause(app()?.process)
-        ? t("workspace.runtimePreviewUnreachable")
-        : frameStatus().headline;
+    phase() === "failed" && frameState().unreachable && !appProcessCause(app()?.process)
+      ? t("workspace.runtimePreviewUnreachable")
+      : frameStatus().headline;
   const inertElapsed = () =>
-    !reconnecting() && waited() >= 5_000
+    waited() >= 5_000
       ? t(phase() === "failed" ? "workspace.runtimeTryingFor" : "workspace.runtimeWaitingFor", {
           elapsed: waitLabel(waited()),
         })
@@ -587,11 +576,11 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
                     class="runtime-frame-state empty-workspace absolute inset-0 bg-subpane p-6 text-ink-muted [backdrop-filter:var(--backdrop-window)]"
                     ariaLabel={t("workspace.runtimePreviewConnectionAria")}
                     headline={inertHeadline()}
-                    note={reconnecting() ? undefined : frameStatus().cause}
-                    detail={!reconnecting() && showActions() ? frameStatus().detail : undefined}
+                    note={frameStatus().cause}
+                    detail={showActions() ? frameStatus().detail : undefined}
                     elapsed={inertElapsed()}
                     actions={
-                      <Show when={!reconnecting() && showActions()}>
+                      <Show when={showActions()}>
                         <div class="flex flex-wrap items-center gap-2">
                           <Button
                             variant={phase() === "failed" ? "primary" : "quiet"}

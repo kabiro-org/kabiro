@@ -4,6 +4,7 @@ import { nitro } from "nitro/vite";
 import { defineConfig } from "vite";
 
 export default defineConfig(({ command }) => ({
+  cacheDir: "/tmp/kabiro-starter-vite",
   base: command === "build" ? "./" : "/",
   plugins: [
     tanstackStart({

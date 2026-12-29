@@ -191,11 +191,6 @@ export function createEnsureWorkspaceReady(
         checkOpen();
         const observed = await runtime.get(workspaceID);
         signal?.throwIfAborted();
-        if (observed?.state === "starting" && observed.native?.state === "ACTOR_STATE_SUSPENDED")
-          throw new CommandError(
-            "unavailable",
-            "Compute startup is unconfirmed. No operation was dispatched; observe the existing startup before retrying.",
-          );
         if (!observed || !WAITABLE_STATES.has(observed.state))
           throw new CommandError(
             "conflict",
@@ -247,6 +242,14 @@ export function createEnsureWorkspaceReady(
 
     if (isConnected(workspaceID, sourceOnly)) return workspaceID;
     const attemptID = access.attemptID;
+    // The Source command observes and validates the retained Actor itself.
+    // Avoid a redundant passive native read before that command.
+    if (sourceOnly && attemptID && access.attemptReadable) {
+      await runtime.resumeForSource(workspaceID, userID);
+      signal?.throwIfAborted();
+      await waitUntilReady(workspaceID, true, signal);
+      return workspaceID;
+    }
     const attemptState = (await runtime.get(workspaceID))?.state ?? "unknown";
     if (sourceOnly && (!attemptID || attemptState === "stopped")) {
       await (access.changeID

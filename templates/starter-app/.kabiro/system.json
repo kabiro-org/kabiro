@@ -5,7 +5,7 @@
     {
       "id": "web",
       "label": "Web app",
-      "command": ["npm", "run", "dev"],
+      "command": ["/bin/sh", "-ec", "npm run db:wait && npm run db:migrate && exec npm run dev"],
       "port": 4300,
       "healthPath": "/health"
     }

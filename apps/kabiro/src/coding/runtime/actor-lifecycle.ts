@@ -211,8 +211,10 @@ export function createNativeActorLifecycle(
   };
   const activate = async (ref: { atespace: string; name: string }, actor: NativeActor) => {
     if (actor.status?.state === "ACTOR_STATE_SUSPENDED") {
-      await trackNativeOperation(editor.resumeActor(ref));
-      actor = observed(await editor.getActor(ref));
+      const uid = actor.metadata.uid;
+      actor = observed(await trackNativeOperation(editor.resumeActor(ref)));
+      if (actor.metadata.uid !== uid)
+        throw new CommandError("unavailable", "The original native Actor is no longer available.");
     }
     if (actor.status?.state === "ACTOR_STATE_CRASHED")
       throw new CommandError(
@@ -315,6 +317,20 @@ export function createActorLifecycle(deps: {
     });
     hub.connect(row.id);
   };
+  async function activateRow(
+    db: DbExecutor,
+    row: WorkspaceActorRow,
+    actor: NativeActor | null,
+    configuration = installation,
+  ) {
+    if (!actor)
+      throw new CommandError("unavailable", "The original native Actor is no longer available.");
+    workspaceActor(row, actor);
+    await ensureEgress(row, configuration);
+    const activated = await native.activate(refOfActor(row), actor);
+    allow(row, activated);
+    return { row: await rememberActor(db, row, activated), actor: activated };
+  }
   return {
     native,
     readActor,
@@ -345,12 +361,7 @@ export function createActorLifecycle(deps: {
       return row;
     },
     async resumeObserved(db: DbExecutor, row: WorkspaceActorRow, actor: NativeActor | null) {
-      if (!actor)
-        throw new CommandError("unavailable", "The original native Actor is no longer available.");
-      await ensureEgress(row);
-      actor = await native.activate(refOfActor(row), actor);
-      allow(row, actor);
-      return rememberActor(db, row, actor);
+      return (await activateRow(db, row, actor)).row;
     },
     async ensureRunningRow(
       db: DbExecutor,
@@ -376,25 +387,15 @@ export function createActorLifecycle(deps: {
         );
       }
       row = await rememberActor(db, row, actor);
-      await ensureEgress(row, configuration);
-      actor = await native.activate(refOfActor(row), actor);
-      allow(row, actor);
+      ({ row, actor } = await activateRow(db, row, actor, configuration));
       return toRuntimeAttempt(row, actor, currentStaging, hub.connected(row.id));
     },
     resume(id: string) {
       return single(id, async () => {
         const row = await selectWorkspace(database.db, id);
         if (!row) throw new CommandError("not-found", "Workspace not found.");
-        const actor = await readActor(row);
-        if (!actor)
-          throw new CommandError(
-            "unavailable",
-            "The original native Actor is no longer available.",
-          );
-        await ensureEgress(row);
-        const resumed = await native.activate(refOfActor(row), actor);
-        allow(row, resumed);
-        return toRuntimeAttempt(row, resumed, undefined, hub.connected(id));
+        const activated = await activateRow(database.db, row, await readActor(row));
+        return toRuntimeAttempt(activated.row, activated.actor, undefined, hub.connected(id));
       });
     },
     stopIn,

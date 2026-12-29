@@ -22,7 +22,7 @@ export function nativeStarterImages(selectedPlatform: string, input: unknown): S
 }
 
 const WORK_BOOT_CMD =
-  'if [ -f /opt/kabiro-starter-deps/package-lock.sha256 ] && [ "$(sha256sum package-lock.json | awk \'{print $1}\')" = "$(cat /opt/kabiro-starter-deps/package-lock.sha256)" ]; then [ -e node_modules ] || ln -s /opt/kabiro-starter-deps/node_modules node_modules; else [ -L node_modules ] && rm -f node_modules; npm ci --no-audit --no-fund; fi && npm run db:wait && npm run db:migrate';
+  "[ -e node_modules ] || ln -s /opt/kabiro-starter-deps/node_modules node_modules";
 
 const SKIP_DIRS = new Set(["node_modules", "dist", ".output", ".tanstack", ".git"]);
 let basePromise: Promise<readonly { path: string; content: string }[]> | undefined;
