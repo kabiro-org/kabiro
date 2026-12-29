@@ -317,7 +317,7 @@ export async function shipWorkspaceToReview(
         branchName: branch,
         baseSha: record.baseSha,
         headSha: commitSha,
-        deliveryState: "verifying",
+        codingStoppedAt: null,
         createdBy: userID,
         createdAt: now,
         updatedAt: now,

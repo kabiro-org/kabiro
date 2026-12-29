@@ -1,4 +1,4 @@
-import { and, desc, eq, sql as expression, inArray, isNull, notInArray } from "drizzle-orm";
+import { and, desc, eq, sql as expression, isNotNull, isNull, notInArray } from "drizzle-orm";
 import { z } from "zod";
 import type { DbExecutor } from "#db/client";
 import { knowledgePage, project as projectModel, ticket, verification } from "#db/schema";
@@ -34,7 +34,7 @@ export async function admittedTicketContext(
       description: expression<string>`left(${ticket.description},10000)`,
       requirement: expression<string | null>`left(${ticket.currentContent},12000)`,
       requirementApprovedAt: ticket.requirementApprovedAt,
-      implementationAdmitted: expression<boolean>`${ticket.branchName} IS NOT NULL OR ${ticket.deliveryState} IS NOT NULL`,
+      implementationAdmitted: expression<boolean>`${ticket.branchName} IS NOT NULL`,
       truncated: expression<boolean>`length(${ticket.description})>10000 OR COALESCE(length(${ticket.currentContent})>12000,false)`,
     })
     .from(ticket)
@@ -45,8 +45,6 @@ export async function admittedTicketContext(
     requirementApprovedAt: row.requirementApprovedAt?.toISOString() ?? null,
   });
 }
-
-const RUNNING_STATES = new Set(["building", "verifying", "reviewing", "delivering"]);
 
 export async function admittedProjectContext(
   db: DbExecutor,
@@ -82,7 +80,7 @@ export async function admittedProjectContext(
   const latestReview = db
     .select({ state: verification.reviewState })
     .from(verification)
-    .where(eq(verification.ticketId, ticket.id))
+    .where(and(eq(verification.ticketId, ticket.id), eq(verification.commitSha, ticket.headSha)))
     .orderBy(desc(verification.createdAt), desc(verification.id))
     .limit(1)
     .as("latest_review");
@@ -91,7 +89,9 @@ export async function admittedProjectContext(
       .select({
         ticketId: ticket.id,
         title: ticket.title,
-        deliveryState: ticket.deliveryState,
+        codingAdmission: ticket.codingAdmission,
+        deliveryApproval: ticket.deliveryApproval,
+        codingStoppedAt: ticket.codingStoppedAt,
         deliveryError: ticket.deliveryError,
         reviewState: latestReview.state,
       })
@@ -101,14 +101,8 @@ export async function admittedProjectContext(
         and(
           eq(ticket.projectId, projectID),
           isNull(ticket.trashedAt),
-          inArray(ticket.deliveryState, [
-            "building",
-            "verifying",
-            "reviewing",
-            "ready",
-            "delivering",
-            "failed",
-          ]),
+          isNotNull(ticket.branchName),
+          isNull(ticket.mergeSha),
         ),
       )
       .orderBy(desc(ticket.updatedAt))
@@ -142,33 +136,30 @@ export async function admittedProjectContext(
     relationships: [],
     projectPulse: {
       runningWorkers: enriched
-        .filter((r) => RUNNING_STATES.has(r.deliveryState ?? "") || r.turnState === "running")
+        .filter((r) => r.codingAdmission || r.deliveryApproval || r.turnState === "running")
         .slice(0, 8)
         .map((r) => ({
           ticketId: r.ticketId,
           ref: shortTicketRef(r.ticketId),
           title: r.title.slice(0, 120),
           changeId: r.ticketId,
-          changeState: r.deliveryState,
+          changeState: r.deliveryApproval
+            ? "delivering"
+            : r.codingAdmission?.kind === "review"
+              ? "reviewing"
+              : "building",
           turnState: r.turnState,
         })),
       needsYou: enriched
         .filter(
-          (r) =>
-            r.reviewState === "passed" ||
-            r.deliveryState === "ready" ||
-            r.deliveryState === "failed" ||
-            r.turnState === "failed",
+          (r) => r.reviewState === "passed" || Boolean(r.deliveryError) || r.turnState === "failed",
         )
         .slice(0, 8)
         .map((r) => ({
           ticketId: r.ticketId,
           ref: shortTicketRef(r.ticketId),
           title: r.title.slice(0, 120),
-          gate:
-            r.reviewState === "passed" || r.deliveryState === "ready"
-              ? ("ready-for-review" as const)
-              : ("blocked" as const),
+          gate: r.reviewState === "passed" ? ("ready-for-review" as const) : ("blocked" as const),
           summary: (r.deliveryError ?? r.turnSummary)?.slice(0, 160) ?? null,
         })),
       openTickets: openTickets.slice(0, 12).map((r) => ({

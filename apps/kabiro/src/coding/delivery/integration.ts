@@ -1,4 +1,4 @@
-import { and, eq, sql as expression, isNotNull } from "drizzle-orm";
+import { and, eq, sql as expression, isNotNull, isNull } from "drizzle-orm";
 import { project, ticket as T, workspace } from "#db/schema";
 import { deterministicUuid } from "#domain/digests";
 import { activeRuns } from "../../agents/active-runs";
@@ -27,7 +27,7 @@ export function createChangeIntegration(
       const [row] = await tx
         .select({ id: T.id })
         .from(T)
-        .where(and(eq(T.id, ticketID), activeDeliveryWhere()));
+        .where(and(eq(T.id, ticketID), activeDeliveryWhere(), isNull(T.codingAdmission)));
       if (!row) return false;
       const rows = await tx
         .update(T)
@@ -104,6 +104,7 @@ export function createChangeIntegration(
           and(
             eq(T.id, ticketID),
             activeDeliveryWhere(),
+            isNull(T.codingAdmission),
             isNotNull(T.headSha),
             isNotNull(T.branchName),
           ),
@@ -136,7 +137,6 @@ export function createChangeIntegration(
         return await patchActive(ticketID, headSHA, {
           headSha: integratedSHA,
           baseSha: base,
-          deliveryState: "verifying",
           deliveryError: null,
           version: expression`${T.version} + 1` as unknown as number,
         });

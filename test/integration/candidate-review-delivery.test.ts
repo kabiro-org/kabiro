@@ -58,7 +58,7 @@ async function candidateReviewFixture() {
     { model: (tx, ctx) => createModelsController(database).resolveRole("build", tx, ctx) },
   );
   const [commit, verificationID, reviewID] = [sha("d"), uid(), uid()];
-  await sql`UPDATE kabiro.ticket SET head_sha=${commit}, delivery_state='verifying', coding_admission=NULL, updated_at=now() WHERE id=${owned.changeID}`;
+  await sql`UPDATE kabiro.ticket SET head_sha=${commit}, coding_admission=NULL, updated_at=now() WHERE id=${owned.changeID}`;
   await sql`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,action_run_id,created_by,completed_at,review_id,review_state) VALUES(${verificationID},${owned.changeID},${commit},1,${owned.userID},now(),${reviewID},'pending')`;
   const hub = new RuntimeHub(async () => {});
   hub.connected = () => true;
@@ -78,10 +78,11 @@ async function candidateReviewFixture() {
         async () => ({
           modelId: buildModelID,
         }),
+        mockForge(),
       );
       prepared.run.attemptId = owned.attemptID;
       if (!activeRuns.start(prepared.run)) throw new Error("Active review conflict");
-      await sql`UPDATE kabiro.ticket SET opencode_session_id=${prepared.intent.sessionID}, delivery_state='reviewing', updated_at=now() WHERE id=${owned.changeID}`;
+      await sql`UPDATE kabiro.ticket SET opencode_session_id=${prepared.intent.sessionID}, updated_at=now() WHERE id=${owned.changeID}`;
       await sql`UPDATE kabiro.verification SET review_state='running', updated_at=now() WHERE review_id=${targetID}`;
       return { ...prepared.run, sessionID: prepared.intent.sessionID };
     },
@@ -231,13 +232,77 @@ async function completeReview(
       expression`UPDATE kabiro.verification SET review_state=${result.verdict}, review_result=${JSON.stringify(result)}::text::jsonb, updated_at=now() WHERE review_id=${reviewID}`,
     );
     await tx.execute(
-      expression`UPDATE kabiro.ticket SET delivery_state=${result.verdict === "passed" ? "ready" : "verifying"}, coding_admission=NULL, updated_at=now() WHERE id=${f.changeID}`,
+      expression`UPDATE kabiro.ticket SET coding_admission=NULL, updated_at=now() WHERE id=${f.changeID}`,
     );
   });
   activeRuns.finish(turn.id);
 }
 
 describe("Candidate review, visual review, integration, delivery & verification tools", () => {
+  test.each(["success", "running"] as const)(
+    "QA gates on exact checks (%s), not pending runner revocation",
+    (status) =>
+      withOwnedResource(candidateReviewFixture, async (f) => {
+        const sql = f.database.client;
+        await sql`UPDATE kabiro.verification SET completed_at=NULL,runner_id=42,runner_uuid=${uid()},runner_token='owned-token',review_id=NULL,review_state=NULL WHERE id=${f.verificationID}`;
+        const revoked = Promise.withResolvers<void>();
+        const started = Promise.withResolvers<void>();
+        let reviews = 0;
+        const forge = mockForge({
+          listPullRequestFiles: async () => ({ files: [], truncated: false }),
+          listActionRuns: async () => [
+            {
+              id: 1,
+              commitSha: f.commit,
+              workflowID: "kabiro-verification.yml",
+              event: "pull_request",
+              status,
+              url: "https://forge.invalid/runs/1",
+            },
+          ],
+          deleteRunner: async () => {
+            started.resolve();
+            await revoked.promise;
+          },
+        });
+        const controller = createDeliveryController(
+          f.database,
+          { startVerification: async () => null, pause: async () => null, stop: async () => null },
+          {
+            prompt: async () => {},
+            review: async (id, reviewID, userID) => {
+              await prepareReviewRun(
+                f.database,
+                id,
+                reviewID,
+                userID,
+                async () => ({ modelId: buildModelID }),
+                forge,
+              );
+              reviews++;
+            },
+          },
+          async () => {},
+          { owner: "owned", client: forge },
+        );
+        try {
+          await controller.reconcile(f.changeID);
+          const [ticketRow] =
+            await sql`SELECT delivery_error FROM kabiro.ticket WHERE id=${f.changeID}`;
+          expect(ticketRow?.["delivery_error"]).toBeNull();
+          expect(reviews).toBe(status === "success" ? 1 : 0);
+          if (status === "success") await started.promise;
+          const [row] =
+            await sql`SELECT runner_id,completed_at FROM kabiro.verification WHERE id=${f.verificationID}`;
+          expect(row).toEqual({ runner_id: "42", completed_at: null });
+        } finally {
+          revoked.resolve();
+          await controller.close();
+        }
+      }),
+    30_000,
+  );
+
   test.each(["checks", "review"])(
     "the third failed candidate stops automatic %s repair",
     (kind) =>
@@ -308,7 +373,7 @@ describe("Candidate review, visual review, integration, delivery & verification 
     (evidence) =>
       withOwnedResource(candidateReviewFixture, async (f) => {
         const sql = f.database.client;
-        await sql`UPDATE kabiro.ticket SET delivery_state='delivering' WHERE id=${f.changeID}`;
+        await sql`UPDATE kabiro.ticket SET delivery_approval=jsonb_build_object('commitSha',head_sha,'baseSha',base_sha,'approvedBy',created_by,'approvedAt',now()) WHERE id=${f.changeID}`;
         let [merges, retired, staging] = [0, 0, 0];
         const controller = createDeliveryController(
           f.database,
@@ -351,9 +416,8 @@ describe("Candidate review, visual review, integration, delivery & verification 
           expect(await controller.sweep()).toBe(true);
           await controller.reconcile(f.changeID);
           const [row] =
-            await sql`SELECT delivery_state,state,merge_sha,delivered_at FROM kabiro.ticket WHERE id=${f.changeID}`;
+            await sql`SELECT state,merge_sha,delivered_at FROM kabiro.ticket WHERE id=${f.changeID}`;
           expect(row).toMatchObject({
-            delivery_state: "delivered",
             state: "done",
             merge_sha: f.commit,
           });
@@ -469,9 +533,16 @@ describe("Candidate review, visual review, integration, delivery & verification 
           expect(await integration.reconcile(f.changeID, main)).toBe(true);
           expect(actions).toEqual(["git-prepare-integration", "git-push"]);
           await expect(
-            prepareReviewRun(f.database, f.changeID, retryReviewID, f.userID, async () => ({
-              modelId: buildModelID,
-            })),
+            prepareReviewRun(
+              f.database,
+              f.changeID,
+              retryReviewID,
+              f.userID,
+              async () => ({
+                modelId: buildModelID,
+              }),
+              mockForge(),
+            ),
           ).rejects.toThrow("current verified candidate");
 
           const conflictPrompts: string[] = [];
@@ -627,7 +698,7 @@ describe("Candidate review, visual review, integration, delivery & verification 
         });
         expect((await visual.get(f.changeID, f.userID)).feedback[0]?.state).toBe("resolved");
         activeRuns.finish(revTurnId);
-        await sql`UPDATE kabiro.ticket SET delivery_state='verifying', coding_admission=NULL, updated_at=now() WHERE id=${f.changeID}`;
+        await sql`UPDATE kabiro.ticket SET coding_admission=NULL, updated_at=now() WHERE id=${f.changeID}`;
 
         // 2. Review tool surface (native read/grep/glob/list + scenario/report MCP tools), recording range reads/stills/sweep, and browser recording capture.
         const turn = await f.activeReview();
@@ -778,7 +849,7 @@ describe("Candidate review, visual review, integration, delivery & verification 
 
         // 3. Repair turn binds verification_read strictly to exact failed job + bootstrap/promotion retries.
         await sql`UPDATE kabiro.verification SET review_state='incomplete', updated_at=now() WHERE review_id=${f.reviewID}`;
-        await sql`UPDATE kabiro.ticket SET delivery_state='verifying', coding_admission=NULL, updated_at=now() WHERE id=${f.changeID}`;
+        await sql`UPDATE kabiro.ticket SET coding_admission=NULL, updated_at=now() WHERE id=${f.changeID}`;
         activeRuns.finish(turn.id);
         const failedVerID = uid();
         const diag = {

@@ -336,7 +336,7 @@ export async function seedTicketWorkspace(
     });
     await approveTicketRequirement(sql, ticketID, userID, canonical);
     await sql`UPDATE kabiro.ticket
-      SET branch_name=${branch}, base_sha=${baseSHA}, opencode_session_id=${sessionID}, delivery_state='ready', updated_at=now()
+      SET branch_name=${branch}, base_sha=${baseSHA}, opencode_session_id=${sessionID}, updated_at=now()
       WHERE id=${ticketID}`;
     const spec =
       '{"connectorURL":"https://owned-build.kabiro.invalid/internal/runtime-ready","egressHosts":[],"workerSelector":{},"environment":{"environment":"development","version":0,"secretKey":null}}';

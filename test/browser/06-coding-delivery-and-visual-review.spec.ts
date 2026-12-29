@@ -64,7 +64,6 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
       branch_name = ${`kabiro/change-${changeID.replace(/-/g, "").slice(0, 12)}`},
       base_sha = ${baseSha},
       head_sha = ${headSha},
-      delivery_state = 'ready',
       pr_number = 7
     WHERE id = ${ticketID}`;
   await sql`

@@ -21,16 +21,6 @@ import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 
-export type TicketDeliveryState =
-  | "building"
-  | "verifying"
-  | "reviewing"
-  | "ready"
-  | "delivering"
-  | "delivered"
-  | "stopped"
-  | "failed";
-
 export const epic = kabiroSchema.table(
   "epic",
   {
@@ -93,7 +83,13 @@ export const ticket = kabiroSchema.table(
     opencodeSessionId: text("opencode_session_id"),
     codingTranscript: jsonb("coding_transcript").$type<Record<string, unknown> | null>(),
     codingAdmission: jsonb("coding_admission").$type<CodingAdmission | null>(),
-    deliveryState: text("delivery_state").$type<TicketDeliveryState>(),
+    deliveryApproval: jsonb("delivery_approval").$type<{
+      commitSha: string;
+      baseSha: string;
+      approvedBy: string;
+      approvedAt: string;
+    } | null>(),
+    codingStoppedAt: timestamp("coding_stopped_at", { withTimezone: true }),
     deliveryError: text("delivery_error"),
     deliveredAt: timestamp("delivered_at", { withTimezone: true }),
   },

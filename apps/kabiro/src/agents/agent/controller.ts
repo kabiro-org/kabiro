@@ -1,11 +1,12 @@
 import { and, eq, exists, inArray, isNotNull, isNull, or, sql as query } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyAgentActivity, notifyChangeById } from "#db/invalidation";
-import { project, type TicketDeliveryState, ticket, verification, workspace } from "#db/schema";
+import { project, ticket, verification, workspace } from "#db/schema";
 import { type CodingAdmission, codingAdmissionInput } from "#domain/agent-execution";
 import { type CodingReasoning, codingReasoningInput } from "#domain/models";
 import { candidateReviewPermissions, candidateReviewResultInput } from "#domain/review";
 import { nativeLifecycleWindowMS, substrateRepositoryCloneURL } from "#domain/runtime";
+import type { ForgeClient } from "../../coding/delivery/state";
 import {
   type createRuntimeController,
   NO_CHANGES_TO_COMMIT,
@@ -69,8 +70,6 @@ export type BuildIntent = {
 export type PreparedRun = { run: ActiveRun; intent: BuildIntent };
 type TicketWorkspaceRow = NonNullable<Awaited<ReturnType<typeof readTicketWorkspace>>>;
 
-const COMMITTED_STATES = new Set(["verifying", "reviewing", "ready", "delivering", "delivered"]);
-
 async function readTicketWorkspace(
   database: Database,
   ticketID: string,
@@ -84,7 +83,9 @@ async function readTicketWorkspace(
       branchName: ticket.branchName,
       baseSHA: ticket.baseSha,
       headSHA: ticket.headSha,
-      deliveryState: ticket.deliveryState,
+      mergeSha: ticket.mergeSha,
+      deliveryApproval: ticket.deliveryApproval,
+      codingStoppedAt: ticket.codingStoppedAt,
       deliveryError: ticket.deliveryError,
       trashedAt: ticket.trashedAt,
       repositoryURL: project.repositoryUrl,
@@ -115,7 +116,7 @@ async function requireActiveTicketWorkspace(
 ) {
   const row = await readTicketWorkspace(database, ticketID, runtime);
   if (!row) throw new CommandError("not-found", "Change not found");
-  if (row.trashedAt || row.deliveryState === "delivered" || row.deliveryState === "delivering")
+  if (row.trashedAt || row.mergeSha || row.deliveryApproval)
     throw new CommandError("conflict", "Change is not active");
   return row;
 }
@@ -132,10 +133,9 @@ function deriveViewState(
         ? "starting"
         : "idle";
   if (live) return live.attemptId && live.sessionId ? "working" : "starting";
-  if (turn?.state === "stopped") return "stopped";
-  if (turn?.state === "failed" || row.deliveryState === "failed") return "failed";
-  if (row.headSHA && row.deliveryState && COMMITTED_STATES.has(row.deliveryState))
-    return "committed";
+  if (turn?.state === "stopped" || row.codingStoppedAt) return "stopped";
+  if (turn?.state === "failed" || row.deliveryError) return "failed";
+  if (row.headSHA) return "committed";
   return row.sessionID ? "waiting" : "idle";
 }
 
@@ -200,17 +200,15 @@ const setReviewState = (
     .set({ reviewState, updatedAt: query`now()` })
     .where(and(eq(verification.reviewId, reviewID), inArray(verification.reviewState, from)));
 
-const setTicketState = async (
+const setTicketError = async (
   tx: DbExecutor,
   ticketID: string,
-  deliveryState: TicketDeliveryState | null,
   deliveryError: string | null,
   admissionID?: string,
 ) => {
   const updated = await tx
     .update(ticket)
     .set({
-      deliveryState,
       deliveryError,
       updatedAt: query`now()`,
     })
@@ -234,6 +232,7 @@ export function createAgentController(
     controller?: ReturnType<typeof createModelsController>;
     allowedOrigins?: readonly string[];
     sessions?: ReturnType<typeof createOpenCodeSessions>;
+    forge?: ForgeClient;
   },
 ) {
   const observation = new AbortController();
@@ -382,12 +381,7 @@ export function createAgentController(
     const detail = noChanges
       ? `This turn changed no files, so there is nothing new to submit.${headSHA ? " The earlier submission is unchanged." : ""}`
       : bounded(readableError(cause), 2_000);
-    await setTicketState(
-      database.db,
-      ticketID,
-      noChanges ? (headSHA ? "verifying" : null) : "failed",
-      detail,
-    );
+    await setTicketError(database.db, ticketID, noChanges ? null : detail);
     if (!noChanges) throw cause;
     return { committed: false, summary: detail };
   }
@@ -423,7 +417,6 @@ export function createAgentController(
         .update(ticket)
         .set({
           headSha: commitSHA,
-          deliveryState: "verifying",
           deliveryError: null,
           updatedAt: query`now()`,
         })
@@ -488,14 +481,16 @@ export function createAgentController(
     const parsed = candidateReviewResultInput.safeParse(row?.result);
     const result = parsed.success ? parsed.data : null;
     const nextState = result?.verdict ?? "incomplete";
-    const nextDelivery: TicketDeliveryState =
-      nextState === "passed" ||
-      (nextState === "incomplete" && !result?.findings.some((f) => f.severity === "blocking"))
-        ? "ready"
-        : "reviewing";
     await database.db.transaction(async (tx) => {
       await setReviewState(tx, run.reviewId as string, nextState);
-      if (run.changeId) await setTicketState(tx, run.changeId, nextDelivery, null);
+      if (run.changeId)
+        await setTicketError(
+          tx,
+          run.changeId,
+          result
+            ? null
+            : "Independent review ended without an accepted report. Retry review before Delivery.",
+        );
     });
     return bounded(
       result?.summary ??
@@ -508,7 +503,7 @@ export function createAgentController(
     if (closed || activeRuns.get(run.id) !== run) return;
     const summary = bounded(readableError(cause), 2_000);
     const failed = await database.db.transaction(async (tx) => {
-      if (!(await setTicketState(tx, ticketID, "failed", summary, run.id))) return false;
+      if (!(await setTicketError(tx, ticketID, summary, run.id))) return false;
       if (isReview && run.reviewId) await setReviewState(tx, run.reviewId, "incomplete");
       return true;
     });
@@ -667,13 +662,7 @@ export function createAgentController(
       });
       if (!ready) throw new CommandError("unavailable", "Implementation startup was not confirmed");
       run.attemptId = workspaceID;
-      await setTicketState(
-        database.db,
-        ticketID,
-        intent.isReview ? "reviewing" : "building",
-        null,
-        run.id,
-      );
+      await setTicketError(database.db, ticketID, null, run.id);
       notifyActivity(ticketID);
       await finishObservation(run, intent, workspaceID, signal, () =>
         dispatchPrompt(run, intent, workspaceID, current, signal),
@@ -761,7 +750,7 @@ export function createAgentController(
       const updated = await tx
         .update(ticket)
         .set({
-          deliveryState: row.workspaceState === "stopped" ? "stopped" : "failed",
+          codingStoppedAt: row.workspaceState === "stopped" ? query`now()` : null,
           deliveryError:
             (error ?? row.workspaceState === "ready")
               ? "This earlier Coding request has no recoverable admission. Start it again."
@@ -955,7 +944,7 @@ export function createAgentController(
     try {
       await tx
         .update(ticket)
-        .set({ deliveryState: "building", deliveryError: null, updatedAt: query`now()` })
+        .set({ deliveryError: null, updatedAt: query`now()` })
         .where(eq(ticket.id, changeID));
     } catch (cause) {
       activeRuns.finish(run.id);
@@ -989,23 +978,44 @@ export function createAgentController(
       await browser?.recover();
     },
     async recover() {
+      const orphaned = await database.db
+        .update(verification)
+        .set({ reviewState: "incomplete", updatedAt: query`now()` })
+        .where(
+          and(
+            eq(verification.reviewState, "running"),
+            exists(
+              database.db
+                .select({ one: query`1` })
+                .from(ticket)
+                .where(and(eq(ticket.id, verification.ticketId), isNull(ticket.codingAdmission))),
+            ),
+          ),
+        )
+        .returning({ ticketID: verification.ticketId });
+      for (const row of orphaned) {
+        await setTicketError(
+          database.db,
+          row.ticketID,
+          "This earlier Coding request has no recoverable admission. Start it again.",
+        );
+      }
       const rows = await database.db
         .select({
           id: workspace.id,
           changeID: ticket.id,
           admission: ticket.codingAdmission,
-          deliveryState: ticket.deliveryState,
           branchName: ticket.branchName,
           headSHA: ticket.headSha,
         })
         .from(ticket)
         .leftJoin(workspace, and(eq(workspace.ticketId, ticket.id), eq(workspace.kind, "ticket")))
-        .where(recoverable);
+        .where(isNotNull(ticket.codingAdmission));
       await Promise.all(
         rows.map(async (row) => {
           if (activeRuns.hasActiveChange(row.changeID)) return;
           if (row.id) return recoverWorkspace(row.id).catch(reportFailure("Coding recovery"));
-          if (row.deliveryState === "building" && row.branchName && !row.headSHA) {
+          if (row.admission?.kind !== "review" && row.branchName && !row.headSHA) {
             // Delivery can resume branch activation; no native execution exists to observe yet.
             if (row.admission)
               await database.db
@@ -1073,6 +1083,7 @@ export function createAgentController(
           reviewID,
           userID,
           (sql, ctx) => modelController.resolveRole("build", sql, { ...ctx, personal: false }),
+          models?.forge,
           changedFiles,
         ),
       ),

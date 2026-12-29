@@ -5,11 +5,9 @@ import {
   desc,
   eq,
   exists,
-  inArray,
   isNotNull,
   isNull,
   ne,
-  notInArray,
   or,
   sql as query,
   type SQL,
@@ -64,19 +62,20 @@ export type AgentController = {
   ): Promise<unknown>;
 };
 
-export const ACTIVE_DELIVERY_STATES = ["building", "verifying", "reviewing", "ready"] as const;
-const ACTIVE_STATE_SET = new Set<string>(ACTIVE_DELIVERY_STATES);
 const ACTIVE_VER_STATES = new Set(["pending", "runner-starting", "running"]);
 
-export const isActiveDeliveryState = (state: string | null | undefined) =>
-  Boolean(state && ACTIVE_STATE_SET.has(state));
 export const activeDeliveryWhere = () =>
   and(
     isNull(T.trashedAt),
     ne(T.state, "cancelled"),
-    inArray(T.deliveryState, [...ACTIVE_DELIVERY_STATES]),
+    isNotNull(T.branchName),
+    isNull(T.mergeSha),
+    isNull(T.deliveredAt),
+    isNull(T.deliveryApproval),
+    isNull(T.codingStoppedAt),
   );
-export const preDeliveryWhere = () => notInArray(T.deliveryState, ["delivering", "delivered"]);
+export const preDeliveryWhere = () =>
+  and(isNull(T.mergeSha), isNull(T.deliveredAt), isNull(T.deliveryApproval));
 export const isReviewReady = (r: { state: string; hasBlockingFindings: boolean }) =>
   r.state === "passed" || (r.state === "incomplete" && !r.hasBlockingFindings);
 export const isVerificationCleanedUp = (v: {
@@ -173,7 +172,6 @@ export async function promptAutomaticRepair(
     promptText: string;
     column: "repairPromptedAt" | "reviewRepairPromptedAt";
     limitError: string;
-    fromStates: readonly ("verifying" | "reviewing" | "ready")[];
   },
 ): Promise<boolean> {
   const [cnt] = await db
@@ -194,10 +192,6 @@ export async function promptAutomaticRepair(
     .returning({ id: V.id });
   if (!claimed) return false;
   await agent.prompt(opts.ticketID, opts.promptText, opts.userID, opts.commandID, true);
-  await db
-    .update(T)
-    .set({ deliveryState: "building", updatedAt: query`now()` })
-    .where(and(eq(T.id, opts.ticketID), inArray(T.deliveryState, [...opts.fromStates])));
   await notifyChangeById(db, opts.ticketID);
   return true;
 }
@@ -250,8 +244,9 @@ export async function observeCandidateChecks(
     executionError?: string | null;
   },
   listed?: Awaited<ReturnType<ForgeClient["listActionRuns"]>>,
+  exactLookup = true,
 ) {
-  const run = await findVerificationRun(forge, repositoryURL, candidate, listed);
+  const run = await findVerificationRun(forge, repositoryURL, candidate, listed, exactLookup);
   const repo = run ? forgeRepositoryFromURL(repositoryURL) : null;
   let state = candidate.cancelledAt
     ? "cancelled"
@@ -300,6 +295,7 @@ async function findVerificationRun(
   repositoryURL: string,
   candidate: { commitSHA: string; actionRunID: number | null },
   listed?: Awaited<ReturnType<ForgeClient["listActionRuns"]>>,
+  exactLookup = true,
 ) {
   const repo = forgeRepositoryFromURL(repositoryURL);
   const matches = (run: Awaited<ReturnType<ForgeClient["listActionRuns"]>>[number]) =>
@@ -309,12 +305,40 @@ async function findVerificationRun(
     (candidate.actionRunID == null || run.id === candidate.actionRunID);
   const runs = listed ?? (await forge.listActionRuns(repo, candidate.commitSHA).catch(() => []));
   const run = runs.find(matches);
-  if (run || candidate.actionRunID == null || !forge.getActionRun) return run;
+  if (run || !exactLookup || candidate.actionRunID == null || !forge.getActionRun) return run;
   const exact = await forge.getActionRun(repo, candidate.actionRunID).catch(() => null);
   return exact && matches(exact) ? exact : undefined;
 }
 
 export type DeliveryState = NonNullable<Awaited<ReturnType<typeof loadDeliveryState>>>;
+
+/** Presentation only: never persisted or used as a cross-system command claim. */
+export function projectDeliveryStatus(s: {
+  branchName: string | null;
+  ticketState: string;
+  trashed: boolean;
+  mergeSha: string | null;
+  deliveredAt: Date | null;
+  commitSHA: string | null;
+  baseSHA: string | null;
+  codingAdmission: { kind: string } | null;
+  codingStoppedAt: Date | null;
+  deliveryApproval: { commitSha: string; baseSha: string } | null;
+  deliveryError: string | null;
+  verification: { state: string } | null;
+  latestReview: { state: string; hasBlockingFindings: boolean } | null;
+}): NonNullable<TicketDeliverySummary["deliveryState"]> | null {
+  if (s.mergeSha && s.deliveredAt) return "delivered";
+  if (s.deliveryApproval?.commitSha === s.commitSHA && s.deliveryApproval?.baseSha === s.baseSHA)
+    return "delivering";
+  if (s.trashed || s.ticketState === "cancelled" || !s.branchName) return null;
+  if (s.codingAdmission) return s.codingAdmission.kind === "review" ? "reviewing" : "building";
+  if (s.codingStoppedAt) return "stopped";
+  if (s.deliveryError) return "failed";
+  if (!s.commitSHA) return "building";
+  if (s.verification?.state !== "succeeded") return "verifying";
+  return s.latestReview && isReviewReady(s.latestReview) ? "ready" : "reviewing";
+}
 
 export async function loadDeliveryState(db: Database["db"], ticketID: string, forge: ForgeClient) {
   return (await loadDeliveryStates(db, forge, eq(T.id, ticketID)))[0] ?? null;
@@ -342,7 +366,10 @@ async function loadDeliveryStates(
       baseSHA: T.baseSha,
       commitSHA: T.headSha,
       prNumber: T.prNumber,
-      deliveryState: T.deliveryState,
+      mergeSha: T.mergeSha,
+      deliveryApproval: T.deliveryApproval,
+      codingStoppedAt: T.codingStoppedAt,
+      codingAdmission: T.codingAdmission,
       deliveryError: T.deliveryError,
       deliveredAt: T.deliveredAt,
       repositoryURL: project.repositoryUrl,
@@ -375,7 +402,7 @@ async function loadDeliveryStates(
   const rows = listOrder
     ? await q
         .orderBy(
-          query`CASE WHEN ${inArray(T.deliveryState, [...ACTIVE_DELIVERY_STATES, "delivering"])} THEN 0 ELSE 1 END`,
+          query`CASE WHEN ${T.mergeSha} IS NULL AND ${T.codingStoppedAt} IS NULL THEN 0 ELSE 1 END`,
           desc(T.createdAt),
         )
         .limit(200)
@@ -408,6 +435,7 @@ async function loadDeliveryStates(
             r.repositoryURL,
             r.candidate,
             runsByRepository.get(r.repositoryURL),
+            evidence || !r.mergeSha,
           )
         : null,
       evidence && r.branchName
@@ -423,10 +451,10 @@ async function loadDeliveryStates(
         : null,
     ]);
     const activeRun = activeRuns.byChange(r.id) ?? null;
-    return {
+    const result = {
       ...r,
       activeRun,
-      hasActiveTurn: Boolean(activeRun),
+      hasActiveTurn: Boolean(r.codingAdmission || activeRun),
       workspaceID: r.workspace?.id ?? null,
       workspaceState: compute?.state ?? null,
       prNumber: pull?.number ?? r.prNumber,
@@ -450,6 +478,7 @@ async function loadDeliveryStates(
             )
           : null,
     };
+    return { ...result, deliveryState: projectDeliveryStatus(result) };
   };
   const projected: Array<Awaited<ReturnType<typeof projectState>>> = [];
   await runBounded(rows, 8, async (r, i) => {
@@ -506,13 +535,16 @@ export async function loadDeliverySummaries(
 }
 
 export function nextDeliveryAction(s: DeliveryState): "cancel" | "noop" | "verify-and-review" {
-  if (s.trashed || s.ticketState === "cancelled" || s.deliveryState === null) return "cancel";
+  if (s.trashed || s.ticketState === "cancelled" || !s.branchName) return "cancel";
   if (
     !s.commitSHA ||
-    ["failed", "stopped", "delivered", "delivering"].includes(s.deliveryState) ||
+    s.mergeSha ||
+    s.deliveredAt ||
+    s.deliveryApproval ||
+    s.codingStoppedAt ||
+    (s.codingAdmission && s.codingAdmission.kind !== "review") ||
     (s.activeRun && s.activeRun.kind !== "review") ||
-    (s.latestReview?.state === "incomplete" &&
-      (s.latestReview.hasBlockingFindings || s.deliveryState === "ready"))
+    (s.latestReview?.state === "incomplete" && s.latestReview.hasBlockingFindings)
   )
     return "noop";
   return "verify-and-review";
@@ -530,6 +562,7 @@ export function checkReadyForDelivery(
     v.state !== "succeeded" ||
     !r ||
     !isReviewReady(r) ||
+    (r.state === "incomplete" && Boolean(s?.deliveryError)) ||
     s.baseSHA !== params.baseSHA
   )
     return false;
@@ -539,7 +572,10 @@ export function checkReadyForDelivery(
     s.trashed ||
     s.ticketState === "cancelled" ||
     s.hasActiveTurn ||
-    !isActiveDeliveryState(s.deliveryState) ||
+    s.mergeSha ||
+    s.deliveredAt ||
+    s.deliveryApproval ||
+    s.codingStoppedAt ||
     s.commitSHA !== v.commitSHA
   )
     throw new CommandError(
@@ -564,8 +600,8 @@ export const listReconcilableChanges = (db: DbExecutor) =>
               and(eq(V.ticketId, T.id), or(isNotNull(V.runnerId), isNotNull(workspace.actorUid))),
             ),
         ),
-        and(isNotNull(T.branchName), isNotNull(T.headSha), activeDeliveryWhere()),
-        eq(T.deliveryState, "delivering"),
+        activeDeliveryWhere(),
+        and(isNotNull(T.deliveryApproval), isNull(T.mergeSha)),
       ),
     )
     .orderBy(asc(T.createdAt), asc(T.id));
@@ -608,7 +644,12 @@ export function buildDeliveryView(s: DeliveryState): DeliveryView {
   const [v, r] = [s.verification, s.latestReview];
   const diag = v?.diagnosis ?? null;
   const active =
-    !s.trashed && s.ticketState !== "cancelled" && isActiveDeliveryState(s.deliveryState);
+    !s.trashed &&
+    s.ticketState !== "cancelled" &&
+    !s.mergeSha &&
+    !s.deliveredAt &&
+    !s.deliveryApproval &&
+    !s.codingStoppedAt;
   const failedActor = isActorFailed(v?.state, v?.actorState);
   const checksRetry = Boolean(
     active &&

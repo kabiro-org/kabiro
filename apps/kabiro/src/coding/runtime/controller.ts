@@ -290,7 +290,7 @@ async function authorizeExistingWorkspaceIn(
       and(
         eq(ticketTable.id, ws.ticketID),
         isNull(ticketTable.trashedAt),
-        expression`${ticketTable.deliveryState} IS DISTINCT FROM 'delivered'`,
+        isNull(ticketTable.mergeSha),
       ),
     );
   if (!row) throw new CommandError("conflict", "Ticket execution is no longer active");

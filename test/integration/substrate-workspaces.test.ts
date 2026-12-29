@@ -242,7 +242,7 @@ test(
       const reviewID = uid();
       const verificationID = await seedVerification(sql, f.changeID, revision, f.userID);
       await sql`UPDATE kabiro.verification SET review_id=${reviewID},review_state='passed',review_result='{"verdict":"passed"}'::jsonb,updated_at=now() WHERE id=${verificationID}`;
-      await sql`UPDATE kabiro.ticket SET delivery_state='delivered',pr_number=COALESCE(pr_number,1),merge_sha=${revision},delivered_at=now(),state='done',updated_at=now() WHERE id=${f.changeID}`;
+      await sql`UPDATE kabiro.ticket SET pr_number=COALESCE(pr_number,1),merge_sha=${revision},delivered_at=now(),state='done',updated_at=now() WHERE id=${f.changeID}`;
       expect((await runtime.stop(original.id))?.state).toBe("stopped");
 
       // Publication & Verification enforce TLS egress and never persist runner tokens in spec.
@@ -267,7 +267,7 @@ test(
           expect((await runtime.stop(pubAttempt?.id ?? ""))?.state).toBe("stopped");
 
           await sql`DELETE FROM kabiro.verification WHERE ticket_id=${f.changeID}`;
-          await sql`UPDATE kabiro.ticket SET delivery_state='verifying',head_sha=${revision} WHERE id=${f.changeID}`;
+          await sql`UPDATE kabiro.ticket SET head_sha=${revision} WHERE id=${f.changeID}`;
           await sql`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,action_run_id,created_by,runner_uuid,runner_token,runner_job_handle)
           VALUES(${verID},${f.changeID},${revision},1,${f.userID},${uid()},'secret-ver-token','ver-job')`;
           const verAttempt = await runtime.startVerification(verID, f.userID);

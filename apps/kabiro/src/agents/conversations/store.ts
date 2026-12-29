@@ -123,14 +123,13 @@ export async function ensureConversationIn(
       .select({
         id: ticket.id,
         branchName: ticket.branchName,
-        deliveryState: ticket.deliveryState,
       })
       .from(ticket)
       .where(
         and(eq(ticket.id, ticketID), eq(ticket.projectId, projectID), isNull(ticket.trashedAt)),
       );
     if (!row) throw new CommandError("not-found", "Ticket not found");
-    hasImplementation = Boolean(row.branchName || row.deliveryState);
+    hasImplementation = Boolean(row.branchName);
   }
   await projectAuthorityIn(db, userID, projectID);
   const selectOne = () =>

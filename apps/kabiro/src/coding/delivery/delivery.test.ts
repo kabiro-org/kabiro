@@ -4,7 +4,13 @@ import { createForgejoClient } from "#forge/forge";
 import type { VerificationJobView } from "./contracts";
 import { createDeliveryController } from "./controller";
 import type { DeliveryState } from "./state";
-import { extractVerificationJobs, observeCandidateChecks, prNum } from "./state";
+import {
+  extractVerificationJobs,
+  observeCandidateChecks,
+  prNum,
+  projectDeliveryStatus,
+  checkReadyForDelivery,
+} from "./state";
 import { createDeliveryVerification } from "./verification";
 
 test.each([200, 404])("Forge exact run lookup uses the run endpoint (%s)", async (status) => {
@@ -31,6 +37,74 @@ test.each([200, 404])("Forge exact run lookup uses the run endpoint (%s)", async
   expect(paths).toEqual(["/api/v1/repos/owned/project/actions/runs/42"]);
   expect(run?.id ?? null).toBe(status === 200 ? 42 : null);
 });
+
+test.each([
+  [{}, "building"],
+  [{ commitSHA: "candidate" }, "verifying"],
+  [{ commitSHA: "candidate", verification: { state: "succeeded" } }, "reviewing"],
+  [
+    {
+      commitSHA: "candidate",
+      verification: { state: "succeeded" },
+      latestReview: { state: "passed", hasBlockingFindings: false },
+    },
+    "ready",
+  ],
+  [{ codingAdmission: { kind: "build" }, deliveryError: "Earlier failure" }, "building"],
+  [{ codingAdmission: { kind: "review" } }, "reviewing"],
+  [{ codingStoppedAt: new Date() }, "stopped"],
+  [{ deliveryError: "Failed to submit" }, "failed"],
+  [
+    { commitSHA: "candidate", deliveryApproval: { commitSha: "candidate", baseSha: "main" } },
+    "delivering",
+  ],
+  [
+    {
+      commitSHA: "new-candidate",
+      deliveryApproval: { commitSha: "old-candidate", baseSha: "main" },
+    },
+    "verifying",
+  ],
+  [{ mergeSha: "merged", deliveredAt: new Date(), codingStoppedAt: new Date() }, "delivered"],
+] as const)("delivery projection derives %j as %s", (facts, expected) => {
+  expect(
+    projectDeliveryStatus({
+      branchName: "ticket",
+      ticketState: "in-progress",
+      trashed: false,
+      baseSHA: "main",
+      commitSHA: null,
+      mergeSha: null,
+      deliveredAt: null,
+      deliveryApproval: null,
+      codingAdmission: null,
+      codingStoppedAt: null,
+      deliveryError: null,
+      verification: null,
+      latestReview: null,
+      ...facts,
+    }),
+  ).toBe(expected);
+});
+
+test.each(["review-crashed", "stopped"] as const)(
+  "Delivery refuses an exact candidate when %s",
+  (reason) => {
+    const state = {
+      commitSHA: "candidate",
+      baseSHA: "main",
+      verification: { commitSHA: "candidate", state: "succeeded" },
+      latestReview: { state: "incomplete", hasBlockingFindings: false },
+      openReviewThreads: 0,
+      ticketState: "in-progress",
+      deliveryError: reason === "review-crashed" ? "Independent review crashed" : null,
+      codingStoppedAt: reason === "stopped" ? new Date() : null,
+    } as unknown as DeliveryState;
+    const approve = () => checkReadyForDelivery(state, { commitSHA: "candidate", baseSHA: "main" });
+    if (reason === "stopped") expect(approve).toThrow("current implementation");
+    else expect(approve()).toBe(false);
+  },
+);
 
 test.each(["success", "failure", "cancelled", "skipped"])(
   "pending checks keep the runner alive despite terminal run status %s",

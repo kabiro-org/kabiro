@@ -123,7 +123,6 @@ const loadTicketMeta = async (tx: DbExecutor, ticketId: string, projectId: strin
       .select({
         trashedAt: ticket.trashedAt,
         branchName: ticket.branchName,
-        deliveryState: ticket.deliveryState,
       })
       .from(ticket)
       .where(and(eq(ticket.id, ticketId), eq(ticket.projectId, projectId)))
@@ -193,7 +192,7 @@ function assertValidDependencyLink(
   if (!target) throw new CommandError("not-found", "Prerequisite Ticket not found");
   if (target.trashedAt)
     throw new CommandError("conflict", "Restore the prerequisite Ticket before linking");
-  if (owner.branchName !== null || owner.deliveryState !== null)
+  if (owner.branchName !== null)
     throw new CommandError(
       "conflict",
       "Implementation has already been admitted. Create a new Ticket for new prerequisites.",

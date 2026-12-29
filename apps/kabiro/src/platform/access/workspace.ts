@@ -28,7 +28,7 @@ export type AuthorizedWorkspaceRow = WorkspaceAuthority & {
   attemptBinding: unknown;
 };
 
-const ticketChangeActiveSql = expression<boolean>`(${ticket.branchName} IS NOT NULL OR ${ticket.deliveryState} IS NOT NULL) AND (${ticket.deliveryState} IS NULL OR ${ticket.deliveryState} NOT IN ('delivering', 'delivered')) AND ${ticket.trashedAt} IS NULL`;
+const ticketChangeActiveSql = expression<boolean>`${ticket.branchName} IS NOT NULL AND ${ticket.mergeSha} IS NULL AND ${ticket.deliveredAt} IS NULL AND ${ticket.deliveryApproval} IS NULL AND ${ticket.trashedAt} IS NULL`;
 
 export async function resolveAuthorizedWorkspaceIn(
   sql: WorkspaceDb,

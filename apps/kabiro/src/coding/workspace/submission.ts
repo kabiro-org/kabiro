@@ -52,7 +52,9 @@ export function createWorkspaceSubmission(
                 repositoryURL: project.repositoryUrl,
                 nativeIntent: workspace.spec,
                 branch: ticket.branchName,
-                deliveryState: ticket.deliveryState,
+                mergeSha: ticket.mergeSha,
+                deliveryApproval: ticket.deliveryApproval,
+                admission: ticket.codingAdmission,
                 authorName: authUser.name,
                 authorEmail: authUser.email,
               })
@@ -73,7 +75,12 @@ export function createWorkspaceSubmission(
                 "conflict",
                 "Start the selected Ticket Workspace before submitting saved source",
               );
-            if (row.deliveryState === "delivered" || activeRuns.byTicket(row.ticketID))
+            if (
+              row.mergeSha ||
+              row.deliveryApproval ||
+              row.admission ||
+              activeRuns.byTicket(row.ticketID)
+            )
               throw new CommandError("conflict", "Shared submission authority changed");
             return { ...row, branch: row.branch };
           });
@@ -121,7 +128,7 @@ export function createWorkspaceSubmission(
               .update(ticket)
               .set({
                 headSha: commitSHA,
-                deliveryState: "verifying",
+                codingStoppedAt: null,
                 deliveryError: null,
                 updatedAt: query`now()`,
               })

@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, isNull, ne, sql as query } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, ne, sql as query } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
 import { notifyChangeById, notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import { project, ticket as T, ticketConversation, verification as V, workspace } from "#db/schema";
@@ -39,9 +39,7 @@ import {
   failureMessage,
   getDeliveryView,
   hasActiveAgentTurn,
-  isActiveDeliveryState,
   isReviewReady,
-  isVerificationCleanedUp,
   listReconcilableChanges,
   loadDeliveryState,
   loadDeliverySummaries,
@@ -69,8 +67,8 @@ export type ImplementationAdmission = {
 type RetryStepInput =
   { kind: "bootstrap"; verificationID: string } | { kind: "review"; previousReviewID: string };
 
-const isActiveImpl = (row: { branchName: string | null; deliveryState: string | null }) =>
-  Boolean(row.branchName && isActiveDeliveryState(row.deliveryState));
+const isActiveImpl = (row: { branchName: string | null; mergeSha: string | null }) =>
+  Boolean(row.branchName && !row.mergeSha);
 
 const loadTicketRow = (db: DbExecutor, ticketID: string) =>
   db
@@ -82,7 +80,10 @@ const loadTicketRow = (db: DbExecutor, ticketID: string) =>
       requirementApprovedAt: T.requirementApprovedAt,
       branchName: T.branchName,
       baseSha: T.baseSha,
-      deliveryState: T.deliveryState,
+      mergeSha: T.mergeSha,
+      headSha: T.headSha,
+      codingStoppedAt: T.codingStoppedAt,
+      deliveryApproval: T.deliveryApproval,
       trashed: query<boolean>`(${T.trashedAt} IS NOT NULL)`,
       repositoryURL: project.repositoryUrl,
       defaultBranch: project.defaultBranch,
@@ -129,7 +130,7 @@ async function admitTicketImplementationIn(
         ...approve,
         branchName: locked.branchName ?? changeIdentity(ticketID).branchName,
         baseSha: defaultBranch.headSha,
-        deliveryState: "building",
+        codingStoppedAt: null,
         deliveryError: null,
         state: "in-progress",
         version: query`${T.version} + 1`,
@@ -194,7 +195,7 @@ function needsDeliveryFollowUp(state: DeliveryState | null): boolean {
   if (
     v?.runnerID ||
     (v?.actorState && !["stopped", "failed"].includes(v.actorState)) ||
-    state.deliveryState === "delivering"
+    (state.deliveryApproval && !state.mergeSha)
   )
     return true;
   return (
@@ -222,24 +223,13 @@ export function createDeliveryController(
   const { integration, protectNewBranch } = options ?? {};
   const mergeQueue = createKeyedQueue();
   let sweeping = false;
+  let closing: Promise<void> | undefined;
   const checks = createDeliveryVerification(database, runtime, forge, agent);
   const reconciler = createActionsReconciler({
     baseRetryMs: 10_000,
     watchDelayMs: 5_000,
     reconcile: reconcilePass,
   });
-
-  const transitionState = (
-    ticketID: string,
-    next: "building" | "reviewing" | "ready",
-    from: readonly ("building" | "verifying" | "reviewing" | "ready")[],
-  ) =>
-    patchTicket(
-      db,
-      and(eq(T.id, ticketID), inArray(T.deliveryState, [...from])),
-      { deliveryState: next },
-      ticketID,
-    );
 
   async function commissionChange(ticketID: string, userID: string, impl: ImplementationAdmission) {
     if (!impl) throw new CommandError("invalid", "Use Implement with complete saved requirements.");
@@ -291,7 +281,9 @@ export function createDeliveryController(
       .select({ admission: T.codingAdmission })
       .from(T)
       .leftJoin(workspace, and(eq(workspace.ticketId, T.id), eq(workspace.kind, "ticket")))
-      .where(and(eq(T.id, ticketID), eq(T.deliveryState, "building"), isNull(workspace.id)));
+      .where(
+        and(eq(T.id, ticketID), activeDeliveryWhere(), isNull(T.headSha), isNull(workspace.id)),
+      );
     if (pending?.admission && !activeRuns.byTicket(ticketID))
       await db
         .update(T)
@@ -312,7 +304,16 @@ export function createDeliveryController(
   ): Promise<"activated" | "retry" | "noop"> {
     if (reconciler.isClosed()) return "noop";
     const row = await loadTicketRow(db, ticketID);
-    if (row?.deliveryState !== "building" || !row.branchName || !row.baseSha || row.workspaceId)
+    if (
+      !row ||
+      row.mergeSha ||
+      row.deliveryApproval ||
+      row.codingStoppedAt ||
+      row.headSha ||
+      !row.branchName ||
+      !row.baseSha ||
+      row.workspaceId
+    )
       return "noop";
     const repo = forgeRepositoryFromURL(row.repositoryURL);
     try {
@@ -335,9 +336,8 @@ export function createDeliveryController(
       reconciler.watch.reset(ticketID);
       await patchTicket(
         db,
-        and(eq(T.id, ticketID), eq(T.deliveryState, "building")),
+        and(eq(T.id, ticketID), activeDeliveryWhere(), isNull(T.headSha)),
         {
-          deliveryState: "failed",
           deliveryError: cause instanceof Error ? cause.message : "branch creation failed",
           version: query`${T.version} + 1`,
         },
@@ -358,9 +358,6 @@ export function createDeliveryController(
       .returning({ id: V.reviewId, state: V.reviewState, result: V.reviewResult });
     if (!created?.id || !created.state) return null;
     await notifyIf(db, [{ id: created.id }], state.id);
-    await transitionState(state.id, "reviewing", ["building", "verifying"]);
-    if (state.deliveryState === "building" || state.deliveryState === "verifying")
-      state.deliveryState = "reviewing";
     state.latestReview = makeReviewSummary(created.id, created.state, created.result);
     return state.latestReview;
   }
@@ -388,7 +385,8 @@ export function createDeliveryController(
 
   async function ensureCandidateReview(state: DeliveryState): Promise<void> {
     const v = state.verification;
-    if (v?.state !== "succeeded" || !isVerificationCleanedUp(v)) return;
+    if (v?.state !== "succeeded" || v.commitSHA !== state.commitSHA || state.codingAdmission)
+      return;
     const review = await ensureReviewRecord(state, v.id);
     if (!review || hasActiveAgentTurn(state.id)) return;
     if (review.state === "pending") {
@@ -397,12 +395,7 @@ export function createDeliveryController(
       review.state = "running";
       return;
     }
-    if (isReviewReady(review)) {
-      await transitionState(state.id, "ready", ["verifying", "reviewing"]);
-      if (state.deliveryState === "verifying" || state.deliveryState === "reviewing")
-        state.deliveryState = "ready";
-      return;
-    }
+    if (isReviewReady(review)) return;
     if (review.state !== "changes-requested") return;
     const prompted = await promptAutomaticRepair(db, agent, {
       ticketID: state.id,
@@ -413,10 +406,8 @@ export function createDeliveryController(
       column: "reviewRepairPromptedAt",
       limitError:
         "Automatic correction paused after three failed candidates. Review the findings and resume Build manually.",
-      fromStates: ["verifying", "reviewing", "ready"],
     });
     if (prompted) {
-      state.deliveryState = "building";
       state.hasActiveTurn = true;
     }
   }
@@ -443,6 +434,8 @@ export function createDeliveryController(
         if (initial.verification)
           Object.assign(initial.verification, { runnerID: null, actorState: "stopped" });
       }
+      if (initial.mergeSha || initial.deliveredAt || initial.codingStoppedAt)
+        await checks.release(initial.id, repo);
       return { progressed: action === "cancel", state: initial };
     }
     await checks.cancel(initial.id, repo, initial.commitSHA);
@@ -453,8 +446,6 @@ export function createDeliveryController(
     const ensured = await checks.ensure(state, pull.repository, pull.pullRequest);
     if (ensured) {
       state.verification = ensured.row;
-      if ("deliveryState" in ensured && ensured.deliveryState)
-        state.deliveryState = ensured.deliveryState;
       if (ensured.promptedRepair) state.hasActiveTurn = true;
     }
     if (pull.pullRequest.headSha === state.commitSHA && !pull.pullRequest.merged)
@@ -470,13 +461,19 @@ export function createDeliveryController(
       const initial = await loadDeliveryState(db, ticketID, forge);
       if (!initial) return { progressed: false, followUp: "none" };
       latestState = initial;
-      if (initial.deliveryState === "delivering" && initial.commitSHA) {
+      if (initial.deliveryApproval && !initial.mergeSha && initial.commitSHA) {
         const progressed = await mergeQueue.run(initial.projectID, () =>
           recoverApprovedDelivery({ database, runtime, forge, retireBranch }, initial),
         );
         return { progressed, followUp: progressed ? "none" : "watch" };
       }
-      if (initial.deliveryState === "building" && !initial.workspaceID && !initial.commitSHA) {
+      if (
+        !initial.codingStoppedAt &&
+        !initial.deliveryError &&
+        !initial.mergeSha &&
+        !initial.workspaceID &&
+        !initial.commitSHA
+      ) {
         const res = await activateBranch(ticketID, undefined, true);
         if (res === "retry") return { progressed: false, followUp: "retry" };
         return { progressed: res === "activated", followUp: "none" };
@@ -490,8 +487,8 @@ export function createDeliveryController(
         db,
         and(
           eq(T.id, ticketID),
-          isNotNull(T.deliveryState),
-          ne(T.deliveryState, "delivered"),
+          isNotNull(T.branchName),
+          isNull(T.mergeSha),
           query`${T.deliveryError} IS DISTINCT FROM ${message}`,
         ),
         { deliveryError: message, version: query`${T.version} + 1` },
@@ -512,21 +509,6 @@ export function createDeliveryController(
   };
 
   const api = {
-    async recover(): Promise<boolean> {
-      const pending = await db
-        .select({ id: T.id })
-        .from(T)
-        .leftJoin(workspace, and(eq(workspace.ticketId, T.id), eq(workspace.kind, "ticket")))
-        .where(and(eq(T.deliveryState, "building"), isNotNull(T.branchName), isNull(workspace.id)));
-      for (const t of pending)
-        void activateBranch(t.id, undefined, true)
-          .then((res) => {
-            if (reconciler.isClosed()) return;
-            if (res === "retry") reconciler.watch.retry(t.id);
-          })
-          .catch(reportFailure("Change branch recovery"));
-      return pending.length > 0;
-    },
     async start(
       ticketID: string,
       userID: string,
@@ -542,9 +524,12 @@ export function createDeliveryController(
         await rollback?.();
         if (!reconciler.isClosed()) reconciler.watch.retry(changeID);
       } else {
+        if (res !== "activated") await rollback?.();
         const view = await api.getLifecycle(changeID);
-        if (view?.state === "active") commit?.();
-        else await rollback?.();
+        if (res === "activated") {
+          if (view?.state === "active") commit?.();
+          else await rollback?.();
+        }
         return view;
       }
       return api.getLifecycle(changeID);
@@ -554,7 +539,7 @@ export function createDeliveryController(
       if (sweeping) return true;
       sweeping = true;
       try {
-        let progressed = await api.recover();
+        let progressed = false;
         await runBounded(await listReconcilableChanges(db), 6, async (t) => {
           if (await reconciler.run(t.id)) progressed = true;
         });
@@ -586,7 +571,7 @@ export function createDeliveryController(
         );
       await runBounded(rows, 6, (r) => reconcile(r.id));
     },
-    close: () => reconciler.close(),
+    close: () => (closing ??= reconciler.close().then(() => checks.close())),
     async approve(ticketID: string, userID: string) {
       const state = await requireState(ticketID);
       await projectDevelopmentAuthorityIn(db, userID, state.projectID);

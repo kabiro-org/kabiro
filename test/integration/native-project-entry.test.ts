@@ -306,7 +306,7 @@ test(
         };
         if (!activeRuns.start(turn)) throw new Error("Active browser run conflict");
         await f.execution(rpc).start(f.userID);
-        await sql`UPDATE kabiro.ticket SET opencode_session_id=${agentSessionID}, delivery_state='building', updated_at=now() WHERE id=${f.changeID}`;
+        await sql`UPDATE kabiro.ticket SET opencode_session_id=${agentSessionID}, updated_at=now() WHERE id=${f.changeID}`;
         f.hub.hasAppChannel = (_attempt, name) => name === "app";
         f.hub.parentOperation = async (_attempt, op) => {
           const req = JSON.parse(String(op["data"]));

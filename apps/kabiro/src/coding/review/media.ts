@@ -250,7 +250,7 @@ export function createReviewMedia(
                   eq(RM.state, "complete"),
                   or(
                     expression`EXISTS (SELECT 1 FROM kabiro.review_media n WHERE n.ticket_id=${RM.ticketId} AND n.kind='recording' AND n.state='complete' AND (n.created_at, n.id) > (${RM.createdAt}, ${RM.id}))`,
-                    expression`EXISTS (SELECT 1 FROM ${T} t WHERE t.id=${RM.ticketId} AND (t.delivery_state='delivered' OR t.state='cancelled') AND COALESCE(t.delivered_at, t.updated_at) < now() - interval '30 days')`,
+                    expression`EXISTS (SELECT 1 FROM ${T} t WHERE t.id=${RM.ticketId} AND ((t.merge_sha IS NOT NULL AND t.delivered_at IS NOT NULL) OR t.state='cancelled') AND COALESCE(t.delivered_at, t.updated_at) < now() - interval '30 days')`,
                   ),
                 ),
                 and(

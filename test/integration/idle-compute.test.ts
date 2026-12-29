@@ -96,7 +96,7 @@ test(
     withTestDb(async (database) => {
       const f = await seedTicketWorkspace(database);
       const commit = sha("d");
-      await database.client`UPDATE kabiro.ticket SET head_sha=${commit}, delivery_state='verifying', updated_at=now() WHERE id=${f.changeID}`;
+      await database.client`UPDATE kabiro.ticket SET head_sha=${commit}, updated_at=now() WHERE id=${f.changeID}`;
       await database.client`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,action_run_id,created_by,completed_at,review_id,review_state) VALUES(${uid()},${f.changeID},${commit},1,${f.userID},now(),${uid()},'pending')`;
       const paused: string[] = [];
       let [rejectPause, activeUse] = [false, false];

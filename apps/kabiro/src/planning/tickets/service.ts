@@ -58,8 +58,8 @@ export async function requireDeliveredPrerequisites(
         eq(ticketDependency.ticketId, ticketID),
         or(
           ne(ticketTable.state, "done"),
-          isNull(ticketTable.deliveryState),
-          ne(ticketTable.deliveryState, "delivered"),
+          isNull(ticketTable.mergeSha),
+          isNull(ticketTable.deliveredAt),
         ),
       ),
     )
@@ -239,13 +239,14 @@ export function createTicketService(options: {
             description: ticketTable.description,
             currentContent: ticketTable.currentContent,
             epicID: ticketTable.epicId,
-            deliveryState: ticketTable.deliveryState,
+            mergeSha: ticketTable.mergeSha,
+            deliveredAt: ticketTable.deliveredAt,
           })
           .from(ticketTable)
           .where(and(eq(ticketTable.id, ticketID), isNull(ticketTable.trashedAt)));
         if (!ticket) throw new CommandError("not-found", "Ticket not found");
         await projectAuthorityIn(tx, userID, ticket.projectID);
-        if (ticket.deliveryState !== "delivered")
+        if (!ticket.mergeSha || !ticket.deliveredAt)
           throw new CommandError("conflict", "Follow-up work requires a delivered Ticket");
         const canonical = ticket.currentContent;
         if (!canonical) throw new CommandError("conflict", "Requirements are unavailable");
@@ -285,7 +286,7 @@ export function createTicketService(options: {
           projectID: ticketTable.projectId,
           currentContent: ticketTable.currentContent,
           requirementApprovedAt: ticketTable.requirementApprovedAt,
-          deliveryState: ticketTable.deliveryState,
+          branchName: ticketTable.branchName,
         })
         .from(ticketTable)
         .where(liveTicketById(ticketID));
@@ -293,7 +294,7 @@ export function createTicketService(options: {
       if (input?.codingReasoning) await projectDevelopmentAuthorityIn(db, userID, saved.projectID);
       if (!saved.currentContent || !isCompleteRequirement(saved.currentContent))
         throw new CommandError("conflict", "Finish the current specification before implementing.");
-      if (saved.requirementApprovedAt != null || saved.deliveryState != null)
+      if (saved.requirementApprovedAt != null || saved.branchName != null)
         throw new CommandError("conflict", "Implementation has already started for this Ticket.");
       const agent = options.agent;
       const summary = await options.delivery.start(ticketID, userID, {

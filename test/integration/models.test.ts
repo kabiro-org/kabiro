@@ -158,7 +158,6 @@ test(
           await db.db
             .update(ticket)
             .set({
-              deliveryState: "building",
               codingAdmission: codingAdmissionInput.parse({
                 ...prepared.run,
                 modelConnection: undefined,
@@ -200,18 +199,13 @@ test(
             expect(
               (await relay(req(undefined, "invalid"), owned.attemptID, "responses")).status,
             ).toBe(401);
-            for (const deliveryState of [
-              null,
-              "stopped",
-              "failed",
-              "verifying",
-              "ready",
-              "reviewing",
-            ] as const) {
-              await db.db
-                .update(ticket)
-                .set({ deliveryState })
-                .where(eq(ticket.id, owned.changeID));
+            for (const facts of [
+              { codingStoppedAt: null, deliveryError: null },
+              { codingStoppedAt: new Date() },
+              { deliveryError: "Earlier failure" },
+              { headSha: "a".repeat(40) },
+            ]) {
+              await db.db.update(ticket).set(facts).where(eq(ticket.id, owned.changeID));
               const authorized = await relay(req(), owned.attemptID, "responses");
               expect(authorized.status).toBe(200);
               await authorized.text();
@@ -240,7 +234,7 @@ test(
             activeRuns.finish(prepared.run.id);
             await db.db
               .update(ticket)
-              .set({ deliveryState: "building", codingAdmission: null })
+              .set({ codingAdmission: null })
               .where(eq(ticket.id, owned.changeID));
             expect((await relay(req(), owned.attemptID, "responses")).status).toBe(403);
             const personalID = uid();

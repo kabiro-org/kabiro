@@ -97,8 +97,7 @@ export async function seedOrchestratorUxProject(database: Database, userID: stri
     await sql`
       UPDATE kabiro.ticket SET
         branch_name = ${`kabiro/change-${buildTicketID.replace(/-/g, "").slice(0, 12)}`},
-        base_sha = ${sha("a")},
-        delivery_state = 'building'
+        base_sha = ${sha("a")}
       WHERE id = ${buildTicketID}
     `;
   });

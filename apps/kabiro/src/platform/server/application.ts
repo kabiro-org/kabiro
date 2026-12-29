@@ -244,6 +244,7 @@ async function createKabiroCore() {
     {
       controller: models,
       sessions: openCodeSessions,
+      forge: forgeClient,
     },
   );
   deliveryController = createDeliveryController(
@@ -275,7 +276,7 @@ async function createKabiroCore() {
   const knowledgeController = createKnowledgeController(database, forgeClient);
   await agentController.recover();
   await Promise.all([
-    deliveryController.recover(),
+    deliveryController.sweep(),
     buildBrowserController.recover(),
     ticketTrash.recover(),
   ]);

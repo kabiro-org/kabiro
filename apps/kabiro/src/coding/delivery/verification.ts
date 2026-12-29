@@ -224,6 +224,8 @@ export function createDeliveryVerification(
   agent: Pick<AgentController, "prompt">,
 ) {
   const db = database.db;
+  // Only live teardown work. Runner/Actor handles remain the durable cleanup authority.
+  const cleaning = new Map<string, Promise<void>>();
 
   const stopOne = (repository: ForgeRepository, v: VerStopRow) =>
     stopVerificationResources({ db, runtime, forge }, repository, v, {
@@ -235,6 +237,22 @@ export function createDeliveryVerification(
         v.runnerID = null;
       },
     });
+
+  const cleanup = (repo: ForgeRepository, v: VerStopRow) => {
+    const current = cleaning.get(v.id);
+    if (current) return current;
+    const work = stopOne(repo, v)
+      .then(async () => {
+        if (isVerificationCleanedUp(v))
+          await patchVerification(db, and(eq(V.id, v.id), isNull(V.completedAt)), {
+            completedAt: query`now()`,
+          });
+      })
+      .catch(reportFailure("Verification cleanup"))
+      .finally(() => cleaning.delete(v.id));
+    cleaning.set(v.id, work);
+    return work;
+  };
 
   const selectStopRows = (where: SQL | undefined) =>
     db
@@ -255,7 +273,13 @@ export function createDeliveryVerification(
       .from(V)
       .innerJoin(T, eq(T.id, V.ticketId))
       .where(
-        and(eq(V.id, id), isNull(V.cancelledAt), eq(V.commitSha, T.headSha), activeDeliveryWhere()),
+        and(
+          eq(V.id, id),
+          isNull(V.cancelledAt),
+          eq(V.commitSha, T.headSha),
+          activeDeliveryWhere(),
+          requireIdle ? isNull(T.codingAdmission) : undefined,
+        ),
       )
       .limit(1);
     return Boolean(row);
@@ -286,13 +310,7 @@ export function createDeliveryVerification(
       })
       .onConflictDoNothing()
       .returning(verificationColumns);
-    if (inserted.length) {
-      await db
-        .update(T)
-        .set({ deliveryState: "verifying", updatedAt: query`now()` })
-        .where(and(eq(T.id, c.id), eq(T.deliveryState, "building")));
-      await notifyIf(db, inserted, c.id);
-    }
+    if (inserted.length) await notifyIf(db, inserted, c.id);
     const row = inserted[0];
     return row ? { ...row, actorName: null, actorState: null } : undefined;
   }
@@ -347,18 +365,10 @@ export function createDeliveryVerification(
     v: VerificationRow,
     checks: Awaited<ReturnType<typeof observeCandidateChecks>>,
   ) {
-    await stopOne(repo, v);
-    const cleaned = isVerificationCleanedUp(v);
-    if (cleaned)
-      await patchVerification(
-        db,
-        and(eq(V.id, v.id), isNull(V.completedAt)),
-        { completedAt: query`now()` },
-        c.id,
-      );
+    void cleanup(repo, v);
     const diag = checks.failure;
     const promptedRepair =
-      cleaned && diag?.kind === "check-failed" && (await isActive(v.id, c.id, true))
+      diag?.kind === "check-failed" && (await isActive(v.id, c.id, true))
         ? await promptAutomaticRepair(db, agent, {
             ticketID: c.id,
             verificationID: v.id,
@@ -373,17 +383,22 @@ export function createDeliveryVerification(
             column: "repairPromptedAt",
             limitError:
               "Automatic repair paused after three failed Verifications. Review the failures and resume Build manually.",
-            fromStates: ["verifying"],
           })
         : false;
     return {
       row: { ...v, ...checks },
       promptedRepair,
-      deliveryState: promptedRepair ? ("building" as const) : undefined,
     };
   }
 
   return {
+    close: () => Promise.allSettled([...cleaning.values()]).then(() => {}),
+    async release(ticketID: string, repo: ForgeRepository) {
+      for (const row of await selectStopRows(
+        and(eq(V.ticketId, ticketID), or(isNotNull(V.runnerId), isNotNull(workspace.actorUid))),
+      ))
+        void cleanup(repo, row);
+    },
     async ensure(
       c: VerificationCandidate,
       repo: ForgeRepository,
@@ -436,7 +451,8 @@ export function createDeliveryVerification(
           ),
         );
       await notifyIf(db, targets, ticketID);
-      await runBounded(targets, 6, (v) => stopOne(repo, v));
+      if (keepCommitSHA) for (const v of targets) void cleanup(repo, v);
+      else await runBounded(targets, 6, (v) => cleanup(repo, v));
     },
     async revokeRetainedRunners(ticketID: string, repo: ForgeRepository) {
       const retained = await selectStopRows(and(eq(V.ticketId, ticketID), isNotNull(V.runnerId)));

@@ -174,7 +174,7 @@ export async function substrateFixture(
           nonGoals: [],
         }),
       );
-      await sql`UPDATE kabiro.ticket SET branch_name=${branch}, base_sha=${sourceRevision}, delivery_state='building', updated_at=now() WHERE id=${ticketID}`;
+      await sql`UPDATE kabiro.ticket SET branch_name=${branch}, base_sha=${sourceRevision}, updated_at=now() WHERE id=${ticketID}`;
     }
     await sql`INSERT INTO kabiro.workspace(id,project_id,kind,owner_user_id,ticket_id,branch,revision,atespace,actor_name,created_by)
       VALUES(${workspaceID},${projectID},${kind},${kind === "personal" ? userID : null},${kind === "ticket" ? ticketID : null},${branch},${sourceRevision},${atespace},${name},${userID})`;

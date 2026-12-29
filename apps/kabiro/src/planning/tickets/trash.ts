@@ -76,10 +76,14 @@ export function createTicketTrashController(
             updatedAt: sql<Date>`now()`,
           })
           .where(eq(ticket.id, ticketID))
-          .returning({ projectID: ticket.projectId, deliveryState: ticket.deliveryState });
+          .returning({
+            projectID: ticket.projectId,
+            deliveryApproval: ticket.deliveryApproval,
+            mergeSha: ticket.mergeSha,
+          });
         if (!saved) throw new CommandError("not-found", "Ticket not found");
         await projectAuthorityIn(tx, userID, saved.projectID);
-        if (saved.deliveryState === "delivering")
+        if (saved.deliveryApproval && !saved.mergeSha)
           throw new CommandError(
             "conflict",
             "Wait for the approved Delivery to finish before moving this Ticket to Trash",

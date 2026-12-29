@@ -28,8 +28,6 @@ type Database = ReturnType<typeof createDatabase>;
 type FeedbackAnnotation = NonNullable<z.output<typeof feedbackCreateInput>["annotation"]>;
 type Scenario = VisualReview["scenarios"][number];
 
-const EDITABLE_STATES = new Set(["building", "verifying", "reviewing", "ready"]);
-
 async function feedbackIn(db: DbExecutor, ticketID: string): Promise<ReviewFeedback[]> {
   const rows = await db
     .select({
@@ -63,7 +61,8 @@ export async function reviewChangeIn(
     .select({
       projectID: T.projectId,
       state: T.state,
-      deliveryState: T.deliveryState,
+      mergeSha: T.mergeSha,
+      deliveryApproval: T.deliveryApproval,
       trashedAt: T.trashedAt,
       branchName: T.branchName,
       commitSHA: query<string>`COALESCE(${T.headSha}, ${T.baseSha}, '')`,
@@ -76,13 +75,13 @@ export async function reviewChangeIn(
     cur.trashedAt === null &&
     cur.state !== "cancelled" &&
     cur.state !== "done" &&
-    cur.deliveryState !== null &&
-    EDITABLE_STATES.has(cur.deliveryState);
+    !cur.mergeSha &&
+    !cur.deliveryApproval;
   if (write && !editable)
     throw new CommandError("conflict", "Review feedback is read-only after Delivery starts");
   return {
     projectID: cur.projectID,
-    state: cur.deliveryState ?? cur.state,
+    state: cur.mergeSha ? "delivered" : cur.deliveryApproval ? "delivering" : cur.state,
     commitSHA: cur.commitSHA,
     editable,
   };

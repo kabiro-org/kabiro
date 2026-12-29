@@ -250,9 +250,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
     db
       .select({ sha: T.mergeSha })
       .from(T)
-      .where(
-        and(eq(T.projectId, projectID), eq(T.deliveryState, "delivered"), isNotNull(T.mergeSha)),
-      )
+      .where(and(eq(T.projectId, projectID), isNotNull(T.deliveredAt), isNotNull(T.mergeSha)))
       .orderBy(desc(T.deliveredAt), desc(T.updatedAt))
       .limit(1)
       .then((rows) => rows[0]?.sha ?? null);

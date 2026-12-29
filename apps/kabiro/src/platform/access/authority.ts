@@ -1,4 +1,4 @@
-import { and, eq, isNotNull, or } from "drizzle-orm";
+import { and, eq, isNotNull } from "drizzle-orm";
 import type { SelectedFields } from "drizzle-orm/pg-core";
 import type { DbExecutor } from "#db/client";
 import {
@@ -133,12 +133,7 @@ export async function requireChangeAccessIn(sql: AuthorityDb, userID: string, ch
   const [row] = await sql
     .select({ projectID: ticket.projectId })
     .from(ticket)
-    .where(
-      and(
-        eq(ticket.id, changeID),
-        or(isNotNull(ticket.branchName), isNotNull(ticket.deliveryState)),
-      ),
-    );
+    .where(and(eq(ticket.id, changeID), isNotNull(ticket.branchName)));
   if (!row) throw new CommandError("not-found", "Change not found");
   return { projectID: row.projectID, access: await projectAccessIn(sql, userID, row.projectID) };
 }

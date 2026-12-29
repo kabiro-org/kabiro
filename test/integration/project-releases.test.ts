@@ -197,7 +197,7 @@ test(
               userID,
               JSON.stringify({ summary: "Delivered" }),
             );
-            await sql`UPDATE kabiro.ticket SET branch_name=${`kabiro/change-${tkID.replaceAll("-", "").slice(0, 12)}`}, base_sha=${sha2}, delivery_state='ready' WHERE id=${tkID}`;
+            await sql`UPDATE kabiro.ticket SET branch_name=${`kabiro/change-${tkID.replaceAll("-", "").slice(0, 12)}`}, base_sha=${sha2} WHERE id=${tkID}`;
             const adm = makeCtl({
               forge: {
                 getDefaultBranch: async () => ({ headSha: sha2 }),
@@ -216,7 +216,7 @@ test(
               }),
             });
             await expect(adm.publish(userID, projectID, cmd)).rejects.toThrow("delivered");
-            await sql`UPDATE kabiro.ticket SET merge_sha=${sha2}, delivery_state='delivered', delivered_at=now(), state='done' WHERE id=${tkID}`;
+            await sql`UPDATE kabiro.ticket SET merge_sha=${sha2}, delivered_at=now(), state='done' WHERE id=${tkID}`;
             const accepted = await adm.publish(userID, projectID, cmd);
             expect(accepted.id).toBeTruthy();
             await expect(adm.publish(userID, projectID, cmd)).rejects.toThrow("version exists");

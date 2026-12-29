@@ -3,16 +3,16 @@ import { canonicalRequirementContent } from "#domain/requirement";
 import { ForgeHttpError } from "#forge/forge";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import {
+  createAttemptOpenCodeClient,
   createOpenCodeClient,
   createOpenCodeSessions,
-  createAttemptOpenCodeClient,
 } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
 import { prepareBuildRun } from "../../apps/kabiro/src/agents/agent/prepare-run";
 import { createSessionArchives } from "../../apps/kabiro/src/agents/agent/session-archive";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
 import { createModelsController } from "../../apps/kabiro/src/agents/models/api";
-import { RuntimeParentOperationError } from "../../apps/kabiro/src/coding/runtime/hub";
 import { createDeliveryController } from "../../apps/kabiro/src/coding/delivery/controller";
+import { RuntimeParentOperationError } from "../../apps/kabiro/src/coding/runtime/hub";
 import { fixture } from "../fixtures/change-agent-turns";
 import { mockForge, sha, uid, withOwnedResource } from "../fixtures/integration-helpers";
 import { eventually } from "../fixtures/kabiro-process";
@@ -24,7 +24,7 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
       withOwnedResource(fixture, async (owned) => {
         const sql = owned.database.client;
         await sql`DELETE FROM kabiro.workspace WHERE id=${owned.attemptID}`;
-        await sql`UPDATE kabiro.ticket SET branch_name=NULL, base_sha=NULL, delivery_state=NULL WHERE id=${owned.changeID}`;
+        await sql`UPDATE kabiro.ticket SET branch_name=NULL, base_sha=NULL WHERE id=${owned.changeID}`;
         const agent = owned.controller();
         let branchAttempts = 0;
         let starts = 0;
@@ -73,11 +73,7 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
             await delivery.reconcile(owned.changeID);
             expect(starts).toBe(1);
           } else {
-            expect(
-              (await sql`SELECT delivery_state FROM kabiro.ticket WHERE id=${owned.changeID}`)[0]?.[
-                "delivery_state"
-              ],
-            ).toBe("failed");
+            expect((await delivery.getLifecycle(owned.changeID))?.deliveryState).toBe("failed");
           }
         } finally {
           await delivery.close();
@@ -107,7 +103,7 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
     30_000,
   );
 
-  test.each(["building", "reviewing"] as const)(
+  test.each(["build", "review"] as const)(
     "restart releases %s admission without a Workspace",
     (state) =>
       withOwnedResource(fixture, async (owned) => {
@@ -123,7 +119,7 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
         );
         const sql = owned.database.client;
         await sql`DELETE FROM kabiro.workspace WHERE id=${owned.attemptID}`;
-        await sql`UPDATE kabiro.ticket SET delivery_state=${state} WHERE id=${owned.changeID}`;
+        await sql`UPDATE kabiro.ticket SET coding_admission=jsonb_set(coding_admission, '{kind}', to_jsonb(${state}::text)) WHERE id=${owned.changeID}`;
         await owned.controller().recover();
         expect(
           (await sql`SELECT coding_admission FROM kabiro.ticket WHERE id=${owned.changeID}`)[0]?.[
@@ -131,12 +127,12 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
           ],
         ).toBeNull();
         expect(
-          (await sql`SELECT delivery_state FROM kabiro.ticket WHERE id=${owned.changeID}`)[0]?.[
-            "delivery_state"
-          ],
-        ).toBe(state === "building" ? "building" : "failed");
+          (await sql`SELECT delivery_error FROM kabiro.ticket WHERE id=${owned.changeID}`)[0]?.[
+            "delivery_error"
+          ] !== null,
+        ).toBe(state === "review");
         expect(activeRuns.get(prepared.run.id)).toBeUndefined();
-        if (state === "building")
+        if (state === "build")
           await prepareBuildRun(
             owned.database,
             owned.changeID,
@@ -213,7 +209,7 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
           { owner: "owned", client: mockForge({ getBranch: async () => ({ headSha: sha("a") }) }) },
         );
         try {
-          expect(await delivery.recover()).toBe(true);
+          expect(await delivery.sweep()).toBe(true);
           await eventually(
             async () => replacementID,
             (id) => Boolean(id),
@@ -360,9 +356,12 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
         expect(
           (
             await owned.database
-              .client`SELECT delivery_state, coding_admission FROM kabiro.ticket WHERE id=${owned.changeID}`
+              .client`SELECT delivery_error, coding_admission FROM kabiro.ticket WHERE id=${owned.changeID}`
           )[0],
-        ).toEqual({ delivery_state: "failed", coding_admission: null });
+        ).toEqual({
+          delivery_error: expect.stringContaining("no recoverable admission"),
+          coding_admission: null,
+        });
         expect(
           (
             await owned.database
@@ -464,18 +463,22 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
           const diagnostic = "This turn changed no files, so there is nothing new to submit.";
           const view = await eventually(
             () => controller.get(owned.changeID),
-            (c) => c.lastError === diagnostic,
+            (c) => c.turn?.summary === diagnostic,
             "Did not settle",
           );
           await controller.shutdown();
-          expect([view.state, view.lastError]).toEqual(["waiting", diagnostic]);
+          expect([view.state, view.lastError, view.turn?.summary]).toEqual([
+            "waiting",
+            null,
+            diagnostic,
+          ]);
           expect(
             (
               await owned.database.client<
                 { sha: string | null; error: string | null }[]
               >`SELECT head_sha AS sha, delivery_error AS error FROM kabiro.ticket WHERE id=${owned.changeID}`
             )[0],
-          ).toEqual({ sha: null, error: diagnostic });
+          ).toEqual({ sha: null, error: null });
           expect(
             await owned.database
               .client`SELECT id FROM kabiro.verification WHERE ticket_id=${owned.changeID}`,
@@ -595,7 +598,7 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
           });
           offline.run.attemptId = owned.attemptID;
           activeRuns.start(offline.run);
-          await sql`UPDATE kabiro.ticket SET delivery_state='building', updated_at=now() WHERE id=${owned.changeID}`;
+          await sql`UPDATE kabiro.ticket SET updated_at=now() WHERE id=${owned.changeID}`;
           const stop = createChangeAgentStop(
             owned.database,
             owned.hub,

@@ -47,7 +47,8 @@ export function createOrchestratorTriggerRouter(deps: {
       await deps.database.db
         .select({
           ticketId: ticket.id,
-          deliveryState: ticket.deliveryState,
+          mergeSha: ticket.mergeSha,
+          deliveryApproval: ticket.deliveryApproval,
           branchName: ticket.branchName,
           createdBy: ticket.createdBy,
         })
@@ -114,11 +115,7 @@ export function createOrchestratorTriggerRouter(deps: {
         `PR #${prLabel} approved by ${author} — ready to deliver.`.trim(),
       );
     if (!FEEDBACK_EVENTS.has(event) || !body) return { disposition: "ignored" };
-    if (
-      sub.branchName !== null &&
-      sub.deliveryState !== "delivered" &&
-      sub.deliveryState !== "delivering"
-    ) {
+    if (sub.branchName !== null && !sub.mergeSha && !sub.deliveryApproval) {
       const kind =
         event === "pull_request_review_rejected" ? "requested changes on" : "commented on";
       try {

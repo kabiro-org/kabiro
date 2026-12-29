@@ -200,7 +200,7 @@ test(
         await expect(
           db.db.transaction((tx) => requireDeliveredPrerequisites(tx, owned.projectID, t2)),
         ).rejects.toThrow("Prerequisites must be delivered");
-        await db.client`UPDATE kabiro.ticket SET state='done', delivery_state=NULL WHERE id=${t1}`;
+        await db.client`UPDATE kabiro.ticket SET state='done' WHERE id=${t1}`;
         await expect(
           db.db.transaction((tx) => requireDeliveredPrerequisites(tx, owned.projectID, t2)),
         ).rejects.toThrow("Prerequisites must be delivered");
@@ -213,7 +213,7 @@ test(
         const { branchName: b1 } = changeIdentity(t1);
         await db.client`UPDATE kabiro.ticket
           SET branch_name=${b1}, base_sha=${sha("a")}, head_sha=${sha("b")}, pr_number=1,
-              merge_sha=${sha("b")}, delivery_state='delivered',
+              merge_sha=${sha("b")},
               delivered_at=now(), state='done'
           WHERE id=${t1}`;
         await db.client`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,action_run_id,created_by,completed_at)

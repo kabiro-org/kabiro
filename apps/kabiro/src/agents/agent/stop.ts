@@ -56,7 +56,7 @@ export function createChangeAgentStop(
       const updated = await tx
         .update(ticket)
         .set({
-          deliveryState: "stopped",
+          codingStoppedAt: query`now()`,
           deliveryError: null,
           codingAdmission: null,
           updatedAt: query`now()`,

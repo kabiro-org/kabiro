@@ -1,7 +1,7 @@
 import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import type { DbExecutor } from "#db/client";
-import { knowledgePage, ticket, ticketConversation, verification } from "#db/schema";
+import { knowledgePage, project, ticket, ticketConversation, verification } from "#db/schema";
 import {
   buildBrowserInstructions,
   changeAgentPromptInput,
@@ -15,6 +15,7 @@ import {
   candidateReviewResultInput,
   correctionReviewInstructions,
 } from "#domain/review";
+import { type ForgeClient, observeCandidateChecks } from "../../coding/delivery/state";
 import { searchExpression } from "../../planning/knowledge/api";
 import { requireDeliveredPrerequisites } from "../../planning/tickets/service";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
@@ -70,7 +71,8 @@ async function makePreparedRun(
     .set({
       codingAdmission: codingAdmissionInput.parse(run),
       opencodeSessionId: run.sessionId,
-      deliveryState: intent.isReview ? "reviewing" : "building",
+      codingStoppedAt: null,
+      deliveryError: null,
     })
     .where(and(eq(ticket.id, run.ticketId), isNull(ticket.codingAdmission)))
     .returning({ id: ticket.id });
@@ -147,7 +149,8 @@ async function loadAuthorizedBuildTicket(
       trashedAt: ticket.trashedAt,
       currentContent: ticket.currentContent,
       requirementApprovedAt: ticket.requirementApprovedAt,
-      deliveryState: ticket.deliveryState,
+      mergeSha: ticket.mergeSha,
+      deliveryApproval: ticket.deliveryApproval,
       opencodeSessionId: ticket.opencodeSessionId,
     })
     .from(ticket)
@@ -158,8 +161,8 @@ async function loadAuthorizedBuildTicket(
     row.trashedAt ||
     !row.requirementApprovedAt ||
     !row.currentContent ||
-    row.deliveryState === "delivered" ||
-    row.deliveryState === "delivering"
+    row.mergeSha ||
+    row.deliveryApproval
   )
     throw new CommandError("conflict", BUILD_REQUIRED);
   await (requireDev ? projectDevelopmentAuthorityIn : projectAuthorityIn)(
@@ -301,6 +304,7 @@ export function prepareReviewRun(
     tx: DbExecutor,
     ctx: { projectID: string; userID: string },
   ) => Promise<{ modelId: string; modelConnection?: ModelConnectionReference | undefined }>,
+  forge: ForgeClient | undefined,
   changedFiles?: string,
 ): Promise<PreparedRun> {
   return database.db.transaction(async (tx) => {
@@ -311,14 +315,16 @@ export function prepareReviewRun(
         projectID: ticket.projectId,
         title: ticket.title,
         baseSHA: ticket.baseSha,
-        deliveryState: ticket.deliveryState,
         specification: ticket.currentContent,
         admission: ticket.codingAdmission,
         conversationID: ticketConversation.id,
         commitSHA: verification.commitSha,
         verificationID: verification.id,
+        actionRunID: verification.actionRunId,
+        repositoryURL: project.repositoryUrl,
       })
       .from(ticket)
+      .innerJoin(project, eq(project.id, ticket.projectId))
       .innerJoin(
         verification,
         and(eq(verification.ticketId, ticket.id), eq(verification.reviewId, reviewID)),
@@ -330,22 +336,26 @@ export function prepareReviewRun(
           isNull(ticket.trashedAt),
           isNotNull(ticket.requirementApprovedAt),
           isNotNull(ticket.currentContent),
-          isNotNull(verification.completedAt),
           isNull(verification.cancelledAt),
           isNull(verification.executionError),
-          isNull(verification.runnerId),
+          isNull(ticket.mergeSha),
+          isNull(ticket.deliveryApproval),
           eq(verification.commitSha, ticket.headSha),
           or(isNull(ticketConversation.id), eq(ticketConversation.mode, "build")),
         ),
       )
       .limit(1);
     if (!row?.baseSHA || !row.specification)
-      throw new CommandError(
-        "conflict",
-        "Review needs the current verified candidate and confirmed Verification cleanup",
-      );
+      throw new CommandError("conflict", "Review needs the current verified candidate");
     await projectAuthorityIn(tx, userID, row.projectID);
     if (row.admission) throw new CommandError("conflict", busyMsg);
+    if (!forge) throw new CommandError("unavailable", "Review verification is not configured");
+    const checks = await observeCandidateChecks(forge, row.repositoryURL, row);
+    if (checks.state !== "succeeded")
+      throw new CommandError(
+        "conflict",
+        "Review needs passed CI checks for the current verified candidate",
+      );
 
     const [[prev], { modelId, modelConnection }] = await Promise.all([
       tx

@@ -12,6 +12,7 @@ import { createPlanningTicketIn } from "#db/ticket-authoring";
 import { deterministicUuid } from "#domain/digests";
 import { versionSuggestions } from "#domain/project";
 import type { JsonValue } from "#domain/schema-primitives";
+import { projectDeliveryStatus } from "../../coding/delivery/state";
 import { readLatestChangeChecks, readProjectReleasesSummary } from "../../integrations/mcp/api";
 import { createPlanningService } from "../../planning/board/service";
 import { createKnowledgePageIn, editKnowledgeIn } from "../../planning/knowledge/page-operations";
@@ -77,10 +78,11 @@ const ticketOut = (
 });
 const isPersonalPlanChat = (t: KabiroTurn) =>
   t.kind === "plan" && t.ticketId === null && t.conversationId !== null && t.personalChat !== false;
-const hasActiveWorker = (r: { branchName: string | null; deliveryState: string | null }) =>
-  (r.branchName !== null || r.deliveryState !== null) &&
-  r.deliveryState !== "delivered" &&
-  r.deliveryState !== "failed";
+const hasActiveWorker = (r: {
+  branchName: string | null;
+  mergeSha: string | null;
+  deliveryError: string | null;
+}) => r.branchName !== null && !r.mergeSha && !r.deliveryError;
 
 const ticketCols = {
   id: T.id,
@@ -90,7 +92,12 @@ const ticketCols = {
   version: T.version,
   branchName: T.branchName,
   baseSha: T.baseSha,
-  deliveryState: T.deliveryState,
+  mergeSha: T.mergeSha,
+  deliveredAt: T.deliveredAt,
+  deliveryApproval: T.deliveryApproval,
+  codingAdmission: T.codingAdmission,
+  codingStoppedAt: T.codingStoppedAt,
+  headSha: T.headSha,
   deliveryError: T.deliveryError,
   createdAt: T.createdAt,
   updatedAt: T.updatedAt,
@@ -136,8 +143,7 @@ async function readWorkerStatus(
     updatedAt: r.updatedAt.toISOString(),
   };
   const observedAt = new Date().toISOString();
-  if (r.branchName === null && r.deliveryState === null)
-    return { ticket: ticketRow, worker: null, observedAt };
+  if (r.branchName === null) return { ticket: ticketRow, worker: null, observedAt };
   const live = activeRuns.byChange(r.id) ?? activeRuns.byTicket(r.id);
   const { latestVerification: lv, latestReview: lr } = await readLatestChangeChecks(
     db,
@@ -162,7 +168,15 @@ async function readWorkerStatus(
     ticket: ticketRow,
     worker: {
       changeId: r.id,
-      state: r.deliveryState ?? "building",
+      state: projectDeliveryStatus({
+        ...r,
+        ticketState: r.state,
+        trashed: false,
+        commitSHA: r.headSha,
+        baseSHA: r.baseSha,
+        verification: lv ? { state: lv.state } : null,
+        latestReview: lr ? { state: lr.state, hasBlockingFindings: true } : null,
+      }),
       ...(dev && { branchName: r.branchName, baseSha: r.baseSha }),
       failure: r.deliveryError,
       createdAt: r.createdAt.toISOString(),

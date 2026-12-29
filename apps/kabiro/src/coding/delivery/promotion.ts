@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, isNull, ne, sql as query } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, ne, sql as query } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
 import { ticket as T, verification as V, workspace } from "#db/schema";
@@ -10,8 +10,8 @@ import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platfor
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 import {
-  ACTIVE_DELIVERY_STATES,
   type AgentController,
+  activeDeliveryWhere,
   bounded,
   type Database,
   type DeliveryState,
@@ -76,7 +76,8 @@ export async function deliverApprovedTicket(
       .where(
         and(
           eq(T.projectId, state.projectID),
-          eq(T.deliveryState, "delivering"),
+          isNotNull(T.deliveryApproval),
+          isNull(T.mergeSha),
           ne(T.id, state.id),
         ),
       )
@@ -88,8 +89,23 @@ export async function deliverApprovedTicket(
       );
     const ok = await patchTicket(
       tx,
-      and(eq(T.id, state.id), inArray(T.deliveryState, [...ACTIVE_DELIVERY_STATES])),
-      { deliveryState: "delivering", deliveryError: null, version: query`${T.version} + 1` },
+      and(
+        eq(T.id, state.id),
+        activeDeliveryWhere(),
+        isNull(T.codingAdmission),
+        eq(T.headSha, commitSHA),
+        eq(T.baseSha, baseSHA),
+      ),
+      {
+        deliveryApproval: {
+          commitSha: commitSHA,
+          baseSha: baseSHA,
+          approvedBy: userID,
+          approvedAt: new Date().toISOString(),
+        },
+        deliveryError: null,
+        version: query`${T.version} + 1`,
+      },
       state.id,
     );
     if (!ok)
@@ -141,8 +157,8 @@ async function completeApprovedDelivery(
     const msg = failureMessage(cause, "Merge failed");
     await patchTicket(
       db,
-      and(eq(T.id, state.id), eq(T.deliveryState, "delivering")),
-      { deliveryState: "ready", deliveryError: msg, version: query`${T.version} + 1` },
+      and(eq(T.id, state.id), eq(query<string>`${T.deliveryApproval}->>'commitSha'`, commitSHA)),
+      { deliveryApproval: null, deliveryError: msg, version: query`${T.version} + 1` },
       state.id,
     );
     throw new CommandError("conflict", msg);
@@ -164,7 +180,6 @@ async function finishDeliveredTicket(
       .update(T)
       .set({
         mergeSha: mergedHeadSha,
-        deliveryState: "delivered",
         deliveryError: null,
         deliveredAt: query`now()`,
         state: "done",
@@ -174,7 +189,9 @@ async function finishDeliveredTicket(
       .where(
         and(
           eq(T.id, state.id),
-          eq(T.deliveryState, "delivering"),
+          eq(query<string>`${T.deliveryApproval}->>'commitSha'`, state.commitSHA ?? ""),
+          eq(query<string>`${T.deliveryApproval}->>'baseSha'`, state.baseSHA ?? ""),
+          isNull(T.mergeSha),
           eq(T.headSha, state.commitSHA ?? ""),
         ),
       );
@@ -218,14 +235,21 @@ export type RetryDeliveryStep =
   | { kind: "review"; previousReviewID: string; agent: AgentController };
 
 export async function recoverApprovedDelivery(deps: DeliveryDependencies, state: DeliveryState) {
-  if (!state.commitSHA) return false;
+  const approval = state.deliveryApproval;
+  if (
+    !state.commitSHA ||
+    !approval ||
+    approval.commitSha !== state.commitSHA ||
+    approval.baseSha !== state.baseSHA
+  )
+    return false;
   const repository = forgeRepositoryFromURL(state.repositoryURL);
   const pull = state.pullRequest;
   if (
     (pull?.merged && pull.headSha === state.commitSHA) ||
     (await deps.forge.containsCommit(repository, state.defaultBranch, state.commitSHA))
   ) {
-    await finishDeliveredTicket(deps, state, state.commitSHA, state.userID);
+    await finishDeliveredTicket(deps, state, state.commitSHA, approval.approvedBy);
     return true;
   }
   if (pull?.headSha !== state.commitSHA) return false;
@@ -237,7 +261,7 @@ export async function recoverApprovedDelivery(deps: DeliveryDependencies, state:
       pullRequest: pull,
       baseHeadSha: (await deps.forge.getDefaultBranch(repository)).headSha,
     },
-    state.userID,
+    approval.approvedBy,
   );
   return true;
 }
@@ -315,7 +339,6 @@ export async function retryDeliveryStep(
     await tx
       .update(T)
       .set({
-        deliveryState: step.kind === "review" ? "reviewing" : "verifying",
         deliveryError: null,
         updatedAt: query`now()`,
       })
