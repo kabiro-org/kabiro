@@ -79,10 +79,10 @@ export async function seedReleaseCandidate(
 
   await sql`
     INSERT INTO kabiro.workspace (
-      id, project_id, kind, branch, revision, state, atespace, actor_name, created_by, ready_at
+      id, project_id, kind, branch, revision, atespace, actor_name, created_by
     ) VALUES (
-      ${stagingID}, ${projectID}, 'staging', 'main', ${candidateSHA}, 'ready',
-      'owned', ${`staging-${stagingID.slice(0, 8)}`}, ${userID}, now()
+      ${stagingID}, ${projectID}, 'staging', 'main', ${candidateSHA},
+      'owned', ${`staging-${stagingID.slice(0, 8)}`}, ${userID}
     )`;
   await sql`
     UPDATE kabiro.project SET staging_workspace_id = ${stagingID} WHERE id = ${projectID}`;

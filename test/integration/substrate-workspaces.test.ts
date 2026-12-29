@@ -299,6 +299,55 @@ test(
   60_000,
 );
 
+test.each(["ACTOR_STATE_CRASHED", "ACTOR_STATE_FAILED", "missing"])(
+  "Staging Retry re-provisions %s compute",
+  (state) =>
+    withRepoSubstrate({}, async ({ f, ca }) => {
+      const store = createMockSubstrateStore(f.config.runtime);
+      const runtime = makeSubstrateRuntime(f, substrateInstallConfig(f, ca), store.call);
+      const first = await runtime.ensureStaging(f.projectID, f.userID);
+      const [row] = await f.database.client<
+        { atespace: string; actor_name: string }[]
+      >`SELECT atespace,actor_name FROM kabiro.workspace WHERE id=${first.id}`;
+      if (!row) throw new Error("Staging Workspace missing");
+      const bucket = store.spaces.get(row.atespace);
+      const key = `Actor:${row.actor_name}`;
+      const actor = bucket?.get(key);
+      if (!actor) throw new Error("Staging Actor missing");
+      if (state === "missing") bucket?.delete(key);
+      else Object.assign(actor, { status: { state } });
+      const creates = store.creates.get("Actor") ?? 0;
+      const retried = await runtime.ensureStaging(f.projectID, f.userID);
+      expect(retried.state).toBe("ready");
+      expect(retried.native?.actorUID).not.toBe(first.native?.actorUID);
+      expect(store.creates.get("Actor")).toBe(creates + 1);
+      expect(bucket?.has(key)).toBe(false);
+    }),
+  60_000,
+);
+
+test.each(["same", "new", "unspecified"])(
+  "Staging refresh honors %s revision requests",
+  (requested) =>
+    withRepoSubstrate({}, async ({ f, ca, dir, revision }) => {
+      const store = createMockSubstrateStore(f.config.runtime);
+      const runtime = makeSubstrateRuntime(f, substrateInstallConfig(f, ca), store.call);
+      const first = await runtime.ensureStaging(f.projectID, f.userID, { revision });
+      const next = await initGitRepo(join(dir, "repository"), { README: "new staging revision\n" });
+      expect(next).not.toBe(revision);
+      const refreshed = await runtime.ensureStaging(
+        f.projectID,
+        f.userID,
+        requested === "unspecified"
+          ? undefined
+          : { revision: requested === "new" ? next : revision },
+      );
+      expect(refreshed.revision).toBe(requested === "new" ? next : revision);
+      expect(refreshed.native?.actorUID === first.native?.actorUID).toBe(requested !== "new");
+    }),
+  60_000,
+);
+
 test(
   "Workspace starts cleanly with default runtime-host image when repository has no .kabiro/system.json",
   () =>

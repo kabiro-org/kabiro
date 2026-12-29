@@ -1,13 +1,157 @@
 import { describe, expect, test } from "bun:test";
 import { resolveActorEgressRules } from "#domain/runtime";
 import { fixtureRuntime } from "../../../../../test/fixtures/substrate";
+import {
+  observeWorkspaceCompute,
+  observeWorkspaceComputes,
+  type WorkspaceActorRow,
+} from "./actor-lifecycle";
 import { executionIdleMS, executionQuietMS, executionReviewMS } from "./idle";
 import {
   applyActorEdgeConfiguration,
   applyProjectExecutionPolicy,
   substrateInstallationConfiguration,
 } from "./substrate-config";
+import { createSubstrateControl, type NativeActor } from "./substrate-control";
+
+test.each([
+  ["ACTOR_STATE_RUNNING", "ready"],
+  ["ACTOR_STATE_SUSPENDED", "paused"],
+  ["ACTOR_STATE_CRASHED", "failed"],
+  ["ACTOR_STATE_FAILED", "failed"],
+  ["ACTOR_STATE_STOPPED", "stopped"],
+])("passive compute uses live %s rather than row existence", async (state, expected) => {
+  const row = {
+    id: "workspace",
+    projectID: "project",
+    kind: "personal",
+    atespace: "project",
+    actorName: "actor",
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  } as WorkspaceActorRow;
+  const attempt = await observeWorkspaceCompute(row, {
+    getActor: async () => ({ metadata: { uid: "actor" }, status: { state } }) as NativeActor,
+  });
+  expect(attempt.state).toBe(expected);
+});
+
 import { substrateResourceReservation } from "./substrate-template";
+
+test("list observations batch 200 Workspaces by Atespace, including missing and failed Actors", async () => {
+  const rows = Array.from(
+    { length: 200 },
+    (_, i) =>
+      ({
+        id: `ws-${i}`,
+        projectID: "project",
+        kind: "ticket",
+        atespace: i < 100 ? "first" : "second",
+        actorName: `actor-${i}`,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      }) as WorkspaceActorRow,
+  );
+  const calls: string[] = [];
+  const control = createSubstrateControl(async (method, input, options) => {
+    expect(method).toBe("ListActors");
+    expect(options?.timeoutMs).toBe(5_000);
+    const { atespace } = input as { atespace: string };
+    calls.push(atespace);
+    return {
+      actors: rows
+        .filter((r) => r.atespace === atespace && r.id !== "ws-0")
+        .map(
+          (r) =>
+            ({
+              metadata: { name: r.actorName, uid: r.id },
+              status: { state: r.id === "ws-1" ? "ACTOR_STATE_FAILED" : "ACTOR_STATE_RUNNING" },
+            }) as NativeActor,
+        ),
+    };
+  });
+  const observed = await observeWorkspaceComputes(rows, control);
+  expect(calls.sort()).toEqual(["first", "second"]);
+  expect([
+    observed.get("ws-0")?.state,
+    observed.get("ws-1")?.state,
+    observed.get("ws-199")?.state,
+  ]).toEqual(["stopped", "failed", "ready"]);
+});
+
+test("Actor batch listing follows native pagination without per-Actor lookups", async () => {
+  const tokens: string[] = [];
+  const control = createSubstrateControl(async (method, request) => {
+    expect(method).toBe("ListActors");
+    const token = (request as { options: { pageToken: string } }).options.pageToken;
+    tokens.push(token);
+    return { actors: [], nextPageToken: token ? "" : "next" };
+  });
+  expect(await control.listActors("project")).toEqual([]);
+  expect(tokens).toEqual(["", "next"]);
+});
+
+test("passive compute observations pass a short deadline and caller cancellation", async () => {
+  const abort = new AbortController();
+  const row = {
+    id: "workspace",
+    projectID: "project",
+    kind: "personal",
+    atespace: "project",
+    actorName: "actor",
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  } as WorkspaceActorRow;
+  let options: { signal?: AbortSignal | undefined; timeoutMs?: number | undefined } | undefined;
+  const attempt = await observeWorkspaceCompute(
+    row,
+    {
+      getActor: async (_ref, opts) => {
+        options = opts;
+        return null;
+      },
+    },
+    abort.signal,
+  );
+  expect(attempt.state).toBe("stopped");
+  expect(options?.timeoutMs).toBeLessThanOrEqual(5_000);
+  expect(options?.signal).toBeDefined();
+  abort.abort();
+  expect(options?.signal?.aborted).toBe(true);
+  await expect(
+    observeWorkspaceCompute(row, { getActor: async () => null }, abort.signal),
+  ).rejects.toThrow();
+});
+
+test("cancelling an in-flight passive observation aborts Substrate and rejects the read", async () => {
+  const row = {
+    id: "workspace",
+    projectID: "project",
+    kind: "personal",
+    atespace: "project",
+    actorName: "actor",
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  } as WorkspaceActorRow;
+  const entered = Promise.withResolvers<void>();
+  const abort = new AbortController();
+  const reading = observeWorkspaceCompute(
+    row,
+    {
+      getActor: async (_ref, options) =>
+        new Promise((_, reject) => {
+          options?.signal?.addEventListener("abort", () => reject(options.signal?.reason), {
+            once: true,
+          });
+          entered.resolve();
+        }),
+    },
+    abort.signal,
+  );
+  await entered.promise;
+  abort.abort(new Error("Caller cancelled"));
+  await expect(reading).rejects.toThrow("Caller cancelled");
+});
 
 const EDITOR_PRINCIPAL = "user:system:serviceaccount:owned:kabiro-control";
 const WORKLOAD_IMAGE = `registry.test/native@sha256:${"a".repeat(64)}`;

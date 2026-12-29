@@ -29,6 +29,59 @@ import {
 } from "../fixtures/substrate";
 
 const secret = "owned-native-project-entry-secret";
+
+test.each(["recover", "recover-workspace", "close"])(
+  "native Browser %s removes orphaned Actors after parent restart",
+  (mode) =>
+    withOwnedResource(
+      () => substrateFixture(sha("a"), "ticket"),
+      async (f) => {
+        const store = createMockSubstrateStore();
+        const control = createSubstrateControl(async (method, request, options) => {
+          if (method === "ListActors") {
+            const { atespace } = request as { atespace: string };
+            expect(options?.timeoutMs).toBe(5_000);
+            return {
+              actors: [...(store.spaces.get(atespace)?.entries() ?? [])]
+                .filter(([key]) => key.startsWith("Actor:"))
+                .map(([, value]) => value),
+            };
+          }
+          return store.call(method, request, options);
+        });
+        const sessionId = uid();
+        const name = `browser-${sessionId.replaceAll("-", "")}`;
+        await control.ensureAtespace(f.atespace, "owned");
+        for (const actorName of [name, "workspace-actor"]) {
+          const ref = { atespace: f.atespace, name: actorName };
+          await control.ensureActorTemplateExists({ metadata: ref });
+          await control.ensureActor(ref, { metadata: ref, actorTemplate: ref });
+        }
+        const installation = buildInstallConfig(f.config, {
+          tokenFile: "/unused/token",
+          workerSelector: {},
+        });
+        const native = createSubstrateBrowsers(f.database, f.hub, secret, installation, {
+          call: control,
+        });
+        if (mode === "close")
+          await native.close({
+            id: sessionId,
+            turnID: uid(),
+            attemptID: f.workspaceID,
+            agentSessionID: "session",
+            ownerID: uid(),
+          });
+        else await native.recover(mode === "recover-workspace" ? f.workspaceID : undefined);
+        expect(await control.getActor({ atespace: f.atespace, name })).toBeNull();
+        expect(store.spaces.get(f.atespace)?.has(`ActorTemplate:${name}`)).toBe(false);
+        expect(
+          await control.getActor({ atespace: f.atespace, name: "workspace-actor" }),
+        ).not.toBeNull();
+      },
+    ),
+  60_000,
+);
 let restorePg: (() => void) | undefined;
 let pg: Awaited<ReturnType<typeof ownedPostgresServer>> | undefined;
 beforeAll(async () => {
@@ -269,7 +322,11 @@ test(
           };
         };
         const webm = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 1, 2, 3, 4]);
-        const control = createSubstrateControl(rpc);
+        const control = createSubstrateControl((method, request, options) =>
+          method === "ListActors"
+            ? Promise.resolve({ actors: [...actors.values()] })
+            : rpc(method, request, options),
+        );
         const native = createSubstrateBrowsers(
           f.database,
           f.hub,
@@ -320,6 +377,9 @@ test(
           controller.call(auth.session, { name: "browser_open", arguments: { app: "app" } });
         try {
           expect((await open()).structuredContent?.headCommit).toBe(sha("a"));
+          const activeActorCount = actors.size;
+          await native.recover(f.attemptID);
+          expect(actors.size).toBe(activeActorCount);
           expect(calls.filter((c) => c.method.startsWith("Create")).map((c) => c.method)).toEqual([
             "CreateAtespace",
             "CreateAtespaceAccessPolicy",

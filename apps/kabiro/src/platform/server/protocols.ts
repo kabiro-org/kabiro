@@ -1,7 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { eq } from "drizzle-orm";
-import { workspace } from "#db/schema";
+import { readWorkspaceCompute } from "../../coding/runtime/actor-lifecycle";
 import { authorizeRuntimeSourceIn, scopeAppCookies } from "../../coding/runtime/api";
 import { runtimeDocumentRequest } from "../../coding/runtime/demand";
 import {
@@ -41,12 +40,9 @@ const redirect = (location: string) =>
 export async function isRuntimeReady(
   database: KabiroApplication["database"],
   attemptID: string,
+  signal?: AbortSignal,
 ): Promise<boolean> {
-  const [ws] = await database.db
-    .select({ id: workspace.id })
-    .from(workspace)
-    .where(eq(workspace.id, attemptID));
-  return Boolean(ws);
+  return (await readWorkspaceCompute(database.db, attemptID, undefined, signal))?.state === "ready";
 }
 
 async function handleRuntimeAccess(
@@ -211,7 +207,7 @@ function createRuntimeProtocol(app: KabiroApplication) {
   const ensureReady = async (req: Request, id: string, token: string) =>
     hubReady(id) ||
     (runtimeDocumentRequest(req) && (await demandRuntime(id, await runtimeAccess.user(token)))) ||
-    (await isRuntimeReady(database, id));
+    (await isRuntimeReady(database, id, req.signal));
 
   const requireAppAccess = (request: Request, url: URL) => {
     if (

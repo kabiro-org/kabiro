@@ -1,7 +1,47 @@
 import { describe, expect, test } from "bun:test";
+import type { createDatabase } from "#db/client";
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
 import { deriveWorkspaceID } from "./client";
-import { boundedSourceBody, createWorkspaceSourceProtocol } from "./source-controller";
+import {
+  boundedSourceBody,
+  createWorkspaceSourceController,
+  createWorkspaceSourceProtocol,
+} from "./source-controller";
+
+test("unstarted Workspace Source is paused, not permanently preparing", async () => {
+  const row = {
+    workspaceID: "workspace",
+    projectID: "project",
+    projectName: "Project",
+    kind: "personal",
+    ownerID: "user",
+    accountID: "user",
+    disabledAt: null,
+    administratorSince: null,
+    role: "developer",
+    manageProject: false,
+    actorUid: null,
+  };
+  const q = {
+    from: () => q,
+    innerJoin: () => q,
+    leftJoin: () => q,
+    where: () => q,
+    limit: async () => [row],
+  };
+  const source = createWorkspaceSourceController(
+    { db: { select: () => q } } as unknown as ReturnType<typeof createDatabase>,
+    {
+      sourceConnected: () => false,
+      ready: () => false,
+      request: async () => {
+        throw new Error("Passive Source does not start compute");
+      },
+    },
+  );
+  expect((await source.ensure("workspace", "user")).state).toBe("paused");
+  await source.close();
+});
 
 describe("workspace ID derivation", () => {
   test("derives deterministic personal and ticket workspace IDs", async () => {

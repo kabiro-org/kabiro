@@ -45,6 +45,8 @@ type SubstrateCallOptions = {
   timeoutMs?: number | undefined;
 };
 
+export const PASSIVE_RPC_TIMEOUT_MS = 5_000;
+
 export type SubstrateCall = (
   method: string,
   request: unknown,
@@ -386,7 +388,27 @@ export function createSubstrateControl(input: SubstrateCall | SubstrateConnectio
         options,
       ),
     getActor: (ref: NativeResourceRef, options?: SubstrateCallOptions) =>
-      optionalRPC<NativeActor>(call, "GetActor", { actor: ref }, options),
+      optionalRPC<NativeActor>(
+        call,
+        "GetActor",
+        { actor: ref },
+        { timeoutMs: PASSIVE_RPC_TIMEOUT_MS, ...options },
+      ),
+    async listActors(atespace: string, options?: SubstrateCallOptions) {
+      const actors: NativeActor[] = [];
+      let pageToken = "";
+      do {
+        options?.signal?.throwIfAborted();
+        const page = (await call(
+          "ListActors",
+          { atespace, options: { pageSize: 1_000, pageToken } },
+          { timeoutMs: PASSIVE_RPC_TIMEOUT_MS, ...options },
+        )) as { actors?: NativeActor[]; nextPageToken?: string };
+        actors.push(...(page.actors ?? []));
+        pageToken = page.nextPageToken ?? "";
+      } while (pageToken);
+      return actors;
+    },
     ensureActor: async (
       ref: NativeResourceRef,
       actor: CreateActorInput,

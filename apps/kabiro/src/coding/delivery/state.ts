@@ -30,7 +30,7 @@ import { activeRuns } from "../../agents/active-runs";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import {
-  observeWorkspaceCompute,
+  observeWorkspaceComputes,
   WORKSPACE_COLUMNS,
   type WorkspaceActorRow,
 } from "../runtime/actor-lifecycle";
@@ -240,7 +240,8 @@ export const verificationColumns = {
 };
 
 export async function observeCandidateChecks(
-  forge: Pick<ForgeClient, "listActionRuns" | "observeVerification" | "diagnoseVerification">,
+  forge: Pick<ForgeClient, "listActionRuns" | "observeVerification" | "diagnoseVerification"> &
+    Partial<Pick<ForgeClient, "getActionRun">>,
   repositoryURL: string,
   candidate: {
     commitSHA: string;
@@ -250,18 +251,7 @@ export async function observeCandidateChecks(
   },
   listed?: Awaited<ReturnType<ForgeClient["listActionRuns"]>>,
 ) {
-  const run = (
-    listed ??
-    (await Promise.resolve()
-      .then(() => forge.listActionRuns(forgeRepositoryFromURL(repositoryURL), candidate.commitSHA))
-      .catch(() => []))
-  ).find(
-    (r) =>
-      r.commitSha === candidate.commitSHA &&
-      r.workflowID === "kabiro-verification.yml" &&
-      r.event === "pull_request" &&
-      (candidate.actionRunID == null || r.id === candidate.actionRunID),
-  );
+  const run = await findVerificationRun(forge, repositoryURL, candidate, listed);
   const repo = run ? forgeRepositoryFromURL(repositoryURL) : null;
   let state = candidate.cancelledAt
     ? "cancelled"
@@ -280,7 +270,7 @@ export async function observeCandidateChecks(
       ? forge.diagnoseVerification(repo, run.id)
       : null,
   ]);
-  if (state === "succeeded" && receipt && !["success", "unknown"].includes(receipt.status))
+  if (state === "succeeded" && receipt && (receipt.status !== "success" || !receipt.complete))
     state = "pending";
   const diagnosis: DiagnosisMeta = candidate.executionError
     ? { kind: "execution-failed", jobs: [] }
@@ -305,6 +295,25 @@ export async function observeCandidateChecks(
   };
 }
 
+async function findVerificationRun(
+  forge: Pick<ForgeClient, "listActionRuns"> & Partial<Pick<ForgeClient, "getActionRun">>,
+  repositoryURL: string,
+  candidate: { commitSHA: string; actionRunID: number | null },
+  listed?: Awaited<ReturnType<ForgeClient["listActionRuns"]>>,
+) {
+  const repo = forgeRepositoryFromURL(repositoryURL);
+  const matches = (run: Awaited<ReturnType<ForgeClient["listActionRuns"]>>[number]) =>
+    run.commitSha === candidate.commitSHA &&
+    run.workflowID === "kabiro-verification.yml" &&
+    run.event === "pull_request" &&
+    (candidate.actionRunID == null || run.id === candidate.actionRunID);
+  const runs = listed ?? (await forge.listActionRuns(repo, candidate.commitSHA).catch(() => []));
+  const run = runs.find(matches);
+  if (run || candidate.actionRunID == null || !forge.getActionRun) return run;
+  const exact = await forge.getActionRun(repo, candidate.actionRunID).catch(() => null);
+  return exact && matches(exact) ? exact : undefined;
+}
+
 export type DeliveryState = NonNullable<Awaited<ReturnType<typeof loadDeliveryState>>>;
 
 export async function loadDeliveryState(db: Database["db"], ticketID: string, forge: ForgeClient) {
@@ -317,6 +326,7 @@ async function loadDeliveryStates(
   filter?: SQL,
   listOrder = false,
   evidence = true,
+  signal?: AbortSignal,
 ) {
   const vw = alias(workspace, "verification_actor");
   const q = db
@@ -371,6 +381,14 @@ async function loadDeliveryStates(
         .limit(200)
     : await q.limit(200);
   const runsByRepository = new Map<string, Awaited<ReturnType<ForgeClient["listActionRuns"]>>>();
+  const computes = await observeWorkspaceComputes(
+    rows.flatMap((r) => [
+      ...(r.workspace ? [r.workspace] : []),
+      ...(evidence && r.verificationActor?.id ? [r.verificationActor as WorkspaceActorRow] : []),
+    ]),
+    undefined,
+    signal,
+  );
   if (!evidence)
     await runBounded([...new Set(rows.map((r) => r.repositoryURL))], 4, async (url) => {
       runsByRepository.set(
@@ -382,10 +400,8 @@ async function loadDeliveryStates(
     });
   const projectState = async (r: (typeof rows)[number]) => {
     const [compute, verCompute, checks, pull] = await Promise.all([
-      r.workspace ? observeWorkspaceCompute(r.workspace) : null,
-      evidence && r.verificationActor?.id
-        ? observeWorkspaceCompute(r.verificationActor as WorkspaceActorRow)
-        : null,
+      r.workspace ? computes.get(r.workspace.id) : null,
+      evidence && r.verificationActor?.id ? computes.get(r.verificationActor.id) : null,
       r.candidate
         ? observeCandidateChecks(
             forge,
@@ -484,8 +500,9 @@ export async function loadDeliverySummaries(
   forge: ForgeClient,
   filter?: SQL,
   listOrder = false,
+  signal?: AbortSignal,
 ): Promise<TicketDeliverySummary[]> {
-  return (await loadDeliveryStates(db, forge, filter, listOrder, false)).map(toSummary);
+  return (await loadDeliveryStates(db, forge, filter, listOrder, false, signal)).map(toSummary);
 }
 
 export function nextDeliveryAction(s: DeliveryState): "cancel" | "noop" | "verify-and-review" {

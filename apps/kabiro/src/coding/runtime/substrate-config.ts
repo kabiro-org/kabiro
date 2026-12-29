@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { DbExecutor } from "#db/client";
 import { project, ticket as ticketTable, workspace } from "#db/schema";
 import { runtimeIdentity } from "#domain/runtime";
+import { substrateDigestImageSchema } from "#domain/system-contract";
 import { computeTierResources, type ExecutionPolicy } from "#domain/usage";
 import { CommandError } from "../../shared/command-error";
 import {
@@ -11,7 +12,6 @@ import {
   SUBSTRATE_CONTROL_DEFAULTS,
   type SubstrateControl,
 } from "./substrate-control";
-import { substrateDigestImageSchema } from "./substrate-template";
 
 const substrateConnection = z.strictObject({
   bridge: z.string().startsWith("/"),

@@ -44,6 +44,9 @@ func (s *testControl) GetActor(ctx context.Context, r *ate.GetActorRequest) (*at
 	}
 	return &ate.Actor{Metadata: &ate.ResourceMetadata{Name: r.Actor.Name, Atespace: r.Actor.Atespace, Uid: "original-uid", Version: 7}}, nil
 }
+func (s *testControl) ListActors(_ context.Context, r *ate.ListActorsRequest) (*ate.ListActorsResponse, error) {
+	return &ate.ListActorsResponse{Actors: []*ate.Actor{{Metadata: &ate.ResourceMetadata{Name: "original", Atespace: r.Atespace, Uid: "original-uid"}}}, NextPageToken: r.GetOptions().GetPageToken()}, nil
+}
 func (s *testControl) SuspendActor(_ context.Context, r *ate.SuspendActorRequest) (*ate.SuspendActorResponse, error) {
 	s.suspendMode = r.GetOptions().GetMode()
 	return &ate.SuspendActorResponse{}, nil
@@ -196,6 +199,19 @@ func TestTrustDispatchAndMethodAllowlist(t *testing.T) {
 	if err != nil || res.(*ate.Actor).Metadata.Version != 7 {
 		t.Fatalf("expected GetActor v7, got %v / %v", res, err)
 	}
+
+	c.Method = "ListActors"
+	c.Request = json.RawMessage(`{"atespace":"owned","options":{"pageSize":1000,"pageToken":"next"}}`)
+	listed, err := callWithCache(ctx, c, cache)
+	if err != nil {
+		t.Fatalf("ListActors failed: %v", err)
+	}
+	page := listed.(*ate.ListActorsResponse)
+	if len(page.Actors) != 1 || page.Actors[0].Metadata.Atespace != "owned" || page.NextPageToken != "next" {
+		t.Fatalf("ListActors scope/pagination lost: %v", page)
+	}
+	c.Method = "GetActor"
+	c.Request = json.RawMessage(`{"actor":{"atespace":"owned","name":"original"}}`)
 
 	_, wrongCA := testCertificate(t, "another.invalid")
 	write(c.CAFile, wrongCA)

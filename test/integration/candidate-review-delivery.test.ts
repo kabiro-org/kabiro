@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { sql as expression } from "drizzle-orm";
+import { sql as expression, type SQL } from "drizzle-orm";
 import { z } from "zod";
+import { reviewMedia as RM } from "#db/schema";
 import { candidateReviewResultInput, type VisualReview } from "#domain/review";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import { createBuildBrowserController } from "../../apps/kabiro/src/agents/agent/browser-controller";
@@ -94,6 +95,60 @@ async function candidateReviewFixture() {
     },
   };
 }
+
+test.each([false, true])(
+  "media retention skips 64 referenced recordings and protects a concurrent feedback reference (%s)",
+  (race) =>
+    withOwnedResource(candidateReviewFixture, async (f) => {
+      const sql = f.database.client;
+      const referenced = Array.from({ length: 64 }, () => uid());
+      for (const id of referenced) {
+        await sql`INSERT INTO kabiro.review_media(id,ticket_id,review_id,kind,commit_sha,state,created_at) VALUES(${id},${f.changeID},${f.reviewID},'recording',${f.commit},'unavailable',now() - interval '3 days')`;
+        await sql`INSERT INTO kabiro.review_feedback(id,ticket_id,author_id,commit_sha,media_id) VALUES(${uid()},${f.changeID},${f.userID},${f.commit},${id})`;
+      }
+      const id = uid();
+      await sql`INSERT INTO kabiro.review_media(id,ticket_id,review_id,kind,commit_sha,state,created_at) VALUES(${id},${f.changeID},${f.reviewID},'recording',${f.commit},'unavailable',now() - interval '2 days')`;
+      let attempted = false;
+      const db = new Proxy(f.database.db, {
+        get(target, property) {
+          if (property === "delete")
+            return (table: typeof RM) => ({
+              where: (condition: SQL | undefined) => ({
+                returning: async () => {
+                  attempted = true;
+                  if (race)
+                    await sql`INSERT INTO kabiro.review_feedback(id,ticket_id,author_id,commit_sha,media_id) VALUES(${uid()},${f.changeID},${f.userID},${f.commit},${id})`;
+                  return target.delete(table).where(condition).returning({ ticketId: RM.ticketId });
+                },
+              }),
+            });
+          const value = Reflect.get(target, property);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+      const removed: string[] = [];
+      const media = createReviewMedia(
+        { ...f.database, db },
+        {
+          ...memoryPrivateObjects(),
+          remove: async (key) => {
+            const rows = await sql`SELECT id FROM kabiro.review_media WHERE id=${id}`;
+            expect(rows).toHaveLength(0);
+            removed.push(key);
+          },
+        },
+      );
+      expect(await media.sweep()).toBe(!race);
+      expect(attempted).toBe(true);
+      expect(removed).toHaveLength(race ? 0 : 1);
+      const rows = await sql<
+        { id: string }[]
+      >`SELECT id FROM kabiro.review_media WHERE ticket_id=${f.changeID}`;
+      expect(rows).toHaveLength(race ? 65 : 64);
+      expect(rows.some((row) => row.id === id)).toBe(race);
+    }),
+  60_000,
+);
 
 function createBuildBrowserFixture(
   database: Awaited<ReturnType<typeof candidateReviewFixture>>["database"],

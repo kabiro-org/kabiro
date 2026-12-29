@@ -242,25 +242,27 @@ export function createReviewMedia(
           .select({ id: RM.id, ticketId: RM.ticketId })
           .from(RM)
           .where(
-            or(
-              and(
-                eq(RM.kind, "recording"),
-                eq(RM.state, "complete"),
-                or(
-                  expression`EXISTS (SELECT 1 FROM kabiro.review_media n WHERE n.ticket_id=${RM.ticketId} AND n.kind='recording' AND n.state='complete' AND (n.created_at, n.id) > (${RM.createdAt}, ${RM.id}))`,
-                  expression`EXISTS (SELECT 1 FROM ${T} t WHERE t.id=${RM.ticketId} AND (t.delivery_state='delivered' OR t.state='cancelled') AND COALESCE(t.delivered_at, t.updated_at) < now() - interval '30 days')`,
+            and(
+              notExists(db.select({ id: RF.id }).from(RF).where(eq(RF.mediaId, RM.id))),
+              or(
+                and(
+                  eq(RM.kind, "recording"),
+                  eq(RM.state, "complete"),
+                  or(
+                    expression`EXISTS (SELECT 1 FROM kabiro.review_media n WHERE n.ticket_id=${RM.ticketId} AND n.kind='recording' AND n.state='complete' AND (n.created_at, n.id) > (${RM.createdAt}, ${RM.id}))`,
+                    expression`EXISTS (SELECT 1 FROM ${T} t WHERE t.id=${RM.ticketId} AND (t.delivery_state='delivered' OR t.state='cancelled') AND COALESCE(t.delivered_at, t.updated_at) < now() - interval '30 days')`,
+                  ),
                 ),
-              ),
-              and(
-                eq(RM.kind, "recording"),
-                eq(RM.state, "unavailable"),
-                lt(RM.createdAt, expression`now() - interval '1 day'`),
-              ),
-              and(
-                eq(RM.kind, "still"),
-                inArray(RM.state, ["intended", "complete"]),
-                lt(RM.createdAt, expression`now() - interval '1 day'`),
-                notExists(db.select({ id: RF.id }).from(RF).where(eq(RF.mediaId, RM.id))),
+                and(
+                  eq(RM.kind, "recording"),
+                  eq(RM.state, "unavailable"),
+                  lt(RM.createdAt, expression`now() - interval '1 day'`),
+                ),
+                and(
+                  eq(RM.kind, "still"),
+                  inArray(RM.state, ["intended", "complete"]),
+                  lt(RM.createdAt, expression`now() - interval '1 day'`),
+                ),
               ),
             ),
           )
@@ -295,13 +297,6 @@ export function createReviewMedia(
           });
         if (expired.length)
           await runBounded(expired, 8, async (row) => {
-            const [referenced] = await db
-              .select({ id: RF.id })
-              .from(RF)
-              .where(eq(RF.mediaId, row.id))
-              .limit(1);
-            if (referenced) return;
-            await objects.remove(`${prefix}${z.uuid().parse(row.id).toLowerCase()}`);
             const [deleted] = await db
               .delete(RM)
               .where(
@@ -311,7 +306,10 @@ export function createReviewMedia(
                 ),
               )
               .returning({ ticketId: RM.ticketId });
-            if (deleted) affected.add(deleted.ticketId);
+            if (deleted) {
+              affected.add(deleted.ticketId);
+              await objects.remove(`${prefix}${z.uuid().parse(row.id).toLowerCase()}`);
+            }
           });
       } finally {
         for (const ticketId of affected) await notifyChangeById(db, ticketId, { reviewOnly: true });

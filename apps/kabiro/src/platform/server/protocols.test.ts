@@ -4,7 +4,18 @@ import { join } from "node:path";
 import { withEnv, withTempDir } from "../../../../../test/fixtures/integration-helpers";
 import { runtimeSourceCapability } from "../../coding/runtime/git-http";
 import type { KabiroApplication } from "./application";
-import { createKabiroProtocols } from "./protocols";
+import { createKabiroProtocols, isRuntimeReady } from "./protocols";
+
+test("a persisted Workspace alone is not a ready Runtime", async () => {
+  const q = {
+    from: () => q,
+    where: async () => [
+      { id: "workspace", kind: "personal", createdAt: new Date(), updatedAt: new Date() },
+    ],
+  };
+  const database = { db: { select: () => q } } as unknown as KabiroApplication["database"];
+  expect(await isRuntimeReady(database, "workspace")).toBe(false);
+});
 
 describe("health startup marker and runtime source capability", () => {
   test("health readiness validates startup marker and runtimeSourceCapability derives scoped hex tokens", async () => {

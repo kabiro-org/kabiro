@@ -157,7 +157,6 @@ export async function reconcileEphemeralJob(o: {
 }
 
 export const verificationWorkflowPath = ".forgejo/workflows/kabiro-verification.yml";
-const TERMINAL_STATUSES = new Set(["success", "failure", "cancelled", "skipped"]);
 
 type VerificationCandidate = DeliveryState;
 type VerificationRow = {
@@ -396,19 +395,22 @@ export function createDeliveryVerification(
       if (v.cancelledAt) return null;
       let checks = c.verification ?? (await observeCandidateChecks(forge, c.repositoryURL, v));
       const run = checks.run;
-      if (!run) return { row: { ...v, ...checks }, promptedRepair: false };
+      if (!run && !v.executionError) return { row: { ...v, ...checks }, promptedRepair: false };
       if (!(await isActive(v.id, c.id))) return { row: { ...v, ...checks }, promptedRepair: false };
-      if (!v.actionRunID) {
+      if (run && !v.actionRunID) {
         await patchVerification(db, and(eq(V.id, v.id), isNull(V.actionRunId)), {
           actionRunId: run.id,
         });
         v.actionRunID = run.id;
       }
-      if (TERMINAL_STATUSES.has(run.status) || v.executionError) {
+      if (checks.state === "succeeded" || checks.state === "failed" || v.executionError) {
         return settleCandidate(c, repo, v, checks);
       }
       await reconcileActiveRun(c, repo, v);
-      if (v.executionError) checks = await observeCandidateChecks(forge, c.repositoryURL, v);
+      if (v.executionError) {
+        checks = await observeCandidateChecks(forge, c.repositoryURL, v);
+        return settleCandidate(c, repo, v, checks);
+      }
       return { row: { ...v, ...checks }, promptedRepair: false };
     },
     async cancel(ticketID: string, repo: ForgeRepository, keepCommitSHA: string | null = null) {

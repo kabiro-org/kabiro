@@ -5,7 +5,6 @@ import {
   isForbiddenTransportVar,
   type SystemContract,
   type SystemRuntime,
-  substrateDigestImageSchema,
   systemContract,
   systemRuntimeSchema,
 } from "#domain/system-contract";
@@ -14,7 +13,7 @@ import { CommandError } from "../../shared/command-error";
 import { appRuntimeOrigin } from "../../shared/runtime-origins";
 import { runtimeSourceCapability } from "./git-http";
 
-export { isForbiddenTransportVar, substrateDigestImageSchema };
+export { isForbiddenTransportVar };
 export const substrateBrowserResources = { cpuMilli: 1500, memoryMiB: 1536 } as const;
 export const substrateResourceReservation = (config: {
   resources?: ComputeSize | undefined;

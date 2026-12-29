@@ -10,6 +10,7 @@ import { timingSafeEqualString } from "../../agents/active-runs";
 import { reportFailure } from "../../platform/server/failure-log";
 import { admitComputeIn, policyIn } from "../../platform/usage/api";
 import { waitAbortable } from "../../shared/event-stream";
+import { runBounded } from "../../shared/run-bounded";
 import { withRuntimeSingleflight } from "../../shared/singleflight";
 import { createNativeActorLifecycle } from "./actor-lifecycle";
 import { postActorOperation, resolveRouterEndpoint } from "./app-headers";
@@ -21,7 +22,11 @@ import {
   substrateBrowserInstallationSchema,
   trackNativeOperation,
 } from "./substrate-config";
-import { SUBSTRATE_CONTROL_DEFAULTS, type SubstrateControl } from "./substrate-control";
+import {
+  PASSIVE_RPC_TIMEOUT_MS,
+  SUBSTRATE_CONTROL_DEFAULTS,
+  type SubstrateControl,
+} from "./substrate-control";
 import {
   buildAppChannels,
   parseSpecSystemContract,
@@ -279,15 +284,56 @@ export function createSubstrateBrowsers(
     throwOnIncomplete = false,
   ) {
     const provisioned = provisionedActors.get(sessionId);
-    if (!provisioned || provisioned.attemptID !== attemptID) return;
-    const target = { atespace: provisioned.atespace, name: provisioned.actorName };
-    const inUse = [...connections.values()].some((c) => c.actorName === provisioned.actorName);
+    if (provisioned && provisioned.attemptID !== attemptID) return;
+    const [row] = provisioned
+      ? []
+      : await database.db
+          .select({ atespace: workspace.atespace })
+          .from(workspace)
+          .where(eq(workspace.id, attemptID));
+    const atespace = provisioned?.atespace ?? row?.atespace;
+    if (!atespace) return;
+    const target = {
+      atespace,
+      name: provisioned?.actorName ?? `browser-${sessionId.replaceAll("-", "")}`,
+    };
+    const inUse = [...connections.values()].some((c) => c.actorName === target.name);
     const completed = !inUse && (await actors.destroy(target, true));
     if (completed) {
       provisionedActors.delete(sessionId);
       await notifyRuntimeAttemptById(database.db, attemptID);
     } else if (throwOnIncomplete)
       throw new Error("Native Browser resource deletion did not complete");
+  }
+
+  async function recover(attemptID?: string) {
+    const rows = await database.db
+      .selectDistinct({ atespace: workspace.atespace })
+      .from(workspace)
+      .where(attemptID ? eq(workspace.id, attemptID) : undefined);
+    const signal = AbortSignal.timeout(PASSIVE_RPC_TIMEOUT_MS);
+    const targets: Array<{ atespace: string; name: string }> = [];
+    await runBounded(rows, 4, async ({ atespace }) => {
+      const listed = await control.listActors(atespace, {
+        signal,
+        timeoutMs: PASSIVE_RPC_TIMEOUT_MS,
+      });
+      targets.push(
+        ...listed
+          .filter((actor) => /^browser-[a-f0-9]{32}$/.test(actor.metadata.name))
+          .map((actor) => ({ atespace, name: actor.metadata.name })),
+      );
+    });
+    await runBounded(targets, 4, async ({ atespace, name }) => {
+      const sessionId = name
+        .slice("browser-".length)
+        .replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
+      await locked(sessionId, async () => {
+        if ([...connections.values()].some((connection) => connection.actorName === name)) return;
+        await actors.destroy({ atespace, name }, true);
+        provisionedActors.delete(sessionId);
+      });
+    });
   }
 
   async function prepareSessionBinding(tx: DbExecutor, scope: BrowserExecutionScope) {
@@ -345,6 +391,7 @@ export function createSubstrateBrowsers(
   };
 
   return {
+    recover,
     prepare: (scope: BrowserExecutionScope, signal?: AbortSignal) =>
       locked(scope.id, async () => {
         if (connections.has(scope.id)) return;

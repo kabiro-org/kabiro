@@ -1,9 +1,134 @@
 import { expect, test } from "bun:test";
 import type { createDatabase } from "#db/client";
-import type { createForgejoClient } from "#forge/forge";
+import { createForgejoClient } from "#forge/forge";
 import type { VerificationJobView } from "./contracts";
 import { createDeliveryController } from "./controller";
+import type { DeliveryState } from "./state";
 import { extractVerificationJobs, observeCandidateChecks, prNum } from "./state";
+import { createDeliveryVerification } from "./verification";
+
+test.each([200, 404])("Forge exact run lookup uses the run endpoint (%s)", async (status) => {
+  const paths: string[] = [];
+  const forge = createForgejoClient({
+    apiURL: "https://forge.invalid/api/v1",
+    token: "owned",
+    fetch: async (input) => {
+      paths.push(new URL(String(input)).pathname);
+      return Response.json(
+        {
+          id: 42,
+          html_url: "https://forge.invalid/runs/42",
+          commit_sha: "a".repeat(40),
+          workflow_id: "kabiro-verification.yml",
+          event: "pull_request",
+          status: "running",
+        },
+        { status },
+      );
+    },
+  });
+  const run = await forge.getActionRun({ owner: "owned", name: "project" }, 42);
+  expect(paths).toEqual(["/api/v1/repos/owned/project/actions/runs/42"]);
+  expect(run?.id ?? null).toBe(status === 200 ? 42 : null);
+});
+
+test.each(["success", "failure", "cancelled", "skipped"])(
+  "pending checks keep the runner alive despite terminal run status %s",
+  async (status) => {
+    const commitSHA = "a".repeat(40);
+    const calls: string[] = [];
+    const chain = () => {
+      const q = {
+        from: () => q,
+        innerJoin: () => q,
+        where: () => q,
+        limit: async () => [{ id: "verification" }],
+      };
+      return q;
+    };
+    const verification = createDeliveryVerification(
+      { db: { select: chain } } as unknown as ReturnType<typeof createDatabase>,
+      {
+        startVerification: async () => {
+          calls.push("start");
+          return null;
+        },
+        stop: async () => {
+          calls.push("stop");
+          return null;
+        },
+      },
+      {
+        deleteRunner: async () => {
+          calls.push("revoke");
+        },
+      } as unknown as ReturnType<typeof createForgejoClient>,
+      { prompt: async () => {} },
+    );
+    const c = {
+      id: "ticket",
+      commitSHA,
+      userID: "user",
+      repositoryURL: "https://forge.invalid/owned/repo.git",
+      verification: {
+        id: "verification",
+        commitSHA,
+        actionRunID: 1,
+        cancelledAt: null,
+        executionError: null,
+        actorName: "actor",
+        actorState: "ready",
+        runnerID: "1",
+        runnerUUID: "runner",
+        runnerToken: "token",
+        state: "pending",
+        run: { id: 1, status },
+      },
+    } as unknown as DeliveryState;
+    const result = await verification.ensure(
+      c,
+      { owner: "owned", name: "repo" },
+      { number: 1, headSha: commitSHA, merged: false },
+    );
+    expect(result?.row.state).toBe("pending");
+    expect(calls).toEqual(["start"]);
+  },
+);
+
+test.each(["success", "running"])(
+  "persisted run outside the recent list retains %s status",
+  async (status) => {
+    const commitSHA = "a".repeat(40);
+    const calls: number[] = [];
+    const observed = await observeCandidateChecks(
+      {
+        listActionRuns: async () => [],
+        getActionRun: async (_repo, id) => {
+          calls.push(id);
+          return {
+            id,
+            commitSha: commitSHA,
+            workflowID: "kabiro-verification.yml",
+            event: "pull_request",
+            status,
+            url: "https://forge.invalid/runs/42",
+          };
+        },
+        observeVerification: async () => {
+          throw new Error("Summary should not read receipts");
+        },
+        diagnoseVerification: async () => {
+          throw new Error("Summary should not diagnose");
+        },
+      },
+      "https://forge.invalid/owned/project.git",
+      { commitSHA, actionRunID: 42 },
+      [],
+    );
+    expect(calls).toEqual([42]);
+    expect(observed.state).toBe(status === "success" ? "succeeded" : "running");
+  },
+);
 
 test("Delivery shutdown joins admitted observation, refuses new work, and validates PR numbers", async () => {
   const [entered, finish] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
@@ -65,15 +190,18 @@ test("Delivery shutdown joins admitted observation, refuses new work, and valida
 
 test.each<{
   status: "success" | "failure" | "pending" | "unknown";
+  complete: boolean;
   eligible: boolean;
 }>([
-  { status: "success", eligible: true },
-  { status: "unknown", eligible: true },
-  { status: "failure", eligible: false },
-  { status: "pending", eligible: false },
+  { status: "success", complete: true, eligible: true },
+  { status: "success", complete: false, eligible: false },
+  { status: "unknown", complete: true, eligible: false },
+  { status: "unknown", complete: false, eligible: false },
+  { status: "failure", complete: true, eligible: false },
+  { status: "pending", complete: false, eligible: false },
 ])(
   "exact receipt $status controls eligibility even when the run list says success",
-  async ({ status, eligible }) => {
+  async ({ status, complete, eligible }) => {
     const commitSHA = "a".repeat(40);
     const observed = await observeCandidateChecks(
       {
@@ -92,7 +220,7 @@ test.each<{
           runId: 1,
           workflow: "kabiro-verification.yml",
           status,
-          complete: status !== "unknown",
+          complete,
           jobs: [],
           changes: null,
         }),

@@ -10,6 +10,7 @@ import {
 import { activeRuns } from "../../agents/active-runs";
 import { requireStoppedAgentInputsIn } from "../../agents/agent/api";
 import { CommandError } from "../../shared/command-error";
+import { runBounded } from "../../shared/run-bounded";
 import { withRuntimeSingleflight } from "../../shared/singleflight";
 import type { RuntimeAttempt } from "./contracts";
 import type { RuntimeHub } from "./hub";
@@ -22,6 +23,7 @@ import {
 import {
   isNativeActor,
   type NativeActor,
+  PASSIVE_RPC_TIMEOUT_MS,
   type SubstrateControl,
   SubstrateRPCError,
 } from "./substrate-control";
@@ -59,6 +61,7 @@ function computeState(actor: NativeActor | null | undefined): RuntimeAttempt["st
     case "ACTOR_STATE_SUSPENDED":
       return "paused";
     case "ACTOR_STATE_CRASHED":
+    case "ACTOR_STATE_FAILED":
       return "failed";
     case "ACTOR_STATE_STOPPED":
     case "ACTOR_STATE_SUCCEEDED":
@@ -105,21 +108,64 @@ export async function readWorkspaceCompute(
   db: DbExecutor,
   id: string,
   control?: Pick<SubstrateControl, "getActor">,
+  signal?: AbortSignal,
 ) {
   const row = await selectWorkspace(db, id);
   if (!row) return null;
-  return observeWorkspaceCompute(row, control);
+  return observeWorkspaceCompute(row, control, signal);
 }
 
 export async function observeWorkspaceCompute(
   row: WorkspaceActorRow,
   control?: Pick<SubstrateControl, "getActor">,
+  signal?: AbortSignal,
 ) {
+  signal?.throwIfAborted();
   const configuration = configuredSubstrateInstallation();
   const client =
     control ?? (configuration ? cachedPersistentControl(configuration.connection) : null);
-  const actor = client ? await client.getActor(refOfActor(row)).catch(() => undefined) : undefined;
+  const deadline = AbortSignal.timeout(PASSIVE_RPC_TIMEOUT_MS);
+  const actor = client
+    ? await client
+        .getActor(refOfActor(row), {
+          signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+          timeoutMs: PASSIVE_RPC_TIMEOUT_MS,
+        })
+        .catch(() => undefined)
+    : undefined;
+  signal?.throwIfAborted();
   return toRuntimeAttempt(row, actor);
+}
+
+export async function observeWorkspaceComputes(
+  rows: readonly WorkspaceActorRow[],
+  control?: Pick<SubstrateControl, "listActors">,
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted();
+  const configuration = configuredSubstrateInstallation();
+  const client =
+    control ?? (configuration ? cachedPersistentControl(configuration.connection) : null);
+  const deadline = AbortSignal.timeout(PASSIVE_RPC_TIMEOUT_MS);
+  const observationSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  const actorsByAtespace = new Map<string, NativeActor[] | undefined>();
+  if (client)
+    await runBounded([...new Set(rows.map((row) => row.atespace))], 4, async (atespace) => {
+      actorsByAtespace.set(
+        atespace,
+        await client
+          .listActors(atespace, { signal: observationSignal, timeoutMs: PASSIVE_RPC_TIMEOUT_MS })
+          .catch(() => undefined),
+      );
+    });
+  signal?.throwIfAborted();
+  return new Map(
+    rows.map((row) => {
+      const actors = actorsByAtespace.get(row.atespace);
+      const actor = actors?.find((actor) => actor.metadata.name === row.actorName);
+      return [row.id, toRuntimeAttempt(row, actors === undefined ? undefined : (actor ?? null))];
+    }),
+  );
 }
 
 export function createNativeActorLifecycle(

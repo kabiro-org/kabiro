@@ -557,6 +557,26 @@ export function createForgejoClient(options: ForgeClientOptions) {
     getOptionalFile: (repo: ForgeRepository, path: string, ref: string) =>
       nullOnNotFound(() => getFile(repo, path, ref)),
     listFiles,
+    async getActionRun(repo: ForgeRepository, runID: number) {
+      return nullOnNotFound(async () => {
+        const r = await transport.json<{
+          id: number;
+          html_url: string;
+          commit_sha: string;
+          workflow_id: string;
+          event: string;
+          status: string;
+        }>(actionsPath(repo, `/runs/${runID}`));
+        return {
+          id: r.id,
+          url: r.html_url,
+          commitSha: r.commit_sha,
+          workflowID: r.workflow_id,
+          event: r.event,
+          status: r.status,
+        } satisfies ActionRunState;
+      });
+    },
     async listActionRuns(repo: ForgeRepository, commitSha?: string) {
       const { workflow_runs } = await transport.json<{
         workflow_runs: Array<{

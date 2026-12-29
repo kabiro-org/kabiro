@@ -116,6 +116,8 @@ func dispatchRPC(ctx context.Context, client ate.ControlClient, c command) (prot
 		return invokeRPC(ctx, c.Request, client.DeleteActorTemplate)
 	case "GetActor":
 		return invokeRPC(ctx, c.Request, client.GetActor)
+	case "ListActors":
+		return invokeRPC(ctx, c.Request, client.ListActors)
 	case "CreateActor":
 		return invokeRPC(ctx, c.Request, client.CreateActor)
 	case "ResumeActor":

@@ -25,6 +25,7 @@ import { reportFailure } from "../../platform/server/failure-log";
 import { prepareOpenCodeUsage } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { createLiveTTLCache } from "../../shared/singleflight";
+import { readWorkspaceCompute } from "../runtime/actor-lifecycle";
 import type { RuntimeHub } from "../runtime/api";
 import type {
   PersonalCodingDirtyFile,
@@ -405,13 +406,16 @@ export function createPersonalCoding(
       { workspaceID, userID },
       { kind: "personal", attempt: "latest", notFoundMessage: "Personal workspace not found" },
     );
-    const stopped = r.attemptState === "stopped";
+    const compute =
+      hub.connected(r.workspaceID) || !r.attemptReadable
+        ? null
+        : await readWorkspaceCompute(db, r.workspaceID, undefined, observing.signal);
     return {
       userID,
       workspaceID: r.workspaceID,
       projectID: r.projectID,
-      attemptID: stopped ? null : r.attemptID,
-      attemptState: stopped ? null : r.attemptState,
+      attemptID: r.attemptID,
+      computeState: compute?.state ?? null,
     };
   };
   type Target = Awaited<ReturnType<typeof resolveWs>>;
@@ -514,7 +518,7 @@ export function createPersonalCoding(
       })),
       lastError: active?.lastError ?? live.error,
       available: Boolean(client),
-      workspaceState: client ? "ready" : offlineWorkspaceState(t.attemptState),
+      workspaceState: client ? "ready" : offlineWorkspaceState(t.computeState),
       state:
         client && (!active || (!active.activePromptId && !active.lastCheckpointTree && !snapshot))
           ? "idle"

@@ -24,7 +24,6 @@ export type AuthorizedWorkspaceRow = WorkspaceAuthority & {
   authorName: string | null;
   authorEmail: string | null;
   attemptID: string | null;
-  attemptState: string | null;
   attemptReadable: boolean;
   attemptBinding: unknown;
 };
@@ -94,7 +93,6 @@ export async function resolveAuthorizedWorkspaceIn(
     authorName: row.authorName,
     authorEmail: row.authorEmail,
     attemptID: includeAttempt ? row.workspaceID : null,
-    attemptState: null,
     attemptReadable: includeAttempt && liveActor,
     attemptBinding: includeAttempt ? row.spec : null,
   };

@@ -7,6 +7,7 @@ import {
 } from "../../platform/access/workspace";
 import { compressResponse, readBoundedRequestBody } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
+import { readWorkspaceCompute } from "../runtime/actor-lifecycle";
 import {
   type createEnsureWorkspaceReady,
   ensureWorkspaceRecord,
@@ -100,21 +101,30 @@ export function createWorkspaceSourceController(
     if (shutdown.signal.aborted) throw new CommandError("unavailable", "Kabiro Source is stopping");
   };
 
-  function toSourceView(current: AuthorizedWorkspaceRow): SourceWorkspaceView {
+  async function toSourceView(current: AuthorizedWorkspaceRow): Promise<SourceWorkspaceView> {
     const ready = Boolean(
       current.attemptReadable && current.attemptID && hub.sourceConnected(current.attemptID),
     );
-    const paused =
-      !current.attemptID || current.attemptState === "paused" || current.attemptState === "stopped";
+    const compute =
+      ready || !current.attemptReadable
+        ? null
+        : await readWorkspaceCompute(database.db, current.workspaceID);
+    const paused = !compute || compute.state === "paused" || compute.state === "stopped";
     return {
       workspaceID: current.workspaceID,
       label:
         current.kind === "personal"
           ? `Personal · ${current.projectName}`
           : `Ticket · ${current.ticketTitle ?? current.projectName}`,
-      state: ready ? "ready" : paused ? "paused" : "preparing",
+      state: ready
+        ? "ready"
+        : paused
+          ? "paused"
+          : compute?.state === "failed"
+            ? "failed"
+            : "preparing",
       failure:
-        ready || current.attemptState === "starting" || paused
+        ready || compute?.state === "starting" || paused
           ? null
           : "File access is not ready. The Workspace may still be starting or reconnecting. Keep your unsaved edits.",
     };
@@ -162,19 +172,20 @@ export function createWorkspaceSourceController(
     wakeCompute: boolean,
     signal: AbortSignal,
   ) {
+    const compute = current.attemptReadable
+      ? await readWorkspaceCompute(database.db, workspaceID, undefined, signal)
+      : null;
     if (!wakeCompute)
       throw new CommandError(
         "unavailable",
-        current.attemptState === "paused"
+        compute?.state === "paused"
           ? "Workspace compute is paused. Resume compute to synchronize shared editing. Your buffer is retained."
           : "Workspace compute is stopped. Start compute to access its files.",
       );
     if (!ensureWorkspaceReady)
       throw new CommandError(
         "unavailable",
-        !current.attemptID ||
-          current.attemptState === "paused" ||
-          current.attemptState === "stopped"
+        !current.attemptID || compute?.state === "paused" || compute?.state === "stopped"
           ? "Resume this Workspace to access its current files. Your editor buffer is retained."
           : mutation
             ? "Current files are still connecting. Your editor buffer and writing authority are retained."

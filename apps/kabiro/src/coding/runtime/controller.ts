@@ -891,7 +891,23 @@ export function createRuntimeController(
       const workspaceID = initialProj.stagingWorkspaceId ?? substrateStagingOwner(projectID);
       return actors.lockOwner(workspaceID, async (db) => {
         const cur = await selectWorkspace(db, workspaceID);
-        if (cur?.actorUID) return actors.ensureRunningRow(db, cur, undefined, true, true);
+        if (cur?.actorUID) {
+          const actor =
+            stagingOpts?.revision === undefined || stagingOpts.revision === cur.revision
+              ? await actors.readActor(cur)
+              : null;
+          if (
+            actor &&
+            ![
+              "ACTOR_STATE_CRASHED",
+              "ACTOR_STATE_FAILED",
+              "ACTOR_STATE_STOPPED",
+              "ACTOR_STATE_SUCCEEDED",
+            ].includes(actor.status.state)
+          )
+            return actors.ensureRunningRow(db, cur, undefined, true, true);
+          await actors.stopIn(db, cur);
+        }
         const proj = await loadProject(db, projectID);
         return provisionActor(db, {
           id: workspaceID,
