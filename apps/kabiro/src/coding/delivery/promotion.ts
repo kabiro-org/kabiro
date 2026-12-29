@@ -223,7 +223,7 @@ async function finishDeliveredTicket(
     ...(deps.runtime.ensureStaging
       ? [
           deps.runtime
-            .ensureStaging(state.projectID, userID)
+            .ensureStaging(state.projectID, userID, { revision: mergedHeadSha })
             .catch(reportFailure("Delivery staging refresh")),
         ]
       : []),

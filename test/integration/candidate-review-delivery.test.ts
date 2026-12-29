@@ -97,9 +97,9 @@ async function candidateReviewFixture() {
   };
 }
 
-test.each([false, true])(
-  "media retention skips 64 referenced recordings and protects a concurrent feedback reference (%s)",
-  (race) =>
+test.each(["clean", "race", "remove-fails"] as const)(
+  "media retention skips 64 referenced recordings, protects feedback races, and retries failed object removal (%s)",
+  (mode) =>
     withOwnedResource(candidateReviewFixture, async (f) => {
       const sql = f.database.client;
       const referenced = Array.from({ length: 64 }, () => uid());
@@ -110,43 +110,65 @@ test.each([false, true])(
       const id = uid();
       await sql`INSERT INTO kabiro.review_media(id,ticket_id,review_id,kind,commit_sha,state,created_at) VALUES(${id},${f.changeID},${f.reviewID},'recording',${f.commit},'unavailable',now() - interval '2 days')`;
       let attempted = false;
+      const wrapTx = <T extends object>(executor: T): T =>
+        new Proxy(executor, {
+          get(target, property) {
+            if (property === "delete")
+              return (table: typeof RM) => ({
+                where: (condition: SQL | undefined) => ({
+                  returning: async () => {
+                    attempted = true;
+                    if (mode === "race")
+                      await sql`INSERT INTO kabiro.review_feedback(id,ticket_id,author_id,commit_sha,media_id) VALUES(${uid()},${f.changeID},${f.userID},${f.commit},${id})`;
+                    return (target as typeof f.database.db)
+                      .delete(table)
+                      .where(condition)
+                      .returning({ ticketId: RM.ticketId });
+                  },
+                }),
+              });
+            const value = Reflect.get(target, property);
+            return typeof value === "function" ? value.bind(target) : value;
+          },
+        });
       const db = new Proxy(f.database.db, {
         get(target, property) {
-          if (property === "delete")
-            return (table: typeof RM) => ({
-              where: (condition: SQL | undefined) => ({
-                returning: async () => {
-                  attempted = true;
-                  if (race)
-                    await sql`INSERT INTO kabiro.review_feedback(id,ticket_id,author_id,commit_sha,media_id) VALUES(${uid()},${f.changeID},${f.userID},${f.commit},${id})`;
-                  return target.delete(table).where(condition).returning({ ticketId: RM.ticketId });
-                },
-              }),
-            });
+          if (property === "transaction")
+            return <R>(
+              fn: (tx: Parameters<Parameters<typeof target.transaction>[0]>[0]) => Promise<R>,
+            ) => target.transaction((tx) => fn(wrapTx(tx)));
           const value = Reflect.get(target, property);
           return typeof value === "function" ? value.bind(target) : value;
         },
       });
       const removed: string[] = [];
+      let failOnce = mode === "remove-fails";
       const media = createReviewMedia(
         { ...f.database, db },
         {
           ...memoryPrivateObjects(),
           remove: async (key) => {
-            const rows = await sql`SELECT id FROM kabiro.review_media WHERE id=${id}`;
-            expect(rows).toHaveLength(0);
+            if (failOnce) {
+              failOnce = false;
+              throw new Error("S3 temporary error");
+            }
             removed.push(key);
           },
         },
       );
-      expect(await media.sweep()).toBe(!race);
+      expect(await media.sweep()).toBe(mode === "clean");
       expect(attempted).toBe(true);
-      expect(removed).toHaveLength(race ? 0 : 1);
+      if (mode === "remove-fails") {
+        expect(removed).toHaveLength(0);
+        expect(await sql`SELECT id FROM kabiro.review_media WHERE id=${id}`).toHaveLength(1);
+        expect(await media.sweep()).toBe(true);
+      }
+      expect(removed).toHaveLength(mode === "race" ? 0 : 1);
       const rows = await sql<
         { id: string }[]
       >`SELECT id FROM kabiro.review_media WHERE ticket_id=${f.changeID}`;
-      expect(rows).toHaveLength(race ? 65 : 64);
-      expect(rows.some((row) => row.id === id)).toBe(race);
+      expect(rows).toHaveLength(mode === "race" ? 65 : 64);
+      expect(rows.some((row) => row.id === id)).toBe(mode === "race");
     }),
   60_000,
 );
@@ -374,15 +396,16 @@ describe("Candidate review, visual review, integration, delivery & verification 
       withOwnedResource(candidateReviewFixture, async (f) => {
         const sql = f.database.client;
         await sql`UPDATE kabiro.ticket SET delivery_approval=jsonb_build_object('commitSha',head_sha,'baseSha',base_sha,'approvedBy',created_by,'approvedAt',now()) WHERE id=${f.changeID}`;
-        let [merges, retired, staging] = [0, 0, 0];
+        let [merges, retired] = [0, 0];
+        const stagingRevisions: Array<string | undefined> = [];
         const controller = createDeliveryController(
           f.database,
           {
             startVerification: async () => null,
             pause: async () => null,
             stop: async () => null,
-            ensureStaging: async () => {
-              staging++;
+            ensureStaging: async (_projectID, _userID, opts) => {
+              stagingRevisions.push(opts?.revision);
               return null;
             },
           },
@@ -422,11 +445,8 @@ describe("Candidate review, visual review, integration, delivery & verification 
             merge_sha: f.commit,
           });
           expect(row?.["delivered_at"]).toBeInstanceOf(Date);
-          expect([merges, retired, staging]).toEqual([
-            evidence === "unmerged-approved" ? 1 : 0,
-            1,
-            1,
-          ]);
+          expect([merges, retired]).toEqual([evidence === "unmerged-approved" ? 1 : 0, 1]);
+          expect(stagingRevisions).toEqual([f.commit]);
         } finally {
           await controller.close();
         }

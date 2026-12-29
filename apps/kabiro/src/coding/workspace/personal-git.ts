@@ -108,7 +108,7 @@ export function createPersonalGit(
     const row = await resolveAuthorizedWorkspaceIn(
       database.db,
       { workspaceID, userID },
-      { write, attempt: "ready", includeBinding },
+      { write, includeBinding },
     );
     if (row.kind !== "personal" && row.kind !== "ticket")
       throw new CommandError("not-found", "Workspace not found");

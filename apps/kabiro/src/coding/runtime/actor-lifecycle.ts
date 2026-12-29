@@ -289,7 +289,7 @@ export function createActorLifecycle(deps: {
   }
   async function stopIn(db: DbExecutor, row: WorkspaceActorRow) {
     if (row.kind === "personal" || row.kind === "ticket") {
-      if (row.ticketID) await requireStoppedAgentInputsIn(db, row.ticketID);
+      if (row.ticketID) await requireStoppedAgentInputsIn(db, row.id);
       if (await readActor(row)) await native.suspend(refOfActor(row));
     } else {
       await native.destroy(refOfActor(row));
@@ -324,6 +324,18 @@ export function createActorLifecycle(deps: {
       if (!row) return null;
       const observed = await observeWorkspaceCompute(row, editor);
       return { ...observed, connected: hub.connected(id) };
+    },
+    async getMany(rows: readonly WorkspaceActorRow[]) {
+      const observed = await observeWorkspaceComputes(rows, editor);
+      return new Map(
+        rows.map((row) => [
+          row.id,
+          {
+            ...(observed.get(row.id) ?? toRuntimeAttempt(row, undefined)),
+            connected: hub.connected(row.id),
+          },
+        ]),
+      );
     },
     lockOwner: <T>(id: string, op: (db: DbExecutor) => Promise<T>) =>
       single(id, () => op(database.db)),
@@ -387,7 +399,7 @@ export function createActorLifecycle(deps: {
     },
     stopIn,
     async suspendIn(db: DbExecutor, row: WorkspaceActorRow) {
-      if (row.ticketID) await requireStoppedAgentInputsIn(db, row.ticketID);
+      if (row.ticketID) await requireStoppedAgentInputsIn(db, row.id);
       const paused = await native.suspend(refOfActor(row));
       hub.revoke(row.id);
       await notifyRuntimeAttemptById(db, row.id);
@@ -397,7 +409,7 @@ export function createActorLifecycle(deps: {
       return single(id, async () => {
         const row = await selectWorkspace(database.db, id);
         if (!row) throw new CommandError("not-found", "Workspace not found.");
-        if (row.ticketID) await requireStoppedAgentInputsIn(database.db, row.ticketID);
+        if (row.ticketID) await requireStoppedAgentInputsIn(database.db, row.id);
         const actor = await native.suspend(refOfActor(row));
         hub.revoke(id);
         await notifyRuntimeAttemptById(database.db, id);
@@ -419,7 +431,7 @@ export function createActorLifecycle(deps: {
         if (row.ticketID) {
           if (activeRuns.hasActiveChange(row.ticketID))
             throw new CommandError("conflict", "Stop Coding before pausing this Workspace.");
-          await requireStoppedAgentInputsIn(database.db, row.ticketID);
+          await requireStoppedAgentInputsIn(database.db, row.id);
         }
         const actor = await readActor(row);
         if (!actor) return false;

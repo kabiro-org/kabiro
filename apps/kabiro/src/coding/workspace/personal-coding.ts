@@ -395,7 +395,7 @@ export function createPersonalCoding(
     const r = await resolveAuthorizedWorkspaceIn(
       db,
       { workspaceID, userID },
-      { kind: "personal", attempt: "latest", notFoundMessage: "Personal workspace not found" },
+      { kind: "personal", notFoundMessage: "Personal workspace not found" },
     );
     const compute =
       hub.connected(r.workspaceID) || !r.attemptReadable
@@ -792,10 +792,9 @@ export function createPersonalCoding(
       wsID: string,
       input: z.output<typeof personalCodingRenameInput>,
     ) {
-      const t = await resolveWs(wsID, userID);
+      const t = await requireReady(wsID, userID, "Workspace must be awake to rename this session.");
       const session = await requireSession(wsID, input.sessionId);
-      if (isReady(t))
-        await nativeSessions.rename(t.attemptID, session.opencodeSessionId, input.title);
+      await nativeSessions.rename(t.attemptID, session.opencodeSessionId, input.title);
       await updateSession(session.id, { offlineTitle: input.title });
       return notifyAndRead(t, session.id);
     },
@@ -804,9 +803,9 @@ export function createPersonalCoding(
       wsID: string,
       input: z.output<typeof personalCodingDeleteInput>,
     ) {
-      const t = await resolveWs(wsID, userID);
+      const t = await requireReady(wsID, userID, "Workspace must be awake to delete this session.");
       const session = await requireSession(wsID, input.sessionId);
-      if (isReady(t, true)) await nativeSessions.remove(t.attemptID, session.opencodeSessionId);
+      await nativeSessions.remove(t.attemptID, session.opencodeSessionId);
       await db.delete(sess).where(eq(sess.id, session.id));
       return notifyAndRead(t);
     },

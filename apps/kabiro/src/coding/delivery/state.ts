@@ -41,7 +41,11 @@ export type ForgeClient = ReturnType<typeof createForgejoClient>;
 export type DeliveryIntegration = Pick<ReturnType<typeof createChangeIntegration>, "reconcile">;
 export type RuntimeController = {
   startVerification(verificationID: string, userID: string): Promise<RuntimeAttempt | null>;
-  ensureStaging?(projectID: string, userID: string): Promise<RuntimeAttempt | null>;
+  ensureStaging?(
+    projectID: string,
+    userID: string,
+    options?: { revision?: string | undefined },
+  ): Promise<RuntimeAttempt | null>;
   pause(attemptID: string): Promise<RuntimeAttempt | null>;
   stop(attemptID: string): Promise<RuntimeAttempt | null>;
 };

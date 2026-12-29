@@ -297,19 +297,22 @@ export function createReviewMedia(
           });
         if (expired.length)
           await runBounded(expired, 8, async (row) => {
-            const [deleted] = await db
-              .delete(RM)
-              .where(
-                and(
-                  eq(RM.id, row.id),
-                  notExists(db.select({ id: RF.id }).from(RF).where(eq(RF.mediaId, RM.id))),
-                ),
-              )
-              .returning({ ticketId: RM.ticketId });
-            if (deleted) {
-              affected.add(deleted.ticketId);
-              await objects.remove(`${prefix}${z.uuid().parse(row.id).toLowerCase()}`);
-            }
+            await db
+              .transaction(async (tx) => {
+                const [deleted] = await tx
+                  .delete(RM)
+                  .where(
+                    and(
+                      eq(RM.id, row.id),
+                      notExists(tx.select({ id: RF.id }).from(RF).where(eq(RF.mediaId, RM.id))),
+                    ),
+                  )
+                  .returning({ ticketId: RM.ticketId });
+                if (!deleted) return;
+                await objects.remove(`${prefix}${z.uuid().parse(row.id).toLowerCase()}`);
+                affected.add(deleted.ticketId);
+              })
+              .catch(() => {});
           });
       } finally {
         for (const ticketId of affected) await notifyChangeById(db, ticketId, { reviewOnly: true });

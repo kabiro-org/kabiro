@@ -82,29 +82,6 @@ const projectAtespaceName = (projectID: string) => `proj-${projectID.replaceAll(
 const freshActorName = (id: string) =>
   `ws-${id.slice(0, 8)}-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 6)}`;
 
-const INVENTORY_COLUMNS = {
-  id: workspace.id,
-  projectId: workspace.projectId,
-  changeId: workspace.ticketId,
-  workspaceId: workspace.id,
-  workspaceKind: expression<
-    "personal" | "ticket" | null
-  >`CASE WHEN ${workspace.kind} IN ('personal', 'ticket') THEN ${workspace.kind} ELSE NULL END`,
-  ownerUserId: workspace.ownerUserId,
-  revision: workspace.revision,
-  runtimeKind: workspace.kind,
-  currentStaging: expression<boolean>`COALESCE(${project.stagingWorkspaceId} = ${workspace.id}, false)`,
-  createdAt: workspace.createdAt,
-  updatedAt: workspace.updatedAt,
-};
-
-const normalizeAttempt = (row: Record<string, unknown>): RuntimeAttempt =>
-  Object.fromEntries(
-    Object.entries(row)
-      .filter(([, v]) => v != null)
-      .map(([k, v]) => [k, v instanceof Date ? v.toISOString() : v]),
-  ) as RuntimeAttempt;
-
 async function loadProject(db: DbExecutor, projectID: string) {
   const [proj] = await db
     .select({
@@ -1016,7 +993,10 @@ export function createRuntimeController(
     get: actors.get,
     async list(projectID: string | undefined, userID: string): Promise<RuntimeAttempt[]> {
       const rows = await database.db
-        .select(INVENTORY_COLUMNS)
+        .select({
+          ...WORKSPACE_COLUMNS,
+          currentStaging: expression<boolean>`COALESCE(${project.stagingWorkspaceId} = ${workspace.id}, false)`,
+        })
         .from(workspace)
         .leftJoin(project, eq(project.id, workspace.projectId))
         .where(
@@ -1049,15 +1029,11 @@ export function createRuntimeController(
           ),
         )
         .orderBy(desc(workspace.createdAt));
-      const result: RuntimeAttempt[] = [];
-      await runBounded(rows, 8, async (row, index) => {
-        result[index] = {
-          ...normalizeAttempt(row),
-          ...(await actors.get(row.id)),
-          currentStaging: row.currentStaging,
-        };
+      const observed = await actors.getMany(rows);
+      return rows.flatMap((row) => {
+        const attempt = observed.get(row.id);
+        return attempt ? [{ ...attempt, currentStaging: row.currentStaging }] : [];
       });
-      return result;
     },
     async processAction(
       workspaceID: string,

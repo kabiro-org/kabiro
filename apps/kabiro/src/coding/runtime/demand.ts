@@ -241,11 +241,7 @@ export function createEnsureWorkspaceReady(
     signal?.throwIfAborted();
     const access =
       options.authorized ??
-      (await resolveAuthorizedWorkspaceIn(
-        database.db,
-        { workspaceID, userID },
-        { write, attempt: "latest" },
-      ));
+      (await resolveAuthorizedWorkspaceIn(database.db, { workspaceID, userID }, { write }));
     if (closing()) throw new CommandError("unavailable", "Kabiro is stopping");
     signal?.throwIfAborted();
 

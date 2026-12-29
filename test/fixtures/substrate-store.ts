@@ -44,7 +44,7 @@ function parseRpcTarget(method: string, req: RpcReq) {
     | undefined;
   const rawScope =
     (kind === "Atespace" ? (ref["name"] ?? meta?.name) : undefined) ??
-    req["atespace"]?.["name"] ??
+    (typeof req["atespace"] === "string" ? req["atespace"] : req["atespace"]?.["name"]) ??
     meta?.atespace ??
     ref["atespace"];
   const space = typeof rawScope === "string" ? rawScope : "default";
@@ -109,6 +109,12 @@ export function createMockSubstrateStore(
       objects.set(key, val);
       if (objectName) opts.onSet?.(k, objectName, val, space);
     };
+    if (method === "ListActors")
+      return {
+        actors: [...objects.entries()]
+          .filter(([entryKey]) => entryKey.startsWith("Actor:"))
+          .map(([, val]) => structuredClone(val)),
+      };
     if (method.startsWith("Get"))
       return structuredClone(objects.get(key) ?? rpcErr("NotFound", "absent"));
     if (method.startsWith("Create")) {

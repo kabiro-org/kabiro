@@ -132,13 +132,7 @@ export function createWorkspaceSourceController(
 
   async function ensure(workspaceID: string, userID: string): Promise<SourceWorkspaceView> {
     assertOpen();
-    return toSourceView(
-      await resolveAuthorizedWorkspaceIn(
-        database.db,
-        { workspaceID, userID },
-        { attempt: "latest" },
-      ),
-    );
+    return toSourceView(await resolveAuthorizedWorkspaceIn(database.db, { workspaceID, userID }));
   }
 
   async function ensureSelection(
@@ -218,7 +212,7 @@ export function createWorkspaceSourceController(
     const current = await resolveAuthorizedWorkspaceIn(
       database.db,
       { workspaceID, userID },
-      { write: mutation, attempt: "latest" },
+      { write: mutation },
     );
     if (current.attemptID && current.attemptReadable && hub.sourceConnected(current.attemptID))
       return { projectID: current.projectID, attemptID: current.attemptID };

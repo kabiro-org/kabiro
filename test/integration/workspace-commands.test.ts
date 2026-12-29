@@ -147,7 +147,24 @@ test.each(["read", "recover"] as const)(
         expect(requests.filter((p) => p === "/api/session/ses_second")).toHaveLength(0);
         expect(requests.filter((p) => p === "/api/event")).toHaveLength(0);
         expect(requests.filter((p) => p === "/api/session/active").length).toBeLessThanOrEqual(2);
-        if (mode === "recover") {
+        if (mode === "read") {
+          hub.connected = () => false;
+          await expect(
+            personal.renameSession(owned.userID, workspaceID, {
+              sessionId: first.id,
+              title: "Offline rename",
+            }),
+          ).rejects.toThrow("Workspace must be awake to rename this session.");
+          await expect(
+            personal.deleteSession(owned.userID, workspaceID, { sessionId: first.id }),
+          ).rejects.toThrow("Workspace must be awake to delete this session.");
+          expect(
+            await database.db
+              .select({ id: workspaceCodingSession.id })
+              .from(workspaceCodingSession)
+              .where(eq(workspaceCodingSession.id, first.id)),
+          ).toHaveLength(1);
+        } else if (mode === "recover") {
           await personal.recover();
           await waiting.promise;
           await eventually(

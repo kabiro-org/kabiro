@@ -36,7 +36,6 @@ export async function resolveAuthorizedWorkspaceIn(
   options: {
     write?: boolean;
     kind?: "personal" | "ticket";
-    attempt?: "latest" | "ready";
     includeBinding?: boolean;
     notFoundMessage?: string;
   } = {},
@@ -76,7 +75,6 @@ export async function resolveAuthorizedWorkspaceIn(
       "Coding agent is working on this Ticket. Stop Coding before editing.",
     );
 
-  const includeAttempt = true;
   const liveActor = row.actorUid !== null;
   return {
     workspaceID: row.workspaceID,
@@ -92,9 +90,9 @@ export async function resolveAuthorizedWorkspaceIn(
     available: row.available,
     authorName: row.authorName,
     authorEmail: row.authorEmail,
-    attemptID: includeAttempt ? row.workspaceID : null,
-    attemptReadable: includeAttempt && liveActor,
-    attemptBinding: includeAttempt ? row.spec : null,
+    attemptID: row.workspaceID,
+    attemptReadable: liveActor,
+    attemptBinding: row.spec ?? null,
   };
 }
 

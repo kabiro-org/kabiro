@@ -349,6 +349,26 @@ test.each(["same", "new", "unspecified"])(
 );
 
 test(
+  "Compute pause/suspend guard blocks on durable ticket admission without in-memory runs, and runtime.list batches compute reads",
+  () =>
+    withRepoSubstrate({ kind: "ticket" }, async ({ f, ca }) => {
+      const store = createMockSubstrateStore(f.config.runtime);
+      const runtime = makeSubstrateRuntime(f, substrateInstallConfig(f, ca), store.call);
+      const started = await runtime.startWorkspace(f.userID, { workspaceID: f.workspaceID });
+      if (!started) throw new Error("Attempt missing");
+      await f.database
+        .client`UPDATE kabiro.ticket SET coding_admission = ${JSON.stringify({ id: uid(), commandId: uid(), kind: "build", userId: f.userID, modelId: "model", skillRevisionIds: [] })}::jsonb WHERE id = ${f.changeID}`;
+      await expect(runtime.pause(started.id)).rejects.toThrow("Confirm the current Coding input");
+      const getCallsBefore = store.methods.filter((m) => m === "GetActor").length;
+      const listed = await runtime.list(f.projectID, f.userID);
+      expect(listed.some((item) => item.id === started.id && item.state === "ready")).toBe(true);
+      expect(store.methods.filter((m) => m === "ListActors")).toHaveLength(1);
+      expect(store.methods.filter((m) => m === "GetActor")).toHaveLength(getCallsBefore);
+    }),
+  60_000,
+);
+
+test(
   "Workspace starts cleanly with default runtime-host image when repository has no .kabiro/system.json",
   () =>
     withRepoSubstrate({ files: { "README.md": "# Bare imported repo\n" } }, async ({ f, ca }) => {
