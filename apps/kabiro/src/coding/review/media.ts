@@ -1,14 +1,4 @@
-import {
-  and,
-  eq,
-  sql as expression,
-  inArray,
-  isNull,
-  lt,
-  notExists,
-  notInArray,
-  or,
-} from "drizzle-orm";
+import { and, eq, sql as expression, inArray, lt, notExists, notInArray, or } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
@@ -68,68 +58,62 @@ export function createReviewMedia(
     return intent;
   }
 
-  async function stage(id: string, data: Uint8Array) {
-    const intent = await requireStageIntent(id, data.byteLength);
-    if (intent.state !== "complete")
-      await objects.put(await key(id), data, mediaTypeFor(intent.kind));
-    return { id, bytes: data.byteLength };
-  }
-
-  async function stageStream(
-    id: string,
-    body: ReadableStream<Uint8Array>,
-    bytes: number,
-    signal?: AbortSignal,
-  ) {
-    try {
-      const intent = await requireStageIntent(id, bytes);
-      if (intent.state === "complete") {
-        await body.cancel().catch(() => {});
-        return { id, bytes };
-      }
-      const [targetKey, mediaType] = [await key(id), mediaTypeFor(intent.kind)];
-      if (objects.putStream)
-        await objects.putStream(targetKey, body, {
-          mediaType,
-          contentLength: bytes,
-          ...(signal ? { signal } : {}),
-        });
-      else
-        await objects.put(
-          targetKey,
-          new Uint8Array(await new Response(body).arrayBuffer()),
-          mediaType,
-        );
-      return { id, bytes };
-    } catch (cause) {
-      await body.cancel().catch(() => {});
-      throw cause;
-    }
-  }
-
-  async function complete(
-    proof: { id: string; bytes: number },
-    durationMs: number | undefined,
-    tx: DbExecutor,
-    note?: "Unchanged frames shortened.",
-  ) {
-    const [done] = await tx
-      .update(RM)
-      .set({
-        state: "complete",
-        byteLength: proof.bytes,
-        durationMs: durationMs ?? null,
-        reason: note ?? null,
-      })
-      .where(and(eq(RM.id, proof.id), inArray(RM.state, ["intended", "recording"])))
-      .returning({ ticketId: RM.ticketId });
-    if (done) await notifyChangeById(tx, done.ticketId, { reviewOnly: true });
-  }
-
   return {
-    stage,
-    stageStream,
-    complete,
+    async stage(id: string, data: Uint8Array) {
+      const intent = await requireStageIntent(id, data.byteLength);
+      if (intent.state !== "complete")
+        await objects.put(await key(id), data, mediaTypeFor(intent.kind));
+      return { id, bytes: data.byteLength };
+    },
+    async stageStream(
+      id: string,
+      body: ReadableStream<Uint8Array>,
+      bytes: number,
+      signal?: AbortSignal,
+    ) {
+      try {
+        const intent = await requireStageIntent(id, bytes);
+        if (intent.state === "complete") {
+          await body.cancel().catch(() => {});
+          return { id, bytes };
+        }
+        const [targetKey, mediaType] = [await key(id), mediaTypeFor(intent.kind)];
+        if (objects.putStream)
+          await objects.putStream(targetKey, body, {
+            mediaType,
+            contentLength: bytes,
+            ...(signal ? { signal } : {}),
+          });
+        else
+          await objects.put(
+            targetKey,
+            new Uint8Array(await new Response(body).arrayBuffer()),
+            mediaType,
+          );
+        return { id, bytes };
+      } catch (cause) {
+        await body.cancel().catch(() => {});
+        throw cause;
+      }
+    },
+    async complete(
+      proof: { id: string; bytes: number },
+      durationMs: number | undefined,
+      tx: DbExecutor,
+      note?: "Unchanged frames shortened.",
+    ) {
+      const [done] = await tx
+        .update(RM)
+        .set({
+          state: "complete",
+          byteLength: proof.bytes,
+          durationMs: durationMs ?? null,
+          reason: note ?? null,
+        })
+        .where(and(eq(RM.id, proof.id), inArray(RM.state, ["intended", "recording"])))
+        .returning({ ticketId: RM.ticketId });
+      if (done) await notifyChangeById(tx, done.ticketId, { reviewOnly: true });
+    },
     async still(
       ticketID: string,
       userID: string,
@@ -155,7 +139,7 @@ export function createReviewMedia(
             eq(RM.id, input.recordingId),
             eq(RM.ticketId, ticketID),
             eq(RM.kind, "recording"),
-            inArray(RM.state, ["complete", "deleted"]),
+            eq(RM.state, "complete"),
           ),
         )
         .limit(1);
@@ -250,33 +234,29 @@ export function createReviewMedia(
             .filter((id): id is string => Boolean(id)),
         ),
       ];
-      const [expiredRec, expiredStill, interrupted] = await Promise.all([
+      const [expired, interrupted] = await Promise.all([
         db
-          .update(RM)
-          .set({ state: "deleted" })
+          .select({ id: RM.id, ticketId: RM.ticketId })
+          .from(RM)
           .where(
-            and(
-              eq(RM.kind, "recording"),
-              eq(RM.state, "complete"),
-              or(
-                expression`EXISTS (SELECT 1 FROM kabiro.review_media n WHERE n.ticket_id=${RM.ticketId} AND n.kind='recording' AND n.state='complete' AND (n.created_at, n.id) > (${RM.createdAt}, ${RM.id}))`,
-                expression`EXISTS (SELECT 1 FROM ${T} t WHERE t.id=${RM.ticketId} AND (t.delivery_state='delivered' OR t.state='cancelled') AND COALESCE(t.delivered_at, t.updated_at) < now() - interval '30 days')`,
+            or(
+              and(
+                eq(RM.kind, "recording"),
+                eq(RM.state, "complete"),
+                or(
+                  expression`EXISTS (SELECT 1 FROM kabiro.review_media n WHERE n.ticket_id=${RM.ticketId} AND n.kind='recording' AND n.state='complete' AND (n.created_at, n.id) > (${RM.createdAt}, ${RM.id}))`,
+                  expression`EXISTS (SELECT 1 FROM ${T} t WHERE t.id=${RM.ticketId} AND (t.delivery_state='delivered' OR t.state='cancelled') AND COALESCE(t.delivered_at, t.updated_at) < now() - interval '30 days')`,
+                ),
+              ),
+              and(
+                eq(RM.kind, "still"),
+                inArray(RM.state, ["intended", "complete"]),
+                lt(RM.createdAt, expression`now() - interval '1 day'`),
+                notExists(db.select({ id: RF.id }).from(RF).where(eq(RF.mediaId, RM.id))),
               ),
             ),
           )
-          .returning({ ticketId: RM.ticketId }),
-        db
-          .update(RM)
-          .set({ state: "deleted" })
-          .where(
-            and(
-              eq(RM.kind, "still"),
-              inArray(RM.state, ["intended", "complete"]),
-              lt(RM.createdAt, expression`now() - interval '1 day'`),
-              notExists(db.select({ id: RF.id }).from(RF).where(eq(RF.mediaId, RM.id))),
-            ),
-          )
-          .returning({ ticketId: RM.ticketId }),
+          .limit(64),
         db
           .update(RM)
           .set({
@@ -290,41 +270,32 @@ export function createReviewMedia(
               ...(activeIDs.length > 0 ? [notInArray(RM.ticketId, activeIDs)] : []),
             ),
           )
-          .returning({ ticketId: RM.ticketId }),
+          .returning({ id: RM.id, ticketId: RM.ticketId }),
       ]);
-      const affected = new Set(
-        [...expiredRec, ...expiredStill, ...interrupted].map((r) => r.ticketId),
-      );
+      const affected = new Set<string>(interrupted.map((r) => r.ticketId));
+      const prefix = expired.length || interrupted.length ? await storagePrefix() : "";
+      if (interrupted.length)
+        await runBounded(interrupted, 8, (r) =>
+          objects.remove(`${prefix}${z.uuid().parse(r.id).toLowerCase()}`).catch(() => {}),
+        );
+      for (const row of expired) {
+        await db.transaction(async (tx) => {
+          const [claimed] = await tx
+            .delete(RM)
+            .where(
+              and(
+                eq(RM.id, row.id),
+                notExists(tx.select({ id: RF.id }).from(RF).where(eq(RF.mediaId, RM.id))),
+              ),
+            )
+            .returning({ ticketId: RM.ticketId });
+          if (!claimed) return;
+          await objects.remove(`${prefix}${z.uuid().parse(row.id).toLowerCase()}`);
+          affected.add(claimed.ticketId);
+        });
+      }
       for (const ticketId of affected) await notifyChangeById(db, ticketId, { reviewOnly: true });
-      const deleted = await db
-        .select({ id: RM.id })
-        .from(RM)
-        .where(and(inArray(RM.state, ["deleted", "unavailable"]), isNull(RM.objectDeletedAt)))
-        .limit(64);
-      if (!deleted.length) return affected.size > 0;
-      const [prefix, purged] = [await storagePrefix(), [] as string[]];
-      let purgeError: unknown;
-      await runBounded(deleted, 8, async (item) => {
-        try {
-          await objects.remove(`${prefix}${z.uuid().parse(item.id).toLowerCase()}`);
-          purged.push(item.id);
-        } catch (cause) {
-          purgeError ??= cause;
-        }
-      });
-      if (purged.length)
-        await db
-          .update(RM)
-          .set({ objectDeletedAt: expression`now()` })
-          .where(
-            and(
-              inArray(RM.id, purged),
-              inArray(RM.state, ["deleted", "unavailable"]),
-              isNull(RM.objectDeletedAt),
-            ),
-          );
-      if (purgeError !== undefined) throw purgeError;
-      return purged.length > 0 || affected.size > 0;
+      return affected.size > 0;
     },
   };
 }

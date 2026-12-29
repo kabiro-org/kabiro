@@ -210,7 +210,7 @@ export type VisualReview = {
   recordingCurrent?: boolean | undefined;
   recording: {
     id: string;
-    state: "intended" | "recording" | "complete" | "unavailable" | "deleted";
+    state: "intended" | "recording" | "complete" | "unavailable";
     format?: "video" | undefined;
     commitSha: string;
     durationMs: number | null;

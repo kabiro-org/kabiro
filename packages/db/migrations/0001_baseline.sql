@@ -324,7 +324,6 @@ CREATE TABLE "kabiro"."review_media" (
 	"duration_ms" integer,
 	"reason" text,
 	"created_at" timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
-	"object_deleted_at" timestamp with time zone,
 	CONSTRAINT "review_media_browser_session_id_kind_key" UNIQUE("browser_session_id","kind")
 );
 
@@ -507,7 +506,7 @@ CREATE UNIQUE INDEX "project_release_one_active" ON "kabiro"."project_release" (
 CREATE INDEX "project_release_project_published_idx" ON "kabiro"."project_release" ("project_id","published_at","id");
 CREATE INDEX "review_feedback_ticket_idx" ON "kabiro"."review_feedback" ("ticket_id","created_at");
 CREATE INDEX "review_media_retention" ON "kabiro"."review_media" ("ticket_id","kind","state");
-CREATE INDEX "review_media_sweep_idx" ON "kabiro"."review_media" ("state","kind","created_at") WHERE "object_deleted_at" IS NULL;
+CREATE INDEX "review_media_sweep_idx" ON "kabiro"."review_media" ("kind","state","created_at");
 CREATE INDEX "ticket_epic_idx" ON "kabiro"."ticket" ("project_id","epic_id");
 CREATE INDEX "ticket_source_ticket_idx" ON "kabiro"."ticket" ("source_ticket_id") WHERE "source_ticket_id" IS NOT NULL;
 CREATE INDEX "ticket_project_updated_idx" ON "kabiro"."ticket" ("project_id","updated_at","id");

@@ -42,7 +42,6 @@ export function createObjectURL(source: () => Blob | undefined): () => string {
 
 export function resolveRecordingNotice(r: VisualReview["recording"] | undefined) {
   if (!r || r.state === "complete") return undefined;
-  if (r.state === "deleted") return t("workspace.recordingEmptyDeleted");
   if (r.state === "recording" || r.state === "intended")
     return t("workspace.recordingEmptyCapturing");
   if (r.state === "unavailable") return t("workspace.recordingEmptyUnavailable");
@@ -95,9 +94,7 @@ export function resolveReviewStagePresentation({
     scenarios.some((s) => s.status === null)
   )
     return "live-progress";
-  return (!r || r.state === "unavailable" || r.state === "deleted") && hasLivePreview
-    ? "preview"
-    : "collapsed";
+  return (!r || r.state === "unavailable") && hasLivePreview ? "preview" : "collapsed";
 }
 export const defaultReviewStageTab = (
   presentation: ReviewStagePresentation,
