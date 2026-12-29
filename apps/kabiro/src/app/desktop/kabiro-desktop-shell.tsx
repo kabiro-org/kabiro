@@ -128,7 +128,7 @@ export function KabiroDesktopShell(props: {
       const scope = s.conversationScopeKey();
       const busy =
         s.presentation.conversationMode() === "build"
-          ? s.presentation.agentTurnBusy()
+          ? s.presentation.agentTurnBusy(s.presentation.threadChange()?.id ?? s.assistantTicketID())
           : s.assistantPending();
       return [
         scope,

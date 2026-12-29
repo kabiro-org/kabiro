@@ -1,4 +1,16 @@
-import { type ComponentProps, createMemo, createSignal, For, omit, Show, untrack } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import {
+  type Accessor,
+  type ComponentProps,
+  createMemo,
+  createSignal,
+  For,
+  Match,
+  omit,
+  Show,
+  Switch,
+  untrack,
+} from "solid-js";
 import {
   type ConversationEntry,
   type InterviewQuestion,
@@ -7,9 +19,13 @@ import {
 import { requirementContentInput } from "#domain/requirement";
 import { asRecord } from "#domain/schema-primitives";
 import { AgentBlockers } from "../../agents/agent/configuration";
+import type { AgentMessage } from "../../agents/agent/contracts";
 import {
+  ChangeAgentActivityGroup,
+  ChangeAgentMessage,
   ConversationEntryCard,
   conversationQuestion,
+  KabiroActionGroup,
 } from "../../agents/conversations/conversation-components";
 import { ChatMessageBubble } from "../../agents/conversations/conversation-message-parts";
 import { formatRequirementMarkdown } from "../../planning/tickets/ticket-workspace-draft";
@@ -18,7 +34,7 @@ import { t } from "../i18n/client";
 import { NotificationBadge } from "../ui/feedback";
 import { Icon } from "../ui/icon";
 import { HEADER_TRIGGER_CHEVRON_CLASS } from "../ui/menu";
-import { interviewReplyLabel } from "./assistant-presentation";
+import { interviewReplyLabel, projectConversationTimeline } from "./assistant-presentation";
 import { ChatScrollViewport, ChatWorkingBubble, setTextareaValue } from "./chat-primitives";
 import {
   buildComposerContextEntries,
@@ -34,7 +50,11 @@ import {
   extractInterviewFormAnswer,
   type StandaloneConversationTarget,
 } from "./conversation-commands";
-import { indexInterviewAnswers, useDraftText } from "./conversation-state";
+import {
+  type createConversationState,
+  indexInterviewAnswers,
+  useDraftText,
+} from "./conversation-state";
 import {
   activeOrchestratorConversationId,
   type DesktopShellContextValue,
@@ -168,7 +188,7 @@ export async function dispatchQueuedMessage(
       : (entry.targetTicketId ?? undefined),
   );
   if (entry.isBuild) {
-    if (stopCurrent) await shell.commands.coding.stopAgent();
+    if (stopCurrent && target.ticketID) await shell.commands.coding.stopAgent(target.ticketID);
     return void (await shell.commands.coding.sendBuildText(target, entry.text, undefined, {
       preserveComposer: true,
     }));
@@ -290,7 +310,7 @@ export function useCompanionSurface(options: {
       return void s.commands.coding.startAgent(rawText || undefined);
     }
     if (!rawText) return;
-    if (s.presentation.agentTurnBusy()) {
+    if (s.presentation.agentTurnBusy(s.presentation.threadChange()?.id)) {
       if (
         s.composerQueue.enqueue(queueScope(), {
           text: rawText,
@@ -355,10 +375,6 @@ export function useCompanionSurface(options: {
     queueScope,
     runningBuilds: createMemo(() => selectRunningBuilds(s)),
     mentionItems: createMemo(() => buildProjectMentionCatalog(s)),
-    voiceContextHint: () =>
-      s.board.selectedProject()?.name
-        ? t("voice.contextHintProject", { project: s.board.selectedProject()?.name ?? "" })
-        : t("voice.contextHintDefault"),
     activeReply(enabled: boolean): InterviewReplyTarget | undefined {
       if (!enabled || !s.presentation.pendingInterview()) return undefined;
       const entry = s.presentation.currentInterviewQuestion();
@@ -581,7 +597,6 @@ export function CompanionComposer(
     | "mentionItems"
     | "skillPicker"
     | "topBanner"
-    | "voiceContextHint"
     | "onTextareaRef"
   > & { controller: ReturnType<typeof useCompanionSurface>; isBuild?: boolean | undefined },
 ) {
@@ -628,7 +643,6 @@ export function CompanionComposer(
           }
         />
       }
-      voiceContextHint={p.controller.voiceContextHint()}
       onTextareaRef={p.controller.setTextareaEl}
     />
   );
@@ -669,6 +683,164 @@ export const CompanionSwitcherTrigger = (p: {
   </>
 );
 
+function projectConversationTranscript(
+  entries: ConversationEntry[],
+  messages: AgentMessage[] = [],
+) {
+  const items = projectConversationTimeline(entries, messages);
+  type BaseItem = (typeof items)[number];
+  type RenderItem =
+    | (BaseItem & { grouped: boolean })
+    | { kind: "action-group"; id: string; entries: ConversationEntry[] };
+  const isActionEntry = (it: BaseItem): boolean =>
+    it.kind === "conversation" &&
+    it.entry.actor === "system" &&
+    Boolean(it.entry.payload["kabiroAction"]);
+  const out: RenderItem[] = [];
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i] as BaseItem;
+    if (item.kind === "conversation" && isActionEntry(item)) {
+      const entries = [item.entry];
+      while (i + 1 < items.length) {
+        const next = items[i + 1] as BaseItem;
+        if (next.kind !== "conversation" || !isActionEntry(next)) break;
+        entries.push(next.entry);
+        i++;
+      }
+      out.push({ kind: "action-group", id: `actions:${item.id}`, entries });
+      continue;
+    }
+    const prev = items[i - 1];
+    out.push({
+      ...item,
+      grouped:
+        item.kind === "conversation" &&
+        prev?.kind === "conversation" &&
+        !isActionEntry(prev) &&
+        prev.entry.actor === item.entry.actor &&
+        prev.entry.kind !== "question" &&
+        item.entry.kind !== "question",
+    });
+  }
+  return out;
+}
+
+export function ConversationTranscript(p: {
+  entries: ConversationEntry[];
+  messages?: AgentMessage[] | undefined;
+  state: ReturnType<typeof createConversationState>;
+  stopped?: boolean | undefined;
+  onNavigate?: ((message: AgentMessage, kind: "file" | "diff") => void) | undefined;
+  onCitation: NonNullable<Parameters<typeof KabiroActionGroup>[0]["onCitation"]>;
+  renderEntry: (entry: Accessor<ConversationEntry>, grouped: Accessor<boolean>) => JSX.Element;
+  onRetry: (text: string) => void;
+}) {
+  const rows = createMemo(() => projectConversationTranscript(p.entries, p.messages));
+  return (
+    <>
+      <For each={rows()} keyed={(row) => row.id}>
+        {(row) => (
+          <Switch>
+            <Match when={row().kind === "action-group" ? row() : undefined}>
+              {(group) => (
+                <KabiroActionGroup
+                  entries={
+                    (group() as Extract<ReturnType<typeof row>, { kind: "action-group" }>).entries
+                  }
+                  onCitation={p.onCitation}
+                />
+              )}
+            </Match>
+            <Match when={row().kind === "activity-group"}>
+              <ChangeAgentActivityGroup
+                messages={
+                  (row() as Extract<ReturnType<typeof row>, { kind: "activity-group" }>).messages
+                }
+                stopped={Boolean(p.stopped)}
+                onNavigate={p.onNavigate}
+              />
+            </Match>
+            <Match when={row().kind === "change-agent"}>
+              <ChangeAgentMessage
+                message={
+                  (row() as Extract<ReturnType<typeof row>, { kind: "change-agent" }>).message
+                }
+                stopped={Boolean(p.stopped)}
+                onNavigate={p.onNavigate}
+              />
+            </Match>
+            <Match when={row().kind === "conversation"}>
+              {() =>
+                p.renderEntry(
+                  () => (row() as Extract<ReturnType<typeof row>, { kind: "conversation" }>).entry,
+                  () =>
+                    (row() as Extract<ReturnType<typeof row>, { kind: "conversation" }>).grouped,
+                )
+              }
+            </Match>
+          </Switch>
+        )}
+      </For>
+      <For each={p.state.provisionalUserMessages()} keyed={(msg) => msg.commandId}>
+        {(msg) => (
+          <ChatMessageBubble
+            sender="user"
+            text={msg().text}
+            showCopy={false}
+            articleClass={`first:mt-0 ${msg().state === "failed" ? "opacity-100" : "opacity-85"}`}
+            surfaceClass={msg().state === "failed" ? "border-line-danger" : undefined}
+            provisionalState={msg().state}
+            ariaLabel={t("desktop.provisionalMessageAria")}
+            ariaBusy={msg().state === "sending" ? "true" : undefined}
+            footer={
+              <div
+                class={[
+                  "mt-1 flex items-center justify-end gap-2 font-sans text-xs font-medium leading-[1.2] select-none",
+                  msg().state === "failed" ? "text-danger" : "text-ink-faint",
+                ]}
+                role="status"
+              >
+                <span>
+                  {t(
+                    msg().state === "failed"
+                      ? "desktop.messageSendFailed"
+                      : "desktop.messageSending",
+                  )}
+                </span>
+                {msg().state === "failed" && (
+                  <button
+                    type="button"
+                    class="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-river-deep hover:underline"
+                    onClick={() => {
+                      const text = msg().text;
+                      p.state.clearProvisionalUserMessage(p.state.scopeKey(), msg().commandId);
+                      p.onRetry(text);
+                    }}
+                  >
+                    {t("common.retry")}
+                  </button>
+                )}
+              </div>
+            }
+          />
+        )}
+      </For>
+      <Show when={p.state.provisional()}>
+        {(prov) => (
+          <ChatMessageBubble
+            sender="assistant"
+            text={prov().text}
+            streaming
+            showCopy={false}
+            ariaLabel={t("desktop.assistantStreamingAria")}
+            ariaBusy="true"
+          />
+        )}
+      </Show>
+    </>
+  );
+}
+
 export function StandaloneConversationPane(p: {
   projectID: string;
   target: StandaloneConversationTarget;
@@ -700,10 +872,17 @@ export function StandaloneConversationPane(p: {
   return (
     <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
       <ChatScrollViewport resetKey={conv.scopeKey()} ariaLive="polite">
-        <For each={entries()} keyed={(e) => e.id}>
-          {(entry) => (
+        <ConversationTranscript
+          entries={entries()}
+          state={conv.convState}
+          onRetry={(text) => void conv.send(text)}
+          onCitation={(c) => {
+            if (c.source === "ticket") p.onOpenTicket(c.id);
+          }}
+          renderEntry={(entry, grouped) => (
             <ConversationEntryCard
               entry={entry()}
+              grouped={grouped()}
               answered={answers().has(entry().id)}
               answerSummary={answers().get(entry().id)?.summary}
               selectedOptionIds={answers().get(entry().id)?.selectedOptionIds}
@@ -726,15 +905,7 @@ export function StandaloneConversationPane(p: {
               onCitation={(c) => c.source === "ticket" && p.onOpenTicket(c.id)}
             />
           )}
-        </For>
-        <For each={conv.convState.provisionalUserMessages()} keyed={(m) => m.commandId}>
-          {(m) => <ChatMessageBubble sender="user" text={m().text} showCopy={false} />}
-        </For>
-        <Show when={conv.convState.provisional()}>
-          {(prov) => (
-            <ChatMessageBubble sender="assistant" text={prov().text} streaming showCopy={false} />
-          )}
-        </Show>
+        />
         <Show when={conv.busy() && !conv.convState.provisional()}>
           <ChatWorkingBubble label={t("desktop.progressPreparing")} />
         </Show>

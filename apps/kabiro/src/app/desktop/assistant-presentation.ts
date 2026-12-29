@@ -1,9 +1,11 @@
 import { createMemo } from "solid-js";
+import type { ConversationEntry } from "#domain/conversation";
 import {
   type ConversationMode,
   clarificationAction,
   unansweredClarification,
 } from "#domain/conversation";
+import type { AgentMessage } from "../../agents/agent/contracts";
 import {
   conversationTimeline,
   groupConversationActivities,
@@ -21,6 +23,11 @@ export const interviewReplyLabel = (ticketID: string | undefined) =>
   ticketID
     ? t("desktop.replyingToTicketQuestion", { ref: ticketReference(ticketID) })
     : t("desktop.replyingToQuestion");
+
+export const projectConversationTimeline = (
+  entries: ConversationEntry[],
+  messages: AgentMessage[] = [],
+) => groupConversationActivities(conversationTimeline(entries, messages));
 
 export function createAssistantPresentation(deps: {
   core: DesktopCore;
@@ -104,21 +111,22 @@ export function createAssistantPresentation(deps: {
       question: Boolean(currentInterviewQuestion()) && !c.assistantPending(),
       working: c.assistantPending(),
     }),
-    agentTurnBusy: () =>
-      ["starting", "working"].includes(agentState.agent().state) ||
-      isActiveTurnState(agentState.agent().turn?.state),
+    agentTurnBusy: (changeID: string | undefined) =>
+      Boolean(
+        changeID &&
+          (["starting", "working"].includes(agentState.agent(changeID).state) ||
+            isActiveTurnState(agentState.agent(changeID).turn?.state)),
+      ),
     agentViewLoaded: () => {
       const id = threadChange()?.id ?? selectedChange()?.id;
-      return Boolean(id && agentState.observedAgentChangeID() === id);
+      return Boolean(id && agentState.agentViewLoaded(id));
     },
     visibleConversation: createMemo(() =>
-      groupConversationActivities(
-        conversationTimeline(
-          conversation()?.entries ?? [],
-          c.assistantTicketID() && threadChange() && conversationMode() === "build"
-            ? [...agentState.agent().messages, ...(agentState.agent().admittedMessages ?? [])]
-            : [],
-        ),
+      projectConversationTimeline(
+        conversation()?.entries ?? [],
+        c.assistantTicketID() && threadChange() && conversationMode() === "build"
+          ? [...agentState.agent().messages, ...(agentState.agent().admittedMessages ?? [])]
+          : [],
       ),
     ),
     answeredQuestionIDs: interviewAnswers,

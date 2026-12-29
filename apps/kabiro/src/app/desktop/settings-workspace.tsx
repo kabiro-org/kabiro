@@ -172,7 +172,14 @@ export function SettingsWorkspace(p: {
       case "limits":
         return (
           <Show when={project() || sysMgr()}>
-            <PANELS.limits active project={project()} systemManager={sysMgr()} canDevelop={dev()} />
+            <PANELS.limits
+              active
+              project={project()}
+              systemManager={sysMgr()}
+              canDevelop={dev()}
+              scope={selection().scope}
+              onScopeChange={(scope) => selectCategory(scope, "limits")}
+            />
           </Show>
         );
       case "environment":

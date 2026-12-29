@@ -1,12 +1,9 @@
-import { createMemo, createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
+import { createSignal, onSettled, Show } from "solid-js";
+import type { AgentMessage } from "../../agents/agent/contracts";
 import {
-  ChangeAgentActivityGroup,
-  ChangeAgentMessage,
   ConversationEntryCard,
   conversationQuestion,
-  KabiroActionGroup,
 } from "../../agents/conversations/conversation-components";
-import { ChatMessageBubble } from "../../agents/conversations/conversation-message-parts";
 import { repositoryBrowserURL, repositoryLink } from "../../planning/knowledge/source-link";
 import { t } from "../i18n/client";
 import { Button } from "../ui/button";
@@ -18,7 +15,7 @@ import {
   ChatWorkingBubble,
   changeStatusLabel,
 } from "./chat-primitives";
-import { openProposalEntry, proposalTicketID } from "./companion-shared";
+import { ConversationTranscript, openProposalEntry, proposalTicketID } from "./companion-shared";
 import { conversationCommandTarget } from "./conversation-commands";
 import {
   type DesktopShellContextValue,
@@ -82,57 +79,11 @@ export function AssistantThread(p: {
   const isBuild = () => s.presentation.conversationMode() === "build";
   const navigateActivity = () =>
     s.permissions.canDevelopProject()
-      ? (
-          message: Parameters<typeof s.commands.runtime.openChatActivity>[0],
-          kind: "file" | "diff",
-        ) => void s.commands.runtime.openChatActivity(message, kind)
-      : undefined;
-
-  const threadItems = createMemo(() => {
-    const items = s.presentation.visibleConversation();
-    type BaseItem = (typeof items)[number];
-    type RenderItem =
-      | { kind: "base"; id: string; item: BaseItem; grouped: boolean }
-      | {
-          kind: "action-group";
-          id: string;
-          entries: Extract<BaseItem, { kind: "conversation" }>["entry"][];
-        };
-    const isActionEntry = (it: BaseItem): boolean =>
-      it.kind === "conversation" &&
-      it.entry.actor === "system" &&
-      Boolean(it.entry.payload["kabiroAction"]);
-
-    const out: RenderItem[] = [];
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i] as BaseItem;
-      if (item.kind === "conversation" && isActionEntry(item)) {
-        const entries = [item.entry];
-        while (i + 1 < items.length) {
-          const next = items[i + 1] as BaseItem;
-          if (next.kind !== "conversation" || !isActionEntry(next)) break;
-          entries.push(next.entry);
-          i++;
+      ? (message: AgentMessage, kind: "file" | "diff") => {
+          const id = s.presentation.threadChange()?.id;
+          if (id) void s.commands.runtime.openChatActivity(id, message, kind);
         }
-        out.push({ kind: "action-group", id: `actions:${item.id}`, entries });
-        continue;
-      }
-      const prev = items[i - 1];
-      out.push({
-        kind: "base",
-        id: item.id,
-        item,
-        grouped:
-          item.kind === "conversation" &&
-          prev?.kind === "conversation" &&
-          !isActionEntry(prev) &&
-          prev.entry.actor === item.entry.actor &&
-          prev.entry.kind !== "question" &&
-          item.entry.kind !== "question",
-      });
-    }
-    return out;
-  });
+      : undefined;
 
   const [scrollPulse, setScrollPulse] = createSignal(0);
   const bumpScroll = () => setScrollPulse((n) => n + 1);
@@ -242,183 +193,66 @@ export function AssistantThread(p: {
         ariaLive="polite"
         class="scroll-auto"
       >
-        <For each={threadItems()} keyed={(e) => e.id}>
-          {(row) => (
-            <Switch>
-              <Match when={row().kind === "action-group" ? row() : undefined}>
-                {(grp) => (
-                  <KabiroActionGroup
-                    entries={
-                      (grp() as Extract<ReturnType<typeof row>, { kind: "action-group" }>).entries
-                    }
-                    onCitation={(c) => openCitation(s, c)}
-                  />
-                )}
-              </Match>
-              <Match when={row().kind === "base" ? row() : undefined}>
-                {(baseRow) => {
-                  const item = () =>
-                    (baseRow() as Extract<ReturnType<typeof row>, { kind: "base" }>).item;
-                  const grouped = () =>
-                    (baseRow() as Extract<ReturnType<typeof row>, { kind: "base" }>).grouped;
-                  return (
-                    <Switch>
-                      <Match when={item().kind === "activity-group" ? item() : undefined}>
-                        {(cur) => (
-                          <ChangeAgentActivityGroup
-                            messages={
-                              (
-                                cur() as Extract<
-                                  ReturnType<typeof item>,
-                                  { kind: "activity-group" }
-                                >
-                              ).messages
-                            }
-                            stopped={buildAgentActivityStopped(s.agentState.agent())}
-                            onNavigate={navigateActivity()}
-                          />
-                        )}
-                      </Match>
-                      <Match when={item().kind === "change-agent"}>
-                        <ChangeAgentMessage
-                          message={
-                            (item() as Extract<ReturnType<typeof item>, { kind: "change-agent" }>)
-                              .message
-                          }
-                          stopped={buildAgentActivityStopped(s.agentState.agent())}
-                          onNavigate={navigateActivity()}
-                        />
-                      </Match>
-                      <Match when={item().kind === "conversation"}>
-                        {(() => {
-                          const entry = () =>
-                            (item() as Extract<ReturnType<typeof item>, { kind: "conversation" }>)
-                              .entry;
-                          return (
-                            <ConversationEntryCard
-                              entry={entry()}
-                              grouped={grouped()}
-                              answered={
-                                s.presentation.answeredQuestionIDs().has(entry().id) ||
-                                Boolean(s.presentation.answerSummary(entry().id))
-                              }
-                              answerSummary={s.presentation.answerSummary(entry().id)}
-                              selectedOptionIds={s.presentation.selectedOptionIds(entry().id)}
-                              requirementCurrent={Boolean(s.detail()?.requirement)}
-                              requirementApproved={Boolean(
-                                s.detail()?.ticket.requirementApprovedAt,
-                              )}
-                              requirementVisible={
-                                s.windowState.desktopSpace() === "ticket" &&
-                                Boolean(s.assistantTicketID())
-                              }
-                              pending={s.assistantPending()}
-                              answerStorageKey={`interview-answer:${s.bootstrap.session.user.id}:${entry().id}`}
-                              draftMultiSelected={p.multiSelection?.[entry().id]}
-                              onDraftMultiChange={
-                                p.onMultiSelectionChange
-                                  ? (ids) => p.onMultiSelectionChange?.(entry().id, ids)
-                                  : undefined
-                              }
-                              canAnswer={
-                                s.presentation.pendingInterview() &&
-                                s.presentation.currentInterviewQuestion()?.id === entry().id
-                              }
-                              onResume={() => {
-                                s.windowState.setAgentOpen(true);
-                                s.requestComposer({ focus: true });
-                              }}
-                              onAnswer={(e, q) =>
-                                void s.commands.conversation.answerInterview(e, entry().id, q)
-                              }
-                              onQuickAnswer={(q, a) => {
-                                bumpScroll();
-                                void s.commands.conversation.submitInterviewAnswer(
-                                  entry().id,
-                                  q,
-                                  a,
-                                );
-                              }}
-                              createdTicketId={proposalTicketID(
-                                entry(),
-                                s.board.ticketIndex().byID,
-                              )}
-                              onReviewRequirements={() => openProposalEntry(s, entry())}
-                              onCitation={(c) => openCitation(s, c)}
-                            />
-                          );
-                        })()}
-                      </Match>
-                    </Switch>
-                  );
-                }}
-              </Match>
-            </Switch>
-          )}
-        </For>
-        <For each={s.conversationState.provisionalUserMessages()} keyed={(m) => m.commandId}>
-          {(msg) => (
-            <ChatMessageBubble
-              sender="user"
-              text={msg().text}
-              showCopy={false}
-              articleClass={`first:mt-0 ${msg().state === "failed" ? "opacity-100" : "opacity-85"}`}
-              surfaceClass={msg().state === "failed" ? "border-line-danger" : undefined}
-              provisionalState={msg().state}
-              ariaLabel={t("desktop.provisionalMessageAria")}
-              ariaBusy={msg().state === "sending" ? "true" : undefined}
-              footer={
-                <div
-                  class={[
-                    "mt-1 flex items-center justify-end gap-2 font-sans text-xs font-medium leading-[1.2] select-none",
-                    msg().state === "failed" ? "text-danger" : "text-ink-faint",
-                  ]}
-                  role="status"
-                >
-                  <span>
-                    {t(
-                      msg().state === "failed"
-                        ? "desktop.messageSendFailed"
-                        : "desktop.messageSending",
-                    )}
-                  </span>
-                  {msg().state === "failed" && (
-                    <button
-                      type="button"
-                      class="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-river-deep hover:underline"
-                      onClick={() => {
-                        const text = msg().text;
-                        s.conversationState.clearProvisionalUserMessage(
-                          s.conversationScopeKey(),
-                          msg().commandId,
-                        );
-                        bumpScroll();
-                        const target = conversationCommandTarget(s, s.assistantTicketID());
-                        void (isBuild()
-                          ? s.commands.coding.sendBuildText(target, text)
-                          : s.commands.conversation.sendProjectMessage(target, text));
-                      }}
-                    >
-                      {t("common.retry")}
-                    </button>
-                  )}
-                </div>
+        <ConversationTranscript
+          entries={s.conversationState.current()?.entries ?? []}
+          messages={
+            isBuild()
+              ? [...s.agentState.agent().messages, ...(s.agentState.agent().admittedMessages ?? [])]
+              : []
+          }
+          state={s.conversationState}
+          stopped={buildAgentActivityStopped(s.agentState.agent())}
+          onNavigate={navigateActivity()}
+          onCitation={(citation) => openCitation(s, citation)}
+          onRetry={(text) => {
+            bumpScroll();
+            const target = conversationCommandTarget(s, s.assistantTicketID());
+            void (isBuild()
+              ? s.commands.coding.sendBuildText(target, text)
+              : s.commands.conversation.sendProjectMessage(target, text));
+          }}
+          renderEntry={(entry, grouped) => (
+            <ConversationEntryCard
+              entry={entry()}
+              grouped={grouped()}
+              answered={
+                s.presentation.answeredQuestionIDs().has(entry().id) ||
+                Boolean(s.presentation.answerSummary(entry().id))
               }
+              answerSummary={s.presentation.answerSummary(entry().id)}
+              selectedOptionIds={s.presentation.selectedOptionIds(entry().id)}
+              requirementCurrent={Boolean(s.detail()?.requirement)}
+              requirementApproved={Boolean(s.detail()?.ticket.requirementApprovedAt)}
+              requirementVisible={
+                s.windowState.desktopSpace() === "ticket" && Boolean(s.assistantTicketID())
+              }
+              pending={s.assistantPending()}
+              answerStorageKey={`interview-answer:${s.bootstrap.session.user.id}:${entry().id}`}
+              draftMultiSelected={p.multiSelection?.[entry().id]}
+              onDraftMultiChange={
+                p.onMultiSelectionChange
+                  ? (ids) => p.onMultiSelectionChange?.(entry().id, ids)
+                  : undefined
+              }
+              canAnswer={
+                s.presentation.pendingInterview() &&
+                s.presentation.currentInterviewQuestion()?.id === entry().id
+              }
+              onResume={() => {
+                s.windowState.setAgentOpen(true);
+                s.requestComposer({ focus: true });
+              }}
+              onAnswer={(e, q) => void s.commands.conversation.answerInterview(e, entry().id, q)}
+              onQuickAnswer={(q, a) => {
+                bumpScroll();
+                void s.commands.conversation.submitInterviewAnswer(entry().id, q, a);
+              }}
+              createdTicketId={proposalTicketID(entry(), s.board.ticketIndex().byID)}
+              onReviewRequirements={() => openProposalEntry(s, entry())}
+              onCitation={(c) => openCitation(s, c)}
             />
           )}
-        </For>
-        <Show when={s.conversationState.provisional()}>
-          {(prov) => (
-            <ChatMessageBubble
-              sender="assistant"
-              text={prov().text}
-              streaming
-              showCopy={false}
-              ariaLabel={t("desktop.assistantStreamingAria")}
-              ariaBusy="true"
-            />
-          )}
-        </Show>
+        />
         <Show when={workingBubble()}>
           {(w) => <ChatWorkingBubble label={w().label} ariaLabel={w().aria} steps={w().steps} />}
         </Show>

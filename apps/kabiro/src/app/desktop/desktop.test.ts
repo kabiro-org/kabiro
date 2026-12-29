@@ -88,6 +88,77 @@ test.each(["ticket", "session"])(
   },
 );
 
+test.each(["separate", "shared"])(
+  "Agent snapshots/read ownership stays %s and bounded",
+  async (ownership) => {
+    await runReactiveDesktopTest(`
+    import assert from "node:assert/strict";
+    import { createRoot, createSignal, flush } from "solid-js";
+    import { createKabiroAgentState } from ${JSON.stringify(new URL("./kabiro-agent-state.ts", import.meta.url).pathname)};
+    import { createAssistantPresentation } from ${JSON.stringify(new URL("./assistant-presentation.ts", import.meta.url).pathname)};
+    import { deriveTicketPhase } from ${JSON.stringify(new URL("../../planning/tickets/ticket-section-state.ts", import.meta.url).pathname)};
+    let state, presentation, setChat, setTicket;
+    const change = id => ({ id, projectId: "project", state: "active", headSha: "head" });
+    const dispose = createRoot(end => {
+      const [ticket, st] = createSignal("A"), [chat, sc] = createSignal(${JSON.stringify(ownership === "shared" ? "A" : "B")}); setChat = sc; setTicket = st;
+      const c = { selectedProjectID: () => "project", selectedTicketID: ticket, assistantTicketID: chat,
+        panes: { ide: () => undefined }, permissions: { canDevelopProject: () => true }, windowState: { desktopSpace: () => "ticket" },
+        conversationState: { current: () => undefined }, board: { changeFor: change }, store: {} };
+      state = createKabiroAgentState({ core: c, sessionUserID: () => "user" });
+      presentation = createAssistantPresentation({ core: c, agentState: state }); return end;
+    }); flush();
+    const view = { state: "committed", messages: [{ id: "A-message", role: "assistant", text: "A", at: 1 }], messagesAvailable: true, sessionAvailable: true, runtimeConnected: true };
+    state.publishAgentView("A", view);
+    state.publishAgentView(${JSON.stringify(ownership === "shared" ? "A" : "B")}, { ...view, state: "working", messages: [{ id: "B-message", role: "tool", text: "B", at: 2 }] }); flush();
+    const phase = deriveTicketPhase({ ticket: { id: "A", state: "in-progress" }, change: change("A"), delivery: { verificationState: "succeeded", reviewState: "passed" }, hasRequirement: true, canDevelop: true, buildInProgress: presentation.agentTurnBusy("A") });
+    assert.equal(phase.stage, ${JSON.stringify(ownership === "shared" ? "building" : "review")}); assert.equal(phase.canDeliver, ${ownership === "separate"});
+    if (${ownership === "separate"}) {
+      assert.equal(state.agent("A").messages[0].text, "A"); assert.equal(presentation.agentTurnBusy("B"), true);
+      const oldA = state.currentReadSignal("A"), oldB = state.currentReadSignal("B");
+      state.publishAgentView("A", { ...view, state: "stopped" }); flush();
+      assert.equal(oldA.aborted, true); assert.equal(oldB.aborted, false);
+      state.publishAgentView("A", { ...view, state: "working" }, { readSignal: oldA }); flush(); assert.equal(state.agent("A").state, "stopped");
+      state.publishAgentView("B", { ...view, messages: [], messagesAvailable: false }, { historyRequested: false, readSignal: oldB }); flush(); assert.equal(state.agent("B").messages[0].text, "B");
+      setChat("C"); flush(); assert.equal(oldB.aborted, true); assert.equal(state.agentViewLoaded("B"), false);
+      state.publishAgentView("B", view); flush(); assert.equal(state.agentViewLoaded("B"), false);
+    }
+    setTicket("D"); setChat("D"); flush(); assert.equal(state.agentViewLoaded("A"), false); dispose();
+  `);
+  },
+);
+
+test.each(["A", "B"])(
+  "Ticket Stop explicitly targets %s while Chat B is pinned",
+  async (changeID) => {
+    await runReactiveDesktopTest(`
+    import assert from "node:assert/strict";
+    import { createChatCommands } from ${JSON.stringify(new URL("./conversation-commands.ts", import.meta.url).pathname)};
+    const calls = [], published = [];
+    globalThis.fetch = async (_url, init) => { calls.push(JSON.parse(init.body)); return Response.json({ result: { state: "stopped", messages: [] } }); };
+    const commands = createChatCommands({ core: { assistantTicketID: () => "B", selectedProjectID: () => "project", changes: () => ["A", "B"].map(id => ({ id, projectId: "project" })), mutate: async run => { await run(); return { ok: true }; } },
+      agentState: { publishAgentView: id => published.push(id) }, presentation: { threadChange: () => ({ id: "B" }) }, reads: {} });
+    await commands.coding.stopAgent(${JSON.stringify(changeID)});
+    assert.deepEqual(calls, [${JSON.stringify(changeID)}]); assert.deepEqual(published, [${JSON.stringify(changeID)}]);
+  `);
+  },
+);
+
+test("Agent reads share a matching Ticket/Chat and keep distinct targets separate", async () => {
+  await runReactiveDesktopTest(`
+    import assert from "node:assert/strict";
+    import { mock } from "bun:test";
+    const specs = [];
+    mock.module(${JSON.stringify(new URL("../realtime/reads.ts", import.meta.url).pathname)}, () => ({ createAsyncRead(spec) { specs.push(spec); return { error: () => "", reload: async () => {} }; } }));
+    const { createDesktopReads } = await import(${JSON.stringify(new URL("./reads.ts", import.meta.url).pathname)});
+    let chat = "B", space = "board";
+    createDesktopReads({ core: { selectedProjectID: () => "project", assistantTicketID: () => chat, windowState: { agentOpen: () => true, desktopSpace: () => space }, store: {} },
+      presentation: { selectedChange: () => ({ id: "A" }), threadChange: () => ({ id: chat }) }, agentState: {} });
+    assert.deepEqual(specs.map(s => s.scope()), [{ projectId: "project", agentId: "A", history: false }, { projectId: "project", agentId: "B", history: true }]);
+    space = "ticket"; assert.deepEqual(specs.map(s => s.scope()), [{ projectId: "project", agentId: "A", history: true }, { projectId: "project", agentId: "B", history: true }]);
+    chat = "A"; assert.deepEqual(specs.map(s => s.scope()), [{ projectId: "project", agentId: "A", history: true }, undefined]);
+  `);
+});
+
 test.each(["success", "failure"])(
   "IDE/Preview preparation A cannot replace selected B on %s",
   async (outcome) => {
@@ -102,7 +173,7 @@ test.each(["success", "failure"])(
     mock.module(${JSON.stringify(new URL("./window-header.tsx", import.meta.url).pathname)}, () => ({ WindowHeader() {} }));
     mock.module(${JSON.stringify(new URL("../../coding/ide/ide-chrome.tsx", import.meta.url).pathname)}, () => ({ IDEChromeCenterPill() {}, IDEChromeLayoutToggles() {} }));
     const { createRuntimeNavigation } = await import(${JSON.stringify(new URL("./desktop-runtime-panes.tsx", import.meta.url).pathname)});
-    const gates = new Map(); const errors = [];
+     const gates = new Map(); const errors = []; const store = {};
     globalThis.fetch = async (url, init) => {
       const key = JSON.parse(init.body); const id = typeof key === "string" ? key : key.id;
       const gate = Promise.withResolvers(); gates.set(id, gate); return gate.promise;
@@ -111,10 +182,10 @@ test.each(["success", "failure"])(
     const dispose = createRoot(end => {
       const [i, si] = createSignal(), [p, sp] = createSignal(); ide = i; preview = p;
       navigation = createRuntimeNavigation({
-        core: { selectedProjectID: () => "project", permissions: { canDevelopProject: () => true }, changes: () => [],
+        core: { selectedProjectID: () => "project", permissions: { canDevelopProject: () => true }, changes: () => ["A", "B"].map(id => ({ id })), store, setStore: run => run(store),
           panes: { ide: i, preview: p, personalWorkspaceID: () => undefined, setIDE: si, setPreview: sp },
           mutate: async (run, owns) => { try { await run(); return { ok: true }; } catch(e) { if (owns()) errors.push(e.message); return { ok: false }; } } },
-        agentState: {}, presentation: {}, nav: { openPane() {} }, reads: { async refreshLifecycleState() {} },
+        agentState: { ideTargets: () => ["A", "B"].map(id => ({ tabID: "ide:" + id, label: id, changeId: id })) }, presentation: { selectedChange: () => ({ id: "A" }) }, nav: { openPane() {} }, reads: { async refreshLifecycleState() {} },
       }); return end;
     });
     const respond = value => Response.json({ result: value });
@@ -128,6 +199,9 @@ test.each(["success", "failure"])(
       assert.equal(current.id, pane + ":B"); assert.equal(current.preparationFailure, undefined);
       assert.equal(pane === "ide" ? current.workspaceID : current.attemptID, pane === "ide" ? "workspace-B" : "attempt-B");
     }
+    const openingB = navigation.openChatActivity("B", { activity: { navigation: { path: "src/B.ts", line: 7 } } }, "file"); flush();
+    gates.get("B").resolve(respond({ workspaceID: "workspace-B" })); await openingB; flush();
+    assert.equal(ide().changeID, "B"); assert.equal(store.ideNavigation.workspaceID, "workspace-B"); assert.equal(store.ideNavigation.path, "src/B.ts");
     assert.deepEqual(errors, []); dispose();
   `);
   },
@@ -182,6 +256,141 @@ test.each([
 );
 
 describe("desktop state", () => {
+  test("compiled transcript accessors preserve card identity across history updates", async () => {
+    const source = `
+      import assert from "node:assert/strict";
+      import { createMemo, createRoot, createSignal, flatten, flush, Match, Switch } from "solid-js";
+      let mounts = 0;
+      function Card(p) { return { local: ++mounts, get text() { return p.entry.body; }, get grouped() { return p.grouped; } }; }
+      const { view, setRow, dispose } = createRoot(dispose => {
+        const [row, setRow] = createSignal({ kind: "conversation", entry: { id: "Q", body: "before" }, grouped: false });
+        const p = { renderEntry: (entry, grouped) => <Card entry={entry()} grouped={grouped()} /> };
+        const output = <Switch><Match when={row().kind === "conversation"}>{() => p.renderEntry(() => row().entry, () => row().grouped)}</Match></Switch>;
+        return { view: createMemo(() => flatten(output)), setRow, dispose };
+      });
+      try {
+        const before = view(); assert.equal(before.text, "before"); assert.equal(mounts, 1); before.local = 42;
+        setRow({ kind: "conversation", entry: { id: "Q", body: "after" }, grouped: true }); flush();
+        const after = view(); assert.equal(after, before); assert.equal(after.text, "after"); assert.equal(after.grouped, true); assert.equal(after.local, 42); assert.equal(mounts, 1);
+      } finally { dispose(); }
+    `;
+    await runReactiveDesktopTest(`
+      import { transform } from "@solidjs/compiler";
+      const { code } = transform(${JSON.stringify(source)}, { filename: "transcript-regression.tsx", generate: "dom" });
+      await import("data:text/javascript;base64," + Buffer.from(code).toString("base64"));
+    `);
+  });
+
+  test.each([
+    ["answer", "entry"],
+    ["answer", "turn"],
+    ["answer", "newer-turn"],
+    ["planning-intent", "entry"],
+    ["planning-intent", "turn"],
+    ["planning-intent", "newer-turn"],
+  ] as const)(
+    "lost ACK for %s recovers through %s without an optimistic user bubble",
+    async (kind, match) => {
+      await runReactiveDesktopTest(`
+      import assert from "node:assert/strict";
+      import { createRoot, createSignal, flush } from "solid-js";
+      import { createConversationCommandOwner } from ${JSON.stringify(new URL("./conversation-commands.ts", import.meta.url).pathname)};
+      import { createConversationState } from ${JSON.stringify(new URL("./conversation-state.ts", import.meta.url).pathname)};
+      const calls = [], results = [], errors = []; let commandId, owner, state;
+      globalThis.fetch = async (url, init) => {
+        calls.push(String(url));
+        if (String(url).includes("getConversation")) return Response.json({ result: { id: "conversation-A", ticketId: "A", entries: ${match === "turn" ? "[]" : '[{ id: "saved", payload: { commandId }, kind: "answer" }]'}, turn: { id: ${JSON.stringify(match === "newer-turn" ? "newer-turn" : "turn-A")}, commandId: ${match === "turn" ? "commandId" : '"other-command"'}, state: "completed" } } });
+        commandId = JSON.parse(init.body).input.commandId;
+        return new Response(JSON.stringify({ d: { type: "admitted", turnId: "turn-A" } }) + "\\n", { headers: { "content-type": "application/x-ndjson" } });
+      };
+      const dispose = createRoot(end => {
+        const [view, setView] = createSignal(); state = createConversationState({ scopeKey: () => "A", current: view, setCurrent: setView });
+        owner = createConversationCommandOwner({ convState: state, onError: e => errors.push(e), onResult: (_v, id) => { results.push(id); } }); return end;
+      });
+      const target = { projectID: "project", ticketID: "A", scopeKey: "A" };
+      await ${kind === "answer" ? 'owner.answer(target, "question-A", { selectedOptionIds: ["yes"], customText: "" }, { isCurrent: () => true })' : 'owner.send(target, "Interview", { intent: "requirements-interview", isCurrent: () => true })'};
+      flush(); assert.equal(calls.length, 2); assert.deepEqual(results, ["turn-A"]); ${match === "turn" ? 'assert.deepEqual(errors, [""]);' : "assert.equal(errors.length, 1); assert.ok(errors[0]);"} assert.deepEqual(state.provisionalUserMessages(), []); dispose();
+    `);
+    },
+  );
+
+  test.each(["desktop", "standalone"])(
+    "%s shares admission, draft clearing, and lost-ACK recovery without resending",
+    async (host) => {
+      await runReactiveDesktopTest(`
+      import assert from "node:assert/strict";
+      import { mock } from "bun:test";
+      import { createRoot, createSignal, flush } from "solid-js";
+      mock.module(${JSON.stringify(new URL("./reads.ts", import.meta.url).pathname)}, () => ({ createConversationRead() {
+        const [data, mutate] = createSignal({ id: "conversation-A", ticketId: "A", entries: [] });
+        return { data, mutate, error: () => "", loading: () => false };
+      } }));
+      const { createConversationCommandOwner, createStandaloneConversation, conversationDraftAdmission } = await import(${JSON.stringify(new URL("./conversation-commands.ts", import.meta.url).pathname)});
+      const { createConversationState, useDraftText, conversationScopeKey } = await import(${JSON.stringify(new URL("./conversation-state.ts", import.meta.url).pathname)});
+      const scope = conversationScopeKey("project", "A"), target = { projectID: "project", ticketID: "A", scopeKey: scope };
+      let state, send, draft, setDraft, admissions = 0; const errors = [], calls = []; let commandId;
+      const saved = () => ({ id: "conversation-A", ticketId: "A", entries: [{ id: "user-A", kind: "user-message", actor: "user", payload: { commandId }, body: "hello", ordinal: 1, createdAt: "2026-01-01T00:00:00Z" }], turn: { id: "turn-A", commandId, state: "completed" } });
+      globalThis.fetch = async (url, init) => {
+        calls.push(url); const input = JSON.parse(init.body);
+        if (String(url).includes("sendConversationMessage")) { commandId = input.input.commandId; throw new Error("Lost ACK"); }
+        return Response.json({ result: saved() });
+      };
+      const dispose = createRoot(end => {
+        [draft, setDraft] = useDraftText(() => scope);
+        ${host === "standalone" ? `const conv = createStandaloneConversation({ projectID: () => "project", target: () => ({ kind: "ticket", ticketID: "A" }), onAdmittedSend: () => admissions++, onSessionCreated() {}, onSessionsChanged() {} }); state = conv.convState; send = () => conv.send("hello");` : `const [view, setView] = createSignal(); state = createConversationState({ scopeKey: () => scope, current: view, setCurrent: setView }); const owner = createConversationCommandOwner({ convState: state, onError: e => errors.push(e) }); send = () => owner.send(target, "hello", { isCurrent: () => true, clearDraft: conversationDraftAdmission("hello", [scope], () => admissions++) });`}
+        return end;
+      }); flush(); setDraft("hello"); flush(); await send(); flush();
+      assert.equal(calls.filter(url => String(url).includes("sendConversationMessage")).length, 1);
+      assert.equal(calls.filter(url => String(url).includes("getConversation")).length, 1);
+      assert.equal(state.current().entries[0].id, "user-A"); assert.equal(draft(), ""); assert.equal(admissions, 1); assert.deepEqual(state.provisionalUserMessages(), []);
+      setDraft("hello"); flush();
+      const clear = conversationDraftAdmission("hello", [scope], () => admissions++); setDraft("hello"); flush(); clear(); flush(); assert.equal(draft(), "hello"); assert.equal(admissions, 1);
+      dispose();
+    `);
+    },
+  );
+
+  test.each(["answer", "stop"])(
+    "shared owner %s preserves its captured target",
+    async (command) => {
+      await runReactiveDesktopTest(`
+      import assert from "node:assert/strict";
+      import { createRoot, createSignal, flush } from "solid-js";
+      import { createConversationCommandOwner } from ${JSON.stringify(new URL("./conversation-commands.ts", import.meta.url).pathname)};
+      import { createConversationState } from ${JSON.stringify(new URL("./conversation-state.ts", import.meta.url).pathname)};
+      let owner, state, setScope; const calls = [], gate = Promise.withResolvers();
+      globalThis.fetch = async (url, init) => { calls.push({ url, body: JSON.parse(init.body) }); return gate.promise; };
+      const dispose = createRoot(end => { const [scope, ss] = createSignal("A"), [view, sv] = createSignal({ id: "A", entries: [], turn: { id: "turn-A", state: "running" } }); setScope = ss;
+        state = createConversationState({ scopeKey: scope, current: view, setCurrent: sv }); owner = createConversationCommandOwner({ convState: state, onError() {} }); return end; });
+      const target = { projectID: "project", scopeKey: "A", ticketID: "A" };
+      const request = ${command === "answer" ? 'owner.answer(target, "question-A", { selectedOptionIds: ["yes"], customText: "" }, { isCurrent: () => state.scopeKey() === "A" })' : 'owner.stop(target, () => state.scopeKey() === "A")'};
+      setScope("B"); flush();
+      const value = { id: "conversation-A", ticketId: "A", entries: [] };
+      gate.resolve(${command === "answer" ? 'new Response([{ type: "admitted", turnId: "turn-A" }, { type: "complete", conversation: value }].map(d => JSON.stringify({d}) + "\\n").join(""), { headers: { "content-type": "application/x-ndjson" } })' : "Response.json({ result: value })"});
+      await request; flush(); assert.equal(calls.length, 1); assert.equal(calls[0].body.input.ticketId, "A");
+      assert.notEqual(state.current()?.id, "conversation-A"); dispose();
+    `);
+    },
+  );
+
+  test.each(["answered", "superseded", "mixed-build"])(
+    "shared transcript projects %s history",
+    async (scenario) => {
+      await runReactiveDesktopTest(`
+      import assert from "node:assert/strict";
+      import { projectConversationTimeline } from ${JSON.stringify(new URL("./assistant-presentation.ts", import.meta.url).pathname)};
+      import { indexInterviewAnswers } from ${JSON.stringify(new URL("./conversation-state.ts", import.meta.url).pathname)};
+      const entry = (id, ordinal, kind, extra = {}) => ({ id, ordinal, kind, actor: "assistant", body: id, payload: {}, createdAt: new Date(ordinal * 1000).toISOString(), ...extra });
+      const q = entry("question", 1, "question"), answer = entry("answer", 2, "answer", { inReplyToEntryId: "question" });
+      const entries = ${scenario === "answered" ? "[q, answer]" : scenario === "superseded" ? '[q, entry("new-question", 2, "question")]' : '[entry("user", 1, "user-message", { actor: "user", payload: { commandId: "same" } }), entry("reply", 3, "assistant-message")]'};
+      const messages = ${scenario === "mixed-build" ? '[{ id: "duplicate", role: "user", text: "user", commandId: "same", at: 1 }, { id: "build", role: "assistant", text: "building", at: 2 }]' : "[]"};
+      const items = projectConversationTimeline(entries, messages);
+      assert.deepEqual(items.map(item => item.id), ${JSON.stringify(scenario === "answered" ? ["question"] : scenario === "superseded" ? ["new-question"] : ["user", "change-agent:build", "reply"])});
+      ${scenario === "answered" ? 'assert.equal(indexInterviewAnswers(entries).get("question").summary, "answer");' : ""}
+    `);
+    },
+  );
+
   test.each(["ticket", "latest"])(
     "%s admission/completion retain a retyped draft and its new context",
     async (kind) => {

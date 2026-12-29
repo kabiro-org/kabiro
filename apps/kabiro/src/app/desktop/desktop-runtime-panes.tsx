@@ -48,7 +48,7 @@ const matchesPreview = (
   );
 
 export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencies) {
-  const { core: c, agentState, presentation, nav, reads } = deps;
+  const { core: c, agentState, nav, reads } = deps;
   type Preparation = { projectID: string | undefined; paneID: string };
   let idePreparation: Preparation | undefined;
   let previewPreparation: Preparation | undefined;
@@ -196,12 +196,8 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
         },
       );
     },
-    async openChatActivity(message: AgentMessage, kind: "file" | "diff") {
-      const [nav, projectID, changeID] = [
-        message.activity?.navigation,
-        c.selectedProjectID(),
-        presentation.selectedChange()?.id,
-      ];
+    async openChatActivity(changeID: string, message: AgentMessage, kind: "file" | "diff") {
+      const [nav, projectID] = [message.activity?.navigation, c.selectedProjectID()];
       const target = agentState.ideTargets().find((t0) => t0.changeId === changeID);
       if (!nav || !projectID || !changeID || !target || !c.permissions.canDevelopProject()) return;
       await openIDETarget(target);

@@ -1,6 +1,75 @@
 import { describe, expect, test } from "bun:test";
 import { createModelUsage, extractRelayUsage, recordRelayUsage, type UsageEntry } from "./journal";
-import { monthLocalBounds } from "./policy";
+import { activeSandboxesIn, monthLocalBounds } from "./policy";
+
+test.each([
+  ["project", true, "system", "system"],
+  ["project", true, "project", "project"],
+  ["project", false, "system", "project"],
+  ["project", false, "personal", "project"],
+  [undefined, true, "project", "system"],
+] as const)(
+  "Usage reads router scope %s/%s/%s with role normalization",
+  async (projectID, manager, scope, expected) => {
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "--conditions=development",
+        "--conditions=browser",
+        "--no-env-file",
+        "-e",
+        `
+    import assert from "node:assert/strict";
+    import { mock } from "bun:test";
+    import { createRoot, createSignal, flush } from "solid-js";
+    mock.module("@solidjs/web/jsx-dev-runtime", () => ({ jsxDEV() {}, Fragment() {} }));
+    mock.module("@solidjs/web/jsx-runtime", () => ({ jsx() {}, jsxs() {}, Fragment() {} }));
+    mock.module(${JSON.stringify(new URL("../../app/ui/select.tsx", import.meta.url).pathname)}, () => ({ ChoiceSelect() {} }));
+    mock.module(${JSON.stringify(new URL("../../app/ui/input.tsx", import.meta.url).pathname)}, () => ({ Input() {} }));
+    const scopes = [];
+    mock.module(${JSON.stringify(new URL("../../app/realtime/reads.ts", import.meta.url).pathname)}, () => ({ SYSTEM_SCOPE_PROJECT_ID: "system", createAsyncRead(spec) {
+      scopes.push(spec.scope); return { data: () => undefined, error: () => "", loading: () => false, mutate() {}, reload: async () => {} };
+    } }));
+    const { UsageSettings, resolveUsageSettingsScope } = await import(${JSON.stringify(new URL("./settings.tsx", import.meta.url).pathname)});
+    assert.equal(resolveUsageSettingsScope(${JSON.stringify(projectID)}, ${JSON.stringify(scope)}, ${manager}), ${JSON.stringify(expected)});
+    let setScope;
+    const dispose = createRoot(end => {
+      const [scope, ss] = createSignal(${JSON.stringify(scope)}); setScope = ss;
+      UsageSettings({ projectID: ${JSON.stringify(projectID)}, systemManager: ${manager}, get scope() { return scope(); }, onScopeChange: ss }); return end;
+    }); flush();
+    assert.equal(scopes[1]().projectID, ${JSON.stringify(expected === "project" ? projectID : null)});
+    setScope("project"); flush(); assert.equal(scopes[1]().projectID, ${JSON.stringify(projectID ?? null)});
+    setScope("system"); flush(); assert.equal(scopes[1]().projectID, ${JSON.stringify(manager ? null : (projectID ?? null))}); dispose();
+  `,
+      ],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+    expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
+  },
+);
+
+test.each([
+  "ACTOR_STATE_RUNNING",
+  "ACTOR_STATE_RESUMING",
+  "ACTOR_STATE_SUSPENDING",
+  "ACTOR_STATE_SUSPENDED",
+])("native inventory includes Browser actors in %s", async (state) => {
+  const sql = {
+    selectDistinct: () => ({ from: () => ({ where: async () => [{ atespace: "project" }] }) }),
+  } as unknown as Parameters<typeof activeSandboxesIn>[0];
+  const calls: string[] = [];
+  const count = await activeSandboxesIn(sql, "project", {
+    listActors: async (atespace) => {
+      calls.push(atespace);
+      return [
+        { metadata: { name: "browser-0123456789abcdef0123456789abcdef" }, status: { state } },
+      ] as Awaited<ReturnType<NonNullable<Parameters<typeof activeSandboxesIn>[2]>["listActors"]>>;
+    },
+  });
+  expect(count).toBe(state === "ACTOR_STATE_SUSPENDED" ? 0 : 1);
+  expect(calls).toEqual(["project"]);
+});
 
 describe("Relay usage extraction & recording", () => {
   test.each([

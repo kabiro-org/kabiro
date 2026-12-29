@@ -197,12 +197,6 @@ function TicketDocument(props: { current: TicketDetail }) {
     s.windowState.workspaceVisible() && s.windowState.desktopSpace() === "ticket";
   const chatSplitOpen = () => s.windowState.agentOpen() && !s.windowState.chatExpanded();
   const sameChat = () => s.assistantTicketID() === tk().id;
-  const matchesAgent = () => {
-    const [cid, aid] = [change()?.id, s.assistantTicketID()];
-    return Boolean(
-      cid && (!aid || aid === tk().id || !s.changes().some((e) => e.id === aid && e.id !== cid)),
-    );
-  };
   const previewTarget = () => (change() ? runtime.ticketPreviewTarget(change()?.id) : undefined);
   const canPreview = () =>
     Boolean(change() && (previewTarget() || (canDevelop() && change()?.state === "active")));
@@ -289,7 +283,7 @@ function TicketDocument(props: { current: TicketDetail }) {
       change: change(),
       delivery: s.delivery(),
       hasRequirement: Boolean(props.current.requirement),
-      buildInProgress: s.presentation.agentTurnBusy(),
+      buildInProgress: s.presentation.agentTurnBusy(change()?.id),
       canDevelop: canDevelop(),
       openReviewThreads: openReviewThreads(),
     }),
@@ -300,11 +294,10 @@ function TicketDocument(props: { current: TicketDetail }) {
       change: change(),
       delivery: s.delivery(),
       canDevelop: canDevelop(),
-      buildTodos: matchesAgent() ? s.agentState.agent().todos : undefined,
-      buildActivity:
-        matchesAgent() && s.presentation.agentTurnBusy()
-          ? latestAgentToolActivity(s.agentState.agent().messages)
-          : undefined,
+      buildTodos: change() ? s.agentState.agent(change()?.id).todos : undefined,
+      buildActivity: s.presentation.agentTurnBusy(change()?.id)
+        ? latestAgentToolActivity(s.agentState.agent(change()?.id).messages)
+        : undefined,
     }),
   );
   const recovery = createMemo(() =>
@@ -528,7 +521,7 @@ function TicketDocument(props: { current: TicketDetail }) {
                 disabled={s.pending()}
                 aria-label={t("tickets.stopImplementation")}
                 data-tip={t("tickets.stopImplementation")}
-                onClick={() => void coding.stopAgent()}
+                onClick={() => void coding.stopAgent(tk().id)}
               >
                 <Icon name="stop" />
                 <span class={chatSplitOpen() ? "hidden" : "hidden sm:inline"}>

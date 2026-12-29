@@ -1,14 +1,13 @@
-import { createMemo, createSignal, untrack } from "solid-js";
+import { createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import type { AgentView } from "../../agents/agent/contracts";
 import { createAgentFollower } from "../../agents/agent/follow-agent";
-import { runtimeStateLabel } from "../../coding/runtime/runtime-workspace-state";
 import type { AppPreview, RuntimeAttempt, RuntimeDockTarget } from "../../coding/runtime/contracts";
+import { runtimeStateLabel } from "../../coding/runtime/runtime-workspace-state";
 import { ticketReference } from "../../planning/projects/contracts";
+import { createChangeEffect } from "../../shared/change-effect";
 import { type TranslationKey, t } from "../i18n/client";
 import { TERMINAL_CHANGE_STATES } from "./desktop-space-state";
 import type { DesktopCore } from "./kabiro";
-
-type AgentSnapshot = { changeID: string; view: AgentView };
 
 const STATUS_KEYS: Record<AgentView["state"], TranslationKey> = {
   idle: "desktop.stageReadyForBuild",
@@ -151,40 +150,64 @@ function appPreviewTarget(
 
 export function createKabiroAgentState(deps: { core: DesktopCore; sessionUserID: () => string }) {
   const c = deps.core;
-  const [agent, setAgent] = createSignal<AgentView>({ ...idleAgentView });
-  const [observedAgentChangeID, setObservedAgentChangeID] = createSignal<string>();
+  const [snapshots, setSnapshots] = createSignal<ReadonlyMap<string, AgentView>>(new Map());
+  const activeIDs = () => [
+    ...new Set(
+      [c.selectedTicketID(), c.assistantTicketID()].filter((id): id is string => Boolean(id)),
+    ),
+  ];
+  const readAborts = new Map<string, AbortController>();
   const agentFollower = createAgentFollower();
-  let [readAbort, lastSnapshot] = [new AbortController(), undefined as AgentSnapshot | undefined];
-  const resetReadAbort = () => {
-    readAbort.abort();
-    readAbort = new AbortController();
+  const resetReadAbort = (changeID: string) => {
+    readAborts.get(changeID)?.abort();
+    const controller = new AbortController();
+    readAborts.set(changeID, controller);
+    return controller.signal;
   };
+  createChangeEffect(
+    () => [c.selectedProjectID(), ...activeIDs()],
+    ([projectID, ...ids], previous) => {
+      const projectChanged = previous && previous[0] !== projectID;
+      const active = new Set(projectChanged ? [] : ids);
+      for (const [id, controller] of readAborts) {
+        if (active.has(id)) continue;
+        controller.abort();
+        readAborts.delete(id);
+      }
+      setSnapshots((previous) => new Map([...previous].filter(([id]) => active.has(id))));
+    },
+  );
+  onCleanup(() => {
+    for (const controller of readAborts.values()) controller.abort();
+  });
+  const agent = (changeID = c.assistantTicketID() ?? c.selectedTicketID()) =>
+    (changeID && snapshots().get(changeID)) || idleAgentView;
 
   function publishAgentView(
     changeID: string,
     view: AgentView,
     options?: { readSignal?: AbortSignal; historyRequested?: boolean },
   ) {
-    if (options?.readSignal?.aborted) return;
-    if (!options?.readSignal) resetReadAbort();
+    if (options?.readSignal?.aborted || !activeIDs().includes(changeID)) return;
+    if (!options?.readSignal) resetReadAbort(changeID);
     const hist = options?.historyRequested ?? true;
-    const same = lastSnapshot?.changeID === changeID;
-    const prev = lastSnapshot?.view;
-    lastSnapshot = {
-      changeID,
-      view: {
-        ...view,
-        messagesAvailable: !hist && same && prev ? prev.messagesAvailable : view.messagesAvailable,
-        messages:
-          (!hist || !view.messagesAvailable) && same && prev ? prev.messages : view.messages,
-        ...(!hist && same && prev?.admittedMessages
-          ? { admittedMessages: prev.admittedMessages }
-          : {}),
-      },
-    };
-    setAgent(lastSnapshot.view);
-    setObservedAgentChangeID(changeID);
-    const target = agentFollower.next(changeID, lastSnapshot.view.messages);
+    setSnapshots((previous) => {
+      const prev = previous.get(changeID);
+      return new Map([
+        ...previous,
+        [
+          changeID,
+          {
+            ...view,
+            messagesAvailable: !hist && prev ? prev.messagesAvailable : view.messagesAvailable,
+            messages: (!hist || !view.messagesAvailable) && prev ? prev.messages : view.messages,
+            ...(!hist && prev?.admittedMessages ? { admittedMessages: prev.admittedMessages } : {}),
+          },
+        ],
+      ]);
+    });
+    const target =
+      hist && view.messagesAvailable ? agentFollower.next(changeID, view.messages) : undefined;
     const ide = untrack(c.panes.ide);
     if (
       target &&
@@ -280,8 +303,13 @@ export function createKabiroAgentState(deps: { core: DesktopCore; sessionUserID:
 
   return {
     agent,
-    observedAgentChangeID,
-    currentReadSignal: () => readAbort.signal,
+    observedAgentChangeID: () => {
+      const id = c.assistantTicketID() ?? c.selectedTicketID();
+      return id && snapshots().has(id) ? id : undefined;
+    },
+    agentViewLoaded: (changeID: string) => snapshots().has(changeID),
+    currentReadSignal: (changeID: string) =>
+      readAborts.get(changeID)?.signal ?? resetReadAbort(changeID),
     agentCommandScope: (
       kind: string,
       identity: string | null | undefined = c.assistantTicketID(),
@@ -289,10 +317,9 @@ export function createKabiroAgentState(deps: { core: DesktopCore; sessionUserID:
     ) => `${c.userID}:${JSON.stringify([projectID, kind, identity ?? null])}`,
     publishAgentView,
     resetAgentView() {
-      resetReadAbort();
-      lastSnapshot = undefined;
-      setObservedAgentChangeID(undefined);
-      setAgent({ ...idleAgentView });
+      for (const controller of readAborts.values()) controller.abort();
+      readAborts.clear();
+      setSnapshots(new Map());
       agentFollower.next(undefined, []);
     },
     ideTargets,

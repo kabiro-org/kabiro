@@ -1,6 +1,7 @@
 import { createMemo, createSignal, For, Show, snapshot } from "solid-js";
 import { type ComputeTier, isAllowedEgressHostname, type UsageSettingsView } from "#domain/usage";
 import { formatNumber, type TranslationKey, t } from "../../app/i18n/client";
+import type { SettingsRouteScope } from "../../app/navigation/params";
 import { createAsyncRead, SYSTEM_SCOPE_PROJECT_ID } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
 import { Input } from "../../app/ui/input";
@@ -51,22 +52,25 @@ const cacheHitPct = (r: { input: string; cacheRead: string }) => {
   return inp > 0 && cached > 0 ? Math.min(100, Math.round((cached / inp) * 100)) : 0;
 };
 
+export const resolveUsageSettingsScope = (
+  projectID: string | undefined,
+  scope: SettingsRouteScope | undefined,
+  systemManager: boolean | undefined,
+) => (!projectID ? "system" : scope === "system" && systemManager ? "system" : "project");
+
 export function UsageSettings(props: {
   active?: boolean | undefined;
   projectID?: string | undefined;
   project?: { id: string; name: string } | undefined;
   systemManager?: boolean | undefined;
   canDevelop?: boolean | undefined;
+  scope?: SettingsRouteScope | undefined;
+  onScopeChange: (scope: "project" | "system") => void;
 }) {
   const effectiveProjectID = () => props.project?.id ?? props.projectID;
-  const [rawScope, setRawScope] = createSignal<"project" | "system">(() =>
-    effectiveProjectID() ? "project" : "system",
+  const selectedScope = createMemo(() =>
+    resolveUsageSettingsScope(effectiveProjectID(), props.scope, props.systemManager),
   );
-  const selectedScope = createMemo<"project" | "system">(() => {
-    const hasProj = Boolean(effectiveProjectID());
-    if (!hasProj) return "system";
-    return rawScope() === "system" && props.systemManager ? "system" : "project";
-  });
   const [selectedMonth, setSelectedMonth] = createSignal<string | null>(null);
   const [egressInput, setEgressInput] = createSignal("");
   const [egressError, setEgressError] = createSignal("");
@@ -235,7 +239,7 @@ export function UsageSettings(props: {
               { id: "system" as const, label: t("common.brandName") },
             ]}
             value={selectedScope()}
-            onChange={setRawScope}
+            onChange={props.onScopeChange}
           />
         </Show>
         <div class="settings-scope-bar-controls flex flex-wrap items-center gap-2">

@@ -128,30 +128,42 @@ export function createDesktopReads(deps: {
   presentation: ReturnType<typeof createAssistantPresentation>;
 }) {
   const { core: c, agentState, presentation } = deps;
-  const activeAgentChangeID = () =>
-    (c.assistantTicketID() ? presentation.threadChange()?.id : undefined) ??
-    presentation.selectedChange()?.id;
-
-  const agentSummaryQuery = createAsyncRead<
-    { view: AgentView; readSignal: AbortSignal },
-    { projectId: string; agentId: string; history: boolean }
-  >({
-    fallbackError: t("desktop.errSharedUpdatesCouldNotLoad"),
-    scope: () => {
-      const projectId = c.selectedProjectID();
-      const history = c.windowState.agentOpen() || c.store.islandMode === "peek";
-      const agentId = history ? activeAgentChangeID() : presentation.selectedChange()?.id;
-      return projectId && agentId ? { projectId, agentId, history } : undefined;
-    },
-    readSource: ({ projectId, agentId }) => ({ projectId, scope: "agent", resourceId: agentId }),
-    noAbortOnInvalidate: true,
-    fetch: async ({ agentId, history }, signal) => ({
-      readSignal: agentState.currentReadSignal(),
-      view: await rpc.getAgentView({ changeId: agentId, history }, signal),
-    }),
-    onSuccess: ({ view, readSignal }, { agentId, history }) =>
-      agentState.publishAgentView(agentId, view, { readSignal, historyRequested: history }),
-  });
+  const chatAgentChangeID = () =>
+    c.assistantTicketID() ? presentation.threadChange()?.id : undefined;
+  const historyVisible = () => c.windowState.agentOpen() || c.store.islandMode === "peek";
+  const createAgentRead = (changeID: () => string | undefined, history: () => boolean) =>
+    createAsyncRead<
+      { view: AgentView; readSignal: AbortSignal },
+      { projectId: string; agentId: string; history: boolean }
+    >({
+      fallbackError: t("desktop.errSharedUpdatesCouldNotLoad"),
+      scope: () => {
+        const projectId = c.selectedProjectID();
+        const agentId = changeID();
+        return projectId && agentId ? { projectId, agentId, history: history() } : undefined;
+      },
+      readSource: ({ projectId, agentId }) => ({ projectId, scope: "agent", resourceId: agentId }),
+      noAbortOnInvalidate: true,
+      fetch: async ({ agentId, history }, signal) => ({
+        readSignal: agentState.currentReadSignal(agentId),
+        view: await rpc.getAgentView({ changeId: agentId, history }, signal),
+      }),
+      onSuccess: ({ view, readSignal }, { agentId, history }) =>
+        agentState.publishAgentView(agentId, view, { readSignal, historyRequested: history }),
+    });
+  const agentSummaryQuery = createAgentRead(
+    () => presentation.selectedChange()?.id,
+    () =>
+      c.windowState.desktopSpace() === "ticket" ||
+      (historyVisible() && chatAgentChangeID() === presentation.selectedChange()?.id),
+  );
+  const chatAgentQuery = createAgentRead(
+    () =>
+      historyVisible() && chatAgentChangeID() !== presentation.selectedChange()?.id
+        ? chatAgentChangeID()
+        : undefined,
+    () => true,
+  );
 
   async function refreshTicketDetail(ticketID = c.selectedTicketID()) {
     if (!c.selectedProjectID() || !ticketID || c.selectedTicketID() !== ticketID) return undefined;
@@ -174,8 +186,16 @@ export function createDesktopReads(deps: {
 
   async function refreshLifecycleState() {
     await c.lifecycleQuery.reload();
-    await Promise.all([c.deliveryQuery.reload(), agentSummaryQuery.reload()]);
-    const err = c.lifecycleQuery.error() || c.deliveryQuery.error() || agentSummaryQuery.error();
+    await Promise.all([
+      c.deliveryQuery.reload(),
+      agentSummaryQuery.reload(),
+      chatAgentQuery.reload(),
+    ]);
+    const err =
+      c.lifecycleQuery.error() ||
+      c.deliveryQuery.error() ||
+      agentSummaryQuery.error() ||
+      chatAgentQuery.error();
     if (err) throw new Error(err);
   }
 
@@ -187,6 +207,7 @@ export function createDesktopReads(deps: {
         c.deliveryQuery,
         c.conversationQuery,
         agentSummaryQuery,
+        chatAgentQuery,
       ]),
     ),
     refreshConversation,

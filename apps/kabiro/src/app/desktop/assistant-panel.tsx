@@ -203,7 +203,6 @@ function CompanionSidebarHeader(p: {
             runningBuilds={p.runningBuilds()}
             trigger={
               <CompanionSwitcherTrigger
-                refCode={headerIdentity().ref}
                 title={headerIdentity().title}
                 subtitle={runningTicketStatus() ?? headerIdentity().subtitle}
                 subtitleClass={
@@ -369,10 +368,12 @@ export function AssistantPanel(p: {
     { defer: true },
   );
 
-  const turnBusy = () => (isBuild() ? s.presentation.agentTurnBusy() : s.assistantPending());
+  const buildThreadID = () => s.presentation.threadChange()?.id ?? s.assistantTicketID();
+  const turnBusy = () =>
+    isBuild() ? s.presentation.agentTurnBusy(buildThreadID()) : s.assistantPending();
   let stopShownAt = 0;
   createChangeEffect(
-    () => isBuild() && s.presentation.agentTurnBusy(),
+    () => isBuild() && s.presentation.agentTurnBusy(buildThreadID()),
     (busy) => {
       stopShownAt = busy ? Date.now() : 0;
     },
@@ -417,7 +418,8 @@ export function AssistantPanel(p: {
     });
   const onStop = () => {
     if (!isBuild()) return void s.commands.conversation.stopProjectTurn();
-    if (Date.now() - stopShownAt >= 350) void s.commands.coding.stopAgent();
+    const id = buildThreadID();
+    if (id && Date.now() - stopShownAt >= 350) void s.commands.coding.stopAgent(id);
   };
   const onClose = () =>
     p.onCloseWindow
