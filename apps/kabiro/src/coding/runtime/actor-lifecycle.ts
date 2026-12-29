@@ -299,7 +299,7 @@ export function createActorLifecycle(deps: {
         actor = await native.create(
           refOfActor(row),
           template,
-          substrateActorSelector(secret, row.id),
+          configuration.workerSelector ?? substrateActorSelector(secret, row.id),
         );
       }
       row = await rememberActor(db, row, actor);
