@@ -169,7 +169,7 @@ Map user actions directly to their owning code and focused regression checks (co
 
 | User action | Code owner | Focused check |
 | --- | --- | --- |
-| Manage access or create a Project | [Access](apps/kabiro/src/platform/access/authority.ts), [Projects](apps/kabiro/src/planning/projects/creation.ts) | `bun run test:controllers identity-and-access project-setup`; `bun run test:browser -- test/browser/01-auth-sso-security.spec.ts` |
+| Manage access or create a Project | [Access](apps/kabiro/src/platform/access/authority.ts), [Projects](apps/kabiro/src/platform/setup/controller.ts) | `bun run test:controllers identity-and-access project-setup`; `bun run test:browser -- test/browser/01-auth-sso-security.spec.ts` |
 | Save requirements & Implement exact revision | [Ticket service](apps/kabiro/src/planning/tickets/service.ts), [Delivery](apps/kabiro/src/coding/delivery/controller.ts) | `bun run test:controllers tickets technical-planning` |
 | Create Ticket, switch Projects, retain edits | [Desktop commands](apps/kabiro/src/app/desktop/kabiro-workspace-commands.ts), [Ticket editor](apps/kabiro/src/planning/tickets/ticket-workspace.tsx) | `bun run test:browser -- test/browser/03-planning-tickets-inbox.spec.ts` |
 | Open Source, IDE, or Workspace | [Workspace](apps/kabiro/src/coding/workspace/api.ts), [Substrate runtime](apps/kabiro/src/coding/runtime/substrate-template.ts) | `bun run test:controllers substrate-workspaces workspace-commands`; `bun run test:browser -- test/browser/05-ide-and-personal-coding.spec.ts` |

@@ -6,7 +6,6 @@ import { createForgejoClient } from "#forge/forge";
 import { createEnvironmentController } from "../../apps/kabiro/src/coding/environments/controller";
 import type { StoredEnvironment } from "../../apps/kabiro/src/coding/environments/openbao";
 import { createPlanningService } from "../../apps/kabiro/src/planning/board/service";
-import { createProjectIn } from "../../apps/kabiro/src/planning/projects/creation";
 import { createProjectSetupController } from "../../apps/kabiro/src/platform/setup/controller";
 import {
   createMemorySecrets,
@@ -81,7 +80,6 @@ test(
               forgeOwner: "kabiro",
               forgeOrigin: "https://forge.test",
               importOrigins: ["https://github.com"],
-              createProjectIn,
               onCreated: async (id) => {
                 createdProjectID = id;
               },

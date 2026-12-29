@@ -2,8 +2,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { APIError } from "better-auth";
 import {
   and,
-  desc,
   DrizzleQueryError,
+  desc,
   eq,
   sql as expression,
   gt,
@@ -289,21 +289,14 @@ export function createSessionAccessHelpers(deps: {
           expiresAt: personalAccessToken.expiresAt,
         })
         .from(personalAccessToken)
-        .where(and(eq(personalAccessToken.userId, userId), isNull(personalAccessToken.revokedAt)))
+        .where(eq(personalAccessToken.userId, userId))
         .orderBy(desc(personalAccessToken.createdAt));
       return rows.map(toTokenSummary);
     },
     async revokePersonalAccessToken(userId: string, tokenId: string): Promise<boolean> {
       const [revoked] = await db
-        .update(personalAccessToken)
-        .set({ revokedAt: new Date() })
-        .where(
-          and(
-            eq(personalAccessToken.id, tokenId),
-            eq(personalAccessToken.userId, userId),
-            isNull(personalAccessToken.revokedAt),
-          ),
-        )
+        .delete(personalAccessToken)
+        .where(and(eq(personalAccessToken.id, tokenId), eq(personalAccessToken.userId, userId)))
         .returning({ id: personalAccessToken.id });
       return Boolean(revoked);
     },
@@ -323,7 +316,6 @@ export function createSessionAccessHelpers(deps: {
         .where(
           and(
             eq(personalAccessToken.tokenHash, hashPersonalAccessToken(raw)),
-            isNull(personalAccessToken.revokedAt),
             or(isNull(personalAccessToken.expiresAt), gt(personalAccessToken.expiresAt, now)),
           ),
         )

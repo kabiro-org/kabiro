@@ -104,10 +104,12 @@ export async function requireReadyProjectAttachmentIn(
   return asset;
 }
 
-const pendingConversions: Array<() => Promise<void>> = [];
-let drainingConversions = false;
+let admittedUploads = 0;
 
-function runWorkerConversion(data: Uint8Array, mediaType: string): Promise<ConvertedAttachment> {
+export function processAttachment(
+  data: Uint8Array,
+  mediaType: string,
+): Promise<ConvertedAttachment> {
   const worker = new globalThis.Worker(WORKER_URL, { env: {}, preload: [] });
   let timer: ReturnType<typeof setTimeout> | undefined;
   return new Promise<ConvertedAttachment>((resolve, reject) => {
@@ -126,32 +128,6 @@ function runWorkerConversion(data: Uint8Array, mediaType: string): Promise<Conve
     clearTimeout(timer);
     worker.terminate();
   });
-}
-
-export function processAttachment(
-  data: Uint8Array,
-  mediaType: string,
-): Promise<ConvertedAttachment> {
-  if (pendingConversions.length >= 8)
-    return Promise.reject(
-      new Error(
-        "File processing is busy. Retry the upload explicitly after another file finishes.",
-      ),
-    );
-  const { promise, resolve, reject } = Promise.withResolvers<ConvertedAttachment>();
-  pendingConversions.push(() => runWorkerConversion(data, mediaType).then(resolve, reject));
-  if (!drainingConversions) {
-    drainingConversions = true;
-    void (async () => {
-      try {
-        while (pendingConversions.length)
-          await runBounded(pendingConversions.splice(0), 2, (task) => task());
-      } finally {
-        drainingConversions = false;
-      }
-    })();
-  }
-  return promise;
 }
 
 function attachmentStorageId(database: AttachmentDatabase): Promise<string> {
@@ -230,18 +206,26 @@ export function createAttachmentStore(
       const input = parsed.data;
       if (/[\\/\r\n\0]/.test(input.name))
         throw new CommandError("conflict", "Use a plain file name without path separators.");
-      await projectAuthorityIn(database.db, userID, input.projectId);
-      const data = typeof body === "function" ? await body() : body;
-      if (data.byteLength < 1)
-        throw new CommandError("conflict", "Empty files cannot be attached.");
-      if (data.byteLength > limits.fileBytes)
-        throw new CommandError("conflict", `Each file must be at most ${limits.fileBytes} bytes.`);
-
-      const id = crypto.randomUUID();
-      const uploadDigest = objectDigest(data);
+      if (admittedUploads >= 2)
+        throw new CommandError(
+          "conflict",
+          "File processing is busy. Retry the upload explicitly after another file finishes.",
+        );
+      admittedUploads++;
       let convertedDone = false;
       const uploadedKeys: string[] = [];
       try {
+        await projectAuthorityIn(database.db, userID, input.projectId);
+        const data = typeof body === "function" ? await body() : body;
+        if (data.byteLength < 1)
+          throw new CommandError("conflict", "Empty files cannot be attached.");
+        if (data.byteLength > limits.fileBytes)
+          throw new CommandError(
+            "conflict",
+            `Each file must be at most ${limits.fileBytes} bytes.`,
+          );
+        const id = crypto.randomUUID();
+        const uploadDigest = objectDigest(data);
         const converted = await convert(data, input.mediaType);
         convertedDone = true;
         const parts = [
@@ -262,8 +246,8 @@ export function createAttachmentStore(
         await runBounded(parts, 16, async (part, i) => {
           const stored = storedManifest[i];
           if (!stored) return;
-          await objects.put(stored.key, part.data, part.mediaType);
           uploadedKeys.push(stored.key);
+          await objects.put(stored.key, part.data, part.mediaType);
         });
         await database.db.insert(attachment).values({
           id,
@@ -289,14 +273,15 @@ export function createAttachmentStore(
           text: converted.text,
         });
       } catch (cause) {
-        if (uploadedKeys.length)
-          await runBounded(uploadedKeys, 16, (k) => objects.remove(k).catch(() => {}));
+        await runBounded(uploadedKeys, 16, (k) => objects.remove(k).catch(() => {}));
         if (cause instanceof CommandError) throw cause;
         const message =
           !convertedDone && cause instanceof Error && USER_VISIBLE_ERROR.test(cause.message)
             ? cause.message.slice(0, 500)
             : "File storage or processing is unavailable. Your document was not published. Retry the upload explicitly.";
         throw new CommandError("conflict", message);
+      } finally {
+        admittedUploads--;
       }
     },
     async read(userID: string, id: string, page?: number, ifNoneMatch?: string | null) {

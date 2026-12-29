@@ -1,7 +1,9 @@
 import { createHmac } from "node:crypto";
 import { eq } from "drizzle-orm";
-import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/client";
+import { type createDatabase, isUniqueViolation } from "#db/client";
+import { notifyInvalidation, projectCreatedInvalidationEvents } from "#db/invalidation";
 import { project } from "#db/schema";
+import { desktopBackgroundKeys } from "#domain/interface";
 import {
   isStarterProjectKind,
   type ProjectSetupView,
@@ -23,18 +25,6 @@ import {
 } from "../access/authority";
 import { logFailure, reportFailure } from "../server/failure-log";
 import { starterFiles } from "./starter";
-
-export type SetupCreateProjectIn = (
-  db: DbExecutor,
-  input: {
-    id: string;
-    slug: string;
-    name: string;
-    repositoryUrl: string;
-    defaultBranch: string;
-    createdBy: string;
-  },
-) => Promise<unknown>;
 
 function formatSetupFailure(error: unknown, kind: "starter" | "import"): string {
   if (error instanceof CommandError) return error.message;
@@ -65,7 +55,6 @@ export function createProjectSetupController(options: {
   forgeOwner: string;
   forgeOrigin: string;
   importOrigins: readonly string[];
-  createProjectIn: SetupCreateProjectIn;
   environments?: ReturnType<typeof createEnvironmentController>;
   signingKey?: string;
   ensureHook?: (projectID: string) => Promise<void>;
@@ -242,15 +231,19 @@ export function createProjectSetupController(options: {
             tx,
             { id: projectID, createdBy: userID },
             {
-              createProject: () =>
-                options.createProjectIn(tx, {
+              createProject: async () => {
+                await tx.insert(project).values({
                   id: projectID,
                   slug: value.slug,
                   name: value.name,
                   repositoryUrl,
                   defaultBranch: branch,
                   createdBy: userID,
-                }),
+                  desktopBackgroundKey:
+                    desktopBackgroundKeys[Math.floor(Math.random() * desktopBackgroundKeys.length)],
+                });
+                await notifyInvalidation(tx, projectCreatedInvalidationEvents(projectID, userID));
+              },
             },
           );
         });

@@ -238,8 +238,7 @@ CREATE TABLE "auth"."personal_access_token" (
 	"scopes" text[] NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"last_used_at" timestamp with time zone,
-	"expires_at" timestamp with time zone,
-	"revoked_at" timestamp with time zone
+	"expires_at" timestamp with time zone
 );
 
 CREATE TABLE "kabiro"."project" (
@@ -254,8 +253,6 @@ CREATE TABLE "kabiro"."project" (
 	"desktop_background_key" text DEFAULT 'seaport-at-sunrise' NOT NULL,
 	"otel_topology" jsonb,
 	"staging_workspace_id" uuid,
-	"wiki_hook_state" text,
-	"wiki_hook_url" text,
 	"execution_policy" jsonb,
 	"environments" jsonb DEFAULT '{}' NOT NULL
 );

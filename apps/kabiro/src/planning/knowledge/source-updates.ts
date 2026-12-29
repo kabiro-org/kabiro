@@ -2,7 +2,6 @@ import { createHmac } from "node:crypto";
 import { asc, eq } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
-import { notifyInvalidation } from "#db/invalidation";
 import { project as projectTable } from "#db/schema";
 import type { createForgejoClient } from "#forge/forge";
 import { timingSafeEqualString } from "../../agents/active-runs";
@@ -62,8 +61,6 @@ export function createWikiSourceUpdates(options: {
       .select({
         url: projectTable.repositoryUrl,
         branch: projectTable.defaultBranch,
-        hookState: projectTable.wikiHookState,
-        hookUrl: projectTable.wikiHookUrl,
       })
       .from(projectTable)
       .where(eq(projectTable.id, projectID));
@@ -71,54 +68,40 @@ export function createWikiSourceUpdates(options: {
     return { ...row, repository: kabiroForgeSource(row.url) };
   }
 
-  async function saveHookState(projectID: string, state: "ready" | "failed", targetUrl: string) {
-    await db
-      .update(projectTable)
-      .set({ wikiHookState: state, wikiHookUrl: targetUrl })
-      .where(eq(projectTable.id, projectID));
-    await notifyInvalidation(db, { projectId: projectID, scope: "knowledge" });
-  }
-
   async function ensure(projectID: string) {
     const cur = await project(projectID);
     const target = `${targetPrefix}${projectID}`;
-    try {
-      const matches = (await options.forge.listPushHooks(cur.repository)).filter(
-        (h) => h.targetURL === target,
-      );
-      if (matches.length > 1) throw new Error("Multiple Kabiro hooks share one identity");
-      const secret = wikiHookSecret(options.signingKey, projectID);
-      const branchFilter = desiredEvents.length > 1 ? "*" : cur.branch;
-      const obs = matches[0];
-      const matchesDesired =
-        obs?.active &&
-        obs.targetURL === target &&
-        obs.branchFilter === branchFilter &&
-        obs.events.length === desiredEvents.length &&
-        desiredEvents.every((e) => obs.events.includes(e));
-      if (obs) {
-        if (!matchesDesired)
-          await options.forge.configurePushHook(
-            cur.repository,
-            obs.id,
-            target,
-            secret,
-            branchFilter,
-            desiredEvents,
-          );
-      } else {
-        await options.forge.createPushHook(
+    const matches = (await options.forge.listPushHooks(cur.repository)).filter(
+      (h) => h.targetURL === target,
+    );
+    if (matches.length > 1) throw new Error("Multiple Kabiro hooks share one identity");
+    const secret = wikiHookSecret(options.signingKey, projectID);
+    const branchFilter = desiredEvents.length > 1 ? "*" : cur.branch;
+    const obs = matches[0];
+    const matchesDesired =
+      obs?.active &&
+      obs.targetURL === target &&
+      obs.branchFilter === branchFilter &&
+      obs.events.length === desiredEvents.length &&
+      desiredEvents.every((e) => obs.events.includes(e));
+    if (obs) {
+      if (!matchesDesired)
+        await options.forge.configurePushHook(
           cur.repository,
+          obs.id,
           target,
           secret,
           branchFilter,
           desiredEvents,
         );
-      }
-      if (cur.hookState !== "ready" || cur.hookUrl !== target)
-        await saveHookState(projectID, "ready", target);
-    } catch {
-      await saveHookState(projectID, "failed", target);
+    } else {
+      await options.forge.createPushHook(
+        cur.repository,
+        target,
+        secret,
+        branchFilter,
+        desiredEvents,
+      );
     }
   }
 
@@ -179,24 +162,13 @@ export function createWikiSourceUpdates(options: {
 
   async function repair(): Promise<boolean> {
     const rows = await db
-      .select({
-        id: projectTable.id,
-        state: projectTable.wikiHookState,
-        targetUrl: projectTable.wikiHookUrl,
-      })
+      .select({ id: projectTable.id })
       .from(projectTable)
       .orderBy(asc(projectTable.id));
-    const pending = rows.filter(
-      (r) => r.state !== "ready" || r.targetUrl !== `${targetPrefix}${r.id}`,
+    await runBounded(rows, 6, (row) =>
+      ensure(row.id).catch(reportFailure("Repository hook needs attention")),
     );
-    await runBounded(pending, 6, async (row) => {
-      try {
-        await ensure(row.id);
-      } catch {
-        /* Unsupported source is rejected. */
-      }
-    });
-    return pending.length > 0;
+    return rows.length > 0;
   }
 
   return { ensure, receive, repair };

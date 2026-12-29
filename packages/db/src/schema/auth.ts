@@ -130,7 +130,6 @@ export const personalAccessToken = authSchema.table(
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
     expiresAt: timestamp("expires_at", { withTimezone: true }),
-    revokedAt: timestamp("revoked_at", { withTimezone: true }),
   },
   (table): PgTableExtraConfigValue[] => [
     unique("personal_access_token_hash_key").on(table.tokenHash),

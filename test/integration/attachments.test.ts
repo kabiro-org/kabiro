@@ -21,6 +21,7 @@ import {
 import { createAttachmentTools } from "../../apps/kabiro/src/planning/attachments/tools";
 import { attachmentReferenceCases, ownedBrowserJPEG } from "../fixtures/attachment-files";
 import * as h from "../fixtures/integration-helpers";
+import { eventually } from "../fixtures/kabiro-process";
 import { memoryPrivateObjects } from "../fixtures/private-objects";
 import { fixtureValue } from "../fixtures/value";
 
@@ -30,6 +31,156 @@ const enc = (t: string) => new TextEncoder().encode(t);
 const decodeText = async (d: Uint8Array) => ({ text: new TextDecoder().decode(d), previews: [] });
 const rejects = (p: Promise<unknown> | (() => unknown), status: number) =>
   expect(typeof p === "function" ? Promise.resolve().then(p) : p).rejects.toMatchObject({ status });
+
+test.each(["body", "conversion", "upload", "insert", "rollback"] as const)(
+  "attachment capacity rejects before body allocation and stays held through %s",
+  (stage) =>
+    withTestDb(async (database) => {
+      const f = await seedTicketWorkspace(database);
+      const objects = memoryPrivateObjects();
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      let arrivals = 0;
+      const hold = async () => {
+        if (++arrivals === 2) entered.resolve();
+        await release.promise;
+      };
+      const key = Number.parseInt(uid().slice(0, 7), 16);
+      let lock: Promise<unknown> | undefined;
+      if (stage === "insert") {
+        await database.client.unsafe(
+          `CREATE FUNCTION kabiro.block_attachment_insert() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(${key}); RETURN NEW; END $$`,
+        );
+        await database.client.unsafe(
+          "CREATE TRIGGER block_attachment_insert BEFORE INSERT ON kabiro.attachment FOR EACH ROW EXECUTE FUNCTION kabiro.block_attachment_insert()",
+        );
+        lock = database.client.begin(async (sql) => {
+          await sql`SELECT pg_advisory_xact_lock(${key})`;
+          entered.resolve();
+          await release.promise;
+        });
+        await entered.promise;
+      }
+      const store = createAttachmentStore(
+        database,
+        {
+          ...objects,
+          async put(k, data, mediaType) {
+            if (stage === "upload") await hold();
+            await objects.put(k, data, mediaType);
+            if (stage === "rollback") throw new Error("Injected ambiguous upload failure");
+          },
+          async remove(k) {
+            if (stage === "rollback") await hold();
+            await objects.remove(k);
+          },
+        },
+        async (data) => {
+          if (stage === "conversion") await hold();
+          return decodeText(data);
+        },
+      );
+      const input = { projectId: f.projectID, name: "proof.txt", mediaType: "text/plain" };
+      const uploads = Array.from({ length: 2 }, () =>
+        store
+          .create(f.userID, input, async () => {
+            if (stage === "body") await hold();
+            return enc("Owned capacity proof");
+          })
+          .then(
+            (value) => ({ value }),
+            (error) => ({ error }),
+          ),
+      );
+      try {
+        if (stage === "insert") {
+          await eventually(
+            async () =>
+              Number(
+                (
+                  await database.client`SELECT count(*) AS waiting FROM pg_locks WHERE locktype='advisory' AND objid=${key} AND NOT granted`
+                )[0]?.["waiting"],
+              ),
+            (n) => n === 2,
+            "Attachment inserts did not reach their database gate",
+          );
+        } else await entered.promise;
+        let allocated = false;
+        // A separate store must share the same process-wide admission guard.
+        await expect(
+          createAttachmentStore(database, objects, decodeText).create(f.userID, input, async () => {
+            allocated = true;
+            return enc("Must not allocate");
+          }),
+        ).rejects.toThrow("busy");
+        expect(allocated).toBe(false);
+      } finally {
+        release.resolve();
+        await lock;
+        await Promise.all(uploads);
+        if (stage === "insert") {
+          await database.client.unsafe("DROP TRIGGER block_attachment_insert ON kabiro.attachment");
+          await database.client.unsafe("DROP FUNCTION kabiro.block_attachment_insert()");
+        }
+      }
+      if (stage === "rollback") {
+        expect(objects.blobs.size).toBe(0);
+        expect(
+          await database.client`SELECT id FROM kabiro.attachment WHERE project_id=${f.projectID}`,
+        ).toHaveLength(0);
+      }
+      await expect(
+        createAttachmentStore(database, objects, decodeText).create(
+          f.userID,
+          input,
+          enc("Released"),
+        ),
+      ).resolves.toMatchObject({ name: "proof.txt" });
+    }),
+  60_000,
+);
+
+test.each(["body", "conversion", "upload", "insert"] as const)(
+  "attachment admission releases and rolls back on %s failure",
+  (stage) =>
+    withTestDb(async (database) => {
+      const f = await seedTicketWorkspace(database);
+      const objects = memoryPrivateObjects();
+      const store = createAttachmentStore(
+        database,
+        {
+          ...objects,
+          async put(k, data, mediaType) {
+            await objects.put(k, data, mediaType);
+            if (stage === "upload") throw new Error("Injected upload failure");
+          },
+        },
+        async (data) => {
+          if (stage === "conversion") throw new Error("File processing failed.");
+          if (stage === "insert")
+            await database.client`DELETE FROM kabiro.project WHERE id=${f.projectID}`;
+          return decodeText(data);
+        },
+      );
+      const input = { projectId: f.projectID, name: "error.txt", mediaType: "text/plain" };
+      await expect(
+        store.create(f.userID, input, async () => {
+          if (stage === "body") throw new Error("Injected body failure");
+          return enc("Unpublished");
+        }),
+      ).rejects.toMatchObject({ status: 409 });
+      expect(objects.blobs.size).toBe(0);
+      const next = await seedTicketWorkspace(database);
+      await expect(
+        createAttachmentStore(database, objects, decodeText).create(
+          next.userID,
+          { ...input, projectId: next.projectID },
+          enc("Released"),
+        ),
+      ).resolves.toMatchObject({ name: "error.txt" });
+    }),
+  60_000,
+);
 
 test(
   "Attachment functions, publication, cross-project isolation, pinning, revocation, and sweep",

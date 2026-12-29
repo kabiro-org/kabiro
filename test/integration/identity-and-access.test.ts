@@ -3,14 +3,15 @@ import { hashPassword } from "better-auth/crypto";
 import { eq } from "drizzle-orm";
 import { emergencyAdministratorID, identityPolicyFromEnv, PasswordChangeError } from "#auth/policy";
 import { createKabiroAuth } from "#auth/server";
-import { authUser, projectMembership } from "#db/schema";
+import { hashPersonalAccessToken } from "#auth/session-access";
+import { authUser, project, projectMembership } from "#db/schema";
 import { personalWorkspaceIdentity } from "#domain/digests";
 import { searchResearch } from "../../apps/kabiro/src/agents/orchestrator/research-service";
 import { createProjectAppPreviews } from "../../apps/kabiro/src/coding/runtime/previews";
 import { createPlanningService } from "../../apps/kabiro/src/planning/board/service";
-import { commitRegisteredProjectIn } from "../../apps/kabiro/src/planning/projects/creation";
 import {
   canDevelopIn,
+  commitProjectRegistrationIn,
   projectDevelopmentAuthorityIn,
   requireRuntimeIn,
 } from "../../apps/kabiro/src/platform/access/authority";
@@ -36,6 +37,65 @@ const extractCookies = (res: Response) =>
     .getSetCookie()
     .map((v) => v.split(";")[0])
     .join("; ");
+
+test.each(["owner", "other owner"] as const)(
+  "PAT revocation hard-deletes only the %s's token and preserves authentication checks",
+  (actor) =>
+    withTestDb(async (database) => {
+      const owner = await seedUser(database.client);
+      const other = await seedUser(database.client);
+      const identity = createKabiroAuth(database, { sessionDays: 7 });
+      const token = await identity.createPersonalAccessToken({
+        userId: owner,
+        name: "Owned",
+        scopes: ["kabiro:read"],
+        expiresInDays: 1,
+      });
+      const request = new Request("https://kabiro.invalid/api/mcp", {
+        headers: { authorization: `Bearer ${token.token}` },
+      });
+      const rows = () =>
+        database.client`SELECT token_hash, scopes, expires_at FROM auth.personal_access_token WHERE id=${token.id}`;
+      expect((await rows())[0]).toMatchObject({
+        token_hash: hashPersonalAccessToken(token.token),
+        scopes: ["kabiro:read"],
+      });
+      expect(await identity.mcpSession(request)).toEqual({
+        userID: owner,
+        scopes: ["kabiro:read"],
+      });
+      const isOwner = actor === "owner";
+      expect(await identity.revokePersonalAccessToken(isOwner ? owner : other, token.id)).toBe(
+        isOwner,
+      );
+      expect(await rows()).toHaveLength(isOwner ? 0 : 1);
+      if (!isOwner) {
+        expect(await identity.mcpSession(request)).toEqual({
+          userID: owner,
+          scopes: ["kabiro:read"],
+        });
+        expect(await identity.revokePersonalAccessToken(owner, token.id)).toBe(true);
+      }
+      expect(await identity.listPersonalAccessTokens(owner)).toEqual([]);
+      expect(await identity.revokePersonalAccessToken(owner, token.id)).toBe(false);
+      await expect(identity.mcpSession(request)).rejects.toThrow("Invalid or revoked");
+      expect(await rows()).toHaveLength(0);
+      const survivor = await identity.createPersonalAccessToken({
+        userId: other,
+        name: "Survivor",
+      });
+      const survivingRequest = new Request(request.url, {
+        headers: { authorization: `Bearer ${survivor.token}` },
+      });
+      await database.client`UPDATE auth.personal_access_token SET expires_at=now()-interval '1 second' WHERE id=${survivor.id}`;
+      await expect(identity.mcpSession(survivingRequest)).rejects.toThrow("Invalid or revoked");
+      await database.client`UPDATE auth.personal_access_token SET expires_at=NULL WHERE id=${survivor.id}`;
+      await database.client`UPDATE auth."user" SET disabled_at=now() WHERE id=${other}`;
+      await expect(identity.mcpSession(survivingRequest)).rejects.toThrow("Invalid or revoked");
+      expect(await identity.listPersonalAccessTokens(other)).toHaveLength(1);
+    }),
+  60_000,
+);
 
 test(
   "roles, last-manager serialization, disablement, cross-project isolation, runtime grants, and revocation",
@@ -131,14 +191,17 @@ test(
         "Disablement did not revoke",
       );
       const slug = `owned-${uid().slice(0, 8)}`;
+      const registered = {
+        id: uid(),
+        slug,
+        name: "Reconciled",
+        repositoryUrl: `https://forge.test/kabiro/${slug}.git`,
+        defaultBranch: "main",
+        createdBy: adminID,
+      };
       await database.db.transaction((tx) =>
-        commitRegisteredProjectIn(tx, {
-          id: uid(),
-          slug,
-          name: "Reconciled",
-          repositoryUrl: `https://forge.test/kabiro/${slug}.git`,
-          defaultBranch: "main",
-          createdBy: adminID,
+        commitProjectRegistrationIn(tx, registered, {
+          createProject: () => tx.insert(project).values(registered).returning(),
         }),
       );
 

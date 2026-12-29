@@ -51,8 +51,6 @@ export const project = kabiroSchema.table(
       .notNull(),
     otelTopology: jsonb("otel_topology").$type<Record<string, unknown>>(),
     stagingWorkspaceId: uuid("staging_workspace_id"),
-    wikiHookState: text("wiki_hook_state").$type<"ready" | "failed">(),
-    wikiHookUrl: text("wiki_hook_url"),
     executionPolicy: jsonb("execution_policy").$type<ProjectExecutionPolicyRecord | null>(),
     environments: jsonb("environments").$type<ProjectEnvironmentsMap>().default({}).notNull(),
   },

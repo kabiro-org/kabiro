@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
+import { createForgejoClient } from "#forge/forge";
 import { createKnowledgeController } from "../../apps/kabiro/src/planning/knowledge/controller";
 import {
   editKnowledgeIn,
@@ -26,6 +27,65 @@ const offlineEnv = {
   KABIRO_FORGEJO_TOKEN: "offline",
   KABIRO_AUTH_SECRET: "offline-wiki-wiring-fixture-signing-secret",
 };
+
+test.each(["deleted", "disabled"] as const)(
+  "periodic repository hook repair uses native inventory after a hook is %s externally",
+  (damage) =>
+    withTestDb((db) =>
+      withEnv(offlineEnv, async () => {
+        const { projectId } = await seedProjectGraph(db.client, {
+          repositoryUrl: "https://forge.invalid/owned/wiki.git",
+        });
+        const hooks: Array<{
+          id: number;
+          active: boolean;
+          events: string[];
+          branch_filter: string;
+          config: { url: string };
+        }> = [];
+        let writes = 0;
+        const forge = createForgejoClient({
+          apiURL: offlineEnv.KABIRO_FORGEJO_API_URL,
+          token: "offline",
+          fetch: async (_url, init) => {
+            if (!init?.method || init.method === "GET") return Response.json(hooks);
+            writes++;
+            const hook = JSON.parse(String(init.body));
+            hooks.splice(0, hooks.length, { ...hook, id: 42 });
+            return Response.json({ id: 42 });
+          },
+        });
+        const updates = createWikiSourceUpdates({
+          database: db,
+          forge,
+          receiverURL: "https://kabiro.invalid",
+          signingKey,
+          hookEvents: ["push", "pull_request"],
+          reconcile: async () => {},
+        });
+        await updates.ensure(projectId);
+        expect(writes).toBe(1);
+        await updates.repair();
+        expect(writes).toBe(1);
+        if (damage === "deleted") hooks.splice(0);
+        else {
+          const hook = hooks[0];
+          if (!hook) throw new Error("Native hook was not created");
+          hook.active = false;
+        }
+        await updates.repair();
+        expect(writes).toBe(2);
+        expect(hooks[0]).toMatchObject({
+          active: true,
+          events: ["pull_request", "push"],
+          branch_filter: "*",
+        });
+        await updates.repair();
+        expect(writes).toBe(2);
+      }),
+    ),
+  60_000,
+);
 
 test(
   "Wiki create, search, tree mutations, edit/archive, and HMAC repository webhooks",

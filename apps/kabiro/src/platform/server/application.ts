@@ -62,7 +62,6 @@ import { createPlanningService } from "../../planning/board/service";
 import { createInboxService } from "../../planning/inbox/service";
 import { createKnowledgeController } from "../../planning/knowledge/controller";
 import { createWikiSourceUpdates } from "../../planning/knowledge/source-updates";
-import { createProjectIn } from "../../planning/projects/creation";
 import { createTicketService } from "../../planning/tickets/service";
 import { createTicketTrashController } from "../../planning/tickets/trash";
 import { CommandError } from "../../shared/command-error";
@@ -328,7 +327,6 @@ async function createKabiroCore() {
     forgeOwner: owner,
     forgeOrigin: transportOrigin,
     importOrigins: config.gitImportOrigins,
-    createProjectIn,
     environments: environmentController,
     signingKey: runtimeSecret,
     ensureHook: (pid) => wikiSourceUpdates.ensure(pid),
