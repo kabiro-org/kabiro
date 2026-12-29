@@ -1432,7 +1432,6 @@
   "workspace.recordingClickToPin": "Click anywhere on the frame to pin a comment",
   "workspace.recordingComment": "Comment",
   "workspace.recordingEmptyCapturing": "Recording the current QA flow. The video becomes available when capture finishes.",
-  "workspace.recordingEmptyDeleted": "This QA video was removed. Original comment frames and feedback remain.",
   "workspace.recordingEmptyUnavailable": "QA recording unavailable. Video availability does not change the QA result.",
   "workspace.recordingFailedPrefix": "Failed:",
   "workspace.recordingFrameNotLoaded": "This frame did not load. Seek again before annotating.",

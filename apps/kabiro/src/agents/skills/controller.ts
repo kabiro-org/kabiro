@@ -71,6 +71,7 @@ async function saveSkillIn(db: DbExecutor, value: unknown, userId: string) {
     .from(libraryItem)
     .where(eq(libraryItem.id, input.libraryId));
   const expectedProject = input.scope === "project" ? (input.projectId ?? null) : null;
+  const expectedOwner = input.scope === "personal" ? userId : null;
   if (
     existing &&
     (!canEditLibraryEntry(existing, userId, access) ||
@@ -78,25 +79,41 @@ async function saveSkillIn(db: DbExecutor, value: unknown, userId: string) {
       existing.projectId !== expectedProject)
   )
     throw new CommandError("not-found", "Skill not found");
-  const [row] = await db
-    .insert(libraryItem)
-    .values({
-      id: input.libraryId,
-      scope: input.scope,
-      ownerId: input.scope === "personal" ? userId : null,
-      projectId: expectedProject,
-      latestRevision: 1,
+  if (!existing) {
+    const [created] = await db
+      .insert(libraryItem)
+      .values({
+        id: input.libraryId,
+        scope: input.scope,
+        ownerId: expectedOwner,
+        projectId: expectedProject,
+        latestRevision: 1,
+        currentContent: input.content,
+      })
+      .onConflictDoNothing()
+      .returning({ id: libraryItem.id, revision: libraryItem.latestRevision });
+    if (!created) throw new CommandError("conflict", "Skill already exists");
+    return { libraryId: created.id, revision: created.revision };
+  }
+  const [updated] = await db
+    .update(libraryItem)
+    .set({
+      latestRevision: expression`${libraryItem.latestRevision} + 1`,
       currentContent: input.content,
     })
-    .onConflictDoUpdate({
-      target: libraryItem.id,
-      set: {
-        latestRevision: expression`${libraryItem.latestRevision} + 1`,
-        currentContent: input.content,
-      },
-    })
+    .where(
+      and(
+        eq(libraryItem.id, input.libraryId),
+        eq(libraryItem.scope, input.scope),
+        expectedOwner ? eq(libraryItem.ownerId, expectedOwner) : isNull(libraryItem.ownerId),
+        expectedProject
+          ? eq(libraryItem.projectId, expectedProject)
+          : isNull(libraryItem.projectId),
+      ),
+    )
     .returning({ id: libraryItem.id, revision: libraryItem.latestRevision });
-  return { libraryId: row?.id ?? input.libraryId, revision: row?.revision ?? 1 };
+  if (!updated) throw new CommandError("not-found", "Skill not found");
+  return { libraryId: updated.id, revision: updated.revision };
 }
 
 async function chooseSkillIn(db: DbExecutor, value: unknown, userId: string, projectId?: string) {

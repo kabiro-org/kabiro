@@ -229,6 +229,7 @@ export function createBuildBrowserController(
         ),
       );
     if (!rec) return;
+    let staged = false;
     try {
       const finishSignal = signal
         ? AbortSignal.any([signal, AbortSignal.timeout(45_000)])
@@ -244,12 +245,14 @@ export function createBuildBrowserController(
         throw new Error("Native Browser recording stream is unavailable");
       const opened = await native.openRecordingStream(session, manifest.bytes, finishSignal);
       const proof = await media.stageStream(rec.id, opened.body, manifest.bytes, finishSignal);
+      staged = true;
       signal?.throwIfAborted();
       await database.db.transaction((tx) =>
         media.complete(proof, manifest.durationMs, tx, manifest.note),
       );
     } catch (cause) {
       reportFailure("browser.recording-finish")(cause);
+      if (staged) await media.removeObject?.(rec.id).catch(() => {});
       await interruptRecordings(eq(reviewMedia.id, rec.id), REC_UNAVAILABLE);
     }
   }

@@ -153,7 +153,6 @@ export function SettingsWorkspace(p: {
             navigation={navTitle()}
             projectId={project()?.id}
             projectName={project()?.name}
-            canManageHint={canManage()}
             active
           />
         );

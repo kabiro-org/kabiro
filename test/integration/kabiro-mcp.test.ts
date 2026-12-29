@@ -151,7 +151,19 @@ test(
           ]);
           const { tools } = await readC.listTools();
           const ticketTool = tools.find((t) => t.name === "ticket");
-          expect(JSON.stringify(ticketTool?.inputSchema)).toContain('"saveRequirements"');
+          expect(ticketTool?.inputSchema).toMatchObject({ type: "object" });
+          expect("oneOf" in (ticketTool?.inputSchema ?? {})).toBe(false);
+          expect(
+            (
+              ticketTool?.inputSchema?.properties as Record<string, { enum?: string[] }> | undefined
+            )?.["action"]?.enum,
+          ).toContain("saveRequirements");
+          const invalidCall = await readC.callTool({
+            name: "ticket",
+            arguments: { action: "get" },
+          });
+          expect(invalidCall.isError).toBe(true);
+          expect(mcpVal(invalidCall)).toMatchObject({ error: { code: "invalid" } });
           expect(
             (
               await readC.callTool({

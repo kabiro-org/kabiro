@@ -59,6 +59,7 @@ describe("skill library, native input, starters, and content hashing", () => {
   });
 
   test("starters, covers, invocation parsing, and manifest hashing", () => {
+    expect(starterSkills.length).toBeGreaterThan(0);
     for (const s of starterSkills) {
       expect(skillContentInput.safeParse(s.content).success).toBe(true);
       expect(existsSync(resolve("apps/kabiro/public", skillCover(s.id).replace(/^\//, "")))).toBe(
@@ -69,11 +70,19 @@ describe("skill library, native input, starters, and content hashing", () => {
     expect(invokedSkills(`Please run /${reqSkill.key} now`, [rev]).map((r) => r.id)).toEqual([
       rev.id,
     ]);
+    expect(invokedSkills(`Check https://example.test/${reqSkill.key} first`, [rev])).toEqual([]);
     expect(nativeInputSkills(`/${reqSkill.key}`, [rev])).toEqual([{ id: nativeSkillId(rev) }]);
     expect(() => invokedSkills(`/${reqSkill.key}`, [rev, { ...rev, id: "other" }])).toThrow(
       /matches multiple enabled skills/,
     );
-    const manifest = nativeSkillManifest([rev]);
-    expect(manifest.files.some((f) => f.path.endsWith("/SKILL.md"))).toBe(true);
+    const manualRev: SkillRevision = {
+      ...rev,
+      content: { ...reqSkill, manualOnly: true },
+    };
+    const manifest = nativeSkillManifest([manualRev]);
+    const skillMd = manifest.files.find((f) => f.path.endsWith("/SKILL.md"));
+    expect(Buffer.from(skillMd?.body ?? "", "base64").toString("utf8")).toContain(
+      "disable-model-invocation: true",
+    );
   });
 });

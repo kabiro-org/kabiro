@@ -202,6 +202,32 @@ function formatToolError(cause: unknown): { code: string; message: string } {
       };
 }
 
+const unwrapDefault = (field: z.ZodType): z.ZodType =>
+  field instanceof z.ZodDefault ? unwrapDefault(field.unwrap() as z.ZodType) : field;
+
+const literalAction = (field: unknown): string | undefined => {
+  const inner = field instanceof z.ZodType ? unwrapDefault(field) : field;
+  return inner instanceof z.ZodLiteral && typeof inner.value === "string" ? inner.value : undefined;
+};
+
+function flattenMcpSchema(schema: z.ZodType): z.ZodObject<z.ZodRawShape> {
+  if (schema instanceof z.ZodObject) return schema as z.ZodObject<z.ZodRawShape>;
+  if (!(schema instanceof z.ZodDiscriminatedUnion)) return z.looseObject({});
+  const actions: string[] = [];
+  const shape: Record<string, z.ZodType> = {};
+  for (const option of schema.options as readonly z.ZodType[]) {
+    if (!(option instanceof z.ZodObject)) continue;
+    for (const [k, field] of Object.entries(option.shape as Record<string, z.ZodType>)) {
+      if (k === "action") {
+        const name = literalAction(field);
+        if (name) actions.push(name);
+      } else if (!(k in shape)) shape[k] = unwrapDefault(field).optional();
+    }
+  }
+  if (actions.length) shape["action"] = z.enum(actions as [string, ...string[]]).optional();
+  return z.looseObject(shape);
+}
+
 /** Consolidated user-authenticated Factory MCP surface backed directly by Kabiro's domain services. */
 export function createExternalKabiroMCP(services: ExternalMCPServices) {
   const { database, kabiroAuth, kabiroOrigin, runtimeController, runtimeHub } = services;
@@ -535,14 +561,14 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
       ) =>
         server.registerTool(
           name,
-          { description, inputSchema: schema, annotations: { readOnlyHint } },
-          async (args) => {
+          { description, inputSchema: flattenMcpSchema(schema), annotations: { readOnlyHint } },
+          async (raw) => {
             try {
               return {
                 content: [
                   {
                     type: "text" as const,
-                    text: JSON.stringify((await run(args)) ?? null),
+                    text: JSON.stringify((await run(schema.parse(raw ?? {}))) ?? null),
                   },
                 ],
               };

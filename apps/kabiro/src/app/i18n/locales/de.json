@@ -1432,7 +1432,6 @@
   "workspace.recordingClickToPin": "Klicke auf eine beliebige Stelle im Bild, um einen Kommentar anzuheften",
   "workspace.recordingComment": "Kommentieren",
   "workspace.recordingEmptyCapturing": "Aktueller QA-Ablauf wird aufgezeichnet. Das Video ist nach Abschluss verfügbar.",
-  "workspace.recordingEmptyDeleted": "Dieses QA-Video wurde entfernt. Ursprüngliche Kommentar-Frames und Feedback bleiben erhalten.",
   "workspace.recordingEmptyUnavailable": "QA-Aufnahme nicht verfügbar. Die Videoverfügbarkeit ändert das QA-Ergebnis nicht.",
   "workspace.recordingFailedPrefix": "Fehlgeschlagen:",
   "workspace.recordingFrameNotLoaded": "Dieser Frame wurde nicht geladen. Springe erneut an die Stelle, bevor du kommentierst.",

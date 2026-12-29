@@ -150,6 +150,8 @@ function ProjectModelSettings(props: { projectID: string; management: boolean })
               const base = saved();
               if (!canEdit() || !base) return;
               const id = props.projectID;
+              const mgmt = props.management;
+              const isSameTarget = () => id === props.projectID && mgmt === props.management;
               const payload = {
                 version: base.version,
                 planningModelId: currentVal("planning"),
@@ -158,13 +160,13 @@ function ProjectModelSettings(props: { projectID: string; management: boolean })
               void action
                 .run(
                   () =>
-                    props.management
+                    mgmt
                       ? rpc.saveProjectModels({ id, input: payload as ProjectModelInput })
                       : rpc.savePersonalModels({ id, input: payload as PersonalModelSettings }),
-                  { notice: "saved", isCurrent: () => id === props.projectID },
+                  { notice: "saved", isCurrent: isSameTarget },
                 )
                 .then((res) => {
-                  if (res.ok && !action.disposed() && id === props.projectID) {
+                  if (res.ok && !action.disposed() && isSameTarget()) {
                     query.mutate(res.value);
                     setEdits({});
                   }

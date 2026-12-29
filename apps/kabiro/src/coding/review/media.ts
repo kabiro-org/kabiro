@@ -225,6 +225,9 @@ export function createReviewMedia(
       }
       return new Response(res.body, { status: requested ? 206 : 200, headers });
     },
+    async removeObject(id: string) {
+      await objects.remove(await key(id));
+    },
     async sweep() {
       const activeIDs = [
         ...new Set(
@@ -249,6 +252,11 @@ export function createReviewMedia(
                 ),
               ),
               and(
+                eq(RM.kind, "recording"),
+                eq(RM.state, "unavailable"),
+                lt(RM.createdAt, expression`now() - interval '1 day'`),
+              ),
+              and(
                 eq(RM.kind, "still"),
                 inArray(RM.state, ["intended", "complete"]),
                 lt(RM.createdAt, expression`now() - interval '1 day'`),
@@ -258,11 +266,8 @@ export function createReviewMedia(
           )
           .limit(64),
         db
-          .update(RM)
-          .set({
-            state: "unavailable",
-            reason: "Recording interrupted. Review results are separate.",
-          })
+          .select({ id: RM.id, ticketId: RM.ticketId })
+          .from(RM)
           .where(
             and(
               eq(RM.kind, "recording"),
@@ -270,31 +275,47 @@ export function createReviewMedia(
               ...(activeIDs.length > 0 ? [notInArray(RM.ticketId, activeIDs)] : []),
             ),
           )
-          .returning({ id: RM.id, ticketId: RM.ticketId }),
+          .limit(64),
       ]);
-      const affected = new Set<string>(interrupted.map((r) => r.ticketId));
+      const affected = new Set<string>();
       const prefix = expired.length || interrupted.length ? await storagePrefix() : "";
-      if (interrupted.length)
-        await runBounded(interrupted, 8, (r) =>
-          objects.remove(`${prefix}${z.uuid().parse(r.id).toLowerCase()}`).catch(() => {}),
-        );
-      for (const row of expired) {
-        await db.transaction(async (tx) => {
-          const [claimed] = await tx
-            .delete(RM)
-            .where(
-              and(
-                eq(RM.id, row.id),
-                notExists(tx.select({ id: RF.id }).from(RF).where(eq(RF.mediaId, RM.id))),
-              ),
-            )
-            .returning({ ticketId: RM.ticketId });
-          if (!claimed) return;
-          await objects.remove(`${prefix}${z.uuid().parse(row.id).toLowerCase()}`);
-          affected.add(claimed.ticketId);
-        });
+      try {
+        if (interrupted.length)
+          await runBounded(interrupted, 8, async (row) => {
+            await objects.remove(`${prefix}${z.uuid().parse(row.id).toLowerCase()}`);
+            const [updated] = await db
+              .update(RM)
+              .set({
+                state: "unavailable",
+                reason: "Recording interrupted. Review results are separate.",
+              })
+              .where(and(eq(RM.id, row.id), inArray(RM.state, ["intended", "recording"])))
+              .returning({ ticketId: RM.ticketId });
+            if (updated) affected.add(updated.ticketId);
+          });
+        if (expired.length)
+          await runBounded(expired, 8, async (row) => {
+            const [referenced] = await db
+              .select({ id: RF.id })
+              .from(RF)
+              .where(eq(RF.mediaId, row.id))
+              .limit(1);
+            if (referenced) return;
+            await objects.remove(`${prefix}${z.uuid().parse(row.id).toLowerCase()}`);
+            const [deleted] = await db
+              .delete(RM)
+              .where(
+                and(
+                  eq(RM.id, row.id),
+                  notExists(db.select({ id: RF.id }).from(RF).where(eq(RF.mediaId, RM.id))),
+                ),
+              )
+              .returning({ ticketId: RM.ticketId });
+            if (deleted) affected.add(deleted.ticketId);
+          });
+      } finally {
+        for (const ticketId of affected) await notifyChangeById(db, ticketId, { reviewOnly: true });
       }
-      for (const ticketId of affected) await notifyChangeById(db, ticketId, { reviewOnly: true });
       return affected.size > 0;
     },
   };

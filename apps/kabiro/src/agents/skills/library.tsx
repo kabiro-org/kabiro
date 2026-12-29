@@ -248,7 +248,6 @@ function SkillEditor(props: {
 export function SkillLibrary(props: {
   projectId?: string | undefined;
   projectName?: string | undefined;
-  canManageHint?: boolean | undefined;
   active?: boolean | undefined;
   navigation?: JSX.Element;
 }) {
@@ -409,7 +408,23 @@ export function SkillLibrary(props: {
               </div>
             </Show>
             <div class={`skill-gallery-scroll ${SCROLL}`}>
-              <Show when={view()}>
+              <Show
+                when={view()}
+                fallback={
+                  <Show when={query.loading()}>
+                    <div class={`skill-gallery ${GRID}`} aria-busy="true">
+                      <For each={[1, 2, 3, 4, 5, 6]}>
+                        {() => (
+                          <div class="animate-pulse">
+                            <div class="aspect-4/3 w-full rounded-xl bg-surface-subtle" />
+                            <div class="mt-2 h-4 w-2/3 rounded bg-surface-subtle" />
+                          </div>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
+                }
+              >
                 <section
                   class={`skill-gallery ${GRID}`}
                   aria-label={t("settingsOps.skillsGalleryAria")}
