@@ -17,7 +17,6 @@ import {
 import { convertAttachment } from "./conversion";
 import {
   chooseMention,
-  createUploadDraftRegistry,
   detectAttachmentFileType,
   formatFileSize,
   mentionEndingAt,
@@ -160,19 +159,14 @@ describe("composer, mentions, upload registry, and routes", () => {
     ]);
   });
 
-  test("upload registry, formatting, and HTTP routes", async () => {
-    const reg = createUploadDraftRegistry();
-    reg.update("k", { busy: true, error: "Failed." });
-    expect([reg.get("k").busy, reg.get("k").error]).toEqual([true, "Failed."]);
-    reg.clear("k");
+  test("formatting, file type detection, and HTTP routes", async () => {
     expect([
-      reg.get("k").error,
       formatFileSize(512),
       formatFileSize(2048),
       formatFileSize(2 * 1024 * 1024),
       detectAttachmentFileType(new File(["x"], "spec.md")),
       detectAttachmentFileType(new File(["x"], "archive.zip")),
-    ]).toEqual(["", "512 B", "2 KiB", "2 MiB", "text/markdown", undefined]);
+    ]).toEqual(["512 B", "2 KiB", "2 MiB", "text/markdown", undefined]);
 
     const [id, actor, proj] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
     const routes = createAttachmentRoutes({

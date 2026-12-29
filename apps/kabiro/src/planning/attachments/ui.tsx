@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { createContext, createSignal, For, onCleanup, onSettled, Show, useContext } from "solid-js";
 import {
+  type AttachmentSummary,
   attachmentIDs,
   attachmentMarkdown,
   attachmentSummary,
@@ -20,11 +21,12 @@ import {
   ACCEPTED_ATTACHMENTS,
   ACCEPTED_IMAGES,
   type AttachmentPrivacy,
-  createUploadDraftRegistry,
   detectAttachmentFileType,
   formatFileSize,
-  type UploadDraftRegistry,
 } from "./mention-text";
+
+type UploadDraft = { busy: boolean; status: string; error: string; files: AttachmentSummary[] };
+const emptyDraft = (): UploadDraft => ({ busy: false, status: "", error: "", files: [] });
 
 const DEFAULT_LIMITS: BootstrapAttachmentLimits = { ...defaultAttachmentLimits, configured: true };
 
@@ -51,7 +53,6 @@ const AttachmentScope = createContext<{
   identity(): string;
   limits(): BootstrapAttachmentLimits;
   begin(): () => void;
-  drafts: UploadDraftRegistry;
 }>();
 
 export function AttachmentProvider(props: {
@@ -61,7 +62,6 @@ export function AttachmentProvider(props: {
   children: JSX.Element;
 }) {
   const [uploads, setUploads] = createSignal(0);
-  const drafts = createUploadDraftRegistry();
   let alive = true;
   onCleanup(() => {
     alive = false;
@@ -72,7 +72,6 @@ export function AttachmentProvider(props: {
         projectId: () => props.projectId,
         identity: () => props.scopeKey ?? props.projectId ?? "",
         limits: () => props.limits ?? DEFAULT_LIMITS,
-        drafts,
         begin: () => {
           setUploads((v) => v + 1);
           return () => alive && setUploads((v) => v - 1);
@@ -103,7 +102,6 @@ export function AttachmentPicker(props: {
   ref?(handle: AttachmentPickerHandle | undefined): void;
 }) {
   const scope = useContext(AttachmentScope);
-  const { drafts } = scope;
   const identity = () =>
     JSON.stringify([
       scope.projectId(),
@@ -111,10 +109,10 @@ export function AttachmentPicker(props: {
       props.draftId ?? null,
       props.fieldKey ?? null,
     ]);
-  const draft = () => drafts.get(identity());
-  createChangeEffect(identity, (key) => () => drafts.clear(key));
-  const updateIfCurrent = (key: string, patch: Parameters<typeof drafts.update>[1]) => {
-    if (!disposed && identity() === key) drafts.update(key, patch);
+  const [draft, setDraft] = createSignal<UploadDraft>(emptyDraft());
+  createChangeEffect(identity, () => setDraft(emptyDraft()), { defer: true });
+  const updateIfCurrent = (key: string, patch: Partial<UploadDraft>) => {
+    if (!disposed && identity() === key) setDraft((cur) => ({ ...cur, ...patch }));
   };
   const blocked = () => Boolean(props.disabled || draft().busy);
   const uploaded = () =>
@@ -138,10 +136,10 @@ export function AttachmentPicker(props: {
   ): Promise<number> {
     const checked = checkFile(file, limits, isMsg(), used);
     if ("error" in checked) {
-      drafts.update(key, { error: `${file.name} was not attached. ${checked.error}` });
+      updateIfCurrent(key, { error: `${file.name} was not attached. ${checked.error}` });
       return 0;
     }
-    drafts.update(key, { status: `Uploading ${file.name}…` });
+    updateIfCurrent(key, { status: `Uploading ${file.name}…` });
     const ready = await apiUpload(attachmentSummary, "/api/attachments", {
       body: file,
       mediaType: checked.mediaType,
@@ -154,7 +152,7 @@ export function AttachmentPicker(props: {
     });
     if (!disposed && identity() === key) insert(attachmentMarkdown(ready));
     updateIfCurrent(key, {
-      files: [...drafts.get(key).files.filter((i) => i.id !== ready.id), ready],
+      files: [...draft().files.filter((i) => i.id !== ready.id), ready],
       status: `${file.name} is ready.`,
     });
     return ready.bytes;
@@ -163,16 +161,17 @@ export function AttachmentPicker(props: {
   async function upload(files: File[]) {
     if (disposed || !files.length || blocked()) return;
     const [projectId, key, limits] = [scope.projectId(), identity(), scope.limits()];
-    if (!projectId) return drafts.update(key, { error: t("common.attachmentSelectProjectFirst") });
+    if (!projectId)
+      return updateIfCurrent(key, { error: t("common.attachmentSelectProjectFirst") });
     const [insert, finish] = [props.prepare(), scope.begin()];
     let curName = "File";
-    drafts.update(key, { busy: true, status: "", error: "" });
+    updateIfCurrent(key, { busy: true, status: "", error: "" });
     try {
       if (!limits.configured)
         throw new Error(
           "Kabiro file storage is unavailable. Ask your administrator to check storage.",
         );
-      let used = isMsg() ? drafts.get(key).files.reduce((s, f) => s + f.bytes, 0) : 0;
+      let used = isMsg() ? draft().files.reduce((s, f) => s + f.bytes, 0) : 0;
       for (const file of files) {
         curName = file.name;
         used += await uploadSingleFile(file, projectId, key, limits, used, insert);

@@ -355,7 +355,6 @@ export function createProjectAgentController(
     if (!activeRuns.start(run))
       throw new CommandError("conflict", "Another turn is already active for this conversation");
     const live: LiveTurnState = {
-      isDeveloperRestricted: () => false,
       skills: [],
     };
     turnMeta.set(turn.id, live);

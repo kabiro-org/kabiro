@@ -1,5 +1,4 @@
-import { createSignal } from "solid-js";
-import type { AttachmentInput, AttachmentSummary } from "#domain/conversation";
+import type { AttachmentInput } from "#domain/conversation";
 import { mentionText } from "#domain/ticket";
 
 const CODE_SPAN_OR_FENCE =
@@ -94,29 +93,6 @@ export const ACCEPTED_ATTACHMENTS = ".png,.jpg,.jpeg,.webp,.pdf,.docx,.txt,.md,.
 export const ACCEPTED_IMAGES = ".png,.jpg,.jpeg,.webp";
 
 export type AttachmentPrivacy = "save" | "autosave" | "send" | "personal" | "create" | "feedback";
-export type UploadDraft = {
-  busy: boolean;
-  status: string;
-  error: string;
-  files: AttachmentSummary[];
-};
-
-const emptyDraft = (): UploadDraft => ({ busy: false, status: "", error: "", files: [] });
-export type UploadDraftRegistry = ReturnType<typeof createUploadDraftRegistry>;
-
-export function createUploadDraftRegistry() {
-  const [drafts, setDrafts] = createSignal<Record<string, UploadDraft>>({});
-  return {
-    get: (key: string) => drafts()[key] ?? emptyDraft(),
-    update: (key: string, patch: Partial<UploadDraft>) =>
-      setDrafts((cur) => ({ ...cur, [key]: { ...(cur[key] ?? emptyDraft()), ...patch } })),
-    clear: (key: string) =>
-      setDrafts((cur) => {
-        const { [key]: _, ...rest } = cur;
-        return rest;
-      }),
-  };
-}
 
 export const formatFileSize = (bytes: number): string =>
   bytes < 1024

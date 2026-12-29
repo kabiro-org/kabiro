@@ -85,7 +85,6 @@ export type ProjectTurn = {
 };
 export type LiveTurnState = {
   progress?: ProjectAgentProgress;
-  isDeveloperRestricted: () => boolean;
   skills: TurnObservation["skills"];
   outcome?: { state: "completed" | "failed" | "stopped"; summary: string };
 };

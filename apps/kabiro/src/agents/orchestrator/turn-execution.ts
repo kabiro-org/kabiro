@@ -285,7 +285,6 @@ export async function executeProjectTurn(
     observedSources,
   };
 
-  live.isDeveloperRestricted = () => state.codeRead;
   const { requirementsInterview } = prepared;
   let output: Awaited<ReturnType<typeof generateProjectResponse>>;
   try {
