@@ -18,7 +18,7 @@ import {
   type SubstrateInstallationConfiguration,
   substrateBrowserInstallationSchema,
   trackNativeOperation,
-} from "./substrate";
+} from "./substrate-config";
 import { SUBSTRATE_CONTROL_DEFAULTS, type SubstrateControl } from "./substrate-control";
 import {
   buildAppChannels,

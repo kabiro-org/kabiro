@@ -9,7 +9,7 @@ import { runtimeIdentity } from "#domain/runtime";
 import {
   nativeRuntime,
   type SubstrateInstallationConfiguration,
-} from "../../apps/kabiro/src/coding/runtime/substrate";
+} from "../../apps/kabiro/src/coding/runtime/substrate-config";
 import {
   createSubstrateControl,
   nativeRuntimeArchitecture,

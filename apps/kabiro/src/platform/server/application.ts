@@ -41,12 +41,11 @@ import {
   createSubstrateBrowsers,
 } from "../../coding/runtime/api";
 import { createRuntimeController } from "../../coding/runtime/controller";
-import { createRuntimeDemand } from "../../coding/runtime/demand";
+import { createEnsureWorkspaceReady, createRuntimeDemand } from "../../coding/runtime/demand";
 import { RuntimeHub } from "../../coding/runtime/hub";
 import { createIdleCompute } from "../../coding/runtime/idle";
-import { configuredSubstrateInstallation } from "../../coding/runtime/substrate";
+import { configuredSubstrateInstallation } from "../../coding/runtime/substrate-config";
 import { createSystemTopologyController } from "../../coding/system-topology/controller";
-import { createEnsureWorkspaceReady } from "../../coding/workspace/compute-access";
 import { createDeveloperIDERuntime } from "../../coding/workspace/developer-ide-runtime";
 import { createPersonalCoding } from "../../coding/workspace/personal-coding";
 import { createPersonalGit } from "../../coding/workspace/personal-git";
@@ -191,15 +190,11 @@ async function createKabiroCore() {
   });
 
   const ensureWorkspaceReady = createEnsureWorkspaceReady(database, runtimeHub, runtimeController);
-  const workspaceSources = createWorkspaceSourceController(database, runtimeHub, {
-    wakeForAccess: (workspaceID, userID, signal, write = true, authorized) =>
-      ensureWorkspaceReady(workspaceID, userID, {
-        write,
-        sourceOnly: true,
-        ...(signal ? { signal } : {}),
-        ...(authorized ? { authorized } : {}),
-      }),
-  });
+  const workspaceSources = createWorkspaceSourceController(
+    database,
+    runtimeHub,
+    ensureWorkspaceReady,
+  );
   const userSSHKeys = createUserSSHKeys(database);
   const personalGit = createPersonalGit(database, runtimeHub);
   const developerIDERuntime = createDeveloperIDERuntime(

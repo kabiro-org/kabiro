@@ -7,7 +7,11 @@ import {
 } from "../../platform/access/workspace";
 import { compressResponse, readBoundedRequestBody } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
-import { ensureWorkspaceRecord, type RuntimeHub } from "../runtime/api";
+import {
+  type createEnsureWorkspaceReady,
+  ensureWorkspaceRecord,
+  type RuntimeHub,
+} from "../runtime/api";
 
 const SOURCE_OPERATIONS = new Set(
   "stat list files read write mkdir rename delete search events".split(" "),
@@ -34,33 +38,6 @@ export async function boundedSourceBody(
   if (result.reason === "missing") return new Uint8Array();
   if (result.reason === "too-large") throw new Error("Source request exceeds 4 MiB");
   throw new DOMException("The operation timed out.", "TimeoutError");
-}
-
-function streamEventBody(
-  body: ReadableStream<Uint8Array>,
-  onCancel: () => void,
-  onDone: () => void,
-) {
-  const reader = body.getReader();
-  return new ReadableStream<Uint8Array>({
-    async pull(target) {
-      try {
-        const chunk = await reader.read();
-        if (chunk.done) {
-          target.close();
-          onDone();
-        } else target.enqueue(chunk.value);
-      } catch {
-        target.close();
-        onDone();
-      }
-    },
-    async cancel() {
-      onCancel();
-      await reader.cancel().catch(() => {});
-      onDone();
-    },
-  });
 }
 
 interface SourceWorkspaceView {
@@ -113,15 +90,7 @@ async function buildAdmittedSourceRequest(
 export function createWorkspaceSourceController(
   database: ReturnType<typeof createDatabase>,
   hub: Pick<RuntimeHub, "sourceConnected" | "ready" | "request">,
-  options?: {
-    wakeForAccess?(
-      workspaceID: string,
-      userID: string,
-      signal?: AbortSignal,
-      write?: boolean,
-      authorized?: AuthorizedWorkspaceRow,
-    ): Promise<string | undefined>;
-  },
+  ensureWorkspaceReady?: ReturnType<typeof createEnsureWorkspaceReady>,
 ) {
   const shutdown = new AbortController();
   const eventStreams = new Map<AbortController, { userID: string; projectID: string }>();
@@ -185,7 +154,7 @@ export function createWorkspaceSourceController(
     return ensure(workspaceID, userID);
   }
 
-  async function wakeForForward(
+  async function wakeOrReject(
     current: AuthorizedWorkspaceRow,
     workspaceID: string,
     userID: string,
@@ -200,36 +169,33 @@ export function createWorkspaceSourceController(
           ? "Workspace compute is paused. Resume compute to synchronize shared editing. Your buffer is retained."
           : "Workspace compute is stopped. Start compute to access its files.",
       );
-    if (!options?.wakeForAccess)
+    if (!ensureWorkspaceReady)
       throw new CommandError(
         "unavailable",
-        "Resume this Workspace to access its current files. Your editor buffer is retained.",
+        !current.attemptID ||
+          current.attemptState === "paused" ||
+          current.attemptState === "stopped"
+          ? "Resume this Workspace to access its current files. Your editor buffer is retained."
+          : mutation
+            ? "Current files are still connecting. Your editor buffer and writing authority are retained."
+            : "Actor Source is not ready; compute was not started",
       );
+    const attemptID = await ensureWorkspaceReady(workspaceID, userID, {
+      write: mutation,
+      sourceOnly: true,
+      signal,
+      authorized: current,
+    });
     assertOpen(signal);
-    return (
-      (await options.wakeForAccess(workspaceID, userID, signal, mutation, current)) ??
-      current.attemptID ??
-      undefined
-    );
+    if (!hub.sourceConnected(attemptID))
+      throw new CommandError(
+        mutation ? "conflict" : "unavailable",
+        "Source resume is unconfirmed or Workspace compute changed. Keep your editor buffer.",
+      );
+    return { projectID: current.projectID, attemptID };
   }
 
-  const disconnectedError = (
-    state: string | null,
-    resumed: string | undefined,
-    mutation: boolean,
-  ) =>
-    new CommandError(
-      resumed && mutation ? "conflict" : "unavailable",
-      !mutation
-        ? "Actor Source is not ready; compute was not started"
-        : !resumed && state === "paused"
-          ? "Compute is not resumed. Keep your editor buffer and retry after it settles."
-          : resumed
-            ? "Source resume is unconfirmed or Workspace compute changed. Keep your editor buffer."
-            : "Current files are still connecting. Your editor buffer and writing authority are retained.",
-    );
-
-  async function resolveForwardTarget(
+  async function resolveTarget(
     workspaceID: string,
     userID: string,
     operation: string,
@@ -243,29 +209,16 @@ export function createWorkspaceSourceController(
       { workspaceID, userID },
       { write: mutation, attempt: "latest" },
     );
-    const liveConnected = Boolean(
-      current.attemptID && current.attemptReadable && hub.sourceConnected(current.attemptID),
+    if (current.attemptID && current.attemptReadable && hub.sourceConnected(current.attemptID))
+      return { projectID: current.projectID, attemptID: current.attemptID };
+    if (operation !== "events")
+      return wakeOrReject(current, workspaceID, userID, mutation, wakeCompute, signal);
+    throw new CommandError(
+      "unavailable",
+      current.attemptID
+        ? "Actor Source is not ready; compute was not started"
+        : "Native Source is not initialized; compute was not started",
     );
-    const needsWake =
-      !current.attemptID ||
-      current.attemptState === "paused" ||
-      current.attemptState === "stopped" ||
-      (current.attemptState === "starting" && wakeCompute && Boolean(options?.wakeForAccess));
-
-    const resumed =
-      operation !== "events" && !liveConnected && needsWake
-        ? await wakeForForward(current, workspaceID, userID, mutation, wakeCompute, signal)
-        : undefined;
-    assertOpen(signal);
-    const attemptID = resumed ?? current.attemptID;
-    if (!attemptID)
-      throw new CommandError(
-        "unavailable",
-        "Native Source is not initialized; compute was not started",
-      );
-    if (!((resumed !== undefined || current.attemptReadable) && hub.sourceConnected(attemptID)))
-      throw disconnectedError(current.attemptState, resumed, mutation);
-    return { projectID: current.projectID, attemptID };
   }
 
   return {
@@ -290,7 +243,7 @@ export function createWorkspaceSourceController(
         const admittedRequest = await buildAdmittedSourceRequest(request, operation, signal);
         if (admittedRequest instanceof Response) return admittedRequest;
         eventStreams.set(opCtrl, { userID, projectID: "" });
-        const target = await resolveForwardTarget(
+        const target = await resolveTarget(
           workspaceID,
           userID,
           operation,
@@ -308,21 +261,21 @@ export function createWorkspaceSourceController(
         if (operation !== "events" || !result.ok || !result.body)
           return operation === "read" ? result : compressResponse(request, result);
         retained = true;
-        return new Response(
-          streamEventBody(
-            result.body,
-            () => opCtrl.abort(),
-            () => eventStreams.delete(opCtrl),
-          ),
-          {
-            status: result.status,
-            headers: {
-              "Content-Type": "text/event-stream",
-              "Cache-Control": "no-store",
-              "X-Content-Type-Options": "nosniff",
-            },
+        const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+        void result.body
+          .pipeTo(writable, { signal: opCtrl.signal })
+          .catch(() => {})
+          .finally(() => {
+            eventStreams.delete(opCtrl);
+          });
+        return new Response(readable, {
+          status: result.status,
+          headers: {
+            "Content-Type": "text/event-stream",
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
           },
-        );
+        });
       } finally {
         if (!retained) eventStreams.delete(opCtrl);
       }

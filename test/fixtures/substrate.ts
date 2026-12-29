@@ -12,10 +12,7 @@ import { createForgejoClient } from "#forge/forge";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
 import { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
-import {
-  createSubstrateRuntime,
-  type SubstrateInstallationConfiguration,
-} from "../../apps/kabiro/src/coding/runtime/substrate";
+import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-config";
 import {
   createSubstrateControl,
   type NativeActor,
@@ -128,13 +125,9 @@ function makeRuntimeOps(
   },
 ) {
   const control = call ? createSubstrateControl(call) : undefined;
-  return createSubstrateRuntime({
-    database,
-    hub,
-    secret,
-    installation,
-    editor: control,
-    owner: control,
+  return createRuntimeController(database, hub, secret, {
+    configuration: installation,
+    ...(control && { call: control, provisionerCall: control }),
     ...(extra?.readConfiguration && { readConfiguration: extra.readConfiguration }),
     ...(extra?.readContract && { readContract: extra.readContract }),
   });
@@ -247,15 +240,13 @@ export async function substrateFixture(
         start: async (uid_: string) =>
           (
             (await runtime.ensureRunning(workspaceID, template)) ??
-            (await runtime.startWorkspace({
-              projectID,
-              userID: uid_,
-              ticketID: kind === "ticket" ? ticketID : undefined,
-            }))
+            (kind === "ticket"
+              ? await runtime.startPersisted(ticketID, uid_)
+              : await runtime.start(projectID, uid_))
           ).id,
         get: async () => (await runtime.get(workspaceID))?.native ?? null,
         resume: async (_userID?: string) => (await runtime.resume(workspaceID)).native,
-        suspend: async () => (await runtime.suspend(workspaceID)).native,
+        suspend: async () => (await runtime.pause(workspaceID)).native,
         stop: () => runtime.stop(workspaceID),
       };
     },
@@ -487,7 +478,7 @@ export async function nativeJobsFixture(
     startVerification: (id: string, userID: string) =>
       track(runtime.startVerification(id, userID).then((r) => r?.id ?? id)),
     startStaging: (userID: string, options?: { revision?: string; replacement?: boolean }) =>
-      track(runtime.startStaging(projectID, userID, options).then((r) => r.id)),
+      track(runtime.ensureStaging(projectID, userID, options).then((r) => r.id)),
     startPublication: (id: string, userID: string) =>
       track(runtime.startPublication(id, userID).then((r) => r?.id ?? id)),
     stop: async (attemptID: string) => void (await runtime.stop(attemptID)),

@@ -10,7 +10,7 @@ import { logFailure } from "../../platform/server/failure-log";
 import { json, readBoundedJSON } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import type { RuntimeSocketData } from "../runtime/api";
-import { createEnsureWorkspaceReady } from "./compute-access";
+import { createEnsureWorkspaceReady } from "../runtime/api";
 
 const GATEWAY_SECRET_HEADER = "x-kabiro-ssh-gateway-secret";
 const STREAM_TOKEN_HEADER = "x-kabiro-ssh-stream-token";

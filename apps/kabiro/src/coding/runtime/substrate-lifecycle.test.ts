@@ -6,7 +6,7 @@ import {
   applyActorEdgeConfiguration,
   applyProjectExecutionPolicy,
   substrateInstallationConfiguration,
-} from "./substrate";
+} from "./substrate-config";
 import { substrateResourceReservation } from "./substrate-template";
 
 const EDITOR_PRINCIPAL = "user:system:serviceaccount:owned:kabiro-control";

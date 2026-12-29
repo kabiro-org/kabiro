@@ -23,7 +23,7 @@ const allowedProcessRegistries = new Set([
   "apps/kabiro/src/agents/active-runs.ts",
   "apps/kabiro/src/coding/runtime/app-headers.ts",
   "apps/kabiro/src/coding/runtime/git-http.ts",
-  "apps/kabiro/src/coding/runtime/substrate.ts",
+  "apps/kabiro/src/coding/runtime/substrate-config.ts",
   "apps/kabiro/src/coding/runtime/substrate-control.ts",
   "apps/kabiro/src/coding/runtime/substrate-template.ts",
   "apps/kabiro/src/platform/secrets/openbao.ts",

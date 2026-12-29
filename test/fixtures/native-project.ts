@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate";
+import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-config";
 import {
   parseSubstrateProjectTemplate,
   type renderSubstrateTemplate,

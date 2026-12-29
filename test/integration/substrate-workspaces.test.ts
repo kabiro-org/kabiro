@@ -5,7 +5,7 @@ import { runtimeProjectEntryToken } from "#domain/runtime";
 import {
   authorizeRuntimeSourceIn,
   substrateStagingOwner,
-} from "../../apps/kabiro/src/coding/runtime/substrate";
+} from "../../apps/kabiro/src/coding/runtime/substrate-config";
 import { createRuntimeBootstrapEndpoint } from "../../apps/kabiro/src/coding/runtime/substrate-bootstrap";
 import { SubstrateRPCError } from "../../apps/kabiro/src/coding/runtime/substrate-control";
 import { substrateBootstrapCA } from "../../apps/kabiro/src/coding/runtime/substrate-template";

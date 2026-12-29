@@ -1,5 +1,5 @@
-export type { createRuntimeController } from "./controller";
-export { ensureAttemptReady } from "./demand";
+export { type createRuntimeController, ensureWorkspaceRecord } from "./controller";
+export { createEnsureWorkspaceReady } from "./demand";
 export {
   NO_CHANGES_TO_COMMIT,
   prepareAndPushChangeCommit,
@@ -12,6 +12,6 @@ export {
   scopeAppCookies,
 } from "./hub";
 export { createProjectAppPreviews } from "./previews";
-export { authorizeRuntimeSourceIn, ensureWorkspaceRecord } from "./substrate";
 export { createRuntimeBootstrapEndpoint } from "./substrate-bootstrap";
 export { createSubstrateBrowsers } from "./substrate-browser";
+export { authorizeRuntimeSourceIn } from "./substrate-config";

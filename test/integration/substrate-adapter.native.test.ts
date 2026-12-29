@@ -7,7 +7,7 @@ import { z } from "zod";
 import { createRuntimeBootstrapEndpoint } from "../../apps/kabiro/src/coding/runtime/api";
 import { runtimeSourceCapability } from "../../apps/kabiro/src/coding/runtime/git-http";
 import type { RuntimeSocketData } from "../../apps/kabiro/src/coding/runtime/hub";
-import { nativeRuntime } from "../../apps/kabiro/src/coding/runtime/substrate";
+import { nativeRuntime } from "../../apps/kabiro/src/coding/runtime/substrate-config";
 import {
   createSubstrateControl,
   SubstrateRPCError,

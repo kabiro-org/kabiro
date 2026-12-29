@@ -8,7 +8,7 @@ import {
   createRuntimeBootstrapEndpoint,
   createSubstrateBrowsers,
 } from "../../apps/kabiro/src/coding/runtime/api";
-import { substrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate";
+import { substrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-config";
 import { createSubstrateControl } from "../../apps/kabiro/src/coding/runtime/substrate-control";
 import { substrateActorSelector } from "../../apps/kabiro/src/coding/runtime/substrate-template";
 import { activeSandboxesIn } from "../../apps/kabiro/src/platform/usage/policy";
