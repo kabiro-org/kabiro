@@ -23,7 +23,7 @@ try {
 
   console.log("[local-reset] Cleaning up owned Substrate Actors before uninstall…");
   const q = await kubectlPsql(
-    "SELECT atespace || '|' || actor_name FROM kabiro.workspace WHERE state <> 'stopped';",
+    "SELECT atespace || '|' || actor_name FROM kabiro.workspace WHERE actor_uid IS NOT NULL;",
     soft,
   );
   const actors = q.ok
@@ -75,9 +75,15 @@ try {
   );
   await kubectl(sh(`delete secret ${release}-bootstrap-state --ignore-not-found`), soft);
 
+  const overrideImage = process.env["KABIRO_LOCAL_IMAGE"]?.trim();
   console.log("[local-reset] Installing fresh Greenfield release…");
   await helm(
-    [...sh(`install ${release} deploy/helm/kabiro -f`), valuesFile, ...sh("--wait --timeout 5m")],
+    [
+      ...sh(`install ${release} deploy/helm/kabiro -f`),
+      valuesFile,
+      ...(overrideImage ? ["--set", `image=${overrideImage}`] : []),
+      ...sh("--wait --timeout 5m"),
+    ],
     {
       stream: true,
     },
