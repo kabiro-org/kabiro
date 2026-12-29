@@ -103,6 +103,45 @@ export type SkillLibraryView = LibraryCapabilities & {
   choices: LibraryChoice[];
 };
 
+const STARTER_COVERS: Readonly<Record<string, string>> = {
+  "faca0001-0000-4000-8000-000000000001": "requirements-interview",
+  "faca0001-0000-4000-8000-000000000002": "diagnosing-bugs",
+  "faca0001-0000-4000-8000-000000000003": "verify-completion",
+  "faca0001-0000-4000-8000-000000000004": "grill-me",
+  "faca0001-0000-4000-8000-000000000005": "tdd",
+  "faca0001-0000-4000-8000-000000000006": "code-review",
+  "faca0001-0000-4000-8000-000000000007": "frontend-design",
+};
+
+export const skillCover = (id: string) =>
+  `/art/skills/${STARTER_COVERS[id] ?? "personal-fallback"}.webp`;
+
+export function skillAvailability(
+  entry: SkillLibraryEntry,
+  choices: LibraryChoice[],
+  scope: SkillScope,
+  role: SkillRole,
+) {
+  const scoped = choices.filter(
+    (c) =>
+      scope === "personal" || (scope === "project" ? c.scope !== "personal" : c.scope === "system"),
+  );
+  const own = scoped.find((c) => c.libraryId === entry.id && c.role === role && c.scope === scope);
+  const inherited = resolveScopedChoice(
+    scoped.filter((c) => c.scope !== scope),
+    entry.id,
+    role,
+  );
+  const effective = resolveScopedChoice(scoped, entry.id, role);
+  const compatible = entry.current.content.roles.includes(role);
+  return {
+    own,
+    inherited,
+    compatible,
+    enabled: compatible && Boolean(effective && effective.state !== "disable"),
+  };
+}
+
 export function librarySkillAssignments(
   entries: SkillLibraryEntry[],
   choices: LibraryChoice[],

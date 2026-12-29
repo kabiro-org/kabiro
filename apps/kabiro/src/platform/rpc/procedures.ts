@@ -135,14 +135,14 @@ export const kabiroProcedures = {
         .strictObject({ projectId: z.uuid().optional(), summaryOnly: z.boolean().optional() })
         .optional(),
     ),
-    (k, a, d) => k.skills.getLibrary(a, d?.projectId, d?.summaryOnly),
+    (k, a, d) => k.skills.view(a, d?.projectId, d?.summaryOnly),
   ),
   getSkillInvocations: p(
     v(z.strictObject({ projectId: z.uuid(), role: skillRoleInput, changeId: z.uuid().optional() })),
     (k, a, d) => k.skills.invocations(d.projectId, a, d.role, d.changeId),
   ),
-  saveSkill: p(v(skillLibrarySaveInput), (k, a, d) => k.skills.library.save(d, a)),
-  saveSkillChoice: p(v(skillChoiceInput), (k, a, d) => k.skills.chooseLibrary(d, a, d.projectId)),
+  saveSkill: p(v(skillLibrarySaveInput), (k, a, d) => k.skills.save(d, a)),
+  saveSkillChoice: p(v(skillChoiceInput), (k, a, d) => k.skills.choose(d, a, d.projectId)),
 
   // Delivery & Review
   getDelivery: byId((k, a, i) => k.delivery.view(a, i)),

@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, For, Repeat, Show, untrack } from "solid-js";
+import { createMemo, createSignal, For, Match, Show, Switch, untrack } from "solid-js";
 import {
   type LibraryChoice,
   type SkillContent,
@@ -7,7 +7,9 @@ import {
   type SkillLibraryView,
   type SkillRole,
   type SkillScope,
+  skillAvailability,
   skillContentInput,
+  skillCover,
 } from "#domain/skills-and-mcp";
 import { formatPlural, t } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
@@ -20,30 +22,17 @@ import { SettingsAuthorityBadge, SettingsScopeTabs } from "../../app/ui/settings
 import { WorkspaceActionBar } from "../../app/ui/workspace-actions";
 import { MarkdownReader } from "../../planning/editor/markdown-reader";
 import { rpc } from "../../platform/rpc/client";
-import { createChangeEffect } from "../../shared/change-effect";
 import { createSettingsAction } from "../../shared/settings-action";
-import {
-  defaultNewSkillContent,
-  resolveSkillScope,
-  type SkillChoiceState,
-  type SkillEditorDraft,
-  skillAvailability,
-  skillCover,
-  visibleSkillEntries,
-} from "./library-state";
 
-const SCROLL =
-  "min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-1 [scrollbar-color:var(--line-strong)_transparent] [scrollbar-width:thin] [&[hidden]]:hidden!";
-const SKILL_GRID =
+const ROLES = ["planning", "build"] as const;
+const SCROLL = "min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-1";
+const GRID =
   "grid grid-cols-4 items-start gap-x-5 gap-y-6 @max-[680px]/skill-library:grid-cols-3 @max-[440px]/skill-library:grid-cols-2 @max-[440px]/skill-library:gap-x-4";
-const BADGE_CLASS =
-  "skill-state inline-block text-xs leading-[var(--leading-body)] text-ink-muted data-[state=enabled]:rounded-xs data-[state=enabled]:bg-accent data-[state=enabled]:px-2 data-[state=enabled]:py-0.5 data-[state=enabled]:text-river-deep";
 const AUTHORITY_META = {
   system: ["settingsOps.authorityKabiroLabel", "settingsOps.authorityKabiroDetail"],
   project: ["settingsOps.authorityProjectLabel", "settingsOps.authorityProjectDetail"],
   personal: ["settingsOps.authorityPersonalLabel", "settingsOps.authorityPersonalDetail"],
 } as const;
-const ROLES = ["planning", "build"] as const;
 
 const roleLabel = (r: SkillRole) => t(r === "planning" ? "common.planning" : "common.build");
 const scopeLabel = (s: SkillScope) =>
@@ -60,37 +49,22 @@ const slugify = (s: string) =>
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "")
     .slice(0, 64);
-const entryEnabled = (e: SkillLibraryEntry, c: LibraryChoice[], s: SkillScope) =>
-  ROLES.some((r) => e.current.content.roles.includes(r) && skillAvailability(e, c, s, r).enabled);
-
-const availabilityHeading = (s: SkillScope, projectName?: string) =>
-  s === "personal"
-    ? projectName
-      ? t("settingsOps.availabilityForYouInProject", { project: projectName })
-      : t("settingsOps.availabilityForYou")
-    : s === "project"
-      ? t("settingsOps.availabilityProjectDefaults", {
-          project: projectName ?? t("common.thisProjectLower"),
-        })
-      : t("settingsOps.availabilityKabiroDefaults");
 
 const BackButton = (p: { disabled?: boolean; class?: string; onClick: () => void }) => (
-  <div class={p.class ? `flex items-center ${p.class}` : "flex items-center"}>
-    <button
-      type="button"
-      class="skill-back inline-flex min-h-7 items-center gap-1 rounded-xs border-0 bg-transparent px-1.5 py-0.5 text-xs font-medium text-ink-muted shadow-none transition-colors hover:bg-row-hover hover:text-ink [&_svg]:size-3.5"
-      disabled={p.disabled}
-      onClick={() => p.onClick()}
-    >
-      <Icon name="chevron-left" />
-      <span>{t("settingsOps.backToLibrary")}</span>
-    </button>
-  </div>
+  <button
+    type="button"
+    class={`skill-back inline-flex min-h-7 w-fit items-center gap-1 rounded-xs border-0 bg-transparent px-1.5 py-0.5 text-xs font-medium text-ink-muted hover:bg-row-hover hover:text-ink [&_svg]:size-3.5 ${p.class ?? ""}`}
+    disabled={p.disabled}
+    onClick={() => p.onClick()}
+  >
+    <Icon name="chevron-left" />
+    <span>{t("settingsOps.backToLibrary")}</span>
+  </button>
 );
 
 const CoverImage = (p: { src: string; lazy?: boolean }) => (
   <img
-    class="skill-cover aspect-[3/4] block h-auto w-full rounded-xs object-cover shadow-[0_5px_12px_color-mix(in_srgb,var(--color-ink)_13%,transparent)]"
+    class="skill-cover aspect-[3/4] block h-auto w-full rounded-xs object-cover shadow-card"
     src={p.src}
     width="384"
     height="512"
@@ -101,29 +75,34 @@ const CoverImage = (p: { src: string; lazy?: boolean }) => (
 );
 
 function SkillEditor(props: {
-  draft: SkillEditorDraft;
-  scope: SkillScope;
+  entry?: SkillLibraryEntry | undefined;
+  initialScope: SkillScope;
   projectId?: string | undefined;
   canManageProject: boolean;
   canManageSystem: boolean;
-  onSaved: (saved: { libraryId: string; revision: number; scope: SkillScope }) => void;
+  onSaved: (saved: { libraryId: string; scope: SkillScope }) => void;
   onCancel: () => void;
 }) {
-  const [content, setContent] = createSignal(untrack(() => structuredClone(props.draft.content)));
+  const initial = untrack(
+    () =>
+      props.entry?.current.content ?? {
+        key: "custom-skill",
+        name: "",
+        description: "",
+        instructions: "",
+        roles: ["planning", "build"] as SkillRole[],
+        references: [],
+      },
+  );
+  const [content, setContent] = createSignal<SkillContent>({
+    ...initial,
+    roles: [...initial.roles],
+    references: initial.references.map((r) => ({ ...r })),
+  });
   const [scope, setScope] = createSignal<SkillScope>(
-    untrack(() => props.draft.entry?.scope ?? props.scope),
+    untrack(() => props.entry?.scope ?? props.initialScope),
   );
-  const [libraryId, setLibraryId] = createSignal(
-    untrack(() => props.draft.entry?.id ?? crypto.randomUUID()),
-  );
-  createChangeEffect(
-    () => props.draft,
-    (draft) => {
-      setContent(structuredClone(draft.content));
-      setScope(draft.entry?.scope ?? props.scope);
-      setLibraryId(draft.entry?.id ?? crypto.randomUUID());
-    },
-  );
+  const libraryId = untrack(() => props.entry?.id ?? crypto.randomUUID());
   const saveAction = createSettingsAction({ fallbackError: t("settingsOps.skillsErrSaveFailed") });
   const update = (patch: Partial<SkillContent>) => setContent((cur) => ({ ...cur, ...patch }));
 
@@ -142,12 +121,12 @@ function SkillEditor(props: {
     const targetScope = scope();
     await saveAction.run(async () => {
       const saved = await rpc.saveSkill({
-        libraryId: libraryId(),
+        libraryId,
         scope: targetScope,
         ...(props.projectId ? { projectId: props.projectId } : {}),
         content: parsed.data,
       });
-      props.onSaved({ ...saved, scope: targetScope });
+      props.onSaved({ libraryId: saved.libraryId, scope: targetScope });
     });
   }
 
@@ -158,7 +137,7 @@ function SkillEditor(props: {
       onSubmit={(e) => void save(e)}
     >
       <BackButton disabled={saveAction.busy()} onClick={props.onCancel} />
-      <h3>{t(props.draft.entry ? "settingsOps.skillsEditSkill" : "settingsOps.skillsNewSkill")}</h3>
+      <h3>{t(props.entry ? "settingsOps.skillsEditSkill" : "settingsOps.skillsNewSkill")}</h3>
       <label>
         {t("common.name")}
         <Input
@@ -169,7 +148,7 @@ function SkillEditor(props: {
           disabled={saveAction.busy()}
           onValueChange={(name) => {
             const key = slugify(name);
-            update({ name, ...(!props.draft.entry && key.length > 1 ? { key } : {}) });
+            update({ name, ...(!props.entry && key.length > 1 ? { key } : {}) });
           }}
         />
       </label>
@@ -201,7 +180,7 @@ function SkillEditor(props: {
           class="w-full"
           aria-label={t("common.availableTo")}
           value={scope()}
-          disabled={saveAction.busy() || Boolean(props.draft.entry)}
+          disabled={saveAction.busy() || Boolean(props.entry)}
           options={[
             { value: "personal", label: t("settingsOps.scopeOnlyMe") },
             ...(props.canManageProject && props.projectId
@@ -276,7 +255,7 @@ export function SkillLibrary(props: {
   const [search, setSearch] = createSignal("");
   const [selectedScope, setSelectedScope] = createSignal<SkillScope>("personal");
   const [selectedId, setSelectedId] = createSignal<string | undefined>();
-  const [editing, setEditing] = createSignal<SkillEditorDraft | undefined>();
+  const [editing, setEditing] = createSignal<{ entry?: SkillLibraryEntry } | undefined>();
   const mutation = createSettingsAction({ fallbackError: t("settingsOps.skillsLoadError") });
   const query = createAsyncRead<SkillLibraryView, string | null>({
     scope: createMemo(() => (props.active === false ? undefined : (props.projectId ?? null))),
@@ -288,15 +267,27 @@ export function SkillLibrary(props: {
     },
   });
   const view = query.data;
-  const scope = () =>
-    resolveSkillScope(
-      view(),
-      props.projectId,
-      selectedScope() !== "personal",
-      selectedScope() === "system" ? "system" : "project",
-    );
+  const scope = (): SkillScope => {
+    const [cur, v] = [selectedScope(), view()];
+    if (cur === "system" && v?.canManageSystem) return "system";
+    if (cur === "project" && v?.canManageProject && props.projectId) return "project";
+    return "personal";
+  };
   const selectedEntry = () => view()?.entries.find((e) => e.id === selectedId());
-  const entries = () => visibleSkillEntries(view(), scope() !== "personal", scope(), search());
+  const entries = createMemo(() => {
+    const [s, q] = [scope(), search().trim().toLocaleLowerCase()];
+    return (view()?.entries ?? [])
+      .filter((e) => {
+        if (
+          s !== "personal" &&
+          (e.scope === "personal" || (s === "system" && e.scope !== "system"))
+        )
+          return false;
+        const { name, description, key } = e.current.content;
+        return !q || `${name} ${description} ${key}`.toLocaleLowerCase().includes(q);
+      })
+      .toSorted((a, b) => a.current.content.name.localeCompare(b.current.content.name));
+  });
   const scopeOptions = () => [
     {
       id: "personal" as const,
@@ -326,34 +317,15 @@ export function SkillLibrary(props: {
   ];
 
   const mutate = async (run: () => Promise<unknown>, notice: string) => {
-    const outcome = await mutation.run(
+    const out = await mutation.run(
       async () => {
         await run();
         await query.reload();
         return notice;
       },
-      { notice: (text) => text },
+      { notice: (s) => s },
     );
-    if (outcome.ok && query.error()) mutation.setError(t("settingsOps.skillsRefreshError"));
-  };
-  const choose = (entry: SkillLibraryEntry, role: SkillRole, state: SkillChoiceState) =>
-    void mutate(
-      () =>
-        rpc.saveSkillChoice({
-          libraryId: entry.id,
-          scope: scope(),
-          ...(props.projectId ? { projectId: props.projectId } : {}),
-          role,
-          state,
-        }),
-      t("settingsOps.skillsSavedNotice"),
-    );
-  const startEdit = (entry?: SkillLibraryEntry) => {
-    mutation.reset();
-    setEditing({
-      ...(entry ? { entry } : {}),
-      content: entry?.current.content ?? defaultNewSkillContent(),
-    });
+    if (out.ok && query.error()) mutation.setError(t("settingsOps.skillsRefreshError"));
   };
   const errorText = () => mutation.error() || query.error() || undefined;
   const statusText = () =>
@@ -368,306 +340,312 @@ export function SkillLibrary(props: {
       class="skill-library @container/skill-library"
       data-detail={selectedEntry() ? "true" : "false"}
     >
-      <header
-        class="skill-library-heading workspace-heading relative mb-3 items-center @max-[760px]/skill-library:mb-4 [&[hidden]]:hidden!"
-        hidden={Boolean(selectedEntry() || editing())}
-      >
-        <div class="skill-library-title workspace-heading-title flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
-          <h2 class="leading-[var(--leading-label)] @max-[760px]/skill-library:text-lg">
-            {t("common.skills")}
-          </h2>
-          <Show when={view()}>
-            <span class="skill-result-count text-xs tabular-nums text-ink-muted" aria-live="polite">
-              {formatPlural(entries().length, {
-                one: "settingsOps.skillsCountOne",
-                other: "settingsOps.skillsCountOther",
-              })}
-            </span>
-          </Show>
-        </div>
-        <WorkspaceActionBar
-          label={t("settingsOps.skillsLibraryActionsAria")}
-          leading={props.navigation}
-        >
-          <Input
-            type="search"
-            class="h-[34px] min-h-[34px]! w-[clamp(150px,18vw,220px)] font-normal"
-            aria-label={t("settingsOps.skillsSearchAria")}
-            placeholder={t("settingsOps.skillsSearchPlaceholder")}
-            value={search()}
-            onValueChange={setSearch}
-          />
-          <button
-            type="button"
-            class="workspace-action"
-            data-primary="true"
-            disabled={mutation.busy()}
-            onClick={() => startEdit()}
-          >
-            {t("settingsOps.skillsAddBtn")}
-          </button>
-        </WorkspaceActionBar>
-      </header>
-      <div class={`skill-editor-screen ${SCROLL}`} hidden={!editing()}>
-        <Show when={editing()}>
-          {(draft) => (
-            <SkillEditor
-              draft={draft()}
-              scope={draft().entry?.scope ?? scope()}
-              projectId={props.projectId}
-              canManageProject={view()?.canManageProject ?? false}
-              canManageSystem={view()?.canManageSystem ?? false}
-              onCancel={() => setEditing(undefined)}
-              onSaved={(saved) => {
-                setEditing(undefined);
-                setSelectedId(saved.libraryId);
-                setSelectedScope(saved.scope);
-                void mutate(async () => saved, t("settingsOps.skillsSavedNotice"));
-              }}
-            />
-          )}
-        </Show>
-      </div>
-      <div
-        class="skill-library-browser flex min-h-0 flex-1 flex-col gap-0 [&[hidden]]:hidden!"
-        hidden={Boolean(editing())}
-      >
-        {!selectedEntry() && scopeOptions().length > 1 ? (
-          <div class="skill-library-context mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-line-subtle pb-3">
-            <SettingsScopeTabs
-              label={t("settingsOps.skillsScopeAria")}
-              options={scopeOptions()}
-              value={scope()}
-              onChange={(next) => {
-                setSelectedId(undefined);
-                setSelectedScope(next);
-                if (next !== "personal") void query.reload();
-              }}
-            />
-            <SettingsAuthorityBadge
-              tone={scope()}
-              label={t(AUTHORITY_META[scope()][0])}
-              detail={t(
-                AUTHORITY_META[scope()][1],
-                scope() === "project"
-                  ? { project: props.projectName ?? t("common.thisProjectLower") }
-                  : undefined,
-              )}
-            />
-          </div>
-        ) : !selectedEntry() && !view() && props.canManageHint ? (
-          <div
-            class="mb-4 flex min-h-[42px] items-center border-b border-line-subtle pb-3"
-            aria-hidden="true"
-          >
-            <span class="settings-skeleton-bar h-8 w-56 rounded-pill" />
-          </div>
-        ) : null}
-        <div class="skill-library-layout flex min-h-0 flex-1 flex-col">
-          <div class={`skill-gallery-scroll ${SCROLL}`} hidden={Boolean(selectedEntry())}>
-            <Show
-              when={Boolean(view())}
-              fallback={
-                <div class={SKILL_GRID} aria-busy="true">
-                  <Repeat count={8}>
-                    {() => (
-                      <span
-                        class="settings-skeleton-bar aspect-[3/4] w-full rounded-xs"
-                        aria-hidden="true"
-                      />
-                    )}
-                  </Repeat>
-                </div>
-              }
-            >
-              <section
-                class={`skill-gallery ${SKILL_GRID}`}
-                aria-label={t("settingsOps.skillsGalleryAria")}
-              >
-                <For each={entries()} keyed={(e) => e.id}>
-                  {(entry) => {
-                    const on = () => entryEnabled(entry(), view()?.choices ?? [], scope());
-                    return (
-                      <article
-                        class="skill-gallery-card min-w-0"
-                        aria-label={entry().current.content.name}
-                      >
-                        <button
-                          type="button"
-                          class="skill-tile group block w-full rounded-none border-0 bg-transparent p-0 text-left text-sm font-normal leading-[var(--leading-body)] shadow-none [overflow-wrap:anywhere]"
-                          aria-pressed={selectedId() === entry().id ? "true" : "false"}
-                          onClick={() => setSelectedId(entry().id)}
-                        >
-                          <CoverImage src={skillCover(entry().id)} lazy />
-                          <span class="skill-tile-caption mt-2 block">
-                            <span class="skill-tile-title block text-md font-semibold leading-[var(--leading-label)] group-hover:text-river-deep group-hover:underline group-hover:underline-offset-[3px]">
-                              {entry().current.content.name}
-                            </span>
-                            <span class="skill-tile-description mt-1 line-clamp-2 text-ink-muted">
-                              {entry().current.content.description}
-                            </span>
-                          </span>
-                        </button>
-                        <div class="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-muted">
-                          <span class={BADGE_CLASS} data-state={on() ? "enabled" : "disabled"}>
-                            {t(on() ? "common.enabled" : "settingsOps.skillsAvailabilityOff")}
-                          </span>
-                          <span>{scopeLabel(entry().scope)}</span>
-                        </div>
-                      </article>
-                    );
-                  }}
-                </For>
-              </section>
-            </Show>
-            <Show when={Boolean(view()) && !entries().length}>
-              <div class="skill-library-empty grid justify-items-start gap-3 py-6">
-                <h3>{t("settingsOps.skillsEmptyTitle")}</h3>
-                <p>{t("settingsOps.skillsEmptyBody")}</p>
-                <Button variant="quiet" size="md" onClick={() => setSearch("")}>
-                  {t("common.clearFilters")}
-                </Button>
+      <Switch
+        fallback={
+          <>
+            <header class="skill-library-heading workspace-heading relative mb-3 items-center">
+              <div class="skill-library-title workspace-heading-title flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
+                <h2 class="leading-[var(--leading-label)]">{t("common.skills")}</h2>
+                <Show when={view()}>
+                  <span
+                    class="skill-result-count text-xs tabular-nums text-ink-muted"
+                    aria-live="polite"
+                  >
+                    {formatPlural(entries().length, {
+                      one: "settingsOps.skillsCountOne",
+                      other: "settingsOps.skillsCountOther",
+                    })}
+                  </span>
+                </Show>
               </div>
-            </Show>
-          </div>
-          <Show when={selectedEntry()}>
-            {(entry) => {
-              const rev = () => entry().current;
-              return (
-                <section
-                  class={`skill-gallery-detail [overflow-wrap:anywhere] ${SCROLL}`}
-                  aria-label={t("settingsOps.skillsDetailAria")}
-                  onKeyDown={(e) => {
-                    if (
-                      e.key === "Escape" &&
-                      !e.defaultPrevented &&
-                      !document.querySelector('[role="listbox"], [role="menu"]')
-                    ) {
-                      e.preventDefault();
-                      setSelectedId(undefined);
-                    }
+              <WorkspaceActionBar
+                label={t("settingsOps.skillsLibraryActionsAria")}
+                leading={props.navigation}
+              >
+                <Input
+                  type="search"
+                  class="h-[34px] min-h-[34px]! w-[clamp(150px,18vw,220px)] font-normal"
+                  aria-label={t("settingsOps.skillsSearchAria")}
+                  placeholder={t("settingsOps.skillsSearchPlaceholder")}
+                  value={search()}
+                  onValueChange={setSearch}
+                />
+                <button
+                  type="button"
+                  class="workspace-action"
+                  data-primary="true"
+                  disabled={mutation.busy()}
+                  onClick={() => {
+                    mutation.reset();
+                    setEditing({});
                   }}
                 >
-                  <BackButton class="mb-3" onClick={() => setSelectedId(undefined)} />
-                  <header class="skill-detail-heading mb-6 grid grid-cols-[150px_minmax(0,1fr)] items-center gap-6 @max-[440px]/skill-library:grid-cols-[90px_minmax(0,1fr)]">
-                    <CoverImage src={skillCover(entry().id)} />
-                    <div class="skill-detail-introduction [&>p]:mt-3 [&>p]:max-w-[48ch] [&>p]:text-md">
-                      <div class="workspace-heading">
-                        <h3
-                          class="workspace-heading-title w-fit max-w-full text-2xl! leading-[var(--leading-label)] tracking-[var(--tracking-tight)]"
-                          tabindex="-1"
-                          ref={(el) => el.focus({ preventScroll: true })}
+                  {t("settingsOps.skillsAddBtn")}
+                </button>
+              </WorkspaceActionBar>
+            </header>
+            <Show when={scopeOptions().length > 1}>
+              <div class="skill-library-context mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-line-subtle pb-3">
+                <SettingsScopeTabs
+                  label={t("settingsOps.skillsScopeAria")}
+                  options={scopeOptions()}
+                  value={scope()}
+                  onChange={(next) => {
+                    setSelectedId(undefined);
+                    setSelectedScope(next);
+                    if (next !== "personal") void query.reload();
+                  }}
+                />
+                <SettingsAuthorityBadge
+                  tone={scope()}
+                  label={t(AUTHORITY_META[scope()][0])}
+                  detail={t(
+                    AUTHORITY_META[scope()][1],
+                    scope() === "project"
+                      ? { project: props.projectName ?? t("common.thisProjectLower") }
+                      : undefined,
+                  )}
+                />
+              </div>
+            </Show>
+            <div class={`skill-gallery-scroll ${SCROLL}`}>
+              <Show when={view()}>
+                <section
+                  class={`skill-gallery ${GRID}`}
+                  aria-label={t("settingsOps.skillsGalleryAria")}
+                >
+                  <For each={entries()} keyed={(e) => e.id}>
+                    {(entry) => {
+                      const on = () =>
+                        ROLES.some(
+                          (r) =>
+                            entry().current.content.roles.includes(r) &&
+                            skillAvailability(entry(), view()?.choices ?? [], scope(), r).enabled,
+                        );
+                      return (
+                        <article
+                          class="skill-gallery-card min-w-0"
+                          aria-label={entry().current.content.name}
                         >
-                          {rev().content.name}
-                        </h3>
-                        <WorkspaceActionBar label={t("settingsOps.skillsActionsAria")}>
-                          <Show when={entry().editable}>
-                            <button
-                              type="button"
-                              class="workspace-action"
-                              data-primary="true"
-                              disabled={mutation.busy()}
-                              onClick={() => startEdit(entry())}
+                          <button
+                            type="button"
+                            class="skill-tile group block w-full border-0 bg-transparent p-0 text-left text-sm font-normal [overflow-wrap:anywhere]"
+                            onClick={() => setSelectedId(entry().id)}
+                          >
+                            <CoverImage src={skillCover(entry().id)} lazy />
+                            <span class="skill-tile-caption mt-2 block">
+                              <span class="skill-tile-title block text-md font-semibold group-hover:text-river-deep group-hover:underline">
+                                {entry().current.content.name}
+                              </span>
+                              <span class="skill-tile-description mt-1 line-clamp-2 text-ink-muted">
+                                {entry().current.content.description}
+                              </span>
+                            </span>
+                          </button>
+                          <div class="mt-2 flex flex-wrap items-center gap-x-2 text-xs text-ink-muted">
+                            <span
+                              class="skill-state data-[state=enabled]:rounded-xs data-[state=enabled]:bg-accent data-[state=enabled]:px-2 data-[state=enabled]:py-0.5 data-[state=enabled]:text-river-deep"
+                              data-state={on() ? "enabled" : "disabled"}
                             >
-                              {t("settingsOps.skillsEditSkill")}
-                            </button>
-                          </Show>
-                        </WorkspaceActionBar>
-                      </div>
-                      <p>{rev().content.description}</p>
-                      <p class="skill-detail-origin mt-4! text-xs! text-ink-muted">
-                        {`${scopeLabel(entry().scope)} · ${t("common.versionNumber", { version: rev().revision })} · /${rev().content.key}`}
-                      </p>
-                    </div>
-                  </header>
-                  <div class="mx-auto grid w-full max-w-[65ch] gap-5">
-                    <section class="skill-reading [&>h4]:text-lg">
-                      <h4>{t("common.instructions")}</h4>
-                      <MarkdownReader
-                        value={rev().content.instructions}
-                        label={t("settingsOps.skillsInstructionsAria")}
-                        class="skill-instructions mt-3 leading-[1.75] [&>*+*]:mt-3 [&_:is(h1,h2,h3,h4)]:mt-4 [&_:is(h1,h2,h3,h4)]:text-md [&_:is(h1,h2,h3,h4)]:font-semibold [&_:is(ul,ol)]:pl-5"
-                      />
-                    </section>
-                    <Show when={rev().content.references.length > 0}>
-                      <section class="grid gap-2 border-t border-line-subtle pt-4">
-                        <For each={rev().content.references} keyed={(ref) => ref.path}>
-                          {(ref) => (
-                            <details class="rounded-sm border border-line-subtle px-3 py-2">
-                              <summary class="cursor-pointer font-mono text-xs">
-                                {ref().path}
-                              </summary>
-                              <pre class="mt-2 overflow-auto whitespace-pre-wrap text-xs">
-                                {ref().body}
-                              </pre>
-                            </details>
-                          )}
-                        </For>
-                      </section>
-                    </Show>
-                    <section
-                      class="skill-availability border-t border-line-subtle pt-4"
-                      aria-label={t("settingsOps.skillsAvailabilityAria")}
-                    >
-                      <h4>{availabilityHeading(scope(), props.projectName)}</h4>
-                      <Show when={scope() !== "system" && !props.projectId}>
-                        <p class="mt-2 text-ink-muted">
-                          {t("settingsOps.skillsSelectProjectHint")}
-                        </p>
-                      </Show>
-                      <For
-                        each={ROLES.filter((r) => rev().content.roles.includes(r))}
-                        keyed={(r) => r}
-                      >
-                        {(role) => {
-                          const st = () =>
-                            skillAvailability(entry(), view()?.choices ?? [], scope(), role());
-                          return (
-                            <div class="skill-choice mt-3 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 [&>small]:text-xs [&>small]:text-ink-muted">
-                              <div class="col-span-full grid gap-1">
-                                <span class="text-sm font-medium">{roleLabel(role())}</span>
-                                <ChoiceSelect
-                                  class="w-full"
-                                  aria-label={t("settingsOps.skillsChoiceAria", {
-                                    name: rev().content.name,
-                                    role: roleLabel(role()),
-                                  })}
-                                  value={st().own?.state ?? "inherit"}
-                                  disabled={
-                                    mutation.busy() || (scope() !== "system" && !props.projectId)
-                                  }
-                                  options={[
-                                    {
-                                      value: "inherit",
-                                      label: t(
-                                        st().inherited && st().inherited?.state !== "disable"
-                                          ? "settingsOps.skillsFollowDefaultsOn"
-                                          : "settingsOps.skillsFollowDefaultsOff",
-                                      ),
-                                    },
-                                    { value: "enable", label: t("settingsOps.optionEnable") },
-                                    { value: "disable", label: t("settingsOps.optionDisable") },
-                                  ]}
-                                  onChange={(v) => choose(entry(), role(), v as SkillChoiceState)}
-                                />
-                              </div>
-                            </div>
-                          );
-                        }}
-                      </For>
-                      <p class="skill-help mt-3 text-ink-muted">
-                        {rev().content.manualOnly
-                          ? t("settingsOps.skillsHelpManualOnly", { key: rev().content.key })
-                          : t("settingsOps.skillsHelpAutomatic")}
-                      </p>
-                    </section>
-                  </div>
+                              {t(on() ? "common.enabled" : "settingsOps.skillsAvailabilityOff")}
+                            </span>
+                            <span>{scopeLabel(entry().scope)}</span>
+                          </div>
+                        </article>
+                      );
+                    }}
+                  </For>
                 </section>
-              );
-            }}
-          </Show>
-        </div>
-      </div>
+                <Show when={!entries().length}>
+                  <div class="skill-library-empty grid justify-items-start gap-3 py-6">
+                    <h3>{t("settingsOps.skillsEmptyTitle")}</h3>
+                    <p>{t("settingsOps.skillsEmptyBody")}</p>
+                    <Button variant="quiet" size="md" onClick={() => setSearch("")}>
+                      {t("common.clearFilters")}
+                    </Button>
+                  </div>
+                </Show>
+              </Show>
+            </div>
+          </>
+        }
+      >
+        <Match when={editing()}>
+          {(draft) => (
+            <div class={`skill-editor-screen ${SCROLL}`}>
+              <SkillEditor
+                entry={draft().entry}
+                initialScope={draft().entry?.scope ?? scope()}
+                projectId={props.projectId}
+                canManageProject={view()?.canManageProject ?? false}
+                canManageSystem={view()?.canManageSystem ?? false}
+                onCancel={() => setEditing(undefined)}
+                onSaved={(saved) => {
+                  setEditing(undefined);
+                  setSelectedId(saved.libraryId);
+                  setSelectedScope(saved.scope);
+                  void mutate(async () => saved, t("settingsOps.skillsSavedNotice"));
+                }}
+              />
+            </div>
+          )}
+        </Match>
+        <Match when={selectedEntry()}>
+          {(entry) => {
+            const rev = () => entry().current;
+            const availTitle = () =>
+              scope() === "personal"
+                ? props.projectName
+                  ? t("settingsOps.availabilityForYouInProject", { project: props.projectName })
+                  : t("settingsOps.availabilityForYou")
+                : scope() === "project"
+                  ? t("settingsOps.availabilityProjectDefaults", {
+                      project: props.projectName ?? t("common.thisProjectLower"),
+                    })
+                  : t("settingsOps.availabilityKabiroDefaults");
+            return (
+              <section
+                class={`skill-gallery-detail [overflow-wrap:anywhere] ${SCROLL}`}
+                aria-label={t("settingsOps.skillsDetailAria")}
+                onKeyDown={(e) => {
+                  if (
+                    e.key === "Escape" &&
+                    !e.defaultPrevented &&
+                    !document.querySelector('[role="listbox"], [role="menu"]')
+                  ) {
+                    e.preventDefault();
+                    setSelectedId(undefined);
+                  }
+                }}
+              >
+                <BackButton class="mb-3" onClick={() => setSelectedId(undefined)} />
+                <header class="skill-detail-heading mb-6 grid grid-cols-[150px_minmax(0,1fr)] items-center gap-6 @max-[440px]/skill-library:grid-cols-[90px_minmax(0,1fr)]">
+                  <CoverImage src={skillCover(entry().id)} />
+                  <div class="skill-detail-introduction [&>p]:mt-3 [&>p]:max-w-[48ch] [&>p]:text-md">
+                    <div class="workspace-heading">
+                      <h3
+                        class="workspace-heading-title text-2xl!"
+                        tabindex="-1"
+                        ref={(el) => el.focus({ preventScroll: true })}
+                      >
+                        {rev().content.name}
+                      </h3>
+                      <Show when={entry().editable}>
+                        <WorkspaceActionBar label={t("settingsOps.skillsActionsAria")}>
+                          <button
+                            type="button"
+                            class="workspace-action"
+                            data-primary="true"
+                            disabled={mutation.busy()}
+                            onClick={() => {
+                              mutation.reset();
+                              setEditing({ entry: entry() });
+                            }}
+                          >
+                            {t("settingsOps.skillsEditSkill")}
+                          </button>
+                        </WorkspaceActionBar>
+                      </Show>
+                    </div>
+                    <p>{rev().content.description}</p>
+                    <p class="skill-detail-origin mt-4! text-xs! text-ink-muted">
+                      {`${scopeLabel(entry().scope)} · ${t("common.versionNumber", { version: rev().revision })} · /${rev().content.key}`}
+                    </p>
+                  </div>
+                </header>
+                <div class="mx-auto grid w-full max-w-[65ch] gap-5">
+                  <section class="skill-reading [&>h4]:text-lg">
+                    <h4>{t("common.instructions")}</h4>
+                    <MarkdownReader
+                      value={rev().content.instructions}
+                      label={t("settingsOps.skillsInstructionsAria")}
+                      class="skill-instructions mt-3 leading-[1.75]"
+                    />
+                  </section>
+                  <Show when={rev().content.references.length > 0}>
+                    <section class="grid gap-2 border-t border-line-subtle pt-4">
+                      <For each={rev().content.references} keyed={(ref) => ref.path}>
+                        {(ref) => (
+                          <details class="rounded-sm border border-line-subtle px-3 py-2">
+                            <summary class="cursor-pointer font-mono text-xs">{ref().path}</summary>
+                            <pre class="mt-2 overflow-auto whitespace-pre-wrap text-xs">
+                              {ref().body}
+                            </pre>
+                          </details>
+                        )}
+                      </For>
+                    </section>
+                  </Show>
+                  <section
+                    class="skill-availability border-t border-line-subtle pt-4"
+                    aria-label={t("settingsOps.skillsAvailabilityAria")}
+                  >
+                    <h4>{availTitle()}</h4>
+                    <Show when={scope() !== "system" && !props.projectId}>
+                      <p class="mt-2 text-ink-muted">{t("settingsOps.skillsSelectProjectHint")}</p>
+                    </Show>
+                    <For
+                      each={ROLES.filter((r) => rev().content.roles.includes(r))}
+                      keyed={(r) => r}
+                    >
+                      {(role) => {
+                        const st = () =>
+                          skillAvailability(entry(), view()?.choices ?? [], scope(), role());
+                        return (
+                          <div class="skill-choice mt-3 grid gap-1">
+                            <span class="text-sm font-medium">{roleLabel(role())}</span>
+                            <ChoiceSelect
+                              class="w-full"
+                              aria-label={t("settingsOps.skillsChoiceAria", {
+                                name: rev().content.name,
+                                role: roleLabel(role()),
+                              })}
+                              value={st().own?.state ?? "inherit"}
+                              disabled={
+                                mutation.busy() || (scope() !== "system" && !props.projectId)
+                              }
+                              options={[
+                                {
+                                  value: "inherit",
+                                  label: t(
+                                    st().inherited && st().inherited?.state !== "disable"
+                                      ? "settingsOps.skillsFollowDefaultsOn"
+                                      : "settingsOps.skillsFollowDefaultsOff",
+                                  ),
+                                },
+                                { value: "enable", label: t("settingsOps.optionEnable") },
+                                { value: "disable", label: t("settingsOps.optionDisable") },
+                              ]}
+                              onChange={(v) =>
+                                void mutate(
+                                  () =>
+                                    rpc.saveSkillChoice({
+                                      libraryId: entry().id,
+                                      scope: scope(),
+                                      ...(props.projectId ? { projectId: props.projectId } : {}),
+                                      role: role(),
+                                      state: v as LibraryChoice["state"],
+                                    }),
+                                  t("settingsOps.skillsSavedNotice"),
+                                )
+                              }
+                            />
+                          </div>
+                        );
+                      }}
+                    </For>
+                    <p class="skill-help mt-3 text-ink-muted">
+                      {rev().content.manualOnly
+                        ? t("settingsOps.skillsHelpManualOnly", { key: rev().content.key })
+                        : t("settingsOps.skillsHelpAutomatic")}
+                    </p>
+                  </section>
+                </div>
+              </section>
+            );
+          }}
+        </Match>
+      </Switch>
       <Show when={errorText()}>
         {(err) => (
           <div class="skill-library-error mt-3 flex flex-wrap items-center gap-3 text-danger">

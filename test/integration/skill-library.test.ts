@@ -79,7 +79,7 @@ test(
         scope: "personal" | "project",
         state: "enable" | "disable" | "inherit",
       ) =>
-        skills.chooseLibrary(
+        skills.choose(
           { libraryId, scope, state, projectId: project, role: "planning" },
           actor,
           project,
@@ -100,22 +100,19 @@ test(
         scope: "personal" as const,
         content,
       };
-      await skills.library.save(save, author);
+      await skills.save(save, author);
       expect(
-        (await skills.library.view(collaborator, project)).entries.some((e) => e.id === libraryId),
+        (await skills.view(collaborator, project)).entries.some((e) => e.id === libraryId),
       ).toBe(false);
       await expect(
-        skills.library.save(
-          { ...save, libraryId: uid(), scope: "project", projectId: project },
-          author,
-        ),
+        skills.save({ ...save, libraryId: uid(), scope: "project", projectId: project }, author),
       ).rejects.toThrow("manager");
       await choosePlan(author, libraryId, "personal", "enable");
       expect(await resolvePlan(project)).toContain(libraryId);
       expect(await resolvePlan(secondProject)).not.toContain(libraryId);
 
       const sharedLibraryId = uid();
-      await skills.library.save(
+      await skills.save(
         {
           libraryId: sharedLibraryId,
           scope: "project",
@@ -144,7 +141,7 @@ test(
             instructions: "Owned exact Build instruction.",
             references: [{ path: "references/checks.md", body: "Report checks honestly." }],
           };
-          await skills.library.save(
+          await skills.save(
             {
               libraryId: sysLibId,
               scope: "system",
@@ -152,7 +149,7 @@ test(
             },
             admin,
           );
-          await skills.chooseLibrary(
+          await skills.choose(
             { libraryId: sysLibId, scope: "system", role: "build", state: "enable" },
             admin,
           );
@@ -242,7 +239,7 @@ test(
       try {
         await db.db.transaction((tx) => disableStarterSkillsIn(tx, author, secondProject, db));
         const sysPlanLib = uid();
-        await skills.library.save(
+        await skills.save(
           {
             libraryId: sysPlanLib,
             scope: "system",
@@ -250,7 +247,7 @@ test(
           },
           admin,
         );
-        await skills.chooseLibrary(
+        await skills.choose(
           { libraryId: sysPlanLib, scope: "system", role: "planning", state: "enable" },
           admin,
         );
@@ -262,7 +259,7 @@ test(
         });
         expect(obs[0]?.tools).toContain("skill_read");
         expect(obs.at(-1)?.instructions).toBe(true);
-        await skills.library.save(
+        await skills.save(
           {
             libraryId: sysPlanLib,
             scope: "system",
@@ -275,7 +272,7 @@ test(
         );
         expect(
           skillRevisionInput.parse(
-            (await skills.library.view(admin)).entries.find((e) => e.id === sysPlanLib)?.current,
+            (await skills.view(admin)).entries.find((e) => e.id === sysPlanLib)?.current,
           ).content.instructions,
         ).toContain("Replacement content");
         await agent.message({

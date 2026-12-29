@@ -21,7 +21,7 @@ export async function disableStarterSkillsIn(
   database: ReturnType<typeof createDatabase>,
 ) {
   const choices = (
-    await createSkillController(database).getLibraryIn(db, userID, projectID)
+    await createSkillController(database).viewIn(db, userID, projectID)
   ).choices.filter((i) => i.scope === "system" && i.state === "enable");
   if (!choices.length) return;
   const ids = new Set(choices.map((c) => c.libraryId));

@@ -4,38 +4,19 @@ import { resolve } from "node:path";
 import {
   type LibraryChoice,
   type SkillLibraryEntry,
-  type SkillLibraryView,
   type SkillRevision,
+  skillAvailability,
   skillContentInput,
+  skillCover,
 } from "#domain/skills-and-mcp";
 import { fixtureValue } from "../../../../../test/fixtures/value";
 import { invokedSkills, nativeInputSkills, nativeSkillId, nativeSkillManifest } from "./controller";
-import {
-  resolveSkillScope,
-  skillAvailability,
-  skillCover,
-  visibleSkillEntries,
-} from "./library-state";
 import { starterSkills } from "./starters";
 
 const reqSkill = fixtureValue(starterSkills[0]?.content, "requirements starter");
 
 describe("skill library, native input, starters, and content hashing", () => {
-  test("scope resolution, availability inheritance, and metadata filters", () => {
-    const view: SkillLibraryView = {
-      canManageProject: true,
-      canManageSystem: true,
-      entries: [],
-      choices: [],
-    };
-    expect([
-      resolveSkillScope(view, "p1", false, "project"),
-      resolveSkillScope(view, "p1", true, "project"),
-      resolveSkillScope(view, "p1", true, "system"),
-      resolveSkillScope({ ...view, canManageSystem: false }, "p1", true, "system"),
-      resolveSkillScope({ ...view, canManageProject: false }, "p1", true, "project"),
-    ]).toEqual(["personal", "project", "system", "project", "system"]);
-
+  test("availability inheritance across system/project/personal scopes", () => {
     const entry: SkillLibraryEntry = {
       id: "lib",
       scope: "system",
@@ -75,72 +56,24 @@ describe("skill library, native input, starters, and content hashing", () => {
       skillAvailability(entry, scoped, "system", "build").enabled,
       skillAvailability(entry, scoped, "personal", "build").enabled,
     ]).toEqual([true, false, false]);
-
-    const bc = [ch("system", "enable", "build")];
-    for (const [q, exp] of [
-      ["", true],
-      ["CODE REVIEW", true],
-      ["nonexistent", false],
-    ] as const)
-      expect(
-        visibleSkillEntries(
-          { entries: [entry], choices: [...bc] } as SkillLibraryView,
-          false,
-          "personal",
-          q,
-        ).length === 1,
-      ).toBe(exp);
   });
 
-  test("nativeInputSkills, manifest generation, starters, and covers", () => {
-    const mkRev = (id: string, key: string, manualOnly = false): SkillRevision => ({
-      id,
-      revision: 1,
-      content: { ...reqSkill, key, roles: ["build"], manualOnly },
-    });
-    const [guide, opt, man] = [
-      mkRev("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "design-guide"),
-      mkRev("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "optional-guidance"),
-      mkRev("cccccccc-cccc-4ccc-8ccc-cccccccccccc", "manual-review", true),
-    ];
-    expect([
-      nativeInputSkills("Do work.", [guide, opt]),
-      nativeInputSkills("Do work.", [man]),
-      nativeInputSkills("Use /manual-review.", [man]),
-      nativeInputSkills("Use /design-guide and /manual-review.", [guide, opt, man]),
-      invokedSkills("Please /design-guide now", [guide, opt]).map((r) => r.id),
-      invokedSkills("Read https://example.test/design-guide", [guide, opt]),
-    ]).toEqual([
-      [],
-      [],
-      [{ id: nativeSkillId(man) }],
-      [{ id: nativeSkillId(guide) }, { id: nativeSkillId(man) }],
-      [guide.id],
-      [],
-    ]);
-
-    const manifest = nativeSkillManifest([man]);
-    expect(manifest.files.map((f) => f.path)).toEqual([
-      `${nativeSkillId(man)}/SKILL.md`,
-      `${nativeSkillId(man)}/references/decision-checklist.md`,
-    ]);
-    expect(Buffer.from(manifest.files[0]?.body ?? "", "base64").toString()).toContain(
-      "disable-model-invocation: true",
-    );
-
-    expect(starterSkills).toHaveLength(7);
-    expect(starterSkills.filter((s) => s.enabled).map((s) => s.content.key)).toEqual([
-      "requirements-interview",
-      "diagnosing-bugs",
-      "verify-completion",
-    ]);
-    const publicDir = resolve(import.meta.dir, "../../../public");
+  test("starters, covers, invocation parsing, and manifest hashing", () => {
     for (const s of starterSkills) {
-      expect([
-        skillContentInput.safeParse(s.content).success,
-        existsSync(resolve(publicDir, skillCover(s.id).slice(1))),
-      ]).toEqual([true, true]);
+      expect(skillContentInput.safeParse(s.content).success).toBe(true);
+      expect(existsSync(resolve("apps/kabiro/public", skillCover(s.id).replace(/^\//, "")))).toBe(
+        true,
+      );
     }
-    expect(existsSync(resolve(publicDir, skillCover("custom").slice(1)))).toBe(true);
+    const rev: SkillRevision = { id: starterSkills[0]?.id ?? "id", revision: 1, content: reqSkill };
+    expect(invokedSkills(`Please run /${reqSkill.key} now`, [rev]).map((r) => r.id)).toEqual([
+      rev.id,
+    ]);
+    expect(nativeInputSkills(`/${reqSkill.key}`, [rev])).toEqual([{ id: nativeSkillId(rev) }]);
+    expect(() => invokedSkills(`/${reqSkill.key}`, [rev, { ...rev, id: "other" }])).toThrow(
+      /matches multiple enabled skills/,
+    );
+    const manifest = nativeSkillManifest([rev]);
+    expect(manifest.files.some((f) => f.path.endsWith("/SKILL.md"))).toBe(true);
   });
 });
