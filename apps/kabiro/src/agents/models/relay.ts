@@ -1,9 +1,11 @@
 import { and, eq, isNotNull } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { ticket, workspace, workspaceCodingSession } from "#db/schema";
+import { codingAdmissionInput } from "#domain/agent-execution";
 import {
   type ModelConnectionReference,
   type ModelProvider,
+  type PlanningReasoning,
   modelConnectionReference,
 } from "#domain/models";
 import { runtimeModelToken } from "#domain/runtime";
@@ -25,7 +27,7 @@ const ROLLING_TAIL = 16_384;
 type RelayTarget = {
   modelConnection: ModelConnectionReference | null;
   rewriteModelId?: string | null | undefined;
-  rewriteReasoning?: "low" | "medium" | "high" | null | undefined;
+  rewriteReasoning?: PlanningReasoning | null | undefined;
   modelLabel?: string | undefined;
   usageOperationId?: string | undefined;
 };
@@ -156,7 +158,7 @@ function applyRelayPayloadOverrides(
     googleModel: string | null;
     rewriteId?: string | null | undefined;
     suffix: string;
-    reasoning?: "low" | "medium" | "high" | null | undefined;
+    reasoning?: PlanningReasoning | null | undefined;
   },
 ): Uint8Array<ArrayBuffer> {
   let mutated = false;
@@ -189,57 +191,53 @@ async function resolveWorkspaceRelayTarget(
   nativeSessionID: string,
   sessions?: Pick<ReturnType<typeof createOpenCodeSessions>, "root">,
 ): Promise<RelayTarget | Response> {
-  const rootOf = (roots: string[]) =>
-    sessions
-      ? sessions.root(attemptID, nativeSessionID, roots)
-      : Promise.resolve(roots.includes(nativeSessionID) ? nativeSessionID : null);
-  if (ws.kind === "personal") {
-    const admitted = await database.db
-      .select({
-        id: workspaceCodingSession.id,
-        sessionID: workspaceCodingSession.opencodeSessionId,
-        activePromptId: workspaceCodingSession.activePromptId,
-        modelId: workspaceCodingSession.modelId,
-        codingReasoning: workspaceCodingSession.codingReasoning,
-        modelConnection: workspaceCodingSession.modelConnection,
-      })
-      .from(workspaceCodingSession)
-      .where(
-        and(
-          eq(workspaceCodingSession.workspaceId, ws.id),
-          isNotNull(workspaceCodingSession.activePromptId),
-        ),
-      );
-    const root = await rootOf(admitted.map((s) => s.sessionID));
-    const personal = admitted.find((s) => s.sessionID === root);
-    if (!personal) return json({ error: "No active Personal Workspace coding turn" }, 403);
-    const r = personal.codingReasoning;
-    return {
-      modelConnection: personal.modelConnection as ModelConnectionReference | null,
-      rewriteModelId: personal.modelId,
-      rewriteReasoning: r === "low" || r === "medium" || r === "high" ? r : undefined,
-      modelLabel: personal.modelId ?? undefined,
-      usageOperationId: personal.activePromptId
-        ? `personal:${personal.id}:${personal.activePromptId}`
-        : undefined,
-    };
-  }
-  const [binding] = await database.db
-    .select({
-      admission: ticket.codingAdmission,
-      state: ticket.deliveryState,
-      sessionID: ticket.opencodeSessionId,
-    })
-    .from(ticket)
-    .where(eq(ticket.id, ws.ticketId as string));
-  const grant =
-    binding && ["building", "reviewing"].includes(binding.state ?? "") ? binding.admission : null;
-  const root = grant && binding?.sessionID ? await rootOf([binding.sessionID]) : null;
-  const active = binding?.sessionID === root ? grant : null;
+  const bindings =
+    ws.kind === "personal"
+      ? await database.db
+          .select({
+            id: workspaceCodingSession.id,
+            sessionID: workspaceCodingSession.opencodeSessionId,
+            admission: workspaceCodingSession.admission,
+          })
+          .from(workspaceCodingSession)
+          .where(
+            and(
+              eq(workspaceCodingSession.workspaceId, ws.id),
+              isNotNull(workspaceCodingSession.admission),
+            ),
+          )
+      : await database.db
+          .select({
+            id: ticket.id,
+            admission: ticket.codingAdmission,
+            sessionID: ticket.opencodeSessionId,
+          })
+          .from(ticket)
+          .where(eq(ticket.id, ws.ticketId as string));
+  const admitted = bindings.flatMap((binding) => {
+    const admission = codingAdmissionInput.safeParse(binding.admission).data;
+    return admission && binding.sessionID
+      ? [{ ...binding, sessionID: binding.sessionID, admission }]
+      : [];
+  });
+  const roots = admitted.map((binding) => binding.sessionID);
+  const root = sessions
+    ? await sessions.root(attemptID, nativeSessionID, roots)
+    : roots.includes(nativeSessionID)
+      ? nativeSessionID
+      : null;
+  const binding = admitted.find((binding) => binding.sessionID === root);
+  const active = binding?.admission;
   if (!active) return json({ error: "No active Build authority for model inference" }, 403);
   return {
     modelConnection: active.modelConnection ?? null,
-    usageOperationId: `turn:${active.id}`,
+    rewriteModelId: active.modelId,
+    rewriteReasoning: active.codingReasoning,
+    modelLabel: active.modelId,
+    usageOperationId:
+      ws.kind === "personal"
+        ? `personal:${binding.id}:msg_kabiro_${active.id.replaceAll("-", "")}`
+        : `turn:${active.id}`,
   };
 }
 

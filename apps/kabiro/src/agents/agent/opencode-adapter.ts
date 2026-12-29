@@ -23,6 +23,13 @@ const nativeDirectory = z
     "OpenCode workspace directory is invalid",
   );
 const t = (ms = 5_000) => ({ signal: AbortSignal.timeout(ms) });
+const sessionMissing = (cause: unknown, sessionID: string) =>
+  typeof cause === "object" &&
+  cause !== null &&
+  "_tag" in cause &&
+  cause._tag === "SessionNotFoundError" &&
+  "sessionID" in cause &&
+  cause.sessionID === sessionID;
 
 export async function readOpenCodeWorkspace(
   client: OpenCodeClient,
@@ -123,7 +130,7 @@ async function observeOpenCodeWork(client: OpenCodeClient, root: string) {
   };
 }
 
-export async function interruptOpenCodeSession(client: OpenCodeClient, sessionID: string) {
+async function interruptOpenCodeSession(client: OpenCodeClient, sessionID: string) {
   try {
     await client.session.interrupt({ sessionID }, t());
     const inbox = await client.session.inbox.list({ sessionID }, t());
@@ -134,15 +141,7 @@ export async function interruptOpenCodeSession(client: OpenCodeClient, sessionID
     await runBounded(jobs, 4, (job) => client.experimental.job.cancel({ id: job.id }, t()));
     return !(await observeOpenCodeWork(client, sessionID)).running ? "interrupted" : "unconfirmed";
   } catch (cause) {
-    if (
-      typeof cause === "object" &&
-      cause !== null &&
-      "_tag" in cause &&
-      cause._tag === "SessionNotFoundError" &&
-      "sessionID" in cause &&
-      cause.sessionID === sessionID
-    )
-      return "absent";
+    if (sessionMissing(cause, sessionID)) return "absent";
     throw cause;
   }
 }
@@ -157,13 +156,14 @@ export async function admitOpenCodeInput(work: () => Promise<{ id: string }>) {
   }
 }
 
-export async function ensureOpenCodeSession(
+async function ensureOpenCodeSession(
   client: OpenCodeClient,
   options: {
     hasSession?: boolean | undefined;
     sessionID: string;
     title: string;
     modelID: string;
+    variant?: string | undefined;
     defaultModelID?: string | undefined;
     location?: { directory: string } | undefined;
     permissions: OpenCodePermission[];
@@ -171,13 +171,31 @@ export async function ensureOpenCodeSession(
   },
 ): Promise<boolean> {
   const signal = options.signal ?? AbortSignal.timeout(30_000);
-  const tryUpdate = () =>
-    client.session
-      .update({ sessionID: options.sessionID, permissions: options.permissions }, { signal })
-      .then(
-        () => true,
-        () => false,
-      );
+  const tryUpdate = async () => {
+    try {
+      await client.session.get({ sessionID: options.sessionID }, { signal });
+    } catch (cause) {
+      if (sessionMissing(cause, options.sessionID)) return false;
+      throw cause;
+    }
+    await client.session.update(
+      { sessionID: options.sessionID, title: options.title, permissions: options.permissions },
+      { signal },
+    );
+    await client.session.switchModel(
+      {
+        sessionID: options.sessionID,
+        model: {
+          providerID: "kabiro",
+          id: options.modelID,
+          ...(options.variant && { variant: options.variant }),
+        },
+      },
+      { signal },
+    );
+    await client.session.switchAgent({ sessionID: options.sessionID, agent: "build" }, { signal });
+    return true;
+  };
   if (options.hasSession && (await tryUpdate())) return false;
   signal.throwIfAborted();
   let location = options.location ?? null;
@@ -211,8 +229,13 @@ export async function ensureOpenCodeSession(
     {
       id: options.sessionID,
       title: options.title,
+      agent: "build",
       location,
-      model: { providerID: "kabiro", id: modelID },
+      model: {
+        providerID: "kabiro",
+        id: modelID,
+        ...(options.variant && { variant: options.variant }),
+      },
       permissions: options.permissions,
     },
     { signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]) },
@@ -365,6 +388,7 @@ async function inputOutcome(
 
 export function createOpenCodeSessions(client: (attemptID: string) => OpenCodeClient) {
   let closed = false;
+  const lifecycle = new AbortController();
   const messages = createLiveTTLCache<Awaited<ReturnType<OpenCodeClient["message"]["list"]>>>();
   const active = new Map<
     string,
@@ -417,6 +441,157 @@ export function createOpenCodeSessions(client: (attemptID: string) => OpenCodeCl
   };
   const api = {
     invalidate,
+    recoverOnReady(
+      hub: Partial<Pick<RuntimeHub, "onConnectivityChange">>,
+      recover: (attemptID: string) => Promise<void>,
+      onError: (cause: unknown) => void,
+    ) {
+      return (
+        hub.onConnectivityChange?.((id, event) => {
+          if (event !== "ready" || closed) return;
+          const work = recover(id)
+            .catch(onError)
+            .finally(() => done.delete(work));
+          done.add(work);
+        }) ?? (() => {})
+      );
+    },
+    ensure: (attemptID: string, options: Parameters<typeof ensureOpenCodeSession>[1]) =>
+      ensureOpenCodeSession(client(attemptID), options),
+    get: (attemptID: string, sessionID: string) =>
+      client(attemptID).session.get({ sessionID }, t()),
+    async list(attemptID: string) {
+      const native = client(attemptID);
+      const data: Awaited<ReturnType<OpenCodeClient["session"]["list"]>>["data"] = [];
+      const cursors = new Set<string>();
+      for (let cursor: string | undefined; ; ) {
+        const page = await native.session.list({ limit: 100, ...(cursor ? { cursor } : {}) }, t());
+        data.push(...page.data);
+        cursor = page.cursor?.next ?? undefined;
+        if (!cursor) return data;
+        if (cursors.has(cursor)) throw new Error("OpenCode repeated a session cursor");
+        cursors.add(cursor);
+      }
+    },
+    async rename(attemptID: string, sessionID: string, title: string) {
+      try {
+        await client(attemptID).session.update({ sessionID, title }, t());
+      } catch (cause) {
+        if (!sessionMissing(cause, sessionID)) throw cause;
+      }
+      invalidate(attemptID, sessionID);
+    },
+    async remove(attemptID: string, sessionID: string) {
+      const result = await api.interrupt(attemptID, sessionID);
+      if (result === "absent") return;
+      if (result === "unconfirmed")
+        throw new CommandError("unavailable", "Stop this session before deleting it.");
+      await client(attemptID).session.remove({ sessionID }, t());
+    },
+    async revert(attemptID: string, sessionID: string, messageID?: string) {
+      const native = client(attemptID);
+      const target =
+        messageID ??
+        (await readMessages(attemptID, sessionID)).data.find((m) => m.type === "user")?.id;
+      if (!target)
+        throw new CommandError("conflict", "No previous turn checkpoint is available to undo.");
+      await native.session.revert.stage({ sessionID, messageID: target }, t(10_000));
+      await native.session.revert.commit({ sessionID }, t(10_000));
+      invalidate(attemptID, sessionID);
+    },
+    async unrevert(attemptID: string, sessionID: string) {
+      await client(attemptID).session.revert.clear({ sessionID }, t());
+      invalidate(attemptID, sessionID);
+    },
+    prompt: (
+      attemptID: string,
+      input: Parameters<OpenCodeClient["session"]["prompt"]>[0],
+      signal = AbortSignal.timeout(10_000),
+    ) => admitOpenCodeInput(() => client(attemptID).session.prompt(input, { signal })),
+    async compact(
+      attemptID: string,
+      sessionID: string,
+      id: string,
+      modelID: string,
+      signal = AbortSignal.timeout(20_000),
+    ) {
+      const current = await client(attemptID).session.get({ sessionID }, { signal });
+      await client(attemptID).session.switchModel(
+        { sessionID, model: { ...current.model, providerID: "kabiro", id: modelID } },
+        { signal },
+      );
+      await admitOpenCodeInput(() =>
+        client(attemptID).session.compact({ sessionID, id }, { signal }),
+      );
+    },
+    async dispatch(
+      attemptID: string,
+      sessionID: string,
+      inputID: string,
+      options: {
+        signal: AbortSignal;
+        dispatch?: (signal: AbortSignal) => Promise<unknown>;
+        onNotify: () => void;
+        onSettled: (outcome: NativeInputOutcome) => Promise<void>;
+        release: (rejected?: boolean) => Promise<unknown>;
+        onError: (cause: unknown) => void;
+      },
+    ) {
+      const work = (async () => {
+        try {
+          const signal = AbortSignal.any([options.signal, lifecycle.signal]);
+          signal.throwIfAborted();
+          await options.dispatch?.(signal);
+        } catch (cause) {
+          if (options.dispatch) await options.release(true);
+          throw cause;
+        }
+        api.followInput(attemptID, sessionID, inputID, options);
+      })();
+      const task = work.catch(() => {}).finally(() => done.delete(task));
+      done.add(task);
+      await work;
+    },
+    async execute(
+      attemptID: string,
+      sessionID: string,
+      inputID: string,
+      options: {
+        signal: AbortSignal;
+        dispatch?: () => Promise<unknown>;
+        onNotify: () => void;
+        onSettled: (outcome: NativeInputOutcome) => Promise<void>;
+        release?: () => Promise<unknown>;
+        onError?: (cause: unknown) => Promise<unknown>;
+        onObservationError?: (cause: unknown) => void;
+      },
+    ) {
+      let releasable = false;
+      try {
+        try {
+          await options.dispatch?.();
+        } catch (cause) {
+          releasable = true;
+          throw cause;
+        }
+        let outcome: NativeInputOutcome;
+        try {
+          outcome = await api.waitForInput(attemptID, sessionID, inputID, options);
+        } catch (cause) {
+          if (!options.onObservationError) throw cause;
+          options.onObservationError(cause);
+          return;
+        }
+        releasable = true;
+        if (!options.signal.aborted) await options.onSettled(outcome);
+      } catch (cause) {
+        if (releasable && !options.signal.aborted) await options.onError?.(cause);
+        throw cause;
+      } finally {
+        // Shutdown retains durable authority so recovery observes, never re-prompts.
+        if (releasable && !options.signal.aborted) await options.release?.();
+      }
+    },
     messages: readMessages,
     read,
     active: (attemptID: string) => client(attemptID).session.active(t()),
@@ -449,6 +624,7 @@ export function createOpenCodeSessions(client: (attemptID: string) => OpenCodeCl
         onNotify: () => void;
         onSettled: (outcome: NativeInputOutcome) => Promise<void>;
         onError: (cause: unknown) => void;
+        release?: () => Promise<unknown>;
       },
     ) {
       if (closed || options.signal.aborted) return;
@@ -457,13 +633,12 @@ export function createOpenCodeSessions(client: (attemptID: string) => OpenCodeCl
       const controller = new AbortController();
       followers.set(key, { inputID, controller });
       const task = api
-        .waitForInput(attemptID, sessionID, inputID, {
+        .execute(attemptID, sessionID, inputID, {
           signal: AbortSignal.any([options.signal, controller.signal]),
           onNotify: options.onNotify,
-        })
-        .then((outcome) => {
-          if (!controller.signal.aborted && !options.signal.aborted)
-            return options.onSettled(outcome);
+          onSettled: options.onSettled,
+          onObservationError: options.onError,
+          ...(options.release && { release: options.release }),
         })
         .catch(options.onError)
         .finally(() => {
@@ -514,6 +689,7 @@ export function createOpenCodeSessions(client: (attemptID: string) => OpenCodeCl
     },
     async shutdown() {
       closed = true;
+      lifecycle.abort();
       messages.clear();
       for (const follower of followers.values()) follower.controller.abort();
       followers.clear();

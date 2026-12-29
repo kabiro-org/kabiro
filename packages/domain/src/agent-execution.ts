@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { codingReasoningInput } from "./models";
+import { codingReasoningInput, planningReasoningInput } from "./models";
 import { reviewRegion } from "./review";
 import {
   buildToolCatalogue,
@@ -31,7 +31,7 @@ export const codingAdmissionInput = z.object({
   userId: z.uuid(),
   modelId: z.string(),
   modelConnection: z.object({ connectionID: z.uuid() }).optional(),
-  codingReasoning: codingReasoningInput.optional(),
+  codingReasoning: planningReasoningInput.optional(),
   skillRevisionIds: z.array(z.string()),
 });
 export type CodingAdmission = z.infer<typeof codingAdmissionInput>;

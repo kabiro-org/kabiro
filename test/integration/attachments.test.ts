@@ -202,7 +202,7 @@ test(
         { model: (tx, ctx) => createModelsController(database).resolveRole("build", tx, ctx) },
       );
       const [commit, reviewID] = [h.sha("d"), uid()];
-      await sql`UPDATE kabiro.ticket SET head_sha=${commit}, delivery_state='verifying', updated_at=now() WHERE id=${f.changeID}`;
+      await sql`UPDATE kabiro.ticket SET head_sha=${commit}, delivery_state='verifying', coding_admission=NULL, updated_at=now() WHERE id=${f.changeID}`;
       await sql`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,action_run_id,created_by,completed_at,review_id,review_state) VALUES(${uid()},${f.changeID},${commit},1,${f.userID},now(),${reviewID},'pending')`;
       const review = createVisualReviewController(database);
       const jpeg = new Uint8Array(Buffer.from(ownedBrowserJPEG, "base64"));
@@ -246,7 +246,7 @@ test(
         } finally {
           activeRuns.finish(preparedReview.run.id);
         }
-        await sql`UPDATE kabiro.ticket SET delivery_state='ready' WHERE id=${f.ticketID}`;
+        await sql`UPDATE kabiro.ticket SET delivery_state='ready', coding_admission=NULL WHERE id=${f.ticketID}`;
 
         const img = await up("negative.jpg", jpeg, "image/jpeg");
         const thread = await postFeedback(`Do NOT copy.\n\n${attachmentMarkdown(img)}`);

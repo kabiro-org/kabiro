@@ -35,7 +35,6 @@ import {
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { activeRuns } from "../../agents/active-runs";
-import { createChangeAgentStop } from "../../agents/agent/api";
 import {
   assertUntrashedTicketIn,
   projectAuthorityIn,
@@ -994,18 +993,22 @@ export function createRuntimeController(
       }),
     async stop(workspaceID: string) {
       const [ws] = await database.db
-        .select({ ticketID: workspace.ticketId })
+        .select({
+          kind: workspace.kind,
+          ticketID: workspace.ticketId,
+          admission: ticketTable.codingAdmission,
+        })
         .from(workspace)
+        .leftJoin(ticketTable, eq(ticketTable.id, workspace.ticketId))
         .where(eq(workspace.id, workspaceID));
       const codingTicketID =
-        ws?.ticketID && activeRuns.byTicket(ws.ticketID) ? ws.ticketID : undefined;
-      const codingStop = codingTicketID ? createChangeAgentStop(database, hub) : undefined;
-      if (codingTicketID && codingStop) {
-        if (options.stopCoding) await options.stopCoding(codingTicketID);
-        else {
-          await codingStop.persist(codingTicketID);
-          await codingStop.confirm(codingTicketID);
-        }
+        ws?.kind === "ticket" && ws.ticketID && (ws.admission || activeRuns.byTicket(ws.ticketID))
+          ? ws.ticketID
+          : undefined;
+      if (codingTicketID) {
+        if (!options.stopCoding)
+          throw new CommandError("unavailable", "Coding stop is not configured");
+        await options.stopCoding(codingTicketID);
       }
       const stopped = await actors.lockOwner(workspaceID, async (db) => {
         const row = await selectWorkspace(db, workspaceID);
@@ -1013,7 +1016,6 @@ export function createRuntimeController(
         await actors.stopIn(db, row);
         return actors.get(row.id);
       });
-      if (codingTicketID && codingStop) await codingStop.confirm(codingTicketID);
       return stopped;
     },
     get: actors.get,

@@ -172,7 +172,8 @@ export async function fixture(
     }
     if (
       (request.method === "PUT" && path.startsWith("/api/experimental/mcp/")) ||
-      path.endsWith("/agent")
+      path.endsWith("/agent") ||
+      path.endsWith("/model")
     )
       return noContent();
     if (path.endsWith("/log"))

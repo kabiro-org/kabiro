@@ -1,9 +1,9 @@
-import { and, eq, inArray, isNull, sql as query } from "drizzle-orm";
+import { and, eq, exists, inArray, isNotNull, isNull, or, sql as query } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyAgentActivity, notifyChangeById } from "#db/invalidation";
 import { project, type TicketDeliveryState, ticket, verification, workspace } from "#db/schema";
 import { type CodingAdmission, codingAdmissionInput } from "#domain/agent-execution";
-import type { CodingReasoning } from "#domain/models";
+import { type CodingReasoning, codingReasoningInput } from "#domain/models";
 import { candidateReviewPermissions, candidateReviewResultInput } from "#domain/review";
 import { nativeLifecycleWindowMS, substrateRepositoryCloneURL } from "#domain/runtime";
 import {
@@ -31,12 +31,10 @@ import {
   readableError,
 } from "./message-projection";
 import {
-  admitOpenCodeInput,
   awaitOpenCodeModel,
   connectOpenCodeBrowser,
   createAttemptOpenCodeClient,
   createOpenCodeSessions,
-  ensureOpenCodeSession,
   readOpenCodeWorkspace,
 } from "./opencode-adapter";
 import {
@@ -252,8 +250,17 @@ export function createAgentController(
     createModelsController(database, {
       ...(models?.allowedOrigins && { allowedOrigins: models.allowedOrigins }),
     });
-  const stop = createChangeAgentStop(database, hub);
+  const stop = createChangeAgentStop(database, hub, nativeSessions);
   let closed = false;
+  const recoverable = or(
+    isNotNull(ticket.codingAdmission),
+    exists(
+      database.db
+        .select({ one: query`1` })
+        .from(verification)
+        .where(and(eq(verification.ticketId, ticket.id), eq(verification.reviewState, "running"))),
+    ),
+  );
 
   const buildOpts = {
     model: (sql: DbExecutor, ctx: { projectID: string; userID: string; personal?: boolean }) =>
@@ -547,11 +554,12 @@ export function createAgentController(
       await prepareReviewApps(workspaceID, current, run.commitSha, signal);
       if (run.reviewId) await setReviewState(database.db, run.reviewId, "running", ["pending"]);
     }
-    const created = await ensureOpenCodeSession(client, {
+    await nativeSessions.ensure(workspaceID, {
       hasSession: !intent.bootstrap,
       sessionID: intent.sessionID,
       title: intent.title,
       modelID: run.modelId,
+      variant: run.codingReasoning,
       location,
       permissions: sessionPermissions(run, intent.isReview),
       signal,
@@ -569,9 +577,6 @@ export function createAgentController(
       browser
         ?.prepare(run.id)
         .then((g) => connectOpenCodeBrowser(client, g.runtimeEndpoint, g.runtimeBearer)),
-      ...(created
-        ? [client.session.switchAgent({ sessionID: intent.sessionID, agent: "build" })]
-        : []),
       prepareOpenCodeUsage(database, {
         operationID: `turn:${run.id}`,
         projectID: run.projectId,
@@ -587,19 +592,18 @@ export function createAgentController(
         ? { kabiroUserText: intent.userText }
         : undefined;
     await requireAdmission(run, signal);
-    await admitOpenCodeInput(() =>
-      client.session.prompt(
-        {
-          sessionID: intent.sessionID,
-          id: intent.promptID,
-          text: intent.text,
-          ...(intent.skills.length && { skills: intent.skills }),
-          ...(metadata && { metadata }),
-          delivery: "queue",
-          resume: true,
-        },
-        { signal },
-      ),
+    await nativeSessions.prompt(
+      workspaceID,
+      {
+        sessionID: intent.sessionID,
+        id: intent.promptID,
+        text: intent.text,
+        ...(intent.skills.length && { skills: intent.skills }),
+        ...(metadata && { metadata }),
+        delivery: "queue",
+        resume: true,
+      },
+      signal,
     );
     return client;
   }
@@ -612,7 +616,6 @@ export function createAgentController(
       .where(
         and(
           eq(ticket.id, run.changeId as string),
-          inArray(ticket.deliveryState, ["building", "reviewing"]),
           eq(query<string>`${ticket.codingAdmission}->>'id'`, run.id),
         ),
       );
@@ -665,15 +668,16 @@ export function createAgentController(
         run.id,
       );
       notifyActivity(ticketID);
-      await dispatchPrompt(run, intent, workspaceID, current, signal);
-      notifyActivity(ticketID);
-      await finishObservation(run, intent, workspaceID, signal);
+      await finishObservation(run, intent, workspaceID, signal, () =>
+        dispatchPrompt(run, intent, workspaceID, current, signal),
+      );
     } catch (cause) {
-      if (!signal.aborted && activeRuns.get(run.id) === run)
+      if (!signal.aborted && activeRuns.get(run.id) === run) {
         await failRun(run, ticketID, intent.isReview, cause);
+        await clearAdmission(run);
+      }
     } finally {
       await browser?.closeTurn(run.id);
-      if (!observation.signal.aborted) await clearAdmission(run);
       activeRuns.finish(run.id);
       notifyActivity(ticketID);
     }
@@ -695,49 +699,50 @@ export function createAgentController(
     intent: Pick<BuildIntent, "sessionID" | "promptID" | "bootstrap" | "userText" | "isReview">,
     workspaceID: string,
     signal: AbortSignal,
+    dispatch?: () => Promise<unknown>,
   ) {
     const ticketID = run.changeId as string;
-    const result = await nativeSessions.waitForInput(
-      workspaceID,
-      intent.sessionID,
-      intent.promptID,
-      {
-        signal,
-        onNotify: () =>
-          void notifyObservation(run, workspaceID).catch(reportFailure("Coding observation")),
+    await nativeSessions.execute(workspaceID, intent.sessionID, intent.promptID, {
+      signal,
+      ...(dispatch && { dispatch }),
+      onNotify: () =>
+        void notifyObservation(run, workspaceID).catch(reportFailure("Coding observation")),
+      release: () => clearAdmission(run),
+      onError: (cause) => failRun(run, ticketID, intent.isReview, cause),
+      onObservationError: reportFailure("Coding observation is unavailable"),
+      onSettled: async (result) => {
+        if (result.input?.type === "user" && !intent.userText && !intent.bootstrap) {
+          intent.bootstrap = result.input.metadata?.["kabiroBootstrap"] === true;
+          intent.userText = intent.bootstrap
+            ? null
+            : String(result.input.metadata?.["kabiroUserText"] ?? result.input.text);
+          run.promptText = intent.userText ?? undefined;
+        }
+        if (result.state === "stopped") {
+          await stop.persist(ticketID, "user");
+          return;
+        }
+        if (result.state === "failed")
+          return void (await failRun(run, ticketID, intent.isReview, result.error));
+        const summary = intent.isReview
+          ? await settleReviewSuccess(run, signal)
+          : ((await commitRun(run, workspaceID)).summary ??
+            "OpenCode ended this Build turn. Source submission and independent Verification are separate steps; Delivery still requires approval.");
+        activeRuns.finish(run.id, {
+          scope: changeOutcomeScope(ticketID),
+          observation: buildTurnObservation(run, "completed", summary),
+        });
+        trackBg(
+          archives.snapshotTurn({
+            changeID: ticketID,
+            turnID: run.id,
+            runtimeAttemptID: workspaceID,
+            sessionID: intent.sessionID,
+            promptInputs: new Map([[intent.promptID, intent.bootstrap ? null : intent.userText]]),
+          }),
+        );
       },
-    );
-    if (signal.aborted || closed || activeRuns.get(run.id) !== run) return;
-    if (result.input?.type === "user" && !intent.userText && !intent.bootstrap) {
-      intent.bootstrap = result.input.metadata?.["kabiroBootstrap"] === true;
-      intent.userText = intent.bootstrap
-        ? null
-        : String(result.input.metadata?.["kabiroUserText"] ?? result.input.text);
-      run.promptText = intent.userText ?? undefined;
-    }
-    if (result.state === "stopped") {
-      await stop.persist(ticketID, "user");
-      return;
-    }
-    if (result.state === "failed")
-      return void (await failRun(run, ticketID, intent.isReview, result.error));
-    const summary = intent.isReview
-      ? await settleReviewSuccess(run, signal)
-      : ((await commitRun(run, workspaceID)).summary ??
-        "OpenCode ended this Build turn. Source submission and independent Verification are separate steps; Delivery still requires approval.");
-    activeRuns.finish(run.id, {
-      scope: changeOutcomeScope(ticketID),
-      observation: buildTurnObservation(run, "completed", summary),
     });
-    trackBg(
-      archives.snapshotTurn({
-        changeID: ticketID,
-        turnID: run.id,
-        runtimeAttemptID: workspaceID,
-        sessionID: intent.sessionID,
-        promptInputs: new Map([[intent.promptID, intent.bootstrap ? null : intent.userText]]),
-      }),
-    );
   }
 
   async function endUnavailableWorkspace(
@@ -760,7 +765,6 @@ export function createAgentController(
         .where(
           and(
             eq(ticket.id, row.changeID),
-            inArray(ticket.deliveryState, ["building", "reviewing"]),
             admissionID
               ? eq(query<string>`${ticket.codingAdmission}->>'id'`, admissionID)
               : isNull(ticket.codingAdmission),
@@ -802,12 +806,7 @@ export function createAgentController(
       .select({ id: ticket.id, admission: ticket.codingAdmission })
       .from(ticket)
       .innerJoin(workspace, and(eq(workspace.ticketId, ticket.id), eq(workspace.kind, "ticket")))
-      .where(
-        and(
-          eq(workspace.id, workspaceID),
-          inArray(ticket.deliveryState, ["building", "reviewing"]),
-        ),
-      );
+      .where(and(eq(workspace.id, workspaceID), recoverable));
     if (!binding || activeRuns.hasActiveChange(binding.id)) return;
     const row = await requireActiveTicketWorkspace(database, binding.id, runtime);
     if (row.workspaceState === "failed" || row.workspaceState === "stopped") {
@@ -852,7 +851,6 @@ export function createAgentController(
       })
       .finally(async () => {
         await browser?.closeTurn(run.id);
-        if (!observation.signal.aborted) await clearAdmission(run);
         activeRuns.finish(run.id);
         notifyActivity(row.changeID);
       });
@@ -881,6 +879,7 @@ export function createAgentController(
     if (admitted.kind === "review" && review?.sha !== row.headSHA) return;
     const run: ActiveRun = {
       ...admitted,
+      codingReasoning: codingReasoningInput.safeParse(admitted.codingReasoning).data,
       projectId: row.projectID,
       ticketId: row.changeID,
       changeId: row.changeID,
@@ -910,9 +909,11 @@ export function createAgentController(
       },
     };
   }
-  const detachRecovery = hub.onConnectivityChange((id, event) => {
-    if (event === "ready") trackBg(recoverWorkspace(id));
-  });
+  const detachRecovery = nativeSessions.recoverOnReady(
+    hub,
+    recoverWorkspace,
+    reportFailure("Coding recovery"),
+  );
 
   const startExecution = (run: ActiveRun, intent: BuildIntent) => {
     const work = executeRun(run, intent);
@@ -992,7 +993,7 @@ export function createAgentController(
         })
         .from(ticket)
         .leftJoin(workspace, and(eq(workspace.ticketId, ticket.id), eq(workspace.kind, "ticket")))
-        .where(inArray(ticket.deliveryState, ["building", "reviewing"]));
+        .where(recoverable);
       await Promise.all(
         rows.map(async (row) => {
           if (activeRuns.hasActiveChange(row.changeID)) return;
@@ -1080,7 +1081,6 @@ export function createAgentController(
           .where(
             and(
               eq(ticket.id, changeID),
-              inArray(ticket.deliveryState, ["building", "reviewing"]),
               binding?.grant
                 ? eq(query<string>`${ticket.codingAdmission}->>'id'`, binding.grant.id)
                 : query`${ticket.codingAdmission} is null`,

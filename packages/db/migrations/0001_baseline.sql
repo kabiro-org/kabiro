@@ -456,14 +456,9 @@ CREATE TABLE "kabiro"."workspace" (
 CREATE TABLE "kabiro"."workspace_coding_session" (
 	"id" uuid PRIMARY KEY,
 	"workspace_id" uuid NOT NULL,
-	"title" text DEFAULT '' NOT NULL,
+	"offline_title" text DEFAULT '' NOT NULL,
 	"opencode_session_id" text NOT NULL,
-	"active_prompt_id" text,
-	"model_id" text,
-	"model_connection" jsonb,
-	"coding_reasoning" text,
-	"last_error" text,
-	"last_checkpoint_tree" text,
+	"admission" jsonb,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );

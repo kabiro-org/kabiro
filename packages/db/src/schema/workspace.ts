@@ -1,4 +1,5 @@
 import { sql } from "drizzle-orm";
+import type { CodingAdmission } from "#domain/agent-execution";
 import {
   index,
   jsonb,
@@ -64,14 +65,10 @@ export const workspaceCodingSession = kabiroSchema.table(
     workspaceId: uuid("workspace_id")
       .notNull()
       .references(() => workspace.id, { onDelete: "cascade" }),
-    title: text("title").default("").notNull(),
+    // Used only when the native session is offline or has not been created yet.
+    offlineTitle: text("offline_title").default("").notNull(),
     opencodeSessionId: text("opencode_session_id").notNull(),
-    activePromptId: text("active_prompt_id"),
-    modelId: text("model_id"),
-    modelConnection: jsonb("model_connection"),
-    codingReasoning: text("coding_reasoning"),
-    lastError: text("last_error"),
-    lastCheckpointTree: text("last_checkpoint_tree"),
+    admission: jsonb("admission").$type<CodingAdmission>(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },

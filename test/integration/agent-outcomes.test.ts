@@ -2,7 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { canonicalRequirementContent } from "#domain/requirement";
 import { ForgeHttpError } from "#forge/forge";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
-import { createOpenCodeClient } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
+import {
+  createOpenCodeClient,
+  createOpenCodeSessions,
+  createAttemptOpenCodeClient,
+} from "../../apps/kabiro/src/agents/agent/opencode-adapter";
 import { prepareBuildRun } from "../../apps/kabiro/src/agents/agent/prepare-run";
 import { createSessionArchives } from "../../apps/kabiro/src/agents/agent/session-archive";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
@@ -509,7 +513,11 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
           code: "conflict",
         });
         activeRuns.finish(first.run.id);
-        await createChangeAgentStop(owned.database, owned.hub).persist(owned.changeID);
+        await createChangeAgentStop(
+          owned.database,
+          owned.hub,
+          createOpenCodeSessions((id) => createAttemptOpenCodeClient(owned.hub, id)),
+        ).persist(owned.changeID);
 
         // 2. Prompt dispatches, commits, archives transcript, and Stop confirms interruption.
         const ctl = owned.controller();
@@ -571,7 +579,11 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
         expect((await ctl.stop(owned.changeID)).state).toBe("stopped");
         owned.release();
         await until(async () => (await owned.turn(stopCmd))?.state === "stopped");
-        await createChangeAgentStop(owned.database, owned.hub).confirm(owned.changeID);
+        await createChangeAgentStop(
+          owned.database,
+          owned.hub,
+          createOpenCodeSessions((id) => createAttemptOpenCodeClient(owned.hub, id)),
+        ).confirm(owned.changeID);
 
         // 3. Offline Stop settles retained run & usage journal when runtime is stopped.
         const origConnected = owned.hub.connected;
@@ -584,7 +596,11 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
           offline.run.attemptId = owned.attemptID;
           activeRuns.start(offline.run);
           await sql`UPDATE kabiro.ticket SET delivery_state='building', updated_at=now() WHERE id=${owned.changeID}`;
-          const stop = createChangeAgentStop(owned.database, owned.hub);
+          const stop = createChangeAgentStop(
+            owned.database,
+            owned.hub,
+            createOpenCodeSessions((id) => createAttemptOpenCodeClient(owned.hub, id)),
+          );
           const stoppedRun = await stop.persist(owned.changeID);
           await stop.confirm(owned.changeID, stoppedRun);
         } finally {

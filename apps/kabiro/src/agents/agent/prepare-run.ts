@@ -1,15 +1,4 @@
-import {
-  and,
-  desc,
-  eq,
-  inArray,
-  isNotNull,
-  isNull,
-  ne,
-  notInArray,
-  or,
-  sql as query,
-} from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import type { DbExecutor } from "#db/client";
 import { knowledgePage, ticket, ticketConversation, verification } from "#db/schema";
@@ -83,16 +72,7 @@ async function makePreparedRun(
       opencodeSessionId: run.sessionId,
       deliveryState: intent.isReview ? "reviewing" : "building",
     })
-    .where(
-      and(
-        eq(ticket.id, run.ticketId),
-        or(
-          isNull(ticket.codingAdmission),
-          isNull(ticket.deliveryState),
-          notInArray(ticket.deliveryState, ["building", "reviewing"]),
-        ),
-      ),
-    )
+    .where(and(eq(ticket.id, run.ticketId), isNull(ticket.codingAdmission)))
     .returning({ id: ticket.id });
   if (!admitted.length)
     throw new CommandError("conflict", "A Coding request already owns this Ticket.");
@@ -333,6 +313,7 @@ export function prepareReviewRun(
         baseSHA: ticket.baseSha,
         deliveryState: ticket.deliveryState,
         specification: ticket.currentContent,
+        admission: ticket.codingAdmission,
         conversationID: ticketConversation.id,
         commitSHA: verification.commitSha,
         verificationID: verification.id,
@@ -364,7 +345,7 @@ export function prepareReviewRun(
         "Review needs the current verified candidate and confirmed Verification cleanup",
       );
     await projectAuthorityIn(tx, userID, row.projectID);
-    if (row.deliveryState === "building") throw new CommandError("conflict", busyMsg);
+    if (row.admission) throw new CommandError("conflict", busyMsg);
 
     const [[prev], { modelId, modelConnection }] = await Promise.all([
       tx

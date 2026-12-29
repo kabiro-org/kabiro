@@ -64,7 +64,7 @@ export function createIdleCompute(
                 .where(
                   and(
                     eq(workspaceCodingSession.workspaceId, workspace.id),
-                    isNotNull(workspaceCodingSession.activePromptId),
+                    isNotNull(workspaceCodingSession.admission),
                   ),
                 ),
             ),
@@ -72,6 +72,14 @@ export function createIdleCompute(
         ),
         and(
           eq(workspace.kind, "ticket"),
+          not(
+            exists(
+              db
+                .select({ one: expression`1` })
+                .from(ticket)
+                .where(and(eq(ticket.id, workspace.ticketId), isNotNull(ticket.codingAdmission))),
+            ),
+          ),
           reviewSec > 0
             ? not(
                 or(

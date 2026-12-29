@@ -64,6 +64,7 @@ test(
           activeRuns.start(prepared.run);
           expect(await guard.check(owned.attemptID)).toBe(false);
           activeRuns.finish(prepared.run.id);
+          await database.client`UPDATE kabiro.ticket SET coding_admission = NULL WHERE id = ${owned.changeID}`;
 
           // Event-driven hub.watchIdle + singleflight pause leaves workspace source & approval intact.
           expect(watchedIdle).toBeDefined();

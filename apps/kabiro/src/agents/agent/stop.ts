@@ -1,35 +1,34 @@
-import { and, eq, inArray, isNotNull, sql as query } from "drizzle-orm";
+import { and, eq, isNotNull, sql as query } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
 import { ticket, verification, workspace } from "#db/schema";
 import type { RuntimeHub } from "../../coding/runtime/api";
 import { CommandError } from "../../shared/command-error";
 import { type ActiveRun, activeRuns } from "../active-runs";
-import { createAttemptOpenCodeClient, interruptOpenCodeSession } from "./opencode-adapter";
+import type { createOpenCodeSessions } from "./opencode-adapter";
 import { buildTurnObservation, changeOutcomeScope } from "./turn-observation";
 
 type Database = ReturnType<typeof createDatabase>;
 
 export async function requireStoppedAgentInputsIn(db: DbExecutor, workspaceID: string) {
   const [ws] = await db
-    .select({ ticketId: workspace.ticketId, deliveryState: ticket.deliveryState })
+    .select({ ticketId: workspace.ticketId, admission: ticket.codingAdmission })
     .from(workspace)
     .innerJoin(ticket, eq(ticket.id, workspace.ticketId))
     .where(and(eq(workspace.id, workspaceID), eq(workspace.kind, "ticket")))
     .limit(1);
-  if (
-    ws?.ticketId &&
-    (activeRuns.hasActiveChange(ws.ticketId) ||
-      ws.deliveryState === "building" ||
-      ws.deliveryState === "reviewing")
-  )
+  if (ws?.ticketId && (activeRuns.hasActiveChange(ws.ticketId) || ws.admission))
     throw new CommandError(
       "conflict",
       "Confirm the current Coding input and queued work before stopping compute. The original Actor and Source were retained.",
     );
 }
 
-export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
+export function createChangeAgentStop(
+  database: Database,
+  hub: RuntimeHub,
+  sessions: Pick<ReturnType<typeof createOpenCodeSessions>, "interrupt">,
+) {
   return {
     async persist(
       ticketID: string,
@@ -65,7 +64,6 @@ export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
         .where(
           and(
             eq(ticket.id, ticketID),
-            inArray(ticket.deliveryState, ["building", "reviewing"]),
             run?.id || admitted?.grant?.id
               ? eq(
                   query<string>`${ticket.codingAdmission}->>'id'`,
@@ -103,8 +101,7 @@ export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
       const sessionID = stoppedRun?.sessionId ?? current?.sessionID;
       const attemptID = stoppedRun?.attemptId ?? current?.workspaceID;
       if (sessionID && attemptID && hub.connected(attemptID)) {
-        const client = createAttemptOpenCodeClient(hub, attemptID);
-        const result = await interruptOpenCodeSession(client, sessionID);
+        const result = await sessions.interrupt(attemptID, sessionID);
         if (result === "unconfirmed")
           throw new CommandError(
             "unavailable",

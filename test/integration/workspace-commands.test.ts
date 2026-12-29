@@ -57,13 +57,20 @@ test.each(["read", "recover"] as const)(
         id: uid(),
         workspaceId: workspaceID,
         opencodeSessionId: "ses_first",
-        activePromptId: "msg_first",
+        admission: {
+          id: uid(),
+          commandId: uid(),
+          kind: "build" as const,
+          userId: owned.userID,
+          modelId: "model",
+          skillRevisionIds: [],
+        },
       };
       const second = {
         ...first,
         id: uid(),
         opencodeSessionId: "ses_second",
-        activePromptId: "msg_second",
+        admission: { ...first.admission, id: uid() },
       };
       await database.db.insert(workspaceCodingSession).values([first, second]);
       const hub = new RuntimeHub(async () => {});
@@ -110,7 +117,12 @@ test.each(["read", "recover"] as const)(
                   },
                 ]
               : []),
-            { id: selected.activePromptId, type: "user", text: "Build", time: { created: 1 } },
+            {
+              id: `msg_kabiro_${selected.admission.id.replaceAll("-", "")}`,
+              type: "user",
+              text: "Build",
+              time: { created: 1 },
+            },
           ]);
         }
         if (url.pathname === "/api/session/ses_first" || url.pathname === "/api/session/ses_second")
@@ -142,7 +154,7 @@ test.each(["read", "recover"] as const)(
             async () =>
               (
                 await database.db
-                  .select({ input: workspaceCodingSession.activePromptId })
+                  .select({ input: workspaceCodingSession.admission })
                   .from(workspaceCodingSession)
                   .where(eq(workspaceCodingSession.id, first.id))
               )[0]?.input,

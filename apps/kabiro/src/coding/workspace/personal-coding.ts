@@ -9,13 +9,11 @@ import {
 } from "#db/invalidation";
 import { project as projectTable, ticket, workspace, workspaceCodingSession } from "#db/schema";
 import { contextItemInput } from "#domain/conversation";
-import { modelConnectionReference } from "#domain/models";
+import { type CodingAdmission, codingAdmissionInput } from "#domain/agent-execution";
 import { canonicalRequirementContent } from "#domain/requirement";
 import {
-  admitOpenCodeInput,
   createAttemptOpenCodeClient,
   createOpenCodeSessions,
-  ensureNativeOpenCodeSession,
   projectOpenCodeSession,
 } from "../../agents/agent/api";
 import type { AgentMessage } from "../../agents/agent/contracts";
@@ -120,14 +118,9 @@ const INJECTED_CONTEXT_RE =
   /^(?:Context files:\n(?:- @[^\n]+\n?)+(?:\n\n)?|Referenced project context:\n(?:- \[[^\n]+\n?)+(?:\n\n)?)+/;
 const SESSION_COLS = {
   id: workspaceCodingSession.id,
-  title: workspaceCodingSession.title,
+  offlineTitle: workspaceCodingSession.offlineTitle,
   opencodeSessionId: workspaceCodingSession.opencodeSessionId,
-  activePromptId: workspaceCodingSession.activePromptId,
-  modelId: workspaceCodingSession.modelId,
-  modelConnection: workspaceCodingSession.modelConnection,
-  codingReasoning: workspaceCodingSession.codingReasoning,
-  lastError: workspaceCodingSession.lastError,
-  lastCheckpointTree: workspaceCodingSession.lastCheckpointTree,
+  admission: workspaceCodingSession.admission,
   updatedAt: workspaceCodingSession.updatedAt,
 };
 
@@ -136,15 +129,12 @@ const errMsg = (e: unknown, fallback: string) => (e instanceof Error ? e.message
 const allow = (action: string) => ({ action, resource: "*", effect: "allow" as const });
 const stripInjectedContext = (raw: string) => raw.replace(INJECTED_CONTEXT_RE, "").trim() || raw;
 type NativeSessionView = Awaited<ReturnType<ReturnType<typeof createOpenCodeSessions>["read"]>>;
-function projectPersonalSession(
-  snapshot: NativeSessionView | null | undefined,
-  checkpoint: string | null,
-) {
+function projectPersonalSession(snapshot: NativeSessionView | null | undefined) {
   if (!snapshot)
     return {
       state: "unavailable" as const,
       messages: [] as AgentMessage[],
-      checkpoint,
+      checkpoint: null,
       contextTokens: null as number | null,
       pendingForm: null,
       error: null as string | null,
@@ -157,7 +147,7 @@ function projectPersonalSession(
   return {
     ...projected,
     state: snapshot.state,
-    checkpoint: projected.messages.findLast((m) => m.role === "user")?.id ?? checkpoint,
+    checkpoint: snapshot.page.data.find((m) => m.type === "user")?.id ?? null,
     pendingForm: projectPendingForm(snapshot.forms),
     error:
       snapshot.outcome.state === "failed"
@@ -400,6 +390,7 @@ export function createPersonalCoding(
   let closed = false;
   const newId = (p: "ses" | "msg") => `${p}_${crypto.randomUUID().replaceAll("-", "")}`;
   const opKey = (id: string, promptId: string) => `personal:${id}:${promptId}`;
+  const inputID = (admission: CodingAdmission) => `msg_kabiro_${admission.id.replaceAll("-", "")}`;
   const resolveWs = async (workspaceID: string, userID: string) => {
     const r = await resolveAuthorizedWorkspaceIn(
       db,
@@ -435,8 +426,7 @@ export function createPersonalCoding(
           ? and(eq(sess.workspaceId, wsID), eq(sess.id, exactId))
           : eq(sess.workspaceId, wsID),
       )
-      .orderBy(desc(sess.updatedAt))
-      .limit(exactId ? 1 : 20);
+      .orderBy(desc(sess.updatedAt));
   const requireSession = async (wsID: string, id?: string) => {
     const s = (await loadSessions(wsID, id))[0];
     if (!s) throw new CommandError("not-found", "Coding session not found.");
@@ -489,46 +479,45 @@ export function createPersonalCoding(
     const sessions = await loadSessions(t.workspaceID);
     const active = pick(sessions, sessionId);
     const client = isReady(t, true) ? clientFor(t.attemptID) : null;
-    const [snapshot, nativeActive, gitStatus] = client
+    const [snapshot, nativeActive, gitStatus, nativeList] = client
       ? await Promise.all([
           active
             ? nativeSessions
                 .read(
                   t.attemptID as string,
                   active.opencodeSessionId,
-                  active.activePromptId ?? undefined,
+                  active.admission ? inputID(active.admission) : undefined,
                 )
                 .catch(() => null)
             : null,
           nativeSessions.active(t.attemptID as string).catch(() => null),
-          cachedGitStatus(t.workspaceID, t.userID, Boolean(active?.activePromptId)),
+          cachedGitStatus(t.workspaceID, t.userID, Boolean(active?.admission)),
+          nativeSessions.list(t.attemptID as string).catch(() => []),
         ])
-      : [null, null, null];
-    const live = projectPersonalSession(snapshot, active?.lastCheckpointTree ?? null);
-    const r = active?.codingReasoning;
+      : [null, null, null, []];
+    const nativeTitles = new Map(nativeList.map((s) => [s.id, s.title]));
+    const live = projectPersonalSession(snapshot);
+    const r = active?.admission?.codingReasoning ?? snapshot?.work.session.model?.variant;
     return {
       workspaceID: t.workspaceID,
       sessionId: active?.id ?? null,
-      sessionTitle: active?.title || "",
+      sessionTitle: snapshot?.work.session.title ?? active?.offlineTitle ?? "",
       sessions: sessions.map((s) => ({
         id: s.id,
-        title: s.title || "New session",
+        title: nativeTitles.get(s.opencodeSessionId) ?? (s.offlineTitle || "New session"),
         state: summaryState(s, active?.id, live.state, nativeActive),
         updatedAt: s.updatedAt.toISOString(),
       })),
-      lastError: active?.lastError ?? live.error,
+      lastError: live.error,
       available: Boolean(client),
       workspaceState: client ? "ready" : offlineWorkspaceState(t.computeState),
-      state:
-        client && (!active || (!active.activePromptId && !active.lastCheckpointTree && !snapshot))
-          ? "idle"
-          : live.state,
+      state: client && !snapshot && !active?.admission ? "idle" : live.state,
       messages: live.messages,
       pendingForm: live.pendingForm,
       dirtyFiles: gitStatus ? parseDirtyFiles(gitStatus.files) : [],
       branch: gitStatus?.branch ?? null,
       canUndoLast: Boolean(live.checkpoint),
-      codingReasoning: r === "low" || r === "medium" || r === "high" ? r : null,
+      codingReasoning: personalCodingPromptInput.shape.reasoning.safeParse(r).data ?? null,
       contextTokens: live.contextTokens,
     };
   }
@@ -542,7 +531,7 @@ export function createPersonalCoding(
     if (!active) return "unavailable" as const;
     if (active[session.opencodeSessionId]) return "working" as const;
     if (selected === session.id) return selectedState;
-    return session.lastError ? ("failed" as const) : ("idle" as const);
+    return "idle" as const;
   }
 
   const notifyAndRead = async (t: Target, sessionId?: string, includeSystem = false) => {
@@ -551,29 +540,32 @@ export function createPersonalCoding(
     return buildView(t, sessionId);
   };
 
-  function watchSession(
+  function execute(
     t: Target & { attemptID: string },
     rowID: string,
     sessionID: string,
-    promptID: string,
+    admission: CodingAdmission,
+    dispatch?: (signal: AbortSignal) => Promise<unknown>,
+    previous?: CodingAdmission | null,
   ) {
-    if (closed) return;
-    nativeSessions.followInput(t.attemptID, sessionID, promptID, {
+    return nativeSessions.dispatch(t.attemptID, sessionID, inputID(admission), {
       signal: observing.signal,
+      ...(dispatch && { dispatch }),
       onNotify: () => void notifyCoding(t).catch(() => {}),
-      onSettled: async (outcome) => {
+      onError: reportFailure("Personal Coding observation is unavailable"),
+      onSettled: async () => {
         gitStatusCache.delete(t.workspaceID);
+      },
+      release: async (rejected?: boolean) => {
         await db
           .update(sess)
-          .set({
-            activePromptId: null,
-            lastError: outcome.state === "failed" ? errMsg(outcome.error, "Coding failed") : null,
-            updatedAt: query`now()`,
-          })
-          .where(and(eq(sess.id, rowID), eq(sess.activePromptId, promptID)));
+          .set({ admission: rejected ? (previous ?? null) : null, updatedAt: query`now()` })
+          .where(
+            and(eq(sess.id, rowID), eq(query<string>`${sess.admission}->>'id'`, admission.id)),
+          );
         await notifyCoding(t, true);
+        if (rejected && previous) await execute(t, rowID, sessionID, previous);
       },
-      onError: (cause) => reportFailure("Personal Coding observation is unavailable")(cause),
     });
   }
 
@@ -583,7 +575,7 @@ export function createPersonalCoding(
         id: sess.id,
         workspaceID: sess.workspaceId,
         sessionID: sess.opencodeSessionId,
-        promptID: sess.activePromptId,
+        admission: sess.admission,
         userID: workspace.ownerUserId,
       })
       .from(sess)
@@ -591,70 +583,24 @@ export function createPersonalCoding(
       .where(
         and(
           eq(workspace.kind, "personal"),
-          isNotNull(sess.activePromptId),
+          isNotNull(sess.admission),
           workspaceID ? eq(workspace.id, workspaceID) : undefined,
         ),
       );
     for (const row of rows) {
-      if (closed || !row.userID || !row.promptID) continue;
+      if (closed || !row.userID || !row.admission) continue;
       const target = await resolveWs(row.workspaceID, row.userID);
-      if (!closed && isReady(target)) watchSession(target, row.id, row.sessionID, row.promptID);
-    }
-  }
-  const detachRecovery = hub.onConnectivityChange?.((id, event) => {
-    if (event === "ready")
-      void recoverWorkspace(id).catch(reportFailure("Personal Coding recovery"));
-  });
-
-  async function runTrackedOp(
-    t: Target,
-    sessionRowID: string,
-    opID: string,
-    model: Awaited<ReturnType<typeof resolveBuildModel>>,
-    fallbackError: string,
-    run: () => Promise<void>,
-    previous?: Pick<
-      typeof sess.$inferSelect,
-      "opencodeSessionId" | "activePromptId" | "modelId" | "modelConnection" | "codingReasoning"
-    >,
-  ) {
-    await prepareOpenCodeUsage(database, {
-      operationID: opKey(sessionRowID, opID),
-      projectID: t.projectID,
-      userID: t.userID,
-      modelID: model.modelId,
-      modelConnection: model.modelConnection,
-    }).catch(() => {});
-    try {
-      await run();
-    } catch (cause) {
-      const message = errMsg(cause, fallbackError);
-      const restored = await db
-        .update(sess)
-        .set({
-          activePromptId: previous?.activePromptId ?? null,
-          ...(previous && {
-            modelId: previous.modelId,
-            modelConnection:
-              modelConnectionReference.safeParse(previous.modelConnection).data ?? null,
-            codingReasoning: previous.codingReasoning,
-          }),
-          lastError: message,
-          updatedAt: query`now()`,
-        })
-        .where(and(eq(sess.id, sessionRowID), eq(sess.activePromptId, opID)))
-        .returning({ id: sess.id });
-      if (previous?.opencodeSessionId && previous.activePromptId && restored.length && t.attemptID)
-        watchSession(
-          { ...t, attemptID: t.attemptID },
-          sessionRowID,
-          previous.opencodeSessionId,
-          previous.activePromptId,
+      if (!closed && isReady(target))
+        void execute(target, row.id, row.sessionID, row.admission).catch(
+          reportFailure("Personal Coding recovery"),
         );
-      await notifyCoding(t);
-      throw new CommandError("unavailable", message);
     }
   }
+  const detachRecovery = nativeSessions.recoverOnReady(
+    hub,
+    recoverWorkspace,
+    reportFailure("Personal Coding recovery"),
+  );
 
   return {
     recover: () => recoverWorkspace(),
@@ -676,15 +622,68 @@ export function createPersonalCoding(
         resolveBuildModel(t.projectID, userID),
         loadSessions(wsID),
       ]);
-      const codingReasoning = model.reasoning.build;
       const existing = pick(sessions, input.sessionId);
       const rowID = existing?.id ?? crypto.randomUUID();
       const sessionID = existing?.opencodeSessionId ?? newId("ses");
-      const promptID = newId("msg");
-      const client = clientFor(t.attemptID);
-      const sendPrompt = (delivery: "steer" | "queue") =>
-        admitOpenCodeInput(() =>
-          client.session.prompt(
+      const admission = codingAdmissionInput.parse({
+        id: crypto.randomUUID(),
+        commandId: rowID,
+        kind: "build",
+        userId: userID,
+        modelId: existing?.admission?.modelId ?? model.modelId,
+        modelConnection: existing?.admission?.modelConnection ?? model.modelConnection,
+        codingReasoning:
+          input.reasoning ??
+          existing?.admission?.codingReasoning ??
+          model.reasoning.build ??
+          "medium",
+        skillRevisionIds: [],
+      });
+      const promptID = inputID(admission);
+      const clean = input.text.replace(/\s+/g, " ").trim();
+      const title =
+        (existing
+          ? await nativeSessions.get(t.attemptID, sessionID).then(
+              (s) => s.title,
+              () => null,
+            )
+          : null) ||
+        existing?.offlineTitle ||
+        (clean.length > 56 ? `${clean.slice(0, 55)}…` : clean || "Session");
+      await nativeSessions.ensure(t.attemptID, {
+        hasSession: Boolean(existing),
+        sessionID,
+        title,
+        modelID: admission.modelId,
+        variant: admission.codingReasoning,
+        defaultModelID: DEFAULT_MODEL,
+        permissions: sessionPermissionsForMode(input.mode),
+      });
+      await (existing
+        ? updateSession(rowID, { admission })
+        : db.insert(sess).values({
+            id: rowID,
+            workspaceId: wsID,
+            opencodeSessionId: sessionID,
+            offlineTitle: title,
+            admission,
+          }));
+      await prepareOpenCodeUsage(database, {
+        operationID: opKey(rowID, promptID),
+        projectID: t.projectID,
+        userID,
+        modelID: admission.modelId,
+        modelConnection: admission.modelConnection,
+      }).catch(() => {});
+      await notifyPersonalWorkspaceInvalidation(db, { workspaceId: wsID });
+      await execute(
+        t,
+        rowID,
+        sessionID,
+        admission,
+        (signal) =>
+          nativeSessions.prompt(
+            t.attemptID,
             {
               sessionID,
               id: promptID,
@@ -698,70 +697,13 @@ export function createPersonalCoding(
                     })),
                   }
                 : {}),
-              delivery,
+              delivery: input.delivery ?? "queue",
               resume: true,
             },
-            sig(10_000),
+            signal,
           ),
-        );
-      if (existing?.activePromptId && input.delivery === "steer") {
-        await runTrackedOp(
-          t,
-          rowID,
-          promptID,
-          {
-            ...model,
-            modelId: existing.modelId ?? model.modelId,
-            modelConnection:
-              modelConnectionReference.safeParse(existing.modelConnection).data ??
-              model.modelConnection,
-          },
-          "Could not steer coding session",
-          async () => {
-            await updateSession(rowID, { activePromptId: promptID, lastError: null });
-            await sendPrompt("steer");
-          },
-          existing,
-        );
-        watchSession(t, rowID, sessionID, promptID);
-        return withOptimisticUserMessage(await notifyAndRead(t, rowID), promptID, input.text);
-      }
-      await ensureNativeOpenCodeSession(client, {
-        hasSession: Boolean(existing?.opencodeSessionId),
-        sessionID,
-        title: existing?.title || "Kabiro IDE",
-        modelID: model.modelId,
-        defaultModelID: DEFAULT_MODEL,
-        permissions: sessionPermissionsForMode(input.mode),
-      });
-      const clean = input.text.replace(/\s+/g, " ").trim();
-      const fields = {
-        opencodeSessionId: sessionID,
-        title:
-          existing?.title || (clean.length > 56 ? `${clean.slice(0, 55)}…` : clean || "Session"),
-        activePromptId: promptID,
-        modelId: model.modelId,
-        codingReasoning: input.reasoning ?? codingReasoning ?? "medium",
-        modelConnection: model.modelConnection,
-        lastError: null,
-        lastCheckpointTree: promptID,
-      };
-      await (existing
-        ? updateSession(rowID, fields)
-        : db.insert(sess).values({ id: rowID, workspaceId: wsID, ...fields }));
-      await notifyPersonalWorkspaceInvalidation(db, { workspaceId: wsID });
-      await runTrackedOp(
-        t,
-        rowID,
-        promptID,
-        model,
-        "Could not send coding prompt",
-        async () => {
-          await sendPrompt(input.delivery ?? "queue");
-        },
-        existing?.activePromptId ? existing : undefined,
+        existing?.admission,
       );
-      watchSession(t, rowID, sessionID, promptID);
       return withOptimisticUserMessage(await notifyAndRead(t, rowID), promptID, input.text, {
         canUndoLast: true,
       });
@@ -784,12 +726,8 @@ export function createPersonalCoding(
           { ...base, ...(input.message !== undefined ? { message: input.message } : {}) },
           sig(10_000),
         );
-      const watchPromptId = session.activePromptId ?? newId("msg");
-      await updateSession(session.id, {
-        activePromptId: watchPromptId,
-        lastError: null,
-      });
-      watchSession(t, session.id, session.opencodeSessionId, watchPromptId);
+      if (session.admission)
+        await execute(t, session.id, session.opencodeSessionId, session.admission);
       return notifyAndRead(t, session.id);
     },
     async stop(userID: string, wsID: string, options?: ViewInput) {
@@ -803,9 +741,9 @@ export function createPersonalCoding(
           .where(
             and(
               eq(sess.id, session.id),
-              session.activePromptId
-                ? eq(sess.activePromptId, session.activePromptId)
-                : isNull(sess.activePromptId),
+              session.admission
+                ? eq(query<string>`${sess.admission}->>'id'`, session.admission.id)
+                : isNull(sess.admission),
             ),
           )
           .returning({ id: sess.id });
@@ -820,7 +758,7 @@ export function createPersonalCoding(
           );
         await tx
           .update(sess)
-          .set({ activePromptId: null, updatedAt: query`now()` })
+          .set({ admission: null, updatedAt: query`now()` })
           .where(eq(sess.id, session.id));
       });
       return notifyAndRead(t, session.id);
@@ -831,7 +769,6 @@ export function createPersonalCoding(
       await db.insert(sess).values({
         id,
         workspaceId: wsID,
-        title: "",
         opencodeSessionId: newId("ses"),
       });
       return notifyAndRead(t, id);
@@ -847,16 +784,7 @@ export function createPersonalCoding(
         `Workspace must be awake to ${input.messageId ? "revert to this checkpoint" : "undo the last turn"}.`,
       );
       const session = await requireSession(wsID, input.sessionId);
-      const targetMsg = input.messageId ?? session.lastCheckpointTree;
-      if (!targetMsg)
-        throw new CommandError("conflict", "No previous turn checkpoint is available to undo.");
-      const { stage, commit } = clientFor(t.attemptID).session.revert;
-      const [sessionID, opt] = [session.opencodeSessionId, sig(10_000)];
-      await stage({ sessionID, messageID: targetMsg }, opt);
-      await commit({ sessionID }, opt);
-      await updateSession(session.id, {
-        lastCheckpointTree: null,
-      });
+      await nativeSessions.revert(t.attemptID, session.opencodeSessionId, input.messageId);
       return notifyAndRead(t, session.id, true);
     },
     async renameSession(
@@ -866,7 +794,9 @@ export function createPersonalCoding(
     ) {
       const t = await resolveWs(wsID, userID);
       const session = await requireSession(wsID, input.sessionId);
-      await updateSession(session.id, { title: input.title });
+      if (isReady(t))
+        await nativeSessions.rename(t.attemptID, session.opencodeSessionId, input.title);
+      await updateSession(session.id, { offlineTitle: input.title });
       return notifyAndRead(t, session.id);
     },
     async deleteSession(
@@ -876,17 +806,7 @@ export function createPersonalCoding(
     ) {
       const t = await resolveWs(wsID, userID);
       const session = await requireSession(wsID, input.sessionId);
-      if (isReady(t, true))
-        await nativeSessions
-          .interrupt(t.attemptID, session.opencodeSessionId)
-          .then(async (result) => {
-            if (result === "unconfirmed")
-              throw new CommandError("unavailable", "Stop this session before deleting it.");
-            await clientFor(t.attemptID).session.remove(
-              { sessionID: session.opencodeSessionId },
-              sig(5_000),
-            );
-          });
+      if (isReady(t, true)) await nativeSessions.remove(t.attemptID, session.opencodeSessionId);
       await db.delete(sess).where(eq(sess.id, session.id));
       return notifyAndRead(t);
     },
@@ -898,29 +818,38 @@ export function createPersonalCoding(
       );
       const session = await requireSession(wsID, options?.sessionId);
       const model = await resolveBuildModel(t.projectID, userID);
-      const compactPromptId = newId("msg");
-      await updateSession(session.id, {
-        activePromptId: compactPromptId,
+      const admission = codingAdmissionInput.parse({
+        id: crypto.randomUUID(),
+        commandId: session.id,
+        kind: "build",
+        userId: userID,
         modelId: model.modelId,
         modelConnection: model.modelConnection,
-        lastError: null,
+        skillRevisionIds: [],
       });
-      await runTrackedOp(
+      await updateSession(session.id, { admission });
+      await prepareOpenCodeUsage(database, {
+        operationID: opKey(session.id, inputID(admission)),
+        projectID: t.projectID,
+        userID,
+        modelID: admission.modelId,
+        modelConnection: admission.modelConnection,
+      }).catch(() => {});
+      await execute(
         t,
         session.id,
-        compactPromptId,
-        model,
-        "Could not compact session context.",
-        () =>
-          admitOpenCodeInput(() =>
-            clientFor(t.attemptID).session.compact(
-              { sessionID: session.opencodeSessionId, id: compactPromptId },
-              sig(20_000),
-            ),
+        session.opencodeSessionId,
+        admission,
+        (signal) =>
+          nativeSessions.compact(
+            t.attemptID,
+            session.opencodeSessionId,
+            inputID(admission),
+            admission.modelId,
+            signal,
           ),
-        session.activePromptId ? session : undefined,
+        session.admission,
       );
-      watchSession(t, session.id, session.opencodeSessionId, compactPromptId);
       return notifyAndRead(t, session.id);
     },
     async diffFile(userID: string, wsID: string, path: string) {

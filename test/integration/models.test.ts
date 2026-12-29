@@ -200,6 +200,22 @@ test(
             expect(
               (await relay(req(undefined, "invalid"), owned.attemptID, "responses")).status,
             ).toBe(401);
+            for (const deliveryState of [
+              null,
+              "stopped",
+              "failed",
+              "verifying",
+              "ready",
+              "reviewing",
+            ] as const) {
+              await db.db
+                .update(ticket)
+                .set({ deliveryState })
+                .where(eq(ticket.id, owned.changeID));
+              const authorized = await relay(req(), owned.attemptID, "responses");
+              expect(authorized.status).toBe(200);
+              await authorized.text();
+            }
             const big = req();
             big.headers.set("content-length", String(maximumHTTPRequestBytes + 1));
             expect((await relay(big, owned.attemptID, "responses")).status).toBe(413);
@@ -224,7 +240,7 @@ test(
             activeRuns.finish(prepared.run.id);
             await db.db
               .update(ticket)
-              .set({ deliveryState: "stopped", codingAdmission: null })
+              .set({ deliveryState: "building", codingAdmission: null })
               .where(eq(ticket.id, owned.changeID));
             expect((await relay(req(), owned.attemptID, "responses")).status).toBe(403);
             const personalID = uid();
@@ -243,15 +259,20 @@ test(
               id: uid(),
               workspaceId: personalID,
               opencodeSessionId: "ses_personal_one",
-              activePromptId: "msg_one",
-              modelId: "personal-one",
+              admission: {
+                id: uid(),
+                commandId: uid(),
+                kind: "build" as const,
+                userId: owned.userID,
+                modelId: "personal-one",
+                skillRevisionIds: [],
+              },
             };
             const second = {
               ...first,
               id: uid(),
               opencodeSessionId: "ses_personal_two",
-              activePromptId: "msg_two",
-              modelId: "personal-two",
+              admission: { ...first.admission, id: uid(), modelId: "personal-two" },
             };
             await db.db.insert(workspaceCodingSession).values([first, second]);
             for (const session of [first, second]) {
