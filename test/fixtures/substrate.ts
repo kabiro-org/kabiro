@@ -10,7 +10,6 @@ import { runtimeConnectorToken, runtimeProjectEntryToken } from "#domain/runtime
 import { type SystemContract, systemContract } from "#domain/system-contract";
 import { createForgejoClient } from "#forge/forge";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
-import { createCodingRuntimeShutdown } from "../../apps/kabiro/src/agents/agent/stop";
 import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
 import { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
 import {
@@ -124,7 +123,6 @@ function makeRuntimeOps(
   installation: SubstrateInstallationConfiguration,
   call?: SubstrateCall,
   extra?: {
-    shutdownCoding?: ReturnType<typeof createCodingRuntimeShutdown>;
     readConfiguration?: ProjectConfigurationReader;
     readContract?: () => Promise<SystemContract>;
   },
@@ -137,7 +135,6 @@ function makeRuntimeOps(
     installation,
     editor: control,
     owner: control,
-    ...(extra?.shutdownCoding && { shutdownCoding: extra.shutdownCoding }),
     ...(extra?.readConfiguration && { readConfiguration: extra.readConfiguration }),
     ...(extra?.readContract && { readContract: extra.readContract }),
   });
@@ -245,9 +242,7 @@ export async function substrateFixture(
         tokenFile: "/unused/owner-token",
         workerSelector: config.workerSelector ?? substrateActorSelector(SECRET, workspaceID),
       });
-      const runtime = makeRuntimeOps(database, hub, SECRET, installation, call, {
-        shutdownCoding: createCodingRuntimeShutdown(database, hub),
-      });
+      const runtime = makeRuntimeOps(database, hub, SECRET, installation, call);
       return {
         start: async (uid_: string) =>
           (

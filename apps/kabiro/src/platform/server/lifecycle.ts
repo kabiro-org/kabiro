@@ -1,6 +1,6 @@
 import { drainNativeOperations } from "../../coding/runtime/substrate";
 import { closePersistentSubstrateBridges } from "../../coding/runtime/substrate-control";
-import { createUsageJournal } from "../usage/journal";
+import { pruneUsageOperations } from "../usage/journal";
 import type { KabiroApplication } from "./application";
 import { logFailure } from "./failure-log";
 
@@ -39,11 +39,7 @@ export function startKabiroLifecycle(app: KabiroApplication) {
     ["Attachment cleanup is unavailable", () => app.services.attachments.sweep(), HOUR],
     ["Repository hook reconciliation failed", () => app.wikiSourceUpdates.repair(), HOUR],
     ["Environment secret store renewal failed", async () => app.environmentSecrets.renew?.(), HOUR],
-    [
-      "Usage journal retention cleanup failed",
-      () => createUsageJournal(app.database).prune(),
-      6 * HOUR,
-    ],
+    ["Usage journal retention cleanup failed", () => pruneUsageOperations(app.database), 6 * HOUR],
   ];
   for (const [failure, run, everyMs] of periodic) {
     const tick = () => {

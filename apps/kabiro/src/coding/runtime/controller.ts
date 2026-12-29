@@ -25,7 +25,7 @@ import { parseSystemContract, SystemContractError } from "#domain/system-contrac
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { activeRuns } from "../../agents/active-runs";
-import { createChangeAgentStop, createCodingRuntimeShutdown } from "../../agents/agent/api";
+import { createChangeAgentStop } from "../../agents/agent/api";
 import { projectDevelopmentAuthorityIn, requireRuntimeIn } from "../../platform/access/authority";
 import { workspaceAuthorityIn, workspaceWriteAuthorityIn } from "../../platform/access/workspace";
 import { reportFailure } from "../../platform/server/failure-log";
@@ -274,7 +274,6 @@ export function createRuntimeController(
     installation,
     editor: options.call,
     owner: options.provisionerCall,
-    shutdownCoding: createCodingRuntimeShutdown(database, hub),
     readConfiguration: repository.readWorkspaceConfiguration,
     readContract: repository.readContract,
   });

@@ -35,11 +35,7 @@ import {
 import type { SystemContract } from "#domain/system-contract";
 import { computeTierResources, type ExecutionPolicy } from "#domain/usage";
 import { activeRuns } from "../../agents/active-runs";
-import {
-  type CodingRuntimeShutdown,
-  createCodingRuntimeShutdown,
-  requireStoppedAgentInputsIn,
-} from "../../agents/agent/api";
+import { requireStoppedAgentInputsIn } from "../../agents/agent/api";
 import {
   assertUntrashedTicketIn,
   projectAuthorityIn,
@@ -509,14 +505,12 @@ export function createSubstrateRuntime(deps: {
   installation: SubstrateInstallationConfiguration;
   editor?: SubstrateControl | undefined;
   owner?: SubstrateControl | undefined;
-  shutdownCoding?: CodingRuntimeShutdown | undefined;
   readConfiguration?: ProjectConfigurationReader | undefined;
   readContract?: ((repository: string, revision: string) => Promise<SystemContract>) | undefined;
 }) {
   const { database, hub, secret, installation, readConfiguration, readContract } = deps;
   const editor = deps.editor ?? cachedPersistentControl(installation.connection);
   const owner = deps.owner ?? cachedPersistentControl(installation.provisioner);
-  const shutdownCoding = deps.shutdownCoding ?? createCodingRuntimeShutdown(database, hub);
 
   if (installation.router && (installation.router.caFile ?? installation.connection.caFile)) {
     hub.configureRouter({
@@ -687,7 +681,6 @@ export function createSubstrateRuntime(deps: {
     if (row.state === "stopped") return row;
     if (row.kind !== "staging" && !options?.replacingFailed)
       await requireStoppedAgentInputsIn(db, row.id);
-    await shutdownCoding(row.id);
     hub.revoke(row.id);
     await editor.deleteActor(refOf(row), { uid: row.actorUID ?? undefined, throwOnError: true });
     return (

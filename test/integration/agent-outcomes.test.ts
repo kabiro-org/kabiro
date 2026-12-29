@@ -6,7 +6,6 @@ import { prepareBuildRun } from "../../apps/kabiro/src/agents/agent/prepare-run"
 import { createSessionArchives } from "../../apps/kabiro/src/agents/agent/session-archive";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
 import { RuntimeParentOperationError } from "../../apps/kabiro/src/coding/runtime/hub";
-import { createUsageJournal } from "../../apps/kabiro/src/platform/usage/journal";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { sha, uid, withOwnedResource } from "../fixtures/integration-helpers";
 import { eventually } from "../fixtures/kabiro-process";
@@ -159,21 +158,7 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
           const stop = createChangeAgentStop(owned.database, owned.hub);
           const stoppedRun = await stop.persist(owned.changeID);
           await sql`UPDATE kabiro.workspace SET state='stopped', updated_at=now() WHERE id=${owned.attemptID}`;
-          const opID = `turn:${offline.run.id}`;
-          await createUsageJournal(owned.database).upsert({
-            id: opID,
-            projectID: owned.projectID,
-            userID: owned.userID,
-            purpose: "coding",
-            provider: "openai",
-            model: buildModelID,
-          });
           await stop.confirm(owned.changeID, stoppedRun);
-          expect(
-            (
-              await sql`SELECT settled_at IS NOT NULL AS settled FROM kabiro.usage_operation WHERE id=${opID}`
-            )[0],
-          ).toEqual({ settled: true });
           await sql`UPDATE kabiro.workspace SET state='ready', updated_at=now() WHERE id=${owned.attemptID}`;
         } finally {
           owned.hub.connected = origConnected;

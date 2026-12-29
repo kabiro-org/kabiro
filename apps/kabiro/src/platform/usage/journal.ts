@@ -1,9 +1,8 @@
-import { and, eq, sql as expression, isNotNull, isNull, lt } from "drizzle-orm";
+import { eq, sql as expression, lt } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { notifyInvalidation, SYSTEM_PROJECT_ID } from "#db/invalidation";
 import { modelConnection, usageOperation } from "#db/schema";
 import { type UsageCounters, type UsagePurpose, unknownCounters } from "#domain/usage";
-import { activeRuns } from "../../agents/active-runs";
 
 type UsageOperation = {
   id: string;
@@ -13,11 +12,7 @@ type UsageOperation = {
   provider: string;
   model: string;
 };
-type UsageTotals = {
-  input: number;
-  output: number;
-  cacheRead: number;
-};
+type UsageTotals = { input: number; output: number; cacheRead: number };
 export type UsageEntry = {
   eventID: string;
   source: "step" | "title" | "compaction" | "unobserved";
@@ -51,7 +46,7 @@ async function upsertUsage(
   db: Database["db"],
   op: UsageOperation,
   totals?: Partial<UsageTotals>,
-  settle = false,
+  notify = false,
 ) {
   const [row] = await db
     .insert(usageOperation)
@@ -65,7 +60,6 @@ async function upsertUsage(
       inputTokens: toBigInt(totals?.input),
       outputTokens: toBigInt(totals?.output),
       cacheReadTokens: toBigInt(totals?.cacheRead),
-      settledAt: settle ? new Date() : null,
     })
     .onConflictDoUpdate({
       target: usageOperation.id,
@@ -73,38 +67,19 @@ async function upsertUsage(
         inputTokens: expression`GREATEST(${usageOperation.inputTokens}, EXCLUDED.input_tokens)`,
         outputTokens: expression`GREATEST(${usageOperation.outputTokens}, EXCLUDED.output_tokens)`,
         cacheReadTokens: expression`GREATEST(${usageOperation.cacheReadTokens}, EXCLUDED.cache_read_tokens)`,
-        ...(settle
-          ? { settledAt: expression`COALESCE(${usageOperation.settledAt}, EXCLUDED.settled_at)` }
-          : {}),
       },
     })
     .returning({ projectId: usageOperation.projectId });
-  if (settle && row) await notifyUsage(db, row.projectId);
+  if (notify && row) await notifyUsage(db, row.projectId);
 }
 
-async function settleUsage(db: Database["db"], operationID: string) {
-  const [row] = await db
-    .update(usageOperation)
-    .set({ settledAt: expression`now()` })
-    .where(and(eq(usageOperation.id, operationID), isNull(usageOperation.settledAt)))
-    .returning({ projectId: usageOperation.projectId });
-  if (row) await notifyUsage(db, row.projectId);
-}
-
-export function createUsageJournal({ db }: Database) {
-  return {
-    upsert: (op: UsageOperation, totals?: Partial<UsageTotals>, options?: { settle?: boolean }) =>
-      upsertUsage(db, op, totals, options?.settle),
-    settle: (operationID: string) => settleUsage(db, operationID),
-    async prune(now = new Date()): Promise<boolean> {
-      const cutoff = expression`${now.toISOString()}::timestamptz - interval '13 months'`;
-      const deleted = await db
-        .delete(usageOperation)
-        .where(and(isNotNull(usageOperation.settledAt), lt(usageOperation.createdAt, cutoff)))
-        .returning({ id: usageOperation.id });
-      return deleted.length > 0;
-    },
-  };
+export async function pruneUsageOperations({ db }: Database, now = new Date()): Promise<boolean> {
+  const cutoff = expression`${now.toISOString()}::timestamptz - interval '13 months'`;
+  const deleted = await db
+    .delete(usageOperation)
+    .where(lt(usageOperation.createdAt, cutoff))
+    .returning({ id: usageOperation.id });
+  return deleted.length > 0;
 }
 
 function rawModelCounters(cur: Record<string, unknown>, provider: string): UsageCounters {
@@ -113,9 +88,11 @@ function rawModelCounters(cur: Record<string, unknown>, provider: string): Usage
     "cache_read_input_tokens" in cur ||
     "cache_creation_input_tokens" in cur
   ) {
-    const base = int(cur["input_tokens"]);
-    const read = int(cur["cache_read_input_tokens"]);
-    const write = int(cur["cache_creation_input_tokens"]);
+    const [base, read, write] = [
+      int(cur["input_tokens"]),
+      int(cur["cache_read_input_tokens"]),
+      int(cur["cache_creation_input_tokens"]),
+    ];
     return {
       input:
         base !== undefined || read !== undefined || write !== undefined
@@ -125,16 +102,15 @@ function rawModelCounters(cur: Record<string, unknown>, provider: string): Usage
       cacheRead: read ?? null,
     };
   }
-  const cacheRead =
-    pickInt(
-      obj(cur["prompt_tokens_details"])?.["cached_tokens"],
-      obj(cur["input_tokens_details"])?.["cached_tokens"],
-      cur["cached_tokens"],
-    ) ?? null;
   return {
     input: pickInt(cur["prompt_tokens"], cur["input_tokens"]) ?? null,
     output: pickInt(cur["completion_tokens"], cur["output_tokens"]) ?? null,
-    cacheRead,
+    cacheRead:
+      pickInt(
+        obj(cur["prompt_tokens_details"])?.["cached_tokens"],
+        obj(cur["input_tokens_details"])?.["cached_tokens"],
+        cur["cached_tokens"],
+      ) ?? null,
   };
 }
 
@@ -212,13 +188,14 @@ export function createModelUsage(
   };
 }
 
-export function mergeUsageCounters(prev: UsageCounters | null, next: UsageCounters): UsageCounters {
-  return {
-    input: next.input ?? prev?.input ?? null,
-    output: next.output ?? prev?.output ?? null,
-    cacheRead: next.cacheRead ?? prev?.cacheRead ?? null,
-  };
-}
+export const mergeUsageCounters = (
+  prev: UsageCounters | null,
+  next: UsageCounters,
+): UsageCounters => ({
+  input: next.input ?? prev?.input ?? null,
+  output: next.output ?? prev?.output ?? null,
+  cacheRead: next.cacheRead ?? prev?.cacheRead ?? null,
+});
 
 function countersFromPayload(payload: unknown, provider: string): UsageCounters | null {
   const root = obj(payload);
@@ -307,52 +284,44 @@ export async function recordRelayUsage(
   operationID: string,
   counters: Partial<UsageCounters>,
 ) {
-  await db
+  const [row] = await db
     .update(usageOperation)
     .set({
       inputTokens: expression`${usageOperation.inputTokens} + ${toBigInt(counters.input ?? undefined)}`,
       outputTokens: expression`${usageOperation.outputTokens} + ${toBigInt(counters.output ?? undefined)}`,
       cacheReadTokens: expression`${usageOperation.cacheReadTokens} + ${toBigInt(counters.cacheRead ?? undefined)}`,
     })
-    .where(eq(usageOperation.id, operationID));
+    .where(eq(usageOperation.id, operationID))
+    .returning({ projectId: usageOperation.projectId });
+  if (row) await notifyUsage(db, row.projectId);
 }
 
-export function createRecordedOpenCodeUsage({ db }: Database) {
-  return {
-    settle: (turnID: string) => settleUsage(db, `turn:${turnID}`),
-    settleOperation: (operationID: string) => settleUsage(db, operationID),
-    async preparePersonal(input: {
-      operationID: string;
-      projectID: string;
-      userID: string | null;
-      purpose?: "coding" | undefined;
-      modelID: string;
-      modelConnection?: { connectionID: string } | undefined;
-    }) {
-      const fallback = process.env["KABIRO_MODEL_PROVIDER"]?.trim() || "openai";
-      const provider = input.modelConnection
-        ? (
-            await db
-              .select({ provider: modelConnection.provider })
-              .from(modelConnection)
-              .where(eq(modelConnection.id, input.modelConnection.connectionID))
-          )[0]?.provider || fallback
-        : fallback;
-      await upsertUsage(db, {
-        id: input.operationID,
-        projectID: input.projectID,
-        userID: input.userID,
-        purpose: input.purpose ?? "coding",
-        provider,
-        model: input.modelID,
-      });
-    },
-    async markUnavailable(attemptID: string) {
-      const runs = activeRuns
-        .all()
-        .filter((r) => Boolean(r.attemptId === attemptID && r.promptId))
-        .sort((a, b) => a.startedAt - b.startedAt);
-      for (const r of runs) await settleUsage(db, `turn:${r.id}`);
-    },
-  };
+export async function prepareOpenCodeUsage(
+  { db }: Database,
+  input: {
+    operationID: string;
+    projectID: string;
+    userID: string | null;
+    purpose?: "coding" | undefined;
+    modelID: string;
+    modelConnection?: { connectionID: string } | undefined;
+  },
+) {
+  const fallback = process.env["KABIRO_MODEL_PROVIDER"]?.trim() || "openai";
+  const provider = input.modelConnection
+    ? (
+        await db
+          .select({ provider: modelConnection.provider })
+          .from(modelConnection)
+          .where(eq(modelConnection.id, input.modelConnection.connectionID))
+      )[0]?.provider || fallback
+    : fallback;
+  await upsertUsage(db, {
+    id: input.operationID,
+    projectID: input.projectID,
+    userID: input.userID,
+    purpose: input.purpose ?? "coding",
+    provider,
+    model: input.modelID,
+  });
 }

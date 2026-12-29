@@ -8,9 +8,4 @@ export {
   ensureOpenCodeSession as ensureNativeOpenCodeSession,
   watchOpenCodeAttempt,
 } from "./opencode-adapter";
-export {
-  type CodingRuntimeShutdown,
-  createChangeAgentStop,
-  createCodingRuntimeShutdown,
-  requireStoppedAgentInputsIn,
-} from "./stop";
+export { createChangeAgentStop, requireStoppedAgentInputsIn } from "./stop";

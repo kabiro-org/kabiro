@@ -18,7 +18,6 @@ export const usageOperation = kabiroSchema.table(
     outputTokens: bigint("output_tokens", { mode: "bigint" }).default(sql`0`).notNull(),
     cacheReadTokens: bigint("cache_read_tokens", { mode: "bigint" }).default(sql`0`).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-    settledAt: timestamp("settled_at", { withTimezone: true }),
   },
   (t) => [
     index("usage_operation_scope_time_idx").on(t.projectId, t.createdAt),

@@ -79,8 +79,9 @@ describe("Relay usage extraction & recording", () => {
     const db = {
       update: () => ({
         set: (set: Record<string, unknown>) => ({
-          where: async (where: unknown) => {
+          where: (where: unknown) => {
             updates.push({ set, where });
+            return { returning: async () => [] };
           },
         }),
       }),

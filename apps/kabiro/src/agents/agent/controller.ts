@@ -15,7 +15,7 @@ import {
 } from "../../coding/runtime/api";
 import type { RuntimeAttempt } from "../../coding/runtime/contracts";
 import { reportFailure } from "../../platform/server/failure-log";
-import { createRecordedOpenCodeUsage } from "../../platform/usage/api";
+import { prepareOpenCodeUsage } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { createLiveTTLCache } from "../../shared/singleflight";
 import { type ActiveRun, activeRuns } from "../active-runs";
@@ -266,7 +266,6 @@ export function createAgentController(
     messagesAvailable: boolean;
   }>();
   const committedListeners = new Set<(changeID: string) => void>();
-  const usageJournal = createRecordedOpenCodeUsage(database);
   const archives = createSessionArchives(database, clientFor);
   const modelSettings = models?.settings ?? createModelSettingsController(database);
   const modelConnections =
@@ -731,16 +730,14 @@ export function createAgentController(
       ...(created
         ? [client.session.switchAgent({ sessionID: intent.sessionID, agent: "build" })]
         : []),
-      usageJournal
-        .preparePersonal({
-          operationID: `turn:${run.id}`,
-          projectID: run.projectId,
-          userID: run.userId,
-          purpose: "coding",
-          modelID: run.modelId,
-          ...(run.modelConnection && { modelConnection: run.modelConnection }),
-        })
-        .catch(() => {}),
+      prepareOpenCodeUsage(database, {
+        operationID: `turn:${run.id}`,
+        projectID: run.projectId,
+        userID: run.userId,
+        purpose: "coding",
+        modelID: run.modelId,
+        ...(run.modelConnection && { modelConnection: run.modelConnection }),
+      }).catch(() => {}),
     ]);
     const metadata = intent.bootstrap
       ? { kabiroBootstrap: true }
@@ -808,7 +805,6 @@ export function createAgentController(
       notifyActivity(ticketID);
       const result = await observeRun(run, intent, client, workspaceID, signal);
       if (result.state === "stopped" || closed || activeRuns.get(run.id) !== run) return;
-      await usageJournal.settle(run.id).catch(() => {});
       if (result.state === "failed")
         return void (await failRun(run, ticketID, intent.isReview, result.error));
       const summary = intent.isReview
@@ -829,10 +825,8 @@ export function createAgentController(
         }),
       );
     } catch (cause) {
-      if (!signal.aborted && activeRuns.get(run.id) === run) {
-        await usageJournal.settle(run.id).catch(() => {});
+      if (!signal.aborted && activeRuns.get(run.id) === run)
         await failRun(run, ticketID, intent.isReview, cause);
-      }
     } finally {
       await browser?.closeTurn(run.id);
       activeRuns.finish(run.id);

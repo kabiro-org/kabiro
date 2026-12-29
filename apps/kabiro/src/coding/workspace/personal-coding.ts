@@ -25,7 +25,7 @@ import {
   readRoleConnectionReference,
 } from "../../agents/models/api";
 import { resolveAuthorizedWorkspaceIn } from "../../platform/access/workspace";
-import { createRecordedOpenCodeUsage } from "../../platform/usage/api";
+import { prepareOpenCodeUsage } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { createLiveTTLCache } from "../../shared/singleflight";
 import type { RuntimeHub } from "../runtime/api";
@@ -458,7 +458,6 @@ export function createPersonalCoding(
 ) {
   const { db } = database;
   const sess = workspaceCodingSession;
-  const usage = createRecordedOpenCodeUsage(database);
   const clientFor = (attemptID: string) => createAttemptOpenCodeClient(hub, attemptID);
   const ownsEvents = !sharedEvents;
   const nativeEvents = sharedEvents ?? createOpenCodeEvents(clientFor);
@@ -467,8 +466,6 @@ export function createPersonalCoding(
   let closed = false;
   const newId = (p: "ses" | "msg") => `${p}_${crypto.randomUUID().replaceAll("-", "")}`;
   const opKey = (id: string, promptId: string) => `personal:${id}:${promptId}`;
-  const settle = (id: string, promptId: string | null) =>
-    promptId ? usage.settleOperation(opKey(id, promptId)).catch(() => {}) : undefined;
   const stopWatcher = (rowID: string) => {
     const prev = watchers.get(rowID);
     if (!prev) return;
@@ -658,7 +655,6 @@ export function createPersonalCoding(
           onForm: notifyNow,
           onSettled: async () => {
             invalidateWorkspaceCaches(t.workspaceID, true);
-            await settle(rowID, promptID);
             await db
               .update(sess)
               .set({ state: "idle", activePromptId: null, updatedAt: query`now()` })
@@ -685,24 +681,19 @@ export function createPersonalCoding(
     run: () => Promise<void>,
     settleOnSuccess = false,
   ) {
-    await usage
-      .preparePersonal({
-        operationID: opKey(sessionRowID, opID),
-        projectID: t.projectID,
-        userID: t.userID,
-        modelID: model.modelId,
-        modelConnection: model.modelConnection,
-      })
-      .catch(() => {});
+    await prepareOpenCodeUsage(database, {
+      operationID: opKey(sessionRowID, opID),
+      projectID: t.projectID,
+      userID: t.userID,
+      modelID: model.modelId,
+      modelConnection: model.modelConnection,
+    }).catch(() => {});
     try {
       await run();
-      if (settleOnSuccess) {
-        await settle(sessionRowID, opID);
+      if (settleOnSuccess)
         await updateSession(sessionRowID, { state: "idle", activePromptId: null });
-      }
     } catch (cause) {
       const message = errMsg(cause, fallbackError);
-      await settle(sessionRowID, opID);
       await updateSession(sessionRowID, {
         state: "failed",
         activePromptId: null,
@@ -787,10 +778,7 @@ export function createPersonalCoding(
         lastError: null,
         lastCheckpointTree: promptID,
       };
-      if (existing?.activePromptId && existing.activePromptId !== promptID) {
-        stopWatcher(rowID);
-        await settle(rowID, existing.activePromptId);
-      }
+      if (existing?.activePromptId && existing.activePromptId !== promptID) stopWatcher(rowID);
       await (existing
         ? updateSession(rowID, fields)
         : db.insert(sess).values({ id: rowID, workspaceId: wsID, ...fields }));
@@ -839,7 +827,6 @@ export function createPersonalCoding(
         await clientFor(t.attemptID)
           .session.interrupt({ sessionID: session.opencodeSessionId }, sig(4_000))
           .catch(() => {});
-      await settle(session.id, session.activePromptId);
       await updateSession(session.id, { state: "idle", activePromptId: null });
       return notifyAndRead(t, session.id);
     },
@@ -898,7 +885,6 @@ export function createPersonalCoding(
       const t = await resolveWs(wsID, userID);
       const session = await requireSession(wsID, input.sessionId);
       stopWatcher(session.id);
-      await settle(session.id, session.activePromptId);
       if (isReady(t, true))
         await clientFor(t.attemptID)
           .session.remove({ sessionID: session.opencodeSessionId }, sig(5_000))

@@ -6,6 +6,7 @@ import type { KabiroServices } from "../server/application";
 import { logFailure } from "../server/failure-log";
 import {
   classifyCommandFailure,
+  compressedJson,
   json,
   readBoundedRequestBody,
   requireKabiroOrigin,
@@ -68,7 +69,6 @@ export type ProcedureResult<P> = P extends {
 
 const MAX_RPC_BODY_BYTES = 2_097_152 + 8192;
 const RPC_BODY_TIMEOUT_MS = 30_000;
-const GZIP_MIN_BYTES = 1536;
 const NO_STORE = { "cache-control": "no-store" } as const;
 const RPC_HEADERS = { "cache-control": "no-store", "x-accel-buffering": "no" } as const;
 
@@ -300,26 +300,8 @@ async function readRpcInput(
   }
 }
 
-function rpcJson(request: Request, value: unknown, status = 200): Response {
-  const raw = JSON.stringify(value);
-  if (
-    raw.length >= GZIP_MIN_BYTES &&
-    /\bgzip\b/i.test(request.headers.get("accept-encoding") ?? "")
-  ) {
-    const compressed = Bun.gzipSync(new TextEncoder().encode(raw));
-    if (compressed.byteLength < raw.length)
-      return new Response(compressed, {
-        status,
-        headers: {
-          ...RPC_HEADERS,
-          "content-type": "application/json; charset=utf-8",
-          "content-encoding": "gzip",
-          vary: "Accept-Encoding",
-        },
-      });
-  }
-  return json(value, status, RPC_HEADERS);
-}
+const rpcJson = (request: Request, value: unknown, status = 200) =>
+  compressedJson(request, value, status, RPC_HEADERS);
 
 export function createRpcEndpoint(
   deps: RpcDeps & { origin: string; procedures: Readonly<Record<string, AnyRpcProcedure>> },

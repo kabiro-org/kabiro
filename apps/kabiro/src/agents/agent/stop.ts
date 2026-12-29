@@ -3,7 +3,6 @@ import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
 import { ticket, workspace } from "#db/schema";
 import type { RuntimeHub } from "../../coding/runtime/api";
-import { createRecordedOpenCodeUsage } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { type ActiveRun, activeRuns } from "../active-runs";
 import { createAttemptOpenCodeClient, interruptOpenCodeSession } from "./opencode-adapter";
@@ -31,7 +30,6 @@ export async function requireStoppedAgentInputsIn(db: DbExecutor, workspaceID: s
 }
 
 export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
-  const usage = createRecordedOpenCodeUsage(database);
   return {
     async persist(ticketID: string, origin: "user" | "authority-loss" = "user") {
       const summary =
@@ -88,7 +86,6 @@ export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
           }
         } catch {}
       }
-      if (stoppedRun) await usage.settle(stoppedRun.id).catch(() => {});
     },
   };
 }
@@ -118,19 +115,4 @@ export async function waitForBuildSandbox(
     await hub.waitForUpdate(attemptID, 1_000, signal);
   }
   throw new CommandError("conflict", "Implementation startup was stopped");
-}
-
-export type CodingRuntimeShutdown = (attemptID: string) => Promise<void>;
-
-export function createCodingRuntimeShutdown(
-  database: Database,
-  _hub?: RuntimeHub,
-  usage: Pick<
-    ReturnType<typeof createRecordedOpenCodeUsage>,
-    "markUnavailable"
-  > = createRecordedOpenCodeUsage(database),
-): CodingRuntimeShutdown {
-  return async (attemptID) => {
-    await usage.markUnavailable(attemptID);
-  };
 }
