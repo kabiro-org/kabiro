@@ -6,6 +6,7 @@ import { forgeRepositoryFromURL } from "#forge/repository";
 import { timingSafeEqualString } from "../../agents/active-runs";
 import { kabiroCallbackURL } from "./app-headers";
 import type { RuntimeHub } from "./hub";
+import { configuredSubstrateInstallation } from "./substrate-config";
 
 export const NO_CHANGES_TO_COMMIT = "workspace has no changes to commit";
 const COMMIT_SHA_RE = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
@@ -45,7 +46,13 @@ export const releaseRuntimeGitGrant = (id: string) => {
 };
 export const scopedGitProxyURL = (grantID: string, binding: unknown) =>
   kabiroCallbackURL(
-    binding,
+    typeof binding === "string" ||
+      (binding &&
+        typeof binding === "object" &&
+        "connectorURL" in binding &&
+        Boolean((binding as { connectorURL?: unknown }).connectorURL))
+      ? binding
+      : configuredSubstrateInstallation(),
     `/internal/personal-git/${grantID}/${runtimeSourceCapability(`personal-git:${grantID}`)}`,
   );
 
