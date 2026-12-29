@@ -18,7 +18,10 @@ import {
 } from "#domain/runtime";
 import { createBoundedSet } from "../../coding/delivery/state";
 import { createReviewMedia, maximumRecordingBytes } from "../../coding/review/media";
-import type { createSubstrateBrowsers } from "../../coding/runtime/api";
+import {
+  configuredSubstrateInstallation,
+  type createSubstrateBrowsers,
+} from "../../coding/runtime/api";
 import { SubstrateRPCError } from "../../coding/runtime/substrate-control";
 import { reportFailure } from "../../platform/server/failure-log";
 import { ComputeCapacityError } from "../../platform/usage/api";
@@ -33,7 +36,7 @@ type BrowserNativeClient = Pick<
   Partial<
     Pick<
       ReturnType<typeof createSubstrateBrowsers>,
-      "openRecordingStream" | "inspect" | "httpObservations"
+      "openRecordingStream" | "inspect" | "httpObservations" | "recover"
     >
   >;
 type BrowserSession = {
@@ -340,7 +343,12 @@ export function createBuildBrowserController(
         attemptID: session.attemptID,
         runtimeEndpoint: substrateKabiroURL(
           `/internal/build-browser/${session.attemptID}/${turnID}`,
-          ws.spec,
+          ws.spec &&
+            typeof ws.spec === "object" &&
+            "connectorURL" in ws.spec &&
+            (ws.spec as { connectorURL?: unknown }).connectorURL
+            ? ws.spec
+            : configuredSubstrateInstallation(),
         ),
         runtimeBearer: runtimeBuildBrowserToken(secret, session.attemptID),
       };
@@ -427,10 +435,12 @@ export function createBuildBrowserController(
       await closeMatching((s) => s.turnID === turnID);
     },
     closeChange: (changeID: string) => closeMatching((s) => s.changeID === changeID),
-    recover: (attemptID?: string) =>
-      closeMatching((s) =>
+    async recover(attemptID?: string) {
+      await closeMatching((s) =>
         attemptID === undefined ? true : s.attemptID === attemptID && s.state === "closed",
-      ),
+      );
+      await native.recover?.(attemptID);
+    },
     close: cleanupWatch.close,
   };
 }
