@@ -64,7 +64,8 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
   const form = createSettingsDraftStore({
     scope: queryScope,
     source: view,
-    toDraft: (next): { variables: DraftEnvironmentVariable[] } => ({
+    toDraft: (next): { version: number; variables: DraftEnvironmentVariable[] } => ({
+      version: next?.version ?? 0,
       variables: next ? next.variables.map((item) => ({ ...item, id: crypto.randomUUID() })) : [],
     }),
     isDirty: (draft, baseline) =>
@@ -80,7 +81,7 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
   const busy = () => saveAction.busy() || query.loading();
   const error = () => saveAction.error() || query.error();
   const editable = () => view()?.canManage === true && view()?.storeConfigured === true && !busy();
-  const dirty = () => isEnvironmentDirty(form.draft.variables, view());
+  const dirty = () => isEnvironmentDirty(form.draft.variables, form.baseline());
   const visible = createMemo(() => filterVariables(form.draft.variables, search(), editingID()));
 
   const patchVar = (id: string, patch: Partial<DraftEnvironmentVariable>) => {
@@ -137,6 +138,7 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
     const current = view();
     if (!editable() || !current || !dirty()) return;
     const startScope = untrack(queryScope);
+    const draft = form.snapshot();
     const isCurrent = () => !saveAction.disposed() && untrack(queryScope) === startScope;
     await saveAction.run(
       async () => {
@@ -144,8 +146,8 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
           projectId: props.projectID,
           environment: environment(),
           input: {
-            version: current.version,
-            variables: form.snapshot().variables.map(({ id: _id, ...v }) => v),
+            version: draft.version,
+            variables: draft.variables.map(({ id: _id, ...v }) => v),
           },
         });
         if (isCurrent()) {

@@ -111,7 +111,6 @@ export const createDesktopWorkspaceStore = () =>
           selectedOptionIds?: readonly string[] | undefined;
         }
       | undefined;
-    syncError: string;
     boardHistoryOpen: boolean;
   }>({
     chatTarget: { kind: "orchestrator" },
@@ -121,7 +120,6 @@ export const createDesktopWorkspaceStore = () =>
     crossProjectReturn: undefined,
     ideNavigation: undefined,
     pendingInterviewAnswer: undefined,
-    syncError: "",
     boardHistoryOpen: false,
   });
 

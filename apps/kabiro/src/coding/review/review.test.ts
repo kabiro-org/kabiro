@@ -40,6 +40,32 @@ const mkScen = (
 
 describe("review panel state & bridge message validation", () => {
   test.each([
+    ["visible preview", true, true, true, true],
+    ["recording", true, true, false, false],
+    ["code or specification", true, false, true, false],
+    ["inactive ticket", false, true, true, false],
+  ])("live iframe lifetime: %s", async (_label, active, stageVisible, preview, mounted) => {
+    const source = await Bun.file(`${import.meta.dir}/panel.tsx`).text();
+    const expression = source.match(/const visibleLivePreview = \(\) =>\s*([\s\S]*?);/)?.[1];
+    if (!expression) throw new Error("missing live preview visibility guard");
+    const renderPreview = () => "iframe";
+    const evaluate = new Function("props", "stageMode", `return (${expression});`);
+    expect(
+      Boolean(
+        evaluate({ active, stageVisible, livePreview: renderPreview }, () =>
+          preview ? "preview" : "recording",
+        ),
+      ),
+    ).toBe(mounted);
+    expect(
+      evaluate({ active, stageVisible }, () => (preview ? "preview" : "recording")),
+    ).toBeUndefined();
+    expect(source).toContain("<Show when={visibleLivePreview()}>");
+    // The visibility boundary wraps only the preview, not the feedback/capture owner.
+    expect(source.indexOf("const [body, setBody]")).toBeLessThan(source.indexOf(expression));
+    expect(source.indexOf("<ReviewComposer")).toBeGreaterThan(source.indexOf(expression));
+  });
+  test.each([
     [
       "video",
       "recording",

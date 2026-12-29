@@ -1,12 +1,11 @@
-import { untrack } from "solid-js";
+import { createMemo, untrack } from "solid-js";
 import type { AgentView } from "../../agents/agent/contracts";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
 import type { DeliveryView } from "../../coding/delivery/contracts";
 import { rpc } from "../../platform/rpc/client";
-import { plainErrorMessage } from "../../shared/command-error";
-import { type TranslationKey, t } from "../i18n/client";
+import { t } from "../i18n/client";
 import { unavailableLink } from "../navigation/params";
-import { type AsyncRead, type AsyncReadOptions, createAsyncRead } from "../realtime/reads";
+import { type AsyncRead, createAsyncRead } from "../realtime/reads";
 import type { createAssistantPresentation } from "./assistant-presentation";
 import { conversationScopePayload } from "./conversation-state";
 import { type SessionSelection, selectedSessionId, type TicketDetail } from "./desktop-space-state";
@@ -14,34 +13,20 @@ import type { DesktopCore } from "./kabiro";
 import type { createKabiroAgentState } from "./kabiro-agent-state";
 import type { ProjectPanes } from "./kabiro-window-state";
 
-const createSyncedRead = <T, Scope = string>(
-  setSyncError: (message: string) => void,
-  errorKey: TranslationKey,
-  options: Omit<AsyncReadOptions<T, Scope>, "fallbackError" | "onError">,
-): AsyncRead<T> =>
-  createAsyncRead<T, Scope>({
-    ...options,
-    fallbackError: t(errorKey),
-    fetch: async (scope, signal) => {
-      const result = await options.fetch(scope, signal);
-      setSyncError("");
-      return result;
-    },
-    onError: (cause) =>
-      setSyncError(cause instanceof Error ? plainErrorMessage(cause.message) : t(errorKey)),
-  });
+export const desktopQueryError = (queries: readonly Pick<AsyncRead<unknown>, "error">[]) =>
+  queries.map((query) => query.error()).find(Boolean) ?? "";
 
 export function createPrimaryDesktopQueries(input: {
   selectedProjectID: () => string | undefined;
   selectedTicketID: () => string | undefined;
   panes: ProjectPanes;
-  setSyncError: (message: string) => void;
   recordRecentTicket: (projectID: string, ticketID: string, title: string) => void;
 }) {
-  const ticketDetailQuery: AsyncRead<TicketDetail> = createSyncedRead<
+  const ticketDetailQuery: AsyncRead<TicketDetail> = createAsyncRead<
     TicketDetail,
     { projectId: string; ticketId: string }
-  >(input.setSyncError, "desktop.errTicketUpdatesUnavailable", {
+  >({
+    fallbackError: t("desktop.errTicketUpdatesUnavailable"),
     scope: () => {
       const [projectId, ticketId] = [input.selectedProjectID(), input.selectedTicketID()];
       return projectId && ticketId ? { projectId, ticketId } : undefined;
@@ -60,33 +45,30 @@ export function createPrimaryDesktopQueries(input: {
       input.recordRecentTicket(projectId, ticketId, body.ticket.title),
   });
 
-  const lifecycleQuery = createSyncedRead(
-    input.setSyncError,
-    "desktop.errKabiroUpdatesUnavailable",
-    {
-      scope: () => input.selectedProjectID() || undefined,
-      readSource: (projectId) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
-      fetch: (projectId, signal) => rpc.getProjectLifecycle(projectId, signal),
-      onSuccess: (data, projectId) => {
-        const staging = data.attempts.find(
-          (a) =>
-            a.projectId === projectId &&
-            a.runtimeKind === "staging" &&
-            a.currentStaging &&
-            a.state === "ready",
-        );
-        input.panes.followStaging(projectId, staging?.id);
-        const [tid, open] = [input.selectedTicketID(), untrack(ticketDetailQuery.data)];
-        if (tid && open?.ticket.trashedAt && open.ticket.id === tid)
-          void ticketDetailQuery.reload();
-      },
+  const lifecycleQuery = createAsyncRead({
+    fallbackError: t("desktop.errKabiroUpdatesUnavailable"),
+    scope: () => input.selectedProjectID() || undefined,
+    readSource: (projectId) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
+    fetch: (projectId, signal) => rpc.getProjectLifecycle(projectId, signal),
+    onSuccess: (data, projectId) => {
+      const staging = data.attempts.find(
+        (a) =>
+          a.projectId === projectId &&
+          a.runtimeKind === "staging" &&
+          a.currentStaging &&
+          a.state === "ready",
+      );
+      input.panes.followStaging(projectId, staging?.id);
+      const [tid, open] = [input.selectedTicketID(), untrack(ticketDetailQuery.data)];
+      if (tid && open?.ticket.trashedAt && open.ticket.id === tid) void ticketDetailQuery.reload();
     },
-  );
+  });
 
-  const deliveryQuery = createSyncedRead<
+  const deliveryQuery = createAsyncRead<
     DeliveryView | undefined,
     { projectId: string; changeId: string }
-  >(input.setSyncError, "desktop.errSharedUpdatesCouldNotLoad", {
+  >({
+    fallbackError: t("desktop.errSharedUpdatesCouldNotLoad"),
     scope: () => {
       const [projectId, ticketId] = [input.selectedProjectID(), input.selectedTicketID()];
       const changeId = ticketId
@@ -106,13 +88,13 @@ export function createConversationRead(input: {
   assistantTicketID: () => string | undefined;
   session: () => SessionSelection;
   conversationActive: () => boolean;
-  setSyncError: (message: string) => void;
   onSuccess: (v: ConversationView | undefined) => void;
 }) {
-  return createSyncedRead<
+  return createAsyncRead<
     ConversationView | undefined,
     { projectId: string; ticketId: string | undefined; conversationId: string | undefined }
-  >(input.setSyncError, "desktop.errConversationUpdatesUnavailable", {
+  >({
+    fallbackError: t("desktop.errConversationUpdatesUnavailable"),
     scope: () => {
       const [projectId, ticketId, sel] = [
         input.selectedProjectID(),
@@ -150,10 +132,11 @@ export function createDesktopReads(deps: {
     (c.assistantTicketID() ? presentation.threadChange()?.id : undefined) ??
     presentation.selectedChange()?.id;
 
-  const agentSummaryQuery = createSyncedRead<
+  const agentSummaryQuery = createAsyncRead<
     { view: AgentView; readSignal: AbortSignal },
     { projectId: string; agentId: string; history: boolean }
-  >(c.setSyncError, "desktop.errSharedUpdatesCouldNotLoad", {
+  >({
+    fallbackError: t("desktop.errSharedUpdatesCouldNotLoad"),
     scope: () => {
       const projectId = c.selectedProjectID();
       const history = c.windowState.agentOpen() || c.store.islandMode === "peek";
@@ -197,6 +180,15 @@ export function createDesktopReads(deps: {
   }
 
   return {
+    syncError: createMemo(() =>
+      desktopQueryError([
+        c.ticketDetailQuery,
+        c.lifecycleQuery,
+        c.deliveryQuery,
+        c.conversationQuery,
+        agentSummaryQuery,
+      ]),
+    ),
     refreshConversation,
     refreshTicketDetail,
     refreshLifecycleState,

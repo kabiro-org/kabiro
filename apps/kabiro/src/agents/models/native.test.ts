@@ -1,10 +1,62 @@
 import { expect, test } from "bun:test";
 import { anthropic } from "@opencode/ai/providers/anthropic";
 import { openai } from "@opencode/ai/providers/openai";
+import { createRoot, createSignal, flush } from "solid-js";
 import { withEnv } from "../../../../../test/fixtures/integration-helpers";
 import { modelEnvironment } from "./controller";
 import * as ep from "./execution-policy";
 import * as nm from "./native";
+
+test.each(["system", "project", "personal"] as const)(
+  "Models scope follows router search and history: %s",
+  async (initial) => {
+    const source = await Bun.file(`${import.meta.dir}/settings.tsx`).text();
+    const start = source.indexOf("export function ModelSettings(");
+    const prefix = source.slice(start, source.indexOf("  return (", start));
+    const setup = `${prefix}return selectedScope;\n}`;
+    const code = new Bun.Transpiler({ loader: "ts" }).transformSync(
+      setup.replace("export function", "function"),
+    );
+    const mount = new Function("createMemo", "t", `${code}\nreturn ModelSettings;`)(
+      (compute: () => unknown) => compute,
+      (key: string) => key,
+    );
+    createRoot((dispose) => {
+      try {
+        const [routeScope, navigate] = createSignal<string>(initial);
+        const props = {
+          systemManager: true,
+          projectManager: true,
+          developer: true,
+          project: { id: "p", name: "Project" },
+          get scope() {
+            return routeScope();
+          },
+          onScopeChange: navigate,
+        };
+        const selected = mount(props) as () => string;
+        expect(selected()).toBe(initial);
+        for (const next of ["personal", "system", "project", initial]) {
+          navigate(next);
+          flush();
+          expect(selected()).toBe(next);
+        }
+        props.onScopeChange("personal");
+        flush();
+        expect(selected()).toBe("personal");
+        expect(source).not.toContain("rawScope");
+        expect(source).toContain("onChange={props.onScopeChange}");
+      } finally {
+        dispose();
+      }
+    });
+    const workspace = await Bun.file(
+      `${import.meta.dir}/../../app/desktop/settings-workspace.tsx`,
+    ).text();
+    expect(workspace).toContain("scope={selection().scope}");
+    expect(workspace).toContain('onScopeChange={(scope) => selectCategory(scope, "models")}');
+  },
+);
 
 test("catalogue, endpoint validation, execution bounds, and env defaults", async () => {
   const byP = new Map(nm.providerCatalogue().map((e) => [e.provider, e.models]));

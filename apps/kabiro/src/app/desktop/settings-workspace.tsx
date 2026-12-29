@@ -1,5 +1,5 @@
-import { useNavigate } from "@tanstack/solid-router";
 import type { JSX } from "@solidjs/web";
+import { useNavigate } from "@tanstack/solid-router";
 import { createMemo, For, Show } from "solid-js";
 import { type TranslationKey, t } from "../i18n/client";
 import type { SettingsRouteCategory, SettingsRouteScope } from "../navigation/params";
@@ -143,6 +143,8 @@ export function SettingsWorkspace(p: {
               systemManager={sysMgr()}
               projectManager={canManage()}
               developer={dev()}
+              scope={selection().scope}
+              onScopeChange={(scope) => selectCategory(scope, "models")}
               onModelsChanged={s.refreshModelAvailability}
             />
           </Show>

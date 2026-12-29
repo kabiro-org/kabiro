@@ -347,7 +347,7 @@ export function KabiroDesktopShell(props: {
               s.planning.projectsQuery,
               ...(s.selectedProjectID() ? [s.planning.boardQuery] : []),
             ]}
-            readError={s.store.syncError}
+            readError={s.syncError()}
             onRetry={s.refreshServerState}
           />
           <KabiroToastHost />

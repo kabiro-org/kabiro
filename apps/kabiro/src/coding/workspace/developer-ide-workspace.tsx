@@ -1158,6 +1158,21 @@ function WorkspaceIDESession(
     if (prefs.autoSave) debounce(`save:${path}`, 900, () => void saveFile(path));
   }
 
+  const disposeClosedTab = (tabId: string, target: OpenEditorTab | undefined) => {
+    if (target?.kind === "file") {
+      const p = target.path;
+      clearPathTimers(p);
+      docs.delete(p);
+      gitHeadCache.delete(p);
+      if (target.loadState !== "unloaded") {
+        rt.lsp?.closeDocument(p, detectLanguage(p).lspId);
+        disposeWorkspaceModel(props.monaco, c.workspaceID, p);
+      }
+    }
+    paneHandles.primary?.evictViewState(tabId);
+    paneHandles.secondary?.evictViewState(tabId);
+  };
+
   const collapseSplitIfEmpty = (s: IDEWorkspaceState) => {
     if (!s.splitOpen) return;
     if (!s.primaryTabIds.length && s.secondaryTabIds.length) {
@@ -1183,26 +1198,13 @@ function WorkspaceIDESession(
         if (s.secondaryTabId === tabId) s.secondaryTabId = s.secondaryTabIds[0];
       }
       collapseSplitIfEmpty(s);
+      if (s.primaryTabIds.includes(tabId) || s.secondaryTabIds.includes(tabId)) return;
+      const target = s.tabs.find((tab) => tab.id === tabId);
+      s.tabs = s.tabs.filter((tab) => tab.id !== tabId);
+      if (s.pendingDiscardTabId === tabId) s.pendingDiscardTabId = undefined;
+      if (target?.kind === "file") delete s.gutterHunks[target.path];
+      disposeClosedTab(tabId, target);
     });
-    if (state.primaryTabIds.includes(tabId) || state.secondaryTabIds.includes(tabId)) return;
-    const target = findTab(tabId);
-    paneHandles.primary?.evictViewState(tabId);
-    paneHandles.secondary?.evictViewState(tabId);
-    if (state.pendingDiscardTabId === tabId) patchState({ pendingDiscardTabId: undefined });
-    if (target?.kind === "file") {
-      const p = target.path;
-      clearPathTimers(p);
-      docs.delete(p);
-      gitHeadCache.delete(p);
-      setState((s) => {
-        delete s.gutterHunks[p];
-      });
-      if (target.loadState !== "unloaded") {
-        rt.lsp?.closeDocument(p, detectLanguage(p).lspId);
-        disposeWorkspaceModel(props.monaco, c.workspaceID, p);
-      }
-    }
-    patchState({ tabs: state.tabs.filter((t) => t.id !== tabId) });
   }
 
   function closeTab(tabId: string, pane?: "primary" | "secondary") {

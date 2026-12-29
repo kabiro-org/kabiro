@@ -708,7 +708,7 @@ function TicketDocument(props: { current: TicketDetail }) {
                                     attemptID: target.attemptId,
                                     appChannel: target.appChannel ?? "app",
                                   }}
-                                  active
+                                  active={active() && activeTab() === "review"}
                                   attempts={s.attempts()}
                                   previews={s.appPreviews()}
                                   pending={s.pending()}

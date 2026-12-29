@@ -1,5 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import type * as MonacoNS from "monaco-editor";
+import { createRoot, createStore, flush } from "solid-js";
 import {
   isThemePreference,
   readStoredThemePreference,
@@ -31,6 +32,88 @@ import {
   previewRuntimeURL,
   previewStatus,
 } from "../runtime/runtime-workspace-state";
+
+describe("IDE tab document lifetime", () => {
+  test.each([
+    ["single pane", ["a"], [], undefined, [], [], ["a"]],
+    ["shared split primary", ["a"], ["a"], "primary", ["a"], [], []],
+    ["shared split secondary", ["a"], ["a"], "secondary", ["a"], [], []],
+    ["last secondary tab", ["b"], ["a"], "secondary", ["b"], [], ["a"]],
+    ["primary collapse", ["a"], ["b"], "primary", ["b"], [], ["a"]],
+    ["close shared everywhere", ["a"], ["a"], undefined, [], [], ["a"]],
+    ["close all before flush", ["a", "b"], ["a"], undefined, [], [], ["a", "b"]],
+  ] as const)("%s", async (label, primary, secondary, pane, remaining, split, disposed) => {
+    // Run the production closure without importing the browser-only Monaco/JSX graph.
+    const source = await Bun.file(`${import.meta.dir}/developer-ide-workspace.tsx`).text();
+    const closure = source.slice(
+      source.indexOf("  const disposeClosedTab ="),
+      source.indexOf("  function closeTab("),
+    );
+    const code = new Bun.Transpiler({ loader: "ts" }).transformSync(closure);
+    createRoot((dispose) => {
+      try {
+        const [state, setState] = createStore({
+          tabs: ["a", "b"].map((id) => ({ id, path: id, kind: "file", loadState: "ready" })),
+          primaryTabIds: [...primary],
+          primaryTabId: primary[0],
+          secondaryTabIds: [...secondary],
+          secondaryTabId: secondary[0],
+          splitOpen: secondary.length > 0,
+          focusedPane: "primary",
+          pendingDiscardTabId: "a",
+          gutterHunks: { a: [], b: [] },
+        });
+        const models: string[] = [];
+        const lsp: string[] = [];
+        const docs = new Map([
+          ["a", {}],
+          ["b", {}],
+        ]);
+        const gitHeadCache = new Map(docs);
+        const close = new Function(
+          "setState",
+          "paneHandles",
+          "clearPathTimers",
+          "docs",
+          "gitHeadCache",
+          "rt",
+          "detectLanguage",
+          "disposeWorkspaceModel",
+          "props",
+          "c",
+          `${code}\nreturn forceCloseTab;`,
+        )(
+          setState,
+          {},
+          () => {},
+          docs,
+          gitHeadCache,
+          { lsp: { closeDocument: (path: string) => lsp.push(path) } },
+          () => ({ lspId: "typescript" }),
+          (_monaco: unknown, _workspace: string, path: string) => models.push(path),
+          { monaco: {} },
+          { workspaceID: "w" },
+        ) as (id: string, pane?: string) => void;
+        close("a", pane);
+        if (label === "close all before flush") close("b");
+        flush();
+        expect(state.primaryTabIds).toEqual([...remaining]);
+        expect(state.secondaryTabIds).toEqual([...split]);
+        expect(state.splitOpen).toBe(false);
+        expect(models).toEqual([...disposed]);
+        expect(lsp).toEqual([...disposed]);
+        for (const id of disposed) {
+          expect(docs.has(id)).toBe(false);
+          expect(gitHeadCache.has(id)).toBe(false);
+          expect(state.tabs.some((tab) => tab.id === id)).toBe(false);
+        }
+        if (disposed.some((id) => id === "a")) expect(state.pendingDiscardTabId).toBeUndefined();
+      } finally {
+        dispose();
+      }
+    });
+  });
+});
 
 describe("preview-status, previewRuntimeURL, and source-review", () => {
   const app = { label: "App", port: 3000, state: "ready" };

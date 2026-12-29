@@ -75,6 +75,10 @@ export function ReviewPanel(props: {
   );
   const stageMode = () =>
     chosenTab() ?? defaultReviewStageTab(presentation(), Boolean(props.livePreview));
+  const visibleLivePreview = () =>
+    props.active !== false && props.stageVisible !== false && stageMode() === "preview"
+      ? props.livePreview
+      : undefined;
 
   async function focusFeedback(item: ReviewFeedback) {
     const a = item.annotation;
@@ -229,13 +233,9 @@ export function ReviewPanel(props: {
                       />
                     )}
                   </div>
-                  <Show when={props.livePreview}>
+                  <Show when={visibleLivePreview()}>
                     {(renderPreview) => (
-                      <div
-                        class="relative h-[min(64vh,36rem)] min-h-[22rem] w-full overflow-hidden rounded-sm border border-line-subtle bg-subpane [&>.runtime-workspace-tab]:h-full [&>.runtime-workspace]:h-full"
-                        hidden={!isPreview()}
-                        inert={!isPreview()}
-                      >
+                      <div class="relative h-[min(64vh,36rem)] min-h-[22rem] w-full overflow-hidden rounded-sm border border-line-subtle bg-subpane [&>.runtime-workspace-tab]:h-full [&>.runtime-workspace]:h-full">
                         {renderPreview()()}
                       </div>
                     )}

@@ -747,6 +747,7 @@ export function ModelSettings(props: {
   developer?: boolean;
   project: { id: string; name: string } | undefined;
   scope?: ModelScope | undefined;
+  onScopeChange: (scope: ModelScope) => void;
   onModelsChanged?: (() => Promise<void>) | undefined;
 }) {
   const scopes = createMemo<SettingsScopeOption<ModelScope>[]>(() => [
@@ -778,14 +779,10 @@ export function ModelSettings(props: {
         ]
       : []),
   ]);
-  const fallback = createMemo<ModelScope>(() =>
+  const selectedScope = createMemo<ModelScope>(() =>
     props.scope && scopes().some((i) => i.id === props.scope)
       ? props.scope
       : (scopes()[0]?.id ?? "personal"),
-  );
-  const [rawScope, setSelectedScope] = createSignal<ModelScope>(() => fallback());
-  const selectedScope = createMemo<ModelScope>(() =>
-    scopes().some((i) => i.id === rawScope()) ? rawScope() : fallback(),
   );
 
   return (
@@ -797,7 +794,7 @@ export function ModelSettings(props: {
               label={t("settingsCore.modelsScopeLabel")}
               options={scopes()}
               value={selectedScope()}
-              onChange={setSelectedScope}
+              onChange={props.onScopeChange}
             />
           </Show>
           <div class="settings-scope-bar-controls">

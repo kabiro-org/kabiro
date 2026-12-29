@@ -222,10 +222,6 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
 
   const assistantTicketID = () =>
     store.chatTarget.kind === "ticket" ? store.chatTarget.ticketID : undefined;
-  const setSyncError = (msg: string) =>
-    setStore((s) => {
-      s.syncError = msg;
-    });
   const planning = createProjectPlanning(
     selectedProjectID,
     untrack(() => ({ projects: props.initialProjects, board: props.initialBoard })),
@@ -235,7 +231,6 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     selectedProjectID,
     selectedTicketID,
     panes,
-    setSyncError,
     recordRecentTicket,
   });
   const contextKey = () => `${selectedProjectID() ?? "none"}:${selectedTicketID() ?? "none"}`;
@@ -498,7 +493,6 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     assistantTicketID,
     session: () => store.session,
     conversationActive,
-    setSyncError,
     onSuccess: (v) => conversationState.onPublished(v),
   });
   const sessionsQuery = createAsyncRead({
@@ -595,7 +589,6 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     ...publicCore,
     publicCore,
     userID,
-    setSyncError,
     setHomeProjectID,
     hydrateProjectState,
     recordRecentTicket,
@@ -685,7 +678,6 @@ function buildDesktopContext(
     if (selected && !list.some((p) => p.id === selected)) {
       selectionClearedByRemoval = true;
       core.setHomeProjectID(undefined);
-      core.setSyncError("");
       core.conversationState.replace(undefined);
       agentState.resetAgentView();
       if (untrack(core.windowState.desktopSpace) !== "settings") {
@@ -763,6 +755,7 @@ function buildDesktopContext(
       },
     },
     nav,
+    syncError: reads.syncError,
     refreshServerState: reads.refreshServerState,
     commands,
     coding,
